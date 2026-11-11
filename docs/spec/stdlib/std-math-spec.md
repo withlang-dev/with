@@ -67,7 +67,7 @@ descriptive statistics).
 | `spatial` | **Qhull** (needs `setjmp`/`longjmp` support in the migrator) | Qhull license | KD-tree, distance functions |
 | `signal` | — (no C source with scipy semantics in f64) | — | filter design and filtering, convolution, windows, spectral analysis, on `fft` |
 | `io` | — | — | `.npy`, safetensors, CSV for arrays; `.npz` through `std.zip` (reading exists; writing needs a writer, e.g. miniz) |
-| linear programming | **[ruling]** Eric suggested GLPK, which is GPL-3.0-or-later; options are in "Open items" | — | — |
+| linear programming | — (clean-room: GLPK is GPL-3.0-or-later, so none of it is migrated) | MIT | all of it, written from GLPK's public header and English summaries of its functions; see "Open items" |
 
 Later, "more than SciPy": SUNDIALS (ODE/DAE, BSD-3), SLEEF (vectorized libm, BSL-1.0), CORE-MATH
 (correctly rounded scalar libm, MIT), libsamplerate (BSD-2), QDLDL (sparse LDLᵀ, Apache-2.0).
@@ -127,6 +127,12 @@ is the language's job now. Its copy class is part of its interface (D152): `Arra
 as `List` does. It is not an engine-backed collection (the engines compute on its buffer; they don't
 hold it), so D152's resource class doesn't apply.
 
+**A slice doesn't alias** (this paragraph opens the module doc). An `Array` is a value, and so is a
+slice of one. After `var row = a[0, :]`, `row *= 2.0` doubles `row` and leaves `a` unchanged. In NumPy
+and PyTorch the same two lines change `a`, because there a slice is a view of its array. The spelling
+that writes to `a` names it on the left: `a[0, :] *= 2.0`. Slicing an `Array` waits on the slicing
+ruling below (open item 7).
+
 **Shape operations and slicing.** Reshape, transpose and broadcasting return a new `Array` sharing the
 buffer, with new shape and strides: O(1) and no copy. Because Arrays are values, a result never writes
 through to the array it came from. This is the one deliberate difference from NumPy, where views alias;
@@ -172,11 +178,20 @@ float literal with an int array gives `F64` (`int_array * 1.5` never truncates),
 doesn't fit is an error (`u8_array + 1000`); no silent narrowing. `I64` with `U64` has no wider signed
 type: `F64`, as NumPy.
 
-**[ruling] Integer division on Arrays.** `/` is true division (an `F64` result) and `%` is floored (the
-divisor's sign), as in NumPy, PyTorch, JAX and R; `a.floor_div(b)`, `a.trunc_div(b)` and `a.fmod(b)`
-give the others. This departs from With's scalar `/` (truncating) and `%` (the dividend's sign) applied
-per element. The alternative is refusing `/` and `%` on integer Arrays; silently truncating would give
-Python, R and Julia users wrong numbers.
+**Integer division on Arrays.** `/` and `%` are refused on integer Arrays (Eric, 2026-11-03). With's
+scalar `/` truncates and its `%` takes the dividend's sign; NumPy, PyTorch, JAX and R give true division
+and a floored remainder. Taking With's meaning would silently give Python, R and Julia users an integer
+where they expected a float; taking NumPy's would make `/` mean one thing on an Array and another on
+its elements. So each result has a method, and the error names `true_div`, `floor_div`, `fmod` and
+`mod`:
+
+| Method | Result |
+|---|---|
+| `a.true_div(b)` | true division, an `F64` result (NumPy's `/`) |
+| `a.floor_div(b)` | the quotient rounded down (NumPy's `//`) |
+| `a.trunc_div(b)` | the quotient truncated: With's scalar `/` per element |
+| `a.fmod(b)` | the remainder with the dividend's sign (C's `fmod`) |
+| `a.mod(b)` | the floored remainder, with the divisor's sign (NumPy's `%` and `mod`) |
 
 ### Broadcasting
 
@@ -210,18 +225,13 @@ Free functions are kept for constructors and for operations on several arrays: `
 `eye`, `arange`, `linspace`, `array`, `concat`, `stack`, `meshgrid`. (`where` is a With keyword;
 NumPy's `where(c, x, y)` is `c.select(x, y)`.)
 
-**[ruling] Builtin math names as free calls.** R and Julia users write `sqrt(x)`, NumPy users
-`np.exp(-x**2)`. Proposal: a builtin math name called as a free function on a non-float argument calls
-that argument's method of the same name (`sqrt(a)` is `a.sqrt()`, `exp(-(x * x))` works), Python's
-`abs(x)` → `x.__abs__()` precedent. Nothing in `std.math` then shadows the scalar builtin, and With
-already allows both `cos(x)` and `x.cos()` for floats. User functions map with `a.map(f)` and
-`a.zip_map(b, f)`.
+User functions map with `a.map(f)` and `a.zip_map(b, f)`.
 
 ### Operators
 
 | Source | Meaning |
 |---|---|
-| `a + b`, `a - b`, `a * b`, `a / b`, `a % b` | elementwise, broadcasting |
+| `a + b`, `a - b`, `a * b`, `a / b`, `a % b` | elementwise, broadcasting (`/` and `%` are refused on integer Arrays, Part 2) |
 | `a @ b` | matrix product (`matmul`) |
 | `-a` | elementwise negation |
 | `a + 2.0`, `2.0 - a` | scalar broadcast: `a + 2.0` is `Array`'s `add`; `2.0 - a` is `f64`'s, written `extend f64: fn sub(self: &Self, a: &Array) -> Array` (D166, D167) |
@@ -321,7 +331,8 @@ names: `a.extract(m)` for `a[m]`, `m.select(0.0, a)` or `a.putmask(m, 0.0)` for 
 `a[a < 0] = 0`, one of the commonest idioms in NumPy, R, Julia and PyTorch.
 
 Slices are values: after `row = a[0, :]`, `row *= 2.0` leaves `a` unchanged (R's and JAX's semantics;
-NumPy and PyTorch users must be told prominently). Negative steps work (`a[::-1]`), unlike PyTorch.
+NumPy and PyTorch users are told in Part 2, "A slice doesn't alias"). Negative steps work (`a[::-1]`),
+unlike PyTorch.
 
 ### Shape operations
 
@@ -360,7 +371,8 @@ codes stay inside; failures are `LinalgError`.
 
 **`fft`:** `fft ifft rfft irfft hfft ihfft fft2 ifft2 fftn ifftn` with `n`, `axis`/`axes`, `norm:
 .Backward | .Ortho | .Forward`; `fftfreq rfftfreq fftshift ifftshift next_fast_len`; `dct dst idct idst`
-types 1–4. Outputs are `C128` arrays (or `C64`; float32 input is computed in f64 **[decide]**).
+types 1–4. Outputs are `C128` arrays. In v1 float32 input is computed in f64 and returns `C128`; there
+is no second engine for single precision.
 
 **`random`:**
 ```
@@ -454,19 +466,18 @@ drop-audit cells (sourcing plan, "Facade rules") and golden values from NumPy/Sc
 
 ## Open items
 
-1. **Linear programming.** Eric suggested GLPK (`ferrandi/glpk`, a mirror of GLPK 5.0), which is
-   GPL-3.0-or-later. In std it would make every program using LP a GPL derivative, and a rewrite made
-   while reading GLPK is still derived from it, so "reimplement in our own license" works only
-   clean-room. Options: clean-room native simplex/interior point; a hand port of HiGHS (MIT, C++, large);
-   GLPK as an opt-in package outside std.
+1. **Linear programming.** Clean-room, native With, MIT (Eric, 2026-11-03). GLPK (`ferrandi/glpk`, a
+   mirror of GLPK 5.0) is GPL-3.0-or-later, so none of its code is migrated or ported. Its source is
+   read only to write an English summary of each function, with no pseudocode; the With code is written
+   from the public header (`glpk.h`) and those summaries, without looking at the source. That work is
+   its own series of PRs. Not settled, and asked of Eric: whether the surface is `glpk.h`'s (`glp_*`
+   calls on a problem object) or a With-shaped one (a `linprog` and a `milp` in `optimize`, as SciPy
+   has). Part 4 lists neither until it is.
 2. **[ruling]** Lane-wise operators for Array (and std.frame's `Expr`), Part 3: comparisons return a
    mask (amends D41), and user `& | ^ not`. (A scalar on the left is settled by D166 and D167.)
-3. **[ruling]** Builtin math names as free calls dispatch to the argument's method (`sqrt(a)`), Part 3.
-4. **[ruling]** Integer `/` and `%` on Arrays: true division and floored remainder, Part 2.
-5. **[ruling, later]** Mask and index-array subscripts (`a[a < 0] = 0`), Part 3.
-6. **[ruling]** `-O2` for numeric corpus bundles, Part 1.
-7. **[decide]** float32 FFT: through f64, or a second engine.
-8. A complex scalar type in std (`Complex[T]` or `C64`/`C128` values), needed by FFT output and complex
+3. **[ruling, later]** Mask and index-array subscripts (`a[a < 0] = 0`), Part 3.
+4. **[ruling]** `-O2` for numeric corpus bundles, Part 1.
+5. A complex scalar type in std (`Complex[T]` or `C64`/`C128` values), needed by FFT output and complex
    dtypes.
-9. `f"{x}"` for types with `Display` (today a compile error for any struct; asked separately).
-10. **[ruling]** Schedule D158's multi-dimensional slicing to cover `Array`, Part 2.
+6. `f"{x}"` for types with `Display` (today a compile error for any struct; asked separately).
+7. **[ruling]** Schedule D158's multi-dimensional slicing to cover `Array`, Part 2.

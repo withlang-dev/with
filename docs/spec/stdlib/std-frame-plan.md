@@ -32,8 +32,13 @@ pub type Column { dtype: ColType, data: Buffer, validity: Buffer, len: isize }
 
 - **No row index.** Rows are positions. A key is an ordinary column; lookups are `filter` or `join`.
 - **Arrow layout.** Columns follow the Arrow columnar format (nanoarrow, Apache-2.0, as the layout and
-  interchange engine), so Parquet/Feather/IPC read and write without conversion and other Arrow tools
-  can share data.
+  interchange engine), so Parquet/Feather/IPC read and write without conversion, with one copy on read,
+  and other Arrow tools can share data.
+- **`Buffer` is With's buffer.** It is a D120 value buffer holding its bytes in Arrow's layout, not
+  nanoarrow's buffer wrapped as a resource. That is what lets `Column` and `DataFrame` copy with a count
+  (D152). A buffer that nanoarrow or another Arrow library owns (IPC decoding, the C Data Interface) is
+  copied into a `Buffer` at the boundary in v1. Adopting it without the copy would put the column in
+  D152's resource class, so that waits for a need.
 - **Missing values are `null`,** one validity bit per row, for every type. Element access gives
   `Option[T]` (`col.get[f64](i)`). NaN is a float value, not missing (as Polars and IEEE).
   Aggregations skip nulls; arithmetic propagates them; `fill_null`, `drop_nulls`, `is_null`.
@@ -146,9 +151,8 @@ MonetDB and data.table MPL).
 ## Open items
 
 1. **[ruling]** Lane-wise operators for `Expr` (the same ruling as for `Array`): comparisons and `& | not`.
-2. Module name: `std.frame` (proposed) vs `std.data` vs `std.df`.
-3. Group/join order: predictable by default (proposed) vs undefined for speed with `maintain_order`.
-4. Null join keys: match each other (dplyr's default, `na_matches = "na"`) or not (Polars `nulls_equal=False`,
+2. Group/join order: predictable by default (proposed) vs undefined for speed with `maintain_order`.
+3. Null join keys: match each other (dplyr's default, `na_matches = "na"`) or not (Polars `nulls_equal=False`,
    SQL). Proposed: not, with `nulls_equal: true` available.
-5. Whether the `from` query syntax is the primary front end or a second one. Its `.age` column marks
+4. Whether the `from` query syntax is the primary front end or a second one. Its `.age` column marks
    avoid dplyr's most cited problem (bare column names break inside user functions).
