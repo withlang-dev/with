@@ -1,6 +1,8 @@
 scenario: c.libgit2 opens a repository, walks commits, reads a blob at HEAD, and diffs two trees without unsafe
 requires: network
-platforms: darwin, linux, windows
+platforms: darwin, linux-x86_64, windows
+# D171: libgit2 requires libssh2 -> OpenSSL, which has no Conan Center prebuilt
+# binary on linux-aarch64.
 
 new directory
 run: with init .

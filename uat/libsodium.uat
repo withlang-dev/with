@@ -1,6 +1,8 @@
 scenario: c.libsodium runs secretbox, box seal/open, sign/verify, pwhash, and randombytes without unsafe
 requires: network
-platforms: darwin, linux, windows
+platforms: darwin, linux-x86_64, windows
+# D171: libsodium uses autotools and has no Conan Center prebuilt binary on
+# linux-aarch64.
 
 new directory
 run: with init .

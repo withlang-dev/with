@@ -1,6 +1,8 @@
 scenario: c.libevent runs event_base timers, evhttp server, evbuffer, and bufferevent without unsafe
 requires: network
-platforms: darwin, linux, windows
+platforms: darwin, linux-x86_64, windows
+# D171: libevent requires OpenSSL, which uses Perl Configure and has no Conan Center
+# prebuilt binary on linux-aarch64.
 
 new directory
 run: with init .

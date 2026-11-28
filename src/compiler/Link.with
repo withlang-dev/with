@@ -8,6 +8,7 @@ use compiler.AbiStamp
 use compiler.WasmHost
 use compiler.LldDriver
 use compiler.EmbeddedSysroot
+use compiler.FrameworkStubs
 use std.string.StringBuilder
 use TargetSpec
 use compiler.EmbeddedClangResourceData
@@ -1390,11 +1391,65 @@ fn link_stage_windows_native_link_plan(toolchain: &str, obj_path: &str, bin_path
     command.linker = with_str_clone_ref(self_exe)
     link_stage_plan_for_command(command)
 
+fn link_stage_darwin_framework_present(dir: &str, name: &str) -> bool:
+    let base = dir ++ "/" ++ name ++ ".framework/" ++ name
+    with_fs_file_exists(base ++ ".tbd") != 0 or with_fs_file_exists(base) != 0
+
+// #3676, #1915: when linking against the embedded darwin sysroot (no Apple SDK
+// on SDKROOT) and the program links `-framework <Name>` directly (e.g.
+// `link: "framework:CoreFoundation"`), materialize the framework's .tbd stub
+// from the running macOS dyld shared cache into the user cache and pass `-F`.
+fn link_stage_darwin_ensure_framework_stubs(sysroot: &str, link_args: &List[str]) -> str:
+    let names = framework_names_in_link_args(link_args)
+    if names.len() == 0:
+        return ""
+    let explicit_dirs = []
+    var i: isize = 0
+    while i < link_args.len():
+        let a = link_args[i]
+        if a == "-F" and i + 1 < link_args.len():
+            explicit_dirs.push(link_args[i + 1])
+            i = i + 2
+            continue
+        if a.starts_with("-F") and a.len() > 2:
+            explicit_dirs.push(a.slice(2, a.len()))
+        i = i + 1
+    let sys_fw_dir = sysroot ++ "/System/Library/Frameworks"
+    let stub_dir = with_user_cache_dir() ++ "/with/framework-stubs"
+    let missing = []
+    for name in names:
+        if link_stage_darwin_framework_present(sys_fw_dir, name):
+            continue
+        var found = false
+        for d in explicit_dirs:
+            if link_stage_darwin_framework_present(d, name):
+                found = true
+                break
+        if found:
+            continue
+        if not link_stage_darwin_framework_present(stub_dir, name):
+            var already = false
+            for m in missing:
+                if m == name:
+                    already = true
+                    break
+            if not already:
+                missing.push(name)
+    if missing.len() > 0:
+        let problem = framework_stubs_write(stub_dir, missing)
+        if problem.len() > 0:
+            with_eprint("error: link: could not materialize macOS framework stub(s) in " ++ stub_dir ++ ": " ++ problem)
+            return ""
+    for name in names:
+        if link_stage_darwin_framework_present(stub_dir, name):
+            return stub_dir
+    ""
+
 // #1915: a native macOS link is this binary's own lld (`with __ld`, src/
 // compiler/LldDriver.with) over the darwin sysroot (compiler.EmbeddedSysroot):
 // no cc, no ld, no Xcode or Command Line Tools, no Apple SDK. A framework is
-// found only on the -F paths the program's dependencies give; lld names the
-// one it cannot find.
+// found on the -F paths the program's dependencies give, or materialized from
+// the running OS dyld shared cache when absent from the sysroot (#3676).
 fn link_stage_darwin_native_link_plan(obj_path: &str, bin_path: &str, extras: &List[str], link_libs: &List[str], link_args: &List[str]) -> LinkStagePlan:
     let self_exe = with_self_exe()
     if self_exe.len() == 0:
@@ -1412,10 +1467,14 @@ fn link_stage_darwin_native_link_plan(obj_path: &str, bin_path: &str, extras: &L
         with_eprint("error: link: " ++ named_by ++ " names the macOS SDK `" ++ sysroot ++ "`, which does not exist; point it at an installed SDK (`xcrun --sdk macosx --show-sdk-path`) or unset it to use this compiler's own sysroot")
         return link_stage_plan_fail()
     let command = link_stage_make_darwin_llvm_link_command(self_exe, obj_path, bin_path, extras, link_libs, link_args)
+    let stub_dir = link_stage_darwin_ensure_framework_stubs(sysroot, command.args)
     let args: List[str] = []
     args.push("__ld")
     args.push("-syslibroot")
     args.push(sysroot)
+    if stub_dir.len() > 0:
+        args.push("-F")
+        args.push(stub_dir)
     for i in 0..command.args.len():
         args.push(with_str_clone_ref(command.args[i]))
     command.args = args
