@@ -4050,8 +4050,14 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
             while pos < macro_names.len() and macro_names[pos] != 124:
                 pos = pos + 1
             if pos > start:
-                let name = bridge_slice(macro_names, start, pos)
-                let probe_line = "__typeof__(" ++ name ++ ") __with_macro_probe_" ++ name ++ ";\n"
+                // `NAME()` names a function-like macro: it has no type to
+                // probe, only the question every macro is asked below.
+                let piece = bridge_slice(macro_names, start, pos)
+                let typed = piece.len() < 2 or piece[piece.len() - 1] != ')' or piece[piece.len() - 2] != '('
+                let name = if typed: piece else: bridge_slice(piece, 0, piece.len() - 2)
+                // A macro its file `#undef`s is not defined where the file
+                // ends: the declaration below exists only for such a name.
+                let probe_line = (if typed: "__typeof__(" ++ name ++ ") __with_macro_probe_" ++ name ++ ";\n" else: "") ++ "#ifndef " ++ name ++ "\nchar __with_macro_undef_" ++ name ++ ";\n#endif\n"
                 let probe_ptr = *(&probe_line as *const *const u8)
                 rt_write(fd, probe_ptr, probe_line.len())
         rt_close(fd)
@@ -4068,6 +4074,7 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
         clang_visitChildren(root, collect_decl as *const u8, s as *mut u8)
 
         let prefix = "__with_macro_probe_"
+        let undef_prefix = "__with_macro_undef_"
         var result = ""
         var i: i32 = 0
         while i < (*s).decl_count:
@@ -4076,6 +4083,8 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
             // but its recovery type is not evidence of a usable C expression.
             if clang_getCursorKind(cursor) == CXCursor_VarDecl and clang_isInvalidDeclaration(cursor) == 0:
                 let spelling = clang_str_to_with(s, clang_getCursorSpelling(cursor))
+                if spelling.len() > undef_prefix.len() and bridge_slice(spelling, 0, undef_prefix.len()) == undef_prefix:
+                    result = result ++ "|" ++ bridge_slice(spelling, undef_prefix.len(), spelling.len()) ++ "=#undef|"
                 if spelling.len() > prefix.len() and bridge_slice(spelling, 0, prefix.len()) == prefix:
                     let macro_name = bridge_slice(spelling, prefix.len(), spelling.len())
                     let translated = translate_type_recursive(s, clang_getCursorType(cursor), 0, 0)

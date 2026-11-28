@@ -3828,18 +3828,29 @@ fn ci_collect_object_macro_type_map(session: i64, macro_source: &str, cxx: bool 
     let names = StringBuilder.new()
     var i = 0
     while i < count:
+        let name = with_cimport_macro_name(session, i)
         if with_cimport_macro_is_fn_like(session, i) == 0:
-            let name = with_cimport_macro_name(session, i)
             let value = ci_trim(ci_strip_c_comments(with_cimport_macro_value(session, i)))
             if name.len() > 0 and name[0] != 95 and value.len() > 0:
                 names.push_str("|")
                 names.push_str(name)
                 names.push_str("|")
+        else if name.len() > 0:
+            // Asked only whether it is still defined (ci_macro_is_undefined).
+            names.push_str("|")
+            names.push_str(name)
+            names.push_str("()|")
         i = i + 1
     if names.len() == 0:
         return ""
     ci_prepare_clang_resource_dir()
     with_cimport_collect_object_macro_types(macro_source, names.to_str(), cxx)
+
+// A macro its file `#undef`s (BearSSL's `#define M ...` around one statement,
+// `#undef M` after it) is not a name of the import: C code after the
+// `#include` cannot spell it, so no constant and no function is emitted for
+// it. Its uses were expanded where they stood.
+fn ci_macro_is_undefined(name: &str, object_macro_types: &str): ci_lookup_known(name, object_macro_types) == "#undef"
 
 fn ci_collect_object_macro_values(session: i64):
     let count = with_cimport_macro_count(session)
@@ -4460,6 +4471,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
         // c_import still exposes the system header its caller requested.
         if ci_translate_in_migrate_mode() and ci_macro_is_migration_private(session, i):
             continue
+
+        if ci_macro_is_undefined(name, object_macro_types): continue
 
         // Skip self-defined macros: #define FOO FOO (common feature-test pattern)
         if fn_like == 0 and value == name:
@@ -7026,11 +7039,19 @@ fn ci_apply_op(lhs: i64, rhs: i64, op: &str) -> str:
     if op == "%":
         if rhs == 0: return ""
         return f"{lhs % rhs}"
-    // For bitwise ops, work on i32 (C macros are typically 32-bit)
+    // This evaluator dropped the operands' C types with their casts and
+    // suffixes, so a shift or bitwise result is a value only when `int`
+    // and a 64-bit type agree on it: `(uint64_t)1 << 32` is 0 in one and
+    // 4294967296 in the other, and neither is known to be the macro's.
     let li = lhs as i32
     let ri = rhs as i32
-    if op == "<<": return f"{ci_shl(li, ri)}"
-    if op == ">>": return f"{ci_shr(li, ri)}"
+    if li as i64 != lhs or ri as i64 != rhs: return ""
+    if op == "<<":
+        if ri < 0 or ri > 62 or ci_shl(li, ri) as i64 != lhs << rhs: return ""
+        return f"{ci_shl(li, ri)}"
+    if op == ">>":
+        if ri < 0 or ri > 31: return ""
+        return f"{ci_shr(li, ri)}"
     if op == "|": return f"{ci_bitor(li, ri)}"
     if op == "&": return f"{ci_bitand(li, ri)}"
     if op == "^": return f"{ci_bitxor(li, ri)}"
