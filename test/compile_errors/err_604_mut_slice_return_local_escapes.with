@@ -1,0 +1,11 @@
+//! expect-check-fail: may outlive its origin 'a'
+
+// #604 (§4.8a, §21.1 Rule 6): returning a []mut T that borrows a local array
+// must be rejected.
+
+fn escape() -> []mut i32:
+    var a = [1, 2, 3]
+    a[..]
+
+fn main:
+    let _ = escape()

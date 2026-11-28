@@ -1,6 +1,6 @@
-//! expect-check-fail: can only be a function parameter type
+//! expect-check-fail: cannot be stored in a struct field
 
-// #604 stage 1: []mut T is not a struct field type in this release.
+// #604 (§4.8a): []mut T cannot be stored in a struct field.
 
 type Holder { view: []mut i32 }
 

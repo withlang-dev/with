@@ -1,0 +1,12 @@
+//! expect-check-fail: already mutably borrowed
+
+// #604 (§4.8a): creating a second overlapping []mut T view while the first
+// []mut T view is still live must be rejected.
+
+fn main:
+    var a = [1, 2, 3]
+    let s1: []mut i32 = a[..]
+    let s2: []mut i32 = a[..]
+    s1[0] = 10
+    s2[1] = 20
+    print("no")

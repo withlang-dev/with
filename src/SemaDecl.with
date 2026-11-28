@@ -796,7 +796,9 @@ impl Sema:
                 let field_type_node = self.ast.get_extra(field_base + 1)
                 self.resolve_deferred_value_type_slot(field_slot, field_type_node, "opaque types cannot be stored in struct fields; use a pointer or reference")
                 let field_tid: i32 = self.type_extra[field_slot]
-                if is_ephemeral == 0 and field_tid != 0 and self.type_is_ephemeral_value(field_tid):
+                if field_tid != 0 and self.type_contains_mut_slice(field_tid):
+                    self.emit_error("[]mut T cannot be stored in a struct field (§4.8a, #604)", field_type_node)
+                else if is_ephemeral == 0 and field_tid != 0 and self.type_is_ephemeral_value(field_tid):
                     let msg = if sub_kind == TypeDeclKind.Union: "ephemeral values cannot be stored in non-ephemeral unions" else: "ephemeral values cannot be stored in non-ephemeral structs"
                     self.emit_ephemeral_storage_error(msg, field_type_node, field_tid, decl)
             // Validate bitpacked field types: must be integer, bool, or nested bitpacked

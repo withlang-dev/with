@@ -1,0 +1,62 @@
+//! expect-stdout: ok
+//! expect-exit: 0
+
+// #604 stages 2-3 (§4.8a):
+// - local `[]mut T` bindings from arrays and Lists with NLL exclusive borrows
+// - sequential re-borrowing after last use (NLL)
+// - returning `[]mut T` under §21.1 Rule 6 view-origin propagation
+// - `split_at_mut` returning `([]mut T, []mut T)` on arrays, Lists, and []mut T
+//   (including nested split_at_mut and COW List uniqueness)
+
+fn head_mut(buf: []mut i32, n: isize) -> []mut i32:
+    buf[0..n]
+
+fn tail_mut(buf: []mut i32, start: isize) -> []mut i32:
+    buf[start..]
+
+fn main:
+    // 1. Local []mut T over array + NLL sequential borrows
+    var arr = [1, 2, 3, 4]
+    let s1: []mut i32 = arr[0..2]
+    s1[0] = 10
+    s1[1] = 20
+    // s1's last use is above; arr is accessible again and can be re-borrowed
+    assert(arr[0] == 10 and arr[1] == 20)
+    let s2: []mut i32 = arr[2..4]
+    s2[0] = 30
+    s2[1] = 40
+    assert(arr[2] == 30 and arr[3] == 40)
+
+    // 2. Local []mut T over List + COW uniqueness
+    var xs: List[i32] = [100, 200, 300]
+    let snapshot = xs
+    let ms: []mut i32 = xs[..]
+    ms[1] = 250
+    assert(xs[1] == 250)
+    assert(snapshot[1] == 200)
+
+    // 3. Returning []mut T propagates exclusive origin to caller
+    var nums = [5, 6, 7, 8, 9]
+    let h = head_mut(nums, 3)
+    h[0] = 55
+    h[2] = 77
+    assert(nums[0] == 55 and nums[2] == 77)
+    let t = tail_mut(nums, 3)
+    t[0] = 88
+    t[1] = 99
+    assert(nums[3] == 88 and nums[4] == 99)
+
+    // 4. split_at_mut returns ([]mut T, []mut T), supports nested split_at_mut
+    var data: List[i32] = [1, 2, 3, 4, 5, 6]
+    let snap2 = data
+    let (left, right) = data.split_at_mut(3)
+    let (ll, lr) = left.split_at_mut(1)
+    ll[0] = 11
+    lr[0] = 22
+    lr[1] = 33
+    right[0] = 44
+    right[2] = 66
+    assert(data[0] == 11 and data[1] == 22 and data[2] == 33 and data[3] == 44 and data[5] == 66)
+    assert(snap2[0] == 1 and snap2[3] == 4)
+
+    print("ok")

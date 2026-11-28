@@ -346,8 +346,8 @@ type MirBuilder ephemeral {
     no_suspend_nodes: List[i32],
 
     sema: &Sema,
-    ast: AstPool,
-    pool: InternPool,
+    ast: &AstPool,
+    pool: &InternPool,
 }
 
 fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -> MirBuilder:
@@ -462,8 +462,8 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         observing_str_read: 0,
         no_suspend_nodes: [],
         sema,
-        ast: ast.clone(),
-        pool: pool.clone(),
+        ast,
+        pool,
     }
 
 // The positions of the three pending-reset lists (reset_mark).
@@ -15215,7 +15215,7 @@ impl MirBuilder:
     // D120 (§2.3): the List, HashMap and HashSet intrinsics that write
     // their receiver.
     fn list_intrinsic_mutates(kind: MirIntrinsic) -> bool:
-        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_CLEAR or kind == MirIntrinsic.LIST_POP or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_INCREMENT or kind == MirIntrinsic.MAP_DECREMENT or kind == MirIntrinsic.MAP_UPDATE or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
+        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_CLEAR or kind == MirIntrinsic.LIST_POP or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_INCREMENT or kind == MirIntrinsic.MAP_DECREMENT or kind == MirIntrinsic.MAP_UPDATE or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
 
     // D120 (§2.3): whether a place holds a collection of values whose
     // buffer may be shared: a List (stage 1), a HashMap or HashSet (stage

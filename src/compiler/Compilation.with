@@ -1105,6 +1105,8 @@ impl Compilation:
         self.compiler_hook_emitted_source = emitted_source
         true
 
+    // Genuine second-holder returns (#2523): when hooks emit source this
+    // returns a freshly compiled AstPool, so the signature returns owned AstPool.
     mut fn prepare_pool_after_typecheck_hooks(pool: &AstPool, source_path: &str) -> AstPool:
         if pool.decl_count() == 0:
             return pool.clone()
@@ -1811,8 +1813,8 @@ impl Compilation:
         if not compilation_ensure_output_dir(link_stage_dirname(final_output)):
             return ""
 
-        let emit_intern = if self.zcu.last_sema.pool.symbol_count() > 0: self.zcu.last_sema.pool.clone() else: self.zcu.pool.clone()
-        let emitted = c_emit_module(move self.zcu.last_mir_module, typed_pool, emit_intern, move self.zcu.last_sema, self.zcu.current_source_path, self.zcu.current_source_text, self.zcu.project_config.overflow_mode, self.emit_all)
+        if self.zcu.last_sema.pool.symbol_count() > 0: self.zcu.pool.require_same_storage(self.zcu.last_sema.pool, "Compilation.emit_c")
+        let emitted = c_emit_module(move self.zcu.last_mir_module, typed_pool, self.zcu.pool, move self.zcu.last_sema, self.zcu.current_source_path, self.zcu.current_source_text, self.zcu.project_config.overflow_mode, self.emit_all)
         if emitted.ok == 0:
             runtime_eprint("error: C emission failed: " ++ emitted.err_msg)
             return ""
@@ -1826,16 +1828,15 @@ impl Compilation:
 
     mut fn emit_typed(pool: &AstPool) -> bool:
         var taken_zcu = move self.zcu
-        let typed_pool = pool.clone()
-        if typed_pool.decl_count() == 0:
+        if pool.decl_count() == 0:
             runtime_eprint("error: no source loaded for typed emission")
             return false
-        if taken_zcu.last_sema.ast.decl_count() == typed_pool.decl_count() and typed_pool.decl_count() > 0:
+        if taken_zcu.last_sema.ast.decl_count() == pool.decl_count() and pool.decl_count() > 0:
             taken_zcu.last_sema.emit_typed_module(0)
             self.zcu = taken_zcu
             return true
 
-        var sema = taken_zcu.configure_tracked_input_sema(Sema.init(taken_zcu.pool, move taken_zcu.diagnostics, typed_pool))
+        var sema = taken_zcu.configure_tracked_input_sema(Sema.init(taken_zcu.pool, move taken_zcu.diagnostics, pool))
         // #782: a bare assignment would move the source text out of the Zcu
         // and blank it for later consumers (analyze reads it).
         sema.source_text = with_str_clone_ref(taken_zcu.current_source_text)
@@ -1867,7 +1868,7 @@ impl Compilation:
         // sync_from_sema must never see the blanked diags slot.
         sema.diags = DiagnosticList.init()
         taken_zcu.sync_from_sema(sema)
-        taken_zcu.set_typed_snapshot("", typed_pool)
+        taken_zcu.set_typed_snapshot("", pool)
         taken_zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
 
         if taken_zcu.diagnostics.has_errors():
@@ -2139,11 +2140,11 @@ impl Compilation:
         out
 
     // The tree the stages after the check read: the caller's, which is the
-    // one the check typed (#2523: one tree per compilation; the snapshot is
+    // one the check typed (#2523: one tree per compilation; the identity is
     // kept only to say so here).
     fn require_active_pool(pool: &AstPool):
-        if self.zcu.typed_pool_cache.decl_count() > 0:
-            self.zcu.typed_pool_cache.require_same_storage(pool, "Compilation.active_pool")
+        if self.zcu.typed_pool_identity != 0 and self.zcu.typed_pool_identity != pool.identity():
+            ast_pool_phase_bug("BUG: mismatched AstPool storage at Compilation.active_pool")
 
     mut fn run_mir_lower(pool: &AstPool):
         let do_profile = profile_enabled()

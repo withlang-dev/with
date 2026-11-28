@@ -1,7 +1,6 @@
-//! expect-check-fail: can only be a function parameter type
+//! expect-check-fail: cannot bind an array literal to a slice type
 
-// #604 stage 1: []mut T exists only in parameter position; a local binding
-// would let the mutable view outlive its call-local exclusivity window.
+// #604 (§4.8a): a []mut T binding cannot view a temporary array literal.
 
 fn main:
     let s: []mut i32 = []

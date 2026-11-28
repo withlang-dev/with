@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D259 — Migrator lowering for `alloca`/`__builtin_alloca` and C11 `<stdatomic.h>` builtins (delegated; #955)](2026-11-28-D259-migrator-alloca-and-c11-atomics.md)
 - [D258 — `retain <fn>` resource clause and CoreFoundation convention profile (delegated; #357)](2026-11-28-D258-retain-clause-and-corefoundation-profile.md)
 - [D257 — Demand-site builder finalization via `Finalize[T]` (delegated; D34-A, #920)](2026-11-28-D257-demand-site-builder-finalization.md)
 - [D256 — Static singleton resources, multi-rename operations, borrowed return-length out-buffers, and name-value header slices (delegated; #3141, #3144)](2026-11-28-D256-static-resources-multi-rename-outret-and-nv.md)

@@ -663,9 +663,8 @@ impl Sema:
             return self.ct_build_map_value_tree(pool, intern, value, node, extras)
         0
 
-    mut fn ct_eval_truthy(source_ast: &AstPool, node: i32) -> i32:
-        self.comptime_truthy_error = ""
-        var evald = unsafe { comptime_try_eval_expr_result(self as *mut Sema, source_ast, self.pool, node) }
+    mut fn ct_eval_truthy_value(evald_in: ComptimeEvalResult) -> i32:
+        var evald = evald_in
         let value = move evald.value
         if comptime_value_is_valid(value) == false:
             self.comptime_truthy_error = move evald.error_msg
@@ -673,8 +672,27 @@ impl Sema:
         let truthy = comptime_value_truthy(value)
         if truthy >= 0:
             return truthy
-        self.ct_emit_error(source_ast, node, "comptime condition must be bool or integer")
-        -1
+        -2
+
+    mut fn ct_eval_truthy(source_ast: &AstPool, node: i32) -> i32:
+        self.comptime_truthy_error = ""
+        let evald = unsafe { comptime_try_eval_expr_result(self as *mut Sema, source_ast, self.pool, node) }
+        let res = self.ct_eval_truthy_value(evald)
+        if res == -2:
+            self.ct_emit_error(source_ast, node, "comptime condition must be bool or integer")
+            return -1
+        res
+
+    // Same evaluation against this Sema's own AST (#2523): avoids passing
+    // `self.ast` as an argument to a `mut` method on `self` (D172 §3.2).
+    mut fn ct_eval_truthy_self(node: i32) -> i32:
+        self.comptime_truthy_error = ""
+        let evald = unsafe { comptime_try_eval_expr_result(self as *mut Sema, self.ast, self.pool, node) }
+        let res = self.ct_eval_truthy_value(evald)
+        if res == -2:
+            self.emit_error("comptime condition must be bool or integer", node)
+            return -1
+        res
 
     mut fn ct_transform_fstring(mut pool: AstPool, intern: &InternPool, node: i32):
         let seg_count = pool.get_data0(node)
@@ -775,6 +793,8 @@ impl Sema:
         if (kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT) and pool.literal_suffix(folded) == LiteralSuffix.None:
             pool.set_literal_suffix(folded, self.literal_suffix_for_type(value_type))
 
+    // Genuine second-holder sync (#2523): comptime transform can rebuild the
+    // AST into a fresh pool and re-point Sema's stored handle at it.
     mut fn ct_sync_sema_ast(pool: &AstPool):
         self.ast = pool.clone()
 

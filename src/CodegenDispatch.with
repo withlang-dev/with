@@ -9895,7 +9895,7 @@ impl Codegen:
         wl_build_store(self.builder, self.coerce_int(len_i64, wl_struct_get_type_at(ty, 2)), f2)
         wl_build_load(self.builder, ty, alloca)
 
-    mut fn mir_emit_split_at_call(body: &MirBody, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
+    mut fn mir_emit_split_at_call(body: &MirBody, args_id: i32, dest_place: i32, next_bb: i32, is_mut_slice: bool) -> bool:
         let arg_count = body.call_arg_counts[args_id]
         if arg_count != 2:
             return false
@@ -9912,12 +9912,15 @@ impl Codegen:
         var data_i64: i64 = 0
         var base_offset = wl_const_int(i64_ty, 0, 0)
         var recv_len: i64 = 0
+        var elem_sema: i32 = 0
 
         if recv_kind == TypeKind.TY_ARRAY:
             let recv_storage_ty = self.mir_intrinsic_recv_storage_type(body, args_id, recv_ptr)
             data_i64 = wl_build_ptr_to_int(self.builder, recv_ptr, i64_ty)
             recv_len = wl_const_int(i64_ty, wl_get_array_length(recv_storage_ty), 0)
+            elem_sema = self.mir_type_d0_from_snapshot(recv_resolved)
         else if recv_kind == TypeKind.TY_SLICE:
+            elem_sema = self.mir_type_d0_from_snapshot(recv_resolved)
             let recv_ty = wl_type_of(recv_val)
             if wl_get_type_kind(recv_ty) == wl_struct_type_kind() and wl_count_struct_elem_types(recv_ty) >= 2:
                 let raw_ptr = wl_build_extract_value(self.builder, recv_val, 0)
@@ -9937,6 +9940,7 @@ impl Codegen:
                 let raw_ptr3 = wl_build_extract_value(self.builder, list_recv, 0)
                 data_i64 = wl_build_ptr_to_int(self.builder, raw_ptr3, i64_ty)
                 recv_len = self.coerce_int(wl_build_extract_value(self.builder, list_recv, 1), i64_ty)
+                elem_sema = self.mir_list_elem_sema_type_from_sema_type(recv_resolved)
         if data_i64 == 0 or recv_len == 0:
             return false
 
@@ -9953,6 +9957,30 @@ impl Codegen:
         let right_len = wl_build_sub(self.builder, recv_len, idx)
         let right_offset = wl_build_add(self.builder, base_offset, idx)
         var tuple_ty = self.mir_dest_llvm_type(body, dest_place)
+        if is_mut_slice:
+            var slice_ty_out: i64 = 0
+            if tuple_ty != 0 and wl_get_type_kind(tuple_ty) == wl_struct_type_kind() and self.tuple_elem_count(tuple_ty) >= 2:
+                slice_ty_out = self.tuple_elem_type(tuple_ty, 0)
+            else:
+                let sf = [ptr_ty, i64_ty]
+                slice_ty_out = wl_struct_type(self.context, list_data_i64(sf), 2, 0)
+                let tf = [slice_ty_out, slice_ty_out]
+                tuple_ty = self.tuple_type_from_elems(tf)
+            let es = if elem_sema > 0: self.mir_list_elem_size_of_sema(elem_sema) else: 8
+            let byte_off = wl_build_mul(self.builder, idx, wl_const_int(i64_ty, es, 0))
+            let left_ptr = wl_build_int_to_ptr(self.builder, data_i64, ptr_ty)
+            let right_ptr = wl_build_int_to_ptr(self.builder, wl_build_add(self.builder, data_i64, byte_off), ptr_ty)
+            let left_alloca = self.create_entry_alloca(slice_ty_out)
+            wl_build_store(self.builder, left_ptr, wl_build_struct_gep(self.builder, slice_ty_out, left_alloca, 0))
+            wl_build_store(self.builder, idx, wl_build_struct_gep(self.builder, slice_ty_out, left_alloca, 1))
+            let right_alloca = self.create_entry_alloca(slice_ty_out)
+            wl_build_store(self.builder, right_ptr, wl_build_struct_gep(self.builder, slice_ty_out, right_alloca, 0))
+            wl_build_store(self.builder, right_len, wl_build_struct_gep(self.builder, slice_ty_out, right_alloca, 1))
+            let tuple_alloca = self.create_entry_alloca(tuple_ty)
+            wl_build_store(self.builder, wl_build_load(self.builder, slice_ty_out, left_alloca), self.tuple_elem_ptr(tuple_ty, tuple_alloca, 0))
+            wl_build_store(self.builder, wl_build_load(self.builder, slice_ty_out, right_alloca), self.tuple_elem_ptr(tuple_ty, tuple_alloca, 1))
+            self.mir_finish_intrinsic_call(body, dest_place, next_bb, wl_build_load(self.builder, tuple_ty, tuple_alloca))
+            return true
         var range_ty_out: i64 = 0
         if tuple_ty != 0 and wl_get_type_kind(tuple_ty) == wl_struct_type_kind() and self.tuple_elem_count(tuple_ty) >= 2:
             range_ty_out = self.tuple_elem_type(tuple_ty, 0)
@@ -10076,7 +10104,7 @@ impl Codegen:
         let arg_start = body.call_arg_starts[args_id]
         var result: i64 = 0
         if intrinsic == MirIntrinsic.SPLIT_AT or intrinsic == MirIntrinsic.SPLIT_AT_MUT:
-            return self.mir_emit_split_at_call(body, args_id, dest_place, next_bb)
+            return self.mir_emit_split_at_call(body, args_id, dest_place, next_bb, intrinsic == MirIntrinsic.SPLIT_AT_MUT)
         if intrinsic == MirIntrinsic.LIST_NEW:
             var list_elem_ty = wl_i64_type(self.context)
             let dest_sema_new = self.mir_intrinsic_dest_sema_type(body, dest_place)

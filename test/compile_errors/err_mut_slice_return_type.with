@@ -1,6 +1,6 @@
-//! expect-check-fail: can only be a function parameter type
+//! expect-check-fail: return type mismatch
 
-// #604 stage 1: []mut T is not a return type in this release.
+// #604 (§4.8a): returning a []mut T view into a consumed owned parameter is rejected.
 
 fn view(v: List[i32]) -> []mut i32:
     v

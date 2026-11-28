@@ -83,16 +83,16 @@ type CodegenDebugState {
     location: i64,
 }
 
-type Codegen {
+type Codegen ephemeral {
     // LLVM handles
     context: i64,
     llmod: i64,
     builder: i64,
     target_machine: i64,
 
-    // AST access
-    pool: AstPool,
-    intern: InternPool,
+    // AST access (#2523: borrowed from the compilation)
+    pool: &AstPool,
+    intern: &InternPool,
     sema: Sema,
     sema_symbol_texts: List[str],
     overflow_mode: i32,
@@ -620,9 +620,6 @@ type LoopState {
 
 // ── Codegen lifecycle ─────────────────────────────────────────────
 
-fn Codegen.init(module_name: &str):
-    Codegen.init_with_opt(module_name, 0)
-
 // D17/#697 phase take-and-return (the lower_module pattern): codegen OWNS the
 // Sema during emission — the caller's binding is blank in between, never
 // aliased — and hands it back via take_sema. The swap leaves a placeholder so
@@ -630,15 +627,11 @@ fn Codegen.init(module_name: &str):
 impl Codegen:
     mut fn take_sema() -> Sema:
         let s = move self.sema
-        self.sema = Sema.placeholder(InternPool.init(), DiagnosticList.init(), AstPool.new())
+        self.sema = Sema.placeholder(self.intern, DiagnosticList.init(), self.pool)
         s
 
-fn Codegen.init_with_opt_and_intern(module_name: &str, opt_level: i32, intern: InternPool, sema: Sema):
-    let cg = Codegen.init_with_opt(module_name, opt_level)
-    let overflow_mode = sema.overflow_mode
-    cg.intern = intern
-    cg.sema = sema
-    cg.overflow_mode = overflow_mode
+fn Codegen.init_with_opt_and_intern(module_name: &str, opt_level: i32, pool: &AstPool, intern: &InternPool, sema: Sema) -> Codegen:
+    let cg = Codegen.init_with_opt(module_name, opt_level, pool, intern, sema)
     cg.tracked_input_root = with_str_clone_ref(cg.sema.tracked_input_root)
     let tracked_paths: List[str] = []
     for tpi in 0..cg.sema.tracked_input_paths.len():
@@ -1069,7 +1062,7 @@ impl Codegen:
         if selected and share and strategy_not_alias:
             self.analysis_fail(f"callee {name} sig={sig} param={param_index}: share-place parameter does not alias the incoming caller place")
 
-fn Codegen.init_with_opt(module_name: &str, opt_level: i32) -> Codegen:
+fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, intern: &InternPool, sema: Sema) -> Codegen:
     wl_init_native_target()
     wl_init_native_asm_printer()
     wl_init_native_asm_parser()
@@ -1077,16 +1070,17 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32) -> Codegen:
     let mod = wl_module_create(module_name, ctx)
     let bld = wl_builder_create(ctx)
     let tm = wl_init_target_machine(mod, opt_level)
+    let overflow_mode = sema.overflow_mode
     Codegen {
         context: ctx,
         llmod: mod,
         builder: bld,
         target_machine: tm,
-        pool: AstPool.new(),
-        intern: InternPool.init(),
-        sema: Sema.init(InternPool.init(), DiagnosticList.init(), AstPool.new()),
+        pool,
+        intern,
+        sema,
         sema_symbol_texts: [],
-        overflow_mode: overflow_mode_default(),
+        overflow_mode,
         analysis_enabled: 0,
         binop_route: "",
         cur_stmt_span: 0,
@@ -7834,7 +7828,7 @@ impl Codegen:
     mut fn gen_module(ast_pool: &AstPool) -> i32:
         if self.debug_pool_flow_enabled():
             with_eprint(f"[llvm-cg] gen_module input.decls={ast_pool.decl_count()} input.nodes={ast_pool.node_count()}")
-        self.pool = ast_pool.clone()
+        self.pool.require_same_storage(ast_pool, "Codegen.gen_module")
         self.build_type_decl_name_index()
         if self.debug_pool_flow_enabled():
             with_eprint(f"[llvm-cg] gen_module self.decls={self.pool.decl_count()} self.nodes={self.pool.node_count()}")
