@@ -18682,7 +18682,7 @@ impl Sema:
         self.scope_set_is_ephemeral_task(name, is_ephemeral_task)
         let is_non_send_task = (is_task_val != 0 and (self.type_is_send(bind_type as i32) == false or self.expr_creates_non_send_task(value))) as i32
         self.scope_set_is_non_send_task(name, is_non_send_task)
-        let is_ephemeral_value = self.expr_is_ephemeral_value(value) or self.type_is_ephemeral_value(bind_type as i32)
+        let is_ephemeral_value = (self.has_contextual_copy_adjustment(value) == 0 and self.expr_is_ephemeral_value(value)) or self.type_is_ephemeral_value(bind_type as i32)
         self.scope_set_is_ephemeral_value(name, is_ephemeral_value)
         self.scope_set_effect_dep_sym(name, self.expr_transmute_source_param_sym(value))
         if is_task_val != 0 and is_ephemeral_task != 0:
@@ -21390,14 +21390,14 @@ impl Sema:
             self.scope_set_is_ephemeral_task(target_sym, self.expr_is_ephemeral_task(value))
             let assigned_non_send_task = (self.expr_is_task_value(value) != 0 and (self.type_is_send(target_type as i32) == false or self.expr_creates_non_send_task(value))) as i32
             self.scope_set_is_non_send_task(target_sym, assigned_non_send_task)
-            let assigned_ephemeral_value = self.expr_is_ephemeral_value(value) or self.type_is_ephemeral_value(target_type as i32)
+            let assigned_ephemeral_value = (self.has_contextual_copy_adjustment(value) == 0 and self.expr_is_ephemeral_value(value)) or self.type_is_ephemeral_value(target_type as i32)
             self.scope_set_is_ephemeral_value(target_sym, assigned_ephemeral_value)
             if self.ast.kind(value) == NodeKind.NK_CLOSURE:
                 self.binding_closure_nodes.insert(target_sym, value)
             else:
                 self.binding_closure_nodes.remove(target_sym)
             let tgt_kind = self.get_type_kind(self.resolve_alias(target_type as TypeId))
-            if tgt_kind == TypeKind.TY_REF or self.type_has_drop_impl(target_type as i32) or self.type_is_ephemeral_value(target_type as i32) or (assigned_ephemeral_value != 0 and self.type_holds_callable(target_type as i32, 0)):
+            if tgt_kind == TypeKind.TY_REF or self.type_has_drop_impl(target_type as i32) or self.type_is_ephemeral_value(target_type as i32) or assigned_ephemeral_value:
                 self.record_view_binding_from_expr(target_sym, value)
             else:
                 self.clear_binding_view_deps(target_sym)
