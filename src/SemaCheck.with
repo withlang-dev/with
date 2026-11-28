@@ -20853,10 +20853,9 @@ impl Sema:
                 self.register_gen_loop_view_borrow(ref_sym, dep, BorrowKind.SHARED, 0, self.borrow_path_mark(), 0, iterable)
 
     mut fn register_gen_loop_view_borrow(ref_sym: i32, root: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32):
-        let before = self.borrow_refs.len()
-        self.check_borrow_create_direct(root, kind, field, path_start, path_count, err_node)
-        if self.borrow_refs.len() > before:
-            self.borrow_refs[before] = ref_sym
+        let row = self.check_borrow_create_direct(root, kind, field, path_start, path_count, err_node)
+        if row >= 0:
+            self.borrow_refs[row] = ref_sym
             self.for_view_binding_syms.push(ref_sym)
             self.for_view_binding_depths.push(self.loop_depth + 1)
             self.for_view_binding_gen_loops.push(1)
@@ -22276,15 +22275,14 @@ impl Sema:
         let root = self.borrow_root_place(place_node)
         if sym == 0 or root == 0 or root == sym:
             return
-        let before = self.borrow_refs.len()
         let path_start = self.borrow_path_mark()
         let path_count = self.borrow_collect_path(place_node)
         // The loop's own element views what its generator holds.
         self.borrow_through_yielded_view = true
-        self.check_borrow_create_direct(root, BorrowKind.SHARED, self.borrow_field(place_node), path_start, path_count, iterable)
+        let row = self.check_borrow_create_direct(root, BorrowKind.SHARED, self.borrow_field(place_node), path_start, path_count, iterable)
         self.borrow_through_yielded_view = false
-        if self.borrow_refs.len() > before:
-            self.borrow_refs[before] = sym
+        if row >= 0:
+            self.borrow_refs[row] = sym
             self.for_view_binding_syms.push(sym)
             self.for_view_binding_depths.push(self.loop_depth + 1)
             self.for_view_binding_gen_loops.push(0)
@@ -41362,7 +41360,6 @@ impl Sema:
                     break
             if attached != 0:
                 continue
-            let before = self.borrow_refs.len()
             let path_start = self.borrow_path_mark()
             // §3.8 / D22: a view of a field borrows that field's path, not the
             // whole root — `let src = self.source; self.pos = …` mutates a
@@ -41377,10 +41374,10 @@ impl Sema:
             let is_mut_slice_view = view_ty > 0 and self.type_contains_mut_slice(view_ty)
             let kind = if is_mut_slice_view or self.closure_capture_writes(creation_node, origin_sym): BorrowKind.EXCLUSIVE else: BorrowKind.SHARED
             self.borrow_through_yielded_view = self.place_root_sym(creation_node) != origin_sym
-            self.check_borrow_create_direct(origin_sym, kind, 0, path_start, path_count, creation_node)
+            let row = self.check_borrow_create_direct(origin_sym, kind, 0, path_start, path_count, creation_node)
             self.borrow_through_yielded_view = false
-            if self.borrow_refs.len() > before:
-                self.borrow_refs[before] = view_sym
+            if row >= 0:
+                self.borrow_refs[row] = view_sym
 
     fn find_symbol_use_after_in_span(root: i32, sym: i32, after: i32) -> i32:
         if root == 0:
@@ -41968,8 +41965,9 @@ impl Sema:
             i = i + 1
 
     // Register a borrow with pre-computed place/kind/field/path.
-    // Used by closure capture registration.
-    mut fn check_borrow_create_direct(place: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32) -> Unit:
+    // Used by closure capture and view binding registration.
+    // Returns the pushed row index, or -1 if a conflict prevented creation.
+    mut fn check_borrow_create_direct(place: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32) -> isize:
         self.expire_dead_or_reborrowed_borrows(place, err_node)
         let cur_grp = self.split_at_mut_group(err_node)
         var i = 0
@@ -41999,7 +41997,7 @@ impl Sema:
                         i = i + 1
                         continue
                     self.emit_error("cannot borrow: already mutably borrowed", err_node)
-                    return
+                    return -1
                 i = i + 1
                 continue
             if existing_kind == BorrowKind.EXCLUSIVE:
@@ -42009,7 +42007,8 @@ impl Sema:
                 self.emit_error("iterator over `" ++ place_name ++ "` retains access; cannot also mutably capture `" ++ place_name ++ "` (§15.8)", err_node)
             else:
                 self.emit_error("cannot borrow mutably: already borrowed", err_node)
-            return
+            return -1
+        let row = self.borrow_refs.len()
         self.borrow_kinds.push(kind)
         self.borrow_places.push(place)
         self.borrow_fields.push(field)
@@ -42018,6 +42017,7 @@ impl Sema:
         self.borrow_path_counts.push(path_count)
         self.borrow_scope_depths.push(self.scope_starts.len() as i32)
         self.borrow_creation_nodes.push(err_node)
+        row
 
     fn validate_borrow_rows():
         let count = self.borrow_refs.len()
@@ -44589,12 +44589,11 @@ impl Sema:
             is_iter_of_self = self.method_is_iter_of_self_fn(owner_sym, method)
         if is_iter_of_self == 0:
             return -1
-        let pre_count = self.borrow_kinds.len() as i32
         let path_start = self.borrow_path_mark()
-        self.check_borrow_create_direct(recv_root, BorrowKind.SHARED, 0, path_start, 0, arg_node)
-        if self.borrow_kinds.len() > pre_count:
-            self.borrow_refs[pre_count] = -1
-            return pre_count
+        let row = self.check_borrow_create_direct(recv_root, BorrowKind.SHARED, 0, path_start, 0, arg_node)
+        if row >= 0:
+            self.borrow_refs[row] = -1
+            return row as i32
         -1
 
     // mut.md Rev 8 §11.4 / §15.17 — returns 1 when the for-loop iterable
