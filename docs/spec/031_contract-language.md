@@ -140,6 +140,7 @@ production      = "from" c_name [ "(" "out" param_ref ")" ] [ "," ( field_check 
                 | "preinit" c_name [ "(" "self" ")" ]
 field_check     = ( "nullable" | "nonnull" ) "field" field_path
 destruction     = ( "drop" | "destroys" | "abandon" ) c_name [ "(" param_ref ")" ]
+                | "retain" c_name
 status          = "ok" status_value { "," status_value }
                 | "null" "status" status_value
                 | "message" c_name
@@ -192,7 +193,7 @@ ref             = name | INTEGER
 field_path      = name { "." name }
 literal         = [ "-" ] INTEGER | "null" | "true" | "false"
 
-rule            = name ":" ( "from" | "init" | "drop" | "destroys" ) pattern [ "(" ( "out" param_ref | "self" ) ")" ]
+rule            = name ":" ( "from" | "init" | "drop" | "destroys" | "retain" ) pattern [ "(" ( "out" param_ref | "self" ) ")" ]
                 | name ":" "fn" pattern "lend"
 pattern         = a name with "*" wildcards: "*_unref", "g_*_new"
 ```

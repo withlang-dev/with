@@ -4926,7 +4926,7 @@ impl Parser:
 
     mut fn parse_convention_rule() -> i32:
         let start = self.current_start()
-        let name = self.expect_ident()
+        let name = self.expect_ident_or_keyword()
         if name == 0: return 0
         if self.expect(TokenKind.TK_COLON) == 0: return 0
         if self.peek() != TokenKind.TK_IDENT and self.peek() != TokenKind.TK_KW_FN:
@@ -4959,8 +4959,9 @@ impl Parser:
         else if word == "init": kind = FACADE_CLAUSE_INIT
         else if word == "drop": kind = FACADE_CLAUSE_DROP
         else if word == "destroys": kind = FACADE_CLAUSE_DESTROYS
+        else if word == "retain": kind = FACADE_CLAUSE_RETAIN
         else:
-            self.emit_error("a rule is '<name>: from|init|drop|destroys <pattern>' or '<name>: fn <pattern> lend' (§16.2b.12)")
+            self.emit_error("a rule is '<name>: from|init|drop|destroys|retain <pattern>' or '<name>: fn <pattern> lend' (§16.2b.12)")
             return 0
         self.advance()
         let pat = self.parse_convention_pattern()
@@ -4987,9 +4988,9 @@ impl Parser:
                 self.advance()
                 if self.expect(TokenKind.TK_R_PAREN) == 0: return 0
             ops.push(0)
-        // D209: a drop or destroys clause carries the parameter that
+        // D209/D258: a drop, destroys, or retain clause carries the parameter that
         // receives the resource; a rule states none, so the first.
-        else if kind == FACADE_CLAUSE_DROP or kind == FACADE_CLAUSE_DESTROYS: ops.push(0)
+        else if kind == FACADE_CLAUSE_DROP or kind == FACADE_CLAUSE_DESTROYS or kind == FACADE_CLAUSE_RETAIN: ops.push(0)
         let extra_start = self.pool.extra_len()
         for op in ops: self.pool.add_extra(op)
         let template = self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, tstart, self.prev_end(), kind, extra_start, ops.len() as i32)
@@ -5543,6 +5544,12 @@ impl Parser:
             let at = self.parse_facade_destroyer_position("drop")
             if at < 0: return 0
             ops.push(at)
+        else if word == "retain" and in_resource:
+            kind = FACADE_CLAUSE_RETAIN
+            let f = self.expect_ident()
+            if f == 0: return 0
+            ops.push(f)
+            ops.push(0)
         else if word == "destroys":
             kind = FACADE_CLAUSE_DESTROYS
             if in_resource:

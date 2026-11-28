@@ -1,0 +1,28 @@
+//! expect-contract: violations=0 ok
+//! expect-contract: retainer: CFRetain -> CFString.retain / Clone
+//! expect-contract: profile:std.conventions.corefoundation.v1:release@
+//! expect-contract: profile:std.conventions.corefoundation.v1:retain@
+//! expect-contract-not: ambiguous profile match
+
+// #357 (D51 §16.2b.12, D258): contract audit of `std.conventions.corefoundation.v1`
+// proves provenance for release (CFRelease), retain (CFRetain), create
+// (CFStringCreateWithCString), and get (CFGetRetainCount, CFStringGetLength).
+
+use c_import("
+typedef const void *CFTypeRef;
+typedef long CFIndex;
+typedef const struct __CFString *CFStringRef;
+CFTypeRef CFRetain(CFTypeRef cf);
+void CFRelease(CFTypeRef cf);
+CFIndex CFGetRetainCount(CFTypeRef cf);
+CFStringRef CFStringCreateWithCString(const char *s);
+CFIndex CFStringGetLength(CFStringRef s);
+")
+
+c contract cf_audit:
+    use convention std.conventions.corefoundation.v1
+    resource CFObject wraps CFTypeRef
+    resource CFString wraps CFStringRef extends CFObject
+
+fn main:
+    print("ok")

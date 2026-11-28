@@ -1,0 +1,19 @@
+//! expect-check-fail: raw c_import function call requires unsafe context
+
+// #357 (D51 §16.2b.12, D258): Name-only CoreFoundation retain/release/create
+// functions without adopting `use convention std.conventions.corefoundation.v1`
+// produce NO owning wrapper and remain raw (`unsafe` required).
+
+use c_import("
+typedef const void *CFTypeRef;
+typedef const struct __CFString *CFStringRef;
+CFStringRef CFStringCreateWithCString(const char *s);
+CFTypeRef CFRetain(CFTypeRef cf);
+void CFRelease(CFTypeRef cf);
+")
+
+fn main:
+    let s = CFStringCreateWithCString("hello")
+    let r = CFRetain(s)
+    CFRelease(r)
+    CFRelease(s)
