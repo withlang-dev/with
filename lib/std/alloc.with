@@ -3,6 +3,7 @@
 use std.traits
 use std.collections
 use std.mem
+use rt.rt_core
 
 fn alloc_default_block_size(size: i32) -> i32:
     if size > 0: size else: 4096
@@ -14,27 +15,15 @@ fn alloc_align16(size: i32) -> i32:
 fn alloc_max_i32(a: i32, b: i32) -> i32:
     if a > b: a else: b
 
-fn alloc_mark_unit() -> i64:
-    1000000000
-
+// Region arena backed by a single heap state pointer so shared borrows
+// (`&Arena`, `&FrameArena`, `Rc[Arena]`, `Rc[FrameArena]`) can allocate
+// directly (§8.3, #570), matching TempArena.
 pub type Arena {
-    block_size: i32,
-    blocks: List[i64],
-    block_sizes: List[i32],
-    current: *i8,
-    offset: i32,
-    capacity: i32,
-    high_water_bytes: i64,
+    state: *mut u8,
 }
 
 pub type FrameArena {
-    block_size: i32,
-    blocks: List[i64],
-    block_sizes: List[i32],
-    current: *i8,
-    offset: i32,
-    capacity: i32,
-    high_water_bytes: i64,
+    state: *mut u8,
 }
 
 // A scope's scratch allocator (§8.3.2.5). Its allocations hang off one heap
@@ -71,181 +60,51 @@ pub type ArenaList[T] ephemeral {
 }
 
 pub fn arena_new(block_size: i32) -> Arena:
-    Arena {
-        block_size: alloc_default_block_size(block_size),
-        blocks: [],
-        block_sizes: [],
-        current: 0 as *i8,
-        offset: 0,
-        capacity: 0,
-        high_water_bytes: 0,
-    }
+    Arena { state: with_arena_new(alloc_default_block_size(block_size)) }
 
 pub fn frame_arena_new(block_size: i32) -> FrameArena:
-    FrameArena {
-        block_size: alloc_default_block_size(block_size),
-        blocks: [],
-        block_sizes: [],
-        current: 0 as *i8,
-        offset: 0,
-        capacity: 0,
-        high_water_bytes: 0,
-    }
+    FrameArena { state: with_arena_new(alloc_default_block_size(block_size)) }
 
 impl Arena:
-    mut fn add_block(min_size: i32):
-        let base = alloc_max_i32(self.block_size, alloc_align16(min_size))
-        let grown = if self.capacity > 0: self.capacity * 2 else: base
-        let size = alloc_max_i32(base, grown)
-        let ptr = alloc(size)
-        self.blocks.push(ptr as i64)
-        self.block_sizes.push(size)
-        self.current = ptr
-        self.offset = 0
-        self.capacity = size
+    pub fn alloc(size: i32) -> *i8:
+        with_arena_alloc_aligned(self.state, size as i64, 16) as *i8
 
-impl FrameArena:
-    mut fn add_block(min_size: i32):
-        let base = alloc_max_i32(self.block_size, alloc_align16(min_size))
-        let grown = if self.capacity > 0: self.capacity * 2 else: base
-        let size = alloc_max_i32(base, grown)
-        let ptr = alloc(size)
-        self.blocks.push(ptr as i64)
-        self.block_sizes.push(size)
-        self.current = ptr
-        self.offset = 0
-        self.capacity = size
+    pub fn alloc_zeroed(count: i32, size: i32) -> *i8:
+        with_arena_alloc_zeroed(self.state, count, size) as *i8
 
-impl Arena:
-    pub mut fn alloc(size: i32) -> *i8:
-        let n = alloc_align16(size)
-        if self.current as i64 == 0 or self.offset + n > self.capacity:
-            self.add_block(n)
-        let out = (self.current as i64 + self.offset as i64) as *i8
-        self.offset = self.offset + n
-        var used = self.offset as i64
-        let block_count = self.blocks.len()
-        if block_count > 1:
-            for i in 0..block_count - 1:
-                used = used + self.block_sizes[i] as i64
-        if used > self.high_water_bytes:
-            self.high_water_bytes = used
-        out
-
-impl FrameArena:
-    pub mut fn alloc(size: i32) -> *i8:
-        let n = alloc_align16(size)
-        if self.current as i64 == 0 or self.offset + n > self.capacity:
-            self.add_block(n)
-        let out = (self.current as i64 + self.offset as i64) as *i8
-        self.offset = self.offset + n
-        var used = self.offset as i64
-        let block_count = self.blocks.len()
-        if block_count > 1:
-            for i in 0..block_count - 1:
-                used = used + self.block_sizes[i] as i64
-        if used > self.high_water_bytes:
-            self.high_water_bytes = used
-        out
-
-impl Arena:
-    pub mut fn alloc_zeroed(count: i32, size: i32) -> *i8:
-        let total = if count > 0 and size > 0: count * size else: 1
-        let ptr = self.alloc(total)
-        unsafe { mem_set(ptr, 0, total) }
-        ptr
-
-impl FrameArena:
-    pub mut fn alloc_zeroed(count: i32, size: i32) -> *i8:
-        let total = if count > 0 and size > 0: count * size else: 1
-        let ptr = self.alloc(total)
-        unsafe { mem_set(ptr, 0, total) }
-        ptr
-
-impl Arena:
     pub fn mark() -> i64:
-        let block_index = self.blocks.len() as i64 - 1
-        if block_index < 0:
-            return 0
-        block_index * alloc_mark_unit() + self.offset as i64
+        with_arena_mark(self.state)
 
     pub mut fn reset_to(mark: i64) -> Unit:
-        let block_index = mark / alloc_mark_unit()
-        let mark_offset = (mark - block_index * alloc_mark_unit()) as i32
-        let n = self.blocks.len()
-        let new_blocks: List[i64] = []
-        let new_sizes: List[i32] = []
-        for i in 0..n:
-            let raw = self.blocks[i]
-            let size = self.block_sizes[i]
-            if i as i64 <= block_index:
-                new_blocks.push(raw)
-                new_sizes.push(size)
-            else if raw != 0:
-                unsafe { free_mem(raw as *i8) }
-        self.blocks = new_blocks
-        self.block_sizes = new_sizes
-        if self.blocks.len() > 0:
-            let last = self.blocks.len() - 1
-            self.current = self.blocks[last] as *i8
-            self.capacity = self.block_sizes[last]
-            self.offset = if mark_offset >= 0 and mark_offset <= self.capacity: mark_offset else: 0
-        else:
-            self.current = 0 as *i8
-            self.offset = 0
-            self.capacity = 0
+        with_arena_reset_to(self.state, mark)
 
     pub mut fn reset():
-        if self.blocks.len() == 0:
-            return
-        let mark = 0
-        self.reset_to(mark)
+        with_arena_reset_to(self.state, 0)
 
 impl FrameArena:
+    pub fn alloc(size: i32) -> *i8:
+        with_arena_alloc_aligned(self.state, size as i64, 16) as *i8
+
+    pub fn alloc_zeroed(count: i32, size: i32) -> *i8:
+        with_arena_alloc_zeroed(self.state, count, size) as *i8
+
     pub mut fn reset() -> Unit:
-        if self.blocks.len() == 0:
-            return
-        let first: i64 = self.blocks[0]
-        let first_size: i32 = self.block_sizes[0]
-        for i in 1..self.blocks.len():
-            let raw = self.blocks[i]
-            if raw != 0:
-                unsafe { free_mem(raw as *i8) }
-        let new_blocks: List[i64] = []
-        let new_sizes: List[i32] = []
-        new_blocks.push(first)
-        new_sizes.push(first_size)
-        self.blocks = new_blocks
-        self.block_sizes = new_sizes
-        self.current = first as *i8
-        self.capacity = first_size
-        self.offset = 0
+        with_arena_reset_frame(self.state)
+
+    pub fn high_water() -> i64:
+        with_arena_high_water(self.state)
 
 impl Drop for Arena:
     move fn drop():
-        for raw in self.blocks:
-            if raw != 0:
-                unsafe { free_mem(raw as *i8) }
-        self.blocks = []
-        self.block_sizes = []
-        self.current = 0 as *i8
-        self.offset = 0
-        self.capacity = 0
+        if self.state as i64 != 0:
+            with_arena_free(self.state)
+            self.state = 0 as *mut u8
 
 impl Drop for FrameArena:
     move fn drop():
-        for raw in self.blocks:
-            if raw != 0:
-                unsafe { free_mem(raw as *i8) }
-        self.blocks = []
-        self.block_sizes = []
-        self.current = 0 as *i8
-        self.offset = 0
-        self.capacity = 0
-
-impl FrameArena:
-    pub fn high_water() -> i64:
-        self.high_water_bytes
+        if self.state as i64 != 0:
+            with_arena_free(self.state)
+            self.state = 0 as *mut u8
 
 impl Arena:
     pub move fn scope() -> ArenaScope:

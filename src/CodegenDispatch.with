@@ -17,6 +17,7 @@ use TypeLayout
 use std.string.StringBuilder
 use rt.rt_core
 use std.collections.Minted
+use TargetSpec
 
 
 // ── gen_function_dispatch: MIR-first, AST fallback for unsupported patterns ──
@@ -10137,6 +10138,43 @@ impl Codegen:
             wl_build_call(self.builder, wc_ft, wc_fn, list_data_i64(wc_args), 3)
             result = wl_build_load(self.builder, wc_vty, wc_al)
 
+        else if intrinsic == MirIntrinsic.LIST_NEW_IN:
+            let ni_arg_start = body.call_arg_starts[args_id]
+            let ni_arg_op = body.call_arg_operands[ni_arg_start]
+            let ni_arg_tid = self.mir_operand_sema_type(body, ni_arg_op)
+            let ni_kind = self.sema.list_new_in_allocator_kind(ni_arg_tid)
+            let ni_arg_val = self.mir_intrinsic_arg(body, args_id, 0)
+            var ni_alloc_ptr = ni_arg_val
+            if ni_kind == 0 or ni_kind == 4:
+                ni_alloc_ptr = wl_build_load(self.builder, ptr_ty, ni_arg_val)
+            else if wl_get_type_kind(wl_type_of(ni_arg_val)) == wl_struct_type_kind():
+                ni_alloc_ptr = wl_build_extract_value(self.builder, ni_arg_val, 0)
+            var ni_elem_ty = i64_ty
+            let ni_dst_ty = self.mir_intrinsic_dest_sema_type(body, dest_place)
+            if ni_dst_ty > 0:
+                let ni_res = self.mir_resolve_alias_at(ni_dst_ty)
+                if self.mir_type_kind_at(ni_res) == TypeKind.TY_GENERIC_INST:
+                    let ni_ac = self.mir_type_d2_at(ni_res)
+                    if ni_ac > 0:
+                        let ni_te = self.mir_type_d1_at(ni_res)
+                        let ni_et = self.mir_type_extra_at(ni_te)
+                        if ni_et > 0:
+                            let ni_ll = self.mir_list_storage_elem_type(ni_et)
+                            if ni_ll != 0:
+                                ni_elem_ty = ni_ll
+            let ni_esz = self.abi_size_of(ni_elem_ty)
+            let ni_vty = self.get_or_create_list_type(0, ni_elem_ty)
+            let ni_al = self.create_entry_alloca(ni_vty)
+            wl_build_store(self.builder, self.build_default_value(ni_vty), ni_al)
+            let ni_params = [ptr_ty, i64_ty, ptr_ty, i64_ty]
+            let ni_ft = wl_function_type(void_ty, list_data_i64(ni_params), 4, 0)
+            var ni_fn = wl_get_named_function(self.llmod, "with_vec_new_in_arena")
+            if ni_fn == 0:
+                ni_fn = wl_add_function(self.llmod, "with_vec_new_in_arena", ni_ft)
+            let ni_args = [ni_al, wl_const_int(i64_ty, ni_esz, 0), ni_alloc_ptr, wl_const_int(i64_ty, ni_kind as i64, 0)]
+            wl_build_call(self.builder, ni_ft, ni_fn, list_data_i64(ni_args), 4)
+            result = wl_build_load(self.builder, ni_vty, ni_al)
+
         else if intrinsic == MirIntrinsic.LIST_PUSH:
             let recv_ptr = self.mir_intrinsic_recv_ptr(body, args_id)
             let elem_raw = self.mir_intrinsic_arg(body, args_id, 1)
@@ -12230,44 +12268,6 @@ impl Codegen:
                 mf_func = 0
             if mf_func == 0: mf_func = wl_add_function(self.llmod, mf_fn_name, mf_fnt)
             result = wl_build_call(self.builder, mf_fnt, mf_func, list_data_i64(mf_args), mf_arity)
-
-        else if intrinsic == MirIntrinsic.MIN or intrinsic == MirIntrinsic.MAX:
-            let mm_a = self.mir_intrinsic_arg(body, args_id, 0)
-            // The argument is the receiver's type (Sema demanded it; a narrower
-            // integer widened into it): coerce, or icmp meets i64 beside i32.
-            let mm_a_ty = wl_type_of(mm_a)
-            let mm_b = self.coerce_value_to_type(self.mir_intrinsic_arg(body, args_id, 1), mm_a_ty)
-            let mm_ty = wl_type_of(mm_a)
-            let mm_tk = wl_get_type_kind(mm_ty)
-            let mm_is_float = mm_tk == wl_float_type_kind() or mm_tk == wl_double_type_kind()
-            if mm_is_float:
-                let mm_fn_prefix = if intrinsic == MirIntrinsic.MIN: "llvm.minnum." else: "llvm.maxnum."
-                let mm_suffix = if mm_tk == wl_float_type_kind(): "f32" else: "f64"
-                let mm_fn_name = mm_fn_prefix ++ mm_suffix
-                let mm_sym = self.intern.intern(mm_fn_name)
-                let mm_fv = self.fn_values.get(mm_sym)
-                let mm_ft = self.fn_fn_types.get(mm_sym)
-                if mm_fv.is_some() and mm_ft.is_some():
-                    let mm_args: List[i64] = []
-                    mm_args.push(mm_a)
-                    mm_args.push(mm_b)
-                    result = wl_build_call(self.builder, mm_ft.unwrap() as i64, mm_fv.unwrap() as i64, list_data_i64(mm_args), 2)
-                else:
-                    let mm_pts: List[i64] = []
-                    mm_pts.push(mm_ty)
-                    mm_pts.push(mm_ty)
-                    let mm_fnt = wl_function_type(mm_ty, list_data_i64(mm_pts), 2, 0)
-                    let mm_func = wl_add_function(self.llmod, mm_fn_name, mm_fnt)
-                    self.fn_values.insert(mm_sym, mm_func)
-                    self.fn_fn_types.insert(mm_sym, mm_fnt)
-                    let mm_args: List[i64] = []
-                    mm_args.push(mm_a)
-                    mm_args.push(mm_b)
-                    result = wl_build_call(self.builder, mm_fnt, mm_func, list_data_i64(mm_args), 2)
-            else:
-                // Integer `min` and `max` are library methods (std.traits
-                // MinMax, #3483); only a float reaches this intrinsic.
-                return false
 
         else if intrinsic == MirIntrinsic.ABS:
             let abs_val = self.mir_intrinsic_arg(body, args_id, 0)
@@ -14934,6 +14934,102 @@ impl Codegen:
             wl_dump_value(function)
             with_eprint("===== END POST MIR CLEANUP =====\n")
 
+    mut fn prepare_ffi_stack_impl_fn(outer_fn: i64, fn_type: i64, name_str: &str) -> i64:
+        let impl_fn = wl_add_function(self.llmod, name_str ++ "__with_ffi_stack_impl", fn_type)
+        wl_set_linkage(impl_fn, wl_internal_linkage())
+        wl_add_fn_attr(self.context, impl_fn, "noinline")
+        let n_params = wl_count_params(outer_fn)
+        if n_params > 0:
+            let sret_ty = wl_get_param_sret_type(outer_fn, 0)
+            if sret_ty != 0:
+                wl_add_sret_attr(self.context, impl_fn, 0, sret_ty)
+            for pi in 0..n_params:
+                let byval_ty = wl_get_byval_type(outer_fn, pi, false)
+                if byval_ty != 0:
+                    wl_add_param_byval_attr(self.context, impl_fn, pi, byval_ty)
+        impl_fn
+
+    mut fn emit_ffi_stack_wrapper(outer_fn: i64, impl_fn: i64, fn_type: i64, name_str: &str):
+        // §14.19 (#583): outer_fn packs all LLVM parameters (including sret)
+        // into a stack-allocated frame, invokes with_fiber_run_on_ffi_stack
+        // with an internal trampoline that calls impl_fn on the worker's 2 MiB
+        // FFI stack, then unpacks and returns any direct return value.
+        self.debug_clear_location()
+        let void_ty = wl_void_type(self.context)
+        let ptr_ty = wl_ptr_type(self.context)
+        let ret_ty = wl_get_return_type(fn_type)
+        let ret_is_void = wl_get_type_kind(ret_ty) == wl_void_type_kind()
+        let n_params = wl_count_params(outer_fn)
+        let param_tys = []
+        let frame_fields = []
+        for pi in 0..n_params:
+            let pty = wl_type_of(wl_get_param(outer_fn, pi as isize))
+            param_tys.push(pty)
+            frame_fields.push(pty)
+        var n_frame_fields = n_params
+        if not ret_is_void:
+            frame_fields.push(ret_ty)
+            n_frame_fields = n_frame_fields + 1
+        if n_frame_fields == 0:
+            frame_fields.push(wl_i8_type(self.context))
+            n_frame_fields = 1
+        let frame_ty = wl_struct_type(self.context, list_data_i64(frame_fields), n_frame_fields, 0)
+
+        // Trampoline: void(ptr frame, ptr unused_result_buf)
+        let tramp_params = [ptr_ty, ptr_ty]
+        let tramp_ft = wl_function_type(void_ty, list_data_i64(tramp_params), 2, 0)
+        let tramp_fn = wl_add_function(self.llmod, name_str ++ "__with_ffi_stack_tramp", tramp_ft)
+        wl_set_linkage(tramp_fn, wl_internal_linkage())
+        wl_add_fn_attr(self.context, tramp_fn, "noinline")
+        let tramp_entry = wl_append_bb(self.context, tramp_fn, "entry")
+        wl_position_at_end(self.builder, tramp_entry)
+        let frame_arg = wl_get_param(tramp_fn, 0)
+        let call_args = []
+        for pi in 0..n_params:
+            let fptr = wl_build_struct_gep(self.builder, frame_ty, frame_arg, pi)
+            let pval = wl_build_load(self.builder, param_tys[pi], fptr)
+            call_args.push(pval)
+        let call_val = wl_build_call(self.builder, fn_type, impl_fn, list_data_i64(call_args), n_params)
+        if n_params > 0:
+            let sret_ty = wl_get_param_sret_type(outer_fn, 0)
+            if sret_ty != 0:
+                wl_add_call_sret_attr(self.context, call_val, 0, sret_ty)
+            for pi in 0..n_params:
+                let byval_ty = wl_get_byval_type(outer_fn, pi, false)
+                if byval_ty != 0:
+                    wl_add_call_param_byval_attr(self.context, call_val, pi, byval_ty)
+        if not ret_is_void:
+            let ret_ptr = wl_build_struct_gep(self.builder, frame_ty, frame_arg, n_params)
+            wl_build_store(self.builder, call_val, ret_ptr)
+        wl_build_ret_void(self.builder)
+
+        // Runtime entry: void with_fiber_run_on_ffi_stack(ptr entry, ptr arg)
+        let run_params = [ptr_ty, ptr_ty]
+        let run_ft = wl_function_type(void_ty, list_data_i64(run_params), 2, 0)
+        var run_fn = wl_get_named_function(self.llmod, "with_fiber_run_on_ffi_stack")
+        if run_fn == 0:
+            run_fn = wl_add_function(self.llmod, "with_fiber_run_on_ffi_stack", run_ft)
+
+        // Wrapper body in outer_fn
+        let outer_entry = wl_append_bb(self.context, outer_fn, "entry")
+        wl_position_at_end(self.builder, outer_entry)
+        let frame_alloca = wl_build_alloca(self.builder, frame_ty)
+        for pi in 0..n_params:
+            let fptr = wl_build_struct_gep(self.builder, frame_ty, frame_alloca, pi)
+            wl_build_store(self.builder, wl_get_param(outer_fn, pi as isize), fptr)
+        let run_args = [tramp_fn, frame_alloca]
+        wl_build_call(self.builder, run_ft, run_fn, list_data_i64(run_args), 2)
+        if not ret_is_void:
+            let ret_ptr = wl_build_struct_gep(self.builder, frame_ty, frame_alloca, n_params)
+            let ret_val = wl_build_load(self.builder, ret_ty, ret_ptr)
+            wl_build_ret(self.builder, ret_val)
+        else:
+            wl_build_ret_void(self.builder)
+
+        if wl_verify_function(tramp_fn) != 0 or wl_verify_function(outer_fn) != 0:
+            with_eprint("error: LLVM function verification failed for @[ffi_stack] wrapper " ++ name_str ++ "\n")
+            self.had_error = 1
+
     mut fn gen_function_mir(fn_node: i32, body: &MirBody):
         let name_sym = body.fn_sym
         let resolved_name = self.intern.resolve(name_sym)
@@ -14946,12 +15042,20 @@ impl Codegen:
         if not fv.is_some():
             with_eprint("error: no fn_value for MIR function: " ++ name_str)
             return
-        let function = fv.unwrap() as i64
+        var function = fv.unwrap() as i64
         let ft = self.fn_fn_types.get(name_sym)
         if not ft.is_some():
             with_eprint("error: no fn_type for MIR function: " ++ name_str)
             return
         let fn_type = ft.unwrap() as i64
+        let is_ffi_stack = fn_node > 0 and self.pool.is_ffi_stack_fn_node(fn_node as NodeId)
+        if is_ffi_stack and target_spec_is_wasm():
+            with_eprint("error: @[ffi_stack] is not supported on WebAssembly targets (function " ++ name_str ++ ")\n")
+            self.had_error = 1
+            return
+        let outer_fn = function
+        if is_ffi_stack:
+            function = self.prepare_ffi_stack_impl_fn(outer_fn, fn_type, name_str)
         if self.debug_mir_codegen_enabled():
             with_eprint(f"[mir-cg] fn={name_str} blocks={body.block_count()}")
 
@@ -15309,6 +15413,8 @@ impl Codegen:
 
         self.debug_declare_mir_locals(body, function, 1, param_count)
         self.run_mir_cleanup_passes(function, name_str)
+        if is_ffi_stack:
+            self.emit_ffi_stack_wrapper(outer_fn, function, fn_type, name_str)
 
         self.expected_type = saved_expected
         self.expected_type_node = saved_expected_node
@@ -15335,12 +15441,21 @@ impl Codegen:
         if not fv.is_some():
             with_eprint("error: no fn_value for MIR mono function: " ++ name_str)
             return
-        let function = fv.unwrap() as i64
+        var function = fv.unwrap() as i64
         let ft = self.fn_fn_types.get(mono_sym)
         if not ft.is_some():
             with_eprint("error: no fn_type for MIR mono function: " ++ name_str)
             return
         let fn_type = ft.unwrap() as i64
+        let ffi_check_node = if fn_node > 0: fn_node else: self.debug_decl_node_for(body.fn_sym)
+        let is_ffi_stack = ffi_check_node > 0 and self.pool.is_ffi_stack_fn_node(ffi_check_node as NodeId)
+        if is_ffi_stack and target_spec_is_wasm():
+            with_eprint("error: @[ffi_stack] is not supported on WebAssembly targets (function " ++ name_str ++ ")\n")
+            self.had_error = 1
+            return
+        let outer_fn = function
+        if is_ffi_stack:
+            function = self.prepare_ffi_stack_impl_fn(outer_fn, fn_type, name_str)
 
         // Save all codegen state (will be restored at end)
         let saved_fn = self.current_function
@@ -15726,6 +15841,8 @@ impl Codegen:
 
         self.debug_declare_mir_locals(body, function, 1, param_count)
         self.run_mir_cleanup_passes(function, name_str)
+        if is_ffi_stack:
+            self.emit_ffi_stack_wrapper(outer_fn, function, fn_type, name_str)
 
         // Restore all codegen state
         self.debug_restore_state(saved_debug)

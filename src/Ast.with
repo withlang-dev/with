@@ -756,6 +756,7 @@ type AstPoolState {
     no_await_guard_type_nodes: List[i32],
     no_alloc_fn_nodes: List[i32],
     iter_of_self_fn_nodes: List[i32],
+    ffi_stack_fn_nodes: List[i32],
     sealed_trait_nodes: List[i32],
     extend_impl_nodes: List[i32],
     comptime_decl_nodes: List[i32],
@@ -811,6 +812,7 @@ type AstPoolState {
     no_await_guard_type_set: HashMap[i32, i32, Minted],
     no_alloc_fn_set: HashMap[i32, i32, Minted],
     iter_of_self_fn_set: HashMap[i32, i32, Minted],
+    ffi_stack_fn_set: HashMap[i32, i32, Minted],
     sealed_trait_set: HashMap[i32, i32, Minted],
     extend_impl_set: HashMap[i32, i32, Minted],
     comptime_decl_set: HashMap[i32, i32, Minted],
@@ -960,6 +962,7 @@ fn AstPool.new -> AstPool:
             no_await_guard_type_nodes: [],
             no_alloc_fn_nodes: [],
             iter_of_self_fn_nodes: [],
+            ffi_stack_fn_nodes: [],
             sealed_trait_nodes: [],
             extend_impl_nodes: [],
             comptime_decl_nodes: [],
@@ -998,6 +1001,7 @@ fn AstPool.new -> AstPool:
             no_await_guard_type_set: [:],
             no_alloc_fn_set: [:],
             iter_of_self_fn_set: [:],
+            ffi_stack_fn_set: [:],
             sealed_trait_set: [:],
             extend_impl_set: [:],
             comptime_decl_set: [:],
@@ -2374,6 +2378,14 @@ impl AstPool:
 
     fn is_iter_of_self_fn_node(node: NodeId) -> bool:
         if self.state.iter_of_self_fn_set.contains(node as i32): return true
+        false
+
+    mut fn mark_ffi_stack_fn(node: NodeId):
+        self.state.ffi_stack_fn_nodes.push(node as i32)
+        self.state.ffi_stack_fn_set.insert(node as i32, 1)
+
+    fn is_ffi_stack_fn_node(node: NodeId) -> bool:
+        if self.state.ffi_stack_fn_set.contains(node as i32): return true
         false
 
     mut fn mark_sealed_trait(node: NodeId):

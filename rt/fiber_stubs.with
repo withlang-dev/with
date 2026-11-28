@@ -92,6 +92,13 @@ pub fn with_runtime_has_fibers() -> i32:
 pub fn with_fiber_in_fiber() -> i32:
     0
 
+// §14.19 (#583): with no fiber runtime linked, execution is already on the OS
+// thread stack, so run the trampoline directly.
+pub fn with_fiber_run_on_ffi_stack(entry: *const u8, arg: *mut u8):
+    unsafe:
+        let f = entry as extern "C" fn(*mut u8, *mut u8) -> Unit
+        f(arg, 0 as *mut u8)
+
 pub fn with_fiber_steal_events() -> i64:
     0
 

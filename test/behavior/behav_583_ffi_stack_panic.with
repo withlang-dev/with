@@ -1,0 +1,19 @@
+//! expect-exit: 134
+//! expect-stderr: ffi_stack boom
+
+// §14.19 (#583): a panic inside @[ffi_stack] running on a fiber unwinds cleanly
+// through the fiber panic capture and propagates to the awaiting task.
+
+@[ffi_stack]
+fn explode_on_ffi_stack() -> i32:
+    var scratch: [32768]i32 = [0; 32768]
+    scratch[0] = 1
+    if scratch[0] == 1:
+        panic("ffi_stack boom")
+    0
+
+async fn child() -> i32:
+    explode_on_ffi_stack()
+
+async fn main:
+    let _ = child().await

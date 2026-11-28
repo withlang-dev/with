@@ -1,0 +1,69 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// §8.3 (#570): allocator-backed Lists release every allocation cleanly under
+// --debug-alloc: empty and populated, borrowed arenas (zero global allocs for
+// cells/buffers), owned Rc/Arc/bare arenas, copies, and Drop elements (str).
+
+use std.alloc
+use std.rc
+
+fn main:
+    // Borrowed Arena, FrameArena, TempArena
+    {
+        var frame = frame_arena_new(64)
+        var xs = List.new_in(&frame)
+        for i in 0..20:
+            xs.push(f"item-{i}")
+        assert(xs.len() == 20)
+        var dup = xs
+        dup.push("extra")
+        assert(dup.len() == 21)
+        assert(xs.len() == 20)
+    }
+
+    {
+        let scratch = scratch_arena()
+        var ts = List.new_in(&scratch)
+        for i in 0..12:
+            ts.push(i as i64)
+        assert(ts.len() == 12)
+    }
+
+    // Owned Rc[Arena]: both empty (never pushed) and populated + COW
+    {
+        let shared = Rc.new(arena_new(64))
+        let empty_list: List[i32] = List.new_in(Rc.clone(&shared))
+        assert(empty_list.len() == 0)
+        assert(shared.strong_count() == 2)
+
+        var full_list = List.new_in(Rc.clone(&shared))
+        for i in 0..16:
+            full_list.push(f"s{i}")
+        var forked = full_list
+        forked.push("fork")
+        assert(shared.strong_count() == 4)
+        assert(full_list.len() == 16)
+        assert(forked.len() == 17)
+    }
+
+    // Owned Arc[FrameArena] and bare owned Arena
+    {
+        let arc_a = Arc.new(frame_arena_new(64))
+        var xs = List.new_in(Arc.clone(&arc_a))
+        xs.push(100)
+        xs.push(200)
+        assert(xs.len() == 2)
+    }
+
+    {
+        var owned = List.new_in(arena_new(64))
+        owned.push("alpha")
+        owned.push("beta")
+        var dup = owned
+        dup.push("gamma")
+        assert(owned.len() == 2)
+        assert(dup.len() == 3)
+    }
+
+    print("ok")

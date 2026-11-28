@@ -3854,9 +3854,362 @@ fn list_buffer_align(es: i64) -> i64:
 fn list_buffer_alloc(bytes: i64, es: i64) -> *mut u8:
     rt_alloc_aligned_with_origin(bytes, list_buffer_align(es), DBG_ORIGIN_LIST)
 
+// ── Region arena allocator (§8.3, #570) ──────────────────────────
+// Heap-allocated ArenaState backs both `std.alloc.Arena` and
+// `std.alloc.FrameArena` (and allocator-backed `List.new_in(...)`).
+// Layout (56 bytes, 7 x i64):
+//   0:  block_size
+//   8:  blocks_ptr (*mut i64)
+//   16: sizes_ptr  (*mut i64)
+//   24: block_count
+//   32: block_cap
+//   40: offset
+//   48: high_water
+const ARENA_STATE_SIZE: i64 = 56
+const ARENA_MARK_UNIT: i64 = 1000000000
+
+fn arena_get_i64(state: *mut u8, off: i64) -> i64:
+    unsafe *((state as i64 + off) as *const i64)
+
+fn arena_set_i64(state: *mut u8, off: i64, val: i64):
+    unsafe *((state as i64 + off) as *mut i64) = val
+
+pub fn with_arena_new(block_size: i32) -> *mut u8:
+    let st = rt_alloc_with_origin(ARENA_STATE_SIZE, DBG_ORIGIN_WITH_ALLOC)
+    rt_memset(st, 0, ARENA_STATE_SIZE)
+    let bs: i64 = if block_size > 0: block_size as i64 else: 4096
+    arena_set_i64(st, 0, bs)
+    st
+
+fn arena_add_block(state: *mut u8, min_size: i64, align: i64):
+    let block_size = arena_get_i64(state, 0)
+    let count = arena_get_i64(state, 24)
+    let cap = arena_get_i64(state, 32)
+    var blocks_ptr = arena_get_i64(state, 8) as *mut i64
+    var sizes_ptr = arena_get_i64(state, 16) as *mut i64
+    let base = if block_size > min_size: block_size else: min_size
+    let prev_cap = if count > 0: unsafe *((sizes_ptr as i64 + (count - 1) * 8) as *const i64) else: 0
+    let grown = if prev_cap > 0: prev_cap * 2 else: base
+    let size = if base > grown: base else: grown
+    let eff_align = if align < 16: 16 as i64 else: align
+    let block = rt_alloc_aligned_with_origin(size, eff_align, DBG_ORIGIN_WITH_ALLOC)
+    if count >= cap:
+        let new_cap = if cap < 8: 8 as i64 else: cap * 2
+        let new_blocks = rt_alloc_with_origin(new_cap * 8, DBG_ORIGIN_WITH_ALLOC) as *mut i64
+        let new_sizes = rt_alloc_with_origin(new_cap * 8, DBG_ORIGIN_WITH_ALLOC) as *mut i64
+        if count > 0:
+            rt_memcpy(new_blocks as *mut u8, blocks_ptr as *const u8, count * 8)
+            rt_memcpy(new_sizes as *mut u8, sizes_ptr as *const u8, count * 8)
+            rt_free(blocks_ptr as *mut u8)
+            rt_free(sizes_ptr as *mut u8)
+        blocks_ptr = new_blocks
+        sizes_ptr = new_sizes
+        arena_set_i64(state, 8, blocks_ptr as i64)
+        arena_set_i64(state, 16, sizes_ptr as i64)
+        arena_set_i64(state, 32, new_cap)
+    unsafe *((blocks_ptr as i64 + count * 8) as *mut i64) = block as i64
+    unsafe *((sizes_ptr as i64 + count * 8) as *mut i64) = size
+    arena_set_i64(state, 24, count + 1)
+    arena_set_i64(state, 40, 0)
+
+fn arena_update_high_water(state: *mut u8):
+    let count = arena_get_i64(state, 24)
+    let sizes_ptr = arena_get_i64(state, 16)
+    var used = arena_get_i64(state, 40)
+    var i: i64 = 0
+    while i < count - 1:
+        used = used + unsafe *((sizes_ptr + i * 8) as *const i64)
+        i = i + 1
+    if used > arena_get_i64(state, 48):
+        arena_set_i64(state, 48, used)
+
+pub fn with_arena_alloc_aligned(state: *mut u8, size: i64, align: i64) -> *mut u8:
+    let eff_align = if align < 16: 16 as i64 else: align
+    let raw_n = if size > 0: size else: 1
+    let n = if eff_align <= 16: ((raw_n + 15) / 16) * 16 else: raw_n
+    let count = arena_get_i64(state, 24)
+    if count > 0:
+        let blocks_ptr = arena_get_i64(state, 8)
+        let sizes_ptr = arena_get_i64(state, 16)
+        let cur_ptr = unsafe *((blocks_ptr + (count - 1) * 8) as *const i64)
+        let cur_cap = unsafe *((sizes_ptr + (count - 1) * 8) as *const i64)
+        let off = arena_get_i64(state, 40)
+        let addr = cur_ptr + off
+        let rem = addr % eff_align
+        let pad = if rem == 0: 0 as i64 else: eff_align - rem
+        let aligned_off = off + pad
+        if aligned_off + n <= cur_cap:
+            arena_set_i64(state, 40, aligned_off + n)
+            arena_update_high_water(state)
+            return (cur_ptr + aligned_off) as *mut u8
+    arena_add_block(state, n, eff_align)
+    let new_count = arena_get_i64(state, 24)
+    let new_blocks = arena_get_i64(state, 8)
+    let cur_ptr = unsafe *((new_blocks + (new_count - 1) * 8) as *const i64)
+    arena_set_i64(state, 40, n)
+    arena_update_high_water(state)
+    cur_ptr as *mut u8
+
+pub fn with_arena_alloc_zeroed(state: *mut u8, count: i32, size: i32) -> *mut u8:
+    let total: i64 = if count > 0 and size > 0: (count as i64) * (size as i64) else: 1
+    let p = with_arena_alloc_aligned(state, total, 16)
+    rt_memset(p, 0, total)
+    p
+
+pub fn with_arena_mark(state: *mut u8) -> i64:
+    let count = arena_get_i64(state, 24)
+    if count <= 0:
+        return 0
+    (count - 1) * ARENA_MARK_UNIT + arena_get_i64(state, 40)
+
+pub fn with_arena_reset_to(state: *mut u8, mark: i64):
+    let count = arena_get_i64(state, 24)
+    if count <= 0:
+        return
+    let target_idx = mark / ARENA_MARK_UNIT
+    let target_off = mark - target_idx * ARENA_MARK_UNIT
+    let blocks_ptr = arena_get_i64(state, 8)
+    let sizes_ptr = arena_get_i64(state, 16)
+    var i = target_idx + 1
+    while i < count:
+        let raw = unsafe *((blocks_ptr + i * 8) as *const i64)
+        if raw != 0:
+            rt_free(raw as *mut u8)
+        i = i + 1
+    let kept = if target_idx + 1 < count: target_idx + 1 else: count
+    arena_set_i64(state, 24, kept)
+    if kept > 0:
+        let last_cap = unsafe *((sizes_ptr + (kept - 1) * 8) as *const i64)
+        let new_off = if target_off >= 0 and target_off <= last_cap: target_off else: 0
+        arena_set_i64(state, 40, new_off)
+    else:
+        arena_set_i64(state, 40, 0)
+
+pub fn with_arena_reset_frame(state: *mut u8):
+    with_arena_reset_to(state, 0)
+
+pub fn with_arena_high_water(state: *mut u8) -> i64:
+    arena_get_i64(state, 48)
+
+pub fn with_arena_free(state: *mut u8):
+    if state as i64 == 0:
+        return
+    let count = arena_get_i64(state, 24)
+    let blocks_ptr = arena_get_i64(state, 8)
+    let sizes_ptr = arena_get_i64(state, 16)
+    var i: i64 = 0
+    while i < count:
+        let raw = unsafe *((blocks_ptr + i * 8) as *const i64)
+        if raw != 0:
+            rt_free(raw as *mut u8)
+        i = i + 1
+    if blocks_ptr != 0:
+        rt_free(blocks_ptr as *mut u8)
+    if sizes_ptr != 0:
+        rt_free(sizes_ptr as *mut u8)
+    rt_free(state)
+
+fn temp_arena_alloc_aligned(head: *mut i64, size: i64, align: i64) -> *mut u8:
+    let n = if size > 0: size else: 1
+    let hdr = if align > 16: align else: 16 as i64
+    let block = rt_alloc_aligned_with_origin(n + hdr, hdr, DBG_ORIGIN_WITH_ALLOC)
+    unsafe *(block as *mut i64) = unsafe *head
+    unsafe *head = block as i64
+    (block as i64 + hdr) as *mut u8
+
+fn temp_arena_free(head: *mut i64):
+    if head as i64 == 0:
+        return
+    var block = unsafe *head
+    while block != 0:
+        let next = unsafe *(block as *mut i64)
+        rt_free(block as *mut u8)
+        block = next
+    unsafe *head = 0
+    rt_free(head as *mut u8)
+
+// ── Allocator-backed List cell (§8.3, #570) ──────────────────────
+// A normal List has `start >= 0`. An allocator-backed List stores
+// `start = -(cell_ptr as i64) < 0` in the same 32-byte header.
+// Cell layout (32 bytes, 4 x i64):
+//   0:  kind (0=borrowed Arena/FrameArena, 2=Rc[Arena/FrameArena],
+//       3=Arc[Arena/FrameArena], 4=borrowed TempArena, 6=Rc[TempArena],
+//       7=Arc[TempArena], 8=owned Arena/FrameArena box, 9=owned TempArena box)
+//   8:  ctx (*mut u8)
+//   16: holders (Atomic[i64] extra List copies sharing this buffer+cell)
+//   24: start_off (element prefix offset for O(1) take_front)
+const LIST_ALLOC_CELL_SIZE: i64 = 32
+
+enum ListAllocKind {
+    BorrowedArena
+    OwnedArena
+    RcArena
+    ArcArena
+    BorrowedTemp
+    OwnedTemp
+    RcTemp
+    ArcTemp
+    BoxArena
+    BoxTemp
+}
+
+fn list_alloc_cell_kind(cell: *mut u8) -> i64:
+    unsafe *(cell as *const i64)
+
+fn list_alloc_cell_ctx(cell: *mut u8) -> *mut u8:
+    unsafe *((cell as i64 + 8) as *const *mut u8)
+
+fn list_alloc_cell_holders(cell: *mut u8) -> *mut Atomic[i64]:
+    (cell as i64 + 16) as *mut Atomic[i64]
+
+fn list_alloc_cell_start_off(cell: *mut u8) -> i64:
+    unsafe *((cell as i64 + 24) as *const i64)
+
+fn list_alloc_cell_set_start_off(cell: *mut u8, off: i64):
+    unsafe *((cell as i64 + 24) as *mut i64) = off
+
+fn list_alloc_kind_is_borrowed(kind: i64) -> bool:
+    kind == ListAllocKind.BorrowedArena as i64 or kind == ListAllocKind.BorrowedTemp as i64
+
+fn list_alloc_raw_bytes(kind: i64, ctx: *mut u8, bytes: i64, align: i64) -> *mut u8:
+    if kind == ListAllocKind.BorrowedArena as i64:
+        return with_arena_alloc_aligned(ctx, bytes, align)
+    if kind == ListAllocKind.BoxArena as i64:
+        let st = unsafe *((ctx as i64 + 8) as *const *mut u8)
+        return with_arena_alloc_aligned(st, bytes, align)
+    if kind == ListAllocKind.RcArena as i64 or kind == ListAllocKind.ArcArena as i64:
+        let val_ptr = unsafe *((ctx as i64 + 8) as *const *mut u8)
+        let st = unsafe *(val_ptr as *const *mut u8)
+        return with_arena_alloc_aligned(st, bytes, align)
+    if kind == ListAllocKind.BorrowedTemp as i64:
+        return temp_arena_alloc_aligned(ctx as *mut i64, bytes, align)
+    if kind == ListAllocKind.BoxTemp as i64:
+        let head = unsafe *((ctx as i64 + 8) as *const *mut i64)
+        return temp_arena_alloc_aligned(head, bytes, align)
+    // RcTemp or ArcTemp
+    let val_ptr = unsafe *((ctx as i64 + 8) as *const *mut u8)
+    let head = unsafe *(val_ptr as *const *mut i64)
+    temp_arena_alloc_aligned(head, bytes, align)
+
+fn list_alloc_cell_create(kind: i64, ctx: *mut u8) -> *mut u8:
+    let cell = if list_alloc_kind_is_borrowed(kind):
+        list_alloc_raw_bytes(kind, ctx, LIST_ALLOC_CELL_SIZE, 16)
+    else:
+        rt_alloc_aligned_with_origin(LIST_ALLOC_CELL_SIZE, 16, DBG_ORIGIN_LIST)
+    unsafe *(cell as *mut i64) = kind
+    unsafe *((cell as i64 + 8) as *mut *mut u8) = ctx
+    unsafe *((cell as i64 + 16) as *mut i64) = 0
+    unsafe *((cell as i64 + 24) as *mut i64) = 0
+    cell
+
+fn list_alloc_retain_ctx(kind: i64, ctx: *mut u8):
+    if kind == ListAllocKind.RcArena as i64 or kind == ListAllocKind.RcTemp as i64 or kind == ListAllocKind.BoxArena as i64 or kind == ListAllocKind.BoxTemp as i64:
+        let cur = unsafe *(ctx as *const i64)
+        unsafe *(ctx as *mut i64) = cur + 1
+    else if kind == ListAllocKind.ArcArena as i64 or kind == ListAllocKind.ArcTemp as i64:
+        unsafe { (*(ctx as *mut Atomic[i64])).fetch_add(1, .AcqRel) }
+
+fn list_alloc_cell_release(cell: *mut u8):
+    let kind = list_alloc_cell_kind(cell)
+    let ctx = list_alloc_cell_ctx(cell)
+    if list_alloc_kind_is_borrowed(kind):
+        return
+    if kind == ListAllocKind.BoxArena as i64:
+        let next = unsafe *(ctx as *const i64) - 1
+        unsafe *(ctx as *mut i64) = next
+        if next == 0:
+            let st = unsafe *((ctx as i64 + 8) as *const *mut u8)
+            with_arena_free(st)
+            rt_free(ctx)
+    else if kind == ListAllocKind.BoxTemp as i64:
+        let next = unsafe *(ctx as *const i64) - 1
+        unsafe *(ctx as *mut i64) = next
+        if next == 0:
+            let head = unsafe *((ctx as i64 + 8) as *const *mut i64)
+            temp_arena_free(head)
+            rt_free(ctx)
+    else if kind == ListAllocKind.RcArena as i64:
+        let next = unsafe *(ctx as *const i64) - 1
+        unsafe *(ctx as *mut i64) = next
+        if next == 0:
+            let val_ptr = unsafe *((ctx as i64 + 8) as *const *mut u8)
+            let st = unsafe *(val_ptr as *const *mut u8)
+            with_arena_free(st)
+            rt_free(val_ptr)
+            rt_free(ctx)
+    else if kind == ListAllocKind.ArcArena as i64:
+        let old = unsafe { (*(ctx as *mut Atomic[i64])).fetch_sub(1, .AcqRel) }
+        if old == 1:
+            let val_ptr = unsafe *((ctx as i64 + 8) as *const *mut u8)
+            let st = unsafe *(val_ptr as *const *mut u8)
+            with_arena_free(st)
+            rt_free(val_ptr)
+            rt_free(ctx)
+    else if kind == ListAllocKind.RcTemp as i64:
+        let next = unsafe *(ctx as *const i64) - 1
+        unsafe *(ctx as *mut i64) = next
+        if next == 0:
+            let val_ptr = unsafe *((ctx as i64 + 8) as *const *mut u8)
+            let head = unsafe *(val_ptr as *const *mut i64)
+            temp_arena_free(head)
+            rt_free(val_ptr)
+            rt_free(ctx)
+    else if kind == ListAllocKind.ArcTemp as i64:
+        let old = unsafe { (*(ctx as *mut Atomic[i64])).fetch_sub(1, .AcqRel) }
+        if old == 1:
+            let val_ptr = unsafe *((ctx as i64 + 8) as *const *mut u8)
+            let head = unsafe *(val_ptr as *const *mut i64)
+            temp_arena_free(head)
+            rt_free(val_ptr)
+            rt_free(ctx)
+    rt_free_sized(cell, LIST_ALLOC_CELL_SIZE)
+
+pub fn with_vec_new_in_arena(out: *mut u8, elem_size: i64, alloc_ptr: *mut u8, kind: i64):
+    var stored_kind = kind
+    var stored_ctx = alloc_ptr
+    if kind == ListAllocKind.OwnedArena as i64:
+        let b = rt_alloc_with_origin(16, DBG_ORIGIN_LIST)
+        unsafe *(b as *mut i64) = 1
+        unsafe *((b as i64 + 8) as *mut *mut u8) = alloc_ptr
+        stored_kind = ListAllocKind.BoxArena as i64
+        stored_ctx = b
+    else if kind == ListAllocKind.OwnedTemp as i64:
+        let b = rt_alloc_with_origin(16, DBG_ORIGIN_LIST)
+        unsafe *(b as *mut i64) = 1
+        unsafe *((b as i64 + 8) as *mut *mut u8) = alloc_ptr
+        stored_kind = ListAllocKind.BoxTemp as i64
+        stored_ctx = b
+    let cell = list_alloc_cell_create(stored_kind, stored_ctx)
+    list_set_ptr_field(out, 0 as *mut u8)
+    list_set_len(out, 0)
+    list_set_cap(out, 0)
+    list_set_start(out, 0 - (cell as i64))
+
 // Growing an offset List reallocates: the live elements move to the front
 // of the new buffer and the prefix is released with the old one.
 fn list_grow_es(v: *mut u8, es: i64):
+    let st = list_get_start(v)
+    if st < 0:
+        let old_cell = (0 - st) as *mut u8
+        let kind = list_alloc_cell_kind(old_cell)
+        let ctx = list_alloc_cell_ctx(old_cell)
+        let old_cap = list_get_cap(v)
+        let new_cap = if old_cap < 8: 8 as i64 else: old_cap * 2
+        let new_ptr = list_alloc_raw_bytes(kind, ctx, new_cap * es, list_buffer_align(es))
+        let old_ptr = list_get_ptr_field(v)
+        let vlen = list_get_len(v)
+        if old_ptr as i64 != 0 and vlen > 0:
+            rt_memcpy(new_ptr, old_ptr as *const u8, vlen * es)
+        if unsafe { (*list_alloc_cell_holders(old_cell)).load(.Acquire) } > 0:
+            list_alloc_retain_ctx(kind, ctx)
+            let new_cell = list_alloc_cell_create(kind, ctx)
+            unsafe { (*list_alloc_cell_holders(old_cell)).fetch_sub(1, .AcqRel) }
+            list_set_start(v, 0 - (new_cell as i64))
+        else:
+            list_alloc_cell_set_start_off(old_cell, 0)
+        list_set_ptr_field(v, new_ptr)
+        list_set_cap(v, new_cap)
+        return
     let old_cap = list_get_cap(v)
     let new_cap = if old_cap < 8: 8 as i64 else: old_cap * 2
     let new_ptr = list_buffer_alloc(new_cap * es, es)
@@ -3882,17 +4235,33 @@ pub fn with_vec_take_front_es(v: *mut u8, es: i64):
     let vlen = list_get_len(v)
     if vlen <= 0:
         with_panic_ref("List index out of bounds", "", 0)
+    let st = list_get_start(v)
     list_set_ptr_field(v, (list_get_ptr_field(v) as i64 + es) as *mut u8)
-    list_set_start(v, list_get_start(v) + 1)
+    if st < 0:
+        let cell = (0 - st) as *mut u8
+        list_alloc_cell_set_start_off(cell, list_alloc_cell_start_off(cell) + 1)
+    else:
+        list_set_start(v, st + 1)
     list_set_len(v, vlen - 1)
     list_set_cap(v, list_get_cap(v) - 1)
 
 // The head put back (#2289): into the prefix when there is one, else an
 // insert at the front.
 pub fn with_vec_restore_front_es(v: *mut u8, elem: *const u8, es: i64):
-    if list_get_start(v) > 0:
+    let st = list_get_start(v)
+    if st < 0:
+        let cell = (0 - st) as *mut u8
+        let off = list_alloc_cell_start_off(cell)
+        if off > 0:
+            list_set_ptr_field(v, (list_get_ptr_field(v) as i64 - es) as *mut u8)
+            list_alloc_cell_set_start_off(cell, off - 1)
+            list_set_len(v, list_get_len(v) + 1)
+            list_set_cap(v, list_get_cap(v) + 1)
+            rt_memcpy(list_get_ptr_field(v), elem, es)
+            return
+    else if st > 0:
         list_set_ptr_field(v, (list_get_ptr_field(v) as i64 - es) as *mut u8)
-        list_set_start(v, list_get_start(v) - 1)
+        list_set_start(v, st - 1)
         list_set_len(v, list_get_len(v) + 1)
         list_set_cap(v, list_get_cap(v) + 1)
         rt_memcpy(list_get_ptr_field(v), elem, es)
@@ -3911,6 +4280,7 @@ pub fn with_vec_restore_front_es(v: *mut u8, elem: *const u8, es: i64):
 // §9.7: a small remainder keeps the whole original buffer alive;
 // `shrink_to_fit` releases the prefix and the spare capacity.
 pub fn with_vec_shrink_to_fit_es(v: *mut u8, es: i64):
+    if list_get_start(v) < 0: return
     let vlen = list_get_len(v)
     if list_get_start(v) == 0 and list_get_cap(v) == vlen: return
     var new_ptr = 0 as *mut u8
@@ -3996,6 +4366,14 @@ pub fn with_vec_clear(v: *mut u8):
 // reads them inline): `p` is the first live element, `start` the elements
 // before it in the allocation.
 pub fn with_vec_free_buffer_at(p: *mut u8, cap: i64, es: i64, start: i64):
+    if start < 0:
+        let cell = (0 - start) as *mut u8
+        let holders = list_alloc_cell_holders(cell)
+        if unsafe { (*holders).load(.Acquire) } > 0:
+            unsafe { (*holders).fetch_sub(1, .AcqRel) }
+            return
+        list_alloc_cell_release(cell)
+        return
     if p as i64 != 0 and cap + start > 0 and es > 0:
         rt_free_sized((p as i64 - start * es) as *mut u8, (cap + start) * es)
 
@@ -4024,11 +4402,17 @@ fn list_holders(base: *mut u8, es: i64) -> *mut Atomic[i64]:
 // walks the slab tables) cost a third of the compiler's own time at every
 // push.
 fn list_buffer_is_counted(v: *mut u8, es: i64) -> bool:
+    if list_get_start(v) < 0:
+        return false
     let p = list_get_ptr_field(v)
     p as i64 != 0 and es > 0 and list_alloc_bytes(v, es) > 0
 
 // A copy of the List at `v`: one more holder of its buffer.
 pub fn with_vec_retain(v: *mut u8, es: i64):
+    let st = list_get_start(v)
+    if st < 0:
+        unsafe { (*list_alloc_cell_holders((0 - st) as *mut u8)).fetch_add(1, .AcqRel) }
+        return
     if list_buffer_is_counted(v, es):
         unsafe { (*list_holders(list_alloc_base(v, es), es)).fetch_add(1, .AcqRel) }
 
@@ -4036,6 +4420,17 @@ pub fn with_vec_retain(v: *mut u8, es: i64):
 // caller drops the elements and frees the buffer; else 0, with the header
 // blanked so nothing of the buffer is touched through it again.
 pub fn with_vec_release_last(v: *mut u8, es: i64) -> i64:
+    let st = list_get_start(v)
+    if st < 0:
+        let cell = (0 - st) as *mut u8
+        if unsafe { (*list_alloc_cell_holders(cell)).load(.Acquire) } == 0:
+            return 1
+        unsafe { (*list_alloc_cell_holders(cell)).fetch_sub(1, .AcqRel) }
+        list_set_ptr_field(v, 0 as *mut u8)
+        list_set_len(v, 0)
+        list_set_cap(v, 0)
+        list_set_start(v, 0)
+        return 0
     if not list_buffer_is_counted(v, es):
         return 1
     // A sole holder (count 0) is the last: nothing to decrement. A count
@@ -4052,6 +4447,9 @@ pub fn with_vec_release_last(v: *mut u8, es: i64) -> i64:
 // Whether the List at `v` alone holds its buffer: an empty one does; a
 // compiler-owned (static) one never does, so a mutation copies it out.
 pub fn with_vec_is_unique(v: *mut u8, es: i64) -> i64:
+    let st = list_get_start(v)
+    if st < 0:
+        return (unsafe { (*list_alloc_cell_holders((0 - st) as *mut u8)).load(.Acquire) } == 0) as i64
     let p = list_get_ptr_field(v)
     if p as i64 == 0 or es <= 0:
         return 1
@@ -4089,6 +4487,24 @@ fn cow_trace_copy(what: &str, bytes: i64):
 pub fn with_vec_make_unique_bits(v: *mut u8, es: i64) -> i64:
     if with_vec_is_unique(v, es) != 0:
         return 0
+    let st = list_get_start(v)
+    if st < 0:
+        let old_cell = (0 - st) as *mut u8
+        let kind = list_alloc_cell_kind(old_cell)
+        let ctx = list_alloc_cell_ctx(old_cell)
+        let old = list_get_ptr_field(v)
+        let n = list_get_len(v)
+        cow_trace_copy("list", n * es)
+        let fresh = if n > 0: list_alloc_raw_bytes(kind, ctx, n * es, list_buffer_align(es)) else: 0 as *mut u8
+        if n > 0:
+            rt_memcpy(fresh, old as *const u8, n * es)
+        list_alloc_retain_ctx(kind, ctx)
+        let new_cell = list_alloc_cell_create(kind, ctx)
+        unsafe { (*list_alloc_cell_holders(old_cell)).fetch_sub(1, .AcqRel) }
+        list_set_ptr_field(v, fresh)
+        list_set_cap(v, n)
+        list_set_start(v, 0 - (new_cell as i64))
+        return 1
     let old = list_get_ptr_field(v)
     let n = list_get_len(v)
     cow_trace_copy("list", n * es)
@@ -4116,10 +4532,19 @@ pub fn with_vec_free_drop_origin_es(v: *mut u8, es: i64, drop_origin: *const u8,
     list_set_ptr_field(v, 0 as *mut u8)
     list_set_len(v, 0)
     list_set_cap(v, 0)
+    list_set_start(v, 0)
 
 pub fn with_vec_free_buffer_drop_origin(p: *mut u8, cap: i64, es: i64, drop_origin: *const u8, drop_origin_len: i64) -> Unit: with_vec_free_buffer_drop_origin_at(p, cap, es, 0, drop_origin, drop_origin_len)
 
 pub fn with_vec_free_buffer_drop_origin_at(p0: *mut u8, cap0: i64, es: i64, start: i64, drop_origin: *const u8, drop_origin_len: i64):
+    if start < 0:
+        let cell = (0 - start) as *mut u8
+        let holders = list_alloc_cell_holders(cell)
+        if unsafe { (*holders).load(.Acquire) } > 0:
+            unsafe { (*holders).fetch_sub(1, .AcqRel) }
+            return
+        list_alloc_cell_release(cell)
+        return
     // An empty header (ptr 0) frees nothing whatever its other words say.
     if p0 as i64 == 0: return
     let p = (p0 as i64 - start * es) as *mut u8

@@ -1,0 +1,14 @@
+//! expect-check-fail: @[ffi_stack]
+
+use std.time
+
+fn helper_suspends() -> i32:
+    sleep(1.millis()).await
+    1
+
+@[ffi_stack]
+fn bad_suspends() -> i32:
+    helper_suspends()
+
+fn main:
+    let _ = bad_suspends()

@@ -1,0 +1,19 @@
+//! expect-check-fail: ephemeral
+
+// §8.3 (#570): a List initialized with a borrowed allocator (`&FrameArena`)
+// is ephemeral and cannot be stored in a struct.
+
+use std.alloc
+
+type Holder {
+    xs: List[i32],
+}
+
+fn bad(arena: &FrameArena) -> Holder:
+    var candidates = List.new_in(arena)
+    candidates.push(1)
+    Holder { xs: candidates }
+
+fn main:
+    let frame = frame_arena_new(64)
+    let _ = bad(&frame)

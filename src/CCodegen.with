@@ -110,6 +110,7 @@ enum CcBuiltin: i32:
     ROTATE_LEFT
     ROTATE_RIGHT
     LIST_WITH_CAPACITY
+    LIST_NEW_IN
     FMT_TO_STR
     FMT_DEBUG_STR
     FMT_DEBUG
@@ -119,8 +120,6 @@ enum CcBuiltin: i32:
     CLZ
     CTZ
     BITREVERSE
-    MIN
-    MAX
     ABS
     FMA
     LIST_SLOT
@@ -5810,7 +5809,7 @@ impl CCodegen:
             return self.sema.ty_u32 as i32
         if kind == CcBuiltin.LIST_CONTAINS:
             return self.sema.ty_bool as i32
-        if kind == CcBuiltin.LIST_WITH_CAPACITY:
+        if kind == CcBuiltin.LIST_WITH_CAPACITY or kind == CcBuiltin.LIST_NEW_IN:
             return CC_PSEUDO_TID_LIST
         if kind == CcBuiltin.MAP_NEW:
             return self.sema.ty_i64 as i32
@@ -5929,7 +5928,7 @@ impl CCodegen:
             if dst != 0 and self.is_void_tid(dst) == false:
                 return dst
             return self.sema.ty_i32 as i32
-        if kind == CcBuiltin.MIN or kind == CcBuiltin.MAX or kind == CcBuiltin.ABS or kind == CcBuiltin.MATH_FN:
+        if kind == CcBuiltin.ABS or kind == CcBuiltin.MATH_FN:
             let hinted = self.call_dest_expected_tid(body, dest_place)
             if hinted != 0 and self.is_void_tid(hinted) == false:
                 return hinted
@@ -6679,6 +6678,7 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.ROTATE_LEFT: return CcBuiltin.ROTATE_LEFT
     if intrinsic == MirIntrinsic.ROTATE_RIGHT: return CcBuiltin.ROTATE_RIGHT
     if intrinsic == MirIntrinsic.LIST_WITH_CAPACITY: return CcBuiltin.LIST_WITH_CAPACITY
+    if intrinsic == MirIntrinsic.LIST_NEW_IN: return CcBuiltin.LIST_NEW_IN
     if intrinsic == MirIntrinsic.FMT_TO_STR: return CcBuiltin.FMT_TO_STR
     if intrinsic == MirIntrinsic.FMT_DEBUG_STR: return CcBuiltin.FMT_DEBUG_STR
     if intrinsic == MirIntrinsic.FMT_DEBUG: return CcBuiltin.FMT_DEBUG
@@ -6702,8 +6702,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.CLZ: return CcBuiltin.CLZ
     if intrinsic == MirIntrinsic.CTZ: return CcBuiltin.CTZ
     if intrinsic == MirIntrinsic.BITREVERSE: return CcBuiltin.BITREVERSE
-    if intrinsic == MirIntrinsic.MIN: return CcBuiltin.MIN
-    if intrinsic == MirIntrinsic.MAX: return CcBuiltin.MAX
     if intrinsic == MirIntrinsic.ABS: return CcBuiltin.ABS
     if intrinsic == MirIntrinsic.FMA: return CcBuiltin.FMA
     // §14.7: the cancellation checks MIR places after a call that may
@@ -7565,6 +7563,24 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
+        if kind == CcBuiltin.LIST_NEW_IN:
+            var out = ""
+            if has_ret != 0 and argc > 0:
+                let elem_size = self.list_new_elem_size_text(body, dest_place)
+                let alloc_op = self.call_arg_operand(body, args_id, 0)
+                let alloc_tid = self.operand_tid(body, alloc_op)
+                let alloc_kind = self.sema.list_new_in_allocator_kind(alloc_tid)
+                let alloc_text = self.operand_text(body, alloc_op)
+                let ptr_expr = if alloc_kind == 0 or alloc_kind == 4:
+                    "(*(uint8_t**)(" ++ alloc_text ++ "))"
+                else:
+                    "(*(uint8_t**)&(" ++ alloc_text ++ "))"
+                out = out ++ "    with_vec_new_in_arena((uint8_t*)&(" ++ self.place_text(body, dest_place) ++ "), " ++ elem_size ++ ", " ++ ptr_expr ++ f", {alloc_kind});\n"
+            else:
+                out = out ++ "    (void)0;\n"
+            out = out ++ f"    goto bb{next_bb};"
+            return out
+
         ""
 
     // `dst = val.rotate_left(n)` (or right) at the value's own width W: the
@@ -7644,32 +7660,6 @@ impl CCodegen:
                 out = out ++ "    " ++ self.place_text(body, dest_place) ++ " = (" ++ self.c_type(ret_tid, 0) ++ ")(" ++ self.bit_intrinsic_text(kind, self.operand_tid(body, operand), val) ++ ");\n"
             else:
                 out = out ++ "    (void)0;\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if kind == CcBuiltin.MIN:
-            if argc < 2:
-                self.fail("min expects two arguments")
-                return "    abort();"
-            let mna = self.operand_text(body, self.call_arg_operand(body, args_id, 0))
-            let mnb = self.operand_text(body, self.call_arg_operand(body, args_id, 1))
-            var out = ""
-            if has_ret != 0:
-                let dst = self.place_text(body, dest_place)
-                out = out ++ "    " ++ dst ++ " = (" ++ mna ++ ") < (" ++ mnb ++ ") ? (" ++ mna ++ ") : (" ++ mnb ++ ");\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if kind == CcBuiltin.MAX:
-            if argc < 2:
-                self.fail("max expects two arguments")
-                return "    abort();"
-            let mxa = self.operand_text(body, self.call_arg_operand(body, args_id, 0))
-            let mxb = self.operand_text(body, self.call_arg_operand(body, args_id, 1))
-            var out = ""
-            if has_ret != 0:
-                let dst = self.place_text(body, dest_place)
-                out = out ++ "    " ++ dst ++ " = (" ++ mxa ++ ") > (" ++ mxb ++ ") ? (" ++ mxa ++ ") : (" ++ mxb ++ ");\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 
@@ -10613,6 +10603,10 @@ impl CCodegen:
         if body.anonymous_type != 0:
             return ""
         let fn_sym = body.fn_sym
+        let ffi_decl = self.sema.fn_symbol_decl_node(fn_sym)
+        if ffi_decl > 0 and self.ast.is_ffi_stack_fn_node(ffi_decl):
+            self.fail("@[ffi_stack] is not supported with --emit-c (function " ++ self.fn_c_name(fn_sym) ++ ")")
+            return ""
         let sig_idx = self.body_sig_index(fn_sym)
         let init_global = self.global_init_target(fn_sym)
         if sig_idx < 0 and init_global == 0:

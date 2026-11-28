@@ -1,0 +1,8 @@
+//! expect-check-fail: @[ffi_stack]
+
+@[ffi_stack]
+async fn bad_async() -> i32:
+    42
+
+fn main:
+    let _ = bad_async()
