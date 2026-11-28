@@ -9080,6 +9080,14 @@ impl Sema:
         if di < 0: return true
         let state = self.top_level_let_state.get(self.ast.get_decl(di)) ?? 0
         if state == 1 and di == self.top_level_let_current:
+            // A function body checked inside the initializer (a callee
+            // checked first, or a function the initializer only names: a C
+            // vtable's `init` storing `&vtable`) does not run now. A global
+            // that declares its type has it already; whether running that
+            // body during initialization reads the global is the effect
+            // graph's question (D175, report_global_init_cycle).
+            let decl = self.ast.get_decl(di)
+            if self.current_fn_sig_idx >= 0 and self.top_level_let_type_ann_extra(self.ast.get_data2(decl)) >= 0: return true
             self.emit_error("the initializer of global `" ++ self.pool_resolve(sym) ++ "` reads its own value", node)
             return false
         // The use may sit in a function body checked inside an initializer
