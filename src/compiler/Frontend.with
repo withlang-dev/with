@@ -2293,7 +2293,6 @@ impl Zcu:
         if do_profile:
             let resolve_ns = runtime_clock_nanos() - t_resolve
             runtime_eprint(f"[profile] frontend.resolve  {resolve_ns / 1000000}.{(resolve_ns % 1000000) / 1000} ms")
-        self.pool = move artifacts.pool
         self.diagnostics = move artifacts.diags
         self.set_resolve_snapshot(artifacts.result, name)
         // #930: the resolver numbered imported modules from next_file_id;

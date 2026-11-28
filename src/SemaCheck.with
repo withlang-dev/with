@@ -28912,11 +28912,7 @@ impl Sema:
                             self.emit_error("unknown trait '" ++ self.pool_resolve(trait_sym) ++ "'", trait_node)
                             return -1
                         return self.type_implements_trait(recv_type, trait_sym) as i32
-        // Its own handle on the AST (`clone` is a holder count, AstPool being
-        // a pointer to shared state): `self.ast` as the argument of a `mut`
-        // method on `self` is a place of the receiver (D172, §3.2), which
-        // ct_eval_truthy never writes; per-field footprints (planned) will say so.
-        self.ct_eval_truthy(self.ast.clone(), node)
+        self.ct_eval_truthy_self(node)
 
     mut fn select_comptime_if_branch(if_node: i32) -> i32:
         var current = if_node

@@ -462,13 +462,8 @@ impl LspDocument:
     mut fn ensure_parsed():
         if self.fast_valid and self.fast_text_len == self.text.len():
             return
-        let lexer = Lexer.init(self.text, 0)
-        let tokens = lexer.tokenize()
         let intern = InternPool.init()
-        let diags = DiagnosticList.init()
-        let parser = Parser.init(tokens, self.text, 0, intern, diags)
-        parser.enable_implicit_main_mode()  // §18.5b (D74): an open root is an entry source
-        self.fast_pool = parser.parse_module()
+        self.fast_pool = lsp_parse_with_intern(self.text, intern)
         self.fast_intern = intern
         self.fast_text_len = self.text.len()
         self.fast_valid = true
@@ -480,7 +475,8 @@ impl LspDocument:
         var comp = Compilation.init()
         comp.set_prelude_mode(2)
         let pool = comp.compile_entry_source_text(self.path, self.text)
-        self.cached_pool = pool.clone()
+        // Genuine second-holder cache (#2523): LspDocument outlives the
+        // transient Compilation and retains its own handle to the intern pool.
         self.cached_intern = comp.zcu.pool.clone()
         self.cached_diags = move comp.zcu.diagnostics
         self.cached_decl_paths = move comp.zcu.decl_source_paths
@@ -534,6 +530,7 @@ impl LspDocument:
                 ti = ti + 1
             if methods.len() > 0:
                 self.cached_trait_methods.insert(with_str_clone_ref(type_name), methods)
+        self.cached_pool = pool
         self.cached_text_len = self.text.len()
         self.cache_valid = true
 
@@ -1276,14 +1273,17 @@ type LspParseResult {
     intern: InternPool,
 }
 
-fn lsp_parse_file(text: &str) -> LspParseResult:
+fn lsp_parse_with_intern(text: &str, intern: &InternPool) -> AstPool:
     let lexer = Lexer.init(text, 0)
     let tokens = lexer.tokenize()
-    let intern = InternPool.init()
     let diags = DiagnosticList.init()
     let parser = Parser.init(tokens, text, 0, intern, diags)
     parser.enable_implicit_main_mode()  // §18.5b (D74): an open root is an entry source
-    let pool = parser.parse_module()
+    parser.parse_module()
+
+fn lsp_parse_file(text: &str) -> LspParseResult:
+    let intern = InternPool.init()
+    let pool = lsp_parse_with_intern(text, intern)
     LspParseResult { pool, intern }
 
 fn lsp_find_enclosing_fn(pool: &AstPool, offset: i32):

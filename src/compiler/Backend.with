@@ -30,17 +30,16 @@ impl Zcu:
             let env_units0 = codegen_units_env_count()
             let unit_count0 = if env_units0 > 0: env_units0 else: codegen_units_default_count(self.last_mir_module.body_count())
             if unit_count0 > 1:
-                let backend_pool0 = self.backend_ast(pool)
-                return self.compile_units_generated(backend_pool0, opt_level, output_path, debug_info, release, unit_count0)
+                self.verify_backend_pools(pool)
+                return self.compile_units_generated(pool, opt_level, output_path, debug_info, release, unit_count0)
         // D17/#697: codegen OWNS the sema for the emission (take-and-return,
         // the lower_module pattern) and every exit path hands it back —
-        // last_sema is blank in between, never aliased. The pools it works
-        // from are further holders of the sema's (or the zcu's) pools (#2449).
+        // last_sema is blank in between, never aliased. Codegen borrows
+        // the compilation's pool and tree (#2523).
         let sema_decls = self.last_sema.ast.decl_count()
         let sema_symbols = self.last_sema.pool.symbol_count()
-        let backend_pool = self.backend_ast(pool)
-        let backend_intern = self.backend_intern()
-        let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, backend_intern, move self.last_sema)
+        self.verify_backend_pools(pool)
+        let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, pool, self.pool, move self.last_sema)
         cg.source_file = with_str_clone_ref(self.current_source_path)
         // Cloned, never moved (here and at the other Codegen seams): the root
         // file's warnings render after codegen (#1447).
@@ -56,16 +55,16 @@ impl Zcu:
         if self.pool.symbol_count() <= 3 or sema_symbols <= 3 or backend_debug_pool_flow_enabled():
             runtime_eprint(f"[backend] zcu.pool symbols={self.pool.symbol_count()}")
             runtime_eprint(f"[backend] sema.pool symbols={sema_symbols}")
-            runtime_eprint(f"[backend] backend_pool decls={backend_pool.decl_count()} sema.ast.decls={sema_decls}")
+            runtime_eprint(f"[backend] backend_pool decls={pool.decl_count()} sema.ast.decls={sema_decls}")
         if self.pool.symbol_count() <= 3 or sema_symbols <= 3 or cg.intern.symbol_count() <= 3 or backend_debug_pool_flow_enabled():
             runtime_eprint(f"[backend] cg.intern symbols={cg.intern.symbol_count()}")
         if backend_debug_pool_flow_enabled():
-            runtime_eprint(f"[backend-diag] pool.extra_len={backend_pool.extra_len()} pool.nodes={backend_pool.node_count()}")
-            backend_dump_struct_extras(backend_pool, cg.intern)
+            runtime_eprint(f"[backend-diag] pool.extra_len={pool.extra_len()} pool.nodes={pool.node_count()}")
+            backend_dump_struct_extras(pool, cg.intern)
         let do_profile = runtime_getenv("WITH_PROFILE").len() > 0
         let t_codegen = runtime_clock_nanos()
         let backend_mir = move self.last_mir_module
-        let result = cg.gen_module_from_mir(&raw const backend_mir as i64, backend_pool)
+        let result = cg.gen_module_from_mir(&raw const backend_mir as i64, pool)
         let tracked_paths = move self.tracked_input_paths
         self.tracked_input_paths = tracked_input_merge_unique(tracked_paths, cg.tracked_input_paths)
         self.last_bundle_unlowered_globals = sema_clone_str_list(cg.bundle_unlowered_globals)
@@ -139,8 +138,8 @@ impl Zcu:
         while k < unit_count:
             // D17/#697: per-round take-and-return — each round's Codegen owns
             // the sema and hands it back before deinit or any early return.
-            let backend_intern = self.backend_intern()
-            let cg = Codegen.init_with_opt_and_intern(f"with_module_u{k}", opt_level, backend_intern, move self.last_sema)
+            self.verify_backend_pools(pool)
+            let cg = Codegen.init_with_opt_and_intern(f"with_module_u{k}", opt_level, pool, self.pool, move self.last_sema)
             cg.source_file = with_str_clone_ref(self.current_source_path)
             cg.source_text = with_str_clone_ref(self.current_source_text)
             cg.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
@@ -207,9 +206,8 @@ impl Zcu:
         // further holders (#2449).
         let sema_decls = self.last_sema.ast.decl_count()
         let sema_symbols = self.last_sema.pool.symbol_count()
-        let backend_pool = self.backend_ast(pool)
-        let backend_intern = self.backend_intern()
-        let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, backend_intern, move self.last_sema)
+        self.verify_backend_pools(pool)
+        let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, pool, self.pool, move self.last_sema)
         cg.source_file = with_str_clone_ref(self.current_source_path)
         cg.source_text = with_str_clone_ref(self.current_source_text)
         cg.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
@@ -219,11 +217,11 @@ impl Zcu:
         if self.pool.symbol_count() <= 3 or sema_symbols <= 3 or backend_debug_pool_flow_enabled():
             runtime_eprint(f"[backend] zcu.pool symbols={self.pool.symbol_count()}")
             runtime_eprint(f"[backend] sema.pool symbols={sema_symbols}")
-            runtime_eprint(f"[backend] backend_pool decls={backend_pool.decl_count()} sema.ast.decls={sema_decls}")
+            runtime_eprint(f"[backend] backend_pool decls={pool.decl_count()} sema.ast.decls={sema_decls}")
         if self.pool.symbol_count() <= 3 or sema_symbols <= 3 or cg.intern.symbol_count() <= 3 or backend_debug_pool_flow_enabled():
             runtime_eprint(f"[backend] cg.intern symbols={cg.intern.symbol_count()}")
         let backend_mir = move self.last_mir_module
-        let result = cg.gen_module_from_mir(&raw const backend_mir as i64, backend_pool)
+        let result = cg.gen_module_from_mir(&raw const backend_mir as i64, pool)
         let tracked_paths = move self.tracked_input_paths
         self.tracked_input_paths = tracked_input_merge_unique(tracked_paths, cg.tracked_input_paths)
         self.last_sema = cg.take_sema()
@@ -250,9 +248,8 @@ impl Zcu:
         // Now (#2449): the codegen run holds the pools it works from as
         // further holders; nothing is lent, so nothing is restored after
         // take_sema.
-        let use_sema_ast = self.last_sema.ast.decl_count() > 0
-        let backend_intern = self.backend_intern()
-        var cg = Codegen.init_with_opt_and_intern("with_analysis", opt_level, backend_intern, move self.last_sema)
+        self.verify_backend_pools(pool)
+        var cg = Codegen.init_with_opt_and_intern("with_analysis", opt_level, pool, self.pool, move self.last_sema)
         cg.source_file = with_str_clone_ref(self.current_source_path)
         cg.source_text = with_str_clone_ref(self.current_source_text)
         cg.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
@@ -261,8 +258,7 @@ impl Zcu:
         cg.bundle_corpus = with_str_clone_ref(self.bundle_corpus)
         cg.enable_analysis(query)
         let backend_mir = move self.last_mir_module
-        let backend_pool = if use_sema_ast: cg.sema.ast.clone() else: pool.clone()
-        let rc = cg.gen_module_from_mir(&raw const backend_mir as i64, backend_pool)
+        let rc = cg.gen_module_from_mir(&raw const backend_mir as i64, pool)
         cg.audit_declared_share_place_contracts()
         cg.audit_return_shape_contracts()
         cg.audit_trait_table_contracts()

@@ -148,13 +148,12 @@ fn ResolveResult.init -> ResolveResult:
     }
 
 type ResolveArtifacts {
-    pool: InternPool,
     diags: DiagnosticList,
     result: ResolveResult,
 }
 
-type ResolveState {
-    pool: InternPool,
+type ResolveState ephemeral {
+    pool: &InternPool,
     diags: DiagnosticList,
     result: ResolveResult,
 
@@ -261,7 +260,6 @@ fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_fil
 
     let modules = state.build_module_table()
     ResolveArtifacts {
-        pool: move state.pool,
         diags: move state.diags,
         result: ResolveResult {
             modules,
@@ -284,7 +282,7 @@ fn resolve_interface_use_lines(text: &str):
 
 fn ResolveState.init(pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool) -> ResolveState:
     ResolveState {
-        pool: pool.clone(),
+        pool,
         diags,
         result: ResolveResult.init(),
         module_paths: resolve_new_list_str(),

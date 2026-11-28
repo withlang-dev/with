@@ -41,11 +41,11 @@ enum DeclBody:
     Braced      // `{ ... }`: members separated by newlines or semicolons
     Missing     // no introducer where one is required; already reported
 impl Copy for DeclBody
-type Parser {
+type Parser ephemeral {
     tokens: TokenList,
     pos: i32,
     pool: AstPool,
-    intern: InternPool,
+    intern: &InternPool,
     diags: DiagnosticList,
     source: str,
     file_id: i32,
@@ -167,8 +167,7 @@ fn Parser.init(tokens: TokenList, source: &str, file_id: i32, intern: &InternPoo
     Parser.init_with_pool(tokens, source, file_id, intern, diags, AstPool.new())
 
 // The parser owns the node pool it fills (the caller takes it back from
-// parse_module) and holds the caller's intern pool as another holder
-// (#2449): the caller keeps its own handle, nothing is handed back.
+// parse_module) and borrows the caller's intern pool (#2523).
 fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: i32, intern: &InternPool, diags: DiagnosticList, pool: AstPool) -> Parser:
     pool.set_current_file_id(AstFileId(file_id))
     let first_node_id = pool.node_count()
@@ -176,7 +175,7 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: i32, intern: 
         tokens,
         pos: 0,
         pool,
-        intern: intern.clone(),
+        intern,
         diags,
         source: with_str_clone_ref(source),
         file_id,
@@ -6915,6 +6914,11 @@ fn offset_interpolated_expr_spans(pool: &AstPool, first_node: i32, base: i32, sr
         ni = ni + 1
 
 impl Parser:
+    mut fn take_pool() -> AstPool:
+        let out = move self.pool
+        self.pool = AstPool.new()
+        out
+
     mut fn parse_interpolated_expr_attempt(expr_text: &str, use_shared_diags: i32, base_start: i32) -> InterpolatedExprParseAttempt:
         // Re-lex and parse the expression text.
         let normalized = self.interp_normalize_expr_text(expr_text)
@@ -6929,21 +6933,26 @@ impl Parser:
         let sub_tokens = lexer.tokenize()
         let parse_diags = if use_shared_diags != 0: move self.diags else: DiagnosticList.init()
         let first_node = self.pool.node_count()
-        var sub_parser = Parser.init_with_pool(sub_tokens, source_text, self.file_id, self.intern, parse_diags, self.pool.clone())
+        var sub_parser = Parser.init_with_pool(sub_tokens, source_text, self.file_id, self.intern, parse_diags, move self.pool)
         sub_parser.implicit_it_depth = self.implicit_it_depth
         let result = sub_parser.parse_expr()
         sub_parser.skip_newlines()
         offset_interpolated_expr_spans(sub_parser.pool, first_node, base_start, normalized.src)
         let consumed_all = (sub_parser.peek() == TokenKind.TK_EOF) as i32
         let had_errors: i32 = if use_shared_diags != 0: 0 else if sub_parser.diags.has_errors(): 1 else: 0
+        let sub_diags = move sub_parser.diags
+        let sub_saw_it = sub_parser.saw_implicit_it
+        let sub_it_depth = sub_parser.implicit_it_depth
+        let sub_pool = sub_parser.take_pool()
+        self.pool = sub_pool
         InterpolatedExprParseAttempt {
             node: result,
             consumed_all,
             had_errors,
-            diags: move sub_parser.diags,
+            diags: sub_diags,
             used_shared_diags: use_shared_diags,
-            saw_implicit_it: sub_parser.saw_implicit_it,
-            implicit_it_depth: sub_parser.implicit_it_depth,
+            saw_implicit_it: sub_saw_it,
+            implicit_it_depth: sub_it_depth,
         }
 
     mut fn parse_c_string_literal() -> NodeId:

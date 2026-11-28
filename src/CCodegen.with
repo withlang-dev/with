@@ -277,10 +277,10 @@ type CEmitResult {
     err_msg: str,
 }
 
-type CCodegen {
+type CCodegen ephemeral {
     mir_mod: MirModule,
-    ast: AstPool,
-    intern: InternPool,
+    ast: &AstPool,
+    intern: &InternPool,
     sema: Sema,
     overflow_mode: i32,
     had_error: i32,
@@ -401,8 +401,8 @@ fn c_emit_module(mir_mod: MirModule, ast: &AstPool, intern: &InternPool, sema: S
     var cg = CCodegen {
         emit_all,
         mir_mod,
-        ast: ast.clone(),
-        intern: intern.clone(),
+        ast,
+        intern,
         sema,
         overflow_mode,
         had_error: 0,

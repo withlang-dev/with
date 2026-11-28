@@ -26,8 +26,8 @@ type AsyncLowerResult {
 
 type AsyncLower ephemeral {
     mir_mod: &MirModule,
-    ast: AstPool,
-    pool: InternPool,
+    ast: &AstPool,
+    pool: &InternPool,
     sema: &Sema,
     diags: DiagnosticList,
     out_mod: AsyncMirModule,
@@ -62,8 +62,8 @@ fn async_body_suspend_count(body: &AsyncMirBody):
 fn lower_async_module(mir_mod: &MirModule, ast: &AstPool, pool: &InternPool, sema: &Sema, diags: DiagnosticList) -> AsyncLowerResult:
     var lower = AsyncLower {
         mir_mod,
-        ast: ast.clone(),
-        pool: pool.clone(),
+        ast,
+        pool,
         sema,
         diags,
         out_mod: AsyncMirModule.init(),

@@ -209,10 +209,10 @@ type ComptimeGenericResolvedArgs {
     tp_tys: List[i32],
 }
 
-type ComptimeEvaluator {
+type ComptimeEvaluator ephemeral {
     sema: Sema,
-    ast: AstPool,
-    pool: InternPool,
+    ast: &AstPool,
+    pool: &InternPool,
     slot_syms: List[i32],
     slot_values: List[ComptimeValue],
     slot_muts: List[i32],
@@ -329,8 +329,8 @@ fn ComptimeEvaluator.init(sema: Sema, ast: &AstPool, pool: &InternPool, require_
     let decl_index_by_node = comptime_decl_index_map(ast)
     ComptimeEvaluator {
         sema,
-        ast: ast.clone(),
-        pool: pool.clone(),
+        ast,
+        pool,
         slot_syms: [],
         slot_values: [],
         slot_muts: [],
@@ -1116,31 +1116,36 @@ fn comptime_eval_result_invalid() -> ComptimeEvalResult:
 // records, pending diag, synced sema) into the result. Through a &view
 // those reads were silent aliasing bit-copies — the caller's drop then
 // freed what the result now owns (D22 §13.6, #730).
-unsafe fn comptime_eval_finish(sema_ptr: *mut Sema, evaluator: ComptimeEvaluator, value: ComptimeValue) -> ComptimeEvalResult:
-    var owned = evaluator
-    let has_pending_diag = owned.has_pending_diag
-    let pending_diag = move owned.pending_diag
-    let extras = move owned.extra_values
-    let error_msg = move owned.last_error_msg
-    let runtime_exit_code = owned.runtime_exit_code
-    let runtime_stderr = move owned.runtime_stderr
-    let effect_records = move owned.effect_records
-    let synced_sema = move owned.sema
-    // A store through a raw pointer releases nothing. The blank Sema that
-    // comptime_take_sema left there is taken out first, so it is released
-    // here; overwritten in place, every evaluation leaked one (#2407).
-    let blank = *sema_ptr
-    *sema_ptr = synced_sema
-    if has_pending_diag != 0:
-        sema_ptr.diags.emit(pending_diag)
-    ComptimeEvalResult {
-        value,
-        extras,
-        error_msg,
-        runtime_exit_code,
-        runtime_stderr,
-        effect_records,
-    }
+impl ComptimeEvaluator:
+    unsafe mut fn finish(sema_ptr: *mut Sema, value: ComptimeValue) -> ComptimeEvalResult:
+        let out_has_pending_diag = self.has_pending_diag
+        let out_pending_diag = move self.pending_diag
+        self.pending_diag = Diagnostic.err("", Span { file: 0, start: 0, end: 0 })
+        let extras = move self.extra_values
+        self.extra_values = []
+        let error_msg = move self.last_error_msg
+        self.last_error_msg = ""
+        let out_exit_code = self.runtime_exit_code
+        let out_stderr = move self.runtime_stderr
+        self.runtime_stderr = ""
+        let out_effects = move self.effect_records
+        self.effect_records = []
+        // A store through a raw pointer releases nothing. Swap the blank Sema
+        // that comptime_take_sema left there back into self.sema so it drops
+        // with the evaluator and nothing leaks (#2407).
+        let blank = *sema_ptr
+        *sema_ptr = move self.sema
+        self.sema = blank
+        if out_has_pending_diag != 0:
+            sema_ptr.diags.emit(out_pending_diag)
+        ComptimeEvalResult {
+            value,
+            extras,
+            error_msg,
+            runtime_exit_code: out_exit_code,
+            runtime_stderr: out_stderr,
+            effect_records: out_effects,
+        }
 
 fn comptime_capability_record(kind: i32, package_name: &str, package_version: &str, project_root: &str) -> ComptimeCapabilityRecord:
     ComptimeCapabilityRecord {
@@ -1624,16 +1629,16 @@ unsafe fn comptime_take_sema(sema_ptr: *mut Sema, ast: &AstPool):
 unsafe fn comptime_try_eval_expr_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32):
     var sema = comptime_take_sema(sema_ptr, ast)
     sema = sema.prepare_comptime_eval_copy()
-    let evaluator = ComptimeEvaluator.init(sema, ast, pool, 0)
+    var evaluator = ComptimeEvaluator.init(sema, ast, pool, 0)
     let value = evaluator.eval_root(node)
-    comptime_eval_finish(sema_ptr, evaluator, value)
+    evaluator.finish(sema_ptr, value)
 
 unsafe fn comptime_force_eval_expr_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32):
     var sema = comptime_take_sema(sema_ptr, ast)
     sema = sema.prepare_comptime_eval_copy()
-    let evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
+    var evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
     let value = evaluator.eval_root(node)
-    comptime_eval_finish(sema_ptr, evaluator, value)
+    evaluator.finish(sema_ptr, value)
 
 unsafe fn comptime_try_eval_expr(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32) -> ComptimeValue:
     var result = comptime_try_eval_expr_result(sema_ptr, ast, pool, node)
@@ -1646,7 +1651,7 @@ unsafe fn comptime_force_eval_expr(sema_ptr: *mut Sema, ast: &AstPool, pool: &In
 unsafe fn comptime_eval_tool_build_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32, package_name: &str, package_version: &str, project_root: &str, strict_effects: i32, suppress_side_effects: i32) -> ComptimeEvalResult:
     var sema = comptime_take_sema(sema_ptr, ast)
     sema = sema.prepare_comptime_eval_copy()
-    let evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
+    var evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
     evaluator.allow_runtime_calls = 1
     evaluator.strict_effects = strict_effects
     evaluator.suppress_toolfs_writes = suppress_side_effects
@@ -1655,7 +1660,7 @@ unsafe fn comptime_eval_tool_build_result(sema_ptr: *mut Sema, ast: &AstPool, po
     let call_node = if ast.decl_count() > 0: ast.get_decl(0) else: 0
     let ctx_type = evaluator.capability_type_id(CapabilityKind.CK_BUILD_CTX, call_node)
     if ctx_type == 0:
-        return comptime_eval_finish(sema_ptr, evaluator, comptime_value_invalid())
+        return evaluator.finish(sema_ptr, comptime_value_invalid())
     let ctx_record = comptime_capability_record(CapabilityKind.CK_BUILD_CTX, package_name, package_version, project_root)
     let ctx_value = evaluator.mint_capability(ctx_type, ctx_record)
     let args: List[ComptimeValue] = []
@@ -1668,12 +1673,12 @@ unsafe fn comptime_eval_tool_build_result(sema_ptr: *mut Sema, ast: &AstPool, po
             move signal.value
         else:
             comptime_value_invalid()
-    comptime_eval_finish(sema_ptr, evaluator, value)
+    evaluator.finish(sema_ptr, value)
 
 unsafe fn comptime_eval_tool_action_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32, package_name: &str, package_version: &str, project_root: &str, target_name: &str, inputs: List[str], output: &str, extra_outputs: &List[str], args_values: List[str], write_scopes: &List[str], timeout_ms: i32, cwd: &str, env: List[str], network: i32, strict_effects: i32) -> ComptimeEvalResult:
     var sema = comptime_take_sema(sema_ptr, ast)
     sema = sema.prepare_comptime_eval_copy()
-    let evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
+    var evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
     evaluator.allow_runtime_calls = 1
     evaluator.strict_effects = strict_effects
     evaluator.step_budget = COMPTIME_TOOL_STEP_LIMIT
@@ -1681,7 +1686,7 @@ unsafe fn comptime_eval_tool_action_result(sema_ptr: *mut Sema, ast: &AstPool, p
     let call_node = if ast.decl_count() > 0: ast.get_decl(0) else: 0
     let ctx_type = evaluator.capability_type_id(CapabilityKind.CK_BUILD_ACTION_CTX, call_node)
     if ctx_type == 0:
-        return comptime_eval_finish(sema_ptr, evaluator, comptime_value_invalid())
+        return evaluator.finish(sema_ptr, comptime_value_invalid())
     let ctx_record = comptime_action_capability_record(package_name, package_version, project_root, target_name, inputs, output, extra_outputs, args_values, write_scopes, timeout_ms, cwd, env, network)
     let ctx_value = evaluator.mint_capability(ctx_type, ctx_record)
     let args: List[ComptimeValue] = []
@@ -1694,7 +1699,7 @@ unsafe fn comptime_eval_tool_action_result(sema_ptr: *mut Sema, ast: &AstPool, p
             move signal.value
         else:
             comptime_value_invalid()
-    comptime_eval_finish(sema_ptr, evaluator, value)
+    evaluator.finish(sema_ptr, value)
 
 impl ComptimeEvaluator:
     mut fn eval_root(node: i32) -> ComptimeValue:

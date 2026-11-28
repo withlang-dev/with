@@ -346,8 +346,8 @@ type MirBuilder ephemeral {
     no_suspend_nodes: List[i32],
 
     sema: &Sema,
-    ast: AstPool,
-    pool: InternPool,
+    ast: &AstPool,
+    pool: &InternPool,
 }
 
 fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -> MirBuilder:
@@ -462,8 +462,8 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         observing_str_read: 0,
         no_suspend_nodes: [],
         sema,
-        ast: ast.clone(),
-        pool: pool.clone(),
+        ast,
+        pool,
     }
 
 // The positions of the three pending-reset lists (reset_mark).

@@ -85,7 +85,7 @@ type Zcu {
     resolved_root_path: str,
     // Wave 5 canonical typed sidecars from the latest semantic pass.
     last_typed_dump: str,
-    typed_pool_cache: AstPool,
+    typed_pool_identity: i64,
     last_sema: Sema,
     last_mir_module: MirModule,
     last_mir_dump: str,
@@ -177,7 +177,7 @@ fn Zcu.init -> Zcu:
         last_resolved: ResolveResult.init(),
         resolved_root_path: "",
         last_typed_dump: "",
-        typed_pool_cache: AstPool.new(),
+        typed_pool_identity: 0,
         last_sema: sema_seed,
         last_mir_module: MirModule.init(),
         last_mir_dump: "",
@@ -495,7 +495,7 @@ impl Zcu:
         self.last_resolved = ResolveResult.init()
         self.resolved_root_path = ""
         self.last_typed_dump = ""
-        self.typed_pool_cache = AstPool.new()
+        self.typed_pool_identity = 0
         // Reset the active diagnostics and the placeholder snapshot independently.
         // Moving one list into both roles leaves the active List as a reset sentinel,
         // which is not a reusable empty List (its element-size metadata is zero).
@@ -525,16 +525,12 @@ impl Zcu:
     mut fn set_pending_warnings(warnings: List[str]):
         self.pending_warnings = warnings
 
-    // #2523: the pools a backend run holds are this compilation's. A Sema
+    // #2523: the pools a backend run borrows are this compilation's. A Sema
     // that has checked the program interned into the same pool and typed
     // the same tree; a blank one (between a take and its return) holds none.
-    fn backend_intern() -> InternPool:
+    fn verify_backend_pools(tree: &AstPool):
         if self.last_sema.pool.symbol_count() > 0: self.pool.require_same_storage(self.last_sema.pool, "Zcu.backend_intern")
-        self.pool.clone()
-
-    fn backend_ast(tree: &AstPool) -> AstPool:
         if self.last_sema.ast.decl_count() > 0: self.last_sema.ast.require_same_storage(tree, "Zcu.backend_ast")
-        tree.clone()
 
     mut fn sync_from_sema(sema: Sema):
         if zcu_debug_pool_flow_enabled():
@@ -615,7 +611,7 @@ impl Zcu:
 
     mut fn set_typed_snapshot(typed_dump: &str, typed_pool: &AstPool):
         self.last_typed_dump = with_str_clone_ref(typed_dump)
-        self.typed_pool_cache = typed_pool.clone()
+        self.typed_pool_identity = if typed_pool.decl_count() > 0: typed_pool.identity() else: 0
 
     mut fn set_codegen_snapshot(mir_mod: MirModule, mir_dump: &str, async_mod: AsyncMirModule, async_dump: &str):
         self.last_mir_module = mir_mod
