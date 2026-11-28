@@ -5,6 +5,9 @@
 
 use rt.rt_core
 use rt.fiber_core
+use std.result
+use std.string
+use std.traits
 
 /// A span of time: `i64` nanoseconds on every target (D188). A value with no
 /// identity (D111): copied, compared and added like a number, never aliased.
@@ -97,3 +100,303 @@ pub fn now_ns() -> i64:
 /// Get monotonic clock ticks in nanoseconds.
 pub fn clock_ticks -> i64:
     with_clock_nanos()
+
+// ── Calendar and wall-clock value types (#2458) ──────────────────────────
+//
+// Proleptic Gregorian `Date`, nanosecond-precision `Time`, `DateTime`, and
+// `DateTimeOffset` with RFC 3339 parsing/formatting and MS-TDS wire epoch
+// helpers (days since 0001-01-01, nanoseconds since midnight, ±14:00 offset).
+
+/// Error produced when constructing or parsing a calendar value.
+pub error TimeError =
+    | InvalidDate(year: i32, month: u8, day: u8)
+    | InvalidTime(hour: u8, minute: u8, second: u8, nanosecond: u32)
+    | InvalidOffset(offset_minutes: i16)
+    | InvalidFormat(text: str)
+
+const DAYS_0001_TO_1970: i64 = 719162
+const NANOS_PER_DAY: i64 = 86400000000000
+
+/// Whether `year` is a leap year in the proleptic Gregorian calendar.
+pub fn is_leap_year(year: i32) -> bool:
+    (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+
+/// Number of calendar days in `(year, month)` (`month` in `1..=12`, else `0`).
+pub fn days_in_month(year: i32, month: u8) -> u8:
+    match month:
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 => if is_leap_year(year): 29 else: 28
+        _ => 0
+
+fn time_parse_u32_fixed(text: &str, start: i64, width: i64) -> i64:
+    if start < 0 or start + width > text.len():
+        return -1
+    var acc: i64 = 0
+    var i: i64 = 0
+    while i < width:
+        let ch = text[start + i]
+        if ch < '0' or ch > '9': return -1
+        acc = acc * 10 + (ch - '0') as i64
+        i = i + 1
+    acc
+
+fn time_pad(value: i64, width: i64) -> str:
+    let sb = StringBuilder.new()
+    var div: i64 = 1
+    var k: i64 = 1
+    while k < width:
+        div = div * 10
+        k = k + 1
+    var rem = if value < 0: -value else: value
+    while div > 0:
+        let d = (rem / div) % 10
+        sb.push_byte(('0' as u8) + (d as u8))
+        div = div / 10
+    sb.to_str()
+
+/// A calendar date in the proleptic Gregorian calendar (`0001-01-01`..`9999-12-31`).
+@[derive(Eq, Ord)]
+pub type Date {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+}
+
+pub fn Date.new(year: i32, month: u8, day: u8) -> Result[Date, TimeError]:
+    let dim = days_in_month(year, month)
+    if year < 1 or year > 9999 or dim == 0 or day < 1 or day > dim:
+        return Err(TimeError.InvalidDate(year, month, day))
+    Ok(Date { year, month, day })
+
+/// Construct a `Date` from civil days since Unix epoch `1970-01-01`
+/// (Howard Hinnant's civil-from-days algorithm).
+pub fn Date.from_days_since_epoch(days: i64) -> Result[Date, TimeError]:
+    let z = days + 719468
+    let era = (if z >= 0: z else: z - 146096) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = mp + (if mp < 10: 3 else: -9)
+    let year = (y + (m <= 2) as i64) as i32
+    Date.new(year, m as u8, d as u8)
+
+/// Construct a `Date` from days since `0001-01-01` (MS-TDS `DATE` wire value).
+pub fn Date.from_days_since_0001(days: i32) -> Result[Date, TimeError]:
+    if days < 0:
+        return Err(TimeError.InvalidDate(0, 0, 0))
+    Date.from_days_since_epoch((days as i64) - DAYS_0001_TO_1970)
+
+/// Parse an ISO-8601 `YYYY-MM-DD` date string.
+pub fn Date.parse(text: &str) -> Result[Date, TimeError]:
+    if text.len() != 10 or text[4] != '-' or text[7] != '-':
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    let y = time_parse_u32_fixed(text, 0, 4)
+    let m = time_parse_u32_fixed(text, 5, 2)
+    let d = time_parse_u32_fixed(text, 8, 2)
+    if y < 0 or m < 0 or d < 0:
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    Date.new(y as i32, m as u8, d as u8)
+
+impl Date:
+    /// Signed civil days since Unix epoch `1970-01-01`.
+    pub fn days_since_epoch() -> i64:
+        let y = (self.year as i64) - (self.month <= 2) as i64
+        let era = (if y >= 0: y else: y - 399) / 400
+        let yoe = y - era * 400
+        let m = self.month as i64
+        let doy = (153 * (m + (if m > 2: -3 else: 9)) + 2) / 5 + (self.day as i64) - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        era * 146097 + doe - 719468
+
+    /// Non-negative days since `0001-01-01` (MS-TDS `DATE` wire encoding).
+    pub fn days_since_0001() -> i32:
+        (self.days_since_epoch() + DAYS_0001_TO_1970) as i32
+
+    pub fn format() -> str:
+        time_pad(self.year as i64, 4) ++ "-" ++ time_pad(self.month as i64, 2) ++ "-" ++ time_pad(self.day as i64, 2)
+
+impl Display for Date:
+    fn to_str() -> str: self.format()
+
+impl Debug for Date:
+    fn debug_str() -> str: "Date(" ++ self.format() ++ ")"
+
+/// Time of day with nanosecond precision (`00:00:00.000000000`..`23:59:59.999999999`).
+@[derive(Eq, Ord)]
+pub type Time {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nanosecond: u32,
+}
+
+pub fn Time.new(hour: u8, minute: u8, second: u8, nanosecond: u32) -> Result[Time, TimeError]:
+    if hour > 23 or minute > 59 or second > 59 or nanosecond >= 1000000000:
+        return Err(TimeError.InvalidTime(hour, minute, second, nanosecond))
+    Ok(Time { hour, minute, second, nanosecond })
+
+pub fn Time.midnight() -> Time:
+    Time { hour: 0, minute: 0, second: 0, nanosecond: 0 }
+
+/// Construct a `Time` from nanoseconds since midnight (`0..86_400_000_000_000`).
+pub fn Time.from_nanos_since_midnight(ns: i64) -> Result[Time, TimeError]:
+    if ns < 0 or ns >= NANOS_PER_DAY:
+        return Err(TimeError.InvalidTime(24, 0, 0, 0))
+    let total_secs = ns / NS_PER_S
+    let nanos = (ns % NS_PER_S) as u32
+    let hour = (total_secs / 3600) as u8
+    let minute = ((total_secs % 3600) / 60) as u8
+    let second = (total_secs % 60) as u8
+    Ok(Time { hour, minute, second, nanosecond: nanos })
+
+/// Parse an ISO-8601 `HH:MM:SS` or `HH:MM:SS.f..fffffffff` time string.
+pub fn Time.parse(text: &str) -> Result[Time, TimeError]:
+    let n = text.len()
+    if n < 8 or text[2] != ':' or text[5] != ':':
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    let h = time_parse_u32_fixed(text, 0, 2)
+    let m = time_parse_u32_fixed(text, 3, 2)
+    let s = time_parse_u32_fixed(text, 6, 2)
+    if h < 0 or m < 0 or s < 0:
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    var nanos: i64 = 0
+    if n > 8:
+        if text[8] != '.' or n == 9 or n > 18:
+            return Err(TimeError.InvalidFormat(text.to_owned()))
+        let frac_len = n - 9
+        let frac = time_parse_u32_fixed(text, 9, frac_len)
+        if frac < 0:
+            return Err(TimeError.InvalidFormat(text.to_owned()))
+        nanos = frac
+        var pad = 9 - frac_len
+        while pad > 0:
+            nanos = nanos * 10
+            pad = pad - 1
+    Time.new(h as u8, m as u8, s as u8, nanos as u32)
+
+impl Time:
+    pub fn nanos_since_midnight() -> i64:
+        let secs = (self.hour as i64) * 3600 + (self.minute as i64) * 60 + (self.second as i64)
+        secs * NS_PER_S + (self.nanosecond as i64)
+
+    pub fn format() -> str:
+        let base = time_pad(self.hour as i64, 2) ++ ":" ++ time_pad(self.minute as i64, 2) ++ ":" ++ time_pad(self.second as i64, 2)
+        if self.nanosecond == 0:
+            return base
+        let fs = time_pad(self.nanosecond as i64, 9)
+        var end = fs.len()
+        while end > 1 and fs[end - 1] == '0':
+            end = end - 1
+        base ++ "." ++ fs.slice(0, end)
+
+impl Display for Time:
+    fn to_str() -> str: self.format()
+
+impl Debug for Time:
+    fn debug_str() -> str: "Time(" ++ self.format() ++ ")"
+
+/// Civil date + wall-clock time without timezone offset (MS-TDS `DATETIME2`).
+@[derive(Eq, Ord)]
+pub type DateTime {
+    pub date: Date,
+    pub time: Time,
+}
+
+pub fn DateTime.new(date: Date, time: Time) -> DateTime:
+    DateTime { date, time }
+
+/// Construct a UTC `DateTime` from signed nanoseconds since `1970-01-01T00:00:00Z`.
+pub fn DateTime.from_unix_nanos(ns: i64) -> Result[DateTime, TimeError]:
+    var days = ns / NANOS_PER_DAY
+    var rem = ns % NANOS_PER_DAY
+    if rem < 0:
+        rem = rem + NANOS_PER_DAY
+        days = days - 1
+    let date = Date.from_days_since_epoch(days)?
+    let time = Time.from_nanos_since_midnight(rem)?
+    Ok(DateTime { date, time })
+
+/// Parse an ISO-8601 `YYYY-MM-DDTHH:MM:SS[.fff]` (or space-separated) datetime.
+pub fn DateTime.parse(text: &str) -> Result[DateTime, TimeError]:
+    if text.len() < 19 or (text[10] != 'T' and text[10] != 't' and text[10] != ' '):
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    let date = Date.parse(text.slice(0, 10))?
+    let time = Time.parse(text.slice(11, text.len()))?
+    Ok(DateTime { date, time })
+
+impl DateTime:
+    /// Signed nanoseconds since `1970-01-01T00:00:00` (assuming UTC).
+    pub fn unix_nanos() -> i64:
+        self.date.days_since_epoch() * NANOS_PER_DAY + self.time.nanos_since_midnight()
+
+    pub fn format() -> str:
+        self.date.format() ++ "T" ++ self.time.format()
+
+impl Display for DateTime:
+    fn to_str() -> str: self.format()
+
+impl Debug for DateTime:
+    fn debug_str() -> str: "DateTime(" ++ self.format() ++ ")"
+
+/// Local civil `DateTime` plus a fixed UTC offset in minutes (`-840..=840`,
+/// matching MS-TDS `DATETIMEOFFSET` and RFC 3339).
+@[derive(Eq)]
+pub type DateTimeOffset {
+    pub datetime: DateTime,
+    pub offset_minutes: i16,
+}
+
+pub fn DateTimeOffset.new(datetime: DateTime, offset_minutes: i16) -> Result[DateTimeOffset, TimeError]:
+    if offset_minutes < -840 or offset_minutes > 840:
+        return Err(TimeError.InvalidOffset(offset_minutes))
+    Ok(DateTimeOffset { datetime, offset_minutes })
+
+pub fn DateTimeOffset.utc(datetime: DateTime) -> DateTimeOffset:
+    DateTimeOffset { datetime, offset_minutes: 0 }
+
+/// Parse an RFC 3339 timestamp with `Z` or `±HH:MM` offset.
+pub fn DateTimeOffset.parse(text: &str) -> Result[DateTimeOffset, TimeError]:
+    let n = text.len()
+    if n < 20:
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    if text[n - 1] == 'Z' or text[n - 1] == 'z':
+        let dt = DateTime.parse(text.slice(0, n - 1))?
+        return Ok(DateTimeOffset.utc(dt))
+    if n < 25:
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    let sign_pos = n - 6
+    let sign_ch = text[sign_pos]
+    if (sign_ch != '+' and sign_ch != '-') or text[n - 3] != ':':
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    let oh = time_parse_u32_fixed(text, sign_pos + 1, 2)
+    let om = time_parse_u32_fixed(text, sign_pos + 4, 2)
+    if oh < 0 or om < 0 or om > 59:
+        return Err(TimeError.InvalidFormat(text.to_owned()))
+    let total = (oh * 60 + om) as i16
+    let signed_off = if sign_ch == '-': -total else: total
+    let dt = DateTime.parse(text.slice(0, sign_pos))?
+    DateTimeOffset.new(dt, signed_off)
+
+impl DateTimeOffset:
+    /// Convert this offset timestamp to its equivalent UTC `DateTime`.
+    pub fn to_utc() -> Result[DateTime, TimeError]:
+        let utc_ns = self.datetime.unix_nanos() - (self.offset_minutes as i64) * 60 * NS_PER_S
+        DateTime.from_unix_nanos(utc_ns)
+
+    pub fn format() -> str:
+        let base = self.datetime.format()
+        if self.offset_minutes == 0:
+            return base ++ "Z"
+        let mag = if self.offset_minutes < 0: -(self.offset_minutes as i64) else: self.offset_minutes as i64
+        let sign = if self.offset_minutes < 0: "-" else: "+"
+        base ++ sign ++ time_pad(mag / 60, 2) ++ ":" ++ time_pad(mag % 60, 2)
+
+impl Display for DateTimeOffset:
+    fn to_str() -> str: self.format()
+
+impl Debug for DateTimeOffset:
+    fn debug_str() -> str: "DateTimeOffset(" ++ self.format() ++ ")"

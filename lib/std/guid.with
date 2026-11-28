@@ -1,0 +1,171 @@
+// std.guid — 128-bit universally unique identifier (RFC 4122 / MS-TDS UNIQUEIDENTIFIER).
+//
+// Stored internally in canonical RFC 4122 big-endian byte order. Provides
+// lossless conversion to and from SQL Server's mixed-endian wire layout
+// (little-endian first 3 fields: 4, 2, 2 bytes; big-endian last 8 bytes).
+
+use std.collections
+use std.result
+use std.string
+use std.traits
+
+/// Error produced when parsing or decoding a `Guid`.
+pub error GuidError =
+    | InvalidLength(length: i64)
+    | InvalidSyntax(text: str)
+
+/// A 128-bit GUID/UUID value in canonical RFC 4122 byte order.
+pub type Guid {
+    pub bytes: [u8; 16],
+}
+
+fn guid_hex_val(ch: u8) -> i32:
+    if ch >= '0' and ch <= '9': return (ch - '0') as i32
+    if ch >= 'a' and ch <= 'f': return (ch - 'a') as i32 + 10
+    if ch >= 'A' and ch <= 'F': return (ch - 'A') as i32 + 10
+    -1
+
+fn guid_hex_char(nibble: u8) -> u8:
+    if nibble < 10: ('0' as u8) + nibble else: ('a' as u8) + (nibble - 10)
+
+pub fn Guid.nil() -> Guid:
+    Guid { bytes: [0 as u8; 16] }
+
+pub fn Guid.from_bytes(bytes: [u8; 16]) -> Guid:
+    Guid { bytes }
+
+/// Construct a `Guid` from 16 canonical RFC 4122 big-endian bytes.
+pub fn Guid.from_slice(bytes: &List[u8]) -> Result[Guid, GuidError]:
+    if bytes.len() != 16:
+        return Err(GuidError.InvalidLength(bytes.len()))
+    var arr: [u8; 16] = [0 as u8; 16]
+    var i: i64 = 0
+    while i < 16:
+        arr[i] = bytes[i]
+        i = i + 1
+    Ok(Guid { bytes: arr })
+
+/// Decode a SQL Server MS-TDS `UNIQUEIDENTIFIER` (mixed-endian 16-byte wire format).
+pub fn Guid.from_mssql_bytes(bytes: &List[u8]) -> Result[Guid, GuidError]:
+    if bytes.len() != 16:
+        return Err(GuidError.InvalidLength(bytes.len()))
+    var arr: [u8; 16] = [0 as u8; 16]
+    // Data1 (4 bytes LE -> BE)
+    arr[0] = bytes[3]
+    arr[1] = bytes[2]
+    arr[2] = bytes[1]
+    arr[3] = bytes[0]
+    // Data2 (2 bytes LE -> BE)
+    arr[4] = bytes[5]
+    arr[5] = bytes[4]
+    // Data3 (2 bytes LE -> BE)
+    arr[6] = bytes[7]
+    arr[7] = bytes[6]
+    // Data4 (8 bytes BE -> BE)
+    var i: i64 = 8
+    while i < 16:
+        arr[i] = bytes[i]
+        i = i + 1
+    Ok(Guid { bytes: arr })
+
+/// Parse a hyphenated (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`), braced
+/// (`{...}`), or compact 32-hex-digit GUID string (case-insensitive).
+pub fn Guid.parse(text: &str) -> Result[Guid, GuidError]:
+    var s = text.slice(0, text.len())
+    if s.len() == 38 and s[0] == '{' and s[37] == '}':
+        s = s.slice(1, 37)
+    let n = s.len()
+    let hyphenated = n == 36
+    if not hyphenated and n != 32:
+        return Err(GuidError.InvalidSyntax(text.to_owned()))
+    var arr: [u8; 16] = [0 as u8; 16]
+    var pos: i64 = 0
+    var bi: i64 = 0
+    while bi < 16:
+        if hyphenated and (pos == 8 or pos == 13 or pos == 18 or pos == 23):
+            if s[pos] != '-':
+                return Err(GuidError.InvalidSyntax(text.to_owned()))
+            pos = pos + 1
+        let hi = guid_hex_val(s[pos])
+        let lo = guid_hex_val(s[pos + 1])
+        if hi < 0 or lo < 0:
+            return Err(GuidError.InvalidSyntax(text.to_owned()))
+        arr[bi] = ((hi << 4) | lo) as u8
+        pos = pos + 2
+        bi = bi + 1
+    Ok(Guid { bytes: arr })
+
+impl Guid:
+    pub fn is_nil() -> bool:
+        var i: i64 = 0
+        while i < 16:
+            if self.bytes[i] != 0: return false
+            i = i + 1
+        true
+
+    /// RFC 4122 version nibble (e.g. `4` for random UUIDv4, `7` for UUIDv7).
+    pub fn version() -> u8:
+        (self.bytes[6] >> 4) & (15 as u8)
+
+    /// Export as 16 canonical RFC 4122 big-endian bytes.
+    pub fn to_bytes() -> List[u8]:
+        let out = []
+        var i: i64 = 0
+        while i < 16:
+            out.push(self.bytes[i])
+            i = i + 1
+        out
+
+    /// Export as 16 SQL Server MS-TDS `UNIQUEIDENTIFIER` mixed-endian bytes.
+    pub fn to_mssql_bytes() -> List[u8]:
+        let out = []
+        out.push(self.bytes[3])
+        out.push(self.bytes[2])
+        out.push(self.bytes[1])
+        out.push(self.bytes[0])
+        out.push(self.bytes[5])
+        out.push(self.bytes[4])
+        out.push(self.bytes[7])
+        out.push(self.bytes[6])
+        var i: i64 = 8
+        while i < 16:
+            out.push(self.bytes[i])
+            i = i + 1
+        out
+
+    pub fn format() -> str:
+        let sb = StringBuilder.new()
+        var i: i64 = 0
+        while i < 16:
+            if i == 4 or i == 6 or i == 8 or i == 10:
+                sb.push_byte('-')
+            let b = self.bytes[i]
+            sb.push_byte(guid_hex_char((b >> 4) & (15 as u8)))
+            sb.push_byte(guid_hex_char(b & (15 as u8)))
+            i = i + 1
+        sb.to_str()
+
+impl Eq for Guid:
+    fn eq(other: &Guid) -> bool:
+        var i: i64 = 0
+        while i < 16:
+            if self.bytes[i] != other.bytes[i]: return false
+            i = i + 1
+        true
+
+impl Ord for Guid:
+    fn cmp(other: &Guid) -> i32:
+        var i: i64 = 0
+        while i < 16:
+            if self.bytes[i] < other.bytes[i]: return -1
+            if self.bytes[i] > other.bytes[i]: return 1
+            i = i + 1
+        0
+
+impl Display for Guid:
+    fn to_str() -> str:
+        self.format()
+
+impl Debug for Guid:
+    fn debug_str() -> str:
+        "Guid(" ++ self.format() ++ ")"

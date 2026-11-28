@@ -1,0 +1,328 @@
+// std.decimal — 128-bit exact base-10 fixed-point decimal (up to 38 digits).
+//
+// Matches SQL Server DECIMAL/NUMERIC precision (1..38) and scale (0..precision)
+// as well as general financial and exact-decimal arithmetic. Values have no
+// identity (D111) and allocate nothing until formatted.
+
+use std.collections
+use std.result
+use std.string
+use std.traits
+
+/// Maximum decimal precision (SQL Server DECIMAL(38, s) / 10^38 - 1 < 2^128).
+pub const DECIMAL_MAX_PRECISION: u8 = 38
+
+/// Error produced when parsing, rescaling, or computing with a `Decimal`.
+pub error DecimalError =
+    | InvalidSyntax(text: str)
+    | ScaleOutOfRange(scale: u8)
+    | PrecisionOverflow
+    | DivisionByZero
+    | InvalidWireLength(length: i64)
+
+/// Exact base-10 fixed-point decimal: `(-1)^negative * mantissa * 10^(-scale)`.
+///
+/// Zero is canonicalized to `negative = false`.
+pub type Decimal {
+    pub mantissa: u128,
+    pub scale: u8,
+    pub negative: bool,
+}
+
+fn dec_max_mantissa() -> u128:
+    // 10^38 - 1: computed via pow10(19) * pow10(19) - 1 so every literal fits u64.
+    let p19: u128 = 10000000000000000000 as u128
+    p19 * p19 - (1 as u128)
+
+fn dec_pow10(exp: u8) -> u128:
+    var r: u128 = 1 as u128
+    var i: u8 = 0
+    while i < exp:
+        r = r * (10 as u128)
+        i = i + 1
+    r
+
+fn dec_checked_mul_pow10(v: u128, exp: u8) -> Result[u128, DecimalError]:
+    let max_m = dec_max_mantissa()
+    var cur = v
+    var i: u8 = 0
+    while i < exp:
+        if cur > max_m / (10 as u128):
+            return Err(DecimalError.PrecisionOverflow)
+        cur = cur * (10 as u128)
+        i = i + 1
+    Ok(cur)
+
+fn dec_canonical(mantissa: u128, scale: u8, negative: bool) -> Result[Decimal, DecimalError]:
+    if scale > DECIMAL_MAX_PRECISION:
+        return Err(DecimalError.ScaleOutOfRange(scale))
+    if mantissa > dec_max_mantissa():
+        return Err(DecimalError.PrecisionOverflow)
+    Ok(Decimal {
+        mantissa,
+        scale,
+        negative: if mantissa == (0 as u128): false else: negative,
+    })
+
+pub fn Decimal.zero() -> Decimal:
+    Decimal { mantissa: 0 as u128, scale: 0, negative: false }
+
+pub fn Decimal.from_i64(v: i64) -> Decimal:
+    if v < 0:
+        // Avoid signed overflow on i64::MIN by converting via -(v + 1) + 1.
+        let mag = ((-(v + 1)) as u128) + (1 as u128)
+        Decimal { mantissa: mag, scale: 0, negative: true }
+    else:
+        Decimal { mantissa: v as u128, scale: 0, negative: false }
+
+pub fn Decimal.from_parts(mantissa: u128, scale: u8, negative: bool) -> Result[Decimal, DecimalError]:
+    dec_canonical(mantissa, scale, negative)
+
+/// Parse an ASCII decimal string such as `"123.45"`, `"-0.0010"`, or `"+42"`.
+pub fn Decimal.parse(text: &str) -> Result[Decimal, DecimalError]:
+    let n = text.len()
+    if n == 0:
+        return Err(DecimalError.InvalidSyntax(text.to_owned()))
+    var pos: i64 = 0
+    var neg = false
+    if text[pos] == '-':
+        neg = true
+        pos = pos + 1
+    else if text[pos] == '+':
+        pos = pos + 1
+    if pos >= n:
+        return Err(DecimalError.InvalidSyntax(text.to_owned()))
+
+    let max_m = dec_max_mantissa()
+    var mantissa: u128 = 0 as u128
+    var scale: u8 = 0
+    var seen_dot = false
+    var seen_digit = false
+
+    while pos < n:
+        let ch = text[pos]
+        if ch == '.':
+            if seen_dot:
+                return Err(DecimalError.InvalidSyntax(text.to_owned()))
+            seen_dot = true
+            pos = pos + 1
+            continue
+        if ch < '0' or ch > '9':
+            return Err(DecimalError.InvalidSyntax(text.to_owned()))
+        seen_digit = true
+        let digit = (ch - '0') as u128
+        if mantissa > (max_m - digit) / (10 as u128):
+            return Err(DecimalError.PrecisionOverflow)
+        mantissa = mantissa * (10 as u128) + digit
+        if seen_dot:
+            if scale >= DECIMAL_MAX_PRECISION:
+                return Err(DecimalError.ScaleOutOfRange(scale + 1))
+            scale = scale + 1
+        pos = pos + 1
+
+    if not seen_digit:
+        return Err(DecimalError.InvalidSyntax(text.to_owned()))
+    dec_canonical(mantissa, scale, neg)
+
+/// Decode a SQL Server MS-TDS DECIMAL/NUMERIC wire payload:
+/// 1 sign byte (`0` = negative, `1` = positive) followed by 4, 8, 12, or 16
+/// little-endian unsigned magnitude bytes.
+pub fn Decimal.from_tds_bytes(scale: u8, bytes: &List[u8]) -> Result[Decimal, DecimalError]:
+    let n = bytes.len()
+    if n != 5 and n != 9 and n != 13 and n != 17:
+        return Err(DecimalError.InvalidWireLength(n))
+    let sign_byte = bytes[0]
+    if sign_byte != 0 and sign_byte != 1:
+        return Err(DecimalError.InvalidSyntax("invalid TDS decimal sign byte"))
+    var mag: u128 = 0 as u128
+    var i: i64 = n - 1
+    while i >= 1:
+        mag = (mag << 8) | (bytes[i] as u128)
+        i = i - 1
+    dec_canonical(mag, scale, sign_byte == 0)
+
+fn dec_align_pair(a: &Decimal, b: &Decimal) -> Result[(u128, u128, u8), DecimalError]:
+    if a.scale == b.scale:
+        return Ok((a.mantissa, b.mantissa, a.scale))
+    if a.scale < b.scale:
+        let diff = b.scale - a.scale
+        let scaled_a = dec_checked_mul_pow10(a.mantissa, diff)?
+        return Ok((scaled_a, b.mantissa, b.scale))
+    let diff = a.scale - b.scale
+    let scaled_b = dec_checked_mul_pow10(b.mantissa, diff)?
+    Ok((a.mantissa, scaled_b, a.scale))
+
+impl Decimal:
+    pub fn is_zero() -> bool:
+        self.mantissa == (0 as u128)
+
+    pub fn is_negative() -> bool:
+        self.negative and self.mantissa != (0 as u128)
+
+    pub fn neg() -> Decimal:
+        Decimal {
+            mantissa: self.mantissa,
+            scale: self.scale,
+            negative: if self.mantissa == (0 as u128): false else: not self.negative,
+        }
+
+    pub fn abs() -> Decimal:
+        Decimal { mantissa: self.mantissa, scale: self.scale, negative: false }
+
+    /// Strip trailing fractional zeros without changing the numeric value.
+    pub fn normalize() -> Decimal:
+        if self.mantissa == (0 as u128):
+            return Decimal.zero()
+        var m = self.mantissa
+        var s = self.scale
+        while s > 0 and (m % (10 as u128)) == (0 as u128):
+            m = m / (10 as u128)
+            s = s - 1
+        Decimal { mantissa: m, scale: s, negative: self.negative }
+
+    /// Adjust scale (multiplying by 10^k when widening, truncating toward zero
+    /// when narrowing).
+    pub fn rescale(new_scale: u8) -> Result[Decimal, DecimalError]:
+        if new_scale > DECIMAL_MAX_PRECISION:
+            return Err(DecimalError.ScaleOutOfRange(new_scale))
+        if new_scale == self.scale:
+            return Ok(Decimal { mantissa: self.mantissa, scale: self.scale, negative: self.negative })
+        if new_scale > self.scale:
+            let m = dec_checked_mul_pow10(self.mantissa, new_scale - self.scale)?
+            return dec_canonical(m, new_scale, self.negative)
+        let d = dec_pow10(self.scale - new_scale)
+        dec_canonical(self.mantissa / d, new_scale, self.negative)
+
+    /// Exact addition preserving the larger operand's scale.
+    pub fn add(other: &Decimal) -> Result[Decimal, DecimalError]:
+        let (ma, mb, res_scale) = dec_align_pair(self, other)?
+        let max_m = dec_max_mantissa()
+        if self.negative == other.negative:
+            if ma > max_m - mb:
+                return Err(DecimalError.PrecisionOverflow)
+            return dec_canonical(ma + mb, res_scale, self.negative)
+        if ma >= mb:
+            dec_canonical(ma - mb, res_scale, self.negative)
+        else:
+            dec_canonical(mb - ma, res_scale, other.negative)
+
+    /// Exact subtraction (`self - other`).
+    pub fn sub(other: &Decimal) -> Result[Decimal, DecimalError]:
+        let negated = other.neg()
+        self.add(&negated)
+
+    /// Exact multiplication (scale becomes `self.scale + other.scale`).
+    pub fn mul(other: &Decimal) -> Result[Decimal, DecimalError]:
+        let a = self.normalize()
+        let b = other.normalize()
+        if a.is_zero() or b.is_zero():
+            return Ok(Decimal.zero())
+        let out_scale_i = (a.scale as i32) + (b.scale as i32)
+        if out_scale_i > (DECIMAL_MAX_PRECISION as i32):
+            return Err(DecimalError.ScaleOutOfRange(DECIMAL_MAX_PRECISION + 1))
+        let max_m = dec_max_mantissa()
+        if a.mantissa > max_m / b.mantissa:
+            return Err(DecimalError.PrecisionOverflow)
+        dec_canonical(a.mantissa * b.mantissa, out_scale_i as u8, a.negative != b.negative)
+
+    /// Encode to SQL Server MS-TDS DECIMAL wire format (sign byte + 4/8/12/16
+    /// little-endian magnitude bytes sized by `precision`).
+    pub fn to_tds_bytes(precision: u8) -> Result[List[u8], DecimalError]:
+        if precision == 0 or precision > DECIMAL_MAX_PRECISION:
+            return Err(DecimalError.PrecisionOverflow)
+        let mag_bytes: i64 = if precision <= 9: 4 else if precision <= 19: 8 else if precision <= 28: 12 else: 16
+        let out = []
+        out.push(if self.is_negative(): 0 as u8 else: 1 as u8)
+        var v = self.mantissa
+        var i: i64 = 0
+        while i < mag_bytes:
+            out.push((v & (255 as u128)) as u8)
+            v = v >> 8
+            i = i + 1
+        if v != (0 as u128):
+            return Err(DecimalError.PrecisionOverflow)
+        Ok(out)
+
+    /// Numeric comparison (normalizes scale so `1.50 == 1.5`).
+    pub fn compare(other: &Decimal) -> i32:
+        let a = self.normalize()
+        let b = other.normalize()
+        if a.is_zero() and b.is_zero(): return 0
+        if a.negative and not b.negative: return -1
+        if not a.negative and b.negative: return 1
+        // Compare same-sign values by splitting integer & fractional parts so
+        // comparison never overflows even when scales differ widely.
+        let pa = dec_pow10(a.scale)
+        let pb = dec_pow10(b.scale)
+        let ia = a.mantissa / pa
+        let ib = b.mantissa / pb
+        var mag_cmp: i32 = 0
+        if ia < ib: mag_cmp = -1
+        else if ia > ib: mag_cmp = 1
+        else:
+            let fa = a.mantissa % pa
+            let fb = b.mantissa % pb
+            let max_s = if a.scale > b.scale: a.scale else: b.scale
+            let fa_s = fa * dec_pow10(max_s - a.scale)
+            let fb_s = fb * dec_pow10(max_s - b.scale)
+            if fa_s < fb_s: mag_cmp = -1
+            else if fa_s > fb_s: mag_cmp = 1
+        if a.negative: -mag_cmp else: mag_cmp
+
+    pub fn format() -> str:
+        let sb = StringBuilder.new()
+        if self.is_negative():
+            sb.push_byte('-')
+        let digits = []
+        var v = self.mantissa
+        if v == (0 as u128):
+            digits.push('0')
+        else:
+            while v > (0 as u128):
+                digits.push(('0' as u8) + ((v % (10 as u128)) as u8))
+                v = v / (10 as u128)
+        let total_digits = digits.len()
+        let scale_i = self.scale as i64
+        if scale_i == 0:
+            var i = total_digits - 1
+            while i >= 0:
+                sb.push_byte(digits[i])
+                i = i - 1
+            return sb.to_str()
+        if total_digits <= scale_i:
+            sb.push_str("0.")
+            var zeros = scale_i - total_digits
+            while zeros > 0:
+                sb.push_byte('0')
+                zeros = zeros - 1
+            var i = total_digits - 1
+            while i >= 0:
+                sb.push_byte(digits[i])
+                i = i - 1
+            return sb.to_str()
+        let int_digits = total_digits - scale_i
+        var i = total_digits - 1
+        var emitted: i64 = 0
+        while i >= 0:
+            if emitted == int_digits:
+                sb.push_byte('.')
+            sb.push_byte(digits[i])
+            emitted = emitted + 1
+            i = i - 1
+        sb.to_str()
+
+impl Eq for Decimal:
+    fn eq(other: &Decimal) -> bool:
+        self.compare(other) == 0
+
+impl Ord for Decimal:
+    fn cmp(other: &Decimal) -> i32:
+        self.compare(other)
+
+impl Display for Decimal:
+    fn to_str() -> str:
+        self.format()
+
+impl Debug for Decimal:
+    fn debug_str() -> str:
+        "Decimal(" ++ self.format() ++ ")"
