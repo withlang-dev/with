@@ -1,0 +1,1823 @@
+// Migrated from C
+use std.engines.llhttp.defs
+use std.engines.llhttp.llhttp
+use std.engines.llhttp.http
+use std.libc
+
+// contract: unproved:0:NULL is an accepted argument,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn llhttp_init(__param_parser: *mut llhttp__internal_s, __param_type_: i32, __param_settings: *const llhttp_settings_s) {
+    llhttp__internal_init(__param_parser)
+
+    ((*__param_parser).type = ((__param_type_ as u8)))
+
+    ((*__param_parser).settings = ((__param_settings as *mut c_void)))
+
+}
+
+extern fn llhttp_alloc(__param_type_: i32) -> *mut llhttp__internal_s
+extern fn llhttp_free(__param_parser: *mut llhttp__internal_s)
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn llhttp_reset(__param_parser: *mut llhttp__internal_s) {
+    var __local_type_: i32 = (((*__param_parser).type as i32))
+
+    var __local_settings: *const llhttp_settings_s = (((*__param_parser).settings as *const llhttp_settings_s))
+
+    var __local_data: *mut c_void = (*__param_parser).data
+
+    var __local_lenient_flags: u16 = (*__param_parser).lenient_flags
+
+    llhttp__internal_init(__param_parser)
+
+    ((*__param_parser).type = ((__local_type_ as u8)))
+
+    ((*__param_parser).settings = ((__local_settings as *mut c_void)))
+
+    ((*__param_parser).data = __local_data)
+
+    ((*__param_parser).lenient_flags = __local_lenient_flags)
+
+}
+
+// contract: unproved:0:memset is outside the corpus and not a known pure reader
+pub unsafe fn llhttp_settings_init(__param_settings: *mut llhttp_settings_s) -> Unit {
+    (*__param_settings) = llhttp_settings_s.zeroed()
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn llhttp_execute(__param_parser: *mut llhttp__internal_s, __param_data: *const c_char, __param_len: u64) -> i32 {
+    return llhttp__internal_execute(__param_parser, __param_data, (__param_data + (__param_len as usize)))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn llhttp_get_error_reason(__param_parser: *const llhttp__internal_s) -> *const c_char {
+    return (*__param_parser).reason
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn llhttp_set_error_reason(__param_parser: *mut llhttp__internal_s, __param_reason: *const c_char) {
+    ((*__param_parser).reason = __param_reason)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn llhttp_get_error_pos(__param_parser: *const llhttp__internal_s) -> *const c_char {
+    return (*__param_parser).error_pos
+
+}
+
+pub fn llhttp_errno_name(__param_err: i32) -> *const c_char {
+    match __param_err {
+        0 => {
+            return (&"HPE_OK"[0] as *mut c_char)
+        },
+        1 => {
+            return (&"HPE_INTERNAL"[0] as *mut c_char)
+        },
+        2 => {
+            return (&"HPE_STRICT"[0] as *mut c_char)
+        },
+        3 => {
+            return (&"HPE_LF_EXPECTED"[0] as *mut c_char)
+        },
+        4 => {
+            return (&"HPE_UNEXPECTED_CONTENT_LENGTH"[0] as *mut c_char)
+        },
+        5 => {
+            return (&"HPE_CLOSED_CONNECTION"[0] as *mut c_char)
+        },
+        6 => {
+            return (&"HPE_INVALID_METHOD"[0] as *mut c_char)
+        },
+        7 => {
+            return (&"HPE_INVALID_URL"[0] as *mut c_char)
+        },
+        8 => {
+            return (&"HPE_INVALID_CONSTANT"[0] as *mut c_char)
+        },
+        9 => {
+            return (&"HPE_INVALID_VERSION"[0] as *mut c_char)
+        },
+        10 => {
+            return (&"HPE_INVALID_HEADER_TOKEN"[0] as *mut c_char)
+        },
+        11 => {
+            return (&"HPE_INVALID_CONTENT_LENGTH"[0] as *mut c_char)
+        },
+        12 => {
+            return (&"HPE_INVALID_CHUNK_SIZE"[0] as *mut c_char)
+        },
+        13 => {
+            return (&"HPE_INVALID_STATUS"[0] as *mut c_char)
+        },
+        14 => {
+            return (&"HPE_INVALID_EOF_STATE"[0] as *mut c_char)
+        },
+        15 => {
+            return (&"HPE_INVALID_TRANSFER_ENCODING"[0] as *mut c_char)
+        },
+        16 => {
+            return (&"HPE_CB_MESSAGE_BEGIN"[0] as *mut c_char)
+        },
+        17 => {
+            return (&"HPE_CB_HEADERS_COMPLETE"[0] as *mut c_char)
+        },
+        18 => {
+            return (&"HPE_CB_MESSAGE_COMPLETE"[0] as *mut c_char)
+        },
+        19 => {
+            return (&"HPE_CB_CHUNK_HEADER"[0] as *mut c_char)
+        },
+        20 => {
+            return (&"HPE_CB_CHUNK_COMPLETE"[0] as *mut c_char)
+        },
+        21 => {
+            return (&"HPE_PAUSED"[0] as *mut c_char)
+        },
+        22 => {
+            return (&"HPE_PAUSED_UPGRADE"[0] as *mut c_char)
+        },
+        23 => {
+            return (&"HPE_PAUSED_H2_UPGRADE"[0] as *mut c_char)
+        },
+        24 => {
+            return (&"HPE_USER"[0] as *mut c_char)
+        },
+        25 => {
+            return (&"HPE_CR_EXPECTED"[0] as *mut c_char)
+        },
+        26 => {
+            return (&"HPE_CB_URL_COMPLETE"[0] as *mut c_char)
+        },
+        27 => {
+            return (&"HPE_CB_STATUS_COMPLETE"[0] as *mut c_char)
+        },
+        28 => {
+            return (&"HPE_CB_HEADER_FIELD_COMPLETE"[0] as *mut c_char)
+        },
+        29 => {
+            return (&"HPE_CB_HEADER_VALUE_COMPLETE"[0] as *mut c_char)
+        },
+        30 => {
+            return (&"HPE_UNEXPECTED_SPACE"[0] as *mut c_char)
+        },
+        31 => {
+            return (&"HPE_CB_RESET"[0] as *mut c_char)
+        },
+        32 => {
+            return (&"HPE_CB_METHOD_COMPLETE"[0] as *mut c_char)
+        },
+        33 => {
+            return (&"HPE_CB_VERSION_COMPLETE"[0] as *mut c_char)
+        },
+        34 => {
+            return (&"HPE_CB_CHUNK_EXTENSION_NAME_COMPLETE"[0] as *mut c_char)
+        },
+        35 => {
+            return (&"HPE_CB_CHUNK_EXTENSION_VALUE_COMPLETE"[0] as *mut c_char)
+        },
+        38 => {
+            return (&"HPE_CB_PROTOCOL_COMPLETE"[0] as *mut c_char)
+        },
+        _ => {
+            abort()
+        },
+    }
+
+}
+
+pub fn llhttp_method_name(__param_method: i32) -> *const c_char {
+    match __param_method {
+        0 => {
+            return (&"DELETE"[0] as *mut c_char)
+        },
+        1 => {
+            return (&"GET"[0] as *mut c_char)
+        },
+        2 => {
+            return (&"HEAD"[0] as *mut c_char)
+        },
+        3 => {
+            return (&"POST"[0] as *mut c_char)
+        },
+        4 => {
+            return (&"PUT"[0] as *mut c_char)
+        },
+        5 => {
+            return (&"CONNECT"[0] as *mut c_char)
+        },
+        6 => {
+            return (&"OPTIONS"[0] as *mut c_char)
+        },
+        7 => {
+            return (&"TRACE"[0] as *mut c_char)
+        },
+        8 => {
+            return (&"COPY"[0] as *mut c_char)
+        },
+        9 => {
+            return (&"LOCK"[0] as *mut c_char)
+        },
+        10 => {
+            return (&"MKCOL"[0] as *mut c_char)
+        },
+        11 => {
+            return (&"MOVE"[0] as *mut c_char)
+        },
+        12 => {
+            return (&"PROPFIND"[0] as *mut c_char)
+        },
+        13 => {
+            return (&"PROPPATCH"[0] as *mut c_char)
+        },
+        14 => {
+            return (&"SEARCH"[0] as *mut c_char)
+        },
+        15 => {
+            return (&"UNLOCK"[0] as *mut c_char)
+        },
+        16 => {
+            return (&"BIND"[0] as *mut c_char)
+        },
+        17 => {
+            return (&"REBIND"[0] as *mut c_char)
+        },
+        18 => {
+            return (&"UNBIND"[0] as *mut c_char)
+        },
+        19 => {
+            return (&"ACL"[0] as *mut c_char)
+        },
+        20 => {
+            return (&"REPORT"[0] as *mut c_char)
+        },
+        21 => {
+            return (&"MKACTIVITY"[0] as *mut c_char)
+        },
+        22 => {
+            return (&"CHECKOUT"[0] as *mut c_char)
+        },
+        23 => {
+            return (&"MERGE"[0] as *mut c_char)
+        },
+        24 => {
+            return (&"M-SEARCH"[0] as *mut c_char)
+        },
+        25 => {
+            return (&"NOTIFY"[0] as *mut c_char)
+        },
+        26 => {
+            return (&"SUBSCRIBE"[0] as *mut c_char)
+        },
+        27 => {
+            return (&"UNSUBSCRIBE"[0] as *mut c_char)
+        },
+        28 => {
+            return (&"PATCH"[0] as *mut c_char)
+        },
+        29 => {
+            return (&"PURGE"[0] as *mut c_char)
+        },
+        30 => {
+            return (&"MKCALENDAR"[0] as *mut c_char)
+        },
+        31 => {
+            return (&"LINK"[0] as *mut c_char)
+        },
+        32 => {
+            return (&"UNLINK"[0] as *mut c_char)
+        },
+        33 => {
+            return (&"SOURCE"[0] as *mut c_char)
+        },
+        34 => {
+            return (&"PRI"[0] as *mut c_char)
+        },
+        35 => {
+            return (&"DESCRIBE"[0] as *mut c_char)
+        },
+        36 => {
+            return (&"ANNOUNCE"[0] as *mut c_char)
+        },
+        37 => {
+            return (&"SETUP"[0] as *mut c_char)
+        },
+        38 => {
+            return (&"PLAY"[0] as *mut c_char)
+        },
+        39 => {
+            return (&"PAUSE"[0] as *mut c_char)
+        },
+        40 => {
+            return (&"TEARDOWN"[0] as *mut c_char)
+        },
+        41 => {
+            return (&"GET_PARAMETER"[0] as *mut c_char)
+        },
+        42 => {
+            return (&"SET_PARAMETER"[0] as *mut c_char)
+        },
+        43 => {
+            return (&"REDIRECT"[0] as *mut c_char)
+        },
+        44 => {
+            return (&"RECORD"[0] as *mut c_char)
+        },
+        45 => {
+            return (&"FLUSH"[0] as *mut c_char)
+        },
+        46 => {
+            return (&"QUERY"[0] as *mut c_char)
+        },
+        _ => {
+            abort()
+        },
+    }
+
+}
+
+pub fn llhttp_status_name(__param_status: i32) -> *const c_char {
+    match __param_status {
+        100 => {
+            return (&"CONTINUE"[0] as *mut c_char)
+        },
+        101 => {
+            return (&"SWITCHING_PROTOCOLS"[0] as *mut c_char)
+        },
+        102 => {
+            return (&"PROCESSING"[0] as *mut c_char)
+        },
+        103 => {
+            return (&"EARLY_HINTS"[0] as *mut c_char)
+        },
+        110 => {
+            return (&"RESPONSE_IS_STALE"[0] as *mut c_char)
+        },
+        111 => {
+            return (&"REVALIDATION_FAILED"[0] as *mut c_char)
+        },
+        112 => {
+            return (&"DISCONNECTED_OPERATION"[0] as *mut c_char)
+        },
+        113 => {
+            return (&"HEURISTIC_EXPIRATION"[0] as *mut c_char)
+        },
+        199 => {
+            return (&"MISCELLANEOUS_WARNING"[0] as *mut c_char)
+        },
+        200 => {
+            return (&"OK"[0] as *mut c_char)
+        },
+        201 => {
+            return (&"CREATED"[0] as *mut c_char)
+        },
+        202 => {
+            return (&"ACCEPTED"[0] as *mut c_char)
+        },
+        203 => {
+            return (&"NON_AUTHORITATIVE_INFORMATION"[0] as *mut c_char)
+        },
+        204 => {
+            return (&"NO_CONTENT"[0] as *mut c_char)
+        },
+        205 => {
+            return (&"RESET_CONTENT"[0] as *mut c_char)
+        },
+        206 => {
+            return (&"PARTIAL_CONTENT"[0] as *mut c_char)
+        },
+        207 => {
+            return (&"MULTI_STATUS"[0] as *mut c_char)
+        },
+        208 => {
+            return (&"ALREADY_REPORTED"[0] as *mut c_char)
+        },
+        214 => {
+            return (&"TRANSFORMATION_APPLIED"[0] as *mut c_char)
+        },
+        226 => {
+            return (&"IM_USED"[0] as *mut c_char)
+        },
+        299 => {
+            return (&"MISCELLANEOUS_PERSISTENT_WARNING"[0] as *mut c_char)
+        },
+        300 => {
+            return (&"MULTIPLE_CHOICES"[0] as *mut c_char)
+        },
+        301 => {
+            return (&"MOVED_PERMANENTLY"[0] as *mut c_char)
+        },
+        302 => {
+            return (&"FOUND"[0] as *mut c_char)
+        },
+        303 => {
+            return (&"SEE_OTHER"[0] as *mut c_char)
+        },
+        304 => {
+            return (&"NOT_MODIFIED"[0] as *mut c_char)
+        },
+        305 => {
+            return (&"USE_PROXY"[0] as *mut c_char)
+        },
+        306 => {
+            return (&"SWITCH_PROXY"[0] as *mut c_char)
+        },
+        307 => {
+            return (&"TEMPORARY_REDIRECT"[0] as *mut c_char)
+        },
+        308 => {
+            return (&"PERMANENT_REDIRECT"[0] as *mut c_char)
+        },
+        400 => {
+            return (&"BAD_REQUEST"[0] as *mut c_char)
+        },
+        401 => {
+            return (&"UNAUTHORIZED"[0] as *mut c_char)
+        },
+        402 => {
+            return (&"PAYMENT_REQUIRED"[0] as *mut c_char)
+        },
+        403 => {
+            return (&"FORBIDDEN"[0] as *mut c_char)
+        },
+        404 => {
+            return (&"NOT_FOUND"[0] as *mut c_char)
+        },
+        405 => {
+            return (&"METHOD_NOT_ALLOWED"[0] as *mut c_char)
+        },
+        406 => {
+            return (&"NOT_ACCEPTABLE"[0] as *mut c_char)
+        },
+        407 => {
+            return (&"PROXY_AUTHENTICATION_REQUIRED"[0] as *mut c_char)
+        },
+        408 => {
+            return (&"REQUEST_TIMEOUT"[0] as *mut c_char)
+        },
+        409 => {
+            return (&"CONFLICT"[0] as *mut c_char)
+        },
+        410 => {
+            return (&"GONE"[0] as *mut c_char)
+        },
+        411 => {
+            return (&"LENGTH_REQUIRED"[0] as *mut c_char)
+        },
+        412 => {
+            return (&"PRECONDITION_FAILED"[0] as *mut c_char)
+        },
+        413 => {
+            return (&"PAYLOAD_TOO_LARGE"[0] as *mut c_char)
+        },
+        414 => {
+            return (&"URI_TOO_LONG"[0] as *mut c_char)
+        },
+        415 => {
+            return (&"UNSUPPORTED_MEDIA_TYPE"[0] as *mut c_char)
+        },
+        416 => {
+            return (&"RANGE_NOT_SATISFIABLE"[0] as *mut c_char)
+        },
+        417 => {
+            return (&"EXPECTATION_FAILED"[0] as *mut c_char)
+        },
+        418 => {
+            return (&"IM_A_TEAPOT"[0] as *mut c_char)
+        },
+        419 => {
+            return (&"PAGE_EXPIRED"[0] as *mut c_char)
+        },
+        420 => {
+            return (&"ENHANCE_YOUR_CALM"[0] as *mut c_char)
+        },
+        421 => {
+            return (&"MISDIRECTED_REQUEST"[0] as *mut c_char)
+        },
+        422 => {
+            return (&"UNPROCESSABLE_ENTITY"[0] as *mut c_char)
+        },
+        423 => {
+            return (&"LOCKED"[0] as *mut c_char)
+        },
+        424 => {
+            return (&"FAILED_DEPENDENCY"[0] as *mut c_char)
+        },
+        425 => {
+            return (&"TOO_EARLY"[0] as *mut c_char)
+        },
+        426 => {
+            return (&"UPGRADE_REQUIRED"[0] as *mut c_char)
+        },
+        428 => {
+            return (&"PRECONDITION_REQUIRED"[0] as *mut c_char)
+        },
+        429 => {
+            return (&"TOO_MANY_REQUESTS"[0] as *mut c_char)
+        },
+        430 => {
+            return (&"REQUEST_HEADER_FIELDS_TOO_LARGE_UNOFFICIAL"[0] as *mut c_char)
+        },
+        431 => {
+            return (&"REQUEST_HEADER_FIELDS_TOO_LARGE"[0] as *mut c_char)
+        },
+        440 => {
+            return (&"LOGIN_TIMEOUT"[0] as *mut c_char)
+        },
+        444 => {
+            return (&"NO_RESPONSE"[0] as *mut c_char)
+        },
+        449 => {
+            return (&"RETRY_WITH"[0] as *mut c_char)
+        },
+        450 => {
+            return (&"BLOCKED_BY_PARENTAL_CONTROL"[0] as *mut c_char)
+        },
+        451 => {
+            return (&"UNAVAILABLE_FOR_LEGAL_REASONS"[0] as *mut c_char)
+        },
+        460 => {
+            return (&"CLIENT_CLOSED_LOAD_BALANCED_REQUEST"[0] as *mut c_char)
+        },
+        463 => {
+            return (&"INVALID_X_FORWARDED_FOR"[0] as *mut c_char)
+        },
+        494 => {
+            return (&"REQUEST_HEADER_TOO_LARGE"[0] as *mut c_char)
+        },
+        495 => {
+            return (&"SSL_CERTIFICATE_ERROR"[0] as *mut c_char)
+        },
+        496 => {
+            return (&"SSL_CERTIFICATE_REQUIRED"[0] as *mut c_char)
+        },
+        497 => {
+            return (&"HTTP_REQUEST_SENT_TO_HTTPS_PORT"[0] as *mut c_char)
+        },
+        498 => {
+            return (&"INVALID_TOKEN"[0] as *mut c_char)
+        },
+        499 => {
+            return (&"CLIENT_CLOSED_REQUEST"[0] as *mut c_char)
+        },
+        500 => {
+            return (&"INTERNAL_SERVER_ERROR"[0] as *mut c_char)
+        },
+        501 => {
+            return (&"NOT_IMPLEMENTED"[0] as *mut c_char)
+        },
+        502 => {
+            return (&"BAD_GATEWAY"[0] as *mut c_char)
+        },
+        503 => {
+            return (&"SERVICE_UNAVAILABLE"[0] as *mut c_char)
+        },
+        504 => {
+            return (&"GATEWAY_TIMEOUT"[0] as *mut c_char)
+        },
+        505 => {
+            return (&"HTTP_VERSION_NOT_SUPPORTED"[0] as *mut c_char)
+        },
+        506 => {
+            return (&"VARIANT_ALSO_NEGOTIATES"[0] as *mut c_char)
+        },
+        507 => {
+            return (&"INSUFFICIENT_STORAGE"[0] as *mut c_char)
+        },
+        508 => {
+            return (&"LOOP_DETECTED"[0] as *mut c_char)
+        },
+        509 => {
+            return (&"BANDWIDTH_LIMIT_EXCEEDED"[0] as *mut c_char)
+        },
+        510 => {
+            return (&"NOT_EXTENDED"[0] as *mut c_char)
+        },
+        511 => {
+            return (&"NETWORK_AUTHENTICATION_REQUIRED"[0] as *mut c_char)
+        },
+        520 => {
+            return (&"WEB_SERVER_UNKNOWN_ERROR"[0] as *mut c_char)
+        },
+        521 => {
+            return (&"WEB_SERVER_IS_DOWN"[0] as *mut c_char)
+        },
+        522 => {
+            return (&"CONNECTION_TIMEOUT"[0] as *mut c_char)
+        },
+        523 => {
+            return (&"ORIGIN_IS_UNREACHABLE"[0] as *mut c_char)
+        },
+        524 => {
+            return (&"TIMEOUT_OCCURED"[0] as *mut c_char)
+        },
+        525 => {
+            return (&"SSL_HANDSHAKE_FAILED"[0] as *mut c_char)
+        },
+        526 => {
+            return (&"INVALID_SSL_CERTIFICATE"[0] as *mut c_char)
+        },
+        527 => {
+            return (&"RAILGUN_ERROR"[0] as *mut c_char)
+        },
+        529 => {
+            return (&"SITE_IS_OVERLOADED"[0] as *mut c_char)
+        },
+        530 => {
+            return (&"SITE_IS_FROZEN"[0] as *mut c_char)
+        },
+        561 => {
+            return (&"IDENTITY_PROVIDER_AUTHENTICATION_ERROR"[0] as *mut c_char)
+        },
+        598 => {
+            return (&"NETWORK_READ_TIMEOUT"[0] as *mut c_char)
+        },
+        599 => {
+            return (&"NETWORK_CONNECT_TIMEOUT"[0] as *mut c_char)
+        },
+        _ => {
+            abort()
+        },
+    }
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_message_begin(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_message_begin == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_message_begin.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_protocol(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_protocol == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_protocol.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_protocol".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_protocol_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_protocol_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_protocol_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_url(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_url == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_url.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_url".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_url_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_url_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_url_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_status(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_status == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_status.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_status".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_status_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_status_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_status_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_method(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_method == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_method.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_method".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_method_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_method_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_method_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_version(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_version == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_version.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_version".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_version_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_version_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_version_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_header_field(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_header_field == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_header_field.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_header_field".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_header_field_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_header_field_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_header_field_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_header_value(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_header_value == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_header_value.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_header_value".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_header_value_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_header_value_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_header_value_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_headers_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_headers_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_headers_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_message_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_message_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_message_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_body(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_body == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_body.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_body".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_chunk_header(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_chunk_header == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_chunk_header.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_chunk_extension_name(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_chunk_extension_name == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_chunk_extension_name.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_chunk_extension_name".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_chunk_extension_name_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_chunk_extension_name_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_chunk_extension_name_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_chunk_extension_value(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_chunk_extension_value == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_chunk_extension_value.unwrap()(__param_s, __param_p, (((((__param_endp as usize) -% (__param_p as usize)) as i64) / (sizeof[c_char]() as i64)) as u64)) as i32)))
+
+        if (__local_err == -1) {
+            (__local_err = HPE_USER)
+
+            llhttp_set_error_reason(__param_s, c"Span callback error in on_chunk_extension_value".ptr)
+
+        }
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_chunk_extension_value_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_chunk_extension_value_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_chunk_extension_value_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_chunk_complete(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_chunk_complete == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_chunk_complete.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: stored-unknown:0,unproved:1:read only,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn llhttp__on_reset(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_err: i32
+
+    do {
+        var __local_settings: *const llhttp_settings_s
+
+        (__local_settings = (((*__param_s).settings as *const llhttp_settings_s)))
+
+        var __ci_expr_logic_0: i32
+
+        if (__local_settings == null) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (*__local_settings).on_reset == null: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__local_err = ((0 as i32)))
+
+            break
+
+        }
+
+
+        (__local_err = (((*__local_settings).on_reset.unwrap()(__param_s) as i32)))
+
+    } while false
+
+    return __local_err
+
+}
+
+// contract: unproved:0:fprintf is outside the corpus and not a known pure reader,unproved:1:read only,unproved:2:read only,unproved:3:read only
+pub unsafe fn llhttp__debug(__param_s: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char, __param_msg: *const c_char) -> Unit {
+    if (__param_p == __param_endp) {
+        fprintf(libc_stderr(), c"p=%p type=%d flags=%02x next=null debug=%s\n".ptr, __param_s, (*__param_s).type, (*__param_s).flags, __param_msg)
+
+    } else {
+        fprintf(libc_stderr(), c"p=%p type=%d flags=%02x next=%02x   debug=%s\n".ptr, __param_s, (*__param_s).type, (*__param_s).flags, (*__param_p), __param_msg)
+
+    }
+
+}
+
+impl llhttp__internal_s {
+    pub fn llhttp_get_type() -> u8 {
+        let __param_parser: *mut llhttp__internal_s = (self as *const llhttp__internal_s) as *mut llhttp__internal_s
+        return (unsafe *__param_parser).type
+
+    }
+
+    pub fn llhttp_get_http_major() -> u8 {
+        let __param_parser: *mut llhttp__internal_s = (self as *const llhttp__internal_s) as *mut llhttp__internal_s
+        return (unsafe *__param_parser).http_major
+
+    }
+
+    pub fn llhttp_get_http_minor() -> u8 {
+        let __param_parser: *mut llhttp__internal_s = (self as *const llhttp__internal_s) as *mut llhttp__internal_s
+        return (unsafe *__param_parser).http_minor
+
+    }
+
+    pub fn llhttp_get_method() -> u8 {
+        let __param_parser: *mut llhttp__internal_s = (self as *const llhttp__internal_s) as *mut llhttp__internal_s
+        return (unsafe *__param_parser).method
+
+    }
+
+    pub fn llhttp_get_status_code() -> i32 {
+        let __param_parser: *mut llhttp__internal_s = (self as *const llhttp__internal_s) as *mut llhttp__internal_s
+        return (((unsafe *__param_parser).status_code as i32))
+
+    }
+
+    pub fn llhttp_get_upgrade() -> u8 {
+        let __param_parser: *mut llhttp__internal_s = (self as *const llhttp__internal_s) as *mut llhttp__internal_s
+        return (unsafe *__param_parser).upgrade
+
+    }
+
+    pub mut fn llhttp_finish() -> i32 {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        var __local_err: i32
+
+        if ((unsafe *__param_parser).error != 0) {
+            return 0
+
+        }
+
+        match (unsafe *__param_parser).finish {
+            1 => {
+                do {
+                    var __local_settings: *const llhttp_settings_s
+
+                    (__local_settings = (((unsafe *__param_parser).settings as *const llhttp_settings_s)))
+
+                    var __ci_expr_logic_0: i32
+
+                    if (__local_settings == null) {
+                        (__ci_expr_logic_0 = (if true: 1 else: 0))
+                    } else {
+                        (__ci_expr_logic_0 = (if (unsafe *__local_settings).on_message_complete == null: 1 else: 0))
+                    }
+
+                    if __ci_expr_logic_0 {
+                        (__local_err = ((0 as i32)))
+
+                        break
+
+                    }
+
+
+                    (__local_err = ((unsafe { (*__local_settings).on_message_complete.unwrap()(__param_parser) } as i32)))
+
+                } while false
+
+                if (__local_err != HPE_OK) {
+                    return __local_err
+                }
+
+                return 0
+
+            },
+            0 => {
+                return 0
+            },
+            2 => {
+                ((unsafe *__param_parser).reason = c"Invalid EOF state".ptr)
+
+                return 14
+
+            },
+            _ => {
+                abort()
+            },
+        }
+
+    }
+
+    pub mut fn llhttp_pause() {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if ((unsafe *__param_parser).error != HPE_OK) {
+            return
+
+        }
+
+        ((unsafe *__param_parser).error = HPE_PAUSED)
+
+        ((unsafe *__param_parser).reason = c"Paused".ptr)
+
+    }
+
+    pub mut fn llhttp_resume() {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if ((unsafe *__param_parser).error != HPE_PAUSED) {
+            return
+
+        }
+
+        ((unsafe *__param_parser).error = ((0 as i32)))
+
+    }
+
+    pub mut fn llhttp_resume_after_upgrade() {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if ((unsafe *__param_parser).error != HPE_PAUSED_UPGRADE) {
+            return
+
+        }
+
+        ((unsafe *__param_parser).error = ((0 as i32)))
+
+    }
+
+    pub fn llhttp_get_errno() -> i32 {
+        let __param_parser: *const llhttp__internal_s = self as *const llhttp__internal_s
+        return (unsafe *__param_parser).error
+
+    }
+
+    pub mut fn llhttp_set_lenient_headers(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_HEADERS as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_HEADERS) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_chunked_length(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_CHUNKED_LENGTH as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_CHUNKED_LENGTH) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_keep_alive(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_KEEP_ALIVE as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_KEEP_ALIVE) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_transfer_encoding(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_TRANSFER_ENCODING as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_TRANSFER_ENCODING) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_version(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_VERSION as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_VERSION) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_data_after_close(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_DATA_AFTER_CLOSE as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_DATA_AFTER_CLOSE) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_optional_lf_after_cr(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_OPTIONAL_LF_AFTER_CR as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_OPTIONAL_LF_AFTER_CR) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_optional_cr_before_lf(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_OPTIONAL_CR_BEFORE_LF as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_OPTIONAL_CR_BEFORE_LF) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_optional_crlf_after_chunk(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_OPTIONAL_CRLF_AFTER_CHUNK as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_OPTIONAL_CRLF_AFTER_CHUNK) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_spaces_after_chunk_size(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_SPACES_AFTER_CHUNK_SIZE as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_SPACES_AFTER_CHUNK_SIZE) as u16))
+
+        }
+
+    }
+
+    pub mut fn llhttp_set_lenient_header_value_relaxed(__param_enabled: i32) -> Unit {
+        let __param_parser: *mut llhttp__internal_s = self as *mut llhttp__internal_s
+        if __param_enabled {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) | (LENIENT_HEADER_VALUE_RELAXED as u16))
+
+        } else {
+            ((unsafe *__param_parser).lenient_flags = ((unsafe *__param_parser).lenient_flags as u16) & ((~LENIENT_HEADER_VALUE_RELAXED) as u16))
+
+        }
+
+    }
+
+}

@@ -8698,8 +8698,15 @@ fn ci_type_is_fn_ptr(types: CiTypePool, ty: CiTypeId) -> bool:
 // corpus's evidence verdict (ci_migrate_fn_param_nullable) says so. The
 // one place the verdict reaches a rendered type: the signature, the body
 // copy and every prototype of the function read it, so all units agree.
+fn ci_is_byte_ptr_type(ty: &str) -> bool:
+    ty == "*const c_char" or ty == "*const u8" or ty == "*const i8" or ty == "*mut c_char" or ty == "*mut u8" or ty == "*mut i8"
+
 fn ci_migrated_param_type(session: i64, idx: i32, pi: isize) -> str:
-    let raw = with_cimport_fn_param_type_translated(session, idx, pi)
+    var raw = with_cimport_fn_param_type_translated(session, idx, pi)
+    if ci_is_byte_ptr_type(raw):
+        let def_ty = ci_migrate_fn_defined_param_type(with_cimport_decl_name(session, idx), pi)
+        if ci_is_byte_ptr_type(def_ty) and def_ty != raw:
+            raw = def_ty
     if not ci_type_text_is_fn_ptr(raw) or ci_nullable_fn_ptr_inner(raw).len() > 0: return raw
     let verdict = ci_migrate_fn_param_nullable(with_cimport_decl_name(session, idx), pi)
     if with_getenv_str("WITH_DEBUG_MIGRATE_NULLABLE").len() > 0:
@@ -13207,6 +13214,11 @@ impl CiExprPool:
             let args_start = self.extra_len() as i32
             let result_ty = if bit_method == "swap_bytes": operand_ty else: types.named_type_from_text("i32")
             return self.add(CiExprKind.CIE_CALL, callee as i32, args_start, 0, result_ty)
+        if callee_text == "__builtin_unreachable":
+            if arg_ids.len() != 0:
+                return self.reject_builtin_call(session, cursor, callee_text, "expected zero arguments")
+            let unreach_name = if ci_migrate_output_is_prelude_free(): "__ci_unreachable" else: "unreachable"
+            return self.build_named_call_expr(unreach_name, [])
         // D259 (#955): C `alloca` / `__builtin_alloca` allocates bytes scoped
         // to the enclosing function invocation (even across loop iterations)
         // and frees them on function return. Lower to a function-scoped arena
@@ -16400,8 +16412,12 @@ fn ci_try_translate_fn_body_at(session: i64, decl_idx: i32, found_cursor: i32) -
         if with_ci_cursor_kind(session, child) == 10:  // CXCursor_ParmDecl
             let cpname = ci_escape_reserved(with_ci_cursor_spelling(session, child))
             if cpname.len() > 0:
+                // In migration mode, CiMigrate.with emits the signature from
+                // the definition's ParmDecl names (`cpname`); in c_import mode,
+                // the signature uses the registry decl's param names (`decl_pname`).
                 let decl_pname = ci_escape_reserved(with_cimport_fn_param_name(session, decl_idx, param_index))
-                let sig_name = ci_param_signature_name(decl_pname, param_index)
+                let sig_base = if with_cimport_session_is_migration(session) != 0: cpname else if decl_pname.len() > 0: decl_pname else: cpname
+                let sig_name = ci_param_signature_name(sig_base, param_index)
                 var storage_name = with_str_clone_ref(sig_name)
                 let raw_ptype = ci_migrated_param_type(session, decl_idx, param_index)
                 var ptype = ci_pointer_type_explicit_mut(raw_ptype)
@@ -21419,9 +21435,13 @@ fn ci_goto_cursor_is_noreturn_call(session: i64, cursor: i32) -> bool:
     while depth < 16:
         let kind = with_ci_cursor_kind(session, call_cursor)
         if kind == CXK_CALL_EXPR:
-            var name = ci_call_name_from_source_text(with_ci_cursor_source_text(session, call_cursor))
-            if name.len() == 0 and with_ci_num_children(session, call_cursor) > 0:
+            var name = ""
+            if with_ci_num_children(session, call_cursor) > 0:
                 name = ci_call_callee_name(session, with_ci_child(session, call_cursor, 0))
+            if name.len() == 0:
+                name = ci_call_name_from_source_text(with_ci_cursor_source_text(session, call_cursor))
+            if name == "__builtin_unreachable" or name == "__builtin_trap":
+                return true
             return ci_lookup_c_function_return_type(session, name) == "Never"
         if kind != CXK_UNEXPOSED_STMT and kind != CXK_PAREN_EXPR and kind != CXK_IMPLICIT_CAST and kind != 100 and kind != 122:
             return false
@@ -21853,6 +21873,28 @@ impl CiGotoCfgContext:
             self.fail("unsupported switch subject in goto CFG", with_ci_cursor_location(session, subject_cursor))
             return
         self.append_stmt(stmts, prepared_subject.setup_stmt)
+        // Goto-CFG dispatch lowers `switch (subject)` to either a direct branch
+        // (0 `case` arms, `default` only) or a chain of `if (subject == v)` checks.
+        // Spill any non-trivial subject into a single-evaluation temp so side effects
+        // always run once — neither dropped on a default-only switch nor repeated
+        // across an if/else chain.
+        var subject_expr = prepared_subject.value_expr
+        if prepared_subject.setup_stmt == 0:
+            let sk = exprs.kind(subject_expr)
+            if sk != CiExprKind.CIE_IDENT and sk != CiExprKind.CIE_INT_LIT and sk != CiExprKind.CIE_BOOL_LIT:
+                var temp_ty = exprs.get_type(subject_expr)
+                var init_val = subject_expr
+                if temp_ty == 0:
+                    temp_ty = types.type_from_libclang(session, with_ci_cursor_type(session, subject_cursor))
+                    if temp_ty != 0:
+                        init_val = exprs.coerce_value_expr_for_target(session, temp_ty, subject_cursor, subject_expr, types)
+                if temp_ty != 0:
+                    let temp = ci_expr_temp_name(session, subject_cursor, "switch")
+                    let temp_stmt_name = stmts.add_string(temp)
+                    let temp_expr_name = exprs.add_string(temp)
+                    let decl_id = stmts.var_decl(temp_stmt_name, temp_ty, init_val, 1)
+                    self.append_stmt(stmts, decl_id)
+                    subject_expr = exprs.ident(temp_expr_name, temp_ty)
         let dispatch_block = self.new_block("switch dispatch")
         let after_block = self.new_block("switch after")
         self.branch_current(dispatch_block, with_ci_cursor_location(session, cursor))
@@ -21864,7 +21906,7 @@ impl CiGotoCfgContext:
         if self.state.current >= 0:
             self.branch_current(after_block, with_ci_cursor_location(session, cursor))
         self.pop_break_target()
-        self.emit_switch_dispatch(exprs, prepared_subject.value_expr, dispatch_block, after_block, cases, with_ci_cursor_location(session, cursor))
+        self.emit_switch_dispatch(exprs, subject_expr, dispatch_block, after_block, cases, with_ci_cursor_location(session, cursor))
         self.set_current(after_block)
         if not self.block_has_pred(after_block):
             self.unreachable_current()

@@ -1,0 +1,107 @@
+//! expect-stdout: ok
+
+// #2458 (Eric's 2026-11-25 ruling): value types foundation for std.mssql —
+// std.decimal (128-bit fixed-point + MS-TDS wire layout), std.guid (RFC 4122 +
+// MS-TDS mixed-endian UNIQUEIDENTIFIER), and std.time calendar types (Date,
+// Time, DateTime, DateTimeOffset + RFC 3339 + MS-TDS epochs).
+use std.decimal
+use std.guid
+use std.time
+
+fn main:
+    // ── std.decimal ──────────────────────────────────────────────────────
+    let d1 = Decimal.parse("123.45").unwrap()
+    let d2 = Decimal.parse("123.4500").unwrap()
+    assert(d1 == d2)
+    assert(d1.format() == "123.45")
+    assert(d2.normalize().format() == "123.45")
+
+    let neg = Decimal.parse("-0.005").unwrap()
+    assert(neg.is_negative())
+    assert(neg.format() == "-0.005")
+    assert(neg < Decimal.zero())
+    assert(Decimal.parse("-0.00").unwrap() == Decimal.zero())
+    assert(not Decimal.parse("-0.00").unwrap().is_negative())
+
+    let sum = d1.add(&neg).unwrap()
+    assert(sum == Decimal.parse("123.445").unwrap())
+    let diff = neg.sub(&d1).unwrap()
+    assert(diff == Decimal.parse("-123.455").unwrap())
+    let prod = Decimal.parse("-12.5").unwrap().mul(&Decimal.parse("0.4").unwrap()).unwrap()
+    assert(prod == Decimal.parse("-5").unwrap())
+
+    // 38-digit precision + MS-TDS wire round-trip (precision 38 -> 1 sign + 16 mag bytes).
+    let big = Decimal.parse("99999999999999999999999999999999.123456").unwrap()
+    let wire = big.to_tds_bytes(38).unwrap()
+    assert(wire.len() == 17)
+    assert(wire[0] == 1 as u8)
+    let big_rt = Decimal.from_tds_bytes(6, &wire).unwrap()
+    assert(big_rt == big)
+    assert(big_rt.format() == "99999999999999999999999999999999.123456")
+
+    // Small negative DECIMAL(9, 2) -> 5-byte TDS wire payload.
+    let price = Decimal.parse("-19.95").unwrap()
+    let price_wire = price.to_tds_bytes(9).unwrap()
+    assert(price_wire.len() == 5 and price_wire[0] == 0 as u8)
+    assert(Decimal.from_tds_bytes(2, &price_wire).unwrap() == price)
+
+    // Error cases.
+    assert(Decimal.parse("").is_err())
+    assert(Decimal.parse("1.2.3").is_err())
+    assert(Decimal.parse("12x").is_err())
+    assert(Decimal.from_i64(-42).format() == "-42")
+
+    // ── std.guid ─────────────────────────────────────────────────────────
+    let g = Guid.parse("6f9619ff-8b86-d011-b42d-00cf4fc964ff").unwrap()
+    assert(not g.is_nil())
+    assert(g.format() == "6f9619ff-8b86-d011-b42d-00cf4fc964ff")
+    let g_braced = Guid.parse("{6F9619FF-8B86-D011-B42D-00CF4FC964FF}").unwrap()
+    assert(g == g_braced)
+    let g_compact = Guid.parse("6f9619ff8b86d011b42d00cf4fc964ff").unwrap()
+    assert(g == g_compact)
+
+    // SQL Server mixed-endian UNIQUEIDENTIFIER byte order:
+    // Data1 LE (ff 19 96 6f), Data2 LE (86 8b), Data3 LE (11 d0), Data4 BE (b4 2d ...).
+    let mssql = g.to_mssql_bytes()
+    assert(mssql.len() == 16)
+    assert(mssql[0] == 255 as u8 and mssql[1] == 25 as u8 and mssql[2] == 150 as u8 and mssql[3] == 111 as u8)
+    assert(mssql[4] == 134 as u8 and mssql[5] == 139 as u8)
+    assert(mssql[6] == 17 as u8 and mssql[7] == 208 as u8)
+    assert(mssql[8] == 180 as u8 and mssql[15] == 255 as u8)
+    assert(Guid.from_mssql_bytes(&mssql).unwrap() == g)
+
+    assert(Guid.nil().is_nil())
+    assert(Guid.parse("not-a-guid").is_err())
+
+    // ── std.time calendar types ──────────────────────────────────────────
+    assert(is_leap_year(2000) and is_leap_year(2024) and not is_leap_year(1900) and not is_leap_year(2025))
+    assert(days_in_month(2024, 2) == 29 and days_in_month(2025, 2) == 28)
+
+    let epoch = Date.new(1970, 1, 1).unwrap()
+    assert(epoch.days_since_epoch() == 0)
+    assert(epoch.days_since_0001() == 719162)
+    assert(Date.from_days_since_0001(0).unwrap().format() == "0001-01-01")
+    assert(Date.from_days_since_0001(719162).unwrap() == epoch)
+    let leap_day = Date.parse("2024-02-29").unwrap()
+    assert(Date.from_days_since_epoch(leap_day.days_since_epoch()).unwrap() == leap_day)
+    assert(Date.new(2025, 2, 29).is_err())
+
+    let tm = Time.parse("14:30:05.1234567").unwrap()
+    assert(tm.hour == 14 and tm.minute == 30 and tm.second == 5 and tm.nanosecond == 123456700)
+    assert(tm.format() == "14:30:05.1234567")
+    assert(Time.from_nanos_since_midnight(tm.nanos_since_midnight()).unwrap() == tm)
+    assert(Time.new(24, 0, 0, 0).is_err())
+
+    let dt = DateTime.parse("2026-11-28T13:45:00.5").unwrap()
+    assert(dt.format() == "2026-11-28T13:45:00.5")
+    assert(DateTime.from_unix_nanos(dt.unix_nanos()).unwrap() == dt)
+
+    let dto = DateTimeOffset.parse("2026-11-28T13:45:00-05:00").unwrap()
+    assert(dto.offset_minutes == -300)
+    assert(dto.format() == "2026-11-28T13:45:00-05:00")
+    assert(dto.to_utc().unwrap().format() == "2026-11-28T18:45:00")
+    let dto_z = DateTimeOffset.parse("2026-11-28T18:45:00Z").unwrap()
+    assert(dto_z.offset_minutes == 0 and dto_z.format() == "2026-11-28T18:45:00Z")
+    assert(DateTimeOffset.new(dt, 900).is_err())
+
+    print("ok")

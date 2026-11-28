@@ -1796,14 +1796,25 @@ fn ci_migrate_collect_c_files(input_dir: &str, exclude_basenames: &str):
 // CImport: one entry per corpus function, `bits` holding one char per
 // parameter ('1' Option, '0' non-null, '?' not a function pointer) and
 // `reasons` the one-line reason per parameter, `|`-separated.
+fn ci_migrate_empty_str_list() -> List[str]: []
+
 var g_migrate_fn_nullable_names: List[str] = []
 var g_migrate_fn_nullable_bits: List[str] = []
 var g_migrate_fn_nullable_reasons: List[str] = []
+var g_migrate_fn_defined_param_types = ci_migrate_empty_str_list()
 
 fn ci_migrate_fn_nullable_index(name: &str) -> i32:
     for i in 0..g_migrate_fn_nullable_names.len():
         if g_migrate_fn_nullable_names[i] == name: return i as i32
     -1
+
+/// Canonical parameter type from the defining TU in a directory migration, or "".
+fn ci_migrate_fn_defined_param_type(name: &str, index: isize) -> str:
+    let i = ci_migrate_fn_nullable_index(name)
+    if i < 0 or i >= g_migrate_fn_defined_param_types.len(): return ""
+    let parts = g_migrate_fn_defined_param_types[i].split("|")
+    if index < 0 or index >= parts.len(): return ""
+    parts[index].to_owned()
 
 /// D107: 1 when parameter `index` of corpus function `name` is `Option`,
 /// 0 when the corpus decided it non-null, -1 when the corpus has no
@@ -2074,13 +2085,19 @@ impl CiProject:
         g_migrate_fn_nullable_names = []
         g_migrate_fn_nullable_bits = []
         g_migrate_fn_nullable_reasons = []
+        g_migrate_fn_defined_param_types = []
         for si in 0..self.symbols.len():
             if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN or self.symbols[si].has_definition == 0: continue
             var bits = ""
             var reasons = ""
+            var ptys = ""
             let count = self.symbols[si].param_fn_ptr.len()
             for pi in 0..count:
-                if pi > 0: reasons = reasons ++ "|"
+                if pi > 0:
+                    reasons = reasons ++ "|"
+                    ptys = ptys ++ "|"
+                if pi < self.symbols[si].param_ty.len():
+                    ptys = ptys ++ self.symbols[si].param_ty[pi]
                 if self.symbols[si].param_fn_ptr[pi] == 0:
                     bits = bits ++ "?"
                     continue
@@ -2090,6 +2107,7 @@ impl CiProject:
             g_migrate_fn_nullable_names.push(self.symbols[si].name)
             g_migrate_fn_nullable_bits.push(bits)
             g_migrate_fn_nullable_reasons.push(reasons)
+            g_migrate_fn_defined_param_types.push(ptys)
 
 fn ci_index_of_name(names: &List[str], name: &str) -> i32:
     for i in 0..names.len():

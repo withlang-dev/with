@@ -1,0 +1,76 @@
+//! expect-stdout: ok
+
+// #674: goto-CFG `switch (subject)` must evaluate a non-trivial subject
+// expression exactly once — never drop it on a `default`-only switch and never
+// re-evaluate it across multiple `case` branches; also covers
+// `__builtin_unreachable()` as a noreturn terminator in goto CFG.
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let c_source = """static int g_calls = 0;
+
+static int bump(int v) {
+    g_calls = g_calls + 1;
+    return v;
+}
+
+int switch_default_only_in_goto(int x) {
+    int out = 0;
+    if (x < 0) goto done;
+    switch (bump(x)) {
+        default:
+            out = g_calls * 10 + x;
+            goto done;
+    }
+    __builtin_unreachable();
+done:
+    return out;
+}
+
+int switch_multi_case_in_goto(int x) {
+    int before = g_calls;
+    int res = 0;
+    if (x == 99) goto end;
+    switch (bump(x)) {
+        case 0:
+            res = 100;
+            goto end;
+        case 1:
+            res = 200;
+            goto end;
+        case 2:
+            res = 300;
+            goto end;
+        default:
+            res = 400;
+            goto end;
+    }
+    __builtin_unreachable();
+end:
+    return res + (g_calls - before);
+}
+"""
+    let case_dir = p7_prepare_case("migrate_674_goto_switch", "migrate_674_test")
+    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
+    p7_write(case_dir, "input.c", c_source)
+
+    let migrated = p7_run(case_dir, "migrate_674", "migrate\0input.c\0--no-c-export\0-o\0lib/mod_c.with\0")
+    p7_assert_success(migrated, "migrate goto-CFG switch subject")
+
+    p7_write(case_dir, "src/main.with", """use mod_c
+
+fn main:
+    // default-only switch must call bump() once: g_calls becomes 1, out = 10 + 3 = 13.
+    assert(switch_default_only_in_goto(3) == 13)
+    // multi-case switch hitting case 2 must call bump() ONCE (not 3 times): 300 + 1 = 301.
+    assert(switch_multi_case_in_goto(2) == 301)
+    // multi-case switch hitting default must call bump() ONCE (not 3 times): 400 + 1 = 401.
+    assert(switch_multi_case_in_goto(7) == 401)
+    print("m674 ok")
+""")
+    let ran = p7_run(case_dir, "run_674", "run\0--debug-alloc\0src/main.with\0")
+    p7_assert_success(ran, "run migrated goto-CFG switch subject with --debug-alloc")
+    assert(ran.stdout.contains("m674 ok"))
+    assert(ran.stderr.contains("leak count=0"))
+    print("ok")

@@ -1,0 +1,131 @@
+llhttp__after_headers_complete	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__after_message_complete	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__before_headers_complete	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__debug	unproved:0:fprintf is outside the corpus and not a known pure reader,unproved:1:read only,unproved:2:read only,unproved:3:read only
+llhttp__internal__c_and_flags	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_is_equal_content_length	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_is_equal_method	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_is_equal_upgrade	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_load_header_state	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_load_http_major	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_load_http_minor	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_load_initial_message_completed	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_load_method	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_load_type	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_mul_add_content_length	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_mul_add_content_length_1	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_mul_add_status_code	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags_1	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags_17	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags_18	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags_20	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags_5	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags_6	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags_7	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_or_flags_8	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_store_header_state	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_store_http_major	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_store_http_minor	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_store_method	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_flags	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_flags_2	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_flags_3	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_flags_4	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_1	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_2	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_20	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_21	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_23	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_25	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_3	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_4	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_7	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_test_lenient_flags_8	receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_content_length	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_finish	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_finish_1	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_finish_3	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_header_state	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_header_state_1	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_header_state_3	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_header_state_6	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_header_state_7	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_header_state_8	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_http_major	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_http_minor	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_initial_message_completed	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_status_code	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_type	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_type_1	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__c_update_upgrade	receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+llhttp__internal__run	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__internal_execute	receiver-mut:llhttp__internal_s,stored-unknown:1,stored-unknown:2
+llhttp__internal_init	unproved:0:NULL is an accepted argument
+llhttp__on_body	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_chunk_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_chunk_extension_name	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_chunk_extension_name_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_chunk_extension_value	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_chunk_extension_value_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_chunk_header	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_header_field	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_header_field_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_header_value	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_header_value_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_headers_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_message_begin	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_message_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_method	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_method_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_protocol	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_protocol_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_reset	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_status	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_status_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_url	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_url_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp__on_version	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only
+llhttp__on_version_complete	stored-unknown:0,unproved:1:read only,unproved:2:read only
+llhttp_errno_name	plain
+llhttp_execute	receiver-mut:llhttp__internal_s,stored-unknown:1
+llhttp_finish	receiver-mut:llhttp__internal_s
+llhttp_get_errno	receiver:llhttp__internal_s
+llhttp_get_error_pos	unproved:0:returns a pointer the receiver's view cannot carry
+llhttp_get_error_reason	unproved:0:returns a pointer the receiver's view cannot carry
+llhttp_get_http_major	receiver:llhttp__internal_s
+llhttp_get_http_minor	receiver:llhttp__internal_s
+llhttp_get_method	receiver:llhttp__internal_s
+llhttp_get_status_code	receiver:llhttp__internal_s
+llhttp_get_type	receiver:llhttp__internal_s
+llhttp_get_upgrade	receiver:llhttp__internal_s
+llhttp_init	unproved:0:NULL is an accepted argument,stored-unknown:2
+llhttp_message_needs_eof	receiver:llhttp__internal_s
+llhttp_method_name	plain
+llhttp_pause	receiver-mut:llhttp__internal_s
+llhttp_reset	unproved:0:NULL is an accepted argument
+llhttp_resume	receiver-mut:llhttp__internal_s
+llhttp_resume_after_upgrade	receiver-mut:llhttp__internal_s
+llhttp_set_error_reason	receiver-mut:llhttp__internal_s,stored-unknown:1
+llhttp_set_lenient_chunked_length	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_data_after_close	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_header_value_relaxed	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_headers	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_keep_alive	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_optional_cr_before_lf	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_optional_crlf_after_chunk	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_optional_lf_after_cr	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_spaces_after_chunk_size	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_transfer_encoding	receiver-mut:llhttp__internal_s
+llhttp_set_lenient_version	receiver-mut:llhttp__internal_s
+llhttp_settings_init	unproved:0:memset is outside the corpus and not a known pure reader
+llhttp_should_keep_alive	receiver:llhttp__internal_s
+llhttp_status_name	plain
+llparse__match_sequence_id	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only,unproved:3:read only
+llparse__match_sequence_to_lower	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only,unproved:3:read only
+llparse__match_sequence_to_lower_unsafe	receiver-mut:llhttp__internal_s,stored-unknown:1,unproved:2:read only,unproved:3:read only
+main	plain
+on_body	receiver:llhttp__internal_s,unproved:1:read only
+on_header_field	receiver:llhttp__internal_s,unproved:1:read only
+on_message_complete	receiver:llhttp__internal_s

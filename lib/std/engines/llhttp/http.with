@@ -1,0 +1,299 @@
+// Migrated from C
+use std.engines.llhttp.defs
+use std.engines.llhttp.llhttp
+use std.engines.llhttp.api
+
+extern fn llhttp_alloc(__param_type_: i32) -> *mut llhttp__internal_s
+extern fn llhttp_free(__param_parser: *mut llhttp__internal_s)
+// contract: receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+pub unsafe fn llhttp__before_headers_complete(__param_parser: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __ci_expr_logic_0: i32 = 0
+
+    if (((*__param_parser).flags as i32) & (F_UPGRADE as i32)) {
+        (__ci_expr_logic_0 = (if ((*__param_parser).flags as i32) & (F_CONNECTION_UPGRADE as i32): 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        var __ci_expr_logic_1: i32
+
+        if ((*__param_parser).type == HTTP_REQUEST) {
+            (__ci_expr_logic_1 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_1 = (if (*__param_parser).status_code == 101: 1 else: 0))
+        }
+
+        ((*__param_parser).upgrade = ((__ci_expr_logic_1 as u8)))
+
+
+    } else {
+        ((*__param_parser).upgrade = (((if (*__param_parser).method == HTTP_CONNECT: 1 else: 0) as u8)))
+
+    }
+
+
+    return 0
+
+}
+
+// contract: receiver:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+pub unsafe fn llhttp__after_headers_complete(__param_parser: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_hasBody: i32
+
+    var __ci_expr_logic_0: i32
+
+    if (((*__param_parser).flags as i32) & (F_CHUNKED as i32)) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if (*__param_parser).content_length > 0: 1 else: 0))
+    }
+
+    (__local_hasBody = __ci_expr_logic_0)
+
+
+    var __ci_expr_logic_5: i32
+
+    var __ci_expr_logic_3: i32 = 0
+
+    if (*__param_parser).upgrade {
+        var __ci_expr_logic_2: i32
+
+        var __ci_expr_logic_1: i32
+
+        if ((*__param_parser).method == HTTP_CONNECT) {
+            (__ci_expr_logic_1 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_1 = (if ((*__param_parser).flags as i32) & (F_SKIPBODY as i32): 1 else: 0))
+        }
+
+        if __ci_expr_logic_1 {
+            (__ci_expr_logic_2 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_2 = (if not __local_hasBody: 1 else: 0))
+        }
+
+        (__ci_expr_logic_3 = (if __ci_expr_logic_2: 1 else: 0))
+
+    }
+
+    if __ci_expr_logic_3 {
+        (__ci_expr_logic_5 = (if true: 1 else: 0))
+    } else {
+        var __ci_expr_logic_4: i32 = 0
+
+        if ((*__param_parser).type == HTTP_RESPONSE) {
+            (__ci_expr_logic_4 = (if (*__param_parser).status_code == 101: 1 else: 0))
+        }
+
+        (__ci_expr_logic_5 = (if __ci_expr_logic_4: 1 else: 0))
+
+    }
+
+    if __ci_expr_logic_5 {
+        return 1
+
+    }
+
+
+    var __ci_expr_logic_6: i32 = 0
+
+    if ((*__param_parser).type == HTTP_RESPONSE) {
+        (__ci_expr_logic_6 = (if (*__param_parser).status_code == 100: 1 else: 0))
+    }
+
+    if __ci_expr_logic_6 {
+        return 0
+
+    }
+
+
+    var __ci_expr_logic_11: i32
+
+    if (((*__param_parser).flags as i32) & (F_SKIPBODY as i32)) {
+        (__ci_expr_logic_11 = (if true: 1 else: 0))
+    } else {
+        var __ci_expr_logic_10: i32 = 0
+
+        if ((*__param_parser).type == HTTP_RESPONSE) {
+            var __ci_expr_logic_9: i32
+
+            var __ci_expr_logic_8: i32
+
+            var __ci_expr_logic_7: i32
+
+            if ((*__param_parser).status_code == 102) {
+                (__ci_expr_logic_7 = (if true: 1 else: 0))
+            } else {
+                (__ci_expr_logic_7 = (if (*__param_parser).status_code == 103: 1 else: 0))
+            }
+
+            if __ci_expr_logic_7 {
+                (__ci_expr_logic_8 = (if true: 1 else: 0))
+            } else {
+                (__ci_expr_logic_8 = (if (*__param_parser).status_code == 204: 1 else: 0))
+            }
+
+            if __ci_expr_logic_8 {
+                (__ci_expr_logic_9 = (if true: 1 else: 0))
+            } else {
+                (__ci_expr_logic_9 = (if (*__param_parser).status_code == 304: 1 else: 0))
+            }
+
+            (__ci_expr_logic_10 = (if __ci_expr_logic_9: 1 else: 0))
+
+        }
+
+        (__ci_expr_logic_11 = (if __ci_expr_logic_10: 1 else: 0))
+
+    }
+
+    if __ci_expr_logic_11 {
+        return 0
+
+    }
+    if (((*__param_parser).flags as i32) & (F_CHUNKED as i32)) {
+        return 2
+
+    }
+    if (((*__param_parser).flags as i32) & (F_TRANSFER_ENCODING as i32)) {
+        var __ci_expr_logic_13: i32 = 0
+
+        var __ci_expr_logic_12: i32 = 0
+
+        if ((*__param_parser).type == HTTP_REQUEST) {
+            (__ci_expr_logic_12 = (if (((*__param_parser).lenient_flags as i32) & (LENIENT_CHUNKED_LENGTH as i32)) == 0: 1 else: 0))
+        }
+
+        if __ci_expr_logic_12 {
+            (__ci_expr_logic_13 = (if (((*__param_parser).lenient_flags as i32) & (LENIENT_TRANSFER_ENCODING as i32)) == 0: 1 else: 0))
+        }
+
+        if __ci_expr_logic_13 {
+            return 5
+
+        }
+        return 4
+
+
+
+    }
+    if (not (((*__param_parser).flags as i32) & (F_CONTENT_LENGTH as i32))) {
+        if (not (*(__param_parser as *const llhttp__internal_s)).llhttp_message_needs_eof()) {
+            return 0
+
+        }
+        return 4
+
+
+    }
+    if ((*__param_parser).content_length == 0) {
+        return 0
+
+    }
+    return 3
+
+
+
+
+}
+
+// contract: receiver-mut:llhttp__internal_s,unproved:1:read only,unproved:2:read only
+pub unsafe fn llhttp__after_message_complete(__param_parser: *mut llhttp__internal_s, __param_p: *const c_char, __param_endp: *const c_char) -> i32 {
+    var __local_should_keep_alive: i32
+
+    (__local_should_keep_alive = (((*(__param_parser as *const llhttp__internal_s)).llhttp_should_keep_alive() as i32)))
+
+    ((*__param_parser).finish = ((0 as u8)))
+
+    ((*__param_parser).flags = ((0 as u16)))
+
+    return __local_should_keep_alive
+
+}
+
+impl llhttp__internal_s {
+    pub fn llhttp_message_needs_eof() -> i32 {
+        let __param_parser: *const llhttp__internal_s = self as *const llhttp__internal_s
+        if ((unsafe *__param_parser).type == HTTP_REQUEST) {
+            return 0
+
+        }
+
+        var __ci_expr_logic_2: i32
+
+        var __ci_expr_logic_1: i32
+
+        var __ci_expr_logic_0: i32
+
+        if ((((unsafe *__param_parser).status_code as i32) / 100) == 1) {
+            (__ci_expr_logic_0 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_0 = (if (unsafe *__param_parser).status_code == 204: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__ci_expr_logic_1 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_1 = (if (unsafe *__param_parser).status_code == 304: 1 else: 0))
+        }
+
+        if __ci_expr_logic_1 {
+            (__ci_expr_logic_2 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_2 = (if ((unsafe *__param_parser).flags as i32) & (F_SKIPBODY as i32): 1 else: 0))
+        }
+
+        if __ci_expr_logic_2 {
+            return 0
+
+        }
+
+
+        var __ci_expr_logic_3: i32 = 0
+
+        if (((unsafe *__param_parser).flags as i32) & (F_TRANSFER_ENCODING as i32)) {
+            (__ci_expr_logic_3 = (if (((unsafe *__param_parser).flags as i32) & (F_CHUNKED as i32)) == 0: 1 else: 0))
+        }
+
+        if __ci_expr_logic_3 {
+            return 1
+
+        }
+
+
+        if (((unsafe *__param_parser).flags as i32) & (((F_CHUNKED as i32) | (F_CONTENT_LENGTH as i32)) as i32)) {
+            return 0
+
+        }
+
+        return 1
+
+    }
+
+    pub fn llhttp_should_keep_alive() -> i32 {
+        let __param_parser: *const llhttp__internal_s = self as *const llhttp__internal_s
+        var __ci_expr_logic_0: i32 = 0
+
+        if ((unsafe *__param_parser).http_major > 0) {
+            (__ci_expr_logic_0 = (if (unsafe *__param_parser).http_minor > 0: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            if (((unsafe *__param_parser).flags as i32) & (F_CONNECTION_CLOSE as i32)) {
+                return 0
+
+            }
+
+        } else {
+            if (not (((unsafe *__param_parser).flags as i32) & (F_CONNECTION_KEEP_ALIVE as i32))) {
+                return 0
+
+            }
+
+        }
+
+
+        return (if not unsafe { (*__param_parser).llhttp_message_needs_eof() }: 1 else: 0)
+
+    }
+
+}
