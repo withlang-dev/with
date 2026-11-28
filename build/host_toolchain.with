@@ -290,6 +290,39 @@ fn ht_windows_builds(ctx: &ActionCtx, root: &str, compiler: &str) -> List[str]:
     if fs.mkdir_all(scratch) != 0:
         out.push("problem: could not create " ++ scratch)
         return out
+    // #1915 (D81): `with get` builds from source with the SDK's cmake and
+    // ninja, which the compiler carries; verify both run on Windows with no
+    // Visual Studio or host PATH.
+    let cache = ht_join(root, ht_join(scratch, "cache"))
+    let tools_argv = [compiler.to_owned(), "__sdk-tools"]
+    let tools = ctx.process_runner().run_capture_with_env(tools_argv, ht_join(root, ht_join(scratch, "sdk-tools.stdout")), ht_join(root, ht_join(scratch, "sdk-tools.stderr")), 300000, ht_windows_env(cache))
+    let tools_dir = ht_trim(tools.stdout.replace("\r", "").replace("\n", ""))
+    if tools.rc != 0 or tools_dir.len() == 0:
+        out.push(f"problem: `with __sdk-tools` failed (exit {tools.rc}): " ++ tools.stdout ++ tools.stderr)
+    else:
+        for tool in ["cmake", "ninja"]:
+            let run_tool = [tools_dir ++ "/bin/" ++ tool ++ ".exe", "--version"]
+            let ran_tool = ctx.process_runner().run_capture_with_env(run_tool, ht_join(root, ht_join(scratch, tool ++ ".stdout")), ht_join(root, ht_join(scratch, tool ++ ".stderr")), 60000, ht_windows_env(cache))
+            if ran_tool.rc != 0 or ran_tool.stdout.len() == 0:
+                out.push("problem: the SDK's " ++ tool ++ f" the compiler carries does not run (exit {ran_tool.rc}): " ++ ran_tool.stderr)
+            else:
+                out.push("SDK " ++ tool ++ " runs from the compiler's cache")
+    // #1915: `with cc` compiles and links C on Windows with its own clang,
+    // lld and sysroot (no Visual Studio or Windows SDK in reach).
+    let cc_source = "test/host_toolchain/cc_hello.c"
+    let cc_binary = ht_join(root, ht_join(scratch, "cc_hello.exe"))
+    let cc_argv = [compiler.to_owned(), "cc", ht_join(root, cc_source), "-o", cc_binary.to_owned()]
+    let cc_built = ctx.process_runner().run_capture_with_env(cc_argv, ht_join(root, ht_join(scratch, "cc_hello.build.stdout")), ht_join(root, ht_join(scratch, "cc_hello.build.stderr")), 600000, ht_windows_env(cache))
+    if cc_built.rc != 0:
+        out.push("problem: " ++ cc_source ++ f": `with cc` failed with no Visual Studio or Windows SDK in reach (exit {cc_built.rc}):\n" ++ cc_built.stdout ++ cc_built.stderr)
+    else:
+        let cc_run = [cc_binary.to_owned()]
+        let cc_ran = ctx.process_runner().run_capture_with_env(cc_run, ht_join(root, ht_join(scratch, "cc_hello.run.stdout")), ht_join(root, ht_join(scratch, "cc_hello.run.stderr")), 60000, ht_windows_env(cache))
+        let cc_expected = ht_expected_stdout(fs.read_text(cc_source))
+        if cc_ran.rc != 0 or cc_ran.stdout.replace("\r\n", "\n") != cc_expected:
+            out.push("problem: " ++ cc_source ++ f": the program exited {cc_ran.rc} printing:\n" ++ cc_ran.stdout ++ cc_ran.stderr ++ "expected:\n" ++ cc_expected)
+        else:
+            out.push(cc_source ++ ": `with cc` built it and it ran with no Visual Studio or Windows SDK")
     let fixtures: List[str] = List.new()
     let sources: List[str] = List.new()
     let names: List[str] = List.new()
