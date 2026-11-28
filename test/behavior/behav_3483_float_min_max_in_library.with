@@ -1,0 +1,19 @@
+//! expect-stdout: 1.5 9 2.5 4 3 3 5 5 -2.5 7.5
+// #3483: float `min` and `max` are library methods (impl MinMax for f32/f64).
+// Verifies f64/f32 ordering, IEEE 754 minNum/maxNum NaN handling (returning the
+// non-NaN operand), generic MinMax trait dispatch, and that the type constants
+// f64.min / f32.max remain intact.
+
+fn pick_min[T: MinMax](a: T, b: T) -> T: a.min(b)
+fn pick_max[T: MinMax](a: T, b: T) -> T: a.max(b)
+
+fn main:
+    let a: f64 = 1.5
+    let b: f64 = 9.0
+    let c: f32 = 2.5
+    let d: f32 = 4.0
+    let nan64: f64 = 0.0 / 0.0
+    let nan32: f32 = (0.0 as f32) / (0.0 as f32)
+    assert(f64.min < 0.0)
+    assert(f32.max > (0.0 as f32))
+    print(f"{a.min(b)} {a.max(b)} {c.min(d)} {c.max(d)} {nan64.min(3.0)} {(3.0).min(nan64)} {nan32.max(5.0)} {(5.0 as f32).max(nan32)} {pick_min(-2.5, 9.5)} {pick_max(2.0 as f32, 7.5 as f32)}")

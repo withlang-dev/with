@@ -12269,44 +12269,6 @@ impl Codegen:
             if mf_func == 0: mf_func = wl_add_function(self.llmod, mf_fn_name, mf_fnt)
             result = wl_build_call(self.builder, mf_fnt, mf_func, list_data_i64(mf_args), mf_arity)
 
-        else if intrinsic == MirIntrinsic.MIN or intrinsic == MirIntrinsic.MAX:
-            let mm_a = self.mir_intrinsic_arg(body, args_id, 0)
-            // The argument is the receiver's type (Sema demanded it; a narrower
-            // integer widened into it): coerce, or icmp meets i64 beside i32.
-            let mm_a_ty = wl_type_of(mm_a)
-            let mm_b = self.coerce_value_to_type(self.mir_intrinsic_arg(body, args_id, 1), mm_a_ty)
-            let mm_ty = wl_type_of(mm_a)
-            let mm_tk = wl_get_type_kind(mm_ty)
-            let mm_is_float = mm_tk == wl_float_type_kind() or mm_tk == wl_double_type_kind()
-            if mm_is_float:
-                let mm_fn_prefix = if intrinsic == MirIntrinsic.MIN: "llvm.minnum." else: "llvm.maxnum."
-                let mm_suffix = if mm_tk == wl_float_type_kind(): "f32" else: "f64"
-                let mm_fn_name = mm_fn_prefix ++ mm_suffix
-                let mm_sym = self.intern.intern(mm_fn_name)
-                let mm_fv = self.fn_values.get(mm_sym)
-                let mm_ft = self.fn_fn_types.get(mm_sym)
-                if mm_fv.is_some() and mm_ft.is_some():
-                    let mm_args: List[i64] = []
-                    mm_args.push(mm_a)
-                    mm_args.push(mm_b)
-                    result = wl_build_call(self.builder, mm_ft.unwrap() as i64, mm_fv.unwrap() as i64, list_data_i64(mm_args), 2)
-                else:
-                    let mm_pts: List[i64] = []
-                    mm_pts.push(mm_ty)
-                    mm_pts.push(mm_ty)
-                    let mm_fnt = wl_function_type(mm_ty, list_data_i64(mm_pts), 2, 0)
-                    let mm_func = wl_add_function(self.llmod, mm_fn_name, mm_fnt)
-                    self.fn_values.insert(mm_sym, mm_func)
-                    self.fn_fn_types.insert(mm_sym, mm_fnt)
-                    let mm_args: List[i64] = []
-                    mm_args.push(mm_a)
-                    mm_args.push(mm_b)
-                    result = wl_build_call(self.builder, mm_fnt, mm_func, list_data_i64(mm_args), 2)
-            else:
-                // Integer `min` and `max` are library methods (std.traits
-                // MinMax, #3483); only a float reaches this intrinsic.
-                return false
-
         else if intrinsic == MirIntrinsic.ABS:
             let abs_val = self.mir_intrinsic_arg(body, args_id, 0)
             let abs_ty = wl_type_of(abs_val)

@@ -10122,8 +10122,6 @@ impl Sema:
             if method_name == "bitreverse": return MirIntrinsic.BITREVERSE
             if method_name == "abs": return MirIntrinsic.ABS
         if tk == TypeKind.TY_FLOAT:
-            if method_name == "min": return MirIntrinsic.MIN
-            if method_name == "max": return MirIntrinsic.MAX
             if method_name == "abs": return MirIntrinsic.ABS
             if method_name == "mul_add": return MirIntrinsic.FMA
             if math_fn_lookup(method_name) >= 0: return MirIntrinsic.MATH_FN
@@ -37130,7 +37128,7 @@ impl Sema:
             if method_name == "abs":
                 return self.unsigned_counterpart(recv_type)
         if tk == TypeKind.TY_FLOAT:
-            if method_name == "min" or method_name == "max" or method_name == "abs" or method_name == "mul_add":
+            if method_name == "abs" or method_name == "mul_add":
                 return recv_type
             // `x.cos()`: every MathBuiltins row is a width-generic float method
             // whose result is the receiver's own float type.
