@@ -23,7 +23,9 @@ use CiFacts
 use rt.rt_core
 
 fn CONAN_CENTER_URL: "https://center2.conan.io"
-fn CONAN_INDEX_RAW: "https://raw.githubusercontent.com/conan-io/conan-center-index/master/recipes"
+fn CONAN_INDEX_RAW() -> str:
+    let env = runtime_getenv("WITH_CONAN_INDEX")
+    if env.len() > 0: env else: "https://raw.githubusercontent.com/conan-io/conan-center-index/master/recipes"
 
 type ConanPackagePick {
     package_id: str,
@@ -520,12 +522,34 @@ fn conan_version_in_range(version: &str, range: &str) -> bool:
     // `[*]` and an empty range accept every release.
     body.trim().len() == 0 or body.trim() == "*"
 
+fn conan_resolve_version_from_index(name: &str, version_hint: &str) -> str:
+    let config = conan_http_get(conan_recipe_config_url(name))
+    if config.len() == 0:
+        return ""
+    var best = ""
+    for line in conan_split_nonempty_lines(config):
+        if not line.ends_with(":"):
+            continue
+        let raw = line.slice(0, line.len() - 1).trim()
+        if raw == "versions" or raw == "folder" or raw.len() == 0:
+            continue
+        let version = conan_strip_quotes(raw)
+        if version.len() == 0:
+            continue
+        if not (if version_hint.starts_with("["): conan_version_in_range(version, version_hint) else: conan_version_matches_hint(version, version_hint)):
+            continue
+        if best.len() == 0 or conan_version_compare(version, best) > 0:
+            best = version
+    best
+
 // `version_hint` is an exact version, a `1.2.Z` prefix, a range as a recipe
 // writes one (`[>=3 <4]`) or empty; a range or a prefix asks for the newest
 // release Conan Center has that satisfies it.
 fn conan_resolve_version(name: &str, version_hint: &str) -> str:
     if version_hint.len() > 0 and not version_hint.ends_with(".Z") and not version_hint.starts_with("["):
         return with_str_clone_ref(version_hint)
+    if CONAN_INDEX_RAW().starts_with("file://"):
+        return conan_resolve_version_from_index(name, version_hint)
     let url = CONAN_CENTER_URL() ++ "/v2/conans/search?q=" ++ name
     let response = conan_http_get(url)
     if response.len() == 0:
@@ -1655,7 +1679,8 @@ fn conan_setting_names(settings: &List[str]):
 // key on (an unstamped development build), which builds every time.
 fn conan_source_cache_dir(name: &str, version: &str, fetched: &ConanFetchedRecipe, cmake_env_text: &str, recorded_options: &List[str]) -> str:
     if not compiler_self_id_is_stamped() or runtime_getenv("WITH_NO_BUILD_CACHE").len() > 0: return ""
-    let root = with_user_cache_dir() ++ "/with/c-builds"
+    let override_dir = runtime_getenv("WITH_C_BUILD_CACHE_DIR")
+    let root = if override_dir.len() > 0: override_dir else: with_user_cache_dir() ++ "/with/c-builds"
     let scratch = root ++ "/.facts-" ++ f"{runtime_getpid()}"
     if runtime_mkdir_p(scratch) != 0: return ""
     let facts = conan_registry_facts(name, scratch)
@@ -1663,6 +1688,35 @@ fn conan_source_cache_dir(name: &str, version: &str, fetched: &ConanFetchedRecip
     let _gone = runtime_remove_tree(scratch)
     let key = "v1|" ++ name ++ "|" ++ version ++ "|" ++ fetched.source.sha256 ++ "|" ++ conan_sha256_text(fetched.recipe ++ "\n" ++ fetched.data ++ "\n" ++ fetched.recipe_cmake) ++ "|" ++ conan_detect_os() ++ "/" ++ conan_detect_arch() ++ "|" ++ compiler_self_id() ++ "|" ++ cmake_env_text ++ "|" ++ recorded_options.join(",") ++ "|" ++ facts.sha256 ++ "|" ++ facts.note ++ "|" ++ platform.sha256
     root ++ "/" ++ name ++ "-" ++ version ++ "-" ++ conan_sha256_text(key).slice(0, 16)
+
+// Deterministic content digest of an installed build-cache tree, excluding
+// the `.complete` marker itself, so a corrupted or truncated cache entry is
+// caught before reuse (#624).
+fn conan_cache_tree_digest(dir: &str) -> str:
+    let prefix = dir ++ "/"
+    let rels = []
+    for raw in with_fs_list_files(dir).split("\n"):
+        let path = raw.trim()
+        if path.len() == 0 or not path.starts_with(prefix): continue
+        let rel = path.slice(prefix.len(), path.len())
+        if rel == ".complete": continue
+        rels.push(rel.to_owned())
+    var i: isize = 1
+    while i < rels.len():
+        let key = with_str_clone_ref(rels[i])
+        var j: isize = i - 1
+        while j >= 0 and rels[j] > key:
+            rels[j + 1] = with_str_clone_ref(rels[j])
+            j -= 1
+        rels[j + 1] = key
+        i += 1
+    let sb = StringBuilder.new()
+    for rel in rels:
+        sb.push_str(rel)
+        sb.push_byte('\t')
+        sb.push_str(conan_sha256_file(prefix ++ rel))
+        sb.push_byte('\n')
+    conan_sha256_text(sb.to_str())
 
 // This executable, for the `cc` / `ar` / `ranlib` launchers.
 fn conan_self_exe() -> str:
@@ -2401,6 +2455,7 @@ fn CONAN_REGISTRY_REPOSITORY: "withlang-dev/with"
 fn conan_registry_commit() -> str:
     if g_conan_registry_asked: return with_str_clone_ref(g_conan_registry_commit)
     g_conan_registry_asked = true
+    if runtime_getenv("WITH_GET_OFFLINE").len() > 0: return ""
     let response = https_get_response_timeout("https://api.github.com/repos/" ++ CONAN_REGISTRY_REPOSITORY() ++ "/commits/main", 5, 20000, 20000)
     if response.status == 200: g_conan_registry_commit = json_extract_string(response.body, "sha")
     with_str_clone_ref(g_conan_registry_commit)
@@ -2454,6 +2509,7 @@ fn conan_registry_tree_facts(base: &str, name: &str) -> (i32, str):
     if url.starts_with("file://"):
         let local = conan_file_url_path(url)
         return if runtime_file_exists(local) == 0: (404, "") else: (200, runtime_read_file(local))
+    if runtime_getenv("WITH_GET_OFFLINE").len() > 0: return (0, "")
     let response = https_get_response_timeout(url, 5, 20000, 20000)
     (response.status, response.body)
 
@@ -2787,16 +2843,22 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
     let _clean = runtime_remove_tree(dep_dir)
     let cached = conan_source_cache_dir(name, version, fetched, runtime_getenv(cmake_env_name), recorded_options)
     if cached.len() > 0 and runtime_file_exists(cached ++ "/.complete") != 0:
-        // The package's directory in a fresh project does not exist yet.
-        if runtime_mkdir_p(conan_absolute(project_root ++ "/.with/deps/c/" ++ name)) == 0 and with_fs_copy_tree(cached, dep_dir) == 0:
-            let _mark = runtime_remove_file(dep_dir ++ "/.complete")
-            let summary = runtime_read_file(dep_dir ++ "/contract-report.txt").split("\n")[0]
-            if summary.starts_with("facade "):
-                let explain = if summary.contains(", 0 raw"): "" else: "; `with contract report c." ++ name ++ "` says why each raw one is raw"
-                runtime_eprint("  " ++ summary ++ explain ++ " (.with/deps/c/" ++ name ++ "/" ++ version ++ "/contract-report.txt)")
-            runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source (this machine's build cache); its contract is drawn from that build (`with contract report c." ++ name ++ "`)")
-            return version.to_owned()
-        let _partial = runtime_remove_tree(dep_dir)
+        let marker = runtime_read_file(cached ++ "/.complete").trim()
+        let expected = "v1:" ++ conan_cache_tree_digest(cached)
+        if marker == expected:
+            // The package's directory in a fresh project does not exist yet.
+            if runtime_mkdir_p(conan_absolute(project_root ++ "/.with/deps/c/" ++ name)) == 0 and with_fs_copy_tree(cached, dep_dir) == 0:
+                let _mark = runtime_remove_file(dep_dir ++ "/.complete")
+                let summary = runtime_read_file(dep_dir ++ "/contract-report.txt").split("\n")[0]
+                if summary.starts_with("facade "):
+                    let explain = if summary.contains(", 0 raw"): "" else: "; `with contract report c." ++ name ++ "` says why each raw one is raw"
+                    runtime_eprint("  " ++ summary ++ explain ++ " (.with/deps/c/" ++ name ++ "/" ++ version ++ "/contract-report.txt)")
+                runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source (this machine's build cache); its contract is drawn from that build (`with contract report c." ++ name ++ "`)")
+                return version.to_owned()
+            let _partial = runtime_remove_tree(dep_dir)
+        else:
+            runtime_eprint("  warning: build cache entry for c." ++ name ++ "@" ++ version ++ " failed integrity check; rebuilding from source")
+            let _corrupt = runtime_remove_tree(cached)
     runtime_eprint("  " ++ (if why.len() > 0: why ++ "; " else: "") ++ "building " ++ name ++ "/" ++ version ++ " from source")
     let work = dep_dir ++ "/.build"
     let tree = conan_fetch_source_tree(name, version, fetched, work)
@@ -2859,7 +2921,7 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
     if cached.len() > 0 and runtime_getenv("WITH_KEEP_BUILD").len() == 0:
         let staging = cached ++ ".tmp-" ++ f"{runtime_getpid()}"
         let _old = runtime_remove_tree(staging)
-        if runtime_mkdir_p(cached ++ "/..") == 0 and with_fs_copy_tree(dep_dir, staging) == 0 and runtime_write_file(staging ++ "/.complete", "ok\n") == 0:
+        if runtime_mkdir_p(cached ++ "/..") == 0 and with_fs_copy_tree(dep_dir, staging) == 0 and runtime_write_file(staging ++ "/.complete", "v1:" ++ conan_cache_tree_digest(staging) ++ "\n") == 0:
             let _prior = runtime_remove_tree(cached)
             if runtime_rename(staging, cached) != 0:
                 let _left = runtime_remove_tree(staging)
@@ -2905,11 +2967,6 @@ fn conan_install_internal(name: &str, version_hint: &str, project_root: &str, de
         runtime_eprint("  using system package " ++ name ++ "/" ++ version)
         return version
     runtime_eprint("resolving " ++ name ++ "/" ++ version ++ "...")
-    let recipe_rev = conan_get_latest_recipe_rev(name, version)
-    if recipe_rev.len() == 0:
-        runtime_eprint("error: could not resolve recipe for " ++ name ++ "/" ++ version ++ " on Conan Center")
-        return ""
-    runtime_eprint("  revision: " ++ recipe_rev.slice(0, if recipe_rev.len() > 12: 12 else: recipe_rev.len()))
     let cmake_env = conan_package_cmake_env(name)
     if g_conan_from_source or conan_builds_from_source_only() or cmake_env.defines.len() > 0 or cmake_env.problem.len() > 0 or pinned_opts.len() > 0:
         return conan_install_from_source(name, version, project_root, depth)
@@ -2924,16 +2981,24 @@ fn conan_install_internal(name: &str, version_hint: &str, project_root: &str, de
         let declined = g_conan_source_declined.to_owned()
         g_conan_source_optional = outer
         if built.len() > 0: return built
-        migrate_set_unapplied_settings(conan_setting_names(conan_package_settings(name)))
-        let fallback = conan_install_binary(name, version, recipe_rev, project_root, depth, force_reinstall)
-        migrate_set_unapplied_settings("")
-        if fallback.len() > 0:
-            runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": a prebuilt binary, with no proofs; it was not built from source: " ++ declined ++ " (`with contract report c." ++ name ++ "`)")
-            return fallback
+        let recipe_rev = conan_get_latest_recipe_rev(name, version)
+        if recipe_rev.len() > 0:
+            runtime_eprint("  revision: " ++ recipe_rev.slice(0, if recipe_rev.len() > 12: 12 else: recipe_rev.len()))
+            migrate_set_unapplied_settings(conan_setting_names(conan_package_settings(name)))
+            let fallback = conan_install_binary(name, version, recipe_rev, project_root, depth, force_reinstall)
+            migrate_set_unapplied_settings("")
+            if fallback.len() > 0:
+                runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": a prebuilt binary, with no proofs; it was not built from source: " ++ declined ++ " (`with contract report c." ++ name ++ "`)")
+                return fallback
         let err_msg = "error: " ++ name ++ "/" ++ version ++ " was not built from source (" ++ declined ++ ") and Conan Center has no binary of it for this platform"
         if g_conan_suppress_errors: g_conan_suppressed_error = err_msg
         else: runtime_eprint(err_msg)
         return ""
+    let recipe_rev = conan_get_latest_recipe_rev(name, version)
+    if recipe_rev.len() == 0:
+        runtime_eprint("error: could not resolve recipe for " ++ name ++ "/" ++ version ++ " on Conan Center")
+        return ""
+    runtime_eprint("  revision: " ++ recipe_rev.slice(0, if recipe_rev.len() > 12: 12 else: recipe_rev.len()))
     migrate_set_unapplied_settings(conan_setting_names(conan_package_settings(name)))
     let installed_binary = conan_install_binary(name, version, recipe_rev, project_root, depth, force_reinstall)
     migrate_set_unapplied_settings("")

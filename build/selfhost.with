@@ -2868,6 +2868,198 @@ fn bs_check_remove_update_packages(ctx: &ActionCtx, compiler_path: &str, case_di
     if no_deps.rc != 0: return no_deps.rc
     bs_assert_contains(ctx, no_deps.stderr, "no C dependencies to update", "update_no_deps")
 
+fn bs_file_url(abs_path: &str) -> str:
+    let norm = abs_path.replace("\\", "/")
+    if norm.starts_with("/"): "file://" ++ norm else: "file:///" ++ norm
+
+// #624: hermetic offline `with get` coverage over a local file:// recipe index
+// and source tarball, exercising version resolution, source build, metadata,
+// project build+run, content-addressed build cache reuse across clean project
+// roots, corrupt cache detection + safe rebuild, archive sha256 mismatch
+// refusal, and clean lockfile restoration without touching the network.
+fn bs_check_get_local_fixture_and_cache(ctx: &ActionCtx, compiler_path: &str, case_dir: &str) -> i32:
+    let root = ctx.project_info().project_root()
+    let src_dir = bs_join(case_dir, "minilib-1.0.0")
+    var rc = bs_write_fixture(ctx, bs_join(src_dir, "CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.15)\n" ++
+        "project(minilib C)\n" ++
+        "add_library(minilib STATIC src/minilib.c)\n" ++
+        "target_include_directories(minilib PUBLIC include)\n" ++
+        "install(TARGETS minilib ARCHIVE DESTINATION lib)\n" ++
+        "install(FILES include/minilib.h DESTINATION include)\n",
+        "minilib CMakeLists")
+    if rc != 0: return rc
+    rc = bs_write_fixture(ctx, bs_join(src_dir, "include/minilib.h"),
+        "#ifndef MINILIB_H\n" ++
+        "#define MINILIB_H\n" ++
+        "int minilib_add(int a, int b);\n" ++
+        "#endif\n",
+        "minilib header")
+    if rc != 0: return rc
+    rc = bs_write_fixture(ctx, bs_join(src_dir, "src/minilib.c"),
+        "#include \"minilib.h\"\n" ++
+        "int minilib_add(int a, int b) { return a + b; }\n",
+        "minilib source")
+    if rc != 0: return rc
+
+    let archive_rel = bs_join(case_dir, "minilib-1.0.0.tar.gz")
+    let entries = [
+        archive_dir_entry("minilib-1.0.0", 0o755),
+        archive_dir_entry("minilib-1.0.0/include", 0o755),
+        archive_dir_entry("minilib-1.0.0/src", 0o755),
+        archive_file_entry(bs_join(src_dir, "CMakeLists.txt"), "minilib-1.0.0/CMakeLists.txt", 0o644),
+        archive_file_entry(bs_join(src_dir, "include/minilib.h"), "minilib-1.0.0/include/minilib.h", 0o644),
+        archive_file_entry(bs_join(src_dir, "src/minilib.c"), "minilib-1.0.0/src/minilib.c", 0o644),
+    ]
+    if ctx.fs().write_tar_gz(archive_rel, entries) != 0:
+        return bs_fail(ctx, "could not pack local minilib fixture archive")
+    let archive_sha = ctx.fs().sha256_file(archive_rel)
+    if archive_sha.len() != 64:
+        return bs_fail(ctx, "unexpected sha256 length for local minilib fixture archive")
+    let archive_url = bs_file_url(bs_abs(root, archive_rel))
+
+    let recipes_dir = bs_join(case_dir, "recipes")
+    let empty_registry_dir = bs_join(case_dir, "registry")
+    let cache_dir = bs_join(case_dir, "c-build-cache")
+    if ctx.fs().mkdir_all(empty_registry_dir) != 0 or ctx.fs().mkdir_all(cache_dir) != 0:
+        return bs_fail(ctx, "could not create local registry/cache directories")
+    rc = bs_write_fixture(ctx, bs_join(recipes_dir, "minilib/config.yml"),
+        "versions:\n" ++
+        "  \"1.0.0\":\n" ++
+        "    folder: all\n" ++
+        "  \"0.9.9\":\n" ++
+        "    folder: all\n",
+        "minilib config.yml")
+    if rc != 0: return rc
+    rc = bs_write_fixture(ctx, bs_join(recipes_dir, "minilib/all/conanfile.py"),
+        "from conan import ConanFile\n" ++
+        "from conan.tools.cmake import CMake, CMakeToolchain\n" ++
+        "\n" ++
+        "class MinilibConan(ConanFile):\n" ++
+        "    name = \"minilib\"\n" ++
+        "    settings = \"os\", \"compiler\", \"build_type\", \"arch\"\n" ++
+        "    def generate(self):\n" ++
+        "        tc = CMakeToolchain(self)\n" ++
+        "        tc.generate()\n" ++
+        "    def build(self):\n" ++
+        "        cmake = CMake(self)\n" ++
+        "        cmake.configure()\n" ++
+        "        cmake.build()\n" ++
+        "    def package(self):\n" ++
+        "        cmake = CMake(self)\n" ++
+        "        cmake.install()\n" ++
+        "    def package_info(self):\n" ++
+        "        self.cpp_info.libs = [\"minilib\"]\n",
+        "minilib conanfile.py")
+    if rc != 0: return rc
+    let bad_sha = "0000000000000000000000000000000000000000000000000000000000000000"
+    rc = bs_write_fixture(ctx, bs_join(recipes_dir, "minilib/all/conandata.yml"),
+        "sources:\n" ++
+        "  \"1.0.0\":\n" ++
+        "    url: \"" ++ archive_url ++ "\"\n" ++
+        "    sha256: \"" ++ archive_sha ++ "\"\n" ++
+        "  \"0.9.9\":\n" ++
+        "    url: \"" ++ archive_url ++ "\"\n" ++
+        "    sha256: \"" ++ bad_sha ++ "\"\n",
+        "minilib conandata.yml")
+    if rc != 0: return rc
+
+    var offline_env = process_env()
+    offline_env = offline_env.set("WITH_GET_OFFLINE", "1")
+    offline_env = offline_env.set("WITH_CONAN_INDEX", bs_file_url(bs_abs(root, recipes_dir)))
+    offline_env = offline_env.set("WITH_REGISTRY", bs_file_url(bs_abs(root, empty_registry_dir)))
+    offline_env = offline_env.set("WITH_C_BUILD_CACHE_DIR", bs_abs(root, cache_dir))
+
+    let main_src = "use c_import(\"minilib.h\")\n\nfn main:\n    print(f\"{minilib_add(20, 22)}\")\n"
+
+    // 1. Project A: resolve & build from source offline, compile & run With program.
+    let proj_a = bs_join(case_dir, "proj_a")
+    rc = bs_write_project_manifest(ctx, proj_a, "miniliba")
+    if rc != 0: return rc
+    rc = bs_write_fixture(ctx, bs_join(proj_a, "src/main.with"), main_src, "proj_a main")
+    if rc != 0: return rc
+    let get_a_args = ["get", "c.minilib"]
+    let get_a = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "get-local-proj-a", get_a_args, BS_HANG_GUARD_MS, proj_a, &offline_env)
+    if get_a.rc != 0:
+        return bs_fail(ctx, f"offline local with get failed in proj_a (rc={get_a.rc}): " ++ get_a.stderr)
+    rc = bs_assert_contains(ctx, get_a.stderr, "added c.minilib@1.0.0", "get_local_proj_a")
+    if rc != 0: return rc
+    rc = bs_expect_file(ctx, bs_join(proj_a, ".with/deps/c/minilib/1.0.0/metadata.json"), "proj_a minilib metadata")
+    if rc != 0: return rc
+    rc = bs_expect_file_contains(ctx, bs_join(proj_a, "with.toml"), "c.minilib = \"1.0.0\"", "proj_a manifest")
+    if rc != 0: return rc
+    let build_a = bs_project_expect_success(ctx, compiler_path, proj_a, "build-local-proj-a", bs_project_args("build"))
+    if build_a.rc != 0: return build_a.rc
+    let run_a = bs_run_binary_capture(ctx, bs_default_bin(proj_a, "miniliba"), "run-local-proj-a", BS_HANG_GUARD_MS)
+    if run_a.rc != 0: return bs_fail(ctx, "proj_a binary failed")
+    rc = bs_assert_contains(ctx, run_a.stdout, "42", "run_local_proj_a")
+    if rc != 0: return rc
+
+    // 2. Project B: clean project root reuses the content-addressed build cache.
+    let proj_b = bs_join(case_dir, "proj_b")
+    rc = bs_write_project_manifest(ctx, proj_b, "minilibb")
+    if rc != 0: return rc
+    rc = bs_write_fixture(ctx, bs_join(proj_b, "src/main.with"), main_src, "proj_b main")
+    if rc != 0: return rc
+    let get_b_args = ["get", "c.minilib@1.0.0"]
+    let get_b = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "get-local-proj-b", get_b_args, BS_HANG_GUARD_MS, proj_b, &offline_env)
+    if get_b.rc != 0:
+        return bs_fail(ctx, f"offline cached with get failed in proj_b (rc={get_b.rc}): " ++ get_b.stderr)
+    rc = bs_assert_contains(ctx, get_b.stderr, "this machine's build cache", "get_local_proj_b_cache_hit")
+    if rc != 0: return rc
+    let build_b = bs_project_expect_success(ctx, compiler_path, proj_b, "build-local-proj-b", bs_project_args("build"))
+    if build_b.rc != 0: return build_b.rc
+    let run_b = bs_run_binary_capture(ctx, bs_default_bin(proj_b, "minilibb"), "run-local-proj-b", BS_HANG_GUARD_MS)
+    if run_b.rc != 0: return bs_fail(ctx, "proj_b binary failed")
+    rc = bs_assert_contains(ctx, run_b.stdout, "42", "run_local_proj_b")
+    if rc != 0: return rc
+
+    // 3. Corrupt cache entry is detected and safely rebuilt, then reused again.
+    var tampered = false
+    for cached_file in ctx.fs().list_files(cache_dir):
+        if cached_file.ends_with("/metadata.json"):
+            if ctx.fs().write_text(cached_file, "corrupt\n") != 0:
+                return bs_fail(ctx, "could not tamper with cached metadata.json")
+            tampered = true
+            break
+    if not tampered:
+        return bs_fail(ctx, "could not locate cached metadata.json under " ++ cache_dir)
+    let proj_c = bs_join(case_dir, "proj_c")
+    rc = bs_write_project_manifest(ctx, proj_c, "minilibc")
+    if rc != 0: return rc
+    let get_c = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "get-local-proj-c-corrupt", get_b_args, BS_HANG_GUARD_MS, proj_c, &offline_env)
+    if get_c.rc != 0:
+        return bs_fail(ctx, f"offline rebuild after cache corruption failed (rc={get_c.rc}): " ++ get_c.stderr)
+    rc = bs_assert_contains(ctx, get_c.stderr, "failed integrity check; rebuilding from source", "get_local_proj_c_corrupt")
+    if rc != 0: return rc
+    let proj_d = bs_join(case_dir, "proj_d")
+    rc = bs_write_project_manifest(ctx, proj_d, "minilibd")
+    if rc != 0: return rc
+    let get_d = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "get-local-proj-d-repaired", get_b_args, BS_HANG_GUARD_MS, proj_d, &offline_env)
+    if get_d.rc != 0:
+        return bs_fail(ctx, f"offline cache hit after repair failed (rc={get_d.rc}): " ++ get_d.stderr)
+    rc = bs_assert_contains(ctx, get_d.stderr, "this machine's build cache", "get_local_proj_d_repaired")
+    if rc != 0: return rc
+
+    // 4. Source archive sha256 mismatch fails loudly.
+    let proj_e = bs_join(case_dir, "proj_e")
+    rc = bs_write_project_manifest(ctx, proj_e, "minilibe")
+    if rc != 0: return rc
+    let get_bad_args = ["get", "c.minilib@0.9.9"]
+    let get_bad = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "get-local-proj-e-bad-sha", get_bad_args, BS_HANG_GUARD_MS, proj_e, &offline_env)
+    if get_bad.rc == 0:
+        return bs_fail(ctx, "sha256-mismatched local package unexpectedly succeeded")
+    rc = bs_assert_contains(ctx, get_bad.stderr, "the recipe expects " ++ bad_sha, "get_local_proj_e_bad_sha")
+    if rc != 0: return rc
+
+    // 5. Clean project restoration from .with/lock.json using local fixture + cache.
+    if ctx.fs().remove_tree(bs_join(proj_a, ".with/deps")) != 0:
+        return bs_fail(ctx, "could not remove proj_a .with/deps before lock restore")
+    let restore_a = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "get-local-proj-a-restore", bs_project_args("get"), BS_HANG_GUARD_MS, proj_a, &offline_env)
+    if restore_a.rc != 0:
+        return bs_fail(ctx, f"offline lock restore failed in proj_a (rc={restore_a.rc}): " ++ restore_a.stderr)
+    bs_expect_file(ctx, bs_join(proj_a, ".with/deps/c/minilib/1.0.0/metadata.json"), "proj_a restored metadata")
+
 fn bs_check_get_zlib_versions(ctx: &ActionCtx, compiler_path: &str, case_dir: &str) -> i32:
     let pinned_latest_dir = bs_join(case_dir, "pinned_1_3_2")
     var rc = bs_write_project_manifest(ctx, pinned_latest_dir, "getzlib132")
@@ -3196,14 +3388,11 @@ pub fn run_cli_selfhost_project_action(ctx: ActionCtx) -> i32:
     if rc != 0: return rc
     rc = bs_check_remove_update_packages(ctx, compiler_path, bs_join(output_dir, "remove_update_packages_case"))
     if rc != 0: return rc
-    // #623/#624: the get-zlib case downloads zlib over the LIVE network (conan)
-    // and flakes the otherwise-offline gate — SKIPPED. To exercise the real
-    // network resolution, re-enable the call below or run get-zlib manually.
-    // (An opt-in reads a declared input, `ctx.env_input("WITH_TEST_NETWORK")`,
-    // never a raw getenv, which comptime refuses; until the gate takes one,
-    // the case stays off.)
-    // rc = bs_check_get_zlib_versions(ctx, compiler_path, bs_join(output_dir, "get_zlib_versions_case"))
-    // if rc != 0: return rc
+    // #624: hermetic offline `with get` resolution, source build, cache reuse,
+    // cache corruption recovery, archive hash verification, and lock restore.
+    // Live-network `bs_check_get_zlib_versions` stays opt-in outside gates.
+    rc = bs_check_get_local_fixture_and_cache(ctx, compiler_path, bs_join(output_dir, "get_local_fixture_case"))
+    if rc != 0: return rc
     rc = bs_check_build_cache_tracks_compiler(ctx, compiler_path, bs_join(output_dir, "build_cache_compiler_case"))
     if rc != 0: return rc
     rc = bs_check_build_cache_tracks_action_source(ctx, compiler_path, bs_join(output_dir, "build_cache_action_case"))
