@@ -1,9 +1,8 @@
 # std.frame — Dataframe Plan (draft)
 
-> **Status (2026-10-11, refreshed 2026-11-01 to the rulings through D180): proposal.** Eric, 2026-10-10:
+> **Status (2026-10-11, refreshed 2026-11-28 to main `e1491f33`): proposal.** Eric, 2026-10-10:
 > "we will definitely need a pandas-like library", appealing to Python users, ML programmers and academics, after looking at Julia, R and the Python
-> libraries. Companion to `std-math-spec.md`. The survey behind it is with-scratch
-> `std-math/research/dataframe-survey*.md`. Items marked **[ruling]** need Eric.
+> libraries. Companion to `std-math-spec.md`. Items marked **[ruling]** need Eric.
 
 ## What the survey says
 
@@ -40,7 +39,7 @@ pub type Column { dtype: ColType, data: Buffer, validity: Buffer, len: isize }
   copied into a `Buffer` at the boundary in v1. Adopting it without the copy would put the column in
   D152's resource class, so that waits for a need.
 - **Missing values are `null`,** one validity bit per row, for every type. Element access gives
-  `Option[T]` (`col.get[f64](i)`). NaN is a float value, not missing (as Polars and IEEE).
+  `Option[T]` (`let v: Option[f64] = col.get(i)`). NaN is a float value, not missing (as Polars and IEEE).
   Aggregations skip nulls; arithmetic propagates them; `fill_null`, `drop_nulls`, `is_null`.
 - **Values, not views.** A `DataFrame` and its `Column`s are D120 values: `let b = df` is O(1), and every
   verb returns a new frame sharing unchanged columns. There is no chained-assignment trap to warn about.
@@ -113,9 +112,8 @@ expressions.
 
 One spelling per operation (no aliases). The names follow Polars where the five libraries differ,
 because Polars has the same no-index, null, expression model; `group_by`, `filter`, `select` and
-`join` are also dplyr's or close to it. `select` and `where` are reserved words in With; `select` works
-as a method name (D80's `m.select(a, b)`), so the verbs are methods (`df.select(...)`), never free
-functions.
+`join` are also dplyr's or close to it. `select` is a reserved word in With that works as a method
+name (D80's `m.select(a, b)`), so the verbs are methods (`df.select(...)`), never free functions.
 
 **CSV inference** follows the safer of the four: readr samples values spread across the whole file (not
 the first rows), data.table's `fread` re-reads a column that needs a wider type, and Polars raises with
@@ -137,7 +135,7 @@ multi-threaded execution (when std has a pool).
 | Need | Engine | Native |
 |---|---|---|
 | column layout, IPC | nanoarrow (Apache-2.0) | the Column/DataFrame types |
-| hashing for group_by, join, unique | STC `hmap` (the default `HashMap` engine already selected) | the hash kernels over columns |
+| hashing for group_by, join, unique | std's `HashMap` (rt_core's insertion-ordered layout, D149) | the hash kernels over columns |
 | sort | STC algorithm layer; a stable sort | multi-key comparator |
 | strings | PCRE2 (have), utf8proc (on the old stdlib list) | `str` namespace methods |
 | dates | std.time (D123); timelib, c-dt for parsing and business days | `dt` namespace methods |

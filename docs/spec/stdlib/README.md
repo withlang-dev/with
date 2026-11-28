@@ -21,7 +21,7 @@ language change.
 ## Design documents
 
 - [lib/std — Standard Library Plan](libstd-spec.md)
-- [std.math — Design Specification](std-math-spec.md)
+- [std.math — Design Plan](std-math-spec.md)
 - [std.frame — Dataframe Plan](std-frame-plan.md)
 - [std.regex — Design Specification](regex-spec.md)
 - [Perl-Compatible Regular Expression Conformance Specification](perl-compatible-re.md)

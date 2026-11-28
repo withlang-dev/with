@@ -1,6 +1,6 @@
 # std.math — Design Plan
 
-> **Status (2026-11-01): plan, rewritten 2026-10-11, refreshed to the rulings through D180.** Replaces the
+> **Status (2026-11-28): plan, rewritten 2026-10-11, refreshed to main `e1491f33`.** Replaces the
 > 2026-07 plan. Follows Eric's direction of 2026-10-10: make NumPy, SciPy and pandas users feel at home, do
 > everything those libraries do and more, faster and better, in idiomatic With, by writing very little
 > code: curate hardened C libraries, migrate them whole with `with migrate`, and put a With facade on
@@ -31,7 +31,7 @@ use std.math.io
 
 ### Engines are migrated C corpora; With is the facade
 
-std.math follows the stdlib sourcing rule (D37, `stdlib_sourcing_plan.md`): a library whose
+std.math follows the stdlib sourcing rule (D37, `docs/completed/stdlib_sourcing_plan.md`): a library whose
 C implementation has stood the test of time is migrated whole with `with migrate`, kept as a corpus (a
 `.wo` bundle, D38; migrated against every target and merged, D94; its migrator pinned, D112), and
 facaded. The migrator is raw; every With-ism (the `Array` type, ownership, errors, broadcasting, names) is
@@ -71,30 +71,25 @@ descriptive statistics).
 
 Later, "more than SciPy": SUNDIALS (ODE/DAE, BSD-3), SLEEF (vectorized libm, BSL-1.0), CORE-MATH
 (correctly rounded scalar libm, MIT), libsamplerate (BSD-2), QDLDL (sparse LDLᵀ, Apache-2.0).
-Image codecs stay out of std ("no ecosystem encroachment", `libstd-spec.md`).
+Image codecs aren't std.math's: `std.png` (migrated libspng, #3655) is a module of its own.
 
-### What the migrator must handle first
+### What the migrator had to handle first
 
 Found by a trial migration of pocketfft and by probes (2026-10-11; re-run 2026-11-01 on a release build
-of main `a719f858`):
+of main `a719f858`). Two of the three are fixed since:
 
-| Construct | Needed by | Today |
-|---|---|---|
-| C99 libm beyond the D42 table (`fma`, `frexp`, `ldexp`, `fmin`, `fmax`, `nextafter`, …) and `isnan`/`isinf`/`isfinite`/`signbit` | pocketfft, Cephes, LAPACK, nearly all numeric C | refused (#2680) |
-| C99 `_Complex` arithmetic, `creal`/`cimag` | LAPACK c/z routines, AMOS, Faddeeva | no type in output, no arithmetic (#2817) |
-| `setjmp`/`longjmp` error exits | Qhull | refused (§13.5b) |
-
-A local declared through a pointer typedef and dead code after `return`, both in the 10-11 list, migrate
-cleanly now. Migrated pocketfft needs one `-include` shim for `fma` (#2680) and then checks, with no
-hand patches; its own test passes for every length 1..8192 with error sums bit-identical to the C build
-with the same shim (`4.045940e-12` real, `4.826753e-12` complex).
+| Construct | Needed by | On `a719f858` | Since |
+|---|---|---|---|
+| C99 libm beyond the D42 table (`fma`, `frexp`, `ldexp`, `fmin`, `fmax`, `nextafter`, …) and `isnan`/`isinf`/`isfinite`/`signbit` | pocketfft, Cephes, LAPACK, nearly all numeric C | refused (#2680) | fixed: `std.libc` binds the functions (#3257), and the classification and comparison macros migrate since #3368, #3383 and #3394 |
+| C99 `_Complex` arithmetic, `creal`/`cimag` | LAPACK c/z routines, AMOS, Faddeeva | no type in output, no arithmetic (#2817) | fixed by #3653: `std.complex`, with compiler-rt's complex helpers as a migrated engine |
+| `setjmp`/`longjmp` error exits | Qhull | refused (§13.5b) | open (#1217) |
 
 ### Speed
 
 Migration undefines CPU features above the baseline (SSE2/NEON), so each corpus runs its portable C.
 That matches NumPy for most of SciPy, where the C is scalar anyway; it does not match NumPy's BLAS.
 
-- **Bundle optimization level [ruling].** `.wo` bundles compile at `-O1` (`build/wo.w:399`), where LLVM does
+- **Bundle optimization level [ruling].** `.wo` bundles compile at `-O1` (`build/wo.with:725`), where LLVM does
   not vectorize loops (an `axpy` loop compiles to `mulsd`/`addsd` at `-O1`, `mulpd`/`addpd` at `-O2`).
   Numeric corpora should build at `-O2`.
 - **BLAS kernels.** BLIS keeps all speed-critical code in one small gemm micro-kernel per architecture.
@@ -130,21 +125,23 @@ hold it), so D152's resource class doesn't apply.
 **A slice doesn't alias** (this paragraph opens the module doc). An `Array` is a value, and so is a
 slice of one. After `var row = a[0, :]`, `row *= 2.0` doubles `row` and leaves `a` unchanged. In NumPy
 and PyTorch the same two lines change `a`, because there a slice is a view of its array. The spelling
-that writes to `a` names it on the left: `a[0, :] *= 2.0`. Slicing an `Array` waits on the slicing
-ruling below (open item 7).
+that writes to `a` names it on the left: `a[0, :] *= 2.0`. Slicing goes through the language's
+subscripts (below, and Part 3, "Indexing").
 
 **Shape operations and slicing.** Reshape, transpose and broadcasting return a new `Array` sharing the
 buffer, with new shape and strides: O(1) and no copy. Because Arrays are values, a result never writes
 through to the array it came from. This is the one deliberate difference from NumPy, where views alias;
 it is Swift's model, and With cannot offer aliasing (D120).
 
-Slicing is the language's, not std.math's. D158 rules that strided and multi-dimensional views are a
-language feature over `[]T` and `[T; d1, d2, …]` (`tensor[2:5, :, newaxis]`), and that when a numeric
-program needs them first, the answer is to schedule the feature rather than add a library spelling.
-std.math is that program. **[ruling]** Schedule D158's slicing so that it covers `Array` (a
-runtime-shaped value) as well as `[T; d1, d2, …]`. Its value semantics would be the ones above:
-`let row = a[0, :]; row[1] = 5.0` changes `row` only, while `a[0, 1] = 5.0` and `a[0, :] = 1.0` change
-`a`. Until it lands, `Array` has element access and the shape methods, and no slicing syntax of its own.
+Slicing uses the language's syntax, not a library spelling. A type receives `a[2:5, :, newaxis]` as
+`IndexSpec` values through `MultiIndex`/`MultiIndexMut`, and a single integer subscript through
+`IndexPlace` (§11.7); `Array` implements all three for `Array` values, with the value semantics above
+(`var row = a[0, :]` is a copy; `a[0, :] = b` changes `a`). As in NumPy, `a[i]` is the `i`-th sub-array
+along the first axis: a row of a 2-D `Array`, one element (a rank-0 `Array`) of a 1-D one. A subscript
+write takes an `Array` (`full` makes one from a scalar): a second `MultiIndexMut`
+implementation for the same type is refused (E1102), so a scalar element write is
+`a.set_at([0, 1], 5.0)` (open item 7). D158's strided views over `[]T` and `[T; d1, d2, …]` are a separate language feature, and
+std.math adds no library spelling for them.
 
 ### Element types
 
@@ -167,8 +164,8 @@ pub enum DType:
 
 The element type is a runtime property, as in NumPy: I/O, the dataframe library and mixed-type code need
 it, and With has no numeric trait to make `Array[T]` generic code practical (`T: Float` doesn't exist).
-Typed access is `a.to_list[f64]()` / `a.item[f64]()`. Complex dtypes need a std `Complex` value type
-(none exists outside `c_import`). `f16`/`bf16` wait for With types.
+Typed access takes its type from the demand: `let xs: List[f64] = a.to_list()`, `let x: f64 = a.item()`. The complex dtypes hold `std.complex` values
+(#3653): `C64` a `Complex32` (two `f32`), `C128` a `Complex64` (two `f64`). `f16`/`bf16` wait for With types.
 
 The default element type is `F64` everywhere (NumPy, Julia and R; f32 is opt-in for ML).
 
@@ -196,7 +193,7 @@ its elements. So each result has a method, and the error names `true_div`, `floo
 ### Broadcasting
 
 NumPy's rules exactly: shapes right-aligned, size-1 dimensions stretch, missing leading dimensions count
-as 1, implemented as stride-0 views. A shape mismatch is a contract violation and panics with both shapes
+as 1, implemented as stride-0 views. A shape mismatch is a precondition failure and panics with both shapes
 (`require`, D86): `cannot broadcast shapes [3, 4] and [5]`.
 
 ### Errors
@@ -211,7 +208,7 @@ correct program can meet returns `Result`: `pub error LinalgError = | Singular(i
 
 Eric (2026-10-10): "Needs to be Withy, needs to appeal to Python users, ML programmers, Academics. I
 recommend looking at julia, R, as well as the popular Python libraries. Within those bounds, it's your
-call." The comparison is in with-scratch `std-math/research/array-surface-survey.md`.
+call."
 
 ### Methods, not free functions
 
@@ -222,8 +219,8 @@ every public std name joins the unqualified fallback tier (§18, D29), where two
 `sum` or `max` are an ambiguity. PyTorch users already write `a.sqrt()`; NumPy users have `a.sum()`.
 
 Free functions are kept for constructors and for operations on several arrays: `zeros`, `ones`, `full`,
-`eye`, `arange`, `linspace`, `array`, `concat`, `stack`, `meshgrid`. (`where` is a With keyword;
-NumPy's `where(c, x, y)` is `c.select(x, y)`.)
+`eye`, `arange`, `linspace`, `array`, `concat`, `stack`, `meshgrid`. (NumPy's `where(c, x, y)` is
+`c.select(x, y)`, D80's spelling for SIMD masks.)
 
 User functions map with `a.map(f)` and `a.zip_map(b, f)`.
 
@@ -295,7 +292,9 @@ and nested data goes through `array_2d(rows: []List[f64])` or flat data plus `re
 
 `abs sign sqrt cbrt square exp exp2 expm1 log log2 log10 log1p sin cos tan asin acos atan sinh cosh tanh
 floor ceil trunc round clip(lo, hi) pow(x) hypot(b) atan2(b) maximum(b) minimum(b) is_nan is_inf is_finite`
-and `astype(dtype)`, `copy()`. Each maps to the width-generic scalar builtins in a loop (or SLEEF later).
+and `astype(dtype)`, `copy()`. Most apply the scalar function of the same name to every element (or
+SLEEF later); `sign`, `square`, `clip`, `maximum`, `minimum` and the `is_*` tests have no scalar
+function of that name and are written directly.
 
 ### Reductions
 
@@ -314,16 +313,18 @@ minority). `axis: None` reduces over everything, `axis: 0` the first axis, `axis
 plan's "-1 means all" is dropped). A passed `isize` becomes `Some` (D103). `skip_nan: true` replaces
 NumPy's `nan*` family with one flag (R's `na.rm`, pandas' `skipna`). `var` is a keyword, so the method is
 `variance`. A reduction returns an `Array` (one method has one return type), a 0-d one when it reduces
-everything; `a.sum().item[f64]()` gives the scalar, PyTorch's model. Under the lane-wise rule
+everything; `let s: f64 = a.sum().item()` gives the scalar, PyTorch's model. Under the lane-wise rule
 `if a.sum() > 0.0:` is a compile error that points to `.item()`. Float sums are pairwise (NumPy's);
 small integers sum in `I64`. NaN propagates unless skipped; sorting puts NaN last (as `TotalF64`).
 
 ### Indexing
 
 `a[i, j]`, `a[1:4, :]`, `a[::-1]`, `a[..., 0]`, `a[newaxis, :]` and assignment through them use
-`MultiIndex`/`MultiIndexMut` (§11.7; `newaxis` is contextual, so no `NEWAXIS` constant). Negative indices
-count from the end. A read returns an `Array` (rank 0 for full integer indexing; `.item[f64]()` for the
-scalar), and assignment takes an `Array` (a scalar broadcasts through the lane-wise rule, or `full`).
+`MultiIndex`/`MultiIndexMut` (§11.7; `newaxis` is contextual, so no `NEWAXIS` constant), and a single
+integer subscript `a[i]` uses `IndexPlace` (the `i`-th sub-array along the first axis, as in NumPy).
+Negative indices
+count from the end. A read returns an `Array` (rank 0 for full integer indexing; `.item()` for the
+scalar), and assignment through a subscript takes an `Array` (`full` makes one from a scalar; Part 2).
 Subscript components must be integers today, so mask and index-array selection use NumPy's own method
 names: `a.extract(m)` for `a[m]`, `m.select(0.0, a)` or `a.putmask(m, 0.0)` for `a[m] = 0.0`,
 `a.take(idx, axis: 0)` and `a.put(idx, values)` (last write wins), `a.add_at(idx, values)`
@@ -342,9 +343,8 @@ tile repeat pad roll` (new arrays); properties `shape() rank() size() dtype() is
 
 ### Printing
 
-`print(a)` (`impl Display for Array`) and `f"{a:?}"` (Debug). `f"{a}"` is not available for a struct
-today (`print(f"loss = {loss}")` is the first line many Python users write, so that is worth its own
-issue), and format specifications reach floats only, so precision is `a.format(precision: 4)`. The
+`print(a)` and `f"{a}"` (`impl Display for Array`, D193) and `f"{a:?}"` (Debug). A width pads the text
+(`{a:>8}`), but a precision reaches floats only (D193), so precision is `a.format(precision: 4)`. The
 numbers follow NumPy's print options (precision 8, summarize above 1,000 elements with 3 edge items, width
 75), so a migrated script's output diffs cleanly against NumPy's; the header shows shape and dtype, as
 Julia, PyTorch and JAX do.
@@ -409,8 +409,8 @@ sosfiltfilt`; `convolve correlate fftconvolve oaconvolve` with `mode: .Full | .S
 
 **`optimize`:** `root_scalar` (`brentq`, `bisect`, `newton`), `root`, `least_squares`, `curve_fit`,
 `minimize(f, x0, method: .LBFGSB | .NelderMead | .BFGS | …)`, `minimize_scalar`, `differential_evolution`,
-`dual_annealing`. Objectives are closures (`fn(&Array) -> f64`, D63). Results are a `MinimizeResult`
-value or `Result[_, OptimizeError]`.
+`dual_annealing`; `linprog` and `milp` for linear programming (open item 1). Objectives are closures
+(`fn(&Array) -> f64`, D63). Results are a `MinimizeResult` value or `Result[_, OptimizeError]`.
 
 **`integrate`:** `quad`, `dblquad`, `nquad`, `trapezoid`, `simpson`, `cumulative_trapezoid`, `solve_ivp(f,
 t_span, y0, method: .RK45 | .DOP853 | .Radau | .BDF | .LSODA)`, `odeint`.
@@ -432,8 +432,8 @@ t_span, y0, method: .RK45 | .DOP853 | .Radau | .BDF | .LSODA)`, `odeint`.
 
 ## Part 5: Constants and scalar helpers
 
-`pub const PI`, `E`, `TAU`, `INF`, `NAN` (INF and NAN are new; today's file declares the first three with
-`let`). Decimal float literals round correctly since `a5c6f430`, so `TAU == PI + PI`. Today's generic
+`pub const PI`, `E`, `TAU` (today's file declares them with `let`); infinity and NaN are `f64.inf` and
+`f64.nan` (D203). Decimal float literals round correctly since `a5c6f430`, so `TAU == PI + PI`. Today's generic
 `abs`/`min`/`max`/`clamp` stay scalar helpers.
 
 ---
@@ -449,12 +449,12 @@ plotting or symbolic library. The dataframe library is its own module (`std-fram
 
 | Phase | Corpora | Facade | Depends on |
 |---|---|---|---|
-| 0 | — | — | migrator: C99 libm (#2680); the bundle `-O2`, lane-wise and D158 slicing rulings |
+| 0 | — | — | the bundle `-O2` and lane-wise rulings |
 | 1 | pocketfft | `Array` core, constructors, elementwise, reductions, printing; `fft` (1-D) | 0 |
 | 2 | numpy `random/src` | `random` | 1 |
 | 3 | BLIS, semicolon-lapack (real) | `linalg` (real); `@` | 1 |
 | 4 | Cephes, cdflib | `special`, `stats` (real) | 1 |
-| 5 | complex: migrator `_Complex` (#2817), then LAPACK c/z, AMOS, Faddeeva | complex dtypes; complex `linalg`/`special` | 3, 4 |
+| 5 | LAPACK c/z, AMOS, Faddeeva, on `std.complex` (#3653) | complex dtypes; complex `linalg`/`special` | 3, 4 |
 | 6 | scipy C (lbfgsb, tnc, slsqp, quadpack, lsoda, dop, dfitpack), cminpack, NLopt | `optimize`, `integrate`, `interpolate` | 3 |
 | 7 | SuperLU, AMD/COLAMD, ARNAUD, PROPACK; Qhull (after `setjmp`) | `sparse`, `spatial` | 3 |
 | 8 | — | `signal`, `io`, n-D `fft`, DCT/DST | 1 |
@@ -466,18 +466,23 @@ drop-audit cells (sourcing plan, "Facade rules") and golden values from NumPy/Sc
 
 ## Open items
 
-1. **Linear programming.** Clean-room, native With, MIT (Eric, 2026-11-03). GLPK (`ferrandi/glpk`, a
-   mirror of GLPK 5.0) is GPL-3.0-or-later, so none of its code is migrated or ported. Its source is
-   read only to write an English summary of each function, with no pseudocode; the With code is written
-   from the public header (`glpk.h`) and those summaries, without looking at the source. That work is
-   its own series of PRs. Not settled, and asked of Eric: whether the surface is `glpk.h`'s (`glp_*`
-   calls on a problem object) or a With-shaped one (a `linprog` and a `milp` in `optimize`, as SciPy
-   has). Part 4 lists neither until it is.
+1. **Linear programming.** Clean-room, native With, MIT (Eric, 2026-11-03), in two layers (Eric,
+   2026-11-11): `glp_*` calls on a problem object with `glpk.h`'s signatures exactly, and a facade over
+   them. The plan's facade is `linprog` and `milp` in `optimize` (Part 4), as SciPy has. GLPK (`ferrandi/glpk`, a mirror of
+   GLPK 5.0) is GPL-3.0-or-later, so none of its code is migrated or ported. Its source is read only to
+   write an English summary of each function, with no pseudocode; the With code is written from the
+   public header (`glpk.h`) and those summaries, without looking at the source. That work is its own
+   series of PRs. Not settled: where the `glp_*` layer lives. A migrated library's raw layer is an
+   engine under `std.engines` that programs don't import (D146), and a facade sits over a migrated
+   engine (D202); this layer is written by hand, not migrated.
 2. **[ruling]** Lane-wise operators for Array (and std.frame's `Expr`), Part 3: comparisons return a
    mask (amends D41), and user `& | ^ not`. (A scalar on the left is settled by D166 and D167.)
 3. **[ruling, later]** Mask and index-array subscripts (`a[a < 0] = 0`), Part 3.
 4. **[ruling]** `-O2` for numeric corpus bundles, Part 1.
-5. A complex scalar type in std (`Complex[T]` or `C64`/`C128` values), needed by FFT output and complex
-   dtypes.
-6. `f"{x}"` for types with `Display` (today a compile error for any struct; asked separately).
-7. **[ruling]** Schedule D158's multi-dimensional slicing to cover `Array`, Part 2.
+5. Settled: a complex scalar type. Eric ruled `std.complex` on #2817 (2026-11-25), and #3653 added it;
+   FFT output and the complex dtypes use it (Part 2).
+6. Settled: `f"{x}"` for types with `Display` (D193, #3005).
+7. Slicing an `Array` needs no ruling: it goes through the subscript traits (§11.7), Part 2. Writes are
+   narrower: a type can't implement `MultiIndexMut` twice (E1102), so a multi-part subscript write takes
+   an `Array`, and a scalar element write is `a.set_at([0, 1], 5.0)` until a second implementation (for
+   `f64`) is allowed.
