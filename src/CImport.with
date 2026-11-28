@@ -1879,11 +1879,34 @@ fn ci_unsafe_fn_ptr_type(t: &str) -> str:
     var normalized = with_str_clone_ref(t)
     if (ci_starts_with(normalized, "unsafe extern \"C\" fn(") or ci_starts_with(normalized, "extern \"C\" fn(") or ci_starts_with(normalized, "fn(")) and normalized.ends_with("-> void"):
         normalized = normalized.slice(0, normalized.len() - 4) ++ "Unit"
+    normalized = ci_fn_ptr_type_nested_unsafe(normalized)
     if ci_starts_with(normalized, "unsafe "):
         return normalized
     if (ci_starts_with(normalized, "extern \"C\" fn(") or ci_starts_with(normalized, "fn(")) and (ci_str_contains(normalized, "*mut ") or ci_str_contains(normalized, "*const ")):
         return "unsafe " ++ normalized
     normalized
+
+// A function-pointer type's own parameters and return, each judged as the
+// type itself is: BearSSL's `br_poly1305_run` takes a `br_chacha20_run`, and
+// the nested pointer was left plain `extern "C" fn` while the typedef and
+// every field of that type spell `unsafe extern "C" fn`, so no value of the
+// field's type could be passed to the parameter.
+fn ci_fn_ptr_type_nested_unsafe(t: &str) -> str:
+    var prefix = ""
+    for head in ["unsafe extern \"C\" fn(", "extern \"C\" fn(", "unsafe fn(", "fn("]:
+        if prefix.len() == 0 and ci_starts_with(t, head): prefix = head
+    if prefix.len() == 0: return with_str_clone_ref(t)
+    let close = ci_find_matching_paren(t, prefix.len() - 1)
+    if close < 0: return with_str_clone_ref(t)
+    var out = prefix ++ ""
+    var between = ""
+    for param in ci_split_top_level_items(t.slice(prefix.len(), close)):
+        out = out ++ between ++ ci_unsafe_fn_ptr_type(ci_trim(param))
+        between = ", "
+    out = out ++ ")"
+    let rest = t.slice(close + 1, t.len())
+    if ci_starts_with(rest, " -> "): return out ++ " -> " ++ ci_unsafe_fn_ptr_type(ci_trim(rest.slice(4, rest.len())))
+    out ++ rest
 
 // The return clause of a rendered signature. An absent return type is Unit,
 // so a C `void` function is spelled without one (#1838): the compiler
@@ -19772,6 +19795,21 @@ fn ci_whole_value_uses(session: i64, cursor: i32) -> List[str]:
         if i == 0 and place_first and with_ci_cursor_kind(session, ci_peel_transparent(session, child)) == CXK_DECL_REF: continue
         for inner in ci_whole_value_uses(session, child): uses.push(inner)
     uses
+
+// Every name read under `cursor` that is not the callee of a call: for a
+// function's name, a use of its address (`&br_md5_init` in a vtable's
+// initializer, `set_prf(cc, &br_tls12_sha256_prf)`).
+fn ci_value_reads(session: i64, cursor: i32) -> List[str]:
+    let reads = []
+    let kind = with_ci_cursor_kind(session, cursor)
+    if kind == CXK_DECL_REF:
+        reads.push(with_ci_cursor_spelling(session, cursor))
+        return reads
+    for i in 0..with_ci_num_children(session, cursor):
+        let child = with_ci_child(session, cursor, i)
+        if i == 0 and kind == CXK_CALL_EXPR and with_ci_cursor_kind(session, ci_peel_transparent(session, child)) == CXK_DECL_REF: continue
+        for inner in ci_value_reads(session, child): reads.push(inner)
+    reads
 
 // The body's locals that live in its frame: not `static`, not a block-scope
 // `extern` declaration of a global.

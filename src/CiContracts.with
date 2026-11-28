@@ -420,6 +420,11 @@ impl CiProject:
             if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN or self.symbols[si].has_definition == 0: continue
             let shape = self.ct_method_shape(si as i32)
             if shape.len() == 0: continue
+            // A method has no address C code can hold: the function a
+            // vtable or a setter names keeps its raw signature.
+            if self.value_reads.contains(self.symbols[si].name):
+                self.symbols[si].contract = self.symbols[si].contract ++ ",address-taken"
+                continue
             let parts = shape.split("|")
             let key = parts[0] ++ "." ++ parts[1]
             if taken.contains(key):
