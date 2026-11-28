@@ -5654,6 +5654,76 @@ fn with_ci_cursor_expansion_text(session: i64, cursor_idx: i32) -> str:
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         cursor_expansion_text_from_cursor(s, cursor)
 
+// Like `with_ci_cursor_expansion_text`, except when the cursor's expansion
+// range covers only a function-like macro's name (e.g. `T0_PUSH` or `T0_INT2`
+// for an AST node expanded from its argument), extends through the matching
+// `(...)` argument list in the expansion file.
+fn with_ci_cursor_macro_call_text(session: i64, cursor_idx: i32) -> str:
+    unsafe:
+        let s = session as *mut CImportSession
+        if s as i64 == 0 or cursor_idx < 0 or cursor_idx >= (*s).cursor_count: return ""
+        let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
+        let range = clang_getCursorExtent(cursor)
+        let file = 0 as *mut u8
+        var start_off: u32 = 0
+        var end_off: u32 = 0
+        let has_range = source_range_expansion_offsets(range, &raw mut file, &raw mut start_off, &raw mut end_off)
+        if has_range == 0:
+            source_location_expansion_offset(clang_getRangeStart(range), &raw mut file, &raw mut start_off)
+            end_off = start_off
+        if file as i64 == 0: return ""
+        let buf_size: u64 = 0
+        let contents = clang_getFileContents((*s).tu, file, &raw mut buf_size)
+        if contents as i64 == 0 or start_off as u64 >= buf_size: return ""
+        var final_end = if end_off > start_off and end_off as u64 <= buf_size: end_off as u64 else: start_off as u64
+        // When clang maps both endpoints of a macro-expanded cursor to the
+        // start of the outer macro token (so end_off == start_off), advance
+        // across that identifier token before checking for a `(...)` arg list.
+        if final_end == start_off as u64:
+            var id_end = final_end
+            while id_end < buf_size:
+                let ch = *((contents as i64 + id_end as i64) as *const u8)
+                let is_id = (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57) or ch == 95
+                if not is_id: break
+                id_end = id_end + 1
+            final_end = id_end
+        var p = final_end
+        while p < buf_size:
+            let ch = *((contents as i64 + p as i64) as *const u8)
+            if ch != 32 and ch != 9 and ch != 10 and ch != 13: break
+            p = p + 1
+        if p < buf_size and *((contents as i64 + p as i64) as *const u8) == 40:
+            var depth: i32 = 0
+            while p < buf_size:
+                let ch = *((contents as i64 + p as i64) as *const u8)
+                if ch == 34 or ch == 39:
+                    let q = ch
+                    p = p + 1
+                    while p < buf_size:
+                        let sc = *((contents as i64 + p as i64) as *const u8)
+                        if sc == 92:
+                            p = p + 2
+                            continue
+                        p = p + 1
+                        if sc == q: break
+                    continue
+                if ch == 40:
+                    depth = depth + 1
+                else if ch == 41:
+                    depth = depth - 1
+                    if depth == 0:
+                        final_end = p + 1
+                        break
+                p = p + 1
+        let len = (final_end - start_off as u64) as i64
+        if len <= 0: return ""
+        let text = with_alloc(len + 1)
+        with_memcpy(text, (contents as i64 + start_off as i64) as *const u8, len)
+        *((text as i64 + len) as *mut u8) = 0
+        let result = session_make_str(s, text as *const u8)
+        with_free(text)
+        result
+
 fn with_ci_cursor_spelling_text(session: i64, cursor_idx: i32) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -5696,8 +5766,8 @@ fn with_ci_member_is_arrow(session: i64, cursor_idx: i32) -> bool:
         if s as i64 == 0 or cursor_idx < 0 or cursor_idx >= (*s).cursor_count: return false
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         let range = clang_getCursorExtent(cursor)
-        let start_off: u32 = 0
-        let end_off: u32 = 0
+        var start_off: u32 = 0
+        var end_off: u32 = 0
         let file = 0 as *mut u8
         if source_range_expansion_offsets(range, &raw mut file, &raw mut start_off, &raw mut end_off) == 0:
             return false

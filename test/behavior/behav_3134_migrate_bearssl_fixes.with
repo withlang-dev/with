@@ -1,0 +1,120 @@
+//! expect-stdout: ok
+
+// #3134: generic migrator fixes uncovered by BearSSL 0.6:
+//  1. Macro-expanded offsetof(T, field) through function-like macros and nested
+//     object macros (e.g. `PUSH(CTX->val)` -> `CTX` -> `ENG` -> `offsetof`),
+//     plus `INT2(offsetof(ALIAS, field))` in global byte tables without
+//     clobbering leaf integer literals (`0x7F`, `0x80`).
+//  2. C octal/control escapes in macro string literals normalized to With `\xHH`.
+//  3. Calls returning nullable function pointers (`Option[fn]`) keep their
+//     nullable type so assigning to an `Option[fn]` local never double-wraps
+//     `Some(f())`.
+//  4. Variable declarations before the first `case:` label inside a `switch`
+//     block hoist ahead of `match`.
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let c_source = """#include <stddef.h>
+#include <stdint.h>
+
+typedef struct engine_ {
+    uint32_t tag;
+    uint64_t cpu;
+    int32_t value;
+} engine_t;
+
+typedef struct {
+    engine_t eng;
+    int32_t extra;
+} client_t;
+
+#define ALIAS engine_t
+#define VBYTE(x, n) (unsigned char)((((uint32_t)(x) >> (n)) & 0x7F) | 0x80)
+#define FBYTE(x, n) (unsigned char)(((uint32_t)(x) >> (n)) & 0x7F)
+#define INT2(x) VBYTE(x, 7), FBYTE(x, 0)
+#define ENG ((engine_t *)(void *)((unsigned char *)cpu_ptr - offsetof(engine_t, cpu)))
+#define CTX ((client_t *)ENG)
+#define PUSH(v) do { out = (v); } while (0)
+#define OID_BYTES ((const unsigned char *)"\\x09\\x60\\x86\\x48\\x01")
+
+static const unsigned char offset_table[] = {
+    INT2(offsetof(ALIAS, value))
+};
+
+int table_value_offset(void) {
+    return (int)(((offset_table[0] & 0x7F) << 7) | (offset_table[1] & 0x7F));
+}
+
+int read_via_nested_offsetof(void *cpu_ptr) {
+    int out = 0;
+    PUSH(CTX->extra + ENG->value);
+    return out;
+}
+
+int oid_byte_check(void) {
+    const unsigned char *p = OID_BYTES;
+    return (p[0] == 0x09 && p[1] == 0x60 && p[2] == 0x86 && p[3] == 0x48 && p[4] == 0x01) ? 1 : 0;
+}
+
+typedef int (*op_fn)(int);
+static int add_ten(int x) { return x + 10; }
+static op_fn get_op(int which) {
+    if (which) return add_ten;
+    return 0;
+}
+
+int call_opt_fn_in_goto(int which, int x) {
+    int res = 0;
+    if (which < 0) goto done;
+    {
+        op_fn f = get_op(which);
+        if (f != 0) res = f(x);
+    }
+done:
+    return res;
+}
+
+int switch_leading_decl(int k, int v) {
+    switch (k) {
+        unsigned char tmp[4];
+    case 1:
+        tmp[0] = (unsigned char)(v & 0xFF);
+        tmp[1] = (unsigned char)((v + 1) & 0xFF);
+        return (int)tmp[0] + (int)tmp[1];
+    case 2:
+        tmp[0] = (unsigned char)((v * 2) & 0xFF);
+        return (int)tmp[0];
+    default:
+        return -1;
+    }
+}
+"""
+    let case_dir = p7_prepare_case("migrate_3134_bearssl_fixes", "migrate_3134_test")
+    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
+    p7_write(case_dir, "input.c", c_source)
+
+    let migrated = p7_run(case_dir, "migrate_3134", "migrate\0input.c\0--no-c-export\0-o\0lib/mod_c.with\0")
+    p7_assert_success(migrated, "migrate bearssl fixes")
+
+    p7_write(case_dir, "src/main.with", """use mod_c
+
+fn main:
+    assert(table_value_offset() == offsetof[engine_](value) as i32)
+    var cl = client_t { eng: engine_ { tag: 1u32, cpu: 2u64, value: 30 }, extra: 12 }
+    unsafe:
+        let got = read_via_nested_offsetof(&raw mut cl.eng.cpu as *mut c_void)
+        assert(got == 42)
+    assert(oid_byte_check() == 1)
+    assert(call_opt_fn_in_goto(1, 5) == 15)
+    assert(call_opt_fn_in_goto(0, 5) == 0)
+    assert(switch_leading_decl(1, 10) == 21)
+    assert(switch_leading_decl(2, 10) == 20)
+    assert(switch_leading_decl(9, 10) == -1)
+    print("m3134 ok")
+""")
+    let ran = p7_run(case_dir, "run_3134", "run\0--debug-alloc\0src/main.with\0")
+    p7_assert_success(ran, "run migrated bearssl fixes with --debug-alloc")
+    assert(ran.stdout.contains("m3134 ok"))
+    assert(ran.stderr.contains("leak count=0"))
+    print("ok")

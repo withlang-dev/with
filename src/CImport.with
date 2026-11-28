@@ -5365,7 +5365,7 @@ fn ci_parse_postfix_expr(s: &str, params: &str, known: &str) -> str:
     if ci_is_float_literal(t):
         return ci_strip_float_suffix(t)
     if ci_is_string_literal(t):
-        return t
+        return ci_normalize_c_string_escapes(t)
     if ci_is_char_literal(t):
         let cv = ci_char_to_int(t)
         if cv.len() > 0:
@@ -11531,19 +11531,149 @@ fn ci_call_callee_name(session: i64, cursor: i32) -> str:
         return with_ci_cursor_spelling(session, c)
     ""
 
+// D109: byte offset of `designator` (a `.`-separated field chain) in `record`,
+// or -1 when any step's layout offset is unavailable.
+fn ci_record_designator_byte_offset(session: i64, record: &str, designator: &str) -> i64:
+    if designator.contains("["):
+        return -1
+    var cur = ci_offsetof_record_canonical_name(session, record)
+    var total: i64 = 0
+    for step in designator.split("."):
+        let field = ci_trim(step)
+        if not ci_is_c_identifier(field) or not ci_is_c_identifier(cur):
+            return -1
+        let found = ci_record_field_for_offsetof(session, cur, field)
+        if found.len() == 0:
+            return -1
+        let step_off = with_cimport_record_field_offset_by_name(session, cur, field)
+        if step_off < 0:
+            return -1
+        total = total + step_off
+        cur = ci_offsetof_record_canonical_name(session, found[0])
+    total
+
+// Expand an object-macro alias chain (e.g. BearSSL's `#define CONTEXT_NAME
+// br_x509_decoder_context`) to its underlying record identifier.
+fn ci_offsetof_expand_record_alias(raw_type: &str) -> str:
+    var type_arg = ci_offsetof_record_type_name(raw_type)
+    for _ in 0..8:
+        let expanded = ci_peek_macro_value(type_arg)
+        if expanded.len() == 0 or not ci_is_c_identifier(expanded):
+            break
+        type_arg = expanded
+    type_arg
+
+// Find an embedded `offsetof(T, designator)` or `__builtin_offsetof(T, designator)`
+// inside `text` whose canonical record matches `record` (and whose byte offset
+// matches clang's evaluated offset when available). Returns "" if none or ambiguous.
+fn ci_offsetof_from_embedded_text(session: i64, cursor: i32, record: &str, text: &str) -> str:
+    if text.len() == 0 or not text.contains("offsetof"):
+        return ""
+    let canon_record = ci_offsetof_record_canonical_name(session, record)
+    let eval_valid = with_ci_eval_int_valid(session, cursor)
+    let want_off = if eval_valid: with_ci_eval_int_value(session, cursor) else: -1
+    var best = ""
+    var ambiguous = false
+    var i: isize = 0
+    let tlen = text.len()
+    while i < tlen:
+        var call_len: isize = 0
+        let at_boundary = i == 0 or not ci_is_ident_char(text[i - 1])
+        if at_boundary:
+            if i + 18 <= tlen and text.slice(i, i + 18) == "__builtin_offsetof":
+                call_len = 18
+            else if i + 8 <= tlen and text.slice(i, i + 8) == "offsetof":
+                call_len = 8
+        if call_len > 0:
+            var p = i + call_len
+            while p < tlen and (text[p] == 32 or text[p] == 9 or text[p] == 10 or text[p] == 13):
+                p = p + 1
+            if p < tlen and text[p] == 40:
+                let close = ci_find_matching_paren(text, p as i32)
+                if close > p as i32:
+                    let call_text = text.slice(i, close as isize + 1)
+                    let args = ci_offsetof_text_args(call_text)
+                    if args.len() == 2:
+                        let arg_rec = ci_offsetof_record_canonical_name(session, ci_offsetof_expand_record_alias(args[0]))
+                        if arg_rec == canon_record:
+                            let cand = ci_offsetof_spelling(session, canon_record, args[1])
+                            if cand.len() > 0:
+                                var off_ok = true
+                                if eval_valid:
+                                    let got_off = ci_record_designator_byte_offset(session, canon_record, args[1])
+                                    if got_off >= 0 and got_off != want_off:
+                                        off_ok = false
+                                if off_ok:
+                                    if best.len() == 0:
+                                        best = cand
+                                    else if best != cand:
+                                        ambiguous = true
+                    i = close as isize + 1
+                    continue
+        i = i + 1
+    if ambiguous: "" else: best
+
 // D109: `offsetof(T, designator)` at an OffsetOfExpr cursor: the record is
 // clang's TypeRef child (a typedef or a macro-suffixed name resolves to its
 // declaration), the designator the invocation's text; "" when the record
 // is not written (the text path then serves a macro's name).
+// When `offsetof` is expanded inside another macro (e.g. `#define CTX (... -
+// offsetof(T, cpu))` or `T0_INT2(offsetof(CONTEXT_NAME, f))`), clang's
+// spelling text may be `<stddef.h>`'s `__builtin_offsetof(t, d)` while the
+// expansion text (or a macro it names) holds the real `offsetof(T, field)`.
 fn ci_offsetof_from_cursor(session: i64, cursor: i32) -> str:
-    let args = ci_offsetof_text_args(with_ci_cursor_source_text(session, cursor))
-    if args.len() == 0:
-        return ""
     let type_ref = ci_find_child_of_kind(session, cursor, 43)
     if type_ref < 0:
         return ""
     let record = ci_offsetof_record_type_name(with_ci_type_translated(session, with_ci_cursor_type(session, type_ref)))
-    ci_offsetof_spelling(session, record, args[1])
+    let args = ci_offsetof_text_args(with_ci_cursor_source_text(session, cursor))
+    if args.len() > 0:
+        let direct = ci_offsetof_spelling(session, record, args[1])
+        if direct.len() > 0:
+            return direct
+    let exp = ci_trim(with_ci_cursor_macro_call_text(session, cursor))
+    let from_exp = ci_offsetof_from_embedded_text(session, cursor, record, exp)
+    if from_exp.len() > 0:
+        return from_exp
+    // Transitively scan object macros named in the expansion text (up to 4
+    // hops, e.g. `T0_PUSH(DNHASH_LEN)` -> `DNHASH_LEN` -> `CTX` -> `offsetof`,
+    // or `CTX` -> `ENG` -> `offsetof`) for the embedded offsetof.
+    var frontier = [exp]
+    var seen_macros = "|"
+    for _ in 0..4:
+        var best = ""
+        var ambiguous = false
+        var next_frontier = []
+        for cur in frontier:
+            var i: isize = 0
+            while i < cur.len():
+                if ci_is_ident_start(cur[i]):
+                    var j = i + 1
+                    while j < cur.len() and ci_is_ident_char(cur[j]):
+                        j = j + 1
+                    let ident = cur.slice(i, j)
+                    let key = "|" ++ ident ++ "|"
+                    if not seen_macros.contains(key):
+                        seen_macros = seen_macros ++ ident ++ "|"
+                        let mac = ci_peek_macro_value(ident)
+                        if mac.len() > 0:
+                            if mac.contains("offsetof"):
+                                let cand = ci_offsetof_from_embedded_text(session, cursor, record, mac)
+                                if cand.len() > 0:
+                                    if best.len() == 0:
+                                        best = cand
+                                    else if best != cand:
+                                        ambiguous = true
+                            next_frontier.push(mac)
+                    i = j
+                else:
+                    i = i + 1
+        if best.len() > 0:
+            return if ambiguous: "" else: best
+        if next_frontier.len() == 0:
+            break
+        frontier = next_frontier
+    ""
 
 fn ci_note_unsupported_offsetof(session: i64, cursor: i32):
     if g_ci_bail_message.len() == 0:
@@ -11573,7 +11703,11 @@ impl CiExprPool:
     fn lower_literal_or_ref(session: i64, cursor: i32, kind: i32, types: CiTypePool, scope: CiScope) -> CiExprId:
         if kind == CXK_INT_LITERAL:
             var text = ""
-            if ci_fold_int_ok(session, cursor):
+            // A leaf integer literal (e.g. `0x7F` inside `T0_INT2(offsetof(...))`)
+            // is never an offsetof/sizeof expression; fold whenever clang can
+            // evaluate it so macro-expanded literals do not fall back to the
+            // enclosing macro invocation's source text.
+            if with_ci_eval_int_valid(session, cursor):
                 text = ci_eval_int_text(session, cursor)
             else:
                 text = with_ci_cursor_source_text(session, cursor)
@@ -11632,15 +11766,16 @@ impl CiExprPool:
                 let s = self.add_string(ci_concat_strings(literal_src))
                 return self.add(CiExprKind.CIE_STRING_LIT, s, 0, 0, 0)
             if ci_is_string_literal(literal_src):
-                let s = self.add_string(literal_src)
+                let s = self.add_string(ci_normalize_c_string_escapes(literal_src))
                 return self.add(CiExprKind.CIE_STRING_LIT, s, 0, 0, 0)
 
             // Macro extents can cover the invocation instead of its literal,
             // including the implicit string child of __func__. Clang prints
-            // the actual StringLiteral with escapes and embedded NULs intact.
+            // the actual StringLiteral with escapes and embedded NULs intact
+            // (using C octal escapes such as \206, which must normalize to \xHH).
             let cursor_literal = with_ci_cursor_spelling(session, cursor)
             if ci_is_string_literal(cursor_literal):
-                let s = self.add_string(cursor_literal)
+                let s = self.add_string(ci_normalize_c_string_escapes(cursor_literal))
                 return self.add(CiExprKind.CIE_STRING_LIT, s, 0, 0, 0)
 
             let expansion_src = with_ci_cursor_expansion_text(session, cursor)
@@ -14153,9 +14288,16 @@ impl CiStmtPool:
             // under the condition; one arm runs, so the arguments are
             // evaluated once, as in C.
             // A modeled libc call carries std.libc's return type, not the
-            // host declaration's (ci_libc_modeled_return_type).
+            // host declaration's (ci_libc_modeled_return_type). A call to a
+            // function whose With signature returns `Option[fn(...)]` (D102)
+            // carries that nullable type so assigning it to an `Option[fn]`
+            // local does not wrap it in a second `Some(...)`.
             let modeled_ret = ci_libc_modeled_return_type(ci_migrate_call_callee_name(callee_text))
-            let call_ty = if modeled_ret.len() > 0: types.named_type_from_text(modeled_ret) else: 0 as CiTypeId
+            var call_ty = if modeled_ret.len() > 0: types.named_type_from_text(modeled_ret) else: 0 as CiTypeId
+            if call_ty == 0 and callee_decl_idx >= 0:
+                let fn_ret = with_cimport_fn_return_type_translated(session, callee_decl_idx)
+                if ci_nullable_fn_ptr_inner(fn_ret).len() > 0:
+                    call_ty = types.type_from_translated_text(fn_ret)
             var call_id = if exprs.kind(callee_expr) == CiExprKind.CIE_TERNARY:
                 let call_then = exprs.add(CiExprKind.CIE_CALL, exprs.get_d1(callee_expr), args_start, arg_ids.len() as i32, call_ty)
                 let call_else = exprs.add(CiExprKind.CIE_CALL, exprs.get_d2(callee_expr), args_start, arg_ids.len() as i32, call_ty)
@@ -14704,6 +14846,12 @@ impl CiStmtPool:
     // from each case body. Bails (returns 0) on unsupported switch
     // shapes so the enclosing structural lowering attempt can abort.
     fn lower_switch_stmt_ir_structural(session: i64, cursor: i32, exprs: CiExprPool, types: CiTypePool, scope: CiScope) -> CiStmtId:
+        let scope_mark = ci_scope_mark(scope)
+        let res = self.lower_switch_stmt_ir_structural_scoped(session, cursor, exprs, types, scope)
+        ci_scope_restore(scope, scope_mark)
+        res
+
+    fn lower_switch_stmt_ir_structural_scoped(session: i64, cursor: i32, exprs: CiExprPool, types: CiTypePool, scope: CiScope) -> CiStmtId:
         let nc = with_ci_num_children(session, cursor)
         if nc < 2:
             return 0
@@ -14720,11 +14868,25 @@ impl CiStmtPool:
         ci_trace_port("STRUCTURAL[b11.7.switch_subject]")
         let subject_id = prepared_subject.value_expr
 
+        // C allows declarations inside a `switch { ... }` block before the
+        // first `case:` label (e.g. BearSSL's `switch (kt) { unsigned char
+        // tmp[64]; case BR_KEYTYPE_RSA: ... }`): hoist them before `match`
+        // so every arm sees them in scope.
+        var switch_scope = scope
+        var leading_setup = prepared_subject.setup_stmt
+        var i = 0
+        while i < body_nc and with_ci_cursor_kind(session, with_ci_child(session, body_cursor, i)) == CXK_DECL_STMT:
+            let decl_ir = self.lower_decl_stmt_structural(session, with_ci_child(session, body_cursor, i), switch_scope, false, exprs, types)
+            if decl_ir.stmt_id == 0:
+                return 0
+            switch_scope = decl_ir.updated_scope
+            leading_setup = self.merge_ir(leading_setup, decl_ir.stmt_id)
+            i = i + 1
+
         let arm_records: List[i32] = []
         var arm_count: i32 = 0
         var default_body_id: CiStmtId = 0
         var has_default_body = false
-        var i = 0
         while i < body_nc:
             let child = with_ci_child(session, body_cursor, i)
             let ck = with_ci_cursor_kind(session, child)
@@ -14735,7 +14897,7 @@ impl CiStmtPool:
                     let cnc = with_ci_num_children(session, chain)
                     if cnc < 2:
                         return 0
-                    let val_id = exprs.lower_case_value_ir(session, with_ci_child(session, chain, 0), types, scope)
+                    let val_id = exprs.lower_case_value_ir(session, with_ci_child(session, chain, 0), types, switch_scope)
                     if val_id == 0:
                         return 0
                     value_ids.push(val_id as i32)
@@ -14748,7 +14910,7 @@ impl CiStmtPool:
                     if chain < 0:
                         return 0
                 let body_ids: List[i32] = []
-                var arm_scope = scope
+                var arm_scope = switch_scope
                 let inner_kind = with_ci_cursor_kind(session, chain)
                 if inner_kind != CXK_BREAK_STMT and not ci_is_null_like_stmt(session, chain):
                     let inner = self.lower_arm_stmt_ir(session, chain, arm_scope, exprs, types)
@@ -14781,7 +14943,7 @@ impl CiStmtPool:
                 if not hit_break and j < body_nc:
                     let probe_kind = with_ci_cursor_kind(session, with_ci_child(session, body_cursor, j))
                     if probe_kind == CXK_CASE_STMT or probe_kind == CXK_DEFAULT_STMT:
-                        let fwd_id = self.lower_switch_prong_forward_ir(session, body_cursor, j, body_nc, exprs, types, scope)
+                        let fwd_id = self.lower_switch_prong_forward_ir(session, body_cursor, j, body_nc, exprs, types, switch_scope)
                         if fwd_id == 0 and g_ci_bail_location.len() > 0:
                             return 0
                         if fwd_id != 0:
@@ -14806,7 +14968,7 @@ impl CiStmtPool:
             else if ck == CXK_DEFAULT_STMT:
                 let inner = ci_drill_innermost_case_substmt(session, child)
                 let body_ids: List[i32] = []
-                var arm_scope = scope
+                var arm_scope = switch_scope
                 var hit_break = false
                 if inner >= 0:
                     let inner_kind = with_ci_cursor_kind(session, inner)
@@ -14841,7 +15003,7 @@ impl CiStmtPool:
                 if not hit_break and j < body_nc:
                     let probe_kind = with_ci_cursor_kind(session, with_ci_child(session, body_cursor, j))
                     if probe_kind == CXK_CASE_STMT or probe_kind == CXK_DEFAULT_STMT:
-                        let fwd_id = self.lower_switch_prong_forward_ir(session, body_cursor, j, body_nc, exprs, types, scope)
+                        let fwd_id = self.lower_switch_prong_forward_ir(session, body_cursor, j, body_nc, exprs, types, switch_scope)
                         if fwd_id == 0 and g_ci_bail_location.len() > 0:
                             return 0
                         if fwd_id != 0:
@@ -14874,7 +15036,7 @@ impl CiStmtPool:
         let switch_id = self.wrap_switch_match_breaks_ir(session, body_cursor, exprs, types, match_id, -1)
         if switch_id == 0:
             return 0
-        self.merge_ir( prepared_subject.setup_stmt, switch_id)
+        self.merge_ir(leading_setup, switch_id)
 
 impl CiExprPool:
     fn lower_case_value_ir(session: i64, cursor: i32, types: CiTypePool, scope: CiScope) -> CiExprId:
@@ -17490,6 +17652,10 @@ fn ci_concat_strings(s: &str):
                         result = result ++ "\\x0b"
                         i = i + 2
                         continue
+                    if next == 63:
+                        result = result ++ "?"
+                        i = i + 2
+                        continue
                     result = result ++ s.slice(i, (i + 2))
                     i = i + 2
                     continue
@@ -17503,6 +17669,42 @@ fn ci_concat_strings(s: &str):
             // Whitespace between string segments
             i = i + 1
     result ++ "\""
+
+// Whether a C string literal contains an escape sequence With does not accept
+// verbatim (octal `\1`..`\7` or multi-digit `\00`, `\a`, `\b`, `\f`, `\v`, `\?`,
+// or `\x` with other than 2 hex digits). Fast path returns false so already-valid
+// With string literals keep their exact spelling.
+fn ci_string_needs_escape_normalization(s: &str) -> bool:
+    var i: isize = 0
+    let slen = s.len()
+    while i < slen:
+        if s[i] == 92 and i + 1 < slen:
+            let next = s[i + 1]
+            if next >= 49 and next <= 55:
+                return true
+            if next == 48 and i + 2 < slen and s[i + 2] >= 48 and s[i + 2] <= 55:
+                return true
+            if next == 97 or next == 98 or next == 102 or next == 118 or next == 63:
+                return true
+            if next == 120 or next == 88:
+                var j = i + 2
+                var hex_digits = 0
+                while j < slen and ci_is_hex_digit(s[j] as i32):
+                    hex_digits = hex_digits + 1
+                    j = j + 1
+                if hex_digits != 2 or next == 88:
+                    return true
+                i = j
+                continue
+            i = i + 2
+            continue
+        i = i + 1
+    false
+
+fn ci_normalize_c_string_escapes(s: &str) -> str:
+    if ci_string_needs_escape_normalization(s):
+        return ci_concat_strings(s)
+    with_str_clone_ref(s)
 
 // #889: is `name` defined (object- or fn-like) in the migrate macro session?
 fn ci_macro_name_is_defined(name: &str) -> bool:
@@ -18418,7 +18620,7 @@ fn ci_translate_c_initializer_for_cursor_type(session: i64, init_src: &str, ty: 
     if ci_is_concatenated_string(trimmed):
         return ci_coerce_init_value_for_type(ci_concat_strings(trimmed), ty)
     if ci_is_string_literal(trimmed):
-        return ci_coerce_init_value_for_type(trimmed, ty)
+        return ci_coerce_init_value_for_type(ci_normalize_c_string_escapes(trimmed), ty)
     if ci_c_initializer_is_null_pointer_cast(ci_strip_parens(trimmed)):
         return ci_coerce_init_value_for_type("0", ty)
     if trimmed[0] != 123:
@@ -22562,7 +22764,7 @@ fn ci_atomic_order_text(session: i64, cursor: i32) -> str:
 fn ci_unexposed_expr_form(session: i64, cursor: i32) -> i32:
     if with_ci_cursor_kind(session, cursor) != 100 or ci_unexposed_expr_is_va_arg(session, cursor):
         return CI_UNEXPOSED_WRAPPER
-    if ci_source_is_offsetof_call(session, with_ci_cursor_source_text(session, cursor)):
+    if ci_source_is_offsetof_call(session, with_ci_cursor_source_text(session, cursor)) or with_ci_cursor_spelling_head(session, cursor) == "__builtin_offsetof":
         return CI_UNEXPOSED_OFFSETOF
     // Before the wrapper test: `__atomic_thread_fence(order)` has one child,
     // its ordering, which is not its value.
