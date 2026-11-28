@@ -16412,10 +16412,12 @@ fn ci_try_translate_fn_body_at(session: i64, decl_idx: i32, found_cursor: i32) -
         if with_ci_cursor_kind(session, child) == 10:  // CXCursor_ParmDecl
             let cpname = ci_escape_reserved(with_ci_cursor_spelling(session, child))
             if cpname.len() > 0:
-                // Definition param names are authoritative (matching
-                // CiMigrate.with): a header prototype may name the same
-                // parameter differently (`llhttp__internal_init(s)` vs `state`).
-                let sig_name = ci_param_signature_name(cpname, param_index)
+                // In migration mode, CiMigrate.with emits the signature from
+                // the definition's ParmDecl names (`cpname`); in c_import mode,
+                // the signature uses the registry decl's param names (`decl_pname`).
+                let decl_pname = ci_escape_reserved(with_cimport_fn_param_name(session, decl_idx, param_index))
+                let sig_base = if with_cimport_session_is_migration(session) != 0: cpname else if decl_pname.len() > 0: decl_pname else: cpname
+                let sig_name = ci_param_signature_name(sig_base, param_index)
                 var storage_name = with_str_clone_ref(sig_name)
                 let raw_ptype = ci_migrated_param_type(session, decl_idx, param_index)
                 var ptype = ci_pointer_type_explicit_mut(raw_ptype)
