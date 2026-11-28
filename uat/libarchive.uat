@@ -1,6 +1,8 @@
 scenario: c.libarchive writes, reads, and extracts archives through its registry facade without unsafe
 requires: network
-platforms: darwin, linux, windows
+platforms: darwin, linux-x86_64, windows
+# D171: libarchive requires libiconv, which builds via autotools where Conan Center
+# has no prebuilt binary (linux-aarch64).
 
 new directory
 run: with init .

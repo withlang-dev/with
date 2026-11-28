@@ -1,6 +1,8 @@
 scenario: c.protobuf-c unpacks and packs a protoc-c generated message with repeated and nested fields without unsafe
 requires: network
-platforms: darwin, linux, windows
+platforms: darwin, linux-x86_64, windows
+# D171: protobuf-c requires protobuf, which has no Conan Center prebuilt binary
+# on linux-aarch64.
 
 new directory
 run: with init .
