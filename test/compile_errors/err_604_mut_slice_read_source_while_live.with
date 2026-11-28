@@ -1,0 +1,11 @@
+//! expect-check-fail: cannot read
+
+// #604 (§4.8a): reading the source place while a local []mut T view into it
+// is still live (used later) must be rejected.
+
+fn main:
+    var a = [1, 2, 3]
+    let s: []mut i32 = a[..]
+    let bad = a[0]
+    s[1] = bad
+    print("no")

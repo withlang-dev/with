@@ -1,0 +1,12 @@
+//! expect-check-fail: already mutably borrowed
+
+// #604 (§4.8a): splitting a `[]mut T` via `split_at_mut` while continuing to
+// use the parent `[]mut T` afterward must be rejected.
+
+fn main:
+    var data: List[i32] = [1, 2, 3, 4]
+    let (left, _right) = data.split_at_mut(2)
+    let (ll, _lr) = left.split_at_mut(1)
+    left[0] = 99
+    ll[0] = 1
+    print("no")

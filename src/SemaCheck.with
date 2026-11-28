@@ -2466,11 +2466,6 @@ impl Sema:
 
         if kind == NodeKind.NK_TYPE_SLICE:
             let elem = self.resolve_type_expr(self.ast.get_data0(node))
-            // #604 stage 1: `[]mut T` exists only as a function parameter type in
-            // this release — locals, returns, fields, and generic args would let
-            // the mutable view outlive its call-local exclusivity window.
-            if self.ast.get_data1(node) != 0 and self.in_param_type_position == 0:
-                self.emit_error("[]mut T can only be a function parameter type in this release; bind the collection itself here and pass it at the call site (#604)", node)
             return self.ensure_exact_type(TypeKind.TY_SLICE, elem as i32, self.ast.get_data1(node), 0)
 
         if kind == NodeKind.NK_TYPE_TUPLE:
@@ -20081,7 +20076,7 @@ impl Sema:
             let p_ty = self.sig_param_type(self.current_fn_sig_idx, pi)
             if p_ty != 0:
                 let p_tk = self.get_type_kind(self.resolve_alias(p_ty as TypeId))
-                if p_tk == TypeKind.TY_REF or p_tk == TypeKind.TY_PTR:
+                if p_tk == TypeKind.TY_REF or p_tk == TypeKind.TY_PTR or p_tk == TypeKind.TY_SLICE:
                     return false
                 // §12.4 (#1698): a callable parameter as a view is a view
                 // of what the caller's argument views, never of this frame;
@@ -23824,6 +23819,8 @@ impl Sema:
         let expr = self.ast.get_data0(node)
         let start = self.ast.get_data1(node)
         let end = self.ast.get_data2(node)
+        let exp_slice_res = if self.has_expected_type != 0 and self.expected_expr_type != 0: self.resolve_alias(self.expected_expr_type) else: 0
+        let want_mut_slice = exp_slice_res != 0 and self.get_type_kind(exp_slice_res) == TypeKind.TY_SLICE and self.get_type_d1(exp_slice_res) != 0
         let arr_type = self.check_expr(expr)
         // A bound is an owned demand for its integer (D22 §6.2), as in
         // check_range: an element view `let at = cuts[i]` used as `s[at..]`
@@ -23846,11 +23843,21 @@ impl Sema:
             tk = self.get_type_kind(resolved)
         if tk == TypeKind.TY_ARRAY:
             let elem = self.get_type_d0(resolved)
-            let result = self.add_type(TypeKind.TY_SLICE, elem, 0, 0) as i32
+            var slice_mut: i32 = 0
+            if want_mut_slice:
+                let sp = self.classify_place(expr)
+                if unpack_place_kind(sp) == PlaceKind.PK_NotPlace or unpack_place_mut(sp) == PlaceMut.PM_ReadOnly or self.place_base_is_read_only_ref(expr) != 0:
+                    self.emit_error("cannot take a mutable slice ([]mut) from a read-only or temporary source (§4.8a)", node)
+                else:
+                    self.check_mutation_against_views(expr, node)
+                    slice_mut = 1
+            let result = self.ensure_exact_type(TypeKind.TY_SLICE, elem, slice_mut, 0) as i32
             self.typed_expr_types.insert(node, result)
             self.record_view_producer_origins(node, expr)
             return result
         if tk == TypeKind.TY_SLICE:
+            if want_mut_slice and self.get_type_d1(resolved) == 0:
+                self.emit_error("cannot take a mutable slice ([]mut) from an immutable slice ([]T) (§4.8a)", node)
             self.typed_expr_types.insert(node, resolved as i32)
             self.record_view_producer_origins(node, expr)
             return resolved as i32
@@ -23859,7 +23866,15 @@ impl Sema:
         // observe the base (D27), so the base is the view's origin.
         if tk == TypeKind.TY_GENERIC_INST and self.get_generic_inst_base(resolved as i32) == self.syms.list:
             let elem = self.get_generic_inst_arg(resolved as i32, 0)
-            let result = self.ensure_exact_type(TypeKind.TY_SLICE, elem, 0, 0) as i32
+            var slice_mut: i32 = 0
+            if want_mut_slice:
+                let sp = self.classify_place(expr)
+                if unpack_place_kind(sp) == PlaceKind.PK_NotPlace or unpack_place_mut(sp) == PlaceMut.PM_ReadOnly or self.place_base_is_read_only_ref(expr) != 0:
+                    self.emit_error("cannot take a mutable slice ([]mut) from a read-only or temporary source (§4.8a)", node)
+                else:
+                    self.check_mutation_against_views(expr, node)
+                    slice_mut = 1
+            let result = self.ensure_exact_type(TypeKind.TY_SLICE, elem, slice_mut, 0) as i32
             self.typed_expr_types.insert(node, result)
             self.record_view_producer_origins(node, expr)
             return result
@@ -36640,6 +36655,11 @@ impl Sema:
         elems.push(range_ty)
         self.ensure_tuple_type(elems, 2) as i32
 
+    mut fn ensure_mut_slice_pair_type_for(elem_ty: i32) -> i32:
+        let slice_ty = self.ensure_exact_type(TypeKind.TY_SLICE, elem_ty, 1, 0) as i32
+        let elems = [slice_ty, slice_ty]
+        self.ensure_tuple_type(elems, 2) as i32
+
     // §13.3: every adapter and consumer of the table is std's (#2943);
     // `join` alone stays a builtin of the compiler's own iterators.
     fn iterator_operation_known_but_unimplemented(method_name: &str) -> bool: method_name == "join"
@@ -39798,8 +39818,12 @@ impl Sema:
                 if field == self.syms.range_method:
                     let vr_elem_ty = self.get_generic_inst_arg(recv_type, 0)
                     return self.ensure_listrange_type_for(vr_elem_ty)
-                if field == self.syms.split_at or field == self.syms.split_at_mut:
+                if field == self.syms.split_at:
                     return self.ensure_listrange_pair_type_for(self.get_generic_inst_arg(recv_type, 0))
+                if field == self.syms.split_at_mut:
+                    self.split_at_mut_call_nodes.insert(node, node)
+                    self.record_builtin_receiver_view_origins(node, expr)
+                    return self.ensure_mut_slice_pair_type_for(self.get_generic_inst_arg(recv_type, 0))
                 if field == self.syms.iter_place:
                     let ip_elem_ty = self.get_generic_inst_arg(recv_type, 0)
                     let ip_tid = self.find_generic_inst(self.syms.listiterplace, ip_elem_ty)
@@ -40016,6 +40040,9 @@ impl Sema:
                 return primitive_len_ret
             if field == self.syms.split_at or field == self.syms.split_at_mut:
                 if field == self.syms.split_at_mut:
+                    if resolved_tk == TypeKind.TY_SLICE and self.get_type_d1(resolved) == 0:
+                        self.emit_error("split_at_mut() requires a mutable slice ([]mut T), not an immutable slice ([]T) (§4.8a)", node)
+                        return 0
                     let split_recv_packed = self.classify_place(expr)
                     let split_recv_kind = unpack_place_kind(split_recv_packed)
                     let split_recv_mut = unpack_place_mut(split_recv_packed)
@@ -40034,6 +40061,10 @@ impl Sema:
                     let split_idx_node = if mc_has_resolved_args: self.get_resolved_call_arg(node, 0) else: self.ast.get_extra(extra_start)
                     if self.check_builtin_method_call_arg(with_str_clone_ref(self.pool_resolve(field)), 0, self.ty_i64 as i32, split_idx_ty, split_idx_node) == false:
                         return 0
+                if field == self.syms.split_at_mut:
+                    self.split_at_mut_call_nodes.insert(node, node)
+                    self.record_builtin_receiver_view_origins(node, expr)
+                    return self.ensure_mut_slice_pair_type_for(self.get_type_d0(resolved))
                 return self.ensure_listrange_pair_type_for(self.get_type_d0(resolved))
 
         // Static method call on a named type expression.
@@ -41240,11 +41271,18 @@ impl Sema:
         let new_field = self.borrow_field(operand_node)
         let path_start = self.borrow_path_mark()
         let path_count = self.borrow_collect_path(operand_node)
+        self.expire_dead_or_reborrowed_borrows(place, err_node)
+        let cur_grp = self.split_at_mut_group(err_node)
 
         var i = 0
         while i < self.borrow_kinds.len():
             let existing_place = self.borrow_places[i]
             if existing_place != place:
+                i = i + 1
+                continue
+            // §4.8a (#604): disjoint halves from the same split_at_mut lineage coexist.
+            let ex_grp = self.split_at_mut_group(self.borrow_creation_nodes[i])
+            if ex_grp != 0 and ex_grp == cur_grp and not self.expr_reborrows_view_sym(err_node, self.borrow_refs[i]):
                 i = i + 1
                 continue
 
@@ -41336,10 +41374,12 @@ impl Sema:
             // viewed path or one of its ancestors invalidates it (#1530
             // registered the root alone and refused every sibling write).
             let path_count = self.view_binding_place_path(creation_node, origin_sym)
-            // §12.4 (#1691): a closure that mutates the captured place is an
-            // exclusive view of it for as long as the binding is alive; its
-            // capture summary says which places its body writes.
-            let kind = if self.closure_capture_writes(creation_node, origin_sym): BorrowKind.EXCLUSIVE else: BorrowKind.SHARED
+            // §12.4 (#1691) & §4.8a (#604): a mutating closure OR a mutable
+            // slice (`[]mut T`) holds an exclusive view of its origin for as
+            // long as the binding is live (NLL).
+            let view_ty = self.scope_lookup(view_sym)
+            let is_mut_slice_view = view_ty > 0 and self.type_contains_mut_slice(view_ty)
+            let kind = if is_mut_slice_view or self.closure_capture_writes(creation_node, origin_sym): BorrowKind.EXCLUSIVE else: BorrowKind.SHARED
             self.borrow_through_yielded_view = self.place_root_sym(creation_node) != origin_sym
             self.check_borrow_create_direct(origin_sym, kind, 0, path_start, path_count, creation_node)
             self.borrow_through_yielded_view = false
@@ -41567,12 +41607,22 @@ impl Sema:
             let binding_node = self.binding_decl_node(ref_sym)
             let diag = Diagnostic.err("cannot read `" ++ place_name ++ "` while `" ++ ref_name ++ "` is a live mutating view into it", Span { file: self.local_file_id, start: self.ast.get_start(node), end: self.ast.get_end(node) })
             let view_node = if binding_node != 0: binding_node else: creation_node
+            let ref_ty = self.scope_lookup(ref_sym)
+            let is_mut_slice_ref = ref_ty > 0 and self.type_contains_mut_slice(ref_ty)
             if view_node != 0:
-                diag.add_label(Span { file: self.local_file_id, start: self.ast.get_start(view_node), end: self.ast.get_end(view_node) }, "`" ++ ref_name ++ "` captures `" ++ place_name ++ "` by place and mutates it (§12.4)")
+                let lbl = if is_mut_slice_ref:
+                    "`" ++ ref_name ++ "` holds a mutable slice (`[]mut`) of `" ++ place_name ++ "` (§4.8a)"
+                else:
+                    "`" ++ ref_name ++ "` captures `" ++ place_name ++ "` by place and mutates it (§12.4)"
+                diag.add_label(Span { file: self.local_file_id, start: self.ast.get_start(view_node), end: self.ast.get_end(view_node) }, lbl)
             let use_node = if last_use != 0: last_use else: stmt_root
             if use_node != 0 and use_node != node:
                 diag.add_label(Span { file: self.local_file_id, start: self.ast.get_start(use_node), end: self.ast.get_end(use_node) }, "`" ++ ref_name ++ "` is still used here")
-            diag.add_help("read `" ++ place_name ++ "` after the last use of `" ++ ref_name ++ "`, or take a snapshot with `move ||`")
+            let help_msg = if is_mut_slice_ref:
+                "read `" ++ place_name ++ "` after the last use of `" ++ ref_name ++ "`"
+            else:
+                "read `" ++ place_name ++ "` after the last use of `" ++ ref_name ++ "`, or take a snapshot with `move ||`"
+            diag.add_help(help_msg)
             self.diags.emit(diag)
             return
 
@@ -41881,13 +41931,60 @@ impl Sema:
         let fixed = self.with_copy_view_fixit(diag, root, true)
         self.diags.emit(fixed)
 
+    fn split_at_mut_group(node: i32) -> i32:
+        if node <= 0: return 0
+        self.split_at_mut_call_nodes.get(node) ?? 0
+
+    // #604: whether `node` reborrows or splits `ref_sym` itself (e.g.
+    // `middle.split_at_mut(1)` or `middle[0..2]`), transferring its exclusive
+    // borrow when `ref_sym` has no later use.
+    fn expr_reborrows_view_sym(node: i32, ref_sym: i32) -> bool:
+        if node <= 0 or ref_sym == 0:
+            return false
+        let k = self.ast.kind(node)
+        if k == NodeKind.NK_SLICE:
+            return self.place_root_sym(self.ast.get_data0(node)) == ref_sym
+        if k == NodeKind.NK_CALL:
+            let callee = self.ast.get_data0(node)
+            if callee > 0 and self.ast.kind(callee) == NodeKind.NK_FIELD_ACCESS:
+                return self.place_root_sym(self.ast.get_data0(callee)) == ref_sym
+        false
+
+    // NLL (#604): expire dead borrows on `place` and any parent slice being
+    // reborrowed/split at its own final use, inheriting its disjoint-split group.
+    mut fn expire_dead_or_reborrowed_borrows(place: i32, err_node: i32):
+        if err_node <= 0:
+            return
+        var i = 0
+        while i < self.borrow_kinds.len():
+            if self.borrow_places[i] != place or self.borrow_refs[i] <= 0 or self.borrow_outlives_closure_body(i):
+                i = i + 1
+                continue
+            if self.borrow_liveness_at(i, err_node).state == BORROW_DEAD:
+                self.remove_borrow_at(i)
+                continue
+            if self.expr_reborrows_view_sym(err_node, self.borrow_refs[i]) and self.view_last_use(self.borrow_refs[i], err_node, self.borrow_scope_depths[i]) == 0:
+                let inherited_group = self.split_at_mut_group(self.borrow_creation_nodes[i])
+                if inherited_group != 0:
+                    self.split_at_mut_call_nodes.insert(err_node, inherited_group)
+                self.remove_borrow_at(i)
+                continue
+            i = i + 1
+
     // Register a borrow with pre-computed place/kind/field/path.
     // Used by closure capture registration.
     mut fn check_borrow_create_direct(place: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32) -> Unit:
+        self.expire_dead_or_reborrowed_borrows(place, err_node)
+        let cur_grp = self.split_at_mut_group(err_node)
         var i = 0
         while i < self.borrow_kinds.len():
             let existing_place = self.borrow_places[i]
             if existing_place != place:
+                i = i + 1
+                continue
+            // §4.8a (#604): disjoint halves from the same split_at_mut lineage coexist.
+            let ex_grp = self.split_at_mut_group(self.borrow_creation_nodes[i])
+            if ex_grp != 0 and ex_grp == cur_grp and not self.expr_reborrows_view_sym(err_node, self.borrow_refs[i]):
                 i = i + 1
                 continue
             let ex_path_start = self.borrow_path_starts[i]
@@ -43202,6 +43299,29 @@ impl Sema:
                 self.remove_borrow_at(bi)
             else:
                 bi = bi + 1
+
+    fn type_contains_mut_slice(tid: i32) -> bool:
+        if tid == 0:
+            return false
+        let resolved = self.resolve_alias(tid)
+        let tk = self.get_type_kind(resolved)
+        if tk == TypeKind.TY_SLICE:
+            return self.get_type_d1(resolved) != 0
+        if tk == TypeKind.TY_ARRAY:
+            return self.type_contains_mut_slice(self.get_type_d0(resolved))
+        if tk == TypeKind.TY_TUPLE:
+            let te_start = self.get_type_d0(resolved)
+            let elem_count = self.get_type_d1(resolved)
+            for ei in 0..elem_count:
+                if self.type_contains_mut_slice(self.type_extra[(te_start + ei)]):
+                    return true
+            return false
+        if tk == TypeKind.TY_GENERIC_INST:
+            let arg_count = self.get_type_d2(resolved)
+            for ai in 0..arg_count:
+                if self.type_contains_mut_slice(self.get_generic_inst_arg(resolved, ai)):
+                    return true
+        false
 
     fn type_is_ephemeral_value(tid: i32) -> bool:
         if tid == 0:

@@ -2100,8 +2100,9 @@ type Sema {
     contextual_join_arm_kinds: List[i32],
     contextual_join_arm_roles: List[i32],
     contextual_join_origin_deps: List[i32],
-    // #604 stage 1: >0 while resolving a function-signature parameter type —
-    // the only position where `[]mut T` is legal in this release.
+    // #604: split_at_mut call nodes whose two destructured []mut T halves are
+    // guaranteed disjoint from each other while both borrow the source exclusively.
+    split_at_mut_call_nodes: HashMap[i32, i32, Minted],
     in_param_type_position: i32,
     autoderef_step_fns: List[i32],
     autoderef_step_tys: List[i32],
@@ -4549,6 +4550,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         contextual_join_arm_kinds: [],
         contextual_join_arm_roles: [],
         contextual_join_origin_deps: [],
+        split_at_mut_call_nodes: sema_new_map_i32_i32(),
         in_param_type_position: 0,
         autoderef_step_fns: [],
         autoderef_step_tys: [],

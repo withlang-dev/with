@@ -1,0 +1,11 @@
+//! expect-check-fail: cannot mutate `a` while `s` is a live view into it
+
+// #604 (§4.8a): writing the source place while a local []mut T view into it
+// is still live (used later) must be rejected.
+
+fn main:
+    var a = [1, 2, 3]
+    let s: []mut i32 = a[..]
+    a[0] = 100
+    s[1] = 200
+    print("no")
