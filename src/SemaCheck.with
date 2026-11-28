@@ -11045,6 +11045,11 @@ impl Sema:
         if kind == NodeKind.NK_UNARY:
             let op = self.ast.get_data0(node)
             if op == UnaryOp.UOP_REF or op == UnaryOp.UOP_RAW_REF_CONST or op == UnaryOp.UOP_RAW_REF_MUT:
+                let ref_inner = self.ast.get_data1(node)
+                if self.ast.kind(ref_inner) == NodeKind.NK_IDENT:
+                    let ref_sym = self.ast.get_data0(ref_inner)
+                    if self.scope_has(ref_sym) == false and (self.get_sig(ref_sym) >= 0 or self.generic_fn_node_for_symbol(ref_sym) != 0):
+                        return false
                 return true
             // `*r` is the pointee read out as a value: it holds a view only
             // when its own type can (`**rr`, `*r` of a `&List[&T]`). A Copy
