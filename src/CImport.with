@@ -133,7 +133,11 @@ impl CiStmtPool:
             if i == out_index: continue
             exprs.add_extra(arg_ids[i])
             count = count + 1
-        var call = exprs.add(CiExprKind.CIE_CALL, callee as i32, args_start, count, 0)
+        // D102: a method that returns a nullable function pointer carries
+        // that type, as the direct call does, so assigning it to an
+        // `Option[fn]` local does not wrap it in a second `Some(...)`.
+        let call_ty = if out_index < 0 and parts.len() > 6 and ci_nullable_fn_ptr_inner(parts[6]).len() > 0: types.type_from_translated_text(parts[6]) else: 0 as CiTypeId
+        var call = exprs.add(CiExprKind.CIE_CALL, callee as i32, args_start, count, call_ty)
         // A view the method returns (inference c) is the raw pointer the C
         // caller expects: `&T as *const T`, then the declared pointer type.
         if parts[4] == "1":

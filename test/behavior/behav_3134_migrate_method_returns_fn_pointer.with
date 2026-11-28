@@ -1,0 +1,62 @@
+//! expect-stdout: ok
+
+// #3134 (D102): BearSSL's `br_ssl_engine_get_PRF(cc, id)` returns a nullable
+// function pointer and is a method of its context in the migration. The
+// method call carried no type, so assigning its result to the `Option[fn]`
+// local wrapped it in a second `Some(...)`; the direct-call form already
+// kept the callee's own `Option[fn]`.
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let case_dir = p7_prepare_case("migrate_3134_method_fn_pointer", "migrate_3134_method_fnptr_test")
+    assert(mkdir_p(p7_join(case_dir, "csrc")) == 0)
+    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
+    p7_write(case_dir, "csrc/h.h", """#include <stddef.h>
+typedef void (*prf_fn)(void *dst, size_t len);
+typedef struct { int version; prf_fn prf10; prf_fn prf12; } engine;
+prf_fn engine_get_prf(engine *e, int id);
+void engine_init(engine *e);
+int engine_use(engine *e, int id);
+int probe(void);
+""")
+    p7_write(case_dir, "csrc/eng.c", """#include "h.h"
+static void prf_a(void *dst, size_t len) { *(unsigned char *)dst = (unsigned char)len; }
+static void prf_b(void *dst, size_t len) { *(unsigned char *)dst = (unsigned char)(len + 1); }
+void engine_init(engine *e) { e->version = 12; e->prf10 = &prf_a; e->prf12 = &prf_b; }
+prf_fn engine_get_prf(engine *e, int id) {
+    if (e->version >= 12) {
+        if (id == 5) return e->prf12;
+        return 0;
+    }
+    return e->prf10;
+}
+""")
+    p7_write(case_dir, "csrc/caller.c", """#include "h.h"
+int engine_use(engine *e, int id) {
+    prf_fn iprf;
+    unsigned char b = 0;
+    iprf = engine_get_prf(e, id);
+    if (iprf == 0) return -1;
+    iprf(&b, 9);
+    return (int)b;
+}
+int probe(void) {
+    engine e;
+    engine_init(&e);
+    return engine_use(&e, 5) * 100 + engine_use(&e, 4) + 1;
+}
+""")
+    let migrated = p7_run(case_dir, "migrate_3134_method_fnptr", "migrate\0csrc\0--no-c-export\0--shared-defs\0eng.defs\0-o\0lib/eng\0")
+    p7_assert_success(migrated, "migrate a method that returns a nullable function pointer")
+    p7_write(case_dir, "src/main.with", """use eng.caller
+
+fn main:
+    assert(probe() == 1000)
+    print("m3134 method fnptr ok")
+""")
+    let ran = p7_run(case_dir, "run_3134_method_fnptr", "run\0--debug-alloc\0src/main.with\0")
+    p7_assert_success(ran, "run the migrated units with --debug-alloc")
+    assert(ran.stdout.contains("m3134 method fnptr ok"))
+    assert(ran.stderr.contains("leak count=0"))
+    print("ok")
