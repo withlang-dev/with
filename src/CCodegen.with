@@ -110,6 +110,7 @@ enum CcBuiltin: i32:
     ROTATE_LEFT
     ROTATE_RIGHT
     LIST_WITH_CAPACITY
+    LIST_NEW_IN
     FMT_TO_STR
     FMT_DEBUG_STR
     FMT_DEBUG
@@ -5810,7 +5811,7 @@ impl CCodegen:
             return self.sema.ty_u32 as i32
         if kind == CcBuiltin.LIST_CONTAINS:
             return self.sema.ty_bool as i32
-        if kind == CcBuiltin.LIST_WITH_CAPACITY:
+        if kind == CcBuiltin.LIST_WITH_CAPACITY or kind == CcBuiltin.LIST_NEW_IN:
             return CC_PSEUDO_TID_LIST
         if kind == CcBuiltin.MAP_NEW:
             return self.sema.ty_i64 as i32
@@ -6679,6 +6680,7 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.ROTATE_LEFT: return CcBuiltin.ROTATE_LEFT
     if intrinsic == MirIntrinsic.ROTATE_RIGHT: return CcBuiltin.ROTATE_RIGHT
     if intrinsic == MirIntrinsic.LIST_WITH_CAPACITY: return CcBuiltin.LIST_WITH_CAPACITY
+    if intrinsic == MirIntrinsic.LIST_NEW_IN: return CcBuiltin.LIST_NEW_IN
     if intrinsic == MirIntrinsic.FMT_TO_STR: return CcBuiltin.FMT_TO_STR
     if intrinsic == MirIntrinsic.FMT_DEBUG_STR: return CcBuiltin.FMT_DEBUG_STR
     if intrinsic == MirIntrinsic.FMT_DEBUG: return CcBuiltin.FMT_DEBUG
@@ -7560,6 +7562,24 @@ impl CCodegen:
                 let cap_operand = if argc > 0: self.call_arg_operand(body, args_id, 0) else: -1
                 let cap_text = if cap_operand >= 0: self.operand_text(body, cap_operand) else: "0"
                 out = out ++ "    with_vec_new_with_capacity_out(&(" ++ self.place_text(body, dest_place) ++ "), " ++ elem_size ++ ", (int64_t)(" ++ cap_text ++ "));\n"
+            else:
+                out = out ++ "    (void)0;\n"
+            out = out ++ f"    goto bb{next_bb};"
+            return out
+
+        if kind == CcBuiltin.LIST_NEW_IN:
+            var out = ""
+            if has_ret != 0 and argc > 0:
+                let elem_size = self.list_new_elem_size_text(body, dest_place)
+                let alloc_op = self.call_arg_operand(body, args_id, 0)
+                let alloc_tid = self.operand_tid(body, alloc_op)
+                let alloc_kind = self.sema.list_new_in_allocator_kind(alloc_tid)
+                let alloc_text = self.operand_text(body, alloc_op)
+                let ptr_expr = if alloc_kind == 0 or alloc_kind == 4:
+                    "(*(uint8_t**)(" ++ alloc_text ++ "))"
+                else:
+                    "(*(uint8_t**)&(" ++ alloc_text ++ "))"
+                out = out ++ "    with_vec_new_in_arena((uint8_t*)&(" ++ self.place_text(body, dest_place) ++ "), " ++ elem_size ++ ", " ++ ptr_expr ++ f", {alloc_kind});\n"
             else:
                 out = out ++ "    (void)0;\n"
             out = out ++ f"    goto bb{next_bb};"

@@ -1,0 +1,15 @@
+//! expect-check-fail: may outlive its origin 'arena'
+
+// §8.3 (#570): a List initialized with a borrow of a local arena cannot escape
+// the scope that owns that arena.
+
+use std.alloc
+
+fn bad() -> List[i32]:
+    let arena = frame_arena_new(64)
+    var candidates = List.new_in(&arena)
+    candidates.push(1)
+    candidates
+
+fn main:
+    let _ = bad()

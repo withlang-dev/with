@@ -33,6 +33,7 @@ fn builtin_sig_table():
     t.push(sig("float", "mul_add", "a: Self, b: Self"))
     t.push(sig("Sender", "send", "value: T"))
     t.push(sig("List", "with_capacity", "capacity: i64"))
+    t.push(sig("List", "new_in", "allocator: A"))
     t.push(sig("List", "push", "value: T"))
     t.push(sig("List", "get", "index: i32"))
     t.push(sig("List", "remove", "index: i32"))

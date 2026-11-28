@@ -10138,6 +10138,43 @@ impl Codegen:
             wl_build_call(self.builder, wc_ft, wc_fn, list_data_i64(wc_args), 3)
             result = wl_build_load(self.builder, wc_vty, wc_al)
 
+        else if intrinsic == MirIntrinsic.LIST_NEW_IN:
+            let ni_arg_start = body.call_arg_starts[args_id]
+            let ni_arg_op = body.call_arg_operands[ni_arg_start]
+            let ni_arg_tid = self.mir_operand_sema_type(body, ni_arg_op)
+            let ni_kind = self.sema.list_new_in_allocator_kind(ni_arg_tid)
+            let ni_arg_val = self.mir_intrinsic_arg(body, args_id, 0)
+            var ni_alloc_ptr = ni_arg_val
+            if ni_kind == 0 or ni_kind == 4:
+                ni_alloc_ptr = wl_build_load(self.builder, ptr_ty, ni_arg_val)
+            else if wl_get_type_kind(wl_type_of(ni_arg_val)) == wl_struct_type_kind():
+                ni_alloc_ptr = wl_build_extract_value(self.builder, ni_arg_val, 0)
+            var ni_elem_ty = i64_ty
+            let ni_dst_ty = self.mir_intrinsic_dest_sema_type(body, dest_place)
+            if ni_dst_ty > 0:
+                let ni_res = self.mir_resolve_alias_at(ni_dst_ty)
+                if self.mir_type_kind_at(ni_res) == TypeKind.TY_GENERIC_INST:
+                    let ni_ac = self.mir_type_d2_at(ni_res)
+                    if ni_ac > 0:
+                        let ni_te = self.mir_type_d1_at(ni_res)
+                        let ni_et = self.mir_type_extra_at(ni_te)
+                        if ni_et > 0:
+                            let ni_ll = self.mir_list_storage_elem_type(ni_et)
+                            if ni_ll != 0:
+                                ni_elem_ty = ni_ll
+            let ni_esz = self.abi_size_of(ni_elem_ty)
+            let ni_vty = self.get_or_create_list_type(0, ni_elem_ty)
+            let ni_al = self.create_entry_alloca(ni_vty)
+            wl_build_store(self.builder, self.build_default_value(ni_vty), ni_al)
+            let ni_params = [ptr_ty, i64_ty, ptr_ty, i64_ty]
+            let ni_ft = wl_function_type(void_ty, list_data_i64(ni_params), 4, 0)
+            var ni_fn = wl_get_named_function(self.llmod, "with_vec_new_in_arena")
+            if ni_fn == 0:
+                ni_fn = wl_add_function(self.llmod, "with_vec_new_in_arena", ni_ft)
+            let ni_args = [ni_al, wl_const_int(i64_ty, ni_esz, 0), ni_alloc_ptr, wl_const_int(i64_ty, ni_kind as i64, 0)]
+            wl_build_call(self.builder, ni_ft, ni_fn, list_data_i64(ni_args), 4)
+            result = wl_build_load(self.builder, ni_vty, ni_al)
+
         else if intrinsic == MirIntrinsic.LIST_PUSH:
             let recv_ptr = self.mir_intrinsic_recv_ptr(body, args_id)
             let elem_raw = self.mir_intrinsic_arg(body, args_id, 1)

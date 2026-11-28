@@ -10152,6 +10152,7 @@ impl Sema:
         if type_name == "List":
             if method_name == "new": return MirIntrinsic.LIST_NEW
             if method_name == "with_capacity": return MirIntrinsic.LIST_WITH_CAPACITY
+            if method_name == "new_in": return MirIntrinsic.LIST_NEW_IN
             if method_name == "push": return MirIntrinsic.LIST_PUSH
             if method_name == "get": return MirIntrinsic.LIST_GET
             let list_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.LIST_LEN, method_name)
@@ -18699,9 +18700,10 @@ impl Sema:
         else:
             self.view_bound_let_nodes.remove(node)
         // An ephemeral VALUE of a non-ephemeral type — a callable parameter,
-        // a variant carrying one, a struct holding a non-move
-        // closure — carries its origins on the binding too (#1698).
-        if self.scope_is_view_bound(name) != 0 or self.type_has_drop_impl(bind_type as i32) or self.type_is_ephemeral_value(bind_type as i32) or self.closure_expr_has_by_place_captures(value) or (is_ephemeral_value != 0 and self.type_holds_callable(bind_type as i32, 0)):
+        // a variant carrying one, a struct holding a non-move closure (#1698),
+        // or a container backed by a borrowed allocator (§8.3, #570) — carries
+        // its origins on the binding too.
+        if self.scope_is_view_bound(name) != 0 or self.type_has_drop_impl(bind_type as i32) or self.type_is_ephemeral_value(bind_type as i32) or self.closure_expr_has_by_place_captures(value) or is_ephemeral_value:
             self.record_view_binding_from_expr(name, value)
         else:
             self.clear_binding_view_deps(name)
@@ -24562,6 +24564,10 @@ impl Sema:
                                 self.emit_error("type mismatch in struct literal field " ++ f_label ++ ": expected " ++ self.type_name(field_expected) ++ ", got " ++ self.type_name(val_ty as i32), f_value)
                     if not self.ephemeral_types.contains(name):
                         self.check_ephemeral_task_storage(f_value, "non-ephemeral struct")
+                        if field_expected != 0:
+                            let fe_kind = self.get_type_kind(self.resolve_alias(field_expected as TypeId))
+                            if fe_kind != TypeKind.TY_PTR and fe_kind != TypeKind.TY_FN and self.expr_is_ephemeral_value(f_value) and self.type_is_ephemeral_value(field_expected) == false and self.has_contextual_copy_adjustment(f_value) == 0 and self.type_holds_callable(field_expected, 0) == false:
+                                self.emit_error("ephemeral value cannot be stored in non-ephemeral struct '" ++ self.pool_resolve(name) ++ "' (§5.2, §8.3)", f_value)
                     // #605: a whole non-Copy local moved into a struct field is
                     // consumed (use-after-move + drop-once), like a let-binding
                     // value. D32 (§2.2) retires #605's plain-identifier
@@ -32242,7 +32248,7 @@ impl Sema:
         let pending_decl = self.demand_let_of(sym)
         let pending_value = if pending_decl > 0 and self.ast.kind(pending_decl) == NodeKind.NK_LET_BINDING: self.ast.get_data1(pending_decl) else: 0
         let pv_callee = if pending_value != 0 and self.ast.kind(pending_value) == NodeKind.NK_CALL: self.ast.get_data0(pending_value) else: 0
-        let pv_static = pv_callee != 0 and self.ast.kind(pv_callee) == NodeKind.NK_FIELD_ACCESS and (self.ast.get_data1(pv_callee) == self.syms.new or self.pool_resolve(self.ast.get_data1(pv_callee)) == "with_capacity")
+        let pv_static = pv_callee != 0 and self.ast.kind(pv_callee) == NodeKind.NK_FIELD_ACCESS and (self.ast.get_data1(pv_callee) == self.syms.new or self.pool_resolve(self.ast.get_data1(pv_callee)) == "with_capacity" or self.pool_resolve(self.ast.get_data1(pv_callee)) == "new_in")
         let pv_base = if pv_static: self.static_receiver_base_sym(self.ast.get_data0(pv_callee)) else: 0
         if pv_base != 0 and not self.int_local_decisions.contains(pending_decl) and self.local_let_type_ann_extra(self.ast.get_data2(pending_decl)) < 0 and self.get_type_kind(want) == TypeKind.TY_GENERIC_INST and self.canonical_symbol_by_text(pv_base) == self.canonical_symbol_by_text(self.get_generic_inst_base(want as i32)):
             let have_inst = self.get_type_kind(have) == TypeKind.TY_GENERIC_INST and self.get_type_d0(want) == self.get_type_d0(have) and self.get_type_d2(want) == self.get_type_d2(have)
@@ -34852,7 +34858,7 @@ impl Sema:
             let resolved = self.resolve_alias(arg_tid as TypeId)
             let rkind = self.get_type_kind(resolved)
             if rkind == TypeKind.TY_REF or rkind == TypeKind.TY_PTR:
-                self.bind_type_params_from_type_expr(type_node, arg_tid, tp_start, tp_count, err_node, 0)
+                self.bind_type_params_from_method_receiver_type(inner, self.get_type_d0(resolved), tp_start, tp_count, err_node)
             else:
                 self.bind_type_params_from_method_receiver_type(inner, arg_tid, tp_start, tp_count, err_node)
             return
@@ -35343,7 +35349,10 @@ impl Sema:
                     break
                 let p_type_node = self.ast.fn_param_type(param_start, pi)
                 let arg_ty = arg_types[ai]
-                self.bind_type_params_from_type_expr(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node, self.ast.get_extra(extra_start + ai))
+                if is_static != 0 and pi == 0 and self.pool_resolve(self.ast.fn_param_name(param_start, 0)) == "self":
+                    self.bind_type_params_from_method_receiver_type(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node)
+                else:
+                    self.bind_type_params_from_type_expr(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node, self.ast.get_extra(extra_start + ai))
         if fn_tp_count > 0:
             if is_static == 0 and param_count > 0:
                 self.bind_type_params_from_method_receiver_type(self.ast.fn_param_type(param_start, 0), owner_type, fn_tp_start, fn_tp_count, node)
@@ -35376,6 +35385,10 @@ impl Sema:
         // gates. Route each ephemeral arg through the same escape check.
         for egi in 0..arg_count:
             if egi < arg_types.len() and arg_types[egi] != 0 and self.type_is_ephemeral_value(arg_types[egi] as TypeId):
+                if is_static != 0 and egi == 0 and param_count > 0 and self.pool_resolve(self.ast.fn_param_name(param_start, 0)) == "self":
+                    let self_pt = self.ast.fn_param_type(param_start, 0)
+                    if self_pt != 0 and self.ast.kind(self_pt) == NodeKind.NK_TYPE_REF:
+                        continue
                 // The argument nodes sit at the caller's `extra_start`: a
                 // call's own list (its d1), or the one slot an `in` or `|>`
                 // node records for the operand it passes (#2009). Only a call
@@ -35817,13 +35830,13 @@ impl Sema:
             return 0
         let field = self.ast.get_data1(callee)
         let method_name = self.pool_resolve(field)
-        if field != self.syms.new and method_name != "with_capacity":
+        if field != self.syms.new and method_name != "with_capacity" and method_name != "new_in":
             return 0
         let recv = self.ast.get_data0(callee)
         let base_sym = self.static_receiver_base_sym(recv)
         if self.is_pending_generic_collection_base(base_sym) == false:
             return 0
-        if base_sym != self.syms.list and method_name == "with_capacity":
+        if base_sym != self.syms.list and (method_name == "with_capacity" or method_name == "new_in"):
             return 0
         let resolved = self.resolve_alias(val_type as TypeId)
         if self.get_type_kind(resolved) != TypeKind.TY_STRUCT:
@@ -36908,7 +36921,58 @@ impl Sema:
     // (`let xs: List[i32] = List.new()`), an answer of the call, not of the
     // method.
     // The built-in methods with no receiver: the constructors.
-    fn builtin_method_is_constructor(field: i32) -> bool: field == self.syms.new or self.pool_resolve(field) == "with_capacity"
+    fn builtin_method_is_constructor(field: i32) -> bool:
+        let name = self.pool_resolve(field)
+        field == self.syms.new or name == "with_capacity" or name == "new_in"
+
+    // §8.3 (#570): classify the allocator argument of `List.new_in(alloc)`
+    // into the runtime `with_vec_new_in_arena` kind tag (0..7), or -1 if
+    // unsupported. Borrowed allocators (0, 4) make the resulting List ephemeral.
+    fn list_new_in_allocator_kind(tid: i32) -> i32:
+        if tid <= 0: return -1
+        let resolved = self.resolve_alias(tid as TypeId)
+        let tk = self.get_type_kind(resolved)
+        if tk == TypeKind.TY_REF:
+            let inner = self.resolve_alias(self.get_type_d0(resolved) as TypeId)
+            if self.get_type_kind(inner) != TypeKind.TY_STRUCT: return -1
+            let name = self.pool_resolve(self.get_type_d0(inner))
+            if name == "Arena" or name == "FrameArena": return 0
+            if name == "TempArena": return 4
+            return -1
+        if tk == TypeKind.TY_STRUCT:
+            let name = self.pool_resolve(self.get_type_d0(resolved))
+            if name == "Arena" or name == "FrameArena": return 1
+            if name == "TempArena": return 5
+            return -1
+        if tk == TypeKind.TY_GENERIC_INST and self.get_generic_inst_arg_count(resolved as i32) == 1:
+            let outer_name = self.pool_resolve(self.get_generic_inst_base(resolved as i32))
+            if outer_name != "Rc" and outer_name != "Arc": return -1
+            let inner = self.resolve_alias(self.get_generic_inst_arg(resolved as i32, 0) as TypeId)
+            if self.get_type_kind(inner) != TypeKind.TY_STRUCT: return -1
+            let inner_name = self.pool_resolve(self.get_type_d0(inner))
+            if inner_name == "Arena" or inner_name == "FrameArena":
+                return if outer_name == "Rc": 2 else: 3
+            if inner_name == "TempArena":
+                return if outer_name == "Rc": 6 else: 7
+        -1
+
+    mut fn check_list_new_in_call(node: i32, arg_types: &List[i32], extra_start: i32, arg_count: i32):
+        self.note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
+        if arg_count != 1:
+            self.emit_error("List.new_in() expects exactly one allocator argument (§8.3)", node)
+            return
+        let arg_node = self.ast.get_extra(extra_start)
+        let arg_ty = if arg_types.len() > 0: arg_types[0] else: 0
+        if arg_ty == 0:
+            return
+        let kind = self.list_new_in_allocator_kind(arg_ty)
+        if kind < 0:
+            self.emit_error("List.new_in() expects an allocator (Arena, FrameArena, TempArena, &Arena, &FrameArena, &TempArena, Rc[A], or Arc[A]), found " ++ self.type_name(arg_ty), if arg_node > 0: arg_node else: node)
+            return
+        if kind == 0 or kind == 4:
+            self.gen_pull_view_nodes.insert(node, 1)
+            if arg_node > 0:
+                self.record_view_producer_origins(node, arg_node)
 
     fn builtin_constructor_in_context(recv_type: i32, owner_sym: i32, field: i32, ret: i32) -> i32:
         if ret != recv_type or not self.builtin_method_is_constructor(field):
@@ -36965,7 +37029,7 @@ impl Sema:
                 return 0
 
         if owner_sym == self.syms.list:
-            if field == self.syms.new or method_name == "with_capacity":
+            if field == self.syms.new or method_name == "with_capacity" or method_name == "new_in":
                 return recv_type
             if field == self.syms.push or field == self.syms.clear:
                 return self.ty_void as i32
@@ -38459,7 +38523,7 @@ impl Sema:
         // receiver a type node as comptime freezing and derive build it) has
         // that type: MirLower reads the call's type here, never the name.
         var constructed: i32 = 0
-        let is_constructor = intrinsic == MirIntrinsic.LIST_NEW or intrinsic == MirIntrinsic.FIXED_STRING_NEW or intrinsic == MirIntrinsic.LIST_WITH_CAPACITY or intrinsic == MirIntrinsic.MAP_NEW or intrinsic == MirIntrinsic.SLOTMAP_NEW
+        let is_constructor = intrinsic == MirIntrinsic.LIST_NEW or intrinsic == MirIntrinsic.FIXED_STRING_NEW or intrinsic == MirIntrinsic.LIST_WITH_CAPACITY or intrinsic == MirIntrinsic.LIST_NEW_IN or intrinsic == MirIntrinsic.MAP_NEW or intrinsic == MirIntrinsic.SLOTMAP_NEW
         if is_constructor and recv > 0:
             let named = self.resolve_alias(recv as TypeId)
             let have: i32 = self.typed_expr_types.get(node) ?? 0
@@ -38740,7 +38804,7 @@ impl Sema:
                 return 0
             if self.require_std_tier_for_symbol(static_type_sym, expr) == false:
                 return 0
-        if static_type_sym != 0 and self.is_pending_generic_collection_base(static_type_sym) and (field == self.syms.new or (static_type_sym == self.syms.list and early_method_name == "with_capacity")):
+        if static_type_sym != 0 and self.is_pending_generic_collection_base(static_type_sym) and (field == self.syms.new or (static_type_sym == self.syms.list and (early_method_name == "with_capacity" or early_method_name == "new_in"))):
             self.note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
         obj_type = self.adjust_static_receiver_type(expr, obj_type as i32)
         // §13.3 (#1746): an adapter on any Iter[T] implementor is std.traits'
@@ -39597,6 +39661,9 @@ impl Sema:
             if type_name_sym == self.syms.list and mc_method_name_raw == "with_capacity":
                 self.note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
                 return recv_type as i32
+            if type_name_sym == self.syms.list and mc_method_name_raw == "new_in":
+                self.check_list_new_in_call(node, arg_types, extra_start, arg_count)
+                return recv_type as i32
             if field == self.syms.push:
                 // List.push(value: T) / HashSet.insert(value: T) — arg[0] must be T
                 if arg_count >= 1:
@@ -40009,6 +40076,8 @@ impl Sema:
             return made
         let builtin_ret = self.builtin_intrinsic_method_return_type(builtin_recv_type, type_name_sym, field)
         if builtin_ret != 0:
+            if type_name_sym == self.syms.list and self.pool_resolve(field) == "new_in":
+                self.check_list_new_in_call(node, arg_types, extra_start, mc_resolved_arg_count)
             // TODO(D22): producer seeding below is insufficient on its own.
             // Builtin eliminators must transfer semantic origin sets exactly as
             // their non-builtin equivalents; no intrinsic may become an origin

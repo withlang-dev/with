@@ -1,0 +1,88 @@
+//! expect-stdout: ok
+//! expect-exit: 0
+
+// §8.3 (#570): List.new_in(allocator) with borrowed arenas (ephemeral) and
+// owned allocator handles (Rc[A], Arc[A], A — storable), growth, remove(0),
+// copy-on-write sharing, and Drop elements.
+
+use std.alloc
+use std.rc
+
+type Stored {
+    items: List[i32],
+}
+
+fn example(arena: &FrameArena, shared_arena: &Rc[FrameArena]) -> Stored:
+    // List borrows the arena -> ephemeral local
+    var candidates = List.new_in(arena)
+    for i in 0..25:
+        candidates.push(i as i32)
+    assert(candidates.len() == 25)
+    assert(candidates[0] == 0)
+    assert(candidates[24] == 24)
+    // O(1) remove(0) on allocator-backed List
+    let first = candidates.remove(0)
+    assert(first == 0)
+    assert(candidates.len() == 24)
+    assert(candidates[0] == 1)
+
+    // Copy-on-write copy + mutate keeps both copies independent
+    var dup = candidates
+    dup.push(999)
+    assert(candidates.len() == 24)
+    assert(dup.len() == 25)
+    assert(dup[24] == 999)
+
+    // Owned allocator handle -> storable container
+    var stored = List.new_in(Rc.clone(shared_arena))
+    for j in 0..12:
+        stored.push((j * 10) as i32)
+    Stored { items: stored }
+
+fn main:
+    var frame = frame_arena_new(64)
+    let shared = Rc.new(frame_arena_new(64))
+    let s = example(&frame, &shared)
+    assert(s.items.len() == 12)
+    assert(s.items[0] == 0)
+    assert(s.items[11] == 110)
+    assert(shared.strong_count() == 2)
+
+    // Frame reset reclaims borrowed-arena memory cleanly
+    frame.reset()
+    var after = List.new_in(&frame)
+    after.push("hello")
+    after.push("world")
+    assert(after.len() == 2)
+    assert(after[0] == "hello")
+    assert(after[1] == "world")
+
+    // Borrowed Arena and TempArena
+    let region = arena_new(64)
+    var rxs = List.new_in(&region)
+    for k in 0..20:
+        rxs.push(k as i64)
+    assert(rxs.len() == 20)
+    assert(rxs[19] == 19)
+
+    let scratch = scratch_arena()
+    var txs = List.new_in(&scratch)
+    txs.push(7)
+    txs.push(8)
+    assert(txs.len() == 2)
+    assert(txs[0] + txs[1] == 15)
+
+    // Owned Arc[Arena] and owned bare Arena
+    let arc_arena = Arc.new(arena_new(64))
+    var axs: List[i32] = List.new_in(Arc.clone(&arc_arena))
+    axs.push(42)
+    assert(arc_arena.strong_count() == 2)
+    assert(axs[0] == 42)
+
+    var owned_list: List[i32] = List.new_in(arena_new(64))
+    for m in 0..10:
+        owned_list.push(m as i32)
+    assert(owned_list.len() == 10)
+    assert(owned_list[9] == 9)
+
+    print("ok")

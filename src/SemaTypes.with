@@ -156,6 +156,7 @@ enum MirIntrinsic: i32:
     ROTATE_LEFT
     ROTATE_RIGHT
     LIST_WITH_CAPACITY
+    LIST_NEW_IN
     FMT_TO_STR
     FMT_DEBUG_STR
     FMT_DEBUG
