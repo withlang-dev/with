@@ -11,6 +11,7 @@ use build.stc
 use build.mlib
 use build.compiler_rt_complex
 use build.libspng
+use build.llhttp
 use std.crypto.sha256
 
 // The corpus registry (wo_bundles.md, stdlib_sourcing_plan.md):
@@ -21,7 +22,7 @@ use std.crypto.sha256
 // module under build/; nothing else names it. Indexed, not a List: a Corpus
 // is ephemeral (its hooks take references), and the seed's comptime
 // evaluator iterates a List of ephemeral records as strings.
-pub fn corpus_count() -> i32: 8
+pub fn corpus_count() -> i32: 9
 
 pub fn corpus_at(index: i32) -> Corpus:
     if index == 0: return pcre2_corpus()
@@ -31,7 +32,8 @@ pub fn corpus_at(index: i32) -> Corpus:
     if index == 4: return stc_corpus()
     if index == 5: return mlib_corpus()
     if index == 6: return compiler_rt_complex_corpus()
-    libspng_corpus()
+    if index == 7: return libspng_corpus()
+    llhttp_corpus()
 
 pub fn corpus_by_name(name: &str) -> Corpus:
     for i in 0..corpus_count():

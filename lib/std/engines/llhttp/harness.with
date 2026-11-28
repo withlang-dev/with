@@ -1,0 +1,142 @@
+// Migrated from C
+use std.engines.llhttp.defs
+use std.engines.llhttp.llhttp
+use std.engines.llhttp.api
+use std.engines.llhttp.http
+use std.libc
+use std.option
+
+extern fn llhttp_alloc(__param_type_: i32) -> *mut llhttp__internal_s
+extern fn llhttp_free(__param_parser: *mut llhttp__internal_s)
+// contract: receiver:llhttp__internal_s,unproved:1:read only
+unsafe fn on_header_field(__param_p: *mut llhttp__internal_s, __param_at: *const c_char, __param_len: u64) -> i32 {
+
+
+    var __local_st: *mut h_state = (((*__param_p).data as *mut h_state))
+
+    ((*__local_st).headers = (*__local_st).headers + 1)
+
+    return 0
+
+}
+
+// contract: receiver:llhttp__internal_s,unproved:1:read only
+unsafe fn on_body(__param_p: *mut llhttp__internal_s, __param_at: *const c_char, __param_len: u64) -> i32 {
+
+    var __local_st: *mut h_state = (((*__param_p).data as *mut h_state))
+
+    ((*__local_st).body_bytes = (*__local_st).body_bytes + (__param_len as i32))
+
+    return 0
+
+}
+
+unsafe fn on_message_complete(__param_p: *mut llhttp__internal_s) -> i32 {
+    var __local_st: *mut h_state = (((*__param_p).data as *mut h_state))
+
+    ((*__local_st).complete = (*__local_st).complete + 1)
+
+    return 0
+
+}
+
+pub fn main() -> i32 {
+    var __local_parser: llhttp__internal_s
+
+    var __local_settings: llhttp_settings_s
+
+    unsafe { llhttp_settings_init((&raw mut __local_settings as *mut llhttp_settings_s)) }
+
+    (__local_settings.on_header_field = Some(on_header_field))
+
+    (__local_settings.on_body = Some(on_body))
+
+    (__local_settings.on_message_complete = Some(on_message_complete))
+
+    var __local_st: h_state
+
+    __local_st = h_state.zeroed()
+
+    unsafe { llhttp_init((&raw mut __local_parser as *mut llhttp__internal_s), (1 as i32), ((&raw mut __local_settings as *mut llhttp_settings_s) as *const llhttp_settings_s)) }
+
+    (__local_parser.data = (((&raw mut __local_st as *mut h_state) as *mut c_void)))
+
+    var __local_req: *const c_char = c"POST /submit HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello".ptr
+
+    if (unsafe { llhttp_execute((&raw mut __local_parser as *mut llhttp__internal_s), __local_req, (strlen(__local_req) as u64)) } != 0) {
+        return 1
+    }
+
+    if (unsafe { (*(&raw mut __local_parser as *mut llhttp__internal_s)).llhttp_get_method() } != HTTP_POST) {
+        return 2
+    }
+
+    var __ci_expr_logic_1: i32
+
+    var __ci_expr_logic_0: i32
+
+    if ((unsafe *(&raw const __local_st as *const h_state)).headers != 2) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if (unsafe *(&raw const __local_st as *const h_state)).body_bytes != 5: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        (__ci_expr_logic_1 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_1 = (if (unsafe *(&raw const __local_st as *const h_state)).complete != 1: 1 else: 0))
+    }
+
+    if __ci_expr_logic_1 {
+        return 3
+    }
+
+
+    if (not unsafe { (*((&raw mut __local_parser as *mut llhttp__internal_s) as *const llhttp__internal_s)).llhttp_should_keep_alive() }) {
+        return 4
+    }
+
+    __local_st = h_state.zeroed()
+
+    unsafe { llhttp_init((&raw mut __local_parser as *mut llhttp__internal_s), (2 as i32), ((&raw mut __local_settings as *mut llhttp_settings_s) as *const llhttp_settings_s)) }
+
+    (__local_parser.data = (((&raw mut __local_st as *mut h_state) as *mut c_void)))
+
+    var __local_resp: *const c_char = c"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".ptr
+
+    if (unsafe { llhttp_execute((&raw mut __local_parser as *mut llhttp__internal_s), __local_resp, (strlen(__local_resp) as u64)) } != 0) {
+        return 5
+    }
+
+    if (unsafe { (*(&raw mut __local_parser as *mut llhttp__internal_s)).llhttp_get_status_code() } != 200) {
+        return 6
+    }
+
+    var __ci_expr_logic_2: i32
+
+    if ((unsafe *(&raw const __local_st as *const h_state)).body_bytes != 11) {
+        (__ci_expr_logic_2 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_2 = (if (unsafe *(&raw const __local_st as *const h_state)).complete != 1: 1 else: 0))
+    }
+
+    if __ci_expr_logic_2 {
+        return 7
+    }
+
+
+    unsafe { llhttp_init((&raw mut __local_parser as *mut llhttp__internal_s), (1 as i32), ((&raw mut __local_settings as *mut llhttp_settings_s) as *const llhttp_settings_s)) }
+
+    (__local_parser.data = (((&raw mut __local_st as *mut h_state) as *mut c_void)))
+
+    var __local_smuggle: *const c_char = c"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n0\r\n\r\n".ptr
+
+    if (unsafe { llhttp_execute((&raw mut __local_parser as *mut llhttp__internal_s), __local_smuggle, (strlen(__local_smuggle) as u64)) } == 0) {
+        return 8
+    }
+
+    printf(c"llhttp ok\n".ptr)
+
+    return 0
+
+}

@@ -1,0 +1,7 @@
+// The llhttp .wo bundle root, written by promotion (llhttp-migrate)
+// from the migrated module list:
+// one `use` per corpus module; the harness (harness) is excluded.
+use std.engines.llhttp.api
+use std.engines.llhttp.defs
+use std.engines.llhttp.http
+use std.engines.llhttp.llhttp

@@ -1,0 +1,144 @@
+module build.llhttp
+
+use std.build
+use build.corpus
+use build.wo
+
+// llhttp 9.4.4 (nodejs/llhttp release tarball, MIT license, LICENSE-MIT ships
+// beside the migration). Backing HTTP/1.x parser engine for `std.http.parse_*`
+// (#674): zero-allocation, zero-I/O, strict-by-default HTTP/1.x state machine.
+
+const LLHTTP_RELEASE: str = "llhttp-release-v9.4.4"
+const LLHTTP_URL: str = "https://github.com/nodejs/llhttp/archive/refs/tags/release/v9.4.4.tar.gz"
+const LLHTTP_SHA256: str = "5600adb1498f82a9c719b8eb19310021737388e0d92362a6d47be532710d3c96"
+
+pub fn llhttp_corpus() -> Corpus:
+    Corpus {
+        name: "llhttp", stem: "llhttp", package: "std.engines.llhttp",
+        corpus_rel: "std/engines/llhttp", corpus_dir: "lib/std/engines/llhttp",
+        upstream: upstream_release("llhttp", LLHTTP_RELEASE, LLHTTP_URL, LLHTTP_SHA256),
+        license: "LICENSE-MIT",
+        harness: ["harness"], drift_harness: "harness.with", drift_harness_arg: "",
+        module_floor: 4,
+        defines: [],
+        excludes: [],
+        include_dirs: [],
+        // `llhttp_alloc` and `llhttp_free` are declared in llhttp.h for wasm
+        // hosts and defined in api.c only under `#if defined(__wasm__)`.
+        declared_externs: ["llhttp_alloc", "llhttp_free"],
+        // Disable target-specific NEON/SSE4.2 SIMD branches so the migrated
+        // state machine is 100% portable across all 6 targets (as libspng
+        // sets SPNG_DISABLE_OPT).
+        forced_includes: ["llhttp_portable.h"],
+        promote_after: [],
+        test_lane: "llhttp-test",
+        extra_generated_dirs: [],
+        bundle_deps: [],
+        prepare_reference: corpus_no_prepare,
+        stage: llhttp_stage,
+        migrate: corpus_migrate_directory,
+        finish_generated: corpus_no_finish,
+        verify_generated: corpus_no_verify,
+        lanes: llhttp_lanes,
+    }
+
+fn llhttp_harness_source() -> str:
+    "#include <stdio.h>\n" ++
+    "#include <string.h>\n" ++
+    "#include \"llhttp.h\"\n" ++
+    "struct h_state { int headers; int body_bytes; int complete; };\n" ++
+    "static int on_header_field(llhttp_t *p, const char *at, size_t len) {\n" ++
+    "    (void)at; (void)len;\n" ++
+    "    struct h_state *st = (struct h_state *)p->data;\n" ++
+    "    st->headers++;\n" ++
+    "    return 0;\n" ++
+    "}\n" ++
+    "static int on_body(llhttp_t *p, const char *at, size_t len) {\n" ++
+    "    (void)at;\n" ++
+    "    struct h_state *st = (struct h_state *)p->data;\n" ++
+    "    st->body_bytes += (int)len;\n" ++
+    "    return 0;\n" ++
+    "}\n" ++
+    "static int on_message_complete(llhttp_t *p) {\n" ++
+    "    struct h_state *st = (struct h_state *)p->data;\n" ++
+    "    st->complete++;\n" ++
+    "    return 0;\n" ++
+    "}\n" ++
+    "int main(void) {\n" ++
+    "    llhttp_t parser;\n" ++
+    "    llhttp_settings_t settings;\n" ++
+    "    llhttp_settings_init(&settings);\n" ++
+    "    settings.on_header_field = on_header_field;\n" ++
+    "    settings.on_body = on_body;\n" ++
+    "    settings.on_message_complete = on_message_complete;\n" ++
+    "    struct h_state st;\n" ++
+    "    memset(&st, 0, sizeof(st));\n" ++
+    "    llhttp_init(&parser, HTTP_REQUEST, &settings);\n" ++
+    "    parser.data = &st;\n" ++
+    "    const char *req = \"POST /submit HTTP/1.1\\r\\nHost: example.com\\r\\nContent-Length: 5\\r\\n\\r\\nhello\";\n" ++
+    "    if (llhttp_execute(&parser, req, strlen(req)) != HPE_OK) return 1;\n" ++
+    "    if (llhttp_get_method(&parser) != HTTP_POST) return 2;\n" ++
+    "    if (st.headers != 2 || st.body_bytes != 5 || st.complete != 1) return 3;\n" ++
+    "    if (!llhttp_should_keep_alive(&parser)) return 4;\n" ++
+    "    /* Chunked response */\n" ++
+    "    memset(&st, 0, sizeof(st));\n" ++
+    "    llhttp_init(&parser, HTTP_RESPONSE, &settings);\n" ++
+    "    parser.data = &st;\n" ++
+    "    const char *resp = \"HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n5\\r\\nhello\\r\\n6\\r\\n world\\r\\n0\\r\\n\\r\\n\";\n" ++
+    "    if (llhttp_execute(&parser, resp, strlen(resp)) != HPE_OK) return 5;\n" ++
+    "    if (llhttp_get_status_code(&parser) != 200) return 6;\n" ++
+    "    if (st.body_bytes != 11 || st.complete != 1) return 7;\n" ++
+    "    /* Strict smuggling rejection: TE + CL together must fail */\n" ++
+    "    llhttp_init(&parser, HTTP_REQUEST, &settings);\n" ++
+    "    parser.data = &st;\n" ++
+    "    const char *smuggle = \"POST / HTTP/1.1\\r\\nHost: x\\r\\nTransfer-Encoding: chunked\\r\\nContent-Length: 4\\r\\n\\r\\n0\\r\\n\\r\\n\";\n" ++
+    "    if (llhttp_execute(&parser, smuggle, strlen(smuggle)) == HPE_OK) return 8;\n" ++
+    "    printf(\"llhttp ok\\n\");\n" ++
+    "    return 0;\n" ++
+    "}\n"
+
+fn llhttp_stage(ctx: &ActionCtx, corpus: &Corpus, reference: &str, source: &str) -> i32:
+    if corpus_copy(ctx, reference ++ "/include/llhttp.h", source ++ "/llhttp.h") != 0: return 1
+    if corpus_copy(ctx, reference ++ "/src/llhttp.c", source ++ "/llhttp.c") != 0: return 1
+    if corpus_copy(ctx, reference ++ "/src/api.c", source ++ "/api.c") != 0: return 1
+    if corpus_copy(ctx, reference ++ "/src/http.c", source ++ "/http.c") != 0: return 1
+    let portable_hdr = "#undef __ARM_NEON\n#undef __ARM_NEON__\n#undef __SSE4_2__\n#undef __wasm__\n"
+    if ctx.fs().write_text(source ++ "/llhttp_portable.h", portable_hdr) != 0:
+        return corpus_fail(ctx, "cannot write llhttp_portable.h")
+    if ctx.fs().write_text(source ++ "/harness.c", llhttp_harness_source()) != 0:
+        return corpus_fail(ctx, "cannot write harness.c")
+    0
+
+pub fn run_llhttp_test_action(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    let output = ctx.output()
+    if corpus_reset_dir(ctx, output) != 0: return 1
+    let compiler = corpus_abs(ctx, ctx.inputs()[0])
+    let binary = output ++ "/harness"
+    let compile_args = [
+        compiler,
+        "build",
+        "-O1",
+        "lib/std/engines/llhttp/harness.with",
+        "-o",
+        corpus_abs(ctx, binary),
+    ]
+    let compiled = ctx.process_runner().run_capture_cwd(compile_args, corpus_abs(ctx, binary ++ ".compile.stdout"), corpus_abs(ctx, binary ++ ".compile.stderr"), 600000, corpus_abs(ctx, "."))
+    if compiled.rc != 0: return corpus_fail(ctx, f"compile harness exited {compiled.rc}\n" ++ fs.read_text(binary ++ ".compile.stderr"))
+    if corpus_provenance(ctx, output, ctx.inputs()[0]) != 0: return 1
+    if corpus_provenance(ctx, output, binary) != 0: return 1
+    let argv = [corpus_abs(ctx, binary)]
+    let result = ctx.process_runner().run_capture(argv, corpus_abs(ctx, binary ++ ".stdout"), corpus_abs(ctx, binary ++ ".stderr"), 600000)
+    if result.rc != 0: return corpus_fail(ctx, f"harness exited {result.rc}\n" ++ result.stdout ++ result.stderr)
+    if not result.stdout.contains("llhttp ok"): return corpus_fail(ctx, "harness output missing ok line\n" ++ result.stdout)
+    if fs.write_text(output ++ "/report.txt", "upstream=" ++ LLHTTP_RELEASE ++ "\nPASS harness\n") != 0: return 1
+    print("llhttp harness passed")
+    0
+
+fn llhttp_lanes(out: Build, ctx: &BuildCtx, corpus: &Corpus, release_compiler: &str) -> Build:
+    var test = target_new(.Action, "llhttp-test", "").output("out/llhttp_test").timeout(3600000)
+    test.action = run_llhttp_test_action
+    test = test.input(release_compiler ++ "").dep("build").dep("llhttp-bundle-root-check")
+    test = test.input(corpus.corpus_dir ++ "/harness.with").input(corpus.corpus_dir ++ "/bundle.with")
+    test = test.write_scope("out/llhttp_test")
+    out.add_target(test)

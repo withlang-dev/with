@@ -1,0 +1,778 @@
+// std.engines.llhttp.defs — shared definitions for migrated PCRE2
+use std.option
+use rt.rt_core
+
+pub fn is_alpha(__with_c: i32) -> bool {
+    (__with_c >= 65 and __with_c <= 90) or (__with_c >= 97 and __with_c <= 122)
+}
+pub fn is_digit(__with_c: i32) -> bool {
+    __with_c >= 48 and __with_c <= 57
+}
+pub fn is_space(__with_c: i32) -> bool {
+    __with_c == 32 or __with_c == 9 or __with_c == 10 or __with_c == 13 or __with_c == 12 or __with_c == 11
+}
+pub fn is_alnum(__with_c: i32) -> bool {
+    is_alpha(__with_c) or is_digit(__with_c)
+}
+pub fn is_upper(__with_c: i32) -> bool {
+    __with_c >= 65 and __with_c <= 90
+}
+pub fn is_lower(__with_c: i32) -> bool {
+    __with_c >= 97 and __with_c <= 122
+}
+pub fn is_xdigit(__with_c: i32) -> bool {
+    (__with_c >= 48 and __with_c <= 57) or (__with_c >= 65 and __with_c <= 70) or (__with_c >= 97 and __with_c <= 102)
+}
+pub fn is_print(__with_c: i32) -> bool {
+    __with_c >= 32 and __with_c <= 126
+}
+pub fn to_lower(__with_c: i32) -> i32 {
+    if __with_c >= 65 and __with_c <= 90 { __with_c + 32 } else { __with_c }
+}
+pub fn to_upper(__with_c: i32) -> i32 {
+    if __with_c >= 97 and __with_c <= 122 { __with_c - 32 } else { __with_c }
+}
+pub extern fn strlen(s: *const c_char) -> u64
+pub extern fn strcmp(a: *const c_char, b: *const c_char) -> i32
+pub extern fn strncmp(a: *const c_char, b: *const c_char, n: i64) -> i32
+pub extern fn strchr(s: *const c_char, c: i32) -> *mut c_char
+pub extern fn memchr(s: *const c_void, c: i32, n: i64) -> *mut c_void
+pub extern fn isalpha(c: i32) -> i32
+pub extern fn isdigit(c: i32) -> i32
+pub extern fn isalnum(c: i32) -> i32
+pub extern fn isspace(c: i32) -> i32
+pub extern fn isupper(c: i32) -> i32
+pub extern fn islower(c: i32) -> i32
+pub extern fn isxdigit(c: i32) -> i32
+pub extern fn isprint(c: i32) -> i32
+pub extern fn isgraph(c: i32) -> i32
+pub extern fn ispunct(c: i32) -> i32
+pub extern fn iscntrl(c: i32) -> i32
+pub extern fn tolower(c: i32) -> i32
+pub extern fn toupper(c: i32) -> i32
+
+pub type c_void = opaque
+pub extern fn abort() -> Never
+pub fn __ci_unreachable() -> Never: abort()
+
+// data model: LP64 (arm64-apple-macosx11.0)
+pub const C_DATA_MODEL: str = "LP64 (arm64-apple-macosx11.0)"
+pub unsafe fn __with_migrate_malloc(__with_n: u64) -> *mut c_void {
+    with_alloc(__with_n as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_calloc(__with_n: u64, __with_size: u64) -> *mut c_void {
+    with_alloc_zeroed(__with_n as i64, __with_size as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_realloc(__with_p: *mut c_void, __with_n: u64) -> *mut c_void {
+    with_realloc(__with_p as *mut u8, 0, __with_n as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_free(__with_p: *mut c_void) {
+    with_free(__with_p as *mut u8)
+}
+pub unsafe fn __with_builtin_add_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+// The 128-bit overflow checks stay division-free on purpose: `/` on i128/u128
+// lowers to the __divti3/__udivti3 compiler-rt libcalls, and this shim is
+// compiled into freestanding runtime objects whose COFF link has no builtins
+// library to resolve them from. Limb decomposition keeps the check to multiplies
+// and shifts, which lower inline on every target and at every -O level.
+pub fn u128_mul_would_overflow(__with_a: u128, __with_b: u128) -> bool {
+    let __with_a_hi = (__with_a >> 64) as u64
+    let __with_b_hi = (__with_b >> 64) as u64
+    if __with_a_hi != 0 and __with_b_hi != 0: return true
+    let __with_a_lo = (__with_a as u64) as u128
+    let __with_b_lo = (__with_b as u64) as u128
+    let __with_cross = (__with_a_hi as u128) *% __with_b_lo +% (__with_b_hi as u128) *% __with_a_lo
+    if (__with_cross >> 64) != 0: return true
+    let __with_low = __with_a_lo *% __with_b_lo
+    ((__with_low >> 64) +% __with_cross) >> 64 != 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    unsafe { (*__with_out = __with_a *% __with_b) }
+    if __with_a == 0 or __with_b == 0: return false
+    let __with_neg = (__with_a < 0) != (__with_b < 0)
+    let __with_ua = if __with_a < 0: (0 as u128) -% (__with_a as u128) else: __with_a as u128
+    let __with_ub = if __with_b < 0: (0 as u128) -% (__with_b as u128) else: __with_b as u128
+    if u128_mul_would_overflow(__with_ua, __with_ub): return true
+    let __with_limit = if __with_neg: (1 as u128) << 127 else: ((1 as u128) << 127) -% 1
+    __with_ua *% __with_ub > __with_limit
+}
+pub unsafe fn __with_builtin_add_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    unsafe { (*__with_out = __with_a *% __with_b) }
+    u128_mul_would_overflow(__with_a, __with_b)
+}
+
+pub type llhttp__internal_t = llhttp__internal_s
+
+@[repr(C)]
+pub type llhttp__internal_s { pub _index: i32 = 0, pub _span_pos0: *mut c_void = null, pub _span_cb0: *mut c_void = null, pub error: i32 = 0, pub reason: *const c_char = null, pub error_pos: *const c_char = null, pub data: *mut c_void = null, pub _current: *mut c_void = null, pub content_length: u64 = 0, pub type: u8 = 0, pub method: u8 = 0, pub http_major: u8 = 0, pub http_minor: u8 = 0, pub header_state: u8 = 0, pub lenient_flags: u16 = 0, pub upgrade: u8 = 0, pub finish: u8 = 0, pub flags: u16 = 0, pub status_code: u16 = 0, pub initial_message_completed: u8 = 0, pub settings: *mut c_void = null }
+impl Copy for llhttp__internal_s
+
+pub type llhttp_errno = i32
+
+pub let HPE_OK: i32 = 0
+pub let HPE_INTERNAL: i32 = 1
+pub let HPE_STRICT: i32 = 2
+pub let HPE_LF_EXPECTED: i32 = 3
+pub let HPE_UNEXPECTED_CONTENT_LENGTH: i32 = 4
+pub let HPE_CLOSED_CONNECTION: i32 = 5
+pub let HPE_INVALID_METHOD: i32 = 6
+pub let HPE_INVALID_URL: i32 = 7
+pub let HPE_INVALID_CONSTANT: i32 = 8
+pub let HPE_INVALID_VERSION: i32 = 9
+pub let HPE_INVALID_HEADER_TOKEN: i32 = 10
+pub let HPE_INVALID_CONTENT_LENGTH: i32 = 11
+pub let HPE_INVALID_CHUNK_SIZE: i32 = 12
+pub let HPE_INVALID_STATUS: i32 = 13
+pub let HPE_INVALID_EOF_STATE: i32 = 14
+pub let HPE_INVALID_TRANSFER_ENCODING: i32 = 15
+pub let HPE_CB_MESSAGE_BEGIN: i32 = 16
+pub let HPE_CB_HEADERS_COMPLETE: i32 = 17
+pub let HPE_CB_MESSAGE_COMPLETE: i32 = 18
+pub let HPE_CB_CHUNK_HEADER: i32 = 19
+pub let HPE_CB_CHUNK_COMPLETE: i32 = 20
+pub let HPE_PAUSED: i32 = 21
+pub let HPE_PAUSED_UPGRADE: i32 = 22
+pub let HPE_PAUSED_H2_UPGRADE: i32 = 23
+pub let HPE_USER: i32 = 24
+pub let HPE_CR_EXPECTED: i32 = 25
+pub let HPE_CB_URL_COMPLETE: i32 = 26
+pub let HPE_CB_STATUS_COMPLETE: i32 = 27
+pub let HPE_CB_HEADER_FIELD_COMPLETE: i32 = 28
+pub let HPE_CB_HEADER_VALUE_COMPLETE: i32 = 29
+pub let HPE_UNEXPECTED_SPACE: i32 = 30
+pub let HPE_CB_RESET: i32 = 31
+pub let HPE_CB_METHOD_COMPLETE: i32 = 32
+pub let HPE_CB_VERSION_COMPLETE: i32 = 33
+pub let HPE_CB_CHUNK_EXTENSION_NAME_COMPLETE: i32 = 34
+pub let HPE_CB_CHUNK_EXTENSION_VALUE_COMPLETE: i32 = 35
+pub let HPE_CB_PROTOCOL_COMPLETE: i32 = 38
+pub type llhttp_errno_t = i32
+
+pub type llhttp_flags = i32
+
+pub let F_CONNECTION_KEEP_ALIVE: i32 = 1
+pub let F_CONNECTION_CLOSE: i32 = 2
+pub let F_CONNECTION_UPGRADE: i32 = 4
+pub let F_CHUNKED: i32 = 8
+pub let F_UPGRADE: i32 = 16
+pub let F_CONTENT_LENGTH: i32 = 32
+pub let F_SKIPBODY: i32 = 64
+pub let F_TRAILING: i32 = 128
+pub let F_TRANSFER_ENCODING: i32 = 512
+pub type llhttp_flags_t = i32
+
+pub type llhttp_lenient_flags = i32
+
+pub let LENIENT_HEADERS: i32 = 1
+pub let LENIENT_CHUNKED_LENGTH: i32 = 2
+pub let LENIENT_KEEP_ALIVE: i32 = 4
+pub let LENIENT_TRANSFER_ENCODING: i32 = 8
+pub let LENIENT_VERSION: i32 = 16
+pub let LENIENT_DATA_AFTER_CLOSE: i32 = 32
+pub let LENIENT_OPTIONAL_LF_AFTER_CR: i32 = 64
+pub let LENIENT_OPTIONAL_CRLF_AFTER_CHUNK: i32 = 128
+pub let LENIENT_OPTIONAL_CR_BEFORE_LF: i32 = 256
+pub let LENIENT_SPACES_AFTER_CHUNK_SIZE: i32 = 512
+pub let LENIENT_HEADER_VALUE_RELAXED: i32 = 1024
+pub type llhttp_lenient_flags_t = i32
+
+pub type llhttp_type = i32
+
+pub let HTTP_BOTH: i32 = 0
+pub let HTTP_REQUEST: i32 = 1
+pub let HTTP_RESPONSE: i32 = 2
+pub type llhttp_type_t = i32
+
+pub type llhttp_finish = i32
+
+pub let HTTP_FINISH_SAFE: i32 = 0
+pub let HTTP_FINISH_SAFE_WITH_CB: i32 = 1
+pub let HTTP_FINISH_UNSAFE: i32 = 2
+pub type llhttp_finish_t = i32
+
+pub type llhttp_method = i32
+
+pub let HTTP_DELETE: i32 = 0
+pub let HTTP_GET: i32 = 1
+pub let HTTP_HEAD: i32 = 2
+pub let HTTP_POST: i32 = 3
+pub let HTTP_PUT: i32 = 4
+pub let HTTP_CONNECT: i32 = 5
+pub let HTTP_OPTIONS: i32 = 6
+pub let HTTP_TRACE: i32 = 7
+pub let HTTP_COPY: i32 = 8
+pub let HTTP_LOCK: i32 = 9
+pub let HTTP_MKCOL: i32 = 10
+pub let HTTP_MOVE: i32 = 11
+pub let HTTP_PROPFIND: i32 = 12
+pub let HTTP_PROPPATCH: i32 = 13
+pub let HTTP_SEARCH: i32 = 14
+pub let HTTP_UNLOCK: i32 = 15
+pub let HTTP_BIND: i32 = 16
+pub let HTTP_REBIND: i32 = 17
+pub let HTTP_UNBIND: i32 = 18
+pub let HTTP_ACL: i32 = 19
+pub let HTTP_REPORT: i32 = 20
+pub let HTTP_MKACTIVITY: i32 = 21
+pub let HTTP_CHECKOUT: i32 = 22
+pub let HTTP_MERGE: i32 = 23
+pub let HTTP_MSEARCH: i32 = 24
+pub let HTTP_NOTIFY: i32 = 25
+pub let HTTP_SUBSCRIBE: i32 = 26
+pub let HTTP_UNSUBSCRIBE: i32 = 27
+pub let HTTP_PATCH: i32 = 28
+pub let HTTP_PURGE: i32 = 29
+pub let HTTP_MKCALENDAR: i32 = 30
+pub let HTTP_LINK: i32 = 31
+pub let HTTP_UNLINK: i32 = 32
+pub let HTTP_SOURCE: i32 = 33
+pub let HTTP_PRI: i32 = 34
+pub let HTTP_DESCRIBE: i32 = 35
+pub let HTTP_ANNOUNCE: i32 = 36
+pub let HTTP_SETUP: i32 = 37
+pub let HTTP_PLAY: i32 = 38
+pub let HTTP_PAUSE: i32 = 39
+pub let HTTP_TEARDOWN: i32 = 40
+pub let HTTP_GET_PARAMETER: i32 = 41
+pub let HTTP_SET_PARAMETER: i32 = 42
+pub let HTTP_REDIRECT: i32 = 43
+pub let HTTP_RECORD: i32 = 44
+pub let HTTP_FLUSH: i32 = 45
+pub let HTTP_QUERY: i32 = 46
+pub type llhttp_method_t = i32
+
+pub type llhttp_status = i32
+
+pub let HTTP_STATUS_CONTINUE: i32 = 100
+pub let HTTP_STATUS_SWITCHING_PROTOCOLS: i32 = 101
+pub let HTTP_STATUS_PROCESSING: i32 = 102
+pub let HTTP_STATUS_EARLY_HINTS: i32 = 103
+pub let HTTP_STATUS_RESPONSE_IS_STALE: i32 = 110
+pub let HTTP_STATUS_REVALIDATION_FAILED: i32 = 111
+pub let HTTP_STATUS_DISCONNECTED_OPERATION: i32 = 112
+pub let HTTP_STATUS_HEURISTIC_EXPIRATION: i32 = 113
+pub let HTTP_STATUS_MISCELLANEOUS_WARNING: i32 = 199
+pub let HTTP_STATUS_OK: i32 = 200
+pub let HTTP_STATUS_CREATED: i32 = 201
+pub let HTTP_STATUS_ACCEPTED: i32 = 202
+pub let HTTP_STATUS_NON_AUTHORITATIVE_INFORMATION: i32 = 203
+pub let HTTP_STATUS_NO_CONTENT: i32 = 204
+pub let HTTP_STATUS_RESET_CONTENT: i32 = 205
+pub let HTTP_STATUS_PARTIAL_CONTENT: i32 = 206
+pub let HTTP_STATUS_MULTI_STATUS: i32 = 207
+pub let HTTP_STATUS_ALREADY_REPORTED: i32 = 208
+pub let HTTP_STATUS_TRANSFORMATION_APPLIED: i32 = 214
+pub let HTTP_STATUS_IM_USED: i32 = 226
+pub let HTTP_STATUS_MISCELLANEOUS_PERSISTENT_WARNING: i32 = 299
+pub let HTTP_STATUS_MULTIPLE_CHOICES: i32 = 300
+pub let HTTP_STATUS_MOVED_PERMANENTLY: i32 = 301
+pub let HTTP_STATUS_FOUND: i32 = 302
+pub let HTTP_STATUS_SEE_OTHER: i32 = 303
+pub let HTTP_STATUS_NOT_MODIFIED: i32 = 304
+pub let HTTP_STATUS_USE_PROXY: i32 = 305
+pub let HTTP_STATUS_SWITCH_PROXY: i32 = 306
+pub let HTTP_STATUS_TEMPORARY_REDIRECT: i32 = 307
+pub let HTTP_STATUS_PERMANENT_REDIRECT: i32 = 308
+pub let HTTP_STATUS_BAD_REQUEST: i32 = 400
+pub let HTTP_STATUS_UNAUTHORIZED: i32 = 401
+pub let HTTP_STATUS_PAYMENT_REQUIRED: i32 = 402
+pub let HTTP_STATUS_FORBIDDEN: i32 = 403
+pub let HTTP_STATUS_NOT_FOUND: i32 = 404
+pub let HTTP_STATUS_METHOD_NOT_ALLOWED: i32 = 405
+pub let HTTP_STATUS_NOT_ACCEPTABLE: i32 = 406
+pub let HTTP_STATUS_PROXY_AUTHENTICATION_REQUIRED: i32 = 407
+pub let HTTP_STATUS_REQUEST_TIMEOUT: i32 = 408
+pub let HTTP_STATUS_CONFLICT: i32 = 409
+pub let HTTP_STATUS_GONE: i32 = 410
+pub let HTTP_STATUS_LENGTH_REQUIRED: i32 = 411
+pub let HTTP_STATUS_PRECONDITION_FAILED: i32 = 412
+pub let HTTP_STATUS_PAYLOAD_TOO_LARGE: i32 = 413
+pub let HTTP_STATUS_URI_TOO_LONG: i32 = 414
+pub let HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE: i32 = 415
+pub let HTTP_STATUS_RANGE_NOT_SATISFIABLE: i32 = 416
+pub let HTTP_STATUS_EXPECTATION_FAILED: i32 = 417
+pub let HTTP_STATUS_IM_A_TEAPOT: i32 = 418
+pub let HTTP_STATUS_PAGE_EXPIRED: i32 = 419
+pub let HTTP_STATUS_ENHANCE_YOUR_CALM: i32 = 420
+pub let HTTP_STATUS_MISDIRECTED_REQUEST: i32 = 421
+pub let HTTP_STATUS_UNPROCESSABLE_ENTITY: i32 = 422
+pub let HTTP_STATUS_LOCKED: i32 = 423
+pub let HTTP_STATUS_FAILED_DEPENDENCY: i32 = 424
+pub let HTTP_STATUS_TOO_EARLY: i32 = 425
+pub let HTTP_STATUS_UPGRADE_REQUIRED: i32 = 426
+pub let HTTP_STATUS_PRECONDITION_REQUIRED: i32 = 428
+pub let HTTP_STATUS_TOO_MANY_REQUESTS: i32 = 429
+pub let HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE_UNOFFICIAL: i32 = 430
+pub let HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE: i32 = 431
+pub let HTTP_STATUS_LOGIN_TIMEOUT: i32 = 440
+pub let HTTP_STATUS_NO_RESPONSE: i32 = 444
+pub let HTTP_STATUS_RETRY_WITH: i32 = 449
+pub let HTTP_STATUS_BLOCKED_BY_PARENTAL_CONTROL: i32 = 450
+pub let HTTP_STATUS_UNAVAILABLE_FOR_LEGAL_REASONS: i32 = 451
+pub let HTTP_STATUS_CLIENT_CLOSED_LOAD_BALANCED_REQUEST: i32 = 460
+pub let HTTP_STATUS_INVALID_X_FORWARDED_FOR: i32 = 463
+pub let HTTP_STATUS_REQUEST_HEADER_TOO_LARGE: i32 = 494
+pub let HTTP_STATUS_SSL_CERTIFICATE_ERROR: i32 = 495
+pub let HTTP_STATUS_SSL_CERTIFICATE_REQUIRED: i32 = 496
+pub let HTTP_STATUS_HTTP_REQUEST_SENT_TO_HTTPS_PORT: i32 = 497
+pub let HTTP_STATUS_INVALID_TOKEN: i32 = 498
+pub let HTTP_STATUS_CLIENT_CLOSED_REQUEST: i32 = 499
+pub let HTTP_STATUS_INTERNAL_SERVER_ERROR: i32 = 500
+pub let HTTP_STATUS_NOT_IMPLEMENTED: i32 = 501
+pub let HTTP_STATUS_BAD_GATEWAY: i32 = 502
+pub let HTTP_STATUS_SERVICE_UNAVAILABLE: i32 = 503
+pub let HTTP_STATUS_GATEWAY_TIMEOUT: i32 = 504
+pub let HTTP_STATUS_HTTP_VERSION_NOT_SUPPORTED: i32 = 505
+pub let HTTP_STATUS_VARIANT_ALSO_NEGOTIATES: i32 = 506
+pub let HTTP_STATUS_INSUFFICIENT_STORAGE: i32 = 507
+pub let HTTP_STATUS_LOOP_DETECTED: i32 = 508
+pub let HTTP_STATUS_BANDWIDTH_LIMIT_EXCEEDED: i32 = 509
+pub let HTTP_STATUS_NOT_EXTENDED: i32 = 510
+pub let HTTP_STATUS_NETWORK_AUTHENTICATION_REQUIRED: i32 = 511
+pub let HTTP_STATUS_WEB_SERVER_UNKNOWN_ERROR: i32 = 520
+pub let HTTP_STATUS_WEB_SERVER_IS_DOWN: i32 = 521
+pub let HTTP_STATUS_CONNECTION_TIMEOUT: i32 = 522
+pub let HTTP_STATUS_ORIGIN_IS_UNREACHABLE: i32 = 523
+pub let HTTP_STATUS_TIMEOUT_OCCURED: i32 = 524
+pub let HTTP_STATUS_SSL_HANDSHAKE_FAILED: i32 = 525
+pub let HTTP_STATUS_INVALID_SSL_CERTIFICATE: i32 = 526
+pub let HTTP_STATUS_RAILGUN_ERROR: i32 = 527
+pub let HTTP_STATUS_SITE_IS_OVERLOADED: i32 = 529
+pub let HTTP_STATUS_SITE_IS_FROZEN: i32 = 530
+pub let HTTP_STATUS_IDENTITY_PROVIDER_AUTHENTICATION_ERROR: i32 = 561
+pub let HTTP_STATUS_NETWORK_READ_TIMEOUT: i32 = 598
+pub let HTTP_STATUS_NETWORK_CONNECT_TIMEOUT: i32 = 599
+pub type llhttp_status_t = i32
+
+pub type llhttp_t = llhttp__internal_s
+
+pub type llhttp_settings_t = llhttp_settings_s
+
+pub type llhttp_data_cb = unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32
+
+pub type llhttp_cb = unsafe extern "C" fn(*mut llhttp__internal_s) -> i32
+
+@[repr(C)]
+pub type llhttp_settings_s { pub on_message_begin: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_protocol: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_url: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_status: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_method: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_version: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_header_field: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_header_value: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_chunk_extension_name: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_chunk_extension_value: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_headers_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_body: Option[unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, u64) -> i32] = null, pub on_message_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_protocol_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_url_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_status_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_method_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_version_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_header_field_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_header_value_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_chunk_extension_name_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_chunk_extension_value_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_chunk_header: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_chunk_complete: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null, pub on_reset: Option[unsafe extern "C" fn(*mut llhttp__internal_s) -> i32] = null }
+impl Copy for llhttp_settings_s
+
+pub let LLHTTP_VERSION_MAJOR: i32 = 9
+pub let LLHTTP_VERSION_MINOR: i32 = 4
+pub let LLHTTP_VERSION_PATCH: i32 = 4
+@[repr(C)]
+pub type h_state { pub headers: i32 = 0, pub body_bytes: i32 = 0, pub complete: i32 = 0 }
+impl Copy for h_state
+
+pub type llhttp__internal__span_cb = unsafe extern "C" fn(*mut llhttp__internal_s, *const c_char, *const c_char) -> i32
+
+pub type llparse_match_status_e = i32
+
+pub let kMatchComplete: i32 = 0
+pub let kMatchPause: i32 = 1
+pub let kMatchMismatch: i32 = 2
+pub type llparse_match_status_t = i32
+
+@[repr(C)]
+pub type llparse_match_s { pub status: i32 = 0, pub current: *const u8 = null }
+impl Copy for llparse_match_s
+
+pub type llparse_match_t = llparse_match_s
+
+pub type llparse_state_e = i32
+
+pub let s_error: i32 = 0
+pub let s_n_llhttp__internal__n_closed: i32 = 1
+pub let s_n_llhttp__internal__n_invoke_llhttp__after_message_complete: i32 = 2
+pub let s_n_llhttp__internal__n_pause_1: i32 = 3
+pub let s_n_llhttp__internal__n_invoke_is_equal_upgrade: i32 = 4
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_message_complete_2: i32 = 5
+pub let s_n_llhttp__internal__n_chunk_data_almost_done_1: i32 = 6
+pub let s_n_llhttp__internal__n_chunk_data_almost_done: i32 = 7
+pub let s_n_llhttp__internal__n_consume_content_length: i32 = 8
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_body: i32 = 9
+pub let s_n_llhttp__internal__n_invoke_is_equal_content_length: i32 = 10
+pub let s_n_llhttp__internal__n_chunk_size_almost_done: i32 = 11
+pub let s_n_llhttp__internal__n_invoke_test_lenient_flags_9: i32 = 12
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete: i32 = 13
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete_1: i32 = 14
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete_2: i32 = 15
+pub let s_n_llhttp__internal__n_invoke_test_lenient_flags_10: i32 = 16
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete: i32 = 17
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete_1: i32 = 18
+pub let s_n_llhttp__internal__n_chunk_extension_quoted_value_done: i32 = 19
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete_2: i32 = 20
+pub let s_n_llhttp__internal__n_error_30: i32 = 21
+pub let s_n_llhttp__internal__n_chunk_extension_quoted_value_quoted_pair: i32 = 22
+pub let s_n_llhttp__internal__n_error_31: i32 = 23
+pub let s_n_llhttp__internal__n_chunk_extension_quoted_value: i32 = 24
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete_3: i32 = 25
+pub let s_n_llhttp__internal__n_error_33: i32 = 26
+pub let s_n_llhttp__internal__n_chunk_extension_value: i32 = 27
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_chunk_extension_value: i32 = 28
+pub let s_n_llhttp__internal__n_error_34: i32 = 29
+pub let s_n_llhttp__internal__n_chunk_extension_name: i32 = 30
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_chunk_extension_name: i32 = 31
+pub let s_n_llhttp__internal__n_chunk_extensions: i32 = 32
+pub let s_n_llhttp__internal__n_chunk_size_otherwise: i32 = 33
+pub let s_n_llhttp__internal__n_chunk_size: i32 = 34
+pub let s_n_llhttp__internal__n_chunk_size_digit: i32 = 35
+pub let s_n_llhttp__internal__n_invoke_update_content_length_1: i32 = 36
+pub let s_n_llhttp__internal__n_consume_content_length_1: i32 = 37
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_body_1: i32 = 38
+pub let s_n_llhttp__internal__n_eof: i32 = 39
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_body_2: i32 = 40
+pub let s_n_llhttp__internal__n_invoke_llhttp__after_headers_complete: i32 = 41
+pub let s_n_llhttp__internal__n_error_5: i32 = 42
+pub let s_n_llhttp__internal__n_headers_almost_done: i32 = 43
+pub let s_n_llhttp__internal__n_header_field_colon_discard_ws: i32 = 44
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_header_value_complete: i32 = 45
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_header_value: i32 = 46
+pub let s_n_llhttp__internal__n_header_value_discard_lws: i32 = 47
+pub let s_n_llhttp__internal__n_header_value_discard_ws_almost_done: i32 = 48
+pub let s_n_llhttp__internal__n_header_value_lws: i32 = 49
+pub let s_n_llhttp__internal__n_header_value_almost_done: i32 = 50
+pub let s_n_llhttp__internal__n_invoke_test_lenient_flags_17: i32 = 51
+pub let s_n_llhttp__internal__n_header_value_lenient: i32 = 52
+pub let s_n_llhttp__internal__n_header_value: i32 = 53
+pub let s_n_llhttp__internal__n_error_56: i32 = 54
+pub let s_n_llhttp__internal__n_header_value_relaxed: i32 = 55
+pub let s_n_llhttp__internal__n_error_55: i32 = 56
+pub let s_n_llhttp__internal__n_header_value_otherwise: i32 = 57
+pub let s_n_llhttp__internal__n_header_value_connection_token: i32 = 58
+pub let s_n_llhttp__internal__n_header_value_connection_ws: i32 = 59
+pub let s_n_llhttp__internal__n_header_value_connection_1: i32 = 60
+pub let s_n_llhttp__internal__n_header_value_connection_2: i32 = 61
+pub let s_n_llhttp__internal__n_header_value_connection_3: i32 = 62
+pub let s_n_llhttp__internal__n_header_value_connection: i32 = 63
+pub let s_n_llhttp__internal__n_error_58: i32 = 64
+pub let s_n_llhttp__internal__n_error_59: i32 = 65
+pub let s_n_llhttp__internal__n_header_value_content_length_ws: i32 = 66
+pub let s_n_llhttp__internal__n_header_value_content_length: i32 = 67
+pub let s_n_llhttp__internal__n_error_61: i32 = 68
+pub let s_n_llhttp__internal__n_error_60: i32 = 69
+pub let s_n_llhttp__internal__n_header_value_te_token_ows: i32 = 70
+pub let s_n_llhttp__internal__n_header_value_te_token: i32 = 71
+pub let s_n_llhttp__internal__n_header_value_te_chunked_last: i32 = 72
+pub let s_n_llhttp__internal__n_header_value_te_chunked: i32 = 73
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_header_value_1: i32 = 74
+pub let s_n_llhttp__internal__n_header_value_discard_ws: i32 = 75
+pub let s_n_llhttp__internal__n_invoke_load_header_state: i32 = 76
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_header_field_complete: i32 = 77
+pub let s_n_llhttp__internal__n_header_field_general_otherwise: i32 = 78
+pub let s_n_llhttp__internal__n_header_field_general: i32 = 79
+pub let s_n_llhttp__internal__n_header_field_colon: i32 = 80
+pub let s_n_llhttp__internal__n_header_field_3: i32 = 81
+pub let s_n_llhttp__internal__n_header_field_4: i32 = 82
+pub let s_n_llhttp__internal__n_header_field_2: i32 = 83
+pub let s_n_llhttp__internal__n_header_field_1: i32 = 84
+pub let s_n_llhttp__internal__n_header_field_5: i32 = 85
+pub let s_n_llhttp__internal__n_header_field_6: i32 = 86
+pub let s_n_llhttp__internal__n_header_field_7: i32 = 87
+pub let s_n_llhttp__internal__n_header_field: i32 = 88
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_header_field: i32 = 89
+pub let s_n_llhttp__internal__n_header_field_start: i32 = 90
+pub let s_n_llhttp__internal__n_headers_start: i32 = 91
+pub let s_n_llhttp__internal__n_url_to_http_09: i32 = 92
+pub let s_n_llhttp__internal__n_url_skip_to_http09: i32 = 93
+pub let s_n_llhttp__internal__n_url_skip_lf_to_http09_1: i32 = 94
+pub let s_n_llhttp__internal__n_url_skip_lf_to_http09: i32 = 95
+pub let s_n_llhttp__internal__n_req_pri_upgrade: i32 = 96
+pub let s_n_llhttp__internal__n_req_http_complete_crlf: i32 = 97
+pub let s_n_llhttp__internal__n_req_http_complete: i32 = 98
+pub let s_n_llhttp__internal__n_invoke_load_method_1: i32 = 99
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_version_complete: i32 = 100
+pub let s_n_llhttp__internal__n_error_69: i32 = 101
+pub let s_n_llhttp__internal__n_error_76: i32 = 102
+pub let s_n_llhttp__internal__n_req_http_minor: i32 = 103
+pub let s_n_llhttp__internal__n_error_77: i32 = 104
+pub let s_n_llhttp__internal__n_req_http_dot: i32 = 105
+pub let s_n_llhttp__internal__n_error_78: i32 = 106
+pub let s_n_llhttp__internal__n_req_http_major: i32 = 107
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_version: i32 = 108
+pub let s_n_llhttp__internal__n_req_after_protocol: i32 = 109
+pub let s_n_llhttp__internal__n_invoke_load_method: i32 = 110
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_protocol_complete: i32 = 111
+pub let s_n_llhttp__internal__n_error_84: i32 = 112
+pub let s_n_llhttp__internal__n_req_after_http_start_1: i32 = 113
+pub let s_n_llhttp__internal__n_invoke_load_method_2: i32 = 114
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_protocol_complete_1: i32 = 115
+pub let s_n_llhttp__internal__n_req_after_http_start_2: i32 = 116
+pub let s_n_llhttp__internal__n_invoke_load_method_3: i32 = 117
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_protocol_complete_2: i32 = 118
+pub let s_n_llhttp__internal__n_req_after_http_start_3: i32 = 119
+pub let s_n_llhttp__internal__n_req_after_http_start: i32 = 120
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_protocol: i32 = 121
+pub let s_n_llhttp__internal__n_req_http_start: i32 = 122
+pub let s_n_llhttp__internal__n_url_to_http: i32 = 123
+pub let s_n_llhttp__internal__n_url_skip_to_http: i32 = 124
+pub let s_n_llhttp__internal__n_url_fragment: i32 = 125
+pub let s_n_llhttp__internal__n_span_end_stub_query_3: i32 = 126
+pub let s_n_llhttp__internal__n_url_query: i32 = 127
+pub let s_n_llhttp__internal__n_url_query_or_fragment: i32 = 128
+pub let s_n_llhttp__internal__n_url_path: i32 = 129
+pub let s_n_llhttp__internal__n_span_start_stub_path_2: i32 = 130
+pub let s_n_llhttp__internal__n_span_start_stub_path: i32 = 131
+pub let s_n_llhttp__internal__n_span_start_stub_path_1: i32 = 132
+pub let s_n_llhttp__internal__n_url_server_with_at: i32 = 133
+pub let s_n_llhttp__internal__n_url_server: i32 = 134
+pub let s_n_llhttp__internal__n_url_schema_delim_1: i32 = 135
+pub let s_n_llhttp__internal__n_url_schema_delim: i32 = 136
+pub let s_n_llhttp__internal__n_span_end_stub_schema: i32 = 137
+pub let s_n_llhttp__internal__n_url_schema: i32 = 138
+pub let s_n_llhttp__internal__n_url_start: i32 = 139
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_url_1: i32 = 140
+pub let s_n_llhttp__internal__n_url_entry_normal: i32 = 141
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_url: i32 = 142
+pub let s_n_llhttp__internal__n_url_entry_connect: i32 = 143
+pub let s_n_llhttp__internal__n_req_spaces_before_url: i32 = 144
+pub let s_n_llhttp__internal__n_req_first_space_before_url: i32 = 145
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_method_complete_1: i32 = 146
+pub let s_n_llhttp__internal__n_after_start_req_2: i32 = 147
+pub let s_n_llhttp__internal__n_after_start_req_3: i32 = 148
+pub let s_n_llhttp__internal__n_after_start_req_1: i32 = 149
+pub let s_n_llhttp__internal__n_after_start_req_4: i32 = 150
+pub let s_n_llhttp__internal__n_after_start_req_6: i32 = 151
+pub let s_n_llhttp__internal__n_after_start_req_8: i32 = 152
+pub let s_n_llhttp__internal__n_after_start_req_9: i32 = 153
+pub let s_n_llhttp__internal__n_after_start_req_7: i32 = 154
+pub let s_n_llhttp__internal__n_after_start_req_5: i32 = 155
+pub let s_n_llhttp__internal__n_after_start_req_12: i32 = 156
+pub let s_n_llhttp__internal__n_after_start_req_13: i32 = 157
+pub let s_n_llhttp__internal__n_after_start_req_11: i32 = 158
+pub let s_n_llhttp__internal__n_after_start_req_10: i32 = 159
+pub let s_n_llhttp__internal__n_after_start_req_14: i32 = 160
+pub let s_n_llhttp__internal__n_after_start_req_17: i32 = 161
+pub let s_n_llhttp__internal__n_after_start_req_16: i32 = 162
+pub let s_n_llhttp__internal__n_after_start_req_15: i32 = 163
+pub let s_n_llhttp__internal__n_after_start_req_18: i32 = 164
+pub let s_n_llhttp__internal__n_after_start_req_20: i32 = 165
+pub let s_n_llhttp__internal__n_after_start_req_21: i32 = 166
+pub let s_n_llhttp__internal__n_after_start_req_19: i32 = 167
+pub let s_n_llhttp__internal__n_after_start_req_23: i32 = 168
+pub let s_n_llhttp__internal__n_after_start_req_24: i32 = 169
+pub let s_n_llhttp__internal__n_after_start_req_26: i32 = 170
+pub let s_n_llhttp__internal__n_after_start_req_28: i32 = 171
+pub let s_n_llhttp__internal__n_after_start_req_29: i32 = 172
+pub let s_n_llhttp__internal__n_after_start_req_27: i32 = 173
+pub let s_n_llhttp__internal__n_after_start_req_25: i32 = 174
+pub let s_n_llhttp__internal__n_after_start_req_30: i32 = 175
+pub let s_n_llhttp__internal__n_after_start_req_22: i32 = 176
+pub let s_n_llhttp__internal__n_after_start_req_31: i32 = 177
+pub let s_n_llhttp__internal__n_after_start_req_32: i32 = 178
+pub let s_n_llhttp__internal__n_after_start_req_35: i32 = 179
+pub let s_n_llhttp__internal__n_after_start_req_36: i32 = 180
+pub let s_n_llhttp__internal__n_after_start_req_34: i32 = 181
+pub let s_n_llhttp__internal__n_after_start_req_37: i32 = 182
+pub let s_n_llhttp__internal__n_after_start_req_38: i32 = 183
+pub let s_n_llhttp__internal__n_after_start_req_42: i32 = 184
+pub let s_n_llhttp__internal__n_after_start_req_43: i32 = 185
+pub let s_n_llhttp__internal__n_after_start_req_41: i32 = 186
+pub let s_n_llhttp__internal__n_after_start_req_40: i32 = 187
+pub let s_n_llhttp__internal__n_after_start_req_39: i32 = 188
+pub let s_n_llhttp__internal__n_after_start_req_45: i32 = 189
+pub let s_n_llhttp__internal__n_after_start_req_44: i32 = 190
+pub let s_n_llhttp__internal__n_after_start_req_33: i32 = 191
+pub let s_n_llhttp__internal__n_after_start_req_46: i32 = 192
+pub let s_n_llhttp__internal__n_after_start_req_49: i32 = 193
+pub let s_n_llhttp__internal__n_after_start_req_50: i32 = 194
+pub let s_n_llhttp__internal__n_after_start_req_51: i32 = 195
+pub let s_n_llhttp__internal__n_after_start_req_52: i32 = 196
+pub let s_n_llhttp__internal__n_after_start_req_48: i32 = 197
+pub let s_n_llhttp__internal__n_after_start_req_47: i32 = 198
+pub let s_n_llhttp__internal__n_after_start_req_55: i32 = 199
+pub let s_n_llhttp__internal__n_after_start_req_57: i32 = 200
+pub let s_n_llhttp__internal__n_after_start_req_58: i32 = 201
+pub let s_n_llhttp__internal__n_after_start_req_56: i32 = 202
+pub let s_n_llhttp__internal__n_after_start_req_54: i32 = 203
+pub let s_n_llhttp__internal__n_after_start_req_59: i32 = 204
+pub let s_n_llhttp__internal__n_after_start_req_60: i32 = 205
+pub let s_n_llhttp__internal__n_after_start_req_53: i32 = 206
+pub let s_n_llhttp__internal__n_after_start_req_62: i32 = 207
+pub let s_n_llhttp__internal__n_after_start_req_63: i32 = 208
+pub let s_n_llhttp__internal__n_after_start_req_61: i32 = 209
+pub let s_n_llhttp__internal__n_after_start_req_66: i32 = 210
+pub let s_n_llhttp__internal__n_after_start_req_68: i32 = 211
+pub let s_n_llhttp__internal__n_after_start_req_69: i32 = 212
+pub let s_n_llhttp__internal__n_after_start_req_67: i32 = 213
+pub let s_n_llhttp__internal__n_after_start_req_70: i32 = 214
+pub let s_n_llhttp__internal__n_after_start_req_65: i32 = 215
+pub let s_n_llhttp__internal__n_after_start_req_64: i32 = 216
+pub let s_n_llhttp__internal__n_after_start_req: i32 = 217
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_method_1: i32 = 218
+pub let s_n_llhttp__internal__n_res_line_almost_done: i32 = 219
+pub let s_n_llhttp__internal__n_invoke_test_lenient_flags_31: i32 = 220
+pub let s_n_llhttp__internal__n_res_status: i32 = 221
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_status: i32 = 222
+pub let s_n_llhttp__internal__n_res_status_code_otherwise: i32 = 223
+pub let s_n_llhttp__internal__n_res_status_code_digit_3: i32 = 224
+pub let s_n_llhttp__internal__n_res_status_code_digit_2: i32 = 225
+pub let s_n_llhttp__internal__n_res_status_code_digit_1: i32 = 226
+pub let s_n_llhttp__internal__n_res_after_version: i32 = 227
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_version_complete_1: i32 = 228
+pub let s_n_llhttp__internal__n_error_95: i32 = 229
+pub let s_n_llhttp__internal__n_error_109: i32 = 230
+pub let s_n_llhttp__internal__n_res_http_minor: i32 = 231
+pub let s_n_llhttp__internal__n_error_110: i32 = 232
+pub let s_n_llhttp__internal__n_res_http_dot: i32 = 233
+pub let s_n_llhttp__internal__n_error_111: i32 = 234
+pub let s_n_llhttp__internal__n_res_http_major: i32 = 235
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_version_1: i32 = 236
+pub let s_n_llhttp__internal__n_res_after_protocol: i32 = 237
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_protocol_complete_3: i32 = 238
+pub let s_n_llhttp__internal__n_error_117: i32 = 239
+pub let s_n_llhttp__internal__n_res_after_start_1: i32 = 240
+pub let s_n_llhttp__internal__n_res_after_start_2: i32 = 241
+pub let s_n_llhttp__internal__n_res_after_start_3: i32 = 242
+pub let s_n_llhttp__internal__n_res_after_start: i32 = 243
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_protocol_1: i32 = 244
+pub let s_n_llhttp__internal__n_invoke_llhttp__on_method_complete: i32 = 245
+pub let s_n_llhttp__internal__n_req_or_res_method_2: i32 = 246
+pub let s_n_llhttp__internal__n_invoke_update_type_1: i32 = 247
+pub let s_n_llhttp__internal__n_req_or_res_method_3: i32 = 248
+pub let s_n_llhttp__internal__n_req_or_res_method_1: i32 = 249
+pub let s_n_llhttp__internal__n_req_or_res_method: i32 = 250
+pub let s_n_llhttp__internal__n_span_start_llhttp__on_method: i32 = 251
+pub let s_n_llhttp__internal__n_start_req_or_res: i32 = 252
+pub let s_n_llhttp__internal__n_invoke_load_type: i32 = 253
+pub let s_n_llhttp__internal__n_invoke_update_finish: i32 = 254
+pub let s_n_llhttp__internal__n_start: i32 = 255
+pub type llparse_state_t = i32

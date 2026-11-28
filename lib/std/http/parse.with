@@ -1,0 +1,376 @@
+// std.http.parse — strict-by-default HTTP/1.x request and response parser.
+//
+// Backed by the migrated `std.engines.llhttp` state machine: zero I/O,
+// strict smuggling defense by default (TE+CL conflicts, invalid CRLF, and
+// malformed chunk framing are rejected unless explicitly opted in through
+// narrow `HttpParseOptions` flags).
+
+use rt.rt_core
+use std.collections
+use std.option
+use std.result
+use std.string
+use std.engines.llhttp.defs
+use std.engines.llhttp.api
+use std.engines.llhttp.llhttp
+
+/// A single HTTP header field.
+@[derive(Eq, Debug)]
+pub type HttpHeader {
+    pub name: str,
+    pub value: str,
+}
+
+/// Zero-copy byte range `[start, end)` within the caller's input buffer.
+@[derive(Eq, Debug)]
+pub type HttpSpan {
+    pub start: i64,
+    pub end: i64,
+}
+
+impl HttpSpan:
+    pub fn len() -> i64:
+        if self.end > self.start: self.end - self.start else: 0
+
+    pub fn is_empty() -> bool:
+        self.end <= self.start
+
+    /// Borrow the corresponding slice of the input buffer that produced this span.
+    pub fn slice_of(input: &str) -> str:
+        if self.start < 0 or self.end < self.start or self.end > input.len():
+            return ""
+        input.slice(self.start, self.end)
+
+/// Parse failure reported by the HTTP/1.x parser.
+@[derive(Eq, Debug)]
+pub type HttpParseError {
+    pub code: i32,
+    pub name: str,
+    pub reason: str,
+    pub offset: i64,
+}
+
+/// Strict-by-default parser configuration.
+///
+/// Every leniency flag defaults to `false` (strict RFC 9112 parsing). Enabling
+/// any flag weakens request-smuggling defenses and should only be done for
+/// a specific known non-compliant peer.
+pub type HttpParseOptions {
+    /// Dangerous: ignore invalid characters in header fields/values.
+    pub lenient_headers: bool = false,
+    /// Dangerous: allow both `Transfer-Encoding: chunked` and `Content-Length`.
+    pub lenient_chunked_length: bool = false,
+    /// Dangerous: tolerate extra keep-alive variations.
+    pub lenient_keep_alive: bool = false,
+    /// Dangerous: tolerate non-standard `Transfer-Encoding` headers.
+    pub lenient_transfer_encoding: bool = false,
+    /// Dangerous: accept non-standard HTTP version numbers.
+    pub lenient_version: bool = false,
+    /// Dangerous: tolerate trailing bytes after `Connection: close`.
+    pub lenient_data_after_close: bool = false,
+    /// Dangerous: tolerate CR without a following LF.
+    pub lenient_optional_lf_after_cr: bool = false,
+    /// Dangerous: tolerate bare LF line endings without CR.
+    pub lenient_optional_cr_before_lf: bool = false,
+    /// Dangerous: tolerate missing CRLF after a chunk body.
+    pub lenient_optional_crlf_after_chunk: bool = false,
+    /// Dangerous: tolerate spaces after chunk size hex digits.
+    pub lenient_spaces_after_chunk_size: bool = false,
+    /// Dangerous: relax header value character validation.
+    pub lenient_header_value_relaxed: bool = false,
+}
+
+pub fn HttpParseOptions.strict() -> HttpParseOptions:
+    HttpParseOptions {}
+
+/// A parsed HTTP/1.x request.
+pub type HttpParsedRequest {
+    pub method: str,
+    pub url: str,
+    pub url_span: HttpSpan,
+    pub major: u8,
+    pub minor: u8,
+    pub headers: List[HttpHeader],
+    pub body: List[u8],
+    pub keep_alive: bool,
+    pub upgrade: bool,
+    pub complete: bool,
+}
+
+/// A parsed HTTP/1.x response.
+pub type HttpParsedResponse {
+    pub status: i32,
+    pub reason: str,
+    pub major: u8,
+    pub minor: u8,
+    pub headers: List[HttpHeader],
+    pub body: List[u8],
+    pub keep_alive: bool,
+    pub upgrade: bool,
+    pub complete: bool,
+}
+
+fn h1_ascii_lower(ch: u8) -> u8:
+    if ch >= 'A' and ch <= 'Z': ch + 32 else: ch
+
+fn h1_eq_ignore_ascii_case(a: &str, b: &str) -> bool:
+    let n = a.len()
+    if n != b.len():
+        return false
+    for i in 0..n:
+        if h1_ascii_lower(a[i]) != h1_ascii_lower(b[i]):
+            return false
+    true
+
+fn h1_find_header(headers: &List[HttpHeader], name: &str) -> Option[str]:
+    for h in headers:
+        if h1_eq_ignore_ascii_case(h.name, name):
+            return Some(h.value.to_owned())
+    None
+
+fn h1_bytes_to_str(bytes: &List[u8]) -> str:
+    let sb = StringBuilder.new()
+    for b in bytes:
+        sb.push_byte(b)
+    sb.to_str()
+
+impl HttpParsedRequest:
+    /// Look up the first header matching `name` (ASCII case-insensitive).
+    pub fn header(name: &str) -> Option[str]:
+        h1_find_header(self.headers, name)
+
+    /// Decode the parsed body bytes into a string.
+    pub fn body_str() -> str:
+        h1_bytes_to_str(self.body)
+
+impl HttpParsedResponse:
+    /// Look up the first header matching `name` (ASCII case-insensitive).
+    pub fn header(name: &str) -> Option[str]:
+        h1_find_header(self.headers, name)
+
+    /// Decode the parsed body bytes into a string.
+    pub fn body_str() -> str:
+        h1_bytes_to_str(self.body)
+
+type H1ParseState {
+    base_ptr: usize,
+    url: StringBuilder,
+    url_start: i64,
+    url_end: i64,
+    status_reason: StringBuilder,
+    cur_header_name: StringBuilder,
+    cur_header_value: StringBuilder,
+    headers: List[HttpHeader],
+    body: List[u8],
+    keep_alive: bool,
+    upgrade: bool,
+    complete: bool,
+}
+
+unsafe fn h1_append_sb(sb: *mut StringBuilder, at: *const c_char, len: u64):
+    let bytes = at as *const u8
+    var i: u64 = 0
+    while i < len:
+        (*sb).push_byte(*(bytes + i as usize))
+        i = i + 1
+
+unsafe fn h1_on_url(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
+    let st = (*p).data as *mut H1ParseState
+    let start = ((at as usize) - (*st).base_ptr) as i64
+    let end = start + (len as i64)
+    if (*st).url_start < 0:
+        (*st).url_start = start
+    (*st).url_end = end
+    h1_append_sb(&raw mut (*st).url, at, len)
+    0
+
+unsafe fn h1_on_status(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
+    let st = (*p).data as *mut H1ParseState
+    h1_append_sb(&raw mut (*st).status_reason, at, len)
+    0
+
+unsafe fn h1_on_header_field(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
+    let st = (*p).data as *mut H1ParseState
+    h1_append_sb(&raw mut (*st).cur_header_name, at, len)
+    0
+
+unsafe fn h1_on_header_value(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
+    let st = (*p).data as *mut H1ParseState
+    h1_append_sb(&raw mut (*st).cur_header_value, at, len)
+    0
+
+unsafe fn h1_on_header_value_complete(p: *mut llhttp__internal_s) -> i32:
+    let st = (*p).data as *mut H1ParseState
+    let name = (*st).cur_header_name.to_str()
+    let value = (*st).cur_header_value.to_str()
+    (*st).headers.push(HttpHeader { name, value })
+    (*st).cur_header_name = StringBuilder.new()
+    (*st).cur_header_value = StringBuilder.new()
+    0
+
+unsafe fn h1_on_body(p: *mut llhttp__internal_s, at: *const c_char, len: u64) -> i32:
+    let st = (*p).data as *mut H1ParseState
+    let bytes = at as *const u8
+    var i: u64 = 0
+    while i < len:
+        (*st).body.push(*(bytes + i as usize))
+        i = i + 1
+    0
+
+unsafe fn h1_on_message_complete(p: *mut llhttp__internal_s) -> i32:
+    let st = (*p).data as *mut H1ParseState
+    (*st).keep_alive = (*p).llhttp_should_keep_alive() != 0
+    (*st).upgrade = (*p).llhttp_get_upgrade() != 0
+    (*st).complete = true
+    0
+
+unsafe fn h1_apply_options(parser: *mut llhttp__internal_s, options: &HttpParseOptions):
+    if options.lenient_headers: (*parser).llhttp_set_lenient_headers(1)
+    if options.lenient_chunked_length: (*parser).llhttp_set_lenient_chunked_length(1)
+    if options.lenient_keep_alive: (*parser).llhttp_set_lenient_keep_alive(1)
+    if options.lenient_transfer_encoding: (*parser).llhttp_set_lenient_transfer_encoding(1)
+    if options.lenient_version: (*parser).llhttp_set_lenient_version(1)
+    if options.lenient_data_after_close: (*parser).llhttp_set_lenient_data_after_close(1)
+    if options.lenient_optional_lf_after_cr: (*parser).llhttp_set_lenient_optional_lf_after_cr(1)
+    if options.lenient_optional_cr_before_lf: (*parser).llhttp_set_lenient_optional_cr_before_lf(1)
+    if options.lenient_optional_crlf_after_chunk: (*parser).llhttp_set_lenient_optional_crlf_after_chunk(1)
+    if options.lenient_spaces_after_chunk_size: (*parser).llhttp_set_lenient_spaces_after_chunk_size(1)
+    if options.lenient_header_value_relaxed: (*parser).llhttp_set_lenient_header_value_relaxed(1)
+
+fn h1_make_error(parser: &llhttp__internal_s, err: i32, base_ptr: usize, input_len: i64) -> HttpParseError:
+    let err_name = with_str_from_cstr(llhttp_errno_name(err))
+    let raw_reason = unsafe { llhttp_get_error_reason(parser as *const llhttp__internal_s) }
+    let reason = if raw_reason as usize != 0: with_str_from_cstr(raw_reason) else: err_name.to_owned()
+    let raw_pos = unsafe { llhttp_get_error_pos(parser as *const llhttp__internal_s) }
+    var offset: i64 = 0
+    if raw_pos as usize >= base_ptr:
+        let delta = ((raw_pos as usize) - base_ptr) as i64
+        offset = if delta <= input_len: delta else: input_len
+    HttpParseError { code: err, name: err_name, reason, offset }
+
+fn h1_init_settings() -> llhttp_settings_s:
+    var settings = llhttp_settings_s.zeroed()
+    settings.on_url = Some(h1_on_url)
+    settings.on_status = Some(h1_on_status)
+    settings.on_header_field = Some(h1_on_header_field)
+    settings.on_header_value = Some(h1_on_header_value)
+    settings.on_header_value_complete = Some(h1_on_header_value_complete)
+    settings.on_body = Some(h1_on_body)
+    settings.on_message_complete = Some(h1_on_message_complete)
+    settings
+
+unsafe fn h1_parse_request_raw(ptr: *const u8, len: i64, options: &HttpParseOptions) -> Result[HttpParsedRequest, HttpParseError]:
+    if len <= 0:
+        return Err(HttpParseError { code: HPE_INVALID_EOF_STATE, name: "HPE_INVALID_EOF_STATE", reason: "empty HTTP request", offset: 0 })
+    var settings = h1_init_settings()
+    var parser = llhttp__internal_s.zeroed()
+    unsafe:
+        llhttp_init(&raw mut parser, HTTP_REQUEST, &raw const settings)
+        h1_apply_options(&raw mut parser, options)
+    var st = H1ParseState {
+        base_ptr: ptr as usize,
+        url: StringBuilder.new(),
+        url_start: -1,
+        url_end: -1,
+        status_reason: StringBuilder.new(),
+        cur_header_name: StringBuilder.new(),
+        cur_header_value: StringBuilder.new(),
+        headers: [],
+        body: [],
+        keep_alive: false,
+        upgrade: false,
+        complete: false,
+    }
+    parser.data = &raw mut st as *mut c_void
+    let exec_rc = unsafe { llhttp_execute(&raw mut parser, ptr as *const c_char, len as u64) }
+    if exec_rc != HPE_OK:
+        return Err(h1_make_error(&parser, exec_rc, ptr as usize, len))
+    let finish_rc = parser.llhttp_finish()
+    if finish_rc != HPE_OK:
+        return Err(h1_make_error(&parser, finish_rc, ptr as usize, len))
+    if not st.complete:
+        return Err(HttpParseError { code: HPE_INVALID_EOF_STATE, name: "HPE_INVALID_EOF_STATE", reason: "incomplete HTTP request", offset: len })
+    let method = with_str_from_cstr(llhttp_method_name(parser.llhttp_get_method() as i32))
+    let url = st.url.to_str()
+    let url_span = if st.url_start >= 0: HttpSpan { start: st.url_start, end: st.url_end } else: HttpSpan { start: 0, end: 0 }
+    Ok(HttpParsedRequest {
+        method,
+        url,
+        url_span,
+        major: parser.llhttp_get_http_major(),
+        minor: parser.llhttp_get_http_minor(),
+        headers: st.headers,
+        body: st.body,
+        keep_alive: st.keep_alive,
+        upgrade: st.upgrade,
+        complete: st.complete,
+    })
+
+unsafe fn h1_parse_response_raw(ptr: *const u8, len: i64, options: &HttpParseOptions) -> Result[HttpParsedResponse, HttpParseError]:
+    if len <= 0:
+        return Err(HttpParseError { code: HPE_INVALID_EOF_STATE, name: "HPE_INVALID_EOF_STATE", reason: "empty HTTP response", offset: 0 })
+    var settings = h1_init_settings()
+    var parser = llhttp__internal_s.zeroed()
+    unsafe:
+        llhttp_init(&raw mut parser, HTTP_RESPONSE, &raw const settings)
+        h1_apply_options(&raw mut parser, options)
+    var st = H1ParseState {
+        base_ptr: ptr as usize,
+        url: StringBuilder.new(),
+        url_start: -1,
+        url_end: -1,
+        status_reason: StringBuilder.new(),
+        cur_header_name: StringBuilder.new(),
+        cur_header_value: StringBuilder.new(),
+        headers: [],
+        body: [],
+        keep_alive: false,
+        upgrade: false,
+        complete: false,
+    }
+    parser.data = &raw mut st as *mut c_void
+    let exec_rc = unsafe { llhttp_execute(&raw mut parser, ptr as *const c_char, len as u64) }
+    if exec_rc != HPE_OK:
+        return Err(h1_make_error(&parser, exec_rc, ptr as usize, len))
+    let finish_rc = parser.llhttp_finish()
+    if finish_rc != HPE_OK:
+        return Err(h1_make_error(&parser, finish_rc, ptr as usize, len))
+    if not st.complete:
+        return Err(HttpParseError { code: HPE_INVALID_EOF_STATE, name: "HPE_INVALID_EOF_STATE", reason: "incomplete HTTP response", offset: len })
+    Ok(HttpParsedResponse {
+        status: parser.llhttp_get_status_code(),
+        reason: st.status_reason.to_str(),
+        major: parser.llhttp_get_http_major(),
+        minor: parser.llhttp_get_http_minor(),
+        headers: st.headers,
+        body: st.body,
+        keep_alive: st.keep_alive,
+        upgrade: st.upgrade,
+        complete: st.complete,
+    })
+
+/// Parse a complete HTTP/1.x request strictly (RFC 9112 defaults).
+pub fn parse_request(raw: &str) -> Result[HttpParsedRequest, HttpParseError]:
+    let opts = HttpParseOptions.strict()
+    unsafe { h1_parse_request_raw(raw.as_bytes().as_ptr(), raw.len(), &opts) }
+
+/// Parse a complete HTTP/1.x request with explicit parser options.
+pub fn parse_request_with(raw: &str, options: &HttpParseOptions) -> Result[HttpParsedRequest, HttpParseError]:
+    unsafe { h1_parse_request_raw(raw.as_bytes().as_ptr(), raw.len(), options) }
+
+/// Parse a complete HTTP/1.x request from raw bytes with explicit parser options.
+pub fn parse_request_bytes(raw: &List[u8], options: &HttpParseOptions) -> Result[HttpParsedRequest, HttpParseError]:
+    unsafe { h1_parse_request_raw(raw.as_ptr(), raw.len(), options) }
+
+/// Parse a complete HTTP/1.x response strictly (RFC 9112 defaults).
+pub fn parse_response(raw: &str) -> Result[HttpParsedResponse, HttpParseError]:
+    let opts = HttpParseOptions.strict()
+    unsafe { h1_parse_response_raw(raw.as_bytes().as_ptr(), raw.len(), &opts) }
+
+/// Parse a complete HTTP/1.x response with explicit parser options.
+pub fn parse_response_with(raw: &str, options: &HttpParseOptions) -> Result[HttpParsedResponse, HttpParseError]:
+    unsafe { h1_parse_response_raw(raw.as_bytes().as_ptr(), raw.len(), options) }
+
+/// Parse a complete HTTP/1.x response from raw bytes with explicit parser options.
+pub fn parse_response_bytes(raw: &List[u8], options: &HttpParseOptions) -> Result[HttpParsedResponse, HttpParseError]:
+    unsafe { h1_parse_response_raw(raw.as_ptr(), raw.len(), options) }

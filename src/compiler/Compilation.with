@@ -1635,11 +1635,13 @@ impl Compilation:
                 // libcalls: bzero, memcpy) has none.
                 text = text ++ "import\t" ++ symbol ++ "\tforeign\t" ++ (if contract.len() > 0: contract else: "-") ++ "\n"
                 continue
-            // A tree bundle reads the runtime's interface on demand, so a
-            // call the compiler emits on its own (a fiber's cancelled
-            // return) has no declaration in the unit: it was emitted against
-            // this compiler's runtime, whose contract is the one recorded.
-            if contract.len() == 0 and bundle_corpus_is_tree(self.bundle_corpus):
+            // Compiler-synthesized fiber-cancellation checks (emitted by MIR
+            // lowering around indirect calls) and tree bundles call the
+            // runtime directly without a user declaration in the bundle's unit:
+            // record this compiler's runtime contract so consumer links still
+            // verify the exact ABI against `rt.manifest`.
+            let compiler_emitted_rt = symbol == "with_fiber_wait_cancelled" or symbol == "with_fiber_set_cancelled_return" or symbol == "with_fiber_was_cancelled_return" or symbol == "with_fiber_is_cancelled"
+            if contract.len() == 0 and (bundle_corpus_is_tree(self.bundle_corpus) or compiler_emitted_rt):
                 text = text ++ "import\t" ++ symbol ++ "\trt\t" ++ provided ++ "\n"
                 continue
             if contract.len() == 0:

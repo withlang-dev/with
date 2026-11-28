@@ -464,14 +464,28 @@ fn corpus_trim(text: &str) -> str:
         end = end - 1
     text.slice(start as i64, end as i64)
 
+fn corpus_is_ident_byte(ch: u8) -> bool:
+    (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_'
+
 fn corpus_ident_prefix(text: &str) -> str:
     var end = 0
     while end < text.len():
-        let ch = text[end]
-        let ident = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_'
-        if not ident: break
+        if not corpus_is_ident_byte(text[end]): break
         end = end + 1
     text.slice(0, end as i64)
+
+fn corpus_contains_symbol(text: &str, sym: &str) -> bool:
+    if sym.len() == 0: return false
+    var pos: isize = 0
+    let limit = text.len()
+    while pos + sym.len() <= limit:
+        let rel = text.slice(pos, limit).find(sym)
+        if rel < 0: return false
+        let at = pos + rel
+        if at == 0 or not corpus_is_ident_byte(text[(at - 1)]):
+            return true
+        pos = at + 1
+    false
 
 /// The generated tree references no foreign symbol: every extern it declares
 /// is a preamble name or one of its own definitions, no variable is
@@ -511,7 +525,7 @@ pub fn corpus_reject_foreign_symbols(ctx: &ActionCtx, corpus: &Corpus, generated
                     eprint("error: " ++ corpus.name ++ f" generated source declares the foreign symbol '" ++ name ++ f"' at {path}:{nr}; std.libc models the C surface, extend it instead")
                     errors = errors + 1
         for retired in corpus_retired_host_symbols():
-            if text.contains(retired):
+            if corpus_contains_symbol(text, retired):
                 eprint("error: " ++ corpus.name ++ " generated source references the host-only symbol '" ++ retired ++ "' in " ++ path ++ "; the migrator must emit the std.libc model")
                 errors = errors + 1
     errors

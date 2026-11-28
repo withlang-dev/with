@@ -1,0 +1,101 @@
+//! expect-stdout: ok
+
+// #674: std.http.parse — strict HTTP/1.x request & response parsing over the
+// migrated llhttp engine: methods, zero-copy URL spans, headers, Content-Length
+// and chunked decoding, keep-alive signaling, smuggling rejection, and explicit
+// narrow leniency opt-in.
+use std.http.parse
+
+fn main:
+    // 1. Simple HTTP/1.1 GET with keep-alive + zero-copy URL span.
+    let get_raw = "GET /items/42?sort=asc HTTP/1.1\r\nHost: example.com\r\nX-Empty:\r\nAccept: text/plain\r\n\r\n"
+    let get_req = parse_request(get_raw).unwrap()
+    assert(get_req.method == "GET")
+    assert(get_req.url == "/items/42?sort=asc")
+    assert(get_req.url_span.slice_of(get_raw) == "/items/42?sort=asc")
+    assert(get_req.major == 1 and get_req.minor == 1)
+    assert(get_req.headers.len() == 3)
+    assert(get_req.header("host").unwrap() == "example.com")
+    assert(get_req.header("x-empty").unwrap() == "")
+    assert(get_req.header("ACCEPT").unwrap() == "text/plain")
+    assert(get_req.header("X-Missing").is_none())
+    assert(get_req.body.len() == 0)
+    assert(get_req.keep_alive)
+    assert(not get_req.upgrade)
+    assert(get_req.complete)
+
+    // 2. POST with Content-Length + Connection: close.
+    let post_raw = "POST /submit HTTP/1.1\r\nHost: api.example.com\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
+    let post_req = parse_request(post_raw).unwrap()
+    assert(post_req.method == "POST")
+    assert(post_req.url == "/submit")
+    assert(post_req.body_str() == "hello world")
+    assert(not post_req.keep_alive)
+
+    // 3. HTTP/1.0 default keep-alive is false unless Connection: keep-alive.
+    let h10_close = parse_request("GET / HTTP/1.0\r\nHost: x\r\n\r\n").unwrap()
+    assert(h10_close.major == 1 and h10_close.minor == 0)
+    assert(not h10_close.keep_alive)
+    let h10_ka = parse_request("GET / HTTP/1.0\r\nHost: x\r\nConnection: keep-alive\r\n\r\n").unwrap()
+    assert(h10_ka.keep_alive)
+
+    // 4. Chunked request body decoding (multiple chunks + hex size + chunk extension).
+    let chunked_req_raw = "PUT /upload HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+    let chunked_req = parse_request(chunked_req_raw).unwrap()
+    assert(chunked_req.method == "PUT")
+    assert(chunked_req.body_str() == "hello world")
+    assert(chunked_req.complete)
+
+    // 5. HTTP/1.1 response with Content-Length and chunked transfer encoding.
+    let resp_cl = parse_response("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"ok\":1}\n").unwrap()
+    assert(resp_cl.status == 201)
+    assert(resp_cl.reason == "Created")
+    assert(resp_cl.major == 1 and resp_cl.minor == 1)
+    assert(resp_cl.header("content-type").unwrap() == "application/json")
+    assert(resp_cl.body_str() == "{\"ok\":1}\n")
+    assert(resp_cl.keep_alive)
+
+    let resp_ch = parse_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n").unwrap()
+    assert(resp_ch.status == 200)
+    assert(resp_ch.body_str() == "abcdefg")
+
+    // 6. Strict security rejections (default):
+    // 6a. Request smuggling: Transfer-Encoding + Content-Length together MUST fail.
+    let smuggle = "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n0\r\n\r\n"
+    match parse_request(smuggle):
+        Err(smuggle_err) =>
+            assert(smuggle_err.code != 0)
+            assert(smuggle_err.name.len() > 0)
+        Ok(_) => assert(false)
+
+    // 6b. Bare LF without CR in headers MUST fail strictly, and succeed ONLY when narrowly opted in.
+    let bare_lf = "GET /lf HTTP/1.1\r\nHost: x\n\n"
+    assert(parse_request(bare_lf).is_err())
+    let allow_lf = HttpParseOptions { lenient_optional_cr_before_lf: true }
+    let lf_ok = parse_request_with(bare_lf, &allow_lf).unwrap()
+    assert(lf_ok.url == "/lf")
+    assert(lf_ok.header("Host").unwrap() == "x")
+
+    // 6c. Empty, truncated, invalid method, invalid version, invalid chunk size MUST fail.
+    assert(parse_request("").is_err())
+    assert(parse_response("").is_err())
+    assert(parse_request("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nshort").is_err())
+    assert(parse_request("BADMETHOD / HTTP/1.1\r\nHost: x\r\n\r\n").is_err())
+    assert(parse_request("GET / HTTP/9.9\r\nHost: x\r\n\r\n").is_err())
+    assert(parse_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\n").is_err())
+
+    // 7. Binary request bytes round-trip (including NUL byte in body).
+    let bin_hdr = "POST /bin HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n"
+    let raw_bytes: List[u8] = []
+    for i in 0..bin_hdr.len():
+        raw_bytes.push(bin_hdr[i])
+    raw_bytes.push(0 as u8)
+    raw_bytes.push(1 as u8)
+    raw_bytes.push(255 as u8)
+    raw_bytes.push(42 as u8)
+    let strict_opts = HttpParseOptions.strict()
+    let bin_req = parse_request_bytes(&raw_bytes, &strict_opts).unwrap()
+    assert(bin_req.body.len() == 4)
+    assert(bin_req.body[0] == 0 as u8 and bin_req.body[1] == 1 as u8 and bin_req.body[2] == 255 as u8 and bin_req.body[3] == 42 as u8)
+
+    print("ok")
