@@ -1,0 +1,76 @@
+//! expect-stdout: ok
+
+// D259 (#955): `with migrate` lowers `__builtin_alloca` / `alloca` to a
+// function-scoped arena (`with_arena_new` + `defer: with_arena_free`) and
+// lowers C11 `<stdatomic.h>` / `__c11_atomic_*` operations onto
+// `std.sync.Atomic[T]` and `std.sync.fence`.
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let c_source = """#include <stdatomic.h>
+
+struct Box { int val; };
+
+int alloca_loop_sum(int n) {
+    struct Box *ptrs[8];
+    int i = 0;
+    while (i < n && i < 8) {
+        struct Box *b = (struct Box *)__builtin_alloca(sizeof(struct Box));
+        b->val = (i + 1) * 10;
+        ptrs[i] = b;
+        i = i + 1;
+    }
+    int sum = 0;
+    int j = 0;
+    while (j < n && j < 8) {
+        sum = sum + ptrs[j]->val;
+        j = j + 1;
+    }
+    return sum;
+}
+
+int alloca_with_goto(int k) {
+    int *p = (int *)__builtin_alloca(sizeof(int) * 2);
+    p[0] = k;
+    p[1] = k + 5;
+    if (k < 0) goto neg;
+    return p[0] + p[1];
+neg:
+    return p[0] - p[1];
+}
+
+static _Atomic int g_counter;
+
+int c11_atomic_roundtrip(void) {
+    atomic_init(&g_counter, 10);
+    int v0 = atomic_load(&g_counter);
+    int prev = atomic_fetch_add(&g_counter, 5);
+    int ex = atomic_exchange(&g_counter, 42);
+    int expected = 42;
+    int ok1 = atomic_compare_exchange_strong(&g_counter, &expected, 99);
+    int ok2 = atomic_compare_exchange_strong(&g_counter, &expected, 123);
+    atomic_thread_fence(memory_order_seq_cst);
+    int v_end = atomic_load_explicit(&g_counter, memory_order_acquire);
+    return v0 + prev + ex + ok1 + ok2 + expected + v_end;
+}
+"""
+    let case_dir = p7_prepare_case("migrate_955_alloca_c11", "migrate_955_test")
+    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
+    p7_write(case_dir, "input.c", c_source)
+    let migrated = p7_run(case_dir, "migrate_955", "migrate\0input.c\0--no-c-export\0-o\0lib/m955.with\0")
+    p7_assert_success(migrated, "migrate __builtin_alloca and C11 <stdatomic.h>")
+    p7_write(case_dir, "src/main.with", """use m955
+fn main:
+    assert(alloca_loop_sum(5) == 150)
+    assert(alloca_with_goto(7) == 19)
+    assert(alloca_with_goto(-3) == -5)
+    // v0=10, prev=10, ex=15, ok1=1, ok2=0, expected=99, v_end=99 => 234
+    assert(c11_atomic_roundtrip() == 234)
+    print("m955 ok")
+""")
+    let ran = p7_run(case_dir, "run_955", "run\0--debug-alloc\0src/main.with\0")
+    p7_assert_success(ran, "run migrated __builtin_alloca + C11 atomics with --debug-alloc")
+    assert(ran.stdout.contains("m955 ok"))
+    assert(ran.stderr.contains("leak count=0"))
+    print("ok")

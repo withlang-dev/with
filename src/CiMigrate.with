@@ -1558,6 +1558,8 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     output = ci_migrate_insert_option_use(output)
     output = ci_migrate_insert_collections_use(output)
     output = ci_migrate_insert_atomic_support(output)
+    if ci_find_str(output, "with_arena_new") >= 0:
+        output = ci_migrate_insert_rt_use(output)
 
     ci_migrate_shared_note_output_uses(output)
     output = ci_migrate_publicize_types(ci_migrate_normalize_output(output))
