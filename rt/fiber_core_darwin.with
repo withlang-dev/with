@@ -139,6 +139,15 @@ var fiber_alt_stack_buf: [131072]u8 = [0 as u8; 131072]
 // (the stack-overflow handler checks its guard page too).
 var worker_coro_starting: [8]i64 = [0 as i64; 8]
 var worker_current_coros: [8]i64 = [0 as i64; 8]
+// §14.19 (#583): per-worker OS-thread-sized stack for @[ffi_stack] calls.
+let FFI_STACK_SIZE: i64 = 2097152
+var worker_ffi_stacks: [8]i64 = [0 as i64; 8]
+var worker_ffi_depth: [8]i32 = [0 as i32; 8]
+var worker_ffi_starting: [8]i32 = [0 as i32; 8]
+var worker_ffi_entry: [8]i64 = [0 as i64; 8]
+var worker_ffi_arg: [8]i64 = [0 as i64; 8]
+var worker_ffi_caller_ctxs: [1344]u8 = [0 as u8; 1344]
+var worker_ffi_target_ctxs: [1344]u8 = [0 as u8; 1344]
 
 fn scheduler_mutex_ptr() -> *mut u8:
     (&raw mut scheduler_mutex) as *mut [16]i64 as *mut u8
@@ -173,6 +182,14 @@ fn scheduler_wake_all():
 
 fn worker_ctx_base() -> i64:
     (&raw mut worker_scheduler_ctxs) as *mut [1344]u8 as i64
+
+fn ffi_caller_ctx_ptr(worker: i32) -> *mut u8:
+    let base = (&raw mut worker_ffi_caller_ctxs) as *mut [1344]u8 as i64
+    (base + (worker as i64) * FIBER_CTX_SIZE) as *mut u8
+
+fn ffi_target_ctx_ptr(worker: i32) -> *mut u8:
+    let base = (&raw mut worker_ffi_target_ctxs) as *mut [1344]u8 as i64
+    (base + (worker as i64) * FIBER_CTX_SIZE) as *mut u8
 
 fn scheduler_ctx_ptr(worker: i32) -> *mut u8:
     (worker_ctx_base() + worker as i64 * FIBER_CTX_SIZE) as *mut u8
@@ -636,6 +653,12 @@ fn fiber_install_signal_handlers():
 
 pub unsafe fn with_fiber_bootstrap_load(entry_out: *mut i64, arg_out: *mut i64, result_out: *mut i64):
     let worker = current_worker_index()
+    if worker_ffi_starting[worker] != 0:
+        worker_ffi_starting[worker] = 0
+        *entry_out = worker_ffi_entry[worker]
+        *arg_out = worker_ffi_arg[worker]
+        *result_out = 0
+        return
     let coro: i64 = worker_coro_starting[worker]
     if coro != 0:
         // A coroutine's entry never returns (with_fiber_coro_finish), so
@@ -657,6 +680,10 @@ pub unsafe fn with_fiber_bootstrap_load(entry_out: *mut i64, arg_out: *mut i64, 
 
 pub fn with_fiber_bootstrap_finish():
     let worker = current_worker_index()
+    if worker_ffi_depth[worker] > 0:
+        worker_ffi_depth[worker] = 0
+        with_fiber_switch(ffi_target_ctx_ptr(worker), ffi_caller_ctx_ptr(worker))
+        rt_libc_abort()
     let current = worker_current_fibers[worker]
     if current == 0:
         rt_libc_abort()
@@ -769,6 +796,10 @@ pub fn with_runtime_core_init():
         worker_current_fibers[i] = 0
         worker_coro_starting[i] = 0
         worker_current_coros[i] = 0
+        worker_ffi_depth[i] = 0
+        worker_ffi_starting[i] = 0
+        worker_ffi_entry[i] = 0
+        worker_ffi_arg[i] = 0
         worker_thread_ids[i] = 0
         worker_handles[i] = 0
         worker_set_queue_head(i, 0)
@@ -857,6 +888,8 @@ pub fn with_fiber_spawn(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, 
 
 pub fn with_fiber_yield():
     let worker = current_worker_index()
+    if worker_ffi_depth[worker] > 0:
+        with_panic_ref("cannot suspend fiber while running on an @[ffi_stack] OS stack", "", 0)
     let current = worker_current_fibers[worker]
     if current == 0:
         return
@@ -1120,6 +1153,8 @@ pub fn with_runtime_current_set_cancel_requested():
 
 pub fn with_fiber_panic_capture(msg: *const u8, msg_len: i32):
     let worker = current_worker_index()
+    worker_ffi_depth[worker] = 0
+    worker_ffi_starting[worker] = 0
     let current = worker_current_fibers[worker]
     if current == 0:
         return
@@ -1172,6 +1207,17 @@ pub fn with_runtime_core_shutdown():
     panicked_fiber_head = 0
     panicked_fiber_count = 0
     free_fiber_pool()
+    i = 0
+    while i < MAX_FIBER_WORKERS:
+        let ffi_stack = worker_ffi_stacks[i]
+        if ffi_stack != 0:
+            let page_sz = guard_page_size()
+            let region = (ffi_stack - page_sz) as *mut u8
+            rt_libc_munmap(region, (page_sz + FFI_STACK_SIZE) as u64)
+            worker_ffi_stacks[i] = 0
+        worker_ffi_depth[i] = 0
+        worker_ffi_starting[i] = 0
+        i = i + 1
     worker_threads_started = 0
     active_worker_count = 1
     scheduler_running_fibers = 0
@@ -1257,6 +1303,39 @@ pub fn with_fiber_pool_size_limit() -> i32:
 
 pub fn with_fiber_max_fibers() -> i32:
     MAX_FIBERS
+
+/// §14.19 (#583): execute `entry(arg, null)` on an OS-thread-sized stack.
+/// Outside a fiber (or in a nested @[ffi_stack] call) runs directly on the
+/// current OS stack; inside a fiber switches to the worker's 2 MiB FFI stack
+/// and restores the fiber stack on return.
+pub fn with_fiber_run_on_ffi_stack(entry: *const u8, arg: *mut u8):
+    let worker = current_worker_index()
+    let current = worker_current_fibers[worker]
+    if current == 0:
+        unsafe:
+            let f = entry as extern "C" fn(*mut u8, *mut u8) -> Unit
+            f(arg, 0 as *mut u8)
+        return
+    if worker_ffi_depth[worker] > 0:
+        worker_ffi_depth[worker] = worker_ffi_depth[worker] + 1
+        unsafe:
+            let f = entry as extern "C" fn(*mut u8, *mut u8) -> Unit
+            f(arg, 0 as *mut u8)
+        worker_ffi_depth[worker] = worker_ffi_depth[worker] - 1
+        return
+    var stack = worker_ffi_stacks[worker]
+    if stack == 0:
+        let allocated = allocate_stack_region(FFI_STACK_SIZE)
+        if allocated as i64 == 0:
+            with_panic_ref("failed to allocate @[ffi_stack] OS stack", "", 0)
+        stack = allocated as i64
+        worker_ffi_stacks[worker] = stack
+    worker_ffi_entry[worker] = entry as i64
+    worker_ffi_arg[worker] = arg as i64
+    worker_ffi_starting[worker] = 1
+    worker_ffi_depth[worker] = 1
+    with_fiber_prepare_initial_context(ffi_target_ctx_ptr(worker), stack as *mut u8, FFI_STACK_SIZE)
+    with_fiber_switch(ffi_caller_ctx_ptr(worker), ffi_target_ctx_ptr(worker))
 
 pub fn with_fiber_live_fibers() -> i32:
     live_fiber_count

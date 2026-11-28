@@ -1,0 +1,80 @@
+//! expect-stdout: ok
+//! expect-exit: 0
+
+// §14.19 (#583): @[ffi_stack] switches a fiber onto a 2 MiB OS-thread-sized
+// stack before running the body, allowing stack frames far larger than the
+// default 64 KiB fiber stack, nested @[ffi_stack] calls, sret struct returns,
+// void returns, and direct calls outside any fiber.
+
+type BigResult {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+}
+
+@[ffi_stack]
+fn nested_leaf(x: i64) -> i64:
+    // 128 KiB local stack frame inside a nested @[ffi_stack] call.
+    var buf: [32768]i32 = [0; 32768]
+    buf[0] = x as i32
+    buf[32767] = (x + 7) as i32
+    (buf[0] + buf[32767]) as i64
+
+@[ffi_stack]
+fn deep_stack_work(seed: i32) -> i64:
+    // 256 KiB local stack frame — 4x the default 64 KiB fiber stack.
+    var buf: [65536]i32 = [0; 65536]
+    var i = 0
+    while i < 65536:
+        buf[i] = seed + i as i32
+        i = i + 1
+    var sum: i64 = 0
+    i = 0
+    while i < 65536:
+        sum = sum + buf[i] as i64
+        i = i + 1
+    sum + nested_leaf(seed as i64)
+
+@[ffi_stack]
+fn return_big_struct(v: i64) -> BigResult:
+    var scratch: [32768]i32 = [0; 32768]
+    scratch[100] = v as i32
+    let x = scratch[100] as i64
+    BigResult { a: x, b: x + 1, c: x + 2, d: x + 3, e: x + 4 }
+
+type Accum {
+    value: i64,
+}
+
+impl Accum:
+    @[ffi_stack]
+    mut fn set_from_deep_stack(v: i32):
+        var scratch: [32768]i32 = [0; 32768]
+        scratch[42] = v
+        self.value = scratch[42] as i64
+
+async fn worker(seed: i32) -> i64:
+    let sum = deep_stack_work(seed)
+    let big = return_big_struct(seed as i64)
+    var acc = Accum { value: 0 }
+    acc.set_from_deep_stack(99)
+    sum + big.a + big.e + acc.value
+
+async fn main:
+    // Direct call on the OS thread stack (outside a spawned child fiber).
+    let direct = deep_stack_work(1)
+    let t1 = worker(1)
+    let t2 = worker(2)
+    let r1 = t1.await
+    let r2 = t2.await
+    // sum_{k=0..65535} (1 + k) = 65536 * 65537 / 2 = 2147516416
+    // nested_leaf(1) = 1 + 8 = 9 => direct = 2147516425
+    // big(1): a=1, e=5, touched=99 => r1 = 2147516425 + 1 + 5 + 99 = 2147516530
+    // direct(2) = 2147516416 + 65536 + (2 + 9) = 2147581963
+    // big(2): a=2, e=6, touched=99 => r2 = 2147581963 + 2 + 6 + 99 = 2147582070
+    assert(direct == 2147516425)
+    assert(r1 == 2147516530)
+    assert(r2 == 2147582070)
+    print("ok")

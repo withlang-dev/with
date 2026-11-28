@@ -145,6 +145,8 @@ fn astpool_clone_deep(src: &AstPool):
         out.mark_no_alloc_fn((src.state.no_alloc_fn_nodes[nai]) as NodeId)
     for ii in 0..src.state.iter_of_self_fn_nodes.len():
         out.mark_iter_of_self_fn((src.state.iter_of_self_fn_nodes[ii]) as NodeId)
+    for fn_id in src.state.ffi_stack_fn_nodes:
+        out.mark_ffi_stack_fn(fn_id as NodeId)
     for si in 0..src.state.sealed_trait_nodes.len():
         out.mark_sealed_trait((src.state.sealed_trait_nodes[si]) as NodeId)
     for ei in 0..src.state.extend_impl_nodes.len():

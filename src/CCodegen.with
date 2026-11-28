@@ -10613,6 +10613,10 @@ impl CCodegen:
         if body.anonymous_type != 0:
             return ""
         let fn_sym = body.fn_sym
+        let ffi_decl = self.sema.fn_symbol_decl_node(fn_sym)
+        if ffi_decl > 0 and self.ast.is_ffi_stack_fn_node(ffi_decl):
+            self.fail("@[ffi_stack] is not supported with --emit-c (function " ++ self.fn_c_name(fn_sym) ++ ")")
+            return ""
         let sig_idx = self.body_sig_index(fn_sym)
         let init_global = self.global_init_target(fn_sym)
         if sig_idx < 0 and init_global == 0:

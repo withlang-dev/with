@@ -101,6 +101,7 @@ type Parser {
     synth_recv_type: i32,
     pending_unsafe_fn: i32,
     pending_iter_of_self: i32,
+    pending_ffi_stack: i32,
     saw_implicit_it: i32,
     implicit_it_depth: i32,
     // #2326: call arguments holding an implicit `it` closure whose
@@ -222,6 +223,7 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: i32, intern: 
         synth_recv_type: 0,
         pending_unsafe_fn: 0,
         pending_iter_of_self: 0,
+        pending_ffi_stack: 0,
         saw_implicit_it: 0,
         implicit_it_depth: 0,
         it_args_unparented: [],
@@ -802,6 +804,7 @@ impl Parser:
         self.pending_effect_params = []
         self.pending_effect_bits = []
         self.pending_iter_of_self = 0
+        self.pending_ffi_stack = 0
         self.pending_compiler_hook_phase = 0
         let derive_syms: List[i32] = []
 
@@ -860,6 +863,9 @@ impl Parser:
                 self.advance()
             else if self.is_ident_named("iter_of_self"):
                 self.pending_iter_of_self = 1
+                self.advance()
+            else if self.is_ident_named("ffi_stack"):
+                self.pending_ffi_stack = 1
                 self.advance()
             else if self.is_ident_named("inline"):
                 self.pending_inline = 1
@@ -1927,6 +1933,10 @@ impl Parser:
         if self.pending_iter_of_self != 0:
             self.pool.mark_iter_of_self_fn(fn_node)
             self.pending_iter_of_self = 0
+        if self.pending_ffi_stack != 0:
+            self.pool.mark_ffi_stack_fn(fn_node)
+            self.pending_ffi_stack = 0
+        self.pending_ffi_stack = 0
         if self.pending_no_alloc != 0:
             self.pool.mark_no_alloc_fn(fn_node)
             self.pending_no_alloc = 0
@@ -4160,6 +4170,9 @@ impl Parser:
             if self.pending_iter_of_self != 0:
                 self.pool.mark_iter_of_self_fn(fn_node)
                 self.pending_iter_of_self = 0
+            if self.pending_ffi_stack != 0:
+                self.pool.mark_ffi_stack_fn(fn_node)
+                self.pending_ffi_stack = 0
             self.pool.add_decl(fn_node)
             impl_seen_nodes[seen_idx] = fn_node as i32
             method_count = method_count + 1

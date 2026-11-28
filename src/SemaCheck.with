@@ -6325,6 +6325,12 @@ impl Sema:
             self.record_global_concurrency_evidence(node, "@[c_export]")
             self.validate_c_export_signature(node, sig_idx, fn_name)
             self.check_c_export_against_declarations(node, sig_idx, fn_name)
+        if self.ast.is_ffi_stack_fn_node(node as NodeId):
+            if self.task_fns.contains(fn_name):
+                self.emit_error("@[ffi_stack] cannot be applied to an async function; stack switching does not permit fiber suspension (§14.19, #583)", node)
+            let ffi_body = self.ast.get_data1(node)
+            if ffi_body != 0 and not self.ast.fn_decl_body_is_interface(node) and self.expr_may_suspend(ffi_body) != 0:
+                self.emit_error("@[ffi_stack] function '" ++ self.pool_resolve(fn_name) ++ "' may suspend; functions running on an OS stack cannot suspend or yield (§14.19, #583)", node)
         let saved_no_alloc_depth = self.current_no_alloc_depth
         let saved_fn_may_alloc = self.current_fn_may_alloc
         let saved_current_fn_symbol = self.current_fn_symbol
@@ -9225,6 +9231,12 @@ impl Sema:
                 if self.ast.kind(stage) == NodeKind.NK_CALL:
                     self.suspend_call_sites.insert(stage, 1)
         self.suspend_facts_settling = 0
+        // §14.19 (#583): @[ffi_stack] functions run on an OS-thread-sized stack
+        // and must never suspend or yield through the OS-stack trampoline.
+        for ffi_node in self.ast.state.ffi_stack_fn_nodes:
+            if self.suspend_fact_nodes.contains(ffi_node):
+                let ffi_name = self.pool_resolve(self.ast.get_data0(ffi_node))
+                self.emit_error("@[ffi_stack] function '" ++ ffi_name ++ "' may suspend; functions running on an OS stack cannot suspend or yield (§14.19, #583)", ffi_node)
 
     // #1985 (§14.3): a call `node` (or a pipeline stage) whose lowering
     // reaches a callable that may suspend the calling fiber, beyond the

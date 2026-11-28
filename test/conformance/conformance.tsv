@@ -33,7 +33,7 @@ D189	tuple .await has no arity limit (§14.11)	implemented	test/behavior/behav_d
 §14.10	a channel receive is a select await arm	implemented	test/behavior/behav_s14_10_channel_select_arm.with	#2956
 §14.11.1	ids |> map(f(it)) |> await_all	implemented	test/behavior/behav_s14_11_1_await_all_pipeline.with	
 D190	`?` in fn main: and in a script: an Err ends the program (stderr, exit 1)	implemented	test/behavior/behav_d190_question_in_main_err.with	#2935
-§14.19	@[ffi_stack]	open		#583
+§14.19	@[ffi_stack]	implemented	test/behavior/behav_583_ffi_stack_deep_frame.with	#583
 §8.3	List.new_in(allocator)	open		#570
 §18.5	REPL persistent declarations	implemented	test/behavior/behav_3012_repl_persistent_decls.with	#3012
 §17	comptime enum payload shorthand; comptime f-string format specs	implemented	test/behavior/behav_2950_comptime_payload_variant.with	#2950
