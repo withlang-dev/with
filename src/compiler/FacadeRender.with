@@ -1634,7 +1634,7 @@ fn facade_render_is_resource_op(pool: &AstPool, intern: &InternPool, cname: &str
         for k in 0..pool.get_data2(res as NodeId):
             let clause = pool.get_extra(extra_start + 1 + k)
             let kind = pool.get_data0(clause as NodeId)
-            if kind != FACADE_CLAUSE_FROM and kind != FACADE_CLAUSE_INIT and kind != FACADE_CLAUSE_PREINIT and kind != FACADE_CLAUSE_DROP and kind != FACADE_CLAUSE_DESTROYS:
+            if kind != FACADE_CLAUSE_FROM and kind != FACADE_CLAUSE_INIT and kind != FACADE_CLAUSE_PREINIT and kind != FACADE_CLAUSE_DROP and kind != FACADE_CLAUSE_DESTROYS and kind != FACADE_CLAUSE_RETAIN:
                 continue
             let have = intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
             if have == cname:
@@ -1800,15 +1800,14 @@ fn facade_render_lend_hosted(pool: &AstPool, intern: &InternPool, li: &FacadeLen
                 if intern.resolve(pool.get_data0(anc as NodeId)) == of_name: return true
             return false
         return facade_render_resources_wrapping(pool, intern, repr) == 1
-    // D255: inherit methods declared `of Base` onto subtypes via `extends`.
-    if li.of_sym == 0: return false
-    let of_name = intern.resolve(li.of_sym)
+    // D255/D258: inherit methods declared `of Base` (or uniquely hosted by `Base`) onto subtypes via `extends`.
+    let of_name = if li.of_sym != 0: intern.resolve(li.of_sym) else: ""
     let rname = intern.resolve(pool.get_data0(resource as NodeId))
     for anc in facade_render_extends_chain(pool, intern, resource):
         let aname = intern.resolve(pool.get_data0(anc as NodeId))
         let arepr = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(anc as NodeId)) as NodeId))
         let matches_anc = if arepr.starts_with("*"): (p0 == arepr or facade_render_const_of(p0, arepr)) else: (p0 == "*mut " ++ arepr or p0 == "*const " ++ arepr)
-        if matches_anc and (of_name == aname or of_name == rname): return true
+        if matches_anc and ((li.of_sym == 0 and facade_render_resources_wrapping(pool, intern, arepr) == 1) or of_name == aname or of_name == rname): return true
     false
 
 // Every item of `kind` in every facade block of the compilation: a program's
@@ -1870,6 +1869,7 @@ fn facade_render_resource(pool: &AstPool, intern: &InternPool, ci: &List[i32], i
     var drop_fn: i32 = 0
     // §31.8.6: `drop g` where `g` is a function-pointer global, not a function.
     var drop_global: i32 = 0
+    var retain_fn: i32 = 0
     var init_fn: i32 = 0
     let init_fns = []
     let init_clauses = []
@@ -1904,6 +1904,8 @@ fn facade_render_resource(pool: &AstPool, intern: &InternPool, ci: &List[i32], i
         else if kind == FACADE_CLAUSE_DROP:
             drop_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
             if drop_fn == 0: drop_global = pool.get_extra(ops)
+        else if kind == FACADE_CLAUSE_RETAIN:
+            retain_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
         else if kind == FACADE_CLAUSE_ABANDON:
             abandon_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
         else if kind == FACADE_CLAUSE_DESTROYS:
@@ -1939,6 +1941,8 @@ fn facade_render_resource(pool: &AstPool, intern: &InternPool, ci: &List[i32], i
         if destroyer == 0 or facade_render_repr_arg_for(pool, intern, item, destroyer, facade_render_destroyer_at(pool, intern, item, destroyer), repr_text, "self.repr", pinned).len() == 0:
             return ("", facade_render_no_error_use())
     if drop_fn != 0 and facade_render_repr_arg_for(pool, intern, item, drop_fn, facade_render_destroyer_at(pool, intern, item, drop_fn), repr_text, "self.repr", pinned).len() == 0:
+        return ("", facade_render_no_error_use())
+    if retain_fn != 0 and facade_render_repr_arg_for(pool, intern, item, retain_fn, 0, repr_text, "self.repr", pinned).len() == 0:
         return ("", facade_render_no_error_use())
     // Stage 6 (spec §16.2b.6, ruling §26-§30): what each producer's result
     // depends on. A producer whose received resources the renderer cannot
@@ -2014,8 +2018,20 @@ fn facade_render_resource(pool: &AstPool, intern: &InternPool, ci: &List[i32], i
     // A destroyer through a global takes the pointer the resource is.
     if destroy_globals.len() > 0 and (pinned or not repr_text.starts_with("*")): return ("", facade_render_no_error_use())
     let read_pair_methods = facade_render_read_pair_methods(pool, intern, ci, item, repr_text)
-    if destroyers.len() > 0 or destroy_globals.len() > 0 or methods.len() > 0 or read_pair_methods.len() > 0:
-        out = out ++ "impl " ++ name ++ ":\n" ++ methods ++ read_pair_methods
+    var retain_method = ""
+    if retain_fn != 0 and facade_render_unalias(pool, intern, repr_text).starts_with("*") and deps.slot_res.len() == 0 and not keeps:
+        let rarg = facade_render_repr_arg_for(pool, intern, item, retain_fn, 0, repr_text, "self.repr", pinned)
+        let rcall = facade_render_call(pool, intern, retain_fn, rarg)
+        let rret = facade_render_return(pool, intern, retain_fn)
+        let rret_ty = if rret.len() > 4: facade_render_unalias(pool, intern, rret.slice(4, rret.len())) else: ""
+        let own_unalias = facade_render_unalias(pool, intern, repr_text)
+        if rret_ty.starts_with("*"):
+            let cast = if rret_ty == own_unalias: "facade_retained" else: "facade_retained as " ++ repr_text
+            retain_method = "    fn retain() -> " ++ name ++ ":\n        let facade_retained = " ++ rcall ++ "\n        if facade_retained == null: panic(\"" ++ name ++ ".retain: retain function returned NULL\")\n        " ++ name ++ " { repr: " ++ cast ++ ", live: true }\n"
+        else:
+            retain_method = "    fn retain() -> " ++ name ++ ":\n        let _facade_retained = " ++ rcall ++ "\n        " ++ name ++ " { repr: self.repr, live: true }\n"
+    if destroyers.len() > 0 or destroy_globals.len() > 0 or methods.len() > 0 or read_pair_methods.len() > 0 or retain_method.len() > 0:
+        out = out ++ "impl " ++ name ++ ":\n" ++ methods ++ read_pair_methods ++ retain_method
         for destroyer in destroyers:
             let d = destroyer
             let dname = facade_render_present(pool, intern, ci, item, intern.resolve(pool.get_data0(d as NodeId)))
@@ -2035,6 +2051,8 @@ fn facade_render_resource(pool: &AstPool, intern: &InternPool, ci: &List[i32], i
             let (_, result, _) = facade_render_global_fn_shape(pool, intern, hook)
             let call = facade_render_call_through_global(pool, intern, hook, "self.repr", "        ", name ++ ": 'destroys " ++ hname ++ "', but " ++ hname ++ " is NULL (§31.11)")
             out = out ++ "    move fn " ++ facade_render_present(pool, intern, ci, item, hname) ++ "()" ++ (if result.len() > 0: " " ++ result else: "") ++ ":\n        self.live = false\n        " ++ call ++ "\n"
+    if retain_method.len() > 0:
+        out = out ++ "impl Clone for " ++ name ++ ":\n    fn clone() -> " ++ name ++ ":\n        self.retain()\n"
     // `ok CONST` projects every status-returning producer — an out-parameter
     // producer or the in-place `init` — onto `Result[R, <R>Error]`
     // (facade_render_error_type); only out-parameter production can still

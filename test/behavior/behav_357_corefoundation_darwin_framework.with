@@ -1,0 +1,47 @@
+//! only-on: darwin
+//! expect-stdout: len=11 rc_up=true rc_down=true ok
+
+// #357 (D51 §16.2b.12, D258): Real macOS CoreFoundation framework test using
+// `std.conventions.corefoundation.v1` and `link: "framework:CoreFoundation"`.
+// Uses CFStringCreateMutable + CFStringAppendCString (heap-allocated CFString
+// with mutable retain count, avoiding tagged-pointer constant-string
+// optimization) so CFGetRetainCount observes real +1 / -1 transitions.
+
+use c_import("
+typedef const void *CFTypeRef;
+typedef const struct __CFAllocator *CFAllocatorRef;
+typedef const struct __CFString *CFStringRef;
+typedef struct __CFString *CFMutableStringRef;
+typedef long CFIndex;
+typedef unsigned int CFStringEncoding;
+
+extern CFTypeRef CFRetain(CFTypeRef cf);
+extern void CFRelease(CFTypeRef cf);
+extern CFIndex CFGetRetainCount(CFTypeRef cf);
+extern CFMutableStringRef CFStringCreateMutable(CFAllocatorRef alloc, CFIndex maxLength);
+extern void CFStringAppendCString(CFMutableStringRef theString, const char *cStr, CFStringEncoding encoding);
+extern CFIndex CFStringGetLength(CFStringRef theString);
+static inline CFIndex cf_mut_string_len(CFMutableStringRef s) { return CFStringGetLength((CFStringRef)s); }
+", link: "framework:CoreFoundation")
+
+c contract cf_darwin:
+    use convention std.conventions.corefoundation.v1
+    resource CFObject wraps CFTypeRef
+    resource CFMutableString wraps CFMutableStringRef extends CFObject
+    fn CFStringCreateMutable
+        param 0 fixed null
+    fn CFStringAppendCString
+        lend
+        param 2 fixed 0x08000100
+    fn cf_mut_string_len
+        lend
+
+fn main:
+    let s = CFMutableString.create_mutable(0).unwrap()
+    s.append_c_string("hello world")
+    let rc1 = s.get_retain_count()
+    let s2 = s.retain()
+    let rc2 = s.get_retain_count()
+    drop(s2)
+    let rc3 = s.get_retain_count()
+    print(f"len={s.mut_string_len()} rc_up={rc2 > rc1} rc_down={rc3 == rc1} ok")

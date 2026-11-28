@@ -862,7 +862,7 @@ impl Sema:
             for k in 0..self.ast.get_data2(item):
                 let clause = self.ast.get_extra(self.ast.get_data1(item) + first + k)
                 let what = self.ast.get_data0(clause)
-                let names_fn = what == FACADE_CLAUSE_FROM or what == FACADE_CLAUSE_INIT or what == FACADE_CLAUSE_PREINIT or what == FACADE_CLAUSE_DROP or what == FACADE_CLAUSE_DESTROYS or what == FACADE_CLAUSE_ABANDON or what == FACADE_CLAUSE_TEXT_RETURN
+                let names_fn = what == FACADE_CLAUSE_FROM or what == FACADE_CLAUSE_INIT or what == FACADE_CLAUSE_PREINIT or what == FACADE_CLAUSE_DROP or what == FACADE_CLAUSE_DESTROYS or what == FACADE_CLAUSE_RETAIN or what == FACADE_CLAUSE_ABANDON or what == FACADE_CLAUSE_TEXT_RETURN
                 if not names_fn: continue
                 let named = self.ast.get_extra(self.ast.get_data1(clause))
                 if named == 0: continue
@@ -1199,7 +1199,7 @@ impl Sema:
         let repr_tid = self.resolve_type_expr(repr_node) as i32
         if repr_tid == 0:
             return
-        var r = FacadeResource { name, facade, node: item, decl, repr_tid, producers: [], out_params: [], init: 0, inits: [], init_params: [], init_ok: [], preinit: 0, drop: 0, destroyers: [], ok_consts: [], ok_node: 0, borrows: [], borrows_owner: [], borrows_nodes: [], last_producer: -2, independent: 0, independent_node: 0, movable: 0, thread_caps: 0, abandon: 0, abandon_node: 0, message: 0, message_node: 0, handle: 0, extends_sym: 0, async_close: 0, async_close_check: 0 }
+        var r = FacadeResource { name, facade, node: item, decl, repr_tid, producers: [], out_params: [], init: 0, inits: [], init_params: [], init_ok: [], preinit: 0, drop: 0, destroyers: [], ok_consts: [], ok_node: 0, borrows: [], borrows_owner: [], borrows_nodes: [], last_producer: -2, independent: 0, independent_node: 0, movable: 0, thread_caps: 0, abandon: 0, abandon_node: 0, message: 0, message_node: 0, handle: 0, extends_sym: 0, async_close: 0, async_close_check: 0, retain: 0 }
         for ci in 0..clause_count:
             let clause = self.ast.get_extra(extra_start + 1 + ci)
             r = self.collect_resource_clause(rname, r, clause)
@@ -1302,6 +1302,26 @@ impl Sema:
                 self.emit_error_with_help(f"resource '{rname}': 'preinit {fnm}' returns {rt}, not the representation; preinit constructs the storage that init fills (§16.2b.4)", clause, "after 'preinit' name a function that returns the record by value; the function that fills caller storage is 'init <fn>(self)'")
                 return r
             r.preinit = f
+            return r
+        if kind == FACADE_CLAUSE_RETAIN:
+            let f = self.ast.get_extra(ops)
+            let sig = self.facade_fn_sig(f, clause)
+            if sig < 0:
+                return r
+            let fnm = self.pool_resolve(f)
+            if self.sig_get_param_count(sig) != 1 or not self.facade_accepts_repr(sig, r.repr_tid):
+                self.emit_error_with_help(f"resource '{rname}': 'retain {fnm}' must take the representation (or void *) as its sole parameter (§16.2b.12, D258)", clause, f"after 'retain' name a 1-parameter refcount function accepting what '{rname}' wraps")
+                return r
+            let ret_tid = self.resolve_alias(self.sig_return_type(sig) as TypeId) as i32
+            let repr_resolved = self.resolve_alias(r.repr_tid as TypeId) as i32
+            if self.get_type_kind(ret_tid as TypeId) == TypeKind.TY_PTR and not self.facade_same_type(ret_tid, repr_resolved) and not self.facade_void_ptr_accepts(ret_tid, repr_resolved):
+                let rt = self.type_name(ret_tid)
+                self.emit_error_with_help(f"resource '{rname}': 'retain {fnm}' returns {rt}, which is neither the representation nor a void pointer (§16.2b.12, D258)", clause, f"name a retain function returning what '{rname}' wraps, void *, or a status/count")
+                return r
+            if r.retain != 0:
+                self.emit_error_with_help(f"resource '{rname}': 'retain' is stated twice; a resource has one retain operation (§16.2b.12, D258)", clause, "delete one of the two 'retain' clauses")
+                return r
+            r.retain = f
             return r
         if kind == FACADE_CLAUSE_INIT or kind == FACADE_CLAUSE_DROP or kind == FACADE_CLAUSE_DESTROYS:
             let f = self.ast.get_extra(ops)
@@ -3602,6 +3622,7 @@ fn facade_clause_name(kind: i32) -> str:
     if kind == FACADE_CLAUSE_INIT: return "init"
     if kind == FACADE_CLAUSE_PREINIT: return "preinit"
     if kind == FACADE_CLAUSE_DROP: return "drop"
+    if kind == FACADE_CLAUSE_RETAIN: return "retain"
     if kind == FACADE_CLAUSE_DESTROYS: return "destroys"
     if kind == FACADE_CLAUSE_OK: return "ok"
     if kind == FacadeStatusClause.NullStatus as i32: return "null status"

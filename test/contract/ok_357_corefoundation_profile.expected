@@ -1,0 +1,43 @@
+foreign-contract view	v1
+resource CFObject wraps CFTypeRef; representation: pointer; contract:cf_audit@test/contract/ok_357_corefoundation_profile.with; clause:resource@test/contract/ok_357_corefoundation_profile.with:22
+    producer: none; nothing constructs this resource safely  [default:no from/init clause]
+    status: none; a producer's failure is None, or (status, None) through an out parameter  [default:no status convention is inferred (§16.2b.4)]
+    destroyer: CFRelease; automatic: Drop calls it while the value is live  [claim: profile:std.conventions.corefoundation.v1:release@<embedded-std>/std/conventions/corefoundation/v1.with:12]
+    retainer: CFRetain -> CFObject.retain / Clone; adds an independent +1 reference released by Drop  [claim: profile:std.conventions.corefoundation.v1:retain@<embedded-std>/std/conventions/corefoundation/v1.with:13]
+    thread: creator; operations and destruction on the creating thread, ownership stays there  [default:thread creator (§16.2b.10)]
+    invalidation: views invalidated by: CFRetain, CFRelease, CFGetRetainCount; preserved across: none  [default:unknown effect is invalidate; `preserves param N` states otherwise (§16.2b.7)]
+resource CFString wraps CFStringRef; representation: pointer; contract:cf_audit@test/contract/ok_357_corefoundation_profile.with; clause:resource@test/contract/ok_357_corefoundation_profile.with:23
+    producer: CFStringCreateWithCString -> CFString.create_with_c_string; production: direct return; NULL is None  [claim: profile:std.conventions.corefoundation.v1:create@<embedded-std>/std/conventions/corefoundation/v1.with:14]
+    status: none; a producer's failure is None, or (status, None) through an out parameter  [default:no status convention is inferred (§16.2b.4)]
+    destroyer: CFRelease; automatic: Drop calls it while the value is live  [claim: profile:std.conventions.corefoundation.v1:release@<embedded-std>/std/conventions/corefoundation/v1.with:12]
+    retainer: CFRetain -> CFString.retain / Clone; adds an independent +1 reference released by Drop  [claim: profile:std.conventions.corefoundation.v1:retain@<embedded-std>/std/conventions/corefoundation/v1.with:13]
+    dependency: none via CFStringCreateWithCString; it receives no modeled resource  [default:no resource parameter (§16.2b.6)]
+    thread: creator; operations and destruction on the creating thread, ownership stays there  [default:thread creator (§16.2b.10)]
+    invalidation: views invalidated by: CFStringGetLength; preserved across: none  [default:unknown effect is invalidate; `preserves param N` states otherwise (§16.2b.7)]
+fn CFGetRetainCount; contract:cf_audit@test/contract/ok_357_corefoundation_profile.with; profile:std.conventions.corefoundation.v1:get@<embedded-std>/std/conventions/corefoundation/v1.with:16
+    callbacks: may invoke applicable callbacks  [default:conservatively reentrant (§16.2b.9)]
+    effect: param 0: *const c_void cf: lend, an assertion about foreign behavior; receives CFObject  [claim: profile:std.conventions.corefoundation.v1:get@<embedded-std>/std/conventions/corefoundation/v1.with:16]
+    returns: i64  [default:as declared]
+    invalidates: CFObject (param 0: *const c_void cf)  [default:unknown effect is invalidate (§16.2b.7)]
+    presentation: CFObject.get_retain_count  [default:presentation sugar from the resource prefix (§16.2b.11)]
+fn CFStringGetLength; contract:cf_audit@test/contract/ok_357_corefoundation_profile.with; profile:std.conventions.corefoundation.v1:get@<embedded-std>/std/conventions/corefoundation/v1.with:16
+    callbacks: may invoke applicable callbacks  [default:conservatively reentrant (§16.2b.9)]
+    effect: param 0: *const __CFString s: lend, an assertion about foreign behavior; receives CFString  [claim: profile:std.conventions.corefoundation.v1:get@<embedded-std>/std/conventions/corefoundation/v1.with:16]
+    returns: i64  [default:as declared]
+    invalidates: CFString (param 0: *const __CFString s)  [default:unknown effect is invalidate (§16.2b.7)]
+    presentation: CFString.get_length  [default:presentation sugar from the resource prefix (§16.2b.11)]
+use convention std.conventions.corefoundation.v1; clause:use convention@test/contract/ok_357_corefoundation_profile.with:21
+    rule: release (drop CFRelease) applied to resource 'CFObject': CFRelease  [profile:std.conventions.corefoundation.v1:release@<embedded-std>/std/conventions/corefoundation/v1.with:12]
+    rule: retain (retain CFRetain) applied to resource 'CFObject': CFRetain  [profile:std.conventions.corefoundation.v1:retain@<embedded-std>/std/conventions/corefoundation/v1.with:13]
+    rule: create (from CF*Create*) matched nothing for resource 'CFObject'  [profile:std.conventions.corefoundation.v1:create@<embedded-std>/std/conventions/corefoundation/v1.with:14]
+    rule: copy (from CF*Copy*) matched nothing for resource 'CFObject'  [profile:std.conventions.corefoundation.v1:copy@<embedded-std>/std/conventions/corefoundation/v1.with:15]
+    rule: release (drop CFRelease) applied to resource 'CFString': CFRelease  [profile:std.conventions.corefoundation.v1:release@<embedded-std>/std/conventions/corefoundation/v1.with:12]
+    rule: retain (retain CFRetain) applied to resource 'CFString': CFRetain  [profile:std.conventions.corefoundation.v1:retain@<embedded-std>/std/conventions/corefoundation/v1.with:13]
+    rule: create (from CF*Create*) applied to resource 'CFString': CFStringCreateWithCString  [profile:std.conventions.corefoundation.v1:create@<embedded-std>/std/conventions/corefoundation/v1.with:14]
+    rule: copy (from CF*Copy*) matched nothing for resource 'CFString'  [profile:std.conventions.corefoundation.v1:copy@<embedded-std>/std/conventions/corefoundation/v1.with:15]
+    rule: get (fn CF*Get* lend) applied to 'CFGetRetainCount'  [profile:std.conventions.corefoundation.v1:get@<embedded-std>/std/conventions/corefoundation/v1.with:16]
+    rule: get (fn CF*Get* lend) applied to 'CFStringGetLength'  [profile:std.conventions.corefoundation.v1:get@<embedded-std>/std/conventions/corefoundation/v1.with:16]
+note: contract-audit: clauses=6 proven=0 claimed=6 overrides=0 stale-overrides=0
+note: contract-audit: claims: stated=2 registry=0 profile=4 annotation=0 uncited=2
+note: contract-audit: resources=2 items=2 domains=0 conventions=1 advisories=0 profile-ambiguous=0 profile-shadowed=0
+contract-audit: violations=0 ok

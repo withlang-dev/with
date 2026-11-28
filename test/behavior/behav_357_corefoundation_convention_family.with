@@ -1,0 +1,117 @@
+//! expect-stdout: rc1=1 rc2=2 rc3=3 len=5 count=2
+//! expect-stdout: after_drop_clone=2 after_drop_ret=1
+//! expect-stdout: freed=2
+//! expect-stdout: ok
+
+// #357 (D51 §16.2b.12, D258): CoreFoundation reference-counted type-family
+// convention profile (`std.conventions.corefoundation.v1`).
+// - CFRelease is shared across the entire CFTypeRef family (CFObject, CFString, CFArray).
+// - CFRetain creates an independently owned +1 reference (via `.retain()` and `Clone`);
+//   moving or dropping either wrapper releases once and never double-releases the other.
+// - Borrowing accessors (CFGetRetainCount, CFStringGetLength, CFArrayGetCount) are `lend`
+//   and acquire no Drop.
+
+use c_import("
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef const void *CFTypeRef;
+typedef int64_t CFIndex;
+
+typedef struct CFHeader {
+    CFIndex rc;
+    int kind;
+} CFHeader;
+
+typedef struct __CFString {
+    CFHeader hdr;
+    CFIndex len;
+} __CFString;
+typedef const __CFString *CFStringRef;
+
+typedef struct __CFArray {
+    CFHeader hdr;
+    CFIndex count;
+} __CFArray;
+typedef const __CFArray *CFArrayRef;
+
+static int g_cf_freed = 0;
+
+static inline int cf_freed_count(void) { return g_cf_freed; }
+
+static inline CFTypeRef CFRetain(CFTypeRef cf) {
+    if (!cf) return NULL;
+    CFHeader *h = (CFHeader *)cf;
+    h->rc += 1;
+    return cf;
+}
+
+static inline void CFRelease(CFTypeRef cf) {
+    if (!cf) return;
+    CFHeader *h = (CFHeader *)cf;
+    h->rc -= 1;
+    if (h->rc == 0) {
+        g_cf_freed += 1;
+        free(h);
+    }
+}
+
+static inline CFIndex CFGetRetainCount(CFTypeRef cf) {
+    if (!cf) return 0;
+    const CFHeader *h = (const CFHeader *)cf;
+    return h->rc;
+}
+
+static inline CFStringRef CFStringCreateWithCString(const char *s) {
+    __CFString *p = (__CFString *)malloc(sizeof(__CFString));
+    p->hdr.rc = 1;
+    p->hdr.kind = 1;
+    p->len = (CFIndex)strlen(s);
+    return p;
+}
+
+static inline CFIndex CFStringGetLength(CFStringRef s) {
+    return s->len;
+}
+
+static inline CFArrayRef CFArrayCreate(CFIndex count) {
+    __CFArray *p = (__CFArray *)malloc(sizeof(__CFArray));
+    p->hdr.rc = 1;
+    p->hdr.kind = 2;
+    p->count = count;
+    return p;
+}
+
+static inline CFIndex CFArrayGetCount(CFArrayRef a) {
+    return a->count;
+}
+")
+
+c contract cf_family:
+    use convention std.conventions.corefoundation.v1
+    resource CFObject wraps CFTypeRef
+    resource CFString wraps CFStringRef extends CFObject
+    resource CFArray wraps CFArrayRef extends CFObject
+
+fn take_and_drop(s: CFString) -> i64:
+    s.get_length()
+
+fn main:
+    if true:
+        let s = CFString.create_with_c_string("hello").unwrap()
+        let a = CFArray.create(2).unwrap()
+        let rc1 = s.get_retain_count()
+        let s_ret = s.retain()
+        let rc2 = s.get_retain_count()
+        if true:
+            let s_clone = s.clone()
+            let rc3 = s.get_retain_count()
+            print(f"rc1={rc1} rc2={rc2} rc3={rc3} len={s.get_length()} count={a.get_count()}")
+            let _moved_len = take_and_drop(s_clone)
+        let after_clone = s.get_retain_count()
+        drop(s_ret)
+        let after_ret = s.get_retain_count()
+        print(f"after_drop_clone={after_clone} after_drop_ret={after_ret}")
+    print(f"freed={cf_freed_count()}")
+    print("ok")

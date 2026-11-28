@@ -560,6 +560,7 @@ type FacadeResource {
     extends_sym: i32,     // D255: C struct-prefix supertype (`extends Base`), or 0
     async_close: i32,     // D255: `async_close <close_fn> check <check_fn>` close function symbol, or 0
     async_close_check: i32, // D255: `async_close ... check <check_fn>` status-check function symbol, or 0
+    retain: i32,          // D258: `retain <fn>` refcount-retaining function symbol, or 0
 }
 
 type ForeignContract {

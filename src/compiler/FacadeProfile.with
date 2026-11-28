@@ -121,18 +121,24 @@ fn facade_profile_shape_fits(pool: &AstPool, intern: &InternPool, decl: i32, kin
         return facade_render_unalias(pool, intern, facade_render_param_type(pool, intern, decl, pi)) == "*mut " ++ repr
     let p0 = facade_profile_p0(pool, intern, decl)
     if kind == FACADE_CLAUSE_DROP: return facade_render_param_count(pool, decl) == 1 and facade_profile_accepts(p0, repr)
+    if kind == FACADE_CLAUSE_RETAIN:
+        if facade_render_param_count(pool, decl) != 1 or not facade_profile_accepts(p0, repr): return false
+        let ret = facade_profile_return(pool, intern, decl)
+        return ret.len() == 0 or ret == repr or ret == "*const c_void" or ret == "*mut c_void" or not ret.starts_with("*")
     facade_profile_accepts(p0, repr)
 
 // The explicit (or earlier-profile) clause on `resource` that states the
-// fact class `kind` would: `drop` is one fact; production (`from`/`init`) is
-// one shape (verify_facade_resource refuses both); a `destroys` is shadowed
-// by any destroy clause naming the same function.
+// fact class `kind` would: `drop` is one fact; `retain` is one fact;
+// production (`from`/`init`) is one shape (verify_facade_resource refuses
+// both); a `destroys` is shadowed by any destroy clause naming the same
+// function.
 fn facade_profile_shadowing_clause(pool: &AstPool, intern: &InternPool, resource: i32, kind: i32, fn_name: &str) -> i32:
     let extra_start = pool.get_data1(resource as NodeId)
     for k in 0..pool.get_data2(resource as NodeId):
         let clause = pool.get_extra(extra_start + 1 + k)
         let have = pool.get_data0(clause as NodeId)
         if kind == FACADE_CLAUSE_DROP and have == FACADE_CLAUSE_DROP: return clause
+        if kind == FACADE_CLAUSE_RETAIN and have == FACADE_CLAUSE_RETAIN: return clause
         if (kind == FACADE_CLAUSE_FROM or kind == FACADE_CLAUSE_INIT) and (have == FACADE_CLAUSE_FROM or have == FACADE_CLAUSE_INIT): return clause
         if kind == FACADE_CLAUSE_DESTROYS and (have == FACADE_CLAUSE_DROP or have == FACADE_CLAUSE_DESTROYS):
             let named = intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))

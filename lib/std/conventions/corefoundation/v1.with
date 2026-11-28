@@ -1,0 +1,16 @@
+// CoreFoundation reference-counted type-family convention profile
+// (D51 §16.2b.12, D258, #357).
+//
+// Adopting `use convention std.conventions.corefoundation.v1` in a `c contract`
+// block makes CoreFoundation's Create/Copy +1 ownership, CFRetain +1 retain,
+// CFRelease destruction, and CF*Get* borrowing rules trusted evidence for the
+// resources declared in that contract. Every capability-granting match is
+// unique-or-nothing (§16.2b.12); explicit clauses on a resource shadow the
+// profile's rules.
+
+c convention std.conventions.corefoundation.v1:
+    release: drop CFRelease
+    retain: retain CFRetain
+    create: from CF*Create*
+    copy: from CF*Copy*
+    get: fn CF*Get* lend
