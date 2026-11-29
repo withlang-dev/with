@@ -140,8 +140,8 @@ fn cf_unchecked_ranges(text: &str) -> List[i32]:
                 let next_indent = cf_indent_at(text, end)
                 if not blank and next_indent <= indent and not (next_indent == indent and next.trim().starts_with("else")): break
                 end = if next_eol < text.len(): next_eol + 1 else: next_eol
-            ranges.push(at)
-            ranges.push(end)
+            ranges.push(at as i32)
+            ranges.push(end as i32)
             at = end
         else:
             at = if eol < text.len(): eol + 1 else: eol
