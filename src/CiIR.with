@@ -1237,6 +1237,9 @@ type CiProject {
     // records with identity (some function produces, destroys or retains a
     // pointer to one), which are never value records.
     complete_records: HashMap[str, str],
+    // Records the header in use leaves opaque (§16.9: a bitfield member, a
+    // layout With cannot state): no value-record clause can name one.
+    opaque_records: HashMap[str, bool],
     // The defined records that are not flat: one passed by value carries a
     // pointer into C, so a call that takes it is raw until a contract
     // models the record (D198).
@@ -1304,6 +1307,7 @@ fn CiProject.new -> CiProject:
         fnptr_verdicts_drawn: false,
         owned_subrecord_fields: [:],
         complete_records: [:],
+        opaque_records: [:],
         pointer_records: [:],
         installed_records: [:],
         pointer_record_files: [:],
