@@ -3328,6 +3328,13 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     saved = conan_setenv_saving(saved, "PKG_CONFIG", conan_write_sh_launcher(tools_dir, "__pkg-config", tools.self_exe, "__pkg-config"))
     let configure_words = []
     let configure_args = if openssl_style: [sh, source_dir ++ "/config", "--prefix=" ++ dep_dir, "--libdir=lib", "no-shared", "no-tests", "no-docs"] else: [sh, source_dir ++ "/configure", "--prefix=" ++ dep_dir, "--libdir=" ++ dep_dir ++ "/lib", "--disable-shared", "--enable-static", "--disable-dependency-tracking", "--disable-nls"]
+    // OpenSSL's `config` asks uname, which under msys answers MSYS_NT, a
+    // target Configure does not have. The compiler's is windows-gnu, which
+    // OpenSSL calls mingw64: Configure is run with it named.
+    if windows and openssl_style:
+        configure_args[0] = conan_find_program("perl")
+        configure_args[1] = source_dir ++ "/Configure"
+        configure_args.push("mingw64")
     // configure would guess the msys shell's own platform; the compiler's is windows-gnu.
     if windows and not openssl_style:
         configure_args.push("--host=x86_64-w64-mingw32")
