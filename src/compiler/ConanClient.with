@@ -3051,13 +3051,22 @@ fn conan_run_tool_in(argv: &str, cwd: &str, timeout_ms: i32) -> i32:
         runtime_eprint(runtime_read_file(stderr_path))
     rc
 
-// `<dir>/cc`: runs `<self> cc ...` after appending the working directory and
-// the arguments, tab-separated on one line, to `log`.
+// `<dir>/cc`: runs `<self> cc ...` after appending to `log` one line: the
+// working directory, a tab, and each argument followed by the byte 1 (an
+// argument may hold spaces and quotes: `-DOPENSSLDIR="/usr/local/ssl"`).
 fn conan_write_recording_cc(dir: &str, self_exe: &str, log: &str) -> str:
     let path = dir ++ "/cc"
-    let _w = runtime_write_file(path, "#!/bin/sh\nprintf '%s\\t%s\\n' \"$PWD\" \"$*\" >> \"" ++ log ++ "\"\nexec \"" ++ self_exe ++ "\" cc \"$@\"\n")
+    let _w = runtime_write_file(path, "#!/bin/sh\n{ printf '%s\\t' \"$PWD\"; printf '%s\\001' \"$@\"; printf '\\n'; } >> \"" ++ log ++ "\"\nexec \"" ++ self_exe ++ "\" cc \"$@\"\n")
     let _x = with_fs_chmod(path, 0o755)
     path
+
+// `word` as one word of a shell command: bare when it has nothing a shell
+// reads specially, else in single quotes.
+fn conan_shell_quote(word: &str) -> str:
+    var plain = word.len() > 0
+    for c in word.bytes():
+        if not ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.' or c == '/' or c == '=' or c == '+' or c == ':' or c == ',' or c == '@' or c == '%'): plain = false
+    if plain: word.to_owned() else: "'" ++ word.replace("'", "'\\''") ++ "'"
 
 // The compile database of a make build, from the launcher's log: one entry
 // per compile (`-c`) of a C file that is still there (configure's own
@@ -3069,8 +3078,12 @@ fn conan_write_logged_compile_commands(log: &str, build_dir: &str) -> bool:
         let tab = line.find("\t")
         if tab <= 0: continue
         let directory = line.slice(0, tab)
-        let command = line.slice(tab + 1, line.len())
-        let words = conan_shell_words(command)
+        let words = []
+        var command = ""
+        for word in line.slice(tab + 1, line.len()).split("\x01"):
+            if word.len() == 0: continue
+            words.push(word.to_owned())
+            command = command ++ (if command.len() > 0: " " else: "") ++ conan_shell_quote(word)
         if not words.contains("-c"): continue
         var file = ""
         var output = ""

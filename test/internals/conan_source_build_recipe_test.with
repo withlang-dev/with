@@ -22,15 +22,18 @@ fn main:
     let _clean = runtime_remove_tree(tmp)
     assert(runtime_mkdir_p(tmp ++ "/b/src") == 0)
     assert(runtime_write_file(tmp ++ "/b/src/unit.c", "int unit;\n") == 0)
-    let log = tmp ++ "/b\t-DHAVE_CONFIG_H -I. -I../include -O2 -c src/unit.c -o src/unit.o\n" ++ tmp ++ "/b\t-o conftest conftest.c\n" ++ tmp ++ "/b\t-c conftest.c\n" ++ tmp ++ "/b\t-o program src/unit.o\n"
+    let log = tmp ++ "/b\t-DHAVE_CONFIG_H\x01-DDIR=\"/usr/local/it's here\"\x01-I.\x01-I../include\x01-O2\x01-c\x01src/unit.c\x01-o\x01src/unit.o\x01\n" ++ tmp ++ "/b\t-o\x01conftest\x01conftest.c\x01\n" ++ tmp ++ "/b\t-c\x01conftest.c\x01\n" ++ tmp ++ "/b\t-o\x01program\x01src/unit.o\x01\n"
     assert(runtime_write_file(tmp ++ "/cc.log", log) == 0)
     assert(conan_write_logged_compile_commands(tmp ++ "/cc.log", tmp ++ "/b"))
     let corpus = conan_compile_commands_corpus(tmp ++ "/b/compile_commands.json")
     assert(corpus.units.len() == 1 and corpus.units[0] == tmp ++ "/b/src/unit.c")
     assert(corpus.defines.contains("HAVE_CONFIG_H"))
+    // An argument with spaces and both kinds of quote comes back whole.
+    assert(corpus.defines.contains("DIR=\"/usr/local/it's here\""))
+    assert(conan_shell_quote("-O2") == "-O2" and conan_shell_quote("a b") == "'a b'")
     assert(corpus.include_paths.len() == 2 and corpus.outputs[0] == "src/unit.o")
     // A log with no compile writes no database.
-    assert(runtime_write_file(tmp ++ "/empty.log", tmp ++ "/b\t-o program src/unit.o\n") == 0)
+    assert(runtime_write_file(tmp ++ "/empty.log", tmp ++ "/b\t-o\x01program\x01src/unit.o\x01\n") == 0)
     assert(not conan_write_logged_compile_commands(tmp ++ "/empty.log", tmp ++ "/b"))
     let _done = runtime_remove_tree(tmp)
     print("ok")
