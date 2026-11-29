@@ -326,9 +326,9 @@ jobs:
       # The windows-gnu SDK of sdk.lock (#1915): it bootstraps the next one
       # with its own clang, lld, cmake and ninja and links against its own C
       # runtime. No Visual Studio, no Windows Kits, no runner LLVM (D81).
-      WITH_SDK_VERSION: nightly-sdk-20260930-6cd934e82b4d
+      WITH_SDK_VERSION: nightly-sdk-20261129-100c11167a7b
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-windows-x86_64.tar.gz
-      WITH_SDK_SHA256: a24652c52d9fb1aa32210b3d765f2c74e6b221648f7d891b73c879350d785bd7
+      WITH_SDK_SHA256: e04dcacaa8f63e152a818058c7a99992d551d0a2e2e8cc12cdd14b47d572068d
       # windows-latest is a 4-vCPU runner. The build worker pool sizes itself
       # from the CPU count; pin it to the real core count so the pool does not
       # oversubscribe. The seed's rt_sysinfo reads the wrong SYSTEM_INFO offset

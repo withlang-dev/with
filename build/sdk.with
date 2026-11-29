@@ -3407,6 +3407,11 @@ pub fn run_windows_sysroot_action(ctx: ActionCtx) -> i32:
     let required: List[str] = List.new()
     required.push(sdk_windows_libc_marker(prefix, arch_name))
     required.push(sdk_join(sdk_windows_libc_root(prefix), "include/stdio.h"))
+    // What packages link and include beyond the C runtime (#1915): POSIX
+    // threads, the DLL startup object, and an import library for every
+    // in-box DLL (synchronization and gdi32 stand for the set).
+    required.push(sdk_join(sdk_windows_libc_root(prefix), "include/pthread.h"))
+    for lib in ["pthread.lib", "synchronization.lib", "gdi32.lib", "dllcrt2.o"]: required.push(sdk_join(sdk_windows_libc_lib_dir(prefix, arch_name), lib))
     required.push(sdk_compiler_rt_builtins(prefix, arch_name))
     required.push(sdk_join(prefix, "lib/clang/" ++ sdk_llvm_major() ++ "/include/stddef.h"))
     required.push(sdk_join(prefix, "bin/cmake.exe"))
