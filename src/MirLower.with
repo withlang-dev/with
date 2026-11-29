@@ -11440,7 +11440,7 @@ impl MirBuilder:
         let targets = []
         for row in self.or_alt_logs:
             if row.start >= start and row.alt_local == alt_local:
-                vals.push(row.alt)
+                vals.push(row.alt as i64)
                 targets.push(self.new_block() as i32)
         let table = self.body.new_switch_table(vals, targets)
         self.terminate(TermKind.TK_SWITCH_INT, self.body.new_operand(OperandKind.OK_COPY, self.place_for_local(alt_local)), table, join_bb, 0)
@@ -11978,7 +11978,7 @@ impl MirBuilder:
             let bb = self.new_block() as i32
             alt_bbs.push(bb)
             if pi > 0:
-                vals.push(pi)
+                vals.push(pi as i64)
                 targets.push(bb)
         let table = self.body.new_switch_table(vals, targets)
         self.terminate(TermKind.TK_SWITCH_INT, self.body.new_operand(OperandKind.OK_COPY, self.place_for_local(alt_local)), table, alt_bbs[0] as BlockId, 0)

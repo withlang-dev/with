@@ -576,8 +576,10 @@ unsafe fn tls_free_server_keys(keys: *mut TlsServerKeys):
 // Each one's place is recorded in `objects` (room `max`). Returns how many,
 // or -1 when the text is malformed or holds more than fits.
 unsafe fn tls_pem_objects(pem: &str, keys: bool, out: *mut u8, cap: i64, objects: *mut br_x509_certificate, max: i64) -> i64:
-    // The decoder acts on a line when the line ends.
-    let text = pem ++ "\n"
+    // The decoder acts on a line when the line ends, and takes a line to
+    // end at its LF: a file with CRLF endings (a Windows checkout of a PEM
+    // file) decoded to nothing. PEM allows either (RFC 7468 §2).
+    let text = pem.replace("\r", "") ++ "\n"
     let bytes = str_copy_bytes(text)
     let decoder = with_alloc_zeroed(1, sizeof[br_pem_decoder_context]() as i64) as *mut br_pem_decoder_context
     br_pem_decoder_init(decoder)

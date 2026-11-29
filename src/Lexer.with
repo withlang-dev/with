@@ -147,7 +147,7 @@ fn lexer_after_brackets(tags: &List[i32], open: isize) -> i32:
 fn lexer_contextual_words(mut tokens: TokenList):
     let decided = []
     var prev = TokenKind.TK_EOF
-    var held = TokenKind.TK_EOF
+    var held: i32 = TokenKind.TK_EOF
     var holding = false
     // Whether `type` or `enum` was seen on the line being walked.
     var in_type_decl = false

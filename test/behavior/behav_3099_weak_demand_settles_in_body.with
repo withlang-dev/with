@@ -1,0 +1,30 @@
+//! expect-stdout: ok
+
+// #3099, D128: a literal pushed (`out.push(0)`) is a weak demand on the
+// list's type; a typed use of the same binding replaces it. The body's own
+// settlement counted the pair as two demands that disagree and left the
+// binding to a second check of the whole module, which the compiler's own
+// sources paid on every build (literal_join_demands). The profile's
+// `literal-rounds` says how many module rounds a check took.
+use pre_d_build_runner
+use std.fs
+use std.process
+
+fn main:
+    let case_dir = p7_prepare_case("weak_demand_3099", "weak_demand_test")
+    p7_write(case_dir, "src/main.with", """fn codes(n: i32) -> List[i32]:
+    let out = []
+    out.push(0)
+    out.push(n)
+    out
+
+fn main:
+    print(f"{codes(4).len()}")
+""")
+    set_env("WITH_PROFILE", "1")
+    let checked = p7_run(case_dir, "check_weak_demand", "check\0src/main.with\0")
+    set_env("WITH_PROFILE", "")
+    p7_assert_success(checked, "check a list typed by a weak and a typed demand")
+    assert(checked.stderr.contains("literal-rounds=0"))
+    assert(not checked.stderr.contains("forces a module round"))
+    print("ok")

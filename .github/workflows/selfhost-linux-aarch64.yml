@@ -55,12 +55,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          # bz2, sqlite3, curl: the facade tests c_import the host's bzlib.h,
-          # sqlite3.h and curl/curl.h (a UAT project gets them from `with get`).
-          # bubblewrap: the :no-host-toolchain sandbox. The compiler itself
-          # links nothing of the host.
-          sudo apt-get install -y --no-install-recommends libbz2-dev libsqlite3-dev \
-            libcurl4-openssl-dev bubblewrap
+          # bubblewrap: the :no-host-toolchain sandbox. The compiler links
+          # nothing of the host, and no test reads a C library from it (D261).
+          sudo apt-get install -y --no-install-recommends bubblewrap
           # Ubuntu 24.04 confines unprivileged user namespaces behind AppArmor;
           # on this runner image bwrap then fails with `setting up uid map:
           # Permission denied` before it can sandbox anything. The check is of
