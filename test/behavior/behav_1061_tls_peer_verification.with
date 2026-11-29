@@ -180,6 +180,11 @@ fn main:
     // An identity that does not decode is refused when it is made.
     assert(tls_identity_load(cert("leaf_ec.pem"), cert("leaf_ec.pem")).is_none())
     assert(tls_identity_from_pem("", "").is_none())
+    // PEM text with CRLF line endings, as a Windows checkout has it, is the
+    // same identity.
+    let crlf_cert = read_file(cert("leaf_ec.pem")).unwrap().replace("\r", "").replace("\n", "\r\n")
+    let crlf_key = read_file(cert("leaf_ec_key.pem")).unwrap().replace("\r", "").replace("\n", "\r\n")
+    assert(tls_identity_from_pem(crlf_cert, crlf_key).is_some())
     // Good chains: RSA, EC and P-384 leaves directly under their roots.
     assert(direct_case(identity("leaf_rsadirect.pem", "leaf_rsadirect_key.pem"), root) == (200, true))
     assert(direct_case(identity("leaf_ec.pem", "leaf_ec_key.pem"), root) == (200, true))
