@@ -1095,8 +1095,12 @@ fn run_cli(full_argc: i32) -> i32:
     // archive is written with its symbol index; ranlib has nothing left to do.
     if cli_command(argc) == "__ranlib": return 0
     if cli_command(argc) == "__ar":
+        // `x` and `t`: libtool unpacks a convenience library before it
+        // archives the library that contains it.
+        if argc == 4 and (with_arg_at(2) == "x" or with_arg_at(2) == "t"):
+            return extract_static_archive(with_arg_at(3), ".", with_arg_at(2) == "t")
         if argc < 5:
-            with_eprint("usage: with __ar <qc|rc|rcs> <archive> <object>...")
+            with_eprint("usage: with __ar <qc|rc|rcs> <archive> <object>... | with __ar <x|t> <archive>")
             return 2
         let named: List[str] = []
         for i in 4..argc: named.push(with_arg_at(i))

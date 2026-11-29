@@ -410,6 +410,62 @@ fn ar_expand_response_args(args: &List[str], windows_quoting: bool, depth: i32) 
             out.push(with_str_clone_ref(inner.args[j]))
     ArResponseArgs { ok: true, args: out }
 
+// A decimal header field, padded with spaces.
+fn ar_parse_decimal(field: &str) -> i64:
+    var n: i64 = 0
+    for ch in field.trim().bytes():
+        if ch < '0' or ch > '9': break
+        n = n * 10 + (ch - '0') as i64
+    n
+
+/// What `ar x` (or, with `list_only`, `ar t`) does: every member of the
+/// archive written into `dir` under its own name, in the BSD format this
+/// module writes for Mach-O (`#1/<n>` names) and the GNU one it writes for
+/// ELF and COFF (`name/`, and `/<offset>` into the `//` name table). The
+/// symbol index and the name table are not members. libtool unpacks its
+/// convenience libraries this way before it archives the library itself.
+fn extract_static_archive(archive_path: &str, dir: &str, list_only: bool) -> i32:
+    let data = with_fs_read_file(archive_path)
+    if not data.starts_with("!<arch>\n"):
+        with_eprint("error: archive: not an archive: " ++ archive_path)
+        return 1
+    var long_names = ""
+    var at: i64 = 8
+    while at + 60 <= data.len():
+        var name = data.slice(at, at + 16).trim().to_owned()
+        let size = ar_parse_decimal(data.slice(at + 48, at + 58))
+        var body = at + 60
+        var body_len = size
+        if body + size > data.len():
+            with_eprint("error: archive: truncated member in " ++ archive_path)
+            return 1
+        if name.starts_with("#1/"):
+            let name_len = ar_parse_decimal(name.slice(3, name.len()))
+            let raw = data.slice(body, body + name_len)
+            let nul = raw.find("\0")
+            name = (if nul >= 0: raw.slice(0, nul) else: raw).to_owned()
+            body = body + name_len
+            body_len = size - name_len
+        else if name == "//":
+            long_names = data.slice(body, body + size).to_owned()
+            name = ""
+        else if name == "/" or name == "/SYM64/":
+            name = ""
+        else if name.starts_with("/"):
+            let offset = ar_parse_decimal(name.slice(1, name.len()))
+            let rest = long_names.slice(offset, long_names.len())
+            let end = rest.find("/\n")
+            name = (if end >= 0: rest.slice(0, end) else: rest.trim()).to_owned()
+        else if name.ends_with("/"):
+            name = name.slice(0, name.len() - 1).to_owned()
+        if name.len() > 0 and not name.starts_with("__.SYMDEF"):
+            if list_only: print(name)
+            else if with_fs_write_file(dir ++ "/" ++ ar_basename(name), data.slice(body, body + body_len)) != 0:
+                with_eprint("error: archive: cannot write member: " ++ dir ++ "/" ++ ar_basename(name))
+                return 1
+        at = at + 60 + size + (size % 2)
+    0
+
 fn create_static_archive(output_path: &str, member_paths: &List[str]) -> i32:
     let member_count = member_paths.len()
     let member_names: List[str] = []
