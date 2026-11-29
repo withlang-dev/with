@@ -1,0 +1,36 @@
+//! expect-stdout: ok
+// #3115: what `with get` reads from a recipe to build a package Conan
+// Center has no binary of.
+use compiler.ConanClient
+use compiler.Runtime
+
+fn main:
+    // lz4: the CMakeLists the recipe configures is below the source's root,
+    // named through a property.
+    let lz4 = "class LZ4Conan(ConanFile):\n    @property\n    def _cmakelists_folder(self):\n        subfolder = os.path.join(\"build\", \"cmake\")\n        return os.path.join(self.source_folder, subfolder)\n\n    def build(self):\n        cmake = CMake(self)\n        cmake.configure(build_script_folder=self._cmakelists_folder)\n        cmake.build()\n"
+    assert(conan_recipe_cmake_subdir(lz4) == "build/cmake")
+    // Named in place.
+    assert(conan_recipe_cmake_subdir("        cmake.configure(build_script_folder=os.path.join(self.source_folder, \"cmake\"))\n") == "cmake")
+    // A recipe that names none configures the root.
+    assert(conan_recipe_cmake_subdir("        cmake.configure()\n") == "")
+    assert(conan_python_quoted_path("os.path.join(\"a\", \"b\", \"c\")") == "a/b/c")
+
+    // The compile database of a make build, from the compiler launcher's
+    // log: compiles of C files that exist; configure's conftest probes and
+    // link steps are left out.
+    let tmp = runtime_temp_dir() ++ f"/with-logged-commands-{runtime_getpid()}"
+    let _clean = runtime_remove_tree(tmp)
+    assert(runtime_mkdir_p(tmp ++ "/b/src") == 0)
+    assert(runtime_write_file(tmp ++ "/b/src/unit.c", "int unit;\n") == 0)
+    let log = tmp ++ "/b\t-DHAVE_CONFIG_H -I. -I../include -O2 -c src/unit.c -o src/unit.o\n" ++ tmp ++ "/b\t-o conftest conftest.c\n" ++ tmp ++ "/b\t-c conftest.c\n" ++ tmp ++ "/b\t-o program src/unit.o\n"
+    assert(runtime_write_file(tmp ++ "/cc.log", log) == 0)
+    assert(conan_write_logged_compile_commands(tmp ++ "/cc.log", tmp ++ "/b"))
+    let corpus = conan_compile_commands_corpus(tmp ++ "/b/compile_commands.json")
+    assert(corpus.units.len() == 1 and corpus.units[0] == tmp ++ "/b/src/unit.c")
+    assert(corpus.defines.contains("HAVE_CONFIG_H"))
+    assert(corpus.include_paths.contains(tmp ++ "/b") and corpus.outputs[0] == "src/unit.o")
+    // A log with no compile writes no database.
+    assert(runtime_write_file(tmp ++ "/empty.log", tmp ++ "/b\t-o program src/unit.o\n") == 0)
+    assert(not conan_write_logged_compile_commands(tmp ++ "/empty.log", tmp ++ "/b"))
+    let _done = runtime_remove_tree(tmp)
+    print("ok")
