@@ -10145,13 +10145,21 @@ fn bs_check_build_w_action_failures(ctx: &ActionCtx, compiler_path: &str, base_d
     if rc != 0: return rc
     rc = bs_build_w_write_fixture(ctx, bs_join(network_allowed_dir, "src/main.with"), "fn main:\n    print(\"unused\")\n", ctx.target_name(), "action network allowed source")
     if rc != 0: return rc
+    // The tool the action is allowed to run is the case's own program,
+    // built here and named `curl`: the policy reads the name, and a host
+    // with no curl installed runs this case too (#1915).
+    let network_tool = "tool/curl" ++ bs_exe_suffix()
+    rc = bs_build_w_write_fixture(ctx, bs_join(network_allowed_dir, "tool/curl.with"), "fn main:\n    print(\"curl stand-in\")\n", ctx.target_name(), "action network tool source")
+    if rc != 0: return rc
+    let network_tool_build = bs_build_w_expect_success(ctx, compiler_path, network_allowed_dir, "build-w-action-network-tool", bs_blob_to_args(bs_argv_append(bs_argv_append(bs_argv_append(bs_argv_append("", "build"), "tool/curl.with"), "-o"), network_tool)))
+    if network_tool_build.rc != 0: return network_tool_build.rc
     let network_allowed_build =
         "use std.build\n\n" ++
         "fn allowed_network(ctx: ActionCtx) -> i32:\n" ++
         "    let fs = ctx.fs()\n" ++
         "    assert(fs.mkdir_all(\"out/action\") == 0)\n" ++
         "    let args: List[str] = List.new()\n" ++
-        "    args.push(\"curl\")\n" ++
+        "    args.push(\"" ++ network_tool ++ "\")\n" ++
         "    args.push(\"--version\")\n" ++
         "    let result = ctx.process_runner().run_capture(args, \"out/action/stdout.txt\", \"out/action/stderr.txt\", 120000)\n" ++
         "    if result.rc != 0:\n" ++
