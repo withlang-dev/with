@@ -818,7 +818,8 @@ impl[T] ListSlot[T]:
         unsafe { *slot = value }
 
 /// Scoped range handle over a contiguous sub-slice of a List, array, or slice.
-/// Obtain via `xs.range(start..end)`, `xs.split_at(mid)`, or `xs.split_at_mut(mid)`.
+/// Obtain via `xs.range(start..end)` or `xs.split_at(mid)`. A List's, array's or
+/// slice's `split_at_mut(mid)` yields two `[]mut T` halves instead (§4.8a).
 pub type ListRange[T] ephemeral { data_ptr: i64, offset: i64, len: i64 }
 
 impl[T: Copy] ListRange[T]:
