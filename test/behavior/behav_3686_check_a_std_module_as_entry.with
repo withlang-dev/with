@@ -1,0 +1,28 @@
+//! expect-stdout: ok
+
+// #3686: `with check lib/std/<module>.with` on a module the prelude loads.
+// The module was in the program twice, from the entry file and from the
+// compiler's embedded copy: duplicate impls in std.string and std.builtins,
+// a refused Display in std.result, an internal "callee kind 0" in
+// std.collections. The entry file is now checked as that module, and what
+// it says is what is checked: an error added to a copy of the file is
+// reported at the copy's own path.
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let case_dir = p7_prepare_case("check_std_entry_3686", "check_std_entry_test")
+    assert(mkdir_p(p7_join(case_dir, "lib/std")) == 0)
+    for module in ["collections", "string", "result", "builtins", "option", "prelude"]:
+        let text = read_file(f"lib/std/{module}.with").unwrap()
+        p7_write(case_dir, f"lib/std/{module}.with", text)
+        let checked = p7_run(case_dir, f"check_{module}", f"check\0lib/std/{module}.with\0")
+        p7_assert_success(checked, f"check lib/std/{module}.with as the entry file")
+    let wrong = read_file("lib/std/string.with").unwrap() ++ "\nfn deliberately_wrong() -> i32: \"text\"\n"
+    p7_write(case_dir, "lib/std/string.with", wrong)
+    let refused = p7_run(case_dir, "check_wrong_string", "check\0lib/std/string.with\0")
+    assert(refused.rc != 0)
+    assert(refused.stderr.contains("return type mismatch"))
+    assert(refused.stderr.contains(" --> lib/std/string.with:"))
+    assert(not refused.stderr.contains("duplicate implementation"))
+    print("ok")

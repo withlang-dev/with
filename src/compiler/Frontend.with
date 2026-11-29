@@ -13,6 +13,7 @@ use Span
 use compiler.Compilation.Config
 use rt.rt_core
 use Diagnostic
+use DiagnosticRender
 use CImport
 use render
 use compiler.EmbeddedStdlib
@@ -2160,7 +2161,19 @@ impl Zcu:
             let read_ns = runtime_clock_nanos() - t_read
             runtime_eprint(f"[profile] frontend.read  {read_ns / 1000000}.{(read_ns % 1000000) / 1000} ms  bytes={raw_text.len()}")
 
-        let text = frontend_normalize_source_text(raw_text)
+        // #3686: the entry file is a module of the standard library this
+        // compiler embeds (`with check lib/std/string.with`). The module is
+        // already in every program, from the embedded copy, through the
+        // prelude or through whichever module imports it; checked as a
+        // program of its own it was there twice, every impl a duplicate.
+        // It is checked as that module: its text is the entry file's, and
+        // the program is one import of it.
+        let std_rel = frontend_std_tree_rel(path)
+        let embedded = if std_rel.len() > 0: embedded_std_resolve_path(std_rel) else: ""
+        if embedded.len() > 0:
+            module_source_override(embedded, raw_text)
+            diag_show_path_as(embedded, path)
+        let text = if embedded.len() > 0: "use " ++ std_rel.slice(0, std_rel.len() - 5).replace("/", ".") ++ "\n" else: frontend_normalize_source_text(raw_text)
         self.set_current_source(source_dir, path, text)
         let pool = self.compile_source_frontend_mode(text, path, 0, 1)
         if pool.decl_count() == 0 and not self.diagnostics.has_errors():
@@ -3807,6 +3820,15 @@ impl Zcu:
         self.diagnostics = move parser.diags
         self.append_decl_source_paths(merged_pool.decl_count() - before, path, file_id)
         merged_pool
+
+// `std/<rel>.with` when `path` is a file of the standard library's source
+// tree (`lib/std/<rel>.with`, at the working directory or below any
+// directory), "" otherwise.
+fn frontend_std_tree_rel(path: &str) -> str:
+    if not path.ends_with(".with"): return ""
+    if path.starts_with("lib/std/"): return path.slice(4, path.len())
+    let at = path.find("/lib/std/")
+    if at < 0: "" else: path.slice(at + 5, path.len())
 
 fn frontend_normalize_module_path(module_name: &str):
     var out = ""
