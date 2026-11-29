@@ -1040,6 +1040,16 @@ fn conan_can_fallback_tls_to_mbedtls(recipe: &str, recipe_env: &RecipeEnv, pinne
     if recipe_option_value(recipe, recipe_env, "with_ssl") != "openssl": return false
     conan_list_contains(recipe_option_choices(recipe, "with_ssl"), "mbedtls")
 
+// Whether a requirement that could not be installed is one the recipe
+// takes only under its own `with_<requirement>` option, which is on, can
+// be off, and was not pinned by the user.
+fn conan_can_drop_requirement(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], required: &str) -> bool:
+    if required.len() == 0: return false
+    let option = "with_" ++ required
+    if conan_options_has_key(pinned, option): return false
+    if recipe_option_value(recipe, recipe_env, option) != "True": return false
+    conan_list_contains(recipe_option_choices(recipe, option), "False")
+
 // One component of a package, as the build links it: `requires` names a
 // sibling component, or `name/version:component` of another package.
 type ConanComponentLink { name: str, libs: List[str], lib_paths: List[str], link_args: List[str], defines: List[str], include_paths: List[str], requires: List[str] }
@@ -2895,13 +2905,28 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
     var effective_options = conan_options_merge(restored, pinned)
     var recipe_env = conan_built_recipe_env_with_options(version, "", effective_options)
     let can_fallback = conan_can_fallback_tls_to_mbedtls(recipe, recipe_env, pinned)
-    var req_res = conan_install_recipe_requirements(name, version, recipe, recipe_env, project_root, depth, can_fallback)
+    var req_res = conan_install_recipe_requirements(name, version, recipe, recipe_env, project_root, depth, true)
     if not req_res.ok and req_res.failed_pkg == "openssl" and can_fallback:
         g_conan_suppressed_error = ""
         runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": openssl cannot be built on " ++ platform ++ "; using with_ssl=mbedtls (pin [deps.options.c." ++ name ++ "] with_ssl = \"openssl\" to refuse instead)")
         effective_options = conan_options_set(effective_options, "with_ssl", "mbedtls")
         recipe_env = conan_built_recipe_env_with_options(version, "", effective_options)
         req_res = conan_install_recipe_requirements(name, version, recipe, recipe_env, project_root, depth, false)
+    // A requirement the recipe takes only under an option of its own
+    // (`with_glib`, on by default) and that cannot be installed here: the
+    // package is built without it, and says so. Pinning the option on
+    // refuses instead. harfbuzz needs glib only for its glib bindings, and
+    // glib (Meson, elfutils) builds on no platform Conan Center has no
+    // binary for.
+    var dropped = 0
+    while not req_res.ok and dropped < 4 and conan_can_drop_requirement(recipe, recipe_env, pinned, req_res.failed_pkg):
+        let option = "with_" ++ req_res.failed_pkg
+        g_conan_suppressed_error = ""
+        runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": " ++ req_res.failed_pkg ++ " cannot be installed on " ++ platform ++ "; building without it (" ++ option ++ "=False; pin [deps.options.c." ++ name ++ "] " ++ option ++ " = true to refuse instead)")
+        effective_options = conan_options_set(effective_options, option, "False")
+        recipe_env = conan_built_recipe_env_with_options(version, "", effective_options)
+        req_res = conan_install_recipe_requirements(name, version, recipe, recipe_env, project_root, depth, true)
+        dropped += 1
     if not req_res.ok:
         if g_conan_suppressed_error.len() > 0 and not g_conan_source_optional:
             runtime_eprint(g_conan_suppressed_error)
@@ -3107,6 +3132,11 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     saved = conan_setenv_saving(saved, "CXX", conan_write_launcher_named(tools_dir, "c++", tools.self_exe, "cc --driver-mode=g++"))
     saved = conan_setenv_saving(saved, "AR", conan_write_launcher(tools_dir, "__ar", tools.self_exe))
     saved = conan_setenv_saving(saved, "RANLIB", conan_write_launcher(tools_dir, "__ranlib", tools.self_exe))
+    // libtool's configure looks for a linker program by name and stops
+    // without one ("no acceptable ld found in $PATH") on a machine with no
+    // binutils. The linker is this compiler's own, as `with cc` links.
+    let linker = cc_self_linker(if runtime_sysinfo_os() == "Macos": "ld64.lld" else: "ld.lld")
+    if linker.len() > 0: saved = conan_setenv_saving(saved, "LD", linker)
     saved = conan_setenv_saving(saved, "CFLAGS", "-O2 -fPIC" ++ (if g_conan_build_defines.len() > 0: " " ++ g_conan_build_defines else: ""))
     saved = conan_setenv_saving(saved, "CPPFLAGS", include_flags.trim())
     saved = conan_setenv_saving(saved, "LDFLAGS", lib_flags.trim())
