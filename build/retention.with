@@ -744,6 +744,21 @@ fn ret_require_pinned_driver(ctx: &ActionCtx, asset: &str) -> str:
 fn ret_pinned_driver_fix(problem: &str) -> str:
     problem ++ "; the battery is driven by the pinned seed, as CI is: `with build :seed` (once per seed.lock bump), then `WITH=$PWD/src/main src/main build :test`"
 
+/// Linux: this action's ancestors from the kernel's own records, hashed by
+/// the build's own tool (`with-sha256 --ancestors`), with no host command: a
+/// machine without procps has no `ps` (#1915). 0 when one is the pinned seed.
+fn ret_linux_driver_ancestry_verdict(ctx: &ActionCtx, expected: &str, version: &str) -> i32:
+    let probe = [ret_sha256_tool(ctx.project_info().project_root()), "--ancestors"]
+    var message = ""
+    for line in ret_run_lines(ctx, "driver-ancestry", probe, 120000):
+        if line.len() < 66: continue
+        if line.slice(0, 64) == expected:
+            return 0
+        message = message ++ "\n  process " ++ line.slice(66, line.len()) ++ " (sha256 " ++ line.slice(0, 64) ++ ")"
+    if message.len() == 0:
+        print("[" ++ ctx.target_name() ++ "] driver identity unverified: no ancestor process's executable could be read under /proc")
+        return 0
+    ret_fail(ctx, ret_pinned_driver_fix("no ancestor process of this action is the pinned seed " ++ version ++ "; the build system is being evaluated by another compiler:" ++ message))
 /// POSIX: the executables of this action's ancestor processes (the runner or
 /// the evaluating driver, then its parents). One of them must be the pinned
 /// seed; when none can be resolved to a file the check reports itself
@@ -751,6 +766,8 @@ fn ret_pinned_driver_fix(problem: &str) -> str:
 fn ret_driver_ancestry_verdict(ctx: &ActionCtx, expected: &str, version: &str) -> i32:
     if os() == "Windows":
         return 0
+    if os() == "Linux":
+        return ret_linux_driver_ancestry_verdict(ctx, expected, version)
     let fs = ctx.fs()
     let root = ctx.project_info().project_root()
     let capture_dir = ret_join("out/command", ctx.target_name())

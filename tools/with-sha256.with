@@ -14,6 +14,9 @@ extern fn with_write_stdout(s: &str) -> Unit
 extern fn with_libc_write(fd: i32, buf: *const u8, count: u64) -> i64
 extern fn with_fs_file_exists(path: &str) -> i32
 extern fn with_fs_read_file(path: &str) -> str
+extern fn with_libc_open(path: *const c_char, flags: i32, mode: i32) -> i32
+extern fn with_libc_read(fd: i32, buf: *mut u8, count: u64) -> i64
+extern fn with_libc_close(fd: i32) -> i32
 
 fn sha256_text(text: str) -> str:
     var digest: [32]u8 = [0 as u8; 32]
@@ -25,11 +28,57 @@ fn ewrite(msg: str) -> Unit:
     let p = unsafe *(&msg as *const *mut u8)
     unsafe { with_libc_write(2, p, msg.len() as u64) }
 
+// The parent of process `pid` as Linux records it: the field after the state
+// in /proc/<pid>/stat, read past the command name, which may hold spaces and
+// parentheses. "0" when there is none to read. Read with the raw calls: the
+// runtime this tool links (the seed's) reads a file by its size, and a /proc
+// file reports none.
+fn linux_parent_pid(pid: str) -> str:
+    let stat_path = "/proc/" ++ pid ++ "/stat\0"
+    let fd = unsafe { with_libc_open(*(&stat_path as *const *const c_char), 0, 0) }
+    if fd < 0: return "0"
+    var stat: [u8; 512] = [0u8; 512]
+    let n = unsafe { with_libc_read(fd, &raw mut stat[0] as *mut u8, 511) }
+    unsafe { with_libc_close(fd) }
+    var after: i64 = -1
+    var at: i64 = 0
+    while at < n:
+        if stat[at] == ')': after = at
+        at = at + 1
+    if after < 0: return "0"
+    // ") S <ppid> ...": past the blank, the state and the blank after it.
+    at = after + 1
+    var blanks = 0
+    while at < n and blanks < 2:
+        if stat[at] == ' ': blanks = blanks + 1
+        at = at + 1
+    var parent: i64 = 0
+    while at < n and stat[at] >= '0' and stat[at] <= '9':
+        parent = parent * 10 + (stat[at] - '0') as i64
+        at = at + 1
+    f"{parent}"
+// `--ancestors` (Linux): one `<sha256>  <pid>` line for the executable of
+// each ancestor of this process, nearest first, from the kernel's own
+// records. The seed-driver check reads them to find the pinned seed among
+// the processes driving the build, with no `ps` or `readlink` of the host's
+// (#1915).
+fn print_ancestors:
+    var pid = linux_parent_pid("self")
+    var depth = 0
+    while depth < 8 and pid != "0" and pid.len() > 0:
+        let exe = unsafe { with_fs_read_file("/proc/" ++ pid ++ "/exe") }
+        if exe.len() > 0: unsafe { with_write_stdout(sha256_text(exe) ++ "  " ++ pid ++ "\n") }
+        pid = linux_parent_pid(pid)
+        depth = depth + 1
+
 fn main:
     let argv = args()
     if argv.len() < 2:
-        ewrite("usage: with-sha256 <file>...\n")
+        ewrite("usage: with-sha256 <file>... | --ancestors\n")
         exit_code(1)
+    if argv.len() == 2 and argv[1] == "--ancestors":
+        print_ancestors()
+        return
     for i in 1..argv.len():
         let path = argv[i]
         if unsafe { with_fs_file_exists(path) } == 0:
