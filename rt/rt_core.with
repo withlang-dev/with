@@ -5671,6 +5671,33 @@ fn cstr_free(cpath: *const c_char): rt_free(cpath as *mut u8)
 // step (#953: a failure and an empty file used to be the same ""). A
 // directory and a read that stops short of the measured size are the
 // platform's codes for them (EISDIR and EIO on POSIX; Win32 has its own).
+// Reads `fd` until it reports its end, growing the buffer, and closes it.
+fn fs_read_to_end_c(fd: i32, status: *mut i32) -> str:
+    var cap: i64 = 4096
+    var buf = rt_alloc_with_origin(cap + 1, DBG_ORIGIN_STR)
+    var total: i64 = 0
+    while true:
+        let r = rt_read(fd, (buf as i64 + total) as *mut u8, cap - total)
+        if r < 0:
+            rt_close(fd)
+            rt_free(buf)
+            unsafe *status = r as i32
+            return ""
+        if r == 0: break
+        total = total + r
+        if total == cap:
+            let wider = rt_alloc_with_origin(cap * 2 + 1, DBG_ORIGIN_STR)
+            with_memcpy(wider, buf as *const u8, total)
+            rt_free(buf)
+            buf = wider
+            cap = cap * 2
+    rt_close(fd)
+    if total == 0:
+        rt_free(buf)
+        return ""
+    unsafe *((buf as i64 + total) as *mut u8) = 0
+    make_str(buf as *const u8, total)
+
 fn fs_read_file_status_c(cpath: *const c_char, status: *mut i32) -> str:
     unsafe *status = 0
     if fs_path_is_dir_c(cpath):
@@ -5681,13 +5708,11 @@ fn fs_read_file_status_c(cpath: *const c_char, status: *mut i32) -> str:
         unsafe *status = fd
         return ""
     let size = rt_seek(fd, 0, 2)  // SEEK_END
-    if size < 0:
-        rt_close(fd)
-        unsafe *status = size as i32
-        return ""
-    if size == 0:
-        rt_close(fd)
-        return ""
+    // No size to seek to: an empty file, or one whose bytes exist only as
+    // they are read (/proc and /sys on Linux, a pipe, a device). Those are
+    // read to their end; reading by size returned "" for /proc/cpuinfo.
+    if size <= 0:
+        return fs_read_to_end_c(fd, status)
     rt_seek(fd, 0, 0)  // SEEK_SET
     let buf = rt_alloc_with_origin(size + 1, DBG_ORIGIN_STR)
     var total: i64 = 0

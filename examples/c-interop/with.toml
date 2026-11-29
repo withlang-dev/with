@@ -7,3 +7,6 @@ include_paths = ["vendor"]
 
 [link]
 search_paths = ["out/lib"]
+
+[deps]
+c.sqlite3 = "3.54.1"

@@ -1,14 +1,17 @@
 //! expect-stdout: ok
-//! skip-on: windows #800: std.net has no Windows backend
-// #1011: std.net reports a failure as -errno (EBADF is -9 on macOS and
-// Linux), as its documentation now says; send's said "-1 on error", and a
-// caller checking `== -1` missed every real error.
+// #1011: std.net reports a failure as the negated OS error number, as its
+// documentation says; send's said "-1 on error", and a caller checking
+// `== -1` missed every real error. A closed socket is EBADF (9) on macOS
+// and Linux and WSAENOTSOCK (10038) on Windows, whose backend answered a
+// bare -1 until this test ran there.
 use std.net
+use std.sysinfo
 
 fn main:
+    let closed = if os() == "Windows": -10038 else: -9
     let fd = tcp_listen(0)
     assert(fd >= 0)
     assert(socket_close(fd) == 0)
-    assert(send(fd, "x") == -9)
-    assert(socket_close(fd) == -9)
+    assert(send(fd, "x") == closed)
+    assert(socket_close(fd) == closed)
     print("ok")

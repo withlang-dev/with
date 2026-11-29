@@ -76,12 +76,14 @@ header callbacks while closing connections).
 
 ## Tests
 
-- `test/behavior/behav_libcurl_facade_callback_pair.with`: the pair over the real
-  library, a `file://` transfer driving the callback (no network).
-- `test/behavior/behav_libcurl_facade_callback_pair_failure.with`: the required
+- `test/behavior/behav_3113_two_callback_pairs_on_one_resource.with`: two pairs
+  set and driven, each callback reaching its own userdata. The real library is
+  covered by `uat/libcurl.uat` (D261).
+- `test/behavior/behav_1652_callback_pair_second_setter_fails.with`: the required
   acceptance case with the real variadic ABI — first setter succeeds, the
-  second fails (a test facade pairs the callback with `CURLOPT_LASTENTRY`),
-  the function returns an error, Drop resets then cleans up.
+  second fails (a test facade pairs the callback with an option the library
+  refuses), the function returns an error, Drop resets then cleans up; the
+  test's library logs the order and the test reads it (D261).
 - `test/behavior/behav_c_facade_variadic_callback_pair_check.with`: accepted
   shapes over a declared setter (either order, reset between runs, a helper
   handed a proven pair, a sink read between the setter and the run).

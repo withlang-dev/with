@@ -1,28 +1,35 @@
 # C interop
 
-Two C libraries used from With: one the system provides (SQLite) and one
+Two C libraries used from With: one fetched as a package (SQLite) and one
 vendored as source (`vendor/tally.c`). The application uses both without
-`unsafe`. The C contracts live in *facades* (`src/contracts/`), ordinary With
-source that states what a header cannot: which call produces a resource,
-which one gives it back, what a returned pointer borrows from.
+`unsafe`, and the machine needs no SQLite and no C toolchain installed. The
+C contracts live in *facades*, ordinary With source that states what a
+header cannot: which call produces a resource, which one gives it back,
+what a returned pointer borrows from. SQLite's comes with its package;
+tally's is the project's own (`src/contracts/tally.with`).
 
 ```
+with get          # fetches c.sqlite3, the package with.toml declares
 with run          # builds vendor/tally.c, then the program
 with build :test  # 13 tests over the real libraries
 ```
 
 ## What each file shows
 
-**`src/contracts/sqlite3.with` — the facade, and `src/main.with` — the program**
+**`c.sqlite3` — the package and its facade, and `src/main.with` — the program**
 
-- `use c_import("sqlite3.h", link: "sqlite3")` brings in SQLite's functions,
+- `with.toml` declares `c.sqlite3`; `with get` builds it from source with the
+  compiler's own C compiler and writes its facade beside it
+  (`.with/deps/c/sqlite3/<version>/contract.with`; `with contract report
+  c.sqlite3` says where each clause came from). `use contracts.sqlite3`
+  brings the facade in.
+- `use c_import("sqlite3.h")` brings in SQLite's functions,
   its handle types and its `#define` constants. The facade names the handle
   types by the spelling `c_import` gives them (`*mut sqlite3`) and says, per
   declaration, what the header could not: `resource Database wraps *mut sqlite3`,
   produced by `sqlite3_open` through its out-parameter, dropped by
   `sqlite3_close`, its status read against `SQLITE_OK`; a `Statement` that
   borrows its connection; `sqlite3_errmsg` as a view of the connection.
-  Every clause quotes the SQLite sentence it relies on.
 - From those facts the compiler renders the safe surface. `Database.open`
   returns `Result[Database, SqliteError]`, the one error the facade states
   for the library (`c contract sqlite error SqliteError`); `db.exec`, `db.prepare`,
@@ -41,8 +48,6 @@ with build :test  # 13 tests over the real libraries
 - A C error is With values: `Failed(status, message)`, the status the call
   returned and SQLite's message for it, copied from the connection before
   the next call replaces it.
-- The contract is the project's own (`src/contracts/sqlite3.with`), until the
-  `c.sqlite3` package ships one.
 
 **`src/contracts/tally.with`, `src/tally.with` and `vendor/tally.{h,c}` — a vendored
 library, both directions**

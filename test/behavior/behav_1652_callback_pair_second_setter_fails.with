@@ -1,0 +1,65 @@
+//! expect-stdout: first: true
+//! expect-stdout: second: false
+//! expect-stdout: configured: false
+//! expect-stdout: let go: resets 1 frees 1 reset first true callbacks at free 0
+//! expect-stdout: ok
+
+// D66's required acceptance case (#1652, spec §16.2b.9): the first setter
+// succeeds, the second fails, the function returns an error, and cleanup
+// stays safe and releases the retained state exactly once. This facade
+// pairs the callback with a userdata selector the library refuses
+// (XOPT_NOT_AN_OPTION), so the second setter fails for real through the C
+// variadic ABI. The failure leaves the pair incompatible; the handle's Drop
+// on the error return runs xh_reset — the abandonment path — before
+// xh_free, so cleanup cannot invoke the half-configured pair. The library
+// (the header beside this file, in the shape of libcurl's easy handle)
+// logs how the handle was let go, and the test reads the log: one reset,
+// one free, the reset first, and no callback reached from cleanup. (The
+// test once ran against the host's libcurl, which a host without its
+// development package does not have, #1915; it could not see the order.)
+use c_import("behav_1652_callback_pair_second_setter_fails.h")
+
+c contract xh_pair_failure:
+    runs no threads
+    resource Handle wraps *mut xh
+        from xh_new
+        drop xh_free
+        abandon xh_reset
+    fn xh_new
+        rename new
+    fn xh_reset
+        rename reset
+        lend
+        callbacks none
+    fn xh_set
+        callback_thread registering
+        rename set
+        lend
+        callbacks none
+        ok X_OK
+        variadic param 2 selected by param opt:
+            case XOPT_CB: callback param 2 as sink_cb userdata param XOPT_NOT_AN_OPTION retains by param 0
+    fn xh_run
+        rename run
+        lend
+
+fn on_data(n: c_int, sink: &fn(i32) -> Unit) -> c_int:
+    sink(n)
+    n
+
+fn configure() -> bool:
+    var total: i32 = 0
+    let sink = n => total = total + n
+    var handle = Handle.new().unwrap()
+    let first = handle.set(XOPT_CB, on_data)
+    print(f"first: {first.is_ok()}")
+    if first.is_err(): return false
+    let second = handle.set(XOPT_NOT_AN_OPTION, sink)
+    print(f"second: {second.is_ok()}")
+    if second.is_err(): return false
+    handle.run() == 5
+
+fn main:
+    print(f"configured: {configure()}")
+    print(f"let go: resets {xh_log_resets()} frees {xh_log_frees()} reset first {xh_log_reset_came_first() == 1} callbacks at free {xh_log_callbacks_at_free()}")
+    print("ok")

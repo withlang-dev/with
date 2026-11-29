@@ -1,60 +1,64 @@
 //! expect-stdout: ok
-//! skip-on: windows #800: std.tls rides std.net, which has no Windows backend
-// #1061: the stub TLS peer. openssl s_server (present on every darwin/linux
-// host this suite runs on; its absence fails this test loudly) serves the
-// tls1061/ family over TLS 1.2 while std.http connects with SSL_CERT_FILE
-// naming the trust bundle — the seam is the real one a user has. The good
-// chains are accepted; a wrong-SAN leaf, an untrusted chain, a one-byte
-// tamper of the ServerKeyExchange signature (via the TCP proxy below) and
-// a one-byte tamper of the encrypted Finished are all refused. Every one
-// of these refusals connected before TLS authenticated anything.
+// #1061: the stub TLS peer. A std.tls server in this process (tls_accept)
+// serves the tls1061/ family over TLS 1.2 while std.http connects with
+// SSL_CERT_FILE naming the trust bundle — the seam is the real one a user
+// has. The good chains are accepted; a wrong-SAN leaf, an untrusted chain,
+// a one-byte tamper of the ServerKeyExchange signature (via the TCP proxy
+// below) and a one-byte tamper of the encrypted Finished are all refused.
+// Every one of these refusals connected before TLS authenticated anything.
+// (The peer was the host's `openssl s_server`, stopped with `pkill`; a host
+// with neither could not run this test, #1915.)
+use std.fs
 use std.http
 use std.net
 use std.process
 use std.string
 use std.sync
-use std.time
+use std.tls
 
 fn cert(name: str) -> str:
     "test/behavior/tls1061/" ++ name
 
-// Run one s_server for the whole case; stopped by pkill on its unique port.
-// LibreSSL's -accept takes a bare port (it binds the wildcard address; the
-// client still connects over loopback only).
-fn serve(port: i32, cert_file: str, key_file: str) -> i32:
-    run(&["openssl", "s_server", "-accept", f"{port}", "-cert", cert_file, "-key", key_file, "-www", "-tls1_2", "-quiet"])
-
-fn stop_server(port: i32):
-    let _ = run(&["pkill", "-f", f"s_server -accept {port}"])
-
-// Wait until the server accepts TCP (the probe connection is dropped).
-// The budget is wall time, not tries: a refused loopback connect returns
-// instantly, so a try count can expire before the server has even exec'd
-// (observed on Linux: 30 tries in under a millisecond).
-fn wait_ready(port: i32) -> bool:
-    let deadline = now_ns() + 5000000000
-    while now_ns() < deadline:
-        let fd = tcp_connect_timeout("127.0.0.1", port, 100)
-        if fd >= 0:
-            let _ = socket_close(fd)
-            return true
-    false
+// The server's side of one connection: the handshake, then one fixed
+// response to a GET. 1 when it answered, 0 when the handshake did not
+// complete (a scope's task returns an i32).
+fn serve_once(lfd: i32, identity: &TlsIdentity) -> i32:
+    let fd = tcp_accept(lfd)
+    if fd < 0: return 0
+    let _ = set_timeout(fd, 5000)
+    var conn = tls_accept(fd, identity)
+    if not conn.is_open(): return 0
+    let answered = conn.read(4096).starts_with("GET ") and conn.write("HTTP/1.0 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+    conn.close()
+    if answered: 1 else: 0
 
 fn fetch(port: i32) -> i32:
     https_get_response_timeout(f"https://127.0.0.1:{port}/", 0, 3000, 3000).status
 
-// One direct case: serve, fetch once, stop. Returns the HTTP status
-// (-1 when TLS refused or the connection failed).
-fn direct_case(port: i32, cert_file: str, key_file: str, roots: str) -> i32:
+// A listener on a port the system picks.
+fn listen_anywhere() -> (i32, i32):
+    let lfd = tcp_listen(0)
+    assert(lfd >= 0)
+    let _ = set_timeout(lfd, 5000)
+    (lfd, sock_port(lfd))
+
+// One direct case: serve `identity`, fetch once. Returns the HTTP status
+// (-1 when TLS refused or the connection failed) and whether the server
+// completed its handshake too.
+fn direct_case(identity: TlsIdentity, roots: str) -> (i32, bool):
     set_env("SSL_CERT_FILE", roots)
+    let (lfd, port) = listen_anywhere()
     var status = -99
+    var served = false
     scope s =>:
-        let server = s.spawn(() => serve(port, cert_file, key_file))
-        if wait_ready(port):
-            status = fetch(port)
-        stop_server(port)
-        let _ = server.join()
-    status
+        let server = s.spawn(() => serve_once(lfd, identity))
+        status = fetch(port)
+        served = server.join() == 1
+    let _ = socket_close(lfd)
+    (status, served)
+
+fn identity(cert_name: str, key_name: str) -> TlsIdentity:
+    tls_identity_load(cert(cert_name), cert(key_name)).unwrap()
 
 // ── Tampering proxy ────────────────────────────────────────────────
 // mode 1 flips the last byte of the ServerKeyExchange signature;
@@ -156,38 +160,36 @@ fn proxy_once(lfd: i32, server_port: i32, mode: i32) -> isize:
     let _ = socket_close(cfd)
     moved
 
-fn proxy_case(server_port: i32, proxy_port: i32, cert_file: str, key_file: str, roots: str, mode: i32) -> i32:
+fn proxy_case(served: TlsIdentity, roots: str, mode: i32) -> i32:
     set_env("SSL_CERT_FILE", roots)
+    let (server_lfd, server_port) = listen_anywhere()
+    let (proxy_lfd, proxy_port) = listen_anywhere()
     var status = -99
     scope s =>:
-        let server = s.spawn(() => serve(server_port, cert_file, key_file))
-        let lfd = tcp_listen(proxy_port)
-        if lfd >= 0 and wait_ready(server_port):
-            let proxy = s.spawn(() => proxy_once(lfd, server_port, mode))
-            status = fetch(proxy_port)
-            // Free a proxy still parked in accept (a client that never came).
-            let poke = tcp_connect_timeout("127.0.0.1", proxy_port, 500)
-            let _ = proxy.join()
-            if poke >= 0: let _ = socket_close(poke)
-            let _ = socket_close(lfd)
-        stop_server(server_port)
+        let server = s.spawn(() => serve_once(server_lfd, served))
+        let proxy = s.spawn(() => proxy_once(proxy_lfd, server_port, mode))
+        status = fetch(proxy_port)
+        let _ = proxy.join()
         let _ = server.join()
+    let _ = socket_close(proxy_lfd)
+    let _ = socket_close(server_lfd)
     status
 
 fn main:
-    let base = 20000 + pid() % 15000
     let root = cert("root.pem")
-    // Good chains: RSA, EC and P-384 leaves. (LibreSSL s_server sends one
-    // certificate, so these leaves sit directly under their roots; the
-    // three-certificate chain is behav_1061_x509_chain_verify's ground.)
-    assert(direct_case(base, cert("leaf_rsadirect.pem"), cert("leaf_rsadirect_key.pem"), root) == 200)
-    assert(direct_case(base + 1, cert("leaf_ec.pem"), cert("leaf_ec_key.pem"), root) == 200)
-    assert(direct_case(base + 2, cert("leaf384.pem"), cert("leaf384_key.pem"), cert("ca384.pem")) == 200)
-    // Wrong SAN and untrusted chain refuse.
-    assert(direct_case(base + 3, cert("wrong.pem"), cert("wrong_key.pem"), root) == -1)
-    assert(direct_case(base + 4, cert("leaf_ec.pem"), cert("leaf_ec_key.pem"), cert("selfsigned.pem")) == -1)
+    // An identity that does not decode is refused when it is made.
+    assert(tls_identity_load(cert("leaf_ec.pem"), cert("leaf_ec.pem")).is_none())
+    assert(tls_identity_from_pem("", "").is_none())
+    // Good chains: RSA, EC and P-384 leaves directly under their roots.
+    assert(direct_case(identity("leaf_rsadirect.pem", "leaf_rsadirect_key.pem"), root) == (200, true))
+    assert(direct_case(identity("leaf_ec.pem", "leaf_ec_key.pem"), root) == (200, true))
+    assert(direct_case(identity("leaf384.pem", "leaf384_key.pem"), cert("ca384.pem")) == (200, true))
+    // Wrong SAN and untrusted chain refuse, and the server's handshake
+    // does not complete either.
+    assert(direct_case(identity("wrong.pem", "wrong_key.pem"), root) == (-1, false))
+    assert(direct_case(identity("leaf_ec.pem", "leaf_ec_key.pem"), cert("selfsigned.pem")) == (-1, false))
     // The proxy alone changes nothing; its tampers refuse.
-    assert(proxy_case(base + 5, base + 105, cert("leaf_rsadirect.pem"), cert("leaf_rsadirect_key.pem"), root, 0) == 200)
-    assert(proxy_case(base + 6, base + 106, cert("leaf_rsadirect.pem"), cert("leaf_rsadirect_key.pem"), root, 1) == -1)
-    assert(proxy_case(base + 7, base + 107, cert("leaf_rsadirect.pem"), cert("leaf_rsadirect_key.pem"), root, 2) == -1)
+    assert(proxy_case(identity("leaf_rsadirect.pem", "leaf_rsadirect_key.pem"), root, 0) == 200)
+    assert(proxy_case(identity("leaf_rsadirect.pem", "leaf_rsadirect_key.pem"), root, 1) == -1)
+    assert(proxy_case(identity("leaf_rsadirect.pem", "leaf_rsadirect_key.pem"), root, 2) == -1)
     print("ok")

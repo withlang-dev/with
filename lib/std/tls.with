@@ -1,4 +1,4 @@
-// TLS 1.2 client over the migrated BearSSL 0.6 engine (std.engines.bearssl).
+// TLS 1.2 client and server over the migrated BearSSL 0.6 engine (std.engines.bearssl).
 //
 // Review status (#3134). The protocol, the record layer, the certificate
 // chain validation and every cryptographic primitive on a connection are
@@ -10,8 +10,10 @@
 // chain validated to the operating system's trust store (or SSL_CERT_FILE),
 // its validity dates checked against the system clock, and the host name
 // checked against the leaf.
-// What it does not do: TLS 1.3, a server, session resumption, client
-// certificates, or any revocation check (no OCSP, no CRL).
+// A server (tls_accept) presents one certificate chain with its RSA or EC
+// key, read from PEM by BearSSL's decoders, over the same six suites.
+// What it does not do: TLS 1.3, session resumption, client certificates,
+// or any revocation check (no OCSP, no CRL).
 // What is still this project's own code on the trust path, and unreviewed
 // from outside: the base64 decoding of the trust store's PEM file, and, for a
 // host given as an IPv4 address, the match of that address against the
@@ -33,6 +35,11 @@ use std.engines.bearssl.ssl_engine
 use std.engines.bearssl.ssl_client
 use std.engines.bearssl.ssl_client_full
 use std.engines.bearssl.ssl_rec_chapol
+use std.engines.bearssl.ssl_server
+use std.engines.bearssl.ssl_server_full_rsa
+use std.engines.bearssl.ssl_server_full_ec
+use std.engines.bearssl.skey_decoder
+use std.engines.bearssl.pemdec
 use std.engines.bearssl.x509_decoder
 use std.engines.bearssl.prf_sha256
 use std.engines.bearssl.chacha20_ct
@@ -294,31 +301,40 @@ let TLS_CHAIN_CLASS: br_x509_class_ = br_x509_class_ {
 // point into one another and into the record buffer, so each is its own
 // allocation and the connection is free to move. `fd` is -1 when there is
 // no connection.
-type TlsConn {
+pub type TlsConn {
     fd: i32,
     client: *mut br_ssl_client_context_,
+    server: *mut br_ssl_server_context_,
+    // The engine inside whichever of the two this connection has.
+    engine: *mut br_ssl_engine_context,
     minimal: *mut br_x509_minimal_context,
     check: *mut TlsChainCheck,
     records: *mut u8,
     anchors: TlsAnchors,
+    // A server's decoded certificate chain and key.
+    keys: *mut TlsServerKeys,
     // BearSSL's error for a handshake that failed (BR_ERR_*), else 0.
     failure: i32,
 }
 
 fn TlsConn.new(fd: i32) -> TlsConn:
-    TlsConn { fd, client: null, minimal: null, check: null, records: null, anchors: tls_no_anchors(), failure: 0 }
+    TlsConn { fd, client: null, server: null, engine: null, minimal: null, check: null, records: null, anchors: tls_no_anchors(), keys: null, failure: 0 }
 
 impl Drop for TlsConn:
     move fn drop():
+        // A connection never closed still gives its socket back.
+        if self.fd >= 0: socket_close(self.fd)
         unsafe:
             if self.check as i64 != 0:
                 if (*self.check).chain as i64 != 0: with_free((*self.check).chain as *mut c_void)
                 if (*self.check).ip_host as i64 != 0: str_free_bytes((*self.check).ip_host)
                 with_free(self.check as *mut c_void)
             if self.client as i64 != 0: with_free(self.client as *mut c_void)
+            if self.server as i64 != 0: with_free(self.server as *mut c_void)
             if self.minimal as i64 != 0: with_free(self.minimal as *mut c_void)
             if self.records as i64 != 0: with_free(self.records as *mut c_void)
             tls_free_anchors(self.anchors)
+            tls_free_server_keys(self.keys)
 
 // The six suites offered, in preference order: ephemeral ECDH with an
 // AEAD, for ECDSA and for RSA certificates.
@@ -336,6 +352,21 @@ fn tls_suites() -> [u16; 6]:
 // the day count BearSSL's validity check takes (x509_minimal.c).
 const TLS_EPOCH_DAY = 719528
 
+// What a client's and a server's engine share: TLS 1.2 only, the six
+// suites, the record buffer, and entropy from the operating system.
+unsafe fn tls_engine_setup(conn: *mut TlsConn, engine: *mut br_ssl_engine_context):
+    (*conn).engine = engine
+    (*engine).version_min = BR_TLS12 as u16
+    (*engine).version_max = BR_TLS12 as u16
+    let suites = tls_suites()
+    br_ssl_engine_set_suites(engine, &suites[0] as *const u16, 6)
+    let records = with_alloc(BR_SSL_BUFSIZE_BIDI as i64)
+    (*conn).records = records
+    br_ssl_engine_set_buffer(engine, records as *mut c_void, BR_SSL_BUFSIZE_BIDI as u64, 1)
+    var seed: [u8; 32] = [0u8; 32]
+    with_fill_random(&raw mut seed[0] as *mut u8, 32)
+    br_ssl_engine_inject_entropy(engine, &seed[0] as *const c_void, 32)
+
 // Allocates and configures the engine for `hostname` on `fd`. False when
 // the trust store is empty or the engine refuses the configuration.
 unsafe fn tls_setup(conn: *mut TlsConn, hostname: &str) -> bool:
@@ -346,17 +377,12 @@ unsafe fn tls_setup(conn: *mut TlsConn, hostname: &str) -> bool:
     let client = with_alloc_zeroed(1, sizeof[br_ssl_client_context_]() as i64) as *mut br_ssl_client_context_
     let minimal = with_alloc_zeroed(1, sizeof[br_x509_minimal_context]() as i64) as *mut br_x509_minimal_context
     let check = with_alloc_zeroed(1, sizeof[TlsChainCheck]() as i64) as *mut TlsChainCheck
-    let records = with_alloc(BR_SSL_BUFSIZE_BIDI as i64)
     (*conn).client = client
     (*conn).minimal = minimal
     (*conn).check = check
-    (*conn).records = records
     br_ssl_client_init_full(client, minimal, (*conn).anchors.list as *const br_x509_trust_anchor, (*conn).anchors.count as u64)
     let engine = &raw mut (*client).eng
-    (*engine).version_min = BR_TLS12 as u16
-    (*engine).version_max = BR_TLS12 as u16
-    let suites = tls_suites()
-    br_ssl_engine_set_suites(engine, &suites[0] as *const u16, 6)
+    tls_engine_setup(conn, engine)
     let now = with_time_now()
     (*minimal).days = (now / 86400 + TLS_EPOCH_DAY) as u32
     (*minimal).seconds = (now % 86400) as u32
@@ -371,37 +397,37 @@ unsafe fn tls_setup(conn: *mut TlsConn, hostname: &str) -> bool:
         (*check).ip_host = host_bytes
         (*check).ip_host_len = hostname.len()
     (*engine).x509ctx = check as *mut *const br_x509_class_
-    br_ssl_engine_set_buffer(engine, records as *mut c_void, BR_SSL_BUFSIZE_BIDI as u64, 1)
-    var seed: [u8; 32] = [0u8; 32]
-    with_fill_random(&raw mut seed[0] as *mut u8, 32)
-    br_ssl_engine_inject_entropy(engine, &seed[0] as *const c_void, 32)
     // An address is sent as no server name (RFC 6066 §3) and matched by
     // tls_xc_end_chain; a name is sent, and BearSSL matches it.
     let started = if is_address: br_ssl_client_reset(client, null, 0) else: br_ssl_client_reset(client, host_bytes as *const c_char, 0)
     if not is_address: str_free_bytes(host_bytes)
     started != 0
 
+// Sends the records the engine has ready. False when the socket refused them.
+unsafe fn tls_send_records(fd: i32, engine: *mut br_ssl_engine_context) -> bool:
+    var len: u64 = 0
+    let out = br_ssl_engine_sendrec_buf(engine as *const br_ssl_engine_context, &raw mut len)
+    let sent = send(fd, with_str_from_bytes(out as *const u8, len as i64))
+    if sent <= 0: return false
+    (*engine).br_ssl_engine_sendrec_ack(sent as u64)
+    true
+
 // Moves records between the engine and the socket until the engine is in a
 // state of `want` (BR_SSL_SENDAPP or BR_SSL_RECVAPP). 0 when it is; -1 when
 // the connection closed, failed or timed out first.
-unsafe fn tls_run_until(conn: *mut TlsConn, want: i32) -> i32:
-    let engine = &raw mut (*(*conn).client).eng
+unsafe fn tls_run_until(fd: i32, engine: *mut br_ssl_engine_context, want: i32) -> i32:
     while true:
         let state = (*engine).br_ssl_engine_current_state() as i32
         if (state & BR_SSL_CLOSED) != 0: return -1
         // Records the engine has ready go out before anything else.
         if (state & BR_SSL_SENDREC) != 0:
-            var len: u64 = 0
-            let out = br_ssl_engine_sendrec_buf(engine as *const br_ssl_engine_context, &raw mut len)
-            let sent = send((*conn).fd, with_str_from_bytes(out as *const u8, len as i64))
-            if sent <= 0: return -1
-            (*engine).br_ssl_engine_sendrec_ack(sent as u64)
+            if not tls_send_records(fd, engine): return -1
             continue
         if (state & want) != 0: return 0
         if (state & BR_SSL_RECVREC) != 0:
             var room: u64 = 0
             let into = br_ssl_engine_recvrec_buf(engine as *const br_ssl_engine_context, &raw mut room)
-            let chunk = recv((*conn).fd, room as i64)
+            let chunk = recv(fd, room as i64)
             if chunk.len() == 0: return -1
             let received = str_copy_bytes(chunk)
             with_memcpy(into, received as *const u8, chunk.len())
@@ -411,35 +437,56 @@ unsafe fn tls_run_until(conn: *mut TlsConn, want: i32) -> i32:
         return -1
     -1
 
-// Sends application data. Returns `data_len`, or -1 on error.
-unsafe fn tls_send(conn: *mut TlsConn, data: *const u8, data_len: i32) -> i32:
-    if (*conn).client as i64 == 0: return -1
-    let engine = &raw mut (*(*conn).client).eng
-    var done: i64 = 0
-    while done < data_len:
-        if tls_run_until(conn, BR_SSL_SENDAPP) < 0: return -1
-        var room: u64 = 0
-        let into = br_ssl_engine_sendapp_buf(engine as *const br_ssl_engine_context, &raw mut room)
-        let n = if (data_len - done) < room as i64: data_len - done else: room as i64
-        with_memcpy(into, data + done as u64, n)
-        (*engine).br_ssl_engine_sendapp_ack(n as u64)
-        done = done + n
-    (*engine).br_ssl_engine_flush(0)
-    if tls_run_until(conn, BR_SSL_SENDAPP) < 0: return -1
-    data_len
+impl TlsConn:
+    /// Whether the handshake completed and the connection has not been closed.
+    pub fn is_open() -> bool: self.fd >= 0
 
-// Receives application data: up to `buf_cap` bytes of what the peer sent.
-// Returns the count, or -1 when the connection has ended.
-unsafe fn tls_recv(conn: *mut TlsConn, buf: *mut u8, buf_cap: i32) -> i32:
-    if (*conn).client as i64 == 0: return -1
-    let engine = &raw mut (*(*conn).client).eng
-    if tls_run_until(conn, BR_SSL_RECVAPP) < 0: return -1
-    var have: u64 = 0
-    let from = br_ssl_engine_recvapp_buf(engine as *const br_ssl_engine_context, &raw mut have)
-    let n = if have as i64 < buf_cap: have as i64 else: buf_cap as i64
-    with_memcpy(buf, from as *const u8, n)
-    (*engine).br_ssl_engine_recvapp_ack(n as u64)
-    n as i32
+    /// Sends all of `text`. False when the connection ended first.
+    pub mut fn write(text: &str) -> bool:
+        if self.engine as i64 == 0 or self.fd < 0: return false
+        unsafe:
+            let bytes = str_copy_bytes(text)
+            var done: isize = 0
+            var open = true
+            while open and done < text.len():
+                if tls_run_until(self.fd, engine, BR_SSL_SENDAPP) < 0:
+                    open = false
+                else:
+                    var room: u64 = 0
+                    let into = br_ssl_engine_sendapp_buf(engine as *const br_ssl_engine_context, &raw mut room)
+                    let n = if (text.len() - done) < room as isize: text.len() - done else: room as isize
+                    with_memcpy(into, bytes + done as u64, n)
+                    (*engine).br_ssl_engine_sendapp_ack(n as u64)
+                    done = done + n
+            str_free_bytes(bytes)
+            if not open: return false
+            (*engine).br_ssl_engine_flush(0)
+            tls_run_until(self.fd, engine, BR_SSL_SENDAPP) == 0
+
+    /// What the peer sent next, up to `max` bytes. Empty when the connection
+    /// has ended.
+    pub mut fn read(max: isize) -> str:
+        if self.engine as i64 == 0 or self.fd < 0: return ""
+        unsafe:
+            if tls_run_until(self.fd, engine, BR_SSL_RECVAPP) < 0: return ""
+            var have: u64 = 0
+            let from = br_ssl_engine_recvapp_buf(engine as *const br_ssl_engine_context, &raw mut have)
+            let n = if have as i64 < max: have as i64 else: max as i64
+            let chunk = with_str_from_bytes(from as *const u8, n)
+            (*engine).br_ssl_engine_recvapp_ack(n as u64)
+            chunk
+
+    /// Tells the peer the connection is over and closes the socket.
+    pub mut fn close():
+        if self.fd < 0: return
+        unsafe:
+            if engine as i64 != 0:
+                (*engine).br_ssl_engine_close()
+                var sending = true
+                while sending and ((*engine).br_ssl_engine_current_state() as i32 & BR_SSL_SENDREC) != 0:
+                    sending = tls_send_records(self.fd, engine)
+        socket_close(self.fd)
+        self.fd = -1
 
 // ── Public API: TLS connect ────────────────────────────────────────
 
@@ -456,10 +503,10 @@ fn tls_connect_attempt(hostname: &str, port: i32, connect_ms: i32, idle_ms: i32)
     var conn = TlsConn.new(fd)
     let ok = unsafe:
         let cp = &raw mut conn as *mut TlsConn
-        if tls_setup(cp, hostname) and tls_run_until(cp, BR_SSL_SENDAPP) == 0:
+        if tls_setup(cp, hostname) and tls_run_until(fd, conn.engine, BR_SSL_SENDAPP) == 0:
             true
         else:
-            if conn.client as i64 != 0: conn.failure = (*conn.client).eng.err
+            if conn.engine as i64 != 0: conn.failure = (*conn.engine).err
             false
     if ok:
         tls_trace("handshake complete")
@@ -471,11 +518,11 @@ fn tls_connect_attempt(hostname: &str, port: i32, connect_ms: i32, idle_ms: i32)
 
 // Connect to a host via TLS, returning a TlsConn ready for data transfer.
 // Returns a TlsConn with fd >= 0 on success, fd = -1 on error.
-fn tls_connect(hostname: &str, port: i32) -> TlsConn: tls_connect_timeout(hostname, port, 0, 0)
+pub fn tls_connect(hostname: &str, port: i32) -> TlsConn: tls_connect_timeout(hostname, port, 0, 0)
 
 // tls_connect with a bound on the TCP connect (`connect_ms`) and on every
 // later wait for the peer, the handshake included (`idle_ms`); 0 is no bound.
-fn tls_connect_timeout(hostname: &str, port: i32, connect_ms: i32, idle_ms: i32) -> TlsConn:
+pub fn tls_connect_timeout(hostname: &str, port: i32, connect_ms: i32, idle_ms: i32) -> TlsConn:
     let first = tls_connect_attempt(hostname, port, connect_ms, idle_ms)
     // Windows fills its trust store lazily: a root it has not met is fetched
     // the first time CryptoAPI builds a chain through it. A chain the store
@@ -493,6 +540,150 @@ fn tls_connect_timeout(hostname: &str, port: i32, connect_ms: i32, idle_ms: i32)
             0
     tls_trace(f"asked Windows to complete the chain (result {completed}), so a root it has not met enters its store")
     tls_connect_attempt(hostname, port, connect_ms, idle_ms)
+
+// ── A server ───────────────────────────────────────────────────────
+
+const TLS_KEY_BYTES = 16384
+
+/// What a server presents: its certificate chain, leaf first, and the
+/// leaf's private key, both as PEM text.
+pub type TlsIdentity { cert_pem: str, key_pem: str }
+
+// An identity decoded for one connection: BearSSL's certificate records
+// and key, and the bytes they point into. The server context points at all
+// of it, so a connection owns its own.
+type TlsServerKeys {
+    chain: *mut br_x509_certificate,
+    chain_len: i64,
+    der: *mut u8,
+    key: *mut br_skey_decoder_context,
+    // The key type that signed the leaf (BR_KEYTYPE_*): BearSSL's EC server
+    // asks for it.
+    issuer_key_type: i32,
+}
+
+unsafe fn tls_free_server_keys(keys: *mut TlsServerKeys):
+    if keys as i64 == 0: return
+    with_free((*keys).chain as *mut c_void)
+    with_free((*keys).der as *mut c_void)
+    // The private key does not stay in freed memory.
+    with_memset((*keys).key as *mut u8, 0, sizeof[br_skey_decoder_context]() as i64)
+    with_free((*keys).key as *mut c_void)
+    with_free(keys as *mut c_void)
+
+// The objects of a PEM text, decoded by BearSSL's PEM decoder into `out`
+// (room `cap`): certificates, or private keys of any kind when `keys`.
+// Each one's place is recorded in `objects` (room `max`). Returns how many,
+// or -1 when the text is malformed or holds more than fits.
+unsafe fn tls_pem_objects(pem: &str, keys: bool, out: *mut u8, cap: i64, objects: *mut br_x509_certificate, max: i64) -> i64:
+    // The decoder acts on a line when the line ends.
+    let text = pem ++ "\n"
+    let bytes = str_copy_bytes(text)
+    let decoder = with_alloc_zeroed(1, sizeof[br_pem_decoder_context]() as i64) as *mut br_pem_decoder_context
+    br_pem_decoder_init(decoder)
+    var sink = TlsNameSink { at: out, room: cap, len: 0 }
+    var used: i64 = 0
+    var count: i64 = 0
+    var at: i64 = 0
+    var taking = false
+    while count >= 0 and at < text.len():
+        at = at + br_pem_decoder_push(decoder, (bytes + at as u64) as *const c_void, (text.len() - at) as u64) as i64
+        let event = (*decoder).br_pem_decoder_event()
+        if event == BR_PEM_BEGIN_OBJ:
+            let name = with_str_from_cstr(&(*decoder).name[0] as *const c_char)
+            taking = if keys: name.ends_with("PRIVATE KEY") else: name == "CERTIFICATE"
+            sink = TlsNameSink { at: out + used as u64, room: cap - used, len: 0 }
+            (*decoder).dest_ctx = &raw mut sink as *mut c_void
+            (*decoder).dest = if taking: tls_name_append else: null
+        else if event == BR_PEM_END_OBJ and taking:
+            if sink.len <= 0 or count >= max:
+                count = -1
+            else:
+                let object = objects + count as u64
+                (*object).data = sink.at
+                (*object).data_len = sink.len as u64
+                used = used + sink.len
+                count = count + 1
+        else if event == BR_PEM_ERROR:
+            count = -1
+    with_free(decoder as *mut c_void)
+    str_free_bytes(bytes)
+    count
+
+// Decodes an identity. Null when the chain or the key does not decode.
+unsafe fn tls_server_keys(identity: &TlsIdentity) -> *mut TlsServerKeys:
+    let keys = with_alloc_zeroed(1, sizeof[TlsServerKeys]() as i64) as *mut TlsServerKeys
+    (*keys).chain = with_alloc_zeroed(TLS_CHAIN_MAX, sizeof[br_x509_certificate]() as i64) as *mut br_x509_certificate
+    (*keys).der = with_alloc(TLS_CHAIN_BYTES)
+    (*keys).key = with_alloc_zeroed(1, sizeof[br_skey_decoder_context]() as i64) as *mut br_skey_decoder_context
+    (*keys).chain_len = tls_pem_objects(identity.cert_pem, false, (*keys).der, TLS_CHAIN_BYTES, (*keys).chain, TLS_CHAIN_MAX)
+    let key_der = with_alloc(TLS_KEY_BYTES)
+    var key_object = br_x509_certificate { }
+    let key_count = tls_pem_objects(identity.key_pem, true, key_der, TLS_KEY_BYTES, &raw mut key_object, 1)
+    if key_count == 1:
+        br_skey_decoder_init((*keys).key)
+        br_skey_decoder_push((*keys).key, key_object.data as *const c_void, key_object.data_len)
+    with_memset(key_der, 0, TLS_KEY_BYTES)
+    with_free(key_der as *mut c_void)
+    let key_type = (*(*keys).key).key_type as i32
+    if (*keys).chain_len <= 0 or key_count != 1 or (*(*keys).key).err != 0 or (key_type != BR_KEYTYPE_RSA and key_type != BR_KEYTYPE_EC):
+        tls_free_server_keys(keys)
+        return null
+    let leaf = with_alloc_zeroed(1, sizeof[br_x509_decoder_context]() as i64) as *mut br_x509_decoder_context
+    br_x509_decoder_init(leaf, null, null)
+    br_x509_decoder_push(leaf, (*(*keys).chain).data as *const c_void, (*(*keys).chain).data_len)
+    (*keys).issuer_key_type = (*leaf).signer_key_type as i32
+    with_free(leaf as *mut c_void)
+    keys
+
+/// A server's identity from PEM text: `cert_pem` its certificate chain,
+/// leaf first; `key_pem` the leaf's private key (RSA or EC, in PKCS#8 or
+/// the traditional form). None when either does not decode.
+pub fn tls_identity_from_pem(cert_pem: &str, key_pem: &str) -> Option[TlsIdentity]:
+    let identity = TlsIdentity { cert_pem, key_pem }
+    let decodes = unsafe:
+        let keys = tls_server_keys(identity)
+        tls_free_server_keys(keys)
+        keys as i64 != 0
+    if not decodes: return None
+    identity
+
+/// A server's identity from a certificate-chain file and a key file.
+pub fn tls_identity_load(cert_path: &str, key_path: &str) -> Option[TlsIdentity]:
+    tls_identity_from_pem(read_file(cert_path) ?? "", read_file(key_path) ?? "")
+
+// Allocates and configures a server engine presenting `identity` on `fd`.
+unsafe fn tls_serve_setup(conn: *mut TlsConn, identity: &TlsIdentity) -> bool:
+    let keys = tls_server_keys(identity)
+    if keys as i64 == 0: return false
+    (*conn).keys = keys
+    let server = with_alloc_zeroed(1, sizeof[br_ssl_server_context_]() as i64) as *mut br_ssl_server_context_
+    (*conn).server = server
+    let chain = (*keys).chain as *const br_x509_certificate
+    if (*(*keys).key).key_type as i32 == BR_KEYTYPE_RSA:
+        br_ssl_server_init_full_rsa(server, chain, (*keys).chain_len as u64, &raw const (*(*keys).key).key.rsa)
+    else:
+        br_ssl_server_init_full_ec(server, chain, (*keys).chain_len as u64, (*keys).issuer_key_type as u32, &raw const (*(*keys).key).key.ec)
+    tls_engine_setup(conn, &raw mut (*server).eng)
+    (*server).br_ssl_server_reset() != 0
+
+/// The server side of a handshake on an accepted socket. The connection
+/// owns `fd` from here; its `fd` is -1 when the handshake failed, with
+/// `failure` BearSSL's error for it.
+pub fn tls_accept(fd: i32, identity: &TlsIdentity) -> TlsConn:
+    var conn = TlsConn.new(fd)
+    let ok = unsafe:
+        let cp = &raw mut conn as *mut TlsConn
+        if tls_serve_setup(cp, identity) and tls_run_until(fd, conn.engine, BR_SSL_SENDAPP) == 0:
+            true
+        else:
+            if conn.engine as i64 != 0: conn.failure = (*conn.engine).err
+            false
+    if ok: return conn
+    tls_trace(f"the server handshake failed (BearSSL error {conn.failure})")
+    socket_close(fd)
+    conn.fd = -1
+    conn
 
 // ── Known answers ──────────────────────────────────────────────────
 

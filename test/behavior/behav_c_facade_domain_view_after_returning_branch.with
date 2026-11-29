@@ -1,5 +1,4 @@
 //! expect-stdout: CHAR_MAX
-//! skip-on: windows issue #800: action/capability/net/process/fs OS-surface fails on native Windows
 
 // #1655 / §16.2b.7: a domain-touching call on a branch that RETURNS does
 // not invalidate the view on the fall-through path — invalidation is

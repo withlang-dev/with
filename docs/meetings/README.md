@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D261 — The test suite reads no C library from the host: facade features are tested over headers of their own, real libraries through `with get` in the UAT (delegated; #1915)](2026-11-29-D261-tests-read-no-c-library-from-the-host.md)
 - [D260 — The receiver's fields and methods are in scope by bare name throughout its package; a local wins, a member shadows the prelude (delegated; supersedes D83's boundary; #727)](2026-11-28-D260-receiver-members-by-bare-name-in-the-package.md)
 - [D259 — Migrator lowering for `alloca`/`__builtin_alloca` and C11 `<stdatomic.h>` builtins (delegated; #955)](2026-11-28-D259-migrator-alloca-and-c11-atomics.md)
 - [D258 — `retain <fn>` resource clause and CoreFoundation convention profile (delegated; #357)](2026-11-28-D258-retain-clause-and-corefoundation-profile.md)

@@ -1,6 +1,5 @@
 //! expect-debug-alloc: leak count=0
 //! expect-stdout: ok
-//! skip-on: windows #800: std.tls rides std.net, which has no Windows backend
 
 // #3134: a TLS connection whose handshake fails frees everything it took:
 // the engine and X.509 contexts, the record buffer, the kept chain and the

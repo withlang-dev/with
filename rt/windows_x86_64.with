@@ -2081,6 +2081,7 @@ extern fn rt_libc_send(s: i64, buf: *const u8, len: i32, flags: i32) -> i32
 @[link_name("recv")]
 extern fn rt_libc_recv(s: i64, buf: *mut u8, len: i32, flags: i32) -> i32
 extern fn closesocket(s: i64) -> i32
+extern fn WSAGetLastError() -> i32
 extern fn setsockopt(s: i64, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32
 extern fn getaddrinfo(node: *const u8, service: *const u8, hints: *const WindowsAddrInfo, res: *mut *mut WindowsAddrInfo) -> i32
 extern fn freeaddrinfo(res: *mut WindowsAddrInfo) -> Unit
@@ -2107,6 +2108,13 @@ fn rt_net_wsa_ensure() -> i32:
     // one-shot OS init).
     var wsadata: [512]u8 = [0 as u8; 512]
     WSAStartup(514 as u16, &raw mut wsadata as *mut [512]u8 as *mut u8)
+
+// What the failing Winsock call reported, negated: a std.net failure is the
+// negated OS error number, never -1 alone (#1011). Winsock numbers its
+// errors from 10000 (WSAENOTSOCK is 10038).
+fn rt_net_failed() -> i32:
+    let code = WSAGetLastError()
+    if code > 0: -code else: -1
 
 fn rt_net_empty_str() -> str:
     with_str_from_bytes("" as *const u8, 0)
@@ -2196,9 +2204,9 @@ fn rt_net_apply_timeout(fd: i64, ms: i32) -> i32:
         return -WIN_EINVAL
     var value: i32 = ms
     if setsockopt(fd, 65535, 4102, &value as *const i32 as *const u8, 4) != 0:
-        return -1
+        return rt_net_failed()
     if setsockopt(fd, 65535, 4101, &value as *const i32 as *const u8, 4) != 0:
-        return -1
+        return rt_net_failed()
     0
 
 // `timeout_ms` > 0 sets the socket's send/receive timeout before connecting.
@@ -2275,44 +2283,45 @@ fn rt_net_bind_inaddr_any(fd: i64, port: i32) -> i32:
 
 pub fn with_net_tcp_listen(port: i32, backlog: i32) -> i32:
     if port < 0 or port > 65535:
-        return -1
-    if rt_net_wsa_ensure() != 0:
-        return -1
+        return -WIN_EINVAL
+    let started = rt_net_wsa_ensure()
+    if started != 0:
+        return -started
     let fd = socket(2, 1, 6)
     if fd < 0:
-        return -1
-    if rt_net_bind_inaddr_any(fd, port) != 0:
+        return rt_net_failed()
+    if rt_net_bind_inaddr_any(fd, port) != 0 or listen(fd, backlog) != 0:
+        let failed = rt_net_failed()
         closesocket(fd)
-        return -1
-    if listen(fd, backlog) != 0:
-        closesocket(fd)
-        return -1
+        return failed
     fd as i32
 
 pub fn with_net_tcp_accept(sock: i32) -> i32:
     let fd = accept(sock as i64, 0 as *mut u8, 0 as *mut i32)
     if fd < 0:
-        return -1
+        return rt_net_failed()
     fd as i32
 
 pub fn with_net_udp_bind(port: i32) -> i32:
     if port < 0 or port > 65535:
-        return -1
-    if rt_net_wsa_ensure() != 0:
-        return -1
+        return -WIN_EINVAL
+    let started = rt_net_wsa_ensure()
+    if started != 0:
+        return -started
     let fd = socket(2, 2, 17)
     if fd < 0:
-        return -1
+        return rt_net_failed()
     if rt_net_bind_inaddr_any(fd, port) != 0:
+        let failed = rt_net_failed()
         closesocket(fd)
-        return -1
+        return failed
     fd as i32
 
 pub fn with_net_sock_port(sock: i32) -> i32:
     var sa: [16]u8 = [0 as u8; 16]
     var sl: i32 = 16
     if getsockname(sock as i64, &raw mut sa as *mut [16]u8 as *mut u8, &raw mut sl) != 0:
-        return -1
+        return rt_net_failed()
     ((sa[2] as i32) << 8) | (sa[3] as i32)
 
 pub fn with_net_send(sock: i32, data: &str) -> i64:
@@ -2323,7 +2332,7 @@ pub fn with_net_send(sock: i32, data: &str) -> i64:
         let chunk = total - written
         let r = rt_libc_send(sock as i64, (ptr as i64 + written) as *const u8, chunk as i32, 0)
         if r <= 0:
-            return if written > 0: written else: -1
+            return if written > 0: written else: rt_net_failed() as i64
         written = written + (r as i64)
     written
 
@@ -2342,7 +2351,8 @@ pub fn with_net_recv(sock: i32, max_len: i64) -> str:
     out
 
 pub fn with_net_close(sock: i32) -> i32:
-    closesocket(sock as i64)
+    if closesocket(sock as i64) != 0: return rt_net_failed()
+    0
 
 // ── Foreign-state domain rows (ruling §52, spec §16.2b.14) ────────────────
 // Every foreign call above is described here; the `runtime-domain-audit`
@@ -2519,6 +2529,7 @@ c contract win32:
         preserves domain environ
         preserves domain locale
     fn closesocket
+    fn WSAGetLastError
     fn setsockopt
     fn getaddrinfo
     fn freeaddrinfo

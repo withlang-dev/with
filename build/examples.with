@@ -11,7 +11,6 @@ module build.examples
 // uat/raylib_spiral.uat fetches and renders raylib for real.
 
 use std.build
-use std.sysinfo
 
 fn ex_join(left: &str, right: &str) -> str:
     if left.ends_with("/"): left ++ right else: left ++ "/" ++ right
@@ -59,10 +58,13 @@ fn ex_packages() -> List[str]:
 /// Projects with a build.with of their own: `with run`, then their `test`
 /// target, from the project directory, as their README says to. They were
 /// in no lane, and examples/c-interop's tests failed on main unseen (#2137).
-/// It reads the host's sqlite3.h, which a Windows host does not have.
-fn ex_projects() -> List[str]:
+/// Each is (project, the directory of the C package it declares under
+/// .with/deps, the scenario that covers that package). The lane restores
+/// the package with a bare `with get`, as the README says to; where that
+/// cannot run (no network) the project is skipped with a printed reason.
+fn ex_projects() -> List[(str, str, str)]:
     var out = List.new()
-    if os() != "Windows": out.push("examples/c-interop")
+    out.push(("examples/c-interop", ".with/deps/c/sqlite3", "uat/sqlite3.uat"))
     out
 
 /// Projects on a fetched C package: (project, the dependency's directory
@@ -170,8 +172,14 @@ pub fn run_examples_tests_action(ctx: ActionCtx) -> i32:
         run_args.push(binary.clone())
         failures += ex_run(ctx, run_args, slug ++ ".run", ex_abs(root, package), 60000)
 
-    for project in ex_projects():
+    var skipped = 0
+    for (project, dep_dir, covered_by) in ex_projects():
         let slug = ex_slug(project)
+        if not fs.exists(ex_join(ex_abs(root, project), dep_dir)):
+            if ex_run(ctx, [compiler, "get"], slug ++ ".get", ex_abs(root, project), 600000) != 0:
+                skipped += 1
+                print(f"examples-tests: {project} skipped: `with get` could not restore its package (network); {covered_by} covers the package")
+                continue
         var run_args: List[str] = List.new()
         run_args.push(compiler.clone())
         run_args.push("run")
@@ -182,7 +190,6 @@ pub fn run_examples_tests_action(ctx: ActionCtx) -> i32:
         test_args.push(":test")
         failures += ex_run(ctx, test_args, slug ++ ".test", ex_abs(root, project), 300000)
 
-    var skipped = 0
     for (project, dep_dir, get) in ex_fetched_projects():
         let slug = ex_slug(project)
         let cwd = ex_abs(root, project)
@@ -209,7 +216,7 @@ pub fn run_examples_tests_action(ctx: ActionCtx) -> i32:
 
     if failures > 0:
         ctx.diagnostics().error(f"examples-tests: {failures} step(s) failed; an example tracks the current spec (D55 ruling 4): a spec change updates it in the same change, a compiler or stdlib change that breaks it is a defect")
-    let total = ex_checked().len() + ex_programs().len() + ex_packages().len() + ex_projects().len() * 2 + (ex_fetched_projects().len() - skipped) * 2 + ex_tests().len()
+    let total = ex_checked().len() + ex_programs().len() + ex_packages().len() + (ex_projects().len() + ex_fetched_projects().len() - skipped) * 2 + ex_tests().len()
     fs.write_text(ex_join(out_dir, ".stamp"), f"ok: {total} example steps, {skipped} skipped\n")
     print(f"examples-tests: {total} steps green, {skipped} skipped")
     0

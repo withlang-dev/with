@@ -1,4 +1,3 @@
-//! skip-on: windows issue #800: action/capability/net/process/fs OS-surface fails on native Windows
 //! expect-stdout: ok
 
 // #921 C1: a plain (non-migrate, non-intercept) Workspace flow inside an

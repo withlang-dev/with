@@ -1,5 +1,4 @@
 //! expect-stdout: ok
-//! skip-on: windows #800: std.tls rides std.net, which has no Windows backend
 // #2648: an https URL's explicit port is the port connected to. The parser
 // kept 443 and made the host `127.0.0.1:<port>`, so the connect failed and
 // this listener never heard a ClientHello.
