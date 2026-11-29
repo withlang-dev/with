@@ -21375,6 +21375,12 @@ impl Sema:
                 if self.ast.kind(target) == NodeKind.NK_INDEX:
                     let idx_base = self.ast.get_data0(target)
                     let base_packed = self.classify_place(idx_base)
+                    // A target whose type is unknown was refused where it was
+                    // read (a view whose origin died, #604): it is not a type
+                    // without index assignment, and saying so sent the reader
+                    // to the wrong line of the two.
+                    if target_type == 0 and self.diags.items.len() > 0:
+                        return 0
                     if unpack_place_kind(base_packed) != PlaceKind.PK_NotPlace:
                         self.emit_error("type does not support index assignment (no IndexPlace impl) (§15.11)", node)
                     else:
