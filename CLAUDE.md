@@ -42,6 +42,7 @@ read the annex file for the situation you are in **before** you act in it.
 | build, run a battery, reseed, release, or use another host | `docs/agents/build-seed-release.md` |
 | change the spec, bring a decision, or file a bug | `docs/mission.md` and `docs/agents/spec-and-decisions.md` |
 | edit, commit, stack, or work as an agent in a worktree | `docs/agents/workflow.md` |
+| merge anything that touches `std`, `rt`, `with get`, C interop, the SDK, the build, a skip or a `platforms:` line | `docs/agents/platform-breaks.md` |
 
 ## The test before any brief
 
@@ -161,6 +162,12 @@ without cited Law numbers and *Test* answers is incomplete.
   tests. Per layer: `src/main build :gate`. Per stack: one battery
   (`with run tools/battery.with`) on its top commit. Before a seed cut or a
   release: `:release-checks`.
+- **A platform break is stopped before the merge, not found by the
+  nightly** (Eric, 2026-11-29). Platform behaviour is a function of the
+  platform, tested on every host with every value; and a change that can
+  break Linux or Windows runs there first. The classes and their defenses
+  are `docs/agents/platform-breaks.md`; a new class is added there with
+  its defense in the pull request that fixes it.
 - **Changes land by pull request**; dependent ones are a `gh stack`. A PR
   is a draft until its battery is green. CI is not a merge signal (D56).
 - **Other hosts (`eric-5090` Linux, `win10` Windows VM):** `eric-5090` is
