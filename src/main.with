@@ -61,6 +61,7 @@ use std.crypto.sha256.sha256_hex
 use MirCore
 use AnalysisTypes
 use compiler.ConanClient
+use compiler.PkgConfig
 use compiler.LockFile
 use std.string.StringBuilder
 use rt.rt_core
@@ -1093,6 +1094,12 @@ fn run_cli(full_argc: i32) -> i32:
     // an archiver, so a source build needs no binutils. They are the compiler
     // invoking itself (the `__` prefix), not commands a user types. The
     // archive is written with its symbol index; ranlib has nothing left to do.
+    // `with __pkg-config ...`: what a package's build asks of pkg-config,
+    // answered from the .pc files `with get` put on its search path.
+    if cli_command(argc) == "__pkg-config":
+        let pc_args = []
+        for i in 2..argc: pc_args.push(with_arg_at(i))
+        return with_pkg_config_main(pc_args)
     if cli_command(argc) == "__ranlib": return 0
     if cli_command(argc) == "__ar":
         // `x` and `t`: libtool unpacks a convenience library before it

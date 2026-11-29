@@ -1,0 +1,33 @@
+//! expect-stdout: -I/opt/ssh2/include -DLIBSSH2_STATIC -L/opt/ssh2/lib -lssh2 -lws2_32 -I/opt/z/include -L/opt/z/lib -lz
+//! expect-stdout: ok
+// #3115: `with __pkg-config`, what a package's own build asks of pkg-config,
+// answered from the .pc files on PKG_CONFIG_LIBDIR: variables expanded, a
+// requirement's flags folded in once, private libraries only for --static,
+// and a missing package refused.
+use compiler.PkgConfig
+use compiler.Runtime
+
+fn main:
+    let tmp = runtime_temp_dir() ++ f"/with-pkg-config-{runtime_getpid()}"
+    let _clean = runtime_remove_tree(tmp)
+    assert(runtime_mkdir_p(tmp ++ "/a/lib/pkgconfig") == 0 and runtime_mkdir_p(tmp ++ "/b/lib/pkgconfig") == 0)
+    assert(runtime_write_file(tmp ++ "/a/lib/pkgconfig/libssh2.pc", "prefix=/opt/ssh2\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: libssh2\nVersion: 1.11.1\nRequires.private: zlib >= 1.2\nLibs: -L${libdir} -lssh2\nLibs.private: -lws2_32\nCflags: -I${includedir} -DLIBSSH2_STATIC\n") == 0)
+    assert(runtime_write_file(tmp ++ "/b/lib/pkgconfig/zlib.pc", "prefix=/opt/z\nName: zlib\nVersion: 1.4\nLibs: -L${prefix}/lib -lz\nCflags: -I${prefix}/include\n") == 0)
+    let _dirs = runtime_setenv("PKG_CONFIG_LIBDIR", tmp ++ "/a/lib/pkgconfig:" ++ tmp ++ "/b/lib/pkgconfig")
+    let _none = runtime_setenv("PKG_CONFIG_PATH", "")
+
+    let ssh2 = pc_read("libssh2")
+    assert(ssh2.found and ssh2.version == "1.11.1")
+    assert(ssh2.cflags == "-I/opt/ssh2/include -DLIBSSH2_STATIC" and ssh2.libs == "-L/opt/ssh2/lib -lssh2")
+    assert(not pc_read("nope").found)
+    assert(pc_module_names("zlib >= 1.2, libssh2").join(" ") == "zlib libssh2")
+    assert(pc_closure("libssh2", false, []).join(" ") == "libssh2")
+    assert(pc_closure("libssh2", true, []).join(" ") == "libssh2 zlib")
+    assert(pc_select(ssh2.cflags, 'I', "", []).join(" ") == "-I/opt/ssh2/include")
+    assert(pc_select(ssh2.cflags, 'o', "-I", []).join(" ") == "-DLIBSSH2_STATIC")
+
+    assert(with_pkg_config_main(["--exists", "--print-errors", "libssh2 >= 1.0"]) == 0)
+    assert(with_pkg_config_main(["--exists", "nope"]) != 0)
+    assert(with_pkg_config_main(["--cflags", "--libs", "--static", "libssh2"]) == 0)
+    let _done = runtime_remove_tree(tmp)
+    print("ok")

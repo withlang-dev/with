@@ -1,0 +1,179 @@
+// `with __pkg-config`: what a package's own build asks of pkg-config.
+//
+// A CMake or configure script that looks for a requirement through
+// pkg-config (libgit2 for libssh2) runs the program by name. A machine with
+// no development packages has none, and the source build then fails on a
+// header the requirement installed. `with get` answers from the `.pc` files
+// its requirements installed (PKG_CONFIG_LIBDIR, then PKG_CONFIG_PATH): the
+// questions FindPkgConfig and autoconf's PKG_CHECK_MODULES ask, no more.
+// It is the compiler invoking itself (the `__` prefix), as `__ar` is.
+
+use compiler.Runtime
+use rt.rt_core
+
+type PcPackage { found: bool, version: str, cflags: str, libs: str, libs_private: str, requires: str, requires_private: str }
+
+fn pc_missing() -> PcPackage: PcPackage { found: false, version: "", cflags: "", libs: "", libs_private: "", requires: "", requires_private: "" }
+
+// The `.pc` file of `name` in the search path, "" when there is none.
+fn pc_find(name: &str) -> str:
+    for list in [runtime_getenv("PKG_CONFIG_LIBDIR"), runtime_getenv("PKG_CONFIG_PATH")]:
+        for dir in list.split(":"):
+            if dir.len() == 0: continue
+            let path = dir ++ "/" ++ name ++ ".pc"
+            if runtime_file_exists(path) != 0: return path
+    ""
+
+// `text` with each `${name}` replaced by that variable's value.
+fn pc_expand(text: &str, names: &List[str], values: &List[str]) -> str:
+    var out = text.to_owned()
+    var rounds = 0
+    while out.contains("${") and rounds < 16:
+        let open = out.find("${")
+        let rest = out.slice(open + 2, out.len())
+        let close = rest.find("}")
+        if close < 0: break
+        let wanted = rest.slice(0, close)
+        var value = ""
+        for (at, name) in names.enumerate():
+            if name == wanted: value = values[at].to_owned()
+        out = out.slice(0, open) ++ value ++ rest.slice(close + 1, rest.len())
+        rounds += 1
+    out
+
+fn pc_read(name: &str) -> PcPackage:
+    let path = pc_find(name)
+    if path.len() == 0: return pc_missing()
+    let out = PcPackage { found: true, version: "", cflags: "", libs: "", libs_private: "", requires: "", requires_private: "" }
+    let names = ["pcfiledir"]
+    let slash = path.rfind("/")
+    let values = [if slash > 0: path.slice(0, slash).to_owned() else: "."]
+    for raw in runtime_read_file(path).split("\n"):
+        let line = raw.trim()
+        if line.len() == 0 or line.starts_with("#"): continue
+        let colon = line.find(":")
+        let equals = line.find("=")
+        // `name=value` defines a variable; `Key: value` is a field.
+        if equals > 0 and (colon < 0 or equals < colon):
+            names.push(line.slice(0, equals).trim().to_owned())
+            values.push(pc_expand(line.slice(equals + 1, line.len()).trim(), names, values))
+            continue
+        if colon <= 0: continue
+        let key = line.slice(0, colon).trim()
+        let value = pc_expand(line.slice(colon + 1, line.len()).trim(), names, values)
+        if key == "Version": out.version = value
+        else if key == "Cflags": out.cflags = value
+        else if key == "Libs": out.libs = value
+        else if key == "Libs.private": out.libs_private = value
+        else if key == "Requires": out.requires = value
+        else if key == "Requires.private": out.requires_private = value
+    out
+
+// The module names of a `Requires` field or an argument list: names, with
+// any `>= 1.2` after one dropped (the requirement installed is the one the
+// lock names; its version is not judged here).
+fn pc_module_names(text: &str) -> List[str]:
+    let out = []
+    var skip = false
+    for word in text.replace(",", " ").split(" "):
+        if word.len() == 0: continue
+        if skip:
+            skip = false
+            continue
+        if word == ">=" or word == "<=" or word == "=" or word == ">" or word == "<" or word == "!=":
+            skip = true
+            continue
+        out.push(word.to_owned())
+    out
+
+// `name` and what it requires, each once, in dependency order.
+fn pc_closure(name: &str, with_private: bool, seen: List[str]) -> List[str]:
+    var out = seen
+    if out.contains(name): return out
+    out.push(name.to_owned())
+    let package = pc_read(name)
+    if not package.found: return out
+    for required in pc_module_names(package.requires): out = pc_closure(required, with_private, out)
+    if with_private:
+        for required in pc_module_names(package.requires_private): out = pc_closure(required, with_private, out)
+    out
+
+// The words of `flags` that `keep` selects, appended to `into` once each:
+// 'I' and 'L' and 'l' take the words with that `-X` prefix, 'o' the rest of a
+// cflags or libs line, 'a' all of it.
+fn pc_select(flags: &str, keep: u8, other_than: &str, into: List[str]) -> List[str]:
+    var out = into
+    for word in flags.split(" "):
+        if word.len() == 0: continue
+        let prefix = if word.len() >= 2: word.slice(0, 2) else: word
+        let wanted = if keep == 'a': true else: if keep == 'o': not other_than.contains(prefix) else: (prefix[0] == '-' and prefix.len() == 2 and prefix[1] == keep)
+        if wanted and not out.contains(word): out.push(word.to_owned())
+    out
+
+fn with_pkg_config_main(args: &List[str]) -> i32:
+    let modules_text = []
+    var mode = ""
+    var variable = ""
+    var is_static = false
+    for arg in args:
+        if arg == "--version":
+            print("0.29.2")
+            return 0
+        if arg.starts_with("--atleast-pkgconfig-version"): return 0
+        if arg == "--static": is_static = true
+        else if arg.starts_with("--variable="): variable = arg.slice(11, arg.len()).to_owned()
+        else if arg == "--exists" or arg == "--modversion" or arg == "--cflags" or arg == "--cflags-only-I" or arg == "--cflags-only-other" or arg == "--libs" or arg == "--libs-only-L" or arg == "--libs-only-l" or arg == "--libs-only-other":
+            // `--cflags --libs` together is one answer with both.
+            mode = if mode.len() > 0 and mode != arg: mode ++ " " ++ arg else: arg.to_owned()
+        else if arg.starts_with("--"): continue
+        else: modules_text.push(arg.to_owned())
+    let modules = pc_module_names(modules_text.join(" "))
+    if modules.len() == 0:
+        runtime_eprint("with __pkg-config: no module named")
+        return 1
+    for wanted in modules:
+        if not pc_read(wanted).found:
+            runtime_eprint("Package " ++ wanted ++ " was not found in the pkg-config search path")
+            return 1
+    if variable.len() > 0:
+        let path = pc_find(modules[0])
+        for raw in runtime_read_file(path).split("\n"):
+            let line = raw.trim()
+            if line.starts_with(variable ++ "="):
+                // A variable's value may name earlier ones: read through the
+                // package's own expansion by asking for it as a one-word field.
+                let names = ["pcfiledir"]
+                let slash = path.rfind("/")
+                let values = [if slash > 0: path.slice(0, slash).to_owned() else: "."]
+                for earlier in runtime_read_file(path).split("\n"):
+                    let e = earlier.trim()
+                    let eq = e.find("=")
+                    let co = e.find(":")
+                    if eq > 0 and (co < 0 or eq < co) and not e.starts_with("#"):
+                        names.push(e.slice(0, eq).trim().to_owned())
+                        values.push(pc_expand(e.slice(eq + 1, e.len()).trim(), names, values))
+                print(pc_expand("${" ++ variable ++ "}", names, values))
+                return 0
+        print("")
+        return 0
+    if mode == "--exists" or mode.len() == 0: return 0
+    if mode == "--modversion":
+        for wanted in modules: print(pc_read(wanted).version)
+        return 0
+    var all = []
+    for wanted in modules: all = pc_closure(wanted, is_static, all)
+    var words = []
+    for name in all:
+        let package = pc_read(name)
+        if not package.found: continue
+        let libs = if is_static: package.libs ++ " " ++ package.libs_private else: package.libs
+        for one in mode.split(" "):
+            if one == "--cflags": words = pc_select(package.cflags, 'a', "", words)
+            else if one == "--cflags-only-I": words = pc_select(package.cflags, 'I', "", words)
+            else if one == "--cflags-only-other": words = pc_select(package.cflags, 'o', "-I", words)
+            else if one == "--libs": words = pc_select(libs, 'a', "", words)
+            else if one == "--libs-only-L": words = pc_select(libs, 'L', "", words)
+            else if one == "--libs-only-l": words = pc_select(libs, 'l', "", words)
+            else if one == "--libs-only-other": words = pc_select(libs, 'o', "-L-l", words)
+    print(words.join(" "))
+    0
