@@ -13,8 +13,14 @@ fn main:
     assert(runtime_mkdir_p(tmp ++ "/a/lib/pkgconfig") == 0 and runtime_mkdir_p(tmp ++ "/b/lib/pkgconfig") == 0)
     assert(runtime_write_file(tmp ++ "/a/lib/pkgconfig/libssh2.pc", "prefix=/opt/ssh2\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: libssh2\nVersion: 1.11.1\nRequires.private: zlib >= 1.2\nLibs: -L${libdir} -lssh2\nLibs.private: -lws2_32\nCflags: -I${includedir} -DLIBSSH2_STATIC\n") == 0)
     assert(runtime_write_file(tmp ++ "/b/lib/pkgconfig/zlib.pc", "prefix=/opt/z\nName: zlib\nVersion: 1.4\nLibs: -L${prefix}/lib -lz\nCflags: -I${prefix}/include\n") == 0)
-    let _dirs = runtime_setenv("PKG_CONFIG_LIBDIR", tmp ++ "/a/lib/pkgconfig:" ++ tmp ++ "/b/lib/pkgconfig")
+    let sep = if runtime_sysinfo_os() == "Windows": ";" else: ":"
+    let _dirs = runtime_setenv("PKG_CONFIG_LIBDIR", tmp ++ "/a/lib/pkgconfig" ++ sep ++ tmp ++ "/b/lib/pkgconfig")
     let _none = runtime_setenv("PKG_CONFIG_PATH", "")
+
+    assert(pc_search_dirs("/opt/a/lib/pkgconfig:/opt/b/lib/pkgconfig").join("|") == "/opt/a/lib/pkgconfig|/opt/b/lib/pkgconfig")
+    assert(pc_search_dirs("C:\\Users\\a/lib/pkgconfig;C:\\Users\\b/lib/pkgconfig").join("|") == "C:\\Users\\a/lib/pkgconfig|C:\\Users\\b/lib/pkgconfig")
+    assert(pc_search_dirs("C:\\Users\\a/lib/pkgconfig:C:\\Users\\b/lib/pkgconfig").join("|") == "C:\\Users\\a/lib/pkgconfig|C:\\Users\\b/lib/pkgconfig")
+    assert(pc_search_dirs("C:/only/one").join("|") == "C:/only/one")
 
     let ssh2 = pc_read("libssh2")
     assert(ssh2.found and ssh2.version == "1.11.1")

@@ -2283,9 +2283,10 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     // to its default path it reports a host package manager's libraries,
     // and the build links them.
     var pkg_dirs = ""
+    let pc_sep = if runtime_sysinfo_os() == "Windows": ";" else: ":"
     for reference in resolved:
         let root = conan_absolute(project_root ++ "/.with/deps/c/" ++ reference)
-        pkg_dirs = pkg_dirs ++ (if pkg_dirs.len() > 0: ":" else: "") ++ root ++ "/lib/pkgconfig:" ++ root ++ "/share/pkgconfig"
+        pkg_dirs = pkg_dirs ++ (if pkg_dirs.len() > 0: pc_sep else: "") ++ root ++ "/lib/pkgconfig" ++ pc_sep ++ root ++ "/share/pkgconfig"
     let saved_libdir = runtime_getenv("PKG_CONFIG_LIBDIR")
     let saved_path = runtime_getenv("PKG_CONFIG_PATH")
     let _libdir = runtime_setenv("PKG_CONFIG_LIBDIR", if pkg_dirs.len() > 0: pkg_dirs else: work ++ "/no-pkgconfig")
@@ -3306,11 +3307,12 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     var include_flags = ""
     var lib_flags = ""
     var pkg_dirs = ""
+    let pc_sep = if windows: ";" else: ":"
     for reference in conan_requirement_closure(project_root, resolved):
         let root = if windows: conan_absolute(project_root ++ "/.with/deps/c/" ++ reference).replace("\\", "/") else: conan_absolute(project_root ++ "/.with/deps/c/" ++ reference)
         include_flags = include_flags ++ " -I" ++ root ++ "/include"
         lib_flags = lib_flags ++ " -L" ++ root ++ "/lib"
-        pkg_dirs = pkg_dirs ++ (if pkg_dirs.len() > 0: ":" else: "") ++ root ++ "/lib/pkgconfig:" ++ root ++ "/share/pkgconfig"
+        pkg_dirs = pkg_dirs ++ (if pkg_dirs.len() > 0: pc_sep else: "") ++ root ++ "/lib/pkgconfig" ++ pc_sep ++ root ++ "/share/pkgconfig"
     saved = conan_setenv_saving(saved, "CC", conan_write_recording_cc(tools_dir, tools.self_exe, log))
     saved = conan_setenv_saving(saved, "CXX", conan_write_sh_launcher(tools_dir, "c++", tools.self_exe, "cc --driver-mode=g++"))
     saved = conan_setenv_saving(saved, "AR", conan_write_sh_launcher(tools_dir, "__ar", tools.self_exe, "__ar"))

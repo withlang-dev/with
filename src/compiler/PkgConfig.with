@@ -15,10 +15,27 @@ type PcPackage { found: bool, version: str, cflags: str, libs: str, libs_private
 
 fn pc_missing() -> PcPackage: PcPackage { found: false, version: "", cflags: "", libs: "", libs_private: "", requires: "", requires_private: "" }
 
+fn pc_is_drive_letter(b: u8) -> bool:
+    (b >= 'A' and b <= 'Z') or (b >= 'a' and b <= 'z')
+
+// Directories in a PKG_CONFIG_LIBDIR / PKG_CONFIG_PATH value: `;` always
+// separates entries (Windows), and `:` separates entries unless it is a
+// Windows drive-letter prefix (`C:/...` or `C:\...`).
+fn pc_search_dirs(list: &str) -> List[str]:
+    let out = []
+    var start = 0
+    for (i, b) in list.bytes().enumerate():
+        let is_drive = b == ':' and i == start + 1 and pc_is_drive_letter(list[start]) and i + 1 < list.len() and (list[i + 1] == '/' or list[i + 1] == '\\')
+        if b == ';' or (b == ':' and not is_drive):
+            if i > start: out.push(list.slice(start, i).to_owned())
+            start = i + 1
+    if start < list.len(): out.push(list.slice(start, list.len()).to_owned())
+    out
+
 // The `.pc` file of `name` in the search path, "" when there is none.
 fn pc_find(name: &str) -> str:
     for list in [runtime_getenv("PKG_CONFIG_LIBDIR"), runtime_getenv("PKG_CONFIG_PATH")]:
-        for dir in list.split(":"):
+        for dir in pc_search_dirs(list):
             if dir.len() == 0: continue
             let path = dir ++ "/" ++ name ++ ".pc"
             if runtime_file_exists(path) != 0: return path
