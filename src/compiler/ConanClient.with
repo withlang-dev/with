@@ -2039,6 +2039,7 @@ fn conan_write_cmake_package_config(project_root: &str, reference: &str, cmake_d
     let target = conan_cmake_element(target_name)
     var config = "# Written by `with get` from " ++ reference ++ "'s package metadata: what Conan's CMakeDeps writes at install time (#1900).\n"
     if own.len() > 0: config = config ++ "include(\"" ++ conan_cmake_element(own.replace("\\", "/")) ++ "\")\n"
+    else: config = config ++ "if(EXISTS \"${CMAKE_ROOT}/Modules/Find" ++ conan_cmake_element(file_name) ++ ".cmake\")\n  include(\"${CMAKE_ROOT}/Modules/Find" ++ conan_cmake_element(file_name) ++ ".cmake\")\n  return()\nendif()\n"
     config = config ++ "if(NOT TARGET " ++ target ++ ")\n"
     config = config ++ "  add_library(" ++ target ++ " INTERFACE IMPORTED)\n"
     config = config ++ "  set_target_properties(" ++ target ++ " PROPERTIES\n"
@@ -2268,7 +2269,13 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     configure = conan_argv_append(configure, "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local;/opt/local;/sw;/home/linuxbrew/.linuxbrew")
     configure = conan_argv_append(configure, "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF")
     configure = conan_argv_append(configure, "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF")
-    // #1900: each requirement's CMake package config, as CMakeDeps writes it.
+    // #1900 / #3115: prefer generated CMakeDeps package configs over project-
+    // local Find*.cmake modules (Conan's CMakeToolchain sets this too). On
+    // case-insensitive Windows, libgit2's patched find_package(http_parser)
+    // otherwise matched its own cmake/FindHTTP_Parser.cmake instead of
+    // http_parserConfig.cmake; packages without their own config still
+    // delegate to CMake's built-in Modules/Find<Name>.cmake (OpenSSL, ZLIB).
+    configure = conan_argv_append(configure, "-DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON")
     for reference in resolved:
         let written = conan_write_cmake_package_config(project_root, reference, work ++ "/cmake-deps")
         if written.problem.len() > 0:
