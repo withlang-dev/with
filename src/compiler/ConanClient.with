@@ -2130,6 +2130,18 @@ fn conan_fetch_recipe(name: &str, version: &str) -> ConanFetchedRecipe:
 // unpacked into `work/src` and patched as the recipe says.
 type ConanSourceTree { source_dir: str, problem: str }
 
+// Upstream protobuf 29.x assumed Clang + !__APPLE__ + !_MSC_VER meant ELF
+// and enabled __start_pb_defaults / __stop_pb_defaults on windows-gnu COFF
+// too (fixed upstream in protobuf v30+ by adding !defined(_WIN32)).
+fn conan_patch_protobuf_windows_gnu_port_def(text: &str) -> str:
+    let lf = "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\n    !defined(_MSC_VER)\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED"
+    if text.contains(lf):
+        return text.replace(lf, "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\n    !defined(_MSC_VER) && !defined(_WIN32)\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED")
+    let crlf = "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\r\n    !defined(_MSC_VER)\r\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED"
+    if text.contains(crlf):
+        return text.replace(crlf, "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\r\n    !defined(_MSC_VER) && !defined(_WIN32)\r\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED")
+    text.to_owned()
+
 fn conan_fetch_source_tree(name: &str, version: &str, fetched: &ConanFetchedRecipe, work: &str) -> ConanSourceTree:
     let raw_dir = work ++ "/src"
     if runtime_mkdir_p(raw_dir) != 0 or runtime_mkdir_p(work ++ "/tools") != 0 or runtime_mkdir_p(work ++ "/recipe") != 0:
@@ -2147,6 +2159,13 @@ fn conan_fetch_source_tree(name: &str, version: &str, fetched: &ConanFetchedReci
         if patch.len() == 0: return ConanSourceTree { source_dir: "", problem: "could not fetch the recipe's " ++ patch_file }
         let problem = conan_apply_patch(patch, source_dir, conan_patch_read, conan_patch_write)
         if problem.len() > 0: return ConanSourceTree { source_dir: "", problem: patch_file ++ ": " ++ problem }
+    if conan_builds_from_source_only() and name == "protobuf":
+        let port_def = source_dir ++ "/src/google/protobuf/port_def.inc"
+        if runtime_file_exists(port_def) != 0:
+            let orig = runtime_read_file(port_def)
+            let fixed = conan_patch_protobuf_windows_gnu_port_def(orig)
+            if fixed != orig and runtime_write_file(port_def, fixed) != 0:
+                return ConanSourceTree { source_dir: "", problem: "could not patch " ++ port_def }
     ConanSourceTree { source_dir, problem: "" }
 
 type ConanReqResult { ok: bool, resolved: List[str], failed_pkg: str, problem: str }
