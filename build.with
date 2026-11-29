@@ -4008,6 +4008,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     var selfcheck = guarded_check("selfcheck", stage_compiler_bin("with-stage2"))
     selfcheck = selfcheck.output("out/corpus/selfcheck")
     selfcheck = selfcheck.arg("check")
+    // The compiler's own sources are checked once: a binding that would
+    // send the module through a second check is an error here.
+    selfcheck = selfcheck.arg("--refuse-module-rounds")
     selfcheck = selfcheck.arg("src/main.with")
     selfcheck = selfcheck.dep("stage2")
     out = out.add_target(selfcheck)

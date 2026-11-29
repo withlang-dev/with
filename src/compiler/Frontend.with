@@ -2514,6 +2514,11 @@ impl Zcu:
         let literal_decisions: List[i32] = []
         // Built before the rounds consume the demands; a line per binding.
         let demand_report = sema.literal_demand_report()
+        // `--refuse-module-rounds`: a program that needs a second check of
+        // the whole module is refused, at each binding that makes it one.
+        // The compiler checks itself this way (`selfcheck`): twelve such
+        // bindings in its own sources once doubled Sema on every build.
+        let round_forcers = if runtime_getenv("WITH_REFUSE_MODULE_ROUNDS").len() > 0: sema.literal_round_forcers() else: []
         while sema.literal_demands.len() > 0 and sema.literal_demands_change_types() and literal_rounds < 8:
             for code in sema.literal_decisions_from_demands(): literal_decisions.push(code)
             self.diagnostics = move sema.diags
@@ -2525,6 +2530,9 @@ impl Zcu:
             sema.check_module()
             rounds_ns = rounds_ns + (runtime_clock_nanos() - t_round)
             literal_rounds += 1
+        if literal_rounds > 0:
+            for let_node in round_forcers:
+                sema.emit_error_with_help("this binding's uses demand different types of it, so the whole module is checked a second time (--refuse-module-rounds)", let_node, "give its first use the type its other uses take (WITH_PROFILE=1 lists each demand)")
         if do_profile:
             let sema_ns = runtime_clock_nanos() - t_sema
             runtime_eprint(f"[profile] frontend.sema  {sema_ns / 1000000}.{(sema_ns % 1000000) / 1000} ms  decls={pool.decl_count()}  int-local-rechecks={sema.int_local_rechecks}  checks={1 + probed + literal_rounds} probe-ms={probe_ns / 1000000} literal-rounds={literal_rounds} rounds-ms={rounds_ns / 1000000}")

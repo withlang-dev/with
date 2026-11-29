@@ -1158,6 +1158,7 @@ CLI dumps (`with check <file> <flag>`):
 | `--validate-ownership`, `--validate-all`, `--validate-only` | the MIR validators |
 | `--dump-project-info` | the project the compilation resolved for the file |
 | `--sema-body-order-reverse` | check bodies last to first (see Declaration-Order Independence) |
+| `--refuse-module-rounds` | an error at each binding whose uses demand different types of it and so send the whole module through a second check; `WITH_PROFILE=1` lists every demand and marks the ones that force a round. The compiler checks itself this way (`selfcheck`) |
 
 `with build --explain <target>` prints a build target as the graph holds
 it: its kind, entry, output, dependencies and inputs. `with uat --keep` keeps an acceptance scenario's work directory.

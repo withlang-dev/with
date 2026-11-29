@@ -45212,6 +45212,19 @@ impl Sema:
     // whole-program Sema, about half of every compile, for demands that
     // all agreed). Two demands that disagree differ from the binding in
     // at least one, so the second check still reports them.
+    // The bindings that make literal_demands_change_types true, each once:
+    // what `--refuse-module-rounds` names.
+    fn literal_round_forcers() -> List[i32]:
+        let out = []
+        var i = 0
+        while i + 2 < self.literal_demands.len():
+            let let_node: i32 = self.literal_demands[i]
+            let want: i32 = self.literal_demands[i + 1]
+            i = i + 3
+            let bound: i32 = self.typed_binding_types.get(let_node) ?? 0
+            if (bound == 0 or self.resolve_alias(want as TypeId) != self.resolve_alias(bound as TypeId)) and not out.contains(let_node): out.push(let_node)
+        out
+
     fn literal_demands_change_types() -> bool:
         var i = 0
         while i + 2 < self.literal_demands.len():
