@@ -6212,11 +6212,18 @@ impl Sema:
                 continue
             // Another typed demand of the same binding in this pass that
             // disagrees (before or after, met or not) goes to the module round.
+            // A weak demand (a literal pushed, `out.push(0)`) is replaced by a
+            // typed one and never contradicts it (D128): the typed demand
+            // decides when the walk reaches it. Counted as a contradiction,
+            // a weak demand sent its whole module through a second check.
             var j = start
             var contradicted = false
+            var typed_elsewhere = false
             while j + 2 < self.literal_demands.len():
-                if self.literal_demands[j] == let_node and self.literal_demands[j + 2] >= 0 and self.literal_demands[j + 1] != 0 and self.resolve_alias(self.literal_demands[j + 1] as TypeId) != self.resolve_alias(want as TypeId): contradicted = true
+                if self.literal_demands[j] == let_node and self.literal_demands[j + 2] >= 0 and self.literal_demands[j + 1] != 0 and self.resolve_alias(self.literal_demands[j + 1] as TypeId) != self.resolve_alias(want as TypeId):
+                    if weak: typed_elsewhere = true else: contradicted = true
                 j = j + 3
+            if typed_elsewhere: continue
             if contradicted: return false
             self.literal_body_decisions.insert(let_node, want)
             decided_any = true
@@ -18295,7 +18302,12 @@ impl Sema:
             let name = self.pool_resolve(self.ast.get_data0(let_node))
             let use_line = self.node_line(if use_node < 0: -use_node else: use_node)
             let weak = if use_node < 0: " (weak)" else: ""
-            out.push(f"{self.node_module_path_view(let_node)}:{self.node_line(let_node)} `{name}` wants {self.type_name(want)} from a use at line {use_line}{weak}")
+            // The ones that make the module round happen
+            // (literal_demands_change_types): the binding is not at the
+            // demanded type after its body's own settlement.
+            let bound: i32 = self.typed_binding_types.get(let_node) ?? 0
+            let forces = if bound == 0: " [forces a module round: the binding has no type]" else if self.resolve_alias(want as TypeId) != self.resolve_alias(bound as TypeId): f" [forces a module round: the binding is {self.type_name(bound)}]" else: ""
+            out.push(f"{self.node_module_path_view(let_node)}:{self.node_line(let_node)} `{name}` wants {self.type_name(want)} from a use at line {use_line}{weak}{forces}")
         out
 
     // #3340 (§4.3c, D111, D22): demands on one binding that differ only where
@@ -18346,7 +18358,7 @@ impl Sema:
             out.push(self.get_generic_inst_base(first))
         else:
             out.push(2)
-        out.push(count)
+        out.push(count as i32)
         for at in 0..count:
             let parts = []
             for want in wants: parts.push(if kind == TypeKind.TY_GENERIC_INST: self.get_generic_inst_arg(want, at) else: self.type_extra[self.get_type_d0(want as TypeId) + at])
