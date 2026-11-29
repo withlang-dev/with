@@ -545,6 +545,36 @@ fn conan_resolve_version_from_index(name: &str, version_hint: &str) -> str:
             best = version
     best
 
+// Pick the newest version matching `version_hint` from search `results`.
+// Prefer versions still present in the Conan Center index (`indexed`, so an
+// unconstrained lookup never picks a retired version like libsodium's
+// cci.20220430 that cannot be built from source). When an explicit version
+// hint (e.g. `1.3.Z` from a prebuilt binary's conaninfo.txt) matches no
+// indexed version, fall back to the remote's retired binaries.
+fn conan_pick_version_in(results: &List[str], indexed: &List[str], name: &str, version_hint: &str) -> str:
+    var best = ""
+    for result in results:
+        let version = conan_result_version_for_name(result, name)
+        if version.len() == 0:
+            continue
+        if indexed.len() > 0 and not indexed.contains(version):
+            continue
+        if not (if version_hint.starts_with("["): conan_version_in_range(version, version_hint) else: conan_version_matches_hint(version, version_hint)):
+            continue
+        if best.len() == 0 or conan_version_compare(version, best) > 0:
+            best = version
+    if best.len() > 0 or version_hint.len() == 0 or indexed.len() == 0:
+        return best
+    for result in results:
+        let version = conan_result_version_for_name(result, name)
+        if version.len() == 0:
+            continue
+        if not (if version_hint.starts_with("["): conan_version_in_range(version, version_hint) else: conan_version_matches_hint(version, version_hint)):
+            continue
+        if best.len() == 0 or conan_version_compare(version, best) > 0:
+            best = version
+    best
+
 // `version_hint` is an exact version, a `1.2.Z` prefix, a range as a recipe
 // writes one (`[>=3 <4]`) or empty; a range or a prefix asks for the newest
 // release Conan Center has that satisfies it.
@@ -558,25 +588,8 @@ fn conan_resolve_version(name: &str, version_hint: &str) -> str:
     if response.len() == 0:
         return ""
     let results = json_extract_string_array(response, "results")
-    // The remote keeps the binaries of versions the index has retired
-    // (libsodium's cci.20220430, which sorts above 1.0.22). A retired
-    // version has no recipe: where Conan Center has no binary for the
-    // platform it cannot be built from source either, so `with get
-    // c.libsodium` worked on linux-x86_64 and failed on linux-aarch64. The
-    // newest version is the newest the index still has a recipe for.
     let indexed = conan_index_versions(name)
-    var best = ""
-    for result in results:
-        let version = conan_result_version_for_name(result, name)
-        if version.len() == 0:
-            continue
-        if indexed.len() > 0 and not indexed.contains(version):
-            continue
-        if not (if version_hint.starts_with("["): conan_version_in_range(version, version_hint) else: conan_version_matches_hint(version, version_hint)):
-            continue
-        if best.len() == 0 or conan_version_compare(version, best) > 0:
-            best = version
-    best
+    conan_pick_version_in(results, indexed, name, version_hint)
 
 // #3170: the recipe names Conan Center's search returns for `name` when
 // none is `name` itself (a user types nghttp2; the recipe is libnghttp2),

@@ -23,4 +23,11 @@ fn main:
     assert(not conan_version_in_range("3.2.0-beta1", "[>=3 <4]"))
     assert(conan_version_in_range("3.2.0-beta1", "[>=3 <4, include_prerelease]"))
     assert(conan_version_in_range("9.9", "[*]"))
+
+    // Unconstrained lookups still prefer indexed versions (libsodium 1.0.22
+    // over retired cci.20220430), while an explicit retired hint (zlib/1.3.Z
+    // from a prebuilt binary's conaninfo.txt) falls back to the remote.
+    assert(conan_pick_version_in(["libsodium/cci.20220430@_/_", "libsodium/1.0.22@_/_"], ["1.0.22"], "libsodium", "") == "1.0.22")
+    assert(conan_pick_version_in(["zlib/1.3.1@_/_", "zlib/1.4@_/_"], ["1.4"], "zlib", "") == "1.4")
+    assert(conan_pick_version_in(["zlib/1.3.1@_/_", "zlib/1.4@_/_"], ["1.4"], "zlib", "1.3.Z") == "1.3.1")
     print("ok")
