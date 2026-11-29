@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.98
+# The With Programming Language — Specification v7.99
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -11,6 +11,8 @@ implementation is still in progress.** The D22 rules are normative now. The
 compiler, comptime evaluator, backends, standard library, diagnostics, and
 tests are NON-COMPLIANT wherever they do not yet implement them. Existing
 implementation behavior must not be treated as precedent against D22.
+
+**Changelog v7.99:** D260 (delegated, D237; proposal `eliminate-self.md`, reviewed by Eric 2026-10-25). §9.5: in an instance method declared in the receiver's own package, the receiver's fields and methods are in scope by bare name; a parameter or local may have a member's name and is the bare name within its scope; a member that is also a declaration or explicit import of the method's module is an error at the use; a member shadows a prelude name silently (`builtins.name`); `self.` is the only spelling in an `extend` of another package's type. Supersedes D83's own-module boundary and its error on every collision. Not yet implemented.
 
 **Changelog v7.98:** D242 (delegated, D237/D98; direction ruled in D235 item 9a, 2026-11-26, #3128). §16.2b.5, §31.5, §31.8.3: `ok CONST` on a variadic operation unconditionally presents `Result[T, E]` for `fills T` cases and `Result[Unit, E]` for all other listed cases, with MIR pair-flow reading `Result` branches (`?`, `match`, `if let`, `.is_ok()`, `.is_err()`, `.unwrap()`, `.expect()`); `present cases [stripping PREFIX]` presents each listed case (and implied userdata case) as a typed per-option method or function omitting the selector parameter. Implemented.
 
