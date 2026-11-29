@@ -37621,6 +37621,12 @@ impl Sema:
                 if value_dep != storage_item: others.push(value_dep)
             if others.len() > 0 or value_mask != 0:
                 self.add_binding_view_deps(storage_item, value_mask, others)
+                // #3682: the storage borrows what the stored view views from
+                // here on, as a binding initialized from the view does: the
+                // origin may not be written, grown or replaced while the
+                // storage is still used (`views.push(xs[..])` then
+                // `xs.push(1)` read freed memory through `views[0]`).
+                for other in others: self.register_view_borrow_of(storage_item, other, node)
                 // Rule 7 (§22.1): storage holding a view is ephemeral as a
                 // value, whatever its type says (`List[fn() -> i32]`
                 // holding a non-move closure), so its escapes are checked.
@@ -41348,39 +41354,42 @@ impl Sema:
             for di in 0..self.borrow_kinds.len():
                 with_eprint(f"[borrow]   entry{di} place={self.pool_resolve(self.borrow_places[di])} kind={self.borrow_kinds[di]} ref={self.borrow_refs[di]} creation={self.borrow_creation_nodes[di]}")
         for di in 0..dep_count:
-            let origin_sym = self.binding_view_dep_at(view_sym, di)
-            if origin_sym == 0 or origin_sym == view_sym:
-                continue
-            var attached = 0
-            for bi in 0..self.borrow_refs.len():
-                // The binding names the view: an unnamed shared entry for the
-                // origin, or the exclusive entry this very expression created
-                // (a closure that mutates its capture, check_closure; #1691) —
-                // that one must carry the name too, or it outlives every use.
-                if self.borrow_places[bi] == origin_sym and self.borrow_refs[bi] == 0 and (self.borrow_kinds[bi] == BorrowKind.SHARED or self.borrow_creation_nodes[bi] == creation_node):
-                    self.borrow_refs[bi] = view_sym
-                    attached = 1
-                    break
-            if attached != 0:
-                continue
-            let path_start = self.borrow_path_mark()
-            // §3.8 / D22: a view of a field borrows that field's path, not the
-            // whole root — `let src = self.source; self.pos = …` mutates a
-            // disjoint sibling and leaves the view intact; only a write to the
-            // viewed path or one of its ancestors invalidates it (#1530
-            // registered the root alone and refused every sibling write).
-            let path_count = self.view_binding_place_path(creation_node, origin_sym)
-            // §12.4 (#1691) & §4.8a (#604): a mutating closure OR a mutable
-            // slice (`[]mut T`) holds an exclusive view of its origin for as
-            // long as the binding is live (NLL).
-            let view_ty = self.scope_lookup(view_sym)
-            let is_mut_slice_view = view_ty > 0 and self.type_contains_mut_slice(view_ty)
-            let kind = if is_mut_slice_view or self.closure_capture_writes(creation_node, origin_sym): BorrowKind.EXCLUSIVE else: BorrowKind.SHARED
-            self.borrow_through_yielded_view = self.place_root_sym(creation_node) != origin_sym
-            let row = self.check_borrow_create_direct(origin_sym, kind, 0, path_start, path_count, creation_node)
-            self.borrow_through_yielded_view = false
-            if row >= 0:
-                self.borrow_refs[row] = view_sym
+            self.register_view_borrow_of(view_sym, self.binding_view_dep_at(view_sym, di), creation_node)
+
+    // The borrow `view_sym` holds of `origin_sym` from `creation_node` on.
+    mut fn register_view_borrow_of(view_sym: i32, origin_sym: i32, creation_node: i32):
+        if origin_sym == 0 or origin_sym == view_sym:
+            return
+        var attached = 0
+        for bi in 0..self.borrow_refs.len():
+            // The binding names the view: an unnamed shared entry for the
+            // origin, or the exclusive entry this very expression created
+            // (a closure that mutates its capture, check_closure; #1691) —
+            // that one must carry the name too, or it outlives every use.
+            if self.borrow_places[bi] == origin_sym and self.borrow_refs[bi] == 0 and (self.borrow_kinds[bi] == BorrowKind.SHARED or self.borrow_creation_nodes[bi] == creation_node):
+                self.borrow_refs[bi] = view_sym
+                attached = 1
+                break
+        if attached != 0:
+            return
+        let path_start = self.borrow_path_mark()
+        // §3.8 / D22: a view of a field borrows that field's path, not the
+        // whole root — `let src = self.source; self.pos = …` mutates a
+        // disjoint sibling and leaves the view intact; only a write to the
+        // viewed path or one of its ancestors invalidates it (#1530
+        // registered the root alone and refused every sibling write).
+        let path_count = self.view_binding_place_path(creation_node, origin_sym)
+        // §12.4 (#1691) & §4.8a (#604): a mutating closure OR a mutable
+        // slice (`[]mut T`) holds an exclusive view of its origin for as
+        // long as the binding is live (NLL).
+        let view_ty = self.scope_lookup(view_sym)
+        let is_mut_slice_view = view_ty > 0 and self.type_contains_mut_slice(view_ty)
+        let kind = if is_mut_slice_view or self.closure_capture_writes(creation_node, origin_sym): BorrowKind.EXCLUSIVE else: BorrowKind.SHARED
+        self.borrow_through_yielded_view = self.place_root_sym(creation_node) != origin_sym
+        let row = self.check_borrow_create_direct(origin_sym, kind, 0, path_start, path_count, creation_node)
+        self.borrow_through_yielded_view = false
+        if row >= 0:
+            self.borrow_refs[row] = view_sym
 
     fn find_symbol_use_after_in_span(root: i32, sym: i32, after: i32) -> i32:
         if root == 0:

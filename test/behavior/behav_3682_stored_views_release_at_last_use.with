@@ -1,0 +1,28 @@
+//! expect-stdout: 15
+//! expect-stdout: 50
+//! expect-stdout: 2
+
+// #3682 (§21.1): a collection holds the views stored in it only while it is
+// still used. After its last use the origins are free to be written, and a
+// new collection may view them again.
+
+fn total(views: &List[[]i32]) -> i32:
+    var sum = 0
+    for v in views:
+        for x in v: sum = sum + x
+    sum
+
+fn main:
+    var a = [1, 2, 3]
+    var b = [4, 5]
+    var views: List[[]i32] = []
+    views.push(a[..])
+    let s: []i32 = b[..]
+    views.push(s)
+    print(total(views))
+    a[0] = 10
+    b[0] = 40
+    print(a[0] + b[0])
+    var again: List[[]i32] = []
+    again.push(a[1..])
+    print(again[0][0])
