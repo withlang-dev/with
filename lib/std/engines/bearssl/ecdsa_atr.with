@@ -1,0 +1,1414 @@
+// Migrated from C
+use std.engines.bearssl.defs
+use std.engines.bearssl.md5
+use std.engines.bearssl.sha1
+use std.engines.bearssl.sha2small
+use std.engines.bearssl.sha2big
+use std.engines.bearssl.md5sha1
+use std.engines.bearssl.multihash
+use std.engines.bearssl.ghash_ctmul64
+use std.engines.bearssl.hmac
+use std.engines.bearssl.hmac_ct
+use std.engines.bearssl.hkdf
+use std.engines.bearssl.aes_ct64_cbcenc
+use std.engines.bearssl.aes_ct64_cbcdec
+use std.engines.bearssl.aes_ct64_ctr
+use std.engines.bearssl.aes_ct64_ctrcbc
+use std.engines.bearssl.des_ct_cbcenc
+use std.engines.bearssl.des_ct_cbcdec
+use std.engines.bearssl.chacha20_ct
+use std.engines.bearssl.poly1305_ctmul
+use std.engines.bearssl.hmac_drbg
+use std.engines.bearssl.sysrng
+use std.engines.bearssl.aesctr_drbg
+use std.engines.bearssl.prf_md5sha1
+use std.engines.bearssl.prf_sha256
+use std.engines.bearssl.prf_sha384
+use std.engines.bearssl.gcm
+use std.engines.bearssl.eax
+use std.engines.bearssl.ccm
+use std.engines.bearssl.rsa_i31_pub
+use std.engines.bearssl.rsa_i31_pkcs1_vrfy
+use std.engines.bearssl.rsa_i31_priv
+use std.engines.bearssl.rsa_i31_pkcs1_sign
+use std.engines.bearssl.rsa_default_pub
+use std.engines.bearssl.rsa_default_priv
+use std.engines.bearssl.rsa_default_pkcs1_vrfy
+use std.engines.bearssl.rsa_default_pkcs1_sign
+use std.engines.bearssl.rsa_default_oaep_encrypt
+use std.engines.bearssl.rsa_default_oaep_decrypt
+use std.engines.bearssl.rsa_ssl_decrypt
+use std.engines.bearssl.rsa_i31_oaep_encrypt
+use std.engines.bearssl.rsa_i31_oaep_decrypt
+use std.engines.bearssl.rsa_i31_keygen
+use std.engines.bearssl.rsa_default_keygen
+use std.engines.bearssl.rsa_i31_modulus
+use std.engines.bearssl.rsa_default_modulus
+use std.engines.bearssl.rsa_i31_pubexp
+use std.engines.bearssl.rsa_default_pubexp
+use std.engines.bearssl.rsa_i31_privexp
+use std.engines.bearssl.rsa_default_privexp
+use std.engines.bearssl.ec_prime_i31
+use std.engines.bearssl.ec_p256_m31
+use std.engines.bearssl.ec_c25519_m31
+use std.engines.bearssl.ec_all_m31
+use std.engines.bearssl.ec_default
+use std.engines.bearssl.ecdsa_rta
+use std.engines.bearssl.ecdsa_i31_sign_asn1
+use std.engines.bearssl.ecdsa_i31_sign_raw
+use std.engines.bearssl.ecdsa_i31_vrfy_asn1
+use std.engines.bearssl.ecdsa_i31_vrfy_raw
+use std.engines.bearssl.ecdsa_default_sign_asn1
+use std.engines.bearssl.ecdsa_default_sign_raw
+use std.engines.bearssl.ecdsa_default_vrfy_asn1
+use std.engines.bearssl.ecdsa_default_vrfy_raw
+use std.engines.bearssl.ec_keygen
+use std.engines.bearssl.ec_pubkey
+use std.engines.bearssl.x509_knownkey
+use std.engines.bearssl.x509_minimal
+use std.engines.bearssl.x509_minimal_full
+use std.engines.bearssl.x509_decoder
+use std.engines.bearssl.skey_decoder
+use std.engines.bearssl.encode_rsa_rawder
+use std.engines.bearssl.encode_rsa_pk8der
+use std.engines.bearssl.encode_ec_rawder
+use std.engines.bearssl.encode_ec_pk8der
+use std.engines.bearssl.ssl_engine
+use std.engines.bearssl.ssl_rec_cbc
+use std.engines.bearssl.ssl_rec_gcm
+use std.engines.bearssl.ssl_rec_chapol
+use std.engines.bearssl.ssl_rec_ccm
+use std.engines.bearssl.ssl_engine_default_aescbc
+use std.engines.bearssl.ssl_engine_default_aesgcm
+use std.engines.bearssl.ssl_engine_default_descbc
+use std.engines.bearssl.ssl_engine_default_chapol
+use std.engines.bearssl.ssl_engine_default_aesccm
+use std.engines.bearssl.ssl_engine_default_ec
+use std.engines.bearssl.ssl_engine_default_rsavrfy
+use std.engines.bearssl.ssl_engine_default_ecdsa
+use std.engines.bearssl.ssl_keyexport
+use std.engines.bearssl.ssl_client_full
+use std.engines.bearssl.ssl_client
+use std.engines.bearssl.ssl_client_default_rsapub
+use std.engines.bearssl.ssl_ccert_single_rsa
+use std.engines.bearssl.ssl_ccert_single_ec
+use std.engines.bearssl.ssl_lru
+use std.engines.bearssl.ssl_server_full_rsa
+use std.engines.bearssl.ssl_server_full_ec
+use std.engines.bearssl.ssl_server
+use std.engines.bearssl.ssl_scert_single_rsa
+use std.engines.bearssl.ssl_scert_single_ec
+use std.engines.bearssl.ssl_io
+use std.engines.bearssl.pemdec
+use std.engines.bearssl.pemenc
+use std.engines.bearssl.dec16le
+use std.engines.bearssl.dec16be
+use std.engines.bearssl.enc16le
+use std.engines.bearssl.enc16be
+use std.engines.bearssl.dec32le
+use std.engines.bearssl.dec32be
+use std.engines.bearssl.enc32le
+use std.engines.bearssl.enc32be
+use std.engines.bearssl.dec64le
+use std.engines.bearssl.dec64be
+use std.engines.bearssl.enc64le
+use std.engines.bearssl.enc64be
+use std.engines.bearssl.prf
+use std.engines.bearssl.ccopy
+use std.engines.bearssl.i32_div32
+use std.engines.bearssl.i31_iszero
+use std.engines.bearssl.i31_add
+use std.engines.bearssl.i31_sub
+use std.engines.bearssl.i31_bitlen
+use std.engines.bearssl.i31_decode
+use std.engines.bearssl.i31_decmod
+use std.engines.bearssl.i31_rshift
+use std.engines.bearssl.i31_reduce
+use std.engines.bearssl.i31_decred
+use std.engines.bearssl.i31_muladd
+use std.engines.bearssl.i31_encode
+use std.engines.bearssl.i31_ninv31
+use std.engines.bearssl.i31_montmul
+use std.engines.bearssl.i31_tmont
+use std.engines.bearssl.i31_fmont
+use std.engines.bearssl.i31_modpow
+use std.engines.bearssl.i31_modpow2
+use std.engines.bearssl.i31_mulacc
+use std.engines.bearssl.i31_moddiv
+use std.engines.bearssl.dig_size
+use std.engines.bearssl.dig_oid
+use std.engines.bearssl.des_support
+use std.engines.bearssl.des_ct
+use std.engines.bearssl.aes_common
+use std.engines.bearssl.aes_ct64
+use std.engines.bearssl.aes_ct64_dec
+use std.engines.bearssl.aes_ct64_enc
+use std.engines.bearssl.rsa_pkcs1_sig_pad
+use std.engines.bearssl.rsa_pkcs1_sig_unpad
+use std.engines.bearssl.rsa_oaep_pad
+use std.engines.bearssl.rsa_oaep_unpad
+use std.engines.bearssl.mgf1
+use std.engines.bearssl.rsa_i31_keygen_inner
+use std.engines.bearssl.ec_secp256r1
+use std.engines.bearssl.ec_secp384r1
+use std.engines.bearssl.ec_secp521r1
+use std.engines.bearssl.ec_curve25519
+use std.engines.bearssl.ecdsa_i31_bits
+use std.engines.bearssl.asn1enc
+use std.engines.bearssl.ssl_hs_client
+use std.engines.bearssl.ssl_hs_server
+use std.engines.bearssl.ssl_hashes
+use std.option
+use std.collections
+
+// contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+    ((*__param_ctx).impl[(__param_id - 1)] = __param_impl_)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_multihash_getimpl(__param_ctx: *const br_multihash_context, __param_id: i32) -> *const br_hash_class_ {
+    return (((*__param_ctx).impl[(__param_id - 1)] as *const br_hash_class_))
+
+}
+
+extern fn br_ghash_ctmul(__param_y: *mut c_void, __param_h: *const c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_ghash_ctmul32(__param_y: *mut c_void, __param_h: *const c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_ghash_pclmul(__param_y: *mut c_void, __param_h: *const c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_ghash_pclmul_get() -> Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit]
+extern fn br_ghash_pwr8(__param_y: *mut c_void, __param_h: *const c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_ghash_pwr8_get() -> Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit]
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_hmac_key_get_digest(__param_kc: *const br_hmac_key_context) -> *const br_hash_class_ {
+    return (*__param_kc).dig_vtable
+
+}
+
+unsafe fn br_hmac_size(__param_ctx: *mut br_hmac_context) -> u64 {
+    return (*__param_ctx).out_len
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_hmac_get_digest(__param_hc: *const br_hmac_context) -> *const br_hash_class_ {
+    return (*(&raw const (*__param_hc).dig as *const br_hash_compat_context)).vtable
+
+}
+
+extern fn br_aes_big_cbcenc_init(__param_ctx: *mut br_aes_big_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_big_cbcdec_init(__param_ctx: *mut br_aes_big_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_big_ctr_init(__param_ctx: *mut br_aes_big_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_big_ctrcbc_init(__param_ctx: *mut br_aes_big_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_big_cbcenc_run(__param_ctx: *const br_aes_big_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_cbcdec_run(__param_ctx: *const br_aes_big_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_ctr_run(__param_ctx: *const br_aes_big_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_big_ctrcbc_encrypt(__param_ctx: *const br_aes_big_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_ctrcbc_decrypt(__param_ctx: *const br_aes_big_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_ctrcbc_ctr(__param_ctx: *const br_aes_big_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_ctrcbc_mac(__param_ctx: *const br_aes_big_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_small_cbcenc_init(__param_ctx: *mut br_aes_small_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_small_cbcdec_init(__param_ctx: *mut br_aes_small_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_small_ctr_init(__param_ctx: *mut br_aes_small_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_small_ctrcbc_init(__param_ctx: *mut br_aes_small_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_small_cbcenc_run(__param_ctx: *const br_aes_small_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_cbcdec_run(__param_ctx: *const br_aes_small_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_ctr_run(__param_ctx: *const br_aes_small_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_small_ctrcbc_encrypt(__param_ctx: *const br_aes_small_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_ctrcbc_decrypt(__param_ctx: *const br_aes_small_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_ctrcbc_ctr(__param_ctx: *const br_aes_small_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_ctrcbc_mac(__param_ctx: *const br_aes_small_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_ct_cbcenc_init(__param_ctx: *mut br_aes_ct_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_ct_cbcdec_init(__param_ctx: *mut br_aes_ct_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_ct_ctr_init(__param_ctx: *mut br_aes_ct_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_ct_ctrcbc_init(__param_ctx: *mut br_aes_ct_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_ct_cbcenc_run(__param_ctx: *const br_aes_ct_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_cbcdec_run(__param_ctx: *const br_aes_ct_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_ctr_run(__param_ctx: *const br_aes_ct_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_ct_ctrcbc_encrypt(__param_ctx: *const br_aes_ct_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_ctrcbc_decrypt(__param_ctx: *const br_aes_ct_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_ctrcbc_ctr(__param_ctx: *const br_aes_ct_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_ctrcbc_mac(__param_ctx: *const br_aes_ct_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcenc_init(__param_ctx: *mut br_aes_x86ni_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcdec_init(__param_ctx: *mut br_aes_x86ni_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctr_init(__param_ctx: *mut br_aes_x86ni_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctrcbc_init(__param_ctx: *mut br_aes_x86ni_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcenc_run(__param_ctx: *const br_aes_x86ni_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcdec_run(__param_ctx: *const br_aes_x86ni_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctr_run(__param_ctx: *const br_aes_x86ni_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_x86ni_ctrcbc_encrypt(__param_ctx: *const br_aes_x86ni_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctrcbc_decrypt(__param_ctx: *const br_aes_x86ni_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctrcbc_ctr(__param_ctx: *const br_aes_x86ni_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctrcbc_mac(__param_ctx: *const br_aes_x86ni_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcenc_get_vtable() -> *const br_block_cbcenc_class_
+extern fn br_aes_x86ni_cbcdec_get_vtable() -> *const br_block_cbcdec_class_
+extern fn br_aes_x86ni_ctr_get_vtable() -> *const br_block_ctr_class_
+extern fn br_aes_x86ni_ctrcbc_get_vtable() -> *const br_block_ctrcbc_class_
+extern fn br_aes_pwr8_cbcenc_init(__param_ctx: *mut br_aes_pwr8_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_cbcdec_init(__param_ctx: *mut br_aes_pwr8_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctr_init(__param_ctx: *mut br_aes_pwr8_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctrcbc_init(__param_ctx: *mut br_aes_pwr8_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_cbcenc_run(__param_ctx: *const br_aes_pwr8_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_cbcdec_run(__param_ctx: *const br_aes_pwr8_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctr_run(__param_ctx: *const br_aes_pwr8_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_pwr8_ctrcbc_encrypt(__param_ctx: *const br_aes_pwr8_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctrcbc_decrypt(__param_ctx: *const br_aes_pwr8_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctrcbc_ctr(__param_ctx: *const br_aes_pwr8_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctrcbc_mac(__param_ctx: *const br_aes_pwr8_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_cbcenc_get_vtable() -> *const br_block_cbcenc_class_
+extern fn br_aes_pwr8_cbcdec_get_vtable() -> *const br_block_cbcdec_class_
+extern fn br_aes_pwr8_ctr_get_vtable() -> *const br_block_ctr_class_
+extern fn br_aes_pwr8_ctrcbc_get_vtable() -> *const br_block_ctrcbc_class_
+extern fn br_des_tab_cbcenc_init(__param_ctx: *mut br_des_tab_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_des_tab_cbcdec_init(__param_ctx: *mut br_des_tab_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_des_tab_cbcenc_run(__param_ctx: *const br_des_tab_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_des_tab_cbcdec_run(__param_ctx: *const br_des_tab_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_chacha20_sse2_run(__param_key: *const c_void, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_chacha20_sse2_get() -> Option[unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32]
+extern fn br_poly1305_ctmul32_run(__param_key: *const c_void, __param_iv: *const c_void, __param_data: *mut c_void, __param_len: u64, __param_aad: *const c_void, __param_aad_len: u64, __param_tag: *mut c_void, __param_ichacha: unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, __param_encrypt: i32)
+extern fn br_poly1305_i15_run(__param_key: *const c_void, __param_iv: *const c_void, __param_data: *mut c_void, __param_len: u64, __param_aad: *const c_void, __param_aad_len: u64, __param_tag: *mut c_void, __param_ichacha: unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, __param_encrypt: i32)
+extern fn br_poly1305_ctmulq_run(__param_key: *const c_void, __param_iv: *const c_void, __param_data: *mut c_void, __param_len: u64, __param_aad: *const c_void, __param_aad_len: u64, __param_tag: *mut c_void, __param_ichacha: unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, __param_encrypt: i32)
+extern fn br_poly1305_ctmulq_get() -> Option[unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit]
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_hmac_drbg_get_hash(__param_ctx: *const br_hmac_drbg_context) -> *const br_hash_class_ {
+    return (*__param_ctx).digest_class
+
+}
+
+// contract: unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only
+unsafe fn br_eax_get_aad_mac(__param_ctx: *const br_eax_context, __param_st: *mut br_eax_state) -> Unit {
+    with_memcpy(((&(*__param_st).st[1][0] as *mut u8) as *mut u8), ((&(*__param_ctx).head[0] as *mut u8) as *const u8), (((16 * (sizeof[u8]() as usize)) as u64) as i64))
+
+}
+
+extern fn br_rsa_i32_public(__param_x: *mut u8, __param_xlen: u64, __param_pk: *const br_rsa_public_key) -> u32
+extern fn br_rsa_i32_pkcs1_vrfy(__param_x: *const u8, __param_xlen: u64, __param_hash_oid: *const u8, __param_hash_len: u64, __param_pk: *const br_rsa_public_key, __param_hash_out: *mut u8) -> u32
+extern fn br_rsa_i32_private(__param_x: *mut u8, __param_sk: *const br_rsa_private_key) -> u32
+extern fn br_rsa_i32_pkcs1_sign(__param_hash_oid: *const u8, __param_hash: *const u8, __param_hash_len: u64, __param_sk: *const br_rsa_private_key, __param_x: *mut u8) -> u32
+extern fn br_rsa_i62_public(__param_x: *mut u8, __param_xlen: u64, __param_pk: *const br_rsa_public_key) -> u32
+extern fn br_rsa_i62_pkcs1_vrfy(__param_x: *const u8, __param_xlen: u64, __param_hash_oid: *const u8, __param_hash_len: u64, __param_pk: *const br_rsa_public_key, __param_hash_out: *mut u8) -> u32
+extern fn br_rsa_i62_private(__param_x: *mut u8, __param_sk: *const br_rsa_private_key) -> u32
+extern fn br_rsa_i62_pkcs1_sign(__param_hash_oid: *const u8, __param_hash: *const u8, __param_hash_len: u64, __param_sk: *const br_rsa_private_key, __param_x: *mut u8) -> u32
+extern fn br_rsa_i62_public_get() -> Option[unsafe extern "C" fn(*mut u8, u64, *const br_rsa_public_key) -> u32]
+extern fn br_rsa_i62_pkcs1_vrfy_get() -> Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32]
+extern fn br_rsa_i62_private_get() -> Option[unsafe extern "C" fn(*mut u8, *const br_rsa_private_key) -> u32]
+extern fn br_rsa_i62_pkcs1_sign_get() -> Option[unsafe extern "C" fn(*const u8, *const u8, u64, *const br_rsa_private_key, *mut u8) -> u32]
+extern fn br_rsa_i62_oaep_encrypt_get() -> Option[unsafe extern "C" fn(*mut *const br_prng_class_, *const br_hash_class_, *const c_void, u64, *const br_rsa_public_key, *mut c_void, u64, *const c_void, u64) -> u64]
+extern fn br_rsa_i62_oaep_decrypt_get() -> Option[unsafe extern "C" fn(*const br_hash_class_, *const c_void, u64, *const br_rsa_private_key, *mut c_void, *mut u64) -> u32]
+extern fn br_rsa_i15_public(__param_x: *mut u8, __param_xlen: u64, __param_pk: *const br_rsa_public_key) -> u32
+extern fn br_rsa_i15_pkcs1_vrfy(__param_x: *const u8, __param_xlen: u64, __param_hash_oid: *const u8, __param_hash_len: u64, __param_pk: *const br_rsa_public_key, __param_hash_out: *mut u8) -> u32
+extern fn br_rsa_i15_private(__param_x: *mut u8, __param_sk: *const br_rsa_private_key) -> u32
+extern fn br_rsa_i15_pkcs1_sign(__param_hash_oid: *const u8, __param_hash: *const u8, __param_hash_len: u64, __param_sk: *const br_rsa_private_key, __param_x: *mut u8) -> u32
+extern fn br_rsa_i15_oaep_encrypt(__param_rnd: *mut *const br_prng_class_, __param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_pk: *const br_rsa_public_key, __param_dst: *mut c_void, __param_dst_max_len: u64, __param_src: *const c_void, __param_src_len: u64) -> u64
+extern fn br_rsa_i15_oaep_decrypt(__param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_sk: *const br_rsa_private_key, __param_data: *mut c_void, __param_len: *mut u64) -> u32
+extern fn br_rsa_i32_oaep_encrypt(__param_rnd: *mut *const br_prng_class_, __param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_pk: *const br_rsa_public_key, __param_dst: *mut c_void, __param_dst_max_len: u64, __param_src: *const c_void, __param_src_len: u64) -> u64
+extern fn br_rsa_i32_oaep_decrypt(__param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_sk: *const br_rsa_private_key, __param_data: *mut c_void, __param_len: *mut u64) -> u32
+extern fn br_rsa_i62_oaep_encrypt(__param_rnd: *mut *const br_prng_class_, __param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_pk: *const br_rsa_public_key, __param_dst: *mut c_void, __param_dst_max_len: u64, __param_src: *const c_void, __param_src_len: u64) -> u64
+extern fn br_rsa_i62_oaep_decrypt(__param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_sk: *const br_rsa_private_key, __param_data: *mut c_void, __param_len: *mut u64) -> u32
+extern fn br_rsa_i15_keygen(__param_rng_ctx: *mut *const br_prng_class_, __param_sk: *mut br_rsa_private_key, __param_kbuf_priv: *mut c_void, __param_pk: *mut br_rsa_public_key, __param_kbuf_pub: *mut c_void, __param_size: u32, __param_pubexp: u32) -> u32
+extern fn br_rsa_i62_keygen(__param_rng_ctx: *mut *const br_prng_class_, __param_sk: *mut br_rsa_private_key, __param_kbuf_priv: *mut c_void, __param_pk: *mut br_rsa_public_key, __param_kbuf_pub: *mut c_void, __param_size: u32, __param_pubexp: u32) -> u32
+extern fn br_rsa_i62_keygen_get() -> Option[unsafe extern "C" fn(*mut *const br_prng_class_, *mut br_rsa_private_key, *mut c_void, *mut br_rsa_public_key, *mut c_void, u32, u32) -> u32]
+extern fn br_rsa_i15_compute_modulus(__param_n: *mut c_void, __param_sk: *const br_rsa_private_key) -> u64
+extern fn br_rsa_i15_compute_pubexp(__param_sk: *const br_rsa_private_key) -> u32
+extern fn br_rsa_i15_compute_privexp(__param_d: *mut c_void, __param_sk: *const br_rsa_private_key, __param_pubexp: u32) -> u64
+// contract: unproved:0:read only
+pub unsafe fn br_ecdsa_asn1_to_raw(__param_sig: *mut c_void, __param_sig_len: u64) -> u64 {
+    var __local_sig_len = __param_sig_len
+    var __local_buf: *mut u8
+
+    var __local_r: *mut u8
+
+    var __local_s: *mut u8
+
+
+    var __local_zlen: u64
+
+    var __local_rlen: u64
+
+    var __local_slen: u64
+
+    var __local_off: u64
+
+
+    var __local_tmp: List[u8] = [0; 254]
+
+    (__local_buf = ((__param_sig as *mut u8)))
+
+    if (__local_sig_len < 8) {
+        return ((0 as u64))
+
+    }
+
+    if ((__local_buf[0]) != 48) {
+        return ((0 as u64))
+
+    }
+
+    (__local_zlen = (((__local_buf[1]) as u64)))
+
+    if (__local_zlen > 128) {
+        if (__local_zlen != 129) {
+            return ((0 as u64))
+
+        }
+
+        (__local_zlen = (((__local_buf[2]) as u64)))
+
+        if (__local_zlen != ((__local_sig_len as u64) -% (3 as u64))) {
+            return ((0 as u64))
+
+        }
+
+        (__local_off = ((3 as u64)))
+
+    } else {
+        if (__local_zlen != ((__local_sig_len as u64) -% (2 as u64))) {
+            return ((0 as u64))
+
+        }
+
+        (__local_off = ((2 as u64)))
+
+    }
+
+    var __ci_expr_old_0: u64 = __local_off
+
+    (__local_off = (__local_off +% 1))
+
+    if ((__local_buf[__ci_expr_old_0]) != 2) {
+        return ((0 as u64))
+
+    }
+
+
+    var __ci_expr_old_1: u64 = __local_off
+
+    (__local_off = (__local_off +% 1))
+
+    (__local_rlen = (((__local_buf[__ci_expr_old_1]) as u64)))
+
+
+    if (__local_rlen >= 128) {
+        return ((0 as u64))
+
+    }
+
+    (__local_r = __local_buf + (__local_off as usize))
+
+    (__local_off = (__local_off +% __local_rlen))
+
+    if (((__local_off as u64) +% (2 as u64)) > __local_sig_len) {
+        return ((0 as u64))
+
+    }
+
+    var __ci_expr_old_2: u64 = __local_off
+
+    (__local_off = (__local_off +% 1))
+
+    if ((__local_buf[__ci_expr_old_2]) != 2) {
+        return ((0 as u64))
+
+    }
+
+
+    var __ci_expr_old_3: u64 = __local_off
+
+    (__local_off = (__local_off +% 1))
+
+    (__local_slen = (((__local_buf[__ci_expr_old_3]) as u64)))
+
+
+    var __ci_expr_logic_4: i32
+
+    if (__local_slen >= 128) {
+        (__ci_expr_logic_4 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_4 = (if __local_slen != ((__local_sig_len as u64) -% (__local_off as u64)): 1 else: 0))
+    }
+
+    if __ci_expr_logic_4 {
+        return ((0 as u64))
+
+    }
+
+
+    (__local_s = __local_buf + (__local_off as usize))
+
+    while true {
+        var __ci_expr_logic_5: i32 = 0
+
+        if (__local_rlen > 0) {
+            (__ci_expr_logic_5 = (if (*__local_r) == 0: 1 else: 0))
+        }
+
+        if (not __ci_expr_logic_5) {
+            break
+        }
+
+        (__local_rlen = (__local_rlen -% 1))
+
+        (__local_r = __local_r + 1)
+
+    }
+
+    while true {
+        var __ci_expr_logic_6: i32 = 0
+
+        if (__local_slen > 0) {
+            (__ci_expr_logic_6 = (if (*__local_s) == 0: 1 else: 0))
+        }
+
+        if (not __ci_expr_logic_6) {
+            break
+        }
+
+        (__local_slen = (__local_slen -% 1))
+
+        (__local_s = __local_s + 1)
+
+    }
+
+    (__local_zlen = (((if __local_rlen > __local_slen: __local_rlen else: __local_slen) as u64)))
+
+    (__local_sig_len = ((((__local_zlen as u64) << (1 as u32)) as u64)))
+
+    with_memset(((&__local_tmp[0] as *mut u8) as *mut u8), (0 as i32), (__local_sig_len as i64))
+
+    with_memcpy((((((&__local_tmp[0] as *mut u8) + (__local_zlen as usize)) - (__local_rlen as usize)) as *mut c_void) as *mut u8), ((__local_r as *const c_void) as *const u8), (__local_rlen as i64))
+
+    with_memcpy((((((&__local_tmp[0] as *mut u8) + (__local_sig_len as usize)) - (__local_slen as usize)) as *mut c_void) as *mut u8), ((__local_s as *const c_void) as *const u8), (__local_slen as i64))
+
+    with_memcpy((__param_sig as *mut u8), ((&__local_tmp[0] as *mut u8) as *const u8), (__local_sig_len as i64))
+
+    return __local_sig_len
+
+}
+
+extern fn br_ecdsa_i15_sign_asn1(__param_impl_: *const br_ec_impl, __param_hf: *const br_hash_class_, __param_hash_value: *const c_void, __param_sk: *const br_ec_private_key, __param_sig: *mut c_void) -> u64
+extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *const br_hash_class_, __param_hash_value: *const c_void, __param_sk: *const br_ec_private_key, __param_sig: *mut c_void) -> u64
+extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
+extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
+// contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+    br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
+
+}
+
+unsafe fn br_x509_minimal_set_rsa(__param_ctx: *mut br_x509_minimal_context, __param_irsa: Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32]) {
+    ((*__param_ctx).irsa = __param_irsa)
+
+}
+
+// contract: receiver-mut:br_x509_minimal_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_x509_minimal_set_ecdsa(__param_ctx: *mut br_x509_minimal_context, __param_iec: *const br_ec_impl, __param_iecdsa: Option[unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32]) {
+    ((*__param_ctx).iecdsa = __param_iecdsa)
+
+    ((*__param_ctx).iec = __param_iec)
+
+}
+
+unsafe fn br_x509_minimal_set_time(__param_ctx: *mut br_x509_minimal_context, __param_days: u32, __param_seconds: u32) {
+    ((*__param_ctx).days = __param_days)
+
+    ((*__param_ctx).seconds = __param_seconds)
+
+}
+
+unsafe fn br_x509_minimal_set_minrsa(__param_ctx: *mut br_x509_minimal_context, __param_byte_length: i32) {
+    ((*__param_ctx).min_rsa_size = (((__param_byte_length - 128) as i16)))
+
+}
+
+// contract: receiver-mut:br_x509_minimal_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_x509_minimal_set_name_elements(__param_ctx: *mut br_x509_minimal_context, __param_elts: *mut br_name_element, __param_num_elts: u64) {
+    ((*__param_ctx).name_elts = __param_elts)
+
+    ((*__param_ctx).num_name_elts = __param_num_elts)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_x509_decoder_get_pkey(__param_ctx: *mut br_x509_decoder_context) -> *mut br_x509_pkey {
+    var __ci_expr_logic_0: i32 = 0
+
+    if (*__param_ctx).decoded {
+        (__ci_expr_logic_0 = (if (*__param_ctx).err == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return (((&raw const (*__param_ctx).pkey as *const br_x509_pkey) as *mut br_x509_pkey))
+
+    }
+    return ((null as *mut br_x509_pkey))
+
+
+
+}
+
+unsafe fn br_x509_decoder_last_error(__param_ctx: *mut br_x509_decoder_context) -> i32 {
+    if ((*__param_ctx).err != 0) {
+        return (*__param_ctx).err
+
+    }
+
+    if (not (*__param_ctx).decoded) {
+        return 34
+
+    }
+
+    return 0
+
+}
+
+unsafe fn br_x509_decoder_isCA(__param_ctx: *mut br_x509_decoder_context) -> i32 {
+    return (((*__param_ctx).isCA as i32))
+
+}
+
+unsafe fn br_x509_decoder_get_signer_key_type(__param_ctx: *mut br_x509_decoder_context) -> i32 {
+    return (((*__param_ctx).signer_key_type as i32))
+
+}
+
+unsafe fn br_x509_decoder_get_signer_hash_id(__param_ctx: *mut br_x509_decoder_context) -> i32 {
+    return (((*__param_ctx).signer_hash_id as i32))
+
+}
+
+unsafe fn br_skey_decoder_last_error(__param_ctx: *const br_skey_decoder_context) -> i32 {
+    if ((*__param_ctx).err != 0) {
+        return (*__param_ctx).err
+
+    }
+
+    if ((*__param_ctx).key_type == 0) {
+        return 34
+
+    }
+
+    return 0
+
+}
+
+unsafe fn br_skey_decoder_key_type(__param_ctx: *const br_skey_decoder_context) -> i32 {
+    if ((*__param_ctx).err == 0) {
+        return (((*__param_ctx).key_type as i32))
+
+    }
+    return 0
+
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_skey_decoder_get_rsa(__param_ctx: *const br_skey_decoder_context) -> *const br_rsa_private_key {
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__param_ctx).err == 0) {
+        (__ci_expr_logic_0 = (if (*__param_ctx).key_type == 1: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((&raw const (*(&raw const (*__param_ctx).key as *const br_skey_decoder_context_key)).rsa as *const br_rsa_private_key))
+
+    }
+    return ((null as *const br_rsa_private_key))
+
+
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_skey_decoder_get_ec(__param_ctx: *const br_skey_decoder_context) -> *const br_ec_private_key {
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__param_ctx).err == 0) {
+        (__ci_expr_logic_0 = (if (*__param_ctx).key_type == 2: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((&raw const (*(&raw const (*__param_ctx).key as *const br_skey_decoder_context_key)).ec as *const br_ec_private_key))
+
+    }
+    return ((null as *const br_ec_private_key))
+
+
+
+}
+
+unsafe fn br_ssl_engine_get_flags(__param_cc: *mut br_ssl_engine_context) -> u32 {
+    return (*__param_cc).flags
+
+}
+
+unsafe fn br_ssl_engine_set_all_flags(__param_cc: *mut br_ssl_engine_context, __param_flags: u32) {
+    ((*__param_cc).flags = __param_flags)
+
+}
+
+unsafe fn br_ssl_engine_add_flags(__param_cc: *mut br_ssl_engine_context, __param_flags: u32) {
+    ((*__param_cc).flags = ((*__param_cc).flags as u32) | (__param_flags as u32))
+
+}
+
+unsafe fn br_ssl_engine_remove_flags(__param_cc: *mut br_ssl_engine_context, __param_flags: u32) {
+    ((*__param_cc).flags = ((*__param_cc).flags as u32) & ((~__param_flags) as u32))
+
+}
+
+unsafe fn br_ssl_engine_set_versions(__param_cc: *mut br_ssl_engine_context, __param_version_min: u32, __param_version_max: u32) {
+    ((*__param_cc).version_min = ((__param_version_min as u16)))
+
+    ((*__param_cc).version_max = ((__param_version_max as u16)))
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_x509(__param_cc: *mut br_ssl_engine_context, __param_x509ctx: *mut *const br_x509_class_) {
+    ((*__param_cc).x509ctx = __param_x509ctx)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_protocol_names(__param_ctx: *mut br_ssl_engine_context, __param_names: *mut *const c_char, __param_num: u64) {
+    ((*__param_ctx).protocol_names = __param_names)
+
+    ((*__param_ctx).protocol_names_num = ((__param_num as u16)))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_context) -> *const c_char {
+    var __local_k: u32
+
+    (__local_k = (((*__param_ctx).selected_protocol as u32)))
+
+    var __ci_expr_ternary_1: *const c_char = null
+
+    var __ci_expr_logic_0: i32
+
+    if (__local_k == 0) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __local_k == 65535: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        (__ci_expr_ternary_1 = ((null as *const c_char)))
+    } else {
+        (__ci_expr_ternary_1 = ((*__param_ctx).protocol_names[((__local_k as u32) -% (1 as u32))]))
+    }
+
+    return __ci_expr_ternary_1
+
+
+}
+
+// contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+    br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_ssl_engine_get_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32) -> *const br_hash_class_ {
+    return ((br_multihash_getimpl((((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context) as *const br_multihash_context), __param_id) as *const br_hash_class_))
+
+}
+
+unsafe fn br_ssl_engine_set_prf10(__param_cc: *mut br_ssl_engine_context, __param_impl_: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit]) {
+    ((*__param_cc).prf10 = __param_impl_)
+
+}
+
+unsafe fn br_ssl_engine_set_prf_sha256(__param_cc: *mut br_ssl_engine_context, __param_impl_: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit]) {
+    ((*__param_cc).prf_sha256 = __param_impl_)
+
+}
+
+unsafe fn br_ssl_engine_set_prf_sha384(__param_cc: *mut br_ssl_engine_context, __param_impl_: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit]) {
+    ((*__param_cc).prf_sha384 = __param_impl_)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_aes_cbc(__param_cc: *mut br_ssl_engine_context, __param_impl_enc: *const br_block_cbcenc_class_, __param_impl_dec: *const br_block_cbcdec_class_) {
+    ((*__param_cc).iaes_cbcenc = __param_impl_enc)
+
+    ((*__param_cc).iaes_cbcdec = __param_impl_dec)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_aes_ctr(__param_cc: *mut br_ssl_engine_context, __param_impl_: *const br_block_ctr_class_) {
+    ((*__param_cc).iaes_ctr = __param_impl_)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_des_cbc(__param_cc: *mut br_ssl_engine_context, __param_impl_enc: *const br_block_cbcenc_class_, __param_impl_dec: *const br_block_cbcdec_class_) {
+    ((*__param_cc).ides_cbcenc = __param_impl_enc)
+
+    ((*__param_cc).ides_cbcdec = __param_impl_dec)
+
+}
+
+unsafe fn br_ssl_engine_set_ghash(__param_cc: *mut br_ssl_engine_context, __param_impl_: Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit]) {
+    ((*__param_cc).ighash = __param_impl_)
+
+}
+
+unsafe fn br_ssl_engine_set_chacha20(__param_cc: *mut br_ssl_engine_context, __param_ichacha: Option[unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32]) {
+    ((*__param_cc).ichacha = __param_ichacha)
+
+}
+
+unsafe fn br_ssl_engine_set_poly1305(__param_cc: *mut br_ssl_engine_context, __param_ipoly: Option[unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit]) {
+    ((*__param_cc).ipoly = __param_ipoly)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_aes_ctrcbc(__param_cc: *mut br_ssl_engine_context, __param_impl_: *const br_block_ctrcbc_class_) {
+    ((*__param_cc).iaes_ctrcbc = __param_impl_)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_cbc(__param_cc: *mut br_ssl_engine_context, __param_impl_in: *const br_sslrec_in_cbc_class_, __param_impl_out: *const br_sslrec_out_cbc_class_) {
+    ((*__param_cc).icbc_in = __param_impl_in)
+
+    ((*__param_cc).icbc_out = __param_impl_out)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_gcm(__param_cc: *mut br_ssl_engine_context, __param_impl_in: *const br_sslrec_in_gcm_class_, __param_impl_out: *const br_sslrec_out_gcm_class_) {
+    ((*__param_cc).igcm_in = __param_impl_in)
+
+    ((*__param_cc).igcm_out = __param_impl_out)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_ccm(__param_cc: *mut br_ssl_engine_context, __param_impl_in: *const br_sslrec_in_ccm_class_, __param_impl_out: *const br_sslrec_out_ccm_class_) {
+    ((*__param_cc).iccm_in = __param_impl_in)
+
+    ((*__param_cc).iccm_out = __param_impl_out)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_chapol(__param_cc: *mut br_ssl_engine_context, __param_impl_in: *const br_sslrec_in_chapol_class_, __param_impl_out: *const br_sslrec_out_chapol_class_) {
+    ((*__param_cc).ichapol_in = __param_impl_in)
+
+    ((*__param_cc).ichapol_out = __param_impl_out)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_ec(__param_cc: *mut br_ssl_engine_context, __param_iec: *const br_ec_impl) {
+    ((*__param_cc).iec = __param_iec)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_ssl_engine_get_ec(__param_cc: *mut br_ssl_engine_context) -> *const br_ec_impl {
+    return (*__param_cc).iec
+
+}
+
+unsafe fn br_ssl_engine_set_rsavrfy(__param_cc: *mut br_ssl_engine_context, __param_irsavrfy: Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32]) {
+    ((*__param_cc).irsavrfy = __param_irsavrfy)
+
+}
+
+unsafe fn br_ssl_engine_get_rsavrfy(__param_cc: *mut br_ssl_engine_context) -> Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32] {
+    return (*__param_cc).irsavrfy
+
+}
+
+unsafe fn br_ssl_engine_set_ecdsa(__param_cc: *mut br_ssl_engine_context, __param_iecdsa: Option[unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32]) {
+    ((*__param_cc).iecdsa = __param_iecdsa)
+
+}
+
+unsafe fn br_ssl_engine_get_ecdsa(__param_cc: *mut br_ssl_engine_context) -> Option[unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32] {
+    return (*__param_cc).iecdsa
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_ssl_engine_get_server_name(__param_cc: *const br_ssl_engine_context) -> *const c_char {
+    return (&(*__param_cc).server_name[0] as *mut c_char)
+
+}
+
+unsafe fn br_ssl_engine_get_version(__param_cc: *const br_ssl_engine_context) -> u32 {
+    return (((*(&raw const (*__param_cc).session as *const br_ssl_session_parameters)).version as u32))
+
+}
+
+// contract: receiver:br_ssl_engine_context,unproved:1:read only
+unsafe fn br_ssl_engine_get_session_parameters(__param_cc: *const br_ssl_engine_context, __param_pp: *mut br_ssl_session_parameters) -> Unit {
+    with_memcpy(((__param_pp as *mut c_void) as *mut u8), (((&raw const (*__param_cc).session as *const br_ssl_session_parameters) as *const c_void) as *const u8), ((sizeof[br_ssl_session_parameters]() as u64) as i64))
+
+}
+
+// contract: receiver:br_ssl_engine_context,unproved:1:read only
+unsafe fn br_ssl_engine_set_session_parameters(__param_cc: *mut br_ssl_engine_context, __param_pp: *const br_ssl_session_parameters) -> Unit {
+    with_memcpy(((((&raw const (*__param_cc).session as *const br_ssl_session_parameters) as *mut br_ssl_session_parameters) as *mut c_void) as *mut u8), ((__param_pp as *const c_void) as *const u8), ((sizeof[br_ssl_session_parameters]() as u64) as i64))
+
+}
+
+unsafe fn br_ssl_engine_get_ecdhe_curve(__param_cc: *mut br_ssl_engine_context) -> i32 {
+    return (((*__param_cc).ecdhe_curve as i32))
+
+}
+
+unsafe fn br_ssl_engine_last_error(__param_cc: *const br_ssl_engine_context) -> i32 {
+    return (*__param_cc).err
+
+}
+
+unsafe fn br_ssl_client_get_server_hashes(__param_cc: *const br_ssl_client_context_) -> u32 {
+    return (*__param_cc).hashes
+
+}
+
+unsafe fn br_ssl_client_get_server_curve(__param_cc: *const br_ssl_client_context_) -> i32 {
+    return (*__param_cc).server_curve
+
+}
+
+// contract: receiver-mut:br_ssl_client_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_client_set_client_certificate(__param_cc: *mut br_ssl_client_context_, __param_pctx: *mut *const br_ssl_client_certificate_class_) {
+    ((*__param_cc).client_auth_vtable = __param_pctx)
+
+}
+
+unsafe fn br_ssl_client_set_rsapub(__param_cc: *mut br_ssl_client_context_, __param_irsapub: Option[unsafe extern "C" fn(*mut u8, u64, *const br_rsa_public_key) -> u32]) {
+    ((*__param_cc).irsapub = __param_irsapub)
+
+}
+
+unsafe fn br_ssl_client_set_min_clienthello_len(__param_cc: *mut br_ssl_client_context_, __param_len: u16) {
+    ((*__param_cc).min_clienthello_len = __param_len)
+
+}
+
+unsafe fn br_ssl_client_forget_session(__param_cc: *mut br_ssl_client_context_) {
+    ((*__param_cc).eng.session.session_id_len = ((0 as u8)))
+
+}
+
+extern fn br_ssl_server_init_minr2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_rsa_private_key)
+extern fn br_ssl_server_init_mine2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_rsa_private_key)
+extern fn br_ssl_server_init_minf2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_ec_private_key)
+extern fn br_ssl_server_init_minu2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_ec_private_key)
+extern fn br_ssl_server_init_minv2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_ec_private_key)
+extern fn br_ssl_server_init_mine2c(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_rsa_private_key)
+extern fn br_ssl_server_init_minf2c(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_ec_private_key)
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,out:1:u64
+unsafe fn br_ssl_server_get_client_suites(__param_cc: *const br_ssl_server_context_, __param_num: *mut u64) -> *const [u16; 2] {
+    ((*__param_num) = (((*__param_cc).client_suites_num as u64)))
+
+    return (&(*__param_cc).client_suites[0] as *mut [u16; 2])
+
+}
+
+unsafe fn br_ssl_server_get_client_hashes(__param_cc: *const br_ssl_server_context_) -> u32 {
+    return (*__param_cc).hashes
+
+}
+
+unsafe fn br_ssl_server_get_client_curves(__param_cc: *const br_ssl_server_context_) -> u32 {
+    return (*__param_cc).curves
+
+}
+
+// contract: receiver-mut:br_ssl_server_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_server_set_policy(__param_cc: *mut br_ssl_server_context_, __param_pctx: *mut *const br_ssl_server_policy_class_) {
+    ((*__param_cc).policy_vtable = __param_pctx)
+
+}
+
+// contract: receiver-mut:br_ssl_server_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_server_set_trust_anchor_names(__param_cc: *mut br_ssl_server_context_, __param_ta_names: *const br_x500_name, __param_num: u64) {
+    ((*__param_cc).ta_names = __param_ta_names)
+
+    ((*__param_cc).tas = ((null as *const br_x509_trust_anchor)))
+
+    ((*__param_cc).num_tas = __param_num)
+
+}
+
+// contract: receiver-mut:br_ssl_server_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_server_set_trust_anchor_names_alt(__param_cc: *mut br_ssl_server_context_, __param_tas: *const br_x509_trust_anchor, __param_num: u64) {
+    ((*__param_cc).ta_names = ((null as *const br_x500_name)))
+
+    ((*__param_cc).tas = __param_tas)
+
+    ((*__param_cc).num_tas = __param_num)
+
+}
+
+// contract: receiver-mut:br_ssl_server_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_server_set_cache(__param_cc: *mut br_ssl_server_context_, __param_vtable: *mut *const br_ssl_session_cache_class_) {
+    ((*__param_cc).cache_vtable = __param_vtable)
+
+}
+
+// contract: receiver-mut:br_pem_decoder_context,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_pem_decoder_setdest(__param_ctx: *mut br_pem_decoder_context, __param_dest: Option[unsafe extern "C" fn(*mut c_void, *const c_void, u64) -> Unit], __param_dest_ctx: *mut c_void) {
+    ((*__param_ctx).dest = __param_dest)
+
+    ((*__param_ctx).dest_ctx = __param_dest_ctx)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_pem_decoder_name(__param_ctx: *mut br_pem_decoder_context) -> *const c_char {
+    return (&(*__param_ctx).name[0] as *mut c_char)
+
+}
+
+extern fn br_get_config() -> *const br_config_option
+// contract: unproved:0:out-parameter read before the write
+unsafe fn br_enc16le(__param_dst: *mut c_void, __param_x: u32) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    ((__local_buf[0]) = ((__param_x as u8)))
+
+    ((__local_buf[1]) = ((((__param_x as u32) >> (8 as u32)) as u8)))
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn br_enc16be(__param_dst: *mut c_void, __param_x: u32) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    ((__local_buf[0]) = ((((__param_x as u32) >> (8 as u32)) as u8)))
+
+    ((__local_buf[1]) = ((__param_x as u8)))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec16le(__param_src: *const c_void) -> u32 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return (((__local_buf[0]) as u32) | ((((__local_buf[1]) as u32) << (8 as u32)) as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec16be(__param_src: *const c_void) -> u32 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return (((((__local_buf[0]) as u32) << (8 as u32)) as u32) | ((__local_buf[1]) as u32))
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn br_enc32le(__param_dst: *mut c_void, __param_x: u32) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    ((__local_buf[0]) = ((__param_x as u8)))
+
+    ((__local_buf[1]) = ((((__param_x as u32) >> (8 as u32)) as u8)))
+
+    ((__local_buf[2]) = ((((__param_x as u32) >> (16 as u32)) as u8)))
+
+    ((__local_buf[3]) = ((((__param_x as u32) >> (24 as u32)) as u8)))
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn br_enc32be(__param_dst: *mut c_void, __param_x: u32) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    ((__local_buf[0]) = ((((__param_x as u32) >> (24 as u32)) as u8)))
+
+    ((__local_buf[1]) = ((((__param_x as u32) >> (16 as u32)) as u8)))
+
+    ((__local_buf[2]) = ((((__param_x as u32) >> (8 as u32)) as u8)))
+
+    ((__local_buf[3]) = ((__param_x as u8)))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec32le(__param_src: *const c_void) -> u32 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return (((((((__local_buf[0]) as u32) | ((((__local_buf[1]) as u32) << (8 as u32)) as u32)) as u32) | ((((__local_buf[2]) as u32) << (16 as u32)) as u32)) as u32) | ((((__local_buf[3]) as u32) << (24 as u32)) as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return (((((((((__local_buf[0]) as u32) << (24 as u32)) as u32) | ((((__local_buf[1]) as u32) << (16 as u32)) as u32)) as u32) | ((((__local_buf[2]) as u32) << (8 as u32)) as u32)) as u32) | ((__local_buf[3]) as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    br_enc32le((__local_buf as *mut c_void), (__param_x as u32))
+
+    br_enc32le(((__local_buf + ((4 as isize) as usize)) as *mut c_void), (((__param_x as u64) >> (32 as u32)) as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    br_enc32be((__local_buf as *mut c_void), (((__param_x as u64) >> (32 as u32)) as u32))
+
+    br_enc32be(((__local_buf + ((4 as isize) as usize)) as *mut c_void), (__param_x as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec64le(__param_src: *const c_void) -> u64 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return ((br_dec32le((__local_buf as *const c_void)) as u64) | (((br_dec32le(((__local_buf + ((4 as isize) as usize)) as *const c_void)) as u64) << (32 as u32)) as u64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec64be(__param_src: *const c_void) -> u64 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return ((((br_dec32be((__local_buf as *const c_void)) as u64) << (32 as u32)) as u64) | (br_dec32be(((__local_buf + ((4 as isize) as usize)) as *const c_void)) as u64))
+
+}
+
+fn br_swap32(__param_x: u32) -> u32 {
+    var __local_x = __param_x
+    (__local_x = ((((((((__local_x as u32) & (16711935 as u32)) as u32) << (8 as u32)) as u32) | (((((__local_x as u32) >> (8 as u32)) as u32) & (16711935 as u32)) as u32)) as u32)))
+
+    return ((((__local_x as u32) << (16 as u32)) as u32) | (((__local_x as u32) >> (16 as u32)) as u32))
+
+}
+
+// contract: unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only
+unsafe fn br_multihash_copyimpl(__param_dst: *mut br_multihash_context, __param_src: *const br_multihash_context) -> Unit {
+    with_memcpy(((&(*__param_dst).impl[0] as *mut c_void) as *mut u8), ((&(*__param_src).impl[0] as *mut *const br_hash_class_) as *const u8), (((6 * (sizeof[usize]() as usize)) as u64) as i64))
+
+}
+
+fn NOT(__param_ctl: u32) -> u32 {
+    return ((__param_ctl as u32) ^ (1 as u32))
+
+}
+
+fn MUX(__param_ctl: u32, __param_x: u32, __param_y: u32) -> u32 {
+    return ((__param_y as u32) ^ (((((0 as u32) -% __param_ctl) as u32) & (((__param_x as u32) ^ (__param_y as u32)) as u32)) as u32))
+
+}
+
+fn EQ(__param_x: u32, __param_y: u32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((((__param_x as u32) ^ (__param_y as u32)) as u32)))
+
+    return NOT((((((__local_q as u32) | (((0 as u32) -% __local_q) as u32)) as u32) >> (31 as u32)) as u32))
+
+}
+
+fn NEQ(__param_x: u32, __param_y: u32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((((__param_x as u32) ^ (__param_y as u32)) as u32)))
+
+    return ((((__local_q as u32) | (((0 as u32) -% __local_q) as u32)) as u32) >> (31 as u32))
+
+}
+
+fn GT(__param_x: u32, __param_y: u32) -> u32 {
+    var __local_z: u32
+
+    (__local_z = ((((__param_y as u32) -% (__param_x as u32)) as u32)))
+
+    return ((((__local_z as u32) ^ (((((__param_x as u32) ^ (__param_y as u32)) as u32) & (((__param_x as u32) ^ (__local_z as u32)) as u32)) as u32)) as u32) >> (31 as u32))
+
+}
+
+fn CMP(__param_x: u32, __param_y: u32) -> i32 {
+    return ((GT(__param_x, __param_y) as i32) | ((0 - (GT(__param_y, __param_x) as i32)) as i32))
+
+}
+
+fn EQ0(__param_x: i32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((__param_x as u32)))
+
+    return (((~((__local_q as u32) | (((0 as u32) -% __local_q) as u32))) as u32) >> (31 as u32))
+
+}
+
+fn GT0(__param_x: i32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((__param_x as u32)))
+
+    return (((((~__local_q) as u32) & (((0 as u32) -% __local_q) as u32)) as u32) >> (31 as u32))
+
+}
+
+fn GE0(__param_x: i32) -> u32 {
+    return (((~(__param_x as u32)) as u32) >> (31 as u32))
+
+}
+
+fn LT0(__param_x: i32) -> u32 {
+    return ((__param_x as u32) >> (31 as u32))
+
+}
+
+fn LE0(__param_x: i32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((__param_x as u32)))
+
+    return ((((__local_q as u32) | ((~((0 as u32) -% __local_q)) as u32)) as u32) >> (31 as u32))
+
+}
+
+fn BIT_LENGTH(__param_x: u32) -> u32 {
+    var __local_x = __param_x
+    var __local_k: u32
+
+    var __local_c: u32
+
+
+    (__local_k = ((NEQ(__local_x, (0 as u32)) as u32)))
+
+    (__local_c = ((GT(__local_x, (65535 as u32)) as u32)))
+
+    (__local_x = ((MUX(__local_c, (((__local_x as u32) >> (16 as u32)) as u32), __local_x) as u32)))
+
+    (__local_k = (__local_k +% ((__local_c as u32) << (4 as u32))))
+
+    (__local_c = ((GT(__local_x, (255 as u32)) as u32)))
+
+    (__local_x = ((MUX(__local_c, (((__local_x as u32) >> (8 as u32)) as u32), __local_x) as u32)))
+
+    (__local_k = (__local_k +% ((__local_c as u32) << (3 as u32))))
+
+    (__local_c = ((GT(__local_x, (15 as u32)) as u32)))
+
+    (__local_x = ((MUX(__local_c, (((__local_x as u32) >> (4 as u32)) as u32), __local_x) as u32)))
+
+    (__local_k = (__local_k +% ((__local_c as u32) << (2 as u32))))
+
+    (__local_c = ((GT(__local_x, (3 as u32)) as u32)))
+
+    (__local_x = ((MUX(__local_c, (((__local_x as u32) >> (2 as u32)) as u32), __local_x) as u32)))
+
+    (__local_k = (__local_k +% ((__local_c as u32) << (1 as u32))))
+
+    (__local_k = (__local_k +% GT(__local_x, (1 as u32))))
+
+    return __local_k
+
+}
+
+fn MIN(__param_x: u32, __param_y: u32) -> u32 {
+    return MUX((GT(__param_x, __param_y) as u32), __param_y, __param_x)
+
+}
+
+fn MAX(__param_x: u32, __param_y: u32) -> u32 {
+    return MUX((GT(__param_x, __param_y) as u32), __param_x, __param_y)
+
+}
+
+fn br_rem(__param_hi: u32, __param_lo: u32, __param_d: u32) -> u32 {
+    var __local_r: u32
+
+    unsafe { br_divrem(__param_hi, __param_lo, __param_d, (&raw mut __local_r as *mut u32)) }
+
+    return __local_r
+
+}
+
+fn br_div(__param_hi: u32, __param_lo: u32, __param_d: u32) -> u32 {
+    var __local_r: u32
+
+    return unsafe { br_divrem(__param_hi, __param_lo, __param_d, (&raw mut __local_r as *mut u32)) }
+
+}
+
+extern fn br_i32_bit_length(__param_x: *mut u32, __param_xlen: u64) -> u32
+extern fn br_i32_decode(__param_x: *mut u32, __param_src: *const c_void, __param_len: u64)
+extern fn br_i32_decode_mod(__param_x: *mut u32, __param_src: *const c_void, __param_len: u64, __param_m: *const u32) -> u32
+extern fn br_i32_reduce(__param_x: *mut u32, __param_a: *const u32, __param_m: *const u32)
+extern fn br_i32_decode_reduce(__param_x: *mut u32, __param_src: *const c_void, __param_len: u64, __param_m: *const u32)
+extern fn br_i32_encode(__param_dst: *mut c_void, __param_len: u64, __param_x: *const u32)
+extern fn br_i32_muladd_small(__param_x: *mut u32, __param_z: u32, __param_m: *const u32)
+// contract: unproved:0:read only
+unsafe fn br_i32_word(__param_a: *const u32, __param_off: u32) -> u32 {
+    var __local_u: u64
+
+    var __local_j: u32
+
+    (__local_u = ((((((__param_off as u32) >> (5 as u32)) as u64) +% (1 as u64)) as u64)))
+
+    (__local_j = ((((__param_off as u32) & (31 as u32)) as u32)))
+
+    if (__local_j == 0) {
+        return (__param_a[__local_u])
+
+    }
+    return (((((__param_a[__local_u]) as u32) >> (__local_j as u32)) as u32) | ((((__param_a[((__local_u as u64) +% (1 as u64))]) as u32) << (((32 as u32) -% (__local_j as u32)) as u32)) as u32))
+
+
+}
+
+extern fn br_i32_iszero(__param_x: *const u32) -> u32
+extern fn br_i32_add(__param_a: *mut u32, __param_b: *const u32, __param_ctl: u32) -> u32
+extern fn br_i32_sub(__param_a: *mut u32, __param_b: *const u32, __param_ctl: u32) -> u32
+extern fn br_i32_mulacc(__param_d: *mut u32, __param_a: *const u32, __param_b: *const u32)
+// contract: unproved:0:read only
+unsafe fn br_i32_zero(__param_x: *mut u32, __param_bit_len: u32) -> Unit {
+    var __local_x = __param_x
+    var __ci_expr_old_0: *mut u32 = __local_x
+
+    (__local_x = __local_x + 1)
+
+    ((*__ci_expr_old_0) = __param_bit_len)
+
+
+    with_memset(((__local_x as *mut c_void) as *mut u8), (0 as i32), ((((((((__param_bit_len as u32) +% (31 as u32)) as u32) >> (5 as u32)) as u64) *% (sizeof[u32]() as u64)) as u64) as i64))
+
+}
+
+extern fn br_i32_ninv32(__param_x: u32) -> u32
+extern fn br_i32_to_monty(__param_x: *mut u32, __param_m: *const u32)
+extern fn br_i32_from_monty(__param_x: *mut u32, __param_m: *const u32, __param_m0i: u32)
+extern fn br_i32_montymul(__param_d: *mut u32, __param_x: *const u32, __param_y: *const u32, __param_m: *const u32, __param_m0i: u32)
+extern fn br_i32_modpow(__param_x: *mut u32, __param_e: *const u8, __param_elen: u64, __param_m: *const u32, __param_m0i: u32, __param_t1: *mut u32, __param_t2: *mut u32)
+// contract: unproved:0:read only
+unsafe fn br_i31_zero(__param_x: *mut u32, __param_bit_len: u32) -> Unit {
+    var __local_x = __param_x
+    var __ci_expr_old_0: *mut u32 = __local_x
+
+    (__local_x = __local_x + 1)
+
+    ((*__ci_expr_old_0) = __param_bit_len)
+
+
+    with_memset(((__local_x as *mut c_void) as *mut u8), (0 as i32), ((((((((__param_bit_len as u32) +% (31 as u32)) as u32) >> (5 as u32)) as u64) *% (sizeof[u32]() as u64)) as u64) as i64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_i15_zero(__param_x: *mut u16, __param_bit_len: u16) -> Unit {
+    var __local_x = __param_x
+    var __ci_expr_old_0: *mut u16 = __local_x
+
+    (__local_x = __local_x + 1)
+
+    ((*__ci_expr_old_0) = __param_bit_len)
+
+
+    with_memset(((__local_x as *mut c_void) as *mut u8), (0 as i32), ((((((((__param_bit_len as i32) + 15) as i32) >> (4 as u32)) as u64) *% (sizeof[u16]() as u64)) as u64) as i64))
+
+}
+
+extern fn br_i15_iszero(__param_x: *const u16) -> u32
+extern fn br_i15_ninv15(__param_x: u16) -> u16
+extern fn br_i15_add(__param_a: *mut u16, __param_b: *const u16, __param_ctl: u32) -> u32
+extern fn br_i15_sub(__param_a: *mut u16, __param_b: *const u16, __param_ctl: u32) -> u32
+extern fn br_i15_muladd_small(__param_x: *mut u16, __param_z: u16, __param_m: *const u16)
+extern fn br_i15_montymul(__param_d: *mut u16, __param_x: *const u16, __param_y: *const u16, __param_m: *const u16, __param_m0i: u16)
+extern fn br_i15_to_monty(__param_x: *mut u16, __param_m: *const u16)
+extern fn br_i15_modpow(__param_x: *mut u16, __param_e: *const u8, __param_elen: u64, __param_m: *const u16, __param_m0i: u16, __param_t1: *mut u16, __param_t2: *mut u16)
+extern fn br_i15_modpow_opt(__param_x: *mut u16, __param_e: *const u8, __param_elen: u64, __param_m: *const u16, __param_m0i: u16, __param_tmp: *mut u16, __param_twlen: u64) -> u32
+extern fn br_i15_encode(__param_dst: *mut c_void, __param_len: u64, __param_x: *const u16)
+extern fn br_i15_decode_mod(__param_x: *mut u16, __param_src: *const c_void, __param_len: u64, __param_m: *const u16) -> u32
+extern fn br_i15_rshift(__param_x: *mut u16, __param_count: i32)
+extern fn br_i15_bit_length(__param_x: *mut u16, __param_xlen: u64) -> u32
+extern fn br_i15_decode(__param_x: *mut u16, __param_src: *const c_void, __param_len: u64)
+extern fn br_i15_from_monty(__param_x: *mut u16, __param_m: *const u16, __param_m0i: u16)
+extern fn br_i15_decode_reduce(__param_x: *mut u16, __param_src: *const c_void, __param_len: u64, __param_m: *const u16)
+extern fn br_i15_reduce(__param_x: *mut u16, __param_a: *const u16, __param_m: *const u16)
+extern fn br_i15_mulacc(__param_d: *mut u16, __param_a: *const u16, __param_b: *const u16)
+extern fn br_i15_moddiv(__param_x: *mut u16, __param_y: *const u16, __param_m: *const u16, __param_m0i: u16, __param_t: *mut u16) -> u32
+extern fn br_i62_modpow_opt(__param_x31: *mut u32, __param_e: *const u8, __param_elen: u64, __param_m31: *const u32, __param_m0i31: u32, __param_tmp: *mut u64, __param_twlen: u64) -> u32
+extern fn br_i62_modpow_opt_as_i31(__param_x: *mut u32, __param_e: *const u8, __param_elen: u64, __param_m: *const u32, __param_m0i: u32, __param_tmp: *mut u32, __param_twlen: u64) -> u32
+unsafe fn br_digest_size(__param_digest_class: *const br_hash_class_) -> u64 {
+    return (((((*__param_digest_class).desc as u32) >> (8 as u32)) as u64) & (127 as u64))
+
+}
+
+extern fn br_des_tab_keysched(__param_skey: *mut u32, __param_key: *const c_void, __param_key_len: u64) -> u32
+extern fn br_des_tab_process_block(__param_num_rounds: u32, __param_skey: *const u32, __param_block: *mut c_void)
+extern fn br_aes_big_keysched_inv(__param_skey: *mut u32, __param_key: *const c_void, __param_key_len: u64) -> u32
+extern fn br_aes_big_encrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_data: *mut c_void)
+extern fn br_aes_big_decrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_data: *mut c_void)
+extern fn br_aes_small_encrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_data: *mut c_void)
+extern fn br_aes_small_decrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_data: *mut c_void)
+extern fn br_aes_ct_ortho(__param_q: *mut u32)
+extern fn br_aes_ct_bitslice_Sbox(__param_q: *mut u32)
+extern fn br_aes_ct_bitslice_invSbox(__param_q: *mut u32)
+extern fn br_aes_ct_bitslice_encrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_q: *mut u32)
+extern fn br_aes_ct_bitslice_decrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_q: *mut u32)
+extern fn br_aes_ct_keysched(__param_comp_skey: *mut u32, __param_key: *const c_void, __param_key_len: u64) -> u32
+extern fn br_aes_ct_skey_expand(__param_skey: *mut u32, __param_num_rounds: u32, __param_comp_skey: *const u32)
+extern fn br_aes_x86ni_supported() -> i32
+extern fn br_aes_x86ni_keysched_enc(__param_skni: *mut u8, __param_key: *const c_void, __param_len: u64) -> u32
+extern fn br_aes_x86ni_keysched_dec(__param_skni: *mut u8, __param_key: *const c_void, __param_len: u64) -> u32
+extern fn br_aes_pwr8_supported() -> i32
+extern fn br_aes_pwr8_keysched(__param_skni: *mut u8, __param_key: *const c_void, __param_len: u64) -> u32
+extern fn br_ecdsa_i15_bits2int(__param_x: *mut u16, __param_src: *const c_void, __param_len: u64, __param_ebitlen: u32)
+unsafe fn br_ssl_engine_closed(__param_cc: *const br_ssl_engine_context) -> i32 {
+    return (if (*__param_cc).iomode == 0: 1 else: 0)
+
+}
+
+unsafe fn br_ssl_engine_has_pld_to_send(__param_rc: *const br_ssl_engine_context) -> i32 {
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__param_rc).oxa != (*__param_rc).oxb) {
+        (__ci_expr_logic_0 = (if (*__param_rc).oxa != (*__param_rc).oxc: 1 else: 0))
+    }
+
+    return __ci_expr_logic_0
+
+
+}

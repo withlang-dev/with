@@ -1,0 +1,4458 @@
+// Migrated from C
+use std.engines.bearssl.defs
+use std.engines.bearssl.md5
+use std.engines.bearssl.sha1
+use std.engines.bearssl.sha2small
+use std.engines.bearssl.sha2big
+use std.engines.bearssl.md5sha1
+use std.engines.bearssl.multihash
+use std.engines.bearssl.ghash_ctmul64
+use std.engines.bearssl.hmac
+use std.engines.bearssl.hmac_ct
+use std.engines.bearssl.hkdf
+use std.engines.bearssl.aes_ct64_cbcenc
+use std.engines.bearssl.aes_ct64_cbcdec
+use std.engines.bearssl.aes_ct64_ctr
+use std.engines.bearssl.aes_ct64_ctrcbc
+use std.engines.bearssl.des_ct_cbcenc
+use std.engines.bearssl.des_ct_cbcdec
+use std.engines.bearssl.chacha20_ct
+use std.engines.bearssl.poly1305_ctmul
+use std.engines.bearssl.hmac_drbg
+use std.engines.bearssl.sysrng
+use std.engines.bearssl.aesctr_drbg
+use std.engines.bearssl.prf_md5sha1
+use std.engines.bearssl.prf_sha256
+use std.engines.bearssl.prf_sha384
+use std.engines.bearssl.gcm
+use std.engines.bearssl.eax
+use std.engines.bearssl.ccm
+use std.engines.bearssl.rsa_i31_pub
+use std.engines.bearssl.rsa_i31_pkcs1_vrfy
+use std.engines.bearssl.rsa_i31_priv
+use std.engines.bearssl.rsa_i31_pkcs1_sign
+use std.engines.bearssl.rsa_default_pub
+use std.engines.bearssl.rsa_default_priv
+use std.engines.bearssl.rsa_default_pkcs1_vrfy
+use std.engines.bearssl.rsa_default_pkcs1_sign
+use std.engines.bearssl.rsa_default_oaep_encrypt
+use std.engines.bearssl.rsa_default_oaep_decrypt
+use std.engines.bearssl.rsa_ssl_decrypt
+use std.engines.bearssl.rsa_i31_oaep_encrypt
+use std.engines.bearssl.rsa_i31_oaep_decrypt
+use std.engines.bearssl.rsa_i31_keygen
+use std.engines.bearssl.rsa_default_keygen
+use std.engines.bearssl.rsa_i31_modulus
+use std.engines.bearssl.rsa_default_modulus
+use std.engines.bearssl.rsa_i31_pubexp
+use std.engines.bearssl.rsa_default_pubexp
+use std.engines.bearssl.rsa_i31_privexp
+use std.engines.bearssl.rsa_default_privexp
+use std.engines.bearssl.ec_prime_i31
+use std.engines.bearssl.ec_p256_m31
+use std.engines.bearssl.ec_c25519_m31
+use std.engines.bearssl.ec_all_m31
+use std.engines.bearssl.ec_default
+use std.engines.bearssl.ecdsa_rta
+use std.engines.bearssl.ecdsa_atr
+use std.engines.bearssl.ecdsa_i31_sign_asn1
+use std.engines.bearssl.ecdsa_i31_sign_raw
+use std.engines.bearssl.ecdsa_i31_vrfy_asn1
+use std.engines.bearssl.ecdsa_i31_vrfy_raw
+use std.engines.bearssl.ecdsa_default_sign_asn1
+use std.engines.bearssl.ecdsa_default_sign_raw
+use std.engines.bearssl.ecdsa_default_vrfy_asn1
+use std.engines.bearssl.ecdsa_default_vrfy_raw
+use std.engines.bearssl.ec_keygen
+use std.engines.bearssl.ec_pubkey
+use std.engines.bearssl.x509_knownkey
+use std.engines.bearssl.x509_minimal_full
+use std.engines.bearssl.x509_decoder
+use std.engines.bearssl.skey_decoder
+use std.engines.bearssl.encode_rsa_rawder
+use std.engines.bearssl.encode_rsa_pk8der
+use std.engines.bearssl.encode_ec_rawder
+use std.engines.bearssl.encode_ec_pk8der
+use std.engines.bearssl.ssl_engine
+use std.engines.bearssl.ssl_rec_cbc
+use std.engines.bearssl.ssl_rec_gcm
+use std.engines.bearssl.ssl_rec_chapol
+use std.engines.bearssl.ssl_rec_ccm
+use std.engines.bearssl.ssl_engine_default_aescbc
+use std.engines.bearssl.ssl_engine_default_aesgcm
+use std.engines.bearssl.ssl_engine_default_descbc
+use std.engines.bearssl.ssl_engine_default_chapol
+use std.engines.bearssl.ssl_engine_default_aesccm
+use std.engines.bearssl.ssl_engine_default_ec
+use std.engines.bearssl.ssl_engine_default_rsavrfy
+use std.engines.bearssl.ssl_engine_default_ecdsa
+use std.engines.bearssl.ssl_keyexport
+use std.engines.bearssl.ssl_client_full
+use std.engines.bearssl.ssl_client
+use std.engines.bearssl.ssl_client_default_rsapub
+use std.engines.bearssl.ssl_ccert_single_rsa
+use std.engines.bearssl.ssl_ccert_single_ec
+use std.engines.bearssl.ssl_lru
+use std.engines.bearssl.ssl_server_full_rsa
+use std.engines.bearssl.ssl_server_full_ec
+use std.engines.bearssl.ssl_server
+use std.engines.bearssl.ssl_scert_single_rsa
+use std.engines.bearssl.ssl_scert_single_ec
+use std.engines.bearssl.ssl_io
+use std.engines.bearssl.pemdec
+use std.engines.bearssl.pemenc
+use std.engines.bearssl.dec16le
+use std.engines.bearssl.dec16be
+use std.engines.bearssl.enc16le
+use std.engines.bearssl.enc16be
+use std.engines.bearssl.dec32le
+use std.engines.bearssl.dec32be
+use std.engines.bearssl.enc32le
+use std.engines.bearssl.enc32be
+use std.engines.bearssl.dec64le
+use std.engines.bearssl.dec64be
+use std.engines.bearssl.enc64le
+use std.engines.bearssl.enc64be
+use std.engines.bearssl.prf
+use std.engines.bearssl.ccopy
+use std.engines.bearssl.i32_div32
+use std.engines.bearssl.i31_iszero
+use std.engines.bearssl.i31_add
+use std.engines.bearssl.i31_sub
+use std.engines.bearssl.i31_bitlen
+use std.engines.bearssl.i31_decode
+use std.engines.bearssl.i31_decmod
+use std.engines.bearssl.i31_rshift
+use std.engines.bearssl.i31_reduce
+use std.engines.bearssl.i31_decred
+use std.engines.bearssl.i31_muladd
+use std.engines.bearssl.i31_encode
+use std.engines.bearssl.i31_ninv31
+use std.engines.bearssl.i31_montmul
+use std.engines.bearssl.i31_tmont
+use std.engines.bearssl.i31_fmont
+use std.engines.bearssl.i31_modpow
+use std.engines.bearssl.i31_modpow2
+use std.engines.bearssl.i31_mulacc
+use std.engines.bearssl.i31_moddiv
+use std.engines.bearssl.dig_size
+use std.engines.bearssl.dig_oid
+use std.engines.bearssl.des_support
+use std.engines.bearssl.des_ct
+use std.engines.bearssl.aes_common
+use std.engines.bearssl.aes_ct64
+use std.engines.bearssl.aes_ct64_dec
+use std.engines.bearssl.aes_ct64_enc
+use std.engines.bearssl.rsa_pkcs1_sig_pad
+use std.engines.bearssl.rsa_pkcs1_sig_unpad
+use std.engines.bearssl.rsa_oaep_pad
+use std.engines.bearssl.rsa_oaep_unpad
+use std.engines.bearssl.mgf1
+use std.engines.bearssl.rsa_i31_keygen_inner
+use std.engines.bearssl.ec_secp256r1
+use std.engines.bearssl.ec_secp384r1
+use std.engines.bearssl.ec_secp521r1
+use std.engines.bearssl.ec_curve25519
+use std.engines.bearssl.ecdsa_i31_bits
+use std.engines.bearssl.asn1enc
+use std.engines.bearssl.ssl_hs_client
+use std.engines.bearssl.ssl_hs_server
+use std.engines.bearssl.ssl_hashes
+use std.option
+use std.collections
+
+// contract: unproved:0:out-parameter written conditionally
+unsafe fn t0_parse7E_unsigned(__param_p: *mut *const u8) -> u32 {
+    var __local_x: u32
+
+    (__local_x = ((0 as u32)))
+
+    while true {
+        var __local_y: u32
+
+        var __ci_expr_old_0: *const u8 = (*__param_p)
+
+        ((*__param_p) = (*__param_p) + 1)
+
+        (__local_y = (((*__ci_expr_old_0) as u32)))
+
+
+        (__local_x = ((((((__local_x as u32) << (7 as u32)) as u32) | (((__local_y as u32) & (127 as u32)) as u32)) as u32)))
+
+        if (__local_y < 128) {
+            return __local_x
+
+        }
+
+    }
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn t0_parse7E_signed(__param_p: *mut *const u8) -> i32 {
+    var __local_neg: i32
+
+    var __local_x: u32
+
+    (__local_neg = (((((((*(*__param_p)) as i32) >> (6 as u32)) as i32) & (1 as i32)) as i32)))
+
+    (__local_x = (((0 - __local_neg) as u32)))
+
+    while true {
+        var __local_y: u32
+
+        var __ci_expr_old_0: *const u8 = (*__param_p)
+
+        ((*__param_p) = (*__param_p) + 1)
+
+        (__local_y = (((*__ci_expr_old_0) as u32)))
+
+
+        (__local_x = ((((((__local_x as u32) << (7 as u32)) as u32) | (((__local_y as u32) & (127 as u32)) as u32)) as u32)))
+
+        if (__local_y < 128) {
+            if __local_neg {
+                return ((0 - ((~__local_x) as i32)) - 1)
+
+            }
+            return ((__local_x as i32))
+
+
+        }
+
+    }
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+pub unsafe fn br_x509_minimal_init_main(__param_ctx: *mut c_void) {
+    var __local_t0ctx: *mut t0_context = ((__param_ctx as *mut t0_context))
+
+    ((*__local_t0ctx).ip = ((&raw const t0_codeblock[0] as *const u8)))
+
+    do {
+        var __local_t0_newip: *const u8
+
+        var __local_t0_lnum: u32
+
+        (__local_t0_newip = ((&raw const t0_codeblock[1238] as *const u8)))
+
+        (__local_t0_lnum = ((t0_parse7E_unsigned((&raw mut __local_t0_newip as *mut *const u8)) as u32)))
+
+        ((*__local_t0ctx).rp = (*__local_t0ctx).rp + (__local_t0_lnum as usize))
+
+        var __ci_expr_old_0: *mut u32 = (*__local_t0ctx).rp
+
+        ((*__local_t0ctx).rp = (*__local_t0ctx).rp + 1)
+
+        ((*__ci_expr_old_0) = (((((((((*__local_t0ctx).ip as usize) -% ((&raw const t0_codeblock[0] as *const u8) as usize)) as i64) / (sizeof[u8]() as i64)) as u32) +% (((__local_t0_lnum as u32) << (16 as u32)) as u32)) as u32)))
+
+
+        ((*__local_t0ctx).ip = __local_t0_newip)
+
+    } while false
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+pub unsafe fn br_x509_minimal_run(__param_t0ctx: *mut c_void) -> Unit {
+    var __local_dp__goto_885_12: *mut u32 = null
+
+    var __local_rp__goto_885_17: *mut u32 = null
+
+    var __local_ip__goto_886_23: *const u8 = null
+
+    var __local_t0x__goto_936_12: u32 = 0
+
+    var __local_t0off__goto_942_13: i32 = 0
+
+    var __local_b__goto_982_10: i32 = 0
+
+    var __local_a__goto_983_10: i32 = 0
+
+    var __local_b__goto_991_11: u32 = 0
+
+    var __local_a__goto_992_11: u32 = 0
+
+    var __local_b__goto_1000_11: u32 = 0
+
+    var __local_a__goto_1001_11: u32 = 0
+
+    var __local_b__goto_1009_11: u32 = 0
+
+    var __local_a__goto_1010_11: u32 = 0
+
+    var __local_t0tmp__goto_1017_2: u32 = 0
+
+    var __local_b__goto_1023_10: i32 = 0
+
+    var __local_a__goto_1024_10: i32 = 0
+
+    var __local_b__goto_1032_10: i32 = 0
+
+    var __local_a__goto_1033_10: i32 = 0
+
+    var __local_c__goto_1041_6: i32 = 0
+
+    var __local_x__goto_1042_11: u32 = 0
+
+    var __local_b__goto_1050_10: i32 = 0
+
+    var __local_a__goto_1051_10: i32 = 0
+
+    var __local_b__goto_1059_11: u32 = 0
+
+    var __local_a__goto_1060_11: u32 = 0
+
+    var __local_b__goto_1068_11: u32 = 0
+
+    var __local_a__goto_1069_11: u32 = 0
+
+    var __local_b__goto_1077_10: i32 = 0
+
+    var __local_a__goto_1078_10: i32 = 0
+
+    var __local_b__goto_1086_10: i32 = 0
+
+    var __local_a__goto_1087_10: i32 = 0
+
+    var __local_c__goto_1095_6: i32 = 0
+
+    var __local_x__goto_1096_10: i32 = 0
+
+    var __local_b__goto_1104_11: u32 = 0
+
+    var __local_a__goto_1105_11: u32 = 0
+
+    var __local_len__goto_1113_9: u64 = 0
+
+    var __local_src__goto_1114_17: *mut u8 = null
+
+    var __local_dst__goto_1115_17: *mut u8 = null
+
+    var __local_u__goto_1123_9: u64 = 0
+
+    var __local_ta__goto_1126_31: *const br_x509_trust_anchor = null
+
+    var __local_hashed_DN__goto_1127_17: List[u8] = [0; 64]
+
+    var __local_kt__goto_1128_7: i32 = 0
+
+    var __local_u__goto_1185_9: u64 = 0
+
+    var __local_ta__goto_1188_31: *const br_x509_trust_anchor = null
+
+    var __local_hashed_DN__goto_1189_17: List[u8] = [0; 64]
+
+    var __local_id__goto_1223_6: i32 = 0
+
+    var __local_len__goto_1224_9: u64 = 0
+
+    var __local_qlen__goto_1233_9: u64 = 0
+
+    var __local_curve__goto_1234_11: u32 = 0
+
+    var __local_elen__goto_1246_9: u64 = 0
+
+    var __local_nlen__goto_1247_9: u64 = 0
+
+    var __local_tag__goto_1260_11: u32 = 0
+
+    var __local_ok__goto_1261_11: u32 = 0
+
+    var __local_u__goto_1262_9: u64 = 0
+
+    var __local_len__goto_1262_12: u64 = 0
+
+    var __local_ne__goto_1266_20: *mut br_name_element = null
+
+    var __local_len__goto_1286_9: u64 = 0
+
+    var __local_off__goto_1287_10: i32 = 0
+
+    var __local_ok__goto_1288_6: i32 = 0
+
+    var __local_ne__goto_1291_20: *mut br_name_element = null
+
+    var __local_addr__goto_1312_9: u64 = 0
+
+    var __local_qlen__goto_1327_9: u64 = 0
+
+    var __local_curve__goto_1328_6: i32 = 0
+
+    var __local_pk__goto_1329_15: br_x509_pkey
+
+    var __local_elen__goto_1342_9: u64 = 0
+
+    var __local_nlen__goto_1343_9: u64 = 0
+
+    var __local_pk__goto_1344_15: br_x509_pkey
+
+    var __local_a2__goto_1368_23: *const u8 = null
+
+    var __local_a1__goto_1369_23: *const u8 = null
+
+    var __local_len__goto_1370_9: u64 = 0
+
+    var __local_x__goto_1371_6: i32 = 0
+
+    var __local_len__goto_1384_9: u64 = 0
+
+    var __local_a2__goto_1385_23: *const u8 = null
+
+    var __local_a1__goto_1386_23: *const u8 = null
+
+    var __local_addr__goto_1432_11: u32 = 0
+
+    var __local_addr__goto_1440_11: u32 = 0
+
+    var __local_n1__goto_1448_9: u64 = 0
+
+    var __local_n2__goto_1448_13: u64 = 0
+
+    var __local_u__goto_1461_10: u64 = 0
+
+    var __local_a__goto_1483_11: u32 = 0
+
+    var __local_san__goto_1491_11: u32 = 0
+
+    var __local_u__goto_1492_9: u64 = 0
+
+    var __local_oid__goto_1496_25: *const u8 = null
+
+    var __local_len__goto_1497_11: u64 = 0
+
+    var __local_off__goto_1497_16: u64 = 0
+
+    var __local_b__goto_1525_11: u32 = 0
+
+    var __local_a__goto_1526_11: u32 = 0
+
+    var __local_len__goto_1539_11: u32 = 0
+
+    var __local_addr__goto_1540_11: u32 = 0
+
+    var __local_clen__goto_1541_9: u64 = 0
+
+    var __local_x__goto_1568_17: u8 = 0
+
+    var __local_t0len__goto_1583_2: u64 = 0
+
+    var __local_t0tmp__goto_1583_2: u32 = 0
+
+    var __local_t0tmp__goto_1588_2: u32 = 0
+
+    var __local_addr__goto_1594_11: u32 = 0
+
+    var __local_addr__goto_1602_11: u32 = 0
+
+    var __local_addr__goto_1610_11: u32 = 0
+
+    var __local_t0tmp__goto_1640_2: u32 = 0
+
+    var __local_t0_newip__goto_1653_4: *const u8 = null
+
+    var __local_t0_lnum__goto_1653_4: u32 = 0
+
+    var __ci_expr_old_0: *const u8 = null
+
+    var __ci_expr_logic_1: i32 = 0
+
+    var __ci_expr_logic_3: i32 = 0
+
+    var __ci_expr_logic_2: i32 = 0
+
+    var __ci_expr_logic_5: i32 = 0
+
+    var __ci_expr_logic_4: i32 = 0
+
+    var __ci_expr_logic_6: i32 = 0
+
+    var __ci_expr_logic_7: i32 = 0
+
+    var __ci_expr_logic_8: i32 = 0
+
+    var __ci_expr_logic_10: i32 = 0
+
+    var __ci_expr_logic_9: i32 = 0
+
+    var __ci_expr_logic_11: i32 = 0
+
+    var __ci_expr_logic_12: i32 = 0
+
+    var __ci_expr_logic_13: i32 = 0
+
+    var __ci_expr_logic_15: i32 = 0
+
+    var __ci_expr_logic_14: i32 = 0
+
+    var __ci_expr_old_16: *const u8 = null
+
+    var __ci_expr_old_17: *mut u32 = null
+
+    goto '__ci_bb_0
+
+    '__ci_bb_0 {
+        (__local_dp__goto_885_12 = (*(__param_t0ctx as *mut t0_context)).dp)
+        (__local_rp__goto_885_17 = (*(__param_t0ctx as *mut t0_context)).rp)
+        (__local_ip__goto_886_23 = (*(__param_t0ctx as *mut t0_context)).ip)
+        goto '__ci_bb_1
+    }
+
+    '__ci_bb_1 {
+        (__ci_expr_old_0 = (*(&raw mut __local_ip__goto_886_23 as *mut *const u8)))
+        ((*(&raw mut __local_ip__goto_886_23 as *mut *const u8)) = (*(&raw mut __local_ip__goto_886_23 as *mut *const u8)) + 1)
+        (__local_t0x__goto_936_12 = (((*__ci_expr_old_0) as u32)))
+        if (__local_t0x__goto_936_12 < 61) {
+            goto '__ci_bb_6
+        } else {
+            goto '__ci_bb_7
+        }
+    }
+
+    '__ci_bb_2 {
+        goto '__ci_bb_3
+    }
+
+    '__ci_bb_3 {
+        goto '__ci_bb_1
+    }
+
+    '__ci_bb_4 {
+        goto '__ci_bb_2
+    }
+
+    '__ci_bb_6 {
+        goto '__ci_bb_9
+    }
+
+    '__ci_bb_7 {
+        goto '__ci_bb_384
+    }
+
+    '__ci_bb_8 {
+        goto '__ci_bb_4
+    }
+
+    '__ci_bb_9 {
+        if (__local_t0x__goto_936_12 == 0) {
+            goto '__ci_bb_11
+        } else {
+            goto '__ci_bb_324
+        }
+    }
+
+    '__ci_bb_10 {
+        goto '__ci_bb_8
+    }
+
+    '__ci_bb_11 {
+        (__local_rp__goto_885_17 = __local_rp__goto_885_17 - 1)
+        (__local_t0x__goto_936_12 = (*__local_rp__goto_885_17))
+        (__local_rp__goto_885_17 = __local_rp__goto_885_17 - (((__local_t0x__goto_936_12 as u32) >> (16 as u32)) as usize))
+        (__local_t0x__goto_936_12 = (__local_t0x__goto_936_12 as u32) & (65535 as u32))
+        if (__local_t0x__goto_936_12 == 0) {
+            goto '__ci_bb_12
+        } else {
+            goto '__ci_bb_13
+        }
+    }
+
+    '__ci_bb_12 {
+        (__local_ip__goto_886_23 = ((null as *const u8)))
+        goto '__ci_bb_14
+    }
+
+    '__ci_bb_13 {
+        (__local_ip__goto_886_23 = ((&raw const t0_codeblock[__local_t0x__goto_936_12] as *const u8)))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_14 {
+        ((*(__param_t0ctx as *mut t0_context)).dp = __local_dp__goto_885_12)
+        ((*(__param_t0ctx as *mut t0_context)).rp = __local_rp__goto_885_17)
+        ((*(__param_t0ctx as *mut t0_context)).ip = __local_ip__goto_886_23)
+        return
+    }
+
+    '__ci_bb_15 {
+        goto '__ci_bb_16
+    }
+
+    '__ci_bb_16 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = ((t0_parse7E_signed((&raw mut __local_ip__goto_886_23 as *mut *const u8)) as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_17
+    }
+
+    '__ci_bb_17 {
+        if false {
+            goto '__ci_bb_16
+        } else {
+            goto '__ci_bb_18
+        }
+    }
+
+    '__ci_bb_18 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_19 {
+        goto '__ci_bb_20
+    }
+
+    '__ci_bb_20 {
+        ((*__local_dp__goto_885_12) = (*((__local_rp__goto_885_17 - ((2 as isize) as usize)) - (t0_parse7E_unsigned((&raw mut __local_ip__goto_886_23 as *mut *const u8)) as usize))))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_21
+    }
+
+    '__ci_bb_21 {
+        if false {
+            goto '__ci_bb_20
+        } else {
+            goto '__ci_bb_22
+        }
+    }
+
+    '__ci_bb_22 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_23 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        ((*((__local_rp__goto_885_17 - ((2 as isize) as usize)) - (t0_parse7E_unsigned((&raw mut __local_ip__goto_886_23 as *mut *const u8)) as usize))) = (*__local_dp__goto_885_12))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_24 {
+        (__local_t0off__goto_942_13 = ((t0_parse7E_signed((&raw mut __local_ip__goto_886_23 as *mut *const u8)) as i32)))
+        (__local_ip__goto_886_23 = __local_ip__goto_886_23 + ((__local_t0off__goto_942_13 as isize) as usize))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_25 {
+        (__local_t0off__goto_942_13 = ((t0_parse7E_signed((&raw mut __local_ip__goto_886_23 as *mut *const u8)) as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        if (*__local_dp__goto_885_12) {
+            goto '__ci_bb_26
+        } else {
+            goto '__ci_bb_27
+        }
+    }
+
+    '__ci_bb_26 {
+        (__local_ip__goto_886_23 = __local_ip__goto_886_23 + ((__local_t0off__goto_942_13 as isize) as usize))
+        goto '__ci_bb_27
+    }
+
+    '__ci_bb_27 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_28 {
+        (__local_t0off__goto_942_13 = ((t0_parse7E_signed((&raw mut __local_ip__goto_886_23 as *mut *const u8)) as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        if (not (*__local_dp__goto_885_12)) {
+            goto '__ci_bb_29
+        } else {
+            goto '__ci_bb_30
+        }
+    }
+
+    '__ci_bb_29 {
+        (__local_ip__goto_886_23 = __local_ip__goto_886_23 + ((__local_t0off__goto_942_13 as isize) as usize))
+        goto '__ci_bb_30
+    }
+
+    '__ci_bb_30 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_31 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_982_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_983_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        goto '__ci_bb_32
+    }
+
+    '__ci_bb_32 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = (((__local_a__goto_983_10 % __local_b__goto_982_10) as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_33
+    }
+
+    '__ci_bb_33 {
+        if false {
+            goto '__ci_bb_32
+        } else {
+            goto '__ci_bb_34
+        }
+    }
+
+    '__ci_bb_34 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_35 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_991_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_992_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_36
+    }
+
+    '__ci_bb_36 {
+        ((*__local_dp__goto_885_12) = ((((__local_a__goto_992_11 as u32) *% (__local_b__goto_991_11 as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_37
+    }
+
+    '__ci_bb_37 {
+        if false {
+            goto '__ci_bb_36
+        } else {
+            goto '__ci_bb_38
+        }
+    }
+
+    '__ci_bb_38 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_39 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1000_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1001_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_40
+    }
+
+    '__ci_bb_40 {
+        ((*__local_dp__goto_885_12) = ((((__local_a__goto_1001_11 as u32) +% (__local_b__goto_1000_11 as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_41
+    }
+
+    '__ci_bb_41 {
+        if false {
+            goto '__ci_bb_40
+        } else {
+            goto '__ci_bb_42
+        }
+    }
+
+    '__ci_bb_42 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_43 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1009_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1010_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_44
+    }
+
+    '__ci_bb_44 {
+        ((*__local_dp__goto_885_12) = ((((__local_a__goto_1010_11 as u32) -% (__local_b__goto_1009_11 as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_45
+    }
+
+    '__ci_bb_45 {
+        if false {
+            goto '__ci_bb_44
+        } else {
+            goto '__ci_bb_46
+        }
+    }
+
+    '__ci_bb_46 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_47 {
+        goto '__ci_bb_48
+    }
+
+    '__ci_bb_48 {
+        (__local_t0tmp__goto_1017_2 = (*(__local_dp__goto_885_12 - ((1 as isize) as usize))))
+        ((*(__local_dp__goto_885_12 - ((1 as isize) as usize))) = (*(__local_dp__goto_885_12 - ((2 as isize) as usize))))
+        ((*(__local_dp__goto_885_12 - ((2 as isize) as usize))) = (*(__local_dp__goto_885_12 - ((3 as isize) as usize))))
+        ((*(__local_dp__goto_885_12 - ((3 as isize) as usize))) = __local_t0tmp__goto_1017_2)
+        goto '__ci_bb_49
+    }
+
+    '__ci_bb_49 {
+        if false {
+            goto '__ci_bb_48
+        } else {
+            goto '__ci_bb_50
+        }
+    }
+
+    '__ci_bb_50 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_51 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1023_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1024_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        goto '__ci_bb_52
+    }
+
+    '__ci_bb_52 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = (((__local_a__goto_1024_10 / __local_b__goto_1023_10) as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_53
+    }
+
+    '__ci_bb_53 {
+        if false {
+            goto '__ci_bb_52
+        } else {
+            goto '__ci_bb_54
+        }
+    }
+
+    '__ci_bb_54 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_55 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1032_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1033_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        goto '__ci_bb_56
+    }
+
+    '__ci_bb_56 {
+        ((*__local_dp__goto_885_12) = ((((0 as u32) -% ((if __local_a__goto_1033_10 < __local_b__goto_1032_10: 1 else: 0) as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_57
+    }
+
+    '__ci_bb_57 {
+        if false {
+            goto '__ci_bb_56
+        } else {
+            goto '__ci_bb_58
+        }
+    }
+
+    '__ci_bb_58 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_59 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_c__goto_1041_6 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_x__goto_1042_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_60
+    }
+
+    '__ci_bb_60 {
+        ((*__local_dp__goto_885_12) = ((((__local_x__goto_1042_11 as u32) << (__local_c__goto_1041_6 as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_61
+    }
+
+    '__ci_bb_61 {
+        if false {
+            goto '__ci_bb_60
+        } else {
+            goto '__ci_bb_62
+        }
+    }
+
+    '__ci_bb_62 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_63 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1050_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1051_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        goto '__ci_bb_64
+    }
+
+    '__ci_bb_64 {
+        ((*__local_dp__goto_885_12) = ((((0 as u32) -% ((if __local_a__goto_1051_10 <= __local_b__goto_1050_10: 1 else: 0) as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_65
+    }
+
+    '__ci_bb_65 {
+        if false {
+            goto '__ci_bb_64
+        } else {
+            goto '__ci_bb_66
+        }
+    }
+
+    '__ci_bb_66 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_67 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1059_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1060_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_68
+    }
+
+    '__ci_bb_68 {
+        ((*__local_dp__goto_885_12) = ((((0 as u32) -% ((if __local_a__goto_1060_11 != __local_b__goto_1059_11: 1 else: 0) as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_69
+    }
+
+    '__ci_bb_69 {
+        if false {
+            goto '__ci_bb_68
+        } else {
+            goto '__ci_bb_70
+        }
+    }
+
+    '__ci_bb_70 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_71 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1068_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1069_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_72
+    }
+
+    '__ci_bb_72 {
+        ((*__local_dp__goto_885_12) = ((((0 as u32) -% ((if __local_a__goto_1069_11 == __local_b__goto_1068_11: 1 else: 0) as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_73
+    }
+
+    '__ci_bb_73 {
+        if false {
+            goto '__ci_bb_72
+        } else {
+            goto '__ci_bb_74
+        }
+    }
+
+    '__ci_bb_74 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_75 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1077_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1078_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        goto '__ci_bb_76
+    }
+
+    '__ci_bb_76 {
+        ((*__local_dp__goto_885_12) = ((((0 as u32) -% ((if __local_a__goto_1078_10 > __local_b__goto_1077_10: 1 else: 0) as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_77
+    }
+
+    '__ci_bb_77 {
+        if false {
+            goto '__ci_bb_76
+        } else {
+            goto '__ci_bb_78
+        }
+    }
+
+    '__ci_bb_78 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_79 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1086_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1087_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        goto '__ci_bb_80
+    }
+
+    '__ci_bb_80 {
+        ((*__local_dp__goto_885_12) = ((((0 as u32) -% ((if __local_a__goto_1087_10 >= __local_b__goto_1086_10: 1 else: 0) as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_81
+    }
+
+    '__ci_bb_81 {
+        if false {
+            goto '__ci_bb_80
+        } else {
+            goto '__ci_bb_82
+        }
+    }
+
+    '__ci_bb_82 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_83 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_c__goto_1095_6 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_x__goto_1096_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        goto '__ci_bb_84
+    }
+
+    '__ci_bb_84 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = ((((__local_x__goto_1096_10 as i32) >> (__local_c__goto_1095_6 as u32)) as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_85
+    }
+
+    '__ci_bb_85 {
+        if false {
+            goto '__ci_bb_84
+        } else {
+            goto '__ci_bb_86
+        }
+    }
+
+    '__ci_bb_86 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_87 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1104_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1105_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_88
+    }
+
+    '__ci_bb_88 {
+        ((*__local_dp__goto_885_12) = ((((__local_a__goto_1105_11 as u32) & (__local_b__goto_1104_11 as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_89
+    }
+
+    '__ci_bb_89 {
+        if false {
+            goto '__ci_bb_88
+        } else {
+            goto '__ci_bb_90
+        }
+    }
+
+    '__ci_bb_90 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_91 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_len__goto_1113_9 = (((*__local_dp__goto_885_12) as u64)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_src__goto_1114_17 = (((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *mut u8) + ((*__local_dp__goto_885_12) as usize))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_dst__goto_1115_17 = (((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *mut u8) + ((*__local_dp__goto_885_12) as usize))
+        with_memcpy(((__local_dst__goto_1115_17 as *mut c_void) as *mut u8), ((__local_src__goto_1114_17 as *const c_void) as *const u8), (__local_len__goto_1113_9 as i64))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_92 {
+        (__local_u__goto_1123_9 = ((0 as u64)))
+        goto '__ci_bb_93
+    }
+
+    '__ci_bb_93 {
+        if (__local_u__goto_1123_9 < (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).trust_anchors_num) {
+            goto '__ci_bb_94
+        } else {
+            goto '__ci_bb_96
+        }
+    }
+
+    '__ci_bb_94 {
+        (__local_ta__goto_1126_31 = ((&raw const ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).trust_anchors[__local_u__goto_1123_9]) as *const br_x509_trust_anchor)))
+        if (((*__local_ta__goto_1126_31).flags as u32) & (1 as u32)) {
+            goto '__ci_bb_97
+        } else {
+            goto '__ci_bb_98
+        }
+    }
+
+    '__ci_bb_95 {
+        (__local_u__goto_1123_9 = (__local_u__goto_1123_9 +% 1))
+        goto '__ci_bb_93
+    }
+
+    '__ci_bb_96 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_97 {
+        goto '__ci_bb_95
+    }
+
+    '__ci_bb_98 {
+        hash_dn(((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context), ((*(&raw const (*__local_ta__goto_1126_31).dn as *const br_x500_name)).data as *const c_void), (*(&raw const (*__local_ta__goto_1126_31).dn as *const br_x500_name)).len, (&__local_hashed_DN__goto_1127_17[0] as *mut u8))
+        if with_memcmp(((&__local_hashed_DN__goto_1127_17[0] as *mut u8) as *const u8), ((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).current_dn_hash[0] as *mut u8) as *const u8), (((((((*(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash_impl).desc as u32) >> (8 as u32)) as u32) & (127 as u32)) as u64) as i64)) {
+            goto '__ci_bb_99
+        } else {
+            goto '__ci_bb_100
+        }
+    }
+
+    '__ci_bb_99 {
+        goto '__ci_bb_95
+    }
+
+    '__ci_bb_100 {
+        (__local_kt__goto_1128_7 = (((*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey as *const br_x509_pkey)).key_type as i32)))
+        if ((((*(&raw const (*__local_ta__goto_1126_31).pkey as *const br_x509_pkey)).key_type as i32) & (15 as i32)) != __local_kt__goto_1128_7) {
+            goto '__ci_bb_101
+        } else {
+            goto '__ci_bb_102
+        }
+    }
+
+    '__ci_bb_101 {
+        goto '__ci_bb_95
+    }
+
+    '__ci_bb_102 {
+        goto '__ci_bb_103
+    }
+
+    '__ci_bb_103 {
+        if (__local_kt__goto_1128_7 == 1) {
+            goto '__ci_bb_105
+        } else {
+            goto '__ci_bb_112
+        }
+    }
+
+    '__ci_bb_104 {
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).err = ((32 as i32)))
+        goto '__ci_bb_113
+    }
+
+    '__ci_bb_105 {
+        if (not eqbigint(((*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.rsa as *const br_rsa_public_key)).n as *const u8), (*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.rsa as *const br_rsa_public_key)).nlen, ((*(&raw const (*__local_ta__goto_1126_31).pkey.key.rsa as *const br_rsa_public_key)).n as *const u8), (*(&raw const (*__local_ta__goto_1126_31).pkey.key.rsa as *const br_rsa_public_key)).nlen)) {
+            (__ci_expr_logic_1 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_1 = (if not eqbigint(((*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.rsa as *const br_rsa_public_key)).e as *const u8), (*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.rsa as *const br_rsa_public_key)).elen, ((*(&raw const (*__local_ta__goto_1126_31).pkey.key.rsa as *const br_rsa_public_key)).e as *const u8), (*(&raw const (*__local_ta__goto_1126_31).pkey.key.rsa as *const br_rsa_public_key)).elen): 1 else: 0))
+        }
+        if __ci_expr_logic_1 {
+            goto '__ci_bb_106
+        } else {
+            goto '__ci_bb_107
+        }
+    }
+
+    '__ci_bb_106 {
+        goto '__ci_bb_95
+    }
+
+    '__ci_bb_107 {
+        goto '__ci_bb_104
+    }
+
+    '__ci_bb_108 {
+        if ((*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.ec as *const br_ec_public_key)).curve != (*(&raw const (*__local_ta__goto_1126_31).pkey.key.ec as *const br_ec_public_key)).curve) {
+            (__ci_expr_logic_2 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_2 = (if (*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.ec as *const br_ec_public_key)).qlen != (*(&raw const (*__local_ta__goto_1126_31).pkey.key.ec as *const br_ec_public_key)).qlen: 1 else: 0))
+        }
+        if __ci_expr_logic_2 {
+            (__ci_expr_logic_3 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_3 = (if with_memcmp((((*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.ec as *const br_ec_public_key)).q as *const c_void) as *const u8), (((*(&raw const (*__local_ta__goto_1126_31).pkey.key.ec as *const br_ec_public_key)).q as *const c_void) as *const u8), ((*(&raw const (*__local_ta__goto_1126_31).pkey.key.ec as *const br_ec_public_key)).qlen as i64)) != 0: 1 else: 0))
+        }
+        if __ci_expr_logic_3 {
+            goto '__ci_bb_109
+        } else {
+            goto '__ci_bb_110
+        }
+    }
+
+    '__ci_bb_109 {
+        goto '__ci_bb_95
+    }
+
+    '__ci_bb_110 {
+        goto '__ci_bb_104
+    }
+
+    '__ci_bb_111 {
+        goto '__ci_bb_95
+    }
+
+    '__ci_bb_112 {
+        if (__local_kt__goto_1128_7 == 2) {
+            goto '__ci_bb_108
+        } else {
+            goto '__ci_bb_111
+        }
+    }
+
+    '__ci_bb_113 {
+        goto '__ci_bb_14
+    }
+
+    '__ci_bb_116 {
+        (__local_u__goto_1185_9 = ((0 as u64)))
+        goto '__ci_bb_117
+    }
+
+    '__ci_bb_117 {
+        if (__local_u__goto_1185_9 < (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).trust_anchors_num) {
+            goto '__ci_bb_118
+        } else {
+            goto '__ci_bb_120
+        }
+    }
+
+    '__ci_bb_118 {
+        (__local_ta__goto_1188_31 = ((&raw const ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).trust_anchors[__local_u__goto_1185_9]) as *const br_x509_trust_anchor)))
+        if (not (((*__local_ta__goto_1188_31).flags as u32) & (1 as u32))) {
+            goto '__ci_bb_121
+        } else {
+            goto '__ci_bb_122
+        }
+    }
+
+    '__ci_bb_119 {
+        (__local_u__goto_1185_9 = (__local_u__goto_1185_9 +% 1))
+        goto '__ci_bb_117
+    }
+
+    '__ci_bb_120 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_121 {
+        goto '__ci_bb_119
+    }
+
+    '__ci_bb_122 {
+        hash_dn(((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context), ((*(&raw const (*__local_ta__goto_1188_31).dn as *const br_x500_name)).data as *const c_void), (*(&raw const (*__local_ta__goto_1188_31).dn as *const br_x500_name)).len, (&__local_hashed_DN__goto_1189_17[0] as *mut u8))
+        if with_memcmp(((&__local_hashed_DN__goto_1189_17[0] as *mut u8) as *const u8), ((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).saved_dn_hash[0] as *mut u8) as *const u8), (((((((*(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash_impl).desc as u32) >> (8 as u32)) as u32) & (127 as u32)) as u64) as i64)) {
+            goto '__ci_bb_123
+        } else {
+            goto '__ci_bb_124
+        }
+    }
+
+    '__ci_bb_123 {
+        goto '__ci_bb_119
+    }
+
+    '__ci_bb_124 {
+        if (verify_signature(((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context), (&raw const (*__local_ta__goto_1188_31).pkey as *const br_x509_pkey)) == 0) {
+            goto '__ci_bb_125
+        } else {
+            goto '__ci_bb_126
+        }
+    }
+
+    '__ci_bb_125 {
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).err = ((32 as i32)))
+        goto '__ci_bb_127
+    }
+
+    '__ci_bb_126 {
+        goto '__ci_bb_119
+    }
+
+    '__ci_bb_127 {
+        goto '__ci_bb_14
+    }
+
+    '__ci_bb_130 {
+        goto '__ci_bb_131
+    }
+
+    '__ci_bb_131 {
+        goto '__ci_bb_14
+    }
+
+    '__ci_bb_134 {
+        (*(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash_impl).out.unwrap()((((&raw const (*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash as *const br_hash_compat_context)).vtable as *const *const br_hash_class_) as *mut *const br_hash_class_) as *const *const br_hash_class_), (&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).current_dn_hash[0] as *mut u8))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).do_dn_hash = ((0 as u8)))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_135 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_id__goto_1223_6 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_len__goto_1224_9 = ((br_multihash_out((((&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).mhash as *const br_multihash_context) as *mut br_multihash_context) as *const br_multihash_context), __local_id__goto_1223_6, (&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).tbs_hash[0] as *mut u8)) as u64)))
+        goto '__ci_bb_136
+    }
+
+    '__ci_bb_136 {
+        ((*__local_dp__goto_885_12) = ((__local_len__goto_1224_9 as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_137
+    }
+
+    '__ci_bb_137 {
+        if false {
+            goto '__ci_bb_136
+        } else {
+            goto '__ci_bb_138
+        }
+    }
+
+    '__ci_bb_138 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_139 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_qlen__goto_1233_9 = (((*__local_dp__goto_885_12) as u64)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_curve__goto_1234_11 = (*__local_dp__goto_885_12))
+        with_memcpy(((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).ee_pkey_data[0] as *mut u8) as *mut u8), ((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey_data[0] as *mut u8) as *const u8), (__local_qlen__goto_1233_9 as i64))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key_type = ((2 as u8)))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.ec.curve = ((__local_curve__goto_1234_11 as i32)))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.ec.q = (&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).ee_pkey_data[0] as *mut u8))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.ec.qlen = __local_qlen__goto_1233_9)
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_140 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_elen__goto_1246_9 = (((*__local_dp__goto_885_12) as u64)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_nlen__goto_1247_9 = (((*__local_dp__goto_885_12) as u64)))
+        with_memcpy(((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).ee_pkey_data[0] as *mut u8) as *mut u8), ((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey_data[0] as *mut u8) as *const u8), ((((__local_nlen__goto_1247_9 as u64) +% (__local_elen__goto_1246_9 as u64)) as u64) as i64))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key_type = ((1 as u8)))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.rsa.n = (&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).ee_pkey_data[0] as *mut u8))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.rsa.nlen = __local_nlen__goto_1247_9)
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.rsa.e = (&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).ee_pkey_data[0] as *mut u8) + (__local_nlen__goto_1247_9 as usize))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey.key.rsa.elen = __local_elen__goto_1246_9)
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_141 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_tag__goto_1260_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_ok__goto_1261_11 = (*__local_dp__goto_885_12))
+        (__local_len__goto_1262_12 = (((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[0] as u64)))
+        (__local_u__goto_1262_9 = ((0 as u64)))
+        goto '__ci_bb_142
+    }
+
+    '__ci_bb_142 {
+        if (__local_u__goto_1262_9 < (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).num_name_elts) {
+            goto '__ci_bb_143
+        } else {
+            goto '__ci_bb_145
+        }
+    }
+
+    '__ci_bb_143 {
+        (__local_ne__goto_1266_20 = (((&raw const ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).name_elts[__local_u__goto_1262_9]) as *const br_name_element) as *mut br_name_element)))
+        (__ci_expr_logic_5 = 0)
+        (__ci_expr_logic_4 = 0)
+        if ((*__local_ne__goto_1266_20).status == 0) {
+            (__ci_expr_logic_4 = (if ((*__local_ne__goto_1266_20).oid[0]) == 0: 1 else: 0))
+        }
+        if __ci_expr_logic_4 {
+            (__ci_expr_logic_5 = (if ((*__local_ne__goto_1266_20).oid[1]) == __local_tag__goto_1260_11: 1 else: 0))
+        }
+        if __ci_expr_logic_5 {
+            goto '__ci_bb_146
+        } else {
+            goto '__ci_bb_147
+        }
+    }
+
+    '__ci_bb_144 {
+        (__local_u__goto_1262_9 = (__local_u__goto_1262_9 +% 1))
+        goto '__ci_bb_142
+    }
+
+    '__ci_bb_145 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_146 {
+        (__ci_expr_logic_6 = 0)
+        if __local_ok__goto_1261_11 {
+            (__ci_expr_logic_6 = (if (*__local_ne__goto_1266_20).len > __local_len__goto_1262_12: 1 else: 0))
+        }
+        if __ci_expr_logic_6 {
+            goto '__ci_bb_148
+        } else {
+            goto '__ci_bb_149
+        }
+    }
+
+    '__ci_bb_147 {
+        goto '__ci_bb_144
+    }
+
+    '__ci_bb_148 {
+        with_memcpy((((*__local_ne__goto_1266_20).buf as *mut c_void) as *mut u8), ((((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[0] as *mut u8) + ((1 as isize) as usize)) as *const c_void) as *const u8), (__local_len__goto_1262_12 as i64))
+        (((*__local_ne__goto_1266_20).buf[__local_len__goto_1262_12]) = ((0 as c_char)))
+        ((*__local_ne__goto_1266_20).status = ((1 as i32)))
+        goto '__ci_bb_150
+    }
+
+    '__ci_bb_149 {
+        ((*__local_ne__goto_1266_20).status = ((-1 as i32)))
+        goto '__ci_bb_150
+    }
+
+    '__ci_bb_150 {
+        goto '__ci_bb_145
+    }
+
+    '__ci_bb_151 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_off__goto_1287_10 = (*(__local_dp__goto_885_12 as *mut i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_ok__goto_1288_6 = (*(__local_dp__goto_885_12 as *mut i32)))
+        if (__local_off__goto_1287_10 >= 0) {
+            goto '__ci_bb_152
+        } else {
+            goto '__ci_bb_153
+        }
+    }
+
+    '__ci_bb_152 {
+        (__local_ne__goto_1291_20 = (((&raw const ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).name_elts[__local_off__goto_1287_10]) as *const br_name_element) as *mut br_name_element)))
+        if __local_ok__goto_1288_6 {
+            goto '__ci_bb_154
+        } else {
+            goto '__ci_bb_155
+        }
+    }
+
+    '__ci_bb_153 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_154 {
+        (__local_len__goto_1286_9 = (((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[0] as u64)))
+        if (__local_len__goto_1286_9 < (*__local_ne__goto_1291_20).len) {
+            goto '__ci_bb_157
+        } else {
+            goto '__ci_bb_158
+        }
+    }
+
+    '__ci_bb_155 {
+        ((*__local_ne__goto_1291_20).status = ((-1 as i32)))
+        goto '__ci_bb_156
+    }
+
+    '__ci_bb_156 {
+        goto '__ci_bb_153
+    }
+
+    '__ci_bb_157 {
+        with_memcpy((((*__local_ne__goto_1291_20).buf as *mut c_void) as *mut u8), ((((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[0] as *mut u8) + ((1 as isize) as usize)) as *const c_void) as *const u8), (__local_len__goto_1286_9 as i64))
+        (((*__local_ne__goto_1291_20).buf[__local_len__goto_1286_9]) = ((0 as c_char)))
+        ((*__local_ne__goto_1291_20).status = ((1 as i32)))
+        goto '__ci_bb_159
+    }
+
+    '__ci_bb_158 {
+        ((*__local_ne__goto_1291_20).status = ((-1 as i32)))
+        goto '__ci_bb_159
+    }
+
+    '__ci_bb_159 {
+        goto '__ci_bb_156
+    }
+
+    '__ci_bb_160 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_addr__goto_1312_9 = (((*__local_dp__goto_885_12) as u64)))
+        goto '__ci_bb_161
+    }
+
+    '__ci_bb_161 {
+        ((*__local_dp__goto_885_12) = ((t0_datablock[__local_addr__goto_1312_9] as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_162
+    }
+
+    '__ci_bb_162 {
+        if false {
+            goto '__ci_bb_161
+        } else {
+            goto '__ci_bb_163
+        }
+    }
+
+    '__ci_bb_163 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_164 {
+        goto '__ci_bb_165
+    }
+
+    '__ci_bb_165 {
+        ((*__local_dp__goto_885_12) = (((((((*(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash_impl).desc as u32) >> (8 as u32)) as u32) & (127 as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_166
+    }
+
+    '__ci_bb_166 {
+        if false {
+            goto '__ci_bb_165
+        } else {
+            goto '__ci_bb_167
+        }
+    }
+
+    '__ci_bb_167 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_168 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_qlen__goto_1327_9 = (((*__local_dp__goto_885_12) as u64)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_curve__goto_1328_6 = (((*__local_dp__goto_885_12) as i32)))
+        (__local_pk__goto_1329_15.key_type = ((2 as u8)))
+        (__local_pk__goto_1329_15.key.ec.curve = __local_curve__goto_1328_6)
+        (__local_pk__goto_1329_15.key.ec.q = (&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey_data[0] as *mut u8))
+        (__local_pk__goto_1329_15.key.ec.qlen = __local_qlen__goto_1327_9)
+        goto '__ci_bb_169
+    }
+
+    '__ci_bb_169 {
+        ((*__local_dp__goto_885_12) = ((verify_signature(((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context), ((&raw mut __local_pk__goto_1329_15 as *mut br_x509_pkey) as *const br_x509_pkey)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_170
+    }
+
+    '__ci_bb_170 {
+        if false {
+            goto '__ci_bb_169
+        } else {
+            goto '__ci_bb_171
+        }
+    }
+
+    '__ci_bb_171 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_172 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_elen__goto_1342_9 = (((*__local_dp__goto_885_12) as u64)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_nlen__goto_1343_9 = (((*__local_dp__goto_885_12) as u64)))
+        (__local_pk__goto_1344_15.key_type = ((1 as u8)))
+        (__local_pk__goto_1344_15.key.rsa.n = (&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey_data[0] as *mut u8))
+        (__local_pk__goto_1344_15.key.rsa.nlen = __local_nlen__goto_1343_9)
+        (__local_pk__goto_1344_15.key.rsa.e = (&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pkey_data[0] as *mut u8) + (__local_nlen__goto_1343_9 as usize))
+        (__local_pk__goto_1344_15.key.rsa.elen = __local_elen__goto_1342_9)
+        goto '__ci_bb_173
+    }
+
+    '__ci_bb_173 {
+        ((*__local_dp__goto_885_12) = ((verify_signature(((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context), ((&raw mut __local_pk__goto_1344_15 as *mut br_x509_pkey) as *const br_x509_pkey)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_174
+    }
+
+    '__ci_bb_174 {
+        if false {
+            goto '__ci_bb_173
+        } else {
+            goto '__ci_bb_175
+        }
+    }
+
+    '__ci_bb_175 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_176 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_177 {
+        goto '__ci_bb_178
+    }
+
+    '__ci_bb_178 {
+        ((*__local_dp__goto_885_12) = (*((__local_dp__goto_885_12 - ((1 as isize) as usize)) - ((0 as isize) as usize))))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_179
+    }
+
+    '__ci_bb_179 {
+        if false {
+            goto '__ci_bb_178
+        } else {
+            goto '__ci_bb_180
+        }
+    }
+
+    '__ci_bb_180 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_181 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a2__goto_1368_23 = ((&raw const t0_datablock[(*__local_dp__goto_885_12)] as *const u8)))
+        (__local_a1__goto_1369_23 = ((((&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[0] as *const u8) as *mut u8) as *const u8)))
+        (__local_len__goto_1370_9 = (((__local_a1__goto_1369_23[0]) as u64)))
+        if (__local_len__goto_1370_9 == (__local_a2__goto_1368_23[0])) {
+            goto '__ci_bb_182
+        } else {
+            goto '__ci_bb_183
+        }
+    }
+
+    '__ci_bb_182 {
+        (__local_x__goto_1371_6 = (((0 - (if with_memcmp((((__local_a1__goto_1369_23 + ((1 as isize) as usize)) as *const c_void) as *const u8), (((__local_a2__goto_1368_23 + ((1 as isize) as usize)) as *const c_void) as *const u8), (__local_len__goto_1370_9 as i64)) == 0: 1 else: 0)) as i32)))
+        goto '__ci_bb_184
+    }
+
+    '__ci_bb_183 {
+        (__local_x__goto_1371_6 = ((0 as i32)))
+        goto '__ci_bb_184
+    }
+
+    '__ci_bb_184 {
+        goto '__ci_bb_185
+    }
+
+    '__ci_bb_185 {
+        ((*__local_dp__goto_885_12) = ((__local_x__goto_1371_6 as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_186
+    }
+
+    '__ci_bb_186 {
+        if false {
+            goto '__ci_bb_185
+        } else {
+            goto '__ci_bb_187
+        }
+    }
+
+    '__ci_bb_187 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_188 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_len__goto_1384_9 = (((*__local_dp__goto_885_12) as u64)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a2__goto_1385_23 = (((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *const u8) + ((*__local_dp__goto_885_12) as usize))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a1__goto_1386_23 = (((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *const u8) + ((*__local_dp__goto_885_12) as usize))
+        goto '__ci_bb_189
+    }
+
+    '__ci_bb_189 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = (((0 - (if with_memcmp(((__local_a1__goto_1386_23 as *const c_void) as *const u8), ((__local_a2__goto_1385_23 as *const c_void) as *const u8), (__local_len__goto_1384_9 as i64)) == 0: 1 else: 0)) as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_190
+    }
+
+    '__ci_bb_190 {
+        if false {
+            goto '__ci_bb_189
+        } else {
+            goto '__ci_bb_191
+        }
+    }
+
+    '__ci_bb_191 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_192 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).err = (*(__local_dp__goto_885_12 as *mut i32)))
+        goto '__ci_bb_193
+    }
+
+    '__ci_bb_193 {
+        goto '__ci_bb_14
+    }
+
+    '__ci_bb_196 {
+        (__ci_expr_logic_7 = 0)
+        if ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).days == 0) {
+            (__ci_expr_logic_7 = (if (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).seconds == 0: 1 else: 0))
+        }
+        if __ci_expr_logic_7 {
+            goto '__ci_bb_197
+        } else {
+            goto '__ci_bb_198
+        }
+    }
+
+    '__ci_bb_197 {
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).err = ((53 as i32)))
+        goto '__ci_bb_200
+    }
+
+    '__ci_bb_198 {
+        goto '__ci_bb_203
+    }
+
+    '__ci_bb_199 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_200 {
+        goto '__ci_bb_14
+    }
+
+    '__ci_bb_203 {
+        ((*__local_dp__goto_885_12) = (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).days)
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_204
+    }
+
+    '__ci_bb_204 {
+        if false {
+            goto '__ci_bb_203
+        } else {
+            goto '__ci_bb_205
+        }
+    }
+
+    '__ci_bb_205 {
+        goto '__ci_bb_206
+    }
+
+    '__ci_bb_206 {
+        ((*__local_dp__goto_885_12) = (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).seconds)
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_207
+    }
+
+    '__ci_bb_207 {
+        if false {
+            goto '__ci_bb_206
+        } else {
+            goto '__ci_bb_208
+        }
+    }
+
+    '__ci_bb_208 {
+        goto '__ci_bb_199
+    }
+
+    '__ci_bb_209 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_addr__goto_1432_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_210
+    }
+
+    '__ci_bb_210 {
+        ((*__local_dp__goto_885_12) = (((*((((((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *mut u8) + (__local_addr__goto_1432_11 as usize)) as *mut c_void) as *mut u16)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_211
+    }
+
+    '__ci_bb_211 {
+        if false {
+            goto '__ci_bb_210
+        } else {
+            goto '__ci_bb_212
+        }
+    }
+
+    '__ci_bb_212 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_213 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_addr__goto_1440_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_214
+    }
+
+    '__ci_bb_214 {
+        ((*__local_dp__goto_885_12) = (*((((((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *mut u8) + (__local_addr__goto_1440_11 as usize)) as *mut c_void) as *mut u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_215
+    }
+
+    '__ci_bb_215 {
+        if false {
+            goto '__ci_bb_214
+        } else {
+            goto '__ci_bb_216
+        }
+    }
+
+    '__ci_bb_216 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_217 {
+        if ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).server_name == null) {
+            goto '__ci_bb_218
+        } else {
+            goto '__ci_bb_219
+        }
+    }
+
+    '__ci_bb_218 {
+        goto '__ci_bb_220
+    }
+
+    '__ci_bb_219 {
+        (__local_n1__goto_1448_9 = ((strlen((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).server_name) as u64)))
+        (__local_n2__goto_1448_13 = (((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[0] as u64)))
+        (__ci_expr_logic_8 = 0)
+        if (__local_n1__goto_1448_9 == __local_n2__goto_1448_13) {
+            (__ci_expr_logic_8 = (if eqnocase((((&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[1] as *const u8) as *mut u8) as *const c_void), ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).server_name as *const c_void), __local_n1__goto_1448_9): 1 else: 0))
+        }
+        if __ci_expr_logic_8 {
+            goto '__ci_bb_223
+        } else {
+            goto '__ci_bb_224
+        }
+    }
+
+    '__ci_bb_220 {
+        ((*__local_dp__goto_885_12) = ((0 as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_221
+    }
+
+    '__ci_bb_221 {
+        if false {
+            goto '__ci_bb_220
+        } else {
+            goto '__ci_bb_222
+        }
+    }
+
+    '__ci_bb_222 {
+        goto '__ci_bb_1
+    }
+
+    '__ci_bb_223 {
+        goto '__ci_bb_225
+    }
+
+    '__ci_bb_224 {
+        (__ci_expr_logic_10 = 0)
+        (__ci_expr_logic_9 = 0)
+        if (__local_n2__goto_1448_13 >= 2) {
+            (__ci_expr_logic_9 = (if (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[1] == 42: 1 else: 0))
+        }
+        if __ci_expr_logic_9 {
+            (__ci_expr_logic_10 = (if (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[2] == 46: 1 else: 0))
+        }
+        if __ci_expr_logic_10 {
+            goto '__ci_bb_228
+        } else {
+            goto '__ci_bb_229
+        }
+    }
+
+    '__ci_bb_225 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = ((-1 as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_226
+    }
+
+    '__ci_bb_226 {
+        if false {
+            goto '__ci_bb_225
+        } else {
+            goto '__ci_bb_227
+        }
+    }
+
+    '__ci_bb_227 {
+        goto '__ci_bb_1
+    }
+
+    '__ci_bb_228 {
+        (__local_u__goto_1461_10 = ((0 as u64)))
+        goto '__ci_bb_230
+    }
+
+    '__ci_bb_229 {
+        goto '__ci_bb_238
+    }
+
+    '__ci_bb_230 {
+        (__ci_expr_logic_11 = 0)
+        if (__local_u__goto_1461_10 < __local_n1__goto_1448_9) {
+            (__ci_expr_logic_11 = (if ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).server_name[__local_u__goto_1461_10]) != 46: 1 else: 0))
+        }
+        if __ci_expr_logic_11 {
+            goto '__ci_bb_231
+        } else {
+            goto '__ci_bb_232
+        }
+    }
+
+    '__ci_bb_231 {
+        (__local_u__goto_1461_10 = (__local_u__goto_1461_10 +% 1))
+        goto '__ci_bb_230
+    }
+
+    '__ci_bb_232 {
+        (__local_u__goto_1461_10 = (__local_u__goto_1461_10 +% 1))
+        (__local_n1__goto_1448_9 = (__local_n1__goto_1448_9 -% __local_u__goto_1461_10))
+        (__ci_expr_logic_12 = 0)
+        if (((__local_n2__goto_1448_13 as u64) -% (2 as u64)) == __local_n1__goto_1448_9) {
+            (__ci_expr_logic_12 = (if eqnocase((((&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[3] as *const u8) as *mut u8) as *const c_void), (((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).server_name + (__local_u__goto_1461_10 as usize)) as *const c_void), __local_n1__goto_1448_9): 1 else: 0))
+        }
+        if __ci_expr_logic_12 {
+            goto '__ci_bb_233
+        } else {
+            goto '__ci_bb_234
+        }
+    }
+
+    '__ci_bb_233 {
+        goto '__ci_bb_235
+    }
+
+    '__ci_bb_234 {
+        goto '__ci_bb_229
+    }
+
+    '__ci_bb_235 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = ((-1 as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_236
+    }
+
+    '__ci_bb_236 {
+        if false {
+            goto '__ci_bb_235
+        } else {
+            goto '__ci_bb_237
+        }
+    }
+
+    '__ci_bb_237 {
+        goto '__ci_bb_1
+    }
+
+    '__ci_bb_238 {
+        ((*__local_dp__goto_885_12) = ((0 as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_239
+    }
+
+    '__ci_bb_239 {
+        if false {
+            goto '__ci_bb_238
+        } else {
+            goto '__ci_bb_240
+        }
+    }
+
+    '__ci_bb_240 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_241 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1483_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_242
+    }
+
+    '__ci_bb_242 {
+        ((*__local_dp__goto_885_12) = ((((0 as u32) -% __local_a__goto_1483_11) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_243
+    }
+
+    '__ci_bb_243 {
+        if false {
+            goto '__ci_bb_242
+        } else {
+            goto '__ci_bb_244
+        }
+    }
+
+    '__ci_bb_244 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_245 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_san__goto_1491_11 = (*__local_dp__goto_885_12))
+        (__local_u__goto_1492_9 = ((0 as u64)))
+        goto '__ci_bb_246
+    }
+
+    '__ci_bb_246 {
+        if (__local_u__goto_1492_9 < (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).num_name_elts) {
+            goto '__ci_bb_247
+        } else {
+            goto '__ci_bb_249
+        }
+    }
+
+    '__ci_bb_247 {
+        if (((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).name_elts[__local_u__goto_1492_9]).status == 0) {
+            goto '__ci_bb_250
+        } else {
+            goto '__ci_bb_251
+        }
+    }
+
+    '__ci_bb_248 {
+        (__local_u__goto_1492_9 = (__local_u__goto_1492_9 +% 1))
+        goto '__ci_bb_246
+    }
+
+    '__ci_bb_249 {
+        goto '__ci_bb_262
+    }
+
+    '__ci_bb_250 {
+        (__local_oid__goto_1496_25 = ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).name_elts[__local_u__goto_1492_9]).oid)
+        if __local_san__goto_1491_11 {
+            goto '__ci_bb_252
+        } else {
+            goto '__ci_bb_253
+        }
+    }
+
+    '__ci_bb_251 {
+        goto '__ci_bb_248
+    }
+
+    '__ci_bb_252 {
+        if ((__local_oid__goto_1496_25[0]) != 0) {
+            (__ci_expr_logic_13 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_13 = (if (__local_oid__goto_1496_25[1]) != 0: 1 else: 0))
+        }
+        if __ci_expr_logic_13 {
+            goto '__ci_bb_255
+        } else {
+            goto '__ci_bb_256
+        }
+    }
+
+    '__ci_bb_253 {
+        (__local_off__goto_1497_16 = ((0 as u64)))
+        goto '__ci_bb_254
+    }
+
+    '__ci_bb_254 {
+        (__local_len__goto_1497_11 = (((__local_oid__goto_1496_25[__local_off__goto_1497_16]) as u64)))
+        (__ci_expr_logic_15 = 0)
+        (__ci_expr_logic_14 = 0)
+        if (__local_len__goto_1497_11 != 0) {
+            (__ci_expr_logic_14 = (if __local_len__goto_1497_11 == (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[0]: 1 else: 0))
+        }
+        if __ci_expr_logic_14 {
+            (__ci_expr_logic_15 = (if with_memcmp(((((__local_oid__goto_1496_25 + (__local_off__goto_1497_16 as usize)) + ((1 as isize) as usize)) as *const c_void) as *const u8), ((((&(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).pad[0] as *mut u8) + ((1 as isize) as usize)) as *const c_void) as *const u8), (__local_len__goto_1497_11 as i64)) == 0: 1 else: 0))
+        }
+        if __ci_expr_logic_15 {
+            goto '__ci_bb_257
+        } else {
+            goto '__ci_bb_258
+        }
+    }
+
+    '__ci_bb_255 {
+        goto '__ci_bb_248
+    }
+
+    '__ci_bb_256 {
+        (__local_off__goto_1497_16 = ((2 as u64)))
+        goto '__ci_bb_254
+    }
+
+    '__ci_bb_257 {
+        goto '__ci_bb_259
+    }
+
+    '__ci_bb_258 {
+        goto '__ci_bb_251
+    }
+
+    '__ci_bb_259 {
+        ((*__local_dp__goto_885_12) = ((__local_u__goto_1492_9 as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_260
+    }
+
+    '__ci_bb_260 {
+        if false {
+            goto '__ci_bb_259
+        } else {
+            goto '__ci_bb_261
+        }
+    }
+
+    '__ci_bb_261 {
+        goto '__ci_bb_1
+    }
+
+    '__ci_bb_262 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = ((-1 as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_263
+    }
+
+    '__ci_bb_263 {
+        if false {
+            goto '__ci_bb_262
+        } else {
+            goto '__ci_bb_264
+        }
+    }
+
+    '__ci_bb_264 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_265 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_b__goto_1525_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_a__goto_1526_11 = (*__local_dp__goto_885_12))
+        goto '__ci_bb_266
+    }
+
+    '__ci_bb_266 {
+        ((*__local_dp__goto_885_12) = ((((__local_a__goto_1526_11 as u32) | (__local_b__goto_1525_11 as u32)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_267
+    }
+
+    '__ci_bb_267 {
+        if false {
+            goto '__ci_bb_266
+        } else {
+            goto '__ci_bb_268
+        }
+    }
+
+    '__ci_bb_268 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_269 {
+        goto '__ci_bb_270
+    }
+
+    '__ci_bb_270 {
+        ((*__local_dp__goto_885_12) = (*((__local_dp__goto_885_12 - ((1 as isize) as usize)) - ((1 as isize) as usize))))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_271
+    }
+
+    '__ci_bb_271 {
+        if false {
+            goto '__ci_bb_270
+        } else {
+            goto '__ci_bb_272
+        }
+    }
+
+    '__ci_bb_272 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_273 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_len__goto_1539_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_addr__goto_1540_11 = (*__local_dp__goto_885_12))
+        (__local_clen__goto_1541_9 = (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hlen)
+        if (__local_clen__goto_1541_9 > __local_len__goto_1539_11) {
+            goto '__ci_bb_274
+        } else {
+            goto '__ci_bb_275
+        }
+    }
+
+    '__ci_bb_274 {
+        (__local_clen__goto_1541_9 = ((__local_len__goto_1539_11 as u64)))
+        goto '__ci_bb_275
+    }
+
+    '__ci_bb_275 {
+        if (__local_addr__goto_1540_11 != 0) {
+            goto '__ci_bb_276
+        } else {
+            goto '__ci_bb_277
+        }
+    }
+
+    '__ci_bb_276 {
+        with_memcpy(((((((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *mut u8) + (__local_addr__goto_1540_11 as usize)) as *mut c_void) as *mut u8), (((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hbuf as *const c_void) as *const u8), (__local_clen__goto_1541_9 as i64))
+        goto '__ci_bb_277
+    }
+
+    '__ci_bb_277 {
+        if (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).do_mhash {
+            goto '__ci_bb_278
+        } else {
+            goto '__ci_bb_279
+        }
+    }
+
+    '__ci_bb_278 {
+        br_multihash_update(((&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).mhash as *const br_multihash_context) as *mut br_multihash_context), ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hbuf as *const c_void), __local_clen__goto_1541_9)
+        goto '__ci_bb_279
+    }
+
+    '__ci_bb_279 {
+        if (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).do_dn_hash {
+            goto '__ci_bb_280
+        } else {
+            goto '__ci_bb_281
+        }
+    }
+
+    '__ci_bb_280 {
+        (*(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash_impl).update.unwrap()(((&raw const (*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash as *const br_hash_compat_context)).vtable as *const *const br_hash_class_) as *mut *const br_hash_class_), ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hbuf as *const c_void), __local_clen__goto_1541_9)
+        goto '__ci_bb_281
+    }
+
+    '__ci_bb_281 {
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hbuf = (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hbuf + (__local_clen__goto_1541_9 as usize))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hlen = ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hlen -% __local_clen__goto_1541_9))
+        goto '__ci_bb_282
+    }
+
+    '__ci_bb_282 {
+        ((*__local_dp__goto_885_12) = ((((__local_addr__goto_1540_11 as u64) +% (__local_clen__goto_1541_9 as u64)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_283
+    }
+
+    '__ci_bb_283 {
+        if false {
+            goto '__ci_bb_282
+        } else {
+            goto '__ci_bb_284
+        }
+    }
+
+    '__ci_bb_284 {
+        goto '__ci_bb_285
+    }
+
+    '__ci_bb_285 {
+        ((*__local_dp__goto_885_12) = ((((__local_len__goto_1539_11 as u64) -% (__local_clen__goto_1541_9 as u64)) as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_286
+    }
+
+    '__ci_bb_286 {
+        if false {
+            goto '__ci_bb_285
+        } else {
+            goto '__ci_bb_287
+        }
+    }
+
+    '__ci_bb_287 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_288 {
+        if ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hlen == 0) {
+            goto '__ci_bb_289
+        } else {
+            goto '__ci_bb_290
+        }
+    }
+
+    '__ci_bb_289 {
+        goto '__ci_bb_292
+    }
+
+    '__ci_bb_290 {
+        (__ci_expr_old_16 = (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hbuf)
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hbuf = (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hbuf + 1)
+        (__local_x__goto_1568_17 = (*__ci_expr_old_16))
+        if (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).do_mhash {
+            goto '__ci_bb_295
+        } else {
+            goto '__ci_bb_296
+        }
+    }
+
+    '__ci_bb_291 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_292 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = ((-1 as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_293
+    }
+
+    '__ci_bb_293 {
+        if false {
+            goto '__ci_bb_292
+        } else {
+            goto '__ci_bb_294
+        }
+    }
+
+    '__ci_bb_294 {
+        goto '__ci_bb_291
+    }
+
+    '__ci_bb_295 {
+        br_multihash_update(((&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).mhash as *const br_multihash_context) as *mut br_multihash_context), ((&raw mut __local_x__goto_1568_17 as *mut u8) as *const c_void), (1 as u64))
+        goto '__ci_bb_296
+    }
+
+    '__ci_bb_296 {
+        if (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).do_dn_hash {
+            goto '__ci_bb_297
+        } else {
+            goto '__ci_bb_298
+        }
+    }
+
+    '__ci_bb_297 {
+        (*(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash_impl).update.unwrap()(((&raw const (*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash as *const br_hash_compat_context)).vtable as *const *const br_hash_class_) as *mut *const br_hash_class_), ((&raw mut __local_x__goto_1568_17 as *mut u8) as *const c_void), (1 as u64))
+        goto '__ci_bb_298
+    }
+
+    '__ci_bb_298 {
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hlen = ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).hlen -% 1))
+        goto '__ci_bb_299
+    }
+
+    '__ci_bb_299 {
+        ((*__local_dp__goto_885_12) = ((__local_x__goto_1568_17 as u32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_300
+    }
+
+    '__ci_bb_300 {
+        if false {
+            goto '__ci_bb_299
+        } else {
+            goto '__ci_bb_301
+        }
+    }
+
+    '__ci_bb_301 {
+        goto '__ci_bb_291
+    }
+
+    '__ci_bb_302 {
+        goto '__ci_bb_303
+    }
+
+    '__ci_bb_303 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_t0len__goto_1583_2 = (((*__local_dp__goto_885_12) as u64)))
+        (__local_t0tmp__goto_1583_2 = (*((__local_dp__goto_885_12 - ((1 as isize) as usize)) - (__local_t0len__goto_1583_2 as usize))))
+        with_memmove(((((__local_dp__goto_885_12 - (__local_t0len__goto_1583_2 as usize)) - ((1 as isize) as usize)) as *mut c_void) as *mut u8), (((__local_dp__goto_885_12 - (__local_t0len__goto_1583_2 as usize)) as *const c_void) as *const u8), ((((__local_t0len__goto_1583_2 as u64) *% (sizeof[u32]() as u64)) as u64) as i64))
+        ((*(__local_dp__goto_885_12 - ((1 as isize) as usize))) = __local_t0tmp__goto_1583_2)
+        goto '__ci_bb_304
+    }
+
+    '__ci_bb_304 {
+        if false {
+            goto '__ci_bb_303
+        } else {
+            goto '__ci_bb_305
+        }
+    }
+
+    '__ci_bb_305 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_306 {
+        goto '__ci_bb_307
+    }
+
+    '__ci_bb_307 {
+        (__local_t0tmp__goto_1588_2 = (*(__local_dp__goto_885_12 - ((3 as isize) as usize))))
+        ((*(__local_dp__goto_885_12 - ((3 as isize) as usize))) = (*(__local_dp__goto_885_12 - ((2 as isize) as usize))))
+        ((*(__local_dp__goto_885_12 - ((2 as isize) as usize))) = (*(__local_dp__goto_885_12 - ((1 as isize) as usize))))
+        ((*(__local_dp__goto_885_12 - ((1 as isize) as usize))) = __local_t0tmp__goto_1588_2)
+        goto '__ci_bb_308
+    }
+
+    '__ci_bb_308 {
+        if false {
+            goto '__ci_bb_307
+        } else {
+            goto '__ci_bb_309
+        }
+    }
+
+    '__ci_bb_309 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_310 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_addr__goto_1594_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        ((*((((((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *mut u8) + (__local_addr__goto_1594_11 as usize)) as *mut c_void) as *mut u16)) = (((*__local_dp__goto_885_12) as u16)))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_311 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_addr__goto_1602_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        ((*((((((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *mut u8) + (__local_addr__goto_1602_11 as usize)) as *mut c_void) as *mut u32)) = (*__local_dp__goto_885_12))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_312 {
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        (__local_addr__goto_1610_11 = (*__local_dp__goto_885_12))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 - 1)
+        ((*((((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context) as *mut u8) + (__local_addr__goto_1610_11 as usize))) = (((*__local_dp__goto_885_12) as u8)))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_313 {
+        (*(*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash_impl).init.unwrap()(((&raw const (*(&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).dn_hash as *const br_hash_compat_context)).vtable as *const *const br_hash_class_) as *mut *const br_hash_class_))
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).do_dn_hash = ((1 as u8)))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_314 {
+        (*((&raw const (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).mhash as *const br_multihash_context) as *mut br_multihash_context)).br_multihash_init()
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).do_mhash = ((1 as u8)))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_315 {
+        ((*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).do_mhash = ((0 as u8)))
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_316 {
+        goto '__ci_bb_317
+    }
+
+    '__ci_bb_317 {
+        (__local_t0tmp__goto_1640_2 = (*(__local_dp__goto_885_12 - ((2 as isize) as usize))))
+        ((*(__local_dp__goto_885_12 - ((2 as isize) as usize))) = (*(__local_dp__goto_885_12 - ((1 as isize) as usize))))
+        ((*(__local_dp__goto_885_12 - ((1 as isize) as usize))) = __local_t0tmp__goto_1640_2)
+        goto '__ci_bb_318
+    }
+
+    '__ci_bb_318 {
+        if false {
+            goto '__ci_bb_317
+        } else {
+            goto '__ci_bb_319
+        }
+    }
+
+    '__ci_bb_319 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_320 {
+        goto '__ci_bb_321
+    }
+
+    '__ci_bb_321 {
+        ((*(__local_dp__goto_885_12 as *mut i32)) = (((0 - (if (*((((__param_t0ctx as *mut u8) - ((offsetof[br_x509_minimal_context](cpu) as usize) as usize)) as *mut c_void) as *mut br_x509_minimal_context)).server_name == null: 1 else: 0)) as i32)))
+        (__local_dp__goto_885_12 = __local_dp__goto_885_12 + 1)
+        goto '__ci_bb_322
+    }
+
+    '__ci_bb_322 {
+        if false {
+            goto '__ci_bb_321
+        } else {
+            goto '__ci_bb_323
+        }
+    }
+
+    '__ci_bb_323 {
+        goto '__ci_bb_10
+    }
+
+    '__ci_bb_324 {
+        if (__local_t0x__goto_936_12 == 1) {
+            goto '__ci_bb_15
+        } else {
+            goto '__ci_bb_325
+        }
+    }
+
+    '__ci_bb_325 {
+        if (__local_t0x__goto_936_12 == 2) {
+            goto '__ci_bb_19
+        } else {
+            goto '__ci_bb_326
+        }
+    }
+
+    '__ci_bb_326 {
+        if (__local_t0x__goto_936_12 == 3) {
+            goto '__ci_bb_23
+        } else {
+            goto '__ci_bb_327
+        }
+    }
+
+    '__ci_bb_327 {
+        if (__local_t0x__goto_936_12 == 4) {
+            goto '__ci_bb_24
+        } else {
+            goto '__ci_bb_328
+        }
+    }
+
+    '__ci_bb_328 {
+        if (__local_t0x__goto_936_12 == 5) {
+            goto '__ci_bb_25
+        } else {
+            goto '__ci_bb_329
+        }
+    }
+
+    '__ci_bb_329 {
+        if (__local_t0x__goto_936_12 == 6) {
+            goto '__ci_bb_28
+        } else {
+            goto '__ci_bb_330
+        }
+    }
+
+    '__ci_bb_330 {
+        if (__local_t0x__goto_936_12 == 7) {
+            goto '__ci_bb_31
+        } else {
+            goto '__ci_bb_331
+        }
+    }
+
+    '__ci_bb_331 {
+        if (__local_t0x__goto_936_12 == 8) {
+            goto '__ci_bb_35
+        } else {
+            goto '__ci_bb_332
+        }
+    }
+
+    '__ci_bb_332 {
+        if (__local_t0x__goto_936_12 == 9) {
+            goto '__ci_bb_39
+        } else {
+            goto '__ci_bb_333
+        }
+    }
+
+    '__ci_bb_333 {
+        if (__local_t0x__goto_936_12 == 10) {
+            goto '__ci_bb_43
+        } else {
+            goto '__ci_bb_334
+        }
+    }
+
+    '__ci_bb_334 {
+        if (__local_t0x__goto_936_12 == 11) {
+            goto '__ci_bb_47
+        } else {
+            goto '__ci_bb_335
+        }
+    }
+
+    '__ci_bb_335 {
+        if (__local_t0x__goto_936_12 == 12) {
+            goto '__ci_bb_51
+        } else {
+            goto '__ci_bb_336
+        }
+    }
+
+    '__ci_bb_336 {
+        if (__local_t0x__goto_936_12 == 13) {
+            goto '__ci_bb_55
+        } else {
+            goto '__ci_bb_337
+        }
+    }
+
+    '__ci_bb_337 {
+        if (__local_t0x__goto_936_12 == 14) {
+            goto '__ci_bb_59
+        } else {
+            goto '__ci_bb_338
+        }
+    }
+
+    '__ci_bb_338 {
+        if (__local_t0x__goto_936_12 == 15) {
+            goto '__ci_bb_63
+        } else {
+            goto '__ci_bb_339
+        }
+    }
+
+    '__ci_bb_339 {
+        if (__local_t0x__goto_936_12 == 16) {
+            goto '__ci_bb_67
+        } else {
+            goto '__ci_bb_340
+        }
+    }
+
+    '__ci_bb_340 {
+        if (__local_t0x__goto_936_12 == 17) {
+            goto '__ci_bb_71
+        } else {
+            goto '__ci_bb_341
+        }
+    }
+
+    '__ci_bb_341 {
+        if (__local_t0x__goto_936_12 == 18) {
+            goto '__ci_bb_75
+        } else {
+            goto '__ci_bb_342
+        }
+    }
+
+    '__ci_bb_342 {
+        if (__local_t0x__goto_936_12 == 19) {
+            goto '__ci_bb_79
+        } else {
+            goto '__ci_bb_343
+        }
+    }
+
+    '__ci_bb_343 {
+        if (__local_t0x__goto_936_12 == 20) {
+            goto '__ci_bb_83
+        } else {
+            goto '__ci_bb_344
+        }
+    }
+
+    '__ci_bb_344 {
+        if (__local_t0x__goto_936_12 == 21) {
+            goto '__ci_bb_87
+        } else {
+            goto '__ci_bb_345
+        }
+    }
+
+    '__ci_bb_345 {
+        if (__local_t0x__goto_936_12 == 22) {
+            goto '__ci_bb_91
+        } else {
+            goto '__ci_bb_346
+        }
+    }
+
+    '__ci_bb_346 {
+        if (__local_t0x__goto_936_12 == 23) {
+            goto '__ci_bb_92
+        } else {
+            goto '__ci_bb_347
+        }
+    }
+
+    '__ci_bb_347 {
+        if (__local_t0x__goto_936_12 == 24) {
+            goto '__ci_bb_116
+        } else {
+            goto '__ci_bb_348
+        }
+    }
+
+    '__ci_bb_348 {
+        if (__local_t0x__goto_936_12 == 25) {
+            goto '__ci_bb_130
+        } else {
+            goto '__ci_bb_349
+        }
+    }
+
+    '__ci_bb_349 {
+        if (__local_t0x__goto_936_12 == 26) {
+            goto '__ci_bb_134
+        } else {
+            goto '__ci_bb_350
+        }
+    }
+
+    '__ci_bb_350 {
+        if (__local_t0x__goto_936_12 == 27) {
+            goto '__ci_bb_135
+        } else {
+            goto '__ci_bb_351
+        }
+    }
+
+    '__ci_bb_351 {
+        if (__local_t0x__goto_936_12 == 28) {
+            goto '__ci_bb_139
+        } else {
+            goto '__ci_bb_352
+        }
+    }
+
+    '__ci_bb_352 {
+        if (__local_t0x__goto_936_12 == 29) {
+            goto '__ci_bb_140
+        } else {
+            goto '__ci_bb_353
+        }
+    }
+
+    '__ci_bb_353 {
+        if (__local_t0x__goto_936_12 == 30) {
+            goto '__ci_bb_141
+        } else {
+            goto '__ci_bb_354
+        }
+    }
+
+    '__ci_bb_354 {
+        if (__local_t0x__goto_936_12 == 31) {
+            goto '__ci_bb_151
+        } else {
+            goto '__ci_bb_355
+        }
+    }
+
+    '__ci_bb_355 {
+        if (__local_t0x__goto_936_12 == 32) {
+            goto '__ci_bb_160
+        } else {
+            goto '__ci_bb_356
+        }
+    }
+
+    '__ci_bb_356 {
+        if (__local_t0x__goto_936_12 == 33) {
+            goto '__ci_bb_164
+        } else {
+            goto '__ci_bb_357
+        }
+    }
+
+    '__ci_bb_357 {
+        if (__local_t0x__goto_936_12 == 34) {
+            goto '__ci_bb_168
+        } else {
+            goto '__ci_bb_358
+        }
+    }
+
+    '__ci_bb_358 {
+        if (__local_t0x__goto_936_12 == 35) {
+            goto '__ci_bb_172
+        } else {
+            goto '__ci_bb_359
+        }
+    }
+
+    '__ci_bb_359 {
+        if (__local_t0x__goto_936_12 == 36) {
+            goto '__ci_bb_176
+        } else {
+            goto '__ci_bb_360
+        }
+    }
+
+    '__ci_bb_360 {
+        if (__local_t0x__goto_936_12 == 37) {
+            goto '__ci_bb_177
+        } else {
+            goto '__ci_bb_361
+        }
+    }
+
+    '__ci_bb_361 {
+        if (__local_t0x__goto_936_12 == 38) {
+            goto '__ci_bb_181
+        } else {
+            goto '__ci_bb_362
+        }
+    }
+
+    '__ci_bb_362 {
+        if (__local_t0x__goto_936_12 == 39) {
+            goto '__ci_bb_188
+        } else {
+            goto '__ci_bb_363
+        }
+    }
+
+    '__ci_bb_363 {
+        if (__local_t0x__goto_936_12 == 40) {
+            goto '__ci_bb_192
+        } else {
+            goto '__ci_bb_364
+        }
+    }
+
+    '__ci_bb_364 {
+        if (__local_t0x__goto_936_12 == 41) {
+            goto '__ci_bb_196
+        } else {
+            goto '__ci_bb_365
+        }
+    }
+
+    '__ci_bb_365 {
+        if (__local_t0x__goto_936_12 == 42) {
+            goto '__ci_bb_209
+        } else {
+            goto '__ci_bb_366
+        }
+    }
+
+    '__ci_bb_366 {
+        if (__local_t0x__goto_936_12 == 43) {
+            goto '__ci_bb_213
+        } else {
+            goto '__ci_bb_367
+        }
+    }
+
+    '__ci_bb_367 {
+        if (__local_t0x__goto_936_12 == 44) {
+            goto '__ci_bb_217
+        } else {
+            goto '__ci_bb_368
+        }
+    }
+
+    '__ci_bb_368 {
+        if (__local_t0x__goto_936_12 == 45) {
+            goto '__ci_bb_241
+        } else {
+            goto '__ci_bb_369
+        }
+    }
+
+    '__ci_bb_369 {
+        if (__local_t0x__goto_936_12 == 46) {
+            goto '__ci_bb_245
+        } else {
+            goto '__ci_bb_370
+        }
+    }
+
+    '__ci_bb_370 {
+        if (__local_t0x__goto_936_12 == 47) {
+            goto '__ci_bb_265
+        } else {
+            goto '__ci_bb_371
+        }
+    }
+
+    '__ci_bb_371 {
+        if (__local_t0x__goto_936_12 == 48) {
+            goto '__ci_bb_269
+        } else {
+            goto '__ci_bb_372
+        }
+    }
+
+    '__ci_bb_372 {
+        if (__local_t0x__goto_936_12 == 49) {
+            goto '__ci_bb_273
+        } else {
+            goto '__ci_bb_373
+        }
+    }
+
+    '__ci_bb_373 {
+        if (__local_t0x__goto_936_12 == 50) {
+            goto '__ci_bb_288
+        } else {
+            goto '__ci_bb_374
+        }
+    }
+
+    '__ci_bb_374 {
+        if (__local_t0x__goto_936_12 == 51) {
+            goto '__ci_bb_302
+        } else {
+            goto '__ci_bb_375
+        }
+    }
+
+    '__ci_bb_375 {
+        if (__local_t0x__goto_936_12 == 52) {
+            goto '__ci_bb_306
+        } else {
+            goto '__ci_bb_376
+        }
+    }
+
+    '__ci_bb_376 {
+        if (__local_t0x__goto_936_12 == 53) {
+            goto '__ci_bb_310
+        } else {
+            goto '__ci_bb_377
+        }
+    }
+
+    '__ci_bb_377 {
+        if (__local_t0x__goto_936_12 == 54) {
+            goto '__ci_bb_311
+        } else {
+            goto '__ci_bb_378
+        }
+    }
+
+    '__ci_bb_378 {
+        if (__local_t0x__goto_936_12 == 55) {
+            goto '__ci_bb_312
+        } else {
+            goto '__ci_bb_379
+        }
+    }
+
+    '__ci_bb_379 {
+        if (__local_t0x__goto_936_12 == 56) {
+            goto '__ci_bb_313
+        } else {
+            goto '__ci_bb_380
+        }
+    }
+
+    '__ci_bb_380 {
+        if (__local_t0x__goto_936_12 == 57) {
+            goto '__ci_bb_314
+        } else {
+            goto '__ci_bb_381
+        }
+    }
+
+    '__ci_bb_381 {
+        if (__local_t0x__goto_936_12 == 58) {
+            goto '__ci_bb_315
+        } else {
+            goto '__ci_bb_382
+        }
+    }
+
+    '__ci_bb_382 {
+        if (__local_t0x__goto_936_12 == 59) {
+            goto '__ci_bb_316
+        } else {
+            goto '__ci_bb_383
+        }
+    }
+
+    '__ci_bb_383 {
+        if (__local_t0x__goto_936_12 == 60) {
+            goto '__ci_bb_320
+        } else {
+            goto '__ci_bb_10
+        }
+    }
+
+    '__ci_bb_384 {
+        (__local_t0_newip__goto_1653_4 = ((&raw const t0_codeblock[t0_caddr[((__local_t0x__goto_936_12 as u32) -% (61 as u32))]] as *const u8)))
+        (__local_t0_lnum__goto_1653_4 = ((t0_parse7E_unsigned((&raw mut __local_t0_newip__goto_1653_4 as *mut *const u8)) as u32)))
+        (__local_rp__goto_885_17 = __local_rp__goto_885_17 + (__local_t0_lnum__goto_1653_4 as usize))
+        (__ci_expr_old_17 = __local_rp__goto_885_17)
+        (__local_rp__goto_885_17 = __local_rp__goto_885_17 + 1)
+        ((*__ci_expr_old_17) = ((((((((__local_ip__goto_886_23 as usize) -% ((&raw const t0_codeblock[0] as *const u8) as usize)) as i64) / (sizeof[u8]() as i64)) as u32) +% (((__local_t0_lnum__goto_1653_4 as u32) << (16 as u32)) as u32)) as u32)))
+        (__local_ip__goto_886_23 = __local_t0_newip__goto_1653_4)
+        goto '__ci_bb_385
+    }
+
+    '__ci_bb_385 {
+        if false {
+            goto '__ci_bb_384
+        } else {
+            goto '__ci_bb_386
+        }
+    }
+
+    '__ci_bb_386 {
+        goto '__ci_bb_8
+    }
+
+    __ci_unreachable()
+
+}
+
+// contract: receiver-mut:br_multihash_context,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_multihash_setimpl(__param_ctx: *mut br_multihash_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+    ((*__param_ctx).impl[(__param_id - 1)] = __param_impl_)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_multihash_getimpl(__param_ctx: *const br_multihash_context, __param_id: i32) -> *const br_hash_class_ {
+    return (((*__param_ctx).impl[(__param_id - 1)] as *const br_hash_class_))
+
+}
+
+extern fn br_ghash_ctmul(__param_y: *mut c_void, __param_h: *const c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_ghash_ctmul32(__param_y: *mut c_void, __param_h: *const c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_ghash_pclmul(__param_y: *mut c_void, __param_h: *const c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_ghash_pclmul_get() -> Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit]
+extern fn br_ghash_pwr8(__param_y: *mut c_void, __param_h: *const c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_ghash_pwr8_get() -> Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit]
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_hmac_key_get_digest(__param_kc: *const br_hmac_key_context) -> *const br_hash_class_ {
+    return (*__param_kc).dig_vtable
+
+}
+
+unsafe fn br_hmac_size(__param_ctx: *mut br_hmac_context) -> u64 {
+    return (*__param_ctx).out_len
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_hmac_get_digest(__param_hc: *const br_hmac_context) -> *const br_hash_class_ {
+    return (*(&raw const (*__param_hc).dig as *const br_hash_compat_context)).vtable
+
+}
+
+extern fn br_aes_big_cbcenc_init(__param_ctx: *mut br_aes_big_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_big_cbcdec_init(__param_ctx: *mut br_aes_big_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_big_ctr_init(__param_ctx: *mut br_aes_big_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_big_ctrcbc_init(__param_ctx: *mut br_aes_big_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_big_cbcenc_run(__param_ctx: *const br_aes_big_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_cbcdec_run(__param_ctx: *const br_aes_big_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_ctr_run(__param_ctx: *const br_aes_big_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_big_ctrcbc_encrypt(__param_ctx: *const br_aes_big_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_ctrcbc_decrypt(__param_ctx: *const br_aes_big_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_ctrcbc_ctr(__param_ctx: *const br_aes_big_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_big_ctrcbc_mac(__param_ctx: *const br_aes_big_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_small_cbcenc_init(__param_ctx: *mut br_aes_small_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_small_cbcdec_init(__param_ctx: *mut br_aes_small_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_small_ctr_init(__param_ctx: *mut br_aes_small_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_small_ctrcbc_init(__param_ctx: *mut br_aes_small_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_small_cbcenc_run(__param_ctx: *const br_aes_small_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_cbcdec_run(__param_ctx: *const br_aes_small_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_ctr_run(__param_ctx: *const br_aes_small_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_small_ctrcbc_encrypt(__param_ctx: *const br_aes_small_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_ctrcbc_decrypt(__param_ctx: *const br_aes_small_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_ctrcbc_ctr(__param_ctx: *const br_aes_small_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_small_ctrcbc_mac(__param_ctx: *const br_aes_small_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_ct_cbcenc_init(__param_ctx: *mut br_aes_ct_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_ct_cbcdec_init(__param_ctx: *mut br_aes_ct_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_ct_ctr_init(__param_ctx: *mut br_aes_ct_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_ct_ctrcbc_init(__param_ctx: *mut br_aes_ct_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_ct_cbcenc_run(__param_ctx: *const br_aes_ct_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_cbcdec_run(__param_ctx: *const br_aes_ct_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_ctr_run(__param_ctx: *const br_aes_ct_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_ct_ctrcbc_encrypt(__param_ctx: *const br_aes_ct_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_ctrcbc_decrypt(__param_ctx: *const br_aes_ct_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_ctrcbc_ctr(__param_ctx: *const br_aes_ct_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_ct_ctrcbc_mac(__param_ctx: *const br_aes_ct_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcenc_init(__param_ctx: *mut br_aes_x86ni_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcdec_init(__param_ctx: *mut br_aes_x86ni_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctr_init(__param_ctx: *mut br_aes_x86ni_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctrcbc_init(__param_ctx: *mut br_aes_x86ni_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcenc_run(__param_ctx: *const br_aes_x86ni_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcdec_run(__param_ctx: *const br_aes_x86ni_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctr_run(__param_ctx: *const br_aes_x86ni_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_x86ni_ctrcbc_encrypt(__param_ctx: *const br_aes_x86ni_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctrcbc_decrypt(__param_ctx: *const br_aes_x86ni_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctrcbc_ctr(__param_ctx: *const br_aes_x86ni_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_x86ni_ctrcbc_mac(__param_ctx: *const br_aes_x86ni_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_x86ni_cbcenc_get_vtable() -> *const br_block_cbcenc_class_
+extern fn br_aes_x86ni_cbcdec_get_vtable() -> *const br_block_cbcdec_class_
+extern fn br_aes_x86ni_ctr_get_vtable() -> *const br_block_ctr_class_
+extern fn br_aes_x86ni_ctrcbc_get_vtable() -> *const br_block_ctrcbc_class_
+extern fn br_aes_pwr8_cbcenc_init(__param_ctx: *mut br_aes_pwr8_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_cbcdec_init(__param_ctx: *mut br_aes_pwr8_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctr_init(__param_ctx: *mut br_aes_pwr8_ctr_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctrcbc_init(__param_ctx: *mut br_aes_pwr8_ctrcbc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_cbcenc_run(__param_ctx: *const br_aes_pwr8_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_cbcdec_run(__param_ctx: *const br_aes_pwr8_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctr_run(__param_ctx: *const br_aes_pwr8_ctr_keys, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_aes_pwr8_ctrcbc_encrypt(__param_ctx: *const br_aes_pwr8_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctrcbc_decrypt(__param_ctx: *const br_aes_pwr8_ctrcbc_keys, __param_ctr: *mut c_void, __param_cbcmac: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctrcbc_ctr(__param_ctx: *const br_aes_pwr8_ctrcbc_keys, __param_ctr: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_aes_pwr8_ctrcbc_mac(__param_ctx: *const br_aes_pwr8_ctrcbc_keys, __param_cbcmac: *mut c_void, __param_data: *const c_void, __param_len: u64)
+extern fn br_aes_pwr8_cbcenc_get_vtable() -> *const br_block_cbcenc_class_
+extern fn br_aes_pwr8_cbcdec_get_vtable() -> *const br_block_cbcdec_class_
+extern fn br_aes_pwr8_ctr_get_vtable() -> *const br_block_ctr_class_
+extern fn br_aes_pwr8_ctrcbc_get_vtable() -> *const br_block_ctrcbc_class_
+extern fn br_des_tab_cbcenc_init(__param_ctx: *mut br_des_tab_cbcenc_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_des_tab_cbcdec_init(__param_ctx: *mut br_des_tab_cbcdec_keys, __param_key: *const c_void, __param_len: u64)
+extern fn br_des_tab_cbcenc_run(__param_ctx: *const br_des_tab_cbcenc_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_des_tab_cbcdec_run(__param_ctx: *const br_des_tab_cbcdec_keys, __param_iv: *mut c_void, __param_data: *mut c_void, __param_len: u64)
+extern fn br_chacha20_sse2_run(__param_key: *const c_void, __param_iv: *const c_void, __param_cc: u32, __param_data: *mut c_void, __param_len: u64) -> u32
+extern fn br_chacha20_sse2_get() -> Option[unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32]
+extern fn br_poly1305_ctmul32_run(__param_key: *const c_void, __param_iv: *const c_void, __param_data: *mut c_void, __param_len: u64, __param_aad: *const c_void, __param_aad_len: u64, __param_tag: *mut c_void, __param_ichacha: unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, __param_encrypt: i32)
+extern fn br_poly1305_i15_run(__param_key: *const c_void, __param_iv: *const c_void, __param_data: *mut c_void, __param_len: u64, __param_aad: *const c_void, __param_aad_len: u64, __param_tag: *mut c_void, __param_ichacha: unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, __param_encrypt: i32)
+extern fn br_poly1305_ctmulq_run(__param_key: *const c_void, __param_iv: *const c_void, __param_data: *mut c_void, __param_len: u64, __param_aad: *const c_void, __param_aad_len: u64, __param_tag: *mut c_void, __param_ichacha: unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, __param_encrypt: i32)
+extern fn br_poly1305_ctmulq_get() -> Option[unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit]
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_hmac_drbg_get_hash(__param_ctx: *const br_hmac_drbg_context) -> *const br_hash_class_ {
+    return (*__param_ctx).digest_class
+
+}
+
+// contract: unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only
+unsafe fn br_eax_get_aad_mac(__param_ctx: *const br_eax_context, __param_st: *mut br_eax_state) -> Unit {
+    with_memcpy(((&(*__param_st).st[1][0] as *mut u8) as *mut u8), ((&(*__param_ctx).head[0] as *mut u8) as *const u8), (((16 * (sizeof[u8]() as usize)) as u64) as i64))
+
+}
+
+extern fn br_rsa_i32_public(__param_x: *mut u8, __param_xlen: u64, __param_pk: *const br_rsa_public_key) -> u32
+extern fn br_rsa_i32_pkcs1_vrfy(__param_x: *const u8, __param_xlen: u64, __param_hash_oid: *const u8, __param_hash_len: u64, __param_pk: *const br_rsa_public_key, __param_hash_out: *mut u8) -> u32
+extern fn br_rsa_i32_private(__param_x: *mut u8, __param_sk: *const br_rsa_private_key) -> u32
+extern fn br_rsa_i32_pkcs1_sign(__param_hash_oid: *const u8, __param_hash: *const u8, __param_hash_len: u64, __param_sk: *const br_rsa_private_key, __param_x: *mut u8) -> u32
+extern fn br_rsa_i62_public(__param_x: *mut u8, __param_xlen: u64, __param_pk: *const br_rsa_public_key) -> u32
+extern fn br_rsa_i62_pkcs1_vrfy(__param_x: *const u8, __param_xlen: u64, __param_hash_oid: *const u8, __param_hash_len: u64, __param_pk: *const br_rsa_public_key, __param_hash_out: *mut u8) -> u32
+extern fn br_rsa_i62_private(__param_x: *mut u8, __param_sk: *const br_rsa_private_key) -> u32
+extern fn br_rsa_i62_pkcs1_sign(__param_hash_oid: *const u8, __param_hash: *const u8, __param_hash_len: u64, __param_sk: *const br_rsa_private_key, __param_x: *mut u8) -> u32
+extern fn br_rsa_i62_public_get() -> Option[unsafe extern "C" fn(*mut u8, u64, *const br_rsa_public_key) -> u32]
+extern fn br_rsa_i62_pkcs1_vrfy_get() -> Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32]
+extern fn br_rsa_i62_private_get() -> Option[unsafe extern "C" fn(*mut u8, *const br_rsa_private_key) -> u32]
+extern fn br_rsa_i62_pkcs1_sign_get() -> Option[unsafe extern "C" fn(*const u8, *const u8, u64, *const br_rsa_private_key, *mut u8) -> u32]
+extern fn br_rsa_i62_oaep_encrypt_get() -> Option[unsafe extern "C" fn(*mut *const br_prng_class_, *const br_hash_class_, *const c_void, u64, *const br_rsa_public_key, *mut c_void, u64, *const c_void, u64) -> u64]
+extern fn br_rsa_i62_oaep_decrypt_get() -> Option[unsafe extern "C" fn(*const br_hash_class_, *const c_void, u64, *const br_rsa_private_key, *mut c_void, *mut u64) -> u32]
+extern fn br_rsa_i15_public(__param_x: *mut u8, __param_xlen: u64, __param_pk: *const br_rsa_public_key) -> u32
+extern fn br_rsa_i15_pkcs1_vrfy(__param_x: *const u8, __param_xlen: u64, __param_hash_oid: *const u8, __param_hash_len: u64, __param_pk: *const br_rsa_public_key, __param_hash_out: *mut u8) -> u32
+extern fn br_rsa_i15_private(__param_x: *mut u8, __param_sk: *const br_rsa_private_key) -> u32
+extern fn br_rsa_i15_pkcs1_sign(__param_hash_oid: *const u8, __param_hash: *const u8, __param_hash_len: u64, __param_sk: *const br_rsa_private_key, __param_x: *mut u8) -> u32
+extern fn br_rsa_i15_oaep_encrypt(__param_rnd: *mut *const br_prng_class_, __param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_pk: *const br_rsa_public_key, __param_dst: *mut c_void, __param_dst_max_len: u64, __param_src: *const c_void, __param_src_len: u64) -> u64
+extern fn br_rsa_i15_oaep_decrypt(__param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_sk: *const br_rsa_private_key, __param_data: *mut c_void, __param_len: *mut u64) -> u32
+extern fn br_rsa_i32_oaep_encrypt(__param_rnd: *mut *const br_prng_class_, __param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_pk: *const br_rsa_public_key, __param_dst: *mut c_void, __param_dst_max_len: u64, __param_src: *const c_void, __param_src_len: u64) -> u64
+extern fn br_rsa_i32_oaep_decrypt(__param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_sk: *const br_rsa_private_key, __param_data: *mut c_void, __param_len: *mut u64) -> u32
+extern fn br_rsa_i62_oaep_encrypt(__param_rnd: *mut *const br_prng_class_, __param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_pk: *const br_rsa_public_key, __param_dst: *mut c_void, __param_dst_max_len: u64, __param_src: *const c_void, __param_src_len: u64) -> u64
+extern fn br_rsa_i62_oaep_decrypt(__param_dig: *const br_hash_class_, __param_label: *const c_void, __param_label_len: u64, __param_sk: *const br_rsa_private_key, __param_data: *mut c_void, __param_len: *mut u64) -> u32
+extern fn br_rsa_i15_keygen(__param_rng_ctx: *mut *const br_prng_class_, __param_sk: *mut br_rsa_private_key, __param_kbuf_priv: *mut c_void, __param_pk: *mut br_rsa_public_key, __param_kbuf_pub: *mut c_void, __param_size: u32, __param_pubexp: u32) -> u32
+extern fn br_rsa_i62_keygen(__param_rng_ctx: *mut *const br_prng_class_, __param_sk: *mut br_rsa_private_key, __param_kbuf_priv: *mut c_void, __param_pk: *mut br_rsa_public_key, __param_kbuf_pub: *mut c_void, __param_size: u32, __param_pubexp: u32) -> u32
+extern fn br_rsa_i62_keygen_get() -> Option[unsafe extern "C" fn(*mut *const br_prng_class_, *mut br_rsa_private_key, *mut c_void, *mut br_rsa_public_key, *mut c_void, u32, u32) -> u32]
+extern fn br_rsa_i15_compute_modulus(__param_n: *mut c_void, __param_sk: *const br_rsa_private_key) -> u64
+extern fn br_rsa_i15_compute_pubexp(__param_sk: *const br_rsa_private_key) -> u32
+extern fn br_rsa_i15_compute_privexp(__param_d: *mut c_void, __param_sk: *const br_rsa_private_key, __param_pubexp: u32) -> u64
+extern fn br_ecdsa_i15_sign_asn1(__param_impl_: *const br_ec_impl, __param_hf: *const br_hash_class_, __param_hash_value: *const c_void, __param_sk: *const br_ec_private_key, __param_sig: *mut c_void) -> u64
+extern fn br_ecdsa_i15_sign_raw(__param_impl_: *const br_ec_impl, __param_hf: *const br_hash_class_, __param_hash_value: *const c_void, __param_sk: *const br_ec_private_key, __param_sig: *mut c_void) -> u64
+extern fn br_ecdsa_i15_vrfy_asn1(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
+extern fn br_ecdsa_i15_vrfy_raw(__param_impl_: *const br_ec_impl, __param_hash: *const c_void, __param_hash_len: u64, __param_pk: *const br_ec_public_key, __param_sig: *const c_void, __param_sig_len: u64) -> u32
+// contract: unproved:0:NULL is an accepted argument,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn br_x509_minimal_init(__param_ctx: *mut br_x509_minimal_context, __param_dn_hash_impl: *const br_hash_class_, __param_trust_anchors: *const br_x509_trust_anchor, __param_trust_anchors_num: u64) {
+    (*__param_ctx) = br_x509_minimal_context.zeroed()
+
+    ((*__param_ctx).vtable = ((&raw const br_x509_minimal_vtable as *const br_x509_class_)))
+
+    ((*__param_ctx).dn_hash_impl = __param_dn_hash_impl)
+
+    ((*__param_ctx).trust_anchors = __param_trust_anchors)
+
+    ((*__param_ctx).trust_anchors_num = __param_trust_anchors_num)
+
+}
+
+// contract: receiver:br_x509_minimal_context,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_x509_minimal_set_hash(__param_ctx: *mut br_x509_minimal_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+    br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
+
+}
+
+unsafe fn br_x509_minimal_set_rsa(__param_ctx: *mut br_x509_minimal_context, __param_irsa: Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32]) {
+    ((*__param_ctx).irsa = __param_irsa)
+
+}
+
+// contract: receiver-mut:br_x509_minimal_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_x509_minimal_set_ecdsa(__param_ctx: *mut br_x509_minimal_context, __param_iec: *const br_ec_impl, __param_iecdsa: Option[unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32]) {
+    ((*__param_ctx).iecdsa = __param_iecdsa)
+
+    ((*__param_ctx).iec = __param_iec)
+
+}
+
+unsafe fn br_x509_minimal_set_time(__param_ctx: *mut br_x509_minimal_context, __param_days: u32, __param_seconds: u32) {
+    ((*__param_ctx).days = __param_days)
+
+    ((*__param_ctx).seconds = __param_seconds)
+
+}
+
+unsafe fn br_x509_minimal_set_minrsa(__param_ctx: *mut br_x509_minimal_context, __param_byte_length: i32) {
+    ((*__param_ctx).min_rsa_size = (((__param_byte_length - 128) as i16)))
+
+}
+
+// contract: receiver-mut:br_x509_minimal_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_x509_minimal_set_name_elements(__param_ctx: *mut br_x509_minimal_context, __param_elts: *mut br_name_element, __param_num_elts: u64) {
+    ((*__param_ctx).name_elts = __param_elts)
+
+    ((*__param_ctx).num_name_elts = __param_num_elts)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_x509_decoder_get_pkey(__param_ctx: *mut br_x509_decoder_context) -> *mut br_x509_pkey {
+    var __ci_expr_logic_0: i32 = 0
+
+    if (*__param_ctx).decoded {
+        (__ci_expr_logic_0 = (if (*__param_ctx).err == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return (((&raw const (*__param_ctx).pkey as *const br_x509_pkey) as *mut br_x509_pkey))
+
+    }
+    return ((null as *mut br_x509_pkey))
+
+
+
+}
+
+unsafe fn br_x509_decoder_last_error(__param_ctx: *mut br_x509_decoder_context) -> i32 {
+    if ((*__param_ctx).err != 0) {
+        return (*__param_ctx).err
+
+    }
+
+    if (not (*__param_ctx).decoded) {
+        return 34
+
+    }
+
+    return 0
+
+}
+
+unsafe fn br_x509_decoder_isCA(__param_ctx: *mut br_x509_decoder_context) -> i32 {
+    return (((*__param_ctx).isCA as i32))
+
+}
+
+unsafe fn br_x509_decoder_get_signer_key_type(__param_ctx: *mut br_x509_decoder_context) -> i32 {
+    return (((*__param_ctx).signer_key_type as i32))
+
+}
+
+unsafe fn br_x509_decoder_get_signer_hash_id(__param_ctx: *mut br_x509_decoder_context) -> i32 {
+    return (((*__param_ctx).signer_hash_id as i32))
+
+}
+
+unsafe fn br_skey_decoder_last_error(__param_ctx: *const br_skey_decoder_context) -> i32 {
+    if ((*__param_ctx).err != 0) {
+        return (*__param_ctx).err
+
+    }
+
+    if ((*__param_ctx).key_type == 0) {
+        return 34
+
+    }
+
+    return 0
+
+}
+
+unsafe fn br_skey_decoder_key_type(__param_ctx: *const br_skey_decoder_context) -> i32 {
+    if ((*__param_ctx).err == 0) {
+        return (((*__param_ctx).key_type as i32))
+
+    }
+    return 0
+
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_skey_decoder_get_rsa(__param_ctx: *const br_skey_decoder_context) -> *const br_rsa_private_key {
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__param_ctx).err == 0) {
+        (__ci_expr_logic_0 = (if (*__param_ctx).key_type == 1: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((&raw const (*(&raw const (*__param_ctx).key as *const br_skey_decoder_context_key)).rsa as *const br_rsa_private_key))
+
+    }
+    return ((null as *const br_rsa_private_key))
+
+
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_skey_decoder_get_ec(__param_ctx: *const br_skey_decoder_context) -> *const br_ec_private_key {
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__param_ctx).err == 0) {
+        (__ci_expr_logic_0 = (if (*__param_ctx).key_type == 2: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((&raw const (*(&raw const (*__param_ctx).key as *const br_skey_decoder_context_key)).ec as *const br_ec_private_key))
+
+    }
+    return ((null as *const br_ec_private_key))
+
+
+
+}
+
+unsafe fn br_ssl_engine_get_flags(__param_cc: *mut br_ssl_engine_context) -> u32 {
+    return (*__param_cc).flags
+
+}
+
+unsafe fn br_ssl_engine_set_all_flags(__param_cc: *mut br_ssl_engine_context, __param_flags: u32) {
+    ((*__param_cc).flags = __param_flags)
+
+}
+
+unsafe fn br_ssl_engine_add_flags(__param_cc: *mut br_ssl_engine_context, __param_flags: u32) {
+    ((*__param_cc).flags = ((*__param_cc).flags as u32) | (__param_flags as u32))
+
+}
+
+unsafe fn br_ssl_engine_remove_flags(__param_cc: *mut br_ssl_engine_context, __param_flags: u32) {
+    ((*__param_cc).flags = ((*__param_cc).flags as u32) & ((~__param_flags) as u32))
+
+}
+
+unsafe fn br_ssl_engine_set_versions(__param_cc: *mut br_ssl_engine_context, __param_version_min: u32, __param_version_max: u32) {
+    ((*__param_cc).version_min = ((__param_version_min as u16)))
+
+    ((*__param_cc).version_max = ((__param_version_max as u16)))
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_x509(__param_cc: *mut br_ssl_engine_context, __param_x509ctx: *mut *const br_x509_class_) {
+    ((*__param_cc).x509ctx = __param_x509ctx)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_protocol_names(__param_ctx: *mut br_ssl_engine_context, __param_names: *mut *const c_char, __param_num: u64) {
+    ((*__param_ctx).protocol_names = __param_names)
+
+    ((*__param_ctx).protocol_names_num = ((__param_num as u16)))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_ssl_engine_get_selected_protocol(__param_ctx: *mut br_ssl_engine_context) -> *const c_char {
+    var __local_k: u32
+
+    (__local_k = (((*__param_ctx).selected_protocol as u32)))
+
+    var __ci_expr_ternary_1: *const c_char = null
+
+    var __ci_expr_logic_0: i32
+
+    if (__local_k == 0) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __local_k == 65535: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        (__ci_expr_ternary_1 = ((null as *const c_char)))
+    } else {
+        (__ci_expr_ternary_1 = ((*__param_ctx).protocol_names[((__local_k as u32) -% (1 as u32))]))
+    }
+
+    return __ci_expr_ternary_1
+
+
+}
+
+// contract: receiver:br_ssl_engine_context,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32, __param_impl_: *const br_hash_class_) {
+    br_multihash_setimpl(((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context), __param_id, __param_impl_)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_ssl_engine_get_hash(__param_ctx: *mut br_ssl_engine_context, __param_id: i32) -> *const br_hash_class_ {
+    return ((br_multihash_getimpl((((&raw const (*__param_ctx).mhash as *const br_multihash_context) as *mut br_multihash_context) as *const br_multihash_context), __param_id) as *const br_hash_class_))
+
+}
+
+unsafe fn br_ssl_engine_set_prf10(__param_cc: *mut br_ssl_engine_context, __param_impl_: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit]) {
+    ((*__param_cc).prf10 = __param_impl_)
+
+}
+
+unsafe fn br_ssl_engine_set_prf_sha256(__param_cc: *mut br_ssl_engine_context, __param_impl_: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit]) {
+    ((*__param_cc).prf_sha256 = __param_impl_)
+
+}
+
+unsafe fn br_ssl_engine_set_prf_sha384(__param_cc: *mut br_ssl_engine_context, __param_impl_: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit]) {
+    ((*__param_cc).prf_sha384 = __param_impl_)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_aes_cbc(__param_cc: *mut br_ssl_engine_context, __param_impl_enc: *const br_block_cbcenc_class_, __param_impl_dec: *const br_block_cbcdec_class_) {
+    ((*__param_cc).iaes_cbcenc = __param_impl_enc)
+
+    ((*__param_cc).iaes_cbcdec = __param_impl_dec)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_aes_ctr(__param_cc: *mut br_ssl_engine_context, __param_impl_: *const br_block_ctr_class_) {
+    ((*__param_cc).iaes_ctr = __param_impl_)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_des_cbc(__param_cc: *mut br_ssl_engine_context, __param_impl_enc: *const br_block_cbcenc_class_, __param_impl_dec: *const br_block_cbcdec_class_) {
+    ((*__param_cc).ides_cbcenc = __param_impl_enc)
+
+    ((*__param_cc).ides_cbcdec = __param_impl_dec)
+
+}
+
+unsafe fn br_ssl_engine_set_ghash(__param_cc: *mut br_ssl_engine_context, __param_impl_: Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit]) {
+    ((*__param_cc).ighash = __param_impl_)
+
+}
+
+unsafe fn br_ssl_engine_set_chacha20(__param_cc: *mut br_ssl_engine_context, __param_ichacha: Option[unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32]) {
+    ((*__param_cc).ichacha = __param_ichacha)
+
+}
+
+unsafe fn br_ssl_engine_set_poly1305(__param_cc: *mut br_ssl_engine_context, __param_ipoly: Option[unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit]) {
+    ((*__param_cc).ipoly = __param_ipoly)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_aes_ctrcbc(__param_cc: *mut br_ssl_engine_context, __param_impl_: *const br_block_ctrcbc_class_) {
+    ((*__param_cc).iaes_ctrcbc = __param_impl_)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_cbc(__param_cc: *mut br_ssl_engine_context, __param_impl_in: *const br_sslrec_in_cbc_class_, __param_impl_out: *const br_sslrec_out_cbc_class_) {
+    ((*__param_cc).icbc_in = __param_impl_in)
+
+    ((*__param_cc).icbc_out = __param_impl_out)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_gcm(__param_cc: *mut br_ssl_engine_context, __param_impl_in: *const br_sslrec_in_gcm_class_, __param_impl_out: *const br_sslrec_out_gcm_class_) {
+    ((*__param_cc).igcm_in = __param_impl_in)
+
+    ((*__param_cc).igcm_out = __param_impl_out)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_ccm(__param_cc: *mut br_ssl_engine_context, __param_impl_in: *const br_sslrec_in_ccm_class_, __param_impl_out: *const br_sslrec_out_ccm_class_) {
+    ((*__param_cc).iccm_in = __param_impl_in)
+
+    ((*__param_cc).iccm_out = __param_impl_out)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_chapol(__param_cc: *mut br_ssl_engine_context, __param_impl_in: *const br_sslrec_in_chapol_class_, __param_impl_out: *const br_sslrec_out_chapol_class_) {
+    ((*__param_cc).ichapol_in = __param_impl_in)
+
+    ((*__param_cc).ichapol_out = __param_impl_out)
+
+}
+
+// contract: receiver-mut:br_ssl_engine_context,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_engine_set_ec(__param_cc: *mut br_ssl_engine_context, __param_iec: *const br_ec_impl) {
+    ((*__param_cc).iec = __param_iec)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_ssl_engine_get_ec(__param_cc: *mut br_ssl_engine_context) -> *const br_ec_impl {
+    return (*__param_cc).iec
+
+}
+
+unsafe fn br_ssl_engine_set_rsavrfy(__param_cc: *mut br_ssl_engine_context, __param_irsavrfy: Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32]) {
+    ((*__param_cc).irsavrfy = __param_irsavrfy)
+
+}
+
+unsafe fn br_ssl_engine_get_rsavrfy(__param_cc: *mut br_ssl_engine_context) -> Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32] {
+    return (*__param_cc).irsavrfy
+
+}
+
+unsafe fn br_ssl_engine_set_ecdsa(__param_cc: *mut br_ssl_engine_context, __param_iecdsa: Option[unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32]) {
+    ((*__param_cc).iecdsa = __param_iecdsa)
+
+}
+
+unsafe fn br_ssl_engine_get_ecdsa(__param_cc: *mut br_ssl_engine_context) -> Option[unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32] {
+    return (*__param_cc).iecdsa
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_ssl_engine_get_server_name(__param_cc: *const br_ssl_engine_context) -> *const c_char {
+    return (&(*__param_cc).server_name[0] as *mut c_char)
+
+}
+
+unsafe fn br_ssl_engine_get_version(__param_cc: *const br_ssl_engine_context) -> u32 {
+    return (((*(&raw const (*__param_cc).session as *const br_ssl_session_parameters)).version as u32))
+
+}
+
+// contract: receiver:br_ssl_engine_context,unproved:1:read only
+unsafe fn br_ssl_engine_get_session_parameters(__param_cc: *const br_ssl_engine_context, __param_pp: *mut br_ssl_session_parameters) -> Unit {
+    with_memcpy(((__param_pp as *mut c_void) as *mut u8), (((&raw const (*__param_cc).session as *const br_ssl_session_parameters) as *const c_void) as *const u8), ((sizeof[br_ssl_session_parameters]() as u64) as i64))
+
+}
+
+// contract: receiver:br_ssl_engine_context,unproved:1:read only
+unsafe fn br_ssl_engine_set_session_parameters(__param_cc: *mut br_ssl_engine_context, __param_pp: *const br_ssl_session_parameters) -> Unit {
+    with_memcpy(((((&raw const (*__param_cc).session as *const br_ssl_session_parameters) as *mut br_ssl_session_parameters) as *mut c_void) as *mut u8), ((__param_pp as *const c_void) as *const u8), ((sizeof[br_ssl_session_parameters]() as u64) as i64))
+
+}
+
+unsafe fn br_ssl_engine_get_ecdhe_curve(__param_cc: *mut br_ssl_engine_context) -> i32 {
+    return (((*__param_cc).ecdhe_curve as i32))
+
+}
+
+unsafe fn br_ssl_engine_last_error(__param_cc: *const br_ssl_engine_context) -> i32 {
+    return (*__param_cc).err
+
+}
+
+unsafe fn br_ssl_client_get_server_hashes(__param_cc: *const br_ssl_client_context_) -> u32 {
+    return (*__param_cc).hashes
+
+}
+
+unsafe fn br_ssl_client_get_server_curve(__param_cc: *const br_ssl_client_context_) -> i32 {
+    return (*__param_cc).server_curve
+
+}
+
+// contract: receiver-mut:br_ssl_client_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_client_set_client_certificate(__param_cc: *mut br_ssl_client_context_, __param_pctx: *mut *const br_ssl_client_certificate_class_) {
+    ((*__param_cc).client_auth_vtable = __param_pctx)
+
+}
+
+unsafe fn br_ssl_client_set_rsapub(__param_cc: *mut br_ssl_client_context_, __param_irsapub: Option[unsafe extern "C" fn(*mut u8, u64, *const br_rsa_public_key) -> u32]) {
+    ((*__param_cc).irsapub = __param_irsapub)
+
+}
+
+unsafe fn br_ssl_client_set_min_clienthello_len(__param_cc: *mut br_ssl_client_context_, __param_len: u16) {
+    ((*__param_cc).min_clienthello_len = __param_len)
+
+}
+
+unsafe fn br_ssl_client_forget_session(__param_cc: *mut br_ssl_client_context_) {
+    ((*__param_cc).eng.session.session_id_len = ((0 as u8)))
+
+}
+
+extern fn br_ssl_server_init_minr2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_rsa_private_key)
+extern fn br_ssl_server_init_mine2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_rsa_private_key)
+extern fn br_ssl_server_init_minf2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_ec_private_key)
+extern fn br_ssl_server_init_minu2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_ec_private_key)
+extern fn br_ssl_server_init_minv2g(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_ec_private_key)
+extern fn br_ssl_server_init_mine2c(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_rsa_private_key)
+extern fn br_ssl_server_init_minf2c(__param_cc: *mut br_ssl_server_context_, __param_chain: *const br_x509_certificate, __param_chain_len: u64, __param_sk: *const br_ec_private_key)
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,out:1:u64
+unsafe fn br_ssl_server_get_client_suites(__param_cc: *const br_ssl_server_context_, __param_num: *mut u64) -> *const [u16; 2] {
+    ((*__param_num) = (((*__param_cc).client_suites_num as u64)))
+
+    return (&(*__param_cc).client_suites[0] as *mut [u16; 2])
+
+}
+
+unsafe fn br_ssl_server_get_client_hashes(__param_cc: *const br_ssl_server_context_) -> u32 {
+    return (*__param_cc).hashes
+
+}
+
+unsafe fn br_ssl_server_get_client_curves(__param_cc: *const br_ssl_server_context_) -> u32 {
+    return (*__param_cc).curves
+
+}
+
+// contract: receiver-mut:br_ssl_server_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_server_set_policy(__param_cc: *mut br_ssl_server_context_, __param_pctx: *mut *const br_ssl_server_policy_class_) {
+    ((*__param_cc).policy_vtable = __param_pctx)
+
+}
+
+// contract: receiver-mut:br_ssl_server_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_server_set_trust_anchor_names(__param_cc: *mut br_ssl_server_context_, __param_ta_names: *const br_x500_name, __param_num: u64) {
+    ((*__param_cc).ta_names = __param_ta_names)
+
+    ((*__param_cc).tas = ((null as *const br_x509_trust_anchor)))
+
+    ((*__param_cc).num_tas = __param_num)
+
+}
+
+// contract: receiver-mut:br_ssl_server_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_server_set_trust_anchor_names_alt(__param_cc: *mut br_ssl_server_context_, __param_tas: *const br_x509_trust_anchor, __param_num: u64) {
+    ((*__param_cc).ta_names = ((null as *const br_x500_name)))
+
+    ((*__param_cc).tas = __param_tas)
+
+    ((*__param_cc).num_tas = __param_num)
+
+}
+
+// contract: receiver-mut:br_ssl_server_context_,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn br_ssl_server_set_cache(__param_cc: *mut br_ssl_server_context_, __param_vtable: *mut *const br_ssl_session_cache_class_) {
+    ((*__param_cc).cache_vtable = __param_vtable)
+
+}
+
+// contract: receiver-mut:br_pem_decoder_context,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn br_pem_decoder_setdest(__param_ctx: *mut br_pem_decoder_context, __param_dest: Option[unsafe extern "C" fn(*mut c_void, *const c_void, u64) -> Unit], __param_dest_ctx: *mut c_void) {
+    ((*__param_ctx).dest = __param_dest)
+
+    ((*__param_ctx).dest_ctx = __param_dest_ctx)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn br_pem_decoder_name(__param_ctx: *mut br_pem_decoder_context) -> *const c_char {
+    return (&(*__param_ctx).name[0] as *mut c_char)
+
+}
+
+extern fn br_get_config() -> *const br_config_option
+// contract: unproved:0:out-parameter read before the write
+unsafe fn br_enc16le(__param_dst: *mut c_void, __param_x: u32) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    ((__local_buf[0]) = ((__param_x as u8)))
+
+    ((__local_buf[1]) = ((((__param_x as u32) >> (8 as u32)) as u8)))
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn br_enc16be(__param_dst: *mut c_void, __param_x: u32) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    ((__local_buf[0]) = ((((__param_x as u32) >> (8 as u32)) as u8)))
+
+    ((__local_buf[1]) = ((__param_x as u8)))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec16le(__param_src: *const c_void) -> u32 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return (((__local_buf[0]) as u32) | ((((__local_buf[1]) as u32) << (8 as u32)) as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec16be(__param_src: *const c_void) -> u32 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return (((((__local_buf[0]) as u32) << (8 as u32)) as u32) | ((__local_buf[1]) as u32))
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn br_enc32le(__param_dst: *mut c_void, __param_x: u32) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    ((__local_buf[0]) = ((__param_x as u8)))
+
+    ((__local_buf[1]) = ((((__param_x as u32) >> (8 as u32)) as u8)))
+
+    ((__local_buf[2]) = ((((__param_x as u32) >> (16 as u32)) as u8)))
+
+    ((__local_buf[3]) = ((((__param_x as u32) >> (24 as u32)) as u8)))
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn br_enc32be(__param_dst: *mut c_void, __param_x: u32) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    ((__local_buf[0]) = ((((__param_x as u32) >> (24 as u32)) as u8)))
+
+    ((__local_buf[1]) = ((((__param_x as u32) >> (16 as u32)) as u8)))
+
+    ((__local_buf[2]) = ((((__param_x as u32) >> (8 as u32)) as u8)))
+
+    ((__local_buf[3]) = ((__param_x as u8)))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec32le(__param_src: *const c_void) -> u32 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return (((((((__local_buf[0]) as u32) | ((((__local_buf[1]) as u32) << (8 as u32)) as u32)) as u32) | ((((__local_buf[2]) as u32) << (16 as u32)) as u32)) as u32) | ((((__local_buf[3]) as u32) << (24 as u32)) as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec32be(__param_src: *const c_void) -> u32 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return (((((((((__local_buf[0]) as u32) << (24 as u32)) as u32) | ((((__local_buf[1]) as u32) << (16 as u32)) as u32)) as u32) | ((((__local_buf[2]) as u32) << (8 as u32)) as u32)) as u32) | ((__local_buf[3]) as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_enc64le(__param_dst: *mut c_void, __param_x: u64) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    br_enc32le((__local_buf as *mut c_void), (__param_x as u32))
+
+    br_enc32le(((__local_buf + ((4 as isize) as usize)) as *mut c_void), (((__param_x as u64) >> (32 as u32)) as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_enc64be(__param_dst: *mut c_void, __param_x: u64) {
+    var __local_buf: *mut u8
+
+    (__local_buf = ((__param_dst as *mut u8)))
+
+    br_enc32be((__local_buf as *mut c_void), (((__param_x as u64) >> (32 as u32)) as u32))
+
+    br_enc32be(((__local_buf + ((4 as isize) as usize)) as *mut c_void), (__param_x as u32))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec64le(__param_src: *const c_void) -> u64 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return ((br_dec32le((__local_buf as *const c_void)) as u64) | (((br_dec32le(((__local_buf + ((4 as isize) as usize)) as *const c_void)) as u64) << (32 as u32)) as u64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_dec64be(__param_src: *const c_void) -> u64 {
+    var __local_buf: *const u8
+
+    (__local_buf = ((__param_src as *const u8)))
+
+    return ((((br_dec32be((__local_buf as *const c_void)) as u64) << (32 as u32)) as u64) | (br_dec32be(((__local_buf + ((4 as isize) as usize)) as *const c_void)) as u64))
+
+}
+
+fn br_swap32(__param_x: u32) -> u32 {
+    var __local_x = __param_x
+    (__local_x = ((((((((__local_x as u32) & (16711935 as u32)) as u32) << (8 as u32)) as u32) | (((((__local_x as u32) >> (8 as u32)) as u32) & (16711935 as u32)) as u32)) as u32)))
+
+    return ((((__local_x as u32) << (16 as u32)) as u32) | (((__local_x as u32) >> (16 as u32)) as u32))
+
+}
+
+// contract: unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:read only
+unsafe fn br_multihash_copyimpl(__param_dst: *mut br_multihash_context, __param_src: *const br_multihash_context) -> Unit {
+    with_memcpy(((&(*__param_dst).impl[0] as *mut c_void) as *mut u8), ((&(*__param_src).impl[0] as *mut *const br_hash_class_) as *const u8), (((6 * (sizeof[usize]() as usize)) as u64) as i64))
+
+}
+
+fn NOT(__param_ctl: u32) -> u32 {
+    return ((__param_ctl as u32) ^ (1 as u32))
+
+}
+
+fn MUX(__param_ctl: u32, __param_x: u32, __param_y: u32) -> u32 {
+    return ((__param_y as u32) ^ (((((0 as u32) -% __param_ctl) as u32) & (((__param_x as u32) ^ (__param_y as u32)) as u32)) as u32))
+
+}
+
+fn EQ(__param_x: u32, __param_y: u32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((((__param_x as u32) ^ (__param_y as u32)) as u32)))
+
+    return NOT((((((__local_q as u32) | (((0 as u32) -% __local_q) as u32)) as u32) >> (31 as u32)) as u32))
+
+}
+
+fn NEQ(__param_x: u32, __param_y: u32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((((__param_x as u32) ^ (__param_y as u32)) as u32)))
+
+    return ((((__local_q as u32) | (((0 as u32) -% __local_q) as u32)) as u32) >> (31 as u32))
+
+}
+
+fn GT(__param_x: u32, __param_y: u32) -> u32 {
+    var __local_z: u32
+
+    (__local_z = ((((__param_y as u32) -% (__param_x as u32)) as u32)))
+
+    return ((((__local_z as u32) ^ (((((__param_x as u32) ^ (__param_y as u32)) as u32) & (((__param_x as u32) ^ (__local_z as u32)) as u32)) as u32)) as u32) >> (31 as u32))
+
+}
+
+fn CMP(__param_x: u32, __param_y: u32) -> i32 {
+    return ((GT(__param_x, __param_y) as i32) | ((0 - (GT(__param_y, __param_x) as i32)) as i32))
+
+}
+
+fn EQ0(__param_x: i32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((__param_x as u32)))
+
+    return (((~((__local_q as u32) | (((0 as u32) -% __local_q) as u32))) as u32) >> (31 as u32))
+
+}
+
+fn GT0(__param_x: i32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((__param_x as u32)))
+
+    return (((((~__local_q) as u32) & (((0 as u32) -% __local_q) as u32)) as u32) >> (31 as u32))
+
+}
+
+fn GE0(__param_x: i32) -> u32 {
+    return (((~(__param_x as u32)) as u32) >> (31 as u32))
+
+}
+
+fn LT0(__param_x: i32) -> u32 {
+    return ((__param_x as u32) >> (31 as u32))
+
+}
+
+fn LE0(__param_x: i32) -> u32 {
+    var __local_q: u32
+
+    (__local_q = ((__param_x as u32)))
+
+    return ((((__local_q as u32) | ((~((0 as u32) -% __local_q)) as u32)) as u32) >> (31 as u32))
+
+}
+
+fn BIT_LENGTH(__param_x: u32) -> u32 {
+    var __local_x = __param_x
+    var __local_k: u32
+
+    var __local_c: u32
+
+
+    (__local_k = ((NEQ(__local_x, (0 as u32)) as u32)))
+
+    (__local_c = ((GT(__local_x, (65535 as u32)) as u32)))
+
+    (__local_x = ((MUX(__local_c, (((__local_x as u32) >> (16 as u32)) as u32), __local_x) as u32)))
+
+    (__local_k = (__local_k +% ((__local_c as u32) << (4 as u32))))
+
+    (__local_c = ((GT(__local_x, (255 as u32)) as u32)))
+
+    (__local_x = ((MUX(__local_c, (((__local_x as u32) >> (8 as u32)) as u32), __local_x) as u32)))
+
+    (__local_k = (__local_k +% ((__local_c as u32) << (3 as u32))))
+
+    (__local_c = ((GT(__local_x, (15 as u32)) as u32)))
+
+    (__local_x = ((MUX(__local_c, (((__local_x as u32) >> (4 as u32)) as u32), __local_x) as u32)))
+
+    (__local_k = (__local_k +% ((__local_c as u32) << (2 as u32))))
+
+    (__local_c = ((GT(__local_x, (3 as u32)) as u32)))
+
+    (__local_x = ((MUX(__local_c, (((__local_x as u32) >> (2 as u32)) as u32), __local_x) as u32)))
+
+    (__local_k = (__local_k +% ((__local_c as u32) << (1 as u32))))
+
+    (__local_k = (__local_k +% GT(__local_x, (1 as u32))))
+
+    return __local_k
+
+}
+
+fn MIN(__param_x: u32, __param_y: u32) -> u32 {
+    return MUX((GT(__param_x, __param_y) as u32), __param_y, __param_x)
+
+}
+
+fn MAX(__param_x: u32, __param_y: u32) -> u32 {
+    return MUX((GT(__param_x, __param_y) as u32), __param_x, __param_y)
+
+}
+
+fn br_rem(__param_hi: u32, __param_lo: u32, __param_d: u32) -> u32 {
+    var __local_r: u32
+
+    unsafe { br_divrem(__param_hi, __param_lo, __param_d, (&raw mut __local_r as *mut u32)) }
+
+    return __local_r
+
+}
+
+fn br_div(__param_hi: u32, __param_lo: u32, __param_d: u32) -> u32 {
+    var __local_r: u32
+
+    return unsafe { br_divrem(__param_hi, __param_lo, __param_d, (&raw mut __local_r as *mut u32)) }
+
+}
+
+extern fn br_i32_bit_length(__param_x: *mut u32, __param_xlen: u64) -> u32
+extern fn br_i32_decode(__param_x: *mut u32, __param_src: *const c_void, __param_len: u64)
+extern fn br_i32_decode_mod(__param_x: *mut u32, __param_src: *const c_void, __param_len: u64, __param_m: *const u32) -> u32
+extern fn br_i32_reduce(__param_x: *mut u32, __param_a: *const u32, __param_m: *const u32)
+extern fn br_i32_decode_reduce(__param_x: *mut u32, __param_src: *const c_void, __param_len: u64, __param_m: *const u32)
+extern fn br_i32_encode(__param_dst: *mut c_void, __param_len: u64, __param_x: *const u32)
+extern fn br_i32_muladd_small(__param_x: *mut u32, __param_z: u32, __param_m: *const u32)
+// contract: unproved:0:read only
+unsafe fn br_i32_word(__param_a: *const u32, __param_off: u32) -> u32 {
+    var __local_u: u64
+
+    var __local_j: u32
+
+    (__local_u = ((((((__param_off as u32) >> (5 as u32)) as u64) +% (1 as u64)) as u64)))
+
+    (__local_j = ((((__param_off as u32) & (31 as u32)) as u32)))
+
+    if (__local_j == 0) {
+        return (__param_a[__local_u])
+
+    }
+    return (((((__param_a[__local_u]) as u32) >> (__local_j as u32)) as u32) | ((((__param_a[((__local_u as u64) +% (1 as u64))]) as u32) << (((32 as u32) -% (__local_j as u32)) as u32)) as u32))
+
+
+}
+
+extern fn br_i32_iszero(__param_x: *const u32) -> u32
+extern fn br_i32_add(__param_a: *mut u32, __param_b: *const u32, __param_ctl: u32) -> u32
+extern fn br_i32_sub(__param_a: *mut u32, __param_b: *const u32, __param_ctl: u32) -> u32
+extern fn br_i32_mulacc(__param_d: *mut u32, __param_a: *const u32, __param_b: *const u32)
+// contract: unproved:0:read only
+unsafe fn br_i32_zero(__param_x: *mut u32, __param_bit_len: u32) -> Unit {
+    var __local_x = __param_x
+    var __ci_expr_old_0: *mut u32 = __local_x
+
+    (__local_x = __local_x + 1)
+
+    ((*__ci_expr_old_0) = __param_bit_len)
+
+
+    with_memset(((__local_x as *mut c_void) as *mut u8), (0 as i32), ((((((((__param_bit_len as u32) +% (31 as u32)) as u32) >> (5 as u32)) as u64) *% (sizeof[u32]() as u64)) as u64) as i64))
+
+}
+
+extern fn br_i32_ninv32(__param_x: u32) -> u32
+extern fn br_i32_to_monty(__param_x: *mut u32, __param_m: *const u32)
+extern fn br_i32_from_monty(__param_x: *mut u32, __param_m: *const u32, __param_m0i: u32)
+extern fn br_i32_montymul(__param_d: *mut u32, __param_x: *const u32, __param_y: *const u32, __param_m: *const u32, __param_m0i: u32)
+extern fn br_i32_modpow(__param_x: *mut u32, __param_e: *const u8, __param_elen: u64, __param_m: *const u32, __param_m0i: u32, __param_t1: *mut u32, __param_t2: *mut u32)
+// contract: unproved:0:read only
+unsafe fn br_i31_zero(__param_x: *mut u32, __param_bit_len: u32) -> Unit {
+    var __local_x = __param_x
+    var __ci_expr_old_0: *mut u32 = __local_x
+
+    (__local_x = __local_x + 1)
+
+    ((*__ci_expr_old_0) = __param_bit_len)
+
+
+    with_memset(((__local_x as *mut c_void) as *mut u8), (0 as i32), ((((((((__param_bit_len as u32) +% (31 as u32)) as u32) >> (5 as u32)) as u64) *% (sizeof[u32]() as u64)) as u64) as i64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn br_i15_zero(__param_x: *mut u16, __param_bit_len: u16) -> Unit {
+    var __local_x = __param_x
+    var __ci_expr_old_0: *mut u16 = __local_x
+
+    (__local_x = __local_x + 1)
+
+    ((*__ci_expr_old_0) = __param_bit_len)
+
+
+    with_memset(((__local_x as *mut c_void) as *mut u8), (0 as i32), ((((((((__param_bit_len as i32) + 15) as i32) >> (4 as u32)) as u64) *% (sizeof[u16]() as u64)) as u64) as i64))
+
+}
+
+extern fn br_i15_iszero(__param_x: *const u16) -> u32
+extern fn br_i15_ninv15(__param_x: u16) -> u16
+extern fn br_i15_add(__param_a: *mut u16, __param_b: *const u16, __param_ctl: u32) -> u32
+extern fn br_i15_sub(__param_a: *mut u16, __param_b: *const u16, __param_ctl: u32) -> u32
+extern fn br_i15_muladd_small(__param_x: *mut u16, __param_z: u16, __param_m: *const u16)
+extern fn br_i15_montymul(__param_d: *mut u16, __param_x: *const u16, __param_y: *const u16, __param_m: *const u16, __param_m0i: u16)
+extern fn br_i15_to_monty(__param_x: *mut u16, __param_m: *const u16)
+extern fn br_i15_modpow(__param_x: *mut u16, __param_e: *const u8, __param_elen: u64, __param_m: *const u16, __param_m0i: u16, __param_t1: *mut u16, __param_t2: *mut u16)
+extern fn br_i15_modpow_opt(__param_x: *mut u16, __param_e: *const u8, __param_elen: u64, __param_m: *const u16, __param_m0i: u16, __param_tmp: *mut u16, __param_twlen: u64) -> u32
+extern fn br_i15_encode(__param_dst: *mut c_void, __param_len: u64, __param_x: *const u16)
+extern fn br_i15_decode_mod(__param_x: *mut u16, __param_src: *const c_void, __param_len: u64, __param_m: *const u16) -> u32
+extern fn br_i15_rshift(__param_x: *mut u16, __param_count: i32)
+extern fn br_i15_bit_length(__param_x: *mut u16, __param_xlen: u64) -> u32
+extern fn br_i15_decode(__param_x: *mut u16, __param_src: *const c_void, __param_len: u64)
+extern fn br_i15_from_monty(__param_x: *mut u16, __param_m: *const u16, __param_m0i: u16)
+extern fn br_i15_decode_reduce(__param_x: *mut u16, __param_src: *const c_void, __param_len: u64, __param_m: *const u16)
+extern fn br_i15_reduce(__param_x: *mut u16, __param_a: *const u16, __param_m: *const u16)
+extern fn br_i15_mulacc(__param_d: *mut u16, __param_a: *const u16, __param_b: *const u16)
+extern fn br_i15_moddiv(__param_x: *mut u16, __param_y: *const u16, __param_m: *const u16, __param_m0i: u16, __param_t: *mut u16) -> u32
+extern fn br_i62_modpow_opt(__param_x31: *mut u32, __param_e: *const u8, __param_elen: u64, __param_m31: *const u32, __param_m0i31: u32, __param_tmp: *mut u64, __param_twlen: u64) -> u32
+extern fn br_i62_modpow_opt_as_i31(__param_x: *mut u32, __param_e: *const u8, __param_elen: u64, __param_m: *const u32, __param_m0i: u32, __param_tmp: *mut u32, __param_twlen: u64) -> u32
+unsafe fn br_digest_size(__param_digest_class: *const br_hash_class_) -> u64 {
+    return (((((*__param_digest_class).desc as u32) >> (8 as u32)) as u64) & (127 as u64))
+
+}
+
+extern fn br_des_tab_keysched(__param_skey: *mut u32, __param_key: *const c_void, __param_key_len: u64) -> u32
+extern fn br_des_tab_process_block(__param_num_rounds: u32, __param_skey: *const u32, __param_block: *mut c_void)
+extern fn br_aes_big_keysched_inv(__param_skey: *mut u32, __param_key: *const c_void, __param_key_len: u64) -> u32
+extern fn br_aes_big_encrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_data: *mut c_void)
+extern fn br_aes_big_decrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_data: *mut c_void)
+extern fn br_aes_small_encrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_data: *mut c_void)
+extern fn br_aes_small_decrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_data: *mut c_void)
+extern fn br_aes_ct_ortho(__param_q: *mut u32)
+extern fn br_aes_ct_bitslice_Sbox(__param_q: *mut u32)
+extern fn br_aes_ct_bitslice_invSbox(__param_q: *mut u32)
+extern fn br_aes_ct_bitslice_encrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_q: *mut u32)
+extern fn br_aes_ct_bitslice_decrypt(__param_num_rounds: u32, __param_skey: *const u32, __param_q: *mut u32)
+extern fn br_aes_ct_keysched(__param_comp_skey: *mut u32, __param_key: *const c_void, __param_key_len: u64) -> u32
+extern fn br_aes_ct_skey_expand(__param_skey: *mut u32, __param_num_rounds: u32, __param_comp_skey: *const u32)
+extern fn br_aes_x86ni_supported() -> i32
+extern fn br_aes_x86ni_keysched_enc(__param_skni: *mut u8, __param_key: *const c_void, __param_len: u64) -> u32
+extern fn br_aes_x86ni_keysched_dec(__param_skni: *mut u8, __param_key: *const c_void, __param_len: u64) -> u32
+extern fn br_aes_pwr8_supported() -> i32
+extern fn br_aes_pwr8_keysched(__param_skni: *mut u8, __param_key: *const c_void, __param_len: u64) -> u32
+extern fn br_ecdsa_i15_bits2int(__param_x: *mut u16, __param_src: *const c_void, __param_len: u64, __param_ebitlen: u32)
+unsafe fn br_ssl_engine_closed(__param_cc: *const br_ssl_engine_context) -> i32 {
+    return (if (*__param_cc).iomode == 0: 1 else: 0)
+
+}
+
+unsafe fn br_ssl_engine_has_pld_to_send(__param_rc: *const br_ssl_engine_context) -> i32 {
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__param_rc).oxa != (*__param_rc).oxb) {
+        (__ci_expr_logic_0 = (if (*__param_rc).oxa != (*__param_rc).oxc: 1 else: 0))
+    }
+
+    return __ci_expr_logic_0
+
+
+}
+
+// contract: unproved:0:out-parameter read before the write,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn xm_start_chain(__param_ctx: *mut *const br_x509_class_, __param_server_name: *const c_char) -> Unit {
+    var __local_cc: *mut br_x509_minimal_context
+
+    var __local_u: u64
+
+    (__local_cc = (((__param_ctx as *mut c_void) as *mut br_x509_minimal_context)))
+
+    (__local_u = ((0 as u64)))
+
+    while (__local_u < (*__local_cc).num_name_elts) {
+        (((*__local_cc).name_elts[__local_u]).status = ((0 as i32)))
+
+        ((((*__local_cc).name_elts[__local_u]).buf[0]) = ((0 as c_char)))
+
+
+        (__local_u = (__local_u +% 1))
+
+    }
+
+
+    (*__local_cc).pkey = br_x509_pkey.zeroed()
+
+    ((*__local_cc).num_certs = ((0 as u32)))
+
+    ((*__local_cc).err = ((0 as i32)))
+
+    ((*__local_cc).cpu.dp = (&(*__local_cc).dp_stack[0] as *mut u32))
+
+    ((*__local_cc).cpu.rp = (&(*__local_cc).rp_stack[0] as *mut u32))
+
+    br_x509_minimal_init_main((((&raw const (*__local_cc).cpu as *const br_x509_minimal_context_cpu) as *mut br_x509_minimal_context_cpu) as *mut c_void))
+
+    var __ci_expr_logic_0: i32
+
+    if (__param_server_name == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if (*__param_server_name) == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        ((*__local_cc).server_name = ((null as *const c_char)))
+
+    } else {
+        ((*__local_cc).server_name = __param_server_name)
+
+    }
+
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn xm_start_cert(__param_ctx: *mut *const br_x509_class_, __param_length: u32) -> Unit {
+    var __local_cc: *mut br_x509_minimal_context
+
+    (__local_cc = (((__param_ctx as *mut c_void) as *mut br_x509_minimal_context)))
+
+    if ((*__local_cc).err != 0) {
+        return
+
+    }
+
+    if (__param_length == 0) {
+        ((*__local_cc).err = ((34 as i32)))
+
+        return
+
+    }
+
+    ((*__local_cc).cert_length = __param_length)
+
+}
+
+// contract: unproved:0:out-parameter read before the write,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn xm_append(__param_ctx: *mut *const br_x509_class_, __param_buf: *const u8, __param_len: u64) -> Unit {
+    var __local_cc: *mut br_x509_minimal_context
+
+    (__local_cc = (((__param_ctx as *mut c_void) as *mut br_x509_minimal_context)))
+
+    if ((*__local_cc).err != 0) {
+        return
+
+    }
+
+    ((*__local_cc).hbuf = __param_buf)
+
+    ((*__local_cc).hlen = __param_len)
+
+    br_x509_minimal_run((((&raw const (*__local_cc).cpu as *const br_x509_minimal_context_cpu) as *mut br_x509_minimal_context_cpu) as *mut c_void))
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn xm_end_cert(__param_ctx: *mut *const br_x509_class_) -> Unit {
+    var __local_cc: *mut br_x509_minimal_context
+
+    (__local_cc = (((__param_ctx as *mut c_void) as *mut br_x509_minimal_context)))
+
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__local_cc).err == 0) {
+        (__ci_expr_logic_0 = (if (*__local_cc).cert_length != 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        ((*__local_cc).err = ((34 as i32)))
+
+    }
+
+
+    ((*__local_cc).num_certs = ((*__local_cc).num_certs +% 1))
+
+}
+
+// contract: unproved:0:out-parameter read before the write
+unsafe fn xm_end_chain(__param_ctx: *mut *const br_x509_class_) -> u32 {
+    var __local_cc: *mut br_x509_minimal_context
+
+    (__local_cc = (((__param_ctx as *mut c_void) as *mut br_x509_minimal_context)))
+
+    if ((*__local_cc).err == 0) {
+        if ((*__local_cc).num_certs == 0) {
+            ((*__local_cc).err = ((35 as i32)))
+
+        } else {
+            ((*__local_cc).err = ((62 as i32)))
+
+        }
+
+    } else {
+        if ((*__local_cc).err == 32) {
+            return ((0 as u32))
+
+        }
+    }
+
+    return (((*__local_cc).err as u32))
+
+}
+
+// contract: unproved:0:returns a pointer loaded from the parameter,unproved:1:out-parameter written conditionally
+unsafe fn xm_get_pkey(__param_ctx: *const *const br_x509_class_, __param_usages: *mut u32) -> *const br_x509_pkey {
+    var __local_cc: *mut br_x509_minimal_context
+
+    (__local_cc = (((__param_ctx as *mut c_void) as *mut br_x509_minimal_context)))
+
+    var __ci_expr_logic_0: i32
+
+    if ((*__local_cc).err == 32) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if (*__local_cc).err == 62: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        if (__param_usages != null) {
+            ((*__param_usages) = (((*__local_cc).key_usages as u32)))
+
+        }
+
+        return ((((&raw const (*((__param_ctx as *mut c_void) as *mut br_x509_minimal_context)).pkey as *const br_x509_pkey) as *mut br_x509_pkey) as *const br_x509_pkey))
+
+    }
+    return ((null as *const br_x509_pkey))
+
+
+
+}
+
+// contract: receiver:br_x509_minimal_context,stored-unknown:1,stored-unknown:3 — stores an argument; ownership not modeled
+unsafe fn hash_dn(__param_ctx: *mut br_x509_minimal_context, __param_dn: *const c_void, __param_len: u64, __param_out: *mut u8) {
+    (*(*__param_ctx).dn_hash_impl).init.unwrap()(((&raw const (*(&raw const (*__param_ctx).dn_hash as *const br_hash_compat_context)).vtable as *const *const br_hash_class_) as *mut *const br_hash_class_))
+
+    (*(*__param_ctx).dn_hash_impl).update.unwrap()(((&raw const (*(&raw const (*__param_ctx).dn_hash as *const br_hash_compat_context)).vtable as *const *const br_hash_class_) as *mut *const br_hash_class_), __param_dn, __param_len)
+
+    (*(*__param_ctx).dn_hash_impl).out.unwrap()((((&raw const (*(&raw const (*__param_ctx).dn_hash as *const br_hash_compat_context)).vtable as *const *const br_hash_class_) as *mut *const br_hash_class_) as *const *const br_hash_class_), (__param_out as *mut c_void))
+
+}
+
+// contract: unproved:0:read only,unproved:2:read only
+unsafe fn eqbigint(__param_b1: *const u8, __param_len1: u64, __param_b2: *const u8, __param_len2: u64) -> i32 {
+    var __local_b1 = __param_b1
+    var __local_len1 = __param_len1
+    var __local_b2 = __param_b2
+    var __local_len2 = __param_len2
+    while true {
+        var __ci_expr_logic_0: i32 = 0
+
+        if (__local_len1 > 0) {
+            (__ci_expr_logic_0 = (if (*__local_b1) == 0: 1 else: 0))
+        }
+
+        if (not __ci_expr_logic_0) {
+            break
+        }
+
+        (__local_b1 = __local_b1 + 1)
+
+        (__local_len1 = (__local_len1 -% 1))
+
+    }
+
+    while true {
+        var __ci_expr_logic_1: i32 = 0
+
+        if (__local_len2 > 0) {
+            (__ci_expr_logic_1 = (if (*__local_b2) == 0: 1 else: 0))
+        }
+
+        if (not __ci_expr_logic_1) {
+            break
+        }
+
+        (__local_b2 = __local_b2 + 1)
+
+        (__local_len2 = (__local_len2 -% 1))
+
+    }
+
+    if (__local_len1 != __local_len2) {
+        return 0
+
+    }
+
+    return (if with_memcmp(((__local_b1 as *const c_void) as *const u8), ((__local_b2 as *const c_void) as *const u8), (__local_len1 as i64)) == 0: 1 else: 0)
+
+}
+
+// contract: unproved:0:read only,unproved:1:read only
+unsafe fn eqnocase(__param_s1: *const c_void, __param_s2: *const c_void, __param_len: u64) -> i32 {
+    var __local_len = __param_len
+    var __local_buf1: *const u8
+
+    var __local_buf2: *const u8
+
+
+    (__local_buf1 = ((__param_s1 as *const u8)))
+
+    (__local_buf2 = ((__param_s2 as *const u8)))
+
+    while true {
+        var __ci_expr_old_0: u64 = __local_len
+
+        (__local_len = (__local_len -% 1))
+
+        if (not (__ci_expr_old_0 > 0)) {
+            break
+        }
+
+        var __local_x1: i32
+
+        var __local_x2: i32
+
+        var __ci_expr_old_1: *const u8 = __local_buf1
+
+        (__local_buf1 = __local_buf1 + 1)
+
+        (__local_x1 = (((*__ci_expr_old_1) as i32)))
+
+        var __ci_expr_old_2: *const u8 = __local_buf2
+
+        (__local_buf2 = __local_buf2 + 1)
+
+        (__local_x2 = (((*__ci_expr_old_2) as i32)))
+
+        var __ci_expr_logic_3: i32 = 0
+
+        if (__local_x1 >= 65) {
+            (__ci_expr_logic_3 = (if __local_x1 <= 90: 1 else: 0))
+        }
+
+        if __ci_expr_logic_3 {
+            (__local_x1 = __local_x1 + (97 - 65))
+
+        }
+
+        var __ci_expr_logic_4: i32 = 0
+
+        if (__local_x2 >= 65) {
+            (__ci_expr_logic_4 = (if __local_x2 <= 90: 1 else: 0))
+        }
+
+        if __ci_expr_logic_4 {
+            (__local_x2 = __local_x2 + (97 - 65))
+
+        }
+
+        if (__local_x1 != __local_x2) {
+            return 0
+
+        }
+
+    }
+
+    return 1
+
+}
+
+// contract: unproved:0:irsa is outside the corpus and not a known pure reader,unproved:1:read only
+unsafe fn verify_signature(__param_ctx: *mut br_x509_minimal_context, __param_pk: *const br_x509_pkey) -> i32 {
+    var __local_kt: i32
+
+    (__local_kt = (((*__param_ctx).cert_signer_key_type as i32)))
+
+    if ((((*__param_pk).key_type as i32) & (15 as i32)) != __local_kt) {
+        return 51
+
+    }
+
+    var __local_tmp: List[u8] = [0; 64]
+
+    match __local_kt {
+        1 => {
+            if ((*__param_ctx).irsa == 0) {
+                return 49
+
+            }
+
+            if (not (*__param_ctx).irsa.unwrap()((&(*__param_ctx).cert_sig[0] as *mut u8), ((*__param_ctx).cert_sig_len as u64), (&raw const t0_datablock[(*__param_ctx).cert_sig_hash_oid] as *const u8), ((*__param_ctx).cert_sig_hash_len as u64), (&raw const (*(&raw const (*__param_pk).key as *const br_x509_pkey_key)).rsa as *const br_rsa_public_key), (&__local_tmp[0] as *mut u8))) {
+                return 52
+
+            }
+
+            if (with_memcmp(((&(*__param_ctx).tbs_hash[0] as *mut u8) as *const u8), ((&__local_tmp[0] as *mut u8) as *const u8), (((*__param_ctx).cert_sig_hash_len as u64) as i64)) != 0) {
+                return 52
+
+            }
+
+            return 0
+
+        },
+        2 => {
+            if ((*__param_ctx).iecdsa == 0) {
+                return 49
+
+            }
+
+            if (not (*__param_ctx).iecdsa.unwrap()((*__param_ctx).iec, (&(*__param_ctx).tbs_hash[0] as *mut u8), ((*__param_ctx).cert_sig_hash_len as u64), (&raw const (*(&raw const (*__param_pk).key as *const br_x509_pkey_key)).ec as *const br_ec_public_key), (&(*__param_ctx).cert_sig[0] as *mut u8), ((*__param_ctx).cert_sig_len as u64))) {
+                return 52
+
+            }
+
+            return 0
+
+        },
+        _ => {
+            return 49
+        },
+    }
+
+
+}
+
+pub let br_x509_minimal_vtable: br_x509_class_ = br_x509_class_ { context_size: (sizeof[br_x509_minimal_context]() as usize), start_chain: Some(xm_start_chain), start_cert: Some(xm_start_cert), append: Some(xm_append), end_cert: Some(xm_end_cert), end_chain: Some(xm_end_chain), get_pkey: Some(xm_get_pkey) }
+let t0_datablock: List[u8] = [0, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 9, 42, 134, 72, 134, 247, 13, 1, 1, 5, 9, 42, 134, 72, 134, 247, 13, 1, 1, 14, 9, 42, 134, 72, 134, 247, 13, 1, 1, 11, 9, 42, 134, 72, 134, 247, 13, 1, 1, 12, 9, 42, 134, 72, 134, 247, 13, 1, 1, 13, 5, 43, 14, 3, 2, 26, 9, 96, 134, 72, 1, 101, 3, 4, 2, 4, 9, 96, 134, 72, 1, 101, 3, 4, 2, 1, 9, 96, 134, 72, 1, 101, 3, 4, 2, 2, 9, 96, 134, 72, 1, 101, 3, 4, 2, 3, 7, 42, 134, 72, 206, 61, 2, 1, 8, 42, 134, 72, 206, 61, 3, 1, 7, 5, 43, 129, 4, 0, 34, 5, 43, 129, 4, 0, 35, 7, 42, 134, 72, 206, 61, 4, 1, 8, 42, 134, 72, 206, 61, 4, 3, 1, 8, 42, 134, 72, 206, 61, 4, 3, 2, 8, 42, 134, 72, 206, 61, 4, 3, 3, 8, 42, 134, 72, 206, 61, 4, 3, 4, 3, 85, 4, 3, 0, 31, 3, 252, 7, 127, 11, 94, 15, 31, 18, 254, 22, 191, 26, 159, 30, 126, 34, 63, 38, 30, 41, 223, 0, 31, 3, 253, 7, 159, 11, 126, 15, 63, 19, 30, 22, 223, 26, 191, 30, 158, 34, 95, 38, 62, 41, 255, 3, 85, 29, 19, 3, 85, 29, 15, 3, 85, 29, 17, 3, 85, 29, 32, 8, 43, 6, 1, 5, 5, 7, 2, 1, 3, 85, 29, 35, 3, 85, 29, 14, 3, 85, 29, 18, 3, 85, 29, 9, 3, 85, 29, 31, 3, 85, 29, 46, 8, 43, 6, 1, 5, 5, 7, 1, 1, 8, 43, 6, 1, 5, 5, 7, 1, 11]
+let t0_codeblock: List[u8] = [0, 1, 0, 13, 0, 0, 1, 0, 16, 0, 0, 1, 0, 17, 0, 0, 1, 1, 9, 0, 0, 1, 1, 10, 0, 0, 36, 36, 0, 0, 1, (((((((45 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((47 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((56 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((37 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((38 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((48 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((57 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((55 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((54 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((40 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((59 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((39 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((36 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((50 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((58 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((42 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((43 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((46 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((44 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((41 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((49 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((60 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((2 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((1 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](cert_length) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](cert_length) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](cert_sig) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](cert_sig) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](cert_sig_hash_len) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](cert_sig_hash_len) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](cert_sig_hash_oid) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](cert_sig_hash_oid) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](cert_sig_len) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](cert_sig_len) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](cert_signer_key_type) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](cert_signer_key_type) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](current_dn_hash) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](current_dn_hash) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](key_usages) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](key_usages) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](pkey_data) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](pkey_data) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 1, ((((((((((520 as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), (((((((520 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](min_rsa_size) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](min_rsa_size) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](next_dn_hash) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](next_dn_hash) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](num_certs) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](num_certs) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](pad) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](pad) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 1, (((((((((((offsetof[br_x509_minimal_context](saved_dn_hash) as usize) as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), ((((((((offsetof[br_x509_minimal_context](saved_dn_hash) as usize) as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 0, 0, 201, 113, 0, 0, 1, 128, 115, 0, 0, 1, 128, 124, 0, 0, 1, 129, 2, 0, 0, 146, 5, 5, 52, 66, 1, 0, 0, 52, 1, 10, 14, 9, 1, 154, 255, 184, 0, 10, 0, 0, 1, 130, 25, 0, 0, 1, 130, 1, 0, 0, 1, 129, 104, 0, 4, 3, 0, 3, 1, 3, 2, 3, 3, 2, 3, 2, 1, 17, 6, 7, 2, 2, 2, 0, 13, 4, 5, 2, 3, 2, 1, 13, 0, 2, 3, 0, 3, 1, 37, 2, 1, 19, 59, 2, 0, 15, 21, 0, 0, 1, 129, 116, 0, 0, 5, 2, 82, 40, 0, 0, 6, 2, 83, 40, 0, 0, 1, 16, 119, 0, 0, 17, 5, 2, 86, 40, 116, 0, 0, 17, 5, 2, 86, 40, 117, 0, 0, 6, 2, 76, 40, 0, 0, 1, 130, 17, 0, 0, 37, 32, 1, 8, 14, 59, 64, 32, 9, 0, 9, 3, 0, 91, 43, 175, 57, 175, 179, 37, 1, 32, 17, 6, 17, 36, 116, 173, 179, 1, 2, 120, 176, 1, 2, 18, 6, 2, 87, 40, 121, 179, 1, 2, 120, 174, 175, 194, 156, 101, 97, 33, 22, 175, 167, 41, 105, 6, 2, 75, 40, 167, 41, 113, 6, 2, 75, 40, 121, 2, 0, 6, 5, 157, 3, 1, 4, 9, 156, 97, 104, 33, 39, 5, 2, 74, 40, 104, 101, 33, 22, 175, 175, 158, 5, 2, 87, 40, 188, 38, 6, 39, 194, 164, 175, 99, 170, 3, 3, 99, 59, 2, 3, 9, 59, 2, 3, 10, 170, 3, 4, 121, 100, 42, 1, 129, 0, 9, 2, 3, 18, 6, 2, 88, 40, 121, 90, 3, 2, 4, 58, 136, 38, 6, 52, 158, 5, 2, 87, 40, 106, 38, 6, 4, 1, 23, 4, 18, 107, 38, 6, 4, 1, 24, 4, 10, 108, 38, 6, 4, 1, 25, 4, 2, 87, 40, 3, 5, 121, 164, 37, 3, 6, 37, 99, 52, 13, 6, 2, 80, 40, 165, 89, 3, 2, 4, 2, 87, 40, 121, 2, 0, 6, 33, 2, 2, 90, 48, 17, 6, 8, 36, 2, 3, 2, 4, 29, 4, 16, 89, 48, 17, 6, 8, 36, 2, 5, 2, 6, 28, 4, 3, 87, 40, 36, 4, 36, 2, 2, 90, 48, 17, 6, 8, 36, 2, 3, 2, 4, 35, 4, 16, 89, 48, 17, 6, 8, 36, 2, 5, 2, 6, 34, 4, 3, 87, 40, 36, 37, 6, 1, 40, 36, 1, 0, 3, 7, 180, 1, 33, 143, 1, 34, 143, 37, 1, 35, 17, 6, 129, 38, 36, 116, 173, 175, 37, 6, 129, 26, 1, 0, 3, 8, 175, 158, 36, 179, 37, 1, 1, 17, 6, 4, 166, 3, 8, 179, 1, 4, 120, 173, 112, 38, 6, 15, 2, 0, 6, 3, 195, 4, 5, 153, 1, 127, 3, 7, 4, 128, 108, 145, 38, 6, 6, 2, 0, 155, 4, 128, 98, 197, 38, 6, 17, 2, 0, 6, 9, 1, 0, 3, 1, 152, 3, 1, 4, 1, 195, 4, 128, 77, 115, 38, 6, 10, 2, 8, 6, 3, 154, 4, 1, 195, 4, 63, 111, 38, 6, 3, 195, 4, 56, 200, 38, 6, 3, 195, 4, 49, 144, 38, 6, 3, 195, 4, 42, 198, 38, 6, 3, 195, 4, 35, 122, 38, 6, 3, 195, 4, 28, 133, 38, 6, 3, 195, 4, 21, 110, 38, 6, 3, 195, 4, 14, 199, 38, 6, 3, 195, 4, 7, 2, 8, 6, 2, 73, 40, 195, 121, 121, 4, 254, 98, 121, 121, 4, 8, 1, 127, 17, 5, 2, 86, 40, 36, 121, 58, 2, 0, 6, 8, 2, 1, 60, 47, 5, 2, 69, 40, 2, 0, 6, 1, 23, 2, 0, 2, 7, 47, 5, 2, 81, 40, 179, 118, 173, 158, 6, 128, 119, 189, 38, 6, 7, 1, 2, 90, 138, 4, 128, 94, 190, 38, 6, 7, 1, 3, 90, 139, 4, 128, 83, 191, 38, 6, 7, 1, 4, 90, 140, 4, 128, 72, 192, 38, 6, 6, 1, 5, 90, 141, 4, 62, 193, 38, 6, 6, 1, 6, 90, 142, 4, 52, 127, 38, 6, 6, 1, 2, 89, 138, 4, 42, 128, 38, 6, 6, 1, 3, 89, 139, 4, 32, 129, 38, 6, 6, 1, 4, 89, 140, 4, 22, 130, 38, 6, 6, 1, 5, 89, 141, 4, 12, 131, 38, 6, 6, 1, 6, 89, 142, 4, 2, 87, 40, 94, 53, 96, 55, 27, 37, 5, 2, 87, 40, 93, 55, 4, 2, 87, 40, 194, 164, 37, 1, ((((((((((512 as u32) >> (7 as u32))) as u32) & (127 as u32))) as u32) | (128 as u32))) as u8), (((((((512 as u32) >> (0 as u32))) as u32) & (127 as u32))) as u8), 18, 6, 2, 80, 40, 37, 95, 53, 92, 165, 121, 121, 1, 0, 91, 54, 24, 0, 0, 1, 48, 10, 37, 1, 0, 1, 9, 114, 5, 2, 72, 40, 0, 0, 48, 48, 0, 0, 1, 129, 8, 0, 0, 1, 129, 16, 0, 0, 1, 129, 25, 0, 0, 1, 129, 34, 0, 0, 1, 129, 43, 0, 1, 126, 1, 1, 17, 59, 1, 131, 253, 127, 17, 21, 6, 3, 59, 36, 0, 59, 37, 3, 0, 37, 202, 5, 4, 66, 1, 0, 0, 37, 1, 129, 0, 13, 6, 4, 150, 4, 128, 73, 37, 1, 144, 0, 13, 6, 15, 1, 6, 20, 1, 129, 64, 47, 150, 2, 0, 1, 0, 151, 4, 51, 37, 1, 131, 255, 127, 13, 6, 20, 1, 12, 20, 1, 129, 96, 47, 150, 2, 0, 1, 6, 151, 2, 0, 1, 0, 151, 4, 23, 1, 18, 20, 1, 129, 112, 47, 150, 2, 0, 1, 12, 151, 2, 0, 1, 6, 151, 2, 0, 1, 0, 151, 0, 0, 1, 130, 21, 0, 0, 37, 1, 131, 176, 0, 1, 131, 183, 127, 114, 0, 0, 1, 129, 52, 0, 0, 1, 128, 107, 0, 0, 1, 129, 120, 0, 0, 1, 61, 0, 0, 1, 128, 67, 0, 0, 1, 128, 77, 0, 0, 1, 128, 87, 0, 0, 1, 128, 97, 0, 0, 48, 17, 6, 4, 66, 173, 194, 180, 0, 0, 1, 130, 9, 0, 0, 1, 129, 108, 0, 0, 37, 1, 131, 184, 0, 1, 131, 191, 127, 114, 0, 0, 1, 48, 98, 55, 1, 127, 124, 25, 1, 0, 124, 25, 4, 122, 0, 1, 129, 56, 0, 1, 126, 13, 6, 2, 79, 40, 37, 3, 0, 10, 2, 0, 0, 0, 48, 37, 63, 59, 1, 130, 0, 19, 47, 6, 4, 66, 1, 0, 0, 48, 103, 9, 55, 64, 0, 0, 20, 1, 63, 21, 1, 129, 0, 47, 150, 0, 2, 1, 0, 3, 0, 175, 37, 6, 128, 89, 179, 1, 32, 48, 17, 6, 23, 36, 116, 173, 158, 36, 1, 127, 46, 3, 1, 179, 1, 32, 119, 173, 178, 2, 1, 31, 121, 121, 4, 56, 1, 33, 48, 17, 6, 8, 36, 117, 182, 1, 1, 30, 4, 42, 1, 34, 48, 17, 6, 17, 36, 117, 182, 37, 6, 6, 44, 2, 0, 47, 3, 0, 1, 2, 30, 4, 19, 1, 38, 48, 17, 6, 8, 36, 117, 182, 1, 6, 30, 4, 5, 66, 174, 1, 0, 36, 4, 255, 35, 121, 2, 0, 0, 0, 175, 180, 37, 1, 1, 17, 6, 8, 166, 5, 2, 81, 40, 180, 4, 2, 81, 40, 37, 1, 2, 17, 6, 12, 36, 117, 176, 102, 43, 65, 13, 6, 2, 81, 40, 180, 1, 127, 16, 6, 2, 86, 40, 36, 121, 0, 0, 175, 37, 6, 26, 175, 158, 36, 37, 6, 17, 175, 37, 6, 12, 175, 158, 36, 137, 38, 5, 2, 73, 40, 194, 4, 113, 121, 121, 4, 99, 121, 0, 2, 3, 0, 179, 1, 3, 120, 173, 186, 3, 1, 2, 1, 1, 7, 18, 6, 2, 86, 40, 37, 1, 0, 48, 17, 6, 5, 36, 77, 40, 4, 21, 1, 1, 48, 17, 6, 10, 36, 186, 2, 1, 20, 2, 1, 14, 4, 5, 36, 186, 1, 0, 36, 2, 0, 6, 25, 1, 0, 48, 1, 56, 21, 6, 3, 1, 16, 47, 59, 1, 129, 64, 21, 6, 3, 1, 32, 47, 98, 55, 4, 7, 1, 4, 21, 5, 2, 77, 40, 194, 0, 0, 56, 175, 194, 26, 0, 3, 1, 0, 3, 0, 56, 175, 37, 6, 48, 179, 1, 17, 119, 173, 37, 5, 2, 68, 40, 37, 6, 32, 175, 158, 36, 135, 38, 3, 1, 1, 0, 46, 3, 2, 178, 37, 2, 1, 21, 6, 7, 44, 6, 4, 1, 127, 3, 0, 2, 2, 31, 121, 4, 93, 121, 4, 77, 121, 26, 2, 0, 0, 0, 179, 1, 6, 120, 177, 0, 0, 184, 134, 6, 14, 59, 37, 5, 6, 66, 1, 0, 1, 0, 0, 184, 109, 4, 8, 146, 6, 5, 36, 1, 0, 4, 0, 0, 0, 185, 134, 6, 14, 59, 37, 5, 6, 66, 1, 0, 1, 0, 0, 185, 109, 4, 8, 146, 6, 5, 36, 1, 0, 4, 0, 0, 0, 186, 37, 1, 129, 0, 13, 6, 4, 0, 4, 128, 85, 37, 1, 129, 64, 13, 6, 7, 36, 1, 0, 0, 4, 128, 71, 37, 1, 129, 96, 13, 6, 14, 1, 31, 21, 1, 1, 163, 1, 129, 0, 1, 143, 127, 4, 50, 37, 1, 129, 112, 13, 6, 15, 1, 15, 21, 1, 2, 163, 1, 144, 0, 1, 131, 255, 127, 4, 28, 37, 1, 129, 120, 13, 6, 17, 1, 7, 21, 1, 3, 163, 1, 132, 128, 0, 1, 128, 195, 255, 127, 4, 4, 36, 1, 0, 0, 114, 5, 3, 36, 1, 0, 0, 0, 59, 37, 5, 6, 66, 1, 0, 1, 127, 0, 186, 52, 37, 61, 6, 3, 59, 36, 0, 1, 6, 14, 59, 37, 1, 6, 20, 1, 2, 16, 6, 4, 66, 1, 127, 0, 1, 63, 21, 9, 0, 0, 37, 6, 6, 11, 162, 52, 65, 4, 119, 36, 37, 0, 0, 179, 1, 3, 120, 173, 186, 6, 2, 85, 40, 0, 0, 59, 37, 6, 7, 49, 37, 6, 1, 25, 4, 118, 66, 0, 0, 1, 1, 120, 172, 1, 1, 16, 6, 2, 67, 40, 186, 62, 0, 4, 179, 37, 1, 23, 1, 24, 114, 5, 2, 72, 40, 1, 24, 17, 3, 0, 117, 173, 168, 2, 0, 6, 12, 1, 128, 100, 8, 3, 1, 168, 2, 1, 9, 4, 14, 37, 1, 50, 13, 6, 4, 1, 128, 100, 9, 1, 142, 108, 9, 3, 1, 2, 1, 1, 130, 109, 8, 2, 1, 1, 3, 9, 1, 4, 12, 9, 2, 1, 1, 128, 99, 9, 1, 128, 100, 12, 10, 2, 1, 1, 131, 15, 9, 1, 131, 16, 12, 9, 3, 3, 1, 1, 1, 12, 169, 65, 1, 1, 14, 2, 1, 1, 4, 7, 63, 2, 1, 1, 128, 100, 7, 62, 2, 1, 1, 131, 16, 7, 63, 47, 21, 6, 3, 1, 24, 9, 148, 9, 123, 37, 1, 5, 20, 2, 3, 9, 3, 3, 1, 31, 21, 1, 1, 59, 169, 2, 3, 9, 65, 3, 3, 1, 0, 1, 23, 169, 1, 156, 16, 8, 3, 2, 1, 0, 1, 59, 169, 1, 60, 8, 2, 2, 9, 3, 2, 1, 0, 1, 60, 169, 2, 2, 9, 3, 2, 186, 37, 1, 46, 17, 6, 13, 36, 186, 37, 1, 48, 1, 57, 114, 6, 3, 36, 4, 116, 1, 128, 90, 16, 6, 2, 72, 40, 121, 2, 3, 2, 2, 0, 1, 186, 125, 1, 10, 8, 3, 0, 186, 125, 2, 0, 9, 0, 2, 3, 0, 3, 1, 168, 37, 2, 1, 2, 0, 114, 5, 2, 72, 40, 0, 0, 52, 179, 1, 2, 120, 11, 171, 0, 3, 37, 3, 0, 3, 1, 3, 2, 173, 186, 37, 1, 129, 0, 19, 6, 2, 84, 40, 37, 1, 0, 17, 6, 11, 36, 37, 5, 4, 36, 1, 0, 0, 186, 4, 111, 2, 1, 37, 5, 2, 80, 40, 65, 3, 1, 2, 2, 55, 2, 2, 64, 3, 2, 37, 6, 3, 186, 4, 104, 36, 2, 0, 2, 1, 10, 0, 1, 186, 37, 1, 129, 0, 13, 6, 1, 0, 1, 129, 0, 10, 37, 5, 2, 78, 40, 3, 0, 1, 0, 2, 0, 1, 0, 18, 6, 25, 2, 0, 65, 3, 0, 37, 1, 131, 255, 255, 127, 18, 6, 2, 79, 40, 1, 8, 14, 59, 186, 52, 9, 4, 96, 0, 0, 172, 149, 0, 0, 173, 194, 0, 0, 179, 118, 173, 0, 1, 173, 37, 5, 2, 84, 40, 186, 37, 1, 129, 0, 19, 6, 2, 84, 40, 3, 0, 37, 6, 22, 186, 2, 0, 37, 1, 135, 255, 255, 127, 19, 6, 2, 84, 40, 1, 8, 14, 9, 3, 0, 4, 103, 36, 2, 0, 0, 0, 173, 37, 1, 129, 127, 18, 6, 8, 194, 1, 0, 103, 55, 1, 0, 0, 37, 103, 55, 103, 64, 165, 1, 127, 0, 0, 179, 1, 12, 48, 17, 6, 5, 36, 117, 182, 4, 62, 1, 18, 48, 17, 6, 5, 36, 117, 183, 4, 51, 1, 19, 48, 17, 6, 5, 36, 117, 183, 4, 40, 1, 20, 48, 17, 6, 5, 36, 117, 183, 4, 29, 1, 22, 48, 17, 6, 5, 36, 117, 183, 4, 18, 1, 30, 48, 17, 6, 5, 36, 117, 181, 4, 7, 66, 174, 1, 0, 1, 0, 36, 0, 1, 186, 3, 0, 2, 0, 1, 5, 20, 1, 1, 21, 45, 2, 0, 1, 6, 20, 37, 1, 1, 21, 6, 2, 70, 40, 1, 4, 14, 2, 0, 1, 31, 21, 37, 1, 31, 17, 6, 2, 71, 40, 9, 0, 0, 37, 5, 5, 1, 0, 1, 127, 0, 179, 0, 1, 173, 37, 5, 5, 103, 55, 1, 127, 0, 1, 1, 3, 0, 159, 37, 1, 131, 255, 126, 17, 6, 22, 36, 37, 6, 16, 160, 37, 5, 5, 36, 194, 1, 0, 0, 2, 0, 132, 3, 0, 4, 109, 4, 27, 37, 5, 5, 36, 194, 1, 0, 0, 2, 0, 132, 3, 0, 37, 6, 11, 159, 37, 5, 5, 36, 194, 1, 0, 0, 4, 109, 36, 2, 0, 37, 5, 1, 0, 65, 103, 55, 1, 127, 0, 1, 173, 1, 1, 3, 0, 37, 6, 16, 161, 37, 5, 5, 36, 194, 1, 0, 0, 2, 0, 132, 3, 0, 4, 109, 36, 2, 0, 37, 5, 1, 0, 65, 103, 55, 1, 127, 0, 1, 173, 1, 1, 3, 0, 37, 6, 16, 186, 37, 5, 5, 36, 194, 1, 0, 0, 2, 0, 132, 3, 0, 4, 109, 36, 2, 0, 37, 5, 1, 0, 65, 103, 55, 1, 127, 0, 0, 186, 1, 8, 14, 59, 186, 52, 9, 0, 0, 186, 59, 186, 1, 8, 14, 52, 9, 0, 0, 37, 5, 2, 79, 40, 65, 187, 0, 0, 50, 37, 1, 0, 19, 6, 1, 0, 36, 25, 4, 116, 0, 1, 1, 0, 0, 1, 11, 0, 0, 1, 21, 0, 0, 1, 31, 0, 0, 1, 41, 0, 0, 1, 51, 0, 0, 195, 36, 0, 0, 37, 6, 7, 196, 37, 6, 1, 25, 4, 118, 0, 0, 1, 0, 48, 49, 11, 66, 0, 0, 1, 129, 112, 0, 0, 1, 130, 13, 0, 0, 1, 130, 34, 0, 0, 1, 130, 5, 0, 0, 1, 3, 51, 1, 3, 51, 0, 0, 37, 1, 131, 251, 80, 1, 131, 253, 95, 114, 6, 4, 36, 1, 0, 0, 37, 1, 131, 176, 0, 1, 131, 191, 127, 114, 6, 4, 36, 1, 0, 0, 1, 131, 255, 127, 21, 1, 131, 255, 126, 13, 0]
+let t0_caddr: List[u16] = [0, 5, 10, 15, 20, 25, 29, 33, 37, 41, 45, 49, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93, 97, 101, 105, 109, 113, 117, 121, 125, 130, 135, 140, 145, 150, 155, 160, 165, 173, 178, 183, 188, 193, 198, 202, 207, 212, 217, 238, 243, 248, 253, 282, 297, 302, 308, 314, 319, 327, 335, 341, 346, 357, 992, 1007, 1011, 1016, 1021, 1026, 1031, 1036, 1150, 1155, 1167, 1172, 1177, 1182, 1186, 1191, 1196, 1201, 1206, 1216, 1221, 1226, 1238, 1253, 1258, 1272, 1294, 1305, 1408, 1455, 1488, 1579, 1585, 1648, 1655, 1683, 1711, 1816, 1858, 1871, 1883, 1897, 1912, 2132, 2146, 2163, 2172, 2239, 2295, 2299, 2303, 2308, 2356, 2382, 2458, 2502, 2513, 2598, 2636, 2674, 2684, 2694, 2703, 2716, 2720, 2724, 2728, 2732, 2736, 2740, 2744, 2756, 2764, 2769, 2774, 2779, 2784, 2792]
