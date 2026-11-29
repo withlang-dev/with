@@ -2937,7 +2937,16 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
 
     let dep_dir = conan_absolute(project_root ++ "/.with/deps/c/" ++ name ++ "/" ++ version)
     let _clean = runtime_remove_tree(dep_dir)
-    let cached = conan_source_cache_dir(name, version, fetched, runtime_getenv(cmake_env_name), recorded_options)
+    // A package installed because another requires it is built and linked
+    // from source like any other, and its contract is the one a requirement
+    // had before source builds reached it: from its headers and the
+    // registry. Reading its units for proofs is what the user asks for with
+    // `with get c.<name>`; OpenSSL's two thousand took eleven minutes of a
+    // `with get c.libevent`. The two builds are cached apart, so asking for
+    // the package itself draws its contract from a build.
+    let as_requirement = depth > 0
+    let cache_key = conan_source_cache_dir(name, version, fetched, runtime_getenv(cmake_env_name), recorded_options)
+    let cached = if as_requirement and cache_key.len() > 0: cache_key ++ "-requirement" else: cache_key
     if cached.len() > 0 and runtime_file_exists(cached ++ "/.complete") != 0:
         let marker = runtime_read_file(cached ++ "/.complete").trim()
         let expected = "v1:" ++ conan_cache_tree_digest(cached)
@@ -2949,7 +2958,8 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
                 if summary.starts_with("facade "):
                     let explain = if summary.contains(", 0 raw"): "" else: "; `with contract report c." ++ name ++ "` says why each raw one is raw"
                     runtime_eprint("  " ++ summary ++ explain ++ " (.with/deps/c/" ++ name ++ "/" ++ version ++ "/contract-report.txt)")
-                runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source (this machine's build cache); its contract is drawn from that build (`with contract report c." ++ name ++ "`)")
+                if as_requirement: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source as a requirement (this machine's build cache); its contract is from its headers and the registry")
+                else: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source (this machine's build cache); its contract is drawn from that build (`with contract report c." ++ name ++ "`)")
                 return version.to_owned()
             let _partial = runtime_remove_tree(dep_dir)
         else:
@@ -3010,11 +3020,18 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
         let _w = runtime_write_file(dep_dir ++ "/metadata.json", meta.slice(0, at + key.len()) ++ q ++ conan_json_escape(parts[1]) ++ q ++ (if after.starts_with("]"): "" else: ", ") ++ after)
     runtime_eprint("  built " ++ name ++ "/" ++ version ++ " into .with/deps/c/" ++ name ++ "/" ++ version ++ "/")
     // D121 step 5: the facade, from the build that just ran.
-    conan_write_facade(name, version, dep_dir, source_dir, work ++ "/b")
-    conan_refuse_contradicted_registry(name, dep_dir)
+    if as_requirement:
+        conan_write_header_only_binary_contract(name, version, dep_dir)
+        let drafted = runtime_read_file(dep_dir ++ "/contract.with")
+        if drafted.len() > 0:
+            let _said = runtime_write_file(dep_dir ++ "/contract.with", drafted.replace("the library is linked as a prebuilt binary, so nothing here is proven from its source (§31.6.3).", "the library was built from source as another package's requirement and its units were not read; `with get c." ++ name ++ "` draws the contract from a build (§31.6.3)."))
+    else:
+        conan_write_facade(name, version, dep_dir, source_dir, work ++ "/b")
+        conan_refuse_contradicted_registry(name, dep_dir)
     conan_remove_build_tree(work)
     // D212: one line per package, and the build kept for the next project.
-    runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source; its contract is drawn from this build (`with contract report c." ++ name ++ "`)")
+    if as_requirement: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source as a requirement; its contract is from its headers and the registry (`with get c." ++ name ++ "` draws it from a build)")
+    else: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source; its contract is drawn from this build (`with contract report c." ++ name ++ "`)")
     if cached.len() > 0 and runtime_getenv("WITH_KEEP_BUILD").len() == 0:
         let staging = cached ++ ".tmp-" ++ f"{runtime_getpid()}"
         let _old = runtime_remove_tree(staging)
