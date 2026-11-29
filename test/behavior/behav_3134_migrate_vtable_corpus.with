@@ -1,0 +1,115 @@
+//! expect-stdout: ok
+
+// #3134: the C vtable idiom BearSSL is written in, as a five-unit corpus
+// migrated with shared definitions:
+//  - a function a vtable or a setter takes the address of stays a function
+//    with a stated return type (it was made a method, which no C code can
+//    point at, and its vtable could not be typed);
+//  - a global whose initializer names its unit's statics stays in that unit
+//    (two units each have a static `ORDER`; the shared definitions held both
+//    curve tables and could name neither);
+//  - a function-pointer type nested in another's parameters is `unsafe` when
+//    the typedef of the same type is, so a field's value passes.
+// The migrated corpus computes what the C does.
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let case_dir = p7_prepare_case("migrate_3134_vtable_corpus", "migrate_3134_vtable_test")
+    assert(mkdir_p(p7_join(case_dir, "csrc")) == 0)
+    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
+    p7_write(case_dir, "csrc/h.h", """#include <stddef.h>
+#include <stdint.h>
+typedef struct hash_class_ hash_class;
+struct hash_class_ {
+    size_t context_size;
+    void (*init)(const hash_class **ctx);
+    uint32_t (*out)(const hash_class *const *ctx);
+};
+typedef struct { const hash_class *vtable; uint32_t val; } md_context;
+extern const hash_class md_vtable;
+void md_init(md_context *ctx);
+uint32_t md_out(const md_context *ctx);
+
+typedef uint32_t (*run_fn)(const void *key, uint32_t cc);
+typedef void (*mac_fn)(const void *key, void *data, run_fn ichacha, int encrypt);
+typedef void (*prf_fn)(void *dst, size_t len);
+typedef struct { run_fn ichacha; mac_fn ipoly; prf_fn iprf; } engine;
+uint32_t chacha_run(const void *key, uint32_t cc);
+void poly_run(const void *key, void *data, run_fn ichacha, int encrypt);
+void prf_a(void *dst, size_t len);
+static inline void engine_set_poly(engine *e, mac_fn f) { e->ipoly = f; }
+static inline prf_fn engine_get_prf(engine *e, int id) { if (id == 1) return e->iprf; return 0; }
+void engine_default(engine *e);
+int engine_use(engine *e, int id);
+
+typedef struct { int curve; const unsigned char *order; size_t order_len; } curve_def;
+extern const curve_def curve_a;
+extern const curve_def curve_b;
+int curve_a_first(void);
+int curve_b_first(void);
+extern const hash_class md_vtable2;
+int curve_sum(void);
+int vt_check(void);
+""")
+    p7_write(case_dir, "csrc/md.c", """#include "h.h"
+void md_init(md_context *ctx) { ctx->vtable = &md_vtable; ctx->val = 7; }
+uint32_t md_out(const md_context *ctx) { return ctx->val; }
+static void md_init_v(const hash_class **ctx) { md_init((md_context *)ctx); }
+static uint32_t md_out_v(const hash_class *const *ctx) { return md_out((const md_context *)ctx); }
+const hash_class md_vtable = { sizeof(md_context), &md_init_v, &md_out_v };
+const hash_class md_vtable2 = { sizeof(md_context), (void (*)(const hash_class **))&md_init, (uint32_t (*)(const hash_class *const *))&md_out };
+""")
+    p7_write(case_dir, "csrc/eng.c", """#include "h.h"
+uint32_t chacha_run(const void *key, uint32_t cc) { (void)key; return cc + 1; }
+void poly_run(const void *key, void *data, run_fn ichacha, int encrypt) { *(uint32_t *)data = ichacha(key, (uint32_t)encrypt); }
+void prf_a(void *dst, size_t len) { *(unsigned char *)dst = (unsigned char)len; }
+void engine_default(engine *e) { e->ichacha = &chacha_run; engine_set_poly(e, &poly_run); e->iprf = &prf_a; }
+int engine_use(engine *e, int id) {
+    prf_fn iprf;
+    unsigned char b = 0;
+    uint32_t out = 0;
+    iprf = engine_get_prf(e, id);
+    if (iprf == 0) return -1;
+    iprf(&b, 9);
+    e->ipoly(0, &out, e->ichacha, 4);
+    return (int)b + (int)out;
+}
+int curve_sum(void) { return curve_a.curve + curve_b.curve + (int)md_vtable.context_size; }
+""")
+    p7_write(case_dir, "csrc/ca.c", """#include "h.h"
+static const unsigned char ORDER[] = { 1, 2, 3 };
+const curve_def curve_a = { 23, ORDER, sizeof ORDER };
+int curve_a_first(void) { return curve_a.order[0]; }
+""")
+    p7_write(case_dir, "csrc/cb.c", """#include "h.h"
+static const unsigned char ORDER[] = { 9, 8 };
+const curve_def curve_b = { 29, ORDER, sizeof ORDER };
+int curve_b_first(void) { return curve_b.order[0]; }
+""")
+    p7_write(case_dir, "csrc/probe.c", """#include "h.h"
+int vt_check(void) {
+    md_context c;
+    engine e;
+    md_context d;
+    md_init(&c);
+    engine_default(&e);
+    d.val = 0;
+    md_vtable2.init((const hash_class **)&d);
+    return (int)c.vtable->out((const hash_class *const *)&c) * 100000 + engine_use(&e, 1) * 1000 + curve_a_first() * 100 + curve_b_first() * 10 + (int)d.val + curve_sum() * 1000000;
+}
+""")
+    let migrated = p7_run(case_dir, "migrate_3134_vtable", "migrate\0csrc\0--no-c-export\0--shared-defs\0vt.defs\0-o\0lib/vt\0")
+    p7_assert_success(migrated, "migrate the vtable corpus")
+    p7_write(case_dir, "src/main.with", """use vt.probe
+
+fn main:
+    // The value the C units compute (cc -O1).
+    assert(vt_check() == 68714197)
+    print("m3134 vtable ok")
+""")
+    let ran = p7_run(case_dir, "run_3134_vtable", "run\0--debug-alloc\0src/main.with\0")
+    p7_assert_success(ran, "run the migrated vtable corpus with --debug-alloc")
+    assert(ran.stdout.contains("m3134 vtable ok"))
+    assert(ran.stderr.contains("leak count=0"))
+    print("ok")

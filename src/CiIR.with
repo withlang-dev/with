@@ -1213,6 +1213,11 @@ type CiProject {
     // D213: `function\tfv|vc|vk\t…` for stores of the next variadic
     // argument and the calls that hand an argument list on.
     va_evidence: List[str],
+    // Every name a unit reads as a value outside a call's callee position
+    // (CImport.with ci_value_reads): a function among them has its address
+    // taken (a vtable's initializer, a setter's argument) and so stays a
+    // function, never a method (resolve_method_shapes).
+    value_reads: HashMap[str, bool],
     // §31.8.6: what the static definitions assign and call, by the
     // static's name. A static is not a project symbol, and a function
     // that reaches one that assigns a destroyer global assigns it.
@@ -1290,6 +1295,7 @@ fn CiProject.new -> CiProject:
         platform_reads: [],
         platform_facts_path: "",
         va_evidence: [],
+        value_reads: [:],
         static_index: [:],
         static_names: [],
         static_assigns: [],

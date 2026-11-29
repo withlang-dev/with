@@ -1,0 +1,335 @@
+module build.bearssl
+
+use std.build
+use build.corpus
+use build.wo
+
+// BearSSL 0.6 (bearssl.org release tarball, MIT license, LICENSE.txt ships
+// beside the migration). Backing TLS 1.2 engine for `std.tls` and `std.http`
+// (#3134): the portable constant-time implementations only, so one set of
+// modules serves every target and no secret-dependent table lookup or branch
+// is in the corpus.
+
+const BEARSSL_RELEASE: str = "bearssl-0.6"
+const BEARSSL_URL: str = "https://bearssl.org/bearssl-0.6.tar.gz"
+const BEARSSL_SHA256: str = "6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14"
+
+pub fn bearssl_corpus() -> Corpus:
+    Corpus {
+        name: "bearssl", stem: "bearssl", package: "std.engines.bearssl",
+        corpus_rel: "std/engines/bearssl", corpus_dir: "lib/std/engines/bearssl",
+        upstream: upstream_release("bearssl", BEARSSL_RELEASE, BEARSSL_URL, BEARSSL_SHA256),
+        license: "LICENSE.txt",
+        harness: ["harness"], drift_harness: "harness.with", drift_harness_arg: "",
+        module_floor: 150,
+        // inner.h picks an implementation per host from these; each is pinned
+        // so the migration is the same on every C model: 64-bit words, no
+        // 128-bit multiply, no SIMD or CPU-specific unit, and no clock or
+        // random source of the host's (std.tls supplies the time and the
+        // seed through the runtime).
+        defines: [
+            "BR_64=1", "BR_LOMUL=0", "BR_INT128=0", "BR_UMUL128=0",
+            "BR_RDRAND=0", "BR_AES_X86NI=0", "BR_POWER8=0", "BR_SSE2=0",
+            "BR_ARMEL_CORTEXM_GCC=0",
+            "BR_USE_UNIX_TIME=0", "BR_USE_WIN32_TIME=0",
+            "BR_USE_URANDOM=0", "BR_USE_GETENTROPY=0", "BR_USE_WIN32_RAND=0",
+        ],
+        excludes: [],
+        include_dirs: [],
+        declared_externs: bearssl_unstaged_functions(),
+        forced_includes: [],
+        promote_after: [],
+        test_lane: "bearssl-test",
+        extra_generated_dirs: [],
+        bundle_deps: [],
+        prepare_reference: corpus_no_prepare,
+        stage: bearssl_stage,
+        migrate: corpus_migrate_directory,
+        finish_generated: corpus_no_finish,
+        verify_generated: corpus_no_verify,
+        lanes: bearssl_lanes,
+    }
+
+// An in-memory TLS 1.2 handshake between BearSSL's own client and server
+// (upstream's sample ECDSA chain and key, samples/chain-ec.h and key-ec.h),
+// an encrypted exchange each way, and the two refusals a client must make:
+// a certificate for another name, and a chain with no trusted root.
+fn bearssl_harness_source() -> str:
+    "#include <stdio.h>\n" ++
+    "#include <string.h>\n" ++
+    "#include \"bearssl.h\"\n" ++
+    "#include \"chain-ec.h\"\n" ++
+    "#include \"key-ec.h\"\n" ++
+    "\n" ++
+    "static const unsigned char TA1_DN[] = {\n" ++
+    "    0x30, 0x1C, 0x31, 0x0B, 0x30, 0x09, 0x06, 0x03, 0x55, 0x04, 0x06, 0x13,\n" ++
+    "    0x02, 0x43, 0x41, 0x31, 0x0D, 0x30, 0x0B, 0x06, 0x03, 0x55, 0x04, 0x03,\n" ++
+    "    0x13, 0x04, 0x52, 0x6F, 0x6F, 0x74\n" ++
+    "};\n" ++
+    "\n" ++
+    "static const unsigned char TA1_EC_Q[] = {\n" ++
+    "    0x04, 0x71, 0x74, 0xBA, 0xAB, 0xB9, 0x30, 0x2E, 0x81, 0xD5, 0xE5, 0x57,\n" ++
+    "    0xF9, 0xF3, 0x20, 0x68, 0x0C, 0x9C, 0xF9, 0x64, 0xDB, 0xB4, 0x20, 0x0D,\n" ++
+    "    0x6D, 0xEA, 0x40, 0xD0, 0x4A, 0x6E, 0x42, 0xFD, 0xB6, 0x9A, 0x68, 0x25,\n" ++
+    "    0x44, 0xF6, 0xDF, 0x7B, 0xC4, 0xFC, 0xDE, 0xDD, 0x7B, 0xBB, 0xC5, 0xDB,\n" ++
+    "    0x7C, 0x76, 0x3F, 0x41, 0x66, 0x40, 0x6E, 0xDB, 0xA7, 0x87, 0xC2, 0xE5,\n" ++
+    "    0xD8, 0xC5, 0xF3, 0x7F, 0x8D\n" ++
+    "};\n" ++
+    "\n" ++
+    "static int pump_records(br_ssl_engine_context *src, br_ssl_engine_context *dst) {\n" ++
+    "    unsigned st_src = br_ssl_engine_current_state(src);\n" ++
+    "    unsigned st_dst = br_ssl_engine_current_state(dst);\n" ++
+    "    int moved = 0;\n" ++
+    "    if ((st_src & BR_SSL_SENDREC) && (st_dst & BR_SSL_RECVREC)) {\n" ++
+    "        size_t slen = 0, dlen = 0;\n" ++
+    "        unsigned char *sbuf = br_ssl_engine_sendrec_buf(src, &slen);\n" ++
+    "        unsigned char *dbuf = br_ssl_engine_recvrec_buf(dst, &dlen);\n" ++
+    "        size_t n = slen < dlen ? slen : dlen;\n" ++
+    "        if (n > 0) {\n" ++
+    "            memcpy(dbuf, sbuf, n);\n" ++
+    "            br_ssl_engine_sendrec_ack(src, n);\n" ++
+    "            br_ssl_engine_recvrec_ack(dst, n);\n" ++
+    "            moved = 1;\n" ++
+    "        }\n" ++
+    "    }\n" ++
+    "    return moved;\n" ++
+    "}\n" ++
+    "\n" ++
+    "static int run_handshake(\n" ++
+    "    const char *sni,\n" ++
+    "    const br_x509_trust_anchor *tas,\n" ++
+    "    size_t tas_num,\n" ++
+    "    int expect_ok,\n" ++
+    "    int expect_err\n" ++
+    ") {\n" ++
+    "    br_ssl_client_context cc;\n" ++
+    "    br_ssl_server_context sc;\n" ++
+    "    br_x509_minimal_context xc;\n" ++
+    "    unsigned char cbuf[BR_SSL_BUFSIZE_BIDI];\n" ++
+    "    unsigned char sbuf[BR_SSL_BUFSIZE_BIDI];\n" ++
+    "    unsigned char seed[32];\n" ++
+    "    size_t i;\n" ++
+    "    for (i = 0; i < sizeof seed; i++) seed[i] = (unsigned char)(0xA5u ^ (unsigned char)(i * 13u + 7u));\n" ++
+    "\n" ++
+    "    br_ssl_client_init_full(&cc, &xc, tas, tas_num);\n" ++
+    "    br_ssl_engine_set_versions(&cc.eng, BR_TLS12, BR_TLS12);\n" ++
+    "    /* 2020-07-01 in proleptic Gregorian days since 0000-01-01 (valid for 2010..2037 certs) */\n" ++
+    "    br_x509_minimal_set_time(&xc, 738000u, 43200u);\n" ++
+    "    br_ssl_engine_set_buffer(&cc.eng, cbuf, sizeof cbuf, 1);\n" ++
+    "    br_ssl_engine_inject_entropy(&cc.eng, seed, sizeof seed);\n" ++
+    "    if (!br_ssl_client_reset(&cc, sni, 0)) return 10;\n" ++
+    "\n" ++
+    "    for (i = 0; i < sizeof seed; i++) seed[i] = (unsigned char)(0x5Au ^ (unsigned char)(i * 17u + 3u));\n" ++
+    "    br_ssl_server_init_full_ec(&sc, CHAIN, CHAIN_LEN, BR_KEYTYPE_EC, &EC);\n" ++
+    "    br_ssl_engine_set_versions(&sc.eng, BR_TLS12, BR_TLS12);\n" ++
+    "    br_ssl_engine_set_buffer(&sc.eng, sbuf, sizeof sbuf, 1);\n" ++
+    "    br_ssl_engine_inject_entropy(&sc.eng, seed, sizeof seed);\n" ++
+    "    if (!br_ssl_server_reset(&sc)) return 11;\n" ++
+    "\n" ++
+    "    int steps = 0;\n" ++
+    "    for (; steps < 200; steps++) {\n" ++
+    "        unsigned cst = br_ssl_engine_current_state(&cc.eng);\n" ++
+    "        unsigned sst = br_ssl_engine_current_state(&sc.eng);\n" ++
+    "        if ((cst & BR_SSL_SENDAPP) && (sst & BR_SSL_SENDAPP)) break;\n" ++
+    "        if (cst & BR_SSL_CLOSED) break;\n" ++
+    "        int m1 = pump_records(&cc.eng, &sc.eng);\n" ++
+    "        int m2 = pump_records(&sc.eng, &cc.eng);\n" ++
+    "        if (!m1 && !m2) break;\n" ++
+    "    }\n" ++
+    "\n" ++
+    "    int cerr = br_ssl_engine_last_error(&cc.eng);\n" ++
+    "    unsigned cst = br_ssl_engine_current_state(&cc.eng);\n" ++
+    "    if (!expect_ok) {\n" ++
+    "        if (cst & BR_SSL_SENDAPP) return 20;\n" ++
+    "        if (cerr != expect_err) {\n" ++
+    "            printf(\"expected err %d got %d\\n\", expect_err, cerr);\n" ++
+    "            return 21;\n" ++
+    "        }\n" ++
+    "        return 0;\n" ++
+    "    }\n" ++
+    "    if (!(cst & BR_SSL_SENDAPP) || cerr != 0) {\n" ++
+    "        printf(\"handshake failed state=%u err=%d\\n\", cst, cerr);\n" ++
+    "        return 12;\n" ++
+    "    }\n" ++
+    "\n" ++
+    "    /* Send client -> server application data */\n" ++
+    "    const char *msg = \"hello bearssl tls 1.2\";\n" ++
+    "    size_t mlen = strlen(msg);\n" ++
+    "    size_t clen = 0;\n" ++
+    "    unsigned char *app = br_ssl_engine_sendapp_buf(&cc.eng, &clen);\n" ++
+    "    if (!app || clen < mlen) return 13;\n" ++
+    "    memcpy(app, msg, mlen);\n" ++
+    "    br_ssl_engine_sendapp_ack(&cc.eng, mlen);\n" ++
+    "    br_ssl_engine_flush(&cc.eng, 0);\n" ++
+    "    for (steps = 0; steps < 50; steps++) {\n" ++
+    "        if (br_ssl_engine_current_state(&sc.eng) & BR_SSL_RECVAPP) break;\n" ++
+    "        if (!pump_records(&cc.eng, &sc.eng) && !pump_records(&sc.eng, &cc.eng)) break;\n" ++
+    "    }\n" ++
+    "    if (!(br_ssl_engine_current_state(&sc.eng) & BR_SSL_RECVAPP)) return 14;\n" ++
+    "    size_t rlen = 0;\n" ++
+    "    unsigned char *rbuf = br_ssl_engine_recvapp_buf(&sc.eng, &rlen);\n" ++
+    "    if (!rbuf || rlen != mlen || memcmp(rbuf, msg, mlen) != 0) return 15;\n" ++
+    "    br_ssl_engine_recvapp_ack(&sc.eng, rlen);\n" ++
+    "\n" ++
+    "    /* Send server -> client reply */\n" ++
+    "    const char *reply = \"verified constant-time reply\";\n" ++
+    "    size_t reply_len = strlen(reply);\n" ++
+    "    size_t slen = 0;\n" ++
+    "    unsigned char *sapp = br_ssl_engine_sendapp_buf(&sc.eng, &slen);\n" ++
+    "    if (!sapp || slen < reply_len) return 16;\n" ++
+    "    memcpy(sapp, reply, reply_len);\n" ++
+    "    br_ssl_engine_sendapp_ack(&sc.eng, reply_len);\n" ++
+    "    br_ssl_engine_flush(&sc.eng, 0);\n" ++
+    "    for (steps = 0; steps < 50; steps++) {\n" ++
+    "        if (br_ssl_engine_current_state(&cc.eng) & BR_SSL_RECVAPP) break;\n" ++
+    "        if (!pump_records(&sc.eng, &cc.eng) && !pump_records(&cc.eng, &sc.eng)) break;\n" ++
+    "    }\n" ++
+    "    if (!(br_ssl_engine_current_state(&cc.eng) & BR_SSL_RECVAPP)) return 17;\n" ++
+    "    size_t crlen = 0;\n" ++
+    "    unsigned char *crbuf = br_ssl_engine_recvapp_buf(&cc.eng, &crlen);\n" ++
+    "    if (!crbuf || crlen != reply_len || memcmp(crbuf, reply, reply_len) != 0) return 18;\n" ++
+    "    br_ssl_engine_recvapp_ack(&cc.eng, crlen);\n" ++
+    "    return 0;\n" ++
+    "}\n" ++
+    "\n" ++
+    "int main(void) {\n" ++
+    "    br_x509_trust_anchor ta;\n" ++
+    "    memset(&ta, 0, sizeof ta);\n" ++
+    "    ta.dn.data = (unsigned char *)TA1_DN;\n" ++
+    "    ta.dn.len = sizeof TA1_DN;\n" ++
+    "    ta.flags = BR_X509_TA_CA;\n" ++
+    "    ta.pkey.key_type = BR_KEYTYPE_EC;\n" ++
+    "    ta.pkey.key.ec.curve = BR_EC_secp256r1;\n" ++
+    "    ta.pkey.key.ec.q = (unsigned char *)TA1_EC_Q;\n" ++
+    "    ta.pkey.key.ec.qlen = sizeof TA1_EC_Q;\n" ++
+    "\n" ++
+    "    int rc = run_handshake(\"localhost\", &ta, 1, 1, 0);\n" ++
+    "    if (rc != 0) return rc;\n" ++
+    "    rc = run_handshake(\"evil.example\", &ta, 1, 0, BR_ERR_X509_BAD_SERVER_NAME);\n" ++
+    "    if (rc != 0) return rc + 100;\n" ++
+    "    rc = run_handshake(\"localhost\", NULL, 0, 0, BR_ERR_X509_NOT_TRUSTED);\n" ++
+    "    if (rc != 0) return rc + 200;\n" ++
+    "\n" ++
+    "    printf(\"bearssl ok\\n\");\n" ++
+    "    return 0;\n" ++
+    "}\n"
+
+// Declared in BearSSL's headers and defined only in the units this corpus
+// leaves out (bearssl_units): nothing staged calls one.
+fn bearssl_unstaged_functions() -> List[str]:
+    let names =
+        "br_aes_big_cbcdec_init br_aes_big_cbcdec_run br_aes_big_cbcenc_init br_aes_big_cbcenc_run " ++
+        "br_aes_big_ctr_init br_aes_big_ctr_run br_aes_big_ctrcbc_ctr br_aes_big_ctrcbc_decrypt " ++
+        "br_aes_big_ctrcbc_encrypt br_aes_big_ctrcbc_init br_aes_big_ctrcbc_mac br_aes_big_decrypt " ++
+        "br_aes_big_encrypt br_aes_big_keysched_inv br_aes_ct_bitslice_Sbox br_aes_ct_bitslice_decrypt " ++
+        "br_aes_ct_bitslice_encrypt br_aes_ct_bitslice_invSbox br_aes_ct_cbcdec_init br_aes_ct_cbcdec_run " ++
+        "br_aes_ct_cbcenc_init br_aes_ct_cbcenc_run br_aes_ct_ctr_init br_aes_ct_ctr_run " ++
+        "br_aes_ct_ctrcbc_ctr br_aes_ct_ctrcbc_decrypt br_aes_ct_ctrcbc_encrypt br_aes_ct_ctrcbc_init " ++
+        "br_aes_ct_ctrcbc_mac br_aes_ct_keysched br_aes_ct_ortho br_aes_ct_skey_expand " ++
+        "br_aes_pwr8_cbcdec_get_vtable br_aes_pwr8_cbcdec_init br_aes_pwr8_cbcdec_run " ++
+        "br_aes_pwr8_cbcenc_get_vtable br_aes_pwr8_cbcenc_init br_aes_pwr8_cbcenc_run " ++
+        "br_aes_pwr8_ctr_get_vtable br_aes_pwr8_ctr_init br_aes_pwr8_ctr_run br_aes_pwr8_ctrcbc_ctr " ++
+        "br_aes_pwr8_ctrcbc_decrypt br_aes_pwr8_ctrcbc_encrypt br_aes_pwr8_ctrcbc_get_vtable " ++
+        "br_aes_pwr8_ctrcbc_init br_aes_pwr8_ctrcbc_mac br_aes_pwr8_keysched br_aes_pwr8_supported " ++
+        "br_aes_small_cbcdec_init br_aes_small_cbcdec_run br_aes_small_cbcenc_init " ++
+        "br_aes_small_cbcenc_run br_aes_small_ctr_init br_aes_small_ctr_run br_aes_small_ctrcbc_ctr " ++
+        "br_aes_small_ctrcbc_decrypt br_aes_small_ctrcbc_encrypt br_aes_small_ctrcbc_init " ++
+        "br_aes_small_ctrcbc_mac br_aes_small_decrypt br_aes_small_encrypt br_aes_x86ni_cbcdec_get_vtable " ++
+        "br_aes_x86ni_cbcdec_init br_aes_x86ni_cbcdec_run br_aes_x86ni_cbcenc_get_vtable " ++
+        "br_aes_x86ni_cbcenc_init br_aes_x86ni_cbcenc_run br_aes_x86ni_ctr_get_vtable " ++
+        "br_aes_x86ni_ctr_init br_aes_x86ni_ctr_run br_aes_x86ni_ctrcbc_ctr br_aes_x86ni_ctrcbc_decrypt " ++
+        "br_aes_x86ni_ctrcbc_encrypt br_aes_x86ni_ctrcbc_get_vtable br_aes_x86ni_ctrcbc_init " ++
+        "br_aes_x86ni_ctrcbc_mac br_aes_x86ni_keysched_dec br_aes_x86ni_keysched_enc " ++
+        "br_aes_x86ni_supported br_chacha20_sse2_get br_chacha20_sse2_run br_des_tab_cbcdec_init " ++
+        "br_des_tab_cbcdec_run br_des_tab_cbcenc_init br_des_tab_cbcenc_run br_des_tab_keysched " ++
+        "br_des_tab_process_block br_ecdsa_i15_bits2int br_ecdsa_i15_sign_asn1 br_ecdsa_i15_sign_raw " ++
+        "br_ecdsa_i15_vrfy_asn1 br_ecdsa_i15_vrfy_raw br_get_config br_ghash_ctmul br_ghash_ctmul32 " ++
+        "br_ghash_pclmul br_ghash_pclmul_get br_ghash_pwr8 br_ghash_pwr8_get br_i15_add br_i15_bit_length " ++
+        "br_i15_decode br_i15_decode_mod br_i15_decode_reduce br_i15_encode br_i15_from_monty " ++
+        "br_i15_iszero br_i15_moddiv br_i15_modpow br_i15_modpow_opt br_i15_montymul br_i15_mulacc " ++
+        "br_i15_muladd_small br_i15_ninv15 br_i15_reduce br_i15_rshift br_i15_sub br_i15_to_monty " ++
+        "br_i32_add br_i32_bit_length br_i32_decode br_i32_decode_mod br_i32_decode_reduce br_i32_encode " ++
+        "br_i32_from_monty br_i32_iszero br_i32_modpow br_i32_montymul br_i32_mulacc br_i32_muladd_small " ++
+        "br_i32_ninv32 br_i32_reduce br_i32_sub br_i32_to_monty br_i62_modpow_opt " ++
+        "br_i62_modpow_opt_as_i31 br_poly1305_ctmul32_run br_poly1305_ctmulq_get br_poly1305_ctmulq_run " ++
+        "br_poly1305_i15_run br_rsa_i15_compute_modulus br_rsa_i15_compute_privexp " ++
+        "br_rsa_i15_compute_pubexp br_rsa_i15_keygen br_rsa_i15_oaep_decrypt br_rsa_i15_oaep_encrypt " ++
+        "br_rsa_i15_pkcs1_sign br_rsa_i15_pkcs1_vrfy br_rsa_i15_private br_rsa_i15_public " ++
+        "br_rsa_i32_oaep_decrypt br_rsa_i32_oaep_encrypt br_rsa_i32_pkcs1_sign br_rsa_i32_pkcs1_vrfy " ++
+        "br_rsa_i32_private br_rsa_i32_public br_rsa_i62_keygen br_rsa_i62_keygen_get " ++
+        "br_rsa_i62_oaep_decrypt br_rsa_i62_oaep_decrypt_get br_rsa_i62_oaep_encrypt " ++
+        "br_rsa_i62_oaep_encrypt_get br_rsa_i62_pkcs1_sign br_rsa_i62_pkcs1_sign_get " ++
+        "br_rsa_i62_pkcs1_vrfy br_rsa_i62_pkcs1_vrfy_get br_rsa_i62_private br_rsa_i62_private_get " ++
+        "br_rsa_i62_public br_rsa_i62_public_get br_ssl_server_init_mine2c br_ssl_server_init_mine2g " ++
+        "br_ssl_server_init_minf2c br_ssl_server_init_minf2g br_ssl_server_init_minr2g " ++
+        "br_ssl_server_init_minu2g br_ssl_server_init_minv2g"
+    names.split(" ")
+
+// The units staged from each upstream source directory. Left out: the
+// table-driven AES and DES (aes_big, aes_small, des_tab: not constant-time),
+// the CPU-specific units (x86ni, pwr8, sse2, pclmul), and the alternate word
+// sizes of what is staged (aes_ct, ghash_ctmul and ctmul32, the other
+// poly1305s, i15, i32 but its division, i62, and the RSA and EC built on
+// them), the minimal server profiles and settings.c.
+fn bearssl_units(dir: &str) -> str:
+    if dir == "aead": return "ccm eax gcm"
+    if dir == "codec": return "ccopy dec16be dec16le dec32be dec32le dec64be dec64le enc16be enc16le enc32be enc32le enc64be enc64le pemdec pemenc"
+    if dir == "ec": return "ec_all_m31 ec_c25519_m31 ec_curve25519 ec_default ec_keygen ec_p256_m31 ec_prime_i31 ec_pubkey ec_secp256r1 ec_secp384r1 ec_secp521r1 ecdsa_atr ecdsa_default_sign_asn1 ecdsa_default_sign_raw ecdsa_default_vrfy_asn1 ecdsa_default_vrfy_raw ecdsa_i31_bits ecdsa_i31_sign_asn1 ecdsa_i31_sign_raw ecdsa_i31_vrfy_asn1 ecdsa_i31_vrfy_raw ecdsa_rta"
+    if dir == "hash": return "dig_oid dig_size ghash_ctmul64 md5 md5sha1 mgf1 multihash sha1 sha2big sha2small"
+    if dir == "int": return "i31_add i31_bitlen i31_decmod i31_decode i31_decred i31_encode i31_fmont i31_iszero i31_moddiv i31_modpow i31_modpow2 i31_montmul i31_mulacc i31_muladd i31_ninv31 i31_reduce i31_rshift i31_sub i31_tmont i32_div32"
+    if dir == "kdf": return "hkdf"
+    if dir == "mac": return "hmac hmac_ct"
+    if dir == "rand": return "aesctr_drbg hmac_drbg sysrng"
+    if dir == "rsa": return "rsa_default_keygen rsa_default_modulus rsa_default_oaep_decrypt rsa_default_oaep_encrypt rsa_default_pkcs1_sign rsa_default_pkcs1_vrfy rsa_default_priv rsa_default_privexp rsa_default_pub rsa_default_pubexp rsa_i31_keygen rsa_i31_keygen_inner rsa_i31_modulus rsa_i31_oaep_decrypt rsa_i31_oaep_encrypt rsa_i31_pkcs1_sign rsa_i31_pkcs1_vrfy rsa_i31_priv rsa_i31_privexp rsa_i31_pub rsa_i31_pubexp rsa_oaep_pad rsa_oaep_unpad rsa_pkcs1_sig_pad rsa_pkcs1_sig_unpad rsa_ssl_decrypt"
+    if dir == "ssl": return "prf prf_md5sha1 prf_sha256 prf_sha384 ssl_ccert_single_ec ssl_ccert_single_rsa ssl_client ssl_client_default_rsapub ssl_client_full ssl_engine ssl_engine_default_aescbc ssl_engine_default_aesccm ssl_engine_default_aesgcm ssl_engine_default_chapol ssl_engine_default_descbc ssl_engine_default_ec ssl_engine_default_ecdsa ssl_engine_default_rsavrfy ssl_hashes ssl_hs_client ssl_hs_server ssl_io ssl_keyexport ssl_lru ssl_rec_cbc ssl_rec_ccm ssl_rec_chapol ssl_rec_gcm ssl_scert_single_ec ssl_scert_single_rsa ssl_server ssl_server_full_ec ssl_server_full_rsa"
+    if dir == "symcipher": return "aes_common aes_ct64 aes_ct64_cbcdec aes_ct64_cbcenc aes_ct64_ctr aes_ct64_ctrcbc aes_ct64_dec aes_ct64_enc chacha20_ct des_ct des_ct_cbcdec des_ct_cbcenc des_support poly1305_ctmul"
+    if dir == "x509": return "asn1enc encode_ec_pk8der encode_ec_rawder encode_rsa_pk8der encode_rsa_rawder skey_decoder x509_decoder x509_knownkey x509_minimal x509_minimal_full"
+    panic("build/bearssl.with: unknown BearSSL source directory '" ++ dir ++ "'")
+
+fn bearssl_stage(ctx: &ActionCtx, corpus: &Corpus, reference: &str, source: &str) -> i32:
+    for dir in ["aead", "codec", "ec", "hash", "int", "kdf", "mac", "rand", "rsa", "ssl", "symcipher", "x509"]:
+        for unit in bearssl_units(dir).split(" "):
+            if corpus_copy(ctx, reference ++ "/src/" ++ dir ++ "/" ++ unit ++ ".c", source ++ "/" ++ unit ++ ".c") != 0: return 1
+    for header in ["bearssl", "bearssl_aead", "bearssl_block", "bearssl_ec", "bearssl_hash", "bearssl_hmac", "bearssl_kdf", "bearssl_pem", "bearssl_prf", "bearssl_rand", "bearssl_rsa", "bearssl_ssl", "bearssl_x509"]:
+        if corpus_copy(ctx, reference ++ "/inc/" ++ header ++ ".h", source ++ "/" ++ header ++ ".h") != 0: return 1
+    for header in ["config.h", "inner.h"]:
+        if corpus_copy(ctx, reference ++ "/src/" ++ header, source ++ "/" ++ header) != 0: return 1
+    for header in ["chain-ec.h", "key-ec.h"]:
+        if corpus_copy(ctx, reference ++ "/samples/" ++ header, source ++ "/" ++ header) != 0: return 1
+    if ctx.fs().write_text(source ++ "/harness.c", bearssl_harness_source()) != 0:
+        return corpus_fail(ctx, "cannot write harness.c")
+    0
+
+pub fn run_bearssl_test_action(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    let output = ctx.output()
+    if corpus_reset_dir(ctx, output) != 0: return 1
+    let compiler = corpus_abs(ctx, ctx.inputs()[0])
+    let binary = output ++ "/harness"
+    let compile_args = [
+        compiler,
+        "build",
+        "-O1",
+        "lib/std/engines/bearssl/harness.with",
+        "-o",
+        corpus_abs(ctx, binary),
+    ]
+    let compiled = ctx.process_runner().run_capture_cwd(compile_args, corpus_abs(ctx, binary ++ ".compile.stdout"), corpus_abs(ctx, binary ++ ".compile.stderr"), 600000, corpus_abs(ctx, "."))
+    if compiled.rc != 0: return corpus_fail(ctx, f"compile harness exited {compiled.rc}\n" ++ fs.read_text(binary ++ ".compile.stderr"))
+    if corpus_provenance(ctx, output, ctx.inputs()[0]) != 0: return 1
+    if corpus_provenance(ctx, output, binary) != 0: return 1
+    let argv = [corpus_abs(ctx, binary)]
+    let result = ctx.process_runner().run_capture(argv, corpus_abs(ctx, binary ++ ".stdout"), corpus_abs(ctx, binary ++ ".stderr"), 600000)
+    if result.rc != 0: return corpus_fail(ctx, f"harness exited {result.rc}\n" ++ result.stdout ++ result.stderr)
+    if not result.stdout.contains("bearssl ok"): return corpus_fail(ctx, "harness output missing ok line\n" ++ result.stdout)
+    if fs.write_text(output ++ "/report.txt", "upstream=" ++ BEARSSL_RELEASE ++ "\nPASS harness\n") != 0: return 1
+    print("bearssl harness passed")
+    0
+
+fn bearssl_lanes(out: Build, ctx: &BuildCtx, corpus: &Corpus, release_compiler: &str) -> Build:
+    var test = target_new(.Action, "bearssl-test", "").output("out/bearssl_test").timeout(3600000)
+    test.action = run_bearssl_test_action
+    test = test.input(release_compiler ++ "").dep("build").dep("bearssl-bundle-root-check")
+    test = test.input(corpus.corpus_dir ++ "/harness.with").input(corpus.corpus_dir ++ "/bundle.with")
+    test = test.write_scope("out/bearssl_test")
+    out.add_target(test)

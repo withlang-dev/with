@@ -1789,7 +1789,7 @@ impl Sema:
     // view (caller collects it for the call-local exclusivity pass). The `[]mut`
     // case demands a mutable place — the split_at_mut receiver discipline — since
     // the callee writes into the caller's collection through the view.
-    mut fn note_slice_coerce_call_arg(expected: i32, actual: i32, arg_node: i32, err_node: i32, callee_sym: i32) -> i32:
+    mut fn note_slice_coerce_call_arg(expected: i32, actual: i32, arg_node: i32, err_node: i32, call_node: i32, callee_sym: i32) -> i32:
         if arg_node <= 0:
             return 0
         if self.can_coerce_collection_to_slice(expected as TypeId, actual as TypeId) == false:
@@ -1815,7 +1815,10 @@ impl Sema:
             if unpack_place_mut(sc_packed) == PlaceMut.PM_ReadOnly or self.place_base_is_read_only_ref(arg_node) != 0:
                 self.emit_error("this argument is written in place ([]mut) and needs a mutable source", err_node)
                 return 1
-            self.check_mutation_against_views(arg_node, err_node)
+            // Judged at the call: a view of this place that another argument
+            // passes is held by the callee while it writes here (`both(s, a)`,
+            // `s` a `[]mut` of `a`), though its last use is that argument.
+            self.check_mutation_against_views(arg_node, call_node)
             self.slice_coerce_args.insert(arg_node, 3)
             return 2
         self.check_borrow_create(arg_node, BorrowKind.SHARED, if err_node > 0: err_node else: arg_node)
@@ -31169,7 +31172,7 @@ impl Sema:
                         let err_arg_node = if has_resolved: self.get_resolved_call_arg(node, ai) else: self.ast.get_extra(resolved_extra_start + ai)
                         if self.call_arg_type_compatible(expected_ty, arg_ty) == 0:
                             // #604 stage 1: List/array → []T / []mut T call-site coercion.
-                            let sc_kind = self.note_slice_coerce_call_arg(expected_ty, arg_ty, err_arg_node, if err_arg_node > 0: err_arg_node else: node, fn_sym)
+                            let sc_kind = self.note_slice_coerce_call_arg(expected_ty, arg_ty, err_arg_node, if err_arg_node > 0: err_arg_node else: node, node, fn_sym)
                             if sc_kind == 2:
                                 sc_mut_args.push(err_arg_node)
                             if sc_kind == 0:
@@ -32950,7 +32953,7 @@ impl Sema:
             let arg_node = if ai < arg_nodes.len(): arg_nodes[ai] else: call_node
             actual_ty = self.retype_literal_call_arg(arg_node, expected_ty, actual_ty)
             if self.call_arg_type_compatible(expected_ty, actual_ty) == 0:
-                let slice_kind = self.note_slice_coerce_call_arg(expected_ty, actual_ty, arg_node, if arg_node > 0: arg_node else: call_node, fn_sym)
+                let slice_kind = self.note_slice_coerce_call_arg(expected_ty, actual_ty, arg_node, if arg_node > 0: arg_node else: call_node, call_node, fn_sym)
                 if slice_kind == 2: slice_mut_args.push(arg_node)
                 if slice_kind == 0:
                     self.emit_argument_type_mismatch(self.safe_symbol_text(fn_sym), fn_sym, ai, ai, expected_ty, actual_ty, if arg_node > 0: arg_node else: call_node)
@@ -35497,7 +35500,7 @@ impl Sema:
                 let gen_method_arg = self.ast.get_extra(extra_start + ai3)
                 actual_ty = self.retype_literal_call_arg(gen_method_arg, expected_ty, actual_ty)
                 if self.call_arg_type_compatible(expected_ty, actual_ty) == 0:
-                    let sc_kind = self.note_slice_coerce_call_arg(expected_ty, actual_ty, gen_method_arg, gen_method_arg, method_fn_sym)
+                    let sc_kind = self.note_slice_coerce_call_arg(expected_ty, actual_ty, gen_method_arg, gen_method_arg, node, method_fn_sym)
                     if sc_kind == 2:
                         sc_mut_args.push(gen_method_arg)
                     if sc_kind == 0:
@@ -37618,6 +37621,12 @@ impl Sema:
                 if value_dep != storage_item: others.push(value_dep)
             if others.len() > 0 or value_mask != 0:
                 self.add_binding_view_deps(storage_item, value_mask, others)
+                // #3682: the storage borrows what the stored view views from
+                // here on, as a binding initialized from the view does: the
+                // origin may not be written, grown or replaced while the
+                // storage is still used (`views.push(xs[..])` then
+                // `xs.push(1)` read freed memory through `views[0]`).
+                for other in others: self.register_view_borrow_of(storage_item, other, node)
                 // Rule 7 (§22.1): storage holding a view is ephemeral as a
                 // value, whatever its type says (`List[fn() -> i32]`
                 // holding a non-move closure), so its escapes are checked.
@@ -39599,7 +39608,7 @@ impl Sema:
                                 let mc_perr_arg = if mc_has_resolved_args: self.get_resolved_call_arg(node, mc_pai) else: self.ast.get_extra(extra_start + mc_pai)
                                 let mc_compat = self.call_arg_type_compatible(mc_exp_ty, mc_act_ty)
                                 if mc_compat == 0:
-                                    let mc_sc_kind = self.note_slice_coerce_call_arg(mc_exp_ty, mc_act_ty, mc_perr_arg, if mc_perr_arg > 0: mc_perr_arg else: node, method_fn_sym)
+                                    let mc_sc_kind = self.note_slice_coerce_call_arg(mc_exp_ty, mc_act_ty, mc_perr_arg, if mc_perr_arg > 0: mc_perr_arg else: node, node, method_fn_sym)
                                     if mc_sc_kind == 2:
                                         mc_sc_mut_args.push(mc_perr_arg)
                                     if mc_sc_kind == 0:
@@ -41345,39 +41354,42 @@ impl Sema:
             for di in 0..self.borrow_kinds.len():
                 with_eprint(f"[borrow]   entry{di} place={self.pool_resolve(self.borrow_places[di])} kind={self.borrow_kinds[di]} ref={self.borrow_refs[di]} creation={self.borrow_creation_nodes[di]}")
         for di in 0..dep_count:
-            let origin_sym = self.binding_view_dep_at(view_sym, di)
-            if origin_sym == 0 or origin_sym == view_sym:
-                continue
-            var attached = 0
-            for bi in 0..self.borrow_refs.len():
-                // The binding names the view: an unnamed shared entry for the
-                // origin, or the exclusive entry this very expression created
-                // (a closure that mutates its capture, check_closure; #1691) —
-                // that one must carry the name too, or it outlives every use.
-                if self.borrow_places[bi] == origin_sym and self.borrow_refs[bi] == 0 and (self.borrow_kinds[bi] == BorrowKind.SHARED or self.borrow_creation_nodes[bi] == creation_node):
-                    self.borrow_refs[bi] = view_sym
-                    attached = 1
-                    break
-            if attached != 0:
-                continue
-            let path_start = self.borrow_path_mark()
-            // §3.8 / D22: a view of a field borrows that field's path, not the
-            // whole root — `let src = self.source; self.pos = …` mutates a
-            // disjoint sibling and leaves the view intact; only a write to the
-            // viewed path or one of its ancestors invalidates it (#1530
-            // registered the root alone and refused every sibling write).
-            let path_count = self.view_binding_place_path(creation_node, origin_sym)
-            // §12.4 (#1691) & §4.8a (#604): a mutating closure OR a mutable
-            // slice (`[]mut T`) holds an exclusive view of its origin for as
-            // long as the binding is live (NLL).
-            let view_ty = self.scope_lookup(view_sym)
-            let is_mut_slice_view = view_ty > 0 and self.type_contains_mut_slice(view_ty)
-            let kind = if is_mut_slice_view or self.closure_capture_writes(creation_node, origin_sym): BorrowKind.EXCLUSIVE else: BorrowKind.SHARED
-            self.borrow_through_yielded_view = self.place_root_sym(creation_node) != origin_sym
-            let row = self.check_borrow_create_direct(origin_sym, kind, 0, path_start, path_count, creation_node)
-            self.borrow_through_yielded_view = false
-            if row >= 0:
-                self.borrow_refs[row] = view_sym
+            self.register_view_borrow_of(view_sym, self.binding_view_dep_at(view_sym, di), creation_node)
+
+    // The borrow `view_sym` holds of `origin_sym` from `creation_node` on.
+    mut fn register_view_borrow_of(view_sym: i32, origin_sym: i32, creation_node: i32):
+        if origin_sym == 0 or origin_sym == view_sym:
+            return
+        var attached = 0
+        for bi in 0..self.borrow_refs.len():
+            // The binding names the view: an unnamed shared entry for the
+            // origin, or the exclusive entry this very expression created
+            // (a closure that mutates its capture, check_closure; #1691) —
+            // that one must carry the name too, or it outlives every use.
+            if self.borrow_places[bi] == origin_sym and self.borrow_refs[bi] == 0 and (self.borrow_kinds[bi] == BorrowKind.SHARED or self.borrow_creation_nodes[bi] == creation_node):
+                self.borrow_refs[bi] = view_sym
+                attached = 1
+                break
+        if attached != 0:
+            return
+        let path_start = self.borrow_path_mark()
+        // §3.8 / D22: a view of a field borrows that field's path, not the
+        // whole root — `let src = self.source; self.pos = …` mutates a
+        // disjoint sibling and leaves the view intact; only a write to the
+        // viewed path or one of its ancestors invalidates it (#1530
+        // registered the root alone and refused every sibling write).
+        let path_count = self.view_binding_place_path(creation_node, origin_sym)
+        // §12.4 (#1691) & §4.8a (#604): a mutating closure OR a mutable
+        // slice (`[]mut T`) holds an exclusive view of its origin for as
+        // long as the binding is live (NLL).
+        let view_ty = self.scope_lookup(view_sym)
+        let is_mut_slice_view = view_ty > 0 and self.type_contains_mut_slice(view_ty)
+        let kind = if is_mut_slice_view or self.closure_capture_writes(creation_node, origin_sym): BorrowKind.EXCLUSIVE else: BorrowKind.SHARED
+        self.borrow_through_yielded_view = self.place_root_sym(creation_node) != origin_sym
+        let row = self.check_borrow_create_direct(origin_sym, kind, 0, path_start, path_count, creation_node)
+        self.borrow_through_yielded_view = false
+        if row >= 0:
+            self.borrow_refs[row] = view_sym
 
     fn find_symbol_use_after_in_span(root: i32, sym: i32, after: i32) -> i32:
         if root == 0:
@@ -41554,6 +41566,25 @@ impl Sema:
             return self.expr_uses_symbol(root, retainer) != 0
         false
 
+    // Whether a call that holds `node` among its arguments also names the
+    // view `ref_sym`: the callee holds the view while it runs, so the view is
+    // live at `node` though no later statement uses it (#604: `both(s, a)`
+    // with `s` a `[]mut` of `a`). An argument is checked with no statement
+    // root (check_expr_with_expected), so the enclosing calls are found by
+    // their spans, within node's own file as find_symbol_use_after_in_span
+    // reads them.
+    fn view_passed_to_enclosing_call(node: i32, ref_sym: i32) -> bool:
+        if node <= 0 or ref_sym == 0: return false
+        let file = self.ast.file(node as NodeId)
+        let start = self.ast.get_start(node)
+        let end = self.ast.get_end(node)
+        for ni in 0..self.ast.node_count():
+            let call = ni as NodeId
+            if self.ast.kind(call) != NodeKind.NK_CALL or call as i32 == node or self.ast.file(call) != file: continue
+            if self.ast.get_start(call as i32) > start or self.ast.get_end(call as i32) < end: continue
+            if self.view_used_in(call as i32, ref_sym): return true
+        false
+
     // §12.4 (D62, #1691): a live closure whose body mutates a captured place
     // holds an exclusive view of it (check_closure registers it as such), so
     // reading the place while the closure is alive is refused, as mutating
@@ -41587,7 +41618,7 @@ impl Sema:
                 return
             let stmt_root = self.current_statement_expr_root
             let last_use = self.view_last_use(ref_sym, node, self.borrow_scope_depths[i])
-            let used_here = stmt_root != 0 and self.view_used_in(stmt_root, ref_sym)
+            let used_here = (stmt_root != 0 and self.view_used_in(stmt_root, ref_sym)) or self.view_passed_to_enclosing_call(node, ref_sym)
             if last_use == 0 and not used_here:
                 if self.for_view_binding_depth(ref_sym) == 0:
                     self.remove_borrow_at(i)

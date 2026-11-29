@@ -1,0 +1,16 @@
+//! expect-check-fail: cannot mutate `a` while `s` is a live view into it
+
+// #604 (§4.8a): a `[]mut T` view and the place it views cannot both be
+// passed as `[]mut` to one call: the callee would write the same elements
+// through two parameters. The view's last use is the call itself, so it is
+// live for as long as the callee runs.
+
+fn both(x: []mut i32, y: []mut i32):
+    x[0] = 1
+    y[0] = 2
+
+fn main:
+    var a = [1, 2, 3]
+    let s: []mut i32 = a[..]
+    both(s, a)
+    print(a[0])

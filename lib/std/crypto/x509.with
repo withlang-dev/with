@@ -791,7 +791,7 @@ unsafe fn x509_dns_match(pat: *const u8, pat_len: i32, host: *const u8, host_len
     true
 
 // Whether `host` is a dotted-quad IPv4 literal; fills out4 when it is.
-unsafe fn x509_parse_ipv4(host: *const u8, host_len: i32, out4: *mut u8) -> bool:
+unsafe fn x509_parse_ipv4(host: *const u8, host_len: isize, out4: *mut u8) -> bool:
     var part = 0
     var value = 0
     var digits = 0

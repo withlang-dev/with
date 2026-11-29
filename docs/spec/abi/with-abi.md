@@ -1,6 +1,6 @@
-# The With ABI (version 14)
+# The With ABI (version 15)
 
-Status: DRAFT v14 (2026-11-18), the convention as the compiler implements
+Status: DRAFT v15 (2026-11-28), the convention as the compiler implements
 it today, written down so `.wo` bundles (decisions.md D38,
 `docs/spec/toolchain/wo_bundles.md`) can depend on it. Nothing here is a new rule. The
 sources named in §7 define the ABI; this document describes them, and at
@@ -220,6 +220,12 @@ layout change there is caught by the `wo-drift` lane, not by this check.
 
 ## Version history
 
+- **v15** (2026-11-28): a global whose initializer is `offsetof[T](field)`
+  arithmetic, or the address of a global declared later, folds to data
+  (#3134). A bundle built under v14 left such a global out of its interface
+  and its object (pcre2's `HEAPFRAME_ALIGNMENT`); under v15 it is exported.
+  No layout or passing rule changes; the version moves so every stored
+  bundle is rebuilt once and its interface re-written.
 - **v14** (2026-11-18): `c_char` is a type of its own (D207, §16.1), one
   byte with the target's `char` signedness. A bundle interface written
   under v13 spells a C `char *` parameter as `*const i8` or `*const u8`,

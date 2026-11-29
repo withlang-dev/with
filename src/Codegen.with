@@ -393,6 +393,12 @@ type Codegen ephemeral {
     // symbol, the sub-expression `try_eval_const_llvm` stopped at — so a
     // body that reads the global is refused naming it (mir_bind_global_locals).
     unlowered_global_reasons: HashMap[i32, str, Minted],
+    // The module-level `let`s gen_module_constant has taken up, by node, and
+    // the declaration whose context is current (sync_decl_context): a global
+    // named before its own turn is generated where it is named
+    // (ensure_module_constant_generated).
+    module_consts_generated: HashMap[i32, i32, Minted],
+    current_decl_index: i32,
     // The innermost sub-expression the last `try_eval_const_llvm` could not
     // fold (0 when it folded); reset by gen_module_constant per global.
     const_fold_unfolded_node: i32,
@@ -1222,6 +1228,8 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         bundle_unlowered_globals: [],
         bundle_carried_paths: [],
         unlowered_global_reasons: [:],
+        module_consts_generated: [:],
+        current_decl_index: -1,
         const_fold_unfolded_node: 0,
         loop_break_bbs: [],
         loop_continue_bbs: [],

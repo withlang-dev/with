@@ -206,6 +206,9 @@ pub fn with_llvm_wasm_backend_missing() {}
 @[weak] pub fn with_ci_cursor_expansion_text(s: i64, c: i32) -> str:
     empty_str()
 
+@[weak] pub fn with_ci_cursor_macro_call_text(s: i64, c: i32) -> str:
+    empty_str()
+
 @[weak] pub fn with_ci_cursor_spelling_text(s: i64, c: i32) -> str:
     empty_str()
 

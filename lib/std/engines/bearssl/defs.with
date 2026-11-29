@@ -1,0 +1,1375 @@
+// std.engines.bearssl.defs — shared definitions for migrated PCRE2
+use std.option
+use std.collections
+use rt.rt_core
+
+pub fn is_alpha(__with_c: i32) -> bool {
+    (__with_c >= 65 and __with_c <= 90) or (__with_c >= 97 and __with_c <= 122)
+}
+pub fn is_digit(__with_c: i32) -> bool {
+    __with_c >= 48 and __with_c <= 57
+}
+pub fn is_space(__with_c: i32) -> bool {
+    __with_c == 32 or __with_c == 9 or __with_c == 10 or __with_c == 13 or __with_c == 12 or __with_c == 11
+}
+pub fn is_alnum(__with_c: i32) -> bool {
+    is_alpha(__with_c) or is_digit(__with_c)
+}
+pub fn is_upper(__with_c: i32) -> bool {
+    __with_c >= 65 and __with_c <= 90
+}
+pub fn is_lower(__with_c: i32) -> bool {
+    __with_c >= 97 and __with_c <= 122
+}
+pub fn is_xdigit(__with_c: i32) -> bool {
+    (__with_c >= 48 and __with_c <= 57) or (__with_c >= 65 and __with_c <= 70) or (__with_c >= 97 and __with_c <= 102)
+}
+pub fn is_print(__with_c: i32) -> bool {
+    __with_c >= 32 and __with_c <= 126
+}
+pub fn to_lower(__with_c: i32) -> i32 {
+    if __with_c >= 65 and __with_c <= 90 { __with_c + 32 } else { __with_c }
+}
+pub fn to_upper(__with_c: i32) -> i32 {
+    if __with_c >= 97 and __with_c <= 122 { __with_c - 32 } else { __with_c }
+}
+pub extern fn strlen(s: *const c_char) -> u64
+pub extern fn strcmp(a: *const c_char, b: *const c_char) -> i32
+pub extern fn strncmp(a: *const c_char, b: *const c_char, n: i64) -> i32
+pub extern fn strchr(s: *const c_char, c: i32) -> *mut c_char
+pub extern fn memchr(s: *const c_void, c: i32, n: i64) -> *mut c_void
+pub extern fn isalpha(c: i32) -> i32
+pub extern fn isdigit(c: i32) -> i32
+pub extern fn isalnum(c: i32) -> i32
+pub extern fn isspace(c: i32) -> i32
+pub extern fn isupper(c: i32) -> i32
+pub extern fn islower(c: i32) -> i32
+pub extern fn isxdigit(c: i32) -> i32
+pub extern fn isprint(c: i32) -> i32
+pub extern fn isgraph(c: i32) -> i32
+pub extern fn ispunct(c: i32) -> i32
+pub extern fn iscntrl(c: i32) -> i32
+pub extern fn tolower(c: i32) -> i32
+pub extern fn toupper(c: i32) -> i32
+
+pub type c_void = opaque
+pub extern fn abort() -> Never
+pub fn __ci_unreachable() -> Never: abort()
+
+// data model: LP64 (arm64-apple-macosx11.0)
+pub const C_DATA_MODEL: str = "LP64 (arm64-apple-macosx11.0)"
+pub unsafe fn __with_migrate_malloc(__with_n: u64) -> *mut c_void {
+    with_alloc(__with_n as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_calloc(__with_n: u64, __with_size: u64) -> *mut c_void {
+    with_alloc_zeroed(__with_n as i64, __with_size as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_realloc(__with_p: *mut c_void, __with_n: u64) -> *mut c_void {
+    with_realloc(__with_p as *mut u8, 0, __with_n as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_free(__with_p: *mut c_void) {
+    with_free(__with_p as *mut u8)
+}
+pub unsafe fn __with_builtin_add_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+// The 128-bit overflow checks stay division-free on purpose: `/` on i128/u128
+// lowers to the __divti3/__udivti3 compiler-rt libcalls, and this shim is
+// compiled into freestanding runtime objects whose COFF link has no builtins
+// library to resolve them from. Limb decomposition keeps the check to multiplies
+// and shifts, which lower inline on every target and at every -O level.
+pub fn u128_mul_would_overflow(__with_a: u128, __with_b: u128) -> bool {
+    let __with_a_hi = (__with_a >> 64) as u64
+    let __with_b_hi = (__with_b >> 64) as u64
+    if __with_a_hi != 0 and __with_b_hi != 0: return true
+    let __with_a_lo = (__with_a as u64) as u128
+    let __with_b_lo = (__with_b as u64) as u128
+    let __with_cross = (__with_a_hi as u128) *% __with_b_lo +% (__with_b_hi as u128) *% __with_a_lo
+    if (__with_cross >> 64) != 0: return true
+    let __with_low = __with_a_lo *% __with_b_lo
+    ((__with_low >> 64) +% __with_cross) >> 64 != 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    unsafe { (*__with_out = __with_a *% __with_b) }
+    if __with_a == 0 or __with_b == 0: return false
+    let __with_neg = (__with_a < 0) != (__with_b < 0)
+    let __with_ua = if __with_a < 0: (0 as u128) -% (__with_a as u128) else: __with_a as u128
+    let __with_ub = if __with_b < 0: (0 as u128) -% (__with_b as u128) else: __with_b as u128
+    if u128_mul_would_overflow(__with_ua, __with_ub): return true
+    let __with_limit = if __with_neg: (1 as u128) << 127 else: ((1 as u128) << 127) -% 1
+    __with_ua *% __with_ub > __with_limit
+}
+pub unsafe fn __with_builtin_add_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    unsafe { (*__with_out = __with_a *% __with_b) }
+    u128_mul_would_overflow(__with_a, __with_b)
+}
+
+pub type br_hash_class = br_hash_class_
+
+@[repr(C)]
+pub type br_hash_class_ { pub context_size: u64 = 0, pub desc: u32 = 0, pub init: Option[unsafe extern "C" fn(*mut *const br_hash_class_) -> Unit] = null, pub update: Option[unsafe extern "C" fn(*mut *const br_hash_class_, *const c_void, u64) -> Unit] = null, pub out: Option[unsafe extern "C" fn(*const *const br_hash_class_, *mut c_void) -> Unit] = null, pub state: Option[unsafe extern "C" fn(*const *const br_hash_class_, *mut c_void) -> u64] = null, pub set_state: Option[unsafe extern "C" fn(*mut *const br_hash_class_, *const c_void, u64) -> Unit] = null }
+impl Copy for br_hash_class_
+
+@[repr(C)]
+pub type br_md5_context { pub vtable: *const br_hash_class_ = null, pub buf: [u8; 64] = [0 as u8; 64], pub count: u64 = 0, pub val: [u32; 4] = [0 as u32; 4] }
+impl Copy for br_md5_context
+
+@[repr(C)]
+pub type br_sha1_context { pub vtable: *const br_hash_class_ = null, pub buf: [u8; 64] = [0 as u8; 64], pub count: u64 = 0, pub val: [u32; 5] = [0 as u32; 5] }
+impl Copy for br_sha1_context
+
+@[repr(C)]
+pub type br_sha224_context { pub vtable: *const br_hash_class_ = null, pub buf: [u8; 64] = [0 as u8; 64], pub count: u64 = 0, pub val: [u32; 8] = [0 as u32; 8] }
+impl Copy for br_sha224_context
+
+pub type br_sha256_context = br_sha224_context
+
+@[repr(C)]
+pub type br_sha384_context { pub vtable: *const br_hash_class_ = null, pub buf: [u8; 128] = [0 as u8; 128], pub count: u64 = 0, pub val: [u64; 8] = [0 as u64; 8] }
+impl Copy for br_sha384_context
+
+pub type br_sha512_context = br_sha384_context
+
+@[repr(C)]
+pub type br_md5sha1_context { pub vtable: *const br_hash_class_ = null, pub buf: [u8; 64] = [0 as u8; 64], pub count: u64 = 0, pub val_md5: [u32; 4] = [0 as u32; 4], pub val_sha1: [u32; 5] = [0 as u32; 5] }
+impl Copy for br_md5sha1_context
+
+@[repr(C)]
+pub type br_hash_compat_context = union { pub vtable: *const br_hash_class_ = null, pub md5: br_md5_context, pub sha1: br_sha1_context, pub sha224: br_sha224_context, pub sha256: br_sha224_context, pub sha384: br_sha384_context, pub sha512: br_sha384_context, pub md5sha1: br_md5sha1_context }
+impl Copy for br_hash_compat_context
+
+@[repr(C)]
+pub type br_multihash_context { pub buf: [u8; 128] = [0 as u8; 128], pub count: u64 = 0, pub val_32: [u32; 25] = [0 as u32; 25], pub val_64: [u64; 16] = [0 as u64; 16], pub impl: [*const br_hash_class_; 6] = [null as *const br_hash_class_; 6] }
+impl Copy for br_multihash_context
+
+pub type br_ghash = unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit
+
+@[repr(C)]
+pub type br_hmac_key_context { pub dig_vtable: *const br_hash_class_ = null, pub ksi: [u8; 64] = [0 as u8; 64], pub kso: [u8; 64] = [0 as u8; 64] }
+impl Copy for br_hmac_key_context
+
+@[repr(C)]
+pub type br_hmac_context { pub dig: br_hash_compat_context, pub kso: [u8; 64] = [0 as u8; 64], pub out_len: u64 = 0 }
+impl Copy for br_hmac_context
+
+@[repr(C)]
+pub type br_hkdf_context_u = union { hmac_ctx: br_hmac_context, prk_ctx: br_hmac_key_context }
+impl Copy for br_hkdf_context_u
+@[repr(C)]
+pub type br_hkdf_context { pub u: br_hkdf_context_u, pub buf: [u8; 64] = [0 as u8; 64], pub ptr: u64 = 0, pub dig_len: u64 = 0, pub chunk_num: u32 = 0 }
+impl Copy for br_hkdf_context
+
+pub type br_block_cbcenc_class = br_block_cbcenc_class_
+
+@[repr(C)]
+pub type br_block_cbcenc_class_ { pub context_size: u64 = 0, pub block_size: u32 = 0, pub log_block_size: u32 = 0, pub init: Option[unsafe extern "C" fn(*mut *const br_block_cbcenc_class_, *const c_void, u64) -> Unit] = null, pub run: Option[unsafe extern "C" fn(*const *const br_block_cbcenc_class_, *mut c_void, *mut c_void, u64) -> Unit] = null }
+impl Copy for br_block_cbcenc_class_
+
+pub type br_block_cbcdec_class = br_block_cbcdec_class_
+
+@[repr(C)]
+pub type br_block_cbcdec_class_ { pub context_size: u64 = 0, pub block_size: u32 = 0, pub log_block_size: u32 = 0, pub init: Option[unsafe extern "C" fn(*mut *const br_block_cbcdec_class_, *const c_void, u64) -> Unit] = null, pub run: Option[unsafe extern "C" fn(*const *const br_block_cbcdec_class_, *mut c_void, *mut c_void, u64) -> Unit] = null }
+impl Copy for br_block_cbcdec_class_
+
+pub type br_block_ctr_class = br_block_ctr_class_
+
+@[repr(C)]
+pub type br_block_ctr_class_ { pub context_size: u64 = 0, pub block_size: u32 = 0, pub log_block_size: u32 = 0, pub init: Option[unsafe extern "C" fn(*mut *const br_block_ctr_class_, *const c_void, u64) -> Unit] = null, pub run: Option[unsafe extern "C" fn(*const *const br_block_ctr_class_, *const c_void, u32, *mut c_void, u64) -> u32] = null }
+impl Copy for br_block_ctr_class_
+
+pub type br_block_ctrcbc_class = br_block_ctrcbc_class_
+
+@[repr(C)]
+pub type br_block_ctrcbc_class_ { pub context_size: u64 = 0, pub block_size: u32 = 0, pub log_block_size: u32 = 0, pub init: Option[unsafe extern "C" fn(*mut *const br_block_ctrcbc_class_, *const c_void, u64) -> Unit] = null, pub encrypt: Option[unsafe extern "C" fn(*const *const br_block_ctrcbc_class_, *mut c_void, *mut c_void, *mut c_void, u64) -> Unit] = null, pub decrypt: Option[unsafe extern "C" fn(*const *const br_block_ctrcbc_class_, *mut c_void, *mut c_void, *mut c_void, u64) -> Unit] = null, pub ctr: Option[unsafe extern "C" fn(*const *const br_block_ctrcbc_class_, *mut c_void, *mut c_void, u64) -> Unit] = null, pub mac: Option[unsafe extern "C" fn(*const *const br_block_ctrcbc_class_, *mut c_void, *const c_void, u64) -> Unit] = null }
+impl Copy for br_block_ctrcbc_class_
+
+@[repr(C)]
+pub type br_aes_big_cbcenc_keys { pub vtable: *const br_block_cbcenc_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_big_cbcenc_keys
+
+@[repr(C)]
+pub type br_aes_big_cbcdec_keys { pub vtable: *const br_block_cbcdec_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_big_cbcdec_keys
+
+@[repr(C)]
+pub type br_aes_big_ctr_keys { pub vtable: *const br_block_ctr_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_big_ctr_keys
+
+@[repr(C)]
+pub type br_aes_big_ctrcbc_keys { pub vtable: *const br_block_ctrcbc_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_big_ctrcbc_keys
+
+@[repr(C)]
+pub type br_aes_small_cbcenc_keys { pub vtable: *const br_block_cbcenc_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_small_cbcenc_keys
+
+@[repr(C)]
+pub type br_aes_small_cbcdec_keys { pub vtable: *const br_block_cbcdec_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_small_cbcdec_keys
+
+@[repr(C)]
+pub type br_aes_small_ctr_keys { pub vtable: *const br_block_ctr_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_small_ctr_keys
+
+@[repr(C)]
+pub type br_aes_small_ctrcbc_keys { pub vtable: *const br_block_ctrcbc_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_small_ctrcbc_keys
+
+@[repr(C)]
+pub type br_aes_ct_cbcenc_keys { pub vtable: *const br_block_cbcenc_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_ct_cbcenc_keys
+
+@[repr(C)]
+pub type br_aes_ct_cbcdec_keys { pub vtable: *const br_block_cbcdec_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_ct_cbcdec_keys
+
+@[repr(C)]
+pub type br_aes_ct_ctr_keys { pub vtable: *const br_block_ctr_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_ct_ctr_keys
+
+@[repr(C)]
+pub type br_aes_ct_ctrcbc_keys { pub vtable: *const br_block_ctrcbc_class_ = null, pub skey: [u32; 60] = [0 as u32; 60], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_ct_ctrcbc_keys
+
+@[repr(C)]
+pub type br_aes_ct64_cbcenc_keys { pub vtable: *const br_block_cbcenc_class_ = null, pub skey: [u64; 30] = [0 as u64; 30], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_ct64_cbcenc_keys
+
+@[repr(C)]
+pub type br_aes_ct64_cbcdec_keys { pub vtable: *const br_block_cbcdec_class_ = null, pub skey: [u64; 30] = [0 as u64; 30], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_ct64_cbcdec_keys
+
+@[repr(C)]
+pub type br_aes_ct64_ctr_keys { pub vtable: *const br_block_ctr_class_ = null, pub skey: [u64; 30] = [0 as u64; 30], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_ct64_ctr_keys
+
+@[repr(C)]
+pub type br_aes_ct64_ctrcbc_keys { pub vtable: *const br_block_ctrcbc_class_ = null, pub skey: [u64; 30] = [0 as u64; 30], pub num_rounds: u32 = 0 }
+impl Copy for br_aes_ct64_ctrcbc_keys
+
+@[repr(C)]
+pub type br_aes_x86ni_cbcenc_keys_skey = union { skni: [u8; 240] = [0 as u8; 240] }
+impl Copy for br_aes_x86ni_cbcenc_keys_skey
+@[repr(C)]
+pub type br_aes_x86ni_cbcenc_keys { pub vtable: *const br_block_cbcenc_class_ = null, pub skey: br_aes_x86ni_cbcenc_keys_skey, pub num_rounds: u32 = 0 }
+impl Copy for br_aes_x86ni_cbcenc_keys
+
+@[repr(C)]
+pub type br_aes_x86ni_cbcdec_keys_skey = union { skni: [u8; 240] = [0 as u8; 240] }
+impl Copy for br_aes_x86ni_cbcdec_keys_skey
+@[repr(C)]
+pub type br_aes_x86ni_cbcdec_keys { pub vtable: *const br_block_cbcdec_class_ = null, pub skey: br_aes_x86ni_cbcdec_keys_skey, pub num_rounds: u32 = 0 }
+impl Copy for br_aes_x86ni_cbcdec_keys
+
+@[repr(C)]
+pub type br_aes_x86ni_ctr_keys_skey = union { skni: [u8; 240] = [0 as u8; 240] }
+impl Copy for br_aes_x86ni_ctr_keys_skey
+@[repr(C)]
+pub type br_aes_x86ni_ctr_keys { pub vtable: *const br_block_ctr_class_ = null, pub skey: br_aes_x86ni_ctr_keys_skey, pub num_rounds: u32 = 0 }
+impl Copy for br_aes_x86ni_ctr_keys
+
+@[repr(C)]
+pub type br_aes_x86ni_ctrcbc_keys_skey = union { skni: [u8; 240] = [0 as u8; 240] }
+impl Copy for br_aes_x86ni_ctrcbc_keys_skey
+@[repr(C)]
+pub type br_aes_x86ni_ctrcbc_keys { pub vtable: *const br_block_ctrcbc_class_ = null, pub skey: br_aes_x86ni_ctrcbc_keys_skey, pub num_rounds: u32 = 0 }
+impl Copy for br_aes_x86ni_ctrcbc_keys
+
+@[repr(C)]
+pub type br_aes_pwr8_cbcenc_keys_skey = union { skni: [u8; 240] = [0 as u8; 240] }
+impl Copy for br_aes_pwr8_cbcenc_keys_skey
+@[repr(C)]
+pub type br_aes_pwr8_cbcenc_keys { pub vtable: *const br_block_cbcenc_class_ = null, pub skey: br_aes_pwr8_cbcenc_keys_skey, pub num_rounds: u32 = 0 }
+impl Copy for br_aes_pwr8_cbcenc_keys
+
+@[repr(C)]
+pub type br_aes_pwr8_cbcdec_keys_skey = union { skni: [u8; 240] = [0 as u8; 240] }
+impl Copy for br_aes_pwr8_cbcdec_keys_skey
+@[repr(C)]
+pub type br_aes_pwr8_cbcdec_keys { pub vtable: *const br_block_cbcdec_class_ = null, pub skey: br_aes_pwr8_cbcdec_keys_skey, pub num_rounds: u32 = 0 }
+impl Copy for br_aes_pwr8_cbcdec_keys
+
+@[repr(C)]
+pub type br_aes_pwr8_ctr_keys_skey = union { skni: [u8; 240] = [0 as u8; 240] }
+impl Copy for br_aes_pwr8_ctr_keys_skey
+@[repr(C)]
+pub type br_aes_pwr8_ctr_keys { pub vtable: *const br_block_ctr_class_ = null, pub skey: br_aes_pwr8_ctr_keys_skey, pub num_rounds: u32 = 0 }
+impl Copy for br_aes_pwr8_ctr_keys
+
+@[repr(C)]
+pub type br_aes_pwr8_ctrcbc_keys_skey = union { skni: [u8; 240] = [0 as u8; 240] }
+impl Copy for br_aes_pwr8_ctrcbc_keys_skey
+@[repr(C)]
+pub type br_aes_pwr8_ctrcbc_keys { pub vtable: *const br_block_ctrcbc_class_ = null, pub skey: br_aes_pwr8_ctrcbc_keys_skey, pub num_rounds: u32 = 0 }
+impl Copy for br_aes_pwr8_ctrcbc_keys
+
+@[repr(C)]
+pub type br_aes_gen_cbcenc_keys = union { pub vtable: *const br_block_cbcenc_class_ = null, pub c_big: br_aes_big_cbcenc_keys, pub c_small: br_aes_small_cbcenc_keys, pub c_ct: br_aes_ct_cbcenc_keys, pub c_ct64: br_aes_ct64_cbcenc_keys, pub c_x86ni: br_aes_x86ni_cbcenc_keys, pub c_pwr8: br_aes_pwr8_cbcenc_keys }
+impl Copy for br_aes_gen_cbcenc_keys
+
+@[repr(C)]
+pub type br_aes_gen_cbcdec_keys = union { pub vtable: *const br_block_cbcdec_class_ = null, pub c_big: br_aes_big_cbcdec_keys, pub c_small: br_aes_small_cbcdec_keys, pub c_ct: br_aes_ct_cbcdec_keys, pub c_ct64: br_aes_ct64_cbcdec_keys, pub c_x86ni: br_aes_x86ni_cbcdec_keys, pub c_pwr8: br_aes_pwr8_cbcdec_keys }
+impl Copy for br_aes_gen_cbcdec_keys
+
+@[repr(C)]
+pub type br_aes_gen_ctr_keys = union { pub vtable: *const br_block_ctr_class_ = null, pub c_big: br_aes_big_ctr_keys, pub c_small: br_aes_small_ctr_keys, pub c_ct: br_aes_ct_ctr_keys, pub c_ct64: br_aes_ct64_ctr_keys, pub c_x86ni: br_aes_x86ni_ctr_keys, pub c_pwr8: br_aes_pwr8_ctr_keys }
+impl Copy for br_aes_gen_ctr_keys
+
+@[repr(C)]
+pub type br_aes_gen_ctrcbc_keys = union { pub vtable: *const br_block_ctrcbc_class_ = null, pub c_big: br_aes_big_ctrcbc_keys, pub c_small: br_aes_small_ctrcbc_keys, pub c_ct: br_aes_ct_ctrcbc_keys, pub c_ct64: br_aes_ct64_ctrcbc_keys, pub c_x86ni: br_aes_x86ni_ctrcbc_keys, pub c_pwr8: br_aes_pwr8_ctrcbc_keys }
+impl Copy for br_aes_gen_ctrcbc_keys
+
+@[repr(C)]
+pub type br_des_tab_cbcenc_keys { pub vtable: *const br_block_cbcenc_class_ = null, pub skey: [u32; 96] = [0 as u32; 96], pub num_rounds: u32 = 0 }
+impl Copy for br_des_tab_cbcenc_keys
+
+@[repr(C)]
+pub type br_des_tab_cbcdec_keys { pub vtable: *const br_block_cbcdec_class_ = null, pub skey: [u32; 96] = [0 as u32; 96], pub num_rounds: u32 = 0 }
+impl Copy for br_des_tab_cbcdec_keys
+
+@[repr(C)]
+pub type br_des_ct_cbcenc_keys { pub vtable: *const br_block_cbcenc_class_ = null, pub skey: [u32; 96] = [0 as u32; 96], pub num_rounds: u32 = 0 }
+impl Copy for br_des_ct_cbcenc_keys
+
+@[repr(C)]
+pub type br_des_ct_cbcdec_keys { pub vtable: *const br_block_cbcdec_class_ = null, pub skey: [u32; 96] = [0 as u32; 96], pub num_rounds: u32 = 0 }
+impl Copy for br_des_ct_cbcdec_keys
+
+@[repr(C)]
+pub type br_des_gen_cbcenc_keys = union { pub vtable: *const br_block_cbcenc_class_ = null, pub tab: br_des_tab_cbcenc_keys, pub ct: br_des_ct_cbcenc_keys }
+impl Copy for br_des_gen_cbcenc_keys
+
+@[repr(C)]
+pub type br_des_gen_cbcdec_keys = union { pub vtable: *const br_block_cbcdec_class_ = null, pub c_tab: br_des_tab_cbcdec_keys, pub c_ct: br_des_ct_cbcdec_keys }
+impl Copy for br_des_gen_cbcdec_keys
+
+pub type br_chacha20_run = unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32
+
+pub type br_poly1305_run = unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit
+
+pub type br_prng_class = br_prng_class_
+
+@[repr(C)]
+pub type br_prng_class_ { pub context_size: u64 = 0, pub init: Option[unsafe extern "C" fn(*mut *const br_prng_class_, *const c_void, *const c_void, u64) -> Unit] = null, pub generate: Option[unsafe extern "C" fn(*mut *const br_prng_class_, *mut c_void, u64) -> Unit] = null, pub update: Option[unsafe extern "C" fn(*mut *const br_prng_class_, *const c_void, u64) -> Unit] = null }
+impl Copy for br_prng_class_
+
+@[repr(C)]
+pub type br_hmac_drbg_context { pub vtable: *const br_prng_class_ = null, pub K: [u8; 64] = [0 as u8; 64], pub V: [u8; 64] = [0 as u8; 64], pub digest_class: *const br_hash_class_ = null }
+impl Copy for br_hmac_drbg_context
+
+pub type br_prng_seeder = unsafe extern "C" fn(*mut *const br_prng_class_) -> i32
+
+@[repr(C)]
+pub type br_aesctr_drbg_context { pub vtable: *const br_prng_class_ = null, pub sk: br_aes_gen_ctr_keys, pub cc: u32 = 0 }
+impl Copy for br_aesctr_drbg_context
+
+@[repr(C)]
+pub type br_tls_prf_seed_chunk { pub data: *const c_void = null, pub len: u64 = 0 }
+impl Copy for br_tls_prf_seed_chunk
+
+pub type br_tls_prf_impl = unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit
+
+pub type br_aead_class = br_aead_class_
+
+@[repr(C)]
+pub type br_aead_class_ { pub tag_size: u64 = 0, pub reset: Option[unsafe extern "C" fn(*mut *const br_aead_class_, *const c_void, u64) -> Unit] = null, pub aad_inject: Option[unsafe extern "C" fn(*mut *const br_aead_class_, *const c_void, u64) -> Unit] = null, pub flip: Option[unsafe extern "C" fn(*mut *const br_aead_class_) -> Unit] = null, pub run: Option[unsafe extern "C" fn(*mut *const br_aead_class_, i32, *mut c_void, u64) -> Unit] = null, pub get_tag: Option[unsafe extern "C" fn(*mut *const br_aead_class_, *mut c_void) -> Unit] = null, pub check_tag: Option[unsafe extern "C" fn(*mut *const br_aead_class_, *const c_void) -> u32] = null, pub get_tag_trunc: Option[unsafe extern "C" fn(*mut *const br_aead_class_, *mut c_void, u64) -> Unit] = null, pub check_tag_trunc: Option[unsafe extern "C" fn(*mut *const br_aead_class_, *const c_void, u64) -> u32] = null }
+impl Copy for br_aead_class_
+
+@[repr(C)]
+pub type br_gcm_context { pub vtable: *const br_aead_class_ = null, pub bctx: *mut *const br_block_ctr_class_ = null, pub gh: Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit] = null, pub h: [u8; 16] = [0 as u8; 16], pub j0_1: [u8; 12] = [0 as u8; 12], pub buf: [u8; 16] = [0 as u8; 16], pub y: [u8; 16] = [0 as u8; 16], pub j0_2: u32 = 0, pub jc: u32 = 0, pub count_aad: u64 = 0, pub count_ctr: u64 = 0 }
+impl Copy for br_gcm_context
+
+@[repr(C)]
+pub type br_eax_context { pub vtable: *const br_aead_class_ = null, pub bctx: *mut *const br_block_ctrcbc_class_ = null, pub L2: [u8; 16] = [0 as u8; 16], pub L4: [u8; 16] = [0 as u8; 16], pub nonce: [u8; 16] = [0 as u8; 16], pub head: [u8; 16] = [0 as u8; 16], pub ctr: [u8; 16] = [0 as u8; 16], pub cbcmac: [u8; 16] = [0 as u8; 16], pub buf: [u8; 16] = [0 as u8; 16], pub ptr: u64 = 0 }
+impl Copy for br_eax_context
+
+@[packed]
+pub type br_eax_state { pub st: [u8; 3, 16] = [0 as u8; 3, 16] }
+impl Copy for br_eax_state
+
+@[repr(C)]
+pub type br_ccm_context { pub bctx: *mut *const br_block_ctrcbc_class_ = null, pub ctr: [u8; 16] = [0 as u8; 16], pub cbcmac: [u8; 16] = [0 as u8; 16], pub tagmask: [u8; 16] = [0 as u8; 16], pub buf: [u8; 16] = [0 as u8; 16], pub ptr: u64 = 0, pub tag_len: u64 = 0 }
+impl Copy for br_ccm_context
+
+@[repr(C)]
+pub type br_rsa_public_key { pub n: *mut u8 = null, pub nlen: u64 = 0, pub e: *mut u8 = null, pub elen: u64 = 0 }
+impl Copy for br_rsa_public_key
+
+@[repr(C)]
+pub type br_rsa_private_key { pub n_bitlen: u32 = 0, pub p: *mut u8 = null, pub plen: u64 = 0, pub q: *mut u8 = null, pub qlen: u64 = 0, pub dp: *mut u8 = null, pub dplen: u64 = 0, pub dq: *mut u8 = null, pub dqlen: u64 = 0, pub iq: *mut u8 = null, pub iqlen: u64 = 0 }
+impl Copy for br_rsa_private_key
+
+pub type br_rsa_public = unsafe extern "C" fn(*mut u8, u64, *const br_rsa_public_key) -> u32
+
+pub type br_rsa_pkcs1_vrfy = unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32
+
+pub type br_rsa_oaep_encrypt = unsafe extern "C" fn(*mut *const br_prng_class_, *const br_hash_class_, *const c_void, u64, *const br_rsa_public_key, *mut c_void, u64, *const c_void, u64) -> u64
+
+pub type br_rsa_private = unsafe extern "C" fn(*mut u8, *const br_rsa_private_key) -> u32
+
+pub type br_rsa_pkcs1_sign = unsafe extern "C" fn(*const u8, *const u8, u64, *const br_rsa_private_key, *mut u8) -> u32
+
+pub type br_rsa_oaep_decrypt = unsafe extern "C" fn(*const br_hash_class_, *const c_void, u64, *const br_rsa_private_key, *mut c_void, *mut u64) -> u32
+
+pub type br_rsa_keygen = unsafe extern "C" fn(*mut *const br_prng_class_, *mut br_rsa_private_key, *mut c_void, *mut br_rsa_public_key, *mut c_void, u32, u32) -> u32
+
+pub type br_rsa_compute_modulus = unsafe extern "C" fn(*mut c_void, *const br_rsa_private_key) -> u64
+
+pub type br_rsa_compute_pubexp = unsafe extern "C" fn(*const br_rsa_private_key) -> u32
+
+pub type br_rsa_compute_privexp = unsafe extern "C" fn(*mut c_void, *const br_rsa_private_key, u32) -> u64
+
+@[repr(C)]
+pub type br_ec_public_key { pub curve: i32 = 0, pub q: *mut u8 = null, pub qlen: u64 = 0 }
+impl Copy for br_ec_public_key
+
+@[repr(C)]
+pub type br_ec_private_key { pub curve: i32 = 0, pub x: *mut u8 = null, pub xlen: u64 = 0 }
+impl Copy for br_ec_private_key
+
+@[repr(C)]
+pub type br_ec_impl { pub supported_curves: u32 = 0, pub generator: Option[unsafe extern "C" fn(i32, *mut u64) -> *const u8] = null, pub order: Option[unsafe extern "C" fn(i32, *mut u64) -> *const u8] = null, pub xoff: Option[unsafe extern "C" fn(i32, *mut u64) -> u64] = null, pub mul: Option[unsafe extern "C" fn(*mut u8, u64, *const u8, u64, i32) -> u32] = null, pub mulgen: Option[unsafe extern "C" fn(*mut u8, *const u8, u64, i32) -> u64] = null, pub muladd: Option[unsafe extern "C" fn(*mut u8, *const u8, u64, *const u8, u64, *const u8, u64, i32) -> u32] = null }
+impl Copy for br_ec_impl
+
+pub type br_ecdsa_sign = unsafe extern "C" fn(*const br_ec_impl, *const br_hash_class_, *const c_void, *const br_ec_private_key, *mut c_void) -> u64
+
+pub type br_ecdsa_vrfy = unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32
+
+@[repr(C)]
+pub type br_x509_pkey_key = union { rsa: br_rsa_public_key, ec: br_ec_public_key }
+impl Copy for br_x509_pkey_key
+@[repr(C)]
+pub type br_x509_pkey { pub key_type: u8 = 0, pub key: br_x509_pkey_key }
+impl Copy for br_x509_pkey
+
+@[repr(C)]
+pub type br_x500_name { pub data: *mut u8 = null, pub len: u64 = 0 }
+impl Copy for br_x500_name
+
+@[repr(C)]
+pub type br_x509_trust_anchor { pub dn: br_x500_name, pub flags: u32 = 0, pub pkey: br_x509_pkey }
+impl Copy for br_x509_trust_anchor
+
+pub type br_x509_class = br_x509_class_
+
+@[repr(C)]
+pub type br_x509_class_ { pub context_size: u64 = 0, pub start_chain: Option[unsafe extern "C" fn(*mut *const br_x509_class_, *const c_char) -> Unit] = null, pub start_cert: Option[unsafe extern "C" fn(*mut *const br_x509_class_, u32) -> Unit] = null, pub append: Option[unsafe extern "C" fn(*mut *const br_x509_class_, *const u8, u64) -> Unit] = null, pub end_cert: Option[unsafe extern "C" fn(*mut *const br_x509_class_) -> Unit] = null, pub end_chain: Option[unsafe extern "C" fn(*mut *const br_x509_class_) -> u32] = null, pub get_pkey: Option[unsafe extern "C" fn(*const *const br_x509_class_, *mut u32) -> *const br_x509_pkey] = null }
+impl Copy for br_x509_class_
+
+@[repr(C)]
+pub type br_x509_knownkey_context { pub vtable: *const br_x509_class_ = null, pub pkey: br_x509_pkey, pub usages: u32 = 0 }
+impl Copy for br_x509_knownkey_context
+
+@[repr(C)]
+pub type br_name_element { pub oid: *const u8 = null, pub buf: *mut c_char = null, pub len: u64 = 0, pub status: i32 = 0 }
+impl Copy for br_name_element
+
+@[repr(C)]
+pub type br_x509_minimal_context_cpu { dp: *mut u32 = null, rp: *mut u32 = null, ip: *const u8 = null }
+impl Copy for br_x509_minimal_context_cpu
+@[repr(C)]
+pub type br_x509_minimal_context { pub vtable: *const br_x509_class_ = null, pub pkey: br_x509_pkey, pub cpu: br_x509_minimal_context_cpu, pub dp_stack: [u32; 32] = [0 as u32; 32], pub rp_stack: [u32; 32] = [0 as u32; 32], pub err: i32 = 0, pub server_name: *const c_char = null, pub key_usages: u8 = 0, pub days: u32 = 0, pub seconds: u32 = 0, pub cert_length: u32 = 0, pub num_certs: u32 = 0, pub hbuf: *const u8 = null, pub hlen: u64 = 0, pub pad: [u8; 256] = [0 as u8; 256], pub ee_pkey_data: [u8; 520] = [0 as u8; 520], pub pkey_data: [u8; 520] = [0 as u8; 520], pub cert_signer_key_type: u8 = 0, pub cert_sig_hash_oid: u16 = 0, pub cert_sig_hash_len: u8 = 0, pub cert_sig: [u8; 512] = [0 as u8; 512], pub cert_sig_len: u16 = 0, pub min_rsa_size: i16 = 0, pub trust_anchors: *const br_x509_trust_anchor = null, pub trust_anchors_num: u64 = 0, pub do_mhash: u8 = 0, pub mhash: br_multihash_context, pub tbs_hash: [u8; 64] = [0 as u8; 64], pub do_dn_hash: u8 = 0, pub dn_hash_impl: *const br_hash_class_ = null, pub dn_hash: br_hash_compat_context, pub current_dn_hash: [u8; 64] = [0 as u8; 64], pub next_dn_hash: [u8; 64] = [0 as u8; 64], pub saved_dn_hash: [u8; 64] = [0 as u8; 64], pub name_elts: *mut br_name_element = null, pub num_name_elts: u64 = 0, pub irsa: Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32] = null, pub iecdsa: Option[unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32] = null, pub iec: *const br_ec_impl = null }
+impl Copy for br_x509_minimal_context
+
+@[repr(C)]
+pub type br_x509_decoder_context_cpu { dp: *mut u32 = null, rp: *mut u32 = null, ip: *const u8 = null }
+impl Copy for br_x509_decoder_context_cpu
+@[repr(C)]
+pub type br_x509_decoder_context { pub pkey: br_x509_pkey, pub cpu: br_x509_decoder_context_cpu, pub dp_stack: [u32; 32] = [0 as u32; 32], pub rp_stack: [u32; 32] = [0 as u32; 32], pub err: i32 = 0, pub pad: [u8; 256] = [0 as u8; 256], pub decoded: u8 = 0, pub notbefore_days: u32 = 0, pub notbefore_seconds: u32 = 0, pub notafter_days: u32 = 0, pub notafter_seconds: u32 = 0, pub isCA: u8 = 0, pub copy_dn: u8 = 0, pub append_dn_ctx: *mut c_void = null, pub append_dn: Option[unsafe extern "C" fn(*mut c_void, *const c_void, u64) -> Unit] = null, pub hbuf: *const u8 = null, pub hlen: u64 = 0, pub pkey_data: [u8; 520] = [0 as u8; 520], pub signer_key_type: u8 = 0, pub signer_hash_id: u8 = 0 }
+impl Copy for br_x509_decoder_context
+
+@[repr(C)]
+pub type br_x509_certificate { pub data: *mut u8 = null, pub data_len: u64 = 0 }
+impl Copy for br_x509_certificate
+
+@[repr(C)]
+pub type br_skey_decoder_context_key = union { rsa: br_rsa_private_key, ec: br_ec_private_key }
+impl Copy for br_skey_decoder_context_key
+@[repr(C)]
+pub type br_skey_decoder_context_cpu { dp: *mut u32 = null, rp: *mut u32 = null, ip: *const u8 = null }
+impl Copy for br_skey_decoder_context_cpu
+@[repr(C)]
+pub type br_skey_decoder_context { pub key: br_skey_decoder_context_key, pub cpu: br_skey_decoder_context_cpu, pub dp_stack: [u32; 32] = [0 as u32; 32], pub rp_stack: [u32; 32] = [0 as u32; 32], pub err: i32 = 0, pub hbuf: *const u8 = null, pub hlen: u64 = 0, pub pad: [u8; 256] = [0 as u8; 256], pub key_type: u8 = 0, pub key_data: [u8; 1536] = [0 as u8; 1536] }
+impl Copy for br_skey_decoder_context
+
+pub type br_sslrec_in_class = br_sslrec_in_class_
+
+@[repr(C)]
+pub type br_sslrec_in_class_ { pub context_size: u64 = 0, pub check_length: Option[unsafe extern "C" fn(*const *const br_sslrec_in_class_, u64) -> i32] = null, pub decrypt: Option[unsafe extern "C" fn(*mut *const br_sslrec_in_class_, i32, u32, *mut c_void, *mut u64) -> *mut u8] = null }
+impl Copy for br_sslrec_in_class_
+
+pub type br_sslrec_out_class = br_sslrec_out_class_
+
+@[repr(C)]
+pub type br_sslrec_out_class_ { pub context_size: u64 = 0, pub max_plaintext: Option[unsafe extern "C" fn(*const *const br_sslrec_out_class_, *mut u64, *mut u64) -> Unit] = null, pub encrypt: Option[unsafe extern "C" fn(*mut *const br_sslrec_out_class_, i32, u32, *mut c_void, *mut u64) -> *mut u8] = null }
+impl Copy for br_sslrec_out_class_
+
+@[repr(C)]
+pub type br_sslrec_out_clear_context { pub vtable: *const br_sslrec_out_class_ = null }
+impl Copy for br_sslrec_out_clear_context
+
+pub type br_sslrec_in_cbc_class = br_sslrec_in_cbc_class_
+
+@[repr(C)]
+pub type br_sslrec_in_cbc_class_ { pub inner: br_sslrec_in_class_, pub init: Option[unsafe extern "C" fn(*mut *const br_sslrec_in_cbc_class_, *const br_block_cbcdec_class_, *const c_void, u64, *const br_hash_class_, *const c_void, u64, u64, *const c_void) -> Unit] = null }
+impl Copy for br_sslrec_in_cbc_class_
+
+pub type br_sslrec_out_cbc_class = br_sslrec_out_cbc_class_
+
+@[repr(C)]
+pub type br_sslrec_out_cbc_class_ { pub inner: br_sslrec_out_class_, pub init: Option[unsafe extern "C" fn(*mut *const br_sslrec_out_cbc_class_, *const br_block_cbcenc_class_, *const c_void, u64, *const br_hash_class_, *const c_void, u64, u64, *const c_void) -> Unit] = null }
+impl Copy for br_sslrec_out_cbc_class_
+
+@[repr(C)]
+pub type br_sslrec_in_cbc_context_bc = union { vtable: *const br_block_cbcdec_class_ = null, aes: br_aes_gen_cbcdec_keys, des: br_des_gen_cbcdec_keys }
+impl Copy for br_sslrec_in_cbc_context_bc
+@[repr(C)]
+pub type br_sslrec_in_cbc_context { pub vtable: *const br_sslrec_in_cbc_class_ = null, pub seq: u64 = 0, pub bc: br_sslrec_in_cbc_context_bc, pub mac: br_hmac_key_context, pub mac_len: u64 = 0, pub iv: [u8; 16] = [0 as u8; 16], pub explicit_IV: i32 = 0 }
+impl Copy for br_sslrec_in_cbc_context
+
+@[repr(C)]
+pub type br_sslrec_out_cbc_context_bc = union { vtable: *const br_block_cbcenc_class_ = null, aes: br_aes_gen_cbcenc_keys, des: br_des_gen_cbcenc_keys }
+impl Copy for br_sslrec_out_cbc_context_bc
+@[repr(C)]
+pub type br_sslrec_out_cbc_context { pub vtable: *const br_sslrec_out_cbc_class_ = null, pub seq: u64 = 0, pub bc: br_sslrec_out_cbc_context_bc, pub mac: br_hmac_key_context, pub mac_len: u64 = 0, pub iv: [u8; 16] = [0 as u8; 16], pub explicit_IV: i32 = 0 }
+impl Copy for br_sslrec_out_cbc_context
+
+pub type br_sslrec_in_gcm_class = br_sslrec_in_gcm_class_
+
+@[repr(C)]
+pub type br_sslrec_in_gcm_class_ { pub inner: br_sslrec_in_class_, pub init: Option[unsafe extern "C" fn(*mut *const br_sslrec_in_gcm_class_, *const br_block_ctr_class_, *const c_void, u64, unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit, *const c_void) -> Unit] = null }
+impl Copy for br_sslrec_in_gcm_class_
+
+pub type br_sslrec_out_gcm_class = br_sslrec_out_gcm_class_
+
+@[repr(C)]
+pub type br_sslrec_out_gcm_class_ { pub inner: br_sslrec_out_class_, pub init: Option[unsafe extern "C" fn(*mut *const br_sslrec_out_gcm_class_, *const br_block_ctr_class_, *const c_void, u64, unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit, *const c_void) -> Unit] = null }
+impl Copy for br_sslrec_out_gcm_class_
+
+@[repr(C)]
+pub type br_sslrec_gcm_context_vtable = union { gen: *const c_void = null, in: *const br_sslrec_in_gcm_class_ = null, out: *const br_sslrec_out_gcm_class_ = null }
+impl Copy for br_sslrec_gcm_context_vtable
+@[repr(C)]
+pub type br_sslrec_gcm_context_bc = union { vtable: *const br_block_ctr_class_ = null, aes: br_aes_gen_ctr_keys }
+impl Copy for br_sslrec_gcm_context_bc
+@[repr(C)]
+pub type br_sslrec_gcm_context { pub vtable: br_sslrec_gcm_context_vtable, pub seq: u64 = 0, pub bc: br_sslrec_gcm_context_bc, pub gh: Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit] = null, pub iv: [u8; 4] = [0 as u8; 4], pub h: [u8; 16] = [0 as u8; 16] }
+impl Copy for br_sslrec_gcm_context
+
+pub type br_sslrec_in_chapol_class = br_sslrec_in_chapol_class_
+
+@[repr(C)]
+pub type br_sslrec_in_chapol_class_ { pub inner: br_sslrec_in_class_, pub init: Option[unsafe extern "C" fn(*mut *const br_sslrec_in_chapol_class_, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit, *const c_void, *const c_void) -> Unit] = null }
+impl Copy for br_sslrec_in_chapol_class_
+
+pub type br_sslrec_out_chapol_class = br_sslrec_out_chapol_class_
+
+@[repr(C)]
+pub type br_sslrec_out_chapol_class_ { pub inner: br_sslrec_out_class_, pub init: Option[unsafe extern "C" fn(*mut *const br_sslrec_out_chapol_class_, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit, *const c_void, *const c_void) -> Unit] = null }
+impl Copy for br_sslrec_out_chapol_class_
+
+@[repr(C)]
+pub type br_sslrec_chapol_context_vtable = union { gen: *const c_void = null, in: *const br_sslrec_in_chapol_class_ = null, out: *const br_sslrec_out_chapol_class_ = null }
+impl Copy for br_sslrec_chapol_context_vtable
+@[repr(C)]
+pub type br_sslrec_chapol_context { pub vtable: br_sslrec_chapol_context_vtable, pub seq: u64 = 0, pub key: [u8; 32] = [0 as u8; 32], pub iv: [u8; 12] = [0 as u8; 12], pub ichacha: Option[unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32] = null, pub ipoly: Option[unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit] = null }
+impl Copy for br_sslrec_chapol_context
+
+pub type br_sslrec_in_ccm_class = br_sslrec_in_ccm_class_
+
+@[repr(C)]
+pub type br_sslrec_in_ccm_class_ { pub inner: br_sslrec_in_class_, pub init: Option[unsafe extern "C" fn(*mut *const br_sslrec_in_ccm_class_, *const br_block_ctrcbc_class_, *const c_void, u64, *const c_void, u64) -> Unit] = null }
+impl Copy for br_sslrec_in_ccm_class_
+
+pub type br_sslrec_out_ccm_class = br_sslrec_out_ccm_class_
+
+@[repr(C)]
+pub type br_sslrec_out_ccm_class_ { pub inner: br_sslrec_out_class_, pub init: Option[unsafe extern "C" fn(*mut *const br_sslrec_out_ccm_class_, *const br_block_ctrcbc_class_, *const c_void, u64, *const c_void, u64) -> Unit] = null }
+impl Copy for br_sslrec_out_ccm_class_
+
+@[repr(C)]
+pub type br_sslrec_ccm_context_vtable = union { gen: *const c_void = null, in: *const br_sslrec_in_ccm_class_ = null, out: *const br_sslrec_out_ccm_class_ = null }
+impl Copy for br_sslrec_ccm_context_vtable
+@[repr(C)]
+pub type br_sslrec_ccm_context_bc = union { vtable: *const br_block_ctrcbc_class_ = null, aes: br_aes_gen_ctrcbc_keys }
+impl Copy for br_sslrec_ccm_context_bc
+@[repr(C)]
+pub type br_sslrec_ccm_context { pub vtable: br_sslrec_ccm_context_vtable, pub seq: u64 = 0, pub bc: br_sslrec_ccm_context_bc, pub iv: [u8; 4] = [0 as u8; 4], pub tag_len: u64 = 0 }
+impl Copy for br_sslrec_ccm_context
+
+@[repr(C)]
+pub type br_ssl_session_parameters { pub session_id: [u8; 32] = [0 as u8; 32], pub session_id_len: u8 = 0, pub version: u16 = 0, pub cipher_suite: u16 = 0, pub master_secret: [u8; 48] = [0 as u8; 48] }
+impl Copy for br_ssl_session_parameters
+
+@[repr(C)]
+pub type br_ssl_engine_context_in = union { vtable: *const br_sslrec_in_class_ = null, cbc: br_sslrec_in_cbc_context, gcm: br_sslrec_gcm_context, chapol: br_sslrec_chapol_context, ccm: br_sslrec_ccm_context }
+impl Copy for br_ssl_engine_context_in
+@[repr(C)]
+pub type br_ssl_engine_context_out = union { vtable: *const br_sslrec_out_class_ = null, clear: br_sslrec_out_clear_context, cbc: br_sslrec_out_cbc_context, gcm: br_sslrec_gcm_context, chapol: br_sslrec_chapol_context, ccm: br_sslrec_ccm_context }
+impl Copy for br_ssl_engine_context_out
+@[repr(C)]
+pub type br_ssl_engine_context_cpu { dp: *mut u32 = null, rp: *mut u32 = null, ip: *const u8 = null }
+impl Copy for br_ssl_engine_context_cpu
+@[repr(C)]
+pub type br_ssl_engine_context { pub err: i32 = 0, pub ibuf: *mut u8 = null, pub obuf: *mut u8 = null, pub ibuf_len: u64 = 0, pub obuf_len: u64 = 0, pub max_frag_len: u16 = 0, pub log_max_frag_len: u8 = 0, pub peer_log_max_frag_len: u8 = 0, pub ixa: u64 = 0, pub ixb: u64 = 0, pub ixc: u64 = 0, pub oxa: u64 = 0, pub oxb: u64 = 0, pub oxc: u64 = 0, pub iomode: u8 = 0, pub incrypt: u8 = 0, pub shutdown_recv: u8 = 0, pub record_type_in: u8 = 0, pub record_type_out: u8 = 0, pub version_in: u16 = 0, pub version_out: u16 = 0, pub in: br_ssl_engine_context_in, pub out: br_ssl_engine_context_out, pub application_data: u8 = 0, pub rng: br_hmac_drbg_context, pub rng_init_done: i32 = 0, pub rng_os_rand_done: i32 = 0, pub version_min: u16 = 0, pub version_max: u16 = 0, pub suites_buf: [u16; 48] = [0 as u16; 48], pub suites_num: u8 = 0, pub server_name: [c_char; 256] = [0 as c_char; 256], pub client_random: [u8; 32] = [0 as u8; 32], pub server_random: [u8; 32] = [0 as u8; 32], pub session: br_ssl_session_parameters, pub ecdhe_curve: u8 = 0, pub ecdhe_point: [u8; 133] = [0 as u8; 133], pub ecdhe_point_len: u8 = 0, pub reneg: u8 = 0, pub saved_finished: [u8; 24] = [0 as u8; 24], pub flags: u32 = 0, pub cpu: br_ssl_engine_context_cpu, pub dp_stack: [u32; 32] = [0 as u32; 32], pub rp_stack: [u32; 32] = [0 as u32; 32], pub pad: [u8; 512] = [0 as u8; 512], pub hbuf_in: *mut u8 = null, pub hbuf_out: *mut u8 = null, pub saved_hbuf_out: *mut u8 = null, pub hlen_in: u64 = 0, pub hlen_out: u64 = 0, pub hsrun: Option[unsafe extern "C" fn(*mut c_void) -> Unit] = null, pub action: u8 = 0, pub alert: u8 = 0, pub close_received: u8 = 0, pub mhash: br_multihash_context, pub x509ctx: *mut *const br_x509_class_ = null, pub chain: *const br_x509_certificate = null, pub chain_len: u64 = 0, pub cert_cur: *const u8 = null, pub cert_len: u64 = 0, pub protocol_names: *mut *const c_char = null, pub protocol_names_num: u16 = 0, pub selected_protocol: u16 = 0, pub prf10: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit] = null, pub prf_sha256: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit] = null, pub prf_sha384: Option[unsafe extern "C" fn(*mut c_void, u64, *const c_void, u64, *const c_char, u64, *const br_tls_prf_seed_chunk) -> Unit] = null, pub iaes_cbcenc: *const br_block_cbcenc_class_ = null, pub iaes_cbcdec: *const br_block_cbcdec_class_ = null, pub iaes_ctr: *const br_block_ctr_class_ = null, pub iaes_ctrcbc: *const br_block_ctrcbc_class_ = null, pub ides_cbcenc: *const br_block_cbcenc_class_ = null, pub ides_cbcdec: *const br_block_cbcdec_class_ = null, pub ighash: Option[unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, u64) -> Unit] = null, pub ichacha: Option[unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32] = null, pub ipoly: Option[unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void, u64, *const c_void, u64, *mut c_void, unsafe extern "C" fn(*const c_void, *const c_void, u32, *mut c_void, u64) -> u32, i32) -> Unit] = null, pub icbc_in: *const br_sslrec_in_cbc_class_ = null, pub icbc_out: *const br_sslrec_out_cbc_class_ = null, pub igcm_in: *const br_sslrec_in_gcm_class_ = null, pub igcm_out: *const br_sslrec_out_gcm_class_ = null, pub ichapol_in: *const br_sslrec_in_chapol_class_ = null, pub ichapol_out: *const br_sslrec_out_chapol_class_ = null, pub iccm_in: *const br_sslrec_in_ccm_class_ = null, pub iccm_out: *const br_sslrec_out_ccm_class_ = null, pub iec: *const br_ec_impl = null, pub irsavrfy: Option[unsafe extern "C" fn(*const u8, u64, *const u8, u64, *const br_rsa_public_key, *mut u8) -> u32] = null, pub iecdsa: Option[unsafe extern "C" fn(*const br_ec_impl, *const c_void, u64, *const br_ec_public_key, *const c_void, u64) -> u32] = null }
+impl Copy for br_ssl_engine_context
+
+pub type br_ssl_client_context = br_ssl_client_context_
+
+@[repr(C)]
+pub type br_ssl_client_certificate { pub auth_type: i32 = 0, pub hash_id: i32 = 0, pub chain: *const br_x509_certificate = null, pub chain_len: u64 = 0 }
+impl Copy for br_ssl_client_certificate
+
+pub type br_ssl_client_certificate_class = br_ssl_client_certificate_class_
+
+@[repr(C)]
+pub type br_ssl_client_certificate_class_ { pub context_size: u64 = 0, pub start_name_list: Option[unsafe extern "C" fn(*mut *const br_ssl_client_certificate_class_) -> Unit] = null, pub start_name: Option[unsafe extern "C" fn(*mut *const br_ssl_client_certificate_class_, u64) -> Unit] = null, pub append_name: Option[unsafe extern "C" fn(*mut *const br_ssl_client_certificate_class_, *const u8, u64) -> Unit] = null, pub end_name: Option[unsafe extern "C" fn(*mut *const br_ssl_client_certificate_class_) -> Unit] = null, pub end_name_list: Option[unsafe extern "C" fn(*mut *const br_ssl_client_certificate_class_) -> Unit] = null, pub choose: Option[unsafe extern "C" fn(*mut *const br_ssl_client_certificate_class_, *const br_ssl_client_context_, u32, *mut br_ssl_client_certificate) -> Unit] = null, pub do_keyx: Option[unsafe extern "C" fn(*mut *const br_ssl_client_certificate_class_, *mut u8, *mut u64) -> u32] = null, pub do_sign: Option[unsafe extern "C" fn(*mut *const br_ssl_client_certificate_class_, i32, u64, *mut u8, u64) -> u64] = null }
+impl Copy for br_ssl_client_certificate_class_
+
+@[repr(C)]
+pub type br_ssl_client_certificate_rsa_context { pub vtable: *const br_ssl_client_certificate_class_ = null, pub chain: *const br_x509_certificate = null, pub chain_len: u64 = 0, pub sk: *const br_rsa_private_key = null, pub irsasign: Option[unsafe extern "C" fn(*const u8, *const u8, u64, *const br_rsa_private_key, *mut u8) -> u32] = null }
+impl Copy for br_ssl_client_certificate_rsa_context
+
+@[repr(C)]
+pub type br_ssl_client_certificate_ec_context { pub vtable: *const br_ssl_client_certificate_class_ = null, pub chain: *const br_x509_certificate = null, pub chain_len: u64 = 0, pub sk: *const br_ec_private_key = null, pub allowed_usages: u32 = 0, pub issuer_key_type: u32 = 0, pub mhash: *const br_multihash_context = null, pub iec: *const br_ec_impl = null, pub iecdsa: Option[unsafe extern "C" fn(*const br_ec_impl, *const br_hash_class_, *const c_void, *const br_ec_private_key, *mut c_void) -> u64] = null }
+impl Copy for br_ssl_client_certificate_ec_context
+
+@[repr(C)]
+pub type br_ssl_client_context__client_auth = union { vtable: *const br_ssl_client_certificate_class_ = null, single_rsa: br_ssl_client_certificate_rsa_context, single_ec: br_ssl_client_certificate_ec_context }
+impl Copy for br_ssl_client_context__client_auth
+@[repr(C)]
+pub type br_ssl_client_context_ { pub eng: br_ssl_engine_context, pub min_clienthello_len: u16 = 0, pub hashes: u32 = 0, pub server_curve: i32 = 0, pub client_auth_vtable: *mut *const br_ssl_client_certificate_class_ = null, pub auth_type: u8 = 0, pub hash_id: u8 = 0, pub client_auth: br_ssl_client_context__client_auth, pub irsapub: Option[unsafe extern "C" fn(*mut u8, u64, *const br_rsa_public_key) -> u32] = null }
+impl Copy for br_ssl_client_context_
+
+pub type br_suite_translated = [u16; 2]
+
+pub type br_ssl_server_context = br_ssl_server_context_
+
+@[repr(C)]
+pub type br_ssl_server_choices { pub cipher_suite: u16 = 0, pub algo_id: u32 = 0, pub chain: *const br_x509_certificate = null, pub chain_len: u64 = 0 }
+impl Copy for br_ssl_server_choices
+
+pub type br_ssl_server_policy_class = br_ssl_server_policy_class_
+
+@[repr(C)]
+pub type br_ssl_server_policy_class_ { pub context_size: u64 = 0, pub choose: Option[unsafe extern "C" fn(*mut *const br_ssl_server_policy_class_, *const br_ssl_server_context_, *mut br_ssl_server_choices) -> i32] = null, pub do_keyx: Option[unsafe extern "C" fn(*mut *const br_ssl_server_policy_class_, *mut u8, *mut u64) -> u32] = null, pub do_sign: Option[unsafe extern "C" fn(*mut *const br_ssl_server_policy_class_, u32, *mut u8, u64, u64) -> u64] = null }
+impl Copy for br_ssl_server_policy_class_
+
+@[repr(C)]
+pub type br_ssl_server_policy_rsa_context { pub vtable: *const br_ssl_server_policy_class_ = null, pub chain: *const br_x509_certificate = null, pub chain_len: u64 = 0, pub sk: *const br_rsa_private_key = null, pub allowed_usages: u32 = 0, pub irsacore: Option[unsafe extern "C" fn(*mut u8, *const br_rsa_private_key) -> u32] = null, pub irsasign: Option[unsafe extern "C" fn(*const u8, *const u8, u64, *const br_rsa_private_key, *mut u8) -> u32] = null }
+impl Copy for br_ssl_server_policy_rsa_context
+
+@[repr(C)]
+pub type br_ssl_server_policy_ec_context { pub vtable: *const br_ssl_server_policy_class_ = null, pub chain: *const br_x509_certificate = null, pub chain_len: u64 = 0, pub sk: *const br_ec_private_key = null, pub allowed_usages: u32 = 0, pub cert_issuer_key_type: u32 = 0, pub mhash: *const br_multihash_context = null, pub iec: *const br_ec_impl = null, pub iecdsa: Option[unsafe extern "C" fn(*const br_ec_impl, *const br_hash_class_, *const c_void, *const br_ec_private_key, *mut c_void) -> u64] = null }
+impl Copy for br_ssl_server_policy_ec_context
+
+pub type br_ssl_session_cache_class = br_ssl_session_cache_class_
+
+@[repr(C)]
+pub type br_ssl_session_cache_class_ { pub context_size: u64 = 0, pub save: Option[unsafe extern "C" fn(*mut *const br_ssl_session_cache_class_, *mut br_ssl_server_context_, *const br_ssl_session_parameters) -> Unit] = null, pub load: Option[unsafe extern "C" fn(*mut *const br_ssl_session_cache_class_, *mut br_ssl_server_context_, *mut br_ssl_session_parameters) -> i32] = null }
+impl Copy for br_ssl_session_cache_class_
+
+@[repr(C)]
+pub type br_ssl_session_cache_lru { pub vtable: *const br_ssl_session_cache_class_ = null, pub store: *mut u8 = null, pub store_len: u64 = 0, pub store_ptr: u64 = 0, pub index_key: [u8; 32] = [0 as u8; 32], pub hash: *const br_hash_class_ = null, pub init_done: i32 = 0, pub head: u32 = 0, pub tail: u32 = 0, pub root: u32 = 0 }
+impl Copy for br_ssl_session_cache_lru
+
+@[repr(C)]
+pub type br_ssl_server_context__chain_handler = union { vtable: *const br_ssl_server_policy_class_ = null, single_rsa: br_ssl_server_policy_rsa_context, single_ec: br_ssl_server_policy_ec_context }
+impl Copy for br_ssl_server_context__chain_handler
+@[repr(C)]
+pub type br_ssl_server_context_ { pub eng: br_ssl_engine_context, pub client_max_version: u16 = 0, pub cache_vtable: *mut *const br_ssl_session_cache_class_ = null, pub client_suites: [u16; 48, 2] = [0 as u16; 48, 2], pub client_suites_num: u8 = 0, pub hashes: u32 = 0, pub curves: u32 = 0, pub policy_vtable: *mut *const br_ssl_server_policy_class_ = null, pub sign_hash_id: u16 = 0, pub chain_handler: br_ssl_server_context__chain_handler, pub ecdhe_key: [u8; 70] = [0 as u8; 70], pub ecdhe_key_len: u64 = 0, pub ta_names: *const br_x500_name = null, pub tas: *const br_x509_trust_anchor = null, pub num_tas: u64 = 0, pub cur_dn_index: u64 = 0, pub cur_dn: *const u8 = null, pub cur_dn_len: u64 = 0, pub hash_CV: [u8; 64] = [0 as u8; 64], pub hash_CV_len: u64 = 0, pub hash_CV_id: i32 = 0 }
+impl Copy for br_ssl_server_context_
+
+@[repr(C)]
+pub type br_sslio_context { pub engine: *mut br_ssl_engine_context = null, pub low_read: Option[unsafe extern "C" fn(*mut c_void, *mut u8, u64) -> i32] = null, pub read_context: *mut c_void = null, pub low_write: Option[unsafe extern "C" fn(*mut c_void, *const u8, u64) -> i32] = null, pub write_context: *mut c_void = null }
+impl Copy for br_sslio_context
+
+@[repr(C)]
+pub type br_pem_decoder_context_cpu { dp: *mut u32 = null, rp: *mut u32 = null, ip: *const u8 = null }
+impl Copy for br_pem_decoder_context_cpu
+@[repr(C)]
+pub type br_pem_decoder_context { pub cpu: br_pem_decoder_context_cpu, pub dp_stack: [u32; 32] = [0 as u32; 32], pub rp_stack: [u32; 32] = [0 as u32; 32], pub err: i32 = 0, pub hbuf: *const u8 = null, pub hlen: u64 = 0, pub dest: Option[unsafe extern "C" fn(*mut c_void, *const c_void, u64) -> Unit] = null, pub dest_ctx: *mut c_void = null, pub event: u8 = 0, pub name: [c_char; 128] = [0 as c_char; 128], pub buf: [u8; 255] = [0 as u8; 255], pub ptr: u64 = 0 }
+impl Copy for br_pem_decoder_context
+
+@[repr(C)]
+pub type br_config_option { pub name: *const c_char = null, pub value: i64 = 0 }
+impl Copy for br_config_option
+
+@[repr(C)]
+pub type br_union_u16 = union { pub u: u16 = 0, pub b: [u8; 2] = [0 as u8; 2] }
+impl Copy for br_union_u16
+
+@[repr(C)]
+pub type br_union_u32 = union { pub u: u32 = 0, pub b: [u8; 4] = [0 as u8; 4] }
+impl Copy for br_union_u32
+
+@[repr(C)]
+pub type br_union_u64 = union { pub u: u64 = 0, pub b: [u8; 8] = [0 as u8; 8] }
+impl Copy for br_union_u64
+
+pub type br_i31_modpow_opt_type = unsafe extern "C" fn(*mut u32, *const u8, u64, *const u32, u32, *mut u32, u64) -> u32
+
+@[repr(C)]
+pub type br_ec_curve_def { pub curve: i32 = 0, pub order: *const u8 = null, pub order_len: u64 = 0, pub generator: *const u8 = null, pub generator_len: u64 = 0 }
+impl Copy for br_ec_curve_def
+
+@[repr(C)]
+pub type br_asn1_uint { pub data: *const u8 = null, pub len: u64 = 0, pub asn1len: u64 = 0 }
+impl Copy for br_asn1_uint
+
+pub let br_aes_S: List[u8] = [99, 124, 119, 123, 242, 107, 111, 197, 48, 1, 103, 43, 254, 215, 171, 118, 202, 130, 201, 125, 250, 89, 71, 240, 173, 212, 162, 175, 156, 164, 114, 192, 183, 253, 147, 38, 54, 63, 247, 204, 52, 165, 229, 241, 113, 216, 49, 21, 4, 199, 35, 195, 24, 150, 5, 154, 7, 18, 128, 226, 235, 39, 178, 117, 9, 131, 44, 26, 27, 110, 90, 160, 82, 59, 214, 179, 41, 227, 47, 132, 83, 209, 0, 237, 32, 252, 177, 91, 106, 203, 190, 57, 74, 76, 88, 207, 208, 239, 170, 251, 67, 77, 51, 133, 69, 249, 2, 127, 80, 60, 159, 168, 81, 163, 64, 143, 146, 157, 56, 245, 188, 182, 218, 33, 16, 255, 243, 210, 205, 12, 19, 236, 95, 151, 68, 23, 196, 167, 126, 61, 100, 93, 25, 115, 96, 129, 79, 220, 34, 42, 144, 136, 70, 238, 184, 20, 222, 94, 11, 219, 224, 50, 58, 10, 73, 6, 36, 92, 194, 211, 172, 98, 145, 149, 228, 121, 231, 200, 55, 109, 141, 213, 78, 169, 108, 86, 244, 234, 101, 122, 174, 8, 186, 120, 37, 46, 28, 166, 180, 198, 232, 221, 116, 31, 75, 189, 139, 138, 112, 62, 181, 102, 72, 3, 246, 14, 97, 53, 87, 185, 134, 193, 29, 158, 225, 248, 152, 17, 105, 217, 142, 148, 155, 30, 135, 233, 206, 85, 40, 223, 140, 161, 137, 13, 191, 230, 66, 104, 65, 153, 45, 15, 176, 84, 187, 22]
+
+pub fn BR_HASHDESC_ID[T](id: T) -> u32 {
+    ((id as u32) << 0)
+}
+pub let BR_HASHDESC_ID_OFF: i32 = 0
+pub let BR_HASHDESC_ID_MASK: i32 = 0xFF
+pub fn BR_HASHDESC_OUT[T](size: T) -> u32 {
+    ((size as u32) << 8)
+}
+pub let BR_HASHDESC_OUT_OFF: i32 = 8
+pub let BR_HASHDESC_OUT_MASK: i32 = 0x7F
+pub fn BR_HASHDESC_STATE[T](size: T) -> u32 {
+    ((size as u32) << 15)
+}
+pub let BR_HASHDESC_STATE_OFF: i32 = 15
+pub let BR_HASHDESC_STATE_MASK: i32 = 0xFF
+pub fn BR_HASHDESC_LBLEN[T](ls: T) -> u32 {
+    ((ls as u32) << 23)
+}
+pub let BR_HASHDESC_LBLEN_OFF: i32 = 23
+pub let BR_HASHDESC_LBLEN_MASK: i32 = 0x0F
+pub let BR_HASHDESC_MD_PADDING: u32 = 268435456
+pub let BR_HASHDESC_MD_PADDING_128: u32 = 536870912
+pub let BR_HASHDESC_MD_PADDING_BE: u32 = 1073741824
+pub let br_md5_ID: i32 = 1
+pub let br_md5_SIZE: i32 = 16
+pub let br_sha1_ID: i32 = 2
+pub let br_sha1_SIZE: i32 = 20
+pub let br_sha224_ID: i32 = 3
+pub let br_sha224_SIZE: i32 = 28
+pub let br_sha256_ID: i32 = 4
+pub let br_sha256_SIZE: i32 = 32
+pub let br_sha384_ID: i32 = 5
+pub let br_sha384_SIZE: i32 = 48
+pub let br_sha512_ID: i32 = 6
+pub let br_sha512_SIZE: i32 = 64
+pub let br_md5sha1_ID: i32 = 0
+pub let br_md5sha1_SIZE: i32 = 36
+pub let BR_HKDF_NO_SALT: *const u8 = (&raw const br_hkdf_no_salt as *const u8)
+pub let br_aes_big_BLOCK_SIZE: i32 = 16
+pub let br_aes_small_BLOCK_SIZE: i32 = 16
+pub let br_aes_ct_BLOCK_SIZE: i32 = 16
+pub let br_aes_ct64_BLOCK_SIZE: i32 = 16
+pub let br_aes_x86ni_BLOCK_SIZE: i32 = 16
+pub let br_aes_pwr8_BLOCK_SIZE: i32 = 16
+pub let br_des_tab_BLOCK_SIZE: i32 = 8
+pub let br_des_ct_BLOCK_SIZE: i32 = 8
+pub let BR_HASH_OID_SHA1: *const u8 = ("\x05+\x0e\x03\x02\x1a" as *const u8)
+pub let BR_HASH_OID_SHA224: *const u8 = ("\t`\x86H\x01e\x03\x04\x02\x04" as *const u8)
+pub let BR_HASH_OID_SHA256: *const u8 = ("\t`\x86H\x01e\x03\x04\x02\x01" as *const u8)
+pub let BR_HASH_OID_SHA384: *const u8 = ("\t`\x86H\x01e\x03\x04\x02\x02" as *const u8)
+pub let BR_HASH_OID_SHA512: *const u8 = ("\t`\x86H\x01e\x03\x04\x02\x03" as *const u8)
+pub fn BR_RSA_KBUF_PRIV_SIZE[T](size: T) -> T {
+    (5 * ((size + 15) >> 4))
+}
+pub fn BR_RSA_KBUF_PUB_SIZE[T](size: T) -> T {
+    (4 + ((size + 7) >> 3))
+}
+pub let BR_EC_sect163k1: i32 = 1
+pub let BR_EC_sect163r1: i32 = 2
+pub let BR_EC_sect163r2: i32 = 3
+pub let BR_EC_sect193r1: i32 = 4
+pub let BR_EC_sect193r2: i32 = 5
+pub let BR_EC_sect233k1: i32 = 6
+pub let BR_EC_sect233r1: i32 = 7
+pub let BR_EC_sect239k1: i32 = 8
+pub let BR_EC_sect283k1: i32 = 9
+pub let BR_EC_sect283r1: i32 = 10
+pub let BR_EC_sect409k1: i32 = 11
+pub let BR_EC_sect409r1: i32 = 12
+pub let BR_EC_sect571k1: i32 = 13
+pub let BR_EC_sect571r1: i32 = 14
+pub let BR_EC_secp160k1: i32 = 15
+pub let BR_EC_secp160r1: i32 = 16
+pub let BR_EC_secp160r2: i32 = 17
+pub let BR_EC_secp192k1: i32 = 18
+pub let BR_EC_secp192r1: i32 = 19
+pub let BR_EC_secp224k1: i32 = 20
+pub let BR_EC_secp224r1: i32 = 21
+pub let BR_EC_secp256k1: i32 = 22
+pub let BR_EC_secp256r1: i32 = 23
+pub let BR_EC_secp384r1: i32 = 24
+pub let BR_EC_secp521r1: i32 = 25
+pub let BR_EC_brainpoolP256r1: i32 = 26
+pub let BR_EC_brainpoolP384r1: i32 = 27
+pub let BR_EC_brainpoolP512r1: i32 = 28
+pub let BR_EC_curve25519: i32 = 29
+pub let BR_EC_curve448: i32 = 30
+pub let BR_EC_KBUF_PRIV_MAX_SIZE: i32 = 72
+pub let BR_EC_KBUF_PUB_MAX_SIZE: i32 = 145
+pub let BR_ERR_X509_OK: i32 = 32
+pub let BR_ERR_X509_INVALID_VALUE: i32 = 33
+pub let BR_ERR_X509_TRUNCATED: i32 = 34
+pub let BR_ERR_X509_EMPTY_CHAIN: i32 = 35
+pub let BR_ERR_X509_INNER_TRUNC: i32 = 36
+pub let BR_ERR_X509_BAD_TAG_CLASS: i32 = 37
+pub let BR_ERR_X509_BAD_TAG_VALUE: i32 = 38
+pub let BR_ERR_X509_INDEFINITE_LENGTH: i32 = 39
+pub let BR_ERR_X509_EXTRA_ELEMENT: i32 = 40
+pub let BR_ERR_X509_UNEXPECTED: i32 = 41
+pub let BR_ERR_X509_NOT_CONSTRUCTED: i32 = 42
+pub let BR_ERR_X509_NOT_PRIMITIVE: i32 = 43
+pub let BR_ERR_X509_PARTIAL_BYTE: i32 = 44
+pub let BR_ERR_X509_BAD_BOOLEAN: i32 = 45
+pub let BR_ERR_X509_OVERFLOW: i32 = 46
+pub let BR_ERR_X509_BAD_DN: i32 = 47
+pub let BR_ERR_X509_BAD_TIME: i32 = 48
+pub let BR_ERR_X509_UNSUPPORTED: i32 = 49
+pub let BR_ERR_X509_LIMIT_EXCEEDED: i32 = 50
+pub let BR_ERR_X509_WRONG_KEY_TYPE: i32 = 51
+pub let BR_ERR_X509_BAD_SIGNATURE: i32 = 52
+pub let BR_ERR_X509_TIME_UNKNOWN: i32 = 53
+pub let BR_ERR_X509_EXPIRED: i32 = 54
+pub let BR_ERR_X509_DN_MISMATCH: i32 = 55
+pub let BR_ERR_X509_BAD_SERVER_NAME: i32 = 56
+pub let BR_ERR_X509_CRITICAL_EXTENSION: i32 = 57
+pub let BR_ERR_X509_NOT_CA: i32 = 58
+pub let BR_ERR_X509_FORBIDDEN_KEY_USAGE: i32 = 59
+pub let BR_ERR_X509_WEAK_PUBLIC_KEY: i32 = 60
+pub let BR_ERR_X509_NOT_TRUSTED: i32 = 62
+pub let BR_X509_TA_CA: i32 = 0x0001
+pub let BR_KEYTYPE_RSA: i32 = 1
+pub let BR_KEYTYPE_EC: i32 = 2
+pub let BR_KEYTYPE_KEYX: i32 = 0x10
+pub let BR_KEYTYPE_SIGN: i32 = 0x20
+pub let BR_X509_BUFSIZE_KEY: i32 = 520
+pub let BR_X509_BUFSIZE_SIG: i32 = 512
+pub let BR_ENCODE_PEM_RSA_RAW = "RSA PRIVATE KEY"
+pub let BR_ENCODE_PEM_EC_RAW = "EC PRIVATE KEY"
+pub let BR_ENCODE_PEM_PKCS8 = "PRIVATE KEY"
+pub let BR_SSL_BUFSIZE_INPUT: i32 = 16709
+pub let BR_SSL_BUFSIZE_OUTPUT: i32 = 16469
+pub let BR_SSL_BUFSIZE_MONO: i32 = 16709
+pub let BR_SSL_BUFSIZE_BIDI: i32 = 33178
+pub let BR_SSL30: i32 = 0x0300
+pub let BR_TLS10: i32 = 0x0301
+pub let BR_TLS11: i32 = 0x0302
+pub let BR_TLS12: i32 = 0x0303
+pub let BR_ERR_OK: i32 = 0
+pub let BR_ERR_BAD_PARAM: i32 = 1
+pub let BR_ERR_BAD_STATE: i32 = 2
+pub let BR_ERR_UNSUPPORTED_VERSION: i32 = 3
+pub let BR_ERR_BAD_VERSION: i32 = 4
+pub let BR_ERR_BAD_LENGTH: i32 = 5
+pub let BR_ERR_TOO_LARGE: i32 = 6
+pub let BR_ERR_BAD_MAC: i32 = 7
+pub let BR_ERR_NO_RANDOM: i32 = 8
+pub let BR_ERR_UNKNOWN_TYPE: i32 = 9
+pub let BR_ERR_UNEXPECTED: i32 = 10
+pub let BR_ERR_BAD_CCS: i32 = 12
+pub let BR_ERR_BAD_ALERT: i32 = 13
+pub let BR_ERR_BAD_HANDSHAKE: i32 = 14
+pub let BR_ERR_OVERSIZED_ID: i32 = 15
+pub let BR_ERR_BAD_CIPHER_SUITE: i32 = 16
+pub let BR_ERR_BAD_COMPRESSION: i32 = 17
+pub let BR_ERR_BAD_FRAGLEN: i32 = 18
+pub let BR_ERR_BAD_SECRENEG: i32 = 19
+pub let BR_ERR_EXTRA_EXTENSION: i32 = 20
+pub let BR_ERR_BAD_SNI: i32 = 21
+pub let BR_ERR_BAD_HELLO_DONE: i32 = 22
+pub let BR_ERR_LIMIT_EXCEEDED: i32 = 23
+pub let BR_ERR_BAD_FINISHED: i32 = 24
+pub let BR_ERR_RESUME_MISMATCH: i32 = 25
+pub let BR_ERR_INVALID_ALGORITHM: i32 = 26
+pub let BR_ERR_BAD_SIGNATURE: i32 = 27
+pub let BR_ERR_WRONG_KEY_USAGE: i32 = 28
+pub let BR_ERR_NO_CLIENT_AUTH: i32 = 29
+pub let BR_ERR_IO: i32 = 31
+pub let BR_ERR_RECV_FATAL_ALERT: i32 = 256
+pub let BR_ERR_SEND_FATAL_ALERT: i32 = 512
+pub let BR_MAX_CIPHER_SUITES: i32 = 48
+pub let BR_OPT_ENFORCE_SERVER_PREFERENCES: u32 = 1
+pub let BR_OPT_NO_RENEGOTIATION: u32 = 2
+pub let BR_OPT_TOLERATE_NO_CLIENT_AUTH: u32 = 4
+pub let BR_OPT_FAIL_ON_ALPN_MISMATCH: u32 = 8
+pub let BR_SSL_CLOSED: i32 = 0x0001
+pub let BR_SSL_SENDREC: i32 = 0x0002
+pub let BR_SSL_RECVREC: i32 = 0x0004
+pub let BR_SSL_SENDAPP: i32 = 0x0008
+pub let BR_SSL_RECVAPP: i32 = 0x0010
+pub let BR_AUTH_ECDH: i32 = 0
+pub let BR_AUTH_RSA: i32 = 1
+pub let BR_AUTH_ECDSA: i32 = 3
+pub let BR_SSLKEYX_RSA: i32 = 0
+pub let BR_SSLKEYX_ECDHE_RSA: i32 = 1
+pub let BR_SSLKEYX_ECDHE_ECDSA: i32 = 2
+pub let BR_SSLKEYX_ECDH_RSA: i32 = 3
+pub let BR_SSLKEYX_ECDH_ECDSA: i32 = 4
+pub let BR_SSLENC_3DES_CBC: i32 = 0
+pub let BR_SSLENC_AES128_CBC: i32 = 1
+pub let BR_SSLENC_AES256_CBC: i32 = 2
+pub let BR_SSLENC_AES128_GCM: i32 = 3
+pub let BR_SSLENC_AES256_GCM: i32 = 4
+pub let BR_SSLENC_CHACHA20: i32 = 5
+pub let BR_SSLMAC_AEAD: i32 = 0
+pub let BR_SSLMAC_SHA1: i32 = 2
+pub let BR_SSLMAC_SHA256: i32 = 4
+pub let BR_SSLMAC_SHA384: i32 = 5
+pub let BR_SSLPRF_SHA256: i32 = 4
+pub let BR_SSLPRF_SHA384: i32 = 5
+pub let BR_TLS_NULL_WITH_NULL_NULL: i32 = 0x0000
+pub let BR_TLS_RSA_WITH_NULL_MD5: i32 = 0x0001
+pub let BR_TLS_RSA_WITH_NULL_SHA: i32 = 0x0002
+pub let BR_TLS_RSA_WITH_NULL_SHA256: i32 = 0x003B
+pub let BR_TLS_RSA_WITH_RC4_128_MD5: i32 = 0x0004
+pub let BR_TLS_RSA_WITH_RC4_128_SHA: i32 = 0x0005
+pub let BR_TLS_RSA_WITH_3DES_EDE_CBC_SHA: i32 = 0x000A
+pub let BR_TLS_RSA_WITH_AES_128_CBC_SHA: i32 = 0x002F
+pub let BR_TLS_RSA_WITH_AES_256_CBC_SHA: i32 = 0x0035
+pub let BR_TLS_RSA_WITH_AES_128_CBC_SHA256: i32 = 0x003C
+pub let BR_TLS_RSA_WITH_AES_256_CBC_SHA256: i32 = 0x003D
+pub let BR_TLS_DH_DSS_WITH_3DES_EDE_CBC_SHA: i32 = 0x000D
+pub let BR_TLS_DH_RSA_WITH_3DES_EDE_CBC_SHA: i32 = 0x0010
+pub let BR_TLS_DHE_DSS_WITH_3DES_EDE_CBC_SHA: i32 = 0x0013
+pub let BR_TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA: i32 = 0x0016
+pub let BR_TLS_DH_DSS_WITH_AES_128_CBC_SHA: i32 = 0x0030
+pub let BR_TLS_DH_RSA_WITH_AES_128_CBC_SHA: i32 = 0x0031
+pub let BR_TLS_DHE_DSS_WITH_AES_128_CBC_SHA: i32 = 0x0032
+pub let BR_TLS_DHE_RSA_WITH_AES_128_CBC_SHA: i32 = 0x0033
+pub let BR_TLS_DH_DSS_WITH_AES_256_CBC_SHA: i32 = 0x0036
+pub let BR_TLS_DH_RSA_WITH_AES_256_CBC_SHA: i32 = 0x0037
+pub let BR_TLS_DHE_DSS_WITH_AES_256_CBC_SHA: i32 = 0x0038
+pub let BR_TLS_DHE_RSA_WITH_AES_256_CBC_SHA: i32 = 0x0039
+pub let BR_TLS_DH_DSS_WITH_AES_128_CBC_SHA256: i32 = 0x003E
+pub let BR_TLS_DH_RSA_WITH_AES_128_CBC_SHA256: i32 = 0x003F
+pub let BR_TLS_DHE_DSS_WITH_AES_128_CBC_SHA256: i32 = 0x0040
+pub let BR_TLS_DHE_RSA_WITH_AES_128_CBC_SHA256: i32 = 0x0067
+pub let BR_TLS_DH_DSS_WITH_AES_256_CBC_SHA256: i32 = 0x0068
+pub let BR_TLS_DH_RSA_WITH_AES_256_CBC_SHA256: i32 = 0x0069
+pub let BR_TLS_DHE_DSS_WITH_AES_256_CBC_SHA256: i32 = 0x006A
+pub let BR_TLS_DHE_RSA_WITH_AES_256_CBC_SHA256: i32 = 0x006B
+pub let BR_TLS_DH_anon_WITH_RC4_128_MD5: i32 = 0x0018
+pub let BR_TLS_DH_anon_WITH_3DES_EDE_CBC_SHA: i32 = 0x001B
+pub let BR_TLS_DH_anon_WITH_AES_128_CBC_SHA: i32 = 0x0034
+pub let BR_TLS_DH_anon_WITH_AES_256_CBC_SHA: i32 = 0x003A
+pub let BR_TLS_DH_anon_WITH_AES_128_CBC_SHA256: i32 = 0x006C
+pub let BR_TLS_DH_anon_WITH_AES_256_CBC_SHA256: i32 = 0x006D
+pub let BR_TLS_ECDH_ECDSA_WITH_NULL_SHA: i32 = 0xC001
+pub let BR_TLS_ECDH_ECDSA_WITH_RC4_128_SHA: i32 = 0xC002
+pub let BR_TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA: i32 = 0xC003
+pub let BR_TLS_ECDH_ECDSA_WITH_AES_128_CBC_SHA: i32 = 0xC004
+pub let BR_TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA: i32 = 0xC005
+pub let BR_TLS_ECDHE_ECDSA_WITH_NULL_SHA: i32 = 0xC006
+pub let BR_TLS_ECDHE_ECDSA_WITH_RC4_128_SHA: i32 = 0xC007
+pub let BR_TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA: i32 = 0xC008
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA: i32 = 0xC009
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA: i32 = 0xC00A
+pub let BR_TLS_ECDH_RSA_WITH_NULL_SHA: i32 = 0xC00B
+pub let BR_TLS_ECDH_RSA_WITH_RC4_128_SHA: i32 = 0xC00C
+pub let BR_TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA: i32 = 0xC00D
+pub let BR_TLS_ECDH_RSA_WITH_AES_128_CBC_SHA: i32 = 0xC00E
+pub let BR_TLS_ECDH_RSA_WITH_AES_256_CBC_SHA: i32 = 0xC00F
+pub let BR_TLS_ECDHE_RSA_WITH_NULL_SHA: i32 = 0xC010
+pub let BR_TLS_ECDHE_RSA_WITH_RC4_128_SHA: i32 = 0xC011
+pub let BR_TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA: i32 = 0xC012
+pub let BR_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA: i32 = 0xC013
+pub let BR_TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA: i32 = 0xC014
+pub let BR_TLS_ECDH_anon_WITH_NULL_SHA: i32 = 0xC015
+pub let BR_TLS_ECDH_anon_WITH_RC4_128_SHA: i32 = 0xC016
+pub let BR_TLS_ECDH_anon_WITH_3DES_EDE_CBC_SHA: i32 = 0xC017
+pub let BR_TLS_ECDH_anon_WITH_AES_128_CBC_SHA: i32 = 0xC018
+pub let BR_TLS_ECDH_anon_WITH_AES_256_CBC_SHA: i32 = 0xC019
+pub let BR_TLS_RSA_WITH_AES_128_GCM_SHA256: i32 = 0x009C
+pub let BR_TLS_RSA_WITH_AES_256_GCM_SHA384: i32 = 0x009D
+pub let BR_TLS_DHE_RSA_WITH_AES_128_GCM_SHA256: i32 = 0x009E
+pub let BR_TLS_DHE_RSA_WITH_AES_256_GCM_SHA384: i32 = 0x009F
+pub let BR_TLS_DH_RSA_WITH_AES_128_GCM_SHA256: i32 = 0x00A0
+pub let BR_TLS_DH_RSA_WITH_AES_256_GCM_SHA384: i32 = 0x00A1
+pub let BR_TLS_DHE_DSS_WITH_AES_128_GCM_SHA256: i32 = 0x00A2
+pub let BR_TLS_DHE_DSS_WITH_AES_256_GCM_SHA384: i32 = 0x00A3
+pub let BR_TLS_DH_DSS_WITH_AES_128_GCM_SHA256: i32 = 0x00A4
+pub let BR_TLS_DH_DSS_WITH_AES_256_GCM_SHA384: i32 = 0x00A5
+pub let BR_TLS_DH_anon_WITH_AES_128_GCM_SHA256: i32 = 0x00A6
+pub let BR_TLS_DH_anon_WITH_AES_256_GCM_SHA384: i32 = 0x00A7
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256: i32 = 0xC023
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384: i32 = 0xC024
+pub let BR_TLS_ECDH_ECDSA_WITH_AES_128_CBC_SHA256: i32 = 0xC025
+pub let BR_TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA384: i32 = 0xC026
+pub let BR_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256: i32 = 0xC027
+pub let BR_TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384: i32 = 0xC028
+pub let BR_TLS_ECDH_RSA_WITH_AES_128_CBC_SHA256: i32 = 0xC029
+pub let BR_TLS_ECDH_RSA_WITH_AES_256_CBC_SHA384: i32 = 0xC02A
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256: i32 = 0xC02B
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384: i32 = 0xC02C
+pub let BR_TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256: i32 = 0xC02D
+pub let BR_TLS_ECDH_ECDSA_WITH_AES_256_GCM_SHA384: i32 = 0xC02E
+pub let BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256: i32 = 0xC02F
+pub let BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384: i32 = 0xC030
+pub let BR_TLS_ECDH_RSA_WITH_AES_128_GCM_SHA256: i32 = 0xC031
+pub let BR_TLS_ECDH_RSA_WITH_AES_256_GCM_SHA384: i32 = 0xC032
+pub let BR_TLS_RSA_WITH_AES_128_CCM: i32 = 0xC09C
+pub let BR_TLS_RSA_WITH_AES_256_CCM: i32 = 0xC09D
+pub let BR_TLS_RSA_WITH_AES_128_CCM_8: i32 = 0xC0A0
+pub let BR_TLS_RSA_WITH_AES_256_CCM_8: i32 = 0xC0A1
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_128_CCM: i32 = 0xC0AC
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_256_CCM: i32 = 0xC0AD
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8: i32 = 0xC0AE
+pub let BR_TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8: i32 = 0xC0AF
+pub let BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256: i32 = 0xCCA8
+pub let BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256: i32 = 0xCCA9
+pub let BR_TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256: i32 = 0xCCAA
+pub let BR_TLS_PSK_WITH_CHACHA20_POLY1305_SHA256: i32 = 0xCCAB
+pub let BR_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256: i32 = 0xCCAC
+pub let BR_TLS_DHE_PSK_WITH_CHACHA20_POLY1305_SHA256: i32 = 0xCCAD
+pub let BR_TLS_RSA_PSK_WITH_CHACHA20_POLY1305_SHA256: i32 = 0xCCAE
+pub let BR_TLS_FALLBACK_SCSV: i32 = 0x5600
+pub let BR_ALERT_CLOSE_NOTIFY: i32 = 0
+pub let BR_ALERT_UNEXPECTED_MESSAGE: i32 = 10
+pub let BR_ALERT_BAD_RECORD_MAC: i32 = 20
+pub let BR_ALERT_RECORD_OVERFLOW: i32 = 22
+pub let BR_ALERT_DECOMPRESSION_FAILURE: i32 = 30
+pub let BR_ALERT_HANDSHAKE_FAILURE: i32 = 40
+pub let BR_ALERT_BAD_CERTIFICATE: i32 = 42
+pub let BR_ALERT_UNSUPPORTED_CERTIFICATE: i32 = 43
+pub let BR_ALERT_CERTIFICATE_REVOKED: i32 = 44
+pub let BR_ALERT_CERTIFICATE_EXPIRED: i32 = 45
+pub let BR_ALERT_CERTIFICATE_UNKNOWN: i32 = 46
+pub let BR_ALERT_ILLEGAL_PARAMETER: i32 = 47
+pub let BR_ALERT_UNKNOWN_CA: i32 = 48
+pub let BR_ALERT_ACCESS_DENIED: i32 = 49
+pub let BR_ALERT_DECODE_ERROR: i32 = 50
+pub let BR_ALERT_DECRYPT_ERROR: i32 = 51
+pub let BR_ALERT_PROTOCOL_VERSION: i32 = 70
+pub let BR_ALERT_INSUFFICIENT_SECURITY: i32 = 71
+pub let BR_ALERT_INTERNAL_ERROR: i32 = 80
+pub let BR_ALERT_USER_CANCELED: i32 = 90
+pub let BR_ALERT_NO_RENEGOTIATION: i32 = 100
+pub let BR_ALERT_UNSUPPORTED_EXTENSION: i32 = 110
+pub let BR_ALERT_NO_APPLICATION_PROTOCOL: i32 = 120
+pub let BR_PEM_BEGIN_OBJ: i32 = 1
+pub let BR_PEM_END_OBJ: i32 = 2
+pub let BR_PEM_ERROR: i32 = 3
+pub let BR_PEM_LINE64: i32 = 0x0001
+pub let BR_PEM_CRLF: i32 = 0x0002
+pub let BR_MAX_RSA_SIZE: i32 = 4096
+pub let BR_MIN_RSA_SIZE: i32 = 512
+pub let BR_MAX_RSA_FACTOR: i32 = 2080
+pub let BR_MAX_EC_SIZE: i32 = 528
+pub let BR_CLANG: i32 = 1
+pub let BR_CLANG_3_8: i32 = 1
+pub let BR_CLANG_3_7: i32 = 1
+pub fn GE[T](x: T, y: T) -> u32 {
+    NOT(GT(y, x))
+}
+pub fn LT(x: u32, y: u32) -> u32 {
+    GT(y, x)
+}
+pub fn LE[T](x: T, y: T) -> u32 {
+    NOT(GT(x, y))
+}
+pub fn MUL[T](x: T, y: T) -> u64 {
+    ((x as u64) * (y as u64))
+}
+pub fn MUL31[T](x: T, y: T) -> u64 {
+    ((x as u64) * (y as u64))
+}
+pub fn MUL31_lo[T](x: T, y: T) -> u32 {
+    (((x as u32) * (y as u32)) & (0x7FFFFFFF as u32))
+}
+pub fn MUL15[T](x: T, y: T) -> u32 {
+    ((x as u32) * (y as u32))
+}
+pub let BR_SSL_CHANGE_CIPHER_SPEC: i32 = 20
+pub let BR_SSL_ALERT: i32 = 21
+pub let BR_SSL_HANDSHAKE: i32 = 22
+pub let BR_SSL_APPLICATION_DATA: i32 = 23
+pub let BR_SSL_HELLO_REQUEST: i32 = 0
+pub let BR_SSL_CLIENT_HELLO: i32 = 1
+pub let BR_SSL_SERVER_HELLO: i32 = 2
+pub let BR_SSL_CERTIFICATE: i32 = 11
+pub let BR_SSL_SERVER_KEY_EXCHANGE: i32 = 12
+pub let BR_SSL_CERTIFICATE_REQUEST: i32 = 13
+pub let BR_SSL_SERVER_HELLO_DONE: i32 = 14
+pub let BR_SSL_CERTIFICATE_VERIFY: i32 = 15
+pub let BR_SSL_CLIENT_KEY_EXCHANGE: i32 = 16
+pub let BR_SSL_FINISHED: i32 = 20
+pub let BR_LEVEL_WARNING: i32 = 1
+pub let BR_LEVEL_FATAL: i32 = 2
+pub let BR_IO_FAILED: i32 = 0
+pub let BR_IO_IN: i32 = 1
+pub let BR_IO_OUT: i32 = 2
+pub let BR_IO_INOUT: i32 = 3
+@[repr(C)]
+pub type p256_jacobian { pub x: [u32; 9] = [0 as u32; 9], pub y: [u32; 9] = [0 as u32; 9], pub z: [u32; 9] = [0 as u32; 9] }
+impl Copy for p256_jacobian
+
+@[repr(C)]
+pub type curve_params { pub p: *const u32 = null, pub b: *const u32 = null, pub R2: *const u32 = null, pub p0i: u32 = 0 }
+impl Copy for curve_params
+
+@[repr(C)]
+pub type jacobian { pub c: [u32; 3, 19] = [0 as u32; 3, 19] }
+impl Copy for jacobian
+
+pub let I31_LEN: i32 = 19
+pub fn MSET[T](d: T, a: T) -> T {
+    ((0x0000 + (d << 8)) + (a << 4))
+}
+pub fn MADD[T](d: T, a: T) -> T {
+    ((0x1000 + (d << 8)) + (a << 4))
+}
+pub fn MSUB[T](d: T, a: T) -> T {
+    ((0x2000 + (d << 8)) + (a << 4))
+}
+pub fn MMUL[T](d: T, a: T, b: T) -> T {
+    (((0x3000 + (d << 8)) + (a << 4)) + b)
+}
+pub fn MINV[T](d: T, a: T, b: T) -> T {
+    (((0x4000 + (d << 8)) + (a << 4)) + b)
+}
+pub fn MTZ[T](d: T) -> T {
+    (0x5000 + (d << 8))
+}
+pub let ENDCODE: i32 = 0
+pub let P1x: i32 = 0
+pub let P1y: i32 = 1
+pub let P1z: i32 = 2
+pub let P2x: i32 = 3
+pub let P2y: i32 = 4
+pub let P2z: i32 = 5
+pub let Px: i32 = 0
+pub let Py: i32 = 1
+pub let Pz: i32 = 2
+pub let t1: i32 = 6
+pub let t2: i32 = 7
+pub let t3: i32 = 8
+pub let t4: i32 = 9
+pub let t5: i32 = 10
+pub let t6: i32 = 11
+pub let t7: i32 = 12
+pub let t8: i32 = 3
+pub let t9: i32 = 4
+pub let t10: i32 = 5
+pub let ORDER_LEN: i32 = 66
+pub let POINT_LEN: i32 = 133
+pub let FIELD_LEN: i32 = 66
+pub let CHAIN_LEN: i32 = 2
+pub let br_hkdf_no_salt: u8 = 0
+
+pub let br_md5_IV: List[u32] = [1732584193, 4023233417, 2562383102, 271733878]
+
+pub fn F[T](p_B: T, p_C: T, p_D: T) -> T {
+    (((p_C ^ p_D) & p_B) ^ p_D)
+}
+pub fn G[T](p_B: T, p_C: T, p_D: T) -> T {
+    (((p_C ^ p_B) & p_D) ^ p_C)
+}
+pub fn I[T](p_B: T, p_C: T, p_D: T) -> T {
+    (p_C ^ (p_B | (0 - p_D - 1)))
+}
+pub fn ROTL[T](x: T, n: T) -> T {
+    ((x << (n as u32)) | (x >> ((32 - n) as u32)))
+}
+@[repr(C)]
+pub type gen_hash_context = union { pub vtable: *const br_hash_class_ = null, pub md5: br_md5_context, pub sha1: br_sha1_context, pub sha224: br_sha224_context, pub sha256: br_sha224_context, pub sha384: br_sha384_context, pub sha512: br_sha384_context }
+impl Copy for gen_hash_context
+
+@[repr(C)]
+pub type t0_context { pub dp: *mut u32 = null, pub rp: *mut u32 = null, pub ip: *const u8 = null }
+impl Copy for t0_context
+
+pub fn T0_VBYTE[T](x: T, n: T) -> u8 {
+    (((((x as u32) >> (n as u32)) & 0x7F) | 0x80) as u8)
+}
+pub fn T0_FBYTE[T](x: T, n: T) -> u8 {
+    ((((x as u32) >> (n as u32)) & 0x7F) as u8)
+}
+pub fn T0_SBYTE[T](x: T) -> u8 {
+    (((((x as u32) >> 28) + 0xF8) ^ 0xF8) as u8)
+}
+pub fn T0_INT1[T](x: T) -> u8 {
+    T0_FBYTE(x, 0)
+}
+pub let T0_INTERPRETED: i32 = 29
+pub fn ROUND2[T](x: T) -> T {
+    (((x + 1) >> 1) << 1)
+}
+pub let TEMPS: i32 = 512
+pub let U: i32 = 70
+pub let TLEN: i32 = 560
+pub let br_sha1_IV: List[u32] = [1732584193, 4023233417, 2562383102, 271733878, 3285377520]
+
+pub fn H[T](p_B: T, p_C: T, p_D: T) -> T {
+    ((p_D & p_C) | ((p_D | p_C) & p_B))
+}
+pub let K1: u32 = 1518500249
+pub let K2: u32 = 1859775393
+pub let K3: u32 = 2400959708
+pub let K4: u32 = 3395469782
+pub fn CH[T](p_X: T, p_Y: T, p_Z: T) -> T {
+    (((p_Y ^ p_Z) & p_X) ^ p_Z)
+}
+pub fn MAJ[T](p_X: T, p_Y: T, p_Z: T) -> T {
+    ((p_Y & p_Z) | ((p_Y | p_Z) & p_X))
+}
+pub fn ROTR[T](x: T, n: T) -> T {
+    (((x as u64) << ((64 - n) as u32)) | ((x as u64) >> (n as u32)))
+}
+pub let br_sha224_IV: List[u32] = [3238371032, 914150663, 812702999, 4144912697, 4290775857, 1750603025, 1694076839, 3204075428]
+
+pub let br_sha256_IV: List[u32] = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+
+pub type CONTEXT_NAME = br_skey_decoder_context
+pub let MAX_OUT_OVERHEAD: i32 = 85
+pub let MAX_IN_OVERHEAD: i32 = 325
+pub let SESSION_ID_LEN: i32 = 32
+pub let MASTER_SECRET_LEN: i32 = 48
+pub let SESSION_ID_OFF: i32 = 0
+pub let MASTER_SECRET_OFF: i32 = 32
+pub let VERSION_OFF: i32 = 80
+pub let CIPHER_SUITE_OFF: i32 = 82
+pub let LIST_PREV_OFF: i32 = 84
+pub let LIST_NEXT_OFF: i32 = 88
+pub let TREE_LEFT_OFF: i32 = 92
+pub let TREE_RIGHT_OFF: i32 = 96
+pub let LRU_ENTRY_LEN: i32 = 100
+pub let ADDR_NULL: u32 = 4294967295
+pub let BR_ENABLE_INTRINSICS: i32 = 1

@@ -1,0 +1,19 @@
+//! expect-check-fail: already mutably borrowed
+
+// #3682 / #604 (§4.8a): a `[]mut T` stored in a collection still holds its
+// exclusive view, so a second overlapping `[]mut T` of the same array is
+// refused while the collection is used.
+
+fn both(x: []mut i32, y: []mut i32):
+    x[0] = 1
+    y[0] = 2
+
+fn main:
+    var a = [1, 2, 3]
+    var views: List[[]mut i32] = []
+    let s: []mut i32 = a[..]
+    views.push(s)
+    let t: []mut i32 = a[..]
+    views.push(t)
+    both(views[0], views[1])
+    print(a[0])

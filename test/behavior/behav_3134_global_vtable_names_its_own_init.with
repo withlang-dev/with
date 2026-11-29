@@ -1,0 +1,25 @@
+//! expect-stdout: 7 16
+
+// #3134 (§9.1c, D175): a C vtable is a global whose initializer names
+// functions, and one of them stores the vtable's own address (BearSSL's
+// `br_md5_init` sets `ctx->vtable = &br_md5_vtable`). Naming a function runs
+// nothing, so the initializer does not read the global's value; the body was
+// checked inside the initializer and refused as a self-read.
+
+type Ops { size: i64, start: Option[unsafe fn(*mut Ctx) -> Unit] }
+
+type Ctx { ops: *const Ops, val: i32 }
+
+unsafe fn ctx_start(c: *mut Ctx):
+    c.ops = &raw const OPS
+    c.val = 7
+
+let OPS: Ops = Ops { size: 16, start: Some(ctx_start) }
+
+fn main:
+    var c = Ctx { ops: null, val: 0 }
+    unsafe:
+        match OPS.start:
+            Some(start) => start(&raw mut c)
+            None => print("no start")
+        print(f"{c.val} {(*c.ops).size}")

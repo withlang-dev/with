@@ -1174,6 +1174,11 @@ impl CiProject:
         var i: i32 = 0
         while i < count:
             let decl_kind = with_cimport_decl_kind(session, i)
+            // D159 step 2: a function whose address a unit takes stays a function.
+            if decl_kind == CK_VAR or decl_kind == CK_FUNCTION:
+                let value_cursor = with_cimport_decl_cursor(session, i)
+                if value_cursor >= 0:
+                    for read in ci_value_reads(session, value_cursor): self.value_reads.insert(read, true)
             // D159 step 2: the corpus's own records, for the methods.
             if decl_kind == CK_STRUCT or decl_kind == CK_UNION or decl_kind == CK_TYPEDEF:
                 let rname = with_cimport_decl_name(session, i)
@@ -2803,6 +2808,19 @@ fn migrate_c_directory(input_dir_arg: &str, output_dir_arg: &str, exclude_basena
         return 1
     if files_migrated == 0: 1 else: ci_migrate_apply_writes_clauses()
 
+// Whether `text` names something the unit `session` parsed holds in its own
+// module: a `static` variable, or a function it defines (the shared
+// definitions import no unit, so they can spell neither).
+fn ci_migrate_text_names_unit_own(session: i64, text: &str) -> bool:
+    for i in 0..with_cimport_decl_count(session):
+        let kind = with_cimport_decl_kind(session, i)
+        var own = kind == CK_VAR and with_cimport_var_storage_class(session, i) == CX_SC_STATIC
+        if kind == CK_FUNCTION:
+            let cursor = with_cimport_decl_cursor(session, i)
+            own = cursor >= 0 and with_ci_cursor_is_definition(session, cursor) != 0
+        if own and ci_migrate_text_mentions_ident(text, ci_escape_reserved(with_cimport_decl_name(session, i))): return true
+    false
+
 // ── `writes` clauses (§21.1 rule 1, Eric 2026-09-29) ────────────
 //
 // An exported function's writes of exported globals are its declared,
@@ -3311,7 +3329,12 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
         let ret_render = ci_unsafe_fn_ptr_type(ret)
         // A blank body is emitted as `return`, whose tail is Unit.
         // D143: a function that calls itself declares its return type.
-        let ret_suffix = ci_def_ret_suffix(ret_render, (body_tail_unit or ci_migrate_text_is_blank(body)) and not ci_migrate_body_calls(body, safe_name))
+        // A function a unit takes the address of states its return type:
+        // the global that names it (a vtable) is typed from its signature,
+        // and inferring that from a body that reads the global is a cycle
+        // (D143).
+        let address_taken = project_active and project.value_reads.contains(with_cimport_decl_name(session, idx))
+        let ret_suffix = ci_def_ret_suffix(ret_render, (body_tail_unit or ci_migrate_text_is_blank(body)) and not ci_migrate_body_calls(body, safe_name) and not address_taken)
         let body_for_emit = if ret == "Unit" and ci_migrate_text_is_blank(body): "    return\n" else: body
         let visibility = if g_migrate_no_c_export != 0 and (storage != CX_SC_STATIC or header_owner.len() > 0): "pub " else: ""
         let fn_keyword = visibility ++ if ci_migrate_extern_fn_call_requires_unsafe(safe_name): "unsafe fn " else: "fn "
@@ -3652,6 +3675,12 @@ fn ci_migrate_translate_var(session: i64, idx: i32, count: i32, primary_path: &s
             else:
                 rendered = tl_attr ++ "var " ++ safe_name ++ ": " ++ resolved_type ++ "\n"
         let kind = if stable_binding: "let" else: "var"
+        // A global whose initializer names what its unit holds (a curve's
+        // static `ORDER` table, a vtable's functions) is the unit's own:
+        // the shared definitions import no unit, and two units may each
+        // have a static of one name.
+        if not is_static and ci_migrate_shared_defs_active() and ci_migrate_text_names_unit_own(session, rendered):
+            return tl_attr ++ "pub " ++ rendered.slice(tl_attr.len(), rendered.len())
         if not is_static:
             if ci_migrate_shared_decl_add(kind, safe_name, rendered):
                 return ""

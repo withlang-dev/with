@@ -1,0 +1,13 @@
+//! expect-check-fail: cannot mutate `xs` while `views` is a live view into it
+
+// #3682 (§5 D2, §21.1): a view stored in a collection is held by the
+// collection. `xs` may not grow while `views` still holds a slice of it:
+// the push reallocated the buffer and `views[0]` read freed memory.
+
+fn main:
+    var xs: List[i32] = [1, 2, 3]
+    var views: List[[]i32] = []
+    let s: []i32 = xs[..]
+    views.push(s)
+    for i in 0..100000: xs.push(i)
+    print(views[0][0])

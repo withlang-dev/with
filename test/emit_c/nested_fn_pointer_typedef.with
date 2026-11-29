@@ -1,0 +1,22 @@
+//! expect-stdout: 12
+
+// #3134: a function-pointer type whose parameter is another function-pointer
+// type (BearSSL's record classes take the cipher's `run`). The C backend
+// wrote the outer typedef before the inner one it names.
+
+type Run = unsafe extern "C" fn(*const u8, u32) -> u32
+
+type Mac = unsafe extern "C" fn(*const u8, Run, i32) -> u32
+
+type Engine { mac: Option[Mac], run: Option[Run] }
+
+unsafe fn run_plus(key: *const u8, n: u32) -> u32: n + 1u32
+
+unsafe fn mac_with(key: *const u8, run: Run, scale: i32) -> u32: run(key, 5u32) * scale as u32
+
+fn main:
+    let engine = Engine { mac: mac_with, run: run_plus }
+    unsafe:
+        match engine.mac:
+            Some(mac) => print(f"{mac(null, engine.run.unwrap(), 2)}")
+            None => print("no mac")
