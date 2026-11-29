@@ -1,0 +1,27 @@
+//! expect-stdout: ok
+
+// `with check --refuse-module-rounds`: a binding whose uses demand different
+// types of it (`decided` is pushed a `Kind` and assigned to a `List[i32]`)
+// sends the whole module through a second check. The program is accepted;
+// under the flag it is refused at the binding, which is how the compiler
+// keeps its own sources at one check (`selfcheck`). With the first use at
+// the type the other takes, the flag has nothing to refuse.
+use pre_d_build_runner
+use std.fs
+
+fn program(pushed: &str) -> str:
+    "enum Kind: i32:\n    A = 0\n    B = 1\n\ntype Toks { tags: List[i32] }\n\nfn words(mut toks: Toks, pick: bool):\n    let decided = []\n    var held" ++ pushed ++ " = Kind.A\n    decided.push(if pick: held else: Kind.B)\n    toks.tags = decided\n\nfn main:\n    var t = Toks { tags: [0, 1] }\n    words(t, true)\n    print(f\"{t.tags.len()}\")\n"
+
+fn main:
+    let case_dir = p7_prepare_case("refuse_module_rounds", "refuse_module_rounds_test")
+    p7_write(case_dir, "src/two.with", program(""))
+    p7_write(case_dir, "src/one.with", program(": i32"))
+    let plain = p7_run(case_dir, "check_two_plain", "check\0src/two.with\0")
+    p7_assert_success(plain, "a program that needs a second check is still a program")
+    let refused = p7_run(case_dir, "check_two_refused", "check\0--refuse-module-rounds\0src/two.with\0")
+    assert(refused.rc != 0)
+    assert(refused.stderr.contains("the whole module is checked a second time (--refuse-module-rounds)"))
+    assert(refused.stderr.contains("src/two.with:8:5"))
+    let once = p7_run(case_dir, "check_one_refusing", "check\0--refuse-module-rounds\0src/one.with\0")
+    p7_assert_success(once, "one check is enough when the first use names the type")
+    print("ok")
