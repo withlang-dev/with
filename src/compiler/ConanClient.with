@@ -3203,6 +3203,11 @@ fn conan_write_sh_launcher(dir: &str, name: &str, self_exe: &str, command: &str)
 fn conan_msys_path(path: &str) -> str:
     if path.len() >= 3 and path[0] == '/' and path[2] == '/' and ((path[1] >= 'a' and path[1] <= 'z') or (path[1] >= 'A' and path[1] <= 'Z')): path.slice(1, 2) ++ ":" ++ path.slice(2, path.len()) else: path.to_owned()
 
+// A Windows path (`C:\work\x`, `C:/work/x`) as msys names it (`/c/work/x`).
+fn conan_to_msys_path(path: &str) -> str:
+    let p = path.replace("\\", "/")
+    if p.len() >= 3 and p[1] == ':' and p[2] == '/': "/" ++ p.slice(0, 1).to_lower() ++ p.slice(2, p.len()) else: p
+
 // Sets an environment variable for the build, keeping what it was.
 fn conan_setenv_saving(saved: List[(str, str)], variable: &str, value: &str) -> List[(str, str)]:
     saved.push((variable.to_owned(), runtime_getenv(variable)))
@@ -3285,8 +3290,11 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
         configure_args.push("--host=x86_64-w64-mingw32")
         configure_args.push("--build=x86_64-w64-mingw32")
     // sh reads a backslash as an escape: every path goes to it with `/`.
-    for arg in configure_args:
-        configure = conan_argv_append(configure, if windows: arg.replace("\\", "/") else: arg)
+    // The script itself is named the msys way: configure finds its source
+    // directory from its own name, and takes `C:/...` for no directory
+    // ("cannot find required auxiliary files: ltmain.sh compile missing").
+    for (at, arg) in configure_args.enumerate():
+        configure = conan_argv_append(configure, if not windows: arg else: if at == 1: conan_to_msys_path(arg) else: arg.replace("\\", "/"))
     runtime_eprint(if openssl_style: "  configuring (its own Configure)..." else: "  configuring (autotools)...")
     var problem = ""
     if conan_run_tool_in(configure, build_dir, 1800000) != 0:

@@ -49,5 +49,8 @@ fn main:
     assert(conan_source_is_openssl_style(tmp ++ "/ossl"))
     assert(runtime_mkdir_p(tmp ++ "/auto") == 0 and runtime_write_file(tmp ++ "/auto/configure", "#! /bin/sh\n# Guess values for system-dependent variables\n") == 0)
     assert(not conan_source_is_openssl_style(tmp ++ "/auto"))
+    // Paths between Windows and the msys shell an autotools build runs under.
+    assert(conan_to_msys_path("C:\\n\\src/configure") == "/c/n/src/configure" and conan_to_msys_path("/usr/x") == "/usr/x")
+    assert(conan_msys_path("/c/n/b") == "c:/n/b" and conan_msys_path("src/a.c") == "src/a.c")
     let _done = runtime_remove_tree(tmp)
     print("ok")
