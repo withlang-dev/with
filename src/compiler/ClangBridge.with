@@ -2530,8 +2530,13 @@ unsafe fn cimport_record_parse_error(s: *mut CImportSession):
                 // The synthetic main file is a throwaway temp with a
                 // per-run name (collect_inclusion skips it too): a c_import
                 // snippet's own error stays located by the snippet, as
-                // before. A migrated unit's `#line` names its real path.
-                if not bridge_starts_with(at_file, "/tmp/with_cimport_") and not bridge_starts_with(at_file, "/private/tmp/with_cimport_"):
+                // before. A migrated unit's `#line` names its real path. The
+                // temp is known by being this session's own file: on Windows
+                // its name is the system's (`…\Temp\witNNNN.tmp`), which no
+                // prefix names, and it reached every missing-header message,
+                // different on each run (#1915).
+                let own_temp = (*s).tmp_path as i64 != 0 and c_strcmp(presumed_name, (*s).tmp_path as *const u8) == 0
+                if not own_temp and not bridge_starts_with(at_file, "/tmp/with_cimport_") and not bridge_starts_with(at_file, "/private/tmp/with_cimport_"):
                     text = at_file ++ f":{presumed_line}:{presumed_col}: " ++ text
             clang_disposeString(presumed_file)
             (*s).err_msg = cimport_path_to_cstr(text)
