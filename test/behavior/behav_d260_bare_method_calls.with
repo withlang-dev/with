@@ -1,0 +1,65 @@
+//! expect-stdout: 12
+//! expect-stdout: 20
+//! expect-stdout: 24
+//! expect-stdout: 120
+//! expect-stdout: warm
+//! expect-stdout: 3 5
+//! expect-stdout: 5
+
+// §9.5 (D260): a method of the receiver is in scope by its bare name
+// wherever the method is declared in the receiver's package. A bare call
+// is `self.method()` with that method's receiver mode. A field and a method
+// of one name resolve by use: a call is the method, a place is the field.
+// A method shadows a prelude function silently; `builtins.name` reaches
+// the prelude's.
+
+use receiver_field.owner
+
+// In another module of the type's package: `doubled` is declared beside
+// the type, `quadrupled` here.
+impl Meter:
+    fn quadrupled -> i32: doubled() * 2
+    mut fn reset_to(n: i32):
+        reading = 0
+        bump(n)
+    mut fn bump(n: i32): reading += n
+
+type Fact { n: i64 }
+impl Fact:
+    // A method calls itself and a later method by bare name.
+    fn of(k: i64) -> i64: if k <= 1: 1 else: k * of(k - 1)
+    fn value -> i64: of(n)
+
+// An enum has methods and no fields.
+enum Heat { Cold | Warm }
+impl Heat:
+    fn name -> str:
+        match self:
+            .Cold => "cold"
+            .Warm => "warm"
+    fn label -> str: name()
+
+type Bag { len: i32, items: List[i32] }
+impl Bag:
+    // `len` the field, `len()` the method: a call is the method, a place
+    // is the field. `check()` is the method; the prelude's is `builtins.check`.
+    fn len -> i32: len + 2
+    fn sizes -> (i32, i32): (len, len())
+    fn check -> bool: len > 0
+    fn held -> i32:
+        builtins.check(check(), "an empty bag")
+        len()
+
+fn main:
+    var m = Meter { reading: 6 }
+    print(f"{m.doubled()}")
+    m.reset_to(10)
+    print(f"{m.doubled()}")
+    m.bump(-4)
+    print(f"{m.quadrupled()}")
+    print(f"{Fact { n: 5 }.value()}")
+    print(Heat.Warm.label())
+    let bag = Bag { len: 3, items: [1, 2] }
+    let (field, method) = bag.sizes()
+    print(f"{field} {method}")
+    print(f"{bag.held()}")

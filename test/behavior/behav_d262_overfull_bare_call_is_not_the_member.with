@@ -1,0 +1,50 @@
+//! expect-stdout: dropped 7
+//! expect-stdout: holder released
+//! expect-stdout: dropped 1
+//! expect-stdout: dropped 2
+//! expect-stdout: crate released
+//! expect-stdout: ran 3
+//! expect-stdout: ok
+
+// §9.5 (D262): a bare call that passes more arguments than any method of
+// that name takes is not a call of the member; the name resolves as if the
+// receiver had no such method. `drop(x)` in a type that implements Drop is
+// the prelude's `drop`, in a plain type and in a generic one; a module's
+// function called from the method of its name is that function.
+
+type Loud { n: i32 }
+impl Drop for Loud:
+    move fn drop(): print(f"dropped {n}")
+
+type Holder { inner: Loud }
+impl Drop for Holder:
+    move fn drop():
+        let { inner } = self
+        drop(inner)
+        print("holder released")
+
+type Crate[T] { held: List[T] }
+impl[T] Crate[T]:
+    mut fn clear:
+        while held.len() > 0:
+            let first = held.remove(0)
+            drop(first)
+impl[T] Drop for Crate[T]:
+    move fn drop(): print("crate released")
+
+fn run(steps: i32) -> i32:
+    print(f"ran {steps}")
+    steps
+
+type Job { steps: i32 }
+impl Job:
+    fn run -> i32: run(steps)
+
+fn main:
+    let h = Holder { inner: Loud { n: 7 } }
+    drop(h)
+    var c = Crate { held: [Loud { n: 1 }, Loud { n: 2 }] }
+    c.clear()
+    drop(c)
+    assert(Job { steps: 3 }.run() == 3)
+    print("ok")

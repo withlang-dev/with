@@ -1,0 +1,17 @@
+//! expect-error: bare 'scale' names both a method of the receiver `Gauge` and the function `scale` (§9.5)
+//! expect-error: write `self.scale(...)` for the method
+
+// §9.5 (D260): a bare name that resolves to a receiver method and to a
+// function the method's module declares is an error at that use: both were
+// deliberate, and the reader is told which spellings reach each.
+
+fn scale(x: i32) -> i32: x * 10
+
+type Gauge { level: i32 }
+
+impl Gauge:
+    fn scale(x: i32) -> i32: x + level
+    fn shown -> i32: scale(2)
+
+fn main:
+    print(f"{Gauge { level: 1 }.shown()}")

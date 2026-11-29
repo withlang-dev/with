@@ -1,0 +1,18 @@
+//! expect-error: `sin` here is the field `self.sin`, which is not callable (§9.5)
+//! expect-error: for the prelude function write `builtins.sin(...)`
+
+// §9.5 (D260): a receiver member shadows a prelude name silently, so a
+// bare `sin(x)` in a method of a type with a field `sin` calls the field.
+// The field is a number; the error says which spelling reaches the
+// prelude's function (behav_receiver_field_qualified_forms.with uses it).
+
+type Wave {
+    sin: f64,
+}
+
+impl Wave:
+    fn level(x: f64) -> f64: sin(x) * self.sin
+
+fn main:
+    let w = Wave { sin: 0.5 }
+    print(f"{w.level(1.0)}")

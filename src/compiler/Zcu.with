@@ -290,6 +290,22 @@ impl Zcu:
             if not out.contains(path): out.insert(path, zcu_package_key(path))
         out
 
+    // Each source file's package, as a number: files of one package share
+    // it, and none is 0 (§18.3; AstPool.resolve_receiver_field_names).
+    fn file_package_ids() -> HashMap[i32, i32, Minted]:
+        let out: HashMap[i32, i32, Minted] = [:]
+        let ids: HashMap[str, i32] = HashMap.new()
+        var next_id = 0
+        for (di, path) in self.decl_source_paths.enumerate():
+            let file_id = self.decl_source_file_ids[di]
+            if out.contains(file_id): continue
+            let key = zcu_package_key(path)
+            if not ids.contains(key):
+                next_id += 1
+                ids.insert(key, next_id)
+            out.insert(file_id, ids.get(key).unwrap())
+        out
+
     mut fn append_decl_source_paths(count: i32, path: &str, file_id: i32) -> Unit:
         for _ in 0..count:
             self.decl_source_paths.push(zcu_owned_text(path))

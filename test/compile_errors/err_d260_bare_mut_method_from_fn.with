@@ -1,0 +1,17 @@
+//! expect-error: bump
+
+// §9.5 (D260): a bare method call is `self.method()` with that method's
+// receiver mode: a `mut fn` called bare from a `fn` is the error
+// `self.bump()` is there.
+
+type Counter { n: i32 }
+
+impl Counter:
+    mut fn bump: n += 1
+    fn peek -> i32:
+        bump()
+        n
+
+fn main:
+    let c = Counter { n: 1 }
+    print(f"{c.peek()}")
