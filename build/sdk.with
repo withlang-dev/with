@@ -3124,6 +3124,17 @@ pub fn run_linux_link_pack_action(ctx: ActionCtx) -> i32:
         pack.push_str(bytes)
         if cross and fs.copy_file(sdk_join(rt_dir, name), sdk_join(unpack, "usr/lib/" ++ name)) != 0:
             return sdk_fail(ctx, "could not copy " ++ name ++ " into " ++ unpack)
+        if name == "libclang_rt.builtins.a" and not bytes.contains("__atomic_compare_exchange"):
+            return sdk_fail(ctx, "the LLVM SDK at " ++ prefix ++ " has builtins without the __atomic_* functions: pin an SDK built with COMPILER_RT_EXCLUDE_ATOMIC_BUILTIN=OFF (build/sdk.with sdk_linux_runtimes)")
+    // `-latomic`: the functions gcc keeps in libatomic are in the builtins
+    // (sdk_linux_runtimes), so the library a link asks for by that name is
+    // a linker script that reads them.
+    let libatomic = "INPUT(-lclang_rt.builtins)\n"
+    pack.push_str("F usr/lib/libatomic.a " ++ f"{libatomic.len()}" ++ "\n")
+    pack.push_str(libatomic)
+    if cross:
+        let rc = sdk_write_text(ctx, sdk_join(unpack, "usr/lib/libatomic.a"), libatomic)
+        if rc != 0: return rc
     // A C++ program `with cc` links (a `with get` package): the SDK's static
     // libc++ (libc++abi and libunwind in it) and its headers, where clang's
     // Linux driver looks in a sysroot: usr/include/c++/v1 and the target's
