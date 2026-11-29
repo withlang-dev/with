@@ -2210,6 +2210,11 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     configure = conan_argv_append(configure, "-DCMAKE_CXX_COMPILER=" ++ conan_write_launcher_named(tools_dir, "c++", tools.self_exe, "cc --driver-mode=g++"))
     configure = conan_argv_append(configure, "-DCMAKE_AR=" ++ conan_write_launcher(tools_dir, "__ar", tools.self_exe))
     configure = conan_argv_append(configure, "-DCMAKE_RANLIB=" ++ conan_write_launcher(tools_dir, "__ranlib", tools.self_exe))
+    // pkg-config is this compiler's too (compiler.PkgConfig): a machine
+    // with no development packages has none, and a project that finds a
+    // requirement through it (libgit2, libssh2) then misses the headers
+    // the requirement installed.
+    configure = conan_argv_append(configure, "-DPKG_CONFIG_EXECUTABLE=" ++ conan_write_launcher(tools_dir, "__pkg-config", tools.self_exe))
     configure = conan_argv_append(configure, "-DCMAKE_BUILD_TYPE=Release")
     configure = conan_argv_append(configure, "-DBUILD_SHARED_LIBS=OFF")
     configure = conan_argv_append(configure, "-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
@@ -3172,6 +3177,7 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     saved = conan_setenv_saving(saved, "LDFLAGS", lib_flags.trim())
     saved = conan_setenv_saving(saved, "PKG_CONFIG_LIBDIR", if pkg_dirs.len() > 0: pkg_dirs else: work ++ "/no-pkgconfig")
     saved = conan_setenv_saving(saved, "PKG_CONFIG_PATH", "")
+    saved = conan_setenv_saving(saved, "PKG_CONFIG", conan_write_launcher(tools_dir, "__pkg-config", tools.self_exe))
     var configure = ""
     let configure_args = if openssl_style: [sh, source_dir ++ "/config", "--prefix=" ++ dep_dir, "--libdir=lib", "no-shared", "no-tests", "no-docs"] else: [sh, source_dir ++ "/configure", "--prefix=" ++ dep_dir, "--libdir=" ++ dep_dir ++ "/lib", "--disable-shared", "--enable-static", "--disable-dependency-tracking", "--disable-nls"]
     for arg in configure_args:
