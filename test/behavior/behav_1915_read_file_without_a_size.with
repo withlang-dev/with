@@ -1,0 +1,19 @@
+//! only-on: linux
+//! expect-stdout: ok
+
+// #1915: a file whose bytes exist only as they are read reports no size
+// (/proc and /sys on Linux, a pipe, a device). read_file read by size and
+// returned nothing for /proc/self/stat; it now reads such a file to its end.
+use std.fs
+
+fn main:
+    let stat = read_file("/proc/self/stat") ?? ""
+    assert(stat.len() > 20)
+    assert(stat.contains(") "))
+    // Larger than one buffer: the kernel's symbol table, or the mount table.
+    let mounts = read_file("/proc/self/mounts") ?? ""
+    assert(mounts.contains("/proc"))
+    // An ordinary empty file is still empty.
+    assert(write_file("/tmp/behav_1915_empty", "") == 0)
+    assert((read_file("/tmp/behav_1915_empty") ?? "x").len() == 0)
+    print("ok")
