@@ -133,9 +133,23 @@ fn with_cc_main() -> i32:
     if not with_cc_available():
         with_eprint("error: this build of `with` has no C compiler: the LLVM SDK it was linked against predates `with cc`")
         return 127
+    let first = if with_arg_count() > 2: with_arg_at(2) else: ""
+    // What a build system asks a compiler before it uses it. The driver
+    // writes these answers to a stream that is never flushed when it runs
+    // inside this process, so `with cc --version` printed nothing:
+    // OpenSSL's assembly translator then took the compiler for a non-GNU
+    // one and wrote section directives clang refuses. Answered here.
+    if with_arg_count() == 3 and (first == "--version" or first == "-dumpversion" or first == "-dumpmachine"):
+        let line = with_clang_version_line()
+        let machine = with_sysinfo_arch() ++ (if with_sysinfo_os() == "Macos": "-apple-darwin" else: if with_sysinfo_os() == "Windows": "-w64-windows-gnu" else: "-unknown-linux-gnu")
+        if first == "-dumpmachine": print(machine)
+        else if first == "--version": print(line ++ "\nTarget: " ++ machine ++ "\nThread model: posix")
+        else:
+            let after = line.slice(line.find("version ") + 8, line.len())
+            print(if after.contains(" "): after.slice(0, after.find(" ")) else: after)
+        return 0
     let args: List[str] = []
     args.push("clang")
-    let first = if with_arg_count() > 2: with_arg_at(2) else: ""
     // The driver passes -resource-dir down to its own -cc1 invocations.
     let linux = with_sysinfo_os() == "Linux" and (with_sysinfo_arch() == "x86_64" or with_sysinfo_arch() == "aarch64")
     if not first.starts_with("-cc1"):

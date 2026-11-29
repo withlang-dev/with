@@ -176,6 +176,7 @@ let CB_CX_SC_EXTERN: i32 = 2
 // String
 extern fn clang_getCString(s: CXString) -> *const u8
 extern fn clang_disposeString(s: CXString)
+extern fn clang_getClangVersion() -> CXString
 
 // File
 extern fn clang_getFileLocation(loc: CXSourceLocation, file: *mut *mut u8, line: *mut u32, col: *mut u32, offset: *mut u32)
@@ -2350,6 +2351,15 @@ fn with_cimport_add_windows_incdir(var_name: &str) -> i32:
 // The triple this parse targets ("" when the parse is for the host): the
 // Windows selection or a named C model (#2060), read by the C type aliases
 // (#2176) so `long` and `char` are the parsed target's.
+// libclang's version line, as `clang --version` begins: "clang version
+// 22.1.6 (...)".
+fn with_clang_version_line() -> str:
+    unsafe:
+        let version = clang_getClangVersion()
+        let text = make_str(clang_getCString(version)) ++ ""
+        clang_disposeString(version)
+        text
+
 fn with_cimport_target_triple() -> str:
     unsafe:
         if g_cimport_target_buf[0] == 0: return ""
