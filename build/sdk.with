@@ -3844,11 +3844,22 @@ fn sdk_mingw_iphlpapi_h(text: &str) -> str:
     if text.split(old_xp).len() != 2 or text.split(old_vista).len() != 4: return ""
     text.replace(old_xp, "#if NTDDI_VERSION < 0x06000000 || _WIN32_WINNT < 0x0600\n").replace(old_vista, "#if NTDDI_VERSION >= 0x06000000 && _WIN32_WINNT >= 0x0600\n")
 
+// mingw-w64 14.0.0's WinRT headers specialize templates on `boolean`, which
+// is `unsigned char`, as `BYTE` is: `IReference<boolean >` beside
+// `IReference<BYTE >` is one C++ type declared twice, and clang refuses
+// <windows.foundation.h> ("redefinition of 'IReference<unsigned char>'";
+// abseil's time zone lookup includes it). mingw-w64 after that release
+// spells the argument `bool` and carries `boolean` as the ABI type; this
+// writes a header the same way.
+fn sdk_mingw_winrt_bool(text: &str) -> str:
+    text.replace("_impl<boolean >", "_impl<ABI::Windows::Foundation::Internal::AggregateType<bool, boolean > >").replace("<boolean >", "<bool >")
+
 fn sdk_install_mingw_headers(ctx: &ActionCtx, source_dir: &str, include_dir: &str) -> i32:
     let fs = ctx.fs()
     let headers = sdk_join(source_dir, "mingw-w64-headers")
     let files = fs.list_files(headers)
     var installed = 0
+    var winrt_bool = 0
     for i in 0..files.len():
         let rel = sdk_rel_path(headers, files[i])
         if rel == "crt/_mingw.h.in":
@@ -3872,11 +3883,21 @@ fn sdk_install_mingw_headers(ctx: &ActionCtx, source_dir: &str, include_dir: &st
                 return sdk_fail(ctx, "could not write " ++ sdk_join(include_dir, dest))
             installed = installed + 1
             continue
+        if dest.starts_with("windows.") and dest.ends_with(".h"):
+            let text = fs.read_text(files[i])
+            if text.contains("<boolean >"):
+                if fs.write_text(sdk_join(include_dir, dest), sdk_mingw_winrt_bool(text)) != 0:
+                    return sdk_fail(ctx, "could not write " ++ sdk_join(include_dir, dest))
+                installed = installed + 1
+                winrt_bool = winrt_bool + 1
+                continue
         if fs.copy_file(files[i], sdk_join(include_dir, dest)) != 0:
             return sdk_fail(ctx, "could not install header " ++ rel)
         installed = installed + 1
     if not fs.exists(sdk_join(include_dir, "windows.h")) or not fs.exists(sdk_join(include_dir, "stdio.h")) or not fs.exists(sdk_join(include_dir, "_mingw.h")):
         return sdk_fail(ctx, "mingw-w64 header install is missing windows.h, stdio.h or _mingw.h under " ++ include_dir)
+    if winrt_bool == 0 or fs.read_text(sdk_join(include_dir, "windows.foundation.h")).contains("<boolean >"):
+        return sdk_fail(ctx, "windows.foundation.h does not have the `<boolean >` template arguments sdk_mingw_winrt_bool rewrites: check whether this mingw-w64 still needs it")
     print_str("windows libc: headers -> " ++ include_dir ++ "\n")
     0
 
