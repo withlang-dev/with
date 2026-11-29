@@ -2229,6 +2229,14 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     // gets clang's C++ driver too, never the host's c++.
     configure = conan_argv_append(configure, "-DCMAKE_CXX_COMPILER=" ++ conan_write_launcher_named(tools_dir, "c++", tools.self_exe, "cc --driver-mode=g++"))
     configure = conan_argv_append(configure, "-DCMAKE_AR=" ++ conan_write_launcher(tools_dir, "__ar", tools.self_exe))
+    // Windows resources (#1915): the SDK's llvm-windres, which the compiler
+    // carries, preprocessing with this compiler (`with cc -E`), so an .rc
+    // file finds <winuser.h> where a C file does. Without it CMake names a
+    // `windres` that no plain Windows has (freetype's ftver.rc).
+    let windres = if conan_builds_from_source_only(): conan_build_tool("llvm-windres", "WITH_WINDRES") else: ""
+    if windres.len() > 0:
+        configure = conan_argv_append(configure, "-DCMAKE_RC_COMPILER=" ++ windres.replace("\\", "/"))
+        configure = conan_argv_append(configure, "-DCMAKE_RC_FLAGS=--preprocessor=" ++ tools.self_exe.replace("\\", "/") ++ " --preprocessor-arg=cc --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED")
     configure = conan_argv_append(configure, "-DCMAKE_RANLIB=" ++ conan_write_launcher(tools_dir, "__ranlib", tools.self_exe))
     // pkg-config is this compiler's too (compiler.PkgConfig): a machine
     // with no development packages has none, and a project that finds a
