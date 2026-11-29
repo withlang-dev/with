@@ -1190,10 +1190,14 @@ impl CiProject:
                 let alias = underlying.len() > 0 and ci_is_c_ident(underlying) and underlying != rname
                 if rname.len() > 0 and not alias and not ci_symbol_is_system(rname, rloc):
                     self.records.insert(ci_escape_reserved(rname), true)
-                if rname.len() > 0 and (decl_kind == CK_STRUCT or decl_kind == CK_UNION) and rcursor >= 0 and with_ci_cursor_is_definition(session, rcursor) != 0 and ci_record_holds_bitfield(session, rcursor, 0): self.opaque_records.insert(ci_escape_reserved(rname), true)
+                // A record with a bitfield in it imports opaque (§16.9): no
+                // clause, stated or proven, can name it as a value record.
+                let rcanonical = if rcursor >= 0: with_ci_type_canonical(session, with_ci_cursor_type(session, rcursor)) else: -1
+                let imports_opaque = rname.len() > 0 and rcanonical >= 0 and with_ci_type_kind(session, rcanonical) == CXT_Record and ci_record_holds_bitfield(session, with_ci_type_declaration(session, rcanonical), 0)
+                if imports_opaque: self.opaque_records.insert(ci_escape_reserved(rname), true)
                 // D198 (§16.2b.5): where a record is complete and flat; a value record
                 // must be complete in a header the package installs.
-                if rname.len() > 0 and rloc.len() > 0 and ci_decl_is_complete_record(session, i, decl_kind, rcursor): self.complete_records.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
+                if rname.len() > 0 and rloc.len() > 0 and not imports_opaque and ci_decl_is_complete_record(session, i, decl_kind, rcursor): self.complete_records.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
                 else if rname.len() > 0 and ci_decl_is_defined_record(session, i, decl_kind, rcursor):
                     self.pointer_records.insert(ci_escape_reserved(rname), true)
                     if rloc.len() > 0: self.pointer_record_files.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
