@@ -35,5 +35,19 @@ fn main:
     // A log with no compile writes no database.
     assert(runtime_write_file(tmp ++ "/empty.log", tmp ++ "/b\t-o\x01program\x01src/unit.o\x01\n") == 0)
     assert(not conan_write_logged_compile_commands(tmp ++ "/empty.log", tmp ++ "/b"))
+    // A package's own CMake config is known by the name `find_package`
+    // gives it, in either spelling and any case (libssh2 installs
+    // `libssh2-config.cmake`; its recipe's file name is `Libssh2`).
+    assert(runtime_mkdir_p(tmp ++ "/pkg/lib/cmake/libssh2") == 0 and runtime_write_file(tmp ++ "/pkg/lib/cmake/libssh2/libssh2-config.cmake", "") == 0)
+    let configs = conan_package_cmake_configs(tmp ++ "/pkg")
+    assert(configs.len() == 1 and conan_cmake_config_name(configs[0]) == "libssh2")
+    assert(conan_cmake_config_name("/x/share/FooBar/FooBarConfig.cmake") == "foobar")
+    // OpenSSL's Perl `Configure` beside `config` is its own build, also
+    // where the file system reads `configure` as the same file; a shell
+    // `configure` is autotools.
+    assert(runtime_mkdir_p(tmp ++ "/ossl") == 0 and runtime_write_file(tmp ++ "/ossl/Configure", "#! /usr/bin/env perl\nuse strict;\n") == 0 and runtime_write_file(tmp ++ "/ossl/config", "#!/bin/sh\n") == 0)
+    assert(conan_source_is_openssl_style(tmp ++ "/ossl"))
+    assert(runtime_mkdir_p(tmp ++ "/auto") == 0 and runtime_write_file(tmp ++ "/auto/configure", "#! /bin/sh\n# Guess values for system-dependent variables\n") == 0)
+    assert(not conan_source_is_openssl_style(tmp ++ "/auto"))
     let _done = runtime_remove_tree(tmp)
     print("ok")
