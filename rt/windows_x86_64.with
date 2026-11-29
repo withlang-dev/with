@@ -959,6 +959,13 @@ pub fn rt_rename(old_path: *const c_char, new_path: *const c_char) -> i32:
 // first): one buffer per level, as FindFirstFileW is done with its pattern
 // once it returns.
 fn win_remove_tree_w(wpath: *const u16, attrs: u32, tag: u32) -> i32:
+    // Windows refuses to delete a read-only entry, where a POSIX unlink
+    // asks only about the directory: git writes its objects read-only, so
+    // a tree with a repository in it was left behind (a second run of the
+    // libgit2 scenario met its own `with.toml`). The attribute is cleared
+    // on the entry being removed, never on a link's target.
+    if (attrs & FILE_ATTRIBUTE_READONLY) != 0:
+        SetFileAttributesW(wpath, attrs & ~FILE_ATTRIBUTE_READONLY)
     if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0:
         return win_unlink_w(wpath)
     if win_is_link(attrs, tag):
