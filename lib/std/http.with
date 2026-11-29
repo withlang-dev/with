@@ -217,34 +217,16 @@ fn https_get_once(url: &str, connect_ms: i32, idle_ms: i32) -> HttpResponse:
         return http_failed(f"no TLS connection to {parsed.host}:{parsed.port}" ++ (if connect_ms > 0: f" within {connect_ms} ms" else: ""))
 
     let req = http_build_get(parsed.host, parsed.path)
-    let req_len = req.len() as i32
-    let sent = unsafe:
-        let req_bytes = str_copy_bytes(req)
-        let n = tls_send(&raw mut conn, req_bytes as *const u8, req_len)
-        str_free_bytes(req_bytes)
-        n
-    if sent < 0:
-        socket_close(conn.fd)
+    if not conn.write(req):
+        conn.close()
         return http_failed(f"the request to {parsed.host} was not sent (TLS write failed)")
 
     let response = StringBuilder.new()
-    var done = false
-    while not done:
-        var buf: [u8; 16640] = [0u8; 16640]
-        let n = unsafe { tls_recv(&raw mut conn, &raw mut buf[0], 16640) }
-        if n <= 0:
-            done = true
-        else:
-            // Append the decrypted bytes directly. (A previous version punned
-            // a `str` over `buf` via `&raw mut chunk` writes; -O1 does not model
-            // those raw writes as touching `chunk`, so push_str read a stale
-            // pointer and crashed. #883.)
-            let bp = &buf[0] as *const u8
-            var k = 0
-            while k < n:
-                response.push_byte(unsafe *(bp + k as u64))
-                k = k + 1
-    socket_close(conn.fd)
+    var chunk = conn.read(16640)
+    while chunk.len() > 0:
+        response.push_str(chunk)
+        chunk = conn.read(16640)
+    conn.close()
 
     let raw = response.to_str()
     let hdr_end = http_find_header_end(raw)
