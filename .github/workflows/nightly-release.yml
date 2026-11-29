@@ -236,11 +236,11 @@ jobs:
             seed_version: nightly-20261122-45071765995-1-8a5befa0e423
             seed_asset: with-linux-x86_64
             seed_sha256: b35792d0196d11b69f487c9c20c95aa2d1c1c64c333957545bd240961f838245
-            sdk_version: nightly-sdk-20261004-c4ddb7ddbef2
+            sdk_version: nightly-sdk-20261129-ec4b75e298de
             sdk_asset: with-llvm-sdk-22.1.6-linux-x86_64.tar.gz
-            sdk_sha256: 89751749724afcd2cd26f4022201797d310dc77c74f4b49689a0d2768db74785
-            sdk_sidecar_sha256: 76e475395de94e958a44e254c0783b65bca2ad517503f6f947e3e64378ef4650
-            sdk_manifest_sha256: 93c0d15b1bb4b67f53c84d7343929757a84e5ad512298f8bb010555f361886e8
+            sdk_sha256: cb70386ad05baea3447dda770f31c1916ed97818a60707a4f8d6413241b7bd2f
+            sdk_sidecar_sha256: 8513c78ad5859cdc3b9be5a1abd730db8bac41ae0d7fa8990afb0fe1b3dd02c9
+            sdk_manifest_sha256: 905b92a5cb652358561bdc9da56335dd01c33ca86416f161eb554eceed94d770
             release_asset: with-linux-x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
@@ -1177,9 +1177,9 @@ jobs:
       WITH_SEED_ASSET: with-linux-aarch64
       WITH_SEED_SHA256: fe3c7b29ed0c077dbebf7071112423809407aef8152c941fe22666d8cf376b4a
       WITH_SDK_REPO: withlang-dev/with
-      WITH_SDK_VERSION: nightly-sdk-20260930-e997223d40ce
+      WITH_SDK_VERSION: nightly-sdk-20261129-ec4b75e298de
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-linux-aarch64.tar.gz
-      WITH_SDK_SHA256: 4fe9695ef30a05d2f15bd0095b2d8b892ae9102930ca520b382ab545a3727a2b
+      WITH_SDK_SHA256: 2edfe7f8157590a588403bcfb709d0eca645672ada5157f304e446d39e32b470
     steps:
       - name: Checkout source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

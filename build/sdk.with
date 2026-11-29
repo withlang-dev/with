@@ -3124,6 +3124,17 @@ pub fn run_linux_link_pack_action(ctx: ActionCtx) -> i32:
         pack.push_str(bytes)
         if cross and fs.copy_file(sdk_join(rt_dir, name), sdk_join(unpack, "usr/lib/" ++ name)) != 0:
             return sdk_fail(ctx, "could not copy " ++ name ++ " into " ++ unpack)
+        if name == "libclang_rt.builtins.a" and not bytes.contains("__atomic_compare_exchange"):
+            return sdk_fail(ctx, "the LLVM SDK at " ++ prefix ++ " has builtins without the __atomic_* functions: pin an SDK built with COMPILER_RT_EXCLUDE_ATOMIC_BUILTIN=OFF (build/sdk.with sdk_linux_runtimes)")
+    // `-latomic`: the functions gcc keeps in libatomic are in the builtins
+    // (sdk_linux_runtimes), so the library a link asks for by that name is
+    // a linker script that reads them.
+    let libatomic = "INPUT(-lclang_rt.builtins)\n"
+    pack.push_str("F usr/lib/libatomic.a " ++ f"{libatomic.len()}" ++ "\n")
+    pack.push_str(libatomic)
+    if cross:
+        let rc = sdk_write_text(ctx, sdk_join(unpack, "usr/lib/libatomic.a"), libatomic)
+        if rc != 0: return rc
     // A C++ program `with cc` links (a `with get` package): the SDK's static
     // libc++ (libc++abi and libunwind in it) and its headers, where clang's
     // Linux driver looks in a sysroot: usr/include/c++/v1 and the target's
@@ -3228,7 +3239,10 @@ pub fn sdk_linux_runtimes(ctx: &ActionCtx, root: &str, bootstrap_prefix: &str, o
     // Absolute: compiler-rt reads a relative one against its source tree.
     configure.push("-DCOMPILER_RT_INSTALL_PATH=" ++ sdk_abs(root, sdk_join(output_prefix, "lib/clang/" ++ sdk_llvm_major())))
     configure.push("-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON")
-    for flag in ["-DCOMPILER_RT_BUILD_BUILTINS=ON", "-DCOMPILER_RT_BUILD_CRT=ON", "-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_XRAY=OFF", "-DCOMPILER_RT_BUILD_LIBFUZZER=OFF", "-DCOMPILER_RT_BUILD_PROFILE=OFF", "-DCOMPILER_RT_BUILD_MEMPROF=OFF", "-DCOMPILER_RT_BUILD_ORC=OFF", "-DCOMPILER_RT_BUILD_CTX_PROFILE=OFF", "-DCOMPILER_RT_BUILD_GWP_ASAN=OFF", "-DCOMPILER_RT_INCLUDE_TESTS=OFF"]:
+    // The `__atomic_*` functions are in the builtins, as they are in the
+    // Windows ones: no Linux of ours has a libgcc to bring a libatomic, and
+    // a package that names `-latomic` (protobuf on arm) links ours.
+    for flag in ["-DCOMPILER_RT_BUILD_BUILTINS=ON", "-DCOMPILER_RT_EXCLUDE_ATOMIC_BUILTIN=OFF", "-DCOMPILER_RT_BUILD_CRT=ON", "-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_XRAY=OFF", "-DCOMPILER_RT_BUILD_LIBFUZZER=OFF", "-DCOMPILER_RT_BUILD_PROFILE=OFF", "-DCOMPILER_RT_BUILD_MEMPROF=OFF", "-DCOMPILER_RT_BUILD_ORC=OFF", "-DCOMPILER_RT_BUILD_CTX_PROFILE=OFF", "-DCOMPILER_RT_BUILD_GWP_ASAN=OFF", "-DCOMPILER_RT_INCLUDE_TESTS=OFF"]:
         configure.push(sdk_owned_text(flag))
     for flag in ["-DLIBUNWIND_ENABLE_SHARED=OFF", "-DLIBUNWIND_USE_COMPILER_RT=ON", "-DLIBUNWIND_INCLUDE_TESTS=OFF"]:
         configure.push(sdk_owned_text(flag))

@@ -20,26 +20,27 @@ with-llvm-sdk-22.1.6-darwin-aarch64.tar.gz=d3abcdfd6f6ccc8094929e4053a15c28c45d1
 with-llvm-sdk-22.1.6-darwin-aarch64.tar.gz.sha256=f4dc074646a19a24167ef577ed2f6965211601563d9cd31acecff65169b41415
 with-llvm-sdk-22.1.6-darwin-aarch64.tar.gz.manifest=889371bbfebf203482fa4c2d3dd072681dedec557ad58f21b3f269385dbc064f
 
-# linux-x86_64: built by build/sdk.with at c4ddb7dd against the With linux
+# linux-x86_64: built by build/sdk.with at ec4b75e2 against the With linux
 # sysroot (glibc 2.28), with its own compiler-rt and static libc++ and no
 # libxml2 (#1915, D81); every executable in it, cmake and ninja included,
 # needs glibc 2.28+ and nothing else of the host. It carries its sysroot
 # (`sysroot/`), so a build fetches no Zig source (#2062); its lld reads
 # zlib-compressed sections, with the zlib the SDK builds (lib/libz.a); and
 # the sysroot's glibc stubs define every symbol at every version, 2.28 the
-# default binding, so a library built against a newer glibc links.
-with-llvm-sdk-22.1.6-linux-x86_64.tar.gz.version=nightly-sdk-20261004-c4ddb7ddbef2
-with-llvm-sdk-22.1.6-linux-x86_64.tar.gz=89751749724afcd2cd26f4022201797d310dc77c74f4b49689a0d2768db74785
-with-llvm-sdk-22.1.6-linux-x86_64.tar.gz.sha256=76e475395de94e958a44e254c0783b65bca2ad517503f6f947e3e64378ef4650
-with-llvm-sdk-22.1.6-linux-x86_64.tar.gz.manifest=93c0d15b1bb4b67f53c84d7343929757a84e5ad512298f8bb010555f361886e8
+# default binding, so a library built against a newer glibc links. Its
+# builtins carry the __atomic_* functions (a link that names -latomic).
+with-llvm-sdk-22.1.6-linux-x86_64.tar.gz.version=nightly-sdk-20261129-ec4b75e298de
+with-llvm-sdk-22.1.6-linux-x86_64.tar.gz=cb70386ad05baea3447dda770f31c1916ed97818a60707a4f8d6413241b7bd2f
+with-llvm-sdk-22.1.6-linux-x86_64.tar.gz.sha256=8513c78ad5859cdc3b9be5a1abd730db8bac41ae0d7fa8990afb0fe1b3dd02c9
+with-llvm-sdk-22.1.6-linux-x86_64.tar.gz.manifest=905b92a5cb652358561bdc9da56335dd01c33ca86416f161eb554eceed94d770
 
-# linux-aarch64: cross-built from e997223d with the same glibc 2.28 floor,
+# linux-aarch64: cross-built from ec4b75e2 with the same glibc 2.28 floor,
 # static libc++, compiler-rt, CMake and Ninja as linux-x86_64. Verified by
 # a native ARM self-host and :no-host-toolchain, including C++.
-with-llvm-sdk-22.1.6-linux-aarch64.tar.gz.version=nightly-sdk-20260930-e997223d40ce
-with-llvm-sdk-22.1.6-linux-aarch64.tar.gz=4fe9695ef30a05d2f15bd0095b2d8b892ae9102930ca520b382ab545a3727a2b
-with-llvm-sdk-22.1.6-linux-aarch64.tar.gz.sha256=ff9ad6a70018894231a7b45ce90f66cd1516cadae045b438ffc2aeba0117eec3
-with-llvm-sdk-22.1.6-linux-aarch64.tar.gz.manifest=0f29d9fd8dd0d7e94babdaddf67d2f9e3007442dc320271e8a0a49cbe442c966
+with-llvm-sdk-22.1.6-linux-aarch64.tar.gz.version=nightly-sdk-20261129-ec4b75e298de
+with-llvm-sdk-22.1.6-linux-aarch64.tar.gz=2edfe7f8157590a588403bcfb709d0eca645672ada5157f304e446d39e32b470
+with-llvm-sdk-22.1.6-linux-aarch64.tar.gz.sha256=e9b765cc58587efb42ef22b488e965e6584a58bdda9d08c68c6ccd96a55ee7b8
+with-llvm-sdk-22.1.6-linux-aarch64.tar.gz.manifest=8e8b52d1a637786811a3ef429eedc099aceddf525975288dbc6d7e6c78e34f14
 
 # windows-x86_64: 6cd934e8, x86_64-w64-windows-gnu with its own C runtime
 # (mingw-w64 14.0.0 + UCRT), compiler-rt builtins, libc++ and the build tools,
