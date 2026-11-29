@@ -2,9 +2,10 @@
 //
 // This is intentionally small: HTTPS GET, response parsing, and redirects.
 //
-// Review status (#3134): every connection runs on std.tls, With's own TLS
-// 1.2 client, which has had no outside security review. See the head of
-// std/tls.with for what it checks and what it does not.
+// Review status (#3134): every connection runs on std.tls, a TLS 1.2 client
+// over the migrated BearSSL 0.6 engine. See the head of std/tls.with for
+// what a connection checks, what it does not, and which parts are still
+// this project's own code.
 
 use std.string
 use std.tls
