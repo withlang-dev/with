@@ -1928,7 +1928,12 @@ impl Codegen:
                 if payload == 0:
                     return 0
                 return self.coerce_const_value_to_type(payload, ptr_ty)
-        0
+        // D103: a value where the Option is demanded is `Some(value)`
+        // (`start: on_start` in a record of nullable callbacks), so it folds
+        // as the payload does.
+        let value_tid = self.sema.get_generic_inst_arg(self.sema.resolve_alias(option_tid as TypeId) as i32, 0)
+        let value = self.try_eval_const_pointer_llvm(cur, value_tid)
+        if value == 0: 0 else: self.coerce_const_value_to_type(value, ptr_ty)
 
     mut fn try_eval_const_pointer_llvm(node: i32, expected_tid: i32) -> i64:
         if node == 0 or expected_tid <= 0:
