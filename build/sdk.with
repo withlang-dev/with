@@ -4222,12 +4222,19 @@ pub fn run_sdk_windows_libc_action(ctx: ActionCtx) -> i32:
     // executable.
     var startup: List[str] = List.new()
     startup.push("crt/crtexe.c")
+    // dllcrt2.o is crtdll.c under the same flags (`lib64/dllcrt1.o`,
+    // copied to dllcrt2.o): what the MinGW driver links into a DLL. A
+    // package that builds one (OpenSSL's legacy provider) stopped at
+    // "could not open 'dllcrt2.o'".
+    startup.push("crt/crtdll.c")
     let startup_flags = sdk_mingw_flags_for(ctx, &vars, crt_abs, cpp_arch ++ " $(extra_include) -D_SYSCRT=1 $(AM_CFLAGS)", &base)
     if not startup_flags.ok: return 1
     let startup_objs = sdk_compile_all(ctx, clang, crt_dir, &startup, &startup_flags.items, sdk_join(work, "crt"), width)
     if not startup_objs.ok: return 1
     if fs.copy_file(startup_objs.items[0], sdk_join(lib_dir, "crt2.o")) != 0:
         return sdk_fail(ctx, "could not install crt2.o")
+    if fs.copy_file(startup_objs.items[1], sdk_join(lib_dir, "dllcrt2.o")) != 0:
+        return sdk_fail(ctx, "could not install dllcrt2.o")
     var begin_end: List[str] = List.new()
     begin_end.push("crt/crtbegin.c")
     begin_end.push("crt/crtend.c")
