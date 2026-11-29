@@ -294,17 +294,6 @@ jobs:
           chmod +x src/main
           src/main version
 
-      - name: Install host packages (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          # bz2, sqlite3, curl: the facade tests c_import the host's bzlib.h,
-          # sqlite3.h and curl/curl.h (a UAT project gets them from `with get`);
-          # the linux-aarch64 lane installs the same. The compiler itself links
-          # nothing of the host (#1915, D81).
-          sudo apt-get install -y --no-install-recommends libbz2-dev libsqlite3-dev libcurl4-openssl-dev
-
       - name: Fetch verified static LLVM SDK
         run: |
           set -euo pipefail
@@ -603,17 +592,6 @@ jobs:
           printf '%s  %s\n' "$WITH_SEED_SHA256" src/main | shasum -a 256 -c -
           chmod +x src/main
           src/main version
-
-      - name: Install host packages (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          # bz2, sqlite3, curl: the facade tests c_import the host's bzlib.h,
-          # sqlite3.h and curl/curl.h (a UAT project gets them from `with get`);
-          # the linux-aarch64 lane installs the same. The compiler itself links
-          # nothing of the host (#1915, D81).
-          sudo apt-get install -y --no-install-recommends libbz2-dev libsqlite3-dev libcurl4-openssl-dev
 
       - name: Fetch verified static LLVM SDK
         run: |
@@ -1230,10 +1208,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          # bz2, sqlite3, curl: the facade tests c_import the host's bzlib.h,
-          # sqlite3.h and curl/curl.h (a UAT project gets them from `with get`).
-          # The compiler itself links nothing of the host (#1915, D81).
-          sudo apt-get install -y --no-install-recommends libbz2-dev libsqlite3-dev libcurl4-openssl-dev
+          # No C library's development package: no test reads one from the host
+          # (D261), and the compiler links nothing of it (#1915, D81).
           # bubblewrap: the :no-host-toolchain sandbox. Ubuntu 24.04 confines
           # unprivileged user namespaces behind AppArmor, and bwrap then fails
           # with `setting up uid map: Permission denied`; the check is of the
