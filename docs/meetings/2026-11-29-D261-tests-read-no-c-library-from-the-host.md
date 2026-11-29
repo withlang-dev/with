@@ -31,7 +31,7 @@ They cannot simply be pointed at the fetched package: built from source, the pac
 
 `behav_sqlite_facade_end_to_end` was the deliverable of the SQLite-facade-first ruling (D51 stage 12, ruling §66). Its successor is the registry facade for `c.sqlite3` and `uat/sqlite3.uat`; the hand-written contract it exercised is the one the package's proofs now refuse.
 
-Not in this decision: `examples/c-interop`, which reads the host's `sqlite3.h` the same way and says in its README that its contract is the project's own "until the `c.sqlite3` package ships one". It is a contract program and changes in its own commit.
+4. `examples/c-interop` read the host's `sqlite3.h` the same way, and its README said its contract was the project's own "until the `c.sqlite3` package ships one". The package ships one. The example now declares `c.sqlite3` in `with.toml` and uses the package's facade; its 305-line hand-written contract is gone. The program's code is unchanged apart from the import line (no `link:` clause) and one printed heading ("a fetched library"), and its 13 tests pass unchanged on macOS and on Windows, where the example could not run before. The examples lane restores the package with a bare `with get` before running it, and skips it with a printed reason where that cannot run. It is a contract program: its own commit, so a veto reverts it alone.
 
 ## Mission fit (D237)
 

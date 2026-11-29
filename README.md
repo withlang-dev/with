@@ -102,9 +102,7 @@ every path:
 use contracts.sqlite3
 use c_import("sqlite3.h")
 
-error QueryError from DatabaseError, ExecError, StatementError, StepError
-
-fn total(db: &Database) -> Result[i32, QueryError]:
+fn total(db: &Database) -> Result[i32, SqliteError]:
     db.exec("CREATE TABLE t(value INTEGER); INSERT INTO t(value) VALUES (40), (2);")?
     let stmt = db.prepare("SELECT value FROM t")?
     var sum = 0
@@ -120,8 +118,10 @@ fn main:
         Err(e) => print(f"sqlite3 failed: {e}")     // e.g. Failed(1, no such table: t)
 ```
 
-Today the facade is a file in your project
-([`examples/c-interop/src/contracts/sqlite3.with`](examples/c-interop/src/contracts/sqlite3.with) is the one used here).
+The facade comes with the package: `with get c.sqlite3` builds SQLite from
+source and writes it (`with contract report c.sqlite3` says where each
+clause came from). A library with no package gets a facade file in your
+project ([`examples/c-interop/src/contracts/tally.with`](examples/c-interop/src/contracts/tally.with)).
 The rules are in [spec §16.2b](docs/spec/016_ffi.md).
 
 ## Translate C into With
