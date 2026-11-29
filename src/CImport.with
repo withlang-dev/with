@@ -9007,6 +9007,9 @@ impl CiExprPool:
         if ci_nullable_fn_ptr_inner(ty).len() > 0 and ci_expr_is_null_like(self.val(), value_id):
             return self.null_ptr(types.type_from_translated_text(ty))
         if ci_nullable_fn_ptr_inner(ty).len() > 0:
+            let conditional = self.nullable_fn_conditional(value_id, types.type_from_translated_text(ty), types)
+            if conditional != 0:
+                return conditional
             let vt = self.get_type(value_id)
             if vt == 0 or ci_nullable_fn_ptr_inner(ci_print_type(types, vt)).len() == 0:
                 return self.some_of(value_id, types.type_from_translated_text(ty))
@@ -11258,6 +11261,44 @@ impl CiExprPool:
         let method = self.add(CiExprKind.CIE_FIELD, value_id as i32, self.add_string("unwrap"), 2, 0)
         self.add(CiExprKind.CIE_CALL, method as i32, self.extra_len() as i32, 0, target_ty_id)
 
+    // A conditional at a nullable function-pointer type (C's `c ? f : 0`):
+    // each arm is brought to that type, a function as `Some` of it, a null
+    // as the type's null, a nested conditional the same way. Wrapping the
+    // whole conditional (`Some(if c: f else: null)`) made a present value
+    // of an absent one and left the null arm with no pointer type to be
+    // null of. 0 when `value_id` is no conditional.
+    fn nullable_fn_conditional(value_id: CiExprId, target_ty_id: CiTypeId, types: CiTypePool) -> CiExprId:
+        var inner = value_id
+        while self.kind(inner) == CiExprKind.CIE_PAREN: inner = self.get_d0(inner) as CiExprId
+        if self.kind(inner) != CiExprKind.CIE_TERNARY:
+            return 0 as CiExprId
+        let then_arm = self.nullable_fn_arm(self.get_d1(inner) as CiExprId, target_ty_id, types)
+        let else_arm = self.nullable_fn_arm(self.get_d2(inner) as CiExprId, target_ty_id, types)
+        self.add(CiExprKind.CIE_TERNARY, self.get_d0(inner), then_arm as i32, else_arm as i32, target_ty_id)
+
+    fn nullable_fn_arm(arm: CiExprId, target_ty_id: CiTypeId, types: CiTypePool) -> CiExprId:
+        if ci_expr_is_null_like(self.val(), arm):
+            return self.null_ptr(target_ty_id)
+        let nested = self.nullable_fn_conditional(arm, target_ty_id, types)
+        if nested != 0:
+            return nested
+        let arm_ty = self.get_type(arm)
+        if arm_ty != 0 and ci_nullable_fn_ptr_inner(ci_print_type(types, arm_ty)).len() > 0:
+            return arm
+        // An arm that was a nullable value, unwrapped for the conditional's
+        // C type (`c ? pick(x) : 0`): the value itself is the arm. `Some` of
+        // its unwrap panicked where C yields null.
+        var peeled = arm
+        while self.kind(peeled) == CiExprKind.CIE_PAREN: peeled = self.get_d0(peeled) as CiExprId
+        if self.kind(peeled) == CiExprKind.CIE_CALL and self.get_d2(peeled) == 0:
+            let method = self.get_d0(peeled) as CiExprId
+            if self.kind(method) == CiExprKind.CIE_FIELD and self.get_string(self.get_d1(method)) == "unwrap":
+                let unwrapped = self.get_d0(method) as CiExprId
+                let unwrapped_ty = self.get_type(unwrapped)
+                if unwrapped_ty != 0 and ci_nullable_fn_ptr_inner(ci_print_type(types, unwrapped_ty)).len() > 0:
+                    return unwrapped
+        self.some_of(arm, target_ty_id)
+
     fn coerce_value_expr_for_target(session: i64, target_ty_id: CiTypeId, value_cursor: i32, value_id: CiExprId, types: CiTypePool) -> CiExprId:
         if target_ty_id == 0 or value_id == 0:
             return value_id
@@ -11267,6 +11308,9 @@ impl CiExprPool:
         if ci_nullable_fn_ptr_inner(target_text).len() > 0:
             if ci_expr_is_null_like(self.val(), value_id):
                 return self.null_ptr(target_ty_id)
+            let conditional = self.nullable_fn_conditional(value_id, target_ty_id, types)
+            if conditional != 0:
+                return conditional
             let value_ty = self.get_type(value_id)
             let value_text = if value_ty != 0: ci_print_type(types, value_ty) else: with_ci_type_translated(session, with_ci_cursor_type(session, value_cursor))
             if ci_nullable_fn_ptr_inner(value_text).len() > 0:
