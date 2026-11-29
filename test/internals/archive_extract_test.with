@@ -26,13 +26,14 @@ fn main:
 
     assert(runtime_write_file(tmp ++ "/in/a.o", "first member") == 0)
     assert(runtime_write_file(tmp ++ "/in/a_member_with_a_long_name.o", "second") == 0)
-    assert(create_static_archive(tmp ++ "/bsd.a", ["{tmp}/in/a.o", "{tmp}/in/a_member_with_a_long_name.o"]) == 0)
+    assert(create_static_archive(tmp ++ "/bsd.a", [tmp ++ "/in/a.o", tmp ++ "/in/a_member_with_a_long_name.o"]) == 0)
     assert(extract_static_archive(tmp ++ "/bsd.a", tmp ++ "/bsd", false) == 0)
     assert(runtime_read_file(tmp ++ "/bsd/a.o") == "first member")
     assert(runtime_read_file(tmp ++ "/bsd/a_member_with_a_long_name.o") == "second")
 
+    // 29 bytes, so one byte of padding follows the table.
     let names = "a_member_with_a_long_name.o/\n"
-    let gnu = "!<arch>\n" ++ header("/", 4) ++ "\0\0\0\0" ++ header("//", names.len()) ++ names ++ header("odd.o/", 3) ++ "abc\n" ++ header("/0", 6) ++ "second"
+    let gnu = "!<arch>\n" ++ header("/", 4) ++ "\0\0\0\0" ++ header("//", names.len()) ++ names ++ "\n" ++ header("odd.o/", 3) ++ "abc\n" ++ header("/0", 6) ++ "second"
     assert(runtime_write_file(tmp ++ "/gnu.a", gnu) == 0)
     assert(extract_static_archive(tmp ++ "/gnu.a", tmp ++ "/gnu", false) == 0)
     assert(runtime_read_file(tmp ++ "/gnu/odd.o") == "abc")

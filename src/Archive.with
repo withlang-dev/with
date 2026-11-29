@@ -463,7 +463,10 @@ fn extract_static_archive(archive_path: &str, dir: &str, list_only: bool) -> i32
             else if with_fs_write_file(dir ++ "/" ++ ar_basename(name), data.slice(body, body + body_len)) != 0:
                 with_eprint("error: archive: cannot write member: " ++ dir ++ "/" ++ ar_basename(name))
                 return 1
+        // The next header: at the even offset ar pads to, or, in the
+        // archives this module writes for Mach-O, at the 8-byte boundary.
         at = at + 60 + size + (size % 2)
+        while at % 8 != 0 and at + 60 <= data.len() and data.slice(at + 58, at + 60) != "`\n": at = at + 2
     0
 
 fn create_static_archive(output_path: &str, member_paths: &List[str]) -> i32:

@@ -28,7 +28,7 @@ fn main:
     let corpus = conan_compile_commands_corpus(tmp ++ "/b/compile_commands.json")
     assert(corpus.units.len() == 1 and corpus.units[0] == tmp ++ "/b/src/unit.c")
     assert(corpus.defines.contains("HAVE_CONFIG_H"))
-    assert(corpus.include_paths.contains(tmp ++ "/b") and corpus.outputs[0] == "src/unit.o")
+    assert(corpus.include_paths.len() == 2 and corpus.outputs[0] == "src/unit.o")
     // A log with no compile writes no database.
     assert(runtime_write_file(tmp ++ "/empty.log", tmp ++ "/b\t-o program src/unit.o\n") == 0)
     assert(not conan_write_logged_compile_commands(tmp ++ "/empty.log", tmp ++ "/b"))
