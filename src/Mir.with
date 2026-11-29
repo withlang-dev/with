@@ -28,9 +28,13 @@ impl MirModule:
         self.sema_result_sym = sema.syms.result
         self.sema_task_sym = sema.syms.task
         self.sema_scoped_task_sym = sema.syms.scoped_task
+        // Sema's option-pointer rule (is_option_pointer_type) keys on the
+        // Option symbol alone. This was set only beside Box's, so a program
+        // that never loads std.box (`--no-prelude`) had a function pointer
+        // stored into an `Option[fn]` refused by the validator.
+        self.sema_option_sym = sema.syms.option
         if sema.type_symbol_is_std_box(sema.syms.box):
             self.sema_box_sym = sema.syms.box
-            self.sema_option_sym = sema.syms.option
         self.snapshot_moved_drop_types(sema)
 
     // D65 (#1647, #1639): Sema's call targets, keyed by this module's pool.

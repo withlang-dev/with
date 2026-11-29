@@ -1,0 +1,20 @@
+//! args: --validate-all --no-prelude
+//! expect-check-stdout: validate-all: ok
+// A function stored into a nullable function-pointer field through an `if`
+// whose other arm is `null`. The MIR validator knew the Option symbol only
+// in a program that also loaded std.box, which a `--no-prelude` program
+// need not: it refused this as "use rvalue type is incompatible with assign
+// destination" (found by std.tls's PEM decoding under this lane).
+use std.option
+
+@[repr(C)]
+type Sink { dest: Option[unsafe extern "C" fn(*mut c_void, u64) -> Unit] = null, ctx: *mut c_void = null }
+
+unsafe fn put(ctx: *mut c_void, n: u64):
+    return
+
+unsafe fn set(sink: *mut Sink, taking: bool):
+    (*sink).dest = if taking: put else: null
+
+fn main -> i32:
+    0
