@@ -295,6 +295,17 @@ type CCodegen ephemeral {
     last_line_directive: i32,
     body_fn_map: HashMap[i32, i32, Minted],
     body_fn_name_map: HashMap[str, i32],
+    // Signatures and bodies by the last segment of their name: the three
+    // call-inference scans match a candidate whose name is the wanted one
+    // or ends with `.` and it, so every candidate shares that segment.
+    // Walking all signatures for every call of every local's inference was
+    // two thirds of emitting the compiler as C (#955).
+    fn_decl_by_sym: HashMap[i32, i32],
+    fn_decls_indexed: bool,
+    sig_base_index: HashMap[str, List[i32]],
+    sig_base_indexed: isize,
+    body_base_index: HashMap[str, List[i32]],
+    body_base_indexed: isize,
     canonical_body_cache: HashMap[i32, i32, Minted],
     // Receiver ABI decisions happen at every call, declaration, and place
     // reference. Keep parameter-shape lookups cached; the uncached path
@@ -414,6 +425,12 @@ fn c_emit_module(mir_mod: MirModule, ast: &AstPool, intern: &InternPool, sema: S
         last_line_directive: 0,
         body_fn_map: [:],
         body_fn_name_map: [:],
+        fn_decl_by_sym: [:],
+        fn_decls_indexed: false,
+        sig_base_index: [:],
+        sig_base_indexed: 0,
+        body_base_index: [:],
+        body_base_indexed: 0,
         canonical_body_cache: [:],
         fn_pointer_param_cache: [:],
         sig_idx_cache: [:],
@@ -1137,7 +1154,19 @@ fn cc_line_directive_path(path: &str) -> str:
     p
 
 impl CCodegen:
+    // The function declaration of each symbol, the first when a symbol has
+    // several: fn_decl_node walked every declaration for every name the
+    // module emits (half of what was left of emitting the compiler, #955).
+    mut fn index_fn_decls():
+        for di in 0..self.ast.decl_count():
+            let decl = self.ast.get_decl(di)
+            if self.ast.kind(decl) != NodeKind.NK_FN_DECL: continue
+            let sym: i32 = self.ast.get_data0(decl)
+            if not self.fn_decl_by_sym.contains(sym): self.fn_decl_by_sym.insert(sym, decl as i32)
+        self.fn_decls_indexed = true
+
     fn fn_decl_node(sym: i32) -> NodeId:
+        if self.fn_decls_indexed: return (self.fn_decl_by_sym.get(sym).copied() ?? 0) as NodeId
         for di in 0..self.ast.decl_count():
             let decl = self.ast.get_decl(di)
             if self.ast.kind(decl) != NodeKind.NK_FN_DECL:
@@ -1289,6 +1318,30 @@ impl CCodegen:
                 break
         self.body_fn_name_map.insert(with_str_clone_ref(name), out)
         out
+
+    // The signature indexes whose name's last segment is `base`, in
+    // signature order (the scans keep the first of equal scores).
+    mut fn sig_candidates(base: &str) -> List[i32]:
+        while self.sig_base_indexed < self.sema.sig_names.len():
+            let si = self.sig_base_indexed as i32
+            let key = cc_base_name(cc_intern_resolve(self.intern, self.sema.sig_names[si]))
+            var bucket: List[i32] = self.sig_base_index.remove(key) ?? []
+            bucket.push(si)
+            self.sig_base_index.insert(key.to_owned(), bucket)
+            self.sig_base_indexed += 1
+        self.sig_base_index.get(base).cloned() ?? []
+
+    // The body symbols whose name's last segment is `base`, in body order.
+    mut fn body_candidates(base: &str) -> List[i32]:
+        while self.body_base_indexed < self.mir_mod.body_fn_syms.len():
+            let bi = self.body_base_indexed
+            let sym: i32 = self.mir_mod.body_fn_syms[bi]
+            let key = cc_base_name(cc_intern_resolve(self.intern, sym))
+            var bucket: List[i32] = self.body_base_index.remove(key) ?? []
+            bucket.push(sym)
+            self.body_base_index.insert(key.to_owned(), bucket)
+            self.body_base_indexed += 1
+        self.body_base_index.get(base).cloned() ?? []
 
     mut fn has_body_for_sym(fn_sym: i32) -> bool:
         if self.canonical_body_sym(fn_sym) != 0:
@@ -4601,7 +4654,7 @@ impl CCodegen:
         let want_ret_tid = self.call_dest_expected_tid(body, dest_place)
         var match_sym: i32 = 0
         var match_score = -1
-        for si in 0..self.sema.sig_names.len():
+        for si in self.sig_candidates(base_name):
             let sym: i32 = self.sema.sig_names[si]
             if only_local_defs != 0 and self.has_body_for_sym(sym) == false:
                 continue
@@ -4664,8 +4717,7 @@ impl CCodegen:
         let first_owner = self.type_owner_text(first_arg_tid)
         var match_sym: i32 = 0
         var match_score = -1
-        for i in 0..self.mir_mod.body_fn_syms.len():
-            let cand: i32 = self.mir_mod.body_fn_syms[i]
+        for cand in self.body_candidates(base_name):
             let cand_text = cc_intern_resolve(self.intern, cand)
             if cc_name_matches(cand_text, raw) == false:
                 continue
@@ -5289,7 +5341,7 @@ impl CCodegen:
 
         var match_sym: i32 = 0
         var match_score = -1
-        for si in 0..self.sema.sig_names.len():
+        for si in self.sig_candidates(cc_base_name(raw)):
             let sym: i32 = self.sema.sig_names[si]
             if only_local_defs != 0 and self.has_body_for_sym(sym) == false:
                 continue
@@ -5440,14 +5492,16 @@ impl CCodegen:
             if direct >= 0:
                 out = direct
         if out < 0 and raw.len() > 0:
-            for si in 0..self.sema.sig_names.len():
+            // Every scan below wants the name itself or a `.name` suffix.
+            let candidates = self.sig_candidates(cc_base_name(raw))
+            for si in candidates:
                 let sym = self.sema.sig_names[si]
                 if sym == fn_sym:
                     out = si as i32
                     break
             if out < 0 and cc_str_contains_dot(raw):
                 var match_idx: i32 = -1
-                for si in 0..self.sema.sig_names.len():
+                for si in candidates:
                     let sym_text = cc_intern_resolve(self.intern, self.sema.sig_names[si])
                     if sym_text != raw:
                         continue
@@ -5463,7 +5517,7 @@ impl CCodegen:
                 // first try the EXACT sig-name match; without it the callee sig
                 // stays unresolved and call args skip pointer marshalling.
                 var exact_idx: i32 = -1
-                for si in 0..self.sema.sig_names.len():
+                for si in candidates:
                     let sym_text = cc_intern_resolve(self.intern, self.sema.sig_names[si])
                     if sym_text != raw:
                         continue
@@ -5477,7 +5531,7 @@ impl CCodegen:
             if out < 0 and cc_str_contains_dot(raw) == false:
                 let wanted = "." ++ raw
                 var match_idx: i32 = -1
-                for si in 0..self.sema.sig_names.len():
+                for si in candidates:
                     let sym_text = cc_intern_resolve(self.intern, self.sema.sig_names[si])
                     if cc_str_ends_with(sym_text, wanted) == false:
                         continue
@@ -10899,6 +10953,7 @@ impl CCodegen:
     mut fn emit_module() -> str:
         if self.check_interrupted() != 0:
             return ""
+        self.index_fn_decls()
         let out = COut.new()
         out.write("/* Generated by with --emit-c (conservative MIR subset). */\n")
         out.write("#include <stdint.h>\n")
