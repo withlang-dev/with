@@ -956,6 +956,10 @@ fn comp_stack_tool_process_path(root: &str, tool: &str) -> str:
     comp_abs(root, tool)
 
 fn comp_count_actual_c_export_attrs(text: &str) -> i32:
+    // Nearly every source has none: one search answers for it, where the
+    // byte walk below spends the evaluator's steps on every byte of the
+    // tree ("comptime step limit exceeded" once the sources grew).
+    if not text.contains("@[c_export("): return 0
     var count: i32 = 0
     var line_start: i64 = 0
     var i: i64 = 0
