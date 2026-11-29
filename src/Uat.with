@@ -509,8 +509,12 @@ fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, keep: bool) -> U
             if argv.len() == 0: return uat_fail(steps, step, "empty command", "", human)
             if argv[0] == "with": argv[0] = uat_toolchain(self_path)
             // `./bin/with` names a file of the scenario directory. Windows resolves
-            // a relative program against the runner, and wants the `.exe`.
-            else if uat_host_platform() == "windows" and argv[0].starts_with("./"): argv[0] = uat_join(cwd, argv[0].slice(2, argv[0].len())) ++ uat_exe_suffix_for(true, argv[0])
+            // a relative program against the runner; prefer `.exe` when present,
+            // otherwise keep the extensionless path (`with build -o proto_app`).
+            else if uat_host_platform() == "windows" and argv[0].starts_with("./"):
+                let rel = uat_join(cwd, argv[0].slice(2, argv[0].len()))
+                let with_exe = rel ++ uat_exe_suffix_for(true, argv[0])
+                argv[0] = if with_fs_file_exists(with_exe) != 0: with_exe else: rel
             let label = f"step-{steps}"
             let stdout_path = uat_join(capture_dir, label ++ ".stdout")
             let stderr_path = uat_join(capture_dir, label ++ ".stderr")
