@@ -1,7 +1,6 @@
 //! expect-stdout: no TLS connection to 127.0.0.1:1 within 1000 ms
 //! expect-stdout: not an https URL: file:///x
 //! expect-stdout: ok
-//! skip-on: windows #800: std.tls rides std.net, which has no Windows backend
 // #3083: a failed download names the step that failed. Every failure used
 // to be status -1 and nothing else, so a seed fetch that "failed after 5
 // attempts" could not say whether the host, the TLS handshake, a redirect

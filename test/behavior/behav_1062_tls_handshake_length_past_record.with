@@ -1,5 +1,4 @@
 //! expect-stdout: ok
-//! skip-on: windows #800: std.tls rides std.net, which has no Windows backend
 // #1062: a TLS handshake message's 3-byte length comes from the server, and
 // the client hashed and parsed that many bytes from a 16640-byte record
 // buffer. A server that claims a 16 MiB ServerHello in a 4-byte record read

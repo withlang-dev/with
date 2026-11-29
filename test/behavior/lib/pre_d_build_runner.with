@@ -64,16 +64,18 @@ fn p7_argv_append(blob: &str, arg: &str) -> str:
 // The compiler under test: the one running this test, which `with test` names
 // in WITH_TEST_COMPILER. A binary run by hand falls back to the tree's built
 // compilers, and says so when there is none rather than running a missing
-// path (exit 127, "rc=127" and a bare assertion).
+// path (exit 127, "rc=127" and a bare assertion). The path is spelled with
+// forward slashes: tests write it into With source as a string literal,
+// where a Windows path's backslashes are escapes (`C:\n\with` held a newline).
 pub fn p7_compiler_path -> str:
     let running = env("WITH_TEST_COMPILER")
     if running.len() > 0:
-        return running
+        return running.replace("\\", "/")
     let ext = if os() == "Windows": ".exe" else: ""
     for rel in ["out/stage/bin/with-stage2", "out/release/bin/with", "out/bin/with-stage2", "out/bin/with"]:
         let candidate = p7_abs(rel ++ ext)
         if file_exists(candidate):
-            return candidate
+            return candidate.replace("\\", "/")
     eprint("pre_d_build_runner: no compiler to test: WITH_TEST_COMPILER is unset (run the test with `with test`), and none of out/stage/bin/with-stage2, out/release/bin/with, out/bin/with-stage2, out/bin/with exists")
     assert(false)
     ""

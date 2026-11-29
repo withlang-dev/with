@@ -1,7 +1,6 @@
 //! expect-stdout: via_q 42
 //! expect-stdout: via_match 11
 //! expect-stdout: ok
-//! skip-on: windows issue #800: action/capability/net/process/fs OS-surface fails on native Windows
 
 // #3128 (D242, spec §16.2b.5):
 // 1. `ok CONST` on a variadic operation unconditionally presents `Result[Unit, E]`

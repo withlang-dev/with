@@ -4,7 +4,8 @@
 // (tcp_listen, udp_bind) is IPv4, on every local address; a connect
 // (tcp_connect, udp_connect) tries each address the host name resolves to,
 // IPv4 or IPv6. A failure that says -errno is the negated OS error number
-// (EBADF is -9), never just -1.
+// (EBADF is -9; on Windows the number is Winsock's, WSAENOTSOCK is -10038),
+// never just -1.
 
 use rt.platform
 

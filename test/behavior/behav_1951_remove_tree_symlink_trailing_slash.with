@@ -1,4 +1,3 @@
-//! skip-on: windows #800: symlink() needs Developer Mode or elevation on Windows; the Windows case is behav_fs_remove_tree_windows_junctions.with
 //! expect-stdout: ok
 
 // remove_tree on a symlink removes the link and never enters its target,

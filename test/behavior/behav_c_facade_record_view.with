@@ -3,7 +3,6 @@
 //! expect-stdout: none: true
 //! expect-stdout: c locale: CHAR_MAX
 //! expect-stdout: ok
-//! skip-on: windows issue #800: action/capability/net/process/fs OS-surface fails on native Windows
 
 // D66 (spec §16.2b.6): `returns borrow T from param N` / `from domain D`
 // for an imported record T presents `Option[&T]`, a view whose lifetime is
