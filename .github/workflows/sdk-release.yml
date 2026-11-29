@@ -156,9 +156,9 @@ jobs:
       # The v0.15.1 .tar.zst asset predates the packager (dangling bin/clang,
       # no share/cmake modules, no sysroot), so :dev's linux-sysroot and
       # sdk-build-tools-pack failed on it (SDK run 39152082294).
-      WITH_SDK_VERSION: nightly-sdk-20261004-c4ddb7ddbef2
+      WITH_SDK_VERSION: nightly-sdk-20261129-ec4b75e298de
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-linux-x86_64.tar.gz
-      WITH_SDK_SHA256: 89751749724afcd2cd26f4022201797d310dc77c74f4b49689a0d2768db74785
+      WITH_SDK_SHA256: cb70386ad05baea3447dda770f31c1916ed97818a60707a4f8d6413241b7bd2f
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -248,9 +248,9 @@ jobs:
       WITH_SEED_VERSION: nightly-20261122-45071765995-1-8a5befa0e423
       WITH_SEED_SHA256: fe3c7b29ed0c077dbebf7071112423809407aef8152c941fe22666d8cf376b4a
       WITH_SDK_REPO: withlang-dev/with
-      WITH_SDK_VERSION: nightly-sdk-20260930-e997223d40ce
+      WITH_SDK_VERSION: nightly-sdk-20261129-ec4b75e298de
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-linux-aarch64.tar.gz
-      WITH_SDK_SHA256: 4fe9695ef30a05d2f15bd0095b2d8b892ae9102930ca520b382ab545a3727a2b
+      WITH_SDK_SHA256: 2edfe7f8157590a588403bcfb709d0eca645672ada5157f304e446d39e32b470
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -57,7 +57,7 @@ jobs:
       # .tar.zst SDK predates the sysroot-carrying layout and has no
       # bin/clang or ld.lld for build/sdk.with's linux-sysroot (run 38381940413).
       WITH_SDK_REPO: withlang-dev/with
-      WITH_SDK_VERSION: nightly-sdk-20261004-c4ddb7ddbef2
+      WITH_SDK_VERSION: nightly-sdk-20261129-ec4b75e298de
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-linux-x86_64.tar.gz
       # windows-aarch64 TARGET LLVM SDK — statically linked into the cross
       # compiler. Published to this repo by the `sdk-llvm windows-aarch64`
