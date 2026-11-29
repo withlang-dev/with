@@ -1929,6 +1929,13 @@ impl CiProject:
         for si in 0..self.symbols.len():
             if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not self.fd_subject(si as i32) or self.symbols[si].header_declared == 0 or self.symbols[si].borrow_from.len() == 0: continue
             if fd_record_pointee(self.symbols[si].ret_ty) != record or self.fd_retains_any(si as i32): continue
+            // A resource wraps `*mut R` (§16.2b.13), and `returns borrow R`
+            // is refused for a function that returns `*const R`: the pointer
+            // is not the resource's representation. Proving the borrow does
+            // not make the clause one the checker accepts (libgit2's
+            // git_tree_entry_byindex, git_commit_author: a facade written
+            // from a source build did not compile).
+            if not self.symbols[si].ret_ty.trim().starts_with("*mut "): continue
             var all_modeled = true
             for origin in self.symbols[si].borrow_from:
                 if not origins.contains(fd_record_pointee(self.symbols[si].param_ty[origin])):

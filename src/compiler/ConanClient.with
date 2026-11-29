@@ -2142,6 +2142,21 @@ fn conan_install_recipe_requirements(name: &str, version: &str, recipe: &str, re
         resolved.push(required ++ "/" ++ installed)
     ConanReqResult { ok: true, resolved, failed_pkg: "", problem: "" }
 
+// `resolved` and everything those packages require, each once: a package
+// built from source installs a CMake config that asks for its own
+// requirements (protobuf's names abseil's targets), so a build that finds
+// the package must be able to find them too.
+fn conan_requirement_closure(project_root: &str, resolved: &List[str]) -> List[str]:
+    let out = []
+    for reference in resolved: out.push(reference.to_owned())
+    var at = 0
+    while at < out.len():
+        let meta = runtime_read_file(project_root ++ "/.with/deps/c/" ++ out[at] ++ "/metadata.json")
+        for required in project_config_json_str_array(meta, "requires"):
+            if not out.contains(required): out.push(required.to_owned())
+        at += 1
+    out
+
 // Configures the package's CMake build into `work/b` with this toolchain as
 // the compiler and every requirement's package config in reach, exporting
 // the compile commands (the facade engine reads them, D121 step 5).
@@ -2167,7 +2182,7 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     if not variables.ok: return name ++ "/" ++ version ++ ": " ++ variables.problem
     for undecided in variables.notes: runtime_eprint("  note: " ++ name ++ " recipe " ++ undecided ++ "; a CMake variable under it is not set")
     var prefix_path = ""
-    for reference in resolved:
+    for reference in conan_requirement_closure(project_root, resolved):
         if prefix_path.len() > 0: prefix_path = prefix_path ++ ";"
         prefix_path = prefix_path ++ conan_absolute(project_root ++ "/.with/deps/c/" ++ reference)
     var configure = ""
@@ -3083,7 +3098,7 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     var include_flags = ""
     var lib_flags = ""
     var pkg_dirs = ""
-    for reference in resolved:
+    for reference in conan_requirement_closure(project_root, resolved):
         let root = conan_absolute(project_root ++ "/.with/deps/c/" ++ reference)
         include_flags = include_flags ++ " -I" ++ root ++ "/include"
         lib_flags = lib_flags ++ " -L" ++ root ++ "/lib"
