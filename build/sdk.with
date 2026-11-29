@@ -3500,6 +3500,14 @@ pub fn sdk_compiler_rt_builtins(prefix: &str, arch_name: &str) -> str:
 // tools import. A library an application
 // pulls in (opengl32, gdi32, winmm, ...) is that application's dependency,
 // fetched by `with get` or linked by hand; it is not here.
+// A .def that describes a C runtime or an API set, not a DLL a program
+// names: the runtimes other than the UCRT are not linked, and the API sets
+// are members of ucrt.lib and synchronization.lib (their .mri files).
+fn sdk_windows_def_is_runtime(name: &str) -> bool:
+    for prefix in ["api-ms-", "msvcr", "msvcp", "msvcrt", "ucrt", "crtdll", "vcruntime"]:
+        if name.starts_with(prefix): return true
+    name.ends_with("_windowsapp") or name.ends_with("_onecore")
+
 fn sdk_windows_import_libs() -> List[str]:
     // Pushed one by one: the build layer runs on the pinned seed (#1122).
     var names: List[str] = List.new()
@@ -3836,6 +3844,20 @@ fn sdk_mingw_header_dest(rel: &str) -> str:
 fn sdk_mingw_h(template: &str) -> str:
     template.replace("@DEFAULT_MSVCRT_VERSION@", "0xE00").replace("@DEFAULT_WIN32_WINNT@", "0xa00")
 
+// iphlpapi.h declares its Vista functions by NTDDI_VERSION, and the types
+// they take (tcpmib.h, tcpestats.h, udpmib.h) are declared by _WIN32_WINNT.
+// A source that lowers _WIN32_WINNT after <windows.h> fixed NTDDI_VERSION
+// (libevent 2.1.12's evutil.c: `#define _WIN32_WINNT 0x0501` before
+// <iphlpapi.h>) then gets declarations naming types that do not exist:
+// `unknown type name 'PMIB_TCPTABLE2'`. The Windows SDK's own headers guard
+// both by one macro. Ours ask both, so the functions appear exactly when
+// their types do. "" when the header is not the one this was written for.
+fn sdk_mingw_iphlpapi_h(text: &str) -> str:
+    let old_xp = "#if NTDDI_VERSION < 0x06000000\n"
+    let old_vista = "#if NTDDI_VERSION >= 0x06000000\n"
+    if text.split(old_xp).len() != 2 or text.split(old_vista).len() != 4: return ""
+    text.replace(old_xp, "#if NTDDI_VERSION < 0x06000000 || _WIN32_WINNT < 0x0600\n").replace(old_vista, "#if NTDDI_VERSION >= 0x06000000 && _WIN32_WINNT >= 0x0600\n")
+
 fn sdk_install_mingw_headers(ctx: &ActionCtx, source_dir: &str, include_dir: &str) -> i32:
     let fs = ctx.fs()
     let headers = sdk_join(source_dir, "mingw-w64-headers")
@@ -3855,6 +3877,14 @@ fn sdk_install_mingw_headers(ctx: &ActionCtx, source_dir: &str, include_dir: &st
             continue
         let dest = sdk_mingw_header_dest(rel)
         if dest.len() == 0:
+            continue
+        if rel == "include/iphlpapi.h":
+            let text = sdk_mingw_iphlpapi_h(fs.read_text(files[i]))
+            if text.len() == 0:
+                return sdk_fail(ctx, "include/iphlpapi.h does not have the version guards sdk_mingw_iphlpapi_h rewrites (one `#if NTDDI_VERSION < 0x06000000`, three `#if NTDDI_VERSION >= 0x06000000`)")
+            if fs.write_text(sdk_join(include_dir, dest), text) != 0:
+                return sdk_fail(ctx, "could not write " ++ sdk_join(include_dir, dest))
+            installed = installed + 1
             continue
         if fs.copy_file(files[i], sdk_join(include_dir, dest)) != 0:
             return sdk_fail(ctx, "could not install header " ++ rel)
@@ -4275,7 +4305,20 @@ pub fn run_sdk_windows_libc_action(ctx: ActionCtx) -> i32:
     // The in-box DLLs' import libraries, each with the objects Makefile.am
     // puts in the same archive (kernel32's out-of-line intrinsics, ws2_32's
     // in6addr helpers, ...).
-    let dlls = sdk_windows_import_libs()
+    // Every DLL mingw-w64 describes, not a chosen few: a package names the
+    // system libraries it links (libuv: iphlpapi, userenv, psapi), and one
+    // the SDK lacked was `lld-link: error: could not open`. The few
+    // sdk_windows_import_libs names are required; the rest are whatever
+    // .def the architecture's directory and lib-common hold, less the C
+    // runtimes and API sets, which reach a link through ucrt.lib.
+    var dlls = sdk_windows_import_libs()
+    for dir in [p, "lib-common"]:
+        let listed = sdk_merge_sort_strings(fs.list_files(sdk_join(crt_dir, dir)))
+        for path in listed:
+            let file = sdk_basename(path)
+            let name = if file.ends_with(".def.in"): file.slice(0, file.len() - 7) else: if file.ends_with(".def"): file.slice(0, file.len() - 4) else: ""
+            if name.len() == 0 or sdk_windows_def_is_runtime(name) or dlls.contains(name): continue
+            dlls.push(sdk_owned_text(name))
     for i in 0..dlls.len():
         let name = dlls[i]
         let def = sdk_mingw_def(ctx, clang, crt_dir, arch_name, name, work)
@@ -4293,6 +4336,50 @@ pub fn run_sdk_windows_libc_action(ctx: ActionCtx) -> i32:
             for j in 0..objs.items.len():
                 members.push(sdk_owned_text(objs.items[j]))
         rc = sdk_archive(ctx, ar, sdk_join(lib_dir, name ++ ".lib"), &members)
+        if rc != 0: return rc
+
+    // synchronization.lib (WaitOnAddress and its wakes): lib-common's .mri
+    // names the API set whose import library it is (libuv links it).
+    let sync_mri = sdk_split_lines(fs.read_text(sdk_join(crt_dir, "lib-common/synchronization.mri")))
+    let sync_members = []
+    for raw in sync_mri:
+        let line = sdk_trim(raw)
+        if not line.starts_with("ADDLIB "): continue
+        let file = sdk_trim(line.slice(7, line.len()))
+        if not file.starts_with("lib") or not file.ends_with(".a"):
+            return sdk_fail(ctx, "lib-common/synchronization.mri: unexpected member " ++ file)
+        let member = file.slice(3, file.len() - 2)
+        let def = sdk_mingw_def(ctx, clang, crt_dir, arch_name, member, work)
+        if def.len() == 0:
+            return sdk_fail(ctx, "no .def for " ++ member ++ " in " ++ crt_dir)
+        let implib = sdk_join(work, member ++ ".sync.implib.lib")
+        rc = sdk_import_lib(ctx, dlltool, arch_name, def, implib)
+        if rc != 0: return rc
+        sync_members.push(implib)
+    if sync_members.len() == 0:
+        return sdk_fail(ctx, "lib-common/synchronization.mri names no library")
+    rc = sdk_archive(ctx, ar, sdk_join(lib_dir, "synchronization.lib"), &sync_members)
+    if rc != 0: return rc
+
+    // POSIX threads (mingw-w64-libraries/winpthreads): <pthread.h>,
+    // <semaphore.h> and <sched.h>, and the static library behind them,
+    // under both names a link asks for. C++ packages reach for pthreads on
+    // every platform (abseil: "'pthread.h' file not found"). Its own
+    // Makefile.am: the sources below, -Iinclude -DIN_WINPTHREAD
+    // -D__USE_MINGW_ANSI_STDIO=0.
+    let wp_dir = sdk_join(source_dir, "mingw-w64-libraries/winpthreads")
+    for header in ["pthread.h", "pthread_compat.h", "pthread_signal.h", "pthread_time.h", "pthread_unistd.h", "sched.h", "semaphore.h"]:
+        if fs.copy_file(sdk_join(wp_dir, "include/" ++ header), sdk_join(include_dir, header)) != 0:
+            return sdk_fail(ctx, "could not install winpthreads' " ++ header)
+    let wp_sources = []
+    for unit in ["barrier", "clock", "cond", "misc", "mutex", "nanosleep", "rwlock", "sem", "spinlock", "sched", "thread"]: wp_sources.push("src/" ++ unit ++ ".c")
+    let wp_flags = []
+    for flag in base: wp_flags.push(sdk_owned_text(flag))
+    for flag in ["-O2", "-I" ++ sdk_abs(root, sdk_join(wp_dir, "include")), "-DIN_WINPTHREAD", "-D__USE_MINGW_ANSI_STDIO=0"]: wp_flags.push(sdk_owned_text(flag))
+    let wp_objs = sdk_compile_all(ctx, clang, wp_dir, &wp_sources, &wp_flags, sdk_join(work, "winpthreads"), width)
+    if not wp_objs.ok: return 1
+    for lib in ["winpthread.lib", "pthread.lib"]:
+        rc = sdk_archive(ctx, ar, sdk_join(lib_dir, lib), &wp_objs.items)
         if rc != 0: return rc
 
     // Licenses and provenance travel with the binaries.
@@ -4314,7 +4401,7 @@ pub fn run_sdk_windows_libc_action(ctx: ActionCtx) -> i32:
         "license: ZPL 2.1 with public-domain and BSD-style parts; see COPYING, COPYING.MinGW-w64.txt, COPYING.MinGW-w64-runtime.txt, DISCLAIMER, DISCLAIMER.PD\n" ++
         "built by: with build :sdk-windows-libc (build/sdk.with run_sdk_windows_libc_action), with the SDK's own clang and llvm-dlltool\n" ++
         "include/: mingw-w64-headers, installed as its configure --with-default-msvcrt=ucrt --with-default-win32-winnt=0xa00 would\n" ++
-        "<arch>-w64-mingw32/lib/: crt2.o crtbegin.o crtend.o, mingw32 mingwex moldname uuid, ucrt (= msvcrt), and the import libraries of the in-box DLLs, from mingw-w64-crt/Makefile.am\n"
+        "<arch>-w64-mingw32/lib/: crt2.o crtbegin.o crtend.o, mingw32 mingwex moldname uuid, ucrt (= msvcrt), synchronization, the import library of every DLL mingw-w64-crt describes, and winpthread (= pthread) from mingw-w64-libraries/winpthreads\n"
     rc = sdk_write_text(ctx, sdk_join(libc_root, "PROVENANCE"), provenance)
     if rc != 0: return rc
     if not fs.exists(sdk_windows_libc_marker(output_prefix, arch_name)):
