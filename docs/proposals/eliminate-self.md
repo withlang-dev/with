@@ -1,6 +1,9 @@
 # Eliminate `self`: the receiver's members by bare name
 
-Status: proposal, revised 2026-10-25 after Eric's review ("mostly yes, and
+Status: decided 2026-11-28 as D260 (delegated, D237), spec v7.99 §9.5: §2
+below less its later-binding sentence, which Law 11 does not support; the
+items on that error in §3, §4 and §5 are struck with it. Not yet implemented.
+Revised 2026-10-25 after Eric's review ("mostly yes, and
 … three things before blessing it", §8). The receiver half of this plan is
 the language and is recorded in D7 (`docs/meetings/2026-07-07-D7-…`) and
 D83 (`docs/meetings/2026-10-03-D83-…`); this document holds only what is
