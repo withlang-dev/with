@@ -1,8 +1,6 @@
 scenario: c.harfbuzz shapes UTF-8 text from an OpenType blob and reads glyph infos and positions without unsafe
 requires: network
-platforms: darwin, linux-x86_64, windows
-# D171: harfbuzz requires glib, which Conan Center ships as a prebuilt binary on
-# darwin/linux-x86_64/windows; linux-aarch64 has no binary and glib builds via Meson.
+platforms: darwin, linux, windows
 
 new directory
 run: with init .
