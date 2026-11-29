@@ -20,6 +20,14 @@ fn main:
     let older = conan_data_source(data, "1.0.6")
     assert(older.urls.len() == 1 and older.urls[0] == "https://a.invalid/x-1.0.6.tar.gz")
     assert(conan_data_source(data, "9.9").urls.len() == 0)
+    // A comment after a version key does not hide the key: openssl's
+    // `3.5.9: # LTS` once let 3.6.5's block run on into it, and 3.6.5 was
+    // fetched as the 3.5.9 archive with the 3.5.9 digest.
+    let commented = "sources:\n  3.6.5:\n    url: \"https://a.invalid/o-3.6.5.tar.gz\"\n    sha256: a215 # the release\n  3.5.9: # LTS: keep until next LTS is designed\n    url: \"https://a.invalid/o-3.5.9.tar.gz#frag\"\n    sha256: 603f\n"
+    let current = conan_data_source(commented, "3.6.5")
+    assert(current.urls.len() == 1 and current.urls[0] == "https://a.invalid/o-3.6.5.tar.gz" and current.sha256 == "a215")
+    let lts = conan_data_source(commented, "3.5.9")
+    assert(lts.urls.len() == 1 and lts.urls[0] == "https://a.invalid/o-3.5.9.tar.gz#frag" and lts.sha256 == "603f")
     let mirrors = ConanSource { urls: ["https://dead.invalid/x-dead.tgz", "https://stale.invalid/x-stale.tgz", "https://ok.invalid/x-good.tgz"], sha256: "ab5a" }
     let picked = conan_pick_archive(&mirrors, "/w", fake_download, fake_digest)
     assert(picked.path == "/w/x-good.tgz")
