@@ -3362,8 +3362,12 @@ fn ci_compute_field_alignment(session: i64, idx: i32, fi: i32, field_count: i32)
     let parent_align = with_cimport_struct_align(session, idx)
     if parent_align <= 0:
         return 0
-    // Zero-width fields always have alignment 1
+    // A zero-width field (a zero-length array) placed where its element's
+    // alignment puts it needs no annotation; `@[align(1)]` on one whose
+    // element is aligned above 1 is under its natural alignment, which
+    // §16.4 rule 2 refuses (winsock2.h's WSAPOLLDATA).
     if field_size == 0:
+        if field_offset % natural_align == 0: return 0
         return 1
     // Fields at offset 0: check if struct pointer alignment differs from
     // max field natural alignment (headFieldAlignment from Zig)
