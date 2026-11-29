@@ -1,0 +1,58 @@
+//! expect-stdout: ok
+
+use Archive
+use compiler.Runtime
+use std.fs
+
+// `with __ar x`: libtool unpacks a convenience library before it archives
+// the library that contains it (libsodium's build stopped at "usage: with
+// __ar"). Both formats this module writes are read back: the BSD one
+// (`#1/<n>` names) through create_static_archive, and a GNU archive written
+// here by hand, with a short name, a name in the `//` table, an odd-sized
+// member and its padding, and the symbol index that is no member.
+
+fn field(text: &str, width: isize) -> str:
+    var out = text.to_owned()
+    while out.len() < width: out = out ++ " "
+    out
+
+fn header(name: &str, size: isize) -> str:
+    field(name, 16) ++ field("0", 12) ++ field("0", 6) ++ field("0", 6) ++ field("100644", 8) ++ field(f"{size}", 10) ++ "`\n"
+
+fn main:
+    let tmp = runtime_temp_dir() ++ f"/with-archive-extract-{runtime_getpid()}"
+    let _clean = runtime_remove_tree(tmp)
+    assert(runtime_mkdir_p(tmp ++ "/in") == 0 and runtime_mkdir_p(tmp ++ "/bsd") == 0 and runtime_mkdir_p(tmp ++ "/gnu") == 0)
+
+    assert(runtime_write_file(tmp ++ "/in/a.o", "first member") == 0)
+    assert(runtime_write_file(tmp ++ "/in/a_member_with_a_long_name.o", "second") == 0)
+    assert(create_static_archive(tmp ++ "/bsd.a", [tmp ++ "/in/a.o", tmp ++ "/in/a_member_with_a_long_name.o"]) == 0)
+    assert(extract_static_archive(tmp ++ "/bsd.a", tmp ++ "/bsd", false) == 0)
+    assert(runtime_read_file(tmp ++ "/bsd/a.o") == "first member")
+    assert(runtime_read_file(tmp ++ "/bsd/a_member_with_a_long_name.o") == "second")
+
+    // 29 bytes, so one byte of padding follows the table.
+    let names = "a_member_with_a_long_name.o/\n"
+    let gnu = "!<arch>\n" ++ header("/", 4) ++ "\0\0\0\0" ++ header("//", names.len()) ++ names ++ "\n" ++ header("odd.o/", 3) ++ "abc\n" ++ header("/0", 6) ++ "second"
+    assert(runtime_write_file(tmp ++ "/gnu.a", gnu) == 0)
+    assert(extract_static_archive(tmp ++ "/gnu.a", tmp ++ "/gnu", false) == 0)
+    assert(runtime_read_file(tmp ++ "/gnu/odd.o") == "abc")
+    assert(runtime_read_file(tmp ++ "/gnu/a_member_with_a_long_name.o") == "second")
+    assert(runtime_file_exists(tmp ++ "/gnu/_") == 0)
+
+    // `ar qc` on an archive that exists appends, and replaces a member
+    // named again: OpenSSL archives libcrypto.a in batches.
+    assert(runtime_write_file(tmp ++ "/in/b.o", "third") == 0)
+    assert(runtime_write_file(tmp ++ "/in/a.o", "first, again") == 0)
+    assert(append_static_archive(tmp ++ "/bsd.a", [tmp ++ "/in/b.o", tmp ++ "/in/a.o"]) == 0)
+    assert(runtime_mkdir_p(tmp ++ "/appended") == 0)
+    let (rc, members) = static_archive_members(tmp ++ "/bsd.a", tmp ++ "/appended", false)
+    assert(rc == 0 and members.len() == 3)
+    assert(members[0].ends_with("/a_member_with_a_long_name.o") and members[1].ends_with("/b.o") and members[2].ends_with("/a.o"))
+    assert(runtime_read_file(tmp ++ "/appended/a.o") == "first, again" and runtime_read_file(tmp ++ "/appended/b.o") == "third")
+    assert(runtime_file_exists(tmp ++ f"/bsd.a.members.{runtime_getpid()}") == 0)
+
+    assert(runtime_write_file(tmp ++ "/not.a", "plain text") == 0)
+    assert(extract_static_archive(tmp ++ "/not.a", tmp ++ "/gnu", false) != 0)
+    let _done = runtime_remove_tree(tmp)
+    print("ok")

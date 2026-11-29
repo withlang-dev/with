@@ -1,0 +1,56 @@
+//! expect-stdout: ok
+// #3115: what `with get` reads from a recipe to build a package Conan
+// Center has no binary of.
+use compiler.ConanClient
+use compiler.Runtime
+
+fn main:
+    // lz4: the CMakeLists the recipe configures is below the source's root,
+    // named through a property.
+    let lz4 = "class LZ4Conan(ConanFile):\n    @property\n    def _cmakelists_folder(self):\n        subfolder = os.path.join(\"build\", \"cmake\")\n        return os.path.join(self.source_folder, subfolder)\n\n    def build(self):\n        cmake = CMake(self)\n        cmake.configure(build_script_folder=self._cmakelists_folder)\n        cmake.build()\n"
+    assert(conan_recipe_cmake_subdir(lz4) == "build/cmake")
+    // Named in place.
+    assert(conan_recipe_cmake_subdir("        cmake.configure(build_script_folder=os.path.join(self.source_folder, \"cmake\"))\n") == "cmake")
+    // A recipe that names none configures the root.
+    assert(conan_recipe_cmake_subdir("        cmake.configure()\n") == "")
+    assert(conan_python_quoted_path("os.path.join(\"a\", \"b\", \"c\")") == "a/b/c")
+
+    // The compile database of a make build, from the compiler launcher's
+    // log: compiles of C files that exist; configure's conftest probes and
+    // link steps are left out.
+    let tmp = runtime_temp_dir() ++ f"/with-logged-commands-{runtime_getpid()}"
+    let _clean = runtime_remove_tree(tmp)
+    assert(runtime_mkdir_p(tmp ++ "/b/src") == 0)
+    assert(runtime_write_file(tmp ++ "/b/src/unit.c", "int unit;\n") == 0)
+    let log = tmp ++ "/b\t-DHAVE_CONFIG_H\x01-DDIR=\"/usr/local/it's here\"\x01-I.\x01-I../include\x01-O2\x01-c\x01src/unit.c\x01-o\x01src/unit.o\x01\n" ++ tmp ++ "/b\t-o\x01conftest\x01conftest.c\x01\n" ++ tmp ++ "/b\t-c\x01conftest.c\x01\n" ++ tmp ++ "/b\t-o\x01program\x01src/unit.o\x01\n"
+    assert(runtime_write_file(tmp ++ "/cc.log", log) == 0)
+    assert(conan_write_logged_compile_commands(tmp ++ "/cc.log", tmp ++ "/b"))
+    let corpus = conan_compile_commands_corpus(tmp ++ "/b/compile_commands.json")
+    assert(corpus.units.len() == 1 and corpus.units[0] == tmp ++ "/b/src/unit.c")
+    assert(corpus.defines.contains("HAVE_CONFIG_H"))
+    // An argument with spaces and both kinds of quote comes back whole.
+    assert(corpus.defines.contains("DIR=\"/usr/local/it's here\""))
+    assert(conan_shell_quote("-O2") == "-O2" and conan_shell_quote("a b") == "'a b'")
+    assert(corpus.include_paths.len() == 2 and corpus.outputs[0] == "src/unit.o")
+    // A log with no compile writes no database.
+    assert(runtime_write_file(tmp ++ "/empty.log", tmp ++ "/b\t-o\x01program\x01src/unit.o\x01\n") == 0)
+    assert(not conan_write_logged_compile_commands(tmp ++ "/empty.log", tmp ++ "/b"))
+    // A package's own CMake config is known by the name `find_package`
+    // gives it, in either spelling and any case (libssh2 installs
+    // `libssh2-config.cmake`; its recipe's file name is `Libssh2`).
+    assert(runtime_mkdir_p(tmp ++ "/pkg/lib/cmake/libssh2") == 0 and runtime_write_file(tmp ++ "/pkg/lib/cmake/libssh2/libssh2-config.cmake", "") == 0)
+    let configs = conan_package_cmake_configs(tmp ++ "/pkg")
+    assert(configs.len() == 1 and conan_cmake_config_name(configs[0]) == "libssh2")
+    assert(conan_cmake_config_name("/x/share/FooBar/FooBarConfig.cmake") == "foobar")
+    // OpenSSL's Perl `Configure` beside `config` is its own build, also
+    // where the file system reads `configure` as the same file; a shell
+    // `configure` is autotools.
+    assert(runtime_mkdir_p(tmp ++ "/ossl") == 0 and runtime_write_file(tmp ++ "/ossl/Configure", "#! /usr/bin/env perl\nuse strict;\n") == 0 and runtime_write_file(tmp ++ "/ossl/config", "#!/bin/sh\n") == 0)
+    assert(conan_source_is_openssl_style(tmp ++ "/ossl"))
+    assert(runtime_mkdir_p(tmp ++ "/auto") == 0 and runtime_write_file(tmp ++ "/auto/configure", "#! /bin/sh\n# Guess values for system-dependent variables\n") == 0)
+    assert(not conan_source_is_openssl_style(tmp ++ "/auto"))
+    // Paths between Windows and the msys shell an autotools build runs under.
+    assert(conan_to_msys_path("C:\\n\\src/configure") == "/c/n/src/configure" and conan_to_msys_path("/usr/x") == "/usr/x")
+    assert(conan_msys_path("/c/n/b") == "c:/n/b" and conan_msys_path("src/a.c") == "src/a.c")
+    let _done = runtime_remove_tree(tmp)
+    print("ok")

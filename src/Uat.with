@@ -24,7 +24,10 @@ use std.builtins.print
 use std.builtins.eprint
 
 
-const UAT_RUN_TIMEOUT_MS: i32 = 600000
+// A step that hangs is stopped; one that is slow is not a hang. Drawing
+// OpenSSL's contract from its build (`with get c.openssl`, two thousand
+// units) takes eleven minutes on a 32-core machine, past the ten this was.
+const UAT_RUN_TIMEOUT_MS: i32 = 1800000
 
 // Verbs (the grammar of uat-plan.md §3).
 const UAT_NEW_DIRECTORY: i32 = 1
@@ -454,7 +457,14 @@ fn uat_exe_suffix_for(executable: bool, path: &str): if executable and uat_host_
 
 fn uat_toolchain(self_path: &str) -> str:
     let override = env("WITH_UAT_WITH")
-    if override.len() > 0: override else: self_path
+    let named = if override.len() > 0: override else: self_path.to_owned()
+    // A step runs in the scenario's own directory, and a `with get` there
+    // hands its own path to the package's build as the C compiler. A
+    // toolchain named by a relative path (`out/release/bin/with uat lz4`)
+    // named nothing from that directory: CMake's compiler test failed with
+    // "The system cannot find the path specified".
+    let pwd = runtime_cwd()
+    if runtime_path_is_absolute(named) or pwd.len() == 0 or not (named.contains("/") or named.contains("\\")): named else: pwd ++ "/" ++ named
 
 // A scenario that writes a file before any `new directory` writes it into
 // the project itself. What it created there is removed when it ends (unless

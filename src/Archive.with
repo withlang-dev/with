@@ -410,6 +410,101 @@ fn ar_expand_response_args(args: &List[str], windows_quoting: bool, depth: i32) 
             out.push(with_str_clone_ref(inner.args[j]))
     ArResponseArgs { ok: true, args: out }
 
+// A decimal header field, padded with spaces.
+fn ar_parse_decimal(field: &str) -> i64:
+    var n: i64 = 0
+    for ch in field.trim().bytes():
+        if ch < '0' or ch > '9': break
+        n = n * 10 + (ch - '0') as i64
+    n
+
+/// What `ar x` (or, with `list_only`, `ar t`) does: every member of the
+/// archive written into `dir` under its own name, in the BSD format this
+/// module writes for Mach-O (`#1/<n>` names) and the GNU one it writes for
+/// ELF and COFF (`name/`, and `/<offset>` into the `//` name table). The
+/// symbol index and the name table are not members. libtool unpacks its
+/// convenience libraries this way before it archives the library itself.
+fn extract_static_archive(archive_path: &str, dir: &str, list_only: bool) -> i32:
+    let (rc, _members) = static_archive_members(archive_path, dir, list_only)
+    rc
+
+/// The members of the archive at `archive_path`, each written into `dir`
+/// (printed instead when `list_only`): the status and the paths written, in
+/// the archive's order.
+fn static_archive_members(archive_path: &str, dir: &str, list_only: bool) -> (i32, List[str]):
+    let written = []
+    let data = with_fs_read_file(archive_path)
+    if not data.starts_with("!<arch>\n"):
+        with_eprint("error: archive: not an archive: " ++ archive_path)
+        return (1, written)
+    var long_names = ""
+    var at: i64 = 8
+    while at + 60 <= data.len():
+        var name = data.slice(at, at + 16).trim().to_owned()
+        let size = ar_parse_decimal(data.slice(at + 48, at + 58))
+        var body = at + 60
+        var body_len = size
+        if body + size > data.len():
+            with_eprint("error: archive: truncated member in " ++ archive_path)
+            return (1, written)
+        if name.starts_with("#1/"):
+            let name_len = ar_parse_decimal(name.slice(3, name.len()))
+            let raw = data.slice(body, body + name_len)
+            let nul = raw.find("\0")
+            name = (if nul >= 0: raw.slice(0, nul) else: raw).to_owned()
+            body = body + name_len
+            body_len = size - name_len
+        else if name == "//":
+            long_names = data.slice(body, body + size).to_owned()
+            name = ""
+        else if name == "/" or name == "/SYM64/":
+            name = ""
+        else if name.starts_with("/"):
+            let offset = ar_parse_decimal(name.slice(1, name.len()))
+            let rest = long_names.slice(offset, long_names.len())
+            let end = rest.find("/\n")
+            name = (if end >= 0: rest.slice(0, end) else: rest.trim()).to_owned()
+        else if name.ends_with("/"):
+            name = name.slice(0, name.len() - 1).to_owned()
+        if name.len() > 0 and not name.starts_with("__.SYMDEF"):
+            let path = dir ++ "/" ++ ar_basename(name)
+            if list_only: print(name)
+            else if with_fs_write_file(path, data.slice(body, body + body_len)) != 0:
+                with_eprint("error: archive: cannot write member: " ++ path)
+                return (1, written)
+            else: written.push(path)
+        // The next header: at the even offset ar pads to, or, in the
+        // archives this module writes for Mach-O, at the 8-byte boundary.
+        at = at + 60 + size + (size % 2)
+        while at % 8 != 0 and at + 60 <= data.len() and data.slice(at + 58, at + 60) != "`\n": at = at + 2
+    (0, written)
+
+/// What `ar q`/`ar r` do to an archive that exists: its members stay, in
+/// order, a member named again is replaced, and the rest are added after.
+/// A build that archives a library in batches (OpenSSL's libcrypto.a, one
+/// `ar qc` per few hundred objects) was left with the last batch only.
+fn append_static_archive(output_path: &str, member_paths: &List[str]) -> i32:
+    if with_fs_file_exists(output_path) == 0:
+        return create_static_archive(output_path, member_paths)
+    let scratch = output_path ++ f".members.{with_getpid()}"
+    if with_fs_mkdir_p(scratch) != 0:
+        with_eprint("error: archive: cannot create " ++ scratch)
+        return 1
+    let (rc, existing) = static_archive_members(output_path, scratch, false)
+    if rc != 0:
+        let _gone = with_fs_remove_tree(scratch)
+        return rc
+    let all = []
+    for kept in existing:
+        var replaced = false
+        for added in member_paths:
+            if ar_basename(added) == ar_basename(kept): replaced = true
+        if not replaced: all.push(kept.to_owned())
+    for added in member_paths: all.push(added.to_owned())
+    let made = create_static_archive(output_path, all)
+    let _gone = with_fs_remove_tree(scratch)
+    made
+
 fn create_static_archive(output_path: &str, member_paths: &List[str]) -> i32:
     let member_count = member_paths.len()
     let member_names: List[str] = []
