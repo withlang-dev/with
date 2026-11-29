@@ -3232,6 +3232,17 @@ fn conan_to_msys_path(path: &str) -> str:
     let p = path.replace("\\", "/")
     if p.len() >= 3 and p[1] == ':' and p[2] == '/': "/" ++ p.slice(0, 1).to_lower() ++ p.slice(2, p.len()) else: p
 
+// The command line of one step of a shell-driven build in `build_dir`. On
+// Windows the step enters the directory by its msys name first: started
+// in a directory Windows named, the shell's `pwd` keeps the backslashes,
+// and configure stops at "unsafe absolute working directory name".
+fn conan_posix_step(sh: &str, build_dir: &str, words: &List[str], windows: bool) -> str:
+    var argv = ""
+    if windows:
+        for lead in [sh, "-c", "cd \"$0\" && exec \"$@\"", conan_to_msys_path(build_dir)]: argv = conan_argv_append(argv, lead)
+    for word in words: argv = conan_argv_append(argv, word)
+    argv
+
 // Sets an environment variable for the build, keeping what it was.
 fn conan_setenv_saving(saved: List[(str, str)], variable: &str, value: &str) -> List[(str, str)]:
     saved.push((variable.to_owned(), runtime_getenv(variable)))
@@ -3307,7 +3318,7 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     saved = conan_setenv_saving(saved, "PKG_CONFIG_LIBDIR", if pkg_dirs.len() > 0: pkg_dirs else: work ++ "/no-pkgconfig")
     saved = conan_setenv_saving(saved, "PKG_CONFIG_PATH", "")
     saved = conan_setenv_saving(saved, "PKG_CONFIG", conan_write_sh_launcher(tools_dir, "__pkg-config", tools.self_exe, "__pkg-config"))
-    var configure = ""
+    let configure_words = []
     let configure_args = if openssl_style: [sh, source_dir ++ "/config", "--prefix=" ++ dep_dir, "--libdir=lib", "no-shared", "no-tests", "no-docs"] else: [sh, source_dir ++ "/configure", "--prefix=" ++ dep_dir, "--libdir=" ++ dep_dir ++ "/lib", "--disable-shared", "--enable-static", "--disable-dependency-tracking", "--disable-nls"]
     // configure would guess the msys shell's own platform; the compiler's is windows-gnu.
     if windows and not openssl_style:
@@ -3318,17 +3329,16 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     // directory from its own name, and takes `C:/...` for no directory
     // ("cannot find required auxiliary files: ltmain.sh compile missing").
     for (at, arg) in configure_args.enumerate():
-        configure = conan_argv_append(configure, if not windows: arg else: if at == 1: conan_to_msys_path(arg) else: arg.replace("\\", "/"))
+        configure_words.push(if not windows: arg.to_owned() else: if at == 1: conan_to_msys_path(arg) else: arg.replace("\\", "/"))
+    let configure = conan_posix_step(sh, build_dir, configure_words, windows)
     runtime_eprint(if openssl_style: "  configuring (its own Configure)..." else: "  configuring (autotools)...")
     var problem = ""
     if conan_run_tool_in(configure, build_dir, 1800000) != 0:
         problem = "configure could not configure " ++ what ++ " (the end of its output is above; " ++ build_dir ++ "/config.log has the rest when WITH_KEEP_BUILD is set)"
     if problem.len() == 0:
         runtime_eprint("  building...")
-        var build = ""
-        for arg in [make, "-j8"]: build = conan_argv_append(build, arg)
-        var install = ""
-        for arg in [make, if openssl_style: "install_sw" else: "install"]: install = conan_argv_append(install, arg)
+        let build = conan_posix_step(sh, build_dir, [make.replace("\\", "/"), "-j8"], windows)
+        let install = conan_posix_step(sh, build_dir, [make.replace("\\", "/"), if openssl_style: "install_sw" else: "install"], windows)
         if conan_run_tool_in(build, build_dir, 3600000) != 0 or conan_run_tool_in(install, build_dir, 600000) != 0:
             problem = what ++ " did not build (make's output is above)"
     for was in saved:
