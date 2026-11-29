@@ -1,0 +1,13 @@
+//! expect-stdout: ok
+// Regression test: vtable lookup keys must not overflow i32 when large C
+// headers (e.g. windows.h pulled in via libevent) intern >214,598 symbols,
+// and must not collide across (type_sym, trait_sym) pairs.
+use compiler.CodegenUnitsPolicy
+
+fn main:
+    let big = codegen_hash_type_trait_key(300000, 100000)
+    let bigger = codegen_hash_type_trait_key(2147483647, 2147483647)
+    assert(big != bigger)
+    assert(codegen_hash_type_trait_key(1, 10008) != codegen_hash_type_trait_key(2, 1))
+    assert(codegen_hash_type_trait_key(300000, 1) != codegen_hash_type_trait_key(300000, 2))
+    print("ok")

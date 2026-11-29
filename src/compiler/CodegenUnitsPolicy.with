@@ -43,3 +43,9 @@ fn codegen_units_emit_width_for(unit_count: i32, total_mir_cost: i64, mem_total:
     if w > unit_count:
         w = unit_count
     w
+
+// Collision-free 64-bit key for (type_sym, trait_sym) vtable lookups:
+// i32 multiplication (`type_sym * 10007 + trait_sym`) overflowed whenever a
+// large C header (windows.h via libevent) interned >214,598 symbols.
+fn codegen_hash_type_trait_key(type_sym: i32, trait_sym: i32) -> i64:
+    ((type_sym as i64) << 32) | ((trait_sym as i64) & 4294967295)

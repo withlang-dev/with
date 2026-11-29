@@ -1,5 +1,6 @@
 use Codegen
 use FnAbi
+use compiler.CodegenUnitsPolicy
 use compiler.BundleInterfaces
 use Ast
 use Mir
