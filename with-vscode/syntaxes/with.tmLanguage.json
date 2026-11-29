@@ -1,7 +1,7 @@
 {
   "scopeName": "source.with",
   "name": "With",
-  "fileTypes": ["w"],
+  "fileTypes": ["with"],
   "patterns": [
     { "include": "#comments" },
     { "include": "#strings" },
