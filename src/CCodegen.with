@@ -1999,6 +1999,15 @@ impl CCodegen:
                         out = f"({out}).ptr[_{pd}]"
                     tid = self.sema.get_type_d0(resolved)
                     continue
+                // An element through a raw pointer has the pointee's type
+                // (`names[i]` of a `*mut *const c_char` is a `*const c_char`).
+                // Left untyped, a pointer element passed to a pointer
+                // parameter was taken for a value and passed by address.
+                if tk == TypeKind.TY_PTR:
+                    if emit_text:
+                        out = f"{out}[_{pd}]"
+                    tid = self.sema.get_type_d0(resolved)
+                    continue
                 if emit_text:
                     let base_c = self.c_type(tid, 0)
                     if base_c == "with_vec":
@@ -9212,52 +9221,74 @@ impl CCodegen:
         let fn_tids = self.collect_used_fn_types()
         var out = ""
         // Structurally equal fn types share one C name (#1766): one typedef.
-        let seen_names: HashMap[str, i32] = [:]
+        var seen_names: HashMap[str, i32] = [:]
         for fn_tid in fn_tids:
             if self.check_interrupted() != 0:
                 return ""
-            let tid = self.sema.resolve_alias(fn_tid as TypeId)
-            let tid_kind = self.sema.get_type_kind(tid)
-            if tid_kind != TypeKind.TY_FN and tid_kind != TypeKind.TY_EXTERN_FN:
-                continue
-            let c_name = self.fn_type_c_name(tid as i32)
-            if seen_names.contains(c_name):
-                continue
-            seen_names.insert(c_name, 1)
-            let ret_tid = self.sema.get_type_d2(tid)
-            let start = self.sema.get_type_d0(tid)
-            let count = self.sema.get_type_d1(tid)
-            if tid_kind == TypeKind.TY_FN:
-                // Fat fn value: {fn_ptr, ctx} matching native's closure
-                // convention — fn_ptr always takes the context first, then
-                // (#1817) an array return's out-pointer.
-                var fat_params = "void*" ++ self.array_out_param(ret_tid, false, true)
-                for pi in 0..count:
-                    fat_params = fat_params ++ ", " ++ self.c_type(self.sema.type_extra[(start + pi)], 0)
-                let member = self.return_decl(ret_tid, "(*fn_ptr)(" ++ fat_params ++ ")")
-                out = out ++ "typedef struct " ++ cc_lbrace() ++ " " ++ member ++ "; void* ctx; " ++ cc_rbrace() ++ " " ++ self.fn_type_c_name(tid as i32) ++ ";\n"
-                continue
-            if self.returns_array(ret_tid):
-                // A C function pointer is a foreign ABI surface: C has no
-                // function returning an array, so no C type spells this.
-                self.fail("emit-c: an extern \"C\" fn pointer type returning an array is impossible in C (a C function cannot return an array, and a foreign pointer type carries no out-pointer convention)")
-                return ""
-            var params = ""
-            let variadic = self.sema.fn_type_is_variadic(tid as i32)
-            if count == 0:
-                params = if variadic: "..." else: "void"
-            else:
-                for pi in 0..count:
-                    if pi > 0:
-                        params = params ++ ", "
-                    params = params ++ self.c_type(self.sema.type_extra[(start + pi)], 0)
-                // #1832: a C variadic function pointer.
-                if variadic:
-                    params = params ++ ", ..."
-            out = out ++ "typedef " ++ self.return_decl(ret_tid, "(*" ++ self.fn_type_c_name(tid as i32) ++ ")(" ++ params ++ ")") ++ ";\n"
+            out = out ++ self.emit_fn_type_def(fn_tid, seen_names)
         if out.len() > 0:
             out = out ++ "\n"
         out
+
+    // The fn type a parameter or return type names in C, 0 for none: the
+    // type itself, or the pointer a nullable function pointer holds (D102).
+    fn fn_type_named_by(tid: i32) -> i32:
+        let resolved = self.sema.resolve_alias(tid as TypeId)
+        let kind = self.sema.get_type_kind(resolved)
+        if kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN: return resolved as i32
+        if kind == TypeKind.TY_GENERIC_INST and self.sema.is_option_pointer_type(resolved as i32):
+            return self.fn_type_named_by(self.sema.get_generic_inst_arg(resolved as i32, 0))
+        0
+
+    // One fn type's typedef, after the typedefs of the fn types its own
+    // parameters and return name: a typedef that takes a function pointer
+    // (BearSSL's record classes take the cipher's `run`) spells that
+    // pointer's typedef, which C must have seen.
+    mut fn emit_fn_type_def(fn_tid: i32, mut seen_names: HashMap[str, i32]) -> str:
+        var out = ""
+        let tid = self.sema.resolve_alias(fn_tid as TypeId)
+        let tid_kind = self.sema.get_type_kind(tid)
+        if tid_kind != TypeKind.TY_FN and tid_kind != TypeKind.TY_EXTERN_FN:
+            return out
+        let c_name = self.fn_type_c_name(tid as i32)
+        if seen_names.contains(c_name):
+            return out
+        seen_names.insert(c_name, 1)
+        let ret_tid = self.sema.get_type_d2(tid)
+        let start = self.sema.get_type_d0(tid)
+        let count = self.sema.get_type_d1(tid)
+        let ret_fn = self.fn_type_named_by(ret_tid)
+        if ret_fn != 0: out = out ++ self.emit_fn_type_def(ret_fn, seen_names)
+        for pi in 0..count:
+            let param_fn = self.fn_type_named_by(self.sema.type_extra[(start + pi)])
+            if param_fn != 0: out = out ++ self.emit_fn_type_def(param_fn, seen_names)
+        if tid_kind == TypeKind.TY_FN:
+            // Fat fn value: {fn_ptr, ctx} matching native's closure
+            // convention — fn_ptr always takes the context first, then
+            // (#1817) an array return's out-pointer.
+            var fat_params = "void*" ++ self.array_out_param(ret_tid, false, true)
+            for pi in 0..count:
+                fat_params = fat_params ++ ", " ++ self.c_type(self.sema.type_extra[(start + pi)], 0)
+            let member = self.return_decl(ret_tid, "(*fn_ptr)(" ++ fat_params ++ ")")
+            return out ++ "typedef struct " ++ cc_lbrace() ++ " " ++ member ++ "; void* ctx; " ++ cc_rbrace() ++ " " ++ self.fn_type_c_name(tid as i32) ++ ";\n"
+        if self.returns_array(ret_tid):
+            // A C function pointer is a foreign ABI surface: C has no
+            // function returning an array, so no C type spells this.
+            self.fail("emit-c: an extern \"C\" fn pointer type returning an array is impossible in C (a C function cannot return an array, and a foreign pointer type carries no out-pointer convention)")
+            return ""
+        var params = ""
+        let variadic = self.sema.fn_type_is_variadic(tid as i32)
+        if count == 0:
+            params = if variadic: "..." else: "void"
+        else:
+            for pi in 0..count:
+                if pi > 0:
+                    params = params ++ ", "
+                params = params ++ self.c_type(self.sema.type_extra[(start + pi)], 0)
+            // #1832: a C variadic function pointer.
+            if variadic:
+                params = params ++ ", ..."
+        out ++ "typedef " ++ self.return_decl(ret_tid, "(*" ++ self.fn_type_c_name(tid as i32) ++ ")(" ++ params ++ ")") ++ ";\n"
 
     mut fn emit_struct_type_defs() -> str:
         let struct_tids = self.collect_used_struct_types()

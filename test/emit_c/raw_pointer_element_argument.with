@@ -1,0 +1,18 @@
+//! expect-stdout: 3 5
+
+// #3134: an element read through a raw pointer to pointers, passed to a
+// pointer parameter (BearSSL: `strlen(ctx->protocol_names[i])`). The C
+// backend left the element untyped, took it for a value and passed its
+// address; the native backend passed the element.
+use std.libc
+
+type E { names: *mut *const c_char, n: u64 }
+
+unsafe fn len_at(e: *mut E, i: u64) -> u64:
+    strlen((*e).names[i])
+
+fn main:
+    var table: [*const c_char; 2] = [c"abc".ptr as *const c_char, c"hello".ptr as *const c_char]
+    var e = E { names: &raw mut table[0] as *mut *const c_char, n: 2 }
+    unsafe:
+        print(f"{len_at(&raw mut e, 0)} {len_at(&raw mut e, 1)}")
