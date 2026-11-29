@@ -1,5 +1,4 @@
 //! expect-stdout: ok
-//! skip-on: windows #800: std.tls rides std.net, which has no Windows backend
 // #1061: the stub TLS peer. A std.tls server in this process (tls_accept)
 // serves the tls1061/ family over TLS 1.2 while std.http connects with
 // SSL_CERT_FILE naming the trust bundle — the seam is the real one a user
