@@ -28,7 +28,11 @@ pub fn run_sema_order_check_action(ctx: ActionCtx) -> i32:
     args.push(compiler.clone())
     args.push(so_abs(root, out_dir))
     let out_rel = so_join(out_dir, "check.stdout")
-    let result = ctx.process_runner().run_capture_cwd(args, so_abs(root, out_rel), so_abs(root, so_join(out_dir, "check.stderr")), 600000, root)
+    // The tool bounds each check it starts (120 s); this bound is only for a
+    // tool that hangs. At ten minutes it failed every machine slower than
+    // the one it was set on: a 2- or 8-core Windows VM and a loaded Linux
+    // host, where the lane takes 389 s on 16 cores (#1915).
+    let result = ctx.process_runner().run_capture_cwd(args, so_abs(root, out_rel), so_abs(root, so_join(out_dir, "check.stderr")), 3600000, root)
     let report = fs.read_text(out_rel)
     if result.rc != 0:
         ctx.diagnostics().error(f"sema-order-check: failed (rc={result.rc})\n" ++ report)

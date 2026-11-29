@@ -1,0 +1,88 @@
+//! expect-stdout: 8
+//! expect-stdout: b
+//! expect-stdout: 2
+//! expect-stdout: 3
+//! expect-stdout: 7
+//! expect-stdout: 15 5
+//! expect-stdout: 12
+//! expect-stdout: 6
+//! expect-stdout: refused
+
+// §9.5 (D260): a parameter or local binding may have the name of a
+// receiver member. Within its scope the bare name is the binding, and the
+// member is `self.name`; outside that scope the bare name is the member
+// again. A member shadows a prelude name silently. Each of the first five
+// shapes was a shadowing error under D83's rule.
+
+fn apply(f: fn(i32) -> i32, x: i32) -> i32: f(x)
+
+type Handle { ptr: i64 }
+impl Handle:
+    // A local named like the field, initialized from the field.
+    fn address -> i64:
+        let ptr = self.ptr
+        ptr + 1
+
+type Person { name: str }
+impl Person:
+    // The setter: the parameter is the bare name, the field is `self.name`.
+    mut fn rename(name: str):
+        self.name = name
+
+type Slot { value: i32, next: Option[i32] }
+impl Slot:
+    // A pattern binding in a match arm; the subject is the field.
+    fn following -> i32:
+        match next:
+            Some(value) => value
+            None => value
+
+type Acc { n: i32 }
+impl Acc:
+    // A closure parameter.
+    fn bumped(x: i32) -> i32: apply(n => n + 1, x)
+
+type R { repr: i32, other: i32 }
+impl R:
+    // A destructuring shorthand binds the field's own name.
+    fn first -> i32:
+        let { repr, other: _ } = self
+        repr
+
+type Count { count: i32 }
+impl Count:
+    // The binding's scope ends with its block: before the `let` and after
+    // the block, the bare name is the field. The initializer of a `let` of
+    // the field's name reads the field.
+    fn report(more: bool) -> (i32, i32):
+        var seen = count
+        if more:
+            let count = count + 10
+            seen = count
+        (seen, count)
+    // A loop variable, and the field after the loop.
+    fn summed -> i32:
+        var total = 0
+        for count in 0..4: total += count
+        total + count + 1
+
+type Policy { panic: bool }
+impl Policy:
+    // The prelude's `panic` gives way to the field; `print` is still the
+    // prelude's.
+    fn check(ok: bool):
+        if not ok and panic: print("refused")
+
+fn main:
+    print(f"{Handle { ptr: 7 }.address()}")
+    var p = Person { name: "a" }
+    p.rename("b")
+    print(p.name)
+    print(f"{Slot { value: 1, next: Some(2) }.following()}")
+    print(f"{Acc { n: 1 }.bumped(2)}")
+    print(f"{R { repr: 7, other: 0 }.first()}")
+    let (seen, after) = Count { count: 5 }.report(true)
+    print(f"{seen} {after}")
+    print(f"{Count { count: 5 }.summed()}")
+    print(f"{Slot { value: 6, next: None }.following()}")
+    Policy { panic: true }.check(false)

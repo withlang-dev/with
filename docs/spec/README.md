@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.99
+# The With Programming Language — Specification v7.100
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -11,6 +11,8 @@ implementation is still in progress.** The D22 rules are normative now. The
 compiler, comptime evaluator, backends, standard library, diagnostics, and
 tests are NON-COMPLIANT wherever they do not yet implement them. Existing
 implementation behavior must not be treated as precedent against D22.
+
+**Changelog v7.100:** D262 (delegated, D237). §9.5: a bare call that passes more arguments than any method of that name takes is not a call of the member; a pipeline's function is found from the piped value and is no bare use of a member. D260 is implemented (#727).
 
 **Changelog v7.99:** D260 (delegated, D237; proposal `eliminate-self.md`, reviewed by Eric 2026-10-25). §9.5: in an instance method declared in the receiver's own package, the receiver's fields and methods are in scope by bare name; a parameter or local may have a member's name and is the bare name within its scope; a member that is also a declaration or explicit import of the method's module is an error at the use; a member shadows a prelude name silently (`builtins.name`); `self.` is the only spelling in an `extend` of another package's type. Supersedes D83's own-module boundary and its error on every collision. Not yet implemented.
 

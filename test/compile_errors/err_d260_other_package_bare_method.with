@@ -1,0 +1,13 @@
+//! expect-error: is_redirect
+
+// §9.5 (D260): in an `extend` of another package's type the receiver's
+// methods are `self.method()`, never bare.
+
+use std.http
+
+extend HttpResponse:
+    fn is_redirect -> bool: self.status >= 300 and self.status < 400
+    fn follows -> bool: is_redirect()
+
+fn main:
+    print("unreachable")

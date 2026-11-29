@@ -718,6 +718,12 @@ enum FStringSegmentKind: i32:
 //
 // Node 0 is reserved as a null sentinel.
 
+// A node that bounds where a binding is in scope, and a binding of a
+// receiver field's name with the span it is in scope over
+// (AstPool.resolve_method_receiver_field_names).
+type ReceiverScope { kind: i32, node: i32, start: i32, end: i32 }
+type ReceiverBinding { sym: i32, from: i32, to: i32 }
+
 type AstPoolState {
     holders: i64,
     kinds: List[i32],
@@ -891,6 +897,10 @@ type AstPoolState {
     receiver_field_methods: HashMap[i32, i32, Minted],
     receiver_field_accesses: HashMap[i32, i32, Minted],
     receiver_field_keys: HashMap[i64, i32, Minted],
+    // The instance methods of each type declared in its package, and the
+    // bare calls resolved to one (callee node to its type).
+    receiver_method_keys: HashMap[i64, i32, Minted],
+    receiver_method_calls: HashMap[i32, i32, Minted],
     // §18.1: (file, last segment of its `module` header) pairs, in parse
     // order — a module's self-name when it has a header.
     module_header_files: List[i32],
@@ -1032,6 +1042,8 @@ fn AstPool.new -> AstPool:
             receiver_field_methods: [:],
             receiver_field_accesses: [:],
             receiver_field_keys: [:],
+            receiver_method_keys: [:],
+            receiver_method_calls: [:],
             module_header_files: [],
             module_header_names: [],
             unsafe_fn_type_nodes: [:],
@@ -2088,20 +2100,20 @@ impl AstPool:
                     st.fn_param_pattern_meta[(pattern_meta + 1)] = new_pattern_start
                     st.fn_param_pattern_meta[(pattern_meta + 2)] = old_pattern_count + 1
 
-    // §9.5 (#1930): in an instance method declared in its type's own module
-    // (§18.1: the file that declares the type), a field of the receiver is in
-    // scope by its bare name. Each such NK_IDENT in the method's body becomes
+    // §9.5 (#1930, D260): in an instance method declared in its type's own
+    // package (§18.3), a field of the receiver is in scope by its bare name. Each such NK_IDENT in the method's body becomes
     // `self.<field>` in place — `(self.<field>)` as a callee, so the call
     // calls the field's value and never finds a method — before freeze,
-    // after every import and the comptime transform. A parameter of a
-    // field's name keeps its uses. Sema owns the verdict on every rewrite:
-    // a parameter or local binding of a field's name and a bare name that
-    // also names a global or a module-level function are its shadowing
-    // errors (receiver_field_owner, receiver_field_access_owner). A
+    // after every import and the comptime transform. A parameter or local
+    // binding of a field's name keeps its uses within its scope. Sema owns
+    // the verdict on every rewrite: a bare name that also names a
+    // declaration or explicit import of the method's module is its error
+    // (receiver_field_owner, receiver_field_access_owner). A
     // c_import's declarations and the types and methods a `c facade`
     // renders (`generated_files`) are the compiler's text, not a module
     // anyone wrote: their C parameter names stand.
-    mut fn resolve_receiver_field_names(intern: &InternPool, decl_is_c_import: &List[i32], generated_files: &List[i32]):
+    // `file_packages` gives each source file its package.
+    mut fn resolve_receiver_field_names(intern: &InternPool, decl_is_c_import: &List[i32], generated_files: &List[i32], file_packages: &HashMap[i32, i32, Minted]):
         let st = self.state
         if st.frozen != 0:
             ast_pool_phase_bug("BUG: receiver field-name resolution ran after AstPool.freeze")
@@ -2110,27 +2122,47 @@ impl AstPool:
         for generated_file in generated_files:
             generated.insert(generated_file, 1)
         let struct_decls: HashMap[i64, i32, Minted] = [:]
+        // A type name to its one declaration, -1 when several types have it:
+        // which of them a method in another file means is Sema's to say, so
+        // such a method reaches its fields through `self.`.
+        let named: HashMap[i32, i32, Minted] = [:]
         let decl_nodes: HashMap[i32, i32, Minted] = [:]
         for di in 0..self.decl_count():
             let decl = self.get_decl(di)
             decl_nodes.insert(decl as i32, 1)
             let from_c = (di < decl_is_c_import.len() and decl_is_c_import[di] != 0) or generated.contains(self.file(decl) as i32)
             if self.kind(decl) == NodeKind.NK_TYPE_DECL and not from_c:
-                let sub = type_decl_sub_kind(self.get_data2(decl))
-                if sub == TypeDeclKind.Struct or sub == TypeDeclKind.Union:
-                    struct_decls.insert(ast_pair_key(self.file(decl) as i32, self.get_data0(decl)), decl as i32)
+                struct_decls.insert(ast_pair_key(self.file(decl) as i32, self.get_data0(decl)), decl as i32)
+                named.insert(self.get_data0(decl), if named.contains(self.get_data0(decl)): -1 else: decl as i32)
+        // Every method is known before any body is read: a bare call may
+        // name a method declared later, or in another file of the package.
         for di in 0..self.decl_count():
             let fn_node = self.get_decl(di)
             if (di < decl_is_c_import.len() and decl_is_c_import[di] != 0) or generated.contains(self.file(fn_node) as i32):
                 continue
-            let owner = self.own_module_receiver_type(fn_node, self_sym, intern, struct_decls)
+            let owner = self.own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages)
             if owner != 0:
-                self.resolve_method_receiver_field_names(fn_node, owner, self_sym, decl_nodes)
+                let name = intern.resolve(self.get_data0(fn_node))
+                let method_sym = intern.lookup_symbol(name.slice(name.find(".") + 1, name.len()))
+                // Kept with the most arguments any method of the name takes
+                // (plus one, so a method of none is still found).
+                let takes = self.fn_meta_param_count(self.find_fn_meta(fn_node)) as i32
+                let key = ast_pair_key(owner, method_sym)
+                if method_sym != 0 and (st.receiver_method_keys.get(key) ?? 0) < takes: st.receiver_method_keys.insert(key, takes)
+        for di in 0..self.decl_count():
+            let fn_node = self.get_decl(di)
+            if (di < decl_is_c_import.len() and decl_is_c_import[di] != 0) or generated.contains(self.file(fn_node) as i32):
+                continue
+            let owner = self.own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages)
+            if owner != 0:
+                self.resolve_method_receiver_field_names(fn_node, owner, self_sym, intern.lookup_symbol("offsetof"), decl_nodes)
 
-    // The struct or union `fn_node` is an instance method of when the file
-    // declaring the method declares the type, else 0. A derive the compiler
-    // generates carries its type's span: it is not a method anyone wrote.
-    fn own_module_receiver_type(fn_node: NodeId, self_sym: i32, intern: &InternPool, struct_decls: &HashMap[i64, i32, Minted]) -> i32:
+    // The type `fn_node` is an instance method of when the method
+    // is declared in the type's package, else 0: the type its own file
+    // declares, or the one type of that name when the method's file is in
+    // that type's package. A derive the compiler generates carries its
+    // type's span: it is not a method anyone wrote.
+    fn own_package_receiver_type(fn_node: NodeId, self_sym: i32, intern: &InternPool, struct_decls: &HashMap[i64, i32, Minted], named: &HashMap[i32, i32, Minted], file_packages: &HashMap[i32, i32, Minted]) -> i32:
         if self.kind(fn_node) != NodeKind.NK_FN_DECL or self.get_data1(fn_node) == 0 or self.fn_decl_body_is_interface(fn_node):
             return 0
         let meta = self.find_fn_meta(fn_node)
@@ -2145,19 +2177,29 @@ impl AstPool:
         if dot <= 0:
             return 0
         let owner_sym = intern.lookup_symbol(name.slice(0, dot))
-        let decl = struct_decls.get(ast_pair_key(self.file(fn_node) as i32, owner_sym)) ?? 0
-        if decl == 0:
+        let file = self.file(fn_node) as i32
+        let own = struct_decls.get(ast_pair_key(file, owner_sym)) ?? 0
+        if own != 0:
+            if self.get_start(fn_node) >= self.get_start(own as NodeId) and self.get_end(fn_node) <= self.get_end(own as NodeId):
+                return 0
+            return own
+        let only = named.get(owner_sym) ?? 0
+        if only <= 0:
             return 0
-        if self.get_start(fn_node) >= self.get_start(decl as NodeId) and self.get_end(fn_node) <= self.get_end(decl as NodeId):
+        let package = file_packages.get(file) ?? 0
+        if package == 0 or package != (file_packages.get(self.file(only as NodeId) as i32) ?? 0):
             return 0
-        decl
+        only
 
-    mut fn resolve_method_receiver_field_names(fn_node: NodeId, owner: i32, self_sym: i32, decl_nodes: &HashMap[i32, i32, Minted]):
+    mut fn resolve_method_receiver_field_names(fn_node: NodeId, owner: i32, self_sym: i32, offsetof_sym: i32, decl_nodes: &HashMap[i32, i32, Minted]):
         let st = self.state
         st.receiver_field_methods.insert(fn_node as i32, owner)
-        let fields_ex = self.get_data1(owner as NodeId)
-        for fi in 0..self.get_extra(fields_ex):
-            st.receiver_field_keys.insert(ast_pair_key(owner, self.get_extra(fields_ex + 1 + fi * 3)), 1)
+        // Only a struct or a union has fields; every type has methods.
+        let owner_kind = type_decl_sub_kind(self.get_data2(owner as NodeId))
+        if owner_kind == TypeDeclKind.Struct or owner_kind == TypeDeclKind.Union:
+            let fields_ex = self.get_data1(owner as NodeId)
+            for fi in 0..self.get_extra(fields_ex):
+                st.receiver_field_keys.insert(ast_pair_key(owner, self.get_extra(fields_ex + 1 + fi * 3)), 1)
         let file = self.file(fn_node) as i32
         let body = self.get_data1(fn_node) as NodeId
         let body_start = self.get_start(body)
@@ -2174,34 +2216,80 @@ impl AstPool:
         let nested_starts: List[i32] = []
         let nested_ends: List[i32] = []
         let callees: HashMap[i32, i32, Minted] = [:]
-        // Names a binding in the body takes. Sema refuses that binding
-        // (§29.8); its uses stay the binding's, so the refusal is the one
-        // diagnostic rather than the head of a cascade through `self.<name>`.
-        let bound: HashMap[i32, i32, Minted] = [:]
+        // `offsetof[T](field)` names a field of T; its argument is no
+        // expression and reads nothing of the receiver (D109).
+        let field_names: HashMap[i32, i32, Minted] = [:]
+        // The function a pipeline names (`x |> f()`, `x |> f`) is found from
+        // the value piped into it (§5): it is no bare use of a member.
+        let piped: HashMap[i32, i32, Minted] = [:]
+        // The scope of each binding in the body that has a receiver field's
+        // name (D260): within it the bare name is the binding, and the
+        // field is `self.<name>`. A `let` binds from its end to the end of
+        // its block; a `for`, a closure, a `with` and a `scope` bind in
+        // their bodies; a match arm's pattern binds in its arm; a
+        // comprehension's clauses bind in the comprehension. Sema decides
+        // scope for itself and refuses a use where the two disagree
+        // (check_receiver_field_name), so no reading here is silent.
+        let holders = []
         for n in below + 1..fn_node as i32:
             let node = n as NodeId
             let kind = self.kind(node)
             if kind == NodeKind.NK_FN_DECL:
                 nested_starts.push(self.get_start(node))
                 nested_ends.push(self.get_end(node))
+            else if kind == NodeKind.NK_PIPELINE:
+                let target = self.get_data1(node) as NodeId
+                piped.insert(if self.kind(target) == NodeKind.NK_CALL: self.get_data0(target) else: target as i32, 1)
             else if kind == NodeKind.NK_CALL:
-                callees.insert(self.get_data0(node), 1)
+                callees.insert(self.get_data0(node), self.get_data2(node) + 1)
+                let callee = self.get_data0(node) as NodeId
+                let callee_kind = self.kind(callee)
+                let names_offsetof = offsetof_sym != 0 and ((callee_kind == NodeKind.NK_TYPE_GENERIC and self.get_data0(callee) == offsetof_sym) or (callee_kind == NodeKind.NK_INDEX and self.kind(self.get_data0(callee) as NodeId) == NodeKind.NK_IDENT and self.get_data0(self.get_data0(callee) as NodeId) == offsetof_sym))
+                if names_offsetof and self.get_data2(node) == 1: field_names.insert(self.get_extra(self.get_data1(node)), 1)
             if self.file(node) as i32 != file or self.get_start(node) < body_start or self.get_end(node) > body_end:
                 continue
-            if kind == NodeKind.NK_LET_BINDING or kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_AT_BINDING or kind == NodeKind.NK_PAT_TYPED_BIND or kind == NodeKind.NK_PAT_REST:
-                bound.insert(self.get_data0(node), 1)
+            if kind == NodeKind.NK_BLOCK or kind == NodeKind.NK_MATCH_ARM or kind == NodeKind.NK_LET_ELSE or kind == NodeKind.NK_FOR or kind == NodeKind.NK_CLOSURE or kind == NodeKind.NK_ARRAY_COMPREHENSION or kind == NodeKind.NK_MAP_COMPREHENSION:
+                holders.push(ReceiverScope { kind, node: n, start: self.get_start(node), end: self.get_end(node) })
+        let bound = []
+        for n in below + 1..fn_node as i32:
+            let node = n as NodeId
+            let kind = self.kind(node)
+            let start = self.get_start(node)
+            let end = self.get_end(node)
+            if self.file(node) as i32 != file or start < body_start or end > body_end:
+                continue
+            if kind == NodeKind.NK_LET_BINDING:
+                bound.push(ReceiverBinding { sym: self.get_data0(node), from: end, to: self.receiver_block_end(holders, start, end, body_end) })
+            else if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
+                let to = self.receiver_block_end(holders, start, end, body_end)
+                for ti in 0..self.get_data1(node):
+                    bound.push(ReceiverBinding { sym: self.get_extra(self.get_data0(node) + ti), from: end, to })
             else if kind == NodeKind.NK_FOR and not self.for_binding_is_pattern(node):
-                bound.insert(self.get_data0(node), 1)
+                let body_node = self.get_data2(node) as NodeId
+                bound.push(ReceiverBinding { sym: self.get_data0(node), from: self.get_start(body_node), to: self.get_end(body_node) })
             else if kind == NodeKind.NK_CLOSURE:
                 for pi in 0..self.get_data2(node):
-                    bound.insert(self.get_extra(self.get_data1(node) + pi * 2), 1)
-            else if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
-                for ti in 0..self.get_data1(node):
-                    bound.insert(self.get_extra(self.get_data0(node) + ti), 1)
+                    bound.push(ReceiverBinding { sym: self.get_extra(self.get_data1(node) + pi * 2), from: start, to: end })
+            else if kind == NodeKind.NK_WITH_EXPR:
+                let with_body = self.get_data1(node) as NodeId
+                bound.push(ReceiverBinding { sym: decode_with_binding_sym(self.get_data2(node)), from: self.get_start(with_body), to: self.get_end(with_body) })
+            else if kind == NodeKind.NK_SCOPE:
+                bound.push(ReceiverBinding { sym: self.get_data0(node), from: start, to: end })
+            else if kind == NodeKind.NK_ARRAY_COMPREHENSION or kind == NodeKind.NK_MAP_COMPREHENSION:
+                let clauses = if kind == NodeKind.NK_ARRAY_COMPREHENSION: self.get_data1(node) else: self.get_data0(node) + 2
+                let clause_count = if kind == NodeKind.NK_ARRAY_COMPREHENSION: self.get_data2(node) else: self.get_data1(node)
+                for ci in 0..clause_count:
+                    let binding = self.get_extra(clauses + ci * 3)
+                    if not self.comprehension_binding_is_pattern(node, binding):
+                        bound.push(ReceiverBinding { sym: binding, from: start, to: end })
+            else if kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_AT_BINDING or kind == NodeKind.NK_PAT_TYPED_BIND or kind == NodeKind.NK_PAT_REST:
+                let (from, to) = self.receiver_pattern_scope(holders, start, end, body_end)
+                bound.push(ReceiverBinding { sym: self.get_data0(node), from, to })
             else if kind == NodeKind.NK_PAT_STRUCT:
+                let (from, to) = self.receiver_pattern_scope(holders, start, end, body_end)
                 for si in 0..self.get_data2(node):
                     if self.get_extra(self.get_data1(node) + 1 + si * 2 + 1) == 0:
-                        bound.insert(self.get_extra(self.get_data1(node) + 1 + si * 2), 1)
+                        bound.push(ReceiverBinding { sym: self.get_extra(self.get_data1(node) + 1 + si * 2), from, to })
         for n in below + 1..fn_node as i32:
             let node = n as NodeId
             if self.kind(node) != NodeKind.NK_IDENT or self.file(node) as i32 != file:
@@ -2209,7 +2297,21 @@ impl AstPool:
             let sym = self.get_data0(node)
             let start = self.get_start(node)
             let end = self.get_end(node)
-            if start < body_start or end > body_end or not self.receiver_type_has_field(owner, sym) or bound.contains(sym):
+            // A call is the method, a place is the field (a type may have
+            // both `len` and `len()`); a call of a name that is only a
+            // field calls the field's value.
+            // A call that passes more arguments than any method of the name
+            // takes is not that method (`drop(x)` in a type that has
+            // `drop()`): the program has already said so, and the name
+            // resolves as if the receiver had no such method (D262).
+            let most = (st.receiver_method_keys.get(ast_pair_key(owner, sym)) ?? 0) - 1
+            let calls_method = callees.contains(n) and most >= 0 and (callees.get(n) ?? 1) - 1 <= most
+            if start < body_start or end > body_end or field_names.contains(n) or piped.contains(n) or not (calls_method or self.receiver_type_has_field(owner, sym)):
+                continue
+            var is_bound = false
+            for binding in bound:
+                if binding.sym == sym and start >= binding.from and end <= binding.to: is_bound = true
+            if is_bound:
                 continue
             var is_param = false
             for pi in 0..param_count:
@@ -2221,7 +2323,12 @@ impl AstPool:
                 continue
             let receiver = self.add_node(NodeKind.NK_IDENT, start, end, self_sym, 0, 0)
             st.files[(receiver as i32)] = file
-            if callees.contains(n):
+            if calls_method:
+                st.kinds[n] = NodeKind.NK_FIELD_ACCESS
+                st.data0[n] = receiver as i32
+                st.data1[n] = sym
+                st.receiver_method_calls.insert(n, owner)
+            else if callees.contains(n):
                 let access = self.add_node(NodeKind.NK_FIELD_ACCESS, start, end, receiver as i32, sym, 0)
                 st.files[(access as i32)] = file
                 st.receiver_field_accesses.insert(access as i32, owner)
@@ -2232,6 +2339,43 @@ impl AstPool:
                 st.data0[n] = receiver as i32
                 st.data1[n] = sym
                 st.receiver_field_accesses.insert(n, owner)
+
+    // The end of the smallest block among `holders` that holds [start, end],
+    // `otherwise` when none does.
+    fn receiver_block_end(holders: &List[ReceiverScope], start: i32, end: i32, otherwise: i32) -> i32:
+        var best_len = -1
+        var best_end = otherwise
+        for holder in holders:
+            if holder.kind == NodeKind.NK_BLOCK and holder.start <= start and end <= holder.end and (best_len < 0 or holder.end - holder.start < best_len):
+                best_len = holder.end - holder.start
+                best_end = holder.end
+        best_end
+
+    // Where a pattern at [start, end] binds its names: after a pattern
+    // `let`, to the end of that statement's block; in its match arm; in
+    // its `for` body; across its comprehension or closure.
+    fn receiver_pattern_scope(holders: &List[ReceiverScope], start: i32, end: i32, body_end: i32) -> (i32, i32):
+        var best_len = -1
+        var from = end
+        var to = body_end
+        for holder in holders:
+            if holder.kind == NodeKind.NK_BLOCK or holder.start > start or end > holder.end or (best_len >= 0 and holder.end - holder.start >= best_len):
+                continue
+            best_len = holder.end - holder.start
+            if holder.kind == NodeKind.NK_LET_ELSE:
+                from = holder.end
+                to = self.receiver_block_end(holders, holder.start, holder.end, body_end)
+            else if holder.kind == NodeKind.NK_FOR:
+                let body_node = self.get_data2(holder.node as NodeId) as NodeId
+                from = self.get_start(body_node)
+                to = self.get_end(body_node)
+            else if holder.kind == NodeKind.NK_MATCH_ARM:
+                from = end
+                to = holder.end
+            else:
+                from = holder.start
+                to = holder.end
+        (from, to)
 
     fn receiver_type_has_field(owner: i32, sym: i32) -> bool: self.state.receiver_field_keys.contains(ast_pair_key(owner, sym))
 
@@ -2250,6 +2394,10 @@ impl AstPool:
     // The type whose fields are in scope by bare name in `fn_node`'s body
     // (§9.5), 0 when the method is not one of its own module's.
     fn receiver_field_owner(fn_node: i32) -> i32: self.state.receiver_field_methods.get(fn_node) ?? 0
+
+    // The type a bare method call's callee `node` was resolved through, 0
+    // when `node` is no such callee.
+    fn receiver_method_call_owner(node: i32) -> i32: self.state.receiver_method_calls.get(node) ?? 0
 
     // The type a bare field name `node` was resolved through, 0 when `node`
     // is no such access.

@@ -6093,7 +6093,10 @@ impl Sema:
         // with it as the demand, and a self-call path that disagrees is
         // named. A `pub fn` declares its return type (Law 6).
         let meta = self.ast.find_fn_meta(node)
-        if meta >= 0 and self.ast.fn_meta_ret(meta) == 0 and self.fn_decl_is_entry_point(node) == 0 and self.body_calls_itself(node, decl_index):
+        // A body checked without a signature (sig_idx < 0) has no return
+        // type to hold open: it is checked once, and its self-call is
+        // whatever error that check finds. This read sig_ret_types[-1].
+        if sig_idx >= 0 and meta >= 0 and self.ast.fn_meta_ret(meta) == 0 and self.fn_decl_is_entry_point(node) == 0 and self.body_calls_itself(node, decl_index):
             let fn_name = self.fn_decl_semantic_symbol_at(node, self.ast.get_data0(node), decl_index)
             let flags = self.ast.get_data2(node)
             if (flags / FnFlags.PUB) % 2 == 1:
@@ -6424,9 +6427,7 @@ impl Sema:
 
         // §9.5: the receiver's fields are in scope by bare name here.
         let saved_receiver_field_owner = self.receiver_field_owner
-        let saved_receiver_field_shadowed = move self.receiver_field_shadowed
         self.receiver_field_owner = self.ast.receiver_field_owner(node)
-        self.receiver_field_shadowed = sema_new_map_i32_i32()
         // D223 (§9.3a): `Type.name` names one thing. A method named like a
         // variant of its own enum would make `Shape.Square` either.
         if self.sig_receiver_mode(sig_idx) != ReceiverMode.None and self.sig_get_param_count(sig_idx) > 0:
@@ -6804,7 +6805,6 @@ impl Sema:
         self.current_module_path = saved_body_module_path
         self.current_module_has_ci = saved_body_module_has_ci
         self.receiver_field_owner = saved_receiver_field_owner
-        self.receiver_field_shadowed = saved_receiver_field_shadowed
 
     // A declaration's own body is no specialization's: facts recorded per
     // instance key it by 0 even when its check runs inside an instance's.
@@ -13831,16 +13831,22 @@ impl Sema:
 impl Sema:
     // §9.5 (#1930): `node` reaches a receiver field by its bare name
     // (AstPool.resolve_receiver_field_names) when the access is one; the
-    // name may then mean nothing else here. A binding of it was refused
-    // already (refuse_receiver_field_shadow); a global, a module-level
-    // function — the prelude's are std.builtins' — a type, a variant or an
-    // import namespace of the name makes the bare name a shadowing error.
+    // name may then mean nothing else the method's module declares or
+    // explicitly imports: a global, a function, a type, a variant or an
+    // import namespace of the name makes the bare name an error at this
+    // use (D260). The prelude's names give way to the member silently:
+    // nobody chose them, and `builtins.name` always reaches one. A parameter
+    // or local binding of the name is the binding within its scope; the
+    // AstPool pass left its uses alone, and a use it read as the field
+    // while Sema has the binding in scope is refused, never guessed.
     mut fn check_receiver_field_name(node: i32) -> bool:
         let owner = self.ast.receiver_field_access_owner(node)
         if owner == 0:
             return true
         let sym = self.ast.get_data1(node)
-        if self.receiver_field_shadowed.contains(sym):
+        if self.scope_lookup(sym) >= 0 and self.scope_binding_is_local(sym):
+            let bound_name = with_str_clone_ref(self.pool_resolve(sym))
+            self.emit_error_with_help(f"bare '{bound_name}' could be the receiver's field or the binding of that name in scope here (§9.5)", node, f"write `self.{bound_name}` for the field, or rename the binding")
             return false
         let other = self.receiver_field_name_other_meaning(sym)
         if other.len() == 0:
@@ -13850,6 +13856,34 @@ impl Sema:
         let qualified = self.receiver_field_other_qualified(sym)
         let other_form = if qualified.len() > 0: f"`{qualified}` for the other" else: "the other's qualified name"
         self.emit_error_with_help(f"bare '{name}' names both a field of the receiver `{owner_name}` and {other} (§9.5)", node, f"write `self.{name}` for the field, or {other_form}")
+        false
+
+    // §9.5 (D260): `callee` is a bare call the AstPool pass resolved to a
+    // method of the receiver. The name may mean nothing else the method's
+    // module declares or explicitly imports; the prelude's functions give
+    // way silently. A binding of the name in scope is the guard the field
+    // rule has (check_receiver_field_name).
+    mut fn check_receiver_method_name(callee: i32) -> bool:
+        let owner = self.ast.receiver_method_call_owner(callee)
+        if owner == 0:
+            return true
+        let sym = self.ast.get_data1(callee)
+        let name = with_str_clone_ref(self.pool_resolve(sym))
+        if self.scope_lookup(sym) >= 0 and self.scope_binding_is_local(sym):
+            self.emit_error_with_help(f"bare '{name}' could be the receiver's method or the binding of that name in scope here (§9.5)", callee, f"write `self.{name}(...)` for the method, or rename the binding")
+            return false
+        let other = self.receiver_field_name_other_meaning(sym)
+        if other.len() == 0:
+            // WITH_REPORT_MEMBER_OVER_PRELUDE=1 lists each bare call that is
+            // the receiver's method where the prelude has a function of the
+            // name: what D260 changed the meaning of, for the sweep to count.
+            if self.reports_member_over_prelude():
+                eprint(f"report: bare '{name}' is the receiver's method in {self.current_module_path} at byte {self.ast.get_start(callee)}")
+            return true
+        let owner_name = with_str_clone_ref(self.pool_resolve(self.ast.get_data0(owner)))
+        let qualified = self.receiver_field_other_qualified(sym)
+        let other_form = if qualified.len() > 0: f"`{qualified}(...)` for the other" else: "the other's qualified name"
+        self.emit_error_with_help(f"bare '{name}' names both a method of the receiver `{owner_name}` and {other} (§9.5)", callee, f"write `self.{name}(...)` for the method, or {other_form}")
         false
 
     // The qualified spelling that reaches the other declaration a bare
@@ -13891,20 +13925,15 @@ impl Sema:
                 else: self.global_value_decl_kind(sym) != 0 and self.has_extern_var_decl(sym) == false and self.symbol_visible_from_current(sym) == false
             if not hidden:
                 return f"the global `{name}`"
-        if (self.get_visible_sig(sym) >= 0 or self.generic_fn_node_for_symbol(sym) != 0) and self.is_ci_visible(sym) and self.symbol_visible_from_current(sym):
-            return f"the function `{name}`"
-        // A compiler intrinsic called by its bare name (`sin`, `src`,
-        // `sizeof[T]()`) is a module-level function to the programmer, as a
-        // prelude one is: the field does not take precedence over it.
-        if self.is_intrinsic_fn_sym(sym) or self.generic_builtin_syms().contains(&sym):
+        if (self.get_visible_sig(sym) >= 0 or self.generic_fn_node_for_symbol(sym) != 0) and self.is_ci_visible(sym) and self.symbol_visible_from_current(sym) and self.declared_or_imported_here(sym):
             return f"the function `{name}`"
         var di = if self.displaced_fn_index.contains(sym): self.displaced_fn_index.get(sym).unwrap() else: -1
         while di >= 0:
             let path = self.displaced_fn_paths[di]
-            if path == self.current_module_path or self.module_is_visible_from_current(path) != 0:
+            if not sema_path_is_std_builtins(path) and (path == self.current_module_path or self.module_is_visible_from_current(path) != 0):
                 return f"the function `{name}`"
             di = self.displaced_fn_prev[di]
-        if self.primitive_type_by_sym(sym) != 0 or (self.lookup_named_type_visible(sym) != 0 and self.is_ci_visible(sym)):
+        if self.lookup_named_type_visible(sym) != 0 and self.is_ci_visible(sym) and self.declared_or_imported_here(sym):
             return f"the type `{name}`"
         if self.variant_lookup.contains(sym) and self.is_ci_visible(sym):
             return f"the variant `{name}`"
@@ -13914,7 +13943,17 @@ impl Sema:
                 return f"the import namespace `{name}`"
         ""
 
-    // §9.5: a method declared outside its type's module reaches the
+    // Whether the current module declares `sym` or explicitly imports a
+    // module that does. The prelude (std.builtins) is neither.
+    fn declared_or_imported_here(sym: i32) -> bool:
+        var i = if self.decl_visibility_index.contains(sym): self.decl_visibility_index.get(sym).unwrap() else: -1
+        while i >= 0:
+            let path = with_str_clone_ref(self.decl_visibility_paths[i])
+            if not sema_path_is_std_builtins(path) and (path == self.current_module_path or self.module_is_visible_from_current(path) != 0): return true
+            i = self.decl_visibility_prev[i]
+        false
+
+    // §9.5 (D260): a method declared outside its type's package reaches the
     // receiver's fields only through `self.`; "" when `sym` is no field of
     // the receiver in scope.
     fn bare_receiver_field_help(sym: i32) -> str:
@@ -13927,7 +13966,7 @@ impl Sema:
         if self.struct_field_type_frozen(recv as i32, sym) == 0:
             return ""
         let name = with_str_clone_ref(self.pool_resolve(sym))
-        f"`{name}` is a field of the receiver; a method declared outside its type's module reaches it only as `self.{name}` (§9.5)"
+        f"`{name}` is a field of the receiver; a method declared outside its type's package reaches it only as `self.{name}` (§9.5)"
 
     mut fn check_ident(ident_sym: i32, node: i32) -> i32:
         // D70 / #1757: `ns.T` names the import's type by identity, whatever
@@ -30379,6 +30418,8 @@ impl Sema:
         if self.ast.kind(callee) == NodeKind.NK_IDENT:
             self.note_callable_ident(callee)
             self.callee_ident_node = callee
+        if self.ast.kind(callee) == NodeKind.NK_FIELD_ACCESS and not self.check_receiver_method_name(callee):
+            return 0
         // D70: `math.sqrt(x)` / `raylib.DrawText(...)` call the member the
         // import namespace names — resolved before the callee is read as a
         // method or a qualified extension call.
@@ -31379,6 +31420,16 @@ impl Sema:
                 let tf_base = self.ast.get_data0(callee)
                 if self.ast.kind(tf_base) == NodeKind.NK_IDENT and self.generic_fn_nodes.contains(self.ast.get_data0(tf_base)):
                     self.emit_error("explicit type arguments are not written at call sites; With infers them — annotate the result binding or let an argument carry the type", callee)
+                    return 0
+            // §9.5 (D260): a bare call whose name is a receiver field calls
+            // the field's value. When that value is not callable and the
+            // prelude has a function of the name, say which spelling
+            // reaches it.
+            if self.ast.kind(callee) == NodeKind.NK_GROUPED and self.ast.receiver_field_access_owner(self.ast.get_data0(callee)) != 0:
+                let field_sym = self.ast.get_data1(self.ast.get_data0(callee))
+                if self.is_intrinsic_fn_sym(field_sym) or self.generic_builtin_syms().contains(&field_sym) or self.get_visible_sig(field_sym) >= 0 or self.generic_fn_node_for_symbol(field_sym) != 0:
+                    let field_name = with_str_clone_ref(self.pool_resolve(field_sym))
+                    self.emit_error_with_help(f"`{field_name}` here is the field `self.{field_name}`, which is not callable (§9.5)", callee, f"for the prelude function write `builtins.{field_name}(...)`")
                     return 0
             self.emit_error("value is not callable", callee)
             return 0

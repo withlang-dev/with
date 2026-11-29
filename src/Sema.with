@@ -2757,7 +2757,6 @@ type Sema {
     // binding in that body was refused for, whose bare uses then say nothing
     // more.
     receiver_field_owner: i32,
-    receiver_field_shadowed: HashMap[i32, i32, Minted],
     // §18.1: module_self_name's last answer, for the module path it read.
     self_name_cache_path: str,
     self_name_cache: str,
@@ -4784,7 +4783,6 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         body_order_state: [],
         body_order_lower: [],
         receiver_field_owner: 0,
-        receiver_field_shadowed: sema_new_map_i32_i32(),
         self_name_cache_path: "",
         self_name_cache: "",
         builtins_intrinsic_nodes: sema_new_map_i32_i32(),
@@ -5627,6 +5625,9 @@ impl Sema:
         match self.decl_visibility_index.get(sym):
             Some(i) => with_str_clone_ref(self.decl_visibility_paths[*i])
             None => ""
+
+    // WITH_REPORT_MEMBER_OVER_PRELUDE=1 (check_receiver_method_name).
+    fn reports_member_over_prelude() -> bool: runtime_getenv("WITH_REPORT_MEMBER_OVER_PRELUDE").len() > 0
 
     fn package_of(path: &str) -> str:
         if self.package_keys.contains(path): return self.package_keys.get(path).unwrap()
@@ -8713,25 +8714,9 @@ impl Sema:
         self.scope_name_map.insert(sym, idx)
         idx
 
-    // §9.5 (#1930), §29.8: in its type's own module's instance method a
-    // receiver field is in scope by its bare name, so a parameter or local
-    // binding of that name would shadow it.
-    mut fn refuse_receiver_field_shadow(sym: i32, node: i32):
-        if self.receiver_field_owner == 0 or not self.ast.receiver_type_has_field(self.receiver_field_owner, sym):
-            return
-        let name = with_str_clone_ref(self.pool_resolve(sym))
-        let owner = with_str_clone_ref(self.pool_resolve(self.ast.get_data0(self.receiver_field_owner)))
-        self.receiver_field_shadowed.insert(sym, 1)
-        // A destructuring shorthand binds the field's own name: bind it under
-        // another (`{ repr: r }`).
-        let fix = if self.ast.kind(node) == NodeKind.NK_PAT_STRUCT: f"bind the field under another name, e.g. `{name}: {name.slice(0, 1)}`" else: f"rename the binding, e.g. `new_{name}`"
-        self.emit_error_with_help(f"shadowing is not allowed for '{name}': it names a field of the receiver `{owner}`, which this method reaches by its bare name (§9.5)", node, f"{fix}; the field is `{name}` or `self.{name}`")
-
-
     mut fn scope_put_at(sym: i32, tid: i32, is_mut: i32, node: i32):
         if self.is_discard_binding_symbol(sym):
             return
-        self.refuse_receiver_field_shadow(sym, node)
         let existing = self.scope_name_map.get(sym)
         if existing.is_some():
             let idx: i32 = existing.unwrap()
@@ -8809,7 +8794,6 @@ impl Sema:
     mut fn scope_put_consuming_rebind_at(sym: i32, tid: i32, is_mut: i32, node: i32) -> i32:
         if self.is_discard_binding_symbol(sym):
             return 1
-        self.refuse_receiver_field_shadow(sym, node)
         let existing = self.scope_name_map.get(sym)
         if not existing.is_some():
             self.scope_insert_at(sym, tid, is_mut)

@@ -1,15 +1,17 @@
 //! expect-stdout: 10
 //! expect-stdout: 6
+//! expect-stdout: 9
 
-// §9.5 (#1930): a method declared in another module than its type's reaches
-// the receiver's fields only through `self.`; the type's own module's
-// methods reach them bare.
+// §9.5 (#1930, D260): a method reaches the receiver's fields by bare name
+// wherever it is declared in the type's package: here, in another module
+// than the one that declares `Meter`. `self.reading` remains valid.
 
 use receiver_field.owner
 
 impl Meter:
     mut fn add(n: i32):
-        self.reading += n
+        reading += n
+    fn tripled -> i32: self.reading * 3
 
 fn main:
     var m = Meter { reading: 3 }
@@ -17,3 +19,4 @@ fn main:
     print(f"{m.doubled()}")
     m.add(-2)
     print(f"{m.doubled()}")
+    print(f"{m.tripled()}")
