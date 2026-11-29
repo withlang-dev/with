@@ -1,0 +1,17 @@
+//! expect-error: view `keep` may originate from `b`, which no longer lives here (§21.1 Rule 6)
+//! expect-check-fail-not: no IndexPlace impl
+
+// #604: a `[]mut` view rebound to a slice of an inner-scope array, then
+// written through after that scope ends. The one defect is the origin's
+// death; "type does not support index assignment (no IndexPlace impl)" was
+// printed first, for a type that supports it.
+
+fn main:
+    var a = [1, 2, 3]
+    var keep: []mut i32 = a[0..1]
+    let more = true
+    if more:
+        var b = [7, 8, 9]
+        keep = b[..]
+    keep[0] = 5
+    print("done")
