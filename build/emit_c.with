@@ -4,6 +4,7 @@ use std.build
 use std.process
 use std.sysinfo
 use build.compiler
+use build.budget
 fn emit_c_owned_text(s: &str): s ++ ""
 
 type EmitCParam {
@@ -477,10 +478,13 @@ fn emitc_run_capture_env(ctx: &ActionCtx, label: &str, argv: List[str], timeout_
         env = env.set(emit_c_owned_text(extra_key), emit_c_owned_text(extra_val))
     // In the root: the link records (out/lib/llvm_link.rsp) name the SDK
     // relative to it (#2016), and the C driver resolves them from here.
+    let started = budget_start()
     let result = ctx.process_runner().run_capture_cwd_with_env(argv, emitc_abs(root, stdout_rel), emitc_abs(root, stderr_rel), timeout_ms, root, env)
     if result.rc == 0:
         let _remove_stdout = fs.remove_file(stdout_rel)
         let _remove_stderr = fs.remove_file(stderr_rel)
+        let over = budget_problem(label, started, timeout_ms as i64)
+        if over.len() > 0: return emitc_fail(ctx, over)
         return 0
     if result.stderr.len() > 0:
         ctx.diagnostics().error(result.stderr.clone())

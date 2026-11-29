@@ -11,6 +11,7 @@ use build.compiler
 use build.clang_resource
 use build.retention
 use build.release_uat
+use build.budget
 use build.package
 use build.sdk
 use build.source_fetch
@@ -1110,7 +1111,7 @@ fn gate_fixed_targets() -> List[str]:
     // Built by push: the pinned seed evaluating build.with cannot take .len() of a
     // collection literal (the #1122 class).
     var fixed: List[str] = List.new()
-    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check freeze-door-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
+    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check freeze-door-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
     fixed
 
 fn gate_times_ledger_path() -> str: "out/.build-state/battery-times.tsv"
@@ -2242,6 +2243,13 @@ fn uat_tests_run(ctx: &ActionCtx, root: &str, compiler: &str, out_dir: &str, nam
 
 // `with uat` over uat/*.uat with the release compiler: the scenarios'
 // report is out/battery-uat/uat.stdout (`uat: <scenario> FAIL` lines).
+// Measured 2026-11-29 on the release host (14 cores), every package built
+// from source for a new compiler: 2005 s. Three times that for a runner.
+const BATTERY_UAT_LIMIT_MS: i32 = 7200000
+// The same scenarios on a release asset; the nightly's four-core runners
+// run this one.
+const RELEASE_UAT_LIMIT_MS: i32 = 7200000
+
 fn run_battery_uat_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()
     if inputs.len() == 0:
@@ -2267,8 +2275,11 @@ fn run_battery_uat_action(ctx: ActionCtx) -> i32:
     // fetches live. WITH_GET_REPLAY_REFRESH=1 records again.
     var envs = process_env().set("WITH_UAT_WITH", compiler)
     if env("WITH_GET_REPLAY").len() == 0: envs = envs.set("WITH_GET_REPLAY", comp_home_dir_env() ++ "/.local/with-get-replay")
-    let result = ctx.process_runner().run_capture_with_env(argv, stdout_path, stderr_path, 5400000, envs)
+    let started = budget_start()
+    let result = ctx.process_runner().run_capture_with_env(argv, stdout_path, stderr_path, BATTERY_UAT_LIMIT_MS, envs)
     print(result.stdout)
+    let over = if result.rc == 0: budget_problem("battery-uat", started, BATTERY_UAT_LIMIT_MS as i64) else: ""
+    if over.len() > 0: ctx.diagnostics().error(over)
     if result.rc != 0:
         ctx.diagnostics().error(f"battery-uat: `with uat` exited {result.rc}; report " ++ stdout_path ++ "\n" ++ result.stderr)
     0
@@ -2331,7 +2342,7 @@ fn run_release_uat_action(ctx: ActionCtx) -> i32:
     var envs = process_env()
     envs = envs.set("WITH_UAT_WITH", compiler.clone())
     envs = envs.set("PWD", root.clone())
-    let result = ctx.process_runner().run_capture_cwd_with_env(args, build_project_abs(root, report_rel), build_project_abs(root, build_project_join(out_dir, "report.stderr")), 3300000, root.clone(), envs)
+    let result = ctx.process_runner().run_capture_cwd_with_env(args, build_project_abs(root, report_rel), build_project_abs(root, build_project_join(out_dir, "report.stderr")), RELEASE_UAT_LIMIT_MS, root.clone(), envs)
     let report = fs.read_text(report_rel)
     print(report)
     var failed = 0
@@ -4653,7 +4664,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     battery_uat = battery_uat.write_scope("out/battery-uat")
     // Every package scenario builds its library from source for each new
     // compiler (D212): OpenSSL alone is twelve minutes until #3692.
-    battery_uat = battery_uat.timeout(5400000)
+    battery_uat = battery_uat.timeout(BATTERY_UAT_LIMIT_MS + 300000)
     out = out.add_target(battery_uat)
 
     var uat_tests = test_lane(.Action, "uat-tests", "").output("out/uat-tests")
@@ -5279,7 +5290,7 @@ pub fn build(ctx: BuildCtx) -> Build:
         release_uat = release_uat.input(uat_opengl)
     release_uat = release_uat.write_scope("out/release-uat").write_scope("out/uat")
     release_uat = release_uat.allow_network()
-    release_uat = release_uat.timeout(3600000)
+    release_uat = release_uat.timeout(RELEASE_UAT_LIMIT_MS + 300000)
     release_uat = release_uat.dep("require-last-green")
     // D131: a release runs the seed-cut tier the battery no longer does.
     release_uat = release_uat.dep("release-checks")
@@ -5428,6 +5439,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     out = out.add_target(corpora_drift_group(ctx))
     out = out.add_target(corpora_integrity_group())
     out = out.add_target(corpora_promote_guard_target())
+    out = out.add_target(budget_check_target())
 
     var prune = target_new(.Action, "prune", "").output("out/.build-state/prune.always")
     prune.action = run_prune_action
