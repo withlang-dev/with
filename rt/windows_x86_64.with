@@ -1984,7 +1984,11 @@ fn win_spawn_argv(args: &str, stdout_path: &str, stderr_path: &str, stdin_path: 
 pub fn rt_compat_setenv_str(name: &str, value: &str) -> i32:
     win_setenv(name, value)
 
-pub fn rt_compat_install_interrupt_handlers() {}
+pub fn rt_compat_install_interrupt_handlers():
+    // Initialize Winsock 2.2 once at process startup so C networking libraries
+    // (libevent, libcurl, libssh2) can open sockets before any std.net call
+    // without forcing user code to call WSAStartup via unsafe (#3115).
+    let _wsa = rt_net_wsa_ensure()
 
 pub fn rt_compat_raise_stack_limit() {}
 
