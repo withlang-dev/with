@@ -1,0 +1,21 @@
+//! expect-stdout: 8 136 1
+
+// #3134 (D109, §9.1c): `offsetof[T](field)` in a global's initializer is a
+// number of the target's layout, so a table computed from offsets is
+// initialized data. BearSSL's handshake bytecode holds
+// `(offsetof(ctx, f) >> 7) | 0x80` bytes; the fold stopped at `offsetof` and
+// a bundle object, which runs no initializer, refused every reader of the
+// table.
+
+type Ctx { tag: u32, cpu: u64, action: i32 }
+
+let OFFSET_OF_CPU: usize = offsetof[Ctx](cpu)
+
+let TABLE: [u8; 3] = [
+    (((((offsetof[Ctx](cpu) as usize) as u32) >> (7 as u32)) & (127 as u32)) | (128 as u32)) as u8,
+    (((offsetof[Ctx](cpu) as usize) as u32) | (128 as u32)) as u8,
+    (offsetof[Ctx](action) as usize) as u8,
+]
+
+fn main:
+    print(f"{OFFSET_OF_CPU} {TABLE[1]} {(TABLE[0] == 128u8 and TABLE[2] == 16u8) as i32}")

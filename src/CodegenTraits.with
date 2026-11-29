@@ -1189,6 +1189,7 @@ impl Codegen:
         with_str_clone_ref(self.source_file)
 
     mut fn sync_decl_context(decl_index: i32):
+        self.current_decl_index = decl_index
         self.current_decl_source_file = self.decl_source_path(decl_index)
         // Frozen name resolution (resolve_type_expr_frozen and friends) judges
         // module visibility from sema.current_module_path. Point it at the
@@ -1972,6 +1973,7 @@ impl Codegen:
                     return 0
                 if self.pool.kind(target) == NodeKind.NK_IDENT:
                     let target_sym = self.pool.get_data0(target)
+                    self.ensure_module_constant_generated(target_sym)
                     let gv = self.module_constants.get(target_sym)
                     if gv.is_some():
                         return self.coerce_const_value_to_type(gv.unwrap() as i64, ptr_ty)
@@ -1984,6 +1986,7 @@ impl Codegen:
                         return 0
                     if base != 0 and self.pool.kind(base) == NodeKind.NK_IDENT:
                         let base_sym = self.pool.get_data0(base)
+                        self.ensure_module_constant_generated(base_sym)
                         // D119: `&raw const table[0]` of a List laid out as
                         // static data is its elements, never its header.
                         let elems = self.module_list_elems.get(base_sym)
@@ -2168,6 +2171,14 @@ impl Codegen:
             return const_int_fail()
         // sizeof[T]() / alignof[T]() as module-level constants
         if kind == NodeKind.NK_CALL:
+            // D109: `offsetof[T](field)` is a number of this target's layout,
+            // as in a body (gen_offsetof): Sema named the type and the field.
+            // A table of bytes computed from offsets (BearSSL's T0 bytecode,
+            // `(offsetof(ctx, f) >> 7) | 0x80`) is initialized data.
+            let offset_field = self.sema.offsetof_field_indices.get(node) ?? -1
+            let offset_owner = self.sema.offsetof_owner_types.get(node) ?? 0
+            if offset_field >= 0 and offset_owner > 0:
+                return const_int_ok(self.sema.type_layout_struct_field_offset_frozen(offset_owner, offset_field))
             let callee = self.pool.get_data0(node)
             let callee_kind = self.pool.kind(callee)
             if callee_kind == NodeKind.NK_TYPE_GENERIC or callee_kind == NodeKind.NK_INDEX:
@@ -2351,7 +2362,28 @@ impl Codegen:
         self.record_module_binding_global(name_sym, global_ty, init, is_mut)
         true
 
+    // A global whose address a constant initializer takes before the
+    // global's own turn in declaration order (a table of `&vtable` entries in
+    // one module, the vtable in a later one): generated now, in its own
+    // declaration's context, so its address is a constant here. Two globals
+    // that hold each other's address find the first still in progress and
+    // do not fold.
+    mut fn ensure_module_constant_generated(sym: i32):
+        if self.module_constants.contains(sym): return
+        for di in 0..self.pool.decl_count():
+            let decl = self.pool.get_decl(di)
+            if self.pool.kind(decl) != NodeKind.NK_LET_DECL or self.pool.get_data0(decl) != sym or self.module_consts_generated.contains(decl) or self.sema.decl_is_lazy_skipped(di): continue
+            let outer_decl = self.current_decl_index
+            let outer_unfolded = self.const_fold_unfolded_node
+            self.sync_decl_context(di)
+            self.gen_module_constant(decl)
+            if outer_decl >= 0: self.sync_decl_context(outer_decl)
+            self.const_fold_unfolded_node = outer_unfolded
+            return
+
     mut fn gen_module_constant(let_node: i32):
+        if self.module_consts_generated.contains(let_node): return
+        self.module_consts_generated.insert(let_node, 1)
         let name_sym = self.pool.get_data0(let_node)
         var value_node = self.pool.get_data1(let_node)
         let flags = self.pool.get_data2(let_node)
