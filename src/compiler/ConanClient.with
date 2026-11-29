@@ -2907,7 +2907,27 @@ fn conan_remove_build_tree(work: &str):
         return
     let _gone = runtime_remove_tree(work)
 
+// A source build is compiled and linked with this toolchain and the
+// package's requirements, and with nothing the shell happened to export:
+// `LDFLAGS=-L/opt/llvm/lib` put another LLVM's libc++ ahead of the SDK's
+// and protobuf's protoc did not link ("undefined symbol: __cxa_guard_acquire").
+// CMake reads the flag variables at configure and clang reads the path
+// variables at every compile, so they are cleared for the rest of this
+// `with get`, once, and each one that was set is said.
+var g_conan_host_flags_cleared: bool = false
+
+fn conan_clear_host_build_flags():
+    if g_conan_host_flags_cleared: return
+    g_conan_host_flags_cleared = true
+    var ignored = ""
+    for variable in ["CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"]:
+        if runtime_getenv(variable).len() == 0: continue
+        ignored = ignored ++ (if ignored.len() > 0: ", " else: "") ++ variable
+        let _cleared = runtime_setenv(variable, "")
+    if ignored.len() > 0: runtime_eprint("  note: " ++ ignored ++ " from the environment " ++ (if ignored.contains(","): "are" else: "is") ++ " not used: a package is built with this toolchain and its requirements only")
+
 fn conan_install_from_source(name: &str, version: &str, project_root: &str, depth: i32) -> str:
+    conan_clear_host_build_flags()
     let platform = conan_detect_os() ++ "/" ++ conan_detect_arch()
     let cmake_env_name = conan_package_cmake_env_name(name)
     let cmake_env = conan_package_cmake_env(name)
@@ -2979,7 +2999,11 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
             // The package's directory in a fresh project does not exist yet.
             if runtime_mkdir_p(conan_absolute(project_root ++ "/.with/deps/c/" ++ name)) == 0 and with_fs_copy_tree(cached, dep_dir) == 0:
                 let _mark = runtime_remove_file(dep_dir ++ "/.complete")
-                let summary = runtime_read_file(dep_dir ++ "/contract-report.txt").split("\n")[0]
+                // A cached requirement that drew no contract (no header of
+                // its own to import) has no report: its first line is "".
+                let report = runtime_read_file(dep_dir ++ "/contract-report.txt")
+                let line_end = report.find("\n")
+                let summary = if line_end >= 0: report.slice(0, line_end) else: report
                 if summary.starts_with("facade "):
                     let explain = if summary.contains(", 0 raw"): "" else: "; `with contract report c." ++ name ++ "` says why each raw one is raw"
                     runtime_eprint("  " ++ summary ++ explain ++ " (.with/deps/c/" ++ name ++ "/" ++ version ++ "/contract-report.txt)")

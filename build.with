@@ -4651,7 +4651,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     battery_uat = battery_uat.input("uat")
     battery_uat = battery_uat.dep("build")
     battery_uat = battery_uat.write_scope("out/battery-uat")
-    battery_uat = battery_uat.timeout(1800000)
+    // Every package scenario builds its library from source for each new
+    // compiler (D212): OpenSSL alone is twelve minutes until #3692.
+    battery_uat = battery_uat.timeout(5400000)
     out = out.add_target(battery_uat)
 
     var uat_tests = test_lane(.Action, "uat-tests", "").output("out/uat-tests")
