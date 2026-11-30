@@ -1,0 +1,64 @@
+//! expect-stdout: ok
+
+// #3700 (class 14): `with uat --record-platform-passes` records a D49 input
+// digest in `uat/platform-passes.tsv`, and `--check-platform-passes` refuses
+// unverified platforms or modified scenario inputs.
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    for name in ["TMPDIR", "TEMP", "TMP"]:
+        var v = env(name)
+        while v.len() > 1 and (v[v.len() - 1] == '/' or v[v.len() - 1] == '\\'):
+            v = v.slice(0, v.len() - 1)
+        if v.len() > 0: return v
+    if os() == "Windows": "." else: "/tmp"
+
+fn host_plat() -> str:
+    let o = os()
+    let a = arch()
+    let os_s = if o == "Macos": "darwin" else if o == "Linux": "linux" else if o == "Windows": "windows" else: o
+    let arch_s = if a == "arm64" or a == "aarch64": "aarch64" else if a == "amd64" or a == "x64" or a == "x86_64": "x86_64" else: a
+    os_s ++ "-" ++ arch_s
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let work = f"{temp_root()}/with_3700_uat_passes_{pid()}"
+    let _ = remove_tree(work)
+    assert(mkdir_p(f"{work}/uat") == 0)
+    let plat = host_plat()
+    let uat_v1 = f"scenario: smoke\nplatforms: {plat}\nrun: with version\nexpect exit: 0\n"
+    assert(write_file(f"{work}/uat/smoke.uat", uat_v1) == 0)
+
+    // 1. Without a ledger, --check-platform-passes must fail.
+    let c1 = run_to_files_in(work, &[compiler, "uat", "--check-platform-passes"], f"{work}/c1.out", f"{work}/c1.err")
+    assert(c1.code != 0)
+
+    // 2. Running with --record-platform-passes writes the ledger, then check passes.
+    let r1 = run_to_files_in(work, &[compiler, "uat", "smoke", "--record-platform-passes"], f"{work}/r1.out", f"{work}/r1.err")
+    if r1.code != 0:
+        eprint(read_file(f"{work}/r1.err") ?? "")
+    assert(r1.code == 0)
+    let c2 = run_to_files_in(work, &[compiler, "uat", "--check-platform-passes"], f"{work}/c2.out", f"{work}/c2.err")
+    if c2.code != 0:
+        eprint(read_file(f"{work}/c2.err") ?? "")
+    assert(c2.code == 0)
+
+    // 3. Adding another platform without a recorded pass must fail.
+    let other = if plat == "windows-x86_64": "darwin-aarch64" else: "windows-x86_64"
+    let uat_v2 = f"scenario: smoke\nplatforms: {plat}, {other}\nrun: with version\nexpect exit: 0\n"
+    assert(write_file(f"{work}/uat/smoke.uat", uat_v2) == 0)
+    let c3 = run_to_files_in(work, &[compiler, "uat", "--check-platform-passes"], f"{work}/c3.out", f"{work}/c3.err")
+    assert(c3.code != 0)
+
+    // 4. Changing scenario content without re-recording must also fail.
+    let uat_v3 = f"scenario: smoke updated\nplatforms: {plat}\nrun: with version\nexpect exit: 0\n"
+    assert(write_file(f"{work}/uat/smoke.uat", uat_v3) == 0)
+    let c4 = run_to_files_in(work, &[compiler, "uat", "--check-platform-passes"], f"{work}/c4.out", f"{work}/c4.err")
+    assert(c4.code != 0)
+
+    let _ = remove_tree(work)
+    print("ok")
