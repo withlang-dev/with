@@ -38,14 +38,26 @@ fn capture_stem(repro: &str) -> str:
         if repro[i] == '/' or repro[i] == '\\': start = i + 1
     repro.slice(start, repro.len())
 
+fn temp_dir() -> str:
+    for name in ["TMPDIR", "TEMP", "TMP"]:
+        var v = env(name)
+        while v.len() > 1 and (v[v.len() - 1] == '/' or v[v.len() - 1] == '\\'):
+            v = v.slice(0, v.len() - 1)
+        if v.len() > 0: return v
+    if os() == "Windows": "." else: "/tmp"
+
+fn strip_cr(s: &str) -> str:
+    if s.len() > 0 and s[s.len() - 1] == '\r': s.slice(0, s.len() - 1) else: s.clone()
+
 fn run_under_debug_alloc(with_bin: &str, repro: &str, filter: &str) -> DebugAllocRun:
     // Per process and per test: concurrent lanes (two batteries, an agent's
     // run) shared one capture file and read each other's half-written report
     // (#2004); one path for every test of a lane let a program a timed-out
     // test left running write its report line into the next test's capture
     // through the handle it inherited (#2902, windows-aarch64).
-    let outp = f"/tmp/debug_drop_{pid()}_{capture_stem(repro)}_out.txt"
-    let errp = f"/tmp/debug_drop_{pid()}_{capture_stem(repro)}_err.txt"
+    let tmp = temp_dir()
+    let outp = f"{tmp}/debug_drop_{pid()}_{capture_stem(repro)}_out.txt"
+    let errp = f"{tmp}/debug_drop_{pid()}_{capture_stem(repro)}_err.txt"
     var argv: List[str] = List.new()
     argv.push(with_bin.clone())
     argv.push("run")
@@ -66,13 +78,14 @@ fn line_after_prefix(src: &str, prefix: &str) -> str:
     var start = idx + prefix.len()
     while start < src.len() and src[start] == ' ': start = start + 1
     var end = start
-    while end < src.len() and src[end] != '\n': end = end + 1
+    while end < src.len() and src[end] != '\n' and src[end] != '\r': end = end + 1
     src.slice(start, end)
 
 // Every `//! expect-stdout:` value, in order.
 fn expected_stdout_lines(source: &str) -> List[str]:
     var lines: List[str] = List.new()
-    for line in source.split("\n"):
+    for raw_line in source.split("\n"):
+        let line = strip_cr(raw_line)
         if line.starts_with("//! expect-stdout:"):
             var value = line.slice("//! expect-stdout:".len(), line.len())
             if value.starts_with(" "): value = value.slice(1, value.len())
@@ -82,7 +95,7 @@ fn expected_stdout_lines(source: &str) -> List[str]:
 // "" when stdout is exactly the expected lines; otherwise what differs first.
 fn stdout_mismatch(expected: &List[str], stdout: &str) -> str:
     var actual: List[str] = List.new()
-    for line in stdout.split("\n"): actual.push(line.clone())
+    for line in stdout.split("\n"): actual.push(strip_cr(line))
     // print ends every line: the text after the last newline is empty.
     if actual.len() > 0 and actual[actual.len() - 1].len() == 0: actual.pop()
     let n = if expected.len() < actual.len(): expected.len() else: actual.len()

@@ -370,6 +370,14 @@ fn classify(with_bin: &str, dir: &str, idx: i32, source: &str) -> str:
         return "MOVE-ERR"
     "OTHER-ERR"
 
+fn temp_dir() -> str:
+    for name in ["TMPDIR", "TEMP", "TMP"]:
+        var v = env(name)
+        while v.len() > 1 and (v[v.len() - 1] == '/' or v[v.len() - 1] == '\\'):
+            v = v.slice(0, v.len() - 1)
+        if v.len() > 0: return v
+    "/tmp"
+
 fn main:
     let argv = args()
     if argv.len() < 2:
@@ -379,7 +387,7 @@ fn main:
     // BOOTSTRAP INTERIM: materialize the argv view out of the ""-join (#762).
     let baseline = if argv.len() >= 3: argv[2] ++ "" else: ""
     // Per process: two batteries at once shared one cell directory (#2004).
-    let dir = f"/tmp/move-audit-cells-{pid()}"
+    let dir = f"{temp_dir()}/move-audit-cells-{pid()}"
     mkdirs(dir)
     let cells = build_cells()
     var failures = 0
