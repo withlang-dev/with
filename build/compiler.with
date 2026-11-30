@@ -3184,8 +3184,13 @@ pub fn run_generate_llvm_link_metadata_action(ctx: ActionCtx) -> i32:
         let libcxx = llvm_lib_dir ++ "/" ++ triple ++ "/libc++.a"
         if not fs.host_exists(libcxx):
             return comp_fail(ctx, "the LLVM SDK at " ++ llvm_prefix ++ " has no " ++ libcxx ++ ": a linux-x86_64 SDK carries its own libc++ (build/sdk.with sdk_linux_runtimes)")
-        let sysroot = comp_rsp_path(root ++ (if arch() == "x86_64": "/out/gen/linux-sysroot" else: "/out/gen/linux-sysroot-" ++ arch()))
-        rsp = rsp ++ "--sysroot=" ++ sysroot ++ "\n"
+        let sysroot_dir = root ++ (if arch() == "x86_64": "/out/gen/linux-sysroot" else: "/out/gen/linux-sysroot-" ++ arch())
+        rsp = rsp ++ "--sysroot=" ++ comp_rsp_path(sysroot_dir) ++ "\n"
+        // #3603: `with cc` searches usr/lib/floor first so C build probes stay
+        // at the glibc floor. Linking the compiler against the prebuilt LLVM
+        // archives (e.g. libLLVMSupport.a -> mallinfo2) needs the full stubs
+        // under usr/lib ahead of usr/lib/floor.
+        rsp = rsp ++ "-L" ++ comp_rsp_path(sysroot_dir ++ "/usr/lib") ++ "\n"
         rsp = rsp ++ "-fuse-ld=lld\n--rtlib=compiler-rt\n--unwindlib=none\n-stdlib=libc++\n-static-libstdc++\n"
         rsp = rsp ++ "-L" ++ comp_rsp_path(llvm_lib_dir ++ "/" ++ triple) ++ "\n"
         // The archive by name, as the direct link's record has it below:
