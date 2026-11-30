@@ -21051,6 +21051,7 @@ impl Sema:
         self.note_predicate_result(value)
         if value != 0:
             let val_type = if self.current_return_type != 0: self.check_expr_with_owned_demand(value, self.current_return_type) else: self.check_expr(value)
+            self.reject_opaque_value_type(val_type as i32, value, "copy")
             // #1827 (§2.4): the return drops every binding of the body, and
             // the returned value outlives them.
             if self.expr_views_global(value):
@@ -21304,6 +21305,8 @@ impl Sema:
             return 0
         let target_type = self.assignment_target_value_type(target, target_exact_type as i32)
         let value_type = if target_type != 0: self.check_expr_with_owned_demand(value, target_type) else: self.check_expr(value)
+        self.reject_opaque_value_type(target_type as i32, target, "copy")
+        self.reject_opaque_value_type(value_type as i32, value, "copy")
         self.reject_owned_demand_from_view_projection(value, target_type as i32, "assignment")
         // A pending generic binding is settled by what is assigned to it.
         if value_type != 0 and self.ast.kind(target) == NodeKind.NK_IDENT and self.pending_generic_binding_base.contains(self.ast.get_data0(target)):

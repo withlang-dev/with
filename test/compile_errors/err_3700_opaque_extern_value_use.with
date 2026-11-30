@@ -1,0 +1,10 @@
+//! expect-check-fail: cannot create value of opaque type
+
+// #3700: an extern global of an opaque type is address-only; reading it by
+// value into a local is still refused.
+
+type OpaqueTag = opaque
+extern var ext_opaque: OpaqueTag
+
+fn main:
+    let _copy = ext_opaque

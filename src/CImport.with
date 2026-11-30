@@ -970,6 +970,28 @@ fn process_c_import(header_spec: &str):
     let defines: List[str] = []
     process_c_import_with_defines(header_spec, defines)
 
+fn ci_resolve_cross_target_sysroot() -> str:
+    let tos = target_spec_os()
+    if tos == "Windows":
+        let env_dir = with_getenv_str("WITH_WINDOWS_LIBC_DIR")
+        if env_dir.len() > 0 and with_fs_is_dir(env_dir) != 0: return env_dir
+        if target_spec_arch() == "x86_64":
+            let embedded = embedded_windows_sysroot_dir()
+            if embedded.len() > 0 and with_fs_is_dir(embedded) != 0: return embedded
+        return ""
+    if tos == "Linux":
+        let env_dir = with_getenv_str("WITH_LINUX_SYSROOT")
+        if env_dir.len() > 0 and with_fs_is_dir(env_dir) != 0: return env_dir
+        return ""
+    if tos == "Macos":
+        for name in ["WITH_SDKROOT", "SDKROOT"]:
+            let env_dir = with_getenv_str(name)
+            if env_dir.len() > 0 and with_fs_is_dir(env_dir) != 0: return env_dir
+        let embedded = embedded_darwin_sysroot_dir()
+        if embedded.len() > 0 and with_fs_is_dir(embedded) != 0: return embedded
+        return ""
+    ""
+
 fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bool = false) -> str:
     c_import_last_error_clear()
     g_cimport_warnings = ""
@@ -978,12 +1000,17 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
     c_import_untranslated_macros_clear()
     c_import_omitted_symbols_clear()
     c_import_included_files_clear()
-    // Cross builds would parse HOST headers and bake host C ABI facts
-    // into target code — silently wrong output. Fail loudly until
-    // c_import can parse against a target sysroot (§18.5).
+    // Cross-target c_import (#3700, §18.5): parse strictly against a target
+    // sysroot (never host headers). Accept an explicit --c-sysroot or a
+    // configured/embedded sysroot for the target; fail loudly when none exists.
     if not target_spec_is_native():
-        g_cimport_last_error = "c_import is not supported with --target " ++ target_spec_name() ++ " yet: header parsing would use host headers, not the target's"
-        return ""
+        if not cimport_has_c_model():
+            let sysroot = ci_resolve_cross_target_sysroot()
+            if sysroot.len() > 0:
+                ci_set_c_model(target_spec_llvm_triple(), sysroot)
+        if not cimport_has_c_model():
+            g_cimport_last_error = "c_import with --target " ++ target_spec_name() ++ " needs a target sysroot (pass --c-sysroot <dir> or set WITH_WINDOWS_LIBC_DIR / WITH_LINUX_SYSROOT / WITH_SDKROOT)"
+            return ""
     g_cimport_unprototyped_names = ""
     g_ci_overflow_helpers_needed = []
     g_ci_libc_allocator_needed = ""
@@ -3586,6 +3613,7 @@ fn ci_translate_enum(session: i64, idx: i32) -> str:
         // Mangle colliding enum constant names instead of skipping
         let unique_cname = ci_unique_name(cname)
         with_cimport_mark_name_emitted(unique_cname)
+        ci_record_int_const_type(unique_cname, const_type)
         let safe_cname = ci_escape_reserved(unique_cname)
         let let_line = f"let {safe_cname}: {const_type} = {cvalue}"
         if not ci_migrate_shared_decl_add("let", safe_cname, let_line):
@@ -17681,8 +17709,14 @@ fn ci_text_before_top_comma(s: &str) -> str:
     with_str_clone_ref(s)
 
 fn ci_concat_strings(s: &str):
-    // Concatenate adjacent string literals "foo" "bar" -> "foobar"
-    var result = "\""
+    // Concatenate adjacent string literals "foo" "bar" -> "foobar".
+    // Also normalizes C escape sequences With does not accept verbatim
+    // (octal, \a, \b, \f, \v, \?, \e, multi-digit \x, and Apple's -fpascal-strings
+    // leading \p prefix replaced by the 1-byte decoded length).
+    var body = ""
+    var is_pascal = false
+    var first_seg = true
+    var decoded_bytes: i32 = 0
     var i = 0
     let slen = s.len()
     while i < slen:
@@ -17690,11 +17724,16 @@ fn ci_concat_strings(s: &str):
         if c == 34:
             // Start of a string literal — copy contents
             i = i + 1
+            if first_seg and i + 1 < slen and s[i] == 92 and s[(i + 1)] == 112:
+                is_pascal = true
+                i = i + 2
+            first_seg = false
             while i < slen:
                 let cc = s[i]
                 if cc == 92:
                     if i + 1 >= slen:
-                        result = result ++ "\\"
+                        body = body ++ "\\"
+                        decoded_bytes = decoded_bytes + 1
                         i = i + 1
                         continue
                     let next = s[(i + 1)]
@@ -17710,9 +17749,10 @@ fn ci_concat_strings(s: &str):
                             digits = digits + 1
                             j = j + 1
                         if value == 0 and digits == 1:
-                            result = result ++ "\\0"
+                            body = body ++ "\\0"
                         else:
-                            result = result ++ ci_byte_to_hex_escape(value & 255)
+                            body = body ++ ci_byte_to_hex_escape(value & 255)
+                        decoded_bytes = decoded_bytes + 1
                         i = j
                         continue
                     if next == 120 or next == 88:
@@ -17729,47 +17769,63 @@ fn ci_concat_strings(s: &str):
                             else:
                                 break
                             j = j + 1
-                        result = result ++ ci_byte_to_hex_escape(value & 255)
+                        body = body ++ ci_byte_to_hex_escape(value & 255)
+                        decoded_bytes = decoded_bytes + 1
                         i = j
                         continue
                     if next == 97:
-                        result = result ++ "\\x07"
+                        body = body ++ "\\x07"
+                        decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 98:
-                        result = result ++ "\\x08"
+                        body = body ++ "\\x08"
+                        decoded_bytes = decoded_bytes + 1
+                        i = i + 2
+                        continue
+                    if next == 101:
+                        body = body ++ "\\x1b"
+                        decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 102:
-                        result = result ++ "\\x0c"
+                        body = body ++ "\\x0c"
+                        decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 118:
-                        result = result ++ "\\x0b"
+                        body = body ++ "\\x0b"
+                        decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 63:
-                        result = result ++ "?"
+                        body = body ++ "?"
+                        decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
-                    result = result ++ s.slice(i, (i + 2))
+                    body = body ++ s.slice(i, (i + 2))
+                    decoded_bytes = decoded_bytes + 1
                     i = i + 2
                     continue
                 if cc == 34:
                     // End of this string segment
                     i = i + 1
                     break
-                result = result ++ s.slice(i, (i + 1))
+                body = body ++ s.slice(i, (i + 1))
+                decoded_bytes = decoded_bytes + 1
                 i = i + 1
         else:
             // Whitespace between string segments
             i = i + 1
-    result ++ "\""
+    if is_pascal:
+        "\"" ++ ci_byte_to_hex_escape(decoded_bytes & 255) ++ body ++ "\""
+    else:
+        "\"" ++ body ++ "\""
 
 // Whether a C string literal contains an escape sequence With does not accept
-// verbatim (octal `\1`..`\7` or multi-digit `\00`, `\a`, `\b`, `\f`, `\v`, `\?`,
-// or `\x` with other than 2 hex digits). Fast path returns false so already-valid
-// With string literals keep their exact spelling.
+// verbatim (octal `\1`..`\7` or multi-digit `\00`, `\a`, `\b`, `\e`, `\f`, `\p`,
+// `\v`, `\?`, or `\x` with other than 2 hex digits). Fast path returns false so
+// already-valid With string literals keep their exact spelling.
 fn ci_string_needs_escape_normalization(s: &str) -> bool:
     var i: isize = 0
     let slen = s.len()
@@ -17780,7 +17836,7 @@ fn ci_string_needs_escape_normalization(s: &str) -> bool:
                 return true
             if next == 48 and i + 2 < slen and s[i + 2] >= 48 and s[i + 2] <= 55:
                 return true
-            if next == 97 or next == 98 or next == 102 or next == 118 or next == 63:
+            if next == 97 or next == 98 or next == 101 or next == 102 or next == 112 or next == 118 or next == 63:
                 return true
             if next == 120 or next == 88:
                 var j = i + 2

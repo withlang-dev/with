@@ -152,10 +152,7 @@ fn target_spec_arch() -> str:
         return "wasm64"
     with_sysinfo_arch()
 
-// LLVM triple for the active target; "" means "use the host default"
-// (llvm_object_triple keeps its historical host behavior for that).
-fn target_spec_llvm_triple() -> str:
-    let kind = target_spec_active
+fn target_spec_kind_llvm_triple(kind: i32) -> str:
     if kind == 1:
         return "x86_64-unknown-linux-gnu"
     if kind == 2:
@@ -173,6 +170,11 @@ fn target_spec_llvm_triple() -> str:
     if kind == 8:
         return "wasm64-unknown-unknown"
     ""
+
+// LLVM triple for the active target; "" means "use the host default"
+// (llvm_object_triple keeps its historical host behavior for that).
+fn target_spec_llvm_triple() -> str:
+    target_spec_kind_llvm_triple(target_spec_active)
 
 // Display name in the build_graph_target_name spelling.
 // The active target's name; "native" for kind 0 (a native build names no

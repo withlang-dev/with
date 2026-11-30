@@ -1,0 +1,18 @@
+//! expect-stdout: ok
+
+// #3700: C headers (e.g. macOS CoreFoundation/Security/IOKit's
+// `extern struct dispatch_queue_s _dispatch_main_q;`) declare extern globals
+// of incomplete (opaque) types so callers can take their address.
+
+use c_import("struct opaque_tag;\nextern struct opaque_tag ext_opaque_sym;\n")
+
+@[c_export("behav_3700_opaque_target")]
+fn behav_3700_opaque_target_def(): {}
+
+@[link_name("behav_3700_opaque_target")]
+extern let opaque_target: opaque_tag
+
+fn main:
+    let p: *const opaque_tag = &raw const opaque_target
+    assert(p != null)
+    print("ok")
