@@ -16,8 +16,15 @@ fn ex_join(left: &str, right: &str) -> str:
     if left.ends_with("/"): left ++ right else: left ++ "/" ++ right
 
 fn ex_abs(root: &str, path: &str) -> str:
-    if path.len() > 0 and path[0] == '/': return path.clone()
+    if (path.len() > 0 and (path[0] == '/' or path[0] == '\\')) or (path.len() >= 3 and path[1] == ':' and (path[2] == '/' or path[2] == '\\')):
+        return path
     ex_join(root, path)
+
+fn ex_dep_ready(fs: &ToolFs, dep_dir: &str) -> bool:
+    if not fs.exists(dep_dir): return false
+    for file in fs.list_files(dep_dir):
+        if file.ends_with("/metadata.json") or file.ends_with("\\metadata.json"): return true
+    false
 
 /// The diagnostic lines of a compiler's stderr, without the warning flood.
 fn ex_error_lines(text: &str) -> str:
@@ -95,7 +102,8 @@ fn ex_checked() -> List[str]:
 fn ex_dirname(path: &str) -> str:
     var last_slash: i64 = -1
     for i in 0..path.len():
-        if path[i] == '/': last_slash = i
+        if path[i] == '/' or path[i] == '\\': last_slash = i
+    if last_slash < 0: return "."
     path.slice(0, last_slash)
 
 /// Runs one lane step; a failure is printed (with the compiler's
@@ -175,7 +183,7 @@ pub fn run_examples_tests_action(ctx: ActionCtx) -> i32:
     var skipped = 0
     for (project, dep_dir, covered_by) in ex_projects():
         let slug = ex_slug(project)
-        if not fs.exists(ex_join(ex_abs(root, project), dep_dir)):
+        if not ex_dep_ready(fs, ex_join(project, dep_dir)):
             if ex_run(ctx, [compiler, "get"], slug ++ ".get", ex_abs(root, project), 600000) != 0:
                 skipped += 1
                 print(f"examples-tests: {project} skipped: `with get` could not restore its package (network); {covered_by} covers the package")
@@ -193,7 +201,7 @@ pub fn run_examples_tests_action(ctx: ActionCtx) -> i32:
     for (project, dep_dir, get) in ex_fetched_projects():
         let slug = ex_slug(project)
         let cwd = ex_abs(root, project)
-        if not fs.exists(ex_join(cwd, dep_dir)):
+        if not ex_dep_ready(fs, ex_join(project, dep_dir)):
             skipped += 1
             print(f"examples-tests: {project} skipped: `{get}` has not run in it (network); uat/raylib_spiral.uat covers the package")
             continue
