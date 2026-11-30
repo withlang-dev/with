@@ -338,7 +338,7 @@ fn cli_apply_c_sysroot(argc: i32) -> bool:
         return false
     var triple = driver_first_flag_value(argc, "--c-target")
     if triple.len() == 0: triple = target_spec_llvm_triple()
-    if triple.len() == 0: triple = llvm_host_triple()
+    if triple.len() == 0: triple = target_spec_kind_llvm_triple(target_spec_host_kind())
     ci_set_c_model(triple, c_sysroot)
     true
 

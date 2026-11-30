@@ -4,11 +4,7 @@
 // string macros using Apple's `-fpascal-strings` `\p` escape (`"\pnot compressed"`).
 // c_import normalizes the leading `\p` into the 1-byte decoded length prefix.
 
-use c_import("""
-#define PASCAL_NONE_NAME "\pnot compressed"
-#define PASCAL_SHORT "\pACE"
-#define PASCAL_JOIN "\pfoo" "bar"
-""")
+use c_import("#define PASCAL_NONE_NAME \"\\pnot compressed\"\n#define PASCAL_SHORT \"\\pACE\"\n#define PASCAL_JOIN \"\\pfoo\" \"bar\"\nenum { HFS_MAX_LEN = 127 };\n#define HFS_KEY_MIN (512 - HFS_MAX_LEN * sizeof(unsigned short))\n")
 
 fn main:
     assert(PASCAL_NONE_NAME.len() == 15)
@@ -20,4 +16,5 @@ fn main:
     assert(PASCAL_JOIN.len() == 7)
     assert(PASCAL_JOIN.byte_at(0) == 6)
     assert(PASCAL_JOIN.slice(1, PASCAL_JOIN.len()) == "foobar")
+    assert(HFS_KEY_MIN == 258)
     print("ok")

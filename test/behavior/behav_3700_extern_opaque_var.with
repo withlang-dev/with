@@ -4,10 +4,7 @@
 // `extern struct dispatch_queue_s _dispatch_main_q;`) declare extern globals
 // of incomplete (opaque) types so callers can take their address.
 
-use c_import("""
-struct opaque_tag;
-extern struct opaque_tag ext_opaque_sym;
-""")
+use c_import("struct opaque_tag;\nextern struct opaque_tag ext_opaque_sym;\n")
 
 @[c_export("behav_3700_opaque_target")]
 fn behav_3700_opaque_target_def(): {}
