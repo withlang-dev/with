@@ -17,7 +17,7 @@
 // package does not have, #1915.)
 use c_import("behav_2179_facade_one_error_type.h")
 
-c contract kvlib error KvError:
+contract kvlib error KvError:
     runs no threads
     resource Database wraps *mut kv
         from kv_open(out param 1)

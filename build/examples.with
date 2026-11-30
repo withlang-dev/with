@@ -11,6 +11,7 @@ module build.examples
 // uat/raylib_spiral.uat fetches and renders raylib for real.
 
 use std.build
+use std.os
 
 fn ex_join(left: &str, right: &str) -> str:
     if left.ends_with("/"): left ++ right else: left ++ "/" ++ right
@@ -110,11 +111,14 @@ fn ex_dirname(path: &str) -> str:
 /// diagnostic lines) and counted, never fatal on its own, so one run
 /// reports every rotted example.
 fn ex_run(ctx: &ActionCtx, args: List[str], label: &str, cwd: &str, timeout_ms: i32) -> i32:
+    ex_run_env(ctx, args, label, cwd, timeout_ms, process_env())
+
+fn ex_run_env(ctx: &ActionCtx, args: List[str], label: &str, cwd: &str, timeout_ms: i32, envs: ProcessEnv) -> i32:
     let root = ctx.project_info().project_root()
     let out_dir = ctx.output()
     let stdout_rel = ex_join(out_dir, label ++ ".stdout")
     let stderr_rel = ex_join(out_dir, label ++ ".stderr")
-    let result = ctx.process_runner().run_capture_cwd(args, ex_abs(root, stdout_rel), ex_abs(root, stderr_rel), timeout_ms, cwd)
+    let result = ctx.process_runner().run_capture_cwd_with_env(args, ex_abs(root, stdout_rel), ex_abs(root, stderr_rel), timeout_ms, cwd, envs)
     if result.rc != 0:
         let stderr = ctx.fs().read_text(stderr_rel)
         let detail = ex_error_lines(stderr)
@@ -184,7 +188,13 @@ pub fn run_examples_tests_action(ctx: ActionCtx) -> i32:
     for (project, dep_dir, covered_by) in ex_projects():
         let slug = ex_slug(project)
         if not ex_dep_ready(fs, ex_join(project, dep_dir)):
-            if ex_run(ctx, [compiler, "get"], slug ++ ".get", ex_abs(root, project), 600000) != 0:
+            // Prove this checkout's own registry facts (as `with uat` does in
+            // src/Uat.with) rather than hitting github.com/withlang-dev/with
+            // over the network during `examples-tests`.
+            var get_envs = process_env()
+            if env("WITH_REGISTRY").len() == 0 and fs.exists("registry/README.md"):
+                get_envs = get_envs.set("WITH_REGISTRY", "file://" ++ root)
+            if ex_run_env(ctx, [compiler, "get"], slug ++ ".get", ex_abs(root, project), 600000, get_envs) != 0:
                 skipped += 1
                 print(f"examples-tests: {project} skipped: `with get` could not restore its package (network); {covered_by} covers the package")
                 continue

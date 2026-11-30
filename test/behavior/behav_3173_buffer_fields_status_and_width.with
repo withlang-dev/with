@@ -9,7 +9,7 @@
 // is in the result; another status is the operation's error.
 use c_import("enum { ST_OK = 0, ST_END = 1 };\ntypedef struct { const unsigned char *next_in; unsigned char avail_in; unsigned char *next_out; unsigned char avail_out; } narrow;\nstatic inline narrow *narrowNew(void) { static narrow n; n.next_in = 0; n.avail_in = 0; n.next_out = 0; n.avail_out = 0; return &n; }\nstatic inline void narrowFree(narrow *s) { s->avail_in = 0; }\nstatic inline int narrowCopy(narrow *s) { while (s->avail_in > 0 && s->avail_out > 0) { *s->next_out++ = *s->next_in++; s->avail_in--; s->avail_out--; } return s->avail_in == 0 ? ST_END : ST_OK; }\nstatic inline int narrowFail(narrow *s) { return 7; }\n")
 
-c contract nr:
+contract nr:
     resource Narrow wraps *mut narrow
         from narrowNew
         drop narrowFree

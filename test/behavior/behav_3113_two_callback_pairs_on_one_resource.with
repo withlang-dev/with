@@ -12,7 +12,7 @@
 // does not have, #1915.)
 use c_import("behav_3113_two_callback_pairs_on_one_resource.h")
 
-c contract xfer_two_pairs:
+contract xfer_two_pairs:
     runs no threads
     resource Xfer wraps *mut xfer
         from xfer_new

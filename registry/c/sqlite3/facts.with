@@ -16,7 +16,7 @@
 // - sqlite3_bind_text/blob/pointer (destructor function-pointer convention
 //   SQLITE_STATIC/SQLITE_TRANSIENT) and sqlite3_column_blob (interior raw ptr).
 // - sqlite3_get_table / sqlite3_free_table: legacy double-pointer result table.
-c facts sqlite3 error SqliteError:
+facts sqlite3 error SqliteError:
     resource Database wraps *mut sqlite3
         from sqlite3_open(out param 1)    // sqlite3.h 3.51.0: opens database connection into *ppDb; returns SQLITE_OK on success and may still allocate *ppDb on failure
         from sqlite3_open_v2(out param 1)    // sqlite3.h 3.51.0: opens database connection with flags and optional VFS name into *ppDb

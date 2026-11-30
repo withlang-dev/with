@@ -10,7 +10,7 @@ void box_free(box *b);
 const char *box_name(box *b);
 ")
 
-c contract boxes:
+contract boxes:
     resource Crate wraps *mut box
         from box_new
         drop box_free

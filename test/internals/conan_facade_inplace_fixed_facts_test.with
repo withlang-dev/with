@@ -27,7 +27,7 @@ fn main:
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c zs.c\",\n  \"file\": \"zs.c\"\n}\n]\n"
     assert(write_file(build ++ "/compile_commands.json", commands) == 0)
     assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"zs\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/zs/facts.with", "c facts zs:\n    resource Stream wraps strm\n        init strm_init_(self), ok ZS_OK    // zs.h: returns ZS_OK once the state is allocated\n        drop strm_end    // zs.h: frees the state\n    fn strm_init_\n        param version fixed ZS_VERSION    // zs.h: the version the caller was compiled against\n        param size fixed sizeof(strm)    // zs.h: the size of the caller's strm\n") == 0)
+    assert(write_file(registry ++ "/registry/c/zs/facts.with", "facts zs:\n    resource Stream wraps strm\n        init strm_init_(self), ok ZS_OK    // zs.h: returns ZS_OK once the state is allocated\n        drop strm_end    // zs.h: frees the state\n    fn strm_init_\n        param version fixed ZS_VERSION    // zs.h: the version the caller was compiled against\n        param size fixed sizeof(strm)    // zs.h: the size of the caller's strm\n") == 0)
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ registry) == 0)
     conan_write_facade("zs", "1.0", dep, src, build)
     let facade = read_file(dep ++ "/contract.with") ?? ""

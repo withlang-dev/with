@@ -13,7 +13,7 @@ st* st_swap(db** d);
 void st_free(st* s);
 ")
 
-c contract dep:
+contract dep:
     resource Database wraps *mut db
         from db_new
         drop db_close

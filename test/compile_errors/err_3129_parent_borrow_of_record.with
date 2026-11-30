@@ -15,7 +15,7 @@ int h_of(int x);
 #define H_OK 0
 ")
 
-c contract lib:
+contract lib:
     resource Handle wraps *mut h
         from h_new
         drop h_free

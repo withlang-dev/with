@@ -17,7 +17,7 @@ fn main:
     p7_write(dir, "with.toml", "[package]\nname = \"facade_through_c_import\"\nversion = \"0.1.0\"\n\n[deps]\nc.demo = \"1.0\"\n")
     p7_write(dir, ".with/deps/c/demo/1.0/metadata.json", "{\n  \"name\": \"demo\",\n  \"version\": \"1.0\",\n  \"include_paths\": [\"include\"],\n  \"lib_paths\": [],\n  \"libs\": [],\n  \"defines\": [],\n  \"link_args\": [],\n  \"components\": []\n}\n")
     p7_write(dir, ".with/deps/c/demo/1.0/include/demo.h", header("typedef struct { int *slots; } Bag;\nstatic inline int bag_first(Bag b) { return b.slots[0]; }\n"))
-    p7_write(dir, ".with/deps/c/demo/1.0/contract.with", "use c_import(\"demo.h\")\n\nc contract demo:\n    resource Picture wraps Img\n        from img_new\n        drop img_free\n    fn img_get\n        of Picture\n")
+    p7_write(dir, ".with/deps/c/demo/1.0/contract.with", "use c_import(\"demo.h\")\n\ncontract demo:\n    resource Picture wraps Img\n        from img_new\n        drop img_free\n    fn img_get\n        of Picture\n")
     p7_write(dir, "src/main.with", "use c_import(\"demo.h\")\n\nfn main:\n    let image = img_new()\n    print(f\"{img_get(image, 0)}\")\n    img_free(image)\n")
     p7_assert_success(p7_run(dir, "applied", "check\0src/main.with\0"), "the package's facade applies through c_import")
 
@@ -33,7 +33,7 @@ fn main:
 
     // A facade that disagrees with the header it is applied to is an error,
     // never a silent return to the raw declarations.
-    let facade = "use c_import(\"demo.h\")\n\nc contract demo:\n    resource Picture wraps Img\n        from img_new\n        drop img_free\n    fn img_get\n        of Picture\n"
+    let facade = "use c_import(\"demo.h\")\n\ncontract demo:\n    resource Picture wraps Img\n        from img_new\n        drop img_free\n    fn img_get\n        of Picture\n"
     p7_write(dir, ".with/deps/c/demo/1.0/contract.with", facade ++ "    fn img_missing\n        of Picture\n")
     p7_assert_failure_contains(p7_run(dir, "disagrees", "check\0src/main.with\0"), "'img_missing' is not a declaration in scope", "a facade naming a function the header lacks")
     p7_write(dir, ".with/deps/c/demo/1.0/contract.with", facade)

@@ -17,7 +17,7 @@ static inline void lib_reset(engine *e) { lib_use_other(e); }
 static inline engine *engine_new(void) { return &lib_engine; }
 ")
 
-c contract engine:
+contract engine:
     resource Engine wraps *mut engine
         from engine_new
         drop engine_release

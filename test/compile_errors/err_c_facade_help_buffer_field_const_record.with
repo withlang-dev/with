@@ -5,7 +5,7 @@
 // 'buffer field' on an operation that takes the record by a const pointer.
 use c_import("typedef struct stream { const unsigned char *next_in; unsigned int avail_in; int state; const char *label; } stream;\nint streamInit(stream *s);\nint streamEnd(stream *s);\nint streamStep(stream *s, int flush);\nint streamPeek(const stream *s, int flush);\nint plain(int x);\n")
 
-c contract st:
+contract st:
     resource Stream wraps stream
         init streamInit(self)
         drop streamEnd

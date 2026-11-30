@@ -24,7 +24,7 @@ static inline int node_add(Node *parent, Node *child) {
 static inline int node_freed_count(void) { return g_freed; }
 ")
 
-c contract tree:
+contract tree:
     resource TreeNode wraps *mut Node
         from node_new
         drop node_free

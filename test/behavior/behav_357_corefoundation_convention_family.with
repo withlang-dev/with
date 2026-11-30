@@ -88,7 +88,7 @@ static inline CFIndex CFArrayGetCount(CFArrayRef a) {
 }
 ")
 
-c contract cf_family:
+contract cf_family:
     use convention std.conventions.corefoundation.v1
     resource CFObject wraps CFTypeRef
     resource CFString wraps CFStringRef extends CFObject

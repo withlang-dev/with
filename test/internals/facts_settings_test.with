@@ -15,7 +15,7 @@ fn read(text: &str) -> Result[Facts, str]:
     facts_read_file(path)
 
 fn main:
-    let stated = read("c facts zs:\n    build define ZS_CONST    // zs.h: makes the input pointer const in the library\n    define ZS_WIDE=2    // zs.h: changes the character type\n    fn zs_step\n        lend    // zs.h: with ZS_CONST the step keeps nothing\n        nullable param 1    // zs.h: a null hint is allowed\n")
+    let stated = read("facts zs:\n    build define ZS_CONST    // zs.h: makes the input pointer const in the library\n    define ZS_WIDE=2    // zs.h: changes the character type\n    fn zs_step\n        lend    // zs.h: with ZS_CONST the step keeps nothing\n        nullable param 1    // zs.h: a null hint is allowed\n")
     match stated:
         Ok(f) =>
             assert(f.settings.len() == 2)
@@ -33,7 +33,7 @@ fn main:
             assert(false)
     // Stated twice, a name that is no identifier, and a setting after the
     // items are each refused.
-    for bad in ["c facts zs:\n    build define A    // one\n    define A=1    // two\n", "c facts zs:\n    build define 9A    // digits first\n", "c facts zs:\n    build define A B    // two words\n", "c facts zs:\n    fn zs_step\n        lend    // zs.h\n    build define A    // too late\n"]:
+    for bad in ["facts zs:\n    build define A    // one\n    define A=1    // two\n", "facts zs:\n    build define 9A    // digits first\n", "facts zs:\n    build define A B    // two words\n", "facts zs:\n    fn zs_step\n        lend    // zs.h\n    build define A    // too late\n"]:
         match read(bad):
             Ok(_) =>
                 print("accepted: " ++ bad)

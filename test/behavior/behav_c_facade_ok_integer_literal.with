@@ -18,7 +18,7 @@ static inline int z_poke(z_stream* s, int v) { if (v < 0) return -1; s->state = 
 static inline int z_neg(int v) { return v > 0 ? -1 : 5; }
 ")
 
-c contract zl:
+contract zl:
     resource Stream wraps z_stream
         init z_init(self)
         ok 0

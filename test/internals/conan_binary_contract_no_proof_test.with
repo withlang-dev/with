@@ -32,7 +32,7 @@ fn main:
     assert(write_file(build ++ "/compile_commands.json", commands) == 0)
     assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"errs\"], \"package_id\": \"abc123\", \"package_revision\": \"def456\"}\n") == 0)
     // The registry speaks for errs_count; only the source speaks for errs_len.
-    assert(write_file(registry ++ "/registry/c/errs/facts.with", "c facts errs:\n    fn errs_count\n        text param 0    // errs.h 3: the name is read to its NUL\n        lend    // errs.h 3: the name is not kept\n    fn err_name\n        nullable param 0    // errs.h 2: nothing presents err_name, so this line is not applied and the report says so\n") == 0)
+    assert(write_file(registry ++ "/registry/c/errs/facts.with", "facts errs:\n    fn errs_count\n        text param 0    // errs.h 3: the name is read to its NUL\n        lend    // errs.h 3: the name is not kept\n    fn err_name\n        nullable param 0    // errs.h 2: nothing presents err_name, so this line is not applied and the report says so\n") == 0)
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ registry) == 0)
     conan_write_binary_contract("errs", "1.0", dep, src, build)
     let evidence = read_file(dep ++ "/contract-evidence.txt") ?? ""

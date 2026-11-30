@@ -7,12 +7,12 @@
 
 use c_import("../behavior/c_facade_text.h")
 
-c contract notes:
+contract notes:
     domain notes_cache thread
     fn note_pure
         preserves domain notes_cache
 
-c contract checks:
+contract checks:
     domain notes_cache process
     fn note_fail
         lend

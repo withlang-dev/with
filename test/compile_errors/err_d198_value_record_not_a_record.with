@@ -4,7 +4,7 @@
 // complete flat record or scalar — never `void *`.
 use c_import("static inline int ignore_ptr(const void *n) { return n != 0; }")
 
-c contract shapes:
+contract shapes:
     fn ignore_ptr
         reads param n
 

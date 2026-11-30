@@ -9,7 +9,7 @@
 // Resolved through ordinary package rules: from any fixture under test/,
 // the module walk finds test/lib/gobject/v1.with.
 
-c convention gobject.v1:
+convention gobject.v1:
     new: from *_new
     open: from *_open(out param 1)
     unref: drop *_unref

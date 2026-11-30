@@ -5,7 +5,7 @@
 // returned and kept freely: dependency belongs to the value, not the type.
 use c_import("d214_mime.h")
 
-c contract m:
+contract m:
     resource Easy wraps *mut easy
         from easy_init
         drop easy_cleanup

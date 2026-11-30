@@ -19,7 +19,7 @@
 //   uv_os_get_group: pointer-to-array-of-structs with count-paired custom free.
 // - uv_metrics_info: `uv_metrics_t` contains `uint64_t* reserved[13]` (pointer-holding record).
 // - uv_utf16_to_wtf8, uv_wtf8_to_utf16: raw UTF-16 `uint16_t *` buffers.
-c facts libuv:
+facts libuv:
     resource Loop wraps uv_loop_t
         init uv_loop_init(self), ok 0    // uv.h 1.53.0:291: initializes caller-allocated loop in place, returning 0 on success
         drop uv_loop_close    // uv.h 1.53.0:292: releases internal loop resources

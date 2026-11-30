@@ -5,7 +5,7 @@
 // an access inside one is not on `main`'s own path.
 use c_import("int g_n;\n")
 
-c contract counter:
+contract counter:
     runs no threads
 
 async fn work() -> i32: 7

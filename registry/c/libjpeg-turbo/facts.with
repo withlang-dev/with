@@ -17,7 +17,7 @@
 //   plus out-count (no borrowed slice return in WCL yet).
 // - jpeglib.h low-level API: requires caller-managed setjmp/longjmp error_mgr
 //   and header pre-includes (<stddef.h>/<stdio.h>).
-c facts libjpeg-turbo:
+facts libjpeg-turbo:
     resource TjHandle wraps *mut c_void
         from tj3InitVersion    // turbojpeg.h 3.2.1 line 1344: creates a new TurboJPEG instance, NULL on error
         from tjInitCompress    // turbojpeg.h 3.2.1 line 2744: creates a TurboJPEG compressor instance, NULL on error

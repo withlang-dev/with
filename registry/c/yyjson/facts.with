@@ -13,7 +13,7 @@
 //   (use yyjson_mut_strcpy / yyjson_mut_arr_add_strcpy for safe copies).
 // - yyjson_write_number: writes into uncounted caller char *buf.
 // - unsafe_yyjson_*: internal low-level helpers with unchecked invariants.
-c facts yyjson:
+facts yyjson:
     text utf8    // yyjson.h 0.12.0: JSON strings and serialized JSON output are UTF-8
     resource Doc wraps *mut yyjson_doc
         from yyjson_read    // yyjson.h 0.12.0:983: parses UTF-8 JSON buffer into immutable document freed by yyjson_doc_free

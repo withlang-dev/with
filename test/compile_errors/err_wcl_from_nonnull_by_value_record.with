@@ -7,7 +7,7 @@ Buf buf_load(int n);
 void buf_free(Buf b);
 ")
 
-c contract bufs:
+contract bufs:
     resource Buffer wraps Buf
         from buf_load, nonnull
         drop buf_free

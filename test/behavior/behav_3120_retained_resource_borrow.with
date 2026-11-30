@@ -12,7 +12,7 @@
 // releases the retention.
 use c_import("behav_3120_retained_resource_borrow.h")
 
-c contract hlib:
+contract hlib:
     resource Easy wraps *mut easy
         from easy_new
         drop easy_free

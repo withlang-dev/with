@@ -6,7 +6,7 @@
 // both spellings.
 use c_import("typedef struct node node;\nnode *node_new(void);\nvoid node_free(node *n);\nnode *leaf_new(void);\nvoid leaf_free(node *n);\nint node_size(node *n);\n")
 
-c contract tree:
+contract tree:
     resource Node wraps *mut node
         from node_new
         drop node_free

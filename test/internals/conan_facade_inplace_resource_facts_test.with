@@ -29,7 +29,7 @@ fn main:
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c pair.c\",\n  \"file\": \"pair.c\"\n}\n]\n"
     assert(write_file(build ++ "/compile_commands.json", commands) == 0)
     assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"pair\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/pair/facts.with", "c facts pair:\n    resource Encoder wraps strm\n        init enc_open(self), ok PAIR_OK    // pair.h: returns PAIR_OK once the state is allocated\n        drop enc_close    // pair.h: frees the state\n    resource Decoder wraps strm\n        init dec_open(self)    // pair.h: allocates the state\n        ok 0    // pair.h: returns 0 on success\n        drop dec_close    // pair.h: frees the state\n    fn enc_step\n        of Encoder    // pair.c: updates the total, stores nothing\n") == 0)
+    assert(write_file(registry ++ "/registry/c/pair/facts.with", "facts pair:\n    resource Encoder wraps strm\n        init enc_open(self), ok PAIR_OK    // pair.h: returns PAIR_OK once the state is allocated\n        drop enc_close    // pair.h: frees the state\n    resource Decoder wraps strm\n        init dec_open(self)    // pair.h: allocates the state\n        ok 0    // pair.h: returns 0 on success\n        drop dec_close    // pair.h: frees the state\n    fn enc_step\n        of Encoder    // pair.c: updates the total, stores nothing\n") == 0)
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ registry) == 0)
     conan_write_facade("pair", "1.0", dep, src, build)
     let facade = read_file(dep ++ "/contract.with") ?? ""

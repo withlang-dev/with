@@ -13,7 +13,7 @@ void it_init(iter_state* it, int n);
 void it_end(iter_state* it);
 ")
 
-c contract dep:
+contract dep:
     resource Database wraps *mut db
         from db_new
         drop db_close

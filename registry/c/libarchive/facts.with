@@ -13,7 +13,7 @@
 // - archive_read_open_filenames / *_w (null-terminated pointer arrays / wchar_t).
 // - archive_set_error (printf-style variadic).
 // - archive_match_* / archive_read_disk_* / deprecated compression_* aliases.
-c facts libarchive:
+facts libarchive:
     resource ArchiveReader wraps *mut archive
         from archive_read_new    // archive.h 3.8.7:423: allocates archive reader freed by archive_read_free
         drop archive_read_free    // archive.h 3.8.7:764: closes and frees archive reader

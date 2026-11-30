@@ -6605,7 +6605,7 @@ fn print_usage:
     with_write("  analyze          Query and audit live Sema, MIR, ABI, and codegen state\n")
     with_write("  migrate-receivers  Prove or apply compiler-selected receiver relocation\n")
     with_write("  fix-ceremony       Report or apply the ceremony removals Sema proves safe (#3061)\n")
-    with_write("  fix-contracts      Respell `c facade` and `use facades.` as the With Contract Language writes them\n")
+    with_write("  fix-contracts      Respell legacy `c contract` / `c facade` / `c convention` / `use facades.` to WCL\n")
     with_write("  contract report    Say what a fetched C package's contract presents and why the rest is raw\n")
     with_write("  reduce           Minimize a single-file compiler repro\n")
     with_write("  fixpoint-diff    Explain the first differing fixpoint-object byte\n")

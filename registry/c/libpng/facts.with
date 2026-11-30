@@ -23,7 +23,7 @@
 // - Ancillary chunk getters/setters returning borrowed internal struct pointers
 //   through `T **` out-parameters (png_get_PLTE, png_get_tRNS, png_get_text,
 //   png_get_iCCP, png_get_eXIf*, png_get_sPLT, png_get_unknown_chunks, etc.).
-c facts libpng:
+facts libpng:
     handle PngHandle wraps *mut png_struct_def    // png.h 1.6.59:788: callback-scope png_structp passed to error/warning callbacks
 
     resource PngRead wraps *mut png_struct_def

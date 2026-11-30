@@ -4,7 +4,7 @@
 // #3129 (§16.2b.6): `detaches` names a pointer parameter.
 use c_import("static inline int add3(int a, int b) { return a + b; }\n")
 
-c contract adds:
+contract adds:
     fn add3
         detaches param a
 

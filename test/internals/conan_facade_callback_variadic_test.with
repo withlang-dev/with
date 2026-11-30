@@ -39,7 +39,7 @@ fn draft(rel: &str, cases: bool, through: &str, extra: &str) -> str:
     assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"traced\"]}\n") == 0)
     let role = "    field trace of handle is callback    // traced.h: the trace function is the program's, set with handle_setopt\n"
     let stated = "    fn handle_setopt\n        variadic param 2 selected by param 1:    // traced.h: the option says what the argument is\n            case OPT_TRACE: callback param 2 as trace_fn userdata param OPT_TRACE_DATA    // traced.h: called with the handle, a message and the trace data\n            case OPT_TRACE_DATA: *mut c_void retains by param 0    // traced.c: stored in the handle\n        callback_thread registering    // traced.c: called from handle_run, on the caller's thread\n    fn handle_direct\n        variadic param 2 selected by param 1:    // traced.h: the option says what the argument is\n            case OPT_TRACE: callback param 2 as trace_fn userdata param OPT_TRACE_DATA    // traced.h: the same callback\n        callback_thread registering    // traced.c: called from handle_run\n"
-    assert(write_file(registry ++ "/registry/c/traced/facts.with", "c facts traced:\n" ++ role ++ (if cases: stated else: "")) == 0)
+    assert(write_file(registry ++ "/registry/c/traced/facts.with", "facts traced:\n" ++ role ++ (if cases: stated else: "")) == 0)
     assert(set_env("WITH_REGISTRY", "file://" ++ registry) == 0)
     conan_write_facade("traced", "1.0", dep, src, build)
     (read_file(dep ++ "/contract.with") ?? "") ++ "\n====\n" ++ (read_file(dep ++ "/contract-report.txt") ?? "")
@@ -56,7 +56,7 @@ fn main:
     // Passing one of its own functions contradicts the role.
     let own = draft(base ++ "/own", true, "", "static void quiet(handle *h, const char *text, void *user) { (void)h; (void)text; (void)user; }\nvoid handle_quiet(handle *h) { handle_setopt(h, OPT_TRACE, quiet); }\n")
     let refusal = conan_facts_contradicted()
-    let own_ok = not own.contains("c contract traced:") and refusal.contains("DISAGREES: `handle_quiet` passes the package's own function `quiet` to `handle_setopt` for OPT_TRACE")
+    let own_ok = not own.contains("contract traced:") and refusal.contains("DISAGREES: `handle_quiet` passes the package's own function `quiet` to `handle_setopt` for OPT_TRACE")
     // A read from the list on the way to the storing function: the store
     // is no longer the first argument, so nothing is proven.
     let before = conan_facts_contradicted().len()

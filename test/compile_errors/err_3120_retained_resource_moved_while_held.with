@@ -5,7 +5,7 @@
 // retained borrow cannot be moved while the retention is live.
 use c_import("typedef struct h h;\ntypedef struct slist slist;\nh *h_new(void);\nvoid h_free(h *x);\nvoid h_reset(h *x);\nint h_set(h *x, int opt, ...);\nint h_run(h *x);\nslist *slist_new(void);\nvoid slist_free(slist *s);\n#define OPT_HEADERS 1\n#define H_OK 0\n")
 
-c contract hlib:
+contract hlib:
     resource Easy wraps *mut h
         from h_new
         drop h_free

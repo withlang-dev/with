@@ -6,7 +6,7 @@
 use c_import("static inline const char *lib_version(void) { return \"1.2.3\"; }
 ")
 
-c contract lib:
+contract lib:
     fn lib_version
         returns static CStr
 

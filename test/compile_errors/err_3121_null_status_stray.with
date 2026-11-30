@@ -4,7 +4,7 @@
 // not a consuming same-type pointer producer.
 use c_import("typedef struct h h;\nh *h_new(void);\nvoid h_free(h *x);\nint h_ping(h *x);\n#define H_ERR 1\n")
 
-c contract hlib:
+contract hlib:
     resource Handle wraps *mut h
         from h_new
         drop h_free

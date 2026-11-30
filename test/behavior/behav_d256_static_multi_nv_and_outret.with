@@ -74,7 +74,7 @@ static inline intptr_t my_inflate_one(my_ctx* c, my_nv* nv_out, int* flags_out) 
 }
 ")
 
-c contract d256_demo:
+contract d256_demo:
     resource Alg wraps *const my_alg
     fn my_alg_sha256
         returns static Alg

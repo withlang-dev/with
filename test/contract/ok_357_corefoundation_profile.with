@@ -17,7 +17,7 @@ CFStringRef CFStringCreateWithCString(const char *s);
 CFIndex CFStringGetLength(CFStringRef s);
 ")
 
-c contract cf_audit:
+contract cf_audit:
     use convention std.conventions.corefoundation.v1
     resource CFObject wraps CFTypeRef
     resource CFString wraps CFStringRef extends CFObject

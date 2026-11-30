@@ -1776,25 +1776,26 @@ fn comp_runtime_domain_violations(path: &str, text: &str, viewed: &str) -> List[
                 else if trimmed.starts_with("preserves domain ") and row.len() > 0: row_preserves = row_preserves ++ row ++ ":" ++ comp_trim(trimmed.slice(17, trimmed.len())) ++ "|"
                 continue
             in_facade = false
-        if line.starts_with("c contract "):
+        if line.starts_with("contract ") or line.starts_with("c contract "):
             facades = facades + 1
-            facade_name = comp_ident_prefix(line.slice(11, line.len()))
+            let prefix_len: i64 = if line.starts_with("contract "): 9 else: 11
+            facade_name = comp_ident_prefix(line.slice(prefix_len, line.len()))
             facade_line = nr as i32
             in_facade = true
-    // A facade presenting a safe view over process-global state it has not
+    // A contract presenting a safe view over process-global state it has not
     // declared a domain: the view's validity has no origin (D76).
     let own_views = comp_process_state_views(text)
     for state in comp_process_states():
         if own_views.contains("|" ++ state ++ "|") and not domains.contains("|" ++ state ++ " "):
-            out.push(f"{path}:{facade_line}: facade '{facade_name}' presents a safe view over process-global state '{state}' (a row borrows `from domain {state}`) without declaring it a domain; a view over it makes it one — declare `domain {state} process|thread` (spec §16.2b.14, D76)")
+            out.push(f"{path}:{facade_line}: contract '{facade_name}' presents a safe view over process-global state '{state}' (a row borrows `from domain {state}`) without declaring it a domain; a view over it makes it one — declare `domain {state} process|thread` (spec §16.2b.14, D76)")
     if seams.len() == 0:
         return out
     if facades == 0:
         let first = seams[0].split("|")
-        out.push(f"{path}:{first[2]}: runtime file reaches {seams.len()} foreign symbol(s) and has no `c contract` block; describe each foreign extern with an fn row under the libc domains (`domain errno thread`, `domain environ process`, `domain locale process`) (ruling §52)")
+        out.push(f"{path}:{first[2]}: runtime file reaches {seams.len()} foreign symbol(s) and has no `contract` block; describe each foreign extern with an fn row under the libc domains (`domain errno thread`, `domain environ process`, `domain locale process`) (ruling §52)")
         return out
     if facades > 1:
-        out.push(f"{path}:{facade_line}: {facades} `c contract` blocks; a runtime file has one, holding every domain row (ruling §52)")
+        out.push(f"{path}:{facade_line}: {facades} `contract` blocks; a runtime file has one, holding every domain row (ruling §52)")
     for required in ["errno thread", "environ process", "locale process"]:
         if not domains.contains("|" ++ required ++ "|"):
             out.push(f"{path}:{facade_line}: facade '{facade_name}' does not declare `domain {required}`; the runtime's rows state the effect on every libc domain (ruling §33-§36, §52)")
@@ -3183,8 +3184,13 @@ pub fn run_generate_llvm_link_metadata_action(ctx: ActionCtx) -> i32:
         let libcxx = llvm_lib_dir ++ "/" ++ triple ++ "/libc++.a"
         if not fs.host_exists(libcxx):
             return comp_fail(ctx, "the LLVM SDK at " ++ llvm_prefix ++ " has no " ++ libcxx ++ ": a linux-x86_64 SDK carries its own libc++ (build/sdk.with sdk_linux_runtimes)")
-        let sysroot = comp_rsp_path(root ++ (if arch() == "x86_64": "/out/gen/linux-sysroot" else: "/out/gen/linux-sysroot-" ++ arch()))
-        rsp = rsp ++ "--sysroot=" ++ sysroot ++ "\n"
+        let sysroot_dir = root ++ (if arch() == "x86_64": "/out/gen/linux-sysroot" else: "/out/gen/linux-sysroot-" ++ arch())
+        rsp = rsp ++ "--sysroot=" ++ comp_rsp_path(sysroot_dir) ++ "\n"
+        // #3603: `with cc` searches usr/lib/floor first so C build probes stay
+        // at the glibc floor. Linking the compiler against the prebuilt LLVM
+        // archives (e.g. libLLVMSupport.a -> mallinfo2) needs the full stubs
+        // under usr/lib ahead of usr/lib/floor.
+        rsp = rsp ++ "-L" ++ comp_rsp_path(sysroot_dir ++ "/usr/lib") ++ "\n"
         rsp = rsp ++ "-fuse-ld=lld\n--rtlib=compiler-rt\n--unwindlib=none\n-stdlib=libc++\n-static-libstdc++\n"
         rsp = rsp ++ "-L" ++ comp_rsp_path(llvm_lib_dir ++ "/" ++ triple) ++ "\n"
         // The archive by name, as the direct link's record has it below:

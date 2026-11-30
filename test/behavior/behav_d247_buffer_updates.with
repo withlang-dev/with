@@ -10,7 +10,7 @@
 
 use c_import("#include <stddef.h>\ntypedef struct { int tag; } Header;\nstatic inline size_t xform(void *dst, size_t *dst_len, const void *src, size_t *src_len) { size_t n = *src_len < *dst_len ? *src_len : *dst_len; const unsigned char *s = (const unsigned char *)src; unsigned char *d = (unsigned char *)dst; for (size_t i = 0; i < n; i++) d[i] = (unsigned char)(s[i] - 32); *dst_len = n; *src_len = n; return *src_len < 4 ? 1 : 0; }\nstatic inline int compress_fit(const char *src, char *dst, int *src_len, int dst_cap) { int n = *src_len < dst_cap ? *src_len : dst_cap; for (int i = 0; i < n; i++) dst[i] = src[i]; *src_len = n; return n; }\nstatic inline size_t parse_hdr(Header *out, const void *src, size_t *src_len) { out->tag = 77; *src_len = *src_len >= 2 ? 2 : *src_len; return 0; }\n")
 
-c contract buf_updates:
+contract buf_updates:
     fn xform
         buffer param 0 capacity param 1 updates
         buffer param 2 len param 3 updates

@@ -20,7 +20,7 @@
 // - git_tree_entry_byname, git_tree_entry_byindex, git_tree_entry_byid:
 //   return borrowed `const git_tree_entry *` while `TreeEntry` wraps owned
 //   `*mut git_tree_entry` (use `TreeEntry.bypath` for safe lookup).
-c facts libgit2:
+facts libgit2:
     resource Repository wraps *mut git_repository
         from git_repository_open(out param 0)    // git2/repository.h 1.9.1:43: opens repository into out, freed by git_repository_free
         from git_repository_open_bare(out param 0)    // git2/repository.h 1.9.1:202: opens bare repository into out, freed by git_repository_free

@@ -11,7 +11,7 @@ static inline int box_n(box *b) { return b->n; }
 static inline void box_free(box *b) { free(b); }
 ")
 
-c contract boxes:
+contract boxes:
     resource Crate wraps *mut box
         from box_new, nonnull
         drop box_free

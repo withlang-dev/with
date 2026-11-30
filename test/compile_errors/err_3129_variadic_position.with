@@ -4,7 +4,7 @@
 // #3129 (§16.2b.5): the variadic position is the parameter count.
 use c_import("enum opt { OPT_URL = 1, OPT_N = 2 };\nstatic const double RATE = 1.5;\ntypedef struct h h;\nh *h_new(void);\nvoid h_free(h *x);\nint h_set(h *x, int which, ...);\nint h_setp(h *x, const char *which, ...);\n")
 
-c contract hs:
+contract hs:
     resource Handle wraps *mut h
         from h_new
         drop h_free

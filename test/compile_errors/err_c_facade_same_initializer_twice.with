@@ -8,7 +8,7 @@ static inline void enc_init(strm* s) { s->state = 1; }
 static inline void strm_end(strm* s) { s->state = 0; }
 ")
 
-c contract z:
+contract z:
     resource Stream wraps strm
         init enc_init(self)
         init enc_init(self)

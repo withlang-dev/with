@@ -4,7 +4,7 @@
 // #3129 (§16.2b.4): `ok` compares an integer the function returns.
 use c_import("enum st { ST_OK = 0 };\nconst char *label(int a);\n")
 
-c contract labels:
+contract labels:
     fn label
         ok ST_OK
 

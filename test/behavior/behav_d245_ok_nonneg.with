@@ -24,7 +24,7 @@ static inline int fill_count(int n, int *out) {
 }
 ")
 
-c contract nonneg:
+contract nonneg:
     fn sub_copy
         buffer param src_buf len param in_len
         buffer param out capacity param out_len inout

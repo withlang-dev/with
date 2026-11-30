@@ -10,7 +10,7 @@
 // caller can keep using it and destroy it once.
 use c_import("behav_3121_consumes_same_producer.h")
 
-c contract slist_lib:
+contract slist_lib:
     resource HeaderList wraps *mut slist_node
         from slist_create
         from slist_append

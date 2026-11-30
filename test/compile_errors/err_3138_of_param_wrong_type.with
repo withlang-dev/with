@@ -9,7 +9,7 @@ static inline void h_close(Handle *h) { (void)h; }
 static inline int h_op(int tag, Handle *h) { (void)h; return tag; }
 ")
 
-c contract bad:
+contract bad:
     resource H wraps *mut Handle
         from h_open
         drop h_close

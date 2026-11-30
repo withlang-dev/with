@@ -7,7 +7,7 @@
 
 use c_import("#include <stddef.h>\ntypedef struct { const unsigned char *in_ptr; size_t in_len; unsigned char *out_ptr; size_t out_cap; size_t *written; } pipe_t;\nstatic inline int pipe_init(pipe_t *p) { p->in_ptr = NULL; p->in_len = 0; p->out_ptr = NULL; p->out_cap = 0; p->written = NULL; return 1; }\nstatic inline void pipe_delete(pipe_t *p) { p->in_ptr = NULL; p->out_ptr = NULL; p->written = NULL; }\nstatic inline void pipe_set_in(pipe_t *p, const unsigned char *buf, size_t len) { p->in_ptr = buf; p->in_len = len; }\nstatic inline void pipe_set_out(pipe_t *p, unsigned char *buf, size_t cap, size_t *written) { p->out_ptr = buf; p->out_cap = cap; p->written = written; }\nstatic inline int pipe_run(pipe_t *p) { size_t n = p->in_len < p->out_cap ? p->in_len : p->out_cap; for (size_t i = 0; i < n; i++) p->out_ptr[i] = (unsigned char)(p->in_ptr[i] - 32); if (p->written) *p->written = n; return (int)n; }\n")
 
-c contract d250_ret:
+contract d250_ret:
     resource Pipe wraps pipe_t
         init pipe_init(self), ok 1
         drop pipe_delete

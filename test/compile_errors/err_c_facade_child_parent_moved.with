@@ -6,7 +6,7 @@
 // lives is refused at the move.
 use c_import("../behavior/c_facade_children.h")
 
-c contract dbf:
+contract dbf:
     resource Database wraps *mut db
         from db_new
         drop db_close

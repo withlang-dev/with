@@ -4,7 +4,7 @@
 // still needs the import.
 use c_import("err_d216_message.h")
 
-c contract msgs:
+contract msgs:
     message Note wraps Msg
         from msg_next(out param 0)
         tag tag

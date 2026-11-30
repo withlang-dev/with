@@ -1,0 +1,4 @@
+//! expect-check-fail: `c convention` is now `convention`: the With Contract Language (D263)
+// D263: the `c ` prefix is retired; `convention pkg.vN:` is language-neutral.
+c convention demo.v1:
+    free: drop *_free

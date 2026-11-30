@@ -11,7 +11,7 @@ use pre_d_build_runner
 
 fn stated(lend: &str) -> str:
     "use c_import(\"fake.h\")\n\n" ++
-    "c contract fake:\n" ++
+    "contract fake:\n" ++
     "    resource Engine wraps *mut engine\n" ++
     "        from engine_new\n" ++
     "        drop engine_free\n" ++
@@ -23,7 +23,7 @@ fn main:
     p7_write(root, "with.toml", "[package]\nname = \"contradicts\"\nversion = \"0.1.0\"\n\n[deps]\nc.fake = \"1.0\"\n")
     p7_write(root, ".with/deps/c/fake/1.0/metadata.json", "{\n  \"name\": \"fake\",\n  \"version\": \"1.0\",\n  \"include_paths\": [\"include\"],\n  \"lib_paths\": [],\n  \"libs\": []\n}\n")
     p7_write(root, ".with/deps/c/fake/1.0/include/fake.h", "typedef struct engine engine;\nengine *engine_new(void);\nvoid engine_free(engine *e);\nint engine_peek(engine *e);\ntypedef struct item item;\nitem *item_of(engine *e);\nvoid item_free(item *i);\n")
-    p7_write(root, ".with/deps/c/fake/1.0/contract.with", "use c_import(\"fake.h\")\n\nc contract fake:\n    resource Engine wraps *mut engine\n        from engine_new    // proof: malloc, a fresh allocation never retained\n        drop engine_free    // proof: frees param 0\n")
+    p7_write(root, ".with/deps/c/fake/1.0/contract.with", "use c_import(\"fake.h\")\n\ncontract fake:\n    resource Engine wraps *mut engine\n        from engine_new    // proof: malloc, a fresh allocation never retained\n        drop engine_free    // proof: frees param 0\n")
     p7_write(root, ".with/deps/c/fake/1.0/contract-proofs.txt", "engine_peek\tstores\t0\tpassed to cache_put at param 1, stored in a field\nitem_of\treturns-part\t0\tthe return is a field of param 0\n")
     p7_write(root, "src/main.with", "use contracts.fake\n\nfn main: print(\"x\")\n")
 

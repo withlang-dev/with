@@ -26,7 +26,7 @@
 // - libssh2_poll / libssh2_channel_forward_*: raw pollfd arrays and listener loops.
 // - libssh2_scp_*: legacy SCP protocol with platform `struct stat` pointers.
 // - libssh2_publickey_*: legacy publickey subsystem with raw list allocations.
-c facts libssh2:
+facts libssh2:
     // ── Session ───────────────────────────────────────────────────
     resource Session wraps *mut _LIBSSH2_SESSION
         from libssh2_session_init_ex    // libssh2.h 1.11.1:646: allocates a new SSH session

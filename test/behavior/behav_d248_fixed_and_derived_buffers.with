@@ -8,7 +8,7 @@
 
 use c_import("#include <stddef.h>\nstatic inline void gen_key(unsigned char *k) { for (int i = 0; i < 4; i++) k[i] = 42; }\nstatic inline int seal_msg(unsigned char *out, const unsigned char *msg, size_t mlen, const unsigned char *key) { out[0] = key[0]; out[1] = 7; for (size_t i = 0; i < mlen; i++) out[i + 2] = (unsigned char)(msg[i] ^ key[0]); return 0; }\nstatic inline int open_msg(unsigned char *out, const unsigned char *ct, size_t clen, const unsigned char *key) { if (clen < 2 || ct[0] != key[0] || ct[1] != 7) return -1; for (size_t i = 0; i < clen - 2; i++) out[i] = (unsigned char)(ct[i + 2] ^ key[0]); return 0; }\n")
 
-c contract box_demo:
+contract box_demo:
     fn gen_key
         buffer param 0 capacity 4
     fn seal_msg

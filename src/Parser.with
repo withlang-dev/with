@@ -286,7 +286,9 @@ impl Parser:
                 p = p + 1
                 continue
             if tag == TokenKind.TK_IDENT:
-                if not (self.token_text_is(p, "c") and (self.token_text_is(p + 1, "contract") or self.token_text_is(p + 1, "facade") or self.token_text_is(p + 1, "convention"))):
+                let is_wcl_hdr = (self.token_text_is(p, "contract") or self.token_text_is(p, "convention")) and self.tokens.get_tag(p + 1) == TokenKind.TK_IDENT
+                let is_legacy_c_hdr = self.token_text_is(p, "c") and (self.token_text_is(p + 1, "contract") or self.token_text_is(p + 1, "facade") or self.token_text_is(p + 1, "convention"))
+                if not is_wcl_hdr and not is_legacy_c_hdr:
                     return true
             else if tag == TokenKind.TK_INT_LIT or tag == TokenKind.TK_STRING_LIT or tag == TokenKind.TK_FLOAT_LIT or tag == TokenKind.TK_KW_IF or tag == TokenKind.TK_KW_MATCH or tag == TokenKind.TK_KW_FOR or tag == TokenKind.TK_KW_WHILE or tag == TokenKind.TK_KW_LOOP or tag == TokenKind.TK_KW_RETURN or tag == TokenKind.TK_KW_WITH or tag == TokenKind.TK_KW_DEFER or tag == TokenKind.TK_L_PAREN or tag == TokenKind.TK_L_BRACKET or tag == TokenKind.TK_MINUS or tag == TokenKind.TK_KW_NOT or tag == TokenKind.TK_BANG:
                 return true
@@ -396,8 +398,13 @@ impl Parser:
         // D120 (§4.3): `resource type` is a declaration.
         if t == TokenKind.TK_IDENT and self.token_text_is(self.pos, "resource") and self.tokens.get_tag(self.pos + 1) == TokenKind.TK_KW_TYPE:
             return true
-        // D51 §16.2b: `c facade name:` is a declaration; without this an
-        // implicit-main file read the block as executable statements.
+        // D263 (§31, §29.11): `contract name:` and `convention pkg.vN:` are
+        // declarations (two contextual identifiers side by side); legacy
+        // `c contract` / `c facade` / `c convention` are recognized so the
+        // declaration parser emits the migration error rather than treating
+        // them as executable statements.
+        if self.at_contract_decl() or self.at_convention_decl():
+            return true
         if t == TokenKind.TK_IDENT and self.token_text_is(self.pos, "c") and (self.token_text_is(self.pos + 1, "contract") or self.token_text_is(self.pos + 1, "facade") or self.token_text_is(self.pos + 1, "convention")):
             return true
         if t == TokenKind.TK_KW_UNSAFE or t == TokenKind.TK_KW_ASYNC or t == TokenKind.TK_KW_GEN:
@@ -1581,22 +1588,32 @@ impl Parser:
             return self.parse_error_decl(is_pub, start)
         if t == TokenKind.TK_KW_CONST:
             return self.parse_const_decl(is_pub, start)
-        // D51 §16.2b: `c contract name:` — two contextual identifiers, so
-        // neither `c` nor `contract` is taken from user programs.
-        if t == TokenKind.TK_IDENT and self.token_text_is(self.pos, "c") and self.token_text_is(self.pos + 1, "contract"):
+        // D263 (§31, §29.11): `contract name:` — contextual declaration word.
+        if self.at_contract_decl():
             return self.parse_c_facade(start)
-        // The With Contract Language's block was spelled `c facade` (Eric,
-        // 2026-11-11). The old spelling is refused, naming the new one and
-        // the tool that respells a file; the block is still read, so its
-        // own errors are not hidden behind this one.
+        // D263 (§31, §29.11): `convention pkg.vN:` — contextual declaration word.
+        if self.at_convention_decl():
+            return self.parse_c_convention(start)
+        // Transition (#3708, D263): `rt/*.with` is compiled by the pinned seed
+        // until the next seed cut, so `c contract` stays accepted until then;
+        // once the seed parses `contract`, switch `rt/*.with` and refuse `c contract`.
+        if t == TokenKind.TK_IDENT and self.token_text_is(self.pos, "c") and self.token_text_is(self.pos + 1, "contract"):
+            self.advance()
+            return self.parse_c_facade(start)
+        // Legacy spellings (`c facade`, `c convention`): refused with a pointer
+        // to `with fix-contracts`, still parsed so the block's own errors are
+        // not hidden behind this one.
         if t == TokenKind.TK_IDENT and self.token_text_is(self.pos, "c") and self.token_text_is(self.pos + 1, "facade"):
-            let old = Diagnostic.err("`c facade` is now `c contract`: the With Contract Language", Span { file: self.file_id, start: self.current_start(), end: self.tokens.get_end(self.pos + 1) })
+            let old = Diagnostic.err("`c facade` is now `contract`: the With Contract Language (D263)", Span { file: self.file_id, start: self.current_start(), end: self.tokens.get_end(self.pos + 1) })
             old.add_help("run `with fix-contracts --apply <file>` to respell it")
             self.diags.emit(old)
+            self.advance()
             return self.parse_c_facade(start)
-        // D51 stage 11 (§16.2b.12): `c convention pkg.vN:` — a convention
-        // profile, the same two-contextual-identifier shape.
         if t == TokenKind.TK_IDENT and self.token_text_is(self.pos, "c") and self.token_text_is(self.pos + 1, "convention"):
+            let old = Diagnostic.err("`c convention` is now `convention`: the With Contract Language (D263)", Span { file: self.file_id, start: self.current_start(), end: self.tokens.get_end(self.pos + 1) })
+            old.add_help("run `with fix-contracts --apply <file>` to respell it")
+            self.diags.emit(old)
+            self.advance()
             return self.parse_c_convention(start)
 
         self.emit_error("expected declaration (fn, type, enum, let, use, extern)")
@@ -4840,10 +4857,13 @@ impl Parser:
     // as a binding, field and parameter name.
     fn at_error_decl() -> bool: self.current_ident_is("error") and self.tokens.get_tag(self.pos + 1) == TokenKind.TK_IDENT
 
+    fn at_contract_decl() -> bool: self.current_ident_is("contract") and self.tokens.get_tag(self.pos + 1) == TokenKind.TK_IDENT
+
+    fn at_convention_decl() -> bool: self.current_ident_is("convention") and self.tokens.get_tag(self.pos + 1) == TokenKind.TK_IDENT
+
     fn current_text() -> str: self.source.slice(self.current_start(), self.current_end())
 
     mut fn parse_c_facade(start: i32) -> NodeId:
-        self.advance()
         self.advance()
         let name = self.expect_ident()
         if name == 0: return self.poisoned_expr()
@@ -4875,24 +4895,23 @@ impl Parser:
             items.push(item)
             self.skip_newlines()
         if items.len() == header_items:
-            self.emit_error("c contract block is empty; expected resource, fn, domain or use convention (§16.2b)")
+            self.emit_error("contract block is empty; expected resource, fn, domain or use convention (§31)")
             return self.poisoned_expr()
         let extra_start = self.pool.extra_len()
         for item in items: self.pool.add_extra(item)
         self.pool.add_node(NodeKind.NK_C_FACADE, start, self.prev_end(), name, extra_start, items.len() as i32)
 
-    // ── c convention (D51 stage 11, ruling §7, §59; spec §16.2b.12) ──────
+    // ── convention (D51 stage 11, D263; spec §31 / §16.2b.12) ──────────
     //
-    // `c convention pkg.vN:` holds rules, one per line: `<name>: <template>`.
+    // `convention pkg.vN:` holds rules, one per line: `<name>: <template>`.
     // A template is a resource clause over a name pattern (`unref: drop
     // *_unref`, `new: from *_new`, `open: from *_open(out param 1)`, `init:
     // init *_init(self)`, `free: destroys *_free`) or an fn-item clause
     // (`get: fn *_get lend`). The pattern
     // is `*` and name pieces written without spaces; each `*` matches any
-    // run of characters. The block's name is the dotted path a facade
+    // run of characters. The block's name is the dotted path a contract
     // adopts it by, so the profile is the package that ships it.
     mut fn parse_c_convention(start: i32) -> NodeId:
-        self.advance()
         self.advance()
         var name = ""
         let first = self.expect_ident()
@@ -4914,7 +4933,7 @@ impl Parser:
             rules.push(rule)
             self.skip_newlines()
         if rules.len() == 0:
-            self.emit_error(f"c convention {name} is empty; a profile states rules, '<name>: drop *_unref' (§16.2b.12)")
+            self.emit_error(f"convention {name} is empty; a profile states rules, '<name>: drop *_unref' (§31 / §16.2b.12)")
             return self.poisoned_expr()
         let extra_start = self.pool.extra_len()
         for rule in rules: self.pool.add_extra(rule)
@@ -5020,7 +5039,7 @@ impl Parser:
         if self.peek() == TokenKind.TK_KW_USE:
             self.advance()
             if not self.current_ident_is("convention"):
-                self.emit_error("expected 'use convention <profile>' in c contract (§16.2b.12)")
+                self.emit_error("expected 'use convention <profile>' in contract block (§31 / §16.2b.12)")
                 return 0
             self.advance()
             let first = self.expect_ident()
@@ -5221,9 +5240,9 @@ impl Parser:
         // §16.2b.4 (D97): the facade-wide error type is stated in the
         // header, `c facade F error E:`, never as an item (#2953).
         if self.current_ident_is("error"):
-            self.emit_error("a facade-wide error type is stated in the header, `c contract F error E:`, not as an item (§16.2b.4)")
+            self.emit_error("a contract-wide error type is stated in the header, `contract F error E:`, not as an item (§31 / §16.2b.4)")
             return 0
-        self.emit_error("expected 'resource', 'handle', 'message', 'fn', 'domain', 'text utf8', 'runs threads' or 'use convention' in c contract (§16.2b)")
+        self.emit_error("expected 'resource', 'handle', 'message', 'fn', 'domain', 'text utf8', 'runs threads' or 'use convention' in contract block (§31)")
         0
 
     // The lines of a `message` item (D216), each its own clause node:

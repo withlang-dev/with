@@ -4,7 +4,7 @@
 // #3129 (§16.2b): a resource's clause under an fn item.
 use c_import("static inline int step(int a) { return 0; }\n")
 
-c contract steps:
+contract steps:
     fn step
         drop step
 

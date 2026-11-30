@@ -33,7 +33,7 @@ static inline int get_freed_info(void) { return g_freed_info; }
 static inline int get_freed_ctx(void) { return g_freed_ctx; }
 ")
 
-c contract d254_img:
+contract d254_img:
     resource ImgCtx wraps *mut img_ctx
         from ctx_new
         drop ctx_free

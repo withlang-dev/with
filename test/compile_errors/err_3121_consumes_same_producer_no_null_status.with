@@ -5,7 +5,7 @@
 // state `null status CONST`; the facade never invents a status value.
 use c_import("typedef struct slist slist;\nslist *slist_new(void);\nslist *slist_append(slist *l, const char *s);\nvoid slist_free(slist *l);\n")
 
-c contract slist_lib:
+contract slist_lib:
     resource HeaderList wraps *mut slist
         from slist_new
         from slist_append

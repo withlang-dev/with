@@ -10,7 +10,7 @@ static free_fn lib_free = 0;
 static inline char *lib_name(void) { char *s = malloc(4); s[0] = 'a'; s[1] = 'b'; s[2] = 0; return s; }
 ")
 
-c contract lib:
+contract lib:
     fn lib_name
         text return, owned, freed by lib_free
 

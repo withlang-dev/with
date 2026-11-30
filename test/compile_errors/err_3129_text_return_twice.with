@@ -4,7 +4,7 @@
 // #3129 (§16.2b.8): one function has one `text return`.
 use c_import("char *make_text(void);\nvoid free_text(char *p);\n")
 
-c contract texts:
+contract texts:
     fn make_text
         text return, owned, freed by free_text
         text return, owned, freed by free_text

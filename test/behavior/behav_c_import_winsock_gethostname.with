@@ -15,6 +15,10 @@ use c_import("int gethostname(char *name, int namelen);\nint WSAGetLastError(voi
 fn main:
     var name: [256]u8 = [0 as u8; 256]
     let name_ptr = &raw mut name as *mut [256]u8 as *mut c_char
+    // The Windows runtime initializes Winsock at process startup so C
+    // networking libraries work without manual WSAStartup; drain that
+    // refcount so Winsock is uninitialized when we probe gethostname.
+    while WSACleanup() == 0: {}
     // Before WSAStartup Winsock refuses: SOCKET_ERROR, WSANOTINITIALISED.
     assert(unsafe { gethostname(name_ptr, 256) } == -1)
     assert(WSAGetLastError() == 10093)

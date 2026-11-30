@@ -4,7 +4,7 @@
 // #3129 (§16.2b.6): `detaches` names a parameter that receives a resource.
 use c_import("typedef struct node node;\nvoid unlink_node(node *n);\n")
 
-c contract nodes:
+contract nodes:
     fn unlink_node
         detaches param n
 

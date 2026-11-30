@@ -5,7 +5,7 @@
 // it, on any task.
 use c_import("int g_n;\nint g_bump(void);\n")
 
-c contract counter:
+contract counter:
     runs no threads
 
 fn helper() -> i32: g_bump()

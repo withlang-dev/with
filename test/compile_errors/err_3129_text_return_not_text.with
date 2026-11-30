@@ -4,7 +4,7 @@
 // #3129 (§16.2b.8): 'text return' describes text; an int pointer is none.
 use c_import("int *make_ints(void);\nvoid free_text(char *p);\ntypedef struct h h;\nh *h_new(void);\nvoid h_free(h *x);\nint h_use(h *x);\n")
 
-c contract lib:
+contract lib:
     fn make_ints
         text return, owned, freed by free_text
 

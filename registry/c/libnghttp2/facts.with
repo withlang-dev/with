@@ -24,7 +24,7 @@
 // - nghttp2_rcbuf_* / nghttp2_hd_deflate_get_table_entry / hd_inflate_get_table_entry:
 //   manual refcount and raw nghttp2_nv* table pointers.
 // - nghttp2_set_debug_vprintf_callback: C va_list debug logger.
-c facts libnghttp2:
+facts libnghttp2:
     // ── SessionCallbacks ──────────────────────────────────────────
     resource SessionCallbacks wraps *mut nghttp2_session_callbacks
         from nghttp2_session_callbacks_new(out param 0)    // nghttp2/nghttp2.h 1.68.1:2487: allocates callbacks table

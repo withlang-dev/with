@@ -9,7 +9,7 @@
 // `ok`. An integer, a float and a flat record; a method and a free function.
 use c_import("behav_3119_variadic_case_fills.h")
 
-c contract probes:
+contract probes:
     resource Probe wraps *mut probe
         from probe_open
         drop probe_close

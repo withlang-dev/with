@@ -14,7 +14,7 @@ void st_finalize(st* s);
 int st_step(st* s);
 ")
 
-c contract dbf:
+contract dbf:
     resource Database wraps *mut db
         from db_new
         drop db_close

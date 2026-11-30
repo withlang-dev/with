@@ -19,7 +19,7 @@
 // development package does not have, #1915; it could not see the order.)
 use c_import("behav_1652_callback_pair_second_setter_fails.h")
 
-c contract xh_pair_failure:
+contract xh_pair_failure:
     runs no threads
     resource Handle wraps *mut xh
         from xh_new

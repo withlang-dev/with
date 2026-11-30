@@ -24,7 +24,7 @@ use c_import("stdio.h")
 use c_import("dirent.h")
 use c_import("unistd.h")
 
-c contract probes:
+contract probes:
     fn fileno
         lend
     fn dirfd

@@ -9,7 +9,7 @@
 //   socket/websocket/URL-part APIs left raw unless explicitly modeled below.
 // - curl_easy_setopt options not listed in the variadic table (untyped raw pointers
 //   or callbacks without safe pairing).
-c facts libcurl:
+facts libcurl:
     preserves domain version_info    // curl_version_info(3): static struct invariant once initialized
     domain version_info process written by curl_global_init, curl_global_cleanup    // curl_version_info(3): may change only at curl_global_init / curl_global_cleanup
     resource Easy wraps *mut CURL

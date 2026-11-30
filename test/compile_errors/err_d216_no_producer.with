@@ -2,7 +2,7 @@
 // D216 (#2425): a message states its producer.
 use c_import("err_d216_message.h")
 
-c contract evs:
+contract evs:
     message Event wraps Ev
         tag type
         case Key when EV_KEY field key

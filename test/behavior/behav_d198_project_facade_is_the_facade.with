@@ -14,7 +14,7 @@ fn main:
     p7_write(dir, "with.toml", "[package]\nname = \"project_facade\"\nversion = \"0.1.0\"\n\n[deps]\nc.zlib = \"9.9\"\n")
     p7_write(dir, ".with/deps/c/zlib/9.9/metadata.json", "{\n  \"name\": \"zlib\",\n  \"version\": \"9.9\",\n  \"include_paths\": [\"include\"],\n  \"lib_paths\": [],\n  \"libs\": [],\n  \"defines\": [],\n  \"link_args\": [],\n  \"components\": []\n}\n")
     p7_write(dir, ".with/deps/c/zlib/9.9/include/zlib.h", "static inline int tally(const int *values, int count) { int t = 0; for (int i = 0; i < count; i++) t += values[i]; return t; }\n")
-    p7_write(dir, "src/contracts/zlib.with", "use c_import(\"zlib.h\")\n\nc contract zlib:\n    fn tally\n        buffer param values len param count elements\n")
+    p7_write(dir, "src/contracts/zlib.with", "use c_import(\"zlib.h\")\n\ncontract zlib:\n    fn tally\n        buffer param values len param count elements\n")
     p7_write(dir, "src/main.with", "use contracts.zlib\nuse c_import(\"zlib.h\")\n\nfn main:\n    let values: [i32; 3] = [1, 2, 3]\n    print(f\"{tally(values)}\")\n")
     p7_write(dir, "build.with", "use std.build\n\ncomptime with BuildCtx as ctx:\npub fn build -> Build:\n    let out = ctx.new_build().executable(\"project_facade\", \"src/main.with\")\n    out.default(\"project_facade\")\n")
     let built = p7_run(dir, "build", p7_build_args())

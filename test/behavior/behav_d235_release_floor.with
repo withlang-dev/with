@@ -18,7 +18,7 @@ fn release_floor_project(dir: &str, pinned: &str, floor: &str):
     else:
         p7_write(dir, "src/mime.h", header)
         p7_write(dir, "src/contracts/mime.h", header)
-    p7_write(dir, "src/contracts/mimelib.with", "use c_import(\"mime.h\")\n\nc contract mimelib:\n    resource Easy wraps *mut easy\n        from easy_init\n        drop easy_cleanup\n    resource Mime wraps *mut mime\n        from mime_init\n        drop mime_free\n    fn mime_init\n        rename new\n        param 0 fixed null since " ++ floor ++ "    // mime.h: a null parent is accepted from this release\n    fn mime_parts\n        lend\n    fn easy_count\n        rename with\n        lend\n    fn easy_init\n        rename new\n")
+    p7_write(dir, "src/contracts/mimelib.with", "use c_import(\"mime.h\")\n\ncontract mimelib:\n    resource Easy wraps *mut easy\n        from easy_init\n        drop easy_cleanup\n    resource Mime wraps *mut mime\n        from mime_init\n        drop mime_free\n    fn mime_init\n        rename new\n        param 0 fixed null since " ++ floor ++ "    // mime.h: a null parent is accepted from this release\n    fn mime_parts\n        lend\n    fn easy_count\n        rename with\n        lend\n    fn easy_init\n        rename new\n")
     p7_write(dir, "src/main.with", "use contracts.mimelib\nuse c_import(\"mime.h\")\n\nfn solo() -> Mime: Mime.new().unwrap()\n\nfn main:\n    let e = Easy.new().unwrap()\n    let m = solo()\n    print(f\"{m.parts()} {e.with()}\")\n")
     p7_write(dir, "build.with", "use std.build\n\ncomptime with BuildCtx as ctx:\npub fn build -> Build:\n    let out = ctx.new_build().executable(\"release_floor\", \"src/main.with\")\n    out.default(\"release_floor\")\n")
 

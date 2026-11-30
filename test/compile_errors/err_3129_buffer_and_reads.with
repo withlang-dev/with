@@ -4,7 +4,7 @@
 // #3129: one parameter has one contract: a buffer, or a value record.
 use c_import("typedef struct rec { int a; } rec;\nint put(const rec *p, unsigned long n);\n")
 
-c contract lib:
+contract lib:
     fn put
         reads param p
         buffer param p len param n elements

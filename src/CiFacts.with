@@ -277,10 +277,10 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
         line_no += 1
         let stripped = raw.trim()
         if stripped.len() == 0 or stripped.starts_with("//"): continue
-        // A registry file is headed `c facts NAME:` (or `c facts NAME error E:`).
-        let header = if stripped.starts_with("c facts "): "c facts " else if stripped.starts_with("c facade "): "c facade " else: ""
+        // A registry file is headed `facts NAME:` (or `facts NAME error E:`, D263).
+        let header = if stripped.starts_with("facts "): "facts " else: ""
         if header.len() > 0 and stripped.ends_with(":"):
-            if facts.package.len() > 0: return Err(facts_error(path, line_no, "a second `c facts` header"))
+            if facts.package.len() > 0: return Err(facts_error(path, line_no, "a second `facts` header"))
             let hwords = stripped.slice(header.len(), stripped.len() - 1).trim().fields()
             if hwords.len() == 1:
                 facts.package = hwords[0].to_owned()
@@ -288,9 +288,11 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
                 facts.package = hwords[0].to_owned()
                 facts.error_name = hwords[2].to_owned()
             else:
-                return Err(facts_error(path, line_no, "header is `c facts NAME:` or `c facts NAME error ErrorType:`"))
+                return Err(facts_error(path, line_no, "header is `facts NAME:` or `facts NAME error ErrorType:`"))
             continue
-        if facts.package.len() == 0: return Err(facts_error(path, line_no, "`c facts NAME:` must come first"))
+        if stripped.starts_with("c facts ") or stripped.starts_with("c facade "):
+            return Err(facts_error(path, line_no, "header is now `facts NAME:` (D263); run `with fix-contracts --apply`"))
+        if facts.package.len() == 0: return Err(facts_error(path, line_no, "`facts NAME:` must come first"))
         let is_top_level = not raw.starts_with("        ")
         let starts_top_item = stripped.starts_with("resource ") or stripped.starts_with("fn ") or (is_top_level and (stripped.starts_with("message ") or stripped.starts_with("handle ") or stripped.starts_with("domain ") or stripped.starts_with("preserves domain ")))
         if starts_top_item:
@@ -622,5 +624,5 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
         else: return Err(facts_error(path, line_no, "an item fact is `of R[(param N)]`, `lend`, `buffer param P len|capacity param L [inout] [elements]`, `fills|updates|reads|detaches param N`, `param N discarded`, `param N fixed <lit>`, `ok <CONST>`, `returns static CStr`, `consumes param N`, `returns borrow R from param N`, `nullable param N`, `text param N`, `text return, owned, freed by F`, `callback param N`, `retains param N by param M` or `callback_thread any|registering`"))
     facts_flush_fn(mut facts, current_fn, fn_carry, fn_clauses, fn_cites, fn_kinds)
     facts_flush_ptr(mut facts, ptr_header, ptr_name, ptr_record, ptr_carry, ptr_rec_multi, named_refs, ptr_clauses, ptr_fns, ptr_kinds, ptr_cites)
-    if facts.package.len() == 0: return Err(path ++ ": no `c facts NAME:` header")
+    if facts.package.len() == 0: return Err(path ++ ": no `facts NAME:` header")
     Ok(facts)

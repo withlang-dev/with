@@ -6,7 +6,7 @@
 // a declared-only C function counted before.
 use c_import("static inline int apply(int (*f)(int), int x) { return f ? f(x) : -1; }\n")
 
-c contract lib:
+contract lib:
     fn apply
         callback param 0
 

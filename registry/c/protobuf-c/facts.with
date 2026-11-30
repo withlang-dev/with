@@ -11,7 +11,7 @@
 //   to `ProtobufCBufferSimple *`.
 // - protobuf_c_service_generated_init: internal protoc-c vtable initializer.
 // - protobuf_c_service_invoke_internal: RPC dispatch with untyped `void *closure_data`.
-c facts protobuf-c:
+facts protobuf-c:
     resource MessageDescriptor wraps *const ProtobufCMessageDescriptor
     resource EnumDescriptor wraps *const ProtobufCEnumDescriptor
     resource ServiceDescriptor wraps *const ProtobufCServiceDescriptor
