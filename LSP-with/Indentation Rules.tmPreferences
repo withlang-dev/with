@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>scope</key><string>source.with</string>
+    <key>settings</key>
+    <dict>
+        <!-- A trailing ':' opens a block (same rule the kernel's is-complete uses). -->
+        <key>increaseIndentPattern</key><string>^.*:\s*(//.*)?$</string>
+        <key>decreaseIndentPattern</key><string>^\s*(else|error)\b.*:\s*(//.*)?$</string>
+    </dict>
+</dict>
+</plist>

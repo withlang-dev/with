@@ -1,0 +1,9 @@
+<snippet>
+    <content><![CDATA[
+impl ${1:TypeName}:
+    ${0:body}
+]]></content>
+    <tabTrigger>impl</tabTrigger>
+    <scope>source.with</scope>
+    <description>Implementation block</description>
+</snippet>

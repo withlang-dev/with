@@ -1,0 +1,9 @@
+<snippet>
+    <content><![CDATA[
+if ${1:condition}:
+    ${0:body}
+]]></content>
+    <tabTrigger>if</tabTrigger>
+    <scope>source.with</scope>
+    <description>If statement</description>
+</snippet>

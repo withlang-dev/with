@@ -1,0 +1,8 @@
+{
+    "command": ["${with_binary}", "lsp"],
+    "selector": "source.with",
+    "schemes": ["file", "buffer"],
+    "initialization_options": {},
+    "settings": {},
+    "markdown_language_map": { "with": [["with"], ["scope:source.with"]] }
+}

@@ -1,0 +1,9 @@
+<snippet>
+    <content><![CDATA[
+async fn ${1:name}(${2:args}) -> ${3:Type}:
+    ${0:body}
+]]></content>
+    <tabTrigger>asyncfn</tabTrigger>
+    <scope>source.with</scope>
+    <description>Async function</description>
+</snippet>

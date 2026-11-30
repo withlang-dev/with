@@ -1,0 +1,9 @@
+<snippet>
+    <content><![CDATA[
+pub fn ${1:name}(${2:args}) -> ${3:Type}:
+    ${0:body}
+]]></content>
+    <tabTrigger>pubfn</tabTrigger>
+    <scope>source.with</scope>
+    <description>Public function</description>
+</snippet>

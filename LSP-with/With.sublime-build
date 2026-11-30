@@ -1,0 +1,11 @@
+{
+    "cmd": ["with", "run", "$file"],
+    "selector": "source.with",
+    "working_dir": "$file_path",
+    "cancel": {"kill": true},
+
+    // With's location line carries everything we need:
+    //    --> /tmp/bad.with:1:9
+    // 3 groups = file, line, column.
+    "file_regex": "^\\s*-->\\s+(.+):(\\d+):(\\d+)"
+}

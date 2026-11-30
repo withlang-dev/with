@@ -1,0 +1,8 @@
+<snippet>
+    <content><![CDATA[
+print(${0:message})
+]]></content>
+    <tabTrigger>pr</tabTrigger>
+    <scope>source.with</scope>
+    <description>Print statement</description>
+</snippet>

@@ -1,0 +1,17 @@
+LSP-with
+========
+
+Sublime Text support for the With programming language.
+
+Requirements:
+1. The "LSP" package (installed automatically)
+2. The `with` toolchain installed and available in your system PATH
+
+Usage:
+- Open any .with file
+- Press Ctrl+B to run the current file
+- Type snippet triggers (fn, let, if, etc.) and press Tab to expand
+
+Troubleshooting:
+- Command Palette → "LSP: Toggle Log Panel" to see server output
+- Command Palette → "LSP: Troubleshoot Server" to check connection

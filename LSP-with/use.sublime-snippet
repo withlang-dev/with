@@ -1,0 +1,8 @@
+<snippet>
+    <content><![CDATA[
+use ${0:module}
+]]></content>
+    <tabTrigger>use</tabTrigger>
+    <scope>source.with</scope>
+    <description>Import module</description>
+</snippet>

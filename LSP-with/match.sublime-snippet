@@ -1,0 +1,10 @@
+<snippet>
+    <content><![CDATA[
+match ${1:value}:
+    ${2:pattern} => ${3:body}
+    _ => ${0:default}
+]]></content>
+    <tabTrigger>match</tabTrigger>
+    <scope>source.with</scope>
+    <description>Match expression</description>
+</snippet>

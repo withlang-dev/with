@@ -1,0 +1,9 @@
+<snippet>
+    <content><![CDATA[
+fn main():
+    ${0:body}
+]]></content>
+    <tabTrigger>main</tabTrigger>
+    <scope>source.with</scope>
+    <description>Main function</description>
+</snippet>

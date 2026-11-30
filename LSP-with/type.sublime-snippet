@@ -1,0 +1,9 @@
+<snippet>
+    <content><![CDATA[
+type ${1:Name}:
+    ${0:body}
+]]></content>
+    <tabTrigger>type</tabTrigger>
+    <scope>source.with</scope>
+    <description>Type definition</description>
+</snippet>

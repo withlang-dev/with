@@ -1,0 +1,8 @@
+<snippet>
+    <content><![CDATA[
+var ${1:name} = ${0:value}
+]]></content>
+    <tabTrigger>var</tabTrigger>
+    <scope>source.with</scope>
+    <description>Mutable variable</description>
+</snippet>

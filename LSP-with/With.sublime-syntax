@@ -1,0 +1,111 @@
+%YAML 1.2
+---
+name: With
+file_extensions: [with, w]
+scope: source.with
+
+variables:
+  identifier: '[a-zA-Z_][a-zA-Z0-9_]*'
+  type_name: '[A-Z][a-zA-Z0-9_]*'
+
+contexts:
+  main:
+    - include: comments
+    - include: strings
+    - include: attributes
+    - include: function-def
+    - include: type-def
+    - include: keywords
+    - include: builtins
+    - include: types
+    - include: constants
+    - include: numbers
+    - include: operators
+
+  comments:
+    - match: '//!.*$'
+      scope: comment.line.documentation.with
+    - match: '//.*$'
+      scope: comment.line.double-slash.with
+
+  strings:
+    # Unclosed f-string -> RED (must be before closed f-string)
+    - match: 'f"[^"\n]*$'
+      scope: invalid.illegal.unclosed-string.with
+    # Unclosed regular string -> RED (must be before closed string)
+    - match: '"[^"\n]*$'
+      scope: invalid.illegal.unclosed-string.with
+    # Closed f-string with interpolation
+    - match: 'f"'
+      scope: punctuation.definition.string.begin.with
+      push:
+        - meta_scope: string.quoted.double.interpolated.with
+        - match: '"'
+          scope: punctuation.definition.string.end.with
+          pop: true
+        - match: '\{'
+          scope: punctuation.section.interpolation.begin.with
+          push:
+            - meta_scope: meta.interpolation.with
+            - match: '\}'
+              scope: punctuation.section.interpolation.end.with
+              pop: true
+            - include: main
+        - match: '\\.'
+          scope: constant.character.escape.with
+    # Closed regular string
+    - match: '"'
+      scope: punctuation.definition.string.begin.with
+      push:
+        - meta_scope: string.quoted.double.with
+        - match: '"'
+          scope: punctuation.definition.string.end.with
+          pop: true
+        - match: '\\.'
+          scope: constant.character.escape.with
+
+  attributes:
+    - match: '@\[[a-zA-Z_][a-zA-Z0-9_]*(\([^)]*\))?\]'
+      scope: meta.attribute.with
+
+  function-def:
+    - match: '\b(fn)\s+({{identifier}})'
+      captures:
+        1: keyword.control.with
+        2: entity.name.function.with
+
+  type-def:
+    - match: '\b(type|enum|error|trait)\s+({{type_name}})'
+      captures:
+        1: keyword.control.with
+        2: entity.name.type.with
+
+  keywords:
+    - match: \b(fn|let|var|type|use|if|else|match|for|while|return|break|continue|and|or|not|in|as|mut|pub|impl|trait|extend|defer|with|comptime|const|true|false|async|await|extern|unsafe|gen|yield|spawn|error|select|scope|move|where|enum|loop)\b
+      scope: keyword.control.with
+
+  builtins:
+    - match: \b(print|eprint|write|ewrite|assert|require|check|panic|todo|unreachable|sizeof|alignof|transmute|nameof)\b
+      scope: support.function.with
+
+  types:
+    - match: \b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|str|void|usize|isize|Self|Option|Result|Vec|HashMap|HashSet|Box)\b
+      scope: entity.name.type.with
+
+  constants:
+    - match: \b(true|false|None|Some|Ok|Err)\b
+      scope: constant.language.with
+
+  numbers:
+    - match: '\b0x[0-9a-fA-F_]+\b'
+      scope: constant.numeric.hex.with
+    - match: '\b0b[01_]+\b'
+      scope: constant.numeric.binary.with
+    - match: '\b0o[0-7_]+\b'
+      scope: constant.numeric.octal.with
+    - match: '\b[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?\b'
+      scope: constant.numeric.with
+
+  operators:
+    - match: '\|>|=>|->|\.\.|\.\.\.|\.\.<|\+\+|\?'
+      scope: keyword.operator.with

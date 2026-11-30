@@ -1,0 +1,10 @@
+<!-- ~/with/LSP-with/fn.sublime-snippet -->
+<snippet>
+    <content><![CDATA[
+fn ${1:name}(${2:args}) -> ${3:Type}:
+    ${0:body}
+]]></content>
+    <tabTrigger>fn</tabTrigger>
+    <scope>source.with</scope>
+    <description>Function definition</description>
+</snippet>
