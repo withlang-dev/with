@@ -2848,7 +2848,7 @@ fn conan_write_header_only_binary_contract(name: &str, version: &str, dep_dir: &
         for dir in inc_dirs:
             for path in with_fs_list_files(dir).split("\n"):
                 if not path.ends_with(".h") or not path.starts_with(dir) or path.len() <= dir.len() + 1: continue
-                let rel = path.slice(dir.len() + 1, path.len())
+                let rel = path.slice(dir.len() + 1, path.len()).replace("\\", "/")
                 if pass == 0 and rel.contains("/"): continue
                 if pass == 1 and rel.split("/").len() != 2: continue
                 if not header_rels.contains(rel): header_rels.push(rel.to_owned())
