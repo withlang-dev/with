@@ -1,0 +1,5 @@
+// #3700 (class 2): return a text fixture in both LF and CRLF forms so every
+// host exercises Windows line endings without waiting for a Windows checkout.
+pub fn with_both_line_endings(text: &str) -> List[str]:
+    let lf = text.replace("\r\n", "\n")
+    [lf, lf.replace("\n", "\r\n")]

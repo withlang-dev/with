@@ -1,0 +1,35 @@
+//! expect-stdout: ok
+// #3700 (class 2): std line readers strip trailing '\r' on CRLF input, tested
+// with both LF and CRLF forms on every host.
+use std.string
+use std.json
+use std.crypto.x509
+use std.fs
+use lib.line_endings
+
+fn main:
+    for sample in with_both_line_endings("alpha\nbeta\ngamma\n"):
+        let rows = lines(sample)
+        assert(rows.len() == 3)
+        assert(rows[0] == "alpha")
+        assert(rows[1] == "beta")
+        assert(rows[2] == "gamma")
+
+    for sample in with_both_line_endings("one\ntwo"):
+        let rows = lines(sample)
+        assert(rows.len() == 2)
+        assert(rows[0] == "one")
+        assert(rows[1] == "two")
+
+    for sample in with_both_line_endings("{\n  \"k\": \"v\"\n}\n"):
+        let doc = JsonDocument.parse(sample)
+        assert(doc.root().field("k").raw() == "v")
+
+    let root_raw = read_file("test/behavior/tls1061/root.pem") ?? ""
+    let inter_raw = read_file("test/behavior/tls1061/inter.pem") ?? ""
+    let leaf_raw = read_file("test/behavior/tls1061/leaf_rsa.pem") ?? ""
+    for root in with_both_line_endings(root_raw):
+        for chain in with_both_line_endings(leaf_raw ++ inter_raw):
+            assert(x509_verify_chain_pem(chain, root, "localhost", 1800000000))
+
+    print("ok")
