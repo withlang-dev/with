@@ -75,7 +75,7 @@ which the facade language does not need (a header's nullability is a
 separate import rule, §16.2b.9) and a migrated engine does:
 
 ```
-c facts stc:
+facts stc:
     fn stc_word_stack_at
         returns borrow u64 from param 0, nonnull    // stack.h 5.0: asserts idx < size; data + idx is inside self->data
     fn stc_word_stack_top

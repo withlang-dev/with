@@ -348,7 +348,7 @@ Signature rows include the canonical declaration and name-based declaration
 lookup, with unsafe status read by the same Sema helper as acceptance checks.
 
 `contract` (D51 stage 10, ruling §63; `src/AnalysisContract.with`) prints the
-effective modeled foreign contract of every `c contract` block the program
+effective modeled foreign contract of every `contract` block the program
 sees: per resource its production, status, destroy paths, dependencies,
 thread capabilities, the views borrowed from it and the operations that
 invalidate or preserve them; per fn item each parameter's effect, the
@@ -1180,7 +1180,7 @@ Environment switches (set on the compiler's run unless noted):
 | `WITH_DEBUG_BOXSYM=1` | Sema | whether a type symbol is `std.box`'s `Box`, and why |
 | `WITH_SEMA_BODY_ORDER=reverse` | Sema | same as `--sema-body-order-reverse` |
 | `WITH_TRACE_COMPTIME=1`, `WITH_TRACE_TLL=1` | comptime | method calls the evaluator carries back to a receiver; top-level lets it evaluates |
-| `WITH_DUMP_FACADE=1` | frontend | each rendered `c contract` text, as the parser sees it (`<contract NAME>:line:col` points into it) |
+| `WITH_DUMP_FACADE=1` | frontend | each rendered `contract` text, as the parser sees it (`<contract NAME>:line:col` points into it) |
 | `WITH_TRACE_SCOPES=1`, `WITH_TRACE_RESETS=1` | MIR | drop-scope pushes and pops; every move operand created |
 | `WITH_DEBUG_BOXWALK=1` | MIR | the auto-deref walk through boxes to a field |
 | `WITH_DUMP_PAIR_FLOW=1` | MIR | the foreign callback-pair analysis and its findings |
