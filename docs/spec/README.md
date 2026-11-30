@@ -20,7 +20,7 @@ implementation behavior must not be treated as precedent against D22.
 
 **Changelog v7.97:** D241 (delegated, D237/D98; direction ruled in D235, 2026-11-26, #3121). §16.2b.4, §31.5, §31.8.3: a direct-return pointer producer stating `consumes param N` for its own resource `R` requires `null status CONST` and presents `move fn <name>(...) -> Result[R, E]`, returning the consumed input intact in `FailedWithResource(status, resource: R)` in a good state on `NULL`. Implemented.
 
-**Changelog v7.96:** D240 (delegated, D237/D98; direction ruled in D235, 2026-11-26, #3120). §16.2b.5: a retained variadic case may name `&R`, a shared borrow of a pointer-wrapping facade resource (for example `case CURLOPT_HTTPHEADER: &HeaderList retains by param 0 until curl_easy_reset`); the call passes the borrowed resource's representation, two handles may share the same resource, and while held the borrowed resource cannot be dropped, moved, or passed to a consuming or non-`preserves` operation. Implemented.
+**Changelog v7.96:** D240 (delegated, D237/D98; direction ruled in D235, 2026-11-26, #3120). §16.2b.5: a retained variadic case may name `&R`, a shared borrow of a pointer-wrapping contract resource (for example `case CURLOPT_HTTPHEADER: &HeaderList retains by param 0 until curl_easy_reset`); the call passes the borrowed resource's representation, two handles may share the same resource, and while held the borrowed resource cannot be dropped, moved, or passed to a consuming or non-`preserves` operation. Implemented.
 
 **Changelog v7.95:** D238 / Law 13 (Eric, 2026-11-26, #2519). §29.13: line width is not enforced by the compiler; `with fmt` defaults to 100 columns and is configurable (`--max-width N` and `[fmt] max_width` in `with.toml`, CLI overriding `with.toml`); a comment-free block body holding a single plain expression folds onto the header line when the folded line fits within the configured width, and an over-width inline single-expression body unfolds into a multi-line body (preserving any trailing comment and staying idempotent). Proposal `docs/proposals/with-fmt.md` and D235 note revised to follow Law 13. Implemented.
 
@@ -584,7 +584,7 @@ arbitrary statements and `goto` (§13.5a, §13.5b).
   - [§16.1 `c_import`: Automatic C Header Import](016_ffi.md#161-c_import-automatic-c-header-import)
   - [§16.2 Macro Handling](016_ffi.md#162-macro-handling)
   - [§16.2a Auto-Method Generation](016_ffi.md#162a-auto-method-generation)
-  - [§16.2b Facades: Modeled C Ownership, Effects and Lifetimes](016_ffi.md#162b-facades-modeled-c-ownership-effects-and-lifetimes)
+  - [§16.2b Contracts: Modeled C Ownership, Effects and Lifetimes](016_ffi.md#162b-contracts-modeled-c-ownership-effects-and-lifetimes)
   - [§16.3 Manual Declarations](016_ffi.md#163-manual-declarations)
   - [§16.3b External Variables](016_ffi.md#163b-external-variables)
   - [§16.3c Contract-Driven Coercion at `c_import` Boundaries](016_ffi.md#163c-contract-driven-coercion-at-c_import-boundaries)

@@ -1012,12 +1012,12 @@ use c_import("sqlite3.h", link: "sqlite3")
 Functions imported via `c_import` are callable directly. The import is the opt-in.
 
 A raw C call that takes or returns a pointer needs `unsafe`. An application
-never writes that: the library's **facade** (§16.2b) models the C surface
-once — ownership, destruction, status, borrowed text, callbacks — and the
-program uses the presented methods:
+never writes that: the library's **contract** (With Contract Language, §31)
+models the C surface once — ownership, destruction, status, borrowed text,
+callbacks — and the program uses the presented methods:
 
 ```with
-use contracts.sqlite3            // the facade `with get c.sqlite3` wrote
+use contracts.sqlite3            // the contract `with get c.sqlite3` wrote
 use c_import("sqlite3.h")
 
 fn print_values -> Result[Unit, SqliteError]:
@@ -1027,9 +1027,9 @@ fn print_values -> Result[Unit, SqliteError]:
     while stmt.step()? == SQLITE_ROW: print(stmt.column_int(0))
 ```
 
-A C call whose return is a status is a `Result` where the facade states its
+A C call whose return is a status is a `Result` where the contract states its
 success (`ok SQLITE_OK`; `ok SQLITE_ROW, SQLITE_DONE` when there are two, and
-`Ok` carries the one that matched). The error is the one the facade states
+`Ok` carries the one that matched). The error is the one the contract states
 for the library (`c contract sqlite error SqliteError`), and a failure is
 `Failed(status, message)`: the status C returned and the library's own text
 for it.

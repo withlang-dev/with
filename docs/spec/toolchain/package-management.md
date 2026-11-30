@@ -142,18 +142,17 @@ that is not `NAME=VALUE` is an error, never ignored.
 
 `.with/` is gitignored. `with.toml` and `lock.json` are committed.
 
-A facade or a convention profile is a versioned package. When a C package
-publishes a facade that declares compatibility with the resolved package
-version, `with get` installs and applies it automatically; package-owned
-metadata needs no opt-in ceremony. A facade a package ships is trusted
+A contract or a convention profile is a versioned package (§31). When a C
+package publishes a contract that declares compatibility with the resolved
+package version, `with get` installs and applies it automatically; package-owned
+metadata needs no opt-in ceremony. A contract a package ships is trusted
 exactly as the package's own code is: it is pinned by the same lock and
-digest, and every fact it contributes carries the provenance
-`facade:<package>@<version>`, which the contract view reports. The facade
-`with get` builds from evidence is trusted fact by fact, each with its
-provenance (§16.2b.2); a facade a project writes by hand is the project's
-own and overrides any single fact. The toolchain publishes no facade beyond
-the C standard library's; it publishes the package registry
-(`registry/c/<package>/facts.with`, §16.2b.15), one cited facts file per
-package, landing by pull request.
+digest, and every fact it contributes carries its package provenance, which
+the contract view reports. The contract `with get` builds from evidence is
+trusted fact by fact, each with its provenance (§31.6 / §16.2b.2); a contract
+a project writes by hand is the project's own and overrides any single fact.
+The toolchain publishes no contract beyond the C standard library's; it
+publishes the package registry (`registry/c/<package>/facts.with`, §31 /
+§16.2b.15), one cited facts file per package, landing by pull request.
 
 ---

@@ -1274,7 +1274,7 @@ Use `c"..."` string literals for NUL-terminated C strings:
 printf(c"hello %d\n".ptr, 42)
 ```
 
-Model a C resource once, in a facade (§16.2b) — never a hand-written
+Model a C resource once, in a contract (§31) — never a hand-written
 wrapper with `unsafe` inside:
 
 ```
@@ -1284,7 +1284,7 @@ type Database { handle: *mut sqlite3 }
 impl Drop for Database:
     move fn drop(): unsafe { sqlite3_close(self.handle) }
 
-// ✓ idiomatic — the facade states the contract; the compiler generates
+// ✓ idiomatic — the WCL contract states ownership; the compiler generates
 //   Database.open -> Result[Database, DatabaseError], closes it by scope,
 //   and finalizes every Statement before its connection
 c contract sqlite:

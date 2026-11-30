@@ -164,7 +164,7 @@ without cited Law numbers and *Test* answers is incomplete.
   run it on ordinary PRs.
 - **Bundle related issues under one battery.** Do not run a full battery
   for one small issue at a time when sibling issues can be fixed together
-  (for example, a batch of registry facades, related bug fixes, or a
+  (for example, a batch of registry contracts, related bug fixes, or a
   multi-step campaign). Keep one clean commit per logical issue, verify
   each locally at the iterate tier (`:dev` + targeted tests / `with uat
   <name>`), and land the whole bundle in one PR or one `gh stack` blessed

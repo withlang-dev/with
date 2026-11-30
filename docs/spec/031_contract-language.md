@@ -525,7 +525,7 @@ and a call of the `drop` by its imported name consumes the resource:
 | `ends domain D` | after the call, `D` is not established. | R | | §16.2b.7 |
 | `requires domain D` | the operation needs `D` established. | R | | §16.2b.7 |
 | `ok C` / `ok >= C` | this operation's status convention (an equality list or lower bound `>= C`). | G | none | §16.2b.4 |
-| `null status C` | status carried in `FailedWithResource` when a consuming same-type pointer producer returns `NULL` (returning the input resource intact in a good state). Required with `consumes param N` on such a producer; the facade never invents a status. | G | none | §16.2b.4 |
+| `null status C` | status carried in `FailedWithResource` when a consuming same-type pointer producer returns `NULL` (returning the input resource intact in a good state). Required with `consumes param N` on such a producer; the contract never invents a status. | G | none | §16.2b.4 |
 | `valid on failed` | the operation may be called on a resource whose production failed. | G | an operation needs a produced resource | §16.2b.4 |
 | `of R` / `of R(param p)` | the operation is presented on resource `R`, receiving it at parameter `p` (parameter 0 when the parentheses are absent). Required when its resource parameter's representation is wrapped by more than one resource, or when the resource parameter is not parameter 0. | P | the one resource that wraps parameter 0's representation | §16.2b.3 |
 | `rename n` | the With name of the operation. | P | the convention's shortening of the C name | §16.2b.11 |

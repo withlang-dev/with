@@ -200,7 +200,7 @@ Notes:
   (§9.1a) respectively, and remain usable as ordinary identifiers
   elsewhere.
 - `error` is **contextual**: before a name it opens an error
-  declaration (§10.8) or states a facade's error type (§16.2b.4),
+  declaration (§10.8) or states a contract's error type (§31 / §16.2b.4),
   and it remains usable as an ordinary identifier elsewhere.
 - The ten contextual declaration words: two names side by side are
   never an expression, so the position decides:

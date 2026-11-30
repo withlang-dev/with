@@ -348,13 +348,13 @@ Signature rows include the canonical declaration and name-based declaration
 lookup, with unsafe status read by the same Sema helper as acceptance checks.
 
 `contract` (D51 stage 10, ruling §63; `src/AnalysisContract.with`) prints the
-effective modeled foreign contract of every `c facade` block the program
+effective modeled foreign contract of every `c contract` block the program
 sees: per resource its production, status, destroy paths, dependencies,
 thread capabilities, the views borrowed from it and the operations that
 invalidate or preserve them; per fn item each parameter's effect, the
 result's origin, invalidation and presentation; per callback parameter its
 role and thread; per domain its scope, views and invalidators; and each
-`use convention`. Every row ends in its provenance — the facade clause with
+`use convention`. Every row ends in its provenance — the contract clause with
 file and line, or `default:` with the conservative rule — and the same rows
 are the `foreign-contract` facts of `select:kind=foreign-contract`.
 `audit:contract` (in `audit:all`) is the ruling's suspicious-configuration
@@ -363,7 +363,7 @@ retained parameter with no lifetime owner, an illegal thread combination,
 and the advisory — a name and shape that resemble a destroyer, exposed as a
 lend, silenced by an explicit `lend`. Each violation names the clause, its
 line and the clause that resolves it; nothing it reports changes a verdict.
-Both read Sema's snapshot, so they run when a facade clause was refused too.
+Both read Sema's snapshot, so they run when a contract clause was refused too.
 The profile checks (ambiguous match, shadowed fact) fire only once stage 11
 resolves a convention profile. Fixtures: `test/contract/`
 (`with build contract-view-tests`).
@@ -1180,7 +1180,7 @@ Environment switches (set on the compiler's run unless noted):
 | `WITH_DEBUG_BOXSYM=1` | Sema | whether a type symbol is `std.box`'s `Box`, and why |
 | `WITH_SEMA_BODY_ORDER=reverse` | Sema | same as `--sema-body-order-reverse` |
 | `WITH_TRACE_COMPTIME=1`, `WITH_TRACE_TLL=1` | comptime | method calls the evaluator carries back to a receiver; top-level lets it evaluates |
-| `WITH_DUMP_FACADE=1` | frontend | each rendered `c facade` text, as the parser sees it (`<facade NAME>:line:col` points into it) |
+| `WITH_DUMP_FACADE=1` | frontend | each rendered `c contract` text, as the parser sees it (`<contract NAME>:line:col` points into it) |
 | `WITH_TRACE_SCOPES=1`, `WITH_TRACE_RESETS=1` | MIR | drop-scope pushes and pops; every move operand created |
 | `WITH_DEBUG_BOXWALK=1` | MIR | the auto-deref walk through boxes to a field |
 | `WITH_DUMP_PAIR_FLOW=1` | MIR | the foreign callback-pair analysis and its findings |

@@ -36,7 +36,7 @@ with migrate src/ -o out/             # directory mode
 with migrate src/ --check             # dry run: exit 1 if changes needed
 with migrate src/ --diff              # show unified diff
 with migrate src/ --stats             # print translation statistics
-with migrate src/ --contract libfoo     # the facade draft the sources prove (§16.2b.15)
+with migrate src/ --contract libfoo     # the contract draft the sources prove (§31, §16.2b.15)
 ```
 
 **`--contract NAME`** (D121, §16.2b.15 step 1) translates nothing. The units
@@ -73,7 +73,7 @@ and out-parameters stay raw with their reason. The report prints what the
 file said beside each function and says DISAGREES where the proof and the
 file differ; the proof stands. Below both comes the package registry
 (`--facts FILE`, `registry/c/<package>/facts.with` in the toolchain's
-repository, `registry/README.md`; `src/CiFacts.with`): a facade fragment in
+repository, `registry/README.md`; `src/CiFacts.with`): a contract fragment in
 the draft's own spelling whose every fact carries its citation after `//`
 (a fact without one is refused with its line), stating what neither a
 proof nor an annotation settled: `from F`, `drop F` and `destroys F` on a
@@ -82,7 +82,7 @@ on an item. Among several proven unary destroyers the registry's `drop`
 is the drop; a registry fact's provenance in the draft is `registry:` with
 its citation; the report says DISAGREES where a proof differs.
 
-The draft facade goes to stdout (`-o FILE` writes it): one `resource` per
+The draft contract goes to stdout (`-o FILE` writes it): one `resource` per
 pointer-to-record representation that has at least one owned producer and
 exactly one unary destroyer, with every `from`, `drop` and `destroys`
 clause carrying its proof as a comment; `returns borrow R from param N` on
@@ -94,7 +94,7 @@ an unmodeled pointer type), and lists each representation the draft could
 not model (producers with no unary destroyer, or several) for the package
 registry (§16.2b.15 step 3).
 
-**`with get` writes the facade (step 5).** After it installs a C package,
+**`with get` writes the contract (step 5).** After it installs a C package,
 `with get` runs this engine over the package's own build: the source the
 recipe names is fetched and configured with CMake (the build `with get`
 makes when it builds from source, or a configure-only pass under
@@ -111,12 +111,12 @@ header the package does not install is not presentable and the report
 says so, and a unit the parser could not read is named with the reason. The
 lock pins the registry commit and the facts file's digest (`registry`,
 `facts_sha256`), and a restore fetches the file at that commit. A program
-reaches the facade as `use contracts.<name>` when the project has no
+reaches the contract as `use contracts.<name>` when the project has no
 `contracts/<name>.with` of its own under `lib/` or `src/`; a `c contract <name>:`
 block in the project's source overrides any item (an fn item, or a
 resource) the written block also has, and the rest of the written block
 stays. Without CMake, Ninja or `with cc` the package installs with no
-facade and `with get` says why.
+contract and `with get` says why.
 
 **The registry states shape, too (step 6).** Beside its ownership facts, a
 registry file states `nullable param N`, `text param N` and `text return,
