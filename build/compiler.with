@@ -1835,8 +1835,8 @@ pub fn run_check_runtime_domain_audit_action(ctx: ActionCtx) -> i32:
     var files = 0
     var externs = 0
     // The views the toolchain's own facades present: the runtime's and the
-    // libc facade every program's c_import meets (compiler/LibcFacade.with).
-    var viewed = comp_process_state_views(fs.read_text("src/compiler/LibcFacade.with"))
+    // libc facade every program's c_import meets (compiler/LibcContract.with).
+    var viewed = comp_process_state_views(fs.read_text("src/compiler/LibcContract.with"))
     for path in fs.list_files("rt"):
         if path.ends_with(".with"):
             let seen = comp_process_state_views(fs.read_text(path))

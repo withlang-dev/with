@@ -5,7 +5,7 @@
 // printed in (migrator-contracts-plan.md, steps 1 and 2).
 //
 // The evidence is the body's (CImport.with ci_body_contract_evidence) joined
-// with D121's ownership proofs (CiFacadeDraft.with resolve_ownership:
+// with D121's ownership proofs (CiContractDraft.with resolve_ownership:
 // `param_stores`, `param_destroys`, `borrow_from`). Every verdict is one
 // whose failure can at worst reject a valid program (D51's test, Law 4):
 //
@@ -42,7 +42,7 @@
 use compiler.ClangBridge.ci_escape_reserved
 use CiIR
 use CImport
-use CiFacadeDraft
+use CiContractDraft
 use std.algorithms
 use std.string.parse
 use rt.rt_core

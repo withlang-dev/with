@@ -1,4 +1,4 @@
-// FacadeRender — D51 §16.2b stages 4-5: a `c facade` block's resources
+// ContractRender — D51 §16.2b stages 4-5: a `c facade` block's resources
 // rendered as ordinary With (modeled-c-implementation-plan.md).
 //
 // The Frontend calls facade_render_block after every source file and every
@@ -36,7 +36,7 @@
 // its pcre2 free. Stage 4b's in-place resources arm the same bit from `init`.
 //
 // The rendering is the safe surface of the representation; the C name stays
-// raw (SemaFacade.with facade_covers_param: a safe `db_close(d.repr)` would
+// raw (SemaContract.with facade_covers_param: a safe `db_close(d.repr)` would
 // destroy through C and let Drop destroy again, §16.2b.5). So each C call
 // the rendering makes sits in an inner `unsafe {}` when the callee is raw
 // (facade_render_call), and bare when it is not — an `unsafe` block around
@@ -106,10 +106,10 @@ fn facade_render_block(pool: &AstPool, intern: &InternPool, facade: i32, ci: &Li
         if facade_item_is_handle(pool, item):
             out = out ++ facade_render_handle(pool, intern, ci, item)
             continue
-        if pool.kind(item as NodeId) == NodeKind.NK_FACADE_MESSAGE:
+        if pool.kind(item as NodeId) == NodeKind.NK_CONTRACT_MESSAGE:
             out = out ++ facade_render_message(pool, intern, ci, item)
             continue
-        if pool.kind(item as NodeId) == NodeKind.NK_FACADE_RESOURCE:
+        if pool.kind(item as NodeId) == NodeKind.NK_CONTRACT_RESOURCE:
             let text_view = facade_render_text_view(pool, intern, item)
             out = out ++ facade_render_hosted_fn_errors(pool, intern, ci, item)
             // The borrowed view's impl (plain_methods) carries the
@@ -179,17 +179,17 @@ fn facade_render_message_field(pool: &AstPool, intern: &InternPool, record: &str
 // mirrors (verify_facade_polled_message): its producer is declared, and a
 // `release` takes exactly what the producer takes besides the record.
 fn facade_render_message_presentable(pool: &AstPool, intern: &InternPool, ci: &List[i32], item: i32) -> bool:
-    let from_line = facade_render_message_line(pool, item, FacadeMessageLine.From)
-    if from_line == 0 or facade_render_message_line(pool, item, FacadeMessageLine.Tag) == 0: return false
+    let from_line = facade_render_message_line(pool, item, ContractMessageLine.From)
+    if from_line == 0 or facade_render_message_line(pool, item, ContractMessageLine.Tag) == 0: return false
     let ops = pool.get_data1(from_line as NodeId)
     let decl = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
     if decl == 0: return false
     let filled = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops + 1))
     let meta = pool.find_fn_meta(decl as NodeId)
     if meta < 0 or filled < 0 or filled >= pool.fn_meta_param_count(meta): return false
-    let release_line = facade_render_message_line(pool, item, FacadeMessageLine.Release)
+    let release_line = facade_render_message_line(pool, item, ContractMessageLine.Release)
     if release_line == 0: return true
-    if facade_render_message_line(pool, item, FacadeMessageLine.Payload) == 0: return false
+    if facade_render_message_line(pool, item, ContractMessageLine.Payload) == 0: return false
     let releaser = facade_render_find_fn(pool, intern, ci, pool.get_extra(pool.get_data1(release_line as NodeId)))
     if releaser == 0: return false
     let rmeta = pool.find_fn_meta(releaser as NodeId)
@@ -206,12 +206,12 @@ fn facade_render_message(pool: &AstPool, intern: &InternPool, ci: &List[i32], it
     let name = intern.resolve(pool.get_data0(item as NodeId))
     let ex = pool.get_data1(item as NodeId)
     let record = render_type_expr(pool, intern, pool.get_extra(ex) as NodeId)
-    let from_line = facade_render_message_line(pool, item, FacadeMessageLine.From)
+    let from_line = facade_render_message_line(pool, item, ContractMessageLine.From)
     let from_ops = pool.get_data1(from_line as NodeId)
     let decl = facade_render_find_fn(pool, intern, ci, pool.get_extra(from_ops))
     let producer = intern.resolve(pool.get_extra(from_ops))
     let filled = facade_render_param_ref(pool, intern, decl, pool.get_extra(from_ops + 1))
-    let tag_line = facade_render_message_line(pool, item, FacadeMessageLine.Tag)
+    let tag_line = facade_render_message_line(pool, item, ContractMessageLine.Tag)
     let (tag_field, tag_type) = facade_render_message_field(pool, intern, record, intern.resolve(pool.get_extra(pool.get_data1(tag_line as NodeId))))
     if tag_field.len() == 0: return ""
     // The poll's parameters are the producer's, the record aside; `release`
@@ -221,7 +221,7 @@ fn facade_render_message(pool: &AstPool, intern: &InternPool, ci: &List[i32], it
     var passed = ""
     var raw_pointer_passed = false
     var resource_passed = false
-    let release_line = facade_render_message_line(pool, item, FacadeMessageLine.Release)
+    let release_line = facade_render_message_line(pool, item, ContractMessageLine.Release)
     for pi in 0..pool.fn_meta_param_count(pool.find_fn_meta(decl as NodeId)):
         if call_args.len() > 0: call_args = call_args ++ ", "
         if pi == filled:
@@ -243,7 +243,7 @@ fn facade_render_message(pool: &AstPool, intern: &InternPool, ci: &List[i32], it
         passed = passed ++ (if passed.len() > 0: ", " else: "") ++ f"p{pi}"
         call_args = call_args ++ f"p{pi}"
     // The pointer form: the payload's two fields.
-    let payload_line = facade_render_message_line(pool, item, FacadeMessageLine.Payload)
+    let payload_line = facade_render_message_line(pool, item, ContractMessageLine.Payload)
     var ptr_field = ""
     var size_field = ""
     if payload_line != 0:
@@ -258,7 +258,7 @@ fn facade_render_message(pool: &AstPool, intern: &InternPool, ci: &List[i32], it
     var viewers = ""
     for k in 0..pool.get_data2(item as NodeId):
         let line = pool.get_extra(ex + 1 + k)
-        if pool.get_data0(line as NodeId) != FacadeMessageLine.Case: continue
+        if pool.get_data0(line as NodeId) != ContractMessageLine.Case: continue
         let ops = pool.get_data1(line as NodeId)
         let cname = intern.resolve(pool.get_extra(ops))
         let low = intern.resolve(pool.get_extra(ops + 1))
@@ -267,12 +267,12 @@ fn facade_render_message(pool: &AstPool, intern: &InternPool, ci: &List[i32], it
         var carried = ""
         var value = ""
         var test = if high_sym == 0: "tag as i64 == " ++ low ++ " as i64" else: "tag as i64 >= " ++ low ++ " as i64 and tag as i64 <= " ++ intern.resolve(high_sym) ++ " as i64"
-        if form == FacadeMessageCase.Member:
+        if form == ContractMessageCase.Member:
             let (member, member_type) = facade_render_message_field(pool, intern, record, intern.resolve(pool.get_extra(ops + 4)))
             if member.len() == 0: return ""
             carried = "(&" ++ member_type ++ ")"
             value = "(&raw." ++ member ++ ")"
-        else if form == FacadeMessageCase.Payload:
+        else if form == ContractMessageCase.Payload:
             if ptr_field.len() == 0: return ""
             // A typed case only when the pointer is non-null, the payload is
             // large enough and the pointer is aligned for the type (D216);
@@ -349,19 +349,19 @@ fn facade_render_alias_producer(work: AstPool, intern: &InternPool, facade: i32,
     let start = work.get_data1(facade as NodeId)
     for i in 0..work.get_data2(facade as NodeId):
         let res = work.get_extra(start + i)
-        if work.kind(res as NodeId) != NodeKind.NK_FACADE_RESOURCE:
+        if work.kind(res as NodeId) != NodeKind.NK_CONTRACT_RESOURCE:
             continue
         let rstart = work.get_data1(res as NodeId)
         let count = work.get_data2(res as NodeId)
         var from_clause = 0
         for k in 0..count:
             let clause = work.get_extra(rstart + 1 + k)
-            if work.get_data0(clause as NodeId) == FACADE_CLAUSE_FROM and intern.resolve(work.get_extra(work.get_data1(clause as NodeId))) == cname: from_clause = clause
+            if work.get_data0(clause as NodeId) == CONTRACT_CLAUSE_FROM and intern.resolve(work.get_extra(work.get_data1(clause as NodeId))) == cname: from_clause = clause
         if from_clause == 0:
             continue
         let ops = work.add_extra(intern.intern(alias))
         work.add_extra(work.get_extra(work.get_data1(from_clause as NodeId) + 1))
-        let added = work.add_node(NodeKind.NK_FACADE_CLAUSE, work.get_start(from_clause as NodeId), work.get_end(from_clause as NodeId), FACADE_CLAUSE_FROM, ops, 2)
+        let added = work.add_node(NodeKind.NK_CONTRACT_CLAUSE, work.get_start(from_clause as NodeId), work.get_end(from_clause as NodeId), CONTRACT_CLAUSE_FROM, ops, 2)
         // Appending moves nothing: the old run is read while the new one grows.
         let moved = work.add_extra(work.get_extra(rstart))
         for k in 0..count: work.add_extra(work.get_extra(rstart + 1 + k))
@@ -383,14 +383,14 @@ fn facade_render_presentation_aliases(pool: &AstPool, intern: &InternPool, facad
     let count = pool.get_data2(facade as NodeId)
     for i in 0..count:
         let item = pool.get_extra(start + i)
-        if pool.kind(item as NodeId) != NodeKind.NK_FACADE_FN:
+        if pool.kind(item as NodeId) != NodeKind.NK_CONTRACT_FN:
             continue
         let cname = intern.resolve(pool.get_data0(item as NodeId))
         // Every item of this block naming the same function, in order.
         let group: List[i32] = []
         for k in 0..count:
             let other = pool.get_extra(start + k)
-            if pool.kind(other as NodeId) == NodeKind.NK_FACADE_FN and intern.resolve(pool.get_data0(other as NodeId)) == cname: group.push(other)
+            if pool.kind(other as NodeId) == NodeKind.NK_CONTRACT_FN and intern.resolve(pool.get_data0(other as NodeId)) == cname: group.push(other)
         if group.len() < 2 or group[0] != item:
             continue
         let renames: List[str] = []
@@ -423,7 +423,7 @@ fn facade_render_item_rename_of(pool: &AstPool, intern: &InternPool, item: i32) 
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_RENAME: return intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
+        if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_RENAME: return intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
     ""
 
 // `message <fn>` (ruling Amendment 3, §16.2b.4): how one of `resource`'s
@@ -435,7 +435,7 @@ fn facade_render_message_call(pool: &AstPool, intern: &InternPool, ci: &List[i32
     let extra_start = pool.get_data1(resource as NodeId)
     for k in 0..pool.get_data2(resource as NodeId):
         let clause = pool.get_extra(extra_start + 1 + k)
-        if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_MESSAGE: named = pool.get_extra(pool.get_data1(clause as NodeId))
+        if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_MESSAGE: named = pool.get_extra(pool.get_data1(clause as NodeId))
     if named == 0:
         return ""
     let decl = facade_render_find_fn(pool, intern, ci, named)
@@ -449,7 +449,7 @@ fn facade_render_message_call(pool: &AstPool, intern: &InternPool, ci: &List[i32
     let own_repr = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(resource as NodeId)) as NodeId))
     if facade_render_lend_hosted(pool, intern, li, resource, own_repr):
         return "self." ++ facade_render_present(pool, intern, ci, resource, fname) ++ "()"
-    for parent in facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE):
+    for parent in facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE):
         if parent == resource:
             continue
         let parent_repr = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(parent as NodeId)) as NodeId))
@@ -487,11 +487,11 @@ fn facade_render_hosted_fn_errors(pool: &AstPool, intern: &InternPool, ci: &List
     let cstart = pool.get_data1(resource as NodeId)
     for k in 1..pool.get_data2(resource as NodeId) + 1:
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_ABANDON: continue
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_ABANDON: continue
         let abandon_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(pool.get_data1(clause as NodeId)))
         if abandon_fn != 0 and (facade_render_destroyer_at(pool, intern, resource, abandon_fn) != 0 or facade_render_param_count(pool, abandon_fn) > 1):
             out = out ++ facade_render_abandon_helper(pool, intern, resource, abandon_fn)
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     let outer_err_active = g_facade_render_active_item
     for item in items:
         g_facade_render_active_item = item
@@ -560,7 +560,7 @@ fn facade_render_public(text: &str):
 //
 // a view of the bytes the resource owns, ephemeral like every `CStr`, and
 // kept inside the resource's life by the declared summary Sema puts on it
-// (SemaFacade.with verify_facade_text_views). The foreign allocator pairing is
+// (SemaContract.with verify_facade_text_views). The foreign allocator pairing is
 // untouched: the view copies nothing, and `to_owned` is the explicit copy.
 fn facade_render_text_view(pool: &AstPool, intern: &InternPool, resource: i32) -> str:
     let repr = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(resource as NodeId)) as NodeId))
@@ -588,13 +588,13 @@ fn facade_render_text_view(pool: &AstPool, intern: &InternPool, resource: i32) -
 // the call. Sema refuses a literal of it outside this rendering, so nothing
 // D255: C struct-prefix supertype (`extends Base`) and async-close helpers.
 fn facade_render_extends(pool: &AstPool, intern: &InternPool, item: i32) -> i32:
-    if item == 0 or pool.kind(item as NodeId) != NodeKind.NK_FACADE_RESOURCE: return 0
+    if item == 0 or pool.kind(item as NodeId) != NodeKind.NK_CONTRACT_RESOURCE: return 0
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + 1 + k)
-        if pool.get_data0(clause as NodeId) == FacadeAsyncClause.Extends as i32:
+        if pool.get_data0(clause as NodeId) == ContractAsyncClause.Extends as i32:
             let want = intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
-            for other in facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE):
+            for other in facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE):
                 if intern.resolve(pool.get_data0(other as NodeId)) == want: return other
     0
 
@@ -608,11 +608,11 @@ fn facade_render_extends_chain(pool: &AstPool, intern: &InternPool, item: i32) -
     out
 
 fn facade_render_async_close_clause(pool: &AstPool, item: i32) -> i32:
-    if item == 0 or pool.kind(item as NodeId) != NodeKind.NK_FACADE_RESOURCE: return 0
+    if item == 0 or pool.kind(item as NodeId) != NodeKind.NK_CONTRACT_RESOURCE: return 0
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + 1 + k)
-        if pool.get_data0(clause as NodeId) == FacadeAsyncClause.AsyncClose as i32: return clause
+        if pool.get_data0(clause as NodeId) == ContractAsyncClause.AsyncClose as i32: return clause
     0
 
 fn facade_render_repr_arg_for(pool: &AstPool, intern: &InternPool, resource: i32, decl: i32, at: i32, repr_text: &str, place: &str, pinned: bool, for_view: bool = false) -> str:
@@ -621,7 +621,7 @@ fn facade_render_repr_arg_for(pool: &AstPool, intern: &InternPool, resource: i32
     let p0 = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.fn_param_type(pool.fn_meta_param_start(meta), at) as NodeId))
     let repr = facade_render_unalias(pool, intern, repr_text)
     let is_async = facade_render_async_close_clause(pool, resource) != 0
-    let view_is_ptr = for_view and not repr.starts_with("*") and facade_render_has_clause(pool, resource, FACADE_CLAUSE_INIT)
+    let view_is_ptr = for_view and not repr.starts_with("*") and facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_INIT)
     if is_async or view_is_ptr:
         if p0 == "*mut " ++ repr: return place
         if p0 == "*const " ++ repr: return "(" ++ place ++ " as " ++ p0 ++ ")"
@@ -659,7 +659,7 @@ fn facade_render_handle(pool: &AstPool, intern: &InternPool, ci: &List[i32], ite
 fn facade_render_handle_for(pool: &AstPool, intern: &InternPool, repr: &str) -> str:
     var found = ""
     var n = 0
-    for item in facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE):
+    for item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE):
         if not facade_item_is_handle(pool, item):
             continue
         let r = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(item as NodeId)) as NodeId))
@@ -712,7 +712,7 @@ fn facade_render_text_view_name(): "as_cstr"
 // method of the resource (§16.2b.5: "once a resource is modeled, its
 // facade-exposed operations borrow it"; With proves the receiver live,
 // unmoved and undestroyed, which it cannot prove of a raw pointer — so the C
-// name stays raw, SemaFacade.with facade_covers_param). An fn item whose first
+// name stays raw, SemaContract.with facade_covers_param). An fn item whose first
 // parameter takes the representation — a pointer resource's handle, or the
 // address of an in-place resource's storage — of exactly one resource of
 // any block, or the one its `of` names (§16.2b.3), and that states nothing
@@ -742,10 +742,10 @@ fn facade_render_text_view_name(): "as_cstr"
 fn facade_render_lend_methods(pool: &AstPool, intern: &InternPool, ci: &List[i32], resource: i32, with_borrowed_returns: bool, failed_only: bool, for_view: bool = false):
     let repr_text = render_type_expr(pool, intern, pool.get_extra(pool.get_data1(resource as NodeId)) as NodeId)
     let repr = facade_render_unalias(pool, intern, repr_text)
-    let in_place = not repr.starts_with("*") and facade_render_has_clause(pool, resource, FACADE_CLAUSE_INIT)
-    let pinned = in_place and not facade_render_has_clause(pool, resource, FACADE_CLAUSE_MOVABLE)
+    let in_place = not repr.starts_with("*") and facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_INIT)
+    let pinned = in_place and not facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_MOVABLE)
     var out = ""
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     let outer_lend_active = g_facade_render_active_item
     for item in items:
         g_facade_render_active_item = item
@@ -787,7 +787,7 @@ fn facade_render_lend_methods(pool: &AstPool, intern: &InternPool, ci: &List[i32
             // What keeps it inside its origin — the resource `self`, a C
             // string parameter, a domain, or nothing for static — is the
             // declared summary Sema puts on this method
-            // (SemaFacade.with verify_facade_borrowed_returns).
+            // (SemaContract.with verify_facade_borrowed_returns).
             let handle = facade_render_fresh("repr", facade_render_param_names(pool, intern, decl))
             out = out ++ head ++ mname ++ gens ++ "(" ++ params ++ ") -> Option[CStr]:\n" ++ pro ++ "        let " ++ handle ++ " = " ++ facade_render_call(pool, intern, decl, call_args) ++ "\n        if " ++ handle ++ " == null: None else: Some(unsafe { CStr.from_ptr(" ++ handle ++ " as *const c_char) })\n"
             continue
@@ -922,7 +922,7 @@ fn facade_render_produced_field(pool: &AstPool, intern: &InternPool, resource: i
     let extra_start = pool.get_data1(resource as NodeId)
     for k in 0..pool.get_data2(resource as NodeId):
         let clause = pool.get_extra(extra_start + 1 + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_PRODUCED_FIELD: continue
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_PRODUCED_FIELD: continue
         let ops = pool.get_data1(clause as NodeId)
         if intern.resolve(pool.get_extra(ops)) != producer_name: continue
         var path = ""
@@ -1000,7 +1000,7 @@ fn facade_render_imported_name_ops(pool: &AstPool, intern: &InternPool, ci: &Lis
     // name means the rendering is Sema's to say: it does when the token's
     // record holds a pointer, and a token that holds none (`Fd wraps
     // c_int`) keeps its C functions as they are
-    // (SemaFacade.facade_index_imported_name_ops).
+    // (SemaContract.facade_index_imported_name_ops).
     // D215: a described function's C name is its modeled operation for
     // every representation: by value, a pointer, initialized in place.
     var out = ""
@@ -1008,7 +1008,7 @@ fn facade_render_imported_name_ops(pool: &AstPool, intern: &InternPool, ci: &Lis
         let clause = pool.get_extra(extra_start + 1 + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind == FACADE_CLAUSE_FROM and pool.get_extra(ops + 1) == 0:
+        if kind == CONTRACT_CLAUSE_FROM and pool.get_extra(ops + 1) == 0:
             let producer = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
             if producer == 0: continue
             let cname = intern.resolve(pool.get_data0(producer as NodeId))
@@ -1029,7 +1029,7 @@ fn facade_render_imported_name_ops(pool: &AstPool, intern: &InternPool, ci: &Lis
             let result = if repr.starts_with("*"): "" else: " -> " ++ made
             let bgens = if bridge.generics.len() > 0: "[" ++ bridge.generics ++ "]" else: ""
             out = out ++ "fn " ++ facade_render_bridge_name(cname) ++ bgens ++ "(" ++ bridge.params ++ ")" ++ result ++ ":\n    " ++ name ++ "." ++ facade_render_present(pool, intern, ci, resource, cname) ++ "(" ++ facade_render_forward_names(bridge.params) ++ ")\n"
-        else if kind == FACADE_CLAUSE_INIT and not facade_render_has_clause(pool, resource, FACADE_CLAUSE_PREINIT):
+        else if kind == CONTRACT_CLAUSE_INIT and not facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_PREINIT):
             // D215 / D249: an in-place producer by its C name takes the modeled
             // argument list; the storage slot (`self` or `param N`) is what the
             // contract removes.
@@ -1042,14 +1042,14 @@ fn facade_render_imported_name_ops(pool: &AstPool, intern: &InternPool, ci: &Lis
             if not ibridge.ok: continue
             let igens = if ibridge.generics.len() > 0: "[" ++ ibridge.generics ++ "]" else: ""
             out = out ++ "fn " ++ facade_render_bridge_name(cname) ++ igens ++ "(" ++ ibridge.params ++ "):\n    " ++ name ++ "." ++ facade_render_present(pool, intern, ci, resource, cname) ++ "(" ++ facade_render_forward_names(ibridge.params) ++ ")\n"
-        else if kind == FACADE_CLAUSE_DROP:
+        else if kind == CONTRACT_CLAUSE_DROP:
             let dropper = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
             // D215 (§16.2b.11): a function whose resource parameter is
             // `void *` takes any pointer (`free`), so it is not one
             // resource's operation and its name keeps its raw meaning.
             if dropper != 0 and not facade_render_first_param_is_void_ptr(pool, intern, dropper):
                 out = out ++ "fn " ++ facade_render_bridge_name(intern.resolve(pool.get_data0(dropper as NodeId))) ++ "(facade_self: " ++ name ++ "):\n    let facade_ended = facade_self\n"
-        else if kind == FACADE_CLAUSE_DESTROYS:
+        else if kind == CONTRACT_CLAUSE_DESTROYS:
             // A destroyer's name consumes the resource too, with the
             // destroyer's other arguments: the consuming method, by C name.
             let destroyer = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
@@ -1070,7 +1070,7 @@ fn facade_render_imported_name_ops(pool: &AstPool, intern: &InternPool, ci: &Lis
                     dparams = plain
                 let head = if dparams.len() > 0: "facade_self: " ++ name ++ ", " ++ dparams else: "facade_self: " ++ name
                 out = out ++ "fn " ++ facade_render_bridge_name(dname) ++ "(" ++ head ++ "):\n    facade_self." ++ facade_render_present(pool, intern, ci, resource, dname) ++ "(" ++ facade_render_forward_names(dparams) ++ ")\n"
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
         let li = facade_render_lend_item(pool, intern, ci, item)
         if not facade_render_lend_hosted(pool, intern, li, resource, repr): continue
@@ -1078,7 +1078,7 @@ fn facade_render_imported_name_ops(pool: &AstPool, intern: &InternPool, ci: &Lis
         // A buffer-field operation (D210) takes the buffers and returns
         // the step's record: its method is not the C function's shape, so
         // no forwarder is rendered and the name keeps its raw meaning.
-        if facade_render_item_has_clause(pool, item, FACADE_CLAUSE_BUFFER_FIELD): continue
+        if facade_render_item_has_clause(pool, item, CONTRACT_CLAUSE_BUFFER_FIELD): continue
         let decl = li.decl
         let fname = intern.resolve(pool.get_data0(decl as NodeId))
         let mname = if li.rename != 0: intern.resolve(li.rename) else: facade_render_present(pool, intern, ci, resource, fname)
@@ -1136,18 +1136,18 @@ fn facade_render_borrowed_type(pool: &AstPool, intern: &InternPool, ci: &List[i3
     let const_globals = if facade_render_is_borrow_only_resource(pool, resource) and const_pointee.len() > 0: facade_render_const_globals(pool, intern, const_pointee) else: []
     var has_borrowed_return = false
     var has_static_return = false
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for i in 0..items.len():
         let item = items[i]
         let cstart = pool.get_data1(item as NodeId)
         for k in 0..pool.get_data2(item as NodeId):
             let clause = pool.get_extra(cstart + k)
             let ckind = pool.get_data0(clause as NodeId)
-            if ckind == FACADE_CLAUSE_RETURNS_STATIC:
+            if ckind == CONTRACT_CLAUSE_RETURNS_STATIC:
                 if render_type_expr(pool, intern, pool.get_extra(pool.get_data1(clause as NodeId)) as NodeId) == rname:
                     has_static_return = true
                 continue
-            if ckind != FACADE_CLAUSE_RETURNS_BORROW:
+            if ckind != CONTRACT_CLAUSE_RETURNS_BORROW:
                 continue
             let ops = pool.get_data1(clause as NodeId)
             let res_name = intern.resolve(pool.get_extra(ops))
@@ -1174,7 +1174,7 @@ fn facade_render_borrowed_type(pool: &AstPool, intern: &InternPool, ci: &List[i3
     // borrowed from an owned `Node` are one `BorrowedNode[_]`, and a
     // borrow taken through a borrow views that borrow (D122).
     let bname = facade_render_borrowed_name(rname)
-    let bfield = if not unaliased_repr.starts_with("*") and facade_render_has_clause(pool, resource, FACADE_CLAUSE_INIT): "*mut " ++ repr_text else: repr_text
+    let bfield = if not unaliased_repr.starts_with("*") and facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_INIT): "*mut " ++ repr_text else: repr_text
     var out = ""
     if has_static_return:
         out = out ++ "let __facade_static_" ++ rname ++ ": i32 = 0\n"
@@ -1208,7 +1208,7 @@ fn facade_render_drop_decl(pool: &AstPool, intern: &InternPool, ci: &List[i32], 
     let cstart = pool.get_data1(resource as NodeId)
     for k in 1..pool.get_data2(resource as NodeId) + 1:
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_DROP:
+        if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_DROP:
             return facade_render_find_fn(pool, intern, ci, pool.get_extra(pool.get_data1(clause as NodeId)))
     0
 
@@ -1221,7 +1221,7 @@ fn facade_render_detach_methods(pool: &AstPool, intern: &InternPool, ci: &List[i
     let repr = facade_render_unalias(pool, intern, repr_text)
     let rname = intern.resolve(pool.get_data0(resource as NodeId))
     let dname = facade_render_detached_name(rname)
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
         let li = facade_render_lend_item(pool, intern, ci, item)
         if li.detaches == 0 or li.decl == 0:
@@ -1248,7 +1248,7 @@ fn facade_render_detach_methods(pool: &AstPool, intern: &InternPool, ci: &List[i
 fn facade_render_borrowed_name(name: &str): "Borrowed" ++ name
 
 fn facade_render_is_resource_name(pool: &AstPool, intern: &InternPool, name: &str) -> bool:
-    for item in facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE):
+    for item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE):
         if intern.resolve(pool.get_data0(item as NodeId)) == name: return true
     false
 
@@ -1257,14 +1257,14 @@ fn facade_render_is_resource_name(pool: &AstPool, intern: &InternPool, name: &st
 fn facade_render_resource_wrapping(pool: &AstPool, intern: &InternPool, repr: &str) -> str:
     var found = ""
     var n = 0
-    for item in facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE):
+    for item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE):
         if facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(item as NodeId)) as NodeId)) != repr: continue
         n = n + 1
         found = with_str_clone_ref(intern.resolve(pool.get_data0(item as NodeId)))
     if n == 1: found else: ""
 
 fn facade_render_resources_wrapping(pool: &AstPool, intern: &InternPool, repr: &str):
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE)
     var n = 0
     for item in items:
         let r = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(item as NodeId)) as NodeId))
@@ -1293,7 +1293,7 @@ fn facade_render_resources_wrapping(pool: &AstPool, intern: &InternPool, repr: &
 // operation remains available"): when two operations of one resource
 // shorten to one name, or a shortened name is another operation's imported
 // or renamed name, the shortened ones keep their imported names, and Sema
-// notes the candidates and the `rename` that would settle it (SemaFacade.with
+// notes the candidates and the `rename` that would settle it (SemaContract.with
 // verify_facade_presentation). A shortened name that is a With keyword, or
 // `drop` (the resource's Drop), is likewise not taken. A `rename` is
 // explicit and never yields; two renames to one name are an error (Sema).
@@ -1383,11 +1383,11 @@ fn facade_render_surface(pool: &AstPool, intern: &InternPool, ci: &List[i32], re
         let clause = pool.get_extra(extra_start + 1 + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind != FACADE_CLAUSE_FROM and kind != FACADE_CLAUSE_INIT and kind != FACADE_CLAUSE_DESTROYS:
+        if kind != CONTRACT_CLAUSE_FROM and kind != CONTRACT_CLAUSE_INIT and kind != CONTRACT_CLAUSE_DESTROYS:
             continue
         let cname = intern.resolve(pool.get_extra(ops))
         let names = prefixes.clone()
-        if kind == FACADE_CLAUSE_FROM:
+        if kind == CONTRACT_CLAUSE_FROM:
             // A resource made from a parent: the parent's prefix too.
             let decl = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
             let parent = if decl != 0: facade_render_receiver(pool, intern, decl) else: 0
@@ -1395,12 +1395,12 @@ fn facade_render_surface(pool: &AstPool, intern: &InternPool, ci: &List[i32], re
                 let more = facade_render_prefix_names(pool, intern, parent)
                 for more_item in more:
                     names.push(more_item)
-        let role = if kind == FACADE_CLAUSE_DESTROYS: "a destroying method" else: "a constructor"
+        let role = if kind == CONTRACT_CLAUSE_DESTROYS: "a destroying method" else: "a constructor"
         s = facade_render_surface_add(s, cname, names, facade_render_item_rename(pool, intern, cname), role)
     s = facade_render_surface_push(s, "", "drop", true, "the resource's Drop")
     if facade_render_is_c_string_ptr(repr):
         s = facade_render_surface_push(s, "", facade_render_text_view_name(), true, "the text view")
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
         let li = facade_render_lend_item(pool, intern, ci, item)
         if not facade_render_lend_hosted(pool, intern, li, resource, repr):
@@ -1417,7 +1417,7 @@ fn facade_render_surface(pool: &AstPool, intern: &InternPool, ci: &List[i32], re
         var rename = ""
         if cb.rename != 0: rename = intern.resolve(cb.rename)
         s = facade_render_surface_add(s, cname, prefixes, rename, "a callback method")
-    let resources = facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE)
+    let resources = facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE)
     for ri in 0..resources.len():
         let other = resources[ri]
         if other == resource:
@@ -1425,7 +1425,7 @@ fn facade_render_surface(pool: &AstPool, intern: &InternPool, ci: &List[i32], re
         let ostart = pool.get_data1(other as NodeId)
         for k in 0..pool.get_data2(other as NodeId):
             let clause = pool.get_extra(ostart + 1 + k)
-            if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_FROM:
+            if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_FROM:
                 continue
             let psym = pool.get_extra(pool.get_data1(clause as NodeId))
             let decl = facade_render_find_fn(pool, intern, ci, psym)
@@ -1542,7 +1542,7 @@ fn facade_render_shorten(cname: &str, names: &List[str]) -> str:
 
 // The `rename` an fn item states for the C function `cname`, or "".
 fn facade_render_item_rename(pool: &AstPool, intern: &InternPool, cname: &str) -> str:
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for i in 0..items.len():
         let item = items[i]
         let have = intern.resolve(pool.get_data0(item as NodeId))
@@ -1551,7 +1551,7 @@ fn facade_render_item_rename(pool: &AstPool, intern: &InternPool, cname: &str) -
         let cstart = pool.get_data1(item as NodeId)
         for k in 0..pool.get_data2(item as NodeId):
             let clause = pool.get_extra(cstart + k)
-            if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_RENAME:
+            if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_RENAME:
                 let renamed = intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
                 return renamed
     ""
@@ -1587,12 +1587,12 @@ fn facade_render_receiver(pool: &AstPool, intern: &InternPool, decl: i32) -> i32
 // resource named `name`.
 fn facade_render_item_states_of(pool: &AstPool, intern: &InternPool, decl: i32, name: &str) -> bool:
     let cname = intern.resolve(pool.get_data0(decl as NodeId))
-    for item in facade_render_all_items(pool, NodeKind.NK_FACADE_FN):
+    for item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN):
         if intern.resolve(pool.get_data0(item as NodeId)) != cname: continue
         let cstart = pool.get_data1(item as NodeId)
         for k in 0..pool.get_data2(item as NodeId):
             let clause = pool.get_extra(cstart + k)
-            if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_OF and intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId))) == name: return true
+            if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_OF and intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId))) == name: return true
     false
 
 // Whether an fn item states a clause of `kind` (an item's clauses start at
@@ -1627,14 +1627,14 @@ fn facade_render_receiver_method(pool: &AstPool, intern: &InternPool, ci: &List[
 // `init`, `preinit`, `drop`, `destroys`): an fn item describing one adds
 // facts to that operation and is not a lend method beside its constructor.
 fn facade_render_is_resource_op(pool: &AstPool, intern: &InternPool, cname: &str) -> bool:
-    let resources = facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE)
+    let resources = facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE)
     for resource in resources:
         let res = resource
         let extra_start = pool.get_data1(res as NodeId)
         for k in 0..pool.get_data2(res as NodeId):
             let clause = pool.get_extra(extra_start + 1 + k)
             let kind = pool.get_data0(clause as NodeId)
-            if kind != FACADE_CLAUSE_FROM and kind != FACADE_CLAUSE_INIT and kind != FACADE_CLAUSE_PREINIT and kind != FACADE_CLAUSE_DROP and kind != FACADE_CLAUSE_DESTROYS and kind != FACADE_CLAUSE_RETAIN:
+            if kind != CONTRACT_CLAUSE_FROM and kind != CONTRACT_CLAUSE_INIT and kind != CONTRACT_CLAUSE_PREINIT and kind != CONTRACT_CLAUSE_DROP and kind != CONTRACT_CLAUSE_DESTROYS and kind != CONTRACT_CLAUSE_RETAIN:
                 continue
             let have = intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
             if have == cname:
@@ -1669,7 +1669,7 @@ type FacadeLendItem {
 fn facade_item_is_variadic(pool: &AstPool, item: i32) -> bool:
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
-        if pool.get_data0(pool.get_extra(cstart + k) as NodeId) == FACADE_CLAUSE_VARIADIC: return true
+        if pool.get_data0(pool.get_extra(cstart + k) as NodeId) == CONTRACT_CLAUSE_VARIADIC: return true
     false
 
 fn facade_render_lend_item(pool: &AstPool, intern: &InternPool, ci: &List[i32], item: i32) -> FacadeLendItem:
@@ -1680,13 +1680,13 @@ fn facade_render_lend_item(pool: &AstPool, intern: &InternPool, ci: &List[i32], 
         let clause = pool.get_extra(cstart + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind == FACADE_CLAUSE_OF:
+        if kind == CONTRACT_CLAUSE_OF:
             li.of_sym = pool.get_extra(ops)
             if pool.get_data2(clause as NodeId) >= 2: li.of_param = pool.get_extra(ops + 1)
-        else if kind == FACADE_CLAUSE_RENAME: li.rename = pool.get_extra(ops)
-        else if kind == FACADE_CLAUSE_VARIADIC: li.variadic = clause
-        else if kind == FacadeVariadicPresentClause.PresentCases as i32: li.present_cases = clause
-        else if kind == FACADE_CLAUSE_RETURNS_BORROW:
+        else if kind == CONTRACT_CLAUSE_RENAME: li.rename = pool.get_extra(ops)
+        else if kind == CONTRACT_CLAUSE_VARIADIC: li.variadic = clause
+        else if kind == ContractVariadicPresentClause.PresentCases as i32: li.present_cases = clause
+        else if kind == CONTRACT_CLAUSE_RETURNS_BORROW:
             li.borrow_res = pool.get_extra(ops)
             li.borrow_from = pool.get_extra(ops + 1)
             li.borrow_parent = pool.get_extra(ops + 3)
@@ -1697,7 +1697,7 @@ fn facade_render_lend_item(pool: &AstPool, intern: &InternPool, ci: &List[i32], 
             // Sema verifies that): a view of the record, not `Borrowed<R>`.
             else if not facade_render_resource_named(pool, intern, intern.resolve(li.borrow_res)):
                 li.record_view = true
-        else if kind == FACADE_CLAUSE_RETURNS_STATIC:
+        else if kind == CONTRACT_CLAUSE_RETURNS_STATIC:
             // `returns static CStr` (ruling §40) or `returns static <Resource>` (D256).
             let st_node = pool.get_extra(ops)
             let st_name = render_type_expr(pool, intern, st_node as NodeId)
@@ -1706,30 +1706,30 @@ fn facade_render_lend_item(pool: &AstPool, intern: &InternPool, ci: &List[i32], 
                 li.static_res = pool.get_data0(st_node as NodeId)
                 li.bridged = true
             else: li.lends = false
-        else if kind == FACADE_CLAUSE_VALID_ON_FAILED: li.valid_on_failed = true
+        else if kind == CONTRACT_CLAUSE_VALID_ON_FAILED: li.valid_on_failed = true
         // D122 (§16.2b.8): the returned text is new, owned, released with F.
-        else if kind == FACADE_CLAUSE_TEXT_RETURN: li.text_free = pool.get_extra(ops)
-        else if kind == FACADE_CLAUSE_TEXT_BYTES: li.text_bytes = true
-        else if kind == FACADE_CLAUSE_DETACHES: li.detaches = pool.get_extra(ops)
+        else if kind == CONTRACT_CLAUSE_TEXT_RETURN: li.text_free = pool.get_extra(ops)
+        else if kind == CONTRACT_CLAUSE_TEXT_BYTES: li.text_bytes = true
+        else if kind == CONTRACT_CLAUSE_DETACHES: li.detaches = pool.get_extra(ops)
         // A buffer pairing, a fixed argument and the status contract of a
         // copied-back length (D64) describe the lend's presented call
         // (facade_render_bridge); they make nothing stronger than a lend.
         // D102: `nullable param N` on a function-pointer parameter presents
         // `Option` of it through the bridge (facade_render_bridge_param).
-        else if kind == FacadeAsyncClause.ReadAllocPair as i32 or kind == FacadeAsyncClause.AsyncReq as i32 or kind == FacadeAsyncClause.CloseRelease as i32: li.lends = false
+        else if kind == ContractAsyncClause.ReadAllocPair as i32 or kind == ContractAsyncClause.AsyncReq as i32 or kind == ContractAsyncClause.CloseRelease as i32: li.lends = false
         else if facade_clause_bridges(kind): li.bridged = true
         // §16.2b.5: `consumes param N` (without `destroyed_by`) on a lend
         // method transfers ownership of a non-receiver resource parameter into
         // the receiver (cJSON_AddItemToObject, yaml_emitter_emit).
-        else if kind == FACADE_CLAUSE_CONSUMES and pool.get_extra(ops + 1) == 0: li.bridged = true
+        else if kind == CONTRACT_CLAUSE_CONSUMES and pool.get_extra(ops + 1) == 0: li.bridged = true
         // D250: `retains param N by param 0` on a buffer or value-record
         // parameter keeps the operation a lend method; MIR enforces the
         // retention lifetime via FOREIGN_PAIR_RETAIN.
-        else if kind == FACADE_CLAUSE_RETAINS: retain_clauses.push(clause)
+        else if kind == CONTRACT_CLAUSE_RETAINS: retain_clauses.push(clause)
         // `callback_thread any` beside a variadic contract speaks of a case's
         // callback (§16.2b.10): Sema checks the userdata at the pair's setter.
-        else if kind == FACADE_CLAUSE_CALLBACK_THREAD and facade_item_is_variadic(pool, item): {}
-        else if kind != FACADE_CLAUSE_LEND and kind != FACADE_CLAUSE_PRESERVES and kind != FACADE_CLAUSE_CALLBACKS_NONE: li.lends = false
+        else if kind == CONTRACT_CLAUSE_CALLBACK_THREAD and facade_item_is_variadic(pool, item): {}
+        else if kind != CONTRACT_CLAUSE_LEND and kind != CONTRACT_CLAUSE_PRESERVES and kind != CONTRACT_CLAUSE_CALLBACKS_NONE: li.lends = false
     if not li.lends:
         return li
     let cname = intern.resolve(pool.get_data0(item as NodeId))
@@ -1775,7 +1775,7 @@ fn facade_render_lend_hosted(pool: &AstPool, intern: &InternPool, li: &FacadeLen
         return false
     let meta = pool.find_fn_meta(li.decl as NodeId)
     let p0 = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.fn_param_type(pool.fn_meta_param_start(meta), at) as NodeId))
-    let in_place = not repr.starts_with("*") and facade_render_has_clause(pool, resource, FACADE_CLAUSE_INIT)
+    let in_place = not repr.starts_with("*") and facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_INIT)
     var direct_match = true
     if repr.starts_with("*"):
         if p0 != repr and not facade_render_const_of(p0, repr):
@@ -1834,7 +1834,7 @@ fn facade_render_scan_items(pool: &AstPool, kind: NodeKind):
     let out: List[i32] = []
     for di in 0..pool.decl_count():
         let decl = pool.get_decl(di)
-        if pool.kind(decl) != NodeKind.NK_C_FACADE:
+        if pool.kind(decl) != NodeKind.NK_CONTRACT:
             continue
         let extra_start = pool.get_data1(decl)
         for i in 0..pool.get_data2(decl):
@@ -1846,7 +1846,7 @@ fn facade_render_scan_items(pool: &AstPool, kind: NodeKind):
             // is the only error. (A second presentation is not a repeat: it
             // names its own declaration, facade_render_presentation_aliases.)
             var repeat = false
-            if kind == NodeKind.NK_FACADE_FN:
+            if kind == NodeKind.NK_CONTRACT_FN:
                 for k in 0..i:
                     let earlier = pool.get_extra(extra_start + k)
                     if pool.kind(earlier as NodeId) == kind and pool.get_data0(earlier as NodeId) == pool.get_data0(item as NodeId): repeat = true
@@ -1885,30 +1885,30 @@ fn facade_render_resource(pool: &AstPool, intern: &InternPool, ci: &List[i32], i
         let clause = pool.get_extra(extra_start + 1 + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind == FACADE_CLAUSE_FROM:
+        if kind == CONTRACT_CLAUSE_FROM:
             producers.push(facade_render_find_fn(pool, intern, ci, pool.get_extra(ops)))
             out_refs.push(pool.get_extra(ops + 1))
-        else if kind == FACADE_CLAUSE_INIT:
+        else if kind == CONTRACT_CLAUSE_INIT:
             // Several initializers are several constructors; `init_fn` is
             // the first, for what is true of the resource (it is in place).
             let found = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
             if init_fn == 0: init_fn = found
             init_fns.push(found)
             init_clauses.push(clause)
-        else if kind == FACADE_CLAUSE_PREINIT:
+        else if kind == CONTRACT_CLAUSE_PREINIT:
             preinit_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
-        else if kind == FACADE_CLAUSE_OK:
+        else if kind == CONTRACT_CLAUSE_OK:
             for oi in 0..pool.get_data2(clause as NodeId): ok_syms.push(pool.get_extra(ops + oi))
-        else if kind == FACADE_CLAUSE_MOVABLE:
+        else if kind == CONTRACT_CLAUSE_MOVABLE:
             movable = true
-        else if kind == FACADE_CLAUSE_DROP:
+        else if kind == CONTRACT_CLAUSE_DROP:
             drop_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
             if drop_fn == 0: drop_global = pool.get_extra(ops)
-        else if kind == FACADE_CLAUSE_RETAIN:
+        else if kind == CONTRACT_CLAUSE_RETAIN:
             retain_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
-        else if kind == FACADE_CLAUSE_ABANDON:
+        else if kind == CONTRACT_CLAUSE_ABANDON:
             abandon_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
-        else if kind == FACADE_CLAUSE_DESTROYS:
+        else if kind == CONTRACT_CLAUSE_DESTROYS:
             let destroyer = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
             if destroyer != 0: destroyers.push(destroyer)
             else if facade_render_global_fn_shape(pool, intern, pool.get_extra(ops)).0.len() > 0: destroy_globals.push(pool.get_extra(ops))
@@ -2228,7 +2228,7 @@ fn facade_render_resource(pool: &AstPool, intern: &InternPool, ci: &List[i32], i
 // clause, a `from` or the `init`). Every received resource — a parent or
 // not — is presented to the constructor as a borrow `&P` of the resource
 // that wraps its representation, and handed to C as `p.repr`; the raw
-// representation is never a constructor parameter. SemaFacade.with
+// representation is never a constructor parameter. SemaContract.with
 // facade_producer_parents makes the same classification from the
 // signatures; the two agree, or Sema's net (verify_facade_dependency_shape)
 // is loud.
@@ -2288,20 +2288,20 @@ fn facade_render_item_deps(pool: &AstPool, intern: &InternPool, ci: &List[i32], 
         let clause = pool.get_extra(extra_start + 1 + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind == FACADE_CLAUSE_FROM:
+        if kind == CONTRACT_CLAUSE_FROM:
             producers.push(facade_render_find_fn(pool, intern, ci, pool.get_extra(ops)))
             out_refs.push(pool.get_extra(ops + 1))
             last_producer = (producers.len() - 1) as i32
-        else if kind == FACADE_CLAUSE_BORROWS:
+        else if kind == CONTRACT_CLAUSE_BORROWS:
             borrow_refs.push(pool.get_extra(ops))
             borrow_owners.push(last_producer)
-        else if kind == FACADE_CLAUSE_INDEPENDENT:
+        else if kind == CONTRACT_CLAUSE_INDEPENDENT:
             independent = true
-        else if kind == FACADE_CLAUSE_INIT:
+        else if kind == CONTRACT_CLAUSE_INIT:
             last_producer = facade_dep_init(inits.len())
             inits.push(facade_render_find_fn(pool, intern, ci, pool.get_extra(ops)))
             init_pos_refs.push(if pool.get_data2(clause as NodeId) > 1: pool.get_extra(ops + 1) else: 0)
-        else if kind == FACADE_CLAUSE_PREINIT:
+        else if kind == CONTRACT_CLAUSE_PREINIT:
             preinit_fn = facade_render_find_fn(pool, intern, ci, pool.get_extra(ops))
     facade_render_deps(pool, intern, item, producers, out_refs, inits, init_pos_refs, preinit_fn, borrow_refs, borrow_owners, independent)
 
@@ -2339,13 +2339,13 @@ fn facade_render_consuming_same_producer(pool: &AstPool, intern: &InternPool, it
         let clause = pool.get_extra(cstart + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind == FACADE_CLAUSE_CONSUMES and pool.get_extra(ops + 1) == 0:
+        if kind == CONTRACT_CLAUSE_CONSUMES and pool.get_extra(ops + 1) == 0:
             let pi = facade_render_param_ref(pool, intern, producer, pool.get_extra(ops))
             if pi >= 0 and pi < pool.fn_meta_param_count(meta):
                 let ptext = render_type_expr(pool, intern, pool.fn_param_type(start, pi) as NodeId)
                 if facade_render_received(pool, intern, ptext) == item:
                     consume_idx = pi
-        else if kind == FacadeStatusClause.NullStatus as i32:
+        else if kind == ContractStatusClause.NullStatus as i32:
             null_status = pool.get_extra(ops)
     (consume_idx, null_status)
 
@@ -2401,7 +2401,7 @@ fn facade_render_deps(pool: &AstPool, intern: &InternPool, item: i32, producers:
         for pi in firsts[oi]..pool.fn_meta_param_count(meta):
             if pi == skips[oi]:
                 continue
-            // Match SemaFacade.facade_param_receives: a parameter paired as a
+            // Match SemaContract.facade_param_receives: a parameter paired as a
             // buffer, fixed to a literal, or discarded never receives a resource.
             if facade_render_buffer_of(pool, intern, decl, pi).0 == pi or facade_render_fixed_literal(pool, intern, decl, pi).len() > 0 or facade_render_discarded(pool, intern, decl, pi):
                 continue
@@ -2523,19 +2523,19 @@ fn facade_render_received_param(pool: &AstPool, intern: &InternPool, decl: i32, 
         let cstart = pool.get_data1(fn_item as NodeId)
         for k in 0..pool.get_data2(fn_item as NodeId):
             let clause = pool.get_extra(cstart + k)
-            if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_OF: continue
+            if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_OF: continue
             let ops = pool.get_data1(clause as NodeId)
             let of_sym = pool.get_extra(ops)
             let of_at = if pool.get_data2(clause as NodeId) >= 2: facade_render_param_ref(pool, intern, decl, pool.get_extra(ops + 1)) else: 0
             if of_at == pi:
                 let want = intern.resolve(of_sym)
-                for ritem in facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE):
+                for ritem in facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE):
                     if intern.resolve(pool.get_data0(ritem as NodeId)) == want: return ritem
     -1
 
 fn facade_render_received(pool: &AstPool, intern: &InternPool, ptext: &str) -> i32:
     let p = facade_render_unalias(pool, intern, ptext)
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE)
     var found: i32 = 0
     for item in items:
         let res = item
@@ -2544,7 +2544,7 @@ fn facade_render_received(pool: &AstPool, intern: &InternPool, ptext: &str) -> i
         // `int` is an `Fd` only where an `of` says so (#1669), but a C
         // record a resource wraps is that resource wherever it is passed
         // (§16.2b.3: one resource per representation).
-        if not repr.starts_with("*") and not facade_render_has_clause(pool, res, FACADE_CLAUSE_INIT) and not facade_render_is_record(pool, intern, repr):
+        if not repr.starts_with("*") and not facade_render_has_clause(pool, res, CONTRACT_CLAUSE_INIT) and not facade_render_is_record(pool, intern, repr):
             continue
         if p == repr or p == "*mut " ++ repr or p == "*const " ++ repr or facade_render_const_of(p, repr):
             if found != 0:
@@ -2575,8 +2575,8 @@ fn facade_render_receives_any(pool: &AstPool, intern: &InternPool, decl: i32, fi
 fn facade_render_received_arg(pool: &AstPool, intern: &InternPool, res: i32, ptext: &str, place: &str) -> str:
     let p = facade_render_unalias(pool, intern, ptext)
     let repr = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(res as NodeId)) as NodeId))
-    let in_place = facade_render_has_clause(pool, res, FACADE_CLAUSE_INIT)
-    let pinned = in_place and not facade_render_has_clause(pool, res, FACADE_CLAUSE_MOVABLE)
+    let in_place = facade_render_has_clause(pool, res, CONTRACT_CLAUSE_INIT)
+    let pinned = in_place and not facade_render_has_clause(pool, res, CONTRACT_CLAUSE_MOVABLE)
     if p == repr:
         return if pinned: "" else: place ++ ".repr"
     if facade_render_const_of(p, repr):
@@ -2683,14 +2683,14 @@ fn facade_render_init_on(pool: &AstPool, intern: &InternPool, ci: &List[i32], na
     let parent_res = deps.slot_res[0]
     let parent_name = intern.resolve(pool.get_data0(parent_res as NodeId))
     let parent_repr = facade_render_unalias(pool, intern, render_type_expr(pool, intern, pool.get_extra(pool.get_data1(parent_res as NodeId)) as NodeId))
-    if parent_repr.starts_with("*") or not facade_render_has_clause(pool, parent_res, FACADE_CLAUSE_INIT): return ""
+    if parent_repr.starts_with("*") or not facade_render_has_clause(pool, parent_res, CONTRACT_CLAUSE_INIT): return ""
     // Emit only when some fn item in the facade returns a borrowed view of `parent_res`.
     var has_borrow = false
-    for fn_item in facade_render_all_items(pool, NodeKind.NK_FACADE_FN):
+    for fn_item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN):
         let cs = pool.get_data1(fn_item as NodeId)
         for k in 0..pool.get_data2(fn_item as NodeId):
             let cl = pool.get_extra(cs + k)
-            if pool.get_data0(cl as NodeId) == FACADE_CLAUSE_RETURNS_BORROW and intern.resolve(pool.get_extra(pool.get_data1(cl as NodeId))) == parent_name:
+            if pool.get_data0(cl as NodeId) == CONTRACT_CLAUSE_RETURNS_BORROW and intern.resolve(pool.get_extra(pool.get_data1(cl as NodeId))) == parent_name:
                 has_borrow = true
     if not has_borrow: return ""
     let meta = pool.find_fn_meta(init_fn as NodeId)
@@ -2722,7 +2722,7 @@ fn facade_render_read_pair_methods(pool: &AstPool, intern: &InternPool, ci: &Lis
     if facade_render_async_close_clause(pool, resource) == 0: return ""
     let rname = intern.resolve(pool.get_data0(resource as NodeId))
     var out = ""
-    for item in facade_render_all_items(pool, NodeKind.NK_FACADE_FN):
+    for item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN):
         var rp_clause: i32 = 0
         var of_sym: i32 = 0
         var rename_sym: i32 = 0
@@ -2730,9 +2730,9 @@ fn facade_render_read_pair_methods(pool: &AstPool, intern: &InternPool, ci: &Lis
         for k in 0..pool.get_data2(item as NodeId):
             let cl = pool.get_extra(cstart + k)
             let kind = pool.get_data0(cl as NodeId)
-            if kind == FacadeAsyncClause.ReadAllocPair as i32: rp_clause = cl
-            else if kind == FACADE_CLAUSE_OF: of_sym = pool.get_extra(pool.get_data1(cl as NodeId))
-            else if kind == FACADE_CLAUSE_RENAME: rename_sym = pool.get_extra(pool.get_data1(cl as NodeId))
+            if kind == ContractAsyncClause.ReadAllocPair as i32: rp_clause = cl
+            else if kind == CONTRACT_CLAUSE_OF: of_sym = pool.get_extra(pool.get_data1(cl as NodeId))
+            else if kind == CONTRACT_CLAUSE_RENAME: rename_sym = pool.get_extra(pool.get_data1(cl as NodeId))
         if rp_clause == 0: continue
         if of_sym != 0 and intern.resolve(of_sym) != rname: continue
         let decl = facade_render_find_fn(pool, intern, ci, pool.get_data0(item as NodeId))
@@ -2947,7 +2947,7 @@ fn facade_render_out_producer(pool: &AstPool, intern: &InternPool, name: &str, r
 
 // The names the Result projection renders beside a resource `R`: its error
 // type and the type of a resource a failed producer still produced. Sema
-// (SemaFacade.with facade_generated_type_names) refuses a program in which
+// (SemaContract.with facade_generated_type_names) refuses a program in which
 // either name already denotes another type.
 fn facade_render_error_name(name: &str): name ++ "Error"
 fn facade_render_failed_name(name: &str): "Failed" ++ name
@@ -2987,7 +2987,7 @@ fn facade_render_names_message(pool: &AstPool, facade: i32) -> bool:
     let extra_start = pool.get_data1(facade as NodeId)
     for k in 0..pool.get_data2(facade as NodeId):
         let resource = pool.get_extra(extra_start + k)
-        if pool.kind(resource as NodeId) == NodeKind.NK_FACADE_RESOURCE and facade_render_has_clause(pool, resource, FACADE_CLAUSE_MESSAGE): return true
+        if pool.kind(resource as NodeId) == NodeKind.NK_CONTRACT_RESOURCE and facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_MESSAGE): return true
     false
 
 // The `FailedWith<R>` variant a failure that still produced `R` is
@@ -3029,7 +3029,7 @@ fn facade_render_shared_error_type(pool: &AstPool, intern: &InternPool, ci: &Lis
         let extra_start = pool.get_data1(facade as NodeId)
         for k in 0..pool.get_data2(facade as NodeId):
             let item = pool.get_extra(extra_start + k)
-            if status_type.len() > 0 or pool.kind(item as NodeId) != NodeKind.NK_FACADE_FN:
+            if status_type.len() > 0 or pool.kind(item as NodeId) != NodeKind.NK_CONTRACT_FN:
                 continue
             let decl = facade_render_find_fn(pool, intern, ci, pool.get_data0(item as NodeId))
             let ret = if decl != 0 and (facade_render_fn_oks(pool, intern, decl).len() > 0 or facade_render_fn_ok(pool, intern, decl) != 0): facade_render_return(pool, intern, decl) else: ""
@@ -3293,7 +3293,7 @@ type FacadeBridge {
     generics: str,     // D246: extra owner type params for borrow-only resource params, comma-separated
 }
 
-// D256: active `NK_FACADE_FN` item currently being rendered so multiple
+// D256: active `NK_CONTRACT_FN` item currently being rendered so multiple
 // renamed stanzas for the same C function resolve to their own clauses.
 var g_facade_render_active_item: i32 = 0
 
@@ -3303,7 +3303,7 @@ fn facade_render_fn_item(pool: &AstPool, intern: &InternPool, decl: i32) -> i32:
     let want = intern.resolve(pool.get_data0(decl as NodeId))
     if g_facade_render_active_item != 0 and intern.resolve(pool.get_data0(g_facade_render_active_item as NodeId)) == want:
         return g_facade_render_active_item
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
         if intern.resolve(pool.get_data0(item as NodeId)) == want:
             return item
@@ -3318,7 +3318,7 @@ fn facade_render_fixed_literal(pool: &AstPool, intern: &InternPool, decl: i32, p
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_FIXED:
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_FIXED:
             continue
         let ops = pool.get_data1(clause as NodeId)
         if facade_render_param_ref(pool, intern, decl, pool.get_extra(ops)) != pi:
@@ -3334,7 +3334,7 @@ fn facade_render_discarded(pool: &AstPool, intern: &InternPool, decl: i32, pi: i
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_DISCARDED and facade_render_param_ref(pool, intern, decl, pool.get_extra(pool.get_data1(clause as NodeId))) == pi: return true
+        if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_DISCARDED and facade_render_param_ref(pool, intern, decl, pool.get_extra(pool.get_data1(clause as NodeId))) == pi: return true
     false
 
 // Whether the function's item fixes or discards a parameter.
@@ -3344,7 +3344,7 @@ fn facade_render_fixes_or_discards(pool: &AstPool, intern: &InternPool, decl: i3
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let kind = pool.get_data0(pool.get_extra(cstart + k) as NodeId)
-        if kind == FACADE_CLAUSE_FIXED or kind == FACADE_CLAUSE_DISCARDED: return true
+        if kind == CONTRACT_CLAUSE_FIXED or kind == CONTRACT_CLAUSE_DISCARDED: return true
     false
 
 // D209 (§31): the parameter of `decl` that receives `resource` when a
@@ -3355,7 +3355,7 @@ fn facade_render_destroyer_at(pool: &AstPool, intern: &InternPool, resource: i32
     for k in 1..pool.get_data2(resource as NodeId) + 1:
         let clause = pool.get_extra(cstart + k)
         let kind = pool.get_data0(clause as NodeId)
-        if kind != FACADE_CLAUSE_DROP and kind != FACADE_CLAUSE_DESTROYS and kind != FACADE_CLAUSE_ABANDON: continue
+        if kind != CONTRACT_CLAUSE_DROP and kind != CONTRACT_CLAUSE_DESTROYS and kind != CONTRACT_CLAUSE_ABANDON: continue
         let ops = pool.get_data1(clause as NodeId)
         if pool.get_data2(clause as NodeId) < 2 or pool.get_extra(ops + 1) == 0 or intern.resolve(pool.get_extra(ops)) != fname: continue
         let at = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops + 1))
@@ -3364,7 +3364,7 @@ fn facade_render_destroyer_at(pool: &AstPool, intern: &InternPool, resource: i32
 
 // The resource item named `name`, or 0.
 fn facade_render_resource_item(pool: &AstPool, intern: &InternPool, name: &str) -> i32:
-    for item in facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE):
+    for item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE):
         if intern.resolve(pool.get_data0(item as NodeId)) == name: return item
     0
 
@@ -3475,7 +3475,7 @@ fn facade_render_param_is_nullable(pool: &AstPool, intern: &InternPool, decl: i3
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_NULLABLE:
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_NULLABLE:
             continue
         if facade_render_param_ref(pool, intern, decl, pool.get_extra(pool.get_data1(clause as NodeId))) == pi:
             return true
@@ -3506,7 +3506,7 @@ fn facade_render_buffer_of(pool: &AstPool, intern: &InternPool, decl: i32, pi: i
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_BUFFER:
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_BUFFER:
             continue
         let ops = pool.get_data1(clause as NodeId)
         let mode = pool.get_extra(ops + 2)
@@ -3525,7 +3525,7 @@ fn facade_render_nv_slice_of(pool: &AstPool, intern: &InternPool, decl: i32, pi:
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FacadeAsyncClause.NvSlice as i32: continue
+        if pool.get_data0(clause as NodeId) != ContractAsyncClause.NvSlice as i32: continue
         let ops = pool.get_data1(clause as NodeId)
         let p = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops))
         let l = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops + 1))
@@ -3539,11 +3539,11 @@ fn facade_render_is_nv_out(pool: &AstPool, intern: &InternPool, decl: i32, pi: i
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FacadeAsyncClause.NvOut as i32: continue
+        if pool.get_data0(clause as NodeId) != ContractAsyncClause.NvOut as i32: continue
         if facade_render_param_ref(pool, intern, decl, pool.get_extra(pool.get_data1(clause as NodeId))) == pi: return true
     false
 
-// D252: return the FACADE_CLAUSE_BUFFER node for parameter `pi` (for reading
+// D252: return the CONTRACT_CLAUSE_BUFFER node for parameter `pi` (for reading
 // trailing stride operands `w_ref`, `h_ref`, `f_ref`), or 0.
 fn facade_render_buffer_clause(pool: &AstPool, intern: &InternPool, decl: i32, pi: i32) -> i32:
     let item = facade_render_fn_item(pool, intern, decl)
@@ -3551,7 +3551,7 @@ fn facade_render_buffer_clause(pool: &AstPool, intern: &InternPool, decl: i32, p
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_BUFFER: continue
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_BUFFER: continue
         let ops = pool.get_data1(clause as NodeId)
         if facade_render_param_ref(pool, intern, decl, pool.get_extra(ops)) == pi: return clause
     0
@@ -3573,7 +3573,7 @@ fn facade_render_param_consumed(pool: &AstPool, intern: &InternPool, decl: i32, 
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_CONSUMES: continue
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_CONSUMES: continue
         let ops = pool.get_data1(clause as NodeId)
         if pool.get_extra(ops + 1) != 0: continue
         if facade_render_param_ref(pool, intern, decl, pool.get_extra(ops)) == pi: return true
@@ -3583,7 +3583,7 @@ fn facade_render_empty_bridge() -> FacadeBridge:
     FacadeBridge { ok: true, params: "", args: "", prologue: "", post_checks: "", err_cleanup: "", cap_var: "", cap_type: "", cap_of: "", cap_unit: "", fills: "", fill_types: "", generics: "" }
 
 fn facade_render_is_borrow_only_resource(pool: &AstPool, resource: i32) -> bool:
-    not facade_item_is_handle(pool, resource) and not facade_render_has_clause(pool, resource, FACADE_CLAUSE_FROM) and not facade_render_has_clause(pool, resource, FACADE_CLAUSE_INIT) and not facade_render_has_clause(pool, resource, FACADE_CLAUSE_DROP) and not facade_render_has_clause(pool, resource, FACADE_CLAUSE_DESTROYS)
+    not facade_item_is_handle(pool, resource) and not facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_FROM) and not facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_INIT) and not facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_DROP) and not facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_DESTROYS)
 
 // One parameter's projection, shared by ordinary and callback operations.
 // Clauses compose here: there is only one derivation of a buffer's slice,
@@ -4137,10 +4137,10 @@ fn facade_render_fn_oks(pool: &AstPool, intern: &InternPool, decl: i32) -> List[
         return oks
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
-        if pool.get_data0(pool.get_extra(cstart + k) as NodeId) == FACADE_CLAUSE_VARIADIC: return oks
+        if pool.get_data0(pool.get_extra(cstart + k) as NodeId) == CONTRACT_CLAUSE_VARIADIC: return oks
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_OK:
+        if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_OK:
             for ci in 0..pool.get_data2(clause as NodeId): oks.push(pool.get_extra(pool.get_data1(clause as NodeId) + ci))
     oks
 
@@ -4152,7 +4152,7 @@ fn facade_render_fn_ok(pool: &AstPool, intern: &InternPool, decl: i32) -> i32:
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_OK:
+        if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_OK:
             return pool.get_extra(pool.get_data1(clause as NodeId))
     0
 
@@ -4199,7 +4199,7 @@ fn facade_render_field_buffers(pool: &AstPool, intern: &InternPool, decl: i32) -
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_BUFFER_FIELD: continue
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_BUFFER_FIELD: continue
         let ops = pool.get_data1(clause as NodeId)
         out.push(intern.resolve(pool.get_extra(ops)))
         out.push(intern.resolve(pool.get_extra(ops + 1)))
@@ -4215,7 +4215,7 @@ fn facade_render_field_buffer_writable(pool: &AstPool, intern: &InternPool, decl
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_BUFFER_FIELD: continue
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_BUFFER_FIELD: continue
         let ops = pool.get_data1(clause as NodeId)
         if intern.resolve(pool.get_extra(ops)) == field: return pool.get_extra(ops + 2) == 0
     true
@@ -4360,7 +4360,7 @@ fn facade_render_fn_error_type(pool: &AstPool, intern: &InternPool, decl: i32, p
 // resource's representation is rendered as an ordinary function — under
 // its `rename`, or, presented under the C name, as `__with_facade_<name>`,
 // which a call to the C name reaches wherever the rendering is visible
-// (SemaFacade.with facade_bridge_redirect). The raw declaration stays what C
+// (SemaContract.with facade_bridge_redirect). The raw declaration stays what C
 // declared: the bridge's own body calls it, and a module that imports the
 // header without the facade has the raw operation, under the raw rules.
 //
@@ -4377,11 +4377,11 @@ fn facade_render_fn_error_type(pool: &AstPool, intern: &InternPool, decl: i32, p
 fn facade_render_free_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32], facade: i32):
     var out = facade_render_callback_ops(pool, intern, ci, 0, facade)
     let extra_start = pool.get_data1(facade as NodeId)
-    let resources = facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE)
+    let resources = facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE)
     let outer_free_active = g_facade_render_active_item
     for i in 0..pool.get_data2(facade as NodeId):
         let item = pool.get_extra(extra_start + i)
-        if pool.kind(item as NodeId) != NodeKind.NK_FACADE_FN:
+        if pool.kind(item as NodeId) != NodeKind.NK_CONTRACT_FN:
             continue
         g_facade_render_active_item = item
         let li = facade_render_lend_item(pool, intern, ci, item)
@@ -4417,7 +4417,7 @@ fn facade_render_free_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32], f
         if li.variadic != 0:
             // One function per case (D66, §16.2b.5), `<base>__<CONST>`;
             // a call to the presented name is retargeted to the case
-            // (SemaFacade.with facade_variadic_redirect_free). Under `ok`
+            // (SemaContract.with facade_variadic_redirect_free). Under `ok`
             // (D242, #3128) every case presents a `Result`; under `present
             // cases` each case also renders a typed per-option function.
             if facade_render_fn_ok(pool, intern, decl) != 0: out = out ++ facade_render_fn_error_type(pool, intern, decl, presented, false)
@@ -4445,7 +4445,7 @@ fn facade_render_free_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32], f
 
 // Whether a facade block of the compilation declares a resource `name`.
 fn facade_render_resource_named(pool: &AstPool, intern: &InternPool, name: &str) -> bool:
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE)
     for item in items:
         if intern.resolve(pool.get_data0(item as NodeId)) == name:
             return true
@@ -4567,7 +4567,7 @@ fn facade_render_one_variadic_case(pool: &AstPool, intern: &InternPool, decl: i3
             args = args ++ ptr_expr
             let (rret, rbody) = facade_render_variadic_call_body(pool, intern, decl, repr_arg ++ ", " ++ args, ok_name, err, empty_message, message_call, taken, indent)
             return mhead ++ method_name ++ "(" ++ params ++ ")" ++ rret ++ ":\n" ++ facade_render_indent(pro, indent) ++ rbody
-        if ok_name.len() == 0 or pool.get_data0(length_ref as NodeId) != FACADE_PARAM_REF_NAME: return ""
+        if ok_name.len() == 0 or pool.get_data0(length_ref as NodeId) != CONTRACT_PARAM_REF_NAME: return ""
         let length_sel = intern.resolve(pool.get_data1(length_ref as NodeId))
         let length_ty = render_type_expr(pool, intern, pool.get_extra(ops + 6) as NodeId)
         let bytes = facade_render_fresh(value ++ "_bytes", taken)
@@ -4618,7 +4618,7 @@ fn facade_render_variadic_cases(pool: &AstPool, intern: &InternPool, decl: i32, 
         var ud_sel = ""
         if pool.get_extra(ops + 2) != 0:
             let ud_ref = pool.get_extra(ops + 3)
-            if ud_ref == 0 or pool.get_data0(ud_ref as NodeId) != FACADE_PARAM_REF_NAME:
+            if ud_ref == 0 or pool.get_data0(ud_ref as NodeId) != CONTRACT_PARAM_REF_NAME:
                 continue
             ud_sel = intern.resolve(pool.get_data1(ud_ref as NodeId))
         let ud_case_name = if ud_sel.len() > 0: facade_render_variadic_case_name(base, ud_sel) else: ""
@@ -4650,7 +4650,7 @@ fn facade_render_variadic_cases(pool: &AstPool, intern: &InternPool, decl: i32, 
 fn facade_render_replace_selector(pool: &AstPool, intern: &InternPool, clause: i32, args: &str, skip: i32, constant: &str):
     let sel_ref = pool.get_extra(pool.get_data1(clause as NodeId) + 1)
     let parts = args.split(", ")
-    if pool.get_data0(sel_ref as NodeId) == FACADE_PARAM_REF_INDEX:
+    if pool.get_data0(sel_ref as NodeId) == CONTRACT_PARAM_REF_INDEX:
         let digits = intern.resolve(pool.get_data1(sel_ref as NodeId))
         var idx = 0
         for ch in digits.bytes(): idx = idx * 10 + (ch - '0')
@@ -4723,13 +4723,13 @@ fn facade_render_param_ref(pool: &AstPool, intern: &InternPool, decl: i32, ref_n
     let count = pool.fn_meta_param_count(meta)
     let start = pool.fn_meta_param_start(meta)
     let rk = pool.get_data0(ref_node as NodeId)
-    if rk == FACADE_PARAM_REF_INDEX:
+    if rk == CONTRACT_PARAM_REF_INDEX:
         let digits = intern.resolve(pool.get_data1(ref_node as NodeId))
         var idx = 0
         for i in 0..digits.len():
             idx = idx * 10 + (digits[i] - '0') as i32
         return if idx < count: idx else: -1
-    if rk == FACADE_PARAM_REF_NAME:
+    if rk == CONTRACT_PARAM_REF_NAME:
         let want = intern.resolve(pool.get_data1(ref_node as NodeId))
         for pi in 0..count:
             if facade_render_param_name(pool, intern, start, pi) == want:
@@ -4760,7 +4760,7 @@ fn facade_render_return(pool: &AstPool, intern: &InternPool, decl: i32) -> str:
 // inline body that c_import marked `unsafe fn`, a variadic, or a pointer in
 // its signature other than a `const char *` input (SemaDecl.with
 // ci_function_requires_raw_abi, read here off the AST). A resource never
-// lifts the raw C name (SemaFacade.with facade_covers_param): its rendering is
+// lifts the raw C name (SemaContract.with facade_covers_param): its rendering is
 // the safe surface, and an `unsafe` block with nothing unsafe in it is an
 // error, so the two classifications must agree — a disagreement is loud.
 fn facade_render_call(pool: &AstPool, intern: &InternPool, decl: i32, args: &str):
@@ -4831,7 +4831,7 @@ fn facade_render_is_record(pool: &AstPool, intern: &InternPool, text: &str) -> b
 // the userdata as `&U` — a read view for the call, or of a value the
 // resource owns. What the generic method cannot state — under
 // `callback_thread any` the userdata is Send and Sync (§51) — Sema checks
-// at each call (SemaFacade.with facade_check_callback_arg). The rendered
+// at each call (SemaContract.with facade_check_callback_arg). The rendered
 // locals are spelled `facade_*` and apart from the C parameters: a local
 // named `free` would resolve to libc's.
 //
@@ -4891,14 +4891,14 @@ type FacadeCallbackItem {
     argv_index: List[i32],    // … A …
     argc_index: List[i32],    // … C …
     argv_type: List[str],     // … and the presented type's text (parallel)
-    async_req_clause: i32,    // D255: FACADE_CLAUSE_ASYNC_REQ node, or 0
-    close_release_clause: i32, // D255: FACADE_CLAUSE_CLOSE_RELEASE node, or 0
+    async_req_clause: i32,    // D255: CONTRACT_CLAUSE_ASYNC_REQ node, or 0
+    close_release_clause: i32, // D255: CONTRACT_CLAUSE_CLOSE_RELEASE node, or 0
 }
 
 // A `param N` reference by position, or -1 (the index form is the only one
 // a callback's own parameters take; Sema refuses the others).
 fn facade_render_index_ref(pool: &AstPool, intern: &InternPool, ref_node: i32) -> i32:
-    if ref_node == 0 or pool.get_data0(ref_node as NodeId) != FACADE_PARAM_REF_INDEX:
+    if ref_node == 0 or pool.get_data0(ref_node as NodeId) != CONTRACT_PARAM_REF_INDEX:
         return -1
     let digits = intern.resolve(pool.get_data1(ref_node as NodeId))
     var idx = 0
@@ -4922,20 +4922,20 @@ fn facade_render_callback_item(pool: &AstPool, intern: &InternPool, ci: &List[i3
         let clause = pool.get_extra(cstart + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind == FACADE_CLAUSE_OF:
+        if kind == CONTRACT_CLAUSE_OF:
             cbi.of_sym = pool.get_extra(ops)
             if pool.get_data2(clause as NodeId) >= 2: cbi.of_param = pool.get_extra(ops + 1)
-        else if kind == FACADE_CLAUSE_RENAME: cbi.rename = pool.get_extra(ops)
-        else if kind == FacadeAsyncClause.AsyncReq as i32:
+        else if kind == CONTRACT_CLAUSE_RENAME: cbi.rename = pool.get_extra(ops)
+        else if kind == ContractAsyncClause.AsyncReq as i32:
             cbi.async_req_clause = clause
             is_callback = true
-        else if kind == FacadeAsyncClause.CloseRelease as i32:
+        else if kind == ContractAsyncClause.CloseRelease as i32:
             cbi.close_release_clause = clause
             is_callback = true
         // A fixed argument (D64) leaves the presented signature; the
         // parameter loop below passes its literal (facade_render_fixed_literal).
-        else if kind == FACADE_CLAUSE_LEND or kind == FACADE_CLAUSE_PRESERVES or kind == FACADE_CLAUSE_FIXED or kind == FACADE_CLAUSE_BUFFER or kind == FACADE_CLAUSE_VALUE_RECORD or kind == FACADE_CLAUSE_TEXT_PARAM or kind == FACADE_CLAUSE_DISCARDED or kind == FACADE_CLAUSE_OK or kind == FACADE_CLAUSE_CALLBACKS_NONE: continue
-        else if kind == FACADE_CLAUSE_NULLABLE:
+        else if kind == CONTRACT_CLAUSE_LEND or kind == CONTRACT_CLAUSE_PRESERVES or kind == CONTRACT_CLAUSE_FIXED or kind == CONTRACT_CLAUSE_BUFFER or kind == CONTRACT_CLAUSE_VALUE_RECORD or kind == CONTRACT_CLAUSE_TEXT_PARAM or kind == CONTRACT_CLAUSE_DISCARDED or kind == CONTRACT_CLAUSE_OK or kind == CONTRACT_CLAUSE_CALLBACKS_NONE: continue
+        else if kind == CONTRACT_CLAUSE_NULLABLE:
             // The paired callback's nullability is the pair's (an absent
             // callback takes its userdata with it); any other function-pointer
             // parameter the clause names is presented as `Option` by the
@@ -4944,9 +4944,9 @@ fn facade_render_callback_item(pool: &AstPool, intern: &InternPool, ci: &List[i3
             if npi < 0:
                 return cbi
             nullable_pis.push(npi)
-        else if kind == FACADE_CLAUSE_CALLBACK_THREAD: is_callback = is_callback or not facade_item_is_variadic(pool, item)
-        else if kind == FACADE_CLAUSE_CALLBACK: is_callback = true
-        else if kind == FACADE_CLAUSE_CALLBACK_USERDATA:
+        else if kind == CONTRACT_CLAUSE_CALLBACK_THREAD: is_callback = is_callback or not facade_item_is_variadic(pool, item)
+        else if kind == CONTRACT_CLAUSE_CALLBACK: is_callback = true
+        else if kind == CONTRACT_CLAUSE_CALLBACK_USERDATA:
             let cb = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops))
             let ud = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops + 1))
             if cb < 0 or ud < 0 or (cbi.userdata >= 0 and cbi.userdata != ud) or (cbi.callback >= 0 and cbi.callback != cb):
@@ -4954,7 +4954,7 @@ fn facade_render_callback_item(pool: &AstPool, intern: &InternPool, ci: &List[i3
             cbi.userdata = ud
             cbi.callback = cb
             is_callback = true
-        else if kind == FACADE_CLAUSE_RETAINS:
+        else if kind == CONTRACT_CLAUSE_RETAINS:
             let a = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops))
             let by = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops + 1))
             if a < 0 or by != 0:
@@ -4970,7 +4970,7 @@ fn facade_render_callback_item(pool: &AstPool, intern: &InternPool, ci: &List[i3
                 is_callback = true
             else:
                 return cbi
-        else if kind == FACADE_CLAUSE_CONSUMES:
+        else if kind == CONTRACT_CLAUSE_CONSUMES:
             let a = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops))
             let by_ref = pool.get_extra(ops + 1)
             if by_ref == 0:
@@ -4982,7 +4982,7 @@ fn facade_render_callback_item(pool: &AstPool, intern: &InternPool, ci: &List[i3
             cbi.destroy = by
             cbi.consumed = true
             is_callback = true
-        else if kind == FACADE_CLAUSE_CALLBACK_ARGV:
+        else if kind == CONTRACT_CLAUSE_CALLBACK_ARGV:
             let cb = facade_render_param_ref(pool, intern, decl, pool.get_extra(ops))
             let a = facade_render_index_ref(pool, intern, pool.get_extra(ops + 1))
             let n = facade_render_index_ref(pool, intern, pool.get_extra(ops + 2))
@@ -4993,7 +4993,7 @@ fn facade_render_callback_item(pool: &AstPool, intern: &InternPool, ci: &List[i3
             cbi.argc_index.push(n)
             cbi.argv_type.push(render_type_expr(pool, intern, pool.get_extra(ops + 3) as NodeId))
             is_callback = true
-        else if kind == FACADE_CLAUSE_USER_DATA:
+        else if kind == CONTRACT_CLAUSE_USER_DATA:
             cbi.user_data_fn = pool.get_extra(ops)
             is_callback = true
         else:
@@ -5025,7 +5025,7 @@ fn facade_render_callback_hosted(pool: &AstPool, intern: &InternPool, cbi: &Faca
 // Whether some callback method of `resource` retains userdata: the
 // resource carries the retained cells.
 fn facade_render_resource_keeps_userdata(pool: &AstPool, intern: &InternPool, ci: &List[i32], resource: i32, repr: &str) -> bool:
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
         let cbi = facade_render_callback_item(pool, intern, ci, item)
         if cbi.retained and facade_render_callback_hosted(pool, intern, cbi, resource, repr):
@@ -5116,11 +5116,11 @@ fn facade_render_slice_alias(hname: &str): "__with_facade_slice_" ++ hname
 // Whether some `callback … argv … as &[H]` clause presents a vector of the
 // handle named `hname`.
 fn facade_render_handle_sliced(pool: &AstPool, intern: &InternPool, hname: &str) -> bool:
-    for item in facade_render_all_items(pool, NodeKind.NK_FACADE_FN):
+    for item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN):
         let start = pool.get_data1(item as NodeId)
         for k in 0..pool.get_data2(item as NodeId):
             let clause = pool.get_extra(start + k)
-            if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_CALLBACK_ARGV:
+            if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_CALLBACK_ARGV:
                 continue
             let ty = render_type_expr(pool, intern, pool.get_extra(pool.get_data1(clause as NodeId) + 3) as NodeId)
             if ty == "&[]" ++ hname or ty == "[]" ++ hname:
@@ -5249,21 +5249,21 @@ fn facade_render_callback_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32
     let hosted = resource != 0
     let repr_text = if hosted: render_type_expr(pool, intern, pool.get_extra(pool.get_data1(resource as NodeId)) as NodeId) else: ""
     let repr = facade_render_unalias(pool, intern, repr_text)
-    let in_place = hosted and not repr.starts_with("*") and facade_render_has_clause(pool, resource, FACADE_CLAUSE_INIT)
+    let in_place = hosted and not repr.starts_with("*") and facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_INIT)
     if hosted and not repr.starts_with("*") and not in_place:
         return ""
-    let pinned = in_place and not facade_render_has_clause(pool, resource, FACADE_CLAUSE_MOVABLE)
+    let pinned = in_place and not facade_render_has_clause(pool, resource, CONTRACT_CLAUSE_MOVABLE)
     let skip = (hosted) as i32
     let indent = if hosted: "        " else: "    "
     var out = ""
     let items: List[i32] = []
     if hosted:
-        for item in facade_render_all_items(pool, NodeKind.NK_FACADE_FN): items.push(item)
+        for item in facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN): items.push(item)
     else:
         let start = pool.get_data1(facade as NodeId)
         for i in 0..pool.get_data2(facade as NodeId):
             let item = pool.get_extra(start + i)
-            if pool.kind(item as NodeId) == NodeKind.NK_FACADE_FN: items.push(item)
+            if pool.kind(item as NodeId) == NodeKind.NK_CONTRACT_FN: items.push(item)
     for item in items:
         let cbi = facade_render_callback_item(pool, intern, ci, item)
         if cbi.decl == 0:
@@ -5272,7 +5272,7 @@ fn facade_render_callback_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32
             if not facade_render_callback_hosted(pool, intern, cbi, resource, repr): continue
         else:
             var has_host = false
-            for res in facade_render_all_items(pool, NodeKind.NK_FACADE_RESOURCE):
+            for res in facade_render_all_items(pool, NodeKind.NK_CONTRACT_RESOURCE):
                 let rtext = render_type_expr(pool, intern, pool.get_extra(pool.get_data1(res as NodeId)) as NodeId)
                 if facade_render_callback_hosted(pool, intern, cbi, res, facade_render_unalias(pool, intern, rtext)): has_host = true
             if has_host or cbi.retained: continue
@@ -5595,7 +5595,7 @@ fn facade_render_callback_ops(pool: &AstPool, intern: &InternPool, ci: &List[i32
 // The shape of the declaration a c_import translation made under `name`:
 // whether there is one, and its return and first parameter types with
 // aliases chased ("" when absent). The toolchain libc facade
-// (compiler/LibcFacade.with) describes only declarations of libc's own shape.
+// (compiler/LibcContract.with) describes only declarations of libc's own shape.
 fn facade_render_import_shape(pool: &AstPool, intern: &InternPool, ci: &List[i32], name: &str) -> (bool, str, str):
     for di in 0..pool.decl_count():
         if di >= ci.len() or ci[di] == 0:
@@ -5628,20 +5628,20 @@ fn facade_render_import_shape(pool: &AstPool, intern: &InternPool, ci: &List[i32
 // (`n.first_child()`, `n.tag()`), handing C the view's address; a
 // `returns borrow T2 from param 0` among them yields `Option[&T2]` whose
 // origin is self's origin (Sema's declared summary,
-// SemaFacade.with verify_facade_record_return), so the root, its first child
+// SemaContract.with verify_facade_record_return), so the root, its first child
 // and the child's next sibling are one type borrowed from the document.
 
 // The record names the fn items of `facade` (every block when `facade` is
 // 0) borrow that no resource carries: the view types to host.
 fn facade_render_record_view_names(pool: &AstPool, intern: &InternPool, facade: i32):
     let out: List[str] = []
-    let items = if facade != 0: facade_render_block_items(pool, facade, NodeKind.NK_FACADE_FN) else: facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = if facade != 0: facade_render_block_items(pool, facade, NodeKind.NK_CONTRACT_FN) else: facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for i in 0..items.len():
         let item = items[i]
         let cstart = pool.get_data1(item as NodeId)
         for k in 0..pool.get_data2(item as NodeId):
             let clause = pool.get_extra(cstart + k)
-            if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_RETURNS_BORROW:
+            if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_RETURNS_BORROW:
                 continue
             let name = intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
             if name == "CStr" or facade_render_resource_named(pool, intern, name) or out.contains(name):
@@ -5705,7 +5705,7 @@ fn facade_render_present_record(pool: &AstPool, intern: &InternPool, rname: &str
 // The methods of the record view `rname`, rendered inside `impl <rname>:`.
 fn facade_render_record_view_methods(pool: &AstPool, intern: &InternPool, ci: &List[i32], rname: &str):
     var out = ""
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
         let li = facade_render_lend_item(pool, intern, ci, item)
         if not facade_render_lend_hosted_by_record(pool, intern, li, rname):
@@ -5761,7 +5761,7 @@ fn facade_render_value_record_info(pool: &AstPool, intern: &InternPool, decl: i3
         let clause = pool.get_extra(cstart + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind == FACADE_CLAUSE_VALUE_RECORD and facade_render_param_ref(pool, intern, decl, pool.get_extra(ops)) == pi:
+        if kind == CONTRACT_CLAUSE_VALUE_RECORD and facade_render_param_ref(pool, intern, decl, pool.get_extra(ops)) == pi:
             let word = intern.resolve(pool.get_extra(ops + 1))
             let as_ty = if pool.get_data2(clause as NodeId) >= 3: render_type_expr(pool, intern, pool.get_extra(ops + 2) as NodeId) else: ""
             return (word, as_ty)
@@ -5776,7 +5776,7 @@ fn facade_render_value_record_len_target(pool: &AstPool, intern: &InternPool, de
         let clause = pool.get_extra(cstart + k)
         let kind = pool.get_data0(clause as NodeId)
         let ops = pool.get_data1(clause as NodeId)
-        if kind == FACADE_CLAUSE_VALUE_RECORD and pool.get_data2(clause as NodeId) >= 4 and facade_render_param_ref(pool, intern, decl, pool.get_extra(ops + 3)) == pi:
+        if kind == CONTRACT_CLAUSE_VALUE_RECORD and pool.get_data2(clause as NodeId) >= 4 and facade_render_param_ref(pool, intern, decl, pool.get_extra(ops + 3)) == pi:
             return render_type_expr(pool, intern, pool.get_extra(ops + 2) as NodeId)
     ""
 
@@ -5793,7 +5793,7 @@ fn facade_render_param_is_text(pool: &AstPool, intern: &InternPool, decl: i32, p
     let cstart = pool.get_data1(item as NodeId)
     for k in 0..pool.get_data2(item as NodeId):
         let clause = pool.get_extra(cstart + k)
-        if pool.get_data0(clause as NodeId) != FACADE_CLAUSE_TEXT_PARAM:
+        if pool.get_data0(clause as NodeId) != CONTRACT_CLAUSE_TEXT_PARAM:
             continue
         if facade_render_param_ref(pool, intern, decl, pool.get_extra(pool.get_data1(clause as NodeId))) == pi:
             return true
@@ -5807,9 +5807,9 @@ fn facade_render_param_is_text(pool: &AstPool, intern: &InternPool, decl: i32, p
 // D134 (§16.2b.8): whether the facade declares `text utf8` — a top-level
 // item of the block, found as every facade item is.
 fn facade_render_text_utf8(pool: &AstPool) -> bool:
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_CLAUSE)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_CLAUSE)
     for item in items:
-        if pool.get_data0(item as NodeId) == FACADE_CLAUSE_TEXT_UTF8: return true
+        if pool.get_data0(item as NodeId) == CONTRACT_CLAUSE_TEXT_UTF8: return true
     false
 
 // The release of `repr` through an imported global holding a function

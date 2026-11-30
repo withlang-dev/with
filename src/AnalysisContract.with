@@ -24,7 +24,7 @@ use AnalysisTypes
 use Ast
 use InternPool
 use Sema
-use SemaFacade
+use SemaContract
 use SemaTypes
 use rt.rt_core
 
@@ -44,7 +44,7 @@ type ContractSite {
     source: str,
 }
 
-// The toolchain's own contract (LibcFacade.with) is a synthetic file owned by
+// The toolchain's own contract (LibcContract.with) is a synthetic file owned by
 // the module that imported libc: its lines are its own text's, so its place
 // is its own name, never the owning module's path.
 fn contract_toolchain_file(sema: &Sema, file_id: i32) -> str:
@@ -127,7 +127,7 @@ fn contract_uncited_claims(sema: &Sema, seen: &List[str], source_path: &str, sou
             k += 1
         var source = ""
         for di in 0..sema.ast.decl_count():
-            if sema.ast.kind(sema.ast.get_decl(di)) != NodeKind.NK_C_FACADE: continue
+            if sema.ast.kind(sema.ast.get_decl(di)) != NodeKind.NK_CONTRACT: continue
             let site = contract_site(sema, di as i32, source_path, source_text)
             if site.path == place.slice(0, colon):
                 source = site.source
@@ -143,16 +143,16 @@ fn contract_stale_override_notes(mut report: AnalysisReport, sema: &Sema, source
     var stale = 0
     for di in 0..sema.ast.decl_count():
         let block = sema.ast.get_decl(di) as i32
-        if sema.ast.kind(block) != NodeKind.NK_C_FACADE: continue
+        if sema.ast.kind(block) != NodeKind.NK_CONTRACT: continue
         let site = contract_site(sema, di as i32, source_path, source_text)
         for i in 0..sema.ast.get_data2(block):
             let item = sema.ast.get_extra(sema.ast.get_data1(block) + i)
             let kind = sema.ast.kind(item)
-            if kind == NodeKind.NK_FACADE_CLAUSE and sema.ast.facade_overridden(item):
+            if kind == NodeKind.NK_CONTRACT_CLAUSE and sema.ast.facade_overridden(item):
                 stale += 1
                 report.note(f"contract-audit: stale override at {site.path}:{contract_node_line(sema, site, item)}: `{facade_clause_name(sema.ast.get_data0(item))}`; no proof contradicts it, so `override` can be deleted")
-            if kind != NodeKind.NK_FACADE_FN and kind != NodeKind.NK_FACADE_RESOURCE: continue
-            let first = sema.ast.get_data1(item) + ((kind == NodeKind.NK_FACADE_RESOURCE) as i32)
+            if kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_RESOURCE: continue
+            let first = sema.ast.get_data1(item) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
             for k in 0..sema.ast.get_data2(item):
                 let clause = sema.ast.get_extra(first + k)
                 if not sema.ast.facade_overridden(clause) or sema.facade_override_against.contains(clause): continue
@@ -207,7 +207,7 @@ fn contract_rule_at(sema: &Sema, rule: i32):
 // The rule that stated an fn item (every clause of a profile's item carries
 // it), or 0 for an item the facade wrote.
 fn contract_item_profile_rule(sema: &Sema, item: i32) -> i32:
-    if sema.ast.kind(item) != NodeKind.NK_FACADE_FN or sema.ast.get_data2(item) == 0: return 0
+    if sema.ast.kind(item) != NodeKind.NK_CONTRACT_FN or sema.ast.get_data2(item) == 0: return 0
     facade_clause_profile_rule(sema.ast, sema.ast.get_extra(sema.ast.get_data1(item)))
 
 fn contract_item_at(sema: &Sema, site: &ContractSite, what: &str, item: i32):
@@ -240,15 +240,15 @@ fn contract_stated_at(sema: &Sema, site: &ContractSite, item: i32, kind: i32, nt
 // `f`: a resource's `drop f` or `destroys f`, or 0.
 fn contract_destroy_clause_of(sema: &Sema, f: i32) -> i32:
     for r in sema.facade_resources:
-        if r.drop == f: return contract_clause(sema, r.node, FACADE_CLAUSE_DROP, 0)
+        if r.drop == f: return contract_clause(sema, r.node, CONTRACT_CLAUSE_DROP, 0)
         var nth = 0
         for d in r.destroyers:
-            if d == f: return contract_clause(sema, r.node, FACADE_CLAUSE_DESTROYS, nth)
+            if d == f: return contract_clause(sema, r.node, CONTRACT_CLAUSE_DESTROYS, nth)
             nth += 1
     0
 
 fn contract_clause(sema: &Sema, item: i32, kind: i32, nth: i32) -> i32:
-    let start = sema.ast.get_data1(item) + ((sema.ast.kind(item) == NodeKind.NK_FACADE_RESOURCE) as i32)
+    let start = sema.ast.get_data1(item) + ((sema.ast.kind(item) == NodeKind.NK_CONTRACT_RESOURCE) as i32)
     var seen = 0
     for k in 0..sema.ast.get_data2(item):
         let clause = sema.ast.get_extra(start + k)
@@ -259,7 +259,7 @@ fn contract_clause(sema: &Sema, item: i32, kind: i32, nth: i32) -> i32:
 
 // The `from` clause naming producer `p`, by its position among the `from`
 // clauses (parallel to FacadeResource.producers).
-fn contract_from_clause(sema: &Sema, item: i32, pi: i32): contract_clause(sema, item, FACADE_CLAUSE_FROM, pi)
+fn contract_from_clause(sema: &Sema, item: i32, pi: i32): contract_clause(sema, item, CONTRACT_CLAUSE_FROM, pi)
 
 fn contract_fact(mut report: AnalysisReport, sema: &Sema, site: &ContractSite, parent: i32, flags: i32, node: i32, symbol: i32, owner: i32, index: i32, name: &str, detail: &str):
     let fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.ForeignContract)
@@ -368,14 +368,14 @@ fn contract_collect_resource(mut report: AnalysisReport, sema: &Sema, ri: i32, s
         let presented = sema.facade_presented(ri, p)
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, clause, r.producers[pi], owner, slot, "producer", f"{p} -> {rname}.{presented}; production: {how}", contract_clause_at(sema, site, clause))
     if r.preinit != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_PREINIT, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_PREINIT, 0)
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, clause, r.preinit, owner, -1, "preinit", sema.safe_symbol_text(r.preinit) ++ " constructs the storage", contract_clause_at(sema, site, clause))
     // Every `init` is a constructor (D226), with its own success status
     // when it states one.
     var init_states_ok = false
     var nth = 0
     for each_init in r.inits:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_INIT, nth as i32)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_INIT, nth as i32)
         let init = sema.safe_symbol_text(each_init)
         let words = sema.facade_item_words(r.decl, clause)
         let ok_at = words.find(", ok ")
@@ -386,7 +386,7 @@ fn contract_collect_resource(mut report: AnalysisReport, sema: &Sema, ri: i32, s
     if r.producers.len() == 0 and r.init == 0 and r.handle == 0:
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, node, 0, owner, -1, "producer", "none; nothing constructs this resource safely", "default:no from/init clause")
     if r.ok_consts.len() > 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_OK, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_OK, 0)
         var c = ""
         for k in 0..r.ok_consts.len():
             c = c ++ (if k > 0: ", " else: "") ++ sema.safe_symbol_text(r.ok_consts[k])
@@ -398,19 +398,19 @@ fn contract_collect_resource(mut report: AnalysisReport, sema: &Sema, ri: i32, s
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, node, 0, owner, -1, "status", "none; a producer's failure is None, or (status, None) through an out parameter", "default:no status convention is inferred (§16.2b.4)")
     // Destroy paths (§16.2b.3, §16.2b.5).
     if r.drop != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_DROP, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_DROP, 0)
         let d = sema.safe_symbol_text(r.drop)
         // §31.8.6: a destroyer named through a function-pointer global.
         let through = if sema.get_sig(r.drop) < 0 and sema.facade_extern_var_named(d) != 0: ", through the global, read at each call" else: ""
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, clause, r.drop, owner, 0, "destroyer", f"{d}{through}; automatic: Drop calls it while the value is live", contract_clause_at(sema, site, clause))
     for di in 0..r.destroyers.len():
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_DESTROYS, di as i32)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_DESTROYS, di as i32)
         let d = sema.safe_symbol_text(r.destroyers[di])
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, clause, r.destroyers[di], owner, 0, "destroyer", f"{d} -> move fn {rname}.{sema.facade_presented(ri, d)}; alternate: consumes the value and disarms Drop", contract_clause_at(sema, site, clause))
     if r.drop == 0 and r.destroyers.len() == 0 and r.handle == 0:
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, node, 0, owner, -1, "destroyer", "none; no destroy path", "default:no drop/destroys clause")
     if r.retain != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_RETAIN, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_RETAIN, 0)
         let rf = sema.safe_symbol_text(r.retain)
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, clause, r.retain, owner, 0, "retainer", f"{rf} -> {rname}.retain / Clone; adds an independent +1 reference released by Drop", contract_clause_at(sema, site, clause))
     // Dependency (§16.2b.6).
@@ -439,7 +439,7 @@ fn contract_collect_resource(mut report: AnalysisReport, sema: &Sema, ri: i32, s
             contract_row(report, sema, site, subject, CONTRACT_RESOURCE, if clause != 0: clause else: node, f, owner, pi, "dependency", f"parent {contract_received(sema, f, pi)} via {fname} {contract_param(sema, f, pi)}; the product cannot outlive it", prov)
     // Thread capabilities (§16.2b.10).
     if r.thread_caps != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_THREAD, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_THREAD, 0)
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, clause, 0, owner, -1, "thread", contract_thread_caps(r.thread_caps), contract_clause_at(sema, site, clause))
     else:
         contract_row(report, sema, site, subject, CONTRACT_RESOURCE, node, 0, owner, -1, "thread", "creator; operations and destruction on the creating thread, ownership stays there", "default:thread creator (§16.2b.10)")
@@ -451,14 +451,14 @@ fn contract_collect_resource(mut report: AnalysisReport, sema: &Sema, ri: i32, s
         let first_from = if c.returns_borrow_from.len() > 0: c.returns_borrow_from[0] else: -1
         if c.returns_borrow_resource == r.name and c.returns_borrow_parent != 0:
             // D85 (§16.2b.6): the parent of the resource the argument receives.
-            contract_row(report, sema, site, subject, CONTRACT_RESOURCE, c.node, c.fn_sym, owner, first_from, "view", f"Borrowed{rname} from {fname}, the {rname} parent of {contract_param(sema, c.fn_sym, first_from)} ({contract_received(sema, c.fn_sym, first_from)}); it lives as long as that parent's origin, and an operation through it is an operation on that origin", contract_stated_at(sema, site, c.node, FACADE_CLAUSE_RETURNS_BORROW, 0))
+            contract_row(report, sema, site, subject, CONTRACT_RESOURCE, c.node, c.fn_sym, owner, first_from, "view", f"Borrowed{rname} from {fname}, the {rname} parent of {contract_param(sema, c.fn_sym, first_from)} ({contract_received(sema, c.fn_sym, first_from)}); it lives as long as that parent's origin, and an operation through it is an operation on that origin", contract_stated_at(sema, site, c.node, CONTRACT_CLAUSE_RETURNS_BORROW, 0))
         else if c.returns_borrow_resource == r.name:
-            contract_row(report, sema, site, subject, CONTRACT_RESOURCE, c.node, c.fn_sym, owner, first_from, "view", f"Borrowed{rname} from {fname}, dependent on {contract_param(sema, c.fn_sym, first_from)}", contract_stated_at(sema, site, c.node, FACADE_CLAUSE_RETURNS_BORROW, 0))
+            contract_row(report, sema, site, subject, CONTRACT_RESOURCE, c.node, c.fn_sym, owner, first_from, "view", f"Borrowed{rname} from {fname}, dependent on {contract_param(sema, c.fn_sym, first_from)}", contract_stated_at(sema, site, c.node, CONTRACT_CLAUSE_RETURNS_BORROW, 0))
         else if c.returns_borrow_resource != 0 and c.returns_borrow_domain == 0 and c.returns_borrow_from.len() > 0 and sema.safe_symbol_text(c.returns_borrow_resource) == "CStr":
             for bf in c.returns_borrow_from:
                 let recv = sema.facade_param_receives(c.fn_sym, bf)
                 if recv.len() == 1 and recv[0] == ri:
-                    contract_row(report, sema, site, subject, CONTRACT_RESOURCE, c.node, c.fn_sym, owner, bf, "view", f"CStr from {fname}, dependent on {contract_param(sema, c.fn_sym, bf)}", contract_stated_at(sema, site, c.node, FACADE_CLAUSE_RETURNS_BORROW, 0))
+                    contract_row(report, sema, site, subject, CONTRACT_RESOURCE, c.node, c.fn_sym, owner, bf, "view", f"CStr from {fname}, dependent on {contract_param(sema, c.fn_sym, bf)}", contract_stated_at(sema, site, c.node, CONTRACT_CLAUSE_RETURNS_BORROW, 0))
     var invalidators: List[str] = []
     var preservers: List[str] = []
     for ei in 0..sema.facade_call_effects.len():
@@ -499,20 +499,20 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
     for ri in 0..sema.facade_resources.len():
         let r = &sema.facade_resources[ri]
         let rname = contract_resource_name(sema, ri as i32)
-        if sema.facade_same_fn(r.drop, c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, 0, "role", f"automatic destroyer of {rname}", contract_stated_at(sema, site, r.node, FACADE_CLAUSE_DROP, 0))
-        if sema.facade_same_fn(r.retain, c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, 0, "role", f"retainer of {rname}", contract_stated_at(sema, site, r.node, FACADE_CLAUSE_RETAIN, 0))
+        if sema.facade_same_fn(r.drop, c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, 0, "role", f"automatic destroyer of {rname}", contract_stated_at(sema, site, r.node, CONTRACT_CLAUSE_DROP, 0))
+        if sema.facade_same_fn(r.retain, c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, 0, "role", f"retainer of {rname}", contract_stated_at(sema, site, r.node, CONTRACT_CLAUSE_RETAIN, 0))
         for di in 0..r.destroyers.len():
-            if sema.facade_same_fn(r.destroyers[di], c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, 0, "role", f"alternate destroyer of {rname}", contract_stated_at(sema, site, r.node, FACADE_CLAUSE_DESTROYS, di as i32))
+            if sema.facade_same_fn(r.destroyers[di], c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, 0, "role", f"alternate destroyer of {rname}", contract_stated_at(sema, site, r.node, CONTRACT_CLAUSE_DESTROYS, di as i32))
         for pi in 0..r.producers.len():
-            if sema.facade_same_fn(r.producers[pi], c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, -1, "role", f"producer of {rname}", contract_stated_at(sema, site, r.node, FACADE_CLAUSE_FROM, pi as i32))
-        if sema.facade_same_fn(r.init, c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, 0, "role", f"in-place initializer of {rname}", contract_stated_at(sema, site, r.node, FACADE_CLAUSE_INIT, 0))
+            if sema.facade_same_fn(r.producers[pi], c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, -1, "role", f"producer of {rname}", contract_stated_at(sema, site, r.node, CONTRACT_CLAUSE_FROM, pi as i32))
+        if sema.facade_same_fn(r.init, c.fn_sym): contract_row(report, sema, site, subject, CONTRACT_FN, r.node, r.name, owner, 0, "role", f"in-place initializer of {rname}", contract_stated_at(sema, site, r.node, CONTRACT_CLAUSE_INIT, 0))
     if c.callbacks_none != 0:
         contract_row(report, sema, site, subject, CONTRACT_FN, c.callbacks_none, c.fn_sym, owner, -1, "callbacks", "none: trusted foreign-library guarantee", contract_clause_at(sema, site, c.callbacks_none))
     else:
         contract_row(report, sema, site, subject, CONTRACT_FN, node, c.fn_sym, owner, -1, "callbacks", "may invoke applicable callbacks", "default:conservatively reentrant (§16.2b.9)")
     // Parameter effects (§16.2b.5): the strongest clause naming each
     // parameter, else the described-fn lend.
-    let lend_clause = contract_clause(sema, node, FACADE_CLAUSE_LEND, 0)
+    let lend_clause = contract_clause(sema, node, CONTRACT_CLAUSE_LEND, 0)
     let destroys_clause = contract_destroy_clause_of(sema, c.fn_sym)
     for pi in 0..count:
         let shown = contract_param(sema, c.fn_sym, pi)
@@ -524,14 +524,14 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
             stated = true
         for k in 0..c.consumes.len():
             if c.consumes[k] != pi: continue
-            let clause = contract_clause(sema, node, FACADE_CLAUSE_CONSUMES, k as i32)
+            let clause = contract_clause(sema, node, CONTRACT_CLAUSE_CONSUMES, k as i32)
             let by = c.consumes_destroyed_by[k]
             let path = if by >= 0: f"; destroyed by the callback {contract_param(sema, c.fn_sym, by)}" else: "; C owns it from the call on"
             contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, pi, "effect", f"{shown}: consumes{path}{recv_note}", contract_clause_at(sema, site, clause))
             stated = true
         for k in 0..c.retains.len():
             if c.retains[k] != pi: continue
-            let clause = contract_clause(sema, node, FACADE_CLAUSE_RETAINS, k as i32)
+            let clause = contract_clause(sema, node, CONTRACT_CLAUSE_RETAINS, k as i32)
             let by = c.retains_by[k]
             let holder = contract_received(sema, c.fn_sym, by)
             let held = if holder.len() > 0: f"retained by {holder} ({contract_param(sema, c.fn_sym, by)})" else: f"retained by {contract_param(sema, c.fn_sym, by)}, which receives no modeled resource"
@@ -541,7 +541,7 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
         var vk = 0
         for described in c.value_records:
             if described == pi:
-                let clause = contract_clause(sema, node, FACADE_CLAUSE_VALUE_RECORD, vk)
+                let clause = contract_clause(sema, node, CONTRACT_CLAUSE_VALUE_RECORD, vk)
                 let word = sema.pool_resolve(c.value_record_words[vk])
                 let presented = if word == "reads": (if c.nullable_params.contains(pi): "presented as Option[&T]" else: "presented as &T") else: if word == "fills": "With passes T.zeroed() and the record joins what the operation presents" else: "presented as a mut parameter"
                 contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, pi, "effect", f"{shown}: value record, {word}; {presented}; the callee keeps no pointer to it or into it and touches no memory but the record's own{recv_note}", contract_clause_at(sema, site, clause))
@@ -549,12 +549,12 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
             vk += 1
         for k in 0..c.callback_consumes.len():
             if c.callback_consumes[k] != pi: continue
-            let clause = contract_clause(sema, node, FACADE_CLAUSE_CALLBACK_CONSUMES, k as i32)
+            let clause = contract_clause(sema, node, CONTRACT_CLAUSE_CALLBACK_CONSUMES, k as i32)
             contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, pi, "effect", f"{shown}: the callback receives ownership of what C passes it", contract_clause_at(sema, site, clause))
             stated = true
         for k in 0..c.consumes_destroyed_by.len():
             if c.consumes_destroyed_by[k] != pi: continue
-            let clause = contract_clause(sema, node, FACADE_CLAUSE_CONSUMES, k as i32)
+            let clause = contract_clause(sema, node, CONTRACT_CLAUSE_CONSUMES, k as i32)
             contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, pi, "effect", f"{shown}: callback, the destroy path of the consumed {contract_param(sema, c.fn_sym, c.consumes[k])}", contract_clause_at(sema, site, clause))
             stated = true
         for ri in 0..sema.facade_resources.len():
@@ -578,7 +578,7 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
     // The result (§16.2b.6-8).
     let ret = sema.type_name(sema.sig_return_type(sig))
     if c.returns_borrow_resource != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_RETURNS_BORROW, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_RETURNS_BORROW, 0)
         let what = sema.safe_symbol_text(c.returns_borrow_resource)
         let first_from = if c.returns_borrow_from.len() > 0: c.returns_borrow_from[0] else: -1
         var origin = ""
@@ -596,7 +596,7 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
     else if c.returns_borrow_record != 0:
         // D66 (§16.2b.6): a view of an imported record, from a resource
         // parameter or a foreign-state domain.
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_RETURNS_BORROW, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_RETURNS_BORROW, 0)
         let what = sema.safe_symbol_text(c.returns_borrow_record)
         let first_from = if c.returns_borrow_from.len() > 0: c.returns_borrow_from[0] else: -1
         var origin = ""
@@ -609,7 +609,7 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
             if c.returns_borrow_from.len() > 1: origin = origin ++ ", invalidated when either is"
         contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, first_from, "returns", f"borrow {what} from {origin}; Option[&{what}], nullable, a view of the record, no Drop; its pointer fields stay raw", contract_clause_at(sema, site, clause))
     else if c.returns_static_tid != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_RETURNS_STATIC, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_RETURNS_STATIC, 0)
         contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, -1, "returns", "static CStr; valid for the whole program, no origin", contract_clause_at(sema, site, clause))
     else if sema.ci_type_requires_raw_contract(sema.sig_return_type(sig)):
         contract_row(report, sema, site, subject, CONTRACT_FN, node, c.fn_sym, owner, -1, "returns", f"{ret}; raw: no origin is stated, so the pointer stays unsafe and nullable", "default:unknown origin is not invented (§16.2b.7)")
@@ -617,10 +617,10 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
         contract_row(report, sema, site, subject, CONTRACT_FN, node, c.fn_sym, owner, -1, "returns", ret, "default:as declared")
     // Invalidation and preservation (§16.2b.7).
     for k in 0..c.preserves_params.len():
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_PRESERVES, k as i32)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_PRESERVES, k as i32)
         contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, c.preserves_params[k], "preserves", contract_param(sema, c.fn_sym, c.preserves_params[k]) ++ "; views of it survive this call", contract_clause_at(sema, site, clause))
     for k in 0..c.preserves_domains.len():
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_PRESERVES, (c.preserves_params.len() + k) as i32)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_PRESERVES, (c.preserves_params.len() + k) as i32)
         contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, -1, "preserves", "domain " ++ sema.safe_symbol_text(c.preserves_domains[k]), contract_clause_at(sema, site, clause))
     let touched: List[str] = []
     for pi in 0..count:
@@ -638,14 +638,14 @@ fn contract_collect_fn(mut report: AnalysisReport, sema: &Sema, ci: i32, source_
     // Presentation (§16.2b.11).
     let hosts = sema.facade_method_host(c.fn_sym)
     if c.of_resource != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_OF, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_OF, 0)
         contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.of_resource, owner, 0, "presentation", "of " ++ sema.safe_symbol_text(c.of_resource), contract_clause_at(sema, site, clause))
     if c.rename != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_RENAME, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_RENAME, 0)
         contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.rename, owner, -1, "presentation", "rename " ++ sema.safe_symbol_text(c.rename), contract_clause_at(sema, site, clause))
     // The failed state (§16.2b.4, #1612).
     if c.valid_on_failed != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_VALID_ON_FAILED, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_VALID_ON_FAILED, 0)
         contract_row(report, sema, site, subject, CONTRACT_FN, clause, c.fn_sym, owner, -1, "failed-state", "valid on the failed-state resource too (presented on Failed<R>)", contract_clause_at(sema, site, clause))
     if hosts.len() == 1 and not sema.facade_fn_is_resource_op(c.fn_sym):
         let host = contract_resource_name(sema, hosts[0])
@@ -672,18 +672,18 @@ fn contract_collect_callback(mut report: AnalysisReport, sema: &Sema, ci: i32, p
     var role_stated = false
     for k in 0..c.consumes_destroyed_by.len():
         if c.consumes_destroyed_by[k] != pi: continue
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_CONSUMES, k as i32)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_CONSUMES, k as i32)
         contract_row(report, sema, site, subject, CONTRACT_CALLBACK, clause, c.fn_sym, owner, pi, "role", f"destroy path of the consumed {contract_param(sema, c.fn_sym, c.consumes[k])}; With destroys it through no other path", contract_clause_at(sema, site, clause))
         role_stated = true
     for k in 0..c.retains.len():
         if c.retains[k] != pi: continue
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_RETAINS, k as i32)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_RETAINS, k as i32)
         let holder = contract_received(sema, c.fn_sym, c.retains_by[k])
         contract_row(report, sema, site, subject, CONTRACT_CALLBACK, clause, c.fn_sym, owner, pi, "role", "retained by " ++ (if holder.len() > 0: holder else: "no modeled resource") ++ f" ({contract_param(sema, c.fn_sym, c.retains_by[k])}); it lives as long as its owner", contract_clause_at(sema, site, clause))
         role_stated = true
     for k in 0..c.callback_consumes.len():
         if c.callback_consumes[k] != pi: continue
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_CALLBACK_CONSUMES, k as i32)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_CALLBACK_CONSUMES, k as i32)
         contract_row(report, sema, site, subject, CONTRACT_CALLBACK, clause, c.fn_sym, owner, pi, "ownership", "the callback owns what C passes it", contract_clause_at(sema, site, clause))
     if not role_stated:
         contract_row(report, sema, site, subject, CONTRACT_CALLBACK, node, c.fn_sym, owner, pi, "role", "used during this call only; not retained", "default:callback-scope borrow (§16.2b.9)")
@@ -704,13 +704,13 @@ fn contract_collect_callback(mut report: AnalysisReport, sema: &Sema, ci: i32, p
     // userdata.
     for k in 0..c.nullable_params.len():
         if c.nullable_params[k] != pi: continue
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_NULLABLE, k as i32)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_NULLABLE, k as i32)
         contract_row(report, sema, site, subject, CONTRACT_CALLBACK, clause, c.fn_sym, owner, pi, "nullability", "nullable; None for the callback is None for its userdata", contract_clause_at(sema, site, clause))
     if c.callback_thread_said == 2:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_CALLBACK_THREAD, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_CALLBACK_THREAD, 0)
         contract_row(report, sema, site, subject, CONTRACT_CALLBACK, clause, c.fn_sym, owner, pi, "thread", "the registering thread; a claim (§31.8.3)", contract_clause_at(sema, site, clause))
     else if c.callback_thread_said != 0:
-        let clause = contract_clause(sema, node, FACADE_CLAUSE_CALLBACK_THREAD, 0)
+        let clause = contract_clause(sema, node, CONTRACT_CLAUSE_CALLBACK_THREAD, 0)
         contract_row(report, sema, site, subject, CONTRACT_CALLBACK, clause, c.fn_sym, owner, pi, "thread", "any; captured With state must be Send and Sync", contract_clause_at(sema, site, clause))
     else:
         contract_row(report, sema, site, subject, CONTRACT_CALLBACK, node, c.fn_sym, owner, pi, "thread", "any, where the callback is retained; captured With state must be Send and Sync", "default:no `callback_thread registering` (§31.6.2)")
@@ -788,13 +788,13 @@ fn contract_collect_conventions(mut report: AnalysisReport, sema: &Sema, source_
             let template = sema.facade_rule_template_text(rule)
             let what = sema.facade_profile_subject_text(rule, subject_node)
             let prov = contract_rule_at(sema, rule)
-            if status == FACADE_PROFILE_APPLIED:
+            if status == CONTRACT_PROFILE_APPLIED:
                 let named = if sema.facade_rule_is_fn(rule): "" else: ": " ++ sema.facade_profile_names(cands)
                 contract_row(report, sema, site, subject, CONTRACT_CONVENTION, rec, rule, 0, -1, "rule", f"{rname} ({template}) applied to {what}{named}", prov)
-            else if status == FACADE_PROFILE_AMBIGUOUS:
+            else if status == CONTRACT_PROFILE_AMBIGUOUS:
                 let who = if sema.facade_rule_is_fn(rule): f"rules {sema.facade_profile_names(cands)} all match {what}" else: f"{rname} ({template}) matches {cands.len()} candidates for {what}: {sema.facade_profile_names(cands)}"
                 contract_row(report, sema, site, subject, CONTRACT_CONVENTION, rec, rule, 0, -1, "rule", f"{who}; ambiguous, contributes nothing (§16.2b.12)", prov)
-            else if status == FACADE_PROFILE_SHADOWED:
+            else if status == CONTRACT_PROFILE_SHADOWED:
                 let by = if sema.facade_rule_is_fn(rule): "an fn item" else: "clause `" ++ facade_clause_name(sema.ast.get_data0(cands[1])) ++ "`"
                 let matched = if sema.facade_rule_is_fn(rule): what else: f"{sema.safe_symbol_text(cands[0])} for {what}"
                 contract_row(report, sema, site, subject, CONTRACT_CONVENTION, rec, rule, 0, -1, "rule", f"{rname} ({template}) matched {matched}; shadowed by {by} at {contract_where(site, sema, cands[1])}, the facade's explicit statement wins (§16.2b.2)", prov)
@@ -855,7 +855,7 @@ fn analysis_audit_contract(mut report: AnalysisReport, sema: &Sema, source_path:
         // Producer with no valid destroy path (§63, §16.2b.3).
         if (r.producers.len() > 0 or r.init != 0) and r.drop == 0:
             let p = sema.safe_symbol_text(if r.init != 0: r.init else: r.producers[0])
-            let clause = if r.init != 0: contract_clause(sema, r.node, FACADE_CLAUSE_INIT, 0) else: contract_from_clause(sema, r.node, 0)
+            let clause = if r.init != 0: contract_clause(sema, r.node, CONTRACT_CLAUSE_INIT, 0) else: contract_from_clause(sema, r.node, 0)
             let pat = contract_where(site, sema, clause)
             if r.destroyers.len() == 0:
                 report.fail(f"contract: resource '{rname}' ({at}): producer '{p}' (`from`/`init` at {pat}) has no destroy path; resolve: state `drop <fn>` (automatic) or `destroys <fn>` on the resource (§63, §16.2b.3)")
@@ -863,7 +863,7 @@ fn analysis_audit_contract(mut report: AnalysisReport, sema: &Sema, source_path:
                 report.fail(f"contract: resource '{rname}' ({at}): producer '{p}' (`from`/`init` at {pat}) has only `destroys` operations and no automatic path, so a value dropped while live leaks; resolve: name a unary destroyer as `drop <fn>` (§63, §16.2b.3)")
         // Illegal thread capability combination (§16.2b.10, ruling §48-§50).
         if r.thread_caps != 0:
-            let clause = contract_clause(sema, r.node, FACADE_CLAUSE_THREAD, 0)
+            let clause = contract_clause(sema, r.node, CONTRACT_CLAUSE_THREAD, 0)
             let tat = contract_where(site, sema, clause)
             let caps = contract_thread_caps(r.thread_caps)
             if (r.thread_caps & 2) != 0 and (r.thread_caps & 8) == 0:
@@ -885,14 +885,14 @@ fn analysis_audit_contract(mut report: AnalysisReport, sema: &Sema, source_path:
             for di in 0..r.destroyers.len():
                 if sema.facade_same_fn(r.destroyers[di], c.fn_sym): destroyer_of = contract_resource_name(sema, ri)
         if c.lend != 0 and (c.destroys != 0 or destroyer_of.len() > 0):
-            let lat = contract_where(site, sema, contract_clause(sema, c.node, FACADE_CLAUSE_LEND, 0))
+            let lat = contract_where(site, sema, contract_clause(sema, c.node, CONTRACT_CLAUSE_LEND, 0))
             let which = if destroyer_of.len() > 0: f"a destroyer of {destroyer_of}" else: "declared `destroys`"
             report.fail(f"contract: fn '{fname}' ({at}): `lend` at {lat} presents {which} as a borrow; a destroying operation consumes the resource; resolve: remove `lend` (the `destroys` clause or the resource's `drop`/`destroys` already states it) (§63, §16.2b.5)")
         // Retained parameter with no lifetime owner (§63, §16.2b.9).
         for k in 0..c.retains.len():
             let by = c.retains_by[k]
             if sema.facade_param_receives(c.fn_sym, by).len() == 1: continue
-            let clause = contract_clause(sema, c.node, FACADE_CLAUSE_RETAINS, k as i32)
+            let clause = contract_clause(sema, c.node, CONTRACT_CLAUSE_RETAINS, k as i32)
             let rat = contract_where(site, sema, clause)
             let kind = if sema.facade_param_is_callable(sig, c.retains[k]): "callback" else: "parameter"
             report.fail(f"contract: fn '{fname}' (`retains` at {rat}): the retained {kind} {contract_param(sema, c.fn_sym, c.retains[k])} has no lifetime owner — `by {contract_param(sema, c.fn_sym, by)}` receives no modeled resource; resolve: name the resource parameter that keeps it, `retains param {c.retains[k]} by param <resource>` (§63, §16.2b.9)")
@@ -986,14 +986,14 @@ fn analysis_audit_contract(mut report: AnalysisReport, sema: &Sema, source_path:
             let template = sema.facade_rule_template_text(rule)
             let what = sema.facade_profile_subject_text(rule, subject_node)
             let rat = contract_rule_at(sema, rule)
-            if status == FACADE_PROFILE_AMBIGUOUS:
+            if status == CONTRACT_PROFILE_AMBIGUOUS:
                 ambiguous = ambiguous + 1
                 if sema.facade_rule_is_fn(rule):
                     report.fail(f"contract: ambiguous profile match: profile {profile} rules {sema.facade_profile_names(cands)} all match {what} ({rat}); a profile fact must resolve uniquely, so none applies; resolve: describe '{sema.safe_symbol_text(subject_node)}' with an fn item stating its contract (§63, §16.2b.12)")
                 else:
                     let kind = sema.ast.get_data0(sema.ast.get_extra(sema.ast.get_data1(rule) + 1))
                     report.fail(f"contract: ambiguous profile match: profile {profile} rule {rname} ({template}, {rat}) matches {cands.len()} candidates for {what}: {sema.facade_profile_names(cands)}; a profile fact must resolve uniquely, so the rule contributes nothing; resolve: state `{facade_clause_name(kind)} <fn>` on the resource to choose (§63, §16.2b.12)")
-            else if status == FACADE_PROFILE_SHADOWED:
+            else if status == CONTRACT_PROFILE_SHADOWED:
                 shadowed = shadowed + 1
                 let by = if sema.facade_rule_is_fn(rule): "the fn item" else: "`" ++ facade_clause_name(sema.ast.get_data0(cands[1])) ++ "`"
                 let matched = if sema.facade_rule_is_fn(rule): what else: f"{sema.safe_symbol_text(cands[0])} for {what}"
@@ -1028,21 +1028,21 @@ fn analysis_audit_contract(mut report: AnalysisReport, sema: &Sema, source_path:
     // cites it (a `buffer` pairing and an fn item's `ok` print none).
     for di in 0..sema.ast.decl_count():
         let block = sema.ast.get_decl(di) as i32
-        if sema.ast.kind(block) != NodeKind.NK_C_FACADE: continue
+        if sema.ast.kind(block) != NodeKind.NK_CONTRACT: continue
         let site = contract_site(sema, di as i32, source_path, source_text)
         for i in 0..sema.ast.get_data2(block):
             let item = sema.ast.get_extra(sema.ast.get_data1(block) + i)
             let kind = sema.ast.kind(item)
-            if kind == NodeKind.NK_FACADE_CLAUSE and sema.facade_clause_grants(item):
+            if kind == NodeKind.NK_CONTRACT_CLAUSE and sema.facade_clause_grants(item):
                 let prov = contract_clause_at(sema, site, item)
                 if not seen.contains(prov): seen.push(prov)
-            if kind != NodeKind.NK_FACADE_FN and kind != NodeKind.NK_FACADE_RESOURCE: continue
-            let first = sema.ast.get_data1(item) + ((kind == NodeKind.NK_FACADE_RESOURCE) as i32)
+            if kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_RESOURCE: continue
+            let first = sema.ast.get_data1(item) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
             for k in 0..sema.ast.get_data2(item):
                 let clause = sema.ast.get_extra(first + k)
                 // A `lend` is a claim only where a parameter receives a resource:
                 // its rows say which (§31.8.1).
-                if not sema.facade_clause_grants(clause) or sema.ast.get_data0(clause) == FACADE_CLAUSE_LEND: continue
+                if not sema.facade_clause_grants(clause) or sema.ast.get_data0(clause) == CONTRACT_CLAUSE_LEND: continue
                 let prov = contract_clause_at(sema, site, clause)
                 if not seen.contains(prov): seen.push(prov)
     var proven = 0

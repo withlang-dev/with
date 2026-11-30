@@ -6,7 +6,7 @@ use Sema
 use SemaDecl
 use SemaCheck
 use SemaDiag
-use SemaFacade
+use SemaContract
 use ComptimeTransform
 use Resolve
 use Span
@@ -22,9 +22,9 @@ use compiler.BundleInterfaces
 use compiler.EmbeddedSysroot
 use compiler.EmbeddedClangResource
 use compiler.ModuleSource
-use compiler.FacadeRender
-use compiler.FacadeProfile
-use compiler.LibcFacade
+use compiler.ContractRender
+use compiler.ContractProfile
+use compiler.LibcContract
 use TargetSpec
 use FnAbi
 
@@ -526,7 +526,7 @@ impl Zcu:
                     for nmi in 0..c_import_no_methods_count(nm_packed):
                         nm_types.push(frontend_owned_text(self.pool.resolve(out.get_extra(nm_base + nmi))))
                     // D122 (§16.2b.6): a record a facade borrows as a view is
-                    // presented by the facade's `impl T` (FacadeRender.with
+                    // presented by the facade's `impl T` (ContractRender.with
                     // facade_render_record_view_methods); §16.2a sugar on it
                     // would be a second method of each name. The cache key
                     // (c_import_cache_key_frontend) carries the same names.
@@ -592,7 +592,7 @@ impl Zcu:
             self.add_source_text_mapping(ci_file_id, "<c_import " ++ header_spec ++ ">", synthetic)
             // WITH_DUMP_C_IMPORT=1: the header's translation, as the parser
             // sees it — a diagnostic at `<c_import HEADER>:line:col` points
-            // into this (the facade's rendering has WITH_DUMP_FACADE).
+            // into this (the facade's rendering has WITH_DUMP_CONTRACT).
             if with_getenv_str("WITH_DUMP_C_IMPORT").len() > 0:
                 eprint("<c_import " ++ header_spec ++ ">\n" ++ synthetic)
             let lexer = Lexer.init(synthetic, ci_file_id)
@@ -821,7 +821,7 @@ impl Zcu:
             self.add_resolved_import_edge_frontend(imp_mid, complex_mid, "std.complex")
         out
 
-    // The toolchain libc facade (compiler/LibcFacade.with; ruling §5, spec
+    // The toolchain libc facade (compiler/LibcContract.with; ruling §5, spec
     // §16.3c): once every `<c_import …>` translation is in the pool, the part
     // of it the imported declarations support is parsed as the synthetic
     // file `<toolchain facade libc>` — its provenance — and owned by the
@@ -835,7 +835,7 @@ impl Zcu:
         for i in 0..out.decl_count():
             let decl = out.get_decl(i)
             let kind = out.kind(decl)
-            if kind == NodeKind.NK_C_FACADE:
+            if kind == NodeKind.NK_CONTRACT:
                 // The runtime's own `libc` blocks (in-unit under D30) are not
                 // the program's facades: as with the object-linked runtime,
                 // they leave the toolchain facade its names. Claimed, they
@@ -941,19 +941,19 @@ impl Zcu:
             // A domain the program declares is its own (§16.2b.7: a facade
             // may merge domains that name the same state); the toolchain
             // facade leaves the name to it.
-            if kind != NodeKind.NK_FACADE_RESOURCE and kind != NodeKind.NK_FACADE_FN and kind != NodeKind.NK_FACADE_DOMAIN:
+            if kind != NodeKind.NK_CONTRACT_RESOURCE and kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_DOMAIN:
                 continue
             claimed.push(frontend_owned_text(self.pool.resolve(pool.get_data0(item as NodeId))))
-            if kind == NodeKind.NK_FACADE_RESOURCE:
+            if kind == NodeKind.NK_CONTRACT_RESOURCE:
                 let cstart = pool.get_data1(item as NodeId)
                 for ci in 0..pool.get_data2(item as NodeId):
                     let clause = pool.get_extra(cstart + 1 + ci)
-                    if pool.get_data0(clause as NodeId) == FACADE_CLAUSE_FROM:
+                    if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_FROM:
                         claimed.push(frontend_owned_text(self.pool.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))))
         claimed
 
     // D51 stage 11 (ruling §7, §59; spec §16.2b.12): each `use convention
-    // pkg.vN` item applies its profile (compiler/FacadeProfile.with) to the
+    // pkg.vN` item applies its profile (compiler/ContractProfile.with) to the
     // facade adopting it, before the facades render — a profile-stated
     // `drop` is a clause on the resource item by then. The profile's module
     // was imported by the item's synthetic use decl (Parser.with), so a missing
@@ -964,13 +964,13 @@ impl Zcu:
         let base_count = out.decl_count()
         for i in 0..base_count:
             let decl = out.get_decl(i)
-            if out.kind(decl) != NodeKind.NK_C_FACADE:
+            if out.kind(decl) != NodeKind.NK_CONTRACT:
                 continue
             let item_start = out.get_data1(decl)
             let item_count = out.get_data2(decl)
             for k in 0..item_count:
                 let item = out.get_extra(item_start + k)
-                if out.kind(item as NodeId) != NodeKind.NK_FACADE_CONVENTION:
+                if out.kind(item as NodeId) != NodeKind.NK_CONTRACT_CONVENTION:
                     continue
                 let dotted = facade_profile_dotted(out, self.pool, item)
                 let profile = facade_profile_find(out, self.pool, dotted)
@@ -985,7 +985,7 @@ impl Zcu:
         out
 
     // D51 §16.2b stage 4a: each `c facade` block's resources, rendered as
-    // ordinary With (compiler/FacadeRender.with) once every source file and every
+    // ordinary With (compiler/ContractRender.with) once every source file and every
     // `<c_import …>` translation is in the pool, spliced in as the synthetic
     // file `<facade NAME>` with the facade's own module as owner. The decls
     // are ordinary user declarations, not c_import ones: a c_import-origin
@@ -1006,7 +1006,7 @@ impl Zcu:
         let count = out.decl_count()
         for i in 0..count:
             let decl = out.get_decl(i)
-            if out.kind(decl) != NodeKind.NK_C_FACADE or not frontend_path_is_fetched_facade(self.decl_source_path_frontend(i)): continue
+            if out.kind(decl) != NodeKind.NK_CONTRACT or not frontend_path_is_fetched_facade(self.decl_source_path_frontend(i)): continue
             let name = out.get_data0(decl)
             let fn_syms: List[i32] = []
             let resource_syms: List[i32] = []
@@ -1015,14 +1015,14 @@ impl Zcu:
             let project_blocks: List[i32] = []
             for j in 0..count:
                 let other = out.get_decl(j)
-                if j == i or out.kind(other) != NodeKind.NK_C_FACADE or out.get_data0(other) != name: continue
+                if j == i or out.kind(other) != NodeKind.NK_CONTRACT or out.get_data0(other) != name: continue
                 if frontend_path_is_fetched_facade(self.decl_source_path_frontend(j)): continue
                 project_blocks.push(other as i32)
                 let start = out.get_data1(other)
                 for k in 0..out.get_data2(other):
                     let item = out.get_extra(start + k)
-                    if out.kind(item as NodeId) == NodeKind.NK_FACADE_FN: fn_syms.push(out.get_data0(item as NodeId))
-                    else if out.kind(item as NodeId) == NodeKind.NK_FACADE_RESOURCE: resource_syms.push(out.get_data0(item as NodeId))
+                    if out.kind(item as NodeId) == NodeKind.NK_CONTRACT_FN: fn_syms.push(out.get_data0(item as NodeId))
+                    else if out.kind(item as NodeId) == NodeKind.NK_CONTRACT_RESOURCE: resource_syms.push(out.get_data0(item as NodeId))
                     moved.push(item)
                     moved_count = moved_count + 1
             if moved_count == 0: continue
@@ -1034,7 +1034,7 @@ impl Zcu:
                 let item = out.get_extra(start + k)
                 let kind = out.kind(item as NodeId)
                 let sym = out.get_data0(item as NodeId)
-                let overridden = (kind == NodeKind.NK_FACADE_FN and fn_syms.contains(sym)) or (kind == NodeKind.NK_FACADE_RESOURCE and resource_syms.contains(sym))
+                let overridden = (kind == NodeKind.NK_CONTRACT_FN and fn_syms.contains(sym)) or (kind == NodeKind.NK_CONTRACT_RESOURCE and resource_syms.contains(sym))
                 if not overridden:
                     kept.push(item)
                     kept_count = kept_count + 1
@@ -1051,7 +1051,7 @@ impl Zcu:
         let base_count = out.decl_count()
         for i in 0..base_count:
             let decl = out.get_decl(i)
-            if out.kind(decl) != NodeKind.NK_C_FACADE:
+            if out.kind(decl) != NodeKind.NK_CONTRACT:
                 continue
             let facade_name = with_str_clone_ref(self.pool.resolve(out.get_data0(decl)))
             // Ruling Amendment 3: a function presented twice has a declaration
@@ -1073,9 +1073,9 @@ impl Zcu:
             let text = facade_render_block(out, self.pool, decl as i32, self.decl_is_c_import)
             if text.len() == 0:
                 continue
-            // WITH_DUMP_FACADE=1: the rendered text, as the parser sees it — a
+            // WITH_DUMP_CONTRACT=1: the rendered text, as the parser sees it — a
             // diagnostic at `<facade NAME>:line:col` points into this.
-            if with_getenv_str("WITH_DUMP_FACADE").len() > 0:
+            if with_getenv_str("WITH_DUMP_CONTRACT").len() > 0:
                 eprint("<facade " ++ facade_name ++ ">\n" ++ text)
             out = self.splice_facade_text_frontend(out, text, "<facade " ++ facade_name ++ ">", i)
         out

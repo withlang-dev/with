@@ -9,7 +9,7 @@ use render
 use std.string.StringBuilder
 use SemaTypes
 use SemaVector
-use compiler.FacadeRender
+use compiler.ContractRender
 use rt.rt_core
 use std.collections.Minted
 

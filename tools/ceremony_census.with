@@ -112,31 +112,34 @@ fn tracked_files() -> List[str]:
         if counted(path) and not under_any(path, generated): files.push(path)
     files
 
-// The counted files a change touches: modified against `rev`, plus new
-// untracked ones. Used by --diff, the iterate-tier shape.
-fn changed_counted_files(rev: &str) -> List[str]:
-    let argv = []
-    argv.push("git")
-    argv.push("ls-files")
-    let listing = git_listing(&argv, "ls")
+// The counted files a change touches: (before_path, after_path) pairs against
+// `rev` (with rename detection so `git mv` compares against the old path
+// rather than zero), plus new untracked ones. Used by --diff.
+fn changed_counted_pairs(rev: &str) -> List[(str, str)]:
+    let listing = git_listing(&["git", "ls-files"], "ls")
     let generated = corpus_dirs(&listing)
+    let pairs = []
+    let seen = []
+    let diff_argv = ["git", "diff", "--name-status", "-M", rev, "--"]
+    for line in git_listing(&diff_argv, "diff"):
+        let cols = line.split("\t")
+        if cols.len() < 2: continue
+        let status = cols[0]
+        if status.starts_with("D"): continue
+        let old_path = cols[1]
+        let new_path = if (status.starts_with("R") or status.starts_with("C")) and cols.len() >= 3: cols[2] else: cols[1]
+        if counted(new_path) and not under_any(new_path, generated) and not seen.contains(new_path):
+            seen.push(new_path)
+            pairs.push((old_path, new_path))
+    for path in git_listing(&["git", "ls-files", "--others", "--exclude-standard"], "new"):
+        if counted(path) and not under_any(path, generated) and not seen.contains(path):
+            seen.push(path)
+            pairs.push((path, path))
+    pairs
+
+fn changed_counted_files(rev: &str) -> List[str]:
     let files = []
-    let diff_argv = []
-    diff_argv.push("git")
-    diff_argv.push("diff")
-    diff_argv.push("--name-only")
-    let rev_arg: str = rev
-    diff_argv.push(rev_arg)
-    diff_argv.push("--")
-    for path in git_listing(&diff_argv, "diff"):
-        if counted(path) and not under_any(path, generated) and not files.contains(path): files.push(path)
-    let new_argv = []
-    new_argv.push("git")
-    new_argv.push("ls-files")
-    new_argv.push("--others")
-    new_argv.push("--exclude-standard")
-    for path in git_listing(&new_argv, "new"):
-        if counted(path) and not under_any(path, generated) and not files.contains(path): files.push(path)
+    for (_, path) in changed_counted_pairs(rev): files.push(path)
     files
 
 // The text of `path` at `rev`, "" when it did not exist there.
@@ -332,13 +335,14 @@ fn main:
         i = i + 1
     if diff_rev.len() > 0:
         // File by file: a pattern removed from one file does not pay for
-        // one added to another. A file new at this revision starts from zero.
-        let files = changed_counted_files(diff_rev)
+        // one added to another. A file new at this revision starts from zero;
+        // a renamed file compares against its path at `diff_rev`.
+        let files = changed_counted_pairs(diff_rev)
         var rose = 0
-        for path in files:
+        for (old_path, path) in files:
             var before = Census { counts: BTreeMap.new() }
             var after = Census { counts: BTreeMap.new() }
-            before.count_lexical_text(text_at_rev(diff_rev, path), area_of(path))
+            before.count_lexical_text(text_at_rev(diff_rev, old_path), area_of(path))
             after.count_lexical(path)
             for (key, now) in after.counts:
                 let was = before.counts.get(key) ?? 0

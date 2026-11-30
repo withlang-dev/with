@@ -1,4 +1,4 @@
-// FacadeProfile — D51 stage 11 (ruling §7, §59, §62; spec §16.2b.12): a
+// ContractProfile — D51 stage 11 (ruling §7, §59, §62; spec §16.2b.12): a
 // convention profile applied to the facade that adopts it.
 //
 // A profile is `c convention pkg.vN:` in the package `use convention pkg.vN`
@@ -18,7 +18,7 @@
 // by then. Each stated clause carries its rule as a trailing operand
 // (Ast.with facade_clause_profile_rule) — the provenance Sema's diagnostics and
 // the contract view print — and every outcome, applied or not, is an
-// NK_FACADE_PROFILE_MATCH record on the `use convention` item, so the audit
+// NK_CONTRACT_PROFILE_MATCH record on the `use convention` item, so the audit
 // reports the ambiguous and the shadowed (ruling §63) from the same facts.
 //
 // Candidates are judged by the shape the renderer and Sema's verification
@@ -30,7 +30,7 @@
 use Ast
 use InternPool
 use render
-use compiler.FacadeRender
+use compiler.ContractRender
 use rt.rt_core
 
 
@@ -55,7 +55,7 @@ fn facade_profile_glob_at(pattern: &str, pi: i32, name: &str, ni: i32) -> bool:
 fn facade_profile_find(pool: &AstPool, intern: &InternPool, dotted: &str) -> i32:
     for di in 0..pool.decl_count():
         let decl = pool.get_decl(di)
-        if pool.kind(decl) != NodeKind.NK_C_CONVENTION: continue
+        if pool.kind(decl) != NodeKind.NK_CONVENTION: continue
         let have = intern.resolve(pool.get_data0(decl))
         if have == dotted: return decl as i32
     0
@@ -114,14 +114,14 @@ fn facade_profile_return(pool: &AstPool, intern: &InternPool, decl: i32) -> str:
 // Whether `decl` has the shape a resource-rule template of `kind` states
 // over a resource wrapping `repr`.
 fn facade_profile_shape_fits(pool: &AstPool, intern: &InternPool, decl: i32, kind: i32, out_ref: i32, repr: &str) -> bool:
-    if kind == FACADE_CLAUSE_FROM:
+    if kind == CONTRACT_CLAUSE_FROM:
         if out_ref == 0: return facade_profile_return(pool, intern, decl) == repr
         let pi = facade_render_param_ref(pool, intern, decl, out_ref)
         if pi < 0: return false
         return facade_render_unalias(pool, intern, facade_render_param_type(pool, intern, decl, pi)) == "*mut " ++ repr
     let p0 = facade_profile_p0(pool, intern, decl)
-    if kind == FACADE_CLAUSE_DROP: return facade_render_param_count(pool, decl) == 1 and facade_profile_accepts(p0, repr)
-    if kind == FACADE_CLAUSE_RETAIN:
+    if kind == CONTRACT_CLAUSE_DROP: return facade_render_param_count(pool, decl) == 1 and facade_profile_accepts(p0, repr)
+    if kind == CONTRACT_CLAUSE_RETAIN:
         if facade_render_param_count(pool, decl) != 1 or not facade_profile_accepts(p0, repr): return false
         let ret = facade_profile_return(pool, intern, decl)
         return ret.len() == 0 or ret == repr or ret == "*const c_void" or ret == "*mut c_void" or not ret.starts_with("*")
@@ -137,10 +137,10 @@ fn facade_profile_shadowing_clause(pool: &AstPool, intern: &InternPool, resource
     for k in 0..pool.get_data2(resource as NodeId):
         let clause = pool.get_extra(extra_start + 1 + k)
         let have = pool.get_data0(clause as NodeId)
-        if kind == FACADE_CLAUSE_DROP and have == FACADE_CLAUSE_DROP: return clause
-        if kind == FACADE_CLAUSE_RETAIN and have == FACADE_CLAUSE_RETAIN: return clause
-        if (kind == FACADE_CLAUSE_FROM or kind == FACADE_CLAUSE_INIT) and (have == FACADE_CLAUSE_FROM or have == FACADE_CLAUSE_INIT): return clause
-        if kind == FACADE_CLAUSE_DESTROYS and (have == FACADE_CLAUSE_DROP or have == FACADE_CLAUSE_DESTROYS):
+        if kind == CONTRACT_CLAUSE_DROP and have == CONTRACT_CLAUSE_DROP: return clause
+        if kind == CONTRACT_CLAUSE_RETAIN and have == CONTRACT_CLAUSE_RETAIN: return clause
+        if (kind == CONTRACT_CLAUSE_FROM or kind == CONTRACT_CLAUSE_INIT) and (have == CONTRACT_CLAUSE_FROM or have == CONTRACT_CLAUSE_INIT): return clause
+        if kind == CONTRACT_CLAUSE_DESTROYS and (have == CONTRACT_CLAUSE_DROP or have == CONTRACT_CLAUSE_DESTROYS):
             let named = intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
             if named == fn_name: return clause
     0
@@ -148,7 +148,7 @@ fn facade_profile_shadowing_clause(pool: &AstPool, intern: &InternPool, resource
 // An fn item anywhere describing `fn_name` (the facade's exception to the
 // profile, ruling §7.2), or 0.
 fn facade_profile_explicit_fn_item(pool: &AstPool, intern: &InternPool, fn_name: &str) -> i32:
-    let items = facade_render_all_items(pool, NodeKind.NK_FACADE_FN)
+    let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
         let have = intern.resolve(pool.get_data0(item as NodeId))
         if have == fn_name: return item
@@ -159,7 +159,7 @@ fn facade_profile_record(mut pool: AstPool, at: i32, rule: i32, status: i32, sub
     pool.add_extra(subject)
     pool.add_extra(candidates.len() as i32)
     for candidate in candidates: pool.add_extra(candidate)
-    pool.add_node(NodeKind.NK_FACADE_PROFILE_MATCH, pool.get_start(at as NodeId), pool.get_end(at as NodeId), rule, status, extra_start) as i32
+    pool.add_node(NodeKind.NK_CONTRACT_PROFILE_MATCH, pool.get_start(at as NodeId), pool.get_end(at as NodeId), rule, status, extra_start) as i32
 
 // The clause a rule states on a subject: the template's operands with the
 // pattern replaced by the matched function, the rule appended, the span the
@@ -172,9 +172,9 @@ fn facade_profile_clause(mut pool: AstPool, at: i32, template: i32, fn_sym: i32,
     let extra_start = pool.extra_len()
     for i in 0..count:
         let op = pool.get_extra(ops + i)
-        pool.add_extra(if i == 0 and kind != FACADE_CLAUSE_LEND: fn_sym else: op)
+        pool.add_extra(if i == 0 and kind != CONTRACT_CLAUSE_LEND: fn_sym else: op)
     pool.add_extra(rule)
-    pool.add_node(NodeKind.NK_FACADE_CLAUSE, pool.get_start(at as NodeId), pool.get_end(at as NodeId), kind, extra_start, count + 1) as i32
+    pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, pool.get_start(at as NodeId), pool.get_end(at as NodeId), kind, extra_start, count + 1) as i32
 
 // Rewrites a node's extra list as `head ++ tail`.
 fn facade_profile_append_extras(mut pool: AstPool, node: i32, head_start: i32, head_count: i32, tail: &List[i32]):
@@ -196,7 +196,7 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
     let item_count = p.get_data2(facade as NodeId)
     for ii in 0..item_count:
         let resource = p.get_extra(item_start + ii)
-        if p.kind(resource as NodeId) != NodeKind.NK_FACADE_RESOURCE: continue
+        if p.kind(resource as NodeId) != NodeKind.NK_CONTRACT_RESOURCE: continue
         let repr = facade_render_unalias(p, intern, render_type_expr(p, intern, p.get_extra(p.get_data1(resource as NodeId)) as NodeId))
         for ri in 0..rule_count:
             let rule = p.get_extra(rule_start + ri)
@@ -205,17 +205,17 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
             let pattern = with_str_clone_ref(intern.resolve(p.get_extra(rx)))
             let template = p.get_extra(rx + 1)
             let kind = p.get_data0(template as NodeId)
-            let out_ref = if kind == FACADE_CLAUSE_FROM: p.get_extra(p.get_data1(template as NodeId) + 1) else: 0
+            let out_ref = if kind == CONTRACT_CLAUSE_FROM: p.get_extra(p.get_data1(template as NodeId) + 1) else: 0
             let candidates: List[i32] = []
             for k in 0..names.len():
                 if not facade_profile_glob(pattern, names[k]): continue
                 if not facade_profile_shape_fits(p, intern, decls[k], kind, out_ref, repr): continue
                 candidates.push(p.get_data0(decls[k] as NodeId))
             if candidates.len() == 0:
-                records.push(facade_profile_record(p, at, rule, FACADE_PROFILE_NONE, resource, candidates))
+                records.push(facade_profile_record(p, at, rule, CONTRACT_PROFILE_NONE, resource, candidates))
                 continue
             if candidates.len() > 1:
-                records.push(facade_profile_record(p, at, rule, FACADE_PROFILE_AMBIGUOUS, resource, candidates))
+                records.push(facade_profile_record(p, at, rule, CONTRACT_PROFILE_AMBIGUOUS, resource, candidates))
                 continue
             let fn_name = with_str_clone_ref(intern.resolve(candidates[0]))
             let shadow = facade_profile_shadowing_clause(p, intern, resource, kind, fn_name)
@@ -223,7 +223,7 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
                 let by: List[i32] = []
                 by.push(candidates[0])
                 by.push(shadow)
-                records.push(facade_profile_record(p, at, rule, FACADE_PROFILE_SHADOWED, resource, by))
+                records.push(facade_profile_record(p, at, rule, CONTRACT_PROFILE_SHADOWED, resource, by))
                 continue
             let clause = facade_profile_clause(p, at, template, candidates[0], rule)
             let tail: List[i32] = []
@@ -231,14 +231,14 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
             let new_start = facade_profile_append_extras(p, resource, p.get_data1(resource as NodeId), 1 + p.get_data2(resource as NodeId), tail)
             p.set_data1(resource as NodeId, new_start)
             p.set_data2(resource as NodeId, p.get_data2(resource as NodeId) + 1)
-            records.push(facade_profile_record(p, at, rule, FACADE_PROFILE_APPLIED, resource, candidates))
+            records.push(facade_profile_record(p, at, rule, CONTRACT_PROFILE_APPLIED, resource, candidates))
     // Fn rules, per imported function whose first parameter receives a
     // resource of this facade and that no resource clause assigns: the
     // rules that match it are its candidates.
     let reprs: List[str] = []
     for ii in 0..item_count:
         let resource = p.get_extra(item_start + ii)
-        if p.kind(resource as NodeId) != NodeKind.NK_FACADE_RESOURCE: continue
+        if p.kind(resource as NodeId) != NodeKind.NK_CONTRACT_RESOURCE: continue
         reprs.push(facade_render_unalias(p, intern, render_type_expr(p, intern, p.get_extra(p.get_data1(resource as NodeId)) as NodeId)))
     let new_items: List[i32] = []
     let matched_rules: List[i32] = []
@@ -266,21 +266,21 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
         if candidates.len() == 0: continue
         let fn_sym = p.get_data0(decls[k] as NodeId)
         if candidates.len() > 1:
-            records.push(facade_profile_record(p, at, rule_of, FACADE_PROFILE_AMBIGUOUS, fn_sym, candidates))
+            records.push(facade_profile_record(p, at, rule_of, CONTRACT_PROFILE_AMBIGUOUS, fn_sym, candidates))
             continue
         let explicit = facade_profile_explicit_fn_item(p, intern, names[k])
         if explicit != 0:
             let by: List[i32] = []
             by.push(candidates[0])
             by.push(explicit)
-            records.push(facade_profile_record(p, at, rule_of, FACADE_PROFILE_SHADOWED, fn_sym, by))
+            records.push(facade_profile_record(p, at, rule_of, CONTRACT_PROFILE_SHADOWED, fn_sym, by))
             continue
         let template = p.get_extra(p.get_data1(rule_of as NodeId) + 1)
         let clause = facade_profile_clause(p, at, template, fn_sym, rule_of)
         let clause_start = p.extra_len()
         p.add_extra(clause)
-        new_items.push(p.add_node(NodeKind.NK_FACADE_FN, p.get_start(at as NodeId), p.get_end(at as NodeId), fn_sym, clause_start, 1) as i32)
-        records.push(facade_profile_record(p, at, rule_of, FACADE_PROFILE_APPLIED, fn_sym, candidates))
+        new_items.push(p.add_node(NodeKind.NK_CONTRACT_FN, p.get_start(at as NodeId), p.get_end(at as NodeId), fn_sym, clause_start, 1) as i32)
+        records.push(facade_profile_record(p, at, rule_of, CONTRACT_PROFILE_APPLIED, fn_sym, candidates))
     for ri in 0..rule_count:
         let rule = p.get_extra(rule_start + ri)
         if p.get_extra(p.get_data1(rule as NodeId) + 2) == 0: continue
@@ -289,7 +289,7 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
             if matched_rule == rule: noted = true
         if noted: continue
         let none: List[i32] = []
-        records.push(facade_profile_record(p, at, rule, FACADE_PROFILE_NONE, 0, none))
+        records.push(facade_profile_record(p, at, rule, CONTRACT_PROFILE_NONE, 0, none))
     if new_items.len() > 0:
         let new_start = facade_profile_append_extras(p, facade, p.get_data1(facade as NodeId), p.get_data2(facade as NodeId), new_items)
         p.set_data1(facade as NodeId, new_start)

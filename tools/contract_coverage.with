@@ -1,4 +1,4 @@
-// facade_coverage -- draft every library on the #3115 list with `with get`
+// contract_coverage -- draft every library on the #3115 list with `with get`
 // and tabulate what each facade presents and why the rest stays raw (#3116).
 //
 // For each library a scratch project is made under the work directory,
@@ -10,10 +10,10 @@
 // library's own clusters. A TSV of the counts is written beside it so two
 // runs can be compared after a grammar or proof fix.
 //
-//   with run tools/facade_coverage.with [--with PATH] [--work DIR] [--out FILE]
+//   with run tools/contract_coverage.with [--with PATH] [--work DIR] [--out FILE]
 //                                    [--reports-only] [LIB ...]
 //   --with PATH      the compiler that fetches (default: $WITH, else `with` on PATH)
-//   --work DIR       where the scratch projects live (default out/facade-coverage)
+//   --work DIR       where the scratch projects live (default out/contract-coverage)
 //   --out FILE       the Markdown report (default <work>/coverage.md)
 //   --reports-only   read the reports already under <work>; fetch nothing
 //   --fetch-missing  fetch only the libraries with no report under <work>
@@ -321,7 +321,7 @@ fn cell(s: &str) -> str: s.replace("|", "\\|")
 
 fn markdown(rows: &List[Row], all: &Clusters, with_bin: &str) -> str:
     var out = "# Facade coverage across the #3115 list\n\n"
-    out = out ++ "Written by `with run tools/facade_coverage.with` (" ++ with_bin ++ " on " ++ os() ++ " " ++ arch() ++ "): each library fetched into a fresh project with `with get c.<lib>`, its `contract-report.txt` read. Regenerate after every facade-grammar or proof-engine change and compare the TSV beside this file.\n\n"
+    out = out ++ "Written by `with run tools/contract_coverage.with` (" ++ with_bin ++ " on " ++ os() ++ " " ++ arch() ++ "): each library fetched into a fresh project with `with get c.<lib>`, its `contract-report.txt` read. Regenerate after every facade-grammar or proof-engine change and compare the TSV beside this file.\n\n"
     out = out ++ "## Coverage\n\n| library | version | functions | presented safely | raw | presented | note |\n|---|---|---:|---:|---:|---:|---|\n"
     var total = 0
     var safe = 0
@@ -360,7 +360,7 @@ fn tsv(rows: &List[Row]) -> str:
 
 var with_bin = env("WITH")
 if with_bin.len() == 0: with_bin = "with"
-var work = "out/facade-coverage"
+var work = "out/contract-coverage"
 var out_path = ""
 var reports_only = false
 var fetch_missing = false
@@ -381,10 +381,10 @@ while i < argv.len():
     else if arg == "--reports-only": reports_only = true
     else if arg == "--fetch-missing": fetch_missing = true
     else if arg == "--help" or arg == "-h":
-        print("usage: with run tools/facade_coverage.with [--with PATH] [--work DIR] [--out FILE] [--reports-only] [LIB ...]")
+        print("usage: with run tools/contract_coverage.with [--with PATH] [--work DIR] [--out FILE] [--reports-only] [LIB ...]")
         exit_code(0)
     else if arg.starts_with("--"):
-        eprint("facade_coverage: unknown option " ++ arg)
+        eprint("contract_coverage: unknown option " ++ arg)
         exit_code(2)
     else: selected.push(arg.to_owned())
     i = i + 1
@@ -402,18 +402,18 @@ for lib in libs:
     var status = ""
     let fetched_before = find_report(work, lib)
     if not reports_only and not (fetch_missing and fetched_before.1.len() > 0):
-        eprint("facade_coverage: fetching c." ++ lib)
+        eprint("contract_coverage: fetching c." ++ lib)
         status = fetch(with_bin, work, lib)
     let (version, path) = find_report(work, lib)
     if path.len() == 0:
         if status.len() == 0:
             let said = facade_line(work ++ "/" ++ lib ++ ".get.err")
             status = if said.len() > 0: said else: "no contract-report.txt was written"
-        eprint("facade_coverage: " ++ lib ++ ": " ++ status)
+        eprint("contract_coverage: " ++ lib ++ ": " ++ status)
         rows.push(empty_row(lib, status))
         continue
     var row = parse_report(lib, version, read_file(path) ?? "")
-    eprint(f"facade_coverage: {lib} {version}: {row.total} functions, {row.safe} presented safely, {row.raw} raw")
+    eprint(f"contract_coverage: {lib} {version}: {row.total} functions, {row.safe} presented safely, {row.raw} raw")
     // A library linked as a prebuilt binary is presented from a contract
     // drawn without its source, and the proofs over its separately
     // configured source are evidence beside it. The counts are what a
@@ -435,4 +435,4 @@ assert(write_file(out_path, doc) == 0)
 let tsv_path = out_path.slice(0, out_path.rfind(".")) ++ ".tsv"
 assert(write_file(tsv_path, tsv(rows)) == 0)
 print(doc.slice(0, doc.find("## Raw verdicts by kind")))
-print("facade_coverage: wrote " ++ out_path ++ " and " ++ tsv_path)
+print("contract_coverage: wrote " ++ out_path ++ " and " ++ tsv_path)

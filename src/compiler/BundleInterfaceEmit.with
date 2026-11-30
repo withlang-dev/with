@@ -1535,7 +1535,7 @@ impl BundleEmitter:
             // consumer names: its extern storage (the runtime's libc stdio
             // pointers) and its `c facade` blocks (the contracts of its own
             // foreign calls) stay in the object and out of the interface.
-            if kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_C_FACADE:
+            if kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_CONTRACT:
                 continue
             self.context = mod_path ++ ": declaration"
             self.refuse(bx_node_kind_name(kind) ++ " has no interface spelling")

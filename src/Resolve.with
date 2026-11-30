@@ -456,7 +456,7 @@ impl ResolveState:
             // import of std.box — the way the prelude's own `use std.box` is
             // text. Without the edge the D29 gate would refuse the cell's
             // type in the rendered file.
-            if kind == NodeKind.NK_C_FACADE and (self.facade_declares_pinned_resource(ast_pool, decl) or self.facade_declares_kept_userdata(ast_pool, decl)):
+            if kind == NodeKind.NK_CONTRACT and (self.facade_declares_pinned_resource(ast_pool, decl) or self.facade_declares_kept_userdata(ast_pool, decl)):
                 let resolved_path = self.resolve_use_file_dotted(module_id, "std.box")
                 var target_module: i32 = -1
                 if resolved_path.len() > 0:
@@ -1225,15 +1225,15 @@ impl ResolveState:
         let extra_start = ast_pool.get_data1(facade)
         for i in 0..ast_pool.get_data2(facade):
             let item = ast_pool.get_extra(extra_start + i)
-            if ast_pool.kind(item as NodeId) != NodeKind.NK_FACADE_RESOURCE:
+            if ast_pool.kind(item as NodeId) != NodeKind.NK_CONTRACT_RESOURCE:
                 continue
             let clause_start = ast_pool.get_data1(item as NodeId)
             var has_init = false
             var movable = false
             for ci in 0..ast_pool.get_data2(item as NodeId):
                 let kind = ast_pool.get_data0(ast_pool.get_extra(clause_start + 1 + ci) as NodeId)
-                if kind == FACADE_CLAUSE_INIT or kind == FacadeAsyncClause.AsyncClose as i32: has_init = true
-                if kind == FACADE_CLAUSE_MOVABLE: movable = true
+                if kind == CONTRACT_CLAUSE_INIT or kind == ContractAsyncClause.AsyncClose as i32: has_init = true
+                if kind == CONTRACT_CLAUSE_MOVABLE: movable = true
             if has_init and not movable:
                 return true
         false
@@ -1245,15 +1245,15 @@ impl ResolveState:
         let extra_start = ast_pool.get_data1(facade)
         for i in 0..ast_pool.get_data2(facade):
             let item = ast_pool.get_extra(extra_start + i)
-            if ast_pool.kind(item as NodeId) != NodeKind.NK_FACADE_FN:
+            if ast_pool.kind(item as NodeId) != NodeKind.NK_CONTRACT_FN:
                 continue
             let clause_start = ast_pool.get_data1(item as NodeId)
             for ci in 0..ast_pool.get_data2(item as NodeId):
                 let clause = ast_pool.get_extra(clause_start + ci) as NodeId
                 let kind = ast_pool.get_data0(clause)
-                if kind == FACADE_CLAUSE_RETAINS or kind == FACADE_CLAUSE_CALLBACK_USERDATA or kind == FacadeAsyncClause.AsyncReq as i32 or kind == FacadeAsyncClause.ReadAllocPair as i32 or kind == FacadeAsyncClause.CloseRelease as i32:
+                if kind == CONTRACT_CLAUSE_RETAINS or kind == CONTRACT_CLAUSE_CALLBACK_USERDATA or kind == ContractAsyncClause.AsyncReq as i32 or kind == ContractAsyncClause.ReadAllocPair as i32 or kind == ContractAsyncClause.CloseRelease as i32:
                     return true
-                if kind == FACADE_CLAUSE_CONSUMES and ast_pool.get_extra(ast_pool.get_data1(clause) + 1) != 0:
+                if kind == CONTRACT_CLAUSE_CONSUMES and ast_pool.get_extra(ast_pool.get_data1(clause) + 1) != 0:
                     return true
         false
 

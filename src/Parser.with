@@ -4875,7 +4875,7 @@ impl Parser:
             self.advance()
             let error_name = self.expect_ident()
             if error_name == 0: return self.poisoned_expr()
-            items.push(self.pool.add_node(NodeKind.NK_FACADE_ERROR, error_start, self.prev_end(), error_name, 0, 0) as i32)
+            items.push(self.pool.add_node(NodeKind.NK_CONTRACT_ERROR, error_start, self.prev_end(), error_name, 0, 0) as i32)
         let header_items = items.len()
         if self.expect(TokenKind.TK_COLON) == 0: return self.poisoned_expr()
         self.skip_newlines()
@@ -4899,7 +4899,7 @@ impl Parser:
             return self.poisoned_expr()
         let extra_start = self.pool.extra_len()
         for item in items: self.pool.add_extra(item)
-        self.pool.add_node(NodeKind.NK_C_FACADE, start, self.prev_end(), name, extra_start, items.len() as i32)
+        self.pool.add_node(NodeKind.NK_CONTRACT, start, self.prev_end(), name, extra_start, items.len() as i32)
 
     // ── convention (D51 stage 11, D263; spec §31 / §16.2b.12) ──────────
     //
@@ -4937,7 +4937,7 @@ impl Parser:
             return self.poisoned_expr()
         let extra_start = self.pool.extra_len()
         for rule in rules: self.pool.add_extra(rule)
-        self.pool.add_node(NodeKind.NK_C_CONVENTION, start, self.prev_end(), self.intern.intern(name), extra_start, rules.len() as i32)
+        self.pool.add_node(NodeKind.NK_CONVENTION, start, self.prev_end(), self.intern.intern(name), extra_start, rules.len() as i32)
 
     // A name pattern: `*` and identifier pieces with no space between them.
     mut fn parse_convention_pattern() -> i32:
@@ -4979,18 +4979,18 @@ impl Parser:
             if not self.current_ident_is("lend"):
                 self.emit_error("a profile fn rule states 'lend'; a clause naming one function's parameters or origins is stated on that fn item in the contract (§16.2b.12)")
                 return 0
-            kind = FACADE_CLAUSE_LEND
+            kind = CONTRACT_CLAUSE_LEND
             self.advance()
             let extra_start = self.pool.extra_len()
             for op in ops: self.pool.add_extra(op)
-            let template = self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, tstart, self.prev_end(), kind, extra_start, ops.len() as i32)
+            let template = self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, tstart, self.prev_end(), kind, extra_start, ops.len() as i32)
             return self.convention_rule_node(start, name, pat, template as i32, is_fn)
         let word = self.current_text()
-        if word == "from": kind = FACADE_CLAUSE_FROM
-        else if word == "init": kind = FACADE_CLAUSE_INIT
-        else if word == "drop": kind = FACADE_CLAUSE_DROP
-        else if word == "destroys": kind = FACADE_CLAUSE_DESTROYS
-        else if word == "retain": kind = FACADE_CLAUSE_RETAIN
+        if word == "from": kind = CONTRACT_CLAUSE_FROM
+        else if word == "init": kind = CONTRACT_CLAUSE_INIT
+        else if word == "drop": kind = CONTRACT_CLAUSE_DROP
+        else if word == "destroys": kind = CONTRACT_CLAUSE_DESTROYS
+        else if word == "retain": kind = CONTRACT_CLAUSE_RETAIN
         else:
             self.emit_error("a rule is '<name>: from|init|drop|destroys|retain <pattern>' or '<name>: fn <pattern> lend' (§16.2b.12)")
             return 0
@@ -4998,7 +4998,7 @@ impl Parser:
         let pat = self.parse_convention_pattern()
         if pat == 0: return 0
         ops.push(pat)
-        if kind == FACADE_CLAUSE_FROM:
+        if kind == CONTRACT_CLAUSE_FROM:
             var out_ref: i32 = 0
             if self.peek() == TokenKind.TK_L_PAREN:
                 self.advance()
@@ -5010,7 +5010,7 @@ impl Parser:
                 if out_ref == 0: return 0
                 if self.expect(TokenKind.TK_R_PAREN) == 0: return 0
             ops.push(out_ref)
-        else if kind == FACADE_CLAUSE_INIT:
+        else if kind == CONTRACT_CLAUSE_INIT:
             if self.peek() == TokenKind.TK_L_PAREN:
                 self.advance()
                 if not self.current_ident_is("self"):
@@ -5021,10 +5021,10 @@ impl Parser:
             ops.push(0)
         // D209/D258: a drop, destroys, or retain clause carries the parameter that
         // receives the resource; a rule states none, so the first.
-        else if kind == FACADE_CLAUSE_DROP or kind == FACADE_CLAUSE_DESTROYS or kind == FACADE_CLAUSE_RETAIN: ops.push(0)
+        else if kind == CONTRACT_CLAUSE_DROP or kind == CONTRACT_CLAUSE_DESTROYS or kind == CONTRACT_CLAUSE_RETAIN: ops.push(0)
         let extra_start = self.pool.extra_len()
         for op in ops: self.pool.add_extra(op)
-        let template = self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, tstart, self.prev_end(), kind, extra_start, ops.len() as i32)
+        let template = self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, tstart, self.prev_end(), kind, extra_start, ops.len() as i32)
         self.convention_rule_node(start, name, pat, template as i32, is_fn)
 
     mut fn convention_rule_node(start: i32, name: i32, pat: i32, template: i32, is_fn: i32) -> i32:
@@ -5032,7 +5032,7 @@ impl Parser:
         self.pool.add_extra(pat)
         self.pool.add_extra(template)
         self.pool.add_extra(is_fn)
-        self.pool.add_node(NodeKind.NK_FACADE_RULE, start, self.prev_end(), name, extra_start, 3) as i32
+        self.pool.add_node(NodeKind.NK_CONTRACT_RULE, start, self.prev_end(), name, extra_start, 3) as i32
 
     mut fn parse_facade_item(col: i32) -> i32:
         let start = self.current_start()
@@ -5063,7 +5063,7 @@ impl Parser:
             for path_item in path: self.pool.add_extra(path_item)
             let use_decl = self.pool.add_node(NodeKind.NK_USE_DECL, start, self.prev_end(), use_extra, path.len() as i32, 0)
             self.pending_post_decls.push(use_decl as i32)
-            return self.pool.add_node(NodeKind.NK_FACADE_CONVENTION, start, self.prev_end(), extra_start, path.len() as i32, 0) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CONVENTION, start, self.prev_end(), extra_start, path.len() as i32, 0) as i32
         if self.peek() == TokenKind.TK_KW_FN:
             self.advance()
             let name = self.expect_ident()
@@ -5073,7 +5073,7 @@ impl Parser:
             if not ok: return 0
             let extra_start = self.pool.extra_len()
             for clause in clauses: self.pool.add_extra(clause)
-            return self.pool.add_node(NodeKind.NK_FACADE_FN, start, self.facade_item_end(head_end, clauses), name, extra_start, clauses.len() as i32) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_FN, start, self.facade_item_end(head_end, clauses), name, extra_start, clauses.len() as i32) as i32
         if self.current_ident_is("resource"):
             self.advance()
             let name = self.expect_ident()
@@ -5092,7 +5092,7 @@ impl Parser:
                 if base_sym == 0: return 0
                 let ex_extra = self.pool.extra_len()
                 self.pool.add_extra(base_sym)
-                extends_clause = self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, ex_start, self.prev_end(), FacadeAsyncClause.Extends as i32, ex_extra, 1) as i32
+                extends_clause = self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, ex_start, self.prev_end(), ContractAsyncClause.Extends as i32, ex_extra, 1) as i32
             let head_end = self.prev_end()
             let (clauses, ok) = self.parse_facade_clauses(col, true)
             if not ok: return 0
@@ -5103,11 +5103,11 @@ impl Parser:
                 self.pool.add_extra(extends_clause)
                 total_clauses += 1
             for clause in clauses: self.pool.add_extra(clause)
-            return self.pool.add_node(NodeKind.NK_FACADE_RESOURCE, start, self.facade_item_end(head_end, clauses), name, extra_start, total_clauses) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_RESOURCE, start, self.facade_item_end(head_end, clauses), name, extra_start, total_clauses) as i32
         if self.current_ident_is("handle"):
             // `handle Name wraps *mut T [extends Base]` (§16.2b.9, D255): a
             // callback-scope representation. It is a resource item whose
-            // marker clause is FACADE_CLAUSE_HANDLE (plus optional EXTENDS).
+            // marker clause is CONTRACT_CLAUSE_HANDLE (plus optional EXTENDS).
             self.advance()
             let name = self.expect_ident()
             if name == 0: return 0
@@ -5125,14 +5125,14 @@ impl Parser:
                 if base_sym == 0: return 0
                 let ex_extra = self.pool.extra_len()
                 self.pool.add_extra(base_sym)
-                extends_clause = self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, ex_start, self.prev_end(), FacadeAsyncClause.Extends as i32, ex_extra, 1) as i32
+                extends_clause = self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, ex_start, self.prev_end(), ContractAsyncClause.Extends as i32, ex_extra, 1) as i32
             let (clauses, ok) = self.parse_facade_clauses(col, true)
             if not ok: return 0
             if clauses.len() > 0:
                 self.emit_error("a callback-scope handle states no clauses: nothing produces or destroys it, and its operations are fn items stated 'of' it (§16.2b.9)")
                 return 0
             let marker_extra = self.pool.extra_len()
-            let marker = self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FACADE_CLAUSE_HANDLE, marker_extra, 0)
+            let marker = self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), CONTRACT_CLAUSE_HANDLE, marker_extra, 0)
             let extra_start = self.pool.extra_len()
             self.pool.add_extra(repr as i32)
             self.pool.add_extra(marker as i32)
@@ -5140,7 +5140,7 @@ impl Parser:
             if extends_clause != 0:
                 self.pool.add_extra(extends_clause)
                 hcount += 1
-            return self.pool.add_node(NodeKind.NK_FACADE_RESOURCE, start, self.prev_end(), name, extra_start, hcount) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_RESOURCE, start, self.prev_end(), name, extra_start, hcount) as i32
         if self.current_ident_is("message"):
             // D216: `message Name wraps CRecord`, a polled tagged message. It
             // has no producer-and-drop lifecycle, so it is its own item.
@@ -5162,7 +5162,7 @@ impl Parser:
             for line in lines:
                 self.pool.add_extra(line)
                 line_count += 1
-            return self.pool.add_node(NodeKind.NK_FACADE_MESSAGE, start, self.facade_item_end(head_end, lines), name, extra_start, line_count) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_MESSAGE, start, self.facade_item_end(head_end, lines), name, extra_start, line_count) as i32
         if self.current_ident_is("domain"):
             self.advance()
             let name = self.expect_ident()
@@ -5199,7 +5199,7 @@ impl Parser:
                 writers = self.pool.extra_len() + 1
                 self.pool.add_extra(named)
                 for writer in names: self.pool.add_extra(writer)
-            return self.pool.add_node(NodeKind.NK_FACADE_DOMAIN, start, self.prev_end(), name, kind, writers) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_DOMAIN, start, self.prev_end(), name, kind, writers) as i32
 
         if self.current_ident_is("text"):
             // D134 (§16.2b.8): `text utf8`, once per facade — every text
@@ -5210,7 +5210,7 @@ impl Parser:
                 self.emit_error("a facade's text declaration is written 'text utf8' (§16.2b.8)")
                 return 0
             self.advance()
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FACADE_CLAUSE_TEXT_UTF8, self.pool.extra_len(), 0) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), CONTRACT_CLAUSE_TEXT_UTF8, self.pool.extra_len(), 0) as i32
         if self.current_ident_is("runs"):
             // §31.6.2: `runs no threads` — the library's code and state are
             // touched only on a thread the program called it on; a grant.
@@ -5223,7 +5223,7 @@ impl Parser:
                 self.emit_error("a contract says of its library's threads `runs threads` or `runs no threads` (§31.8.1)")
                 return 0
             self.advance()
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), if none: FACADE_CLAUSE_RUNS_NO_THREADS else: FACADE_CLAUSE_RUNS_THREADS, self.pool.extra_len(), 0) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), if none: CONTRACT_CLAUSE_RUNS_NO_THREADS else: CONTRACT_CLAUSE_RUNS_THREADS, self.pool.extra_len(), 0) as i32
         if self.current_ident_is("preserves"):
             // D208 (§16.2b.7): `preserves domain D` at a contract's own
             // level — the library's own threads do not rewrite D; a grant.
@@ -5236,7 +5236,7 @@ impl Parser:
             if d == 0: return 0
             let at = self.pool.extra_len()
             self.pool.add_extra(d)
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FACADE_CLAUSE_CONTRACT_PRESERVES, at, 1) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), CONTRACT_CLAUSE_CONTRACT_PRESERVES, at, 1) as i32
         // §16.2b.4 (D97): the facade-wide error type is stated in the
         // header, `c facade F error E:`, never as an item (#2953).
         if self.current_ident_is("error"):
@@ -5285,7 +5285,7 @@ impl Parser:
             let at = self.pool.extra_len()
             self.pool.add_extra(producer)
             self.pool.add_extra(filled)
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FacadeMessageLine.From, at, 2) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), ContractMessageLine.From, at, 2) as i32
         if self.current_ident_is("tag"):
             self.advance()
             // C's own name for the field, which may be a With keyword
@@ -5294,7 +5294,7 @@ impl Parser:
             if field == 0: return 0
             let at = self.pool.extra_len()
             self.pool.add_extra(field)
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FacadeMessageLine.Tag, at, 1) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), ContractMessageLine.Tag, at, 1) as i32
         if self.current_ident_is("case"):
             self.advance()
             let name = self.expect_ident()
@@ -5312,25 +5312,25 @@ impl Parser:
                 if high == 0: return 0
             // What the case carries: nothing, a member of the record
             // (`field f`), or the record a payload pointer points to (`: T`).
-            var form = FacadeMessageCase.Bare
+            var form = ContractMessageCase.Bare
             var carried = 0
             if self.current_ident_is("field"):
                 self.advance()
                 carried = self.expect_ident_or_keyword()
                 if carried == 0: return 0
-                form = FacadeMessageCase.Member
+                form = ContractMessageCase.Member
             else if self.peek() == TokenKind.TK_COLON:
                 self.advance()
                 carried = self.parse_type_expr() as i32
                 if carried == 0: return 0
-                form = FacadeMessageCase.Payload
+                form = ContractMessageCase.Payload
             let at = self.pool.extra_len()
             self.pool.add_extra(name)
             self.pool.add_extra(low)
             self.pool.add_extra(high)
             self.pool.add_extra(form)
             self.pool.add_extra(carried)
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FacadeMessageLine.Case, at, 5) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), ContractMessageLine.Case, at, 5) as i32
         if self.current_ident_is("payload"):
             self.advance()
             let pointer = self.expect_ident_or_keyword()
@@ -5344,14 +5344,14 @@ impl Parser:
             let at = self.pool.extra_len()
             self.pool.add_extra(pointer)
             self.pool.add_extra(size)
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FacadeMessageLine.Payload, at, 2) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), ContractMessageLine.Payload, at, 2) as i32
         if self.current_ident_is("release"):
             self.advance()
             let releaser = self.expect_ident()
             if releaser == 0: return 0
             let at = self.pool.extra_len()
             self.pool.add_extra(releaser)
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FacadeMessageLine.Release, at, 1) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), ContractMessageLine.Release, at, 1) as i32
         self.emit_error("a message states 'from f(out param N)', 'tag F', 'case Name when CONST', 'payload P size N' or 'release f' (D216)")
         0
 
@@ -5374,7 +5374,7 @@ impl Parser:
     // own extras must not interleave with the clause list.
     // An item ends with its last clause (or its head without one), never
     // with the layout newlines the clause loop skipped after it: those end
-    // past the comments that follow, and the item's words (SemaFacade
+    // past the comments that follow, and the item's words (SemaContract
     // facade_item_words, which decides whether two blocks restate one
     // contract) would differ by a comment.
     fn facade_item_end(head_end: i32, clauses: &List[i32]) -> i32:
@@ -5392,7 +5392,7 @@ impl Parser:
             if clause == 0: return (clauses, false)
             if overriding: self.pool.add_facade_override(clause as NodeId)
             clauses.push(clause)
-            if in_resource and self.peek() == TokenKind.TK_COMMA and self.pool.get_data0(clause as NodeId) == FACADE_CLAUSE_FROM:
+            if in_resource and self.peek() == TokenKind.TK_COMMA and self.pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_FROM:
                 let field = self.parse_facade_produced_field(self.pool.get_extra(self.pool.get_data1(clause as NodeId)))
                 if field == 0: return (clauses, false)
                 clauses.push(field)
@@ -5413,7 +5413,7 @@ impl Parser:
             let alone = self.pool.extra_len()
             self.pool.add_extra(producer)
             self.pool.add_extra(word)
-            return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FACADE_CLAUSE_PRODUCED_FIELD, alone, 2) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), CONTRACT_CLAUSE_PRODUCED_FIELD, alone, 2) as i32
         if word == 0 or not self.current_ident_is("field"):
             self.emit_error("after 'from <producer>,' a pointer producer states 'nonnull', and a by-value producer 'nullable field <F>' or 'nonnull field <F>' (§31.8.2)")
             return 0
@@ -5431,7 +5431,7 @@ impl Parser:
             count += 1
         let extra_start = self.pool.extra_len()
         for op in ops: self.pool.add_extra(op)
-        self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FACADE_CLAUSE_PRODUCED_FIELD, extra_start, count) as i32
+        self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), CONTRACT_CLAUSE_PRODUCED_FIELD, extra_start, count) as i32
 
     mut fn parse_facade_param_ref() -> i32:
         let start = self.current_start()
@@ -5447,15 +5447,15 @@ impl Parser:
         if self.peek() == TokenKind.TK_INT_LIT:
             let digits = self.intern_current()
             self.advance()
-            return self.pool.add_node(NodeKind.NK_FACADE_PARAM_REF, start, self.prev_end(), FACADE_PARAM_REF_INDEX, digits, 0) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_PARAM_REF, start, self.prev_end(), CONTRACT_PARAM_REF_INDEX, digits, 0) as i32
         if self.peek() == TokenKind.TK_KW_TYPE:
             self.advance()
             let ty = self.parse_type_expr()
             if ty == 0: return 0
-            return self.pool.add_node(NodeKind.NK_FACADE_PARAM_REF, start, self.prev_end(), FACADE_PARAM_REF_TYPE, ty as i32, 0) as i32
+            return self.pool.add_node(NodeKind.NK_CONTRACT_PARAM_REF, start, self.prev_end(), CONTRACT_PARAM_REF_TYPE, ty as i32, 0) as i32
         let name = self.expect_ident()
         if name == 0: return 0
-        self.pool.add_node(NodeKind.NK_FACADE_PARAM_REF, start, self.prev_end(), FACADE_PARAM_REF_NAME, name, 0) as i32
+        self.pool.add_node(NodeKind.NK_CONTRACT_PARAM_REF, start, self.prev_end(), CONTRACT_PARAM_REF_NAME, name, 0) as i32
 
     // The literal a fixed argument binds (§16.2b.11): an integer literal,
     // negated or not, `null`, `true` or `false` — a value whose C type Sema
@@ -5511,7 +5511,7 @@ impl Parser:
         let ops: List[i32] = []
         var kind: i32 = 0
         if word == "from":
-            kind = FACADE_CLAUSE_FROM
+            kind = CONTRACT_CLAUSE_FROM
             let producer = self.expect_ident()
             if producer == 0: return 0
             ops.push(producer)
@@ -5527,7 +5527,7 @@ impl Parser:
                 if self.expect(TokenKind.TK_R_PAREN) == 0: return 0
             ops.push(out_ref)
         else if word == "init" or word == "preinit":
-            kind = if word == "init": FACADE_CLAUSE_INIT else: FACADE_CLAUSE_PREINIT
+            kind = if word == "init": CONTRACT_CLAUSE_INIT else: CONTRACT_CLAUSE_PREINIT
             let f = self.expect_ident()
             if f == 0: return 0
             ops.push(f)
@@ -5568,7 +5568,7 @@ impl Parser:
                     if more == 0: return 0
                     ops.push(more)
         else if word == "drop":
-            kind = FACADE_CLAUSE_DROP
+            kind = CONTRACT_CLAUSE_DROP
             let f = self.expect_ident()
             if f == 0: return 0
             ops.push(f)
@@ -5576,13 +5576,13 @@ impl Parser:
             if at < 0: return 0
             ops.push(at)
         else if word == "retain" and in_resource:
-            kind = FACADE_CLAUSE_RETAIN
+            kind = CONTRACT_CLAUSE_RETAIN
             let f = self.expect_ident()
             if f == 0: return 0
             ops.push(f)
             ops.push(0)
         else if word == "destroys":
-            kind = FACADE_CLAUSE_DESTROYS
+            kind = CONTRACT_CLAUSE_DESTROYS
             if in_resource:
                 let f = self.expect_ident()
                 if f == 0: return 0
@@ -5599,7 +5599,7 @@ impl Parser:
             // `ok C`, `ok C1, C2, …`, or `ok >= C` (§16.2b.4, D245): any
             // listed constant or lower-bound predicate is success. Sema
             // verifies each and where each form is allowed.
-            kind = FACADE_CLAUSE_OK
+            kind = CONTRACT_CLAUSE_OK
             let c = self.parse_facade_ok_entry()
             if c == 0: return 0
             ops.push(c)
@@ -5616,24 +5616,24 @@ impl Parser:
                 self.emit_error("'null' in a contract clause is written 'null status <CONST>' (§16.2b.4, §31.5)")
                 return 0
             self.advance()
-            kind = FacadeStatusClause.NullStatus as i32
+            kind = ContractStatusClause.NullStatus as i32
             let c = self.parse_facade_status()
             if c == 0: return 0
             ops.push(c)
         else if word == "borrows":
-            kind = FACADE_CLAUSE_BORROWS
+            kind = CONTRACT_CLAUSE_BORROWS
             let r = self.parse_facade_param_ref()
             if r == 0: return 0
             ops.push(r)
         else if word == "independent":
-            kind = FACADE_CLAUSE_INDEPENDENT
+            kind = CONTRACT_CLAUSE_INDEPENDENT
         else if word == "movable":
-            kind = FACADE_CLAUSE_MOVABLE
+            kind = CONTRACT_CLAUSE_MOVABLE
         else if word == "abandon":
             // `abandon <fn>` (§16.2b.9): the resource's safe abandonment of
             // partial callback setup. Sema verifies the operation is its own
             // and `callbacks none`.
-            kind = FACADE_CLAUSE_ABANDON
+            kind = CONTRACT_CLAUSE_ABANDON
             let f = self.expect_ident()
             if f == 0: return 0
             ops.push(f)
@@ -5645,14 +5645,14 @@ impl Parser:
             // `message <fn>` (ruling Amendment 3, §16.2b.4): the operation
             // that describes the resource's most recent failure. Sema
             // verifies it is a text view of the resource or of its parent.
-            kind = FACADE_CLAUSE_MESSAGE
+            kind = CONTRACT_CLAUSE_MESSAGE
             let f = self.expect_ident()
             if f == 0: return 0
             ops.push(f)
         else if word == "lend":
-            kind = FACADE_CLAUSE_LEND
+            kind = CONTRACT_CLAUSE_LEND
         else if word == "consumes":
-            kind = FACADE_CLAUSE_CONSUMES
+            kind = CONTRACT_CLAUSE_CONSUMES
             let r = self.parse_facade_param_ref()
             if r == 0: return 0
             ops.push(r)
@@ -5664,12 +5664,12 @@ impl Parser:
             ops.push(by)
         else if word == "detaches":
             // D134 (§16.2b.6): `detaches param N`.
-            kind = FACADE_CLAUSE_DETACHES
+            kind = CONTRACT_CLAUSE_DETACHES
             let r = self.parse_facade_param_ref()
             if r == 0: return 0
             ops.push(r)
         else if word == "retains":
-            kind = FACADE_CLAUSE_RETAINS
+            kind = CONTRACT_CLAUSE_RETAINS
             let r = self.parse_facade_param_ref()
             if r == 0: return 0
             if not self.current_ident_is("by"):
@@ -5683,7 +5683,7 @@ impl Parser:
         else if word == "returns":
             if self.current_ident_is("borrow"):
                 self.advance()
-                kind = FACADE_CLAUSE_RETURNS_BORROW
+                kind = CONTRACT_CLAUSE_RETURNS_BORROW
                 let res = self.expect_ident()
                 if res == 0: return 0
                 if not self.current_ident_is("from"):
@@ -5741,7 +5741,7 @@ impl Parser:
                     ops.push(0)
             else if self.current_ident_is("static"):
                 self.advance()
-                kind = FACADE_CLAUSE_RETURNS_STATIC
+                kind = CONTRACT_CLAUSE_RETURNS_STATIC
                 let ty = self.parse_type_expr()
                 if ty == 0: return 0
                 ops.push(ty as i32)
@@ -5749,7 +5749,7 @@ impl Parser:
                 self.emit_error("expected 'returns borrow <Resource> from param <ref>' or 'returns static <type>' (§16.2b.6, §16.2b.7)")
                 return 0
         else if word == "preserves":
-            kind = FACADE_CLAUSE_PRESERVES
+            kind = CONTRACT_CLAUSE_PRESERVES
             if self.current_ident_is("domain"):
                 self.advance()
                 let d = self.expect_ident()
@@ -5762,7 +5762,7 @@ impl Parser:
                 ops.push(r)
                 ops.push(0)
         else if word == "of":
-            kind = FACADE_CLAUSE_OF
+            kind = CONTRACT_CLAUSE_OF
             let res = self.expect_ident()
             if res == 0: return 0
             ops.push(res)
@@ -5776,7 +5776,7 @@ impl Parser:
                 if self.expect(TokenKind.TK_R_PAREN) == 0: return 0
                 ops.push(pref)
         else if word == "rename":
-            kind = FACADE_CLAUSE_RENAME
+            kind = CONTRACT_CLAUSE_RENAME
             // The presented name is a member name, and a member name may be a
             // keyword (D235): `rename with`.
             let n = self.expect_ident_or_keyword()
@@ -5786,7 +5786,7 @@ impl Parser:
             // `valid on failed` (§16.2b.4: "unless the facade marks an
             // operation as valid on the failure state"): the operation is
             // presented on the failed-state resource (`FailedDatabase`) too.
-            kind = FACADE_CLAUSE_VALID_ON_FAILED
+            kind = CONTRACT_CLAUSE_VALID_ON_FAILED
             if not self.current_ident_is("on"):
                 self.emit_error("expected 'valid on failed' (§16.2b.4)")
                 return 0
@@ -5802,7 +5802,7 @@ impl Parser:
             // returned character pointer is new text the caller owns,
             // released with F.
             if self.current_ident_is("param"):
-                kind = FACADE_CLAUSE_TEXT_PARAM
+                kind = CONTRACT_CLAUSE_TEXT_PARAM
                 let r = self.parse_facade_param_ref()
                 if r == 0: return 0
                 ops.push(r)
@@ -5811,10 +5811,10 @@ impl Parser:
                 // text return stays owned bytes.
                 self.advance()
                 self.advance()
-                kind = FACADE_CLAUSE_TEXT_BYTES
+                kind = CONTRACT_CLAUSE_TEXT_BYTES
             else if self.current_text() == "return":
                 self.advance()
-                kind = FACADE_CLAUSE_TEXT_RETURN
+                kind = CONTRACT_CLAUSE_TEXT_RETURN
                 if self.expect(TokenKind.TK_COMMA) == 0: return 0
                 if not self.current_ident_is("owned"):
                     self.emit_error("a text return is written 'text return, owned, freed by <fn>' (§16.2b.8)")
@@ -5838,7 +5838,7 @@ impl Parser:
         else if word == "reads" or word == "fills" or word == "updates":
             // D198 / D255 (§16.2b.5 "Value records"): `reads param N [as Type]`,
             // `fills param N [as Type [len param L]]`, `updates param N [as Type]`.
-            kind = FACADE_CLAUSE_VALUE_RECORD
+            kind = CONTRACT_CLAUSE_VALUE_RECORD
             let word_sym = self.intern.intern(word)
             let record_ref = self.parse_facade_param_ref()
             if record_ref == 0: return 0
@@ -5858,12 +5858,12 @@ impl Parser:
             // `nullable param N` (§16.2b.8: where the header does not
             // establish nullability, the facade must): the parameter
             // accepts NULL.
-            kind = FACADE_CLAUSE_NULLABLE
+            kind = CONTRACT_CLAUSE_NULLABLE
             let r = self.parse_facade_param_ref()
             if r == 0: return 0
             ops.push(r)
         else if word == "thread":
-            kind = FACADE_CLAUSE_THREAD
+            kind = CONTRACT_CLAUSE_THREAD
             while self.current_ident_is("creator") or self.current_ident_is("send") or self.current_ident_is("share") or self.current_ident_is("drop_any_thread"):
                 ops.push(self.intern_current())
                 self.advance()
@@ -5875,9 +5875,9 @@ impl Parser:
                 self.emit_error("expected 'callbacks none': a trusted guarantee that this operation cannot invoke applicable callbacks (§16.2b.9)")
                 return 0
             self.advance()
-            kind = FACADE_CLAUSE_CALLBACKS_NONE
+            kind = CONTRACT_CLAUSE_CALLBACKS_NONE
         else if word == "callback_thread":
-            kind = FACADE_CLAUSE_CALLBACK_THREAD
+            kind = CONTRACT_CLAUSE_CALLBACK_THREAD
             if not self.current_ident_is("any") and not self.current_ident_is("registering"):
                 self.emit_error("expected 'callback_thread any' or 'callback_thread registering' (§31.8.3)")
                 return 0
@@ -5885,7 +5885,7 @@ impl Parser:
             self.advance()
         else if word == "callback":
             if self.current_ident_is("consumes"):
-                kind = FACADE_CLAUSE_CALLBACK_CONSUMES
+                kind = CONTRACT_CLAUSE_CALLBACK_CONSUMES
                 self.advance()
                 let r = self.parse_facade_param_ref()
                 if r == 0: return 0
@@ -5900,7 +5900,7 @@ impl Parser:
                     // passes beside it (its parameter C) are one slice of
                     // the callback-scope handle H wrapping `T *`. The
                     // pairing is stated, never inferred (as D64's buffer).
-                    kind = FACADE_CLAUSE_CALLBACK_ARGV
+                    kind = CONTRACT_CLAUSE_CALLBACK_ARGV
                     self.advance()
                     let argv = self.parse_facade_param_ref()
                     if argv == 0: return 0
@@ -5929,13 +5929,13 @@ impl Parser:
                     // `callback param N` (§16.2b.9, #3178): a callback with
                     // no userdata. It carries no state, so it is a function
                     // or a closure that captures nothing.
-                    kind = FACADE_CLAUSE_CALLBACK
+                    kind = CONTRACT_CLAUSE_CALLBACK
                     ops.push(cb)
                 else:
                     // `callback param N userdata param M` (§16.2b.9): the
                     // callback in parameter N receives, in its `void *`
                     // parameter, the value passed as parameter M.
-                    kind = FACADE_CLAUSE_CALLBACK_USERDATA
+                    kind = CONTRACT_CLAUSE_CALLBACK_USERDATA
                     self.advance()
                     let ud = self.parse_facade_param_ref()
                     if ud == 0: return 0
@@ -5950,7 +5950,7 @@ impl Parser:
             // (`sqlite3_user_data(ctx)`), presented to each callback as the
             // `&U` it is. Which C function returns it is stated, never
             // inferred from a name or a `void *` return.
-            kind = FACADE_CLAUSE_USER_DATA
+            kind = CONTRACT_CLAUSE_USER_DATA
             if not self.current_ident_is("from"):
                 self.emit_error("registered user data is written 'user_data from <fn> as &U' (§16.2b.9)")
                 return 0
@@ -5966,7 +5966,7 @@ impl Parser:
             // `buffer field P remaining field N` (D210, §16.2b.8): the
             // resource's record carries the pointer and the count C reads
             // or writes through. The pairing is stated, never inferred.
-            kind = FACADE_CLAUSE_BUFFER_FIELD
+            kind = CONTRACT_CLAUSE_BUFFER_FIELD
             self.advance()
             let pointer = self.expect_ident_or_keyword()
             if pointer == 0: return 0
@@ -5993,7 +5993,7 @@ impl Parser:
             // D251/D256 (§16.2b.8): `buffer out param P len param L freed by F`
             // or `buffer out param P len return` (borrowed out-ptr whose byte
             // length is the return value, copied into an owned `List[u8]`).
-            kind = FACADE_CLAUSE_BUFFER
+            kind = CONTRACT_CLAUSE_BUFFER
             self.advance()
             let p = self.parse_facade_param_ref()
             if p == 0: return 0
@@ -6031,7 +6031,7 @@ impl Parser:
             // / `buffer param P capacity param L inout` (D64/D243, §16.2b.8):
             // the pointer and the integer that carries its byte length are one
             // byte slice. The pairing is stated, never inferred from the C types.
-            kind = FACADE_CLAUSE_BUFFER
+            kind = CONTRACT_CLAUSE_BUFFER
             let p = self.parse_facade_param_ref()
             if p == 0: return 0
             let is_len = self.current_ident_is("len")
@@ -6184,7 +6184,7 @@ impl Parser:
             // earlier parameter whose value is known at compile time. The
             // declaration stays variadic; each case states the presented
             // type of the variadic argument for that selector value.
-            kind = FACADE_CLAUSE_VARIADIC
+            kind = CONTRACT_CLAUSE_VARIADIC
             let clause_col = column_of(self.source, start)
             let n = self.parse_facade_param_ref()
             if n == 0: return 0
@@ -6281,7 +6281,7 @@ impl Parser:
                 self.pool.add_extra(length_ty)
                 self.pool.add_extra(fills as i32)
                 for sym in until_syms: self.pool.add_extra(sym)
-                cases.push(self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, cstart, self.prev_end(), FACADE_CLAUSE_VARIADIC_CASE, case_extra, self.pool.extra_len() - case_extra) as i32)
+                cases.push(self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, cstart, self.prev_end(), CONTRACT_CLAUSE_VARIADIC_CASE, case_extra, self.pool.extra_len() - case_extra) as i32)
                 self.skip_newlines()
             if cases.len() == 0:
                 self.emit_error("a discriminated variadic contract lists at least one 'case <CONST>: <type>' beneath it (§16.2b.5)")
@@ -6293,7 +6293,7 @@ impl Parser:
             // `present cases [stripping PREFIX]` (D242, #3128, §16.2b.5):
             // present each listed variadic case (and implied userdata case)
             // as a typed per-option method or function.
-            kind = FacadeVariadicPresentClause.PresentCases as i32
+            kind = ContractVariadicPresentClause.PresentCases as i32
             if not self.current_ident_is("cases"):
                 self.emit_error("expected 'present cases' or 'present cases stripping <PREFIX>' (§16.2b.5)")
                 return 0
@@ -6307,7 +6307,7 @@ impl Parser:
         else if word == "async_close":
             // D255: `async_close <close_fn> check <check_fn>` on a resource
             // closed asynchronously on an event loop (`uv_close` / `uv_is_closing`).
-            kind = FacadeAsyncClause.AsyncClose as i32
+            kind = ContractAsyncClause.AsyncClose as i32
             let close_fn = self.expect_ident()
             if close_fn == 0: return 0
             if not self.current_ident_is("check"):
@@ -6321,7 +6321,7 @@ impl Parser:
         else if word == "async_req":
             // D255: `async_req param N via <set_fn>, <get_fn>` — heap-allocated
             // async request freed when its completion callback runs (`uv_write`).
-            kind = FacadeAsyncClause.AsyncReq as i32
+            kind = ContractAsyncClause.AsyncReq as i32
             let req_ref = self.parse_facade_param_ref()
             if req_ref == 0: return 0
             if not self.current_ident_is("via"):
@@ -6339,7 +6339,7 @@ impl Parser:
         else if word == "read_pair":
             // D255: `read_pair alloc param A via <buf_init> read param R via <set_fn>, <get_fn>`
             // (`uv_read_start`: pairs alloc callback + read callback with safe buffer ownership).
-            kind = FacadeAsyncClause.ReadAllocPair as i32
+            kind = ContractAsyncClause.ReadAllocPair as i32
             if not self.current_ident_is("alloc"):
                 self.emit_error("a read-alloc pair is written 'read_pair alloc param <A> via <buf_init> read param <R> via <set_fn>, <get_fn>' (D255)")
                 return 0
@@ -6375,7 +6375,7 @@ impl Parser:
         else if word == "close_release":
             // D255: `close_release via <get_fn>, <set_fn>` (`uv_close`: runs user close
             // callback and releases any close-owned handle state attached via set_fn).
-            kind = FacadeAsyncClause.CloseRelease as i32
+            kind = ContractAsyncClause.CloseRelease as i32
             if not self.current_ident_is("via"):
                 self.emit_error("a close-release clause is written 'close_release via <get_fn>, <set_fn>' (D255)")
                 return 0
@@ -6389,7 +6389,7 @@ impl Parser:
             ops.push(set_fn)
         else if word == "nv_slice":
             // D256: `nv_slice param P len param L` — array of `{name, value, namelen, valuelen, flags}` pairs.
-            kind = FacadeAsyncClause.NvSlice as i32
+            kind = ContractAsyncClause.NvSlice as i32
             let p = self.parse_facade_param_ref()
             if p == 0: return 0
             if not self.current_ident_is("len"):
@@ -6402,14 +6402,14 @@ impl Parser:
             ops.push(l)
         else if word == "nv_out":
             // D256: `nv_out param P` — single output `{name, value, namelen, valuelen, flags}` struct.
-            kind = FacadeAsyncClause.NvOut as i32
+            kind = ContractAsyncClause.NvOut as i32
             let p = self.parse_facade_param_ref()
             if p == 0: return 0
             ops.push(p)
         else if word == "param":
             // `param N fixed <literal>` (D64, §16.2b.11): the C parameter is
             // bound to the literal and leaves the presented signature.
-            kind = FACADE_CLAUSE_FIXED
+            kind = CONTRACT_CLAUSE_FIXED
             let r = self.parse_facade_param_ref_after(start)
             if r == 0: return 0
             if self.current_ident_is("discarded"):
@@ -6419,7 +6419,7 @@ impl Parser:
                 self.advance()
                 let at = self.pool.extra_len()
                 self.pool.add_extra(r)
-                return self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), FACADE_CLAUSE_DISCARDED, at, 1) as i32
+                return self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), CONTRACT_CLAUSE_DISCARDED, at, 1) as i32
             if not self.current_ident_is("fixed"):
                 self.emit_error("a fixed argument is written 'param <ref> fixed <literal>' (§16.2b.11)")
                 return 0
@@ -6439,7 +6439,7 @@ impl Parser:
             return 0
         let extra_start = self.pool.extra_len()
         for op in ops: self.pool.add_extra(op)
-        self.pool.add_node(NodeKind.NK_FACADE_CLAUSE, start, self.prev_end(), kind, extra_start, ops.len() as i32) as i32
+        self.pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, self.prev_end(), kind, extra_start, ops.len() as i32) as i32
 
     mut fn parse_string_literal() -> NodeId:
         let start = self.current_start()
