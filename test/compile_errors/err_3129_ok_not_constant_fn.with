@@ -4,7 +4,7 @@
 // #3129 (§16.2b.4): `ok` on an fn item names an imported constant.
 use c_import("static inline int step(int a) { return 0; }\n")
 
-c contract steps:
+contract steps:
     fn step
         ok NOT_A_STATUS
 

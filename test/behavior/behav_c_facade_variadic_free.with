@@ -16,7 +16,7 @@
 
 use c_import("#include <stdarg.h>\nstatic long the_limit = 4096;\nstatic inline long limit_ctl(int cmd, ...) {\n    va_list ap;\n    long was = the_limit;\n    va_start(ap, cmd);\n    if (cmd == 2) the_limit = va_arg(ap, long);\n    va_end(ap);\n    return cmd == 2 ? was : the_limit;\n}\n#define LC_GET 1\n#define LC_SET 2\n")
 
-c contract limits:
+contract limits:
     fn limit_ctl
         variadic param 1 selected by param cmd:
             case LC_SET: c_long

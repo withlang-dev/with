@@ -27,7 +27,7 @@ fn main:
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c nodes.c\",\n  \"file\": \"nodes.c\"\n}\n]\n"
     assert(write_file(build ++ "/compile_commands.json", commands) == 0)
     assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"nodes\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/nodes/facts.with", "c facts nodes:\n    resource Tree wraps *mut Node\n        from first_child    // nodes.h 4: \"returns a new node the caller frees\"\n        drop node_free    // nodes.h 3: \"frees the node\"\n") == 0)
+    assert(write_file(registry ++ "/registry/c/nodes/facts.with", "facts nodes:\n    resource Tree wraps *mut Node\n        from first_child    // nodes.h 4: \"returns a new node the caller frees\"\n        drop node_free    // nodes.h 3: \"frees the node\"\n") == 0)
     assert(set_env("WITH_REGISTRY", "file://" ++ current_dir() ++ "/" ++ registry) == 0)
     conan_write_facade("nodes", "1.0", dep, src, build)
     let report = read_file(dep ++ "/contract-report.txt") ?? ""

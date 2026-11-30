@@ -14,7 +14,7 @@ int engine_count(engine *e);
 int engine_name(engine *e);
 ")
 
-c contract engine:
+contract engine:
     override runs no threads
     resource Engine wraps *mut engine
         override from engine_new

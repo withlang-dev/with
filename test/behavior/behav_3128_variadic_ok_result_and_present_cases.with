@@ -11,7 +11,7 @@
 //    implied userdata, and retained pointer cases (including `until` releases).
 use c_import("behav_3128_variadic_ok_result_and_present_cases.h")
 
-c contract reqlib:
+contract reqlib:
     runs no threads
     resource Req wraps *mut req
         from req_new

@@ -4,7 +4,7 @@
 // writable pointer (`*mut`), never `*const`.
 use c_import("static inline int read_ro(const char *buf, int len) { (void)buf; return len; }")
 
-c contract ro:
+contract ro:
     fn read_ro
         buffer param 0 capacity param 1
 

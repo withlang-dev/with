@@ -7,7 +7,7 @@
 // differently"); it is a contract error that names the clause to state.
 use c_import("typedef struct handle handle;\nhandle* handle_new(void);\nhandle* handle_dup(const handle* h);\nvoid handle_free(handle* h);\n")
 
-c contract traced:
+contract traced:
     resource Handle wraps *mut handle
         from handle_new
         from handle_dup

@@ -12,7 +12,7 @@ static inline void engine_free(engine *e) { free(e); }
 static inline void engine_close(engine *e, int flush) { if (flush == 1) write(1, \"closed 1\\n\", 9); free(e); }
 ")
 
-c contract engines:
+contract engines:
     resource Engine wraps *mut engine
         from engine_new, nonnull
         drop engine_free

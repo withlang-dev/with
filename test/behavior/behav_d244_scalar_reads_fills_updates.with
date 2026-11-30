@@ -17,7 +17,7 @@ static inline int advance_buf(unsigned char *out, size_t *pos, size_t cap) {
 static inline int fill_ok(int *out) { *out = 42; return SCALAR_OK; }
 ")
 
-c contract scalars:
+contract scalars:
     fn twice
         reads param n
     fn get_ver

@@ -1,6 +1,6 @@
 // libyaml 0.2.5, the version `with get c.libyaml` pins. Every citation is a
 // line of the package's installed header, include/yaml.h.
-c facts libyaml:
+facts libyaml:
     text utf8    // yaml.h 0.2.5 line 79: "The character type (UTF-8 octet)."
 
     resource Parser wraps yaml_parser_t

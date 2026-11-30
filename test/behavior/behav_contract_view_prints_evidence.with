@@ -16,7 +16,7 @@ fn main:
         "// evidence, not proof: the source analyzed and the library linked are not established as the same build.\n" ++
         "// analyzed: the source of fake/1.0 configured for this platform; the library linked is a binary built elsewhere\n" ++
         "use c_import(\"fake.h\")\n\n" ++
-        "c contract fake:\n" ++
+        "contract fake:\n" ++
         "    fn fake_name\n" ++
         "        returns static CStr    // evidence: every return is a string literal\n" ++
         "    fn fake_motto\n" ++

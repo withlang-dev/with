@@ -18,7 +18,7 @@
 //   or ownership-unlinking return that static borrow analysis treats as a borrow).
 // - cJSON_Minify: mutates a NUL-terminated `char *` in place with no capacity bound.
 // - cJSON_malloc, cJSON_free: raw allocator primitives.
-c facts cjson:
+facts cjson:
     text utf8    // cJSON.h 1.7.19 lines 152 to 166: cJSON parses and emits UTF-8 JSON text (RFC 8259)
     resource CJSON wraps *mut cJSON
         from cJSON_Parse    // cJSON.h 1.7.19 lines 152 to 154: allocates a cJSON tree freed by cJSON_Delete

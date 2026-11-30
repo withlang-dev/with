@@ -4,7 +4,7 @@
 // #3129 (§16.2b.8): `freed by` names the function that releases the text.
 use c_import("char *make_text(void);\n")
 
-c contract texts:
+contract texts:
     fn make_text
         text return, owned, freed by release_text
 

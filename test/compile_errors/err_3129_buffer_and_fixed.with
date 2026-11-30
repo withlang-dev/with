@@ -4,7 +4,7 @@
 // #3129 (§16.2b.8, §16.2b.11): a parameter is fixed or part of a buffer.
 use c_import("static inline int put(const char *src, unsigned long n) { return 0; }\n")
 
-c contract puts:
+contract puts:
     fn put
         param src fixed null
         buffer param src len param n

@@ -7,7 +7,7 @@
 
 use c_import("#include <stddef.h>\ntypedef struct { int payload; } msg_t;\nstatic inline msg_t *msg_new(void) { static msg_t m; m.payload = 42; return &m; }\nstatic inline void msg_free(msg_t *m) { (void)m; }\nstatic inline size_t msg_packed_size(const msg_t *m) { (void)m; return 4; }\nstatic inline size_t msg_pack(const msg_t *m, unsigned char *out) { out[0] = (unsigned char)m->payload; out[1] = 1; out[2] = 2; out[3] = 3; return 4; }\nstatic const int px_bpp[2] = { 3, 4 };\nstatic inline int img_sum(const unsigned char *src, int w, int pitch, int h, int fmt) { int row = pitch > 0 ? pitch : w * px_bpp[fmt]; int s = 0; for (int y = 0; y < h; y++) for (int x = 0; x < w * px_bpp[fmt]; x++) s += src[y * row + x]; return s; }\n")
 
-c contract d252_min:
+contract d252_min:
     resource Msg wraps *mut msg_t
         from msg_new
         drop msg_free

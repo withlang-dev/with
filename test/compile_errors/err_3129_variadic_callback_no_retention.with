@@ -5,7 +5,7 @@
 // the library; the case says which resource keeps it.
 use c_import("typedef struct h h;\nh *h_new(void);\nvoid h_free(h *x);\nint h_set(h *x, int opt, ...);\nenum other { OTHER_A = 1 };\ntypedef enum kind { K_A = 1, K_B = 2 } kind;\ntypedef struct rec { kind k; } rec;\nint fill(rec *out);\nint put(int a, int b);\n#define OPT_CB 3\n#define OPT_UD 4\n#define OPT_F 1.5\n#define H_OK 0\ntypedef int (*h_cb)(void *ud);\n")
 
-c contract lib:
+contract lib:
     resource Handle wraps *mut h
         from h_new
         drop h_free

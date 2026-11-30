@@ -30,7 +30,7 @@ fn main:
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c ad.c\",\n  \"file\": \"ad.c\"\n}\n]\n"
     assert(write_file(build ++ "/compile_commands.json", commands) == 0)
     assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"ad\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/ad/facts.with", "c facts ad:\n    fn ad_parse6\n        lend    // ad.h: parses a port into the address\n        fills param 1    // ad.h: fills struct ad_addr6\n    fn ad_port4\n        lend    // ad.h: reads the port\n        reads param 0    // ad.h: reads struct ad_addr4\n") == 0)
+    assert(write_file(registry ++ "/registry/c/ad/facts.with", "facts ad:\n    fn ad_parse6\n        lend    // ad.h: parses a port into the address\n        fills param 1    // ad.h: fills struct ad_addr6\n    fn ad_port4\n        lend    // ad.h: reads the port\n        reads param 0    // ad.h: reads struct ad_addr4\n") == 0)
     assert(write_file(registry ++ "/registry/c/libc/facts.with", read_file("registry/c/libc/facts.with") ?? "") == 0)
     assert(set_env("WITH_REGISTRY", "file://" ++ registry) == 0)
     conan_write_facade("ad", "1.0", dep, src, build)

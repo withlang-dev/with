@@ -5,7 +5,7 @@
 //   (SDL_malloc/calloc/realloc/free/SetMemoryFunctions), printf variadics
 //   (SDL_Log*, SDL_snprintf, SDL_SetError), raw pixel pointers, and thread
 //   creation with untyped void* userdata.
-c facts sdl:
+facts sdl:
     runs threads    // SDL_audio.h (SDL_AudioPostmixCallback): background audio device thread owned by SDL
     domain errors thread    // SDL_error.h: SDL_GetError returns thread-local error string
     resource Window wraps *mut SDL_Window

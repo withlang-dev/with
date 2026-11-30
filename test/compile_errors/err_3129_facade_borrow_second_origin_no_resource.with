@@ -4,7 +4,7 @@
 // #3129 (§16.2b.6): each origin of a borrowed resource receives a declared resource.
 use c_import("typedef struct node node;\nnode *node_new(void);\nvoid node_free(node *n);\nnode *node_child(node *n, int i);\nconst char *node_text(node *n, int k);\nnode *node_at(int i, node *n);\n")
 
-c contract tree:
+contract tree:
     resource Node wraps *mut node
         from node_new
         drop node_free

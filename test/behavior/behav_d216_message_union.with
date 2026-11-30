@@ -9,7 +9,7 @@
 // that has a named case is warned.
 use c_import("behav_d216_events.h")
 
-c contract evs:
+contract evs:
     message Event wraps Ev
         from ev_poll(out param 0)
         tag type

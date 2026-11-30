@@ -6,7 +6,7 @@
 // omitting `inout` is still an error guiding to `capacity param 1 inout`.
 use c_import("static inline int fill(unsigned char *dst, unsigned long *dstLen) { *dstLen = 0; return 0; }\n")
 
-c contract fills:
+contract fills:
     fn fill
         buffer param dst capacity param dstLen
 

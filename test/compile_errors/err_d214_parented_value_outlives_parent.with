@@ -5,7 +5,7 @@
 // still cannot outlive it.
 use c_import("../behavior/d214_mime.h")
 
-c contract m:
+contract m:
     resource Easy wraps *mut easy
         from easy_init
         drop easy_cleanup

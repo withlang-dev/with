@@ -9,7 +9,7 @@ static inline box *box_new(int n) { return 0; }
 static inline void box_free(box *b) { free(b); }
 ")
 
-c contract boxes:
+contract boxes:
     resource Crate wraps *mut box
         from box_new, nonnull
         drop box_free

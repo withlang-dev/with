@@ -23,7 +23,7 @@
 // - lzma_index_*, lzma_index_hash_*, lzma_file_info_decoder: take custom
 //   lzma_allocator * on destroy/append or retain cross-object pointers
 //   (lzma_index_iter, lzma_index_cat).
-c facts xz_utils:
+facts xz_utils:
     resource Stream wraps lzma_stream
         init lzma_easy_encoder(self), ok LZMA_OK    // lzma/container.h 5.8.4 line 318: "LZMA_OK: Initialization succeeded."
         init lzma_stream_decoder(self), ok LZMA_OK    // lzma/container.h 5.8.4 line 737: "LZMA_OK: Initialization was successful."

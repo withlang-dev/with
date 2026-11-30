@@ -5,7 +5,7 @@
 // refusal says what it can be.
 use c_import("typedef struct span { const char *at; int n; } span;\nstatic inline int span_len(const span *s) { return s->n; }\n")
 
-c contract spans:
+contract spans:
     fn span_len
         reads param s
 

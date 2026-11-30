@@ -15,7 +15,7 @@
 // - glfwSetWindowIcon, glfwCreateCursor: accept GLFWimage structs holding raw
 //   unsigned char *pixels pointers.
 // - glfwGetProcAddress, glfwGetCurrentContext: raw OpenGL/context pointers.
-c facts glfw:
+facts glfw:
     resource Window wraps *mut GLFWwindow
         from glfwCreateWindow    // glfw3.h 3.4:3235: creates window and OpenGL context freed by glfwDestroyWindow
         drop glfwDestroyWindow    // glfw3.h 3.4:3264: destroys window and its context

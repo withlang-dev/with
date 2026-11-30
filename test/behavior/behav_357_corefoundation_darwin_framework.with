@@ -24,7 +24,7 @@ extern CFIndex CFStringGetLength(CFStringRef theString);
 static inline CFIndex cf_mut_string_len(CFMutableStringRef s) { return CFStringGetLength((CFStringRef)s); }
 ", link: "framework:CoreFoundation")
 
-c contract cf_darwin:
+contract cf_darwin:
     use convention std.conventions.corefoundation.v1
     resource CFObject wraps CFTypeRef
     resource CFMutableString wraps CFMutableStringRef extends CFObject

@@ -9,7 +9,7 @@ part *part_new(void);
 part *mime_addpart(mime *m);
 ")
 
-c contract mimes:
+contract mimes:
     resource Mime wraps *mut mime
         from mime_new
         drop mime_free

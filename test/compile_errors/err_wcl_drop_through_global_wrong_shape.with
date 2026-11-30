@@ -10,7 +10,7 @@ static engine_free_fn engine_release = 0;
 static inline engine *engine_new(void) { return &lib_engine; }
 ")
 
-c contract engine:
+contract engine:
     resource Engine wraps *mut engine
         from engine_new
         drop engine_release

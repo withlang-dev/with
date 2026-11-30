@@ -36,7 +36,7 @@ static inline int fill_ints(int *out, int cap) {
 static inline int closed_count(void) { return g_closed; }
 ")
 
-c contract demo:
+contract demo:
     resource Back wraps *mut Backing
         from backing_open
         drop backing_close

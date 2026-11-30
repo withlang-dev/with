@@ -5,7 +5,7 @@
 
 use c_import("#include <stddef.h>\ntypedef struct { const unsigned char *in_ptr; size_t in_len; } pipe_t;\nstatic inline int pipe_init(pipe_t *p) { p->in_ptr = NULL; p->in_len = 0; return 1; }\nstatic inline void pipe_delete(pipe_t *p) { p->in_ptr = NULL; }\nstatic inline void pipe_set_in(pipe_t *p, const unsigned char *buf, size_t len) { p->in_ptr = buf; p->in_len = len; }\nstatic inline int pipe_len(pipe_t *p) { return (int)p->in_len; }\n")
 
-c contract d250_die:
+contract d250_die:
     resource Pipe wraps pipe_t
         init pipe_init(self), ok 1
         drop pipe_delete

@@ -15,7 +15,7 @@ static inline int h_resets(void) { return resets; }
 static inline int h_closes(void) { return closes; }
 ")
 
-c contract hs:
+contract hs:
     resource Handle wraps *mut h
         from h_open
         drop h_close

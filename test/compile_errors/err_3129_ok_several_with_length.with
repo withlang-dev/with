@@ -7,7 +7,7 @@ use c_import("#define A_OK 0
 int two(unsigned char *dst, unsigned long *n);
 ")
 
-c contract lib:
+contract lib:
     fn two
         buffer param dst capacity param n inout
         ok A_OK, B_OK

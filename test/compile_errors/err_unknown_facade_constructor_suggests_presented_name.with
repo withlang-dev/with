@@ -5,7 +5,7 @@
 // hint that it is `Stream.easy_encoder`).
 use c_import("typedef struct note note;\nnote *note_open(int n);\nvoid note_close(note *n);\n")
 
-c contract notes:
+contract notes:
     resource Note wraps *mut note
         from note_open
         drop note_close

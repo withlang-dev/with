@@ -8,7 +8,7 @@ use c_import("typedef void (*hook_fn)(void *p);
 extern hook_fn lib_hook;
 ")
 
-c contract lib:
+contract lib:
     runs no threads
 
 fn main:

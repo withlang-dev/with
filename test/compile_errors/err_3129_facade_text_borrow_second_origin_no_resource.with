@@ -4,7 +4,7 @@
 // #3129 (§16.2b.6, §16.2b.7): With does not invent an origin: each origin of borrowed text receives a resource or a C string.
 use c_import("typedef struct node node;\nnode *node_new(void);\nvoid node_free(node *n);\nnode *node_child(node *n, int i);\nconst char *node_text(node *n, int k);\nnode *node_at(int i, node *n);\n")
 
-c contract tree:
+contract tree:
     resource Node wraps *mut node
         from node_new
         drop node_free

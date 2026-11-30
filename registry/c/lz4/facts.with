@@ -13,7 +13,7 @@
 //   LZ4F_decompress_usingDict: retain pointers into the caller's dictionary or
 //   previous 64 KB history ring buffer across subsequent calls.
 // - lz4file.h (`LZ4F_readOpen`, `LZ4F_writeOpen`, etc.): operate on `FILE*`.
-c facts lz4:
+facts lz4:
     resource CCtx wraps *mut LZ4F_cctx_s
         from LZ4F_createCompressionContext(out param 0)    // lz4frame.h 1.11.1:354: allocates LZ4F_cctx into cctxPtr, freed by LZ4F_freeCompressionContext
         drop LZ4F_freeCompressionContext    // lz4frame.h 1.11.1:355: frees LZ4F_cctx (NULL-safe)

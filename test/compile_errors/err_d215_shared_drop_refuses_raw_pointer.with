@@ -11,7 +11,7 @@ static inline int db_closed_a(void) { return a_db.closed; }
 static inline int db_closed_b(void) { return b_db.closed; }
 ")
 
-c contract dbs:
+contract dbs:
     resource Database wraps *mut db
         from db_new
         drop db_close

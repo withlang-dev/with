@@ -119,7 +119,7 @@ static inline int my_try_read(const my_buf_t bufs[], unsigned int nbufs) {
 }
 ")
 
-c contract myuv:
+contract myuv:
     resource Loop wraps my_loop_t
         init my_loop_init(self), ok 0
         drop my_loop_close

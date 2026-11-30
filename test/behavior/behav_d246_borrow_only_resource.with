@@ -17,7 +17,7 @@ static inline int part_len(part *p) { return p->len; }
 static inline int mime_freed_count(void) { return g_freed; }
 ")
 
-c contract mimes:
+contract mimes:
     resource Mime wraps *mut mime
         from mime_new
         drop mime_free

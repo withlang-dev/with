@@ -4,7 +4,7 @@
 // refused.
 use c_import("../behavior/behav_d216_pipe.h")
 
-c contract piped:
+contract piped:
     resource Pipe wraps *mut pipe_t
         from pipe_open
         drop pipe_close

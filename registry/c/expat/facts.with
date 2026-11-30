@@ -17,7 +17,7 @@
 //   offset/size into parser's internal input buffer valid only inside a handler.
 // - XML_GetFeatureList: returns a NULL/sentinel-terminated raw array of XML_Feature.
 // - XML_ExternalEntityParserCreate: creates a sub-parser linked to a parent parser.
-c facts expat:
+facts expat:
     define XML_GE=1    // expat_config.h 2.11.0 line 105 (`#define XML_GE 1`) and expat.h 2.11.0 line 1125 (XML_DTD or XML_GE == 1): enables the billion-laughs and allocation-tracker APIs compiled into libexpat
     resource Parser wraps *mut XML_ParserStruct
         from XML_ParserCreate    // expat.h 2.11.0:262: constructs a new parser; encoding may be NULL

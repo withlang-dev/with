@@ -7,7 +7,7 @@
 // means invalidate — and the help says how to state otherwise.
 use c_import("../behavior/c_facade_text.h")
 
-c contract notes:
+contract notes:
     domain errno thread
     fn strerror
         returns borrow CStr from domain errno

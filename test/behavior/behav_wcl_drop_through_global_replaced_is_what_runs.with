@@ -21,7 +21,7 @@ static inline int lib_first_count(void) { return lib_first; }
 static inline int lib_second_count(void) { return lib_second; }
 ")
 
-c contract engine:
+contract engine:
     resource Engine wraps *mut engine
         from engine_new
         drop engine_release

@@ -13,7 +13,7 @@
 //   whose lifetime depends on subsequent buffer mutations.
 // - evdns_*, evrpc_*, evconnlistener_*: asynchronous networking callbacks with
 //   raw sockaddr / DNS / RPC pointer payloads.
-c facts libevent:
+facts libevent:
     resource EventConfig wraps *mut event_config
         from event_config_new    // event2/event.h 2.1.12:467: allocates event_config freed by event_config_free
         drop event_config_free    // event2/event.h 2.1.12:475: frees event_config

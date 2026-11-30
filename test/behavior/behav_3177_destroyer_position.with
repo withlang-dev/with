@@ -18,7 +18,7 @@ static inline int bzProbe(int *bzerror, int n) { *bzerror = 7; return n + 1; }
 static inline int bzCloses(void) { return closes; }
 ")
 
-c contract bzip:
+contract bzip:
     resource Reader wraps *mut bz
         from bzOpen
         drop bzReadClose(param 1)

@@ -4,7 +4,7 @@
 // #3129 (§31.8.6): a destroyer is a function, or a global that holds one.
 use c_import("typedef struct h h;\nh *h_new(void);\nint h_count;\n")
 
-c contract lib:
+contract lib:
     resource Handle wraps *mut h
         from h_new
         drop h_count

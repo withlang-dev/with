@@ -5,7 +5,7 @@
 // item of a destroyer is an error.
 use c_import("typedef struct eng eng;\neng *engine_new(void);\nvoid engine_free(eng *e);\nvoid engine_close(eng *e, int flush);\n")
 
-c contract engines:
+contract engines:
     resource Engine wraps *mut eng
         from engine_new
         drop engine_free

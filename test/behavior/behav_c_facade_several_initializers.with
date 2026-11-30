@@ -20,7 +20,7 @@ static inline int strm_ends(void) { return strm_ended; }
 static inline int strm_which(const strm* s) { return s->kind; }
 ")
 
-c contract z:
+contract z:
     resource Stream wraps strm
         init enc_init(self), ok 0
         init dec_init(self), ok 1

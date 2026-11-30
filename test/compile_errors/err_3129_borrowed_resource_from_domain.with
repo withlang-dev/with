@@ -4,7 +4,7 @@
 // #3129 (§16.2b.6, §16.2b.7): a borrowed resource is a view of a parameter's resource.
 use c_import("typedef struct note note;\nnote *note_new(void);\nnote *note_from(const int *seed);\nvoid note_free(note *n);\nconst char *note_name(note *n);\nnote *note_peer(note *n);\nint note_len(note *n);\n")
 
-c contract notes:
+contract notes:
     domain peers process
     resource Note wraps *mut note
         from note_new

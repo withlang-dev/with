@@ -1,17 +1,15 @@
 // `with fix-contracts [--apply] <path>...`: respells the With Contract
-// Language's old keyword in a user's own files (Eric's ruling, 2026-11-11:
-// the facade language is the With Contract Language; `c facade name:` is
-// `c contract name:`, and a contract module is `contracts.<name>`).
+// Language's legacy block headers in a user's own files (D202, D263:
+// `c facade name:` / `c contract name:` -> `contract name:`,
+// `c convention name:` -> `convention name:`, `c facts name:` -> `facts name:`,
+// and `use facades.<name>` -> `use contracts.<name>`).
 //
-// Two token shapes change and nothing else:
-//   c facade <name>       at the start of a line   ->   c contract <name>
-//   use facades.<name>                             ->   use contracts.<name>
 // The Lexer finds them, so the word inside a string, a comment or an
-// identifier is never touched: "facade" also names the hand-written library
+// identifier is never touched: "facade" names the hand-written library
 // layer over a migrated engine (D37), and that meaning keeps the word.
 //
 // Without `--apply` it lists what it would change. A directory is walked
-// for `.w` files.
+// for `.with` / `.w` files.
 
 use compiler.SourceExt
 use std.process
@@ -33,10 +31,15 @@ fn contract_rename_edits(source: &str):
     var at: i32 = 0
     while at + 2 < tokens.len():
         let start = tokens.get_start(at)
-        // `c facade name` with `c` the first token of its line: a block
-        // header. Two names side by side are never an expression.
-        if cr_token_is(source, tokens, at, "c") and cr_token_is(source, tokens, at + 1, "facade") and tokens.get_tag(at + 2) == TokenKind.TK_IDENT and column_of(source, start) == line_indent_of(source, start):
-            edits.push(ContractEdit { start: tokens.get_start(at + 1), end: tokens.get_end(at + 1), text: "contract" })
+        // `c facade name`, `c contract name`, `c convention name`, `c facts name`
+        // with `c` the first token of its line: a block header (D202, D263).
+        if cr_token_is(source, tokens, at, "c") and tokens.get_tag(at + 2) == TokenKind.TK_IDENT and column_of(source, start) == line_indent_of(source, start):
+            if cr_token_is(source, tokens, at + 1, "facade") or cr_token_is(source, tokens, at + 1, "contract"):
+                edits.push(ContractEdit { start: start, end: tokens.get_end(at + 1), text: "contract" })
+            else if cr_token_is(source, tokens, at + 1, "convention"):
+                edits.push(ContractEdit { start: start, end: tokens.get_end(at + 1), text: "convention" })
+            else if cr_token_is(source, tokens, at + 1, "facts"):
+                edits.push(ContractEdit { start: start, end: tokens.get_end(at + 1), text: "facts" })
         if tokens.get_tag(at) == TokenKind.TK_KW_USE and cr_token_is(source, tokens, at + 1, "facades") and tokens.get_tag(at + 2) == TokenKind.TK_DOT:
             edits.push(ContractEdit { start: tokens.get_start(at + 1), end: tokens.get_end(at + 1), text: "contracts" })
         at += 1

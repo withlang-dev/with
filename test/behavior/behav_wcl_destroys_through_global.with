@@ -18,7 +18,7 @@ static inline int lib_closed_count(void) { return lib_closed; }
 static inline int lib_dropped_count(void) { return lib_dropped; }
 ")
 
-c contract engine:
+contract engine:
     resource Engine wraps *mut engine
         from engine_new
         drop engine_free

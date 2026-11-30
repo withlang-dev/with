@@ -5,7 +5,7 @@
 // callback takes its userdata with it.
 use c_import("typedef void (*cb_fn)(void *ud);\nstatic inline void each(cb_fn cb, void *ud) { if (cb) cb(ud); }\n")
 
-c contract eachs:
+contract eachs:
     fn each
         callback param cb userdata param ud
         nullable param cb

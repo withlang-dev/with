@@ -4,7 +4,7 @@
 // that collides with another method on the same resource is refused.
 use c_import("typedef struct h h;\nh *h_new(void);\nvoid h_free(h *x);\nint h_set(h *x, int opt, ...);\nint h_run(h *x);\n#define OPT_RUN 1\n#define H_OK 0\n")
 
-c contract hlib:
+contract hlib:
     resource Handle wraps *mut h
         from h_new
         drop h_free

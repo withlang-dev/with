@@ -14,7 +14,7 @@ void kv_close(kv* k);
 long long kv_flush(kv* k);
 ")
 
-c contract kv error KvError:
+contract kv error KvError:
     resource Store wraps *mut kv
         from kv_open(out param 1)
         drop kv_close

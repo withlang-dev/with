@@ -20,7 +20,7 @@
 //   double-pointer (`**` / `***`) heap output buffers.
 // - pcre2_regcomp, pcre2_regexec, pcre2_regerror, pcre2_regfree: POSIX regex
 //   compatibility shim (regex_t).
-c facts pcre2:
+facts pcre2:
     define PCRE2_CODE_UNIT_WIDTH=8    // pcre2.h 10.49 lines 1052 to 1065: selects 8-bit UTF-8 code units and exposes the pcre2_*_8 API
     resource Code wraps *mut pcre2_real_code_8
         from pcre2_compile_8    // pcre2.h 10.49 lines 725 to 727: compiles pattern into heap-allocated pcre2_code_8 freed by pcre2_code_free_8

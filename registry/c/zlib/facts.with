@@ -32,7 +32,7 @@
 //   - gzfread, gzfwrite: take two-factor product lengths (size * nitems).
 //   - gzgets: returns a char * aliasing the caller's writable output buffer.
 //   - gzprintf: printf-style format-string variadic.
-c facade zlib:
+facts zlib:
     build define ZLIB_CONST    // zconf.h 1.4 lines 245 to 249: with ZLIB_CONST, z_const is const, so the C compiler refuses a write through next_in anywhere in the library's own source
     resource GzFileS wraps *mut gzFile_s
         drop gzclose    // zlib.h 1.4 line 1761, gzclose: "Flush all pending output for file, if necessary, close file and deallocate the (de)compression state"

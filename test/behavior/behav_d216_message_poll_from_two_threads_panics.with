@@ -9,7 +9,7 @@
 use std.thread
 use c_import("behav_d216_callbacks.h")
 
-c contract steamish:
+contract steamish:
     message Callback wraps Msg
         from msg_next(out param 1)
         tag tag

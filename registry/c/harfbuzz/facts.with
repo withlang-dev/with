@@ -15,7 +15,7 @@
 //   callback vtable registration APIs.
 // - hb_shape_list_shapers, hb_face_list_loaders, hb_buffer_serialize_list_formats:
 //   return NULL-terminated `const char **` arrays.
-c facts harfbuzz:
+facts harfbuzz:
     resource Blob wraps *mut hb_blob_t
         from hb_blob_create_or_fail    // harfbuzz/hb-blob.h 15.2.0:94: copies data under HB_MEMORY_MODE_DUPLICATE into blob, released by hb_blob_destroy
         from hb_blob_create_from_file    // harfbuzz/hb-blob.h 15.2.0:101: maps/reads font file into blob, released by hb_blob_destroy

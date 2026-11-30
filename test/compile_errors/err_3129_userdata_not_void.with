@@ -4,7 +4,7 @@
 // #3129 (§16.2b.9): a callback's userdata is the `void *` parameter.
 use c_import("typedef void (*cb_fn)(void *ud);\nstatic inline void each(cb_fn cb, int n) { cb(0); }\n")
 
-c contract eachs:
+contract eachs:
     fn each
         callback param cb userdata param n
 

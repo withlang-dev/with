@@ -6,7 +6,7 @@
 // no producer or destroyer is modeled under D246).
 use c_import("typedef struct node node;\nnode *node_new(void);\nvoid node_free(node *n);\nnode *node_child(node *n, int i);\nconst char *node_text(node *n, int k);\nnode *node_at(int i, node *n);\n")
 
-c contract tree:
+contract tree:
     resource Node wraps *mut node
         from node_new
     fn node_child

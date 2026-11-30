@@ -12,7 +12,7 @@ long telldir(DIR *dirp);
 int closedir(DIR *dirp);
 ")
 
-c contract dirpos:
+contract dirpos:
     fn telldir
         lend
 

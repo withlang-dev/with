@@ -6,7 +6,7 @@
 // (`retains param p by param 0` for the buffer itself) is modeled under D250.
 use c_import("typedef struct h h;\nh *h_new(void);\nvoid h_free(h *x);\nint h_take(h *x, const char *p, unsigned long n, const char *tag);\n")
 
-c contract lib:
+contract lib:
     resource Handle wraps *mut h
         from h_new
         drop h_free

@@ -12,7 +12,7 @@ int engine_peek(engine *e);
 int engine_name(engine *e);
 ")
 
-c contract engine:
+contract engine:
     resource Engine wraps *mut engine    // engine.h 2-3: made by engine_new, released by engine_free
         from engine_new
         drop engine_free

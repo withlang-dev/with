@@ -6,7 +6,7 @@
 // #3129: a producer's arguments are its own; cases are stated on a lend or a free operation.
 use c_import("typedef struct h h;\nh *h_newv(int opt, ...);\nvoid h_free(h *x);\n#define OPT_DATA 1\n")
 
-c contract lib:
+contract lib:
     resource Handle wraps *mut h
         from h_newv
         drop h_free

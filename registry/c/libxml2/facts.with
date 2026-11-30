@@ -7,7 +7,7 @@
 // xmlMalloc, xmlMemStrdup: globals.c), so a parameter that reaches one is
 // not proven unretained, and a document built by the parser through its
 // context is not proven fresh: the library's own documentation states both.
-c facts libxml2:
+facts libxml2:
     text utf8    // xmlstring.h 25-29, xmlChar: "This is a basic byte in an UTF-8 encoded string"; every xmlChar * the library hands back is UTF-8
     resource XmlDoc wraps *mut _xmlDoc
         from xmlReadFile    // parser.c 13425-13444, xmlReadFile: "Convenience function to parse an XML file … @returns the resulting document tree"; the filename is copied (parserInternals.c 1858, xmlNewInputInternal: input->filename = xmlMemStrdup(filename))

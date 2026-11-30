@@ -15,7 +15,7 @@
 // - FT_Get_Sfnt_Table / FT_Face_GetVariantSelectors/VariantsOfChar/CharsOfVariant:
 //   return raw unowned pointers into internal font tables.
 // - FT_Glyph_To_Bitmap: in-place pointer-to-pointer replacement of FT_Glyph.
-c facts freetype error FreeTypeError:
+facts freetype error FreeTypeError:
     resource Library wraps *mut FT_LibraryRec_
         from FT_Init_FreeType(out param 0)    // freetype.h 2.15.0:2351: initializes FreeType library handle into *alibrary
         drop FT_Done_FreeType    // freetype.h 2.15.0:2371: destroys FreeType library handle and all its children

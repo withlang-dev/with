@@ -11,7 +11,7 @@
 
 use c_import("#define NOTE_OK 0\nvoid *malloc(unsigned long size);\nvoid free(void *p);\nstatic inline int sum(const unsigned char *src, unsigned long n) { int t = 0; unsigned long i = 0; while (i < n) { t += src[i]; i++; } return t; }\nstatic inline int sumv(const void *src, unsigned long n) { const unsigned char *p = (const unsigned char *)src; int t = 0; unsigned long i = 0; while (i < n) { t += p[i]; i++; } return t; }\nunsigned long strnlen(const char *s, unsigned long maxlen);\ntypedef struct note { unsigned char buf[16]; unsigned long len; } note;\nstatic inline note *note_new(void) { note *n = (note *)malloc(sizeof(note)); n->len = 0; return n; }\nstatic inline void note_free(note *n) { free(n); }\nstatic inline int note_write(note *n, const unsigned char *p, unsigned long len) { unsigned long i = 0; if (len > 16) return 1; while (i < len) { n->buf[i] = p[i]; i++; } n->len = len; return NOTE_OK; }\nstatic inline int note_read(note *n, unsigned char *dst, unsigned long *dstLen) { unsigned long i = 0; if (n->len > *dstLen) return 1; while (i < n->len) { dst[i] = n->buf[i]; i++; } *dstLen = n->len; return NOTE_OK; }\n")
 
-c contract sums:
+contract sums:
     resource Note wraps *mut note
         from note_new
         drop note_free

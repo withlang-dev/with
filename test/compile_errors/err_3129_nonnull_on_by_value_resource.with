@@ -5,7 +5,7 @@
 // word names the pointer field.
 use c_import("void free(void *p);\ntypedef struct { int *data; int n; } Buf;\nBuf buf_load(int n);\nvoid buf_free(Buf b);\n")
 
-c contract bufs:
+contract bufs:
     resource Buffer wraps Buf
         from buf_load, nonnull
         drop buf_free

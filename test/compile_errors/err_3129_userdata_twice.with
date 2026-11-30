@@ -4,7 +4,7 @@
 // #3129 (§16.2b.9): one callback has one userdata pairing.
 use c_import("typedef void (*cb_fn)(void *ud);\nstatic inline void each(cb_fn cb, void *ud) { cb(ud); }\n")
 
-c contract eachs:
+contract eachs:
     fn each
         callback param cb userdata param ud
         callback param cb userdata param ud

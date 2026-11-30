@@ -38,7 +38,7 @@ fn draft(rel: &str, step: &str, platform: &str) -> str:
     let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c zs.c\",\n  \"file\": \"zs.c\"\n}\n]\n"
     assert(write_file(build ++ "/compile_commands.json", commands) == 0)
     assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"zs\"]}\n") == 0)
-    assert(write_file(registry ++ "/registry/c/zs/facts.with", "c facts zs:\n    resource Stream wraps strm\n        init strm_init(self), ok 0    // zs.h: returns 0 once the state is allocated\n        drop strm_end    // zs.h: frees the state\n    fn strm_step\n        of Stream    // zs.h: steps the stream strm_init set up\n        buffer field next_in remaining field avail_in reads    // zs.h: reads avail_in bytes at next_in\n        buffer field next_out remaining field avail_out    // zs.h: writes at most avail_out bytes at next_out\n") == 0)
+    assert(write_file(registry ++ "/registry/c/zs/facts.with", "facts zs:\n    resource Stream wraps strm\n        init strm_init(self), ok 0    // zs.h: returns 0 once the state is allocated\n        drop strm_end    // zs.h: frees the state\n    fn strm_step\n        of Stream    // zs.h: steps the stream strm_init set up\n        buffer field next_in remaining field avail_in reads    // zs.h: reads avail_in bytes at next_in\n        buffer field next_out remaining field avail_out    // zs.h: writes at most avail_out bytes at next_out\n") == 0)
     // The platform C library's facts: the registry's own file, or a
     // doctored one.
     assert(write_file(registry ++ "/registry/c/libc/facts.with", if platform.len() > 0: platform.to_owned() else: read_file("registry/c/libc/facts.with") ?? "") == 0)
@@ -60,13 +60,13 @@ fn main:
     // A store through a copy of the pointer contradicts the claim.
     let stored = draft(base ++ "/stored", "unsigned char *p = s->next_in; if (s->avail_in > 0) p[0] = 0;", "")
     let refusal = conan_facts_contradicted()
-    let stored_ok = not stored.contains("c contract zs:") and refusal.contains("`buffer field next_in … reads` on `strm_step` says C only reads through next_in; DISAGREES: `strm_step` has a store through it")
+    let stored_ok = not stored.contains("contract zs:") and refusal.contains("`buffer field next_in … reads` on `strm_step` says C only reads through next_in; DISAGREES: `strm_step` has a store through it")
     // So does a store inside a package function that declares its
     // parameter const and casts that away: the body is read, not the type.
     let before_sneak = conan_facts_contradicted().len()
     let sneaked = draft(base ++ "/sneaked", "sneak(s->next_in);", "")
     let sneak_refusal = conan_facts_contradicted().slice(before_sneak, conan_facts_contradicted().len())
-    let sneaked_ok = not sneaked.contains("c contract zs:") and sneak_refusal.contains("DISAGREES: `sneak` has a store through it")
+    let sneaked_ok = not sneaked.contains("contract zs:") and sneak_refusal.contains("DISAGREES: `sneak` has a store through it")
     // Handed to functions the package does not define and no facts
     // describe: undecided, and every such use is named, not the first.
     let before = conan_facts_contradicted().len()
@@ -74,14 +74,14 @@ fn main:
     let said = "`buffer field next_in … reads` is stated and not applied, so its slice is writable: in `strm_step` it is passed to `"
     let passed_ok = conan_facts_contradicted().len() == before and passed.contains("        buffer field next_in remaining field avail_in    // registry: zs.h: reads avail_in bytes at next_in\n        // `reads` is not applied, so the slice is writable:\n        //   in `strm_step` it is passed to `outside`, which the package does not define") and passed.contains("  strm_step: " ++ said ++ "outside`, which the package does not define") and passed.contains("  strm_step: " ++ said ++ "elsewhere`, which the package does not define")
     // A system function the platform facts say nothing of: undecided.
-    let silent = draft(base ++ "/silent", "(void)write(2, s->next_in, 0);", "c facts libc:\n    fn memcpy\n        reads param 1    // C17 7.24.2.1\n")
+    let silent = draft(base ++ "/silent", "(void)write(2, s->next_in, 0);", "facts libc:\n    fn memcpy\n        reads param 1    // C17 7.24.2.1\n")
     let silent_ok = silent.contains("it is passed to `write`, for which the platform C library's facts state no `reads param 1`")
     // A facts line the header in use contradicts is an error in the facts
     // file, never a pass: memset's first parameter is not a pointer to const.
     let before_wrong = conan_facts_contradicted().len()
-    let wrong = draft(base ++ "/wrong", "memset(s->next_in, 0, 0);", "c facts libc:\n    fn memset\n        reads param 0    // a wrong line\n")
+    let wrong = draft(base ++ "/wrong", "memset(s->next_in, 0, 0);", "facts libc:\n    fn memset\n        reads param 0    // a wrong line\n")
     let wrong_refusal = conan_facts_contradicted().slice(before_wrong, conan_facts_contradicted().len())
-    let wrong_ok = not wrong.contains("c contract zs:") and wrong_refusal.contains("states `fn memset` `reads param 0`, and the header in use does not declare that parameter a pointer to const")
+    let wrong_ok = not wrong.contains("contract zs:") and wrong_refusal.contains("states `fn memset` `reads param 0`, and the header in use does not declare that parameter a pointer to const")
     if not (kept_ok and stored_ok and sneaked_ok and passed_ok and silent_ok and wrong_ok):
         print(kept)
         print(stored)

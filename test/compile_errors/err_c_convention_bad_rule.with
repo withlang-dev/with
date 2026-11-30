@@ -5,7 +5,7 @@
 // names a parameter or an origin describes one function and is written on
 // that function's fn item.
 
-c convention local.v1:
+convention local.v1:
     unref: drop *_unref
     errmsg: fn *_errmsg returns borrow CStr from param 0
 

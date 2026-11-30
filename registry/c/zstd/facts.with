@@ -13,7 +13,7 @@
 // - ZDICT_trainFromBuffer, ZDICT_finalizeDictionary: take a concatenated sample
 //   buffer whose total byte length is the sum of samplesSizes[0..nbSamples].
 // - ZSTD_getFrameHeader: writes ZSTD_frameHeader output struct.
-c facts zstd:
+facts zstd:
     resource CCtx wraps *mut ZSTD_CCtx_s
         from ZSTD_createCCtx    // zstd.h 1.6.0:303: allocates ZSTD_CCtx freed by ZSTD_freeCCtx
         from ZSTD_createCStream    // zstd.h 1.6.0: allocates streaming ZSTD_CCtx freed by ZSTD_freeCStream/ZSTD_freeCCtx

@@ -5,7 +5,7 @@
 // default only while the call is running. A kept callback states its thread.
 use c_import("typedef struct box { int (*hook)(int); } box;\nstatic box the_box;\nstatic inline box *box_new(void) { the_box.hook = 0; return &the_box; }\nstatic inline void box_close(box *b) { b->hook = 0; }\nstatic inline void box_set(box *b, int (*f)(int)) { b->hook = f; }\nstatic inline int box_fire(box *b, int x) { return b->hook ? b->hook(x) : -1; }\n")
 
-c contract boxes:
+contract boxes:
     resource Latch wraps *mut box
         from box_new
         drop box_close

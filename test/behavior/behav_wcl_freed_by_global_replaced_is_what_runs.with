@@ -20,7 +20,7 @@ static inline int lib_second_count(void) { return lib_second; }
 static inline char *lib_name(void) { lib_text[0] = 'a'; lib_text[1] = 'b'; lib_text[2] = 0; return lib_text; }
 ")
 
-c contract lib:
+contract lib:
     fn lib_name
         text return, owned, freed by lib_free
 

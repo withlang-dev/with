@@ -12,7 +12,7 @@
 //
 // Citations: "C17" is ISO/IEC 9899:2018; "POSIX" is IEEE Std 1003.1-2024,
 // System Interfaces; "UCRT" is Microsoft's Universal C Runtime reference.
-c facts libc:
+facts libc:
     fn memcpy
         reads param 1    // C17 7.24.2.1: "copies n characters from the object pointed to by s2 into the object pointed to by s1"
     fn memmove

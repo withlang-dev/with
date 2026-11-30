@@ -10,7 +10,7 @@
 
 use c_import("typedef struct { int n; } note;\nstatic int note_ended = 0;\nstatic inline void note_init(note *n, int flag) { n->n = flag; }\nstatic inline void note_end(note *n) { n->n = 0; note_ended = 1; }\n")
 
-c contract notes:
+contract notes:
     resource Note wraps note
         init note_init(self)
         drop note_end

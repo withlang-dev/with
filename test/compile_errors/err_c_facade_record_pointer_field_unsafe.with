@@ -6,7 +6,7 @@
 // yields the raw `*mut i8`; making text of it is the raw surface.
 use c_import("../behavior/c_facade_record.h")
 
-c contract records:
+contract records:
     runs no threads
     domain locale process written by localeconv, setlocale
     fn localeconv

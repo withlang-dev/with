@@ -9,7 +9,7 @@
 // - Legacy NaCl padded APIs (crypto_secretbox, crypto_box) requiring leading
 //   zero-padding bytes, and low-level curve/core/stream primitives whose
 //   multi-pointer contracts are algorithm-specific.
-c facts libsodium:
+facts libsodium:
     // ── Version & primitives ──
     fn sodium_version_string
         returns static CStr    // sodium/version.h 1.0.18:18: static library version string

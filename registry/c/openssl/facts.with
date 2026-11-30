@@ -12,7 +12,7 @@
 //   untyped pointer controls.
 // - Direct memory management (CRYPTO_malloc/realloc/free) and printf-style
 //   variadics (BIO_printf, ERR_add_error_data).
-c facts openssl:
+facts openssl:
     // ── Static algorithm & method descriptors (borrow-only *const T singletons) ──
     resource EvpMd wraps *const EVP_MD
     resource EvpCipher wraps *const EVP_CIPHER
