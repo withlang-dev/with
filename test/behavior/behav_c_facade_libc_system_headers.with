@@ -7,7 +7,7 @@
 //! expect-stdout: ok
 
 // D51 §16.2b / ruling §5: a program that c_imports the real libc headers
-// gets the toolchain libc contract (compiler/LibcFacade.with) for what they
+// gets the toolchain libc contract (compiler/LibcContract.with) for what they
 // declare — `CHeapStr` from <string.h> + <stdlib.h>, `CFile` from <stdio.h>,
 // `CDir` with its readdir/rewinddir lends from <dirent.h> — with no facade
 // of its own and no `unsafe` on the resources. A c_import keeps `FILE *` and

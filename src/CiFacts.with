@@ -1,5 +1,5 @@
 // CiFacts — D121 step 4 (§16.2b.15 item 3): the package registry's facts
-// file, read for the facade proof engine (CiFacadeDraft.with).
+// file, read for the facade proof engine (CiContractDraft.with).
 //
 // A facts file is a facade fragment in the facade language's own spelling,
 // the spelling the draft emits, so a reviewer reads one grammar:

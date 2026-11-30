@@ -5086,7 +5086,7 @@ fn bs_check_migrate_facade_by_evidence(ctx: &ActionCtx, compiler_path: &str, cas
     var fetched_args: List[str] = List.new()
     fetched_args |> push("check")
     fetched_args |> push("src/main.with")
-    let fetched = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "check-fetched-facade", &fetched_args, BS_HANG_GUARD_MS, proj, process_env().set("WITH_DUMP_FACADE", "1"))
+    let fetched = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "check-fetched-facade", &fetched_args, BS_HANG_GUARD_MS, proj, process_env().set("WITH_DUMP_CONTRACT", "1"))
     if fetched.rc != 0:
         return bs_fail(ctx, "a program using the fetched facade with a project override did not check: " ++ fetched.stderr)
     rc = bs_assert_contains(ctx, fetched.stderr, "pool_drop(", "fetched facade: the project's drop renders")

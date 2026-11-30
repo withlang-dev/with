@@ -1,4 +1,4 @@
-// CiFacadeDraft — D121 step 2 (§16.2b.15): the ownership facts a package's
+// CiContractDraft — D121 step 2 (§16.2b.15): the ownership facts a package's
 // own C source proves, and the facade draft and report drawn from them.
 //
 // The evidence is what the migrator already reads from every body
@@ -833,7 +833,7 @@ impl CiProject:
         false
 
     // Whether parameter `pi` of `si` is one the facade language presents
-    // without a clause the draft does not write (SemaFacade.with
+    // without a clause the draft does not write (SemaContract.with
     // facade_op_raw_beyond): a value, a `const char *` (§16.3c), a text
     // parameter the registry states, or a pointer to a modeled record (a
     // borrow of that resource). A callback, a pointer to a pointer, an
@@ -1253,9 +1253,9 @@ impl CiProject:
                 self.symbols[si].own_reason = ""
             self.fd_resolve_retention_and_destruction(true)
             self.resolve_ownership_after_retention(true)
-        // WITH_DEBUG_MIGRATE_FACADE=1: every definition's evidence and
+        // WITH_DEBUG_MIGRATE_CONTRACT=1: every definition's evidence and
         // verdicts, for reading a verdict back to the line that gave it.
-        if with_getenv_str("WITH_DEBUG_MIGRATE_FACADE").len() > 0:
+        if with_getenv_str("WITH_DEBUG_MIGRATE_CONTRACT").len() > 0:
             let n = self.symbols.len()
             for si in 0..n:
                 if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not self.fd_subject(si as i32): continue

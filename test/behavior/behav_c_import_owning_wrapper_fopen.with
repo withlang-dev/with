@@ -5,7 +5,7 @@
 //! expect-stdout: ok
 
 // D51 §16.2b / ruling §5: libc's FILE is modeled by the toolchain libc facade
-// (compiler/LibcFacade.with): fopen, fdopen and tmpfile each produce a `CFile`
+// (compiler/LibcContract.with): fopen, fdopen and tmpfile each produce a `CFile`
 // whose Drop calls fclose exactly once. A failed fopen is `None` — no Drop
 // is armed over NULL (fclose(NULL) is undefined). The witness is the file's
 // descriptor: open while the CFile lives, closed after it drops (`dup` of a

@@ -1,4 +1,4 @@
-// SemaFacade — D51 §16.2b stage 2: facade facts with provenance and the
+// SemaContract — D51 §16.2b stage 2: facade facts with provenance and the
 // ruling's §61 verification (modeled-c-implementation-plan.md).
 //
 // A `c facade` block is collected after pass 3, when every signature exists:
@@ -17,7 +17,7 @@ use Ast
 use InternPool
 use Diagnostic
 use ForeignPairState
-use compiler.FacadeRender
+use compiler.ContractRender
 use render
 use SemaTypes
 use Span
@@ -30,7 +30,7 @@ impl Sema:
                 continue
             self.update_decl_source_context(di)
             let decl = self.ast.get_decl(di)
-            if self.ast.kind(decl) == NodeKind.NK_C_FACADE:
+            if self.ast.kind(decl) == NodeKind.NK_CONTRACT:
                 self.collect_c_facade(di, decl)
         self.verify_facade_retains()
         self.verify_facade_resources()
@@ -77,7 +77,7 @@ impl Sema:
                 if sig >= 0: self.facade_parented_ctor_methods.insert(sig, self.pool_intern(self.facade_presented(host, pn)))
 
     // D198 (§16.2b.11): an operation a facade renders under its imported
-    // name (`__with_facade_<name>`, FacadeRender.with
+    // name (`__with_facade_<name>`, ContractRender.with
     // facade_render_imported_name_ops) is what a call of that name means,
     // as a D64 bridge is. The rendering is the fact; this maps the name.
     mut fn facade_index_imported_name_ops():
@@ -109,7 +109,7 @@ impl Sema:
     // Stage 4a/4b: the facade-level checks that need every facade's facts (an
     // fn item may describe a destroyer from a block declared after the
     // resource). Each is "never half-model unsafely" (ruling §9, §16.2b.3) or
-    // a shape the renderer (compiler/FacadeRender.with) cannot express, reported
+    // a shape the renderer (compiler/ContractRender.with) cannot express, reported
     // here and never emitted as a placeholder. The last checks are the net
     // under the renderer itself: a resource that passed every check must
     // have become a With type, and each of its producers a constructor or a
@@ -139,7 +139,7 @@ impl Sema:
     // borrowed for the callback's scope and cannot outlive it." The
     // representation is the pointer C passes: a pointer to a C record, never
     // `void *` (every pointer converts to it) or text. The rendering
-    // (FacadeRender.with facade_render_handle) is an ephemeral struct over it,
+    // (ContractRender.with facade_render_handle) is an ephemeral struct over it,
     // so the ordinary ephemeral analysis keeps it inside the callback; its
     // operations are the lends stated `of` it (verify_facade_handle_ops).
     mut fn verify_facade_handle(ri: isize):
@@ -269,7 +269,7 @@ impl Sema:
     // a status gives the clause nothing to read. The status is compared with
     // an imported integer constant, so it is an integer (a C enum is one).
     // Every status the clause reads is carried by the one `<R>Error` the
-    // projection renders (FacadeRender.with facade_render_error_type), so the
+    // projection renders (ContractRender.with facade_render_error_type), so the
     // producers it reads return one status type.
     // The error a resource's `ok` projection returns: the facade's one error
     // type (§16.2b.4, D97), or the resource's own `<R>Error`.
@@ -283,7 +283,7 @@ impl Sema:
     mut fn verify_facade_shared_errors():
         for di in 0..self.ast.decl_count():
             let decl = self.ast.get_decl(di)
-            if self.ast.kind(decl) != NodeKind.NK_C_FACADE or facade_error_sym(self.ast, decl as i32) == 0:
+            if self.ast.kind(decl) != NodeKind.NK_CONTRACT or facade_error_sym(self.ast, decl as i32) == 0:
                 continue
             let err = self.pool_resolve(facade_error_sym(self.ast, decl as i32))
             var first: i32 = 0
@@ -396,7 +396,7 @@ impl Sema:
 
     // A dependent resource has no failed state to own: its error is
     // `Failed | NothingProduced`, and a failure that still produced is
-    // destroyed in the constructor (ruling §18; FacadeRender.with).
+    // destroyed in the constructor (ruling §18; ContractRender.with).
     fn facade_has_failed_state(ri: isize) -> bool:
         if self.facade_resource_dependent(ri):
             return false
@@ -626,7 +626,7 @@ impl Sema:
         self.apply_facade_dependency_effects(ri)
 
     // The name operation `cname` is presented under on resource `ri`
-    // (compiler/FacadeRender.with facade_render_present, §16.2b.11): the
+    // (compiler/ContractRender.with facade_render_present, §16.2b.11): the
     // renderer's own rule, read here so every net looks for what was
     // rendered — the C name less the representation's prefix, or the item's
     // `rename`, or the C name itself where shortening is ambiguous.
@@ -634,7 +634,7 @@ impl Sema:
         facade_render_present(self.ast, self.pool, self.decl_is_c_import, self.facade_resources[ri].node, cname)
 
     // The resource a producer's first parameter receives when a borrow of it
-    // can hand C the parameter (FacadeRender.with facade_render_receiver): the
+    // can hand C the parameter (ContractRender.with facade_render_receiver): the
     // receiver `db.prepare(sql)` is a method of, beside the constructor
     // `Statement.prepare(db, sql)` — or -1.
     fn facade_receiver_of(f: i32) -> i32:
@@ -800,12 +800,12 @@ impl Sema:
     // The restrictions and the presentations are the few; every other clause
     // grants.
     fn facade_clause_grants(clause: i32) -> bool:
-        if clause <= 0 or clause >= self.ast.node_count() or self.ast.kind(clause) != NodeKind.NK_FACADE_CLAUSE: return false
+        if clause <= 0 or clause >= self.ast.node_count() or self.ast.kind(clause) != NodeKind.NK_CONTRACT_CLAUSE: return false
         let kind = self.ast.get_data0(clause)
         let ops = self.ast.get_data1(clause)
-        if kind == FACADE_CLAUSE_BORROWS or kind == FACADE_CLAUSE_OF or kind == FACADE_CLAUSE_RENAME or kind == FACADE_CLAUSE_FIXED or kind == FACADE_CLAUSE_TEXT_BYTES or kind == FACADE_CLAUSE_RUNS_THREADS or kind == FACADE_CLAUSE_HANDLE: return false
-        if kind == FACADE_CLAUSE_CALLBACK_THREAD: return self.pool_resolve(self.ast.get_extra(ops)) == "registering"
-        if kind == FACADE_CLAUSE_THREAD:
+        if kind == CONTRACT_CLAUSE_BORROWS or kind == CONTRACT_CLAUSE_OF or kind == CONTRACT_CLAUSE_RENAME or kind == CONTRACT_CLAUSE_FIXED or kind == CONTRACT_CLAUSE_TEXT_BYTES or kind == CONTRACT_CLAUSE_RUNS_THREADS or kind == CONTRACT_CLAUSE_HANDLE: return false
+        if kind == CONTRACT_CLAUSE_CALLBACK_THREAD: return self.pool_resolve(self.ast.get_extra(ops)) == "registering"
+        if kind == CONTRACT_CLAUSE_THREAD:
             for i in 0..self.ast.get_data2(clause):
                 if self.pool_resolve(self.ast.get_extra(ops + i)) != "creator": return true
             return false
@@ -828,9 +828,9 @@ impl Sema:
         for i in 0..self.ast.get_data2(node):
             let item = self.ast.get_extra(self.ast.get_data1(node) + i)
             let kind = self.ast.kind(item)
-            if kind == NodeKind.NK_FACADE_CLAUSE: self.check_facade_override(drawn, item)
-            if kind != NodeKind.NK_FACADE_FN and kind != NodeKind.NK_FACADE_RESOURCE: continue
-            let first = self.ast.get_data1(item) + ((kind == NodeKind.NK_FACADE_RESOURCE) as i32)
+            if kind == NodeKind.NK_CONTRACT_CLAUSE: self.check_facade_override(drawn, item)
+            if kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_RESOURCE: continue
+            let first = self.ast.get_data1(item) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
             for k in 0..self.ast.get_data2(item): self.check_facade_override(drawn, self.ast.get_extra(first + k))
 
     // §31.7: a proof that contradicts a stated grant is an error, unless
@@ -856,19 +856,19 @@ impl Sema:
         for i in 0..self.ast.get_data2(node):
             let item = self.ast.get_extra(self.ast.get_data1(node) + i)
             let kind = self.ast.kind(item)
-            if kind != NodeKind.NK_FACADE_RESOURCE and kind != NodeKind.NK_FACADE_FN: continue
-            let first = (kind == NodeKind.NK_FACADE_RESOURCE) as i32
-            if kind == NodeKind.NK_FACADE_FN: described.push(self.ast.get_data0(item))
+            if kind != NodeKind.NK_CONTRACT_RESOURCE and kind != NodeKind.NK_CONTRACT_FN: continue
+            let first = (kind == NodeKind.NK_CONTRACT_RESOURCE) as i32
+            if kind == NodeKind.NK_CONTRACT_FN: described.push(self.ast.get_data0(item))
             for k in 0..self.ast.get_data2(item):
                 let clause = self.ast.get_extra(self.ast.get_data1(item) + first + k)
                 let what = self.ast.get_data0(clause)
-                let names_fn = what == FACADE_CLAUSE_FROM or what == FACADE_CLAUSE_INIT or what == FACADE_CLAUSE_PREINIT or what == FACADE_CLAUSE_DROP or what == FACADE_CLAUSE_DESTROYS or what == FACADE_CLAUSE_RETAIN or what == FACADE_CLAUSE_ABANDON or what == FACADE_CLAUSE_TEXT_RETURN
+                let names_fn = what == CONTRACT_CLAUSE_FROM or what == CONTRACT_CLAUSE_INIT or what == CONTRACT_CLAUSE_PREINIT or what == CONTRACT_CLAUSE_DROP or what == CONTRACT_CLAUSE_DESTROYS or what == CONTRACT_CLAUSE_RETAIN or what == CONTRACT_CLAUSE_ABANDON or what == CONTRACT_CLAUSE_TEXT_RETURN
                 if not names_fn: continue
                 let named = self.ast.get_extra(self.ast.get_data1(clause))
                 if named == 0: continue
-                let destroyer = what == FACADE_CLAUSE_DROP or what == FACADE_CLAUSE_DESTROYS or what == FACADE_CLAUSE_TEXT_RETURN
+                let destroyer = what == CONTRACT_CLAUSE_DROP or what == CONTRACT_CLAUSE_DESTROYS or what == CONTRACT_CLAUSE_TEXT_RETURN
                 if destroyer and self.get_sig(named) < 0: hooks.push((named, clause))
-                else if kind == NodeKind.NK_FACADE_RESOURCE: described.push(named)
+                else if kind == NodeKind.NK_CONTRACT_RESOURCE: described.push(named)
         if hooks.len() == 0: return
         for line in proofs.split("\n"):
             let fact = line.split("\t")
@@ -893,23 +893,23 @@ impl Sema:
             let item = self.ast.get_extra(self.ast.get_data1(node) + i)
             let kind = self.ast.kind(item)
             let name = self.pool_resolve(self.ast.get_data0(item))
-            if kind == NodeKind.NK_FACADE_RESOURCE:
+            if kind == NodeKind.NK_CONTRACT_RESOURCE:
                 for k in 0..self.ast.get_data2(item):
                     let clause = self.ast.get_extra(self.ast.get_data1(item) + 1 + k)
-                    if self.ast.get_data0(clause) != FACADE_CLAUSE_FROM: continue
+                    if self.ast.get_data0(clause) != CONTRACT_CLAUSE_FROM: continue
                     let producer = self.pool_resolve(self.ast.get_extra(self.ast.get_data1(clause)))
                     for line in proofs.split("\n"):
                         let fact = line.split("\t")
                         if fact.len() == 4 and fact[0] == producer and fact[1] == "returns-part":
                             self.report_facade_contradiction(clause, f"`from {producer}` on `{name}` contradicts a proof: every pointer the function returns is a part of param {fact[2]}", fact[3])
-            if kind != NodeKind.NK_FACADE_FN or not self.foreign_contract_index.contains(self.ast.get_data0(item)): continue
+            if kind != NodeKind.NK_CONTRACT_FN or not self.foreign_contract_index.contains(self.ast.get_data0(item)): continue
             let fn_sym = self.ast.get_data0(item)
             let ci: i32 = self.foreign_contract_index.get(fn_sym).unwrap()
             if self.foreign_contracts[ci].node != item or self.foreign_contracts[ci].destroys != 0 or self.foreign_contracts[ci].close_release_get != 0 or self.foreign_contracts[ci].read_pair_alloc >= 0 or self.facade_fn_is_init(fn_sym): continue
             var lend = item
             for k in 0..self.ast.get_data2(item):
                 let clause = self.ast.get_extra(self.ast.get_data1(item) + k)
-                if self.ast.get_data0(clause) == FACADE_CLAUSE_LEND: lend = clause
+                if self.ast.get_data0(clause) == CONTRACT_CLAUSE_LEND: lend = clause
             for line in proofs.split("\n"):
                 let fact = line.split("\t")
                 if fact.len() != 4 or fact[0] != name or fact[1] == "returns-part" or fact[1] == "assigns": continue
@@ -931,9 +931,9 @@ impl Sema:
         for i in 0..count:
             let item = self.ast.get_extra(extra_start + i)
             let kind = self.ast.kind(item)
-            if kind == NodeKind.NK_FACADE_DOMAIN:
+            if kind == NodeKind.NK_CONTRACT_DOMAIN:
                 self.collect_facade_domain(item, self.source_name_for_file_id(self.decl_source_file_id_for_index(di)).starts_with("<toolchain facade "))
-            else if kind == NodeKind.NK_FACADE_MESSAGE:
+            else if kind == NodeKind.NK_CONTRACT_MESSAGE:
                 // D216: verified in verify_facade_polled_messages. What a
                 // `match` on its sum is held to is known from the item alone.
                 self.facade_message_nodes.push(item)
@@ -942,19 +942,19 @@ impl Sema:
                 let mex = self.ast.get_data1(item)
                 for mk in 0..self.ast.get_data2(item):
                     let mline = self.ast.get_extra(mex + 1 + mk)
-                    if self.ast.get_data0(mline) != FacadeMessageLine.Case: continue
+                    if self.ast.get_data0(mline) != ContractMessageLine.Case: continue
                     let mops = self.ast.get_data1(mline)
                     // A range's ends are named; what lies between has no name to compare with.
                     for which in 1..3:
                         let csym = self.ast.get_extra(mops + which)
                         if csym != 0: self.facade_message_case_consts.push(sum ++ "\t" ++ self.pool_resolve(csym) ++ "\t" ++ self.pool_resolve(self.ast.get_extra(mops)))
-            else if kind == NodeKind.NK_FACADE_CONVENTION:
+            else if kind == NodeKind.NK_CONTRACT_CONVENTION:
                 self.facade_convention_nodes.push(item)
                 self.warn_facade_profile_ambiguities(item)
-            else if kind == NodeKind.NK_FACADE_CLAUSE and (self.ast.get_data0(item) == FACADE_CLAUSE_RUNS_THREADS or self.ast.get_data0(item) == FACADE_CLAUSE_RUNS_NO_THREADS):
+            else if kind == NodeKind.NK_CONTRACT_CLAUSE and (self.ast.get_data0(item) == CONTRACT_CLAUSE_RUNS_THREADS or self.ast.get_data0(item) == CONTRACT_CLAUSE_RUNS_NO_THREADS):
                 // §16.3, §31.8.1: the library is the headers this facade's module
                 // imports; 1 for `runs threads`, 2 for `runs no threads`.
-                let said = if self.ast.get_data0(item) == FACADE_CLAUSE_RUNS_NO_THREADS: 2 else: 1
+                let said = if self.ast.get_data0(item) == CONTRACT_CLAUSE_RUNS_NO_THREADS: 2 else: 1
                 // D208: what the contract says, by its name. Two blocks of
                 // one name that disagree leave the stronger claim unsaid.
                 let was = self.contract_said.get(facade).copied() ?? 0
@@ -971,7 +971,7 @@ impl Sema:
         // read once the block's own domains are declared.
         for i in 0..count:
             let item = self.ast.get_extra(extra_start + i)
-            if self.ast.kind(item) != NodeKind.NK_FACADE_CLAUSE or self.ast.get_data0(item) != FACADE_CLAUSE_CONTRACT_PRESERVES: continue
+            if self.ast.kind(item) != NodeKind.NK_CONTRACT_CLAUSE or self.ast.get_data0(item) != CONTRACT_CLAUSE_CONTRACT_PRESERVES: continue
             let d = self.ast.get_extra(self.ast.get_data1(item))
             if self.facade_domain_visible(d): self.contract_preserves.push(ContractPreserve { facade, domain: d })
             else:
@@ -979,18 +979,18 @@ impl Sema:
                 self.emit_error_with_help(f"contract '{self.pool_resolve(facade)}': 'preserves domain {dn}' names no domain in scope (§16.2b.7)", item, f"name a domain a contract of this program declares, or add 'domain {dn} <scope>' to the contract that owns the state")
         for i in 0..count:
             let item = self.ast.get_extra(extra_start + i)
-            if self.ast.kind(item) == NodeKind.NK_FACADE_RESOURCE:
+            if self.ast.kind(item) == NodeKind.NK_CONTRACT_RESOURCE:
                 self.collect_facade_resource(di, facade, item)
         for i in 0..count:
             let item = self.ast.get_extra(extra_start + i)
-            if self.ast.kind(item) == NodeKind.NK_FACADE_FN:
+            if self.ast.kind(item) == NodeKind.NK_CONTRACT_FN:
                 self.collect_facade_fn(di, facade, item)
         self.check_facade_proofs(di, node)
 
     // ── stage 11: convention profiles (ruling §7, §59; spec §16.2b.12) ──
     //
     // The frontend applied each adopted profile before the facades rendered
-    // (compiler/FacadeProfile.with) and left one NK_FACADE_PROFILE_MATCH per
+    // (compiler/ContractProfile.with) and left one NK_CONTRACT_PROFILE_MATCH per
     // outcome on the `use convention` item. A clause it stated is collected
     // and verified above like any clause; its provenance is the rule it
     // carries (facade_clause_profile_rule). An ambiguous match contributed
@@ -1002,7 +1002,7 @@ impl Sema:
     fn facade_rule_profile_decl(rule: i32) -> i32:
         for di in 0..self.ast.decl_count():
             let decl = self.ast.get_decl(di)
-            if self.ast.kind(decl) != NodeKind.NK_C_CONVENTION: continue
+            if self.ast.kind(decl) != NodeKind.NK_CONVENTION: continue
             let start = self.ast.get_data1(decl)
             for k in 0..self.ast.get_data2(decl):
                 if self.ast.get_extra(start + k) == rule: return di
@@ -1013,7 +1013,7 @@ impl Sema:
     fn facade_convention_decl(item: i32) -> i32:
         for di in 0..self.ast.decl_count():
             let decl = self.ast.get_decl(di)
-            if self.ast.kind(decl) != NodeKind.NK_C_FACADE: continue
+            if self.ast.kind(decl) != NodeKind.NK_CONTRACT: continue
             let start = self.ast.get_data1(decl)
             for k in 0..self.ast.get_data2(decl):
                 if self.ast.get_extra(start + k) == item: return di
@@ -1035,8 +1035,8 @@ impl Sema:
         let kind = self.ast.get_data0(template)
         if self.ast.get_extra(rx + 2) != 0: return f"fn {pattern} " ++ facade_clause_name(kind)
         var text = facade_clause_name(kind) ++ " " ++ pattern
-        if kind == FACADE_CLAUSE_FROM and self.ast.get_extra(self.ast.get_data1(template) + 1) != 0: text = text ++ "(out param …)"
-        if kind == FACADE_CLAUSE_INIT: text = text ++ "(self)"
+        if kind == CONTRACT_CLAUSE_FROM and self.ast.get_extra(self.ast.get_data1(template) + 1) != 0: text = text ++ "(out param …)"
+        if kind == CONTRACT_CLAUSE_INIT: text = text ++ "(self)"
         text
 
     fn facade_rule_is_fn(rule: i32) -> bool: self.ast.get_extra(self.ast.get_data1(rule) + 2) != 0
@@ -1072,7 +1072,7 @@ impl Sema:
         let recs = self.facade_profile_matches(item)
         for rec in recs:
             let (rule, status, subject, cands) = self.facade_profile_match(rec)
-            if status != FACADE_PROFILE_AMBIGUOUS: continue
+            if status != CONTRACT_PROFILE_AMBIGUOUS: continue
             let profile = self.facade_rule_profile_name(rule)
             let rname = self.facade_rule_name(rule)
             let template = self.facade_rule_template_text(rule)
@@ -1210,7 +1210,7 @@ impl Sema:
         let r = r0
         let kind = self.ast.get_data0(clause)
         let ops = self.ast.get_data1(clause)
-        if kind == FACADE_CLAUSE_FROM:
+        if kind == CONTRACT_CLAUSE_FROM:
             let producer = self.ast.get_extra(ops)
             let sig = self.facade_fn_sig(producer, clause)
             if sig < 0:
@@ -1253,7 +1253,7 @@ impl Sema:
                     let pn = self.pool_resolve(producer)
                     self.emit_error_with_help(f"resource '{rname}': producer '{pn}' returns {rt}, not the representation (§16.2b.13)", clause, f"'from' names a function that returns what '{rname}' wraps; when it stores it through a parameter, write 'from {pn}(out param N)'")
             return r
-        if kind == FACADE_CLAUSE_PRODUCED_FIELD:
+        if kind == CONTRACT_CLAUSE_PRODUCED_FIELD:
             // §16.2b.4: the field whose NULL means a by-value producer
             // produced nothing. The producer is the `from` it follows; the
             // path walks the record and ends at a pointer.
@@ -1289,7 +1289,7 @@ impl Sema:
                 let ft = self.type_name(ty)
                 self.emit_error_with_help(f"resource '{rname}': 'from {pn}, {word} field {path}': the field is {ft}, not a pointer; only a pointer has a NULL that means nothing was produced (§16.2b.4)", clause, "name the record's pointer field, the one that is NULL when nothing was produced")
             return r
-        if kind == FACADE_CLAUSE_PREINIT:
+        if kind == CONTRACT_CLAUSE_PREINIT:
             // `preinit` constructs the storage (ruling §13.1): it returns the
             // representation, standing where `Representation.zeroed()` would.
             let f = self.ast.get_extra(ops)
@@ -1303,7 +1303,7 @@ impl Sema:
                 return r
             r.preinit = f
             return r
-        if kind == FACADE_CLAUSE_RETAIN:
+        if kind == CONTRACT_CLAUSE_RETAIN:
             let f = self.ast.get_extra(ops)
             let sig = self.facade_fn_sig(f, clause)
             if sig < 0:
@@ -1323,19 +1323,19 @@ impl Sema:
                 return r
             r.retain = f
             return r
-        if kind == FACADE_CLAUSE_INIT or kind == FACADE_CLAUSE_DROP or kind == FACADE_CLAUSE_DESTROYS:
+        if kind == CONTRACT_CLAUSE_INIT or kind == CONTRACT_CLAUSE_DROP or kind == CONTRACT_CLAUSE_DESTROYS:
             let f = self.ast.get_extra(ops)
             // §31.8.6: `drop g` and `destroys g` name a function, or a
             // global holding one.
-            if kind != FACADE_CLAUSE_INIT and self.get_sig(f) < 0:
+            if kind != CONTRACT_CLAUSE_INIT and self.get_sig(f) < 0:
                 let hook = self.facade_destroyer_global(f, r.repr_tid)
                 if hook != 0:
-                    if kind == FACADE_CLAUSE_DROP: r.drop = hook
+                    if kind == CONTRACT_CLAUSE_DROP: r.drop = hook
                     else: r.destroyers.push(hook)
                     return r
                 if self.facade_extern_var_named(self.pool_resolve(f)) != 0:
                     let gname = self.pool_resolve(f)
-                    let word = if kind == FACADE_CLAUSE_DROP: "drop" else: "destroys"
+                    let word = if kind == CONTRACT_CLAUSE_DROP: "drop" else: "destroys"
                     self.emit_error_with_help(f"resource '{rname}': '{word} {gname}' names a global that does not hold a function of one parameter taking the pointer the resource wraps (§31.8.6)", clause, f"after '{word}' name an imported function, or a global function pointer, that takes the wrapped pointer and nothing else")
                     return r
             let sig = self.facade_fn_sig(f, clause)
@@ -1353,12 +1353,12 @@ impl Sema:
                     let shown = self.facade_param_display(f, sig, at)
                     self.emit_error_with_help(f"resource '{rname}': '{fnm}' does not take the representation in {shown} (§31, §16.2b.13)", clause, f"after '{fnm}' name the parameter that receives what '{rname}' wraps: '(param N)'")
                     return r
-                if at != 0 and kind != FACADE_CLAUSE_INIT: self.facade_destroyer_at.insert(f, at)
+                if at != 0 and kind != CONTRACT_CLAUSE_INIT: self.facade_destroyer_at.insert(f, at)
             if at == 0 and not self.facade_accepts_repr(sig, r.repr_tid):
                 let fnm = self.pool_resolve(f)
                 self.emit_error_with_help(f"resource '{rname}': '{fnm}' does not take the representation as its first parameter (§16.2b.13)", clause, f"an operation of '{rname}' takes what it wraps first; describe '{fnm}' with an fn item when the resource is a later parameter (no destroyer form exists for that: #3177)")
                 return r
-            if kind == FACADE_CLAUSE_INIT:
+            if kind == CONTRACT_CLAUSE_INIT:
                 // Several initializers are several constructors of the one
                 // resource (Eric, 2026-11-21); the same function twice is
                 // one clause too many.
@@ -1379,10 +1379,10 @@ impl Sema:
                         self.emit_error_with_help(f"resource '{rname}': '{cn}' is not an imported compile-time constant (§16.2b.4, §16.2b.13)", clause, "after 'ok' write the status constant as the header names it: 'ok SQLITE_OK'")
                         return r
                 r.init_ok.push(self.ast.get_data2(clause) - 2)
-            else if kind == FACADE_CLAUSE_DROP: r.drop = f
+            else if kind == CONTRACT_CLAUSE_DROP: r.drop = f
             else: r.destroyers.push(f)
             return r
-        if kind == FACADE_CLAUSE_OK:
+        if kind == CONTRACT_CLAUSE_OK:
             // `ok C` or `ok C1, C2, …` (§16.2b.4, ruling Amendment 1): any
             // listed constant is success. Every one is stated and verified
             // (§16.2b.13); one success statement per resource.
@@ -1404,7 +1404,7 @@ impl Sema:
             r.ok_consts = listed
             r.ok_node = clause
             return r
-        if kind == FACADE_CLAUSE_BORROWS:
+        if kind == CONTRACT_CLAUSE_BORROWS:
             // `borrows` names a parameter of the producer stated before it:
             // a `from`, or the `init` (spec §16.2b.6 — "a facade may make the
             // relationship precise").
@@ -1431,14 +1431,14 @@ impl Sema:
             r.borrows_owner.push(r.last_producer)
             r.borrows_nodes.push(clause)
             return r
-        if kind == FACADE_CLAUSE_INDEPENDENT:
+        if kind == CONTRACT_CLAUSE_INDEPENDENT:
             r.independent = 1
             r.independent_node = clause
             return r
-        if kind == FACADE_CLAUSE_MOVABLE:
+        if kind == CONTRACT_CLAUSE_MOVABLE:
             r.movable = 1
             return r
-        if kind == FACADE_CLAUSE_ABANDON:
+        if kind == CONTRACT_CLAUSE_ABANDON:
             // `abandon <fn>` (§16.2b.9): that the operation is the resource's
             // own and `callbacks none` is verified once every fn item's
             // contract is collected (verify_facade_abandon).
@@ -1449,7 +1449,7 @@ impl Sema:
             // D209 (§31): `drop f(param N)` / `destroys f(param N)` names
             // the parameter that receives the resource; the first otherwise.
             var at = 0
-            if kind != FACADE_CLAUSE_INIT and self.ast.get_data2(clause) > 1 and self.ast.get_extra(ops + 1) != 0:
+            if kind != CONTRACT_CLAUSE_INIT and self.ast.get_data2(clause) > 1 and self.ast.get_extra(ops + 1) != 0:
                 at = self.facade_resolve_param(self.ast.get_extra(ops + 1), f, sig)
                 if at < 0: return r
                 if not self.facade_accepts_repr_at(sig, at, r.repr_tid):
@@ -1468,7 +1468,7 @@ impl Sema:
             r.abandon = f
             r.abandon_node = clause
             return r
-        if kind == FACADE_CLAUSE_MESSAGE:
+        if kind == CONTRACT_CLAUSE_MESSAGE:
             // `message <fn>` (ruling Amendment 3, §16.2b.4): that the
             // operation is a text view of this resource or of its parent is
             // verified once every item is collected (verify_facade_message).
@@ -1481,16 +1481,16 @@ impl Sema:
             r.message = f
             r.message_node = clause
             return r
-        if kind == FACADE_CLAUSE_HANDLE:
+        if kind == CONTRACT_CLAUSE_HANDLE:
             // The parser's marker for `handle Name wraps *mut T` (§16.2b.9):
             // verified in verify_facade_handle.
             r.handle = 1
             return r
-        if kind == FacadeAsyncClause.Extends as i32:
+        if kind == ContractAsyncClause.Extends as i32:
             // D255: C struct-prefix subtype (`extends Base`).
             r.extends_sym = self.ast.get_extra(ops)
             return r
-        if kind == FacadeAsyncClause.AsyncClose as i32:
+        if kind == ContractAsyncClause.AsyncClose as i32:
             // D255: `async_close <close_fn> check <check_fn>`.
             let close_fn = self.ast.get_extra(ops)
             let check_fn = self.ast.get_extra(ops + 1)
@@ -1499,7 +1499,7 @@ impl Sema:
             r.async_close = close_fn
             r.async_close_check = check_fn
             return r
-        if kind == FACADE_CLAUSE_THREAD:
+        if kind == CONTRACT_CLAUSE_THREAD:
             let cap_count = self.ast.get_data2(clause)
             for i in 0..cap_count:
                 let cap = self.pool_resolve(self.ast.get_extra(ops + i))
@@ -1528,7 +1528,7 @@ impl Sema:
         let pre_start = self.ast.get_data1(item)
         for pk in 0..self.ast.get_data2(item):
             let pcl = self.ast.get_extra(pre_start + pk)
-            if self.ast.get_data0(pcl) == FACADE_CLAUSE_RENAME:
+            if self.ast.get_data0(pcl) == CONTRACT_CLAUSE_RENAME:
                 item_rename = self.ast.get_extra(self.ast.get_data1(pcl))
         var is_multi_rename = false
         if self.foreign_contract_index.contains(fn_sym):
@@ -1801,9 +1801,9 @@ impl Sema:
             self.emit_error_with_help(f"{said} holds from {package} {floor}, and this project pins {package} {pinned} (§16.2b.11)", clause, f"pin {package} {floor} or later in with.toml, or drop the presentation that needs it")
 
     mut fn collect_fn_clause(fname: &str, c0: ForeignContract, sig: i32, clause: i32) -> ForeignContract:
-        if self.ast.get_data0(clause) == FACADE_CLAUSE_CALLBACK_ARGV:
+        if self.ast.get_data0(clause) == CONTRACT_CLAUSE_CALLBACK_ARGV:
             return self.collect_argv_clause(fname, c0, sig, clause)
-        if self.ast.get_data0(clause) == FACADE_CLAUSE_USER_DATA:
+        if self.ast.get_data0(clause) == CONTRACT_CLAUSE_USER_DATA:
             return self.collect_user_data_clause(fname, c0, clause)
         let c = c0
         let fn_sym = c.fn_sym
@@ -1812,15 +1812,15 @@ impl Sema:
         // #2223: the one decision whether this function renders through a
         // bridge; the renderer's lend item reads the same predicate.
         if facade_clause_bridges(kind): c.bridged = 1
-        if kind == FACADE_CLAUSE_LEND:
+        if kind == CONTRACT_CLAUSE_LEND:
             c.lend = 1
             return c
-        if kind == FACADE_CLAUSE_TEXT_BYTES:
+        if kind == CONTRACT_CLAUSE_TEXT_BYTES:
             // D134 (§16.2b.8): this item's text return stays owned bytes
             // under a `text utf8` facade. It accompanies a `text return`.
             c.text_bytes = 1
             return c
-        if kind == FACADE_CLAUSE_DETACHES:
+        if kind == CONTRACT_CLAUSE_DETACHES:
             // D134 (§16.2b.6): the operation removes the value param N
             // borrows from its origin and yields it owned, dependent on that
             // origin. The parameter is a pointer a resource wraps; the
@@ -1838,15 +1838,15 @@ impl Sema:
                 return c
             c.detaches = pi
             return c
-        if kind == FACADE_CLAUSE_CALLBACKS_NONE:
+        if kind == CONTRACT_CLAUSE_CALLBACKS_NONE:
             c.callbacks_none = clause
             return c
-        if kind == FACADE_CLAUSE_DESTROYS:
+        if kind == CONTRACT_CLAUSE_DESTROYS:
             // §31.8.2: the resource owns "f destroys N". The fn item
             // carries the function's other clauses and does not repeat it.
             self.emit_error_with_help(f"fn '{fname}': 'destroys' is stated by the resource, not by the fn item (§31.8.2)", clause, f"write 'destroys {fname}' under the resource it destroys, and delete this line")
             return c
-        if kind == FACADE_CLAUSE_CONSUMES:
+        if kind == CONTRACT_CLAUSE_CONSUMES:
             let pi = self.facade_resolve_param(self.ast.get_extra(ops), fn_sym, sig)
             if pi < 0:
                 return c
@@ -1888,7 +1888,7 @@ impl Sema:
             c.consumes.push(pi)
             c.consumes_destroyed_by.push(by)
             return c
-        if kind == FACADE_CLAUSE_RETAINS:
+        if kind == CONTRACT_CLAUSE_RETAINS:
             let a = self.facade_resolve_param(self.ast.get_extra(ops), fn_sym, sig)
             if a < 0:
                 return c
@@ -1916,7 +1916,7 @@ impl Sema:
             c.retains_by.push(b)
             self.mark_param_retained(fn_sym, a)
             return c
-        if kind == FACADE_CLAUSE_CALLBACK_USERDATA:
+        if kind == CONTRACT_CLAUSE_CALLBACK_USERDATA:
             // `callback param N userdata param M` (spec §16.2b.9; the
             // spelling is this stage's — the ruling ties a destroy callback
             // to its userdata by position, §24, and says nothing for the
@@ -1950,7 +1950,7 @@ impl Sema:
             c.callback_userdata_cb.push(cb)
             c.callback_userdata_of.push(ud)
             return c
-        if kind == FACADE_CLAUSE_RETURNS_BORROW:
+        if kind == CONTRACT_CLAUSE_RETURNS_BORROW:
             let res = self.ast.get_extra(ops)
             let domain = self.ast.get_extra(ops + 2)
             let parent = self.ast.get_extra(ops + 3)
@@ -2083,7 +2083,7 @@ impl Sema:
                 return c
             c.returns_borrow_from = if from2 >= 0: [from, from2] else: [from]
             return c
-        if kind == FACADE_CLAUSE_RETURNS_STATIC:
+        if kind == CONTRACT_CLAUSE_RETURNS_STATIC:
             let ty_node = self.ast.get_extra(ops)
             // D256: `returns static <Resource>` for borrow-only `*const T` singletons
             // (e.g. `EVP_sha256()`, `EVP_aes_256_gcm()`, `TLS_client_method()`).
@@ -2120,7 +2120,7 @@ impl Sema:
                 return c
             c.returns_static_tid = tid
             return c
-        if kind == FACADE_CLAUSE_PRESERVES:
+        if kind == CONTRACT_CLAUSE_PRESERVES:
             let ref_node = self.ast.get_extra(ops)
             if ref_node != 0:
                 let pi = self.facade_resolve_param(ref_node, fn_sym, sig)
@@ -2134,7 +2134,7 @@ impl Sema:
                 return c
             c.preserves_domains.push(d)
             return c
-        if kind == FACADE_CLAUSE_OF:
+        if kind == CONTRACT_CLAUSE_OF:
             let res = self.ast.get_extra(ops)
             if not self.facade_resource_index.contains(res):
                 let rn = self.pool_resolve(res)
@@ -2145,10 +2145,10 @@ impl Sema:
                 let pi = self.facade_resolve_param(self.ast.get_extra(ops + 1), fn_sym, sig)
                 if pi >= 0: c.of_param = pi
             return c
-        if kind == FACADE_CLAUSE_RENAME:
+        if kind == CONTRACT_CLAUSE_RENAME:
             c.rename = self.ast.get_extra(ops)
             return c
-        if kind == FacadeAsyncClause.NvSlice as i32:
+        if kind == ContractAsyncClause.NvSlice as i32:
             // D256: `nv_slice param P len param L` — array of `{name, value, namelen, valuelen, flags}` structs.
             let p = self.facade_resolve_param(self.ast.get_extra(ops), fn_sym, sig)
             let l = self.facade_resolve_param(self.ast.get_extra(ops + 1), fn_sym, sig)
@@ -2167,7 +2167,7 @@ impl Sema:
             c.nv_slice_ptr.push(p)
             c.nv_slice_len.push(l)
             return c
-        if kind == FacadeAsyncClause.NvOut as i32:
+        if kind == ContractAsyncClause.NvOut as i32:
             // D256: `nv_out param P` — single output `{name, value, namelen, valuelen, flags}` struct.
             let p = self.facade_resolve_param(self.ast.get_extra(ops), fn_sym, sig)
             if p < 0: return c
@@ -2180,7 +2180,7 @@ impl Sema:
                 return c
             c.nv_outs.push(p)
             return c
-        if kind == FacadeAsyncClause.AsyncReq as i32:
+        if kind == ContractAsyncClause.AsyncReq as i32:
             // D255: `async_req param N via <set_fn>, <get_fn>`.
             let rpi = self.facade_resolve_param(self.ast.get_extra(ops), fn_sym, sig)
             if rpi < 0: return c
@@ -2196,7 +2196,7 @@ impl Sema:
             c.async_req_set = set_sym
             c.async_req_get = get_sym
             return c
-        if kind == FacadeAsyncClause.ReadAllocPair as i32:
+        if kind == ContractAsyncClause.ReadAllocPair as i32:
             // D255: `read_pair alloc param A via <buf_init> read param R via <set_fn>, <get_fn>`.
             let api = self.facade_resolve_param(self.ast.get_extra(ops), fn_sym, sig)
             let buf_init = self.ast.get_extra(ops + 1)
@@ -2214,7 +2214,7 @@ impl Sema:
             c.read_pair_set = set_sym
             c.read_pair_get = get_sym
             return c
-        if kind == FacadeAsyncClause.CloseRelease as i32:
+        if kind == ContractAsyncClause.CloseRelease as i32:
             // D255: `close_release via <get_fn>, <set_fn>`.
             let get_sym = self.ast.get_extra(ops)
             let set_sym = self.ast.get_extra(ops + 1)
@@ -2222,7 +2222,7 @@ impl Sema:
             c.close_release_get = get_sym
             c.close_release_set = set_sym
             return c
-        if kind == FACADE_CLAUSE_DISCARDED:
+        if kind == CONTRACT_CLAUSE_DISCARDED:
             // `param N discarded` (D209, §16.2b.11): an out-pointer to a
             // scalar. The wrapper passes scratch storage and ignores what C
             // writes, so the operation presents no such parameter.
@@ -2239,14 +2239,14 @@ impl Sema:
                 return c
             c.discarded_params.push(pi)
             return c
-        if kind == FACADE_CLAUSE_BUFFER_FIELD:
+        if kind == CONTRACT_CLAUSE_BUFFER_FIELD:
             // Verified once the hosting resource is known
             // (verify_facade_field_buffers).
             c.field_buffer_ptrs.push(self.ast.get_extra(ops))
             c.field_buffer_counts.push(self.ast.get_extra(ops + 1))
             c.field_buffer_reads.push(self.ast.get_extra(ops + 2) != 0)
             return c
-        if kind == FACADE_CLAUSE_CALLBACK:
+        if kind == CONTRACT_CLAUSE_CALLBACK:
             // `callback param N` (§16.2b.9, #3178): no userdata travels with
             // it, so nothing is owned, freed or left dangling.
             let cb = self.facade_resolve_param(self.ast.get_extra(ops), fn_sym, sig)
@@ -2260,15 +2260,15 @@ impl Sema:
                 return c
             c.bare_callbacks.push(cb)
             return c
-        if kind == FACADE_CLAUSE_CALLBACK_THREAD:
+        if kind == CONTRACT_CLAUSE_CALLBACK_THREAD:
             c.callback_thread_said = if self.pool_resolve(self.ast.get_extra(ops)) == "registering": 2 else: 1
             return c
-        if kind == FACADE_CLAUSE_CALLBACK_CONSUMES:
+        if kind == CONTRACT_CLAUSE_CALLBACK_CONSUMES:
             let pi = self.facade_resolve_param(self.ast.get_extra(ops), fn_sym, sig)
             if pi >= 0:
                 c.callback_consumes.push(pi)
             return c
-        if kind == FACADE_CLAUSE_VALID_ON_FAILED:
+        if kind == CONTRACT_CLAUSE_VALID_ON_FAILED:
             // `valid on failed` (spec §16.2b.4: a failed-state resource
             // "admits raw access only, unless the facade marks an operation
             // as valid on the failure state"; ruling §18). The shape it may
@@ -2276,7 +2276,7 @@ impl Sema:
             // (verify_facade_failed_state_items).
             c.valid_on_failed = 1
             return c
-        if kind == FACADE_CLAUSE_TEXT_PARAM:
+        if kind == CONTRACT_CLAUSE_TEXT_PARAM:
             // D122 (§16.2b.8): `text param N` — input text C reads to its
             // NUL and does not keep; a str passes as it does for `const
             // char *` (the bridge copies it to a NUL-terminated temporary).
@@ -2293,7 +2293,7 @@ impl Sema:
                     return c
             c.text_params.push(pi)
             return c
-        if kind == FACADE_CLAUSE_TEXT_RETURN:
+        if kind == CONTRACT_CLAUSE_TEXT_RETURN:
             // D122 (§16.2b.8): `text return, owned, freed by F` — the
             // returned character pointer is new text the caller owns; the
             // rendering copies it and calls F. Unknown encoding is bytes
@@ -2327,7 +2327,7 @@ impl Sema:
                 return c
             c.text_return_free = free_sym
             return c
-        if kind == FACADE_CLAUSE_VALUE_RECORD:
+        if kind == CONTRACT_CLAUSE_VALUE_RECORD:
             // D198 (§16.2b.5 "Value records"): the parameter is a pointer to
             // one complete record that is not a resource's representation;
             // the clause says what the callee does with the record and
@@ -2383,7 +2383,7 @@ impl Sema:
             c.value_records.push(pi)
             c.value_record_words.push(word_sym)
             return c
-        if kind == FACADE_CLAUSE_NULLABLE:
+        if kind == CONTRACT_CLAUSE_NULLABLE:
             // `nullable param N` (ruling §43, spec §16.2b.8: "where safe
             // modeling requires nullability and the header does not
             // establish it, the facade … must"): NULL is a value the
@@ -2406,7 +2406,7 @@ impl Sema:
                     return c
             c.nullable_params.push(pi)
             return c
-        if kind == FACADE_CLAUSE_BUFFER:
+        if kind == CONTRACT_CLAUSE_BUFFER:
             // `buffer param P len param L` / `buffer param P capacity param L
             // inout` (D64, §16.2b.8): P and L are one slice parameter.
             // Without `elements` the length counts bytes; L
@@ -2553,7 +2553,7 @@ impl Sema:
             c.buffer_inout.push(mode)
             c.buffer_elements.push(elements)
             return c
-        if kind == FACADE_CLAUSE_FIXED:
+        if kind == CONTRACT_CLAUSE_FIXED:
             // `param N fixed <literal>` (D64, §16.2b.11): the presented call
             // always passes the literal, which must be a value of the C
             // parameter's type — the raw operation stays available for any
@@ -2646,7 +2646,7 @@ impl Sema:
             c.fixed_params.push(pi)
             c.fixed_literals.push(lit)
             return c
-        if kind == FACADE_CLAUSE_VARIADIC:
+        if kind == CONTRACT_CLAUSE_VARIADIC:
             // `variadic param N selected by param P:` with its cases (D66,
             // §16.2b.5): a closed set of typed call shapes of a variadic C
             // function. N is the variadic position itself (the parameter
@@ -2782,14 +2782,14 @@ impl Sema:
                         self.emit_error_with_help(f"fn '{fname}': 'case {cn}' sets its length through {ln}, so {ln} is not listed as a case of its own: the pointer and its length are one operation (§16.2b.5, §16.2b.8)", slot.clause, f"delete 'case {ln}'")
                         return c
             return c
-        if kind == FacadeVariadicPresentClause.PresentCases as i32:
+        if kind == ContractVariadicPresentClause.PresentCases as i32:
             if c.present_cases_node != 0:
                 self.emit_error_with_help(f"fn '{fname}': 'present cases' is stated twice (§16.2b.5)", clause, "delete one of the two 'present cases' lines")
                 return c
             c.present_cases_node = clause
             c.present_cases_prefix = self.ast.get_extra(ops)
             return c
-        if kind == FACADE_CLAUSE_OK:
+        if kind == CONTRACT_CLAUSE_OK:
             // `ok` on an fn item (§16.2b.4; ruling Amendment 3): the status
             // contract of an operation whose C function returns a status.
             // One constant or several; what the presented operation returns
@@ -2815,7 +2815,7 @@ impl Sema:
             c.ok_const = const_sym
             c.ok_count = self.ast.get_data2(clause)
             return c
-        if kind == FacadeStatusClause.NullStatus as i32:
+        if kind == ContractStatusClause.NullStatus as i32:
             // `null status CONST` (#3121, §16.2b.4): status value carried in
             // `FailedWithResource` when a consuming same-type pointer producer
             // returns NULL. The contract states the status; the facade never
@@ -2950,7 +2950,7 @@ impl Sema:
         let rk = self.ast.get_data0(ref_node)
         let count = self.sig_get_param_count(sig)
         let fname = self.pool_resolve(fn_sym)
-        if rk == FACADE_PARAM_REF_INDEX:
+        if rk == CONTRACT_PARAM_REF_INDEX:
             let digits = self.pool_resolve(self.ast.get_data1(ref_node))
             var idx: i32 = 0
             for i in 0..digits.len():
@@ -2959,7 +2959,7 @@ impl Sema:
                 self.emit_error_with_help(f"'{fname}' has {count} parameter(s); param {idx} does not exist (parameters count from zero, §16.2b.5)", ref_node, f"its parameters are numbered 0 to {count - 1}")
                 return -1
             return idx
-        if rk == FACADE_PARAM_REF_NAME:
+        if rk == CONTRACT_PARAM_REF_NAME:
             let want = self.ast.get_data1(ref_node)
             let wn = self.pool_resolve(want)
             var names = ""
@@ -3131,7 +3131,7 @@ impl Sema:
                 self.emit_error_with_help("a variadic callback's C signature must have exactly one 'void *' userdata parameter (§16.2b.9)", node, "leave this case out: a callback with no 'void *' parameter, or several, has no form (#3178)")
                 return result
             let paired_ref = self.ast.get_extra(ops + 3)
-            if self.ast.get_data0(paired_ref) != FACADE_PARAM_REF_NAME:
+            if self.ast.get_data0(paired_ref) != CONTRACT_PARAM_REF_NAME:
                 self.emit_error_with_help("a variadic callback's userdata names an imported selector constant, not a parameter index (§16.2b.5)", node, "after 'userdata param' write the option constant that sets the userdata (CURLOPT_WRITEDATA)")
                 return result
             let paired_sym = self.ast.get_data1(paired_ref)
@@ -3183,7 +3183,7 @@ impl Sema:
                 return result
             result.retained_form = if text_form: .Text else if resource_form: .Resource else: .Sized
             if length_ref != 0:
-                if self.ast.get_data0(length_ref) != FACADE_PARAM_REF_NAME:
+                if self.ast.get_data0(length_ref) != CONTRACT_PARAM_REF_NAME:
                     self.emit_error_with_help("a retained case's length option names an imported selector constant, not a parameter index (§16.2b.5)", node, "after 'length param' write the option constant that sets the length (CURLOPT_POSTFIELDSIZE_LARGE)")
                     return result
                 let length_sym = self.ast.get_data1(length_ref)
@@ -3218,7 +3218,7 @@ impl Sema:
     // A `param N` reference's index, or -1 for a reference by name or type:
     // the variadic position has no name to resolve against the signature.
     fn facade_ref_index_only(ref_node: i32) -> i32:
-        if ref_node == 0 or self.ast.get_data0(ref_node) != FACADE_PARAM_REF_INDEX:
+        if ref_node == 0 or self.ast.get_data0(ref_node) != CONTRACT_PARAM_REF_INDEX:
             return -1
         let digits = self.pool_resolve(self.ast.get_data1(ref_node))
         var idx: i32 = 0
@@ -3318,7 +3318,7 @@ impl Sema:
         let (known, v) = self.facade_selector_value(node0)
         if known: f"{v}" else: "the selector"
 
-    // The rendered name of a variadic contract's case (FacadeRender.with
+    // The rendered name of a variadic contract's case (ContractRender.with
     // facade_render_variadic_case_name): `<base>__<CONST>`.
     fn facade_variadic_case_name(base: &str, ci: isize, k: isize) -> str:
         facade_render_variadic_case_name(base, self.pool_resolve(self.foreign_contracts[ci].variadic_case_syms[k]))
@@ -3618,62 +3618,62 @@ impl Sema:
         target
 
 fn facade_clause_name(kind: i32) -> str:
-    if kind == FACADE_CLAUSE_FROM: return "from"
-    if kind == FACADE_CLAUSE_INIT: return "init"
-    if kind == FACADE_CLAUSE_PREINIT: return "preinit"
-    if kind == FACADE_CLAUSE_DROP: return "drop"
-    if kind == FACADE_CLAUSE_RETAIN: return "retain"
-    if kind == FACADE_CLAUSE_DESTROYS: return "destroys"
-    if kind == FACADE_CLAUSE_OK: return "ok"
-    if kind == FacadeStatusClause.NullStatus as i32: return "null status"
-    if kind == FACADE_CLAUSE_BORROWS: return "borrows"
-    if kind == FACADE_CLAUSE_INDEPENDENT: return "independent"
-    if kind == FACADE_CLAUSE_MOVABLE: return "movable"
-    if kind == FACADE_CLAUSE_ABANDON: return "abandon"
-    if kind == FACADE_CLAUSE_MESSAGE: return "message"
-    if kind == FACADE_CLAUSE_LEND: return "lend"
-    if kind == FACADE_CLAUSE_CONSUMES: return "consumes"
-    if kind == FACADE_CLAUSE_RETAINS: return "retains"
-    if kind == FACADE_CLAUSE_RETURNS_BORROW: return "returns borrow"
-    if kind == FACADE_CLAUSE_RETURNS_STATIC: return "returns static"
-    if kind == FACADE_CLAUSE_PRESERVES: return "preserves"
-    if kind == FACADE_CLAUSE_OF: return "of"
-    if kind == FACADE_CLAUSE_RENAME: return "rename"
-    if kind == FACADE_CLAUSE_THREAD: return "thread"
-    if kind == FACADE_CLAUSE_CALLBACK_THREAD: return "callback_thread"
-    if kind == FACADE_CLAUSE_CALLBACKS_NONE: return "callbacks none"
-    if kind == FACADE_CLAUSE_CALLBACK: return "callback"
-    if kind == FACADE_CLAUSE_CALLBACK_USERDATA: return "callback … userdata"
-    if kind == FACADE_CLAUSE_VALID_ON_FAILED: return "valid on failed"
-    if kind == FACADE_CLAUSE_NULLABLE: return "nullable"
-    if kind == FACADE_CLAUSE_VALUE_RECORD: return "reads / fills / updates"
-    if kind == FACADE_CLAUSE_TEXT_PARAM: return "text param"
-    if kind == FACADE_CLAUSE_TEXT_UTF8: return "text utf8"
-    if kind == FACADE_CLAUSE_RUNS_THREADS: return "runs threads"
-    if kind == FACADE_CLAUSE_RUNS_NO_THREADS: return "runs no threads"
-    if kind == FACADE_CLAUSE_PRODUCED_FIELD: return "nullable field / nonnull field"
-    if kind == FACADE_CLAUSE_TEXT_BYTES: return "text return bytes"
-    if kind == FACADE_CLAUSE_DETACHES: return "detaches"
-    if kind == FACADE_CLAUSE_TEXT_RETURN: return "text return"
-    if kind == FACADE_CLAUSE_BUFFER: return "buffer"
-    if kind == FACADE_CLAUSE_BUFFER_FIELD: return "buffer field"
-    if kind == FACADE_CLAUSE_DISCARDED: return "discarded"
-    if kind == FACADE_CLAUSE_FIXED: return "param … fixed"
-    if kind == FACADE_CLAUSE_VARIADIC: return "variadic param … selected by param …"
-    if kind == FACADE_CLAUSE_VARIADIC_CASE: return "case"
-    if kind == FacadeVariadicPresentClause.PresentCases as i32: return "present cases"
-    if kind == FACADE_CLAUSE_ABANDON: return "abandon"
-    if kind == FACADE_CLAUSE_MESSAGE: return "message"
-    if kind == FACADE_CLAUSE_HANDLE: return "handle"
-    if kind == FacadeAsyncClause.Extends as i32: return "extends"
-    if kind == FacadeAsyncClause.AsyncClose as i32: return "async_close"
-    if kind == FacadeAsyncClause.AsyncReq as i32: return "async_req"
-    if kind == FacadeAsyncClause.ReadAllocPair as i32: return "read_pair"
-    if kind == FacadeAsyncClause.CloseRelease as i32: return "close_release"
-    if kind == FacadeAsyncClause.NvSlice as i32: return "nv_slice"
-    if kind == FacadeAsyncClause.NvOut as i32: return "nv_out"
-    if kind == FACADE_CLAUSE_CALLBACK_ARGV: return "callback … argv … paired with argc"
-    if kind == FACADE_CLAUSE_USER_DATA: return "user_data from"
+    if kind == CONTRACT_CLAUSE_FROM: return "from"
+    if kind == CONTRACT_CLAUSE_INIT: return "init"
+    if kind == CONTRACT_CLAUSE_PREINIT: return "preinit"
+    if kind == CONTRACT_CLAUSE_DROP: return "drop"
+    if kind == CONTRACT_CLAUSE_RETAIN: return "retain"
+    if kind == CONTRACT_CLAUSE_DESTROYS: return "destroys"
+    if kind == CONTRACT_CLAUSE_OK: return "ok"
+    if kind == ContractStatusClause.NullStatus as i32: return "null status"
+    if kind == CONTRACT_CLAUSE_BORROWS: return "borrows"
+    if kind == CONTRACT_CLAUSE_INDEPENDENT: return "independent"
+    if kind == CONTRACT_CLAUSE_MOVABLE: return "movable"
+    if kind == CONTRACT_CLAUSE_ABANDON: return "abandon"
+    if kind == CONTRACT_CLAUSE_MESSAGE: return "message"
+    if kind == CONTRACT_CLAUSE_LEND: return "lend"
+    if kind == CONTRACT_CLAUSE_CONSUMES: return "consumes"
+    if kind == CONTRACT_CLAUSE_RETAINS: return "retains"
+    if kind == CONTRACT_CLAUSE_RETURNS_BORROW: return "returns borrow"
+    if kind == CONTRACT_CLAUSE_RETURNS_STATIC: return "returns static"
+    if kind == CONTRACT_CLAUSE_PRESERVES: return "preserves"
+    if kind == CONTRACT_CLAUSE_OF: return "of"
+    if kind == CONTRACT_CLAUSE_RENAME: return "rename"
+    if kind == CONTRACT_CLAUSE_THREAD: return "thread"
+    if kind == CONTRACT_CLAUSE_CALLBACK_THREAD: return "callback_thread"
+    if kind == CONTRACT_CLAUSE_CALLBACKS_NONE: return "callbacks none"
+    if kind == CONTRACT_CLAUSE_CALLBACK: return "callback"
+    if kind == CONTRACT_CLAUSE_CALLBACK_USERDATA: return "callback … userdata"
+    if kind == CONTRACT_CLAUSE_VALID_ON_FAILED: return "valid on failed"
+    if kind == CONTRACT_CLAUSE_NULLABLE: return "nullable"
+    if kind == CONTRACT_CLAUSE_VALUE_RECORD: return "reads / fills / updates"
+    if kind == CONTRACT_CLAUSE_TEXT_PARAM: return "text param"
+    if kind == CONTRACT_CLAUSE_TEXT_UTF8: return "text utf8"
+    if kind == CONTRACT_CLAUSE_RUNS_THREADS: return "runs threads"
+    if kind == CONTRACT_CLAUSE_RUNS_NO_THREADS: return "runs no threads"
+    if kind == CONTRACT_CLAUSE_PRODUCED_FIELD: return "nullable field / nonnull field"
+    if kind == CONTRACT_CLAUSE_TEXT_BYTES: return "text return bytes"
+    if kind == CONTRACT_CLAUSE_DETACHES: return "detaches"
+    if kind == CONTRACT_CLAUSE_TEXT_RETURN: return "text return"
+    if kind == CONTRACT_CLAUSE_BUFFER: return "buffer"
+    if kind == CONTRACT_CLAUSE_BUFFER_FIELD: return "buffer field"
+    if kind == CONTRACT_CLAUSE_DISCARDED: return "discarded"
+    if kind == CONTRACT_CLAUSE_FIXED: return "param … fixed"
+    if kind == CONTRACT_CLAUSE_VARIADIC: return "variadic param … selected by param …"
+    if kind == CONTRACT_CLAUSE_VARIADIC_CASE: return "case"
+    if kind == ContractVariadicPresentClause.PresentCases as i32: return "present cases"
+    if kind == CONTRACT_CLAUSE_ABANDON: return "abandon"
+    if kind == CONTRACT_CLAUSE_MESSAGE: return "message"
+    if kind == CONTRACT_CLAUSE_HANDLE: return "handle"
+    if kind == ContractAsyncClause.Extends as i32: return "extends"
+    if kind == ContractAsyncClause.AsyncClose as i32: return "async_close"
+    if kind == ContractAsyncClause.AsyncReq as i32: return "async_req"
+    if kind == ContractAsyncClause.ReadAllocPair as i32: return "read_pair"
+    if kind == ContractAsyncClause.CloseRelease as i32: return "close_release"
+    if kind == ContractAsyncClause.NvSlice as i32: return "nv_slice"
+    if kind == ContractAsyncClause.NvOut as i32: return "nv_out"
+    if kind == CONTRACT_CLAUSE_CALLBACK_ARGV: return "callback … argv … paired with argc"
+    if kind == CONTRACT_CLAUSE_USER_DATA: return "user_data from"
     "callback consumes"
 
 // ── stage 3: raw classification consults the facts ──────────────────────
@@ -3714,7 +3714,7 @@ impl Sema:
     // A resource is the safe surface of its representation (§16.2b.5: "With
     // proves the resource is live, unmoved and undestroyed"): the rendered
     // constructor, Drop, destroyers and lend methods call the C operation in
-    // an inner `unsafe {}` (compiler/FacadeRender.with). The raw C name is never
+    // an inner `unsafe {}` (compiler/ContractRender.with). The raw C name is never
     // lifted by a resource clause — a safe `db_close(d.repr)` would destroy
     // through C and let Drop destroy again, which "is not expressible in safe
     // code" (§16.2b.5), and a safe raw producer call would hand back a
@@ -3801,7 +3801,7 @@ impl Sema:
 
     // Whether a parameter of type `p` receives the representation `repr`:
     // the same type, or — C's own qualification conversion, as the renderer
-    // reads it (FacadeRender.with facade_render_repr_arg) — a `*const T`
+    // reads it (ContractRender.with facade_render_repr_arg) — a `*const T`
     // parameter receiving a `*mut T` handle: a read-only lend of a pointer
     // resource (`counter_get(const Counter *)`).
     fn facade_param_matches_repr(p: i32, repr: i32) -> bool:
@@ -3857,7 +3857,7 @@ impl Sema:
             if drop_res >= 0 and self.facade_drop_parent_matches(drop_res, fn_sym, pi):
                 continue
             // A parameter receiving another resource is presented as a
-            // borrow of it (FacadeRender.with facade_render_params_but).
+            // borrow of it (ContractRender.with facade_render_params_but).
             if self.facade_param_presentable(fn_sym, pi):
                 continue
             // A fixed argument is the rendering's literal, a paired buffer
@@ -3877,7 +3877,7 @@ impl Sema:
 // `independent` states the resource depends on nothing it was made from;
 // `borrows param N` names exactly what one producer's result depends on
 // (the producer stated before it, a `from` or the `init`). The renderer
-// (compiler/FacadeRender.with facade_render_deps) makes the same
+// (compiler/ContractRender.with facade_render_deps) makes the same
 // classification from the AST and renders a dependent resource as an
 // ephemeral struct holding a view of each parent, so the ordinary origin
 // and ephemeral analysis (§21.1, §22) enforces it; nothing new is added to
@@ -3887,7 +3887,7 @@ impl Sema:
 
 impl Sema:
     // The resources whose representation parameter `pi` of `fn_sym`
-    // receives (FacadeRender.with facade_render_received): a pointer resource's
+    // receives (ContractRender.with facade_render_received): a pointer resource's
     // handle or an in-place resource's storage, by value or by address — the
     // line facade_param_takes_resource draws. A by-value token is not
     // recognized by its type (`int` is an `Fd` and every other integer).
@@ -3910,7 +3910,7 @@ impl Sema:
         for i in 0..self.facade_resources.len():
             let repr = self.resolve_alias(self.facade_resources[i].repr_tid as TypeId)
             // A by-value token is recognized by its type when it is a
-            // record (FacadeRender.with facade_render_received).
+            // record (ContractRender.with facade_render_received).
             if self.get_type_kind(repr) != TypeKind.TY_PTR and self.facade_resources[i].init == 0 and self.get_type_kind(repr) != TypeKind.TY_STRUCT:
                 continue
             if self.facade_param_matches_repr(p as i32, repr as i32) or (pointee != 0 and self.facade_same_type(pointee, repr as i32)):
@@ -3926,7 +3926,7 @@ impl Sema:
         out
 
     // Whether a borrow `&R` of resource `ri` can hand parameter `pi` what C
-    // declares (FacadeRender.with facade_render_received_arg): the
+    // declares (ContractRender.with facade_render_received_arg): the
     // representation of a pointer resource or by-value token, the cell of a
     // pinned in-place resource, or a movable one through a const pointer.
     fn facade_received_presentable(ri: i32, fn_sym: i32, pi: i32) -> bool:
@@ -4015,7 +4015,7 @@ impl Sema:
     // The by-value token (a resource wrapping neither a pointer nor in-place
     // storage) the fn item's `of` names, when the operation's hosted
     // parameter takes its representation — by value, or by address, which C
-    // writes through — or -1 (§16.2b.3; FacadeRender.with
+    // writes through — or -1 (§16.2b.3; ContractRender.with
     // facade_render_lend_hosted draws the same line).
     fn facade_by_value_of_host(fn_sym: i32) -> i32:
         let ci = self.facade_contract_for(fn_sym)
@@ -4136,7 +4136,7 @@ impl Sema:
     // simply be omitted while the underlying modeled foreign operation
     // remains available." Two operations of one resource that shorten to
     // one name, or one that shortens to another's imported name, keep
-    // their imported names (compiler/FacadeRender.with facade_render_present),
+    // their imported names (compiler/ContractRender.with facade_render_present),
     // and this says so, naming the candidates and the `rename` that settles
     // it — a warning, since the program is valid and every operation is
     // reachable. Two explicit renames to one name, or a rename to another
@@ -4187,7 +4187,7 @@ impl Sema:
     // A pairing or a fixed argument is a fact about the presented call, so
     // an item carrying one is presented: a lend method of the resource its
     // first parameter receives, a free operation rendered under its
-    // presented name (FacadeRender.with facade_render_free_ops), or — fixed
+    // presented name (ContractRender.with facade_render_free_ops), or — fixed
     // arguments only — a producer or callback item. The rendering computes
     // `capacity = dest.len`, calls C with its address, bounds-checks the
     // written value against that capacity and returns it as `usize`, on
@@ -4240,19 +4240,19 @@ impl Sema:
             let line = self.ast.get_extra(ex + 1 + k)
             let kind = self.ast.get_data0(line)
             var again = ""
-            if kind == FacadeMessageLine.From:
+            if kind == ContractMessageLine.From:
                 if from_line != 0: again = "from"
                 from_line = line
-            else if kind == FacadeMessageLine.Tag:
+            else if kind == ContractMessageLine.Tag:
                 if tag_line != 0: again = "tag"
                 tag_line = line
-            else if kind == FacadeMessageLine.Payload:
+            else if kind == ContractMessageLine.Payload:
                 if payload_line != 0: again = "payload"
                 payload_line = line
-            else if kind == FacadeMessageLine.Release:
+            else if kind == ContractMessageLine.Release:
                 if release_line != 0: again = "release"
                 release_line = line
-            else if kind == FacadeMessageLine.Case: cases.push(line)
+            else if kind == ContractMessageLine.Case: cases.push(line)
             if again.len() > 0: self.emit_error_with_help(f"message '{mname}': '{again}' is stated twice (D216)", line, "delete one of the two lines")
         if from_line == 0 or tag_line == 0 or cases.len() == 0:
             let missing = if from_line == 0: "'from f(out param N)', the call that fills the record" else if tag_line == 0: "'tag F', the field that says which case holds" else: "a 'case Name when CONST' line"
@@ -4344,14 +4344,14 @@ impl Sema:
             if clash != 0:
                 self.emit_error_with_help(f"message '{mname}': case '{shown}' claims a tag value that case '{self.pool_resolve(clash)}' already has (D216)", line, "each tag value belongs to one case")
                 continue
-            if form == FacadeMessageCase.Member:
+            if form == ContractMessageCase.Member:
                 if payload_line != 0:
                     self.emit_error_with_help(f"message '{mname}': case '{shown}' carries 'field {self.pool_resolve(carried)}', a member of the record, and the message is the pointer form ('payload'); its cases say ': Type' (D216)", line, "after the constant write ': T', the record the payload points to")
                     continue
                 if self.facade_message_field(record, carried) == 0:
                     self.emit_error_with_help(f"message '{mname}': case '{shown}' carries 'field {self.pool_resolve(carried)}', which is no member of {self.type_name(record)} (D216)", line, "after 'field' name the member that is active under this tag")
                     continue
-            else if form == FacadeMessageCase.Payload:
+            else if form == ContractMessageCase.Payload:
                 if payload_line == 0:
                     self.emit_error_with_help(f"message '{mname}': case '{shown}' carries a payload type, and the message states no 'payload P size N' to read it through (D216)", line, "state the payload's pointer and size fields, or write 'field f' for a member of the record")
                     continue
@@ -5066,7 +5066,7 @@ impl Sema:
     // `param type *mut sqlite3`.
     fn facade_param_ref_text(ref_node: i32, f: i32, pi: i32) -> str:
         let rk = self.ast.get_data0(ref_node)
-        if rk == FACADE_PARAM_REF_INDEX or rk == FACADE_PARAM_REF_NAME:
+        if rk == CONTRACT_PARAM_REF_INDEX or rk == CONTRACT_PARAM_REF_NAME:
             let t = self.pool_resolve(self.ast.get_data1(ref_node))
             return "param " ++ t
         "param type " ++ self.type_name(self.sig_param_type(self.get_sig(f), pi))
@@ -5291,7 +5291,7 @@ impl Sema:
     // `returns borrow R from param N`: "The result: has no Drop; cannot
     // outlive the named origin; cannot independently be consumed or
     // destroyed. Nullable borrowed returns become Option of the borrowed
-    // modeled value." The renderer (FacadeRender.with facade_render_borrowed_type)
+    // modeled value." The renderer (ContractRender.with facade_render_borrowed_type)
     // makes that value the distinct type `Borrowed<R>` — ephemeral, holding a
     // view of the origin resource, carrying R's lend methods and none of its
     // destroyers — and the operation a method of the resource its param 0
@@ -5353,7 +5353,7 @@ impl Sema:
             if sig < 0:
                 continue
             // D246 (#3114): a resource with no producer, init, drop, or
-            // destroyer is a borrow-only child resource — `FacadeRender` emits
+            // destroyer is a borrow-only child resource — `ContractRender` emits
             // only `Borrowed<R>[Origin]` with its `lend` methods and no owned
             // type. A resource with a producer/destroyer and no `drop` is
             // already refused by `verify_facade_resources`.
@@ -5484,7 +5484,7 @@ impl Sema:
 
     // `returns borrow T from param N` / `from domain D` for an imported
     // record T: the view is `Option[&T]`, rendered as a lend method of the
-    // resource param 0 receives (FacadeRender.with facade_render_lend_methods)
+    // resource param 0 receives (ContractRender.with facade_render_lend_methods)
     // or as a free operation's bridge (facade_render_free_ops), reached
     // under the C name as a D64 bridge is (facade_bridge_redirect). This is
     // the net that the rendering exists with that result, and the declared
@@ -5593,7 +5593,7 @@ impl Sema:
     // view (Sema.with: `CStr` is ephemeral) of the resource, the C string
     // parameter, the domain, or static storage the facade names as its
     // origin. On an operation whose first parameter receives a resource the
-    // renderer makes it a lend method of that resource (FacadeRender.with
+    // renderer makes it a lend method of that resource (ContractRender.with
     // facade_render_lend_methods), on `R` and on `Borrowed<R>`; this is the
     // net that both exist with that result, and the declared summary that
     // keeps the view inside its origin: escape_view from the origin
@@ -6209,7 +6209,7 @@ impl Sema:
     // operation the C contract documents as valid on a failed resource is
     // marked on its fn item with `valid on failed`, and is presented on the
     // failed-state type as well"): the operation is rendered on `Failed<R>`
-    // too (FacadeRender.with facade_render_error_type), under the name it has
+    // too (ContractRender.with facade_render_error_type), under the name it has
     // on `R`. What it may mark is a lend, a text view or a record view of a
     // resource that has a failed state — an out-parameter producer under
     // `ok`, of a resource that depends on nothing (a dependent one's failure
@@ -6312,7 +6312,7 @@ impl Sema:
         ptid != 0 and self.get_type_kind(self.resolve_alias(ptid as TypeId)) == TypeKind.TY_EXTERN_FN
 
     // Owned foreign text (ruling §42): every rendered pointer resource over
-    // a C string carries `as_cstr() -> CStr` (FacadeRender.with
+    // a C string carries `as_cstr() -> CStr` (ContractRender.with
     // facade_render_text_view), a view kept inside the resource's life by
     // this summary; the same on its `Borrowed<R>`.
     mut fn verify_facade_text_views():
@@ -6429,7 +6429,7 @@ impl Sema:
 // consumes userdata with a destroy callback, types a callback's userdata
 // (`callback param N userdata param M`), or says `callback_thread any` — is
 // presented as a method of the resource its first parameter receives
-// (compiler/FacadeRender.with facade_render_callback_methods). The method is
+// (compiler/ContractRender.with facade_render_callback_methods). The method is
 // generic in the userdata type `U`: the callback is `extern "C" fn(&U, …)`
 // (captureless, §12.4 — C receives the code pointer alone) and the userdata
 // `&U` for the call (§44: borrowed for callback scope), `U` owned by the
@@ -7234,7 +7234,7 @@ impl Sema:
 
     // Whether destroying the resource can invoke its callback pair: the
     // rendered Drop runs the abandonment path first when one is stated
-    // (FacadeRender.with facade_render_resource), else the drop operation is
+    // (ContractRender.with facade_render_resource), else the drop operation is
     // callback-capable unless `callbacks none`.
     fn facade_pair_drop_invokes(ri: i32) -> bool:
         if self.facade_resources[ri].abandon != 0:

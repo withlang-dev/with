@@ -1,11 +1,11 @@
-// LibcFacade — the toolchain libc facade (D51 ruling §5 "bounded knowledge",
+// LibcContract — the toolchain libc facade (D51 ruling §5 "bounded knowledge",
 // spec §16.2b.1 and §16.3c: "The toolchain's own knowledge is bounded to the
 // C standard library (the curated libc facade), which is a standard
 // deliverable").
 //
 // It is facade code, not compiler folklore: the text below is an ordinary
-// `c facade` block, parsed, verified (§61, SemaFacade.with) and rendered
-// (FacadeRender.with) exactly like one a program writes. The Frontend splices
+// `c facade` block, parsed, verified (§61, SemaContract.with) and rendered
+// (ContractRender.with) exactly like one a program writes. The Frontend splices
 // it after every `<c_import …>` translation as the synthetic file
 // `<toolchain facade libc>` — the provenance every diagnostic about it names —
 // into the module whose c_import declared the functions it describes.
@@ -43,7 +43,7 @@
 
 use Ast
 use InternPool
-use compiler.FacadeRender
+use compiler.ContractRender
 
 fn libc_facade_source():
     "contract libc:

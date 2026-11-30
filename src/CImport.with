@@ -19962,7 +19962,7 @@ fn ci_body_call_evidence_walk(session: i64, cursor: i32, params: &List[str], loc
 // ── D121 (§16.2b.15): ownership evidence for a facade proof ──────────────
 //
 // What one body says about where its returned pointers come from and what
-// becomes of its parameters and locals. CiProject (CiFacadeDraft.with) draws
+// becomes of its parameters and locals. CiProject (CiContractDraft.with) draws
 // the corpus-wide proofs from these records: owned producer, borrowed return
 // with its origin, destroyer. The records, one per line:
 //   `ret:<src>`                      a `return` of <src>
@@ -20278,7 +20278,7 @@ fn ci_own_walk(session: i64, cursor: i32, params: &List[str], locals: &List[str]
             // through a pointer-to-pointer slot (`*out` has pointer type) is
             // recorded by `outstore:<slot>:<src>` rather than `paramstore:` so
             // callers are judged by what they pass for `slot` (public
-            // out-returning functions stay raw in CiFacadeDraft.with). Scalar
+            // out-returning functions stay raw in CiContractDraft.with). Scalar
             // and struct out-params (`int *out`) never store a pointer here.
             let ptr_slot = if slot >= 0 and ci_cursor_type_is_pointerish(session, lhs): slot else: -1
             if ptr_slot < 0 and store.starts_with("paramstore:"):

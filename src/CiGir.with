@@ -1,6 +1,6 @@
 // CiGir — D121 step 3 (§16.2b.15 item 2): the ownership facts a package's
 // GObject-introspection files (`*.gir`) declare, read for the facade proof
-// engine (CiFacadeDraft.with).
+// engine (CiContractDraft.with).
 //
 // A `.gir` is XML keyed by C identifier, so it joins the corpus the way the
 // header attributes do. The facts kept, per function (`function`,

@@ -12423,7 +12423,7 @@ impl Sema:
     fn fetched_facade_raw_note(fn_sym: i32) -> str:
         let name = self.pool_resolve(fn_sym)
         for di in 0..self.ast.decl_count():
-            if self.ast.kind(self.ast.get_decl(di)) != NodeKind.NK_C_FACADE or di >= self.decl_source_paths.len(): continue
+            if self.ast.kind(self.ast.get_decl(di)) != NodeKind.NK_CONTRACT or di >= self.decl_source_paths.len(): continue
             let path = self.decl_source_paths[di].replace("\\", "/")
             if not (path.contains("/.with/deps/c/") or path.starts_with(".with/deps/c/")): continue
             let why = resolve_facade_report_line(resolve_fetched_facade_report(path), name)
@@ -12456,7 +12456,7 @@ impl Sema:
             let ty = self.type_name(pty)
             var applied = ""
             for di in 0..self.ast.decl_count():
-                if self.ast.kind(self.ast.get_decl(di)) != NodeKind.NK_C_FACADE or di >= self.decl_source_paths.len(): continue
+                if self.ast.kind(self.ast.get_decl(di)) != NodeKind.NK_CONTRACT or di >= self.decl_source_paths.len(): continue
                 let path = self.decl_source_paths[di].replace("\\", "/")
                 if path.contains("/.with/deps/c/") or path.starts_with(".with/deps/c/"): applied = f"; the facade of {self.pool_resolve(self.ast.get_data0(self.ast.get_decl(di)))} ({path}) is applied and does not model `{ty}`"
             return f": `{self.pool_resolve(fn_sym)}` takes `{ty}` by value, and {held} is a pointer; model `{ty}` as a resource or call it in `unsafe`{applied}"
@@ -20786,7 +20786,7 @@ impl Sema:
             let view_sym: i32 = self.bind_names[bi]
             if view_sym == origin_sym or self.bind_states[bi] != VarState.LIVE:
                 continue
-            let trace = with_getenv_str("WITH_DEBUG_FACADE_POISON").len() > 0
+            let trace = with_getenv_str("WITH_DEBUG_CONTRACT_POISON").len() > 0
             if self.binding_depends_on_origin(view_sym, origin_sym) == false:
                 if trace: eprint("facade-poison: " ++ self.pool_resolve(view_sym) ++ " does not depend on " ++ self.pool_resolve(origin_sym))
                 continue
@@ -30599,7 +30599,7 @@ impl Sema:
                 return self.check_callable_value_call("", callable_tid, 0, node, extra_start, arg_count, 0, false, arg_types_for_callable)
             // D66 (§16.2b.5): a variadic contract's presented method is
             // the case its compile-time selector picks; Sema chooses it
-            // here (SemaFacade.with facade_variadic_retarget_method) and
+            // here (SemaContract.with facade_variadic_retarget_method) and
             // MirLower.with lower_method_call materializes the choice.
             var method_field = recv_field
             if self.facade_variadic_method_names.contains(recv_field):
@@ -34513,7 +34513,7 @@ impl Sema:
             // A modeled foreign resource is thread-bound unless its facade
             // grants `send` / `share` (spec §16.2b.10, ruling §48): the
             // capability is the facade's, never inferred from the
-            // representation (SemaFacade.with facade_thread_caps_for).
+            // representation (SemaContract.with facade_thread_caps_for).
             let caps = self.facade_thread_caps_for(name)
             if caps >= 0:
                 if trait_sym == self.syms.sync_trait:
@@ -35455,7 +35455,7 @@ impl Sema:
                 self.bind_type_params_from_type_expr(self.ast.fn_param_type(param_start, pi2), arg_types[ai2], fn_tp_start, fn_tp_count, node, self.ast.get_extra(extra_start + ai2))
             self.bind_literal_arg_type_params(literal_params2, literal_arg_types2, param_start, fn_tp_start, fn_tp_count, self.ast.fn_meta_ret(meta), node, self.task_fns.contains(method_fn_sym))
             // D66 (#1652): a callback-only pair setter's `U` comes from the
-            // callback's own signature (SemaFacade.with).
+            // callback's own signature (SemaContract.with).
             self.facade_bind_pair_callback_u(fn_node, arg_types, arg_count, fn_tp_start, fn_tp_count, node)
             // #959: a type parameter no argument mentions takes the demand on
             // the result (`let n: Option[i64] = s.parse()`), as a free generic
@@ -35584,7 +35584,7 @@ impl Sema:
 
         let concrete_sig = self.check_generic_method_body_concrete(fn_node, method_fn_sym, concrete_owner, owner_tp_start, owner_tp_count, fn_tp_start, fn_tp_count)
         // A facade callback method's call touches the receiver's views
-        // (§16.2b.7) through its concrete signature (SemaFacade.with).
+        // (§16.2b.7) through its concrete signature (SemaContract.with).
         self.facade_note_callback_method_sig(method_fn_sym, concrete_sig)
         self.facade_note_pair_op_sig(method_fn_sym, concrete_sig)
         // D63 (§12.4): the specialization is the proof a closure argument
@@ -39002,7 +39002,7 @@ impl Sema:
         // Stage 9 (spec §16.2b.9): a facade callback method's callback
         // argument is checked against `extern "C" fn(&U, …)` with `U` bound
         // to the userdata argument's type, so the userdata is checked first
-        // whatever order C declares them in (SemaFacade.with
+        // whatever order C declares them in (SemaContract.with
         // facade_callback_param_expected_type).
         let facade_mi = self.facade_callback_method_for_call(obj_type as i32, field)
         let facade_recv = self.auto_deref_ref_ptr_type(self.resolve_alias(obj_type))
@@ -39014,7 +39014,7 @@ impl Sema:
         let facade_ud_ty = facade_context.userdata_type
         let facade_nullable = facade_context.nullable
         // D66 (#1652): a pair callback setter's callback argument is checked
-        // against its own signature as a C function pointer (SemaFacade.with).
+        // against its own signature as a C function pointer (SemaContract.with).
         let facade_pair_cb_arg = self.facade_pair_callback_arg(obj_type as i32, field, mc_resolved_arg_count)
         let facade_pair_ud_arg = self.facade_pair_userdata_arg(obj_type as i32, field, mc_resolved_arg_count)
         // D110: the builtin's declared signature, resolved once for this call;

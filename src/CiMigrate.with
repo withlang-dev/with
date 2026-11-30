@@ -11,7 +11,7 @@ use compiler.ClangBridge.ci_escape_reserved
 use CiIR
 use CiPrint
 use CImport
-use CiFacadeDraft
+use CiContractDraft
 use CiContracts
 use CiGir
 use CiFacts
@@ -2172,7 +2172,7 @@ fn ci_migrate_directory_filewise(input_dir: &str, output_dir: &str, files: &List
 // D121 (§16.2b.15 step 1): `with migrate --facade NAME <dir|file.c>`. The
 // units are scanned as a corpus, as a directory migration scans them, and
 // nothing is translated: the ownership proofs are drawn
-// (CiFacadeDraft.with resolve_ownership), the facade draft goes to stdout (or
+// (CiContractDraft.with resolve_ownership), the facade draft goes to stdout (or
 // `-o FILE`) and the report, one line per function, to stderr.
 // Every `*.gir` under `input_dir`, sorted.
 fn ci_migrate_collect_gir_files(input_dir: &str):

@@ -2390,27 +2390,27 @@ fn run_release_uat_action(ctx: ActionCtx) -> i32:
 
 // #3116: every library on the #3115 list fetched into a fresh project by the
 // release compiler, its facade report read, the coverage and the clustered
-// refusals written to out/facade-coverage/coverage.md with a TSV beside it
-// (tools/facade_coverage.with). Outside the gate and the battery: it fetches
+// refusals written to out/contract-coverage/coverage.md with a TSV beside it
+// (tools/contract_coverage.with). Outside the gate and the battery: it fetches
 // from Conan Center and the libraries' sources as a user does (D171), and a
 // library this host cannot provide is a row that says so, never a red.
-fn run_facade_coverage_action(ctx: ActionCtx) -> i32:
+fn run_contract_coverage_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()
     if inputs.len() == 0:
-        ctx.diagnostics().error("facade-coverage: missing compiler input")
+        ctx.diagnostics().error("contract-coverage: missing compiler input")
     let fs = ctx.fs()
     let root = ctx.project_info().project_root()
     let compiler = build_project_abs(root, inputs[0])
     let out_rel = ctx.output()
     let out_dir = build_project_dirname(out_rel)
     if fs.mkdir_all(out_dir) != 0:
-        ctx.diagnostics().error("facade-coverage: could not create output dir: " ++ out_dir)
-    let args = [compiler, "run", "tools/facade_coverage.with", "--with", compiler, "--work", out_dir, "--out", out_rel]
+        ctx.diagnostics().error("contract-coverage: could not create output dir: " ++ out_dir)
+    let args = [compiler, "run", "tools/contract_coverage.with", "--with", compiler, "--work", out_dir, "--out", out_rel]
     let stderr_rel = build_project_join(out_dir, "run.stderr")
     let result = ctx.process_runner().run_capture_cwd(args, build_project_abs(root, build_project_join(out_dir, "run.stdout")), build_project_abs(root, stderr_rel), 7200000, root)
     print(fs.read_text(build_project_join(out_dir, "run.stdout")))
     if result.rc != 0:
-        ctx.diagnostics().error(f"facade-coverage: the tool exited {result.rc}; stderr: " ++ build_project_abs(root, stderr_rel))
+        ctx.diagnostics().error(f"contract-coverage: the tool exited {result.rc}; stderr: " ++ build_project_abs(root, stderr_rel))
     0
 
 fn run_contract_view_tests_action(ctx: ActionCtx) -> i32:
@@ -3749,7 +3749,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     var runtime_domains = target_new(.Action, "runtime-domain-audit", "").output("out/.build-state/runtime-domain-audit.txt")
     runtime_domains.action = run_check_runtime_domain_audit_action
     runtime_domains = runtime_domains.write_scope("out/.build-state")
-    runtime_domains = runtime_domains.input("rt").input("test/runtime_domain_audit").input("src/compiler/LibcFacade.with")
+    runtime_domains = runtime_domains.input("rt").input("test/runtime_domain_audit").input("src/compiler/LibcContract.with")
     out = out.add_target(runtime_domains)
 
     out = out.add_target(with_object_target("bootstrap-llvm-bridge-object", "seed", "src/compiler/LlvmBridge.with", "out/bootstrap-lib/llvm_bridge.o", "-O1", ""))
@@ -5324,15 +5324,15 @@ pub fn build(ctx: BuildCtx) -> Build:
     // #3116: the facade coverage report across the #3115 list, by the
     // release compiler; outside the gate and the battery (it fetches as a
     // user does, D171). Rerun after a facade-grammar or proof change and
-    // compare out/facade-coverage/coverage.tsv.
-    var facade_coverage = target_new(.Action, "facade-coverage", "").output("out/facade-coverage/coverage.md")
-    facade_coverage.action = run_facade_coverage_action
-    facade_coverage = facade_coverage.input(release_compiler_bin("with")).input("tools/facade_coverage.with").input("registry")
-    facade_coverage = facade_coverage.write_scope("out/facade-coverage")
-    facade_coverage = facade_coverage.allow_network()
-    facade_coverage = facade_coverage.timeout(7200000)
-    facade_coverage = facade_coverage.dep("build")
-    out = out.add_target(facade_coverage)
+    // compare out/contract-coverage/coverage.tsv.
+    var contract_coverage = target_new(.Action, "contract-coverage", "").output("out/contract-coverage/coverage.md")
+    contract_coverage.action = run_contract_coverage_action
+    contract_coverage = contract_coverage.input(release_compiler_bin("with")).input("tools/contract_coverage.with").input("registry")
+    contract_coverage = contract_coverage.write_scope("out/contract-coverage")
+    contract_coverage = contract_coverage.allow_network()
+    contract_coverage = contract_coverage.timeout(7200000)
+    contract_coverage = contract_coverage.dep("build")
+    out = out.add_target(contract_coverage)
 
     var check_committed = target_new(.Action, "check-committed-state", "").output("out/command/check-committed-state/ok")
     check_committed.action = run_check_committed_state_action

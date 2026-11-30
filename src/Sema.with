@@ -686,7 +686,7 @@ enum FacadeRetainedForm:
     Resource
 
 // A callback method a facade rendered on a resource (stage 9, ruling
-// §44-§51; FacadeRender.with facade_render_callback_methods), keyed by the
+// §44-§51; ContractRender.with facade_render_callback_methods), keyed by the
 // method's symbol text (`Database.register`): the fn item, and the indices
 // — in the rendered signature, `self` excluded — of the userdata parameter
 // (-1: none typed), for the checks the rendered generic method cannot state
@@ -727,7 +727,7 @@ type ContractPreserve { facade: i32, domain: i32 }
 
 // D66 retained variadic pairs (#1652, §16.2b.9): what one operation of a
 // resource that has a callback pair does to that pair, keyed by the concrete
-// signature MIR records on the call (SemaFacade.with facade_index_pair_ops,
+// signature MIR records on the call (SemaContract.with facade_index_pair_ops,
 // facade_note_pair_op_sig). MIR proves the pair's state per place along
 // every path (MirForeignPairs.with); Sema decides what each call means.
 type FacadePairOp {
@@ -2233,7 +2233,7 @@ type Sema {
     // MirLower marks its constant, and codegen builds the callable adapter.
     fn_callable_values: HashMap[i32, i32, Minted],
 
-    // D51 stage 2: facade facts (SemaFacade.with).
+    // D51 stage 2: facade facts (SemaContract.with).
     facade_resource_index: HashMap[i32, i32, Minted],   // resource sym -> facade_resources index
     facade_resources: List[FacadeResource],
     foreign_contract_index: HashMap[i32, i32, Minted],  // fn sym -> foreign_contracts index
@@ -2244,7 +2244,7 @@ type Sema {
     // domains with their origin symbols, and per signature — a rendered
     // facade operation, or the raw C function itself — what a call
     // invalidates and what its result borrows from a domain
-    // (SemaFacade.with facade_index_call_effects; SemaCheck.with
+    // (SemaContract.with facade_index_call_effects; SemaCheck.with
     // record_call_view_origins applies them). A view a call invalidated
     // records the call and the parameter or domain it came through, for
     // the diagnostic at its next use.
@@ -2258,7 +2258,7 @@ type Sema {
     // D134: facade facts for methods of the generic `BorrowedR[Origin]`
     // impl, keyed by the method's effective name ("BorrowedR.m"); a generic
     // method has no signature until it is instantiated, and each
-    // instantiation replays them (SemaFacade.with facade_replay_generic).
+    // instantiation replays them (SemaContract.with facade_replay_generic).
     facade_generic_pending: HashMap[str, isize],   // effective name -> first entry
     fgp_next: List[isize],
     fgp_kind: List[i32],                           // 1 call effect, 2 view of param, 3 view through param
@@ -2273,7 +2273,7 @@ type Sema {
     // A text-view return on a function that is no resource's method is
     // presented at the call: the C name stays the surface and the call's
     // result is `Option[CStr]` in every module that imported it
-    // (SemaFacade.with verify_facade_text_return; SemaCheck.with check_call).
+    // (SemaContract.with verify_facade_text_return; SemaCheck.with check_call).
     facade_presented_syms: HashMap[i32, i32, Minted],      // fn sym -> 1
     facade_bridge_of: HashMap[str, str],           // D64: C name -> the rendered free operation presented under it (`__with_facade_<name>`)
     facade_presented_calls: HashMap[i32, i32, Minted],     // call node -> 1
@@ -2295,14 +2295,14 @@ type Sema {
     precondition_form_calls: HashMap[i32, i32, Minted],    // call node -> form fn sym
     // D66 (spec §16.2b.5): a discriminated variadic contract is presented
     // as one method or function per case, chosen at the call by the
-    // selector's compile-time value (SemaFacade.with facade_variadic_retarget;
+    // selector's compile-time value (SemaContract.with facade_variadic_retarget;
     // SemaCheck.with check_method_call / check_call record the choice as the
     // call's resolution: comp_resolved, method_call_fields).
     facade_variadic_ops: HashMap[str, i32],        // "Host.method" (hosted) or the presented free name -> foreign_contracts index
     facade_variadic_method_names: HashMap[i32, i32, Minted], // a hosted presented method's symbol -> 1 (the cheap pre-check)
     // §30 (spec §16.2b.6): ephemeral-storage errors whose ephemerality a
     // facade resource supplies, held until the facade facts exist
-    // (SemaFacade.with report_facade_layout_errors).
+    // (SemaContract.with report_facade_layout_errors).
     facade_layout_nodes: List[i32],
     facade_layout_tids: List[i32],
     facade_layout_containers: List[i32],
@@ -2317,7 +2317,7 @@ type Sema {
     facade_override_against: List[i32],
     facade_override_proofs: List[str],
     // Stage 9 (ruling §44-§51, spec §16.2b.9-10): the callback methods the
-    // facades rendered, by method symbol text (SemaFacade.with
+    // facades rendered, by method symbol text (SemaContract.with
     // index_facade_callback_methods; SemaCheck.with consults them at generic
     // call sites).
     facade_callback_methods: List[FacadeCallbackMethod],
@@ -11908,7 +11908,7 @@ impl Sema:
 
 // ── Utility functions ────────────────────────────────────────────
 
-// The standard-library names FacadeRender writes into a contract's rendered
+// The standard-library names ContractRender writes into a contract's rendered
 // text without an import (D216: a message's re-entry flag).
 fn sema_rendering_reaches(name: &str): name == "Atomic"
 

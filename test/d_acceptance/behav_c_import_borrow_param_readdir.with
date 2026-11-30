@@ -6,7 +6,7 @@
 //! expect-stdout: ok
 
 // D51 §16.2b / ruling §5: libc's DIR is modeled by the toolchain libc facade
-// (compiler/LibcFacade.with): opendir produces a `CDir` whose Drop calls
+// (compiler/LibcContract.with): opendir produces a `CDir` whose Drop calls
 // closedir exactly once, and readdir/rewinddir lend it — rendered as the
 // methods `d.readdir()` / `d.rewinddir()`, so user code iterates a directory
 // without touching the raw handle and without `unsafe`. The dirent pointer
