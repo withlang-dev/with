@@ -654,7 +654,7 @@ fn uat_cross_check_project(sc: &UatScenario, root: &str, self_path: &str, temp_d
     if with_fs_file_exists(main_path) == 0:
         return UatOutcome { verdict: "pass", detail: "", stderr_path: "", steps, human }
     let main_text = uat_read_text(main_path)
-    let needs_c = main_text.contains("c_import(")
+    let needs_c = main_text.contains("c_import(") or main_text.contains("use c.") or with_fs_file_exists(uat_join(temp_dir, ".with/deps/c")) != 0
     let cross_os_c = env("WITH_UAT_CROSS_CHECK_ALL") == "1"
     let host_os = uat_host_platform()
     let host_full = uat_host_platform_full()
@@ -854,7 +854,7 @@ fn uat_list_scenarios(root: &str):
         if p.ends_with(".uat") and not p.contains("/fixtures/"): out.push(p)
     uat_sort_strings(out)
 
-fn uat_check_platform_passes(root: &str, paths: &List[str]) -> i32:
+fn uat_check_platform_passes(root: &str, paths: &List[str]) -> bool:
     let ledger = uat_read_pass_ledger(root)
     var problems = 0
     var checked = 0
@@ -877,9 +877,9 @@ fn uat_check_platform_passes(root: &str, paths: &List[str]) -> i32:
                 problems = problems + 1
     if problems > 0:
         eprint(f"error: uat-platform-passes: {problems} unverified scenario/platform pair(s) out of {checked}")
-        return 1
+        return false
     print(f"uat-platform-passes: ok ({checked} scenario/platform passes verified)")
-    0
+    true
 
 fn run_uat_command(argv: &List[str]) -> i32:
     var list_only = false
@@ -925,7 +925,7 @@ fn run_uat_command(argv: &List[str]) -> i32:
         eprint("error: no scenarios: uat/*.uat is empty or missing (with init writes uat/hello.uat)")
         return 1
     if check_passes:
-        return uat_check_platform_passes(root, paths)
+        return (not uat_check_platform_passes(root, paths)) as i32
     let run_opts = UatRunOpts { keep, from_source, cold_and_warm, cross_check }
     let host_full = uat_host_platform_full()
     let scratch = uat_join(root, "out/uat/.probe")
