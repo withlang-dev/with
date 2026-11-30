@@ -49,7 +49,7 @@ jobs:
       WITH_SDK_REPO: withlang-dev/with
       # The windows-gnu SDK of sdk.lock (#1915): its own C runtime, so the
       # lane reads no Visual Studio and no Windows SDK.
-      WITH_SDK_VERSION: nightly-sdk-20260930-6cd934e82b4d
+      WITH_SDK_VERSION: nightly-sdk-20261129-100c11167a7b
       WITH_SDK_ASSET: with-llvm-sdk-22.1.6-windows-x86_64.tar.gz
       # windows-latest is a 4-vCPU runner. The build worker pool sizes itself
       # from the CPU count; pin it to the real core count so the pool does not

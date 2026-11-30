@@ -42,13 +42,14 @@ with-llvm-sdk-22.1.6-linux-aarch64.tar.gz=2edfe7f8157590a588403bcfb709d0eca64567
 with-llvm-sdk-22.1.6-linux-aarch64.tar.gz.sha256=e9b765cc58587efb42ef22b488e965e6584a58bdda9d08c68c6ccd96a55ee7b8
 with-llvm-sdk-22.1.6-linux-aarch64.tar.gz.manifest=8e8b52d1a637786811a3ef429eedc099aceddf525975288dbc6d7e6c78e34f14
 
-# windows-x86_64: 6cd934e8, x86_64-w64-windows-gnu with its own C runtime
+# windows-x86_64: 100c1116, x86_64-w64-windows-gnu with its own C runtime
 # (mingw-w64 14.0.0 + UCRT), compiler-rt builtins, libc++ and the build tools,
-# built on win10 with no Visual Studio or Windows SDK (#1915).
-with-llvm-sdk-22.1.6-windows-x86_64.tar.gz.version=nightly-sdk-20260930-6cd934e82b4d
-with-llvm-sdk-22.1.6-windows-x86_64.tar.gz=a24652c52d9fb1aa32210b3d765f2c74e6b221648f7d891b73c879350d785bd7
-with-llvm-sdk-22.1.6-windows-x86_64.tar.gz.sha256=830bc3dc38bdffc71693aed4e28817c305a32b3c7198e9284853631aab6dc624
-with-llvm-sdk-22.1.6-windows-x86_64.tar.gz.manifest=6ef4af37a583ba96881f4b16e3c43798397c8ece0be56d78f8d61c507c3b1c7c
+# built on win10 with no Visual Studio or Windows SDK (#1915). It carries an
+# import library for every DLL mingw-w64 describes, winpthreads and dllcrt2.o.
+with-llvm-sdk-22.1.6-windows-x86_64.tar.gz.version=nightly-sdk-20261129-100c11167a7b
+with-llvm-sdk-22.1.6-windows-x86_64.tar.gz=e04dcacaa8f63e152a818058c7a99992d551d0a2e2e8cc12cdd14b47d572068d
+with-llvm-sdk-22.1.6-windows-x86_64.tar.gz.sha256=68d177c8eca292126e0f7c79460e5f809c91262a7a43ca36de0e9ffb16800f43
+with-llvm-sdk-22.1.6-windows-x86_64.tar.gz.manifest=7e13aacfae941f97c32aa7f80aecf20825a55e50020b802b9653b35b926b34fb
 
 with-llvm-sdk-22.1.6-windows-aarch64.tar.gz.version=sdk-windows-aarch64
 with-llvm-sdk-22.1.6-windows-aarch64.tar.gz=f137ee12d0f55348da94e5e55b4ee43ef60e4a1788f23156f93f9d4f645454ee
