@@ -1,0 +1,39 @@
+//! expect-stdout: ok
+
+// #3700: cross-target c_import with --c-sysroot parses strictly against the
+// target triple and sysroot so Windows-only or Linux-only compiler defects can
+// be reproduced on another host.
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    for name in ["TMPDIR", "TEMP", "TMP"]:
+        var v = env(name)
+        while v.len() > 1 and (v[v.len() - 1] == '/' or v[v.len() - 1] == '\\'):
+            v = v.slice(0, v.len() - 1)
+        if v.len() > 0: return v
+    if os() == "Windows": "." else: "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let work = f"{temp_root()}/with_3700_cross_cimport_{pid()}"
+    let sysroot = f"{work}/sysroot"
+    let inc = if os() == "Windows": f"{sysroot}/usr/include" else: f"{sysroot}/include"
+    let target = if os() == "Windows": "linux_x86_64" else: "windows_x86_64"
+    let guard = if os() == "Windows": "__linux__" else: "_WIN32"
+    let expect_long = if os() == "Windows": "8" else: "4"
+    assert(mkdir_p(inc) == 0)
+    let hdr = f"#ifndef {guard}\n#error wrong target macro\n#endif\n#define CROSS_PROBE_VAL 77\ntypedef struct {{ long v; }} CrossRec;\nint cross_probe(CrossRec *r);\n"
+    assert(write_file(f"{inc}/cross_probe.h", hdr) == 0)
+    let src = f"use c_import(\"cross_probe.h\")\nfn main:\n    let x: i32 = CROSS_PROBE_VAL\n    let sz = sizeof[c_long]()\n    assert(x == 77 and sz == {expect_long})\n"
+    let src_path = f"{work}/app.with"
+    assert(write_file(src_path, src) == 0)
+    let res = run_to_files(&[compiler, "check", "--target", target, "--c-sysroot", sysroot, src_path], f"{work}/out.txt", f"{work}/err.txt", 120000)
+    if res.code != 0:
+        eprint(read_file(f"{work}/err.txt") ?? "")
+    assert(res.code == 0)
+    let _ = remove_tree(work)
+    print("ok")

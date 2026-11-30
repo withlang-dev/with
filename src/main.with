@@ -322,12 +322,25 @@ fn cli_nearest_flag(arg: &str) -> str:
 
 fn cli_option_takes_value(arg: &str):
     arg == "-o" or arg == "--output" or arg == "--target" or
+    arg == "--c-sysroot" or arg == "--c-target" or
     arg == "--trace-place" or arg == "--explain-mir-origin" or
     arg == "--trace-ownership" or arg == "--trace-cleanup-edge" or
     arg == "--contains" or arg == "--baseline" or arg == "--exit-code" or arg == "--test" or
     arg == "--debug-alloc-filter" or arg == "--out" or arg == "--max-width" or
     arg == "--link-object" or arg == "--link-bundle" or arg == "--emit-bundle-manifest" or
     arg == "--emit-bundle-interface" or arg == "--bundle-fingerprint" or arg == "--bundle-corpus"
+
+fn cli_apply_c_sysroot(argc: i32) -> bool:
+    let c_sysroot = driver_first_flag_value(argc, "--c-sysroot")
+    if c_sysroot.len() == 0: return true
+    if with_fs_is_dir(c_sysroot) == 0:
+        with_eprint("error: --c-sysroot " ++ c_sysroot ++ " is not a directory")
+        return false
+    var triple = driver_first_flag_value(argc, "--c-target")
+    if triple.len() == 0: triple = target_spec_llvm_triple()
+    if triple.len() == 0: triple = llvm_host_triple()
+    ci_set_c_model(triple, c_sysroot)
+    true
 
 fn cli_default_opt_level(argc: i32) -> i32:
     if argc >= 2:
@@ -1234,6 +1247,7 @@ fn run_cli(full_argc: i32) -> i32:
             with_eprint("error: " ++ ir_target.error_msg)
             return 1
         comp.set_target_kind(ir_target.kind)
+        if not cli_apply_c_sysroot(argc): return 1
         // D38: `--bundle-corpus` keeps a corpus on its source (owned, defined
         // in-unit) even in a compiler that embeds its bundle, and
         // `--link-bundle` reads the same flags every compiling command does.
@@ -1263,6 +1277,7 @@ fn run_cli(full_argc: i32) -> i32:
             with_eprint("error: " ++ analysis_target.error_msg)
             return 1
         comp.set_target_kind(analysis_target.kind)
+        if not cli_apply_c_sysroot(argc): return 1
         comp.set_link_bundles(driver_link_bundle_args(argc))
         let result = comp.analyze_file(source, cli_analysis_request(argc, source))
         with_write(result.text)
@@ -1340,6 +1355,7 @@ fn run_cli(full_argc: i32) -> i32:
             with_eprint("error: " ++ check_target.error_msg)
             return 1
         comp.set_target_kind(check_target.kind)
+        if not cli_apply_c_sysroot(argc): return 1
         comp.set_link_bundles(driver_link_bundle_args(argc))
         // D39: `--bundle-fingerprint` on check is the interface-side pass of
         // the bundle build's fingerprint comparison; a `.wi` root holding
@@ -4144,6 +4160,7 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
         return 1
     let comp = Compilation.init()
     comp.configure_options(actual_options)
+    if not cli_apply_c_sysroot(with_arg_count()): return 1
     if actual_options.output_kind == BuildOutputKind.C:
         let c_path = comp.emit_c(actual_options.source_path, actual_options.output_path)
         if c_path == "":

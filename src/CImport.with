@@ -970,6 +970,28 @@ fn process_c_import(header_spec: &str):
     let defines: List[str] = []
     process_c_import_with_defines(header_spec, defines)
 
+fn ci_resolve_cross_target_sysroot() -> str:
+    let tos = target_spec_os()
+    if tos == "Windows":
+        let env_dir = runtime_getenv("WITH_WINDOWS_LIBC_DIR")
+        if env_dir.len() > 0 and with_fs_is_dir(env_dir) != 0: return env_dir
+        if target_spec_arch() == "x86_64":
+            let embedded = embedded_windows_sysroot_dir()
+            if embedded.len() > 0 and with_fs_is_dir(embedded) != 0: return embedded
+        return ""
+    if tos == "Linux":
+        let env_dir = runtime_getenv("WITH_LINUX_SYSROOT")
+        if env_dir.len() > 0 and with_fs_is_dir(env_dir) != 0: return env_dir
+        return ""
+    if tos == "Macos":
+        for name in ["WITH_SDKROOT", "SDKROOT"]:
+            let env_dir = runtime_getenv(name)
+            if env_dir.len() > 0 and with_fs_is_dir(env_dir) != 0: return env_dir
+        let embedded = embedded_darwin_sysroot_dir()
+        if embedded.len() > 0 and with_fs_is_dir(embedded) != 0: return embedded
+        return ""
+    ""
+
 fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bool = false) -> str:
     c_import_last_error_clear()
     g_cimport_warnings = ""
@@ -978,12 +1000,17 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
     c_import_untranslated_macros_clear()
     c_import_omitted_symbols_clear()
     c_import_included_files_clear()
-    // Cross builds would parse HOST headers and bake host C ABI facts
-    // into target code — silently wrong output. Fail loudly until
-    // c_import can parse against a target sysroot (§18.5).
+    // Cross-target c_import (#3700, §18.5): parse strictly against a target
+    // sysroot (never host headers). Accept an explicit --c-sysroot or a
+    // configured/embedded sysroot for the target; fail loudly when none exists.
     if not target_spec_is_native():
-        g_cimport_last_error = "c_import is not supported with --target " ++ target_spec_name() ++ " yet: header parsing would use host headers, not the target's"
-        return ""
+        if not cimport_has_c_model():
+            let sysroot = ci_resolve_cross_target_sysroot()
+            if sysroot.len() > 0:
+                ci_set_c_model(target_spec_llvm_triple(), sysroot)
+        if not cimport_has_c_model():
+            g_cimport_last_error = "c_import with --target " ++ target_spec_name() ++ " needs a target sysroot (pass --c-sysroot <dir> or set WITH_WINDOWS_LIBC_DIR / WITH_LINUX_SYSROOT / WITH_SDKROOT)"
+            return ""
     g_cimport_unprototyped_names = ""
     g_ci_overflow_helpers_needed = []
     g_ci_libc_allocator_needed = ""
