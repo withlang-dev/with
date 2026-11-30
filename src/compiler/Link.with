@@ -906,8 +906,12 @@ fn link_stage_project_root_of(root: &str) -> str:
 fn link_stage_llvm_ld_path():
     let root = link_stage_resolve_runtime_root()
     var ld_path = link_stage_recorded_path(root, link_stage_read_file_trimmed(root ++ "/llvm_ld"))
+    if ld_path.len() > 0 and runtime_sysinfo_os() == "Windows" and target_spec_is_native() and not link_stage_file_exists(ld_path):
+        ld_path = ""
     if ld_path.len() == 0 and runtime_sysinfo_os() == "Windows" and target_spec_is_native():
         ld_path = link_stage_windows_lld_from_env()
+        if ld_path.len() > 0 and not link_stage_file_exists(ld_path):
+            ld_path = ""
     ld_path
 
 // compiler-rt's builtins for the target, in the SDK's clang resource dir: the
@@ -1329,6 +1333,12 @@ fn link_stage_link_with_extras_libs_args_plan(obj_path: &str, bin_path: &str, ex
     if runtime_sysinfo_os() == "Windows" or not target_spec_is_native():
         let root = link_stage_resolve_runtime_root()
         var ld_path = link_stage_recorded_path(root, link_stage_read_file_trimmed(root ++ "/llvm_ld"))
+        // #3700: when `.deps` is empty (e.g. `with build :deps` bootstrapping
+        // the SDK on Windows), a recorded `llvm_ld` or `LLVM_PREFIX` pointing
+        // into the missing SDK must not block falling through to the linker
+        // and Windows C runtime embedded in this compiler binary.
+        if ld_path.len() > 0 and runtime_sysinfo_os() == "Windows" and target_spec_is_native() and not link_stage_file_exists(ld_path):
+            ld_path = ""
         // The `llvm_ld` metadata file only records the lld-link path; the lib
         // dirs and system libs come from the environment already
         // (link_stage_make_windows_llvm_link_command). So a NATIVE Windows
@@ -1340,6 +1350,8 @@ fn link_stage_link_with_extras_libs_args_plan(obj_path: &str, bin_path: &str, ex
         // generated metadata (it also carries the cross SDK's lib response).
         if ld_path.len() == 0 and runtime_sysinfo_os() == "Windows" and target_spec_is_native():
             ld_path = link_stage_windows_lld_from_env()
+            if ld_path.len() > 0 and not link_stage_file_exists(ld_path):
+                ld_path = ""
         // #1915 (D81): with no SDK named, a native Windows link is this
         // binary's own lld over the toolchain it carries, as a macOS link is.
         if ld_path.len() == 0 and runtime_sysinfo_os() == "Windows" and target_spec_is_native() and lld_flavor_linked("coff"):
