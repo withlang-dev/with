@@ -1,0 +1,129 @@
+// tools/verify_hosts.with — one command to run :gate and `with uat --strict`
+// across the other platforms (linux-x86_64, linux-aarch64 container, windows-x86_64 VM)
+// for a commit and record structured evidence under out/host-verify/<sha>/ (#3700).
+//
+// Usage:
+//   with run tools/verify_hosts.with [--ref REF] [--hosts LIST] [--gate-only] [--out DIR]
+//
+// Defaults:
+//   --ref        HEAD (resolved to full SHA; must be pushed to origin)
+//   --hosts      linux-x86_64,linux-aarch64,windows-x86_64
+//   --out        out/host-verify/<short-sha>
+//
+// Environment overrides:
+//   WITH_HOST_LINUX_X64          SSH host (default: eric-5090)
+//   WITH_HOST_LINUX_X64_DIR      remote worktree (default: ~/.local/with-staging/la)
+//   WITH_HOST_LINUX_ARM64_IMAGE  Docker image (default: with-wg-aarch64)
+//   WITH_HOST_LINUX_ARM64_VOL    Docker volume (default: with-aarch64)
+//   WITH_HOST_WIN_X64            SSH host (default: win10)
+//   WITH_HOST_WIN_X64_DIR        remote worktree (default: C:\n\wsdk)
+
+use std.fs
+use std.os
+use std.process
+use std.time.now_ns
+
+fn env_or(name: &str, fallback: &str) -> str:
+    let v = env(name)
+    if v.len() > 0: v else: fallback.to_owned()
+
+fn resolve_git_sha(git_ref: &str, out_dir: &str) -> str:
+    let outp = f"{out_dir}/rev.stdout"
+    let errp = f"{out_dir}/rev.stderr"
+    let res = run_to_files(&["git", "rev-parse", git_ref], outp, errp, 30000)
+    if res.code != 0:
+        eprint(f"verify_hosts: could not resolve git ref '{git_ref}': " ++ (read_file(errp) ?? ""))
+        exit_code(2)
+    (read_file(outp) ?? "").trim().to_owned()
+
+fn run_host_step(host: &str, sha: &str, argv: &List[str], out_dir: &str) -> (i32, i64, str):
+    let outp = f"{out_dir}/{host}.stdout"
+    let errp = f"{out_dir}/{host}.stderr"
+    print(f"verify_hosts: [{host}] starting {sha.slice(0, 9)}...")
+    let t0 = now_ns()
+    let res = run_to_files(argv, outp, errp, 7200000)
+    let elapsed_s = (now_ns() - t0) / 1000000000
+    let status = if res.code == 0: "green" else: f"FAIL (rc={res.code})"
+    print(f"verify_hosts: [{host}] {status} in {elapsed_s}s (logs: {outp}, {errp})")
+    (res.code, elapsed_s, outp)
+
+fn build_linux_x64_argv(sha: &str, gate_only: bool) -> List[str]:
+    let host = env_or("WITH_HOST_LINUX_X64", "eric-5090")
+    let dir = env_or("WITH_HOST_LINUX_X64_DIR", "~/.local/with-staging/la")
+    let uat_cmd = if gate_only: "" else: " && ./out/release/bin/with uat --strict"
+    let script = f"set -e; cd {dir}; git fetch origin; git checkout --force {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
+    ["ssh", "-o", "BatchMode=yes", host, f"bash -lc '{script}'"]
+
+fn build_linux_arm64_argv(sha: &str, gate_only: bool) -> List[str]:
+    let image = env_or("WITH_HOST_LINUX_ARM64_IMAGE", "with-wg-aarch64")
+    let vol = env_or("WITH_HOST_LINUX_ARM64_VOL", "with-aarch64")
+    let uat_cmd = if gate_only: "" else: " && ./out/release/bin/with uat --strict"
+    let script = f"set -e; cd /work; git fetch origin; git checkout --force {sha}; rm -rf out/lib out/bootstrap-lib out/tmp/with_runtime; WITH=$PWD/src/main ./src/main build :gate{uat_cmd}"
+    ["docker", "run", "--rm", "--platform", "linux/arm64", "-v", f"{vol}:/work", image, "bash", "-lc", script]
+
+fn build_windows_x64_argv(sha: &str, gate_only: bool) -> List[str]:
+    let host = env_or("WITH_HOST_WIN_X64", "win10")
+    let dir = env_or("WITH_HOST_WIN_X64_DIR", "C:\\n\\wsdk")
+    let uat_cmd = if gate_only: "" else: "; & .\\out\\release\\bin\\with.exe uat --strict; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+    let ps = f"$ErrorActionPreference = 'Stop'; Set-Location {dir}; git fetch origin; git checkout --force {sha}; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue out\\lib, out\\bootstrap-lib, out\\tmp\\with_runtime; $env:WITH = '{dir}\\src\\main.exe'; & .\\src\\main.exe build :gate; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}{uat_cmd}"
+    ["ssh", "-o", "BatchMode=yes", host, f"powershell -NoProfile -Command \"{ps}\""]
+
+fn main:
+    let argv = args()
+    var git_ref = "HEAD"
+    var hosts_spec = "linux-x86_64,linux-aarch64,windows-x86_64"
+    var out_override = ""
+    var gate_only = false
+    var i = 1
+    while i < argv.len():
+        let a = argv[i]
+        if a == "--ref" and i + 1 < argv.len():
+            i = i + 1
+            git_ref = argv[i]
+        else if a == "--hosts" and i + 1 < argv.len():
+            i = i + 1
+            hosts_spec = argv[i]
+        else if a == "--out" and i + 1 < argv.len():
+            i = i + 1
+            out_override = argv[i]
+        else if a == "--gate-only":
+            gate_only = true
+        else if a == "--help" or a == "-h":
+            print("usage: with run tools/verify_hosts.with [--ref REF] [--hosts linux-x86_64,linux-aarch64,windows-x86_64] [--gate-only] [--out DIR]")
+            exit_code(0)
+        else:
+            eprint(f"verify_hosts: unknown argument '{a}'")
+            exit_code(2)
+        i = i + 1
+
+    let probe_dir = "out/host-verify"
+    assert(mkdir_p(probe_dir) == 0)
+    let sha = resolve_git_sha(git_ref, probe_dir)
+    let short_sha = if sha.len() > 9: sha.slice(0, 9) else: sha.to_owned()
+    let out_dir = if out_override.len() > 0: out_override else: f"out/host-verify/{short_sha}"
+    assert(mkdir_p(out_dir) == 0)
+
+    var summary = "host\tcommit\trc\twall_s\tlog\n"
+    var failures = 0
+    for raw_host in hosts_spec.split(","):
+        let host = raw_host.trim()
+        if host.len() == 0: continue
+        var cmd = []
+        if host == "linux-x86_64":
+            cmd = build_linux_x64_argv(sha, gate_only)
+        else if host == "linux-aarch64":
+            cmd = build_linux_arm64_argv(sha, gate_only)
+        else if host == "windows-x86_64":
+            cmd = build_windows_x64_argv(sha, gate_only)
+        else:
+            eprint(f"verify_hosts: unknown host '{host}' (expected linux-x86_64, linux-aarch64, windows-x86_64)")
+            exit_code(2)
+        let (rc, wall_s, log_path) = run_host_step(host, sha, &cmd, out_dir)
+        summary = summary ++ f"{host}\t{sha}\t{rc}\t{wall_s}\t{log_path}\n"
+        if rc != 0: failures = failures + 1
+
+    let summary_path = f"{out_dir}/summary.tsv"
+    assert(write_file(summary_path, summary) == 0)
+    print(f"verify_hosts: wrote {summary_path} ({failures} failure(s))")
+    if failures > 0: exit_code(1)
+    exit_code(0)
