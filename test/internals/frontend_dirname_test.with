@@ -1,0 +1,15 @@
+//! expect-stdout: ok
+// #3700: `with test test\behavior\x.with` on Windows failed to resolve sibling
+// `use lib.*` imports because frontend_dirname only checked '/'.
+use compiler.Frontend
+use Archive
+
+fn main:
+    assert(frontend_dirname("test/behavior/foo.with") == "test/behavior")
+    assert(frontend_dirname("test\\behavior\\foo.with") == "test\\behavior")
+    assert(frontend_dirname("C:\\n\\wsdk\\test\\behavior\\foo.with") == "C:\\n\\wsdk\\test\\behavior")
+    assert(frontend_dirname("foo.with") == ".")
+    assert(frontend_parent_module_rel("a\\b\\c") == "a\\b")
+    assert(ar_basename("C:\\n\\wsdk\\out\\foo.o") == "foo.o")
+    assert(ar_basename("out/foo.o") == "foo.o")
+    print("ok")

@@ -29,7 +29,7 @@ fn ar_read_u64_le(data: &str, offset: i64) -> i64:
 fn ar_basename(path: &str) -> str:
     var last_sep: i64 = -1
     for i in 0..path.len():
-        if path[i] == 47:
+        if path[i] == 47 or path[i] == 92:
             last_sep = i
     if last_sep >= 0:
         return path.slice(last_sep + 1, path.len())

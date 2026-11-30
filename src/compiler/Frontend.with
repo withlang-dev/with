@@ -3621,7 +3621,7 @@ impl Zcu:
 fn frontend_parent_module_rel(module_rel: &str) -> str:
     var last_slash = -1
     for i in 0..module_rel.len():
-        if module_rel[i] == 47:
+        if module_rel[i] == 47 or module_rel[i] == 92:
             last_slash = i as i32
     if last_slash <= 0:
         return ""
@@ -3850,7 +3850,7 @@ fn frontend_normalize_module_path(module_name: &str):
 fn frontend_dirname(path: &str) -> str:
     var last_slash = -1
     for i in 0..path.len():
-        if path[i] == 47: // '/'
+        if path[i] == 47 or path[i] == 92: // '/' or '\\'
             last_slash = i as i32
     if last_slash < 0:
         return "."
