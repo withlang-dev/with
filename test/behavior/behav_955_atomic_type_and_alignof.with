@@ -1,0 +1,101 @@
+//! expect-stdout: ok
+
+// #955: C11 `_Atomic T` translates to `Atomic[T]` with atomic `.load(.SeqCst)`,
+// `.store(..., .SeqCst)`, and `.fetch_*(..., .SeqCst)` lowerings for plain reads,
+// writes, ++/--, and compound assignments; `_Alignof(T)` lowers to `alignof[T]()`.
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let c_source = """
+struct counted {
+    _Atomic int refs;
+    int id;
+};
+
+struct cell {
+    long a;
+    int b;
+};
+
+static _Atomic int g = 5;
+
+int test_global_ops(void) {
+    int a = g++;      // 5 -> g=6
+    int b = ++g;      // 7 -> g=7
+    int c = g--;      // 7 -> g=6
+    int d = --g;      // 5 -> g=5
+    g += 10;          // g=15
+    g -= 3;           // g=12
+    g |= 2;           // g=14
+    g &= 7;           // g=6
+    g ^= 3;           // g=5
+    int e = (g = 20); // 20 -> g=20
+    return a + b + c + d + e + g; // 5+7+7+5+20+20 = 64
+}
+
+int test_field_ops(struct counted *c) {
+    c->refs = 1;
+    c->refs++;
+    c->refs += 4;
+    return c->refs + c->id; // 6 + id
+}
+
+int test_local_atomic(void) {
+    _Atomic int x = 7;
+    x++;
+    int y = x;
+    return y; // 8
+}
+
+int test_alignof_in_stmt_expr(void) {
+    int al = ({ int k = (int)_Alignof(struct cell); k; });
+    return al;
+}
+
+typedef int (*cb_fn)(void *);
+struct CStr { int n; };
+struct Outer {
+    int tag;
+    union {
+        struct { int v; } p;
+    };
+};
+
+int test_roundtrip_edge_cases(struct Outer *o) {
+    struct CStr s = { 3 };
+    int sz = (int)sizeof(cb_fn);
+    return o->p.v + s.n + (sz > 0 ? 1 : 0);
+}
+"""
+    let case_dir = p7_prepare_case("migrate_955_atomic_alignof", "migrate_955_atomic_test")
+    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
+    p7_write(case_dir, "input.c", c_source)
+    let migrated = p7_run(case_dir, "migrate_955_at", "migrate\0input.c\0--no-c-export\0-o\0lib/m955_at.with\0")
+    p7_assert_success(migrated, "migrate _Atomic T and _Alignof")
+    let out_text = read_file(p7_join(case_dir, "lib/m955_at.with")) ?? ""
+    assert(out_text.contains("Atomic[i32]"))
+    assert(out_text.contains(".load(.SeqCst)"))
+    assert(out_text.contains(".store("))
+    assert(out_text.contains(".fetch_add("))
+    assert(out_text.contains("alignof[cell]()"))
+    p7_write(case_dir, "src/main.with", """use m955_at
+use std.sync.Atomic
+fn main:
+    assert(test_global_ops() == 64)
+    var c = counted { refs: Atomic.new(0), id: 10 }
+    unsafe:
+        assert(test_field_ops(&raw mut c) == 16)
+    assert(test_local_atomic() == 8)
+    assert(test_alignof_in_stmt_expr() == alignof[cell]() as i32)
+    assert(sizeof[unsafe extern "C" fn(*mut c_void) -> i32]() > 0)
+    var o = Outer.zeroed()
+    o.anon_0.p.v = 12
+    unsafe:
+        assert(test_roundtrip_edge_cases(&raw mut o) == 16)
+    print("atomic955 ok")
+""")
+    let ran = p7_run(case_dir, "run_955_at", "run\0src/main.with\0")
+    p7_assert_success(ran, "run migrated _Atomic T + _Alignof program")
+    assert(ran.stdout.contains("atomic955 ok"))
+    print("ok")

@@ -1,0 +1,30 @@
+//! expect-stdout: ok
+
+// #955: `--emit-c` on a unit with no `main` (e.g. `rt/rt_core.with` in
+// `:package-bootstrap-c`) folds constant integer binary/unary global
+// initializers (`1 << 21`, `96 * 1024 * 1024`, `~0`, etc.) into static C
+// constants rather than failing with "initialized at startup, and this unit
+// has no `main` to run it before".
+
+use pre_d_build_runner
+use std.fs
+
+fn main:
+    let case_dir = p7_prepare_case("emit_c_const_binary_global", "emitcconstbin")
+    p7_write(case_dir, "src/unit.with", """let BASE: i64 = 1 << 21
+var CACHE_MAX: i64 = 1 << 21
+var CACHE_BYTES: i64 = 96 * 1024 * 1024
+var MASK: i64 = ~0
+var COMBINED: i64 = BASE + (1 << 10)
+
+pub fn read_vals() -> i64:
+    CACHE_MAX + CACHE_BYTES + MASK + COMBINED
+""")
+    let run = p7_run(case_dir, "emit-c unit with const binary globals", "build\0src/unit.with\0--emit-c\0--emit-all\0--no-prelude\0-o\0out/unit.c\0")
+    p7_assert_success(run, "emit-c no-main unit with const binary globals")
+    let emitted = read_file(p7_join(case_dir, "out/unit.c")) ?? ""
+    assert(emitted.contains("0x200000ULL"))
+    assert(emitted.contains("0x6000000ULL"))
+    assert(emitted.contains("0xFFFFFFFFFFFFFFFFULL"))
+    assert(emitted.contains("0x200400ULL"))
+    print("ok")

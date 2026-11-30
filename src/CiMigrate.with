@@ -162,6 +162,7 @@ fn migrate_reset_options():
     g_migrate_directory_input_dir = ""
     g_migrate_defines = ""
     g_migrate_file_error = ""
+    g_ci_file_alloca_used = false
     g_migrate_no_c_export = 0
     g_migrate_export_function_defs = 0
     g_migrate_block_style = 0
@@ -417,7 +418,7 @@ fn ci_migrate_insert_collections_use(output: &str) -> str:
 // A migrated module that lowered an atomic builtin names `Atomic`, its
 // orderings and `fence` from std.sync (CImport records that it did).
 fn ci_migrate_insert_atomic_support(output: &str) -> str:
-    if not g_ci_atomic_names_used:
+    if not g_ci_atomic_names_used and ci_find_str(output, "Atomic[") < 0:
         return with_str_clone_ref(output)
     g_ci_atomic_names_used = false
     // The compare-exchange helper, when a body of this module called it.
@@ -1011,29 +1012,29 @@ fn ci_capture_macro_values(session: i64):
                 if with_cimport_macro_is_system(session, i) != 0: g_migrate_system_object_macros.insert(ci_ir_owned_text(name), 1)
         i = i + 1
 
-fn ci_collect_macro_type_names(session: i64):
+fn ci_collect_macro_type_names(session: i64) -> HashMap[str, bool]:
     let count = with_cimport_decl_count(session)
-    var names = ""
+    var names: HashMap[str, bool] = [:]
     var i = 0
     while i < count:
         let kind = with_cimport_decl_kind(session, i)
         if kind == CK_TYPEDEF or kind == CK_STRUCT or kind == CK_UNION or kind == CK_ENUM:
             let name = with_cimport_decl_name(session, i)
             if name.len() > 0 and name[0] != 95:
-                names = names ++ "|" ++ name ++ "|"
+                names.insert(ci_ir_owned_text(name), true)
         i = i + 1
     names
 
-fn ci_collect_macro_type_aliases(session: i64):
+fn ci_collect_macro_type_aliases(session: i64) -> HashMap[str, str]:
     let count = with_cimport_decl_count(session)
-    var aliases = ""
+    var aliases: HashMap[str, str] = [:]
     var i: i32 = 0
     while i < count:
         if with_cimport_decl_kind(session, i) == CK_TYPEDEF:
             let name = with_cimport_decl_name(session, i)
             let translated = with_cimport_typedef_underlying_translated(session, i)
-            if name.len() > 0 and name[0] != 95 and translated.len() > 0:
-                aliases = aliases ++ "|" ++ name ++ "=" ++ translated ++ "|"
+            if name.len() > 0 and name[0] != 95 and translated.len() > 0 and not aliases.contains(name):
+                aliases.insert(ci_ir_owned_text(name), ci_ir_owned_text(translated))
         i = i + 1
     aliases
 
@@ -1403,9 +1404,11 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     ci_prepare_clang_resource_dir()
 
     g_migrate_file_error = ""
+    g_ci_file_alloca_used = false
     g_migrate_macro_values = [:]
     g_migrate_macro_miss_names = [:]
     g_migrate_macro_session = 0
+    ci_clear_migrate_macro_index()
     ci_migrate_reset_fn_counts()
     ci_migrate_libc_reset()
     ci_migrate_reset_unsafe_extern_fns()
@@ -1539,11 +1542,13 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
         g_migrate_macro_values = [:]
         g_migrate_macro_miss_names = [:]
         g_migrate_macro_session = 0
+        ci_clear_migrate_macro_index()
         g_migrate_raw_source = ""
         g_migrate_current_input_path = ""
-        g_macro_type_names = ""
-        g_macro_type_aliases = ""
+        g_macro_type_names = [:]
+        g_macro_type_aliases = [:]
         g_migrate_file_error = ""
+        g_ci_file_alloca_used = false
         return 1
 
     // Member function detection
@@ -1556,10 +1561,11 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     g_migrate_macro_values = [:]
     g_migrate_macro_miss_names = [:]
     g_migrate_macro_session = 0
+    ci_clear_migrate_macro_index()
     g_migrate_raw_source = ""
     g_migrate_current_input_path = ""
-    g_macro_type_names = ""
-    g_macro_type_aliases = ""
+    g_macro_type_names = [:]
+    g_macro_type_aliases = [:]
     g_migrate_file_error = ""
 
     var output = output_parts.join("")
@@ -1568,8 +1574,9 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     output = ci_migrate_insert_option_use(output)
     output = ci_migrate_insert_collections_use(output)
     output = ci_migrate_insert_atomic_support(output)
-    if ci_find_str(output, "with_arena_new") >= 0:
+    if g_ci_file_alloca_used:
         output = ci_migrate_insert_rt_use(output)
+    g_ci_file_alloca_used = false
 
     ci_migrate_shared_note_output_uses(output)
     output = ci_migrate_publicize_types(ci_migrate_normalize_output(output))
@@ -1583,6 +1590,7 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
         g_migrate_macro_values = [:]
         g_migrate_macro_miss_names = [:]
         g_migrate_macro_session = 0
+        ci_clear_migrate_macro_index()
         g_migrate_raw_source = ""
         g_migrate_current_input_path = ""
         return 1
@@ -3064,7 +3072,9 @@ fn ci_migrate_contract_note(project_active: bool, project: &CiProject, name: &st
     let stored = if contract.contains("stored-unknown:") or contract.contains("owned:"): " — stores an argument; ownership not modeled" else: ""
     "// contract: " ++ contract ++ stored ++ "\n"
 
-fn ci_migrate_writes_mark(name: &str): "@@with-writes:" ++ name ++ "@@"
+fn ci_migrate_writes_marker_prefix() -> str: "@@with-" ++ "writes:"
+
+fn ci_migrate_writes_mark(name: &str): ci_migrate_writes_marker_prefix() ++ name ++ "@@"
 
 fn ci_migrate_writes_reset():
     g_migrate_writes_fn_names = []
@@ -3118,6 +3128,8 @@ fn ci_migrate_apply_writes_clauses() -> i32:
     let globals: HashMap[str, i32] = [:]
     for g_migrate_writes_path in g_migrate_writes_paths:
         let text = with_fs_read_file(g_migrate_writes_path)
+        if not text.contains("pub var"):
+            continue
         let lexer = Lexer.init(text, 0)
         let tokens = lexer.tokenize()
         for i in 0..tokens.len() - 2:
@@ -3128,73 +3140,100 @@ fn ci_migrate_apply_writes_clauses() -> i32:
         fn_index.insert(with_str_clone_ref(g_migrate_writes_fn_names[fi]), fi as i32)
     // Each function's direct writes and corpus callees, "|a|b|" sets.
     let writes: List[str] = []
-    let callees: List[str] = []
-    for g_migrate_writes_fn_bodie in g_migrate_writes_fn_bodies:
-        let body = g_migrate_writes_fn_bodie
-        let lexer = Lexer.init(body, 0)
-        let tokens = lexer.tokenize()
-        var w = "|"
-        var c = "|"
-        for i in 0..tokens.len():
-            if tokens.get_tag(i) != TokenKind.TK_IDENT or (i > 0 and tokens.get_tag(i - 1) == TokenKind.TK_DOT):
-                continue
-            let name = ci_migrate_token_text(body, tokens, i)
-            if globals.contains(name):
-                let after = ci_migrate_skip_place_projections(tokens, i + 1)
-                let assigned = after < tokens.len() and (tokens.get_tag(after) == TokenKind.TK_EQ or parser_compound_assign_op(tokens.get_tag(after)) >= 0)
-                if (assigned or ci_migrate_taken_raw_mut(body, tokens, i)) and ci_find_str(w, "|" ++ name ++ "|") < 0:
-                    w = w ++ name ++ "|"
-            else if fn_index.contains(name) and i + 1 < tokens.len() and tokens.get_tag(i + 1) == TokenKind.TK_L_PAREN and ci_find_str(c, "|" ++ name ++ "|") < 0:
-                c = c ++ name ++ "|"
-        writes.push(w)
-        callees.push(c)
-    // Transitively: a function writes what every corpus callee writes.
-    var changed = true
-    while changed:
-        changed = false
-        for fi in 0..writes.len():
-            let calls = callees[fi].split("|")
-            for call in calls:
-                if call.len() == 0 or not fn_index.contains(call):
+    if globals.len() > 0:
+        let callees: List[str] = []
+        for g_migrate_writes_fn_bodie in g_migrate_writes_fn_bodies:
+            let body = g_migrate_writes_fn_bodie
+            let lexer = Lexer.init(body, 0)
+            let tokens = lexer.tokenize()
+            var w = "|"
+            var c = "|"
+            for i in 0..tokens.len():
+                if tokens.get_tag(i) != TokenKind.TK_IDENT or (i > 0 and tokens.get_tag(i - 1) == TokenKind.TK_DOT):
                     continue
-                let callee_writes = writes[fn_index.get(call).unwrap()].split("|")
-                for callee_write in callee_writes:
-                    let g = callee_write
-                    if g.len() > 0 and ci_find_str(writes[fi], "|" ++ g ++ "|") < 0:
-                        writes[fi] = writes[fi] ++ g ++ "|"
-                        changed = true
-    // The markers, replaced.
+                let name = ci_migrate_token_text(body, tokens, i)
+                if globals.contains(name):
+                    let after = ci_migrate_skip_place_projections(tokens, i + 1)
+                    let assigned = after < tokens.len() and (tokens.get_tag(after) == TokenKind.TK_EQ or parser_compound_assign_op(tokens.get_tag(after)) >= 0)
+                    if (assigned or ci_migrate_taken_raw_mut(body, tokens, i)) and ci_find_str(w, "|" ++ name ++ "|") < 0:
+                        w = w ++ name ++ "|"
+                else if fn_index.contains(name) and i + 1 < tokens.len() and tokens.get_tag(i + 1) == TokenKind.TK_L_PAREN and ci_find_str(c, "|" ++ name ++ "|") < 0:
+                    c = c ++ name ++ "|"
+            writes.push(w)
+            callees.push(c)
+        // Transitively: a function writes what every corpus callee writes.
+        var changed = true
+        while changed:
+            changed = false
+            for fi in 0..writes.len():
+                let calls = callees[fi].split("|")
+                for call in calls:
+                    if call.len() == 0 or not fn_index.contains(call):
+                        continue
+                    let callee_writes = writes[fn_index.get(call).unwrap()].split("|")
+                    for callee_write in callee_writes:
+                        let g = callee_write
+                        if g.len() > 0 and ci_find_str(writes[fi], "|" ++ g ++ "|") < 0:
+                            writes[fi] = writes[fi] ++ g ++ "|"
+                            changed = true
+    else:
+        for _fi in 0..g_migrate_writes_fn_names.len():
+            writes.push("|")
+    // The markers, replaced in a single linear pass per file.
+    let marker_prefix = ci_migrate_writes_marker_prefix()
+    let marker_prefix_len = marker_prefix.len()
     for g_migrate_writes_path in g_migrate_writes_paths:
         let path = g_migrate_writes_path
-        var text = with_fs_read_file(path)
-        if ci_find_str(text, "@@with-writes:") < 0:
+        let text = with_fs_read_file(path)
+        let text_len = text.len()
+        var out = StringBuilder.new()
+        var seg_start: isize = 0
+        var pos: isize = 0
+        var replaced_any = false
+        while pos + marker_prefix_len <= text_len:
+            if text[pos] == 64 and (pos == 0 or text[pos - 1] != 34) and ci_str_matches_at(text, pos as i32, marker_prefix):
+                let name_start = pos + marker_prefix_len
+                var name_end = name_start
+                while name_end + 1 < text_len and not (text[name_end] == 64 and text[name_end + 1] == 64):
+                    name_end = name_end + 1
+                if name_end + 1 >= text_len:
+                    eprint("migrate: " ++ path ++ ": a `writes` clause marker has no recorded function (the migrator lost a definition)")
+                    return 1
+                let fn_name = text.slice(name_start, name_end)
+                let fi_opt = fn_index.get(fn_name)
+                if fi_opt.is_none():
+                    eprint("migrate: " ++ path ++ ": a `writes` clause marker has no recorded function (the migrator lost a definition)")
+                    return 1
+                let fi = fi_opt.unwrap()
+                out.push_str(text.slice(seg_start, pos))
+                if writes[fi].len() > 1:
+                    // Sorted by name, so the clause is deterministic.
+                    let parts = writes[fi].split("|")
+                    let used: List[bool] = []
+                    for part in parts:
+                        used.push(part.len() == 0)
+                    var printed = 0
+                    while true:
+                        var pick = -1
+                        for wi in 0..parts.len():
+                            if not used[wi] and (pick < 0 or ci_str_compare(parts[wi], parts[pick]) < 0):
+                                pick = wi as i32
+                        if pick < 0:
+                            break
+                        used[pick] = true
+                        out.push_str(if printed == 0: " writes " else: ", ")
+                        out.push_str(parts[pick])
+                        printed = printed + 1
+                replaced_any = true
+                pos = name_end + 2
+                seg_start = pos
+            else:
+                pos = pos + 1
+        if not replaced_any:
             continue
-        for fi in 0..g_migrate_writes_fn_names.len():
-            let mark = ci_migrate_writes_mark(g_migrate_writes_fn_names[fi])
-            if ci_find_str(text, mark) < 0:
-                continue
-            // Sorted by name, so the clause is deterministic.
-            let parts = writes[fi].split("|")
-            let used: List[bool] = []
-            for part in parts:
-                used.push(part.len() == 0)
-            var clause = ""
-            var printed = 0
-            while true:
-                var pick = -1
-                for wi in 0..parts.len():
-                    if not used[wi] and (pick < 0 or ci_str_compare(parts[wi], parts[pick]) < 0):
-                        pick = wi as i32
-                if pick < 0:
-                    break
-                used[pick] = true
-                clause = clause ++ (if printed == 0: " writes " else: ", ") ++ parts[pick]
-                printed = printed + 1
-            text = text.replace(mark, clause)
-        if ci_find_str(text, "@@with-writes:") >= 0:
-            eprint("migrate: " ++ path ++ ": a `writes` clause marker has no recorded function (the migrator lost a definition)")
-            return 1
-        if with_fs_write_file(path, text) != 0:
+        if seg_start < text_len:
+            out.push_str(text.slice(seg_start, text_len))
+        if with_fs_write_file(path, out.to_str()) != 0:
             eprint("migrate: failed to write " ++ path)
             return 1
     0
