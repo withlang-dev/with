@@ -2283,6 +2283,15 @@ fn run_battery_uat_action(ctx: ActionCtx) -> i32:
     // fetches live. WITH_GET_REPLAY_REFRESH=1 records again.
     var envs = process_env().set("WITH_UAT_WITH", compiler)
     if env("WITH_GET_REPLAY").len() == 0: envs = envs.set("WITH_GET_REPLAY", comp_home_dir_env() ++ "/.local/with-get-replay")
+    // #3700 (class 8, hostile environment): every package build and UAT run
+    // must ignore host compiler, linker and pkg-config environment variables
+    // instead of inheriting them silently.
+    let hostile = "/nonexistent-with-hostile-env"
+    envs = envs.set("CFLAGS", "-I" ++ hostile ++ "/include -include " ++ hostile ++ "/poison.h")
+    envs = envs.set("CPPFLAGS", "-I" ++ hostile ++ "/include -include " ++ hostile ++ "/poison.h")
+    envs = envs.set("LDFLAGS", "-L" ++ hostile ++ "/lib " ++ hostile ++ "/poison.o")
+    envs = envs.set("PKG_CONFIG_PATH", hostile ++ "/pkgconfig")
+    envs = envs.set("LIBRARY_PATH", hostile ++ "/lib")
     let started = budget_start()
     let result = ctx.process_runner().run_capture_with_env(argv, stdout_path, stderr_path, BATTERY_UAT_LIMIT_MS, envs)
     print(result.stdout)
