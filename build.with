@@ -2251,12 +2251,13 @@ fn uat_tests_run(ctx: &ActionCtx, root: &str, compiler: &str, out_dir: &str, nam
 
 // `with uat` over uat/*.uat with the release compiler: the scenarios'
 // report is out/battery-uat/uat.stdout (`uat: <scenario> FAIL` lines).
-// Measured 2026-11-29 on the release host (14 cores), every package built
-// from source for a new compiler: 2005 s. Three times that for a runner.
-const BATTERY_UAT_LIMIT_MS: i32 = 7200000
+// Measured 2026-11-30 on the release host (14 cores) with --from-source
+// --cold-and-warm --cross-check across all 34 applicable scenarios: 2724 s
+// (3 * 2724 = 8172 s; drops again once #3692 speeds up OpenSSL contract drawing).
+const BATTERY_UAT_LIMIT_MS: i32 = 9000000
 // The same scenarios on a release asset; the nightly's four-core runners
-// run this one.
-const RELEASE_UAT_LIMIT_MS: i32 = 7200000
+// run this one. Measured 2026-11-30 on windows-latest (nightly 46393576926): 6878 s.
+const RELEASE_UAT_LIMIT_MS: i32 = 10800000
 
 fn run_battery_uat_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()

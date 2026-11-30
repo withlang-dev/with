@@ -28,7 +28,10 @@ use std.builtins.eprint
 // A step that hangs is stopped; one that is slow is not a hang. Drawing
 // OpenSSL's contract from its build (`with get c.openssl`, two thousand
 // units) takes eleven minutes on a 32-core machine, past the ten this was.
-const UAT_RUN_TIMEOUT_MS: i32 = 1800000
+// Measured 2026-11-30 on 16-core win10: cold `with get c.libevent` (building
+// openssl + libevent and drawing both contracts) took 901 s; 4-core
+// windows-latest nightly 46393576926 hit 1800 s right after `built libevent`.
+const UAT_RUN_TIMEOUT_MS: i32 = 2700000
 
 // Verbs (the grammar of uat-plan.md §3).
 const UAT_NEW_DIRECTORY: i32 = 1
