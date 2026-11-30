@@ -50,10 +50,10 @@ explicit `lend` records that the author reviewed it. Tooling that proposes
 or reports a lend states that it is an assertion about foreign behavior,
 never a conservative inference.
 
-Facade-generation tooling may emit a draft facade from the heuristics
+Contract-generation tooling may emit a draft WCL contract from the heuristics
 §16.2b.2 permits tooling to use. Every capability-granting line it proposes
 is commented out with its provenance; the author uncomments what they trust,
-and the compiler verifies each clause (§16.2b.13). A generated facade is
+and the compiler verifies each clause (§31 / §16.2b.13). A generated contract is
 ordinary With source in the project's source or package space (a `contracts/`
 directory is a convention, not a compiler location) and is never adopted
 silently.

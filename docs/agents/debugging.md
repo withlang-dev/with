@@ -158,7 +158,7 @@ with analyze repro.with 'lldb:kind=call,name~function_name'
 - `select:` / `summary[:]` / `matrix:`: comma-separated `field=value`,
   `field!=value`, `field~substring` predicates (`with analyze file.with help`).
 - `contract` / `audit:contract`: the modeled foreign contract of every `c
-  facade` (ruling §63) with provenance and the suspicious-configuration audit.
+  contract` (WCL, §31 / ruling §63) with provenance and the suspicious-configuration audit.
 - `audit:resolution`: D65 — every MIR callee and argument count agrees with
   Sema's resolution (#1635; phase 1 of
   `docs/spec/implementation/mir-sema-hardening.md`), and every expression's MIR

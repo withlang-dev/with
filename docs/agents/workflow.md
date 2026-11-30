@@ -99,7 +99,7 @@ stack layer runs it before reporting done, and the battery runs it first.
 
 **Batch tier — one bundle or stack, one battery.** Do not run a full battery
 for one small issue at a time when sibling issues can be fixed together
-(for example, a batch of registry facades, related bug fixes, or sequential
+(for example, a batch of registry contracts, related bug fixes, or sequential
 steps). Keep one clean commit per logical issue, verify each locally at the
 iterate tier (`:dev` + targeted tests / `with uat <name>`), and land work in
 the same window in one PR or ONE `gh stack`; ONE battery blesses the whole

@@ -114,14 +114,15 @@ inference is wrong?* Infer silently only what can at worst remove capability
 or reject a valid program (dependency, invalidation, nullable, thread-bound,
 coarse domain, presentation sugar); never infer what can create unsafety
 (ownership, destruction, consumption, retention, independence, static lifetime,
-success, thread crossing) — those come from an explicit `c facade` clause, an
-adopted convention profile, or a proof, never from a name. Never half-model: a
-safe constructor with no destruction contract is a leak (§65). Ordering (§66):
-the SQLite facade is written first and compiles against the real header before
-any example, release UAT, blog sample or documentation example is rewritten.
-Until the facade language lands the compiler is NON-COMPLIANT: don't add safe
-c_import constructors, wrappers or method sugar that grant ownership, and don't
-teach new code that a name proves a destructor.
+success, thread crossing) — those come from an explicit `c contract` clause
+(WCL, D202, §31), an adopted convention profile, or a proof, never from a name.
+Never half-model: a safe constructor with no destruction contract is a leak
+(§65). Ordering (§66): the SQLite contract is written first and compiles
+against the real header before any example, release UAT, blog sample or
+documentation example is rewritten. Keep **contract** (WCL: `c contract`,
+`c facts`, manually declaring or overriding ownership for C interop, ABI
+interfaces, inline assembly, or With code) strictly separate from **facade**
+(the hand-written With standard library layer over a migrated C engine, D37).
 
 **`FnAbi` is the single ABI source of truth — never re-derive call ABI
 per-path.** Every signature has ONE `FnAbi` (per-parameter `PassMode`:
