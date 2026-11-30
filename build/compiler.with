@@ -714,14 +714,14 @@ fn comp_run_compiler_capture(ctx: &ActionCtx, label: &str, argv: List[str], stdo
         if env("WITH_CODEGEN_UNITS").len() == 0:
             process_env = process_env.set("WITH_CODEGEN_UNITS", "16")
         // Emit width trades memory for time (16 units, darwin arm64: width 1
-        // 218 s / 3.1 GB, 4 114 s / 4.4 GB, 16 78 s / 7.2 GB). A CI runner
-        // keeps the single-thread layout this block exists for; elsewhere 4
-        // is safe on any development machine. The build layer cannot ask the
-        // host for its memory under the pinned seed, so set
-        // WITH_CODEGEN_EMIT_WIDTH (16 on a large machine) to choose.
+        // 218 s / 3.1 GB on the old seed; on the current seed width 4 peaks
+        // at 2059 MB when uncontended and trips the 2048 MB stage1 RSS limit,
+        // while width 2 finishes in 92 s at 1828 MB). A CI runner keeps 1;
+        // elsewhere 2 stays well inside the RSS tripwire. Set
+        // WITH_CODEGEN_EMIT_WIDTH explicitly to override.
         if env("WITH_CODEGEN_EMIT_WIDTH").len() == 0:
             let on_ci = env("CI").len() > 0 or env("GITHUB_ACTIONS").len() > 0
-            process_env = process_env.set("WITH_CODEGEN_EMIT_WIDTH", if on_ci: "1" else: "4")
+            process_env = process_env.set("WITH_CODEGEN_EMIT_WIDTH", if on_ci: "1" else: "2")
     // unit-digests=<file>: the compile records the sha256 of every unit object
     // it links (src/compiler/Compilation.with); `:fixpoint` compares two of them.
     let unit_digests = comp_arg_value(ctx.args(), "unit-digests=")
@@ -737,7 +737,7 @@ fn comp_run_compiler_capture(ctx: &ActionCtx, label: &str, argv: List[str], stdo
         process_env = process_env.set("WITH_RUNTIME_ROOT", comp_abs(root, runtime_root))
     let llvm_prefix = env("LLVM_PREFIX")
     if llvm_prefix.len() > 0:
-        process_env = process_env.set("LLVM_PREFIX", llvm_prefix)
+        process_env = process_env.set("LLVM_PREFIX", comp_abs(root, llvm_prefix))
     let with_llvm_ld = env("WITH_LLVM_LD")
     if with_llvm_ld.len() > 0:
         process_env = process_env.set("WITH_LLVM_LD", with_llvm_ld)
@@ -2771,11 +2771,14 @@ pub fn run_patch_version_action(ctx: ActionCtx) -> i32:
     if output_path.len() == 0:
         return comp_fail(ctx, "requires an output path")
     var unstamped = ""
+    var pdb_in = ""
     let inputs = ctx.inputs()
     for ii in 0..inputs.len():
         let p = inputs[ii]
         if p.ends_with(".unstamped"):
             unstamped = compiler_owned_text(p)
+        else if p.ends_with(".pdb"):
+            pdb_in = compiler_owned_text(p)
     if unstamped.len() == 0:
         return comp_fail(ctx, "no .unstamped binary among inputs")
     let version = comp_resolve_compiler_version(ctx)
@@ -2790,7 +2793,14 @@ pub fn run_patch_version_action(ctx: ActionCtx) -> i32:
     let runtime_generation = comp_runtime_producer_arg(ctx)
     if runtime_generation.len() == 0:
         return 1
-    comp_patch_version_binary(ctx, unstamped, output_path, version, runtime_generation)
+    let rc = comp_patch_version_binary(ctx, unstamped, output_path, version, runtime_generation)
+    if rc != 0:
+        return rc
+    if pdb_in.len() > 0:
+        let pdb_out = comp_join(comp_dirname(output_path), comp_path_basename(pdb_in))
+        if ctx.fs().copy_file(pdb_in, pdb_out) != 0:
+            return comp_fail(ctx, "could not copy PDB " ++ pdb_in ++ " to " ++ pdb_out)
+    0
 
 // Whether an LLVM SDK's lib dir carries the WebAssembly backend the wasm32
 // target needs (wasm-target.md). tools/build-static-llvm.sh builds it
@@ -3308,6 +3318,7 @@ pub fn run_with_compiler_build_action(ctx: ActionCtx) -> i32:
     let tmp_output = output_path ++ ".tmp"
     let _remove_tmp = comp_remove_file_if_exists(fs, tmp_output)
     let _remove_tmp_dsym = comp_remove_tree_if_exists(fs, tmp_output ++ ".dSYM")
+    let _remove_old_pdb = comp_remove_file_if_exists(fs, output_path ++ ".pdb")
     var argv = comp_compile_args(ctx, "build", compiler_path, source_path)
     argv |> push("-o")
     argv |> push(comp_abs(ctx.project_info().project_root(), tmp_output))

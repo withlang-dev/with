@@ -1,0 +1,14 @@
+//! expect-stdout: ok
+// #3700 (class 3): `with test test\behavior\x.with` on Windows failed to open
+// its redirect file because build_graph_dirname only recognized '/' and left
+// backslashes inside the capture filename.
+use BuildGraphSupport
+
+fn main:
+    assert(build_graph_path_basename("test/behavior/foo.with") == "foo.with")
+    assert(build_graph_path_basename("test\\behavior\\foo.with") == "foo.with")
+    assert(build_graph_path_basename("C:\\n\\with\\test/behavior\\foo.with") == "foo.with")
+    assert(build_graph_path_basename("foo.with") == "foo.with")
+    assert(build_graph_dirname("test\\behavior\\foo.with") == "test\\behavior")
+    assert(build_graph_dirname("/") == "/")
+    print("ok")

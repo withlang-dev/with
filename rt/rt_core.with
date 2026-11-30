@@ -5984,6 +5984,9 @@ pub fn with_read_line_stdin() -> str:
         if r <= 0: break
         if buf[len] == 10: break  // '\n'
         len = len + 1
+    // #3700 (class 2): strip a trailing '\r' from CRLF stdin lines.
+    if len > 0 and buf[len - 1] == 13:
+        len = len - 1
     if len == 0:
         return ""
     alloc_str(&buf as *const u8, len)
@@ -6017,12 +6020,15 @@ fn with_lines_data_out(out: *mut u8, sp: *const u8, sl: i64) -> Unit:
     var i: i64 = 0
     while i < sl:
         if (unsafe sp[i]) == 10:  // '\n'
-            let line = alloc_str((sp as i64 + start) as *const u8, i - start)
+            // #3700 (class 2): strip the '\r' of a CRLF terminator.
+            let end = if i > start and (unsafe sp[i - 1]) == 13: i - 1 else: i
+            let line = alloc_str((sp as i64 + start) as *const u8, end - start)
             with_vec_push_str(out, line)
             start = i + 1
         i = i + 1
     if start < sl:
-        let line = alloc_str((sp as i64 + start) as *const u8, sl - start)
+        let end = if sl > start and (unsafe sp[sl - 1]) == 13: sl - 1 else: sl
+        let line = alloc_str((sp as i64 + start) as *const u8, end - start)
         with_vec_push_str(out, line)
 
 pub fn with_lines_out_ref(out: *mut u8, s: &str) -> Unit:

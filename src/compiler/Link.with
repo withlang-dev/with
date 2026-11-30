@@ -955,6 +955,14 @@ fn link_stage_windows_find_lib(name: &str, libc_dir: &str, extras: &List[str]) -
                 return path
     name ++ ".lib"
 
+// #3700: a build action links to `<binary>.tmp` and renames it into place;
+// writing `/pdb:<binary>.pdb` keeps the PDB file and the PE RSDS record
+// (`%_PDB%`) on the final binary's name rather than `.tmp.pdb`.
+fn link_stage_windows_pdb_path(bin_path: &str) -> str:
+    if bin_path.ends_with(".tmp"):
+        return bin_path.slice(0, bin_path.len() - 4) ++ ".pdb"
+    bin_path ++ ".pdb"
+
 fn link_stage_make_windows_llvm_link_command(llvm_ld: &str, sdk_dir: &str, obj_path: &str, bin_path: &str, extras: &List[str], link_libs: &List[str], link_args: &List[str]) -> LinkStageCommand:
     let args: List[str] = []
     let env: List[LinkStageEnvVar] = []
@@ -989,7 +997,7 @@ fn link_stage_make_windows_llvm_link_command(llvm_ld: &str, sdk_dir: &str, obj_p
     args.push("/Brepro")
     args.push("/subsystem:console")
     args.push("/debug")
-    args.push("/pdb:" ++ bin_path ++ ".pdb")
+    args.push("/pdb:" ++ link_stage_windows_pdb_path(bin_path))
     // The image's debug directory names the PDB by file name (a debugger
     // finds it beside the image); the absolute link path made one tool's
     // bytes differ per directory, so the build store never served it (#2016).
