@@ -2645,8 +2645,11 @@ impl Sema:
         let type_node = self.ast.get_data1(node)
         let tid = self.resolve_type_expr(type_node)
         self.extern_var_type_ids.insert(node, tid as i32)
-        if self.is_opaque_value_type(tid):
-            self.emit_error("opaque types cannot be declared as extern values; use a pointer or reference", type_node)
+        // #3700: C headers (e.g. macOS CoreFoundation/Security/IOKit's
+        // `extern struct dispatch_queue_s _dispatch_main_q;`) declare extern
+        // globals of incomplete (opaque) types so callers can take their
+        // address (`&raw mut _dispatch_main_q`). Value uses (let/assign/return/
+        // copy) remain refused in SemaCheck.
         // Register the extern var for scope lookup
         let is_mut = self.ast.get_data2(node) % 2
         if is_mut != 0:
