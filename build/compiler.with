@@ -714,14 +714,14 @@ fn comp_run_compiler_capture(ctx: &ActionCtx, label: &str, argv: List[str], stdo
         if env("WITH_CODEGEN_UNITS").len() == 0:
             process_env = process_env.set("WITH_CODEGEN_UNITS", "16")
         // Emit width trades memory for time (16 units, darwin arm64: width 1
-        // 218 s / 3.1 GB, 4 114 s / 4.4 GB, 16 78 s / 7.2 GB). A CI runner
-        // keeps the single-thread layout this block exists for; elsewhere 4
-        // is safe on any development machine. The build layer cannot ask the
-        // host for its memory under the pinned seed, so set
-        // WITH_CODEGEN_EMIT_WIDTH (16 on a large machine) to choose.
+        // 218 s / 3.1 GB on the old seed; on the current seed width 4 peaks
+        // at 2059 MB when uncontended and trips the 2048 MB stage1 RSS limit,
+        // while width 2 finishes in 92 s at 1828 MB). A CI runner keeps 1;
+        // elsewhere 2 stays well inside the RSS tripwire. Set
+        // WITH_CODEGEN_EMIT_WIDTH explicitly to override.
         if env("WITH_CODEGEN_EMIT_WIDTH").len() == 0:
             let on_ci = env("CI").len() > 0 or env("GITHUB_ACTIONS").len() > 0
-            process_env = process_env.set("WITH_CODEGEN_EMIT_WIDTH", if on_ci: "1" else: "4")
+            process_env = process_env.set("WITH_CODEGEN_EMIT_WIDTH", if on_ci: "1" else: "2")
     // unit-digests=<file>: the compile records the sha256 of every unit object
     // it links (src/compiler/Compilation.with); `:fixpoint` compares two of them.
     let unit_digests = comp_arg_value(ctx.args(), "unit-digests=")
