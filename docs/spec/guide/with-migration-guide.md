@@ -1642,7 +1642,7 @@ let db = Database.open(":memory:")?  // an owned resource; closed by its scope
 ```
 
 `c_import` parses C headers at compile time and makes all `struct`s, `enum`s, `#define` macros, and functions instantly available as With symbols. 
-Imported C functions are directly callable; a call that takes or returns a raw pointer needs `unsafe`, and an application never writes it: a **contract** (WCL, §31) models the library's ownership, status, borrowed text and callbacks once (`resource Database wraps *mut sqlite3 / from sqlite3_open(out param 1) / drop sqlite3_close / ok SQLITE_OK`), and the program uses the presented methods — `Database.open`, `db.exec`, `db.prepare`, `stmt.step`, `stmt.column_text`.
+Imported C functions are directly callable; a call that takes or returns a raw pointer needs `unsafe`, and an application never writes it: **contracts** (the With Contract Language, §31) state or redefine ownership, status, borrowed text, callbacks, and thread rules across any boundary — C headers, foreign ABIs, inline assembly, migrated corpora, and With code. For sqlite3, the contract models the surface once (`resource Database wraps *mut sqlite3 / from sqlite3_open(out param 1) / drop sqlite3_close / ok SQLITE_OK`), and the program uses the presented methods — `Database.open`, `db.exec`, `db.prepare`, `stmt.step`, `stmt.column_text`.
 
 ## Classes and Methods
 

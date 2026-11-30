@@ -202,13 +202,15 @@ Notes:
 - `error` is **contextual**: before a name it opens an error
   declaration (§10.8) or states a contract's error type (§31 / §16.2b.4),
   and it remains usable as an ordinary identifier elsewhere.
-- The ten contextual declaration words: two names side by side are
+- The contextual declaration words: two names side by side are
   never an expression, so the position decides:
   - `gen` before `fn` or a word that modifies one (`gen mut fn`);
   - `where` and `dyn` before a name;
   - `extend` before a name, or before type parameters and a name;
   - `global` before a name or `var`;
   - `module` at the start of a line, before a name;
+  - `contract`, `facts`, and `convention` at the start of a declaration,
+    before a name (§31, D263);
   - `opaque`, `union` and `ephemeral` in a `type` or `enum`
     declaration, after the type's name, its type parameters or its `=`;
   - `c_import` between `use` and `(`.

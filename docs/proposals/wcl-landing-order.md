@@ -4,7 +4,16 @@ The order in which the rules §31 marks "adopted 2026-11-11, not yet
 implemented" land (Eric, 2026-11-11). Section numbers below are §31's.
 Steps (a), (b) and (c) landed on 2026-11-11 (#3268, #3269, #3270); step
 (d) on 2026-11-12 (#3273), and its battery was step (e): every published
-program compiled and no further line was needed. Step (f) is the last.
+program compiled and no further line was needed. Step (f) landed on
+2026-11-12.
+
+**Update (D263, 2026-11-29):** WCL applies uniformly across every boundary
+where a developer states or redefines ownership, lifetimes, effects, threads,
+or state (C header imports, foreign ABIs, inline assembly, migrated corpora,
+and With code), and drops the `c ` prefix from block headers: `contract name:`,
+`facts name:`, and `convention name.vN:` (§31.1–§31.5). Compiler migration
+follows step (f) and refuses `c contract` / `c facade` / `c convention` with a
+pointer to `with fix-contracts`.
 
 
 The two default grants (sections 4, 6.2, 8.1, 8.3, 10) land in this order.

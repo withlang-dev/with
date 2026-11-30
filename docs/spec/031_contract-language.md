@@ -9,68 +9,72 @@ The body states the rules the compiler implements and the rules adopted on
 with it until it lands. The order they land in is kept in
 wcl-landing-order.md.
 
-The keyword is written `contract` throughout (`c contract`, `c facts`).
+The block headers are `contract`, `facts`, and `convention` (D263).
 
-> A foreign capability may enter safe With through a verified fact or an
-> explicitly attributable trusted claim. The absence of evidence must not
-> silently establish a memory-safety guarantee.
+> Any capability or ownership fact that requires explicit declaration enters
+> safe With through a verified proof or an attributable trusted claim. Only
+> explicit evidence establishes a memory-safety guarantee.
 
 This is mission law 12 ("the programmer has the last word on what the
 compiler cannot see") and law 4 ("a fact is inferred only when being wrong
-cannot create unsafety") applied to foreign code: the compiler proves what
-it can and restricts what it cannot; a person may take responsibility in
-writing; the compiler records whose word each fact is.
+cannot create unsafety") in one language: the compiler proves what it can;
+wherever a developer states or redefines what the compiler knows about
+ownership, lifetimes, effects, threads or state, they write a contract; the
+compiler records whose word each fact is.
 
 ## 31.1 Names
 
-The **With Contract Language** is the language in which a person, a package
-registry, or the compiler's own evidence states what a function does with
-memory, threads and state that its signature cannot say, so that a call of
-it is safe With.
+The **With Contract Language (WCL)** is the language in which a person, a
+package registry, or the compiler's own evidence states or redefines what a
+boundary or operation does with memory, lifetimes, threads and state so that
+its callers remain safe With.
 
-- A **contract** is a block of it: `c contract name:`. It is what a program
-  or the drafter writes.
+- A **contract** is a block of WCL (`contract name:`), written by a developer,
+  a library, or the drafter.
 - A **clause** is a line of a contract.
-- A **claim** is a clause that rests on a person's word rather than a proof.
-  The definition is about what the clause rests on, not which file it is in.
-- A **facts file** (`c facts name:`) is the registry's file for a package:
-  every clause in it is a claim and carries a citation, which the header
-  alone says.
-- A **convention profile** (`c convention name.vN:`) is a versioned set of
+- A **claim** is a clause that rests on a person's word rather than a proof,
+  regardless of which file holds it.
+- A **facts file** (`facts name:`) is a curated file of cited claims for a
+  package or corpus.
+- A **convention profile** (`convention name.vN:`) is a versioned set of
   rules that produce clauses by name pattern; a contract adopts one.
-- A **facade** is not part of this language. The word means the
-  hand-written With layer that presents a migrated engine as the standard
-  library (D37, D148).
+- A **facade** is a separate concept: the hand-written With standard-library
+  layer that presents a migrated engine as idiomatic With (D37, D148).
 
 ## 31.2 Subjects
 
-A contract describes functions. Three kinds of function can be a subject.
+A contract applies to any boundary or operation where the developer states
+or redefines ownership, borrowing, retention, destruction, nullability,
+aliasing, domain state, or thread capability.
 
 | Subject | What it is | Status |
 |---|---|---|
-| An imported C function | a function, with its types and constants, that a `c_import` of the library's headers brings into scope | specified here; implemented |
-| A corpus function | a function of a migrated engine: With source the migrator wrote from C, whose body proves part of its contract and whose remaining facts a person knows (claims.md tier 1) | not yet: the facts-file form is proposed, the migrator does not read it |
-| A With function | a hand-written `unsafe fn`, whose caller today has only `unsafe` to say what it knows | not yet. The direction (Eric, 2026-11-11): clauses on an `unsafe fn`, written only in its defining module, with a clause the checker can prove refused as redundant. The expression `claim <fact>` (claims.md tier 2) is the same act at an expression and is specified with the language, not here |
+| C header imports (`c_import` and `with get c.<lib>`) | functions, types and constants imported from C headers — whether fetched via `with get` or imported directly with `c_import` | specified here; implemented (`contract`/`facts`/`convention` header spelling pending compiler migration, D263) |
+| Foreign ABI interfaces (`extern` declarations, dynamic libraries, syscalls, cross-language ABIs) | functions or vtables consumed across an ABI boundary (Rust, C++, Zig, OS/kernel, `dlopen`/COM/plugin tables) | direction set; planned |
+| Inline assembly and hardware / MMIO boundaries | `asm` blocks, register/memory effects, DMA buffers, and memory-mapped registers with explicit aliasing or lifetime contracts | direction set; planned |
+| Migrated corpus functions | With source the migrator emitted from C, combining body proofs with cited human claims in a facts file (claims.md tier 1) | proposed; planned |
+| With code (functions, allocators, intrusive/lock-free structures, expressions) | any With function (`unsafe fn` or developer-redefined boundary — custom arenas, pools, slab allocators, intrusive links, atomic handoffs) or expression (`claim <fact>`, claims.md tier 2) where the developer states or redefines what the checker knows | direction set (Eric, 2026-11-11 & 2026-11-29); planned |
 
-Everything from §31.3 on is written for the first subject. The clause
-vocabulary is not specific to C: ownership, borrowing, retention,
-destruction, nullability and thread capability are facts about any function
-whose signature is raw. What is specific to C is where the declarations come
-from (§31.3) and the base rule (§31.4).
+The clause vocabulary — ownership, borrowing, retention, destruction,
+nullability, domains and thread capability — applies uniformly across every
+subject. Everything from §31.3 on details the concrete syntax and checking
+rules for C header imports (§31.3 for declaration lookup, §31.4 for the
+unmodeled C base rule).
 
-A contract states nothing about a function the import does not bring: a name
-beginning with `_`, or a function the header declares only under a macro the
-import does not define. A contract that names one is an error. §16.2b.13.
+A contract names declarations that the import brings into scope; a name
+beginning with `_`, or a function declared only under a macro the import
+omits, is outside scope and naming it is an error. §16.2b.13.
 
 ## 31.3 Lexical structure
 
 A contract is With source: With's tokens, comments and indentation (§29). It
-adds no token. Its words (`contract`, `resource`, `wraps`, `from`, `drop`,
-`lend`, and every other word in §31.5) are **contextual**: each is a
-word of the language only at the position the grammar gives it, and an
-ordinary identifier everywhere else in a program. `c` is contextual in the
-same way: `c contract`, `c facts` and `c convention` are each two names side
-by side at a declaration start, a position no expression can occupy.
+adds no reserved keyword. Its words (`contract`, `facts`, `convention`,
+`resource`, `wraps`, `from`, `drop`, `lend`, and every other word in §31.5)
+are **contextual**: each is a word of the language only at the position the
+grammar gives it, and an ordinary identifier everywhere else in a program.
+`contract name:`, `facts name:`, and `convention name.vN:` are each two names
+side by side at a declaration start, a position no expression can occupy
+(§29.11).
 
 A block's body is indented under its header (§29.13 Form 2). An item's
 clauses are indented under the item; a clause with sub-lines (the cases of a
@@ -115,10 +119,10 @@ contract generates, `.repr` is the only one a program can name (§16.2b.3).
 ```
 unit            = contract | facts | convention
 
-contract        = "c" "contract" name [ "error" TypeName ] ":" INDENT item+ DEDENT
-facts           = "c" "facts" name ":" INDENT { setting } item+ DEDENT
+contract        = "contract" name [ "error" TypeName ] ":" INDENT item+ DEDENT
+facts           = "facts" name ":" INDENT { setting } item+ DEDENT
 setting         = [ "build" ] "define" NAME [ "=" value ]
-convention      = "c" "convention" dotted_name ":" INDENT rule+ DEDENT
+convention      = "convention" dotted_name ":" INDENT rule+ DEDENT
 
 item            = resource | handle | fn_item | domain | library_clause
                 | adoption | field_role
@@ -372,7 +376,7 @@ a proof, the gate on a stale override, and the counts in the census and
 **The marker.** The word `override` before the clause:
 
 ```
-c contract engine:
+contract engine:
     override runs no threads   // engine.c 40: the worker is started only under ENGINE_ASYNC, which this build never defines
     fn engine_peek
         override lend      // engine.c 212: the store is into the caller's own scratch slot
@@ -585,7 +589,7 @@ The contract declares it, puts `N` in it, and then agrees or disputes as
 above:
 
 ```
-c contract engine:
+contract engine:
     domain engine process
     resource Engine wraps *mut RawEngine
         requires domain engine

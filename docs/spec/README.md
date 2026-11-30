@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.100
+# The With Programming Language — Specification v7.101
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -11,6 +11,8 @@ implementation is still in progress.** The D22 rules are normative now. The
 compiler, comptime evaluator, backends, standard library, diagnostics, and
 tests are NON-COMPLIANT wherever they do not yet implement them. Existing
 implementation behavior must not be treated as precedent against D22.
+
+**Changelog v7.101:** D263 (Eric, 2026-11-29). §31, §29.11, §16.2b: the With Contract Language applies uniformly across boundaries where the developer states or redefines ownership, lifetimes, effects, threads, or state (C header imports, foreign ABIs, inline assembly, migrated corpora, and With code); block headers drop the unnecessary `c ` prefix and are spelled `contract name:`, `facts name:`, and `convention name.vN:` as contextual declaration words. Not yet implemented (compiler migration pending).
 
 **Changelog v7.100:** D262 (delegated, D237). §9.5: a bare call that passes more arguments than any method of that name takes is not a call of the member; a pipeline's function is found from the piped value and is no bare use of a member. D260 is implemented (#727).
 

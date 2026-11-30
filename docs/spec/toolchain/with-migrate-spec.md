@@ -112,7 +112,7 @@ says so, and a unit the parser could not read is named with the reason. The
 lock pins the registry commit and the facts file's digest (`registry`,
 `facts_sha256`), and a restore fetches the file at that commit. A program
 reaches the contract as `use contracts.<name>` when the project has no
-`contracts/<name>.with` of its own under `lib/` or `src/`; a `c contract <name>:`
+`contracts/<name>.with` of its own under `lib/` or `src/`; a `contract <name>:`
 block in the project's source overrides any item (an fn item, or a
 resource) the written block also has, and the rest of the written block
 stays. Without CMake, Ninja or `with cc` the package installs with no

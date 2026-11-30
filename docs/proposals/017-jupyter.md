@@ -46,7 +46,7 @@ JupyterLab / notebook frontend
        Submission & version ledger (TT-030)
 ```
 
-**ENG-006 — Dependencies that are in scope.** Session-scoped compiler state; LLVM bridge and ORC; main-thread execution executor; runtime drop and structured session unwinding/cancellation; C import/migration (`c contract` / `c facts`) and native-symbol resolution; `std.net` byte I/O/poll; pure-With ZMTP; Jupyter message implementation; parser-backed completeness and read-only semantic inspection; `Present`/MIME display; local kernelspec installation and `with kernel status` diagnostics; source/debug metadata; immutable submission/version identity hooks (`TT-030`); corresponding hermetic battery and `uat/` conformance tooling.
+**ENG-006 — Dependencies that are in scope.** Session-scoped compiler state; LLVM bridge and ORC; main-thread execution executor; runtime drop and structured session unwinding/cancellation; C import/migration (`contract` / `facts`) and native-symbol resolution; `std.net` byte I/O/poll; pure-With ZMTP; Jupyter message implementation; parser-backed completeness and read-only semantic inspection; `Present`/MIME display; local kernelspec installation and `with kernel status` diagnostics; source/debug metadata; immutable submission/version identity hooks (`TT-030`); corresponding hermetic battery and `uat/` conformance tooling.
 
 **ENG-007 — Features that consume the engine but do not define it.** A future `with repl`, notebook conversion utility, text-notebook editor integration, game SDK, `from` query optimizer, database backend, or future time-travel/reverse-debugging proposal may consume this API. Their distinct semantics and implementation are **not** prerequisites for this specification. `%get` is a strict 1:1 passthrough to `with get`, not a second package manager or a license to redesign package management here.
 
@@ -173,7 +173,7 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **JIT-005 — Archives/frameworks.** ORC MUST resolve dynamic shared libraries, static archives, platform frameworks, relocation requirements, and transitive dependencies through explicit target/lockfile metadata. Error messages identify the missing symbol, object/library, target, and import that required it. UATs MUST exercise `sqlite3` and `raylib`, including static archives and macOS frameworks as applicable.
 
-**JIT-006 — Session-scoped C bridge.** Mutable Clang parser, `c_import`, C migrator, header search, and `c contract` / `c facts` state MUST be per session. Shared immutable tables or synchronized content-addressed caches are allowed. Two sessions importing the same header concurrently must not contaminate one another's ABI assumptions.
+**JIT-006 — Session-scoped C bridge.** Mutable Clang parser, `c_import`, C migrator, header search, and `contract` / `facts` state MUST be per session. Shared immutable tables or synchronized content-addressed caches are allowed. Two sessions importing the same header concurrently must not contaminate one another's ABI assumptions.
 
 **JIT-007 — Native-library lifetime.** A native library or callback remains pinned while live values, code, tasks, and registered callbacks depend on it. If a C API cannot unregister a callback safely, keep the corresponding code and trampoline pinned until kernel-process exit, report it, and prevent unsafe hot-replacement.
 
@@ -201,7 +201,7 @@ The compiler MUST check against one coherent snapshot of the currently published
 
 **RUN-006 — Interrupt semantics.** The kernel acknowledges that an interrupt was **requested**, not that execution necessarily stopped. It becomes effective when With code reaches a checkpoint and triggers structured session unwinding. Blocking native C calls and foreign deadlocks are not guaranteed interruptible. Stdin waits and With scheduler waits must be woken cooperatively.
 
-**RUN-007 — Foreign failure boundary.** A With panic may be recovered only across supported With frames via structured session unwinding. Foreign segmentation faults, `abort()`, C-frame crashes, arbitrary C++ exceptions, memory corruption, and uninterruptible native calls are outside that guarantee and remain process-fatal until out-of-process worker recovery exists. A With panic MUST NOT unwind across an unsupported C ABI frame. `c contract` / `c facts` bindings must use ABI-safe error/reporting or reject an unsafe callback mode.
+**RUN-007 — Foreign failure boundary.** A With panic may be recovered only across supported With frames via structured session unwinding. Foreign segmentation faults, `abort()`, C-frame crashes, arbitrary C++ exceptions, memory corruption, and uninterruptible native calls are outside that guarantee and remain process-fatal until out-of-process worker recovery exists. A With panic MUST NOT unwind across an unsupported C ABI frame. `contract` / `facts` bindings must use ABI-safe error/reporting or reject an unsafe callback mode.
 
 **RUN-008 — Output capture.** Capture kernel-process FD 1/2 once at startup through nonblocking pipes or equivalent, forwarding native `printf` and With output to IOPub stream messages. During serialized cell execution, assign controlled output to the current request; native background-thread output is best-effort and may be unattributable. Restore descriptors at teardown. Authentication, Control, and heartbeat MUST remain responsive when output is backpressured.
 
@@ -337,7 +337,7 @@ These gates define **architectural readiness**, not dates or separate releases. 
 ### Gate A — Persistent native-session vertical slice (battery)
 
 **GATE-A-1:** Compile, materialize, and execute a cell through ORC; publish one top-level session-frame local; execute another cell using it without replay. Assert source-specific diagnostics.  
-**GATE-A-2:** Import a C header through a session-scoped compiler (`c contract` / `c facts`), call one real native function from JIT code, and resolve a static/archive symbol.  
+**GATE-A-2:** Import a C header through a session-scoped compiler (`contract` / `facts`), call one real native function from JIT code, and resolve a static/archive symbol.  
 **GATE-A-3:** Start a minimal actual Jupyter Protocol 5.5 handshake, execute one With cell, and observe proper Shell/IOPub/Control behavior through the pure-With client.  
 **GATE-A-4:** Verify JIT code signing/executable-memory permissions and structured session unwinding on macOS, Linux, and Windows supported targets **before** widening session semantics.
 
@@ -412,9 +412,9 @@ The following are **semantic boundaries**. Exact API names and wire schemas shou
 |---|---|---|---|
 | Session lifecycle, submission (`TT-030`), and state snapshot API | Session engine | Jupyter host, CLI adapters, debugger | Gate A |
 | Session-frame local slot, move-state, provenance, destructor API | Compiler/runtime | JIT, inspector, debugger | Gate B |
-| Definition version/dispatch and pin-counted resource API | Compiler/ORC | Runtime, debugger, `c contract` / `c facts` | Gate B |
+| Definition version/dispatch and pin-counted resource API | Compiler/ORC | Runtime, debugger, `contract` / `facts` | Gate B |
 | Structured session unwind, cancellation safe-point, and scheduler API | Runtime | Jupyter Control, debugger, async cells | Gates B/C |
-| Native import and callback ABI contract | C/Clang bridge | ORC, `c contract` / `c facts` | Gates A/B |
+| Native import and callback ABI contract | C/Clang bridge | ORC, `contract` / `facts` | Gates A/B |
 | Socket/poller and multipart framing contract | `std.net`/ZMTP | Jupyter wire host | Gate C |
 | Jupyter message serialization/validation fixtures | Kernel protocol | Kernel host, battery clients, `uat/` JupyterLab | Gate C |
 | `Present` MIME (with `Display`/`Debug` fallback) and readonly-inspection contract | Runtime/semantic API | Jupyter display/inspect, debugger | Gate D |
@@ -492,7 +492,7 @@ fn compute(x: i64) -> i64:
 
 1. *v0.17.0 Lifestyle Enablement Release: Plan*, dated 2026-11-27, measured against commit `94195e2` (persistent ORC session, Jupyter kernel, net primitives, core rich display, cross-platform UAT).
 2. *With v0.17.0 — Normative Specification Addendum* (previous broad companion document; this spec extracts and supersedes its Jupyter-engine contracts).
-3. *Mission & Architecture Audit Rulings* (2026-11-27): session-frame locals preserving D52, structured session unwinding, pin-counted JIT retention, hermetic battery vs `uat/` split (D171), `c contract` / `c facts` (D202), no function overloading, `Present` automatic `Display`/`Debug` fallback, `%get` strict 1:1 `with get` passthrough, `with kernel status` / `with kernel install --check`, `-O1`/release-only optimization testing, and splitting full time-travel debugging into a separate future proposal while keeping `TT-030` in v0.17.
+3. *Mission & Architecture Audit Rulings* (2026-11-27): session-frame locals preserving D52, structured session unwinding, pin-counted JIT retention, hermetic battery vs `uat/` split (D171), `contract` / `facts` (D202), no function overloading, `Present` automatic `Display`/`Debug` fallback, `%get` strict 1:1 `with get` passthrough, `with kernel status` / `with kernel install --check`, `-O1`/release-only optimization testing, and splitting full time-travel debugging into a separate future proposal while keeping `TT-030` in v0.17.
 
 **External specifications to follow at implementation time:**
 
@@ -508,4 +508,4 @@ If these external standards and an illustrative description here conflict on mes
 
 ---
 
-**Definition of done for the v0.17 Jupyter engine:** A real notebook frontend can create one persistent With session, execute JIT-compiled native code cell-by-cell without replay, preserve session-frame ownership and compiler state safely, call C libraries via `c contract` / `c facts`, display useful results with automatic `Display`/`Debug` fallback, receive accurate semantic feedback, interrupt and recover from supported With panics via structured session unwinding, reclaim unpinned JIT code, preserve immutable submission/version identities (`TT-030`), debug honestly with forward DAP stepping, and shut down cleanly—with hermetic battery gates and `uat/` frontend tests green on every advertised platform.
+**Definition of done for the v0.17 Jupyter engine:** A real notebook frontend can create one persistent With session, execute JIT-compiled native code cell-by-cell without replay, preserve session-frame ownership and compiler state safely, call C libraries via `contract` / `facts`, display useful results with automatic `Display`/`Debug` fallback, receive accurate semantic feedback, interrupt and recover from supported With panics via structured session unwinding, reclaim unpinned JIT code, preserve immutable submission/version identities (`TT-030`), debug honestly with forward DAP stepping, and shut down cleanly—with hermetic battery gates and `uat/` frontend tests green on every advertised platform.
