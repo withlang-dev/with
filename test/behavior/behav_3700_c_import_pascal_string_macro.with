@@ -1,0 +1,23 @@
+//! expect-stdout: ok
+
+// #3700: macOS framework headers (CoreServices/CoreServices.h) define Pascal
+// string macros using Apple's `-fpascal-strings` `\p` escape (`"\pnot compressed"`).
+// c_import normalizes the leading `\p` into the 1-byte decoded length prefix.
+
+use c_import("""
+#define PASCAL_NONE_NAME "\pnot compressed"
+#define PASCAL_SHORT "\pACE"
+#define PASCAL_JOIN "\pfoo" "bar"
+""")
+
+fn main:
+    assert(PASCAL_NONE_NAME.len() == 15)
+    assert(PASCAL_NONE_NAME.byte_at(0) == 14)
+    assert(PASCAL_NONE_NAME.slice(1, PASCAL_NONE_NAME.len()) == "not compressed")
+    assert(PASCAL_SHORT.len() == 4)
+    assert(PASCAL_SHORT.byte_at(0) == 3)
+    assert(PASCAL_SHORT.slice(1, PASCAL_SHORT.len()) == "ACE")
+    assert(PASCAL_JOIN.len() == 7)
+    assert(PASCAL_JOIN.byte_at(0) == 6)
+    assert(PASCAL_JOIN.slice(1, PASCAL_JOIN.len()) == "foobar")
+    print("ok")
