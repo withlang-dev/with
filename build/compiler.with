@@ -737,7 +737,7 @@ fn comp_run_compiler_capture(ctx: &ActionCtx, label: &str, argv: List[str], stdo
         process_env = process_env.set("WITH_RUNTIME_ROOT", comp_abs(root, runtime_root))
     let llvm_prefix = env("LLVM_PREFIX")
     if llvm_prefix.len() > 0:
-        process_env = process_env.set("LLVM_PREFIX", llvm_prefix)
+        process_env = process_env.set("LLVM_PREFIX", comp_abs(root, llvm_prefix))
     let with_llvm_ld = env("WITH_LLVM_LD")
     if with_llvm_ld.len() > 0:
         process_env = process_env.set("WITH_LLVM_LD", with_llvm_ld)
