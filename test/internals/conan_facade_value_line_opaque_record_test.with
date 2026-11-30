@@ -1,0 +1,44 @@
+//! expect-stdout: ok
+// #3115 (libuv on Windows): a registry line states `fills param N` for the
+// library, and whether the record it names is complete is a fact of the
+// header in use. A record that holds a bitfield anywhere inside it imports
+// opaque (§16.9): Windows' sockaddr_in6 holds SCOPE_ID, whose bitfields are
+// two records down. Written into the contract the clause was refused when
+// the program was checked (§16.2b.5) and nothing that imported the package
+// built. The line is stated and not applied, the report names the record,
+// and a line about a complete record beside it stands.
+use compiler.ConanClient
+use std.fs
+use std.process
+
+fn main:
+    let root = "out/tmp/conan_facade_value_line_opaque_record_test"
+    remove_tree(root)
+    let dep = root ++ "/dep"
+    let src = root ++ "/src"
+    let build = root ++ "/build"
+    let registry = root ++ "/registry"
+    assert(mkdir_p(dep ++ "/include") == 0 and mkdir_p(src) == 0 and mkdir_p(build) == 0)
+    assert(mkdir_p(registry ++ "/registry/c/ad") == 0 and mkdir_p(registry ++ "/registry/c/libc") == 0)
+    var header = "typedef struct { union { struct { unsigned zone : 28; unsigned level : 4; }; unsigned value; }; } ad_scope;\n"
+    header = header ++ "struct ad_addr6 { unsigned short port; unsigned char addr[16]; union { unsigned scope_id; ad_scope scope; }; };\n"
+    header = header ++ "struct ad_addr4 { unsigned short port; unsigned addr; };\n"
+    header = header ++ "int ad_parse6(int port, struct ad_addr6 *out);\nint ad_port4(const struct ad_addr4 *a);\n"
+    assert(write_file(dep ++ "/include/ad.h", header) == 0)
+    assert(write_file(src ++ "/ad.h", header) == 0)
+    assert(write_file(src ++ "/ad.c", "#include \"ad.h\"\nint ad_parse6(int port, struct ad_addr6 *out) { out->port = (unsigned short)port; out->scope_id = 0; return 0; }\nint ad_port4(const struct ad_addr4 *a) { return a->port; }\n") == 0)
+    let commands = "[\n{\n  \"directory\": \"" ++ src ++ "\",\n  \"command\": \"cc -I " ++ src ++ " -c ad.c\",\n  \"file\": \"ad.c\"\n}\n]\n"
+    assert(write_file(build ++ "/compile_commands.json", commands) == 0)
+    assert(write_file(dep ++ "/metadata.json", "{\"include_paths\": [\"include\"], \"libs\": [\"ad\"]}\n") == 0)
+    assert(write_file(registry ++ "/registry/c/ad/facts.with", "c facts ad:\n    fn ad_parse6\n        lend    // ad.h: parses a port into the address\n        fills param 1    // ad.h: fills struct ad_addr6\n    fn ad_port4\n        lend    // ad.h: reads the port\n        reads param 0    // ad.h: reads struct ad_addr4\n") == 0)
+    assert(write_file(registry ++ "/registry/c/libc/facts.with", read_file("registry/c/libc/facts.with") ?? "") == 0)
+    assert(set_env("WITH_REGISTRY", "file://" ++ registry) == 0)
+    conan_write_facade("ad", "1.0", dep, src, build)
+    let facade = read_file(dep ++ "/contract.with") ?? ""
+    let report = read_file(dep ++ "/contract-report.txt") ?? ""
+    let ok = facade.contains("    fn ad_port4\n") and facade.contains("reads param 0    // registry: ") and not facade.contains("fills param 1") and not facade.contains("    fn ad_parse6\n") and report.contains("ad_parse6: `fills param 1` is stated and not applied") and report.contains("ad_addr6 is opaque in this platform's header")
+    if not ok:
+        print(facade)
+        print(report)
+    assert(ok)
+    print("ok")

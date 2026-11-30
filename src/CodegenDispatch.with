@@ -1,5 +1,6 @@
 use Codegen
 use FnAbi
+use compiler.CodegenUnitsPolicy
 use Ast
 use Mir
 use Sema

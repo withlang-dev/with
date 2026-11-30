@@ -3416,6 +3416,7 @@ pub fn run_windows_sysroot_action(ctx: ActionCtx) -> i32:
     required.push(sdk_join(prefix, "lib/clang/" ++ sdk_llvm_major() ++ "/include/stddef.h"))
     required.push(sdk_join(prefix, "bin/cmake.exe"))
     required.push(sdk_join(prefix, "bin/ninja.exe"))
+    required.push(sdk_join(prefix, "bin/llvm-windres.exe"))
     for i in 0..required.len():
         if not fs.exists(required[i]):
             return sdk_fail(ctx, "the LLVM SDK at " ++ prefix ++ " has no " ++ required[i] ++ ": a Windows compiler carries the SDK's C runtime, clang resource directory and build tools (a windows-gnu SDK since #1915 ships them)")
@@ -3426,6 +3427,9 @@ pub fn run_windows_sysroot_action(ctx: ActionCtx) -> i32:
     var rels: List[str] = List.new()
     rels.push("bin/cmake.exe")
     rels.push("bin/ninja.exe")
+    // A package with a version resource (freetype's ftver.rc) is compiled
+    // by CMake's RC rule; there is no rc.exe or windres on a plain Windows.
+    rels.push("bin/llvm-windres.exe")
     for r in 0..roots.len():
         let files = fs.list_files(sdk_join(prefix, roots[r]))
         for i in 0..files.len():

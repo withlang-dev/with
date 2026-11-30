@@ -468,7 +468,7 @@ type Codegen ephemeral {
     trait_tp_flat_syms: List[i32],
 
     // VTable globals: hash(type,trait) → global
-    vtable_globals: HashMap[i32, i64, Minted],
+    vtable_globals: HashMap[i64, i64, Minted],
     // #1847: the vtables' drop slots (dyn_drop_slot) and the concrete Sema
     // type each drops, their bodies emitted by define_dyn_drop_thunks.
     dyn_drop_thunks: List[i64],
@@ -1955,9 +1955,6 @@ impl Codegen:
             if self.sema.type_symbol_is_std_box(name_sym) and g_count == 1:
                 return self.dyn_trait_from_type_node(self.pool.get_extra(g_extra))
         0
-
-fn codegen_hash_type_trait_key(type_sym: i32, trait_sym: i32) -> i32:
-    type_sym * 10007 + trait_sym
 
 impl Codegen:
     mut fn get_dyn_fat_ptr_type() -> i64:

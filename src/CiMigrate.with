@@ -1190,9 +1190,14 @@ impl CiProject:
                 let alias = underlying.len() > 0 and ci_is_c_ident(underlying) and underlying != rname
                 if rname.len() > 0 and not alias and not ci_symbol_is_system(rname, rloc):
                     self.records.insert(ci_escape_reserved(rname), true)
+                // A record with a bitfield in it imports opaque (§16.9): no
+                // clause, stated or proven, can name it as a value record.
+                let rcanonical = if rcursor >= 0: with_ci_type_canonical(session, with_ci_cursor_type(session, rcursor)) else: -1
+                let imports_opaque = rname.len() > 0 and rcanonical >= 0 and with_ci_type_kind(session, rcanonical) == CXT_Record and ci_record_holds_bitfield(session, with_ci_type_declaration(session, rcanonical), 0)
+                if imports_opaque: self.opaque_records.insert(ci_escape_reserved(rname), true)
                 // D198 (§16.2b.5): where a record is complete and flat; a value record
                 // must be complete in a header the package installs.
-                if rname.len() > 0 and rloc.len() > 0 and ci_decl_is_complete_record(session, i, decl_kind, rcursor): self.complete_records.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
+                if rname.len() > 0 and rloc.len() > 0 and not imports_opaque and ci_decl_is_complete_record(session, i, decl_kind, rcursor): self.complete_records.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
                 else if rname.len() > 0 and ci_decl_is_defined_record(session, i, decl_kind, rcursor):
                     self.pointer_records.insert(ci_escape_reserved(rname), true)
                     if rloc.len() > 0: self.pointer_record_files.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
@@ -2354,8 +2359,97 @@ fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str]
                     checked = checked ++ "        //   " ++ stop ++ "\n"
                     project.facts_not_applied = project.facts_not_applied ++ "  " ++ current ++ ": `buffer field " ++ pointer ++ " … reads` is stated and not applied, so its slice is writable: " ++ stop ++ "\n"
         project.registry_value_text = checked.slice(0, checked.len() - 1).to_owned()
+    let unapplied = ci_value_lines_on_opaque_records(project)
+    if unapplied.fns.len() > 0:
+        project.registry_value_text = unapplied.text
+        project.facts_not_applied = project.facts_not_applied ++ unapplied.notes
+        let still = []
+        for name in project.registry_value_fns:
+            if not unapplied.fns.contains(name): still.push(name.to_owned())
+        project.registry_value_fns = still
     project.resolve_ownership()
     Ok(project)
+
+// §16.2b.5: a value-record clause names a pointer to one complete record. A
+// registry line states it for the library; whether the record is complete
+// is a fact of the header in use, and a platform's header can leave it
+// opaque (Windows' sockaddr_in6 holds SCOPE_ID, whose bitfields §16.9 does
+// not lay out). The line is then stated and not applied: the function's
+// registry block is left out, so it is drafted from proofs alone, and the
+// report says which record stopped it. Written into the contract it would
+// be refused when the program is checked, and no program would build.
+// Whether the record defined at `record` has a bitfield in it: its own, an
+// anonymous member's, or a record's it holds by value. Such a record
+// imports opaque (§16.9), whatever holds it with it.
+fn ci_record_holds_bitfield(session: i64, record: i32, depth: i32) -> bool:
+    if depth > 8 or record < 0: return false
+    for i in 0..with_ci_num_children(session, record):
+        let child = with_ci_child(session, record, i)
+        if with_ci_cursor_kind(session, child) != CXK_FIELD_DECL and with_ci_cursor_is_anon_record_member(session, child) == 0: continue
+        if with_ci_cursor_is_bitfield(session, child) != 0: return true
+        let anon = ci_field_cursor_anon_record_decl(session, child)
+        if anon >= 0:
+            if ci_record_holds_bitfield(session, anon, depth + 1): return true
+            continue
+        let canonical = with_ci_type_canonical(session, with_ci_cursor_type(session, child))
+        if canonical >= 0 and with_ci_type_kind(session, canonical) == CXT_Record and ci_record_holds_bitfield(session, with_ci_type_declaration(session, canonical), depth + 1): return true
+    false
+
+type CiUnappliedValueLines { text: str, fns: List[str], notes: str }
+
+fn ci_value_lines_on_opaque_records(project: &CiProject) -> CiUnappliedValueLines:
+    if project.opaque_records.len() == 0 or project.registry_value_text.len() == 0: return CiUnappliedValueLines { text: "", fns: [], notes: "" }
+    var notes = ""
+    var kept = ""
+    var block = ""
+    var block_fn = ""
+    var stopped_by = ""
+    var stopped_clause = ""
+    let dropped = []
+    // One line past the end closes the last block.
+    let lines = project.registry_value_text.split("\n")
+    lines.push("")
+    for (at, line) in lines.enumerate():
+        let t = line.trim()
+        let in_block = block_fn.len() > 0 and line.starts_with("        ")
+        if in_block:
+            block = block ++ line ++ "\n"
+            for word in ["reads param ", "fills param ", "updates param "]:
+                if not t.starts_with(word): continue
+                let rest = t.slice(word.len(), t.len())
+                let digits = if rest.find(" ") > 0: rest.slice(0, rest.find(" ")) else: rest
+                if rest.contains(" as ") and rest.find(" as ") < (if rest.contains("//"): rest.find("//") else: rest.len()): continue
+                let si = project.find_symbol(CiProjectSymbolKind.CIPS_FN, block_fn)
+                let pi = ci_migrate_parse_small_int(digits)
+                if si < 0 or pi < 0 or pi >= project.symbols[si].param_ty.len(): continue
+                let record = ct_record_pointee(project.symbols[si].param_ty[pi])
+                if record.len() > 0 and project.opaque_records.contains(record):
+                    stopped_by = record
+                    stopped_clause = word ++ digits
+            continue
+        if block_fn.len() > 0:
+            if stopped_by.len() == 0: kept = kept ++ block
+            else:
+                dropped.push(block_fn.to_owned())
+                notes = notes ++ "  " ++ block_fn ++ ": `" ++ stopped_clause ++ "` is stated and not applied, so the function is drafted from proofs alone: " ++ stopped_by ++ " is opaque in this platform's header (§16.9), and a value record is complete (§16.2b.5)\n"
+            block = ""
+            block_fn = ""
+            stopped_by = ""
+            stopped_clause = ""
+        if line.starts_with("    fn ") and not line.starts_with("     "):
+            block_fn = t.slice(3, t.len()).to_owned()
+            block = line ++ "\n"
+        else if at + 1 < lines.len(): kept = kept ++ line ++ "\n"
+    CiUnappliedValueLines { text: if kept.len() > 0: kept.slice(0, kept.len() - 1).to_owned() else: "", fns: dropped, notes }
+
+// A small non-negative decimal, -1 when `text` is not one.
+fn ci_migrate_parse_small_int(text: &str) -> i32:
+    if text.len() == 0 or text.len() > 4: return -1
+    var value = 0
+    for ch in text.bytes():
+        if ch < '0' or ch > '9': return -1
+        value = value * 10 + (ch - '0') as i32
+    value
 
 // What the package does through the pointer `source` (`Record.field`, or
 // `@<i>` for parameter i) once it is in `function`, one line per finding:

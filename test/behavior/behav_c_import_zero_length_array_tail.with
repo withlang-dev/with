@@ -1,0 +1,10 @@
+//! expect-stdout: 16 16
+
+// #3115 (libuv on Windows): a zero-length array member took `@[align(1)]`
+// whatever its element was, and a record like winsock2.h's WSAPOLLDATA
+// (`WSAPOLLFD fdArray[0]`, element alignment 8) did not check: "alignment is
+// less than natural alignment of type". A zero-length array placed where its
+// element's alignment puts it needs no annotation.
+use c_import("behav_c_import_zero_length_array_tail.h")
+fn main:
+    print(f"{size_of[ci_zl_poll]()} {ci_zl_poll_size()}")

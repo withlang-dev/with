@@ -545,6 +545,36 @@ fn conan_resolve_version_from_index(name: &str, version_hint: &str) -> str:
             best = version
     best
 
+// Pick the newest version matching `version_hint` from search `results`.
+// Prefer versions still present in the Conan Center index (`indexed`, so an
+// unconstrained lookup never picks a retired version like libsodium's
+// cci.20220430 that cannot be built from source). When an explicit version
+// hint (e.g. `1.3.Z` from a prebuilt binary's conaninfo.txt) matches no
+// indexed version, fall back to the remote's retired binaries.
+fn conan_pick_version_in(results: &List[str], indexed: &List[str], name: &str, version_hint: &str) -> str:
+    var best = ""
+    for result in results:
+        let version = conan_result_version_for_name(result, name)
+        if version.len() == 0:
+            continue
+        if indexed.len() > 0 and not indexed.contains(version):
+            continue
+        if not (if version_hint.starts_with("["): conan_version_in_range(version, version_hint) else: conan_version_matches_hint(version, version_hint)):
+            continue
+        if best.len() == 0 or conan_version_compare(version, best) > 0:
+            best = version
+    if best.len() > 0 or version_hint.len() == 0 or indexed.len() == 0:
+        return best
+    for result in results:
+        let version = conan_result_version_for_name(result, name)
+        if version.len() == 0:
+            continue
+        if not (if version_hint.starts_with("["): conan_version_in_range(version, version_hint) else: conan_version_matches_hint(version, version_hint)):
+            continue
+        if best.len() == 0 or conan_version_compare(version, best) > 0:
+            best = version
+    best
+
 // `version_hint` is an exact version, a `1.2.Z` prefix, a range as a recipe
 // writes one (`[>=3 <4]`) or empty; a range or a prefix asks for the newest
 // release Conan Center has that satisfies it.
@@ -558,25 +588,8 @@ fn conan_resolve_version(name: &str, version_hint: &str) -> str:
     if response.len() == 0:
         return ""
     let results = json_extract_string_array(response, "results")
-    // The remote keeps the binaries of versions the index has retired
-    // (libsodium's cci.20220430, which sorts above 1.0.22). A retired
-    // version has no recipe: where Conan Center has no binary for the
-    // platform it cannot be built from source either, so `with get
-    // c.libsodium` worked on linux-x86_64 and failed on linux-aarch64. The
-    // newest version is the newest the index still has a recipe for.
     let indexed = conan_index_versions(name)
-    var best = ""
-    for result in results:
-        let version = conan_result_version_for_name(result, name)
-        if version.len() == 0:
-            continue
-        if indexed.len() > 0 and not indexed.contains(version):
-            continue
-        if not (if version_hint.starts_with("["): conan_version_in_range(version, version_hint) else: conan_version_matches_hint(version, version_hint)):
-            continue
-        if best.len() == 0 or conan_version_compare(version, best) > 0:
-            best = version
-    best
+    conan_pick_version_in(results, indexed, name, version_hint)
 
 // #3170: the recipe names Conan Center's search returns for `name` when
 // none is `name` itself (a user types nghttp2; the recipe is libnghttp2),
@@ -2039,6 +2052,7 @@ fn conan_write_cmake_package_config(project_root: &str, reference: &str, cmake_d
     let target = conan_cmake_element(target_name)
     var config = "# Written by `with get` from " ++ reference ++ "'s package metadata: what Conan's CMakeDeps writes at install time (#1900).\n"
     if own.len() > 0: config = config ++ "include(\"" ++ conan_cmake_element(own.replace("\\", "/")) ++ "\")\n"
+    else: config = config ++ "if(EXISTS \"${CMAKE_ROOT}/Modules/Find" ++ conan_cmake_element(file_name) ++ ".cmake\")\n  include(\"${CMAKE_ROOT}/Modules/Find" ++ conan_cmake_element(file_name) ++ ".cmake\")\n  return()\nendif()\n"
     config = config ++ "if(NOT TARGET " ++ target ++ ")\n"
     config = config ++ "  add_library(" ++ target ++ " INTERFACE IMPORTED)\n"
     config = config ++ "  set_target_properties(" ++ target ++ " PROPERTIES\n"
@@ -2129,6 +2143,18 @@ fn conan_fetch_recipe(name: &str, version: &str) -> ConanFetchedRecipe:
 // unpacked into `work/src` and patched as the recipe says.
 type ConanSourceTree { source_dir: str, problem: str }
 
+// Upstream protobuf 29.x assumed Clang + !__APPLE__ + !_MSC_VER meant ELF
+// and enabled __start_pb_defaults / __stop_pb_defaults on windows-gnu COFF
+// too (fixed upstream in protobuf v30+ by adding !defined(_WIN32)).
+fn conan_patch_protobuf_windows_gnu_port_def(text: &str) -> str:
+    let lf = "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\n    !defined(_MSC_VER)\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED"
+    if text.contains(lf):
+        return text.replace(lf, "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\n    !defined(_MSC_VER) && !defined(_WIN32)\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED")
+    let crlf = "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\r\n    !defined(_MSC_VER)\r\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED"
+    if text.contains(crlf):
+        return text.replace(crlf, "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\r\n    !defined(_MSC_VER) && !defined(_WIN32)\r\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED")
+    text.to_owned()
+
 fn conan_fetch_source_tree(name: &str, version: &str, fetched: &ConanFetchedRecipe, work: &str) -> ConanSourceTree:
     let raw_dir = work ++ "/src"
     if runtime_mkdir_p(raw_dir) != 0 or runtime_mkdir_p(work ++ "/tools") != 0 or runtime_mkdir_p(work ++ "/recipe") != 0:
@@ -2146,6 +2172,13 @@ fn conan_fetch_source_tree(name: &str, version: &str, fetched: &ConanFetchedReci
         if patch.len() == 0: return ConanSourceTree { source_dir: "", problem: "could not fetch the recipe's " ++ patch_file }
         let problem = conan_apply_patch(patch, source_dir, conan_patch_read, conan_patch_write)
         if problem.len() > 0: return ConanSourceTree { source_dir: "", problem: patch_file ++ ": " ++ problem }
+    if conan_builds_from_source_only() and name == "protobuf":
+        let port_def = source_dir ++ "/src/google/protobuf/port_def.inc"
+        if runtime_file_exists(port_def) != 0:
+            let orig = runtime_read_file(port_def)
+            let fixed = conan_patch_protobuf_windows_gnu_port_def(orig)
+            if fixed != orig and runtime_write_file(port_def, fixed) != 0:
+                return ConanSourceTree { source_dir: "", problem: "could not patch " ++ port_def }
     ConanSourceTree { source_dir, problem: "" }
 
 type ConanReqResult { ok: bool, resolved: List[str], failed_pkg: str, problem: str }
@@ -2229,6 +2262,14 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     // gets clang's C++ driver too, never the host's c++.
     configure = conan_argv_append(configure, "-DCMAKE_CXX_COMPILER=" ++ conan_write_launcher_named(tools_dir, "c++", tools.self_exe, "cc --driver-mode=g++"))
     configure = conan_argv_append(configure, "-DCMAKE_AR=" ++ conan_write_launcher(tools_dir, "__ar", tools.self_exe))
+    // Windows resources (#1915): the SDK's llvm-windres, which the compiler
+    // carries, preprocessing with this compiler (`with cc -E`), so an .rc
+    // file finds <winuser.h> where a C file does. Without it CMake names a
+    // `windres` that no plain Windows has (freetype's ftver.rc).
+    let windres = if conan_builds_from_source_only(): conan_build_tool("llvm-windres", "WITH_WINDRES") else: ""
+    if windres.len() > 0:
+        configure = conan_argv_append(configure, "-DCMAKE_RC_COMPILER=" ++ windres.replace("\\", "/"))
+        configure = conan_argv_append(configure, "-DCMAKE_RC_FLAGS=--preprocessor=" ++ conan_write_launcher(tools_dir, "cc", tools.self_exe).replace("\\", "/") ++ " --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED")
     configure = conan_argv_append(configure, "-DCMAKE_RANLIB=" ++ conan_write_launcher(tools_dir, "__ranlib", tools.self_exe))
     // pkg-config is this compiler's too (compiler.PkgConfig): a machine
     // with no development packages has none, and a project that finds a
@@ -2260,7 +2301,13 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     configure = conan_argv_append(configure, "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local;/opt/local;/sw;/home/linuxbrew/.linuxbrew")
     configure = conan_argv_append(configure, "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF")
     configure = conan_argv_append(configure, "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF")
-    // #1900: each requirement's CMake package config, as CMakeDeps writes it.
+    // #1900 / #3115: prefer generated CMakeDeps package configs over project-
+    // local Find*.cmake modules (Conan's CMakeToolchain sets this too). On
+    // case-insensitive Windows, libgit2's patched find_package(http_parser)
+    // otherwise matched its own cmake/FindHTTP_Parser.cmake instead of
+    // http_parserConfig.cmake; packages without their own config still
+    // delegate to CMake's built-in Modules/Find<Name>.cmake (OpenSSL, ZLIB).
+    configure = conan_argv_append(configure, "-DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON")
     for reference in resolved:
         let written = conan_write_cmake_package_config(project_root, reference, work ++ "/cmake-deps")
         if written.problem.len() > 0:
@@ -2275,9 +2322,10 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     // to its default path it reports a host package manager's libraries,
     // and the build links them.
     var pkg_dirs = ""
+    let pc_sep = if runtime_sysinfo_os() == "Windows": ";" else: ":"
     for reference in resolved:
         let root = conan_absolute(project_root ++ "/.with/deps/c/" ++ reference)
-        pkg_dirs = pkg_dirs ++ (if pkg_dirs.len() > 0: ":" else: "") ++ root ++ "/lib/pkgconfig:" ++ root ++ "/share/pkgconfig"
+        pkg_dirs = pkg_dirs ++ (if pkg_dirs.len() > 0: pc_sep else: "") ++ root ++ "/lib/pkgconfig" ++ pc_sep ++ root ++ "/share/pkgconfig"
     let saved_libdir = runtime_getenv("PKG_CONFIG_LIBDIR")
     let saved_path = runtime_getenv("PKG_CONFIG_PATH")
     let _libdir = runtime_setenv("PKG_CONFIG_LIBDIR", if pkg_dirs.len() > 0: pkg_dirs else: work ++ "/no-pkgconfig")
@@ -3232,6 +3280,17 @@ fn conan_to_msys_path(path: &str) -> str:
     let p = path.replace("\\", "/")
     if p.len() >= 3 and p[1] == ':' and p[2] == '/': "/" ++ p.slice(0, 1).to_lower() ++ p.slice(2, p.len()) else: p
 
+// The command line of one step of a shell-driven build in `build_dir`. On
+// Windows the step enters the directory by its msys name first: started
+// in a directory Windows named, the shell's `pwd` keeps the backslashes,
+// and configure stops at "unsafe absolute working directory name".
+fn conan_posix_step(sh: &str, build_dir: &str, words: &List[str], windows: bool) -> str:
+    var argv = ""
+    if windows:
+        for lead in [sh, "-c", "cd \"$0\" && exec \"$@\"", conan_to_msys_path(build_dir)]: argv = conan_argv_append(argv, lead)
+    for word in words: argv = conan_argv_append(argv, word)
+    argv
+
 // Sets an environment variable for the build, keeping what it was.
 fn conan_setenv_saving(saved: List[(str, str)], variable: &str, value: &str) -> List[(str, str)]:
     saved.push((variable.to_owned(), runtime_getenv(variable)))
@@ -3287,11 +3346,12 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     var include_flags = ""
     var lib_flags = ""
     var pkg_dirs = ""
+    let pc_sep = if windows: ";" else: ":"
     for reference in conan_requirement_closure(project_root, resolved):
         let root = if windows: conan_absolute(project_root ++ "/.with/deps/c/" ++ reference).replace("\\", "/") else: conan_absolute(project_root ++ "/.with/deps/c/" ++ reference)
         include_flags = include_flags ++ " -I" ++ root ++ "/include"
         lib_flags = lib_flags ++ " -L" ++ root ++ "/lib"
-        pkg_dirs = pkg_dirs ++ (if pkg_dirs.len() > 0: ":" else: "") ++ root ++ "/lib/pkgconfig:" ++ root ++ "/share/pkgconfig"
+        pkg_dirs = pkg_dirs ++ (if pkg_dirs.len() > 0: pc_sep else: "") ++ root ++ "/lib/pkgconfig" ++ pc_sep ++ root ++ "/share/pkgconfig"
     saved = conan_setenv_saving(saved, "CC", conan_write_recording_cc(tools_dir, tools.self_exe, log))
     saved = conan_setenv_saving(saved, "CXX", conan_write_sh_launcher(tools_dir, "c++", tools.self_exe, "cc --driver-mode=g++"))
     saved = conan_setenv_saving(saved, "AR", conan_write_sh_launcher(tools_dir, "__ar", tools.self_exe, "__ar"))
@@ -3307,8 +3367,15 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     saved = conan_setenv_saving(saved, "PKG_CONFIG_LIBDIR", if pkg_dirs.len() > 0: pkg_dirs else: work ++ "/no-pkgconfig")
     saved = conan_setenv_saving(saved, "PKG_CONFIG_PATH", "")
     saved = conan_setenv_saving(saved, "PKG_CONFIG", conan_write_sh_launcher(tools_dir, "__pkg-config", tools.self_exe, "__pkg-config"))
-    var configure = ""
+    let configure_words = []
     let configure_args = if openssl_style: [sh, source_dir ++ "/config", "--prefix=" ++ dep_dir, "--libdir=lib", "no-shared", "no-tests", "no-docs"] else: [sh, source_dir ++ "/configure", "--prefix=" ++ dep_dir, "--libdir=" ++ dep_dir ++ "/lib", "--disable-shared", "--enable-static", "--disable-dependency-tracking", "--disable-nls"]
+    // OpenSSL's `config` asks uname, which under msys answers MSYS_NT, a
+    // target Configure does not have. The compiler's is windows-gnu, which
+    // OpenSSL calls mingw64: Configure is run with it named.
+    if windows and openssl_style:
+        configure_args[0] = conan_find_program("perl")
+        configure_args[1] = source_dir ++ "/Configure"
+        configure_args.push("mingw64")
     // configure would guess the msys shell's own platform; the compiler's is windows-gnu.
     if windows and not openssl_style:
         configure_args.push("--host=x86_64-w64-mingw32")
@@ -3318,17 +3385,16 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     // directory from its own name, and takes `C:/...` for no directory
     // ("cannot find required auxiliary files: ltmain.sh compile missing").
     for (at, arg) in configure_args.enumerate():
-        configure = conan_argv_append(configure, if not windows: arg else: if at == 1: conan_to_msys_path(arg) else: arg.replace("\\", "/"))
+        configure_words.push(if not windows: arg.to_owned() else: if at == 1: conan_to_msys_path(arg) else: arg.replace("\\", "/"))
+    let configure = conan_posix_step(sh, build_dir, configure_words, windows)
     runtime_eprint(if openssl_style: "  configuring (its own Configure)..." else: "  configuring (autotools)...")
     var problem = ""
     if conan_run_tool_in(configure, build_dir, 1800000) != 0:
         problem = "configure could not configure " ++ what ++ " (the end of its output is above; " ++ build_dir ++ "/config.log has the rest when WITH_KEEP_BUILD is set)"
     if problem.len() == 0:
         runtime_eprint("  building...")
-        var build = ""
-        for arg in [make, "-j8"]: build = conan_argv_append(build, arg)
-        var install = ""
-        for arg in [make, if openssl_style: "install_sw" else: "install"]: install = conan_argv_append(install, arg)
+        let build = conan_posix_step(sh, build_dir, [make.replace("\\", "/"), "-j8"], windows)
+        let install = conan_posix_step(sh, build_dir, [make.replace("\\", "/"), if openssl_style: "install_sw" else: "install"], windows)
         if conan_run_tool_in(build, build_dir, 3600000) != 0 or conan_run_tool_in(install, build_dir, 600000) != 0:
             problem = what ++ " did not build (make's output is above)"
     for was in saved:

@@ -1,0 +1,18 @@
+//! expect-stdout: ok
+// #3115: upstream protobuf 29.x enables ELF __start_pb_defaults on windows-gnu
+// because port_def.inc omits !defined(_WIN32) (fixed upstream in protobuf v30+).
+use compiler.ConanClient
+
+fn main:
+    let lf = "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\n    !defined(_MSC_VER)\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED\n#endif\n"
+    let fixed_lf = conan_patch_protobuf_windows_gnu_port_def(lf)
+    assert(fixed_lf.contains("!defined(_MSC_VER) && !defined(_WIN32)\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED"))
+
+    let crlf = "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\r\n    !defined(_MSC_VER)\r\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED\r\n#endif\r\n"
+    let fixed_crlf = conan_patch_protobuf_windows_gnu_port_def(crlf)
+    assert(fixed_crlf.contains("!defined(_MSC_VER) && !defined(_WIN32)\r\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED"))
+
+    // Already-fixed protobuf v30+ is left untouched.
+    let v30 = "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\n    !defined(_MSC_VER) && !defined(_WIN32)\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED\n#endif\n"
+    assert(conan_patch_protobuf_windows_gnu_port_def(v30) == v30)
+    print("ok")
