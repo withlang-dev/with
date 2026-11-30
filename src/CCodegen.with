@@ -3399,6 +3399,129 @@ impl CCodegen:
             return ""
         "((" ++ cty ++ ")(" ++ cc_exact_uint_expr(words.lo, words.hi) ++ "))"
 
+    fn cc_const_int_width(type_id: i32) -> i32:
+        let numeric = self.sema.numeric_operand_type(type_id)
+        let resolved = self.sema.resolve_alias(numeric as TypeId)
+        if self.sema.get_type_kind(resolved) == TypeKind.TY_INT:
+            return self.sema.get_type_d0(resolved)
+        64
+
+    fn cc_const_int_is_unsigned(type_id: i32) -> bool:
+        let numeric = self.sema.numeric_operand_type(type_id)
+        let resolved = self.sema.resolve_alias(numeric as TypeId)
+        if self.sema.get_type_kind(resolved) == TypeKind.TY_INT:
+            return self.sema.get_type_d1(resolved) == 0
+        false
+
+    // Evaluate a compile-time constant integer expression for static global
+    // initializers (`1 << 21`, `96 * 1024 * 1024`, etc.), matching the LLVM
+    // backend's `try_eval_const_int`.
+    mut fn try_eval_const_int_cc(node: i32, depth: i32) -> Option[i64]:
+        if node == 0 or depth > 32:
+            return None
+        let kind = self.ast.kind(node)
+        if kind == NodeKind.NK_INT_LIT:
+            let fast = self.ast.int_literal_fast_i64(node as NodeId)
+            if fast.ok == 0:
+                return None
+            return Some(fast.value)
+        if kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_GROUPED:
+            return self.try_eval_const_int_cc(self.ast.get_data0(node), depth + 1)
+        if kind == NodeKind.NK_CAST:
+            let dst_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+            if dst_ty > 0:
+                let resolved = self.sema.resolve_alias(dst_ty)
+                let tk = self.sema.get_type_kind(resolved)
+                if tk != TypeKind.TY_INT and tk != TypeKind.TY_BOOL:
+                    return None
+            return self.try_eval_const_int_cc(self.ast.get_data0(node), depth + 1)
+        if kind == NodeKind.NK_BOOL_LIT:
+            return Some(self.ast.get_data0(node) as i64)
+        if kind == NodeKind.NK_UNARY:
+            let op = self.ast.get_data0(node)
+            let inner = self.try_eval_const_int_cc(self.ast.get_data1(node), depth + 1)
+            let inner_val = match inner:
+                Some(v) => v
+                None => return None
+            if op == UnaryOp.UOP_NEGATE:
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                let arith = int_eval_unary_neg(inner_val, self.cc_const_int_width(result_ty), self.overflow_mode)
+                if arith.ok == 0 or arith.overflow != 0: return None
+                return Some(arith.value)
+            if op == UnaryOp.UOP_BIT_NOT:
+                return Some(0 - inner_val - 1)
+            if op == UnaryOp.UOP_NOT:
+                return Some((inner_val == 0) as i64)
+            return None
+        if kind == NodeKind.NK_BINARY:
+            let op = self.ast.get_data0(node)
+            let lv = match self.try_eval_const_int_cc(self.ast.get_data1(node), depth + 1):
+                Some(v) => v
+                None => return None
+            let rv = match self.try_eval_const_int_cc(self.ast.get_data2(node), depth + 1):
+                Some(v) => v
+                None => return None
+            if op == BinaryOp.OP_ADD or op == BinaryOp.OP_ADD_WRAP or op == BinaryOp.OP_ADD_SAT or op == BinaryOp.OP_SUB or op == BinaryOp.OP_SUB_WRAP or op == BinaryOp.OP_SUB_SAT or op == BinaryOp.OP_MUL or op == BinaryOp.OP_MUL_WRAP or op == BinaryOp.OP_MUL_SAT:
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                let arith = int_eval_binary_arithmetic(op, lv, rv, self.cc_const_int_width(result_ty), self.cc_const_int_is_unsigned(result_ty), self.overflow_mode)
+                if arith.ok == 0 or arith.overflow != 0: return None
+                return Some(arith.value)
+            if op == BinaryOp.OP_DIV:
+                if rv == 0: return None
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                if int_div_overflows(lv, rv, self.cc_const_int_width(result_ty), self.cc_const_int_is_unsigned(result_ty)):
+                    if self.overflow_mode == OVERFLOW_MODE_WRAP():
+                        return Some(int_signed_min(self.cc_const_int_width(result_ty)))
+                    if self.overflow_mode == OVERFLOW_MODE_SATURATE():
+                        return Some(int_signed_max(self.cc_const_int_width(result_ty)))
+                    return None
+                return Some(lv / rv)
+            if op == BinaryOp.OP_MOD:
+                if rv == 0: return None
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                if int_div_overflows(lv, rv, self.cc_const_int_width(result_ty), self.cc_const_int_is_unsigned(result_ty)):
+                    if self.overflow_mode == OVERFLOW_MODE_WRAP() or self.overflow_mode == OVERFLOW_MODE_SATURATE():
+                        return Some(0)
+                    return None
+                return Some(lv % rv)
+            if op == BinaryOp.OP_SHL or op == BinaryOp.OP_SHR:
+                if rv < 0 or rv > 63: return None
+                if op == BinaryOp.OP_SHL:
+                    return Some(lv << rv)
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                if self.cc_const_int_is_unsigned(result_ty):
+                    return Some(((lv as u64) >> rv) as i64)
+                return Some(lv >> rv)
+            if op == BinaryOp.OP_BIT_AND: return Some(lv & rv)
+            if op == BinaryOp.OP_BIT_OR: return Some(lv | rv)
+            if op == BinaryOp.OP_BIT_XOR: return Some(lv ^ rv)
+            return None
+        if kind == NodeKind.NK_CALL:
+            let count = const_literal_len(self.ast, self.sema, node)
+            if count >= 0: return Some(count)
+            return None
+        if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_INDEX or kind == NodeKind.NK_FIELD_ACCESS:
+            let part = const_literal_part_node(self.ast, self.sema, node)
+            if part == 0 or part == node: return None
+            return self.try_eval_const_int_cc(part, depth + 1)
+        None
+
+    mut fn const_int_expr_text(node: i32, tid: i32) -> str:
+        if tid == 0:
+            return ""
+        let resolved = self.sema.resolve_alias(tid)
+        let tk = self.sema.get_type_kind(resolved)
+        if tk != TypeKind.TY_INT and tk != TypeKind.TY_BOOL:
+            return ""
+        if tk == TypeKind.TY_INT and self.sema.get_type_d0(resolved) > 64:
+            return ""
+        let val = match self.try_eval_const_int_cc(node, 0):
+            Some(v) => v
+            None => return ""
+        if tk == TypeKind.TY_BOOL:
+            return if val != 0: "true" else: "false"
+        "((" ++ self.c_type(tid, 0) ++ ")(" ++ cc_exact_uint_expr(val, 0) ++ "))"
+
     mut fn cstr_literal_ref_expr(text: &str, target_tid: i32) -> str:
         let tid = if target_tid != 0: target_tid else: self.sema.ty_cstr_view as i32
         "((" ++ self.c_type(tid, 0) ++ ")&" ++ cc_cstr_literal_view_name(text) ++ ")"
@@ -3488,7 +3611,11 @@ impl CCodegen:
         if expr == 0:
             return self.global_zero_text(tid)
         match self.ast.kind(expr):
-            NodeKind.NK_INT_LIT | NodeKind.NK_UNARY => self.exact_int_expr_text(expr, tid)
+            NodeKind.NK_INT_LIT => self.exact_int_expr_text(expr, tid)
+            NodeKind.NK_UNARY =>
+                let exact = self.exact_int_expr_text(expr, tid)
+                if exact.len() > 0: exact else: self.const_int_expr_text(expr, tid)
+            NodeKind.NK_BINARY => self.const_int_expr_text(expr, tid)
             NodeKind.NK_BOOL_LIT => if self.ast.get_data0(expr) != 0: "true" else: "false"
             NodeKind.NK_FLOAT_LIT =>
                 let str_idx = self.ast.get_data0(expr)

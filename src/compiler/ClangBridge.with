@@ -1308,16 +1308,33 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
     if kind == CXType_Atomic:
         let inner = clang_Type_getModifiedType(canonical)
         if inner.kind != CXType_Invalid:
-            return translate_type_recursive_mode(s, inner, depth + 1, is_last_struct_field, preserve_incomplete_arrays)
+            return translate_atomic_type(s, inner, depth, is_last_struct_field, preserve_incomplete_arrays)
         let inner2 = clang_Type_getValueType(canonical)
         if inner2.kind != CXType_Invalid:
-            return translate_type_recursive_mode(s, inner2, depth + 1, is_last_struct_field, preserve_incomplete_arrays)
-        return session_strdup(s, "i32\0" as *const u8)
+            return translate_atomic_type(s, inner2, depth, is_last_struct_field, preserve_incomplete_arrays)
+        return session_strdup(s, "Atomic[i32]\0" as *const u8)
 
     // Default: unsupported — must produce a loud compile error
     session_strdup(s, "__UNSUPPORTED:unknown_type_kind\0" as *const u8)
 
 // §16.1 (D78): a C vector lane as the With primitive of its exact width and
+
+fn c_atomic_payload_supported(inner: &str) -> bool:
+    if bridge_starts_with(inner, "*const ") or bridge_starts_with(inner, "*mut "): return true
+    inner == "bool" or inner == "i8" or inner == "u8" or inner == "i16" or inner == "u16" or inner == "i32" or inner == "u32" or inner == "i64" or inner == "u64" or inner == "isize" or inner == "usize" or inner == "c_char" or inner == "c_schar" or inner == "c_uchar" or inner == "c_short" or inner == "c_ushort" or inner == "c_int" or inner == "c_uint" or inner == "c_long" or inner == "c_ulong" or inner == "c_longlong" or inner == "c_ulonglong"
+
+unsafe fn translate_atomic_type(s: *mut CImportSession, inner_ty: CXType, depth: i32, is_last_struct_field: i32, preserve_incomplete_arrays: i32) -> *mut u8:
+    let inner_ptr = translate_type_recursive_mode(s, inner_ty, depth + 1, is_last_struct_field, preserve_incomplete_arrays)
+    let inner_str = make_str(inner_ptr)
+    if bridge_starts_with(inner_str, "__UNSUPPORTED:"):
+        return inner_ptr
+    if not c_atomic_payload_supported(inner_str):
+        return session_strdup(s, "__UNSUPPORTED:atomic_non_scalar\0" as *const u8)
+    let wrapped = "Atomic[" ++ inner_str ++ "]"
+    let cwrapped = str_to_cstr(wrapped)
+    let out = session_strdup(s, cwrapped)
+    with_free(cwrapped)
+    out
 // signedness ("" when With has no vector of it: bool, half, long double).
 fn c_vector_lane_name(kind: i32, bytes: i64) -> str:
     if kind == CXType_Float: return "f32"
@@ -4784,7 +4801,7 @@ fn with_ci_type_declaration(session: i64, type_idx: i32) -> i32:
 
 // 1 when the C spelling is a With builtin type name (CImport.ci_is_builtin_type_name).
 unsafe fn bridge_builtin_type_name(bare: *const u8) -> bool:
-    let names = ["isize", "usize", "bool", "str", "char", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f32", "f64", "Unit", "Never"]
+    let names = ["isize", "usize", "bool", "str", "char", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f32", "f64", "Unit", "Never", "CStr"]
     for name in names:
         if c_strcmp(bare, str_to_cstr(name) as *const u8) == 0: return true
     false

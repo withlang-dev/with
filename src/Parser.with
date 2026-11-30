@@ -282,7 +282,8 @@ impl Parser:
             if brace_depth != 0 or tag == TokenKind.TK_NEWLINE or tag == TokenKind.TK_SEMICOLON:
                 p = p + 1
                 continue
-            if column_of(self.source, self.tokens.get_start(p)) != 0:
+            let tok_start = self.tokens.get_start(p)
+            if tok_start > 0 and self.source[tok_start - 1] != CharCode.Newline:
                 p = p + 1
                 continue
             if tag == TokenKind.TK_IDENT:
@@ -375,8 +376,8 @@ impl Parser:
             if tag == TokenKind.TK_NEWLINE or tag == TokenKind.TK_SEMICOLON:
                 p = p + 1
                 continue
-            let col = column_of(self.source, self.tokens.get_start(p))
-            if col != 0:
+            let tok_start = self.tokens.get_start(p)
+            if tok_start > 0 and self.source[tok_start - 1] != CharCode.Newline:
                 p = p + 1
                 continue
             var q = p
@@ -7578,7 +7579,11 @@ impl Parser:
         if self.peek() == TokenKind.TK_STAR and self.pos + 1 < self.tokens.len():
             let after_star = self.tokens.get_tag(self.pos + 1)
             starts_ptr_type = after_star == TokenKind.TK_KW_MUT or after_star == TokenKind.TK_KW_CONST
-        if self.peek() == TokenKind.TK_KW_EXTERN or self.peek() == TokenKind.TK_KW_FN or starts_ptr_type:
+        var starts_unsafe_fn_type = false
+        if self.peek() == TokenKind.TK_KW_UNSAFE and self.pos + 1 < self.tokens.len():
+            let after_unsafe = self.tokens.get_tag(self.pos + 1)
+            starts_unsafe_fn_type = after_unsafe == TokenKind.TK_KW_EXTERN or after_unsafe == TokenKind.TK_KW_FN
+        if self.peek() == TokenKind.TK_KW_EXTERN or self.peek() == TokenKind.TK_KW_FN or starts_ptr_type or starts_unsafe_fn_type:
             let ty = self.parse_type_expr()
             self.skip_newlines()
             self.expect(TokenKind.TK_R_BRACKET)
