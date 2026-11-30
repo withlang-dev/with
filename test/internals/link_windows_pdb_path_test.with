@@ -1,0 +1,12 @@
+//! expect-stdout: ok
+// #3700: a Windows link writes to `<binary>.tmp` and renames into place;
+// link_stage_windows_pdb_path strips `.tmp` so `/pdb:` and `%_PDB%` match
+// the final binary name rather than `.tmp.pdb`.
+use compiler.Link
+
+fn main:
+    assert(link_stage_windows_pdb_path("out/stage/bin/with-stage2.exe.tmp") == "out/stage/bin/with-stage2.exe.pdb")
+    assert(link_stage_windows_pdb_path("C:\\n\\with\\out\\foo.exe.tmp") == "C:\\n\\with\\out\\foo.exe.pdb")
+    assert(link_stage_windows_pdb_path("out/bin/foo.exe") == "out/bin/foo.exe.pdb")
+    assert(link_stage_windows_pdb_path("app") == "app.pdb")
+    print("ok")

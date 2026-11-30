@@ -2771,11 +2771,14 @@ pub fn run_patch_version_action(ctx: ActionCtx) -> i32:
     if output_path.len() == 0:
         return comp_fail(ctx, "requires an output path")
     var unstamped = ""
+    var pdb_in = ""
     let inputs = ctx.inputs()
     for ii in 0..inputs.len():
         let p = inputs[ii]
         if p.ends_with(".unstamped"):
             unstamped = compiler_owned_text(p)
+        else if p.ends_with(".pdb"):
+            pdb_in = compiler_owned_text(p)
     if unstamped.len() == 0:
         return comp_fail(ctx, "no .unstamped binary among inputs")
     let version = comp_resolve_compiler_version(ctx)
@@ -2790,7 +2793,14 @@ pub fn run_patch_version_action(ctx: ActionCtx) -> i32:
     let runtime_generation = comp_runtime_producer_arg(ctx)
     if runtime_generation.len() == 0:
         return 1
-    comp_patch_version_binary(ctx, unstamped, output_path, version, runtime_generation)
+    let rc = comp_patch_version_binary(ctx, unstamped, output_path, version, runtime_generation)
+    if rc != 0:
+        return rc
+    if pdb_in.len() > 0:
+        let pdb_out = comp_join(comp_dirname(output_path), comp_path_basename(pdb_in))
+        if ctx.fs().copy_file(pdb_in, pdb_out) != 0:
+            return comp_fail(ctx, "could not copy PDB " ++ pdb_in ++ " to " ++ pdb_out)
+    0
 
 // Whether an LLVM SDK's lib dir carries the WebAssembly backend the wasm32
 // target needs (wasm-target.md). tools/build-static-llvm.sh builds it
@@ -3308,6 +3318,7 @@ pub fn run_with_compiler_build_action(ctx: ActionCtx) -> i32:
     let tmp_output = output_path ++ ".tmp"
     let _remove_tmp = comp_remove_file_if_exists(fs, tmp_output)
     let _remove_tmp_dsym = comp_remove_tree_if_exists(fs, tmp_output ++ ".dSYM")
+    let _remove_old_pdb = comp_remove_file_if_exists(fs, output_path ++ ".pdb")
     var argv = comp_compile_args(ctx, "build", compiler_path, source_path)
     argv |> push("-o")
     argv |> push(comp_abs(ctx.project_info().project_root(), tmp_output))

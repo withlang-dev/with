@@ -1821,6 +1821,14 @@ fn target_with_dsym(target: Target, ctx: &BuildCtx, binary: &str) -> Target:
     if not comp_sdk_has_dsymutil(ctx.fs(), sdk_lib_dir, os()): return target
     target.extra_output(binary ++ ".dSYM")
 
+// #3700: Windows debug symbols live in a sibling .pdb written by lld-link;
+// declaring it as an extra_output keeps the build store from dropping it
+// (the Windows twin of target_with_dsym). Applied to stage2+ (built by
+// stage1, whose Link.with strips `.tmp` from `/pdb:`).
+fn target_with_pdb(target: Target, binary: &str) -> Target:
+    if os() != "Windows": return target
+    target.extra_output(binary ++ ".pdb")
+
 fn install_compiler_target(name: &str, source: &str, dest: &str, dep: &str) -> Target:
     install_file_target(name, source, dest, "0755", dep).arg("verify=version")
 
@@ -3919,6 +3927,7 @@ pub fn build(ctx: BuildCtx) -> Build:
 
     var stage2 = target_new(.Action, "stage2", "").output(stage_compiler_bin("with-stage2"))
     stage2 = target_with_dsym(stage2, &ctx, stage_compiler_bin("with-stage2"))
+    stage2 = target_with_pdb(stage2, stage_compiler_bin("with-stage2"))
     stage2.action = run_with_compiler_build_action
     stage2 = stage2.compiler(bootstrap_compiler_bin("with-stage1"))
     stage2 = stage2.input("out/gen/main.with")
@@ -4372,6 +4381,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // beside the tests; the release is stage2's image (see stage2 above).
     var compiler = target_new(.Action, "link-compiler", "").output(stage_compiler_bin("with-stage3") ++ ".unstamped")
     compiler = target_with_dsym(compiler, &ctx, stage_compiler_bin("with-stage3") ++ ".unstamped")
+    compiler = target_with_pdb(compiler, stage_compiler_bin("with-stage3") ++ ".unstamped")
     compiler.action = run_with_compiler_build_action
     compiler = compiler.compiler(stage_compiler_bin("with-stage2"))
     compiler = compiler.input("out/gen/main.with")
@@ -4401,6 +4411,10 @@ pub fn build(ctx: BuildCtx) -> Build:
     var stamp = target_new(.Action, "build", "").output(release_compiler_bin("with"))
     stamp.action = run_patch_version_action
     stamp = stamp.input(stage_compiler_bin("with-stage2") ++ ".unstamped")
+    if os() == "Windows":
+        let stage2_pdb = stage_compiler_bin("with-stage2") ++ ".pdb"
+        stamp = stamp.input(stage2_pdb)
+        stamp = stamp.extra_output("out/release/bin/" ++ comp_path_basename(stage2_pdb))
     // The ABI stamp is sha256 of this record; a re-record must re-stamp.
     stamp = stamp.input("docs/with-abi.sha256")
     // A stale record would stamp this compiler with an ABI key its sources

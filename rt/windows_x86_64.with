@@ -49,8 +49,10 @@ extern fn CreateSymbolicLinkW(link_path: *const u16, target: *const u16, flags: 
 extern fn DeviceIoControl(device: i64, code: u32, in_buf: *mut u8, in_size: u32, out_buf: *mut u8, out_size: u32, returned: *mut u32, overlapped: *mut u8) -> i32
 extern fn RtlCaptureStackBackTrace(frames_to_skip: u32, frames_to_capture: u32, back_trace: *mut i64, back_trace_hash: *mut u32) -> u16
 extern fn GetCurrentProcess() -> i64
+extern fn GetModuleFileNameW(module: i64, filename: *mut u16, size: u32) -> u32
 extern fn SymSetOptions(options: u32) -> u32
-extern fn SymInitialize(process: i64, search_path: *const c_char, invade_process: i32) -> i32
+extern fn SymInitializeW(process: i64, search_path: *const u16, invade_process: i32) -> i32
+extern fn SymCleanup(process: i64) -> i32
 extern fn SymFromAddr(process: i64, address: u64, displacement: *mut u64, symbol: *mut u8) -> i32
 extern fn SymGetLineFromAddr64(process: i64, address: u64, displacement: *mut u32, line: *mut u8) -> i32
 
@@ -111,7 +113,28 @@ pub fn rt_backtrace_print() -> Unit:
     let process = GetCurrentProcess()
     // SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES
     let _opts = SymSetOptions(22 as u32)
-    let symbols = SymInitialize(process, 0 as *const c_char, 1)
+    // #3700: /pdbaltpath:%_PDB% strips the directory from the PE RSDS record
+    // for reproducible links (#2016), so SymInitialize with NULL only checks
+    // the current working directory. Pass the executable's directory so
+    // DbgHelp finds the sibling PDB from any working directory.
+    var exe_dir: [1024]u16 = [0 as u16; 1024]
+    let exe_len = GetModuleFileNameW(0, &exe_dir as *mut u16, 1024 as u32) as i32
+    var search_path: *const u16 = 0 as *const u16
+    if exe_len > 0 and exe_len < 1024:
+        var last_sep: i32 = -1
+        var k: i32 = 0
+        while k < exe_len:
+            let ch = exe_dir[k]
+            if ch == 92 as u16 or ch == 47 as u16:
+                last_sep = k
+            k = k + 1
+        if last_sep > 0:
+            if last_sep == 2 and exe_dir[1] == 58 as u16:
+                exe_dir[3] = 0 as u16
+            else:
+                exe_dir[last_sep] = 0 as u16
+            search_path = &exe_dir as *const u16
+    let symbols = SymInitializeW(process, search_path, 1)
     bt_put("backtrace:\n" as *const u8, 11)
     // SYMBOL_INFO: SizeOfStruct at 0 (88), NameLen at 76, MaxNameLen at 80, Name at 84.
     var sym: [600]u8 = [0 as u8; 600]
@@ -149,6 +172,8 @@ pub fn rt_backtrace_print() -> Unit:
                 bt_put(")" as *const u8, 1)
         bt_put("\n" as *const u8, 1)
         i = i + 1
+    if symbols != 0:
+        let _cleaned = SymCleanup(process)
 extern fn GetSystemInfo(info: *mut u8) -> Unit
 extern fn GlobalMemoryStatusEx(info: *mut u8) -> i32
 extern fn GetComputerNameW(buf: *mut u16, size: *mut u32) -> i32
@@ -2467,8 +2492,10 @@ c contract win32:
     fn DeviceIoControl
     fn RtlCaptureStackBackTrace
     fn GetCurrentProcess
+    fn GetModuleFileNameW
     fn SymSetOptions
-    fn SymInitialize
+    fn SymInitializeW
+    fn SymCleanup
     fn SymFromAddr
     fn SymGetLineFromAddr64
     fn GetSystemInfo
