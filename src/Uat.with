@@ -16,6 +16,7 @@
 use rt.rt_core
 use rt.compat_runtime
 use std.process
+use std.crypto.sha256
 use TargetSpec
 use compiler.Runtime.runtime_path_is_absolute
 use compiler.Runtime.runtime_cwd
@@ -330,11 +331,11 @@ fn uat_platform_arch_matches(required: &str, host: &str) -> bool:
     if req_x64 or host_x64: return req_x64 and host_x64
     required == host
 
-fn uat_platform_matches(value: &str) -> i32:
+fn uat_platform_matches_for(value: &str, os_name: &str, arch_name: &str) -> i32:
     if uat_platform_is_os(value):
-        return (uat_host_platform() == value) as i32
+        return (os_name == value) as i32
     if uat_platform_is_arch(value):
-        return (uat_platform_arch_matches(value, target_spec_arch())) as i32
+        return (uat_platform_arch_matches(value, arch_name)) as i32
     var dash = -1
     var i = 0
     while i < value.len():
@@ -346,9 +347,166 @@ fn uat_platform_matches(value: &str) -> i32:
         let os_part = value.slice(0, dash)
         let arch_part = value.slice((dash + 1), value.len())
         if uat_platform_is_os(os_part) and uat_platform_is_arch(arch_part):
-            let m = uat_host_platform() == os_part and uat_platform_arch_matches(arch_part, target_spec_arch())
+            let m = os_name == os_part and uat_platform_arch_matches(arch_part, arch_name)
             return (m) as i32
     -1
+
+fn uat_platform_matches(value: &str) -> i32:
+    uat_platform_matches_for(value, uat_host_platform(), target_spec_arch())
+
+fn uat_canonical_arch() -> str:
+    let a = target_spec_arch()
+    if a == "arm64" or a == "aarch64": return "aarch64"
+    if a == "amd64" or a == "x64" or a == "x86_64": return "x86_64"
+    a
+
+fn uat_host_platform_full() -> str:
+    uat_host_platform() ++ "-" ++ uat_canonical_arch()
+
+fn uat_supported_platforms() -> List[str]:
+    ["darwin-aarch64", "linux-x86_64", "linux-aarch64", "windows-x86_64"]
+
+fn uat_platform_to_target(plat: &str) -> str:
+    plat.replace("-", "_")
+
+fn uat_declared_platforms(sc: &UatScenario) -> List[str]:
+    let all = uat_supported_platforms()
+    if sc.platforms.len() == 0: return all
+    let out = []
+    for plat in all:
+        let dash = plat.find("-")
+        let os_part = plat.slice(0, dash)
+        let arch_part = plat.slice(dash + 1, plat.len())
+        var matched = false
+        for entry in sc.platforms:
+            if uat_platform_matches_for(entry, os_part, arch_part) == 1:
+                matched = true
+                break
+        if matched: out.push(plat.to_owned())
+    out
+
+// #3700 (class 14): D49 input digest of a UAT scenario — its `.uat` script,
+// every fixture it copies via `write ... from ...`, and every registry
+// `facts.with` for packages it installs via `with get c.<pkg>`. Normalized to
+// LF so Windows CRLF checkouts hash identically to Unix checkouts.
+fn uat_sha256_text(text: &str) -> str:
+    let digest: [32]u8 = [0 as u8; 32]
+    sha256_hash_str(text, &raw mut digest[0] as *mut u8)
+    sha256_hex(&digest[0] as *const u8)
+
+fn uat_normalize_lf(text: &str) -> str:
+    text.replace("\r\n", "\n")
+
+fn uat_extract_get_packages(sc: &UatScenario) -> List[str]:
+    let pkgs = []
+    for step in sc.steps:
+        if step.verb != UAT_RUN: continue
+        let argv = uat_split_command(step.a)
+        if argv.len() < 3 or argv[0] != "with" or argv[1] != "get": continue
+        for i in 2..argv.len():
+            let tok = argv[i]
+            if tok.starts_with("-"): continue
+            if tok.starts_with("c."):
+                var name = tok.slice(2, tok.len())
+                let at = name.find("@")
+                if at > 0: name = name.slice(0, at)
+                if name.len() > 0 and not pkgs.contains(name):
+                    pkgs.push(name.to_owned())
+    uat_sort_strings(pkgs)
+
+fn uat_scenario_uses_get(sc: &UatScenario) -> bool:
+    for step in sc.steps:
+        if step.verb != UAT_RUN: continue
+        let argv = uat_split_command(step.a)
+        if argv.len() >= 3 and argv[0] == "with" and argv[1] == "get": return true
+    false
+
+fn uat_scenario_input_sha256(root: &str, sc: &UatScenario) -> str:
+    var blob = "uat:" ++ sc.path ++ "\0" ++ uat_normalize_lf(uat_read_text(uat_join(root, sc.path))) ++ "\0"
+    let fixtures = []
+    for step in sc.steps:
+        if step.verb == UAT_WRITE_FROM and not fixtures.contains(step.b):
+            fixtures.push(step.b.to_owned())
+    for fix in uat_sort_strings(fixtures):
+        let p = uat_join(root, "uat/fixtures/" ++ fix)
+        if with_fs_file_exists(p) != 0:
+            blob = blob ++ "fixture:" ++ fix ++ "\0" ++ uat_normalize_lf(uat_read_text(p)) ++ "\0"
+    for pkg in uat_extract_get_packages(sc):
+        let fpath = uat_join(root, "registry/c/" ++ pkg ++ "/facts.with")
+        if with_fs_file_exists(fpath) != 0:
+            blob = blob ++ "facts:" ++ pkg ++ "\0" ++ uat_normalize_lf(uat_read_text(fpath)) ++ "\0"
+    uat_sha256_text(blob)
+
+// Ledger `uat/platform-passes.tsv`: `scenario\tplatform\tinput_sha256`.
+type UatPassEntry {
+    scenario: str,
+    platform: str,
+    sha256: str,
+}
+
+fn uat_read_pass_ledger(root: &str) -> List[UatPassEntry]:
+    let out = []
+    let path = uat_join(root, "uat/platform-passes.tsv")
+    if with_fs_file_exists(path) == 0: return out
+    for raw in uat_normalize_lf(uat_read_text(path)).split("\n"):
+        let line = raw.trim()
+        if line.len() == 0 or line.starts_with("#"): continue
+        let cols = line.split("\t")
+        if cols.len() >= 3:
+            out.push(UatPassEntry { scenario: cols[0].trim(), platform: cols[1].trim(), sha256: cols[2].trim() })
+    out
+
+fn uat_find_pass_entry(entries: &List[UatPassEntry], scenario: &str, platform: &str) -> str:
+    for e in entries:
+        if e.scenario == scenario and e.platform == platform:
+            return e.sha256.to_owned()
+    ""
+
+fn uat_write_pass_ledger(root: &str, entries: &List[UatPassEntry]) -> i32:
+    let lines = []
+    for e in entries:
+        lines.push(e.scenario ++ "\t" ++ e.platform ++ "\t" ++ e.sha256)
+    let sorted = uat_sort_strings(lines)
+    var text = "# D49 UAT platform pass ledger (#3700 class 14)\n# scenario\tplatform\tinput_sha256\n"
+    for l in sorted:
+        text = text ++ l ++ "\n"
+    uat_write_text(uat_join(root, "uat/platform-passes.tsv"), text)
+
+fn uat_record_pass_entry(root: &str, scenario: &str, platform: &str, sha256: &str) -> i32:
+    let entries = uat_read_pass_ledger(root)
+    let updated = []
+    var replaced = false
+    for e in entries:
+        if e.scenario == scenario and e.platform == platform:
+            updated.push(UatPassEntry { scenario: scenario.to_owned(), platform: platform.to_owned(), sha256: sha256.to_owned() })
+            replaced = true
+        else:
+            updated.push(e)
+    if not replaced:
+        updated.push(UatPassEntry { scenario: scenario.to_owned(), platform: platform.to_owned(), sha256: sha256.to_owned() })
+    uat_write_pass_ledger(root, updated)
+
+// Available C sysroot on this host for cross-checking a target's UAT program
+// (#3700 class 5). Returns (available, sysroot_path); empty sysroot_path with
+// available=true means the host's own compiler sysroot handles the target.
+fn uat_cross_sysroot_for(root: &str, target: &str) -> (bool, str):
+    let host_os = uat_host_platform()
+    if target.starts_with("darwin_"):
+        if host_os == "darwin": return (true, "")
+        for v in [env("WITH_SDKROOT"), env("SDKROOT"), uat_join(root, ".deps/llvm-22.1.6-darwin-arm64/sysroot")]:
+            if v.len() > 0 and with_fs_file_exists(v ++ "/usr/include/stdio.h") != 0: return (true, v)
+        return (false, "")
+    if target.starts_with("linux_"):
+        if host_os == "linux": return (true, "")
+        for v in [env("WITH_LINUX_SYSROOT"), uat_join(root, ".deps/llvm-22.1.6-linux-x86_64/sysroot"), uat_join(root, ".deps/llvm-22.1.6-linux-aarch64/sysroot")]:
+            if v.len() > 0 and with_fs_file_exists(v ++ "/usr/include/stdio.h") != 0: return (true, v)
+        return (false, "")
+    if target.starts_with("windows_"):
+        if host_os == "windows": return (true, "")
+        for v in [env("WITH_WINDOWS_LIBC_DIR"), uat_join(root, ".deps/llvm-22.1.6-windows-x86_64-msvc/libc/windows"), uat_join(root, ".deps/llvm-22.1.6-windows-aarch64-msvc/libc/windows")]:
+            if v.len() > 0 and with_fs_file_exists(v ++ "/include/stdio.h") != 0: return (true, v)
+        return (false, "")
+    (false, "")
 
 fn uat_probe_capture(argv: &List[str], scratch: &str):
     with_fs_mkdir_p(scratch)
@@ -466,11 +624,79 @@ fn uat_toolchain(self_path: &str) -> str:
     let pwd = runtime_cwd()
     if runtime_path_is_absolute(named) or pwd.len() == 0 or not (named.contains("/") or named.contains("\\")): named else: pwd ++ "/" ++ named
 
+type UatRunOpts {
+    keep: bool,
+    from_source: bool,
+    cold_and_warm: bool,
+    cross_check: bool,
+}
+
+fn uat_inject_from_source(argv: List[str]) -> List[str]:
+    if argv.len() < 3 or argv[1] != "get": return argv
+    for tok in argv:
+        if tok == "--from-source" or tok == "--binary": return argv
+    let out = [argv[0].to_owned(), argv[1].to_owned(), "--from-source"]
+    for i in 2..argv.len():
+        out.push(argv[i].to_owned())
+    out
+
+fn uat_cross_clang_resource_dir(root: &str) -> str:
+    let explicit = env("WITH_CLANG_RESOURCE_DIR")
+    if explicit.len() > 0: return explicit
+    for rel in [".deps/llvm-22.1.6-darwin-arm64/lib/clang/22", ".deps/llvm-22.1.6-linux-x86_64/lib/clang/22", ".deps/llvm-22.1.6-linux-aarch64/lib/clang/22", ".deps/llvm-22.1.6-windows-x86_64-msvc/lib/clang/22", ".deps/llvm-22.1.6-windows-aarch64-msvc/lib/clang/22"]:
+        let p = uat_join(root, rel)
+        if with_fs_file_exists(p ++ "/include/x86intrin.h") != 0:
+            return p
+    ""
+
+fn uat_cross_check_project(sc: &UatScenario, root: &str, self_path: &str, temp_dir: &str, capture_dir: &str, steps: isize, human: List[str]) -> UatOutcome:
+    let main_path = uat_join(temp_dir, "src/main.with")
+    if with_fs_file_exists(main_path) == 0:
+        return UatOutcome { verdict: "pass", detail: "", stderr_path: "", steps, human }
+    let main_text = uat_read_text(main_path)
+    let needs_c = main_text.contains("c_import(")
+    let cross_os_c = env("WITH_UAT_CROSS_CHECK_ALL") == "1"
+    let host_os = uat_host_platform()
+    let host_full = uat_host_platform_full()
+    let tool = uat_toolchain(self_path)
+    let prev_res = env("WITH_CLANG_RESOURCE_DIR")
+    let cross_res = if needs_c: uat_cross_clang_resource_dir(root) else: ""
+    if cross_res.len() > 0 and prev_res.len() == 0:
+        let _set = set_env("WITH_CLANG_RESOURCE_DIR", cross_res)
+    for plat in uat_declared_platforms(sc):
+        if plat == host_full: continue
+        let target = uat_platform_to_target(plat)
+        var sysroot = ""
+        if needs_c:
+            // A `with get` package's generated `contract.with` and `config.h`
+            // are built for the host OS; cross-check same-OS alternate arches
+            // unconditionally, and cross-OS targets when explicitly requested.
+            let same_os = plat.starts_with(host_os ++ "-")
+            if not same_os and not cross_os_c: continue
+            let (avail, dir) = uat_cross_sysroot_for(root, target)
+            if not avail: continue
+            sysroot = dir
+        let argv = [tool.to_owned(), "check", "--target", target.to_owned()]
+        if sysroot.len() > 0:
+            argv.push("--c-sysroot")
+            argv.push(sysroot.to_owned())
+        argv.push("src/main.with")
+        let stdout_path = uat_join(capture_dir, "cross-" ++ target ++ ".stdout")
+        let stderr_path = uat_join(capture_dir, "cross-" ++ target ++ ".stderr")
+        let rc = with_exec_argv_capture_cwd(uat_argv_blob(argv), stdout_path, stderr_path, UAT_RUN_TIMEOUT_MS, temp_dir)
+        if rc != 0:
+            if cross_res.len() > 0 and prev_res.len() == 0:
+                let _unset = set_env("WITH_CLANG_RESOURCE_DIR", "")
+            return UatOutcome { verdict: "FAIL", detail: f"cross-check ({target}): `with check --target {target} src/main.with` exited {rc}", stderr_path, steps, human }
+    if cross_res.len() > 0 and prev_res.len() == 0:
+        let _unset = set_env("WITH_CLANG_RESOURCE_DIR", "")
+    UatOutcome { verdict: "pass", detail: "", stderr_path: "", steps, human }
+
 // A scenario that writes a file before any `new directory` writes it into
 // the project itself. What it created there is removed when it ends (unless
 // `--keep`): a run leaves the project as it found it. A file that was there
 // before the run is the project's and stays.
-fn uat_run_scenario(sc: &UatScenario, root: &str, self_path: &str, keep: bool):
+fn uat_run_scenario(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpts):
     let created: List[str] = []
     for si in 0..sc.steps.len():
         let verb = sc.steps[si].verb
@@ -478,13 +704,21 @@ fn uat_run_scenario(sc: &UatScenario, root: &str, self_path: &str, keep: bool):
         if verb != UAT_WRITE_FROM and verb != UAT_WRITE_INLINE: continue
         let path = uat_join(root, sc.steps[si].a)
         if with_fs_file_exists(path) == 0: created.push(path)
-    let outcome = uat_run_steps(sc, root, self_path, keep)
-    if not keep:
+    let outcome = uat_run_steps(sc, root, self_path, opts)
+    if not opts.keep:
         for path in created:
             with_fs_remove_file(path)
+    if outcome.verdict == "pass" and opts.cold_and_warm and uat_scenario_uses_get(sc):
+        // #3700 (class 10): re-run package scenarios a second time so both the
+        // cold build-from-source path and the warm build-cache restore path are
+        // exercised.
+        let warm_opts = UatRunOpts { keep: opts.keep, from_source: opts.from_source, cold_and_warm: false, cross_check: false }
+        let warm = uat_run_steps(sc, root, self_path, warm_opts)
+        if warm.verdict != "pass":
+            return UatOutcome { verdict: "FAIL", detail: "warm pass: " ++ warm.detail, stderr_path: warm.stderr_path, steps: outcome.steps, human: outcome.human }
     outcome
 
-fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, keep: bool) -> UatOutcome:
+fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpts) -> UatOutcome:
     let human: List[str] = []
     let capture_dir = uat_join(root, "out/uat/" ++ sc.name)
     with_fs_mkdir_p(capture_dir)
@@ -505,9 +739,13 @@ fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, keep: bool) -> U
             if with_fs_mkdir_p(temp_dir) != 0: return uat_fail(steps, step, "could not create " ++ temp_dir, "", human)
             cwd = temp_dir
         else if verb == UAT_RUN or verb == UAT_RUN_FAILS:
-            let argv = uat_split_command(step.a)
+            var argv = uat_split_command(step.a)
             if argv.len() == 0: return uat_fail(steps, step, "empty command", "", human)
-            if argv[0] == "with": argv[0] = uat_toolchain(self_path)
+            let is_with = argv[0] == "with"
+            if is_with:
+                if opts.from_source and verb == UAT_RUN:
+                    argv = uat_inject_from_source(argv)
+                argv[0] = uat_toolchain(self_path)
             // `./bin/with` names a file of the scenario directory. Windows resolves
             // a relative program against the runner; prefer `.exe` when present,
             // otherwise keep the extensionless path (`with build -o proto_app`).
@@ -577,7 +815,12 @@ fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, keep: bool) -> U
                 let p = uat_join(cwd, step.a)
                 if with_fs_file_exists(p) == 0: return uat_fail(steps, step, "no file " ++ step.a, err_path, human)
                 if not uat_read_text(p).contains(step.b): return uat_fail(steps, step, step.a ++ " did not contain '" ++ step.b ++ "'", err_path, human)
-    if temp_dir.len() > 0 and not keep:
+    if temp_dir.len() > 0 and opts.cross_check:
+        let cross = uat_cross_check_project(sc, root, self_path, temp_dir, capture_dir, steps, human)
+        if cross.verdict != "pass":
+            if not opts.keep: with_fs_remove_tree(temp_dir)
+            return cross
+    if temp_dir.len() > 0 and not opts.keep:
         with_fs_remove_tree(temp_dir)
     UatOutcome { verdict: "pass", detail: "", stderr_path: "", steps, human }
 
@@ -611,6 +854,33 @@ fn uat_list_scenarios(root: &str):
         if p.ends_with(".uat") and not p.contains("/fixtures/"): out.push(p)
     uat_sort_strings(out)
 
+fn uat_check_platform_passes(root: &str, paths: &List[str]) -> i32:
+    let ledger = uat_read_pass_ledger(root)
+    var problems = 0
+    var checked = 0
+    for path in paths:
+        let shown = if path.starts_with(root ++ "/"): path.slice(root.len() + 1, path.len()) else: path
+        let sc = uat_parse(shown, uat_read_text(path))
+        if sc.problem.len() > 0:
+            eprint("error: uat-platform-passes: " ++ sc.problem)
+            problems = problems + 1
+            continue
+        let want = uat_scenario_input_sha256(root, sc)
+        for plat in uat_declared_platforms(sc):
+            checked = checked + 1
+            let got = uat_find_pass_entry(ledger, sc.name, plat)
+            if got.len() == 0:
+                eprint("error: uat-platform-passes: " ++ sc.name ++ " declares " ++ plat ++ " (inputs " ++ want.slice(0, 12) ++ "), but uat/platform-passes.tsv has no recorded pass for it — run `with uat " ++ sc.name ++ " --record-platform-passes` on " ++ plat)
+                problems = problems + 1
+            else if got != want:
+                eprint("error: uat-platform-passes: " ++ sc.name ++ " on " ++ plat ++ " changed inputs (" ++ got.slice(0, 12) ++ " -> " ++ want.slice(0, 12) ++ ") without a recorded pass — run `with uat " ++ sc.name ++ " --record-platform-passes` on " ++ plat)
+                problems = problems + 1
+    if problems > 0:
+        eprint(f"error: uat-platform-passes: {problems} unverified scenario/platform pair(s) out of {checked}")
+        return 1
+    print(f"uat-platform-passes: ok ({checked} scenario/platform passes verified)")
+    0
+
 fn run_uat_command(argv: &List[str]) -> i32:
     var list_only = false
     var keep = false
@@ -618,17 +888,27 @@ fn run_uat_command(argv: &List[str]) -> i32:
     // and cannot run is BLOCKED, and the run fails. A scenario that is not
     // for this platform is still a skip.
     var strict = false
+    var from_source = env("WITH_UAT_FROM_SOURCE") == "1"
+    var cold_and_warm = env("WITH_UAT_COLD_AND_WARM") == "1"
+    var cross_check = env("WITH_UAT_CROSS_CHECK") == "1"
+    var record_passes = false
+    var check_passes = false
     var wanted = ""
     for i in 2..argv.len():
         let a = argv[i]
         if a == "--list": list_only = true
         else if a == "--keep": keep = true
         else if a == "--strict": strict = true
+        else if a == "--from-source": from_source = true
+        else if a == "--cold-and-warm": cold_and_warm = true
+        else if a == "--cross-check": cross_check = true
+        else if a == "--record-platform-passes": record_passes = true
+        else if a == "--check-platform-passes": check_passes = true
         else if a == "--help" or a == "-h":
-            print("usage: with uat [<scenario>] [--list] [--keep] [--strict]\n  runs the project's acceptance scenarios (uat/*.uat, spec §18.5d);\n  WITH_UAT_WITH=<path> names the toolchain a scenario's `with` runs")
+            print("usage: with uat [<scenario>] [--list] [--keep] [--strict] [--from-source] [--cold-and-warm] [--cross-check] [--record-platform-passes] [--check-platform-passes]\n  runs the project's acceptance scenarios (uat/*.uat, spec §18.5d);\n  WITH_UAT_WITH=<path> names the toolchain a scenario's `with` runs")
             return 0
         else if a.starts_with("-"):
-            eprint("error: unknown option '" ++ a ++ "' (with uat [<scenario>] [--list] [--keep] [--strict])")
+            eprint("error: unknown option '" ++ a ++ "' (with uat [<scenario>] [--list] [--keep] [--strict] [--from-source] [--cold-and-warm] [--cross-check] [--record-platform-passes] [--check-platform-passes])")
             return 2
         else if wanted.len() == 0: wanted = a
         else:
@@ -644,6 +924,10 @@ fn run_uat_command(argv: &List[str]) -> i32:
     if paths.len() == 0:
         eprint("error: no scenarios: uat/*.uat is empty or missing (with init writes uat/hello.uat)")
         return 1
+    if check_passes:
+        return uat_check_platform_passes(root, paths)
+    let run_opts = UatRunOpts { keep, from_source, cold_and_warm, cross_check }
+    let host_full = uat_host_platform_full()
     let scratch = uat_join(root, "out/uat/.probe")
     var pass = 0
     var skip = 0
@@ -679,11 +963,13 @@ fn run_uat_command(argv: &List[str]) -> i32:
             continue
         let started = now_ns()
         let self_path = if argv[0].contains("/"): uat_abs(argv[0]) else: argv[0]
-        let outcome = uat_run_scenario(sc, root, self_path, keep)
+        let outcome = uat_run_scenario(sc, root, self_path, run_opts)
         let ms = (now_ns() - started) / 1000000
         if outcome.verdict == "pass":
             print(uat_dots(sc.name) ++ f"pass  ({outcome.steps} steps, {ms / 1000}.{(ms % 1000) / 100}s)")
             pass = pass + 1
+            if record_passes:
+                let _rec = uat_record_pass_entry(root, sc.name, host_full, uat_scenario_input_sha256(root, sc))
         else:
             print(uat_dots(sc.name) ++ "FAIL  " ++ outcome.detail)
             if outcome.stderr_path.len() > 0:
