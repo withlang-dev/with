@@ -958,7 +958,7 @@ fn link_stage_windows_find_lib(name: &str, libc_dir: &str, extras: &List[str]) -
 // #3700: a build action links to `<binary>.tmp` and renames it into place;
 // writing `/pdb:<binary>.pdb` keeps the PDB file and the PE RSDS record
 // (`%_PDB%`) on the final binary's name rather than `.tmp.pdb`.
-pub fn link_stage_windows_pdb_path(bin_path: &str) -> str:
+fn link_stage_windows_pdb_path(bin_path: &str) -> str:
     if bin_path.ends_with(".tmp"):
         return bin_path.slice(0, bin_path.len() - 4) ++ ".pdb"
     bin_path ++ ".pdb"
