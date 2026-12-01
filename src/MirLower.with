@@ -2078,7 +2078,7 @@ impl MirBuilder:
         else:
             self.bind_prev_text_local.push(-1)
 
-    mut fn pop_bind_to(target: isize) -> Unit:
+    mut fn pop_bind_to(target: isize):
         while self.bind_syms.len() > target:
             let sym = self.bind_syms.pop().unwrap()
             self.bind_local_ids.pop()

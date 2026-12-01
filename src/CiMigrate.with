@@ -3674,10 +3674,6 @@ fn ci_migrate_tu_has_fn_ptr_callbacks(session: i64, count: i32) -> bool:
             for pi in 0..pcount:
                 if ci_type_text_is_fn_ptr(with_cimport_fn_param_type_translated(session, i, pi)):
                     return true
-        else if kind == CK_TYPEDEF:
-            let t = with_cimport_typedef_underlying_translated(session, i)
-            if ci_type_text_is_fn_ptr(t):
-                return true
         i = i + 1
     false
 
