@@ -2,6 +2,8 @@
 
 Sublime Text support for the [With programming language](https://github.com/with-lang/with).
 
+![alt text](image.png)
+
 ## Features
 
 - **Syntax highlighting** with unclosed string detection
@@ -16,10 +18,17 @@ Sublime Text support for the [With programming language](https://github.com/with
 
 That's it. Zero configuration required.
 
-### Manual
+
+### Manual Installation
+
+For development or manual installation, clone this repository directly into your Sublime Text `Packages` directory:
+
+- **Linux:** `~/.config/sublime-text/Packages/`
+- **macOS:** `~/Library/Application Support/Sublime Text/Packages/`
+- **Windows:** `%APPDATA%\Sublime Text\Packages\`
 
 ```bash
-git clone https://github.com/with-lang/LSP-with.git ~/.config/sublime-text/Packages/LSP-with #put the Correct Sublime Packages path for your OS to drop the LSP-With in it
+git clone https://github.com/with-lang/LSP-with.git <Your_OS_Packages_Path>/LSP-with
 ```
 
 ## Requirements
