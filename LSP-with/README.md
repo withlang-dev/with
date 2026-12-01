@@ -2,7 +2,7 @@
 
 Sublime Text support for the [With programming language](https://github.com/with-lang/with).
 
-![alt text](image.png)
+![LSP-with Demo](images/demo.png "With language support in Sublime Text")
 
 ## Features
 
