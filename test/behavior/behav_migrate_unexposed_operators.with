@@ -39,14 +39,15 @@ fn main:
     let refused_arm = migrate_case("migrate_refused_arm", "static int g;\nvoid t(int c) { int arr[4] = { 0 }; c ? arr[__atomic_load_n(&g, c)] : 0; }\n")
     p7_assert_failure_contains(refused_arm, "the ordering is not a constant", "a discarded arm whose lowering fails fails the function")
 
-    // C11 6.5.16.2: an `_Atomic` object is read and written atomically
-    // wherever it is named. Its type imports as the value type, so `g++`
-    // came out as a plain add with no word. A body that names one, other
-    // than to take its address, is refused by name.
+    // #955 (C11 6.5.16.2): scalar `_Atomic T` translates to `Atomic[T]` with
+    // atomic `.fetch_add` / `.load(.SeqCst)` lowerings instead of plain adds.
+    // Non-scalar `_Atomic` structs remain refused loudly.
     let atomic_object = migrate_case("migrate_atomic_object", "static _Atomic int g = 5;\nint bump(void) { g++; return g; }\n")
-    p7_assert_failure_contains(atomic_object, "`g` is an `_Atomic` object: C reads and writes it atomically", "a plain operation on an _Atomic object is refused, not translated as a plain add")
+    p7_assert_success(atomic_object, "scalar _Atomic object lowers to Atomic[T]")
     let atomic_field = migrate_case("migrate_atomic_field", "struct counted { _Atomic int refs; int id; };\nint retain(struct counted *c) { c->refs++; return c->id; }\n")
-    p7_assert_failure_contains(atomic_field, "`c->refs` is an `_Atomic` object", "an _Atomic field is judged the same way")
+    p7_assert_success(atomic_field, "scalar _Atomic field lowers to Atomic[T]")
+    let atomic_non_scalar = migrate_case("migrate_atomic_non_scalar", "struct big { int a; int b; };\nstatic _Atomic struct big g;\nint read_big(void) { struct big b = g; return b.a; }\n")
+    p7_assert_failure_contains(atomic_non_scalar, "non-scalar `_Atomic` object", "non-scalar _Atomic object is refused loudly")
     let atomic_address = migrate_case("migrate_atomic_address", "static _Atomic int g = 5;\nstruct counted { _Atomic int refs; int id; };\nvoid *where(void) { return (void *)&g; }\nint id_of(struct counted *c) { return c->id; }\n")
     p7_assert_success(atomic_address, "taking an _Atomic object's address, and a body that does not name one, still translate")
     print("ok")

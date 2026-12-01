@@ -872,10 +872,11 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         // lowering may convert the same value again.
         if exprs.kind(operand) == CiExprKind.CIE_CAST and ci_print_type(types, (exprs.get_d0(operand)) as CiTypeId) == target_text:
             return ci_print_expr(exprs, types, operand, 0, 0)
-        // A converted `sizeof` converts once, from i64.
+        // A converted `sizeof` or `alignof` converts once, from i64.
         if exprs.kind(operand) == CiExprKind.CIE_SIZEOF_TYPE:
             let sizeof_ty = (exprs.get_d0(operand)) as CiTypeId
-            return "(sizeof[" ++ ci_print_sizeof_type_text(ci_print_type(types, sizeof_ty)) ++ "]() as " ++ target_text ++ ")"
+            let op_name = if exprs.get_d1(operand) == 1: "alignof" else: "sizeof"
+            return "(" ++ op_name ++ "[" ++ ci_print_sizeof_type_text(ci_print_type(types, sizeof_ty)) ++ "]() as " ++ target_text ++ ")"
         let to_fn = target_text.starts_with("extern \"C\" fn(") or target_text.starts_with("fn(") or target_text.starts_with("unsafe extern \"C\" fn(") or target_text.starts_with("unsafe fn(")
         // #3365 (D102): a nullable function pointer cast to a function type
         // is its unwrapped value, cast: an `Option` has no cast to one, and
@@ -987,7 +988,8 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
     // (§16.12), so the value states its C type (#1803).
     if kind == CiExprKind.CIE_SIZEOF_TYPE:
         let t = (exprs.get_d0(id)) as CiTypeId
-        return "(sizeof[" ++ ci_print_sizeof_type_text(ci_print_type(types, t)) ++ "]() as usize)"
+        let op_name = if exprs.get_d1(id) == 1: "alignof" else: "sizeof"
+        return "(" ++ op_name ++ "[" ++ ci_print_sizeof_type_text(ci_print_type(types, t)) ++ "]() as usize)"
     if kind == CiExprKind.CIE_SIZEOF_EXPR:
         return "<ci:unimpl:SIZEOF_EXPR>"
 

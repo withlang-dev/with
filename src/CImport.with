@@ -1194,14 +1194,15 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
     output.push_str(ci_render_libc_allocator_needed())
     with_cimport_dispose(session)
     ci_fn_decl_index_reset()
-    g_macro_type_names = ""
-    g_macro_type_aliases = ""
+    g_macro_type_names = [:]
+    g_macro_type_aliases = [:]
     g_migrate_macro_values = [:]
     g_migrate_macro_miss_names = [:]
 
     let rendered = output.to_str()
     let complex_use = if ci_str_contains(rendered, "Complex32") or ci_str_contains(rendered, "Complex64"): "use std.complex\n" else: ""
-    ci_omitted_manifest_comments() ++ ci_unprototyped_manifest_comments() ++ complex_use ++ rendered
+    let atomic_use = if ci_str_contains(rendered, "Atomic["): "use std.sync.Atomic\nuse std.sync.Order\n" else: ""
+    ci_omitted_manifest_comments() ++ ci_unprototyped_manifest_comments() ++ complex_use ++ atomic_use ++ rendered
 
 // Mark all declaration names from cached text as emitted in the global dedup table.
 // This ensures that fs-cached c_import results don't conflict with subsequent c_imports.
@@ -1536,8 +1537,10 @@ fn ci_find_child_of_kind(session: i64, cursor: i32, kind: i32) -> i32:
 // renders as `ty_name`: `ty_name_field`, or `ty_name_anon_N` with N counting
 // every member-record field before it.
 fn ci_member_record_synth_name(session: i64, decl_cursor: i32, slot: i32, ty_name: &str) -> str:
-    let field_name = with_ci_cursor_spelling(session, ci_decl_field_cursor(session, decl_cursor, slot))
-    if field_name.len() > 0:
+    let field_cursor = ci_decl_field_cursor(session, decl_cursor, slot)
+    let is_c11_anon = field_cursor >= 0 and with_ci_cursor_is_anon_record_member(session, field_cursor) != 0
+    let field_name = if is_c11_anon: "" else: with_ci_cursor_spelling(session, field_cursor)
+    if field_name.len() > 0 and not ci_str_contains(field_name, "(unnamed") and not ci_str_contains(field_name, "(anonymous"):
         return ci_escape_reserved(ty_name ++ "_" ++ field_name)
     var ordinal = 0
     for fi in 0..slot:
@@ -1778,12 +1781,14 @@ fn ci_translate_anon_record_cursor(session: i64, decl_cursor: i32, synth_name: &
 
     let type_kw = if bit_plan.units.len() > 0: "pub type " else: "type "
     let bit_accessors = if bit_plan.units.len() > 0: ci_render_bitfield_accessors_sized(safe_synth, with_ci_type_sizeof(session, with_ci_cursor_type(session, decl_cursor)), bit_plan) else: ""
+    let has_atomic_field = ci_str_contains(fields, "Atomic[")
+    let synth_copy = if has_atomic_field: "" else: "impl Copy for " ++ safe_synth ++ "\n"
     if is_union:
-        return nested_decls ++ "@[repr(C)]\n" ++ type_kw ++ safe_synth ++ " = union { " ++ fields ++ " }\nimpl Copy for " ++ safe_synth ++ "\n" ++ bit_accessors
+        return nested_decls ++ "@[repr(C)]\n" ++ type_kw ++ safe_synth ++ " = union { " ++ fields ++ " }\n" ++ synth_copy ++ bit_accessors
     // A C record has C's layout (§16.1), a member or body-local one as a
     // top-level one does (ci_translate_struct): `@[repr(C)]`, which is also
     // what offers `T.zeroed()` (§16.2b.3) to its `{0}` and declarations.
-    nested_decls ++ "@[repr(C)]\n" ++ type_kw ++ safe_synth ++ " { " ++ fields ++ " }\nimpl Copy for " ++ safe_synth ++ "\n" ++ bit_accessors
+    nested_decls ++ "@[repr(C)]\n" ++ type_kw ++ safe_synth ++ " { " ++ fields ++ " }\n" ++ synth_copy ++ bit_accessors
 
 // ── Opaque demotion pre-scan ─────────────────────────────────
 // Two-pass analysis: first collect directly demoted types (bitfield, forward
@@ -3299,7 +3304,9 @@ fn ci_translate_struct(session: i64, idx: i32, is_union: bool, known_structs: &s
     let part2 = if is_union: part1 ++ " = union \{ " else: part1 ++ " \{ "
     let part3 = part2 ++ field_str
     let decl = part3 ++ " }\n"
-    let copy_impl = "impl Copy for " ++ safe_name ++ "\n"
+    // #955 (D120): `Atomic[T]` is a resource (non-Copy), so a struct with an
+    // `_Atomic` field does not emit `impl Copy`.
+    let copy_impl = if ci_str_contains(field_str, "Atomic["): "" else: "impl Copy for " ++ safe_name ++ "\n"
     let bit_accessors = ci_render_bitfield_accessors(session, idx, safe_name, bit_plan)
     let rendered = anon_decls ++ packed_prefix ++ decl ++ copy_impl ++ flex_accessor ++ bit_accessors
     if ci_migrate_shared_decl_add("type", name, rendered):
@@ -3730,7 +3737,7 @@ fn ci_normalize_translated_type_name(name: &str) -> str:
     let builtin = ci_map_builtin_typedef(t)
     if builtin.len() > 0:
         return builtin
-    let alias = ci_lookup_known(t, g_macro_type_aliases)
+    let alias = ci_lookup_macro_type_alias(t)
     if alias.len() > 0 and alias != t:
         let alias_builtin = ci_map_builtin_typedef(alias)
         if alias_builtin.len() > 0:
@@ -5005,9 +5012,10 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     ci_record_untranslated_object_macro(name, macro_is_system)
     probes.close()
     g_migrate_macro_session = 0
+    ci_clear_migrate_macro_index()
     g_ci_expr_subject = ""
-    g_macro_type_names = ""
-    g_macro_type_aliases = ""
+    g_macro_type_names = [:]
+    g_macro_type_aliases = [:]
     output
 
 // ── C expression → With source translator ────────────────────
@@ -5465,7 +5473,7 @@ fn ci_parse_postfix_expr(s: &str, params: &str, known: &str) -> str:
             if kv.len() > 0:
                 // #775: a known value may be i64.min's bare spelling.
                 base_resolved = ci_render_int_value(kv)
-            else if with_cimport_is_name_emitted(base_ident) != 0 and not ci_str_contains(g_macro_type_names, "|" ++ base_ident ++ "|"):
+            else if with_cimport_is_name_emitted(base_ident) != 0 and not g_macro_type_names.contains(base_ident):
                 base_resolved = base_ident
         if base_resolved.len() > 0:
             if postfix.len() == 0:
@@ -6552,7 +6560,7 @@ fn ci_map_sizeof_type(c_type: &str) -> str:
         return "usize"
     // Struct/type name — pass through
     if ci_is_c_ident(t):
-        let translated_typedef = ci_lookup_known(t, g_macro_type_aliases)
+        let translated_typedef = ci_lookup_macro_type_alias(t)
         if translated_typedef.len() > 0:
             if translated_typedef == "size_t":
                 return ci_model_size_type(true)
@@ -6568,9 +6576,9 @@ fn ci_map_sizeof_type(c_type: &str) -> str:
             let normalized_macro_value = ci_normalize_translated_type_name(macro_value)
             if normalized_macro_value != macro_value:
                 return normalized_macro_value
-            if ci_str_contains(g_macro_type_names, "|" ++ macro_value ++ "|"):
+            if g_macro_type_names.contains(macro_value):
                 return ci_escape_reserved(macro_value)
-        if ci_str_contains(g_macro_type_names, "|" ++ t ++ "|"):
+        if g_macro_type_names.contains(t):
             return ci_escape_reserved(t)
     ""
 
@@ -6879,7 +6887,7 @@ fn ci_is_c_type_name(s: &str) -> bool:
     if t == "c_char": return true
     // Common typedefs
     if ci_map_builtin_typedef(t).len() > 0: return true
-    if ci_str_contains(g_macro_type_names, "|" ++ t ++ "|"): return true
+    if g_macro_type_names.contains(t): return true
     false
 
 fn ci_map_compiler_builtin(name: &str) -> str:
@@ -7002,6 +7010,15 @@ fn ci_is_c_ident(s: &str) -> bool:
             return false
         i = i + 1
     true
+
+fn ci_lookup_macro_type_alias(name: &str) -> str:
+    let found = g_macro_type_aliases.get(name)
+    if found.is_some():
+        return ci_ir_owned_text(found.unwrap())
+    let macro_value = ci_lookup_simple_literal_macro_value(name)
+    if macro_value.len() > 0:
+        return macro_value
+    ""
 
 fn ci_lookup_known(name: &str, known: &str) -> str:
     // Search "name=value|name2=value2|..." for name
@@ -7380,7 +7397,7 @@ fn ci_is_known_base_type(name: &str) -> bool:
 fn ci_map_base_type(name: &str) -> str:
     let builtin_typedef = ci_map_builtin_typedef(name)
     if builtin_typedef.len() > 0: return builtin_typedef
-    let translated_typedef = ci_lookup_known(name, g_macro_type_aliases)
+    let translated_typedef = ci_lookup_macro_type_alias(name)
     if translated_typedef.len() > 0: return ci_normalize_translated_type_name(translated_typedef)
     if name == "void": return "Unit"
     if name == "_Bool": return "bool"
@@ -7405,7 +7422,7 @@ fn ci_map_base_type(name: &str) -> str:
     if ci_starts_with(name, "enum "):
         return "i32"
     // User-defined typedefs/records already emitted in the current translation unit.
-    if ci_str_contains(g_macro_type_names, "|" ++ name ++ "|"):
+    if g_macro_type_names.contains(name):
         return ci_escape_reserved(name)
     // Unknown type → c_int (best we can do without struct support)
     "i32"
@@ -7421,7 +7438,7 @@ fn ci_is_builtin_type_name(name: &str) -> bool:
     if name == "isize" or name == "usize" or name == "bool" or name == "str" or name == "char": return true
     if name == "i8" or name == "i16" or name == "i32" or name == "i64" or name == "i128": return true
     if name == "u8" or name == "u16" or name == "u32" or name == "u64" or name == "u128": return true
-    name == "f32" or name == "f64" or name == "Unit" or name == "Never"
+    name == "f32" or name == "f64" or name == "Unit" or name == "Never" or name == "CStr"
 
 // The emitted name of a declared type: a builtin's spelling gets `_`, any
 // other name escapes as an identifier does.
@@ -8306,6 +8323,14 @@ impl CiStmtPool:
                 let operand = self.lower_lvalue_expr_ir(session, operand_cursor, exprs, types, scope)
                 if not ci_value_ir_valid(operand):
                     return 0
+                if with_ci_type_is_atomic(session, with_ci_cursor_type(session, operand_cursor)) != 0:
+                    let inner_text = ci_atomic_inner_type(with_ci_type_translated(session, with_ci_cursor_type(session, operand_cursor)))
+                    if inner_text.len() == 0: return 0
+                    let inner_ty = types.named_type_from_text(inner_text)
+                    let one = exprs.cast(inner_ty, exprs.int_lit(exprs.add_string("1"), 0))
+                    let method = if op == UO_PRE_INC or op == UO_POST_INC: "fetch_add" else: "fetch_sub"
+                    let call = exprs.atomic_method_call(operand.value_expr, method, one, true, inner_ty)
+                    return self.merge_ir(operand.setup_stmt, self.expr_stmt(call))
                 let one_idx = exprs.add_string("1")
                 let one = exprs.int_lit(one_idx, 0)
                 let operand_ty = exprs.get_type(operand.value_expr)
@@ -10233,14 +10258,49 @@ impl CiExprPool:
             // the macro invocation (e.g. "deflateInit(...)"), so the operator is
             // invisible. Recover `sizeof(T)` from the spelling location, which points
             // into the macro body where the operator is literally written.
-            if not ci_starts_with(src, "sizeof"):
-                // Macro-expanded sizeof: the expansion text is the macro call, and the
-                // full spelling range can straddle files (operator in the macro body,
-                // operand type in a header), so read just the leading keyword token at
-                // the spelling-start location to recover the operator. The AST subpath
-                // below computes the size from the operand's libclang type.
-                if ci_starts_with(with_ci_cursor_spelling_head(session, cursor), "sizeof"):
+            var is_alignof = false
+            var alignof_prefix = 0
+            if ci_starts_with(src, "__alignof__"):
+                is_alignof = true
+                alignof_prefix = 11
+            else if ci_starts_with(src, "__alignof"):
+                is_alignof = true
+                alignof_prefix = 9
+            else if ci_starts_with(src, "_Alignof"):
+                is_alignof = true
+                alignof_prefix = 8
+            else if ci_starts_with(src, "alignof"):
+                is_alignof = true
+                alignof_prefix = 7
+            else if not ci_starts_with(src, "sizeof"):
+                let head = with_ci_cursor_spelling_head(session, cursor)
+                if ci_starts_with(head, "sizeof"):
                     src = "sizeof"
+                else if ci_starts_with(head, "__alignof__") or ci_starts_with(head, "__alignof") or ci_starts_with(head, "_Alignof") or ci_starts_with(head, "alignof"):
+                    is_alignof = true
+            if is_alignof:
+                if alignof_prefix > 0:
+                    let rest = ci_trim(src.slice(alignof_prefix, src.len()))
+                    if rest.len() > 0 and rest[0] == 40:
+                        let close = ci_find_matching_paren(rest, 0)
+                        if close > 0:
+                            let inner = ci_trim(rest.slice(1, close))
+                            let mapped = ci_map_sizeof_type(inner)
+                            if mapped.len() > 0:
+                                let mapped_ty = types.named_type_from_text(mapped)
+                                if mapped_ty != 0:
+                                    return self.add(CiExprKind.CIE_SIZEOF_TYPE, mapped_ty as i32, 1, 0, 0)
+                let nc = with_ci_num_children(session, cursor)
+                if nc > 0:
+                    let arg_ty = with_ci_cursor_type(session, with_ci_child(session, cursor, 0))
+                    var arg_ty_id = types.type_from_libclang(session, arg_ty)
+                    while arg_ty_id != 0 and types.kind(arg_ty_id) == CiTypeKind.CT_ARRAY:
+                        arg_ty_id = (types.get_d0(arg_ty_id)) as CiTypeId
+                    if arg_ty_id != 0:
+                        return self.add(CiExprKind.CIE_SIZEOF_TYPE, arg_ty_id as i32, 1, 0, 0)
+                if ci_fold_int_ok(session, cursor):
+                    let text_idx = self.add_string(ci_eval_int_text(session, cursor))
+                    return self.int_lit(text_idx, 0)
             if ci_starts_with(src, "sizeof"):
                 let rest = ci_trim(src.slice(6, src.len()))
                 if rest.len() > 0 and rest[0] == 40:
@@ -10848,6 +10908,38 @@ impl CiExprPool:
             return 0
         self.cast(c_uint_ty, rhs)
 
+    // #955: helpers for lowering C11 `_Atomic T` operations onto
+    // `std.sync.Atomic[T]` methods (`load`, `store`, `fetch_*`, `Atomic.new`).
+    fn atomic_method_call(place_id: CiExprId, method: &str, arg_id: CiExprId, has_arg: bool, value_ty: CiTypeId) -> CiExprId:
+        g_ci_atomic_names_used = true
+        let callee = self.add(CiExprKind.CIE_FIELD, place_id as i32, self.add_string(method), 2, 0)
+        let order_id = self.ident(self.add_string(".SeqCst"), 0)
+        let args = self.extra_len()
+        if has_arg:
+            self.add_extra(arg_id as i32)
+        self.add_extra(order_id as i32)
+        self.add(CiExprKind.CIE_CALL, callee as i32, args, if has_arg: 2 else: 1, value_ty)
+
+    fn atomic_new_call(init_id: CiExprId, atomic_ty: CiTypeId) -> CiExprId:
+        g_ci_atomic_names_used = true
+        let base = self.ident(self.add_string("Atomic"), 0)
+        let callee = self.add(CiExprKind.CIE_FIELD, base as i32, self.add_string("new"), 2, 0)
+        let args = self.extra_len()
+        self.add_extra(init_id as i32)
+        self.add(CiExprKind.CIE_CALL, callee as i32, args, 1, atomic_ty)
+
+    fn atomic_zero_expr(inner_text: &str, types: CiTypePool, atomic_ty: CiTypeId) -> CiExprId:
+        var z: CiExprId = 0
+        if inner_text == "bool":
+            z = self.bool_lit(0, 0)
+        else if ci_starts_with(inner_text, "*"):
+            let inner_ty = types.named_type_from_text(inner_text)
+            z = self.cast(inner_ty, self.null_ptr(0))
+        else:
+            let inner_ty = types.named_type_from_text(inner_text)
+            z = self.cast(inner_ty, self.int_lit(self.add_string("0"), 0))
+        self.atomic_new_call(z, atomic_ty)
+
     fn lower_compound_assign(session: i64, cursor: i32, types: CiTypePool, scope: CiScope) -> CiExprId:
         let nc = with_ci_num_children(session, cursor)
         if nc < 2:
@@ -11047,6 +11139,23 @@ impl CiExprPool:
         if nc < 1:
             return 0
         let inner_cursor = with_ci_child(session, cursor, 0)
+        // #955: C11 AtomicToNonAtomic lvalue-to-rvalue conversion loads from
+        // `Atomic[T]` with sequential consistency (`place.load(.SeqCst)`).
+        if with_ci_type_is_atomic(session, with_ci_cursor_type(session, inner_cursor)) != 0 and with_ci_type_is_atomic(session, with_ci_cursor_type(session, cursor)) == 0:
+            let place_id = self.lower_expr_ir(session, inner_cursor, types, scope)
+            if place_id == 0: return 0
+            let inner_text = ci_atomic_inner_type(with_ci_type_translated(session, with_ci_cursor_type(session, inner_cursor)))
+            if inner_text.len() == 0: return 0
+            let val_ty = types.named_type_from_text(inner_text)
+            let loaded = self.atomic_method_call(place_id, "load", 0, false, val_ty)
+            let target_ty = types.type_from_libclang(session, with_ci_cursor_type(session, cursor))
+            let target_text = with_ci_type_translated(session, with_ci_cursor_type(session, cursor))
+            if target_text == "bool" and inner_text != "bool":
+                if ci_starts_with(inner_text, "*"): return self.binary(CiBinOp.CIBO_NEQ, loaded, self.null_ptr(0), 0)
+                return self.int_to_bool_bridge(loaded)
+            if target_ty != 0 and target_text.len() > 0 and target_text != inner_text:
+                return self.cast(target_ty, loaded)
+            return loaded
         // Use the safe type-string classifier; the raw bridge fn
         // with_ci_implicit_cast_kind calls clang_Type_getSizeOf which
         // crashes on certain incomplete types in libclang.
@@ -13030,7 +13139,9 @@ impl CiExprPool:
         let is_c11_init = name == "__c11_atomic_init"
         let order = if is_c11_init: ".Relaxed" else: ci_atomic_order_text(session, with_ci_child(session, cursor, 1))
         if order.len() == 0: return self.reject_builtin_call(session, cursor, name, "the ordering is not a constant")
-        let value_text = with_ci_type_translated(session, with_ci_type_pointee(session, with_ci_cursor_type(session, pointer)))
+        let raw_value_text = with_ci_type_translated(session, with_ci_type_pointee(session, with_ci_cursor_type(session, pointer)))
+        let unwrapped_atomic = ci_atomic_inner_type(raw_value_text)
+        let value_text = if unwrapped_atomic.len() > 0: unwrapped_atomic else: raw_value_text
         if value_text.len() == 0: return self.reject_builtin_call(session, cursor, name, "the pointer's value type has no translation")
         let pointer_id = self.lower_expr_ir(session, pointer, types, scope)
         if pointer_id == 0: return 0
@@ -13165,7 +13276,7 @@ impl CiExprPool:
             return 0
         let size = ci_expr_peel_paren_cast(self.val(), (arg_ids[2]) as CiExprId)
         var size_text = ""
-        if self.kind(size) == CiExprKind.CIE_SIZEOF_TYPE:
+        if self.kind(size) == CiExprKind.CIE_SIZEOF_TYPE and self.get_d1(size) == 0:
             size_text = ci_print_type(types, (self.get_d0(size)) as CiTypeId)
         else if self.kind(size) == CiExprKind.CIE_SIZEOF_EXPR:
             let measured = self.get_type((self.get_d0(size)) as CiExprId)
@@ -13492,6 +13603,7 @@ impl CiExprPool:
             if arg_ids.len() != 1:
                 return self.reject_builtin_call(session, cursor, callee_text, "expected one argument")
             g_ci_body_alloca_used = true
+            g_ci_file_alloca_used = true
             let alloca_i64_ty = types.named_type_from_text("i64")
             let alloca_ret_ty = types.type_from_libclang(session, with_ci_cursor_type(session, cursor))
             let arena_arg = self.ident(self.add_string("__ci_alloca"), 0) as i32
@@ -13747,6 +13859,20 @@ impl CiStmtPool:
             // other implicit casts stay transparent on the value path,
             // matching the historical shape (lower_expr_ir dispatches them).
             let cast_inner = ci_find_last_expr_child(session, cursor)
+            if cast_inner >= 0 and with_ci_type_is_atomic(session, with_ci_cursor_type(session, cast_inner)) != 0 and with_ci_type_is_atomic(session, with_ci_cursor_type(session, cursor)) == 0:
+                let place = self.lower_lvalue_expr_ir(session, cast_inner, exprs, types, scope)
+                if not ci_value_ir_valid(place): return ci_value_ir_invalid()
+                let inner_text = ci_atomic_inner_type(with_ci_type_translated(session, with_ci_cursor_type(session, cast_inner)))
+                if inner_text.len() == 0: return ci_value_ir_invalid()
+                let val_ty = types.named_type_from_text(inner_text)
+                var loaded = exprs.atomic_method_call(place.value_expr, "load", 0, false, val_ty)
+                let target_text = with_ci_type_translated(session, with_ci_cursor_type(session, cursor))
+                let target_ty = types.type_from_libclang(session, with_ci_cursor_type(session, cursor))
+                if target_text == "bool" and inner_text != "bool":
+                    loaded = if ci_starts_with(inner_text, "*"): exprs.binary(CiBinOp.CIBO_NEQ, loaded, exprs.null_ptr(0), 0) else: exprs.int_to_bool_bridge(loaded)
+                else if target_ty != 0 and target_text.len() > 0 and target_text != inner_text:
+                    loaded = exprs.cast(target_ty, loaded)
+                return CiValueExprIR { setup_stmt: place.setup_stmt, value_expr: loaded }
             if cast_inner >= 0:
                 let cast_kind = ci_classify_implicit_cast_safe(session, cursor, cast_inner)
                 if cast_kind == CI_CAST_INT_TO_BOOL or cast_kind == CI_CAST_PTR_TO_BOOL or cast_kind == CI_CAST_FLOAT_TO_BOOL or cast_kind == CI_CAST_COMPLEX_TO_BOOL or cast_kind == CI_CAST_REAL_TO_COMPLEX or cast_kind == CI_CAST_COMPLEX_TO_REAL or cast_kind == CI_CAST_COMPLEX_CAST:
@@ -13801,6 +13927,20 @@ impl CiStmtPool:
                 inner_cursor = ci_find_last_expr_child(session, cursor)
             if inner_cursor < 0:
                 return ci_value_ir_invalid()
+            if with_ci_type_is_atomic(session, with_ci_cursor_type(session, inner_cursor)) != 0 and with_ci_type_is_atomic(session, with_ci_cursor_type(session, cursor)) == 0:
+                let place = self.lower_lvalue_expr_ir(session, inner_cursor, exprs, types, scope)
+                if not ci_value_ir_valid(place): return ci_value_ir_invalid()
+                let inner_text = ci_atomic_inner_type(with_ci_type_translated(session, with_ci_cursor_type(session, inner_cursor)))
+                if inner_text.len() == 0: return ci_value_ir_invalid()
+                let val_ty = types.named_type_from_text(inner_text)
+                var loaded = exprs.atomic_method_call(place.value_expr, "load", 0, false, val_ty)
+                let target_text = with_ci_type_translated(session, with_ci_cursor_type(session, cursor))
+                let target_ty = types.type_from_libclang(session, with_ci_cursor_type(session, cursor))
+                if target_text == "bool" and inner_text != "bool":
+                    loaded = if ci_starts_with(inner_text, "*"): exprs.binary(CiBinOp.CIBO_NEQ, loaded, exprs.null_ptr(0), 0) else: exprs.int_to_bool_bridge(loaded)
+                else if target_ty != 0 and target_text.len() > 0 and target_text != inner_text:
+                    loaded = exprs.cast(target_ty, loaded)
+                return CiValueExprIR { setup_stmt: place.setup_stmt, value_expr: loaded }
             let inner = self.lower_value_expr_ir(session, inner_cursor, exprs, types, scope)
             if ci_value_ir_valid(inner):
                 let casted = exprs.apply_implicit_cast_to_value_id(session, cursor, inner_cursor, inner.value_expr, types, scope)
@@ -13862,6 +14002,21 @@ impl CiStmtPool:
                         g_ci_bail_message = "unsupported assignment rhs in goto CFG " ++ ci_bail_kind_text(session, rhs_cursor)
                     return ci_value_ir_invalid()
                 if ci_value_ir_valid(lhs) and ci_value_ir_valid(rhs):
+                    if with_ci_type_is_atomic(session, with_ci_cursor_type(session, lhs_cursor)) != 0:
+                        let inner_text = ci_atomic_inner_type(with_ci_type_translated(session, with_ci_cursor_type(session, lhs_cursor)))
+                        if inner_text.len() == 0: return ci_value_ir_invalid()
+                        let val_ty = types.named_type_from_text(inner_text)
+                        let coerced = exprs.coerce_value_expr_for_target(session, val_ty, rhs_cursor, rhs.value_expr, types)
+                        if coerced == 0: return ci_value_ir_invalid()
+                        let tmp_name = ci_expr_temp_name(session, cursor, "astore")
+                        let decl_id = self.var_decl(self.add_string(tmp_name), val_ty, coerced, 0)
+                        let tmp_ident = exprs.ident(exprs.add_string(tmp_name), val_ty)
+                        let store_call = exprs.atomic_method_call(lhs.value_expr, "store", tmp_ident, true, 0)
+                        let store_stmt = self.expr_stmt_void(store_call)
+                        return CiValueExprIR {
+                            setup_stmt: self.merge_ir(self.merge3_ir(lhs.setup_stmt, rhs.setup_stmt, decl_id), store_stmt),
+                            value_expr: exprs.ident(exprs.add_string(tmp_name), val_ty),
+                        }
                     var rhs_value = rhs.value_expr
                     let lhs_ty_str = with_ci_type_translated(session, with_ci_cursor_type(session, lhs_cursor))
                     let rhs_ty_str = with_ci_type_translated(session, with_ci_cursor_type(session, rhs_cursor))
@@ -13973,6 +14128,30 @@ impl CiStmtPool:
             let compound_op = with_ci_binary_op(session, cursor)
             let ci_op = ci_compound_wrap_binop(compound_op, with_ci_type_is_unsigned(session, cursor))
             if ci_value_ir_valid(lhs) and ci_value_ir_valid(rhs) and ci_op >= 0:
+                if with_ci_type_is_atomic(session, with_ci_cursor_type(session, lhs_cursor)) != 0:
+                    let (amethod, abinop) = ci_atomic_compound_method(compound_op)
+                    if amethod.len() == 0:
+                        if g_ci_bail_message.len() == 0:
+                            g_ci_bail_location = with_ci_cursor_location(session, cursor)
+                            g_ci_bail_kind = kind
+                            g_ci_bail_message = "unsupported compound assignment on `_Atomic` object (only +=, -=, &=, |=, ^= have atomic fetch_* lowering)"
+                        return ci_value_ir_invalid()
+                    let inner_text = ci_atomic_inner_type(with_ci_type_translated(session, with_ci_cursor_type(session, lhs_cursor)))
+                    if inner_text.len() == 0: return ci_value_ir_invalid()
+                    let val_ty = types.named_type_from_text(inner_text)
+                    let coerced = exprs.coerce_value_expr_for_target(session, val_ty, rhs_cursor, rhs.value_expr, types)
+                    if coerced == 0: return ci_value_ir_invalid()
+                    let rhs_name = ci_expr_temp_name(session, cursor, "arhs")
+                    let rhs_decl = self.var_decl(self.add_string(rhs_name), val_ty, coerced, 0)
+                    let rhs_ident = exprs.ident(exprs.add_string(rhs_name), val_ty)
+                    let fetch_call = exprs.atomic_method_call(lhs.value_expr, amethod, rhs_ident, true, val_ty)
+                    let old_name = ci_expr_temp_name(session, cursor, "aold")
+                    let old_decl = self.var_decl(self.add_string(old_name), val_ty, fetch_call, 0)
+                    let new_val = exprs.binary(abinop, exprs.ident(exprs.add_string(old_name), val_ty), exprs.ident(exprs.add_string(rhs_name), val_ty), val_ty)
+                    return CiValueExprIR {
+                        setup_stmt: self.merge_ir(self.merge3_ir(lhs.setup_stmt, rhs.setup_stmt, rhs_decl), old_decl),
+                        value_expr: new_val,
+                    }
                 var lhs_operand = lhs.value_expr
                 var rhs_value = rhs.value_expr
                 // C11 6.5.16.2: `E1 op= E2` computes in the promoted (or
@@ -14090,6 +14269,19 @@ impl CiStmtPool:
             if op == UO_PRE_INC or op == UO_PRE_DEC or op == UO_POST_INC or op == UO_POST_DEC:
                 let operand = self.lower_lvalue_expr_ir(session, operand_cursor, exprs, types, scope)
                 if ci_value_ir_valid(operand):
+                    if with_ci_type_is_atomic(session, with_ci_cursor_type(session, operand_cursor)) != 0:
+                        let inner_text = ci_atomic_inner_type(with_ci_type_translated(session, with_ci_cursor_type(session, operand_cursor)))
+                        if inner_text.len() == 0: return ci_value_ir_invalid()
+                        let val_ty = types.named_type_from_text(inner_text)
+                        let one = exprs.cast(val_ty, exprs.int_lit(exprs.add_string("1"), 0))
+                        let is_inc = op == UO_PRE_INC or op == UO_POST_INC
+                        let method = if is_inc: "fetch_add" else: "fetch_sub"
+                        let fetch_call = exprs.atomic_method_call(operand.value_expr, method, one, true, val_ty)
+                        if op == UO_POST_INC or op == UO_POST_DEC:
+                            return CiValueExprIR { setup_stmt: operand.setup_stmt, value_expr: fetch_call }
+                        let delta_op = if is_inc: CiBinOp.CIBO_ADD_WRAP else: CiBinOp.CIBO_SUB_WRAP
+                        let new_val = exprs.binary(delta_op, fetch_call, exprs.cast(val_ty, exprs.int_lit(exprs.add_string("1"), 0)), val_ty)
+                        return CiValueExprIR { setup_stmt: operand.setup_stmt, value_expr: new_val }
                     let one_idx = exprs.add_string("1")
                     let one = exprs.int_lit(one_idx, 0)
                     let operand_ty = exprs.get_type(operand.value_expr)
@@ -15567,7 +15759,26 @@ fn ci_initializer_text_has_macro_reference(session: i64, text: &str) -> bool:
 // D102: a global of nullable function-pointer type (or an array of them)
 // initialized by a function name, `(fn_t)0` or `0`: `Some(name)` and
 // `null`, per element for an array. Any other text is returned as it is.
+// #955: unwrap `Atomic[T]` to `T`, or "" if not an Atomic type.
+fn ci_atomic_inner_type(ty: &str) -> str:
+    if ci_starts_with(ty, "Atomic[") and ty.len() > 8 and ty[ty.len() - 1] == 93:
+        return ty.slice(7, ty.len() - 1)
+    ""
+
+fn ci_atomic_compound_method(op: i32) -> (str, i32):
+    if op == BO_ADD_ASSIGN: return ("fetch_add", CiBinOp.CIBO_ADD_WRAP)
+    if op == BO_SUB_ASSIGN: return ("fetch_sub", CiBinOp.CIBO_SUB_WRAP)
+    if op == BO_AND_ASSIGN: return ("fetch_and", CiBinOp.CIBO_BIT_AND)
+    if op == BO_OR_ASSIGN: return ("fetch_or", CiBinOp.CIBO_BIT_OR)
+    if op == BO_XOR_ASSIGN: return ("fetch_xor", CiBinOp.CIBO_BIT_XOR)
+    ("", -1)
+
 fn ci_option_fn_init_fixup(text: &str, ty: &str) -> str:
+    let atomic_inner = ci_atomic_inner_type(ty)
+    if atomic_inner.len() > 0:
+        g_ci_atomic_names_used = true
+        if ci_starts_with(text, "Atomic.new("): return with_str_clone_ref(text)
+        return "Atomic.new(" ++ ci_coerce_init_value_for_type(text, atomic_inner) ++ ")"
     if ci_nullable_fn_ptr_inner(ty).len() > 0:
         return ci_coerce_init_value_for_type(text, ty)
     if ty.len() > 0 and ty[0] == '[' and text.len() > 1 and text[0] == '[' and text.ends_with("]"):
@@ -16420,13 +16631,23 @@ impl CiStmtPool:
                                 let vty_str = with_ci_type_translated(session, vty)
                                 if init_ty_str.len() > 0 and init_ty_str != vty_str:
                                     init_id = exprs.cast(vty_id, init_id)
-                    let coerced_init = exprs.coerce_value_expr_for_target(session, vty_id, init_cursor, init_id, types)
+                    let coerced_init: CiExprId = if with_ci_type_is_atomic(session, vty) != 0:
+                        let a_inner = ci_atomic_inner_type(with_ci_type_translated(session, vty))
+                        let a_inner_ty: CiTypeId = if a_inner.len() > 0: types.named_type_from_text(a_inner) else: 0 as CiTypeId
+                        let ci_val: CiExprId = if a_inner_ty != 0: exprs.coerce_value_expr_for_target(session, a_inner_ty, init_cursor, init_id, types) else: 0 as CiExprId
+                        if ci_val == 0: 0 as CiExprId else: if hoisted: ci_val else: exprs.atomic_new_call(ci_val, vty_id)
+                    else:
+                        exprs.coerce_value_expr_for_target(session, vty_id, init_cursor, init_id, types)
                     if coerced_init == 0:
                         return CiDeclLoweringIR {
                             updated_scope: scope,
                             stmt_id: 0 as CiStmtId,
                         }
                     init_id = coerced_init
+                else if not hoisted and with_ci_type_is_atomic(session, vty) != 0:
+                    let a_inner = ci_atomic_inner_type(with_ci_type_translated(session, vty))
+                    if a_inner.len() > 0:
+                        init_id = exprs.atomic_zero_expr(a_inner, types, vty_id)
                 // D119 (with-migrate-spec.md "Arrays"): a C local array is a
                 // `List` of its length. The declaration says `List[T]`
                 // (`List[[T; N]]` for a row), the initializer stays the
@@ -16447,11 +16668,14 @@ impl CiStmtPool:
                             init_id = exprs.add(CiExprKind.CIE_FILL, fill_idx, 0, 0, vty_id)
                 let name_idx = self.add_string(storage_name)
                 if hoisted:
-                    // Emit `storage_name = init` as a CIS_ASSIGN.
+                    // Emit `storage_name = init` (or `storage_name.store(init, .SeqCst)` for _Atomic).
                     if init_id != 0:
                         let lhs_idx = exprs.add_string(storage_name)
                         let lhs_id = exprs.ident(lhs_idx, 0)
-                        let assign_id = self.assign(lhs_id, init_id)
+                        let assign_id = if with_ci_type_is_atomic(session, vty) != 0:
+                            self.expr_stmt_void(exprs.atomic_method_call(lhs_id, "store", init_id, true, 0))
+                        else:
+                            self.assign(lhs_id, init_id)
                         child_stmt_ids.push((self.merge_ir( init_setup_id, assign_id)) as i32)
                 else:
                     // An initializer that reads the variable it initializes
@@ -16602,31 +16826,27 @@ var g_ci_body_tail_unit = false
 // or `alloca`, so ci_try_translate_fn_body_at emits the function-scoped arena
 // prologue and `defer: with_arena_free(__ci_alloca)`.
 var g_ci_body_alloca_used = false
+var g_ci_file_alloca_used = false
 
 fn ci_take_body_tail_unit():
     let taken = g_ci_body_tail_unit
     g_ci_body_tail_unit = false
     taken
 
-// C reads and writes an `_Atomic` object atomically wherever it is named
-// (C11 6.2.6.1, 6.5.16.2): `g++` is an atomic increment, `x = g` an atomic
-// load. Its type is imported as the value type, so a body that named one
-// was translated to plain reads and writes and lost its atomicity with no
-// word (`static _Atomic int g; g++;` became `g = g + 1`). Taking its
-// address, for an atomic builtin, is the one ordinary use. Until `_Atomic T`
-// is imported as `Atomic[T]`, a body that names one any other way is
-// refused, by name.
+// #955: scalar `_Atomic T` types now lower directly to `Atomic[T]` with
+// `.load(.SeqCst)`, `.store(..., .SeqCst)`, and `.fetch_*(..., .SeqCst)`.
+// Refuse non-scalar `_Atomic` objects (e.g. `_Atomic struct S`) loudly.
 fn ci_body_names_atomic_object(session: i64, cursor: i32, under_address_of: bool) -> bool:
     if ci_unevaluated(session, cursor): return false
     let kind = with_ci_cursor_kind(session, cursor)
     if (kind == CXK_DECL_REF or kind == CXK_MEMBER_REF or kind == CXK_MEMBER_REFERENCE) and not under_address_of and with_ci_type_is_atomic(session, with_ci_cursor_type(session, cursor)) != 0:
-        if g_ci_bail_message.len() == 0:
-            g_ci_bail_message = "`" ++ ci_trim(with_ci_cursor_source_text(session, cursor)) ++ "` is an `_Atomic` object: C reads and writes it atomically, and that has no translation yet (only its address, for an atomic builtin, has)"
-            g_ci_bail_location = with_ci_cursor_location(session, cursor)
-            g_ci_bail_kind = kind
-        return true
-    // The address-of reaches its operand through parentheses and implicit
-    // wrappers; anything else between them is a use of the value.
+        let ty_str = with_ci_type_translated(session, with_ci_cursor_type(session, cursor))
+        if ci_atomic_inner_type(ty_str).len() == 0:
+            if g_ci_bail_message.len() == 0:
+                g_ci_bail_message = "`" ++ ci_trim(with_ci_cursor_source_text(session, cursor)) ++ "` is a non-scalar `_Atomic` object with no `Atomic[T]` translation"
+                g_ci_bail_location = with_ci_cursor_location(session, cursor)
+                g_ci_bail_kind = kind
+            return true
     let transparent = kind == CXK_PAREN_EXPR or kind == 100
     let below = if kind == CXK_UNARY_OP and with_ci_unary_op(session, cursor) == UO_ADDROF: true else: under_address_of and transparent
     for i in 0..with_ci_num_children(session, cursor):
@@ -18007,6 +18227,34 @@ fn ci_resolve_pp_conditionals(src: &str) -> str:
         return ""
     out
 
+fn ci_clear_migrate_macro_index():
+    g_migrate_macro_index_session = 0
+    g_migrate_macro_first_index = [:]
+    g_migrate_macro_last_index = [:]
+    g_migrate_macro_fn_like_index = [:]
+
+fn ci_ensure_migrate_macro_index(msession: i64):
+    if msession == 0 or g_migrate_macro_index_session == msession:
+        return
+    g_migrate_macro_index_session = msession
+    g_migrate_macro_first_index = [:]
+    g_migrate_macro_last_index = [:]
+    g_migrate_macro_fn_like_index = [:]
+    let count = with_cimport_macro_count(msession)
+    var i = 0
+    while i < count:
+        let mname = with_cimport_macro_name(msession, i)
+        if mname.len() > 0:
+            let fn_like = with_cimport_macro_is_fn_like(msession, i)
+            if not g_migrate_macro_fn_like_index.contains(mname):
+                g_migrate_macro_fn_like_index.insert(ci_ir_owned_text(mname), fn_like)
+            if fn_like == 0:
+                let mval = ci_trim(ci_strip_c_comments(with_cimport_macro_value(msession, i)))
+                if not g_migrate_macro_first_index.contains(mname):
+                    g_migrate_macro_first_index.insert(ci_ir_owned_text(mname), ci_ir_owned_text(mval))
+                g_migrate_macro_last_index.insert(ci_ir_owned_text(mname), ci_ir_owned_text(mval))
+        i = i + 1
+
 // D109: the object macro `name`'s value, read without touching the lookup
 // caches. ci_lookup_macro_value records hits and misses, and the text
 // translator's literal fallback reads that cache; a question asked only to
@@ -18020,9 +18268,10 @@ fn ci_peek_macro_value(name: &str) -> str:
     let macro_session = g_migrate_macro_session
     if macro_session == 0:
         return ""
-    for i in 0..with_cimport_macro_count(macro_session):
-        if with_cimport_macro_is_fn_like(macro_session, i) == 0 and with_cimport_macro_name(macro_session, i) == name:
-            return ci_trim(ci_strip_c_comments(with_cimport_macro_value(macro_session, i)))
+    ci_ensure_migrate_macro_index(macro_session)
+    let indexed = g_migrate_macro_first_index.get(name)
+    if indexed.is_some():
+        return ci_ir_owned_text(indexed.unwrap())
     ""
 
 fn ci_lookup_macro_value(session: i64, name: &str) -> str:
@@ -18036,16 +18285,10 @@ fn ci_lookup_macro_value(session: i64, name: &str) -> str:
     let macro_session = g_migrate_macro_session
     if macro_session == 0:
         return ""
-    // The last definition of the name is the one in effect (a redefinition).
-    let count = with_cimport_macro_count(macro_session)
-    var last = -1
-    var i = 0
-    while i < count:
-        if with_cimport_macro_is_fn_like(macro_session, i) == 0 and with_cimport_macro_name(macro_session, i) == name:
-            last = i
-        i = i + 1
-    if last >= 0:
-        let value = ci_trim(ci_strip_c_comments(with_cimport_macro_value(macro_session, last)))
+    ci_ensure_migrate_macro_index(macro_session)
+    let indexed = g_migrate_macro_last_index.get(name)
+    if indexed.is_some():
+        let value = ci_ir_owned_text(indexed.unwrap())
         if value.len() > 0 and value != name:
             g_migrate_macro_values.insert(ci_ir_owned_text(name), ci_ir_owned_text(value))
         return value
@@ -18065,13 +18308,8 @@ fn ci_macro_is_fn_like_name(session: i64, name: &str) -> i32:
     let msession = if g_migrate_macro_session != 0: g_migrate_macro_session else: session
     if msession == 0 or name.len() == 0:
         return 0
-    let count = with_cimport_macro_count(msession)
-    var i = 0
-    while i < count:
-        if with_cimport_macro_name(msession, i) == name:
-            return with_cimport_macro_is_fn_like(msession, i)
-        i = i + 1
-    0
+    ci_ensure_migrate_macro_index(msession)
+    g_migrate_macro_fn_like_index.get(name) ?? 0
 
 // #348: expand object-like macro references in a raw-source snippet using the
 // libclang macro session — the pure-With replacement for slicing a `cc -E`
@@ -19397,12 +19635,16 @@ fn ci_var_init_expr_for_type(session: i64, var_cursor: i32, scope: CiScope, targ
 var g_migrate_macro_values: HashMap[str, str] = [:]
 var g_migrate_macro_miss_names: HashMap[str, bool] = [:]
 var g_migrate_macro_session: i64 = 0
+var g_migrate_macro_index_session: i64 = 0
+var g_migrate_macro_first_index: HashMap[str, str] = [:]
+var g_migrate_macro_last_index: HashMap[str, str] = [:]
+var g_migrate_macro_fn_like_index: HashMap[str, i32] = [:]
 // #348: raw source of the file being migrated; macro expansion happens
 // on demand via ci_expand_macros_in_text (no cc -E dump).
 var g_migrate_raw_source: str = ""
 var g_migrate_current_input_path: str = ""
-var g_macro_type_names: str = ""
-var g_macro_type_aliases: str = ""
+var g_macro_type_names: HashMap[str, bool] = [:]
+var g_macro_type_aliases: HashMap[str, str] = [:]
 
 // Per-function temp counter state (B9). The same cursor can be
 // visited multiple times during string-based lowering — the

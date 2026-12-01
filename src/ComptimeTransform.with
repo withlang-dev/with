@@ -805,7 +805,8 @@ impl Sema:
         let callee = pool.get_data0(node)
         if callee == 0 or pool.kind(callee) != NodeKind.NK_FIELD_ACCESS:
             return node
-        if intern.resolve(pool.get_data1(callee)) == "new":
+        let method_name = intern.resolve(pool.get_data1(callee))
+        if method_name == "new" or method_name == "zeroed":
             return node
         let recv = pool.get_data0(callee)
         if self.static_receiver_type_is_known(recv) == false:

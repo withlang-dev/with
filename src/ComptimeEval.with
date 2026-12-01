@@ -1738,7 +1738,8 @@ impl ComptimeEvaluator:
         // witness chain follows (D104).
         let chain = self.witness_chain()
         let msg = if chain.len() > 0: msg_in ++ "; reached through " ++ chain else: msg_in.to_owned()
-        self.last_error_msg = self.node_location(node) ++ msg
+        let loc_prefix = if self.require_success != 0: self.node_location(node) else: ""
+        self.last_error_msg = loc_prefix ++ msg
         if self.had_error == 0 and self.require_success != 0 and self.sema.suppress_errors == 0:
             let start = self.ast.get_start(node)
             let end = self.ast.get_end(node)

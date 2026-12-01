@@ -502,11 +502,11 @@ impl CCodegen:
         self.had_error = 1
         self.err_msg = with_str_clone_ref(msg)
 
-    mut fn check_interrupted() -> i32:
+    mut fn check_interrupted() -> bool:
         if with_interrupt_requested() == 0:
-            return 0
+            return false
         self.fail("interrupted by signal")
-        1
+        true
 
     // C emission observes bodies owned by the frozen MirModule while
     // mutating unrelated self state (field cache, interrupt flag, emission
@@ -1395,7 +1395,7 @@ impl CCodegen:
         false
 
     mut fn struct_c_name(tid: i32) -> str:
-        if self.check_interrupted() != 0:
+        if self.check_interrupted():
             return "with_interrupted"
         let resolved = self.sema.resolve_alias(tid)
         if self.sema.get_type_kind(resolved) == TypeKind.TY_SLICE:
@@ -1410,7 +1410,7 @@ impl CCodegen:
         if raw.len() == 0:
             return f"with_struct_{resolved as i32}"
         let out = cc_sanitize_ident(raw)
-        if self.check_interrupted() != 0:
+        if self.check_interrupted():
             return "with_interrupted"
         // A With record std.libc models under a libc name (`rlimit`) is a
         // With type: the included C headers declare their own `struct
@@ -3399,6 +3399,129 @@ impl CCodegen:
             return ""
         "((" ++ cty ++ ")(" ++ cc_exact_uint_expr(words.lo, words.hi) ++ "))"
 
+    fn cc_const_int_width(type_id: i32) -> i32:
+        let numeric = self.sema.numeric_operand_type(type_id)
+        let resolved = self.sema.resolve_alias(numeric as TypeId)
+        if self.sema.get_type_kind(resolved) == TypeKind.TY_INT:
+            return self.sema.get_type_d0(resolved)
+        64
+
+    fn cc_const_int_is_unsigned(type_id: i32) -> bool:
+        let numeric = self.sema.numeric_operand_type(type_id)
+        let resolved = self.sema.resolve_alias(numeric as TypeId)
+        if self.sema.get_type_kind(resolved) == TypeKind.TY_INT:
+            return self.sema.get_type_d1(resolved) == 0
+        false
+
+    // Evaluate a compile-time constant integer expression for static global
+    // initializers (`1 << 21`, `96 * 1024 * 1024`, etc.), matching the LLVM
+    // backend's `try_eval_const_int`.
+    mut fn try_eval_const_int_cc(node: i32, depth: i32) -> Option[i64]:
+        if node == 0 or depth > 32:
+            return None
+        let kind = self.ast.kind(node)
+        if kind == NodeKind.NK_INT_LIT:
+            let fast = self.ast.int_literal_fast_i64(node as NodeId)
+            if fast.ok == 0:
+                return None
+            return fast.value
+        if kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_GROUPED:
+            return self.try_eval_const_int_cc(self.ast.get_data0(node), depth + 1)
+        if kind == NodeKind.NK_CAST:
+            let dst_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+            if dst_ty > 0:
+                let resolved = self.sema.resolve_alias(dst_ty)
+                let tk = self.sema.get_type_kind(resolved)
+                if tk != TypeKind.TY_INT and tk != TypeKind.TY_BOOL:
+                    return None
+            return self.try_eval_const_int_cc(self.ast.get_data0(node), depth + 1)
+        if kind == NodeKind.NK_BOOL_LIT:
+            return self.ast.get_data0(node) as i64
+        if kind == NodeKind.NK_UNARY:
+            let op = self.ast.get_data0(node)
+            let inner = self.try_eval_const_int_cc(self.ast.get_data1(node), depth + 1)
+            let inner_val = match inner:
+                Some(v) => v
+                None => return None
+            if op == UnaryOp.UOP_NEGATE:
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                let arith = int_eval_unary_neg(inner_val, self.cc_const_int_width(result_ty), self.overflow_mode)
+                if arith.ok == 0 or arith.overflow != 0: return None
+                return arith.value
+            if op == UnaryOp.UOP_BIT_NOT:
+                return 0 - inner_val - 1
+            if op == UnaryOp.UOP_NOT:
+                return (inner_val == 0) as i64
+            return None
+        if kind == NodeKind.NK_BINARY:
+            let op = self.ast.get_data0(node)
+            let lv = match self.try_eval_const_int_cc(self.ast.get_data1(node), depth + 1):
+                Some(v) => v
+                None => return None
+            let rv = match self.try_eval_const_int_cc(self.ast.get_data2(node), depth + 1):
+                Some(v) => v
+                None => return None
+            if op == BinaryOp.OP_ADD or op == BinaryOp.OP_ADD_WRAP or op == BinaryOp.OP_ADD_SAT or op == BinaryOp.OP_SUB or op == BinaryOp.OP_SUB_WRAP or op == BinaryOp.OP_SUB_SAT or op == BinaryOp.OP_MUL or op == BinaryOp.OP_MUL_WRAP or op == BinaryOp.OP_MUL_SAT:
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                let arith = int_eval_binary_arithmetic(op, lv, rv, self.cc_const_int_width(result_ty), self.cc_const_int_is_unsigned(result_ty), self.overflow_mode)
+                if arith.ok == 0 or arith.overflow != 0: return None
+                return arith.value
+            if op == BinaryOp.OP_DIV:
+                if rv == 0: return None
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                if int_div_overflows(lv, rv, self.cc_const_int_width(result_ty), self.cc_const_int_is_unsigned(result_ty)):
+                    if self.overflow_mode == OVERFLOW_MODE_WRAP():
+                        return int_signed_min(self.cc_const_int_width(result_ty))
+                    if self.overflow_mode == OVERFLOW_MODE_SATURATE():
+                        return int_signed_max(self.cc_const_int_width(result_ty))
+                    return None
+                return lv / rv
+            if op == BinaryOp.OP_MOD:
+                if rv == 0: return None
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                if int_div_overflows(lv, rv, self.cc_const_int_width(result_ty), self.cc_const_int_is_unsigned(result_ty)):
+                    if self.overflow_mode == OVERFLOW_MODE_WRAP() or self.overflow_mode == OVERFLOW_MODE_SATURATE():
+                        return 0
+                    return None
+                return lv % rv
+            if op == BinaryOp.OP_SHL or op == BinaryOp.OP_SHR:
+                if rv < 0 or rv > 63: return None
+                if op == BinaryOp.OP_SHL:
+                    return lv << rv
+                let result_ty: i32 = self.sema.typed_expr_types.get(node) ?? 0
+                if self.cc_const_int_is_unsigned(result_ty):
+                    return ((lv as u64) >> rv) as i64
+                return lv >> rv
+            if op == BinaryOp.OP_BIT_AND: return lv & rv
+            if op == BinaryOp.OP_BIT_OR: return lv | rv
+            if op == BinaryOp.OP_BIT_XOR: return lv ^ rv
+            return None
+        if kind == NodeKind.NK_CALL:
+            let count = const_literal_len(self.ast, self.sema, node)
+            if count >= 0: return count
+            return None
+        if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_INDEX or kind == NodeKind.NK_FIELD_ACCESS:
+            let part = const_literal_part_node(self.ast, self.sema, node)
+            if part == 0 or part == node: return None
+            return self.try_eval_const_int_cc(part, depth + 1)
+        None
+
+    mut fn const_int_expr_text(node: i32, tid: i32) -> str:
+        if tid == 0:
+            return ""
+        let resolved = self.sema.resolve_alias(tid)
+        let tk = self.sema.get_type_kind(resolved)
+        if tk != TypeKind.TY_INT and tk != TypeKind.TY_BOOL:
+            return ""
+        if tk == TypeKind.TY_INT and self.sema.get_type_d0(resolved) > 64:
+            return ""
+        let val = match self.try_eval_const_int_cc(node, 0):
+            Some(v) => v
+            None => return ""
+        if tk == TypeKind.TY_BOOL:
+            return if val != 0: "true" else: "false"
+        "((" ++ self.c_type(tid, 0) ++ ")(" ++ cc_exact_uint_expr(val, 0) ++ "))"
+
     mut fn cstr_literal_ref_expr(text: &str, target_tid: i32) -> str:
         let tid = if target_tid != 0: target_tid else: self.sema.ty_cstr_view as i32
         "((" ++ self.c_type(tid, 0) ++ ")&" ++ cc_cstr_literal_view_name(text) ++ ")"
@@ -3409,7 +3532,7 @@ impl CCodegen:
         if self.had_error != 0:
             return texts
         for di in 0..self.ast.decl_count():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return texts
             if self.sema.decl_is_lazy_skipped(di):
                 continue
@@ -3430,7 +3553,7 @@ impl CCodegen:
                 let text = self.c_string_literal_node_payload_from_source(expr, self.decl_source_text(decl))
                 texts = cc_push_unique_str(texts, text)
         for bi in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return texts
             let body = &self.mir_mod.bodies[bi]
             for ci in 0..body.const_kinds.len():
@@ -3488,7 +3611,11 @@ impl CCodegen:
         if expr == 0:
             return self.global_zero_text(tid)
         match self.ast.kind(expr):
-            NodeKind.NK_INT_LIT | NodeKind.NK_UNARY => self.exact_int_expr_text(expr, tid)
+            NodeKind.NK_INT_LIT => self.exact_int_expr_text(expr, tid)
+            NodeKind.NK_UNARY =>
+                let exact = self.exact_int_expr_text(expr, tid)
+                if exact.len() > 0: exact else: self.const_int_expr_text(expr, tid)
+            NodeKind.NK_BINARY => self.const_int_expr_text(expr, tid)
             NodeKind.NK_BOOL_LIT => if self.ast.get_data0(expr) != 0: "true" else: "false"
             NodeKind.NK_FLOAT_LIT =>
                 let str_idx = self.ast.get_data0(expr)
@@ -8365,12 +8492,12 @@ impl CCodegen:
         self.in_field_cache_build = 1
 
         for bi in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 self.in_field_cache_build = 0
                 return
             let body = self.mir_body_at(bi)
             for bb in 0..body.block_count():
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     self.in_field_cache_build = 0
                     return
                 if body.term_kind(bb) != TermKind.TK_CALL:
@@ -8429,12 +8556,12 @@ impl CCodegen:
 
         var inferred: i32 = 0
         for bi in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return 0
             let body = self.mir_body_at(bi)
 
             for bb in 0..body.block_count():
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     return 0
 
                 if body.term_kind(bb) == TermKind.TK_CALL:
@@ -9142,7 +9269,7 @@ impl CCodegen:
     mut fn collect_used_fn_types() -> List[i32]:
         var acc = CollectFnTypes.new()
         for bi in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return move acc.out
             let body = self.mir_body_at(bi)
             for li in 0..body.local_type_ids.len():
@@ -9161,11 +9288,11 @@ impl CCodegen:
             acc = self.collect_struct_types_from_tid(acc, self.sema.ty_cstr as i32)
 
         for bi in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return move acc.out
             let body = self.mir_body_at(bi)
             for bb in 0..body.block_count():
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     return move acc.out
                 if body.term_kind(bb) != TermKind.TK_CALL:
                     continue
@@ -9201,7 +9328,7 @@ impl CCodegen:
                     let dst_opt_tid = self.option_ref_tid_for_payload(dst_tid)
                     acc = self.collect_struct_types_from_tid(acc, dst_opt_tid)
             for li in 0..body.local_type_ids.len():
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     return move acc.out
                 let tid = self.local_struct_collection_tid(body, li as i32)
                 acc = self.collect_struct_types_from_tid(acc, tid)
@@ -9229,7 +9356,7 @@ impl CCodegen:
 
         var i = 0
         while i < acc.out.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return move acc.out
             let tid: i32 = acc.out[i]
             i = i + 1
@@ -9238,7 +9365,7 @@ impl CCodegen:
             if tk == TypeKind.TY_GENERIC_INST and self.generic_inst_needs_struct_def(resolved):
                 let field_tids = self.synthetic_generic_struct_field_tids(resolved)
                 for field_tid in field_tids:
-                    if self.check_interrupted() != 0:
+                    if self.check_interrupted():
                         return move acc.out
                     acc = self.collect_struct_types_from_tid(acc, field_tid)
                 continue
@@ -9247,7 +9374,7 @@ impl CCodegen:
                 for vi in 0..variant_count:
                     let payload_count = self.sema.type_reflection_variant_payload_count(resolved, vi)
                     for pi in 0..payload_count:
-                        if self.check_interrupted() != 0:
+                        if self.check_interrupted():
                             return move acc.out
                         acc = self.collect_struct_types_from_tid(acc, self.sema.type_reflection_variant_payload_type_frozen(resolved, vi, pi))
                 continue
@@ -9255,7 +9382,7 @@ impl CCodegen:
                 let start = self.sema.get_type_d0(resolved as TypeId)
                 let count = self.sema.get_type_d1(resolved as TypeId)
                 for ti in 0..count:
-                    if self.check_interrupted() != 0:
+                    if self.check_interrupted():
                         return move acc.out
                     acc = self.collect_struct_types_from_tid(acc, self.sema.type_extra[(start + ti)])
                 continue
@@ -9264,7 +9391,7 @@ impl CCodegen:
             let start = self.sema.get_type_d1(resolved as TypeId)
             let count = self.sema.get_type_d2(resolved as TypeId)
             for fi in 0..count:
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     return move acc.out
                 let raw_field_tid: i32 = self.sema.type_extra[(start + fi * 3 + 1)]
                 acc = self.collect_struct_types_from_tid(acc, raw_field_tid)
@@ -9277,7 +9404,7 @@ impl CCodegen:
         // Structurally equal fn types share one C name (#1766): one typedef.
         var seen_names: HashMap[str, i32] = [:]
         for fn_tid in fn_tids:
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             out = out ++ self.emit_fn_type_def(fn_tid, seen_names)
         if out.len() > 0:
@@ -9354,11 +9481,11 @@ impl CCodegen:
         let ordered: List[i32] = []
         let emitted_names: HashMap[i32, i32, Minted] = [:]
         while ordered.len() < struct_tids.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             var progressed = 0
             for struct_tid in struct_tids:
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     return ""
                 let resolved = self.sema.resolve_alias(struct_tid as TypeId) as i32
                 if emitted_names.contains(resolved):
@@ -9394,7 +9521,7 @@ impl CCodegen:
                     let tuple_start = self.sema.get_type_d0(resolved as TypeId)
                     let tuple_count = self.sema.get_type_d1(resolved as TypeId)
                     for ti in 0..tuple_count:
-                        if self.check_interrupted() != 0:
+                        if self.check_interrupted():
                             return ""
                         let field_tid = self.sema.resolve_alias(self.sema.type_extra[(tuple_start + ti)] as TypeId)
                         if not self.tid_is_c_struct_value(field_tid as i32):
@@ -9412,7 +9539,7 @@ impl CCodegen:
                             break
                 else:
                     for fi in 0..count:
-                        if self.check_interrupted() != 0:
+                        if self.check_interrupted():
                             return ""
                         let field_sym: i32 = self.sema.type_extra[(start + fi * 3)]
                         let raw_field_tid: i32 = self.sema.type_extra[(start + fi * 3 + 1)]
@@ -9429,7 +9556,7 @@ impl CCodegen:
                 progressed = 1
             if progressed == 0:
                 for struct_tid in struct_tids:
-                    if self.check_interrupted() != 0:
+                    if self.check_interrupted():
                         return ""
                     let resolved = self.sema.resolve_alias(struct_tid as TypeId) as i32
                     if emitted_names.contains(resolved):
@@ -9439,7 +9566,7 @@ impl CCodegen:
 
         var out = ""
         for ordered_item in ordered:
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             let tid = ordered_item
             let resolved = self.sema.resolve_alias(tid)
@@ -9461,7 +9588,7 @@ impl CCodegen:
         out = out ++ self.emit_fn_type_defs()
 
         for ordered_item in ordered:
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             let tid = ordered_item
             let resolved = self.sema.resolve_alias(tid)
@@ -9479,7 +9606,7 @@ impl CCodegen:
                 out = out ++ "struct " ++ name ++ " " ++ cc_lbrace() ++ "\n"
                 let elem_names: List[str] = []
                 for ti in 0..count:
-                    if self.check_interrupted() != 0:
+                    if self.check_interrupted():
                         return ""
                     let elem_tid: i32 = self.sema.type_extra[(start + ti)]
                     out = out ++ "    " ++ self.c_decl(elem_tid, f"field{ti}") ++ ";\n"
@@ -9573,7 +9700,7 @@ impl CCodegen:
             out = out ++ self.record_keyword(resolved as i32) ++ " " ++ name ++ " " ++ cc_lbrace() ++ "\n"
             let field_names: List[str] = []
             for fi in 0..count:
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     return ""
                 let field_sym: i32 = self.sema.type_extra[(start + fi * 3)]
                 let raw_field_tid: i32 = self.sema.type_extra[(start + fi * 3 + 1)]
@@ -9657,7 +9784,7 @@ impl CCodegen:
             grew = false
             let used_globals = self.collect_referenced_global_syms()
             for di in 0..self.ast.decl_count():
-                if self.check_interrupted() != 0 or self.had_error != 0:
+                if self.check_interrupted() or self.had_error != 0:
                     return
                 if self.sema.decl_is_lazy_skipped(di):
                     continue
@@ -9760,7 +9887,7 @@ impl CCodegen:
     mut fn collect_referenced_global_syms() -> HashMap[i32, i32, Minted]:
         let used: HashMap[i32, i32, Minted] = [:]
         for bi in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return used
             let body = &self.mir_mod.bodies[bi]
             for li in 0..body.local_names.len():
@@ -9772,7 +9899,7 @@ impl CCodegen:
     mut fn collect_referenced_fn_syms() -> HashMap[i32, i32, Minted]:
         let used: HashMap[i32, i32, Minted] = [:]
         for bi in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return used
             let body = &self.mir_mod.bodies[bi]
             for oi in 0..body.operand_kinds.len():
@@ -9797,7 +9924,7 @@ impl CCodegen:
         if self.had_error != 0:
             return out
         for di in 0..self.ast.decl_count():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return out
             if self.sema.decl_is_lazy_skipped(di):
                 continue
@@ -10007,7 +10134,7 @@ impl CCodegen:
         var out = ""
         let referenced = self.collect_referenced_fn_syms()
         for di in 0..self.ast.decl_count():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             if self.sema.decl_is_lazy_skipped(di):
                 continue
@@ -10066,7 +10193,7 @@ impl CCodegen:
 
     mut fn prepare_c_type_instantiations():
         for i in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return
             let body = self.mir_body_at(i)
             for bb in 0..body.block_count():
@@ -10537,7 +10664,7 @@ impl CCodegen:
         var out = ""
         var any_inline = false
         for idx in 0..self.closure_syms.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             let body = self.closure_body_at(idx)
             let kind: i32 = self.closure_env_kinds[idx]
@@ -10681,7 +10808,7 @@ impl CCodegen:
         self.emit_body_text(body, sig, body.n_params, prologue)
 
     mut fn emit_fn_body(body: &MirBody) -> str:
-        if self.check_interrupted() != 0:
+        if self.check_interrupted():
             return ""
         // A closure's retained body is emitted by emit_closure_body, after
         // every named body (#1766).
@@ -10733,7 +10860,7 @@ impl CCodegen:
         let call_override_locals: List[i32] = []
         let call_override_tids: List[i32] = []
         for bb in 0..body.block_count():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             if body.term_kind(bb) != TermKind.TK_CALL:
                 continue
@@ -10787,7 +10914,7 @@ impl CCodegen:
         let copied_payload_enum_tids = self.body_copied_payload_enum_tids(body, downcast_option_tids)
         let ref_target_tids = self.body_ref_target_tids(body)
         for li in 0..body.local_count():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             if li >= 1 and li <= param_count:
                 continue
@@ -10866,13 +10993,13 @@ impl CCodegen:
             return out.finish()
         out.write("    goto bb0;\n")
         for bb in 0..body.block_count():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             out.write(f"bb{bb}:\n")
             let start = body.bb_stmt_starts[bb]
             let count = body.bb_stmt_counts[bb]
             for si in 0..count:
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     return ""
                 out.write(self.line_directive(body, start + si))
                 self.begin_holds()
@@ -10951,7 +11078,7 @@ impl CCodegen:
         out
 
     mut fn emit_module() -> str:
-        if self.check_interrupted() != 0:
+        if self.check_interrupted():
             return ""
         self.index_fn_decls()
         let out = COut.new()
@@ -11090,7 +11217,7 @@ impl CCodegen:
         // ones are written (below).
         let decls: List[str] = []
         for i in 0..self.mir_mod.bodies.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             let body = self.mir_body_at(i)
             decls.push(if self.body_sig_index(body.fn_sym) < 0: "" else: self.emit_fn_decl(body))
@@ -11132,7 +11259,7 @@ impl CCodegen:
         reach.scan(closure_decls)
         let closure_texts: List[str] = []
         for ci in 0..self.closure_syms.len():
-            if self.check_interrupted() != 0:
+            if self.check_interrupted():
                 return ""
             closure_texts.push(self.emit_closure_body(ci as i32))
             reach.scan(closure_texts[ci])
@@ -11146,7 +11273,7 @@ impl CCodegen:
             grew = false
             for i in 0..self.mir_mod.bodies.len():
                 if not reach.take(i as i32): continue
-                if self.check_interrupted() != 0:
+                if self.check_interrupted():
                     return ""
                 let body = self.mir_body_at(i)
                 body_texts[i] = self.emit_fn_body(body)

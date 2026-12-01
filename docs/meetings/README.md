@@ -12,6 +12,8 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D265 — Close #676 (minicoro fiber convergence) as superseded (ruled; #676)](2026-11-30-D265-close-676-minicoro-superseded.md)
+- [D264 — C11 `_Atomic T` translates to `Atomic[T]` with atomic operations in `c_import` and `with migrate` (delegated; #955)](2026-11-30-D264-atomic-type-lowering.md)
 - [D263 — WCL is general across boundaries and drops the `c ` prefix (`contract`, `facts`, `convention`) (ruled; supersedes D202's `c ` prefix)](2026-11-29-D263-wcl-is-general-and-drops-the-c-prefix.md)
 - [D262 — A bare call with more arguments than any method of that name takes is not the member; a pipeline's function is not a bare member use (delegated; #727)](2026-11-29-D262-an-overfull-bare-call-is-not-the-member.md)
 - [D261 — The test suite reads no C library from the host: facade features are tested over headers of their own, real libraries through `with get` in the UAT (delegated; #1915)](2026-11-29-D261-tests-read-no-c-library-from-the-host.md)
