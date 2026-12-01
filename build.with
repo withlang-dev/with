@@ -4503,11 +4503,12 @@ pub fn build(ctx: BuildCtx) -> Build:
     emit_c_fixpoint = emit_c_fixpoint.dep("compiler-version-sources")
     out = out.add_target(emit_c_fixpoint)
 
-    var emit_c_roundtrip = target_new(.Action, "emit-c-roundtrip", "").output("out/gen/.emit-c-roundtrip-stamp")
+    var emit_c_roundtrip = target_new(.Action, "emit-c-roundtrip", "").output("out/gen/.emit-c-roundtrip-stamp").timeout(7200000)
     emit_c_roundtrip.action = run_emit_c_roundtrip_action
     emit_c_roundtrip = emit_c_roundtrip.input(release_compiler_bin("with"))
     emit_c_roundtrip = emit_c_roundtrip.input("out/gen/versioned_main.with")
     emit_c_roundtrip = emit_c_roundtrip.input("out/gen/version.txt")
+    emit_c_roundtrip = emit_c_roundtrip.input(build_owned_text(FIXPOINT_STAGE2_UNITS))
     emit_c_roundtrip = emit_c_roundtrip.extra_output("out/emit-c-roundtrip")
     emit_c_roundtrip = emit_c_roundtrip.extra_output("out/command/emit-c-roundtrip")
     emit_c_roundtrip = emit_c_roundtrip.dep("build")

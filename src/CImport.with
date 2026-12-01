@@ -1163,7 +1163,7 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
                         let alias_name = "struct_" ++ sname
                         if not ci_type_name_is_emitted(alias_name):
                             ci_mark_type_name_emitted(alias_name)
-                            output.push_str("type " ++ alias_name ++ " = " ++ ci_escape_reserved(sname) ++ "\n")
+                            output.push_str("type " ++ alias_name ++ " = " ++ ci_escape_type_name(sname) ++ "\n")
         else if kind == CK_ENUM:
             output.push_str(ci_translate_enum(session, i))
         else if kind == CK_VAR:
@@ -1911,8 +1911,10 @@ fn ci_has_demoted_field(session: i64, idx: i32, demoted: &str) -> bool:
 // the slot honestly requires an unsafe context. Value-only signatures stay safe.
 fn ci_unsafe_fn_ptr_type(t: &str) -> str:
     // D102: a nullable function pointer is judged by the pointer it holds;
-    // an array of function pointers by its element (the declared type and
-    // the call through an element must agree on `unsafe`).
+    // an array or pointer of function pointers by its element/pointee (the
+    // declared type and the call or cast through it must agree on `unsafe`).
+    if ci_starts_with(t, "*mut "): return "*mut " ++ ci_unsafe_fn_ptr_type(t.slice(5, t.len()))
+    if ci_starts_with(t, "*const "): return "*const " ++ ci_unsafe_fn_ptr_type(t.slice(7, t.len()))
     if ci_starts_with(t, "Option[") and t.ends_with("]"): return "Option[" ++ ci_unsafe_fn_ptr_type(t.slice(7, t.len() - 1)) ++ "]"
     let array_elem = ci_array_text_elem(t)
     if array_elem.len() > 0: return ci_array_text(ci_unsafe_fn_ptr_type(array_elem), ci_array_text_count(t))
@@ -3844,7 +3846,7 @@ fn ci_translate_typedef(session: i64, idx: i32, count: i32) -> str:
     // If translated type name equals the typedef name (typedef struct Foo {} Foo;),
     // the typedef is redundant — the struct body was already emitted or needs
     // to be emitted under this name. Skip the self-referential alias.
-    if translated == name or translated == ci_escape_reserved(name):
+    if translated == name or translated == ci_escape_reserved(name) or translated == ci_escape_type_name(name):
         let is_forward_struct = ci_starts_with(underlying, "struct ")
         let is_forward_union = ci_starts_with(underlying, "union ")
         if is_forward_struct or is_forward_union:
@@ -7438,7 +7440,7 @@ fn ci_is_builtin_type_name(name: &str) -> bool:
     if name == "isize" or name == "usize" or name == "bool" or name == "str" or name == "char": return true
     if name == "i8" or name == "i16" or name == "i32" or name == "i64" or name == "i128": return true
     if name == "u8" or name == "u16" or name == "u32" or name == "u64" or name == "u128": return true
-    name == "f32" or name == "f64" or name == "Unit" or name == "Never" or name == "CStr"
+    name == "f32" or name == "f64" or name == "Unit" or name == "Never" or name == "CStr" or name == "BuilderError"
 
 // The emitted name of a declared type: a builtin's spelling gets `_`, any
 // other name escapes as an identifier does.
@@ -9415,10 +9417,14 @@ fn ci_record_decl_idx_for_name(session: i64, ty_name: &str) -> i32:
     let tidx = ci_record_index_typedef(session, ty_name)
     if tidx >= 0 and (sidx < 0 or tidx < sidx):
         let underlying = with_cimport_typedef_underlying_translated(session, tidx)
-        if underlying.len() > 0 and underlying != ty_name:
+        if underlying.len() > 0 and underlying != ty_name and underlying != ci_escape_type_name(ty_name):
             return ci_record_decl_idx_for_name(session, underlying)
     if sidx >= 0:
         return sidx
+    if ty_name.ends_with("_") and ci_is_builtin_type_name(ty_name.slice(0, ty_name.len() - 1)):
+        let bare_sidx = ci_record_index_struct(session, ty_name.slice(0, ty_name.len() - 1))
+        if bare_sidx >= 0:
+            return bare_sidx
     -1
 
 // C's `{0}` / `{}` whole-record zero idiom: every child is an undesignated
@@ -9618,7 +9624,8 @@ impl CiExprPool:
         while si < field_count:
             var v: i32 = slot_exprs[si]
             if v == 0 and not record_is_union:
-                v = self.zeroed_record_slot_fill(session, ci_decl_field_cursor(session, decl_cursor, si), with_cimport_struct_field_type_translated(session, decl_idx, si), types) as i32
+                let slot_fill_ty = if with_cimport_struct_field_is_anonymous_record(session, decl_idx, si) != 0: ci_anon_member_synth_type_name(session, decl_idx, si) else: with_cimport_struct_field_type_translated(session, decl_idx, si)
+                v = self.zeroed_record_slot_fill(session, ci_decl_field_cursor(session, decl_cursor, si), slot_fill_ty, types) as i32
             if v != 0:
                 let pair_name = self.add_string(ci_struct_field_emitted_name(session, decl_idx, si))
                 // D147: a bitfield member's pair is a setter pair (the printer
@@ -9664,21 +9671,32 @@ impl CiExprPool:
             return 0
         let arm_name = with_ci_cursor_spelling(session, arm_cursor)
         let arm_ty = with_ci_type_translated(session, with_ci_cursor_type(session, arm_cursor))
-        // #886: C initializes a union member with a braced value — `{12}` for
-        // `union {…} fc`. value_cursor is that InitListExpr, not the scalar, so
-        // descend to its inner expression before lowering. Without this the
-        // arm lowering returns 0, the whole record init falls back to a text
-        // path, and the union wrapper is dropped (`fc: 12`), which the compiler
-        // then mis-stores.
+        // #886: C initializes a scalar union member with a braced value — `{12}`
+        // for `union {…} fc` — so descend to its inner expression. When the arm
+        // itself is a record (a named struct or nested anonymous record inside
+        // an anonymous union, e.g. `IoError`'s `.payload0 = {.field0, .field1}`),
+        // `value_cursor` IS that record's own initializer and must lower as a
+        // record init rather than discarding earlier fields.
         var arm_value_cursor = value_cursor
+        var coerced: CiExprId = 0
         if with_ci_cursor_kind(session, value_cursor) == CXK_INIT_LIST:
-            let inner = ci_find_last_expr_child(session, value_cursor)
-            if inner >= 0:
-                arm_value_cursor = inner
-        let raw_id = self.lower_expr_ir(session, arm_value_cursor, types, scope)
-        if raw_id == 0:
-            return 0
-        let coerced = self.coerce_init_expr_to_type(types, raw_id, arm_ty)
+            let arm_anon_decl = ci_field_cursor_anon_record_decl(session, arm_cursor)
+            let arm_rec_decl = if arm_anon_decl >= 0: arm_anon_decl else: ci_record_decl_cursor_for_type(session, with_ci_cursor_type(session, arm_cursor))
+            if arm_rec_decl >= 0:
+                let union_synth = ci_anon_member_synth_type_name(session, decl_idx, slot)
+                let arm_rec_name = if arm_anon_decl >= 0: ci_escape_reserved(union_synth ++ "_" ++ arm_name) else: with_str_clone_ref(arm_ty)
+                coerced = self.lower_record_init_by_cursor(session, value_cursor, with_ci_num_children(session, value_cursor), arm_rec_decl, arm_rec_name, types.named_type_from_text(arm_rec_name), types, scope)
+                if coerced == 0:
+                    return 0
+            else:
+                let inner = ci_find_last_expr_child(session, value_cursor)
+                if inner >= 0:
+                    arm_value_cursor = inner
+        if coerced == 0:
+            let raw_id = self.lower_expr_ir(session, arm_value_cursor, types, scope)
+            if raw_id == 0:
+                return 0
+            coerced = self.coerce_init_expr_to_type(types, raw_id, arm_ty)
         let union_ty = types.named_type_from_text(ci_anon_member_synth_type_name(session, decl_idx, slot))
         let fields_start = self.extra_len() as i32
         let arm_pair = self.add_string(arm_name)
@@ -9777,7 +9795,8 @@ impl CiExprPool:
                 return 0
             let field_cursor = ci_decl_field_cursor(session, decl_cursor, slot)
             let member_decl = ci_field_cursor_anon_record_decl(session, field_cursor)
-            let field_name = with_ci_cursor_spelling(session, field_cursor)
+            let field_is_anon = with_ci_cursor_is_anon_record_member(session, field_cursor) != 0
+            let field_name = if field_is_anon: "" else: with_ci_cursor_spelling(session, field_cursor)
             let member_name = self.member_record_synth_name(session, decl_cursor, slot, ty_name)
             if member_decl >= 0 and arm_idx < 0 and not record_is_union and field_name.len() == 0:
                 // A positional value landing on an anonymous member
@@ -9808,7 +9827,7 @@ impl CiExprPool:
             var v: i32 = slot_exprs[si]
             if v == 0 and not record_is_union:
                 let slot_cursor = ci_decl_field_cursor(session, decl_cursor, si)
-                var slot_ty = ci_record_type_field_type(session, with_ci_cursor_type(session, cursor), si)
+                var slot_ty = if ci_field_cursor_anon_record_decl(session, slot_cursor) >= 0: self.member_record_synth_name(session, decl_cursor, si, ty_name) else: ci_record_type_field_type(session, with_ci_cursor_type(session, cursor), si)
                 if slot_ty.len() == 0:
                     slot_ty = with_ci_type_translated(session, with_ci_cursor_type(session, slot_cursor))
                 v = self.zeroed_record_slot_fill(session, slot_cursor, slot_ty, types) as i32
@@ -9840,7 +9859,8 @@ impl CiExprPool:
 
     // The field name the renderer emits for `slot`: its own, or `anon_N`.
     fn member_slot_emitted_name(session: i64, decl_cursor: i32, slot: i32) -> str:
-        let field_name = with_ci_cursor_spelling(session, ci_decl_field_cursor(session, decl_cursor, slot))
+        let slot_cursor = ci_decl_field_cursor(session, decl_cursor, slot)
+        let field_name = if with_ci_cursor_is_anon_record_member(session, slot_cursor) != 0: "" else: with_ci_cursor_spelling(session, slot_cursor)
         if field_name.len() > 0:
             return field_name
         var ordinal = 0
@@ -9857,16 +9877,25 @@ impl CiExprPool:
             return 0
         let arm_name = with_ci_cursor_spelling(session, arm_cursor)
         let arm_ty = with_ci_type_translated(session, with_ci_cursor_type(session, arm_cursor))
-        // #886: a braced arm value (`{12}`) initializes the arm with its inner expression.
         var arm_value_cursor = value_cursor
+        var coerced: CiExprId = 0
         if with_ci_cursor_kind(session, value_cursor) == CXK_INIT_LIST:
-            let inner = ci_find_last_expr_child(session, value_cursor)
-            if inner >= 0:
-                arm_value_cursor = inner
-        let raw_id = self.lower_expr_ir(session, arm_value_cursor, types, scope)
-        if raw_id == 0:
-            return 0
-        let coerced = self.coerce_init_expr_to_type(types, raw_id, arm_ty)
+            let arm_anon_decl = ci_field_cursor_anon_record_decl(session, arm_cursor)
+            let arm_rec_decl = if arm_anon_decl >= 0: arm_anon_decl else: ci_record_decl_cursor_for_type(session, with_ci_cursor_type(session, arm_cursor))
+            if arm_rec_decl >= 0:
+                let arm_rec_name = if arm_anon_decl >= 0: ci_escape_reserved(member_name ++ "_" ++ arm_name) else: with_str_clone_ref(arm_ty)
+                coerced = self.lower_record_init_by_cursor(session, value_cursor, with_ci_num_children(session, value_cursor), arm_rec_decl, arm_rec_name, types.named_type_from_text(arm_rec_name), types, scope)
+                if coerced == 0:
+                    return 0
+            else:
+                let inner = ci_find_last_expr_child(session, value_cursor)
+                if inner >= 0:
+                    arm_value_cursor = inner
+        if coerced == 0:
+            let raw_id = self.lower_expr_ir(session, arm_value_cursor, types, scope)
+            if raw_id == 0:
+                return 0
+            coerced = self.coerce_init_expr_to_type(types, raw_id, arm_ty)
         let fields_start = self.extra_len() as i32
         let arm_pair = self.add_string(arm_name)
         let setter_pair = ci_translate_in_migrate_mode() and with_ci_cursor_is_bitfield(session, arm_cursor) != 0
@@ -10645,8 +10674,9 @@ fn ci_peel_transparent(session: i64, cursor: i32) -> i32:
 fn ci_peel_transparent_and_cstyle(session: i64, cursor: i32):
     var c = ci_peel_transparent(session, cursor)
     var depth = 0
-    while depth < 16 and with_ci_cursor_kind(session, c) == CXK_CSTYLE_CAST and with_ci_num_children(session, c) == 1:
-        c = ci_peel_transparent(session, with_ci_child(session, c, 0))
+    while depth < 16 and with_ci_cursor_kind(session, c) == CXK_CSTYLE_CAST and with_ci_num_children(session, c) >= 1:
+        let nc = with_ci_num_children(session, c)
+        c = ci_peel_transparent(session, with_ci_child(session, c, nc - 1))
         depth = depth + 1
     c
 
@@ -10767,6 +10797,36 @@ impl CiExprPool:
     fn lower_binary_shift(session: i64, cursor: i32, types: CiTypePool, scope: CiScope) -> CiExprId:
         self.lower_plain_value_expr_ir(session, cursor, types, scope)
 
+    // §16.1: comparing `c_char` against `u8` or an integer literal outside
+    // 0..=127 is refused in With because `c_char` signedness varies by target.
+    // In C, both operands undergo integer promotion to `int` (`i32`), so
+    // promote explicitly when a `c_char` meets a non-`c_char` integer or an
+    // out-of-ASCII literal.
+    fn promote_cchar_eq_operands(session: i64, lhs_cursor: i32, lhs_in: CiExprId, rhs_cursor: i32, rhs_in: CiExprId, types: CiTypePool) -> (CiExprId, CiExprId):
+        var lhs_id = lhs_in
+        var rhs_id = rhs_in
+        let lhs_c_ty = with_ci_type_translated(session, with_ci_cursor_type(session, ci_peel_transparent(session, lhs_cursor)))
+        let rhs_c_ty = with_ci_type_translated(session, with_ci_cursor_type(session, ci_peel_transparent(session, rhs_cursor)))
+        let lhs_is_cchar = lhs_c_ty == "c_char"
+        let rhs_is_cchar = rhs_c_ty == "c_char"
+        if lhs_is_cchar and not rhs_is_cchar:
+            let rhs_str = ci_print_expr(self.val(), types, rhs_id, 0, 0)
+            let needs_promo = rhs_c_ty == "u8" or rhs_c_ty == "i8" or not ci_is_ascii_cchar_lit(rhs_str)
+            if needs_promo:
+                let i32_ty = types.named_type_from_text("i32")
+                lhs_id = self.cast(i32_ty, lhs_id)
+                if rhs_c_ty == "u8" or rhs_c_ty == "i8":
+                    rhs_id = self.cast(i32_ty, rhs_id)
+        else if rhs_is_cchar and not lhs_is_cchar:
+            let lhs_str = ci_print_expr(self.val(), types, lhs_id, 0, 0)
+            let needs_promo = lhs_c_ty == "u8" or lhs_c_ty == "i8" or not ci_is_ascii_cchar_lit(lhs_str)
+            if needs_promo:
+                let i32_ty = types.named_type_from_text("i32")
+                rhs_id = self.cast(i32_ty, rhs_id)
+                if lhs_c_ty == "u8" or lhs_c_ty == "i8":
+                    lhs_id = self.cast(i32_ty, lhs_id)
+        (lhs_id, rhs_id)
+
     fn lower_binary_comparison(session: i64, cursor: i32, types: CiTypePool, scope: CiScope) -> CiExprId:
         let nc = with_ci_num_children(session, cursor)
         if nc < 2:
@@ -10802,6 +10862,11 @@ impl CiExprPool:
         rhs_id = unified[1] as CiExprId
         let lhs_str = ci_print_expr(self.val(), types, lhs_id, 0, 0)
         let rhs_str = ci_print_expr(self.val(), types, rhs_id, 0, 0)
+
+        if op == BO_EQ or op == BO_NE:
+            let (p_lhs, p_rhs) = self.promote_cchar_eq_operands(session, lhs_cursor, lhs_id, rhs_cursor, rhs_id, types)
+            lhs_id = p_lhs
+            rhs_id = p_rhs
 
         // Large-decimal operands get the `(... as c_uint)` cast treatment
         // in the legacy's non-comparison path, but the comparison path
@@ -12630,6 +12695,9 @@ impl CiExprPool:
             if op == BO_EQ or op == BO_NE:
                 let folded = self.fold_nonnull_fn_null_compare(session, types, lhs_cmp, rhs_cmp, op == BO_EQ)
                 if folded != 0: return folded
+                let (p_lhs, p_rhs) = self.promote_cchar_eq_operands(session, lhs_cursor, lhs_cmp, rhs_cursor, rhs_cmp, types)
+                lhs_cmp = p_lhs
+                rhs_cmp = p_rhs
                 let lhs_cmp_ty = with_ci_type_translated(session, with_ci_cursor_type(session, lhs_cursor))
                 let rhs_cmp_ty = with_ci_type_translated(session, with_ci_cursor_type(session, rhs_cursor))
                 let lhs_is_c = lhs_cmp_ty == "Complex32" or lhs_cmp_ty == "Complex64"
@@ -12937,6 +13005,20 @@ impl CiExprPool:
                 if addr_ty_id == 0:
                     return offset_lit
                 return self.cast(addr_ty_id, offset_lit)
+            // Taking `&arr` of a C array variable lowered to `List[T]` must take
+            // the address of element 0 (`&raw const arr[0]`), never the `List`
+            // header `{ data_ptr, len, cap, start }` (#955: `InternStringArena.store`
+            // casts `&_40` (`int64_t[2]`) to `const with_str*`).
+            let peeled_child = ci_peel_transparent(session, child_cursor)
+            let child_ir_ty = self.get_type(child_id)
+            let child_is_ptr_ir = child_ir_ty != 0 and types.kind(child_ir_ty) == CiTypeKind.CT_POINTER
+            if self.kind(child_id) == CiExprKind.CIE_IDENT and ci_cursor_is_array_type(session, peeled_child) and not child_is_ptr_ir:
+                let zero_e = self.int_lit(self.add_string("0"), 0)
+                let idx_e = self.add(CiExprKind.CIE_INDEX, child_id as i32, zero_e as i32, 0, 0)
+                let addr_e = self.add(CiExprKind.CIE_ADDR_OF, idx_e as i32, 0, 0, 0)
+                if addr_ty_id == 0:
+                    return addr_e
+                return self.cast(addr_ty_id, addr_e)
             if addr_ty_id == 0:
                 return self.add(CiExprKind.CIE_ADDR_OF, child_id as i32, 0, 0, 0)
             var is_mut_ptr = false
@@ -13595,10 +13677,10 @@ impl CiExprPool:
             return self.build_named_call_expr(unreach_name, [])
         // D259 (#955): C `alloca` / `__builtin_alloca` allocates bytes scoped
         // to the enclosing function invocation (even across loop iterations)
-        // and frees them on function return. Lower to a function-scoped arena
-        // (`with_arena_new` + `defer: with_arena_free`) and 16-byte aligned
-        // bump allocation so loop allocations keep distinct addresses and
-        // never leak.
+        // and frees them on function return. Lower to a function-scoped
+        // `std.alloc.Arena` (`arena_new(4096)`, freed by `Drop`) and 16-byte
+        // aligned bump allocation so loop allocations keep distinct addresses,
+        // never leak, and respect D30 (no `rt.rt_core` import in user code).
         if callee_text == "__builtin_alloca" or callee_text == "alloca":
             if arg_ids.len() != 1:
                 return self.reject_builtin_call(session, cursor, callee_text, "expected one argument")
@@ -13609,7 +13691,11 @@ impl CiExprPool:
             let arena_arg = self.ident(self.add_string("__ci_alloca"), 0) as i32
             let size_arg = self.cast(alloca_i64_ty, arg_ids[0] as CiExprId) as i32
             let align_arg = self.add(CiExprKind.CIE_INT_LIT, self.add_string("16"), 0, 0, alloca_i64_ty) as i32
-            let raw_call = self.build_named_call_expr_typed("with_arena_alloc_aligned", [arena_arg, size_arg, align_arg], types.named_type_from_text("*mut u8"))
+            let alloc_callee = self.add(CiExprKind.CIE_FIELD, arena_arg, self.add_string("alloc_aligned"), 0, 0) as i32
+            let alloc_extra = self.extra_len() as i32
+            self.add_extra(size_arg)
+            self.add_extra(align_arg)
+            let raw_call = self.add(CiExprKind.CIE_CALL, alloc_callee, alloc_extra, 2, types.named_type_from_text("*mut u8"))
             return if alloca_ret_ty != 0: self.cast(alloca_ret_ty, raw_call) else: raw_call
         // The fence is a plain builtin call to clang (the other atomic
         // builtins are atomic expressions, lower_atomic_expr_ir): std.sync's
@@ -14804,6 +14890,10 @@ impl CiExprPool:
                     let unified = self.unify_pointer_constness_for_comparison(session, lhs_cursor, lhs_id, rhs_cursor, rhs_id, types, scope)
                     lhs_id = unified[0] as CiExprId
                     rhs_id = unified[1] as CiExprId
+                    if op == BO_EQ or op == BO_NE:
+                        let (p_lhs, p_rhs) = self.promote_cchar_eq_operands(session, lhs_cursor, lhs_id, rhs_cursor, rhs_id, types)
+                        lhs_id = p_lhs
+                        rhs_id = p_rhs
                     var ci_op: i32 = 0
                     if op == BO_EQ: ci_op = CiBinOp.CIBO_EQ
                     if op == BO_NE: ci_op = CiBinOp.CIBO_NEQ
@@ -15773,12 +15863,28 @@ fn ci_atomic_compound_method(op: i32) -> (str, i32):
     if op == BO_XOR_ASSIGN: return ("fetch_xor", CiBinOp.CIBO_BIT_XOR)
     ("", -1)
 
+fn ci_is_ascii_cchar_lit(text: &str) -> bool:
+    let s = ci_trim(text)
+    if s.len() == 0 or s.len() > 3:
+        return false
+    var v: i64 = 0
+    var i: isize = 0
+    while i < s.len():
+        let ch = s[i]
+        if ch < 48 or ch > 57:
+            return false
+        v = v * 10 + (ch - 48) as i64
+        i = i + 1
+    v >= 0 and v <= 127
+
 fn ci_option_fn_init_fixup(text: &str, ty: &str) -> str:
     let atomic_inner = ci_atomic_inner_type(ty)
     if atomic_inner.len() > 0:
         g_ci_atomic_names_used = true
         if ci_starts_with(text, "Atomic.new("): return with_str_clone_ref(text)
         return "Atomic.new(" ++ ci_coerce_init_value_for_type(text, atomic_inner) ++ ")"
+    if ty == "bool":
+        return ci_coerce_init_value_for_type(text, ty)
     if ci_nullable_fn_ptr_inner(ty).len() > 0:
         return ci_coerce_init_value_for_type(text, ty)
     if ty.len() > 0 and ty[0] == '[' and text.len() > 1 and text[0] == '[' and text.ends_with("]"):
@@ -15811,6 +15917,10 @@ fn ci_eval_var_init_at(session: i64, var_cursor: i32, target_type: &str) -> str:
             let init_kind = with_ci_cursor_kind(session, init_peeled)
             if init_kind == CXK_INIT_LIST or init_kind == CXK_COMPOUND_LITERAL:
                 let init_child_count = with_ci_num_children(session, init_peeled)
+                if init_kind == CXK_INIT_LIST and init_type.len() > 0 and init_type[0] == '[' and ci_init_children_all_zero_ints(session, init_peeled, init_child_count):
+                    let fill = ci_array_list_fill_text(session, init_type)
+                    if fill.len() > 0:
+                        return fill
                 let init_src = ci_var_initializer_text_from_cursor(session, var_cursor)
                 if init_src.len() > 0 and ci_initializer_text_has_macro_reference(session, init_src):
                     let from_decl_source = ci_var_init_expr_from_decl_source_for_type(session, var_cursor, init_type)
@@ -16255,9 +16365,21 @@ fn ci_file_scope_var_is_declared(session: i64, name: &str) -> bool:
 fn ci_var_decl_is_static_local(session: i64, cursor: i32):
     with_ci_cursor_kind(session, cursor) == CXK_VAR_DECL and with_ci_cursor_storage_class(session, cursor) == CX_SC_STATIC
 
+var g_ci_goto_var_by_cursor: HashMap[i32, str] = [:]
+var g_ci_goto_var_by_name: HashMap[str, i32] = [:]
+
 fn ci_goto_hoisted_var_name(session: i64, var_cursor: i32) -> str:
     if ci_var_decl_is_static_local(session, var_cursor): return ci_static_local_name(session, var_cursor)
-    ci_local_storage_name(ci_escape_reserved(with_ci_cursor_spelling(session, var_cursor)), var_cursor) ++ ci_goto_decl_suffix(session, var_cursor)
+    if g_ci_goto_var_by_cursor.contains(var_cursor): return g_ci_goto_var_by_cursor.get(var_cursor).unwrap()
+    let base = ci_local_storage_name(ci_escape_reserved(with_ci_cursor_spelling(session, var_cursor)), var_cursor) ++ ci_goto_decl_suffix(session, var_cursor)
+    var name = base
+    var n = 2
+    while g_ci_goto_var_by_name.contains(name):
+        name = f"{base}_{n}"
+        n = n + 1
+    g_ci_goto_var_by_cursor.insert(var_cursor, name)
+    g_ci_goto_var_by_name.insert(name, var_cursor)
+    name
 
 fn ci_goto_scope_add_decl_mappings(session: i64, cursor: i32, scope: CiScope) -> CiScope:
     if with_ci_cursor_kind(session, cursor) != CXK_DECL_STMT:
@@ -16860,6 +16982,8 @@ fn ci_try_translate_fn_body_at(session: i64, decl_idx: i32, found_cursor: i32) -
     g_ci_body_hoisted_decls = ""
     g_ci_static_local_by_cursor.clear()
     g_ci_static_local_by_name.clear()
+    g_ci_goto_var_by_cursor.clear()
+    g_ci_goto_var_by_name.clear()
     g_ci_body_tail_unit = false
     g_ci_body_alloca_used = false
     ci_clear_bail_location()
@@ -16959,7 +17083,7 @@ fn ci_try_translate_fn_body_at(session: i64, decl_idx: i32, found_cursor: i32) -
     let body = ci_trans_stmt_ir(session, body_cursor, with_ci_cursor_kind(session, body_cursor), 1, init_scope)
     if not body.lowered:
         return ""
-    let alloca_prologue = if g_ci_body_alloca_used: "    let __ci_alloca = with_arena_new(4096)\n    defer: with_arena_free(__ci_alloca)\n" else: ""
+    let alloca_prologue = if g_ci_body_alloca_used: "    let __ci_alloca = arena_new(4096)\n" else: ""
     g_ci_body_alloca_used = false
     // A void body with no statement — `{}`, or `{ (void)d; }` whose only
     // statement discards a pure value — is `return`: an empty block is not a
@@ -21696,6 +21820,15 @@ fn ci_body_assigns_to(session: i64, cursor: i32, name: &str) -> bool:
         if op >= UO_PRE_INC and op <= UO_POST_DEC and with_ci_num_children(session, cursor) >= 1:
             if ci_lvalue_names(session, with_ci_child(session, cursor, 0), name):
                 return true
+    // Calls that write through `&param` (notably `memset(&param, 0, sizeof(param))`,
+    // which lowers to `param = T.zeroed()`, and `memcpy`/`memmove(&param, ...)`).
+    if kind == CXK_CALL_EXPR and with_ci_num_children(session, cursor) >= 2:
+        let callee = ci_call_callee_name(session, with_ci_child(session, cursor, 0))
+        if callee == "memset" or callee == "__builtin_memset" or callee == "__builtin___memset_chk" or callee == "with_memset" or callee == "memcpy" or callee == "__builtin_memcpy" or callee == "__builtin___memcpy_chk" or callee == "with_memcpy" or callee == "memmove" or callee == "__builtin_memmove" or callee == "__builtin___memmove_chk" or callee == "with_memmove":
+            let dst = ci_peel_transparent_and_cstyle(session, with_ci_child(session, cursor, 1))
+            if with_ci_cursor_kind(session, dst) == CXK_UNARY_OP and with_ci_unary_op(session, dst) == UO_ADDROF and with_ci_num_children(session, dst) >= 1:
+                if ci_lvalue_names(session, with_ci_child(session, dst, 0), name):
+                    return true
     // Recurse into children
     let nc = with_ci_num_children(session, cursor)
     var i = 0
@@ -23586,6 +23719,9 @@ fn ci_type_field_type(session: i64, ty_name: &str, field_idx: i32) -> str:
     ""
 
 fn ci_coerce_init_value_for_type(value: &str, ty: &str) -> str:
+    if ty == "bool":
+        if value == "0": return "false"
+        if value == "1": return "true"
     if value == "0" and (ci_starts_with(ty, "*") or ci_starts_with(ty, "Option[") or ci_type_text_is_fn_ptr(ty)):
         return "null"
     // D102: a function named into a nullable function-pointer slot is `Some`;

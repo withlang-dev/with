@@ -624,27 +624,74 @@ fn emitc_migrate_compiler_c(ctx: &ActionCtx, compiler_path: &str, main_c: &str, 
     argv |> push("-include")
     argv |> push(emitc_abs(root, emitc_decls_beside(main_c)))
     argv |> push("--no-c-export")
-    emitc_run_capture(ctx, "migrate-compiler-c", argv, 900000)
+    argv |> push("--no-prelude")
+    // Measured ~520 s on M-series Mac; 2700 s fits the 3x CI runner budget (#3700).
+    emitc_run_capture(ctx, "migrate-compiler-c", argv, 2700000)
 
-fn emitc_build_with_compiler(ctx: &ActionCtx, compiler_path: &str, source_w: &str, output_path: &str, label: &str) -> i32:
+fn emitc_build_with_compiler(ctx: &ActionCtx, compiler_path: &str, source_w: &str, output_path: &str, label: &str, no_prelude: bool = false, unit_digests: &str = "") -> i32:
     let root = ctx.project_info().project_root()
     var argv: List[str] = List.new()
     argv |> push(emitc_abs(root, compiler_path))
     argv |> push("build")
     argv |> push(emitc_abs(root, source_w))
+    if no_prelude:
+        argv |> push("--no-prelude")
     argv |> push("-O1")
     argv |> push("-o")
     argv |> push(emitc_abs(root, output_path))
-    emitc_run_capture(ctx, label, argv, 900000)
+    // Measured ~420-720 s on M-series Mac for the 300 MB migrated compiler; 2700 s fits 3x budget (#3700).
+    if unit_digests.len() > 0:
+        let fs = ctx.fs()
+        let capture_dir = emitc_join("out/command", ctx.target_name())
+        if fs.mkdir_all(capture_dir) != 0:
+            return emitc_fail(ctx, "could not create capture directory: " ++ capture_dir)
+        let stdout_rel = emitc_capture_rel(ctx, label, "stdout")
+        let stderr_rel = emitc_capture_rel(ctx, label, "stderr")
+        var env = process_env()
+        env = env.set("WITH_OUT_DIR", emitc_abs(root, "out"))
+        env = env.set("WITH_FILE_PREFIX_MAP", compiler_file_prefix_map(root))
+        env = env.set("WITH_UNIT_DIGESTS", emitc_abs(root, unit_digests))
+        let started = budget_start()
+        let result = ctx.process_runner().run_capture_cwd_with_env(argv, emitc_abs(root, stdout_rel), emitc_abs(root, stderr_rel), 2700000, root, env)
+        if result.rc == 0:
+            let _remove_stdout = fs.remove_file(stdout_rel)
+            let _remove_stderr = fs.remove_file(stderr_rel)
+            let over = budget_problem(label, started, 2700000)
+            if over.len() > 0: return emitc_fail(ctx, over)
+            return 0
+        if result.stderr.len() > 0:
+            ctx.diagnostics().error(emit_c_owned_text(result.stderr))
+        return emitc_fail(ctx, "step '" ++ label ++ f"' failed with exit code {result.rc}; stdout=" ++ stdout_rel ++ " stderr=" ++ stderr_rel)
+    emitc_run_capture(ctx, label, argv, 2700000)
 
-fn emitc_run_single_test(ctx: &ActionCtx, compiler_path: &str, test_path: &str, label: &str) -> i32:
+fn emitc_run_test_batch(ctx: &ActionCtx, compiler_path: &str, files: &List[str], start: isize, end: isize, label: &str) -> i32:
     let root = ctx.project_info().project_root()
+    let fs = ctx.fs()
+    let capture_dir = emitc_join("out/command", ctx.target_name())
+    if fs.mkdir_all(capture_dir) != 0:
+        return emitc_fail(ctx, "could not create capture directory: " ++ capture_dir)
+    let stdout_rel = emitc_capture_rel(ctx, label, "stdout")
+    let stderr_rel = emitc_capture_rel(ctx, label, "stderr")
     var argv: List[str] = List.new()
     argv |> push(emitc_abs(root, compiler_path))
     argv |> push("test")
     argv |> push("--quiet")
-    argv |> push(emitc_abs(root, test_path))
-    emitc_run_capture(ctx, label, argv, 300000)
+    for fi in start..end:
+        argv |> push(emitc_abs(root, files[fi]))
+    // Clear WITH_OUT_DIR here: tests that spawn `compiler build` inside a
+    // temp dir (e.g. behav_named_file_is_source_whatever_its_name) expect the
+    // child build to write to `<temp>/out/`, not this checkout's `out/`.
+    let started = budget_start()
+    let result = ctx.process_runner().run_capture_cwd_with_env(argv, emitc_abs(root, stdout_rel), emitc_abs(root, stderr_rel), 1800000, root, process_env().set("WITH_OUT_DIR", ""))
+    if result.rc == 0:
+        let _remove_stdout = fs.remove_file(stdout_rel)
+        let _remove_stderr = fs.remove_file(stderr_rel)
+        let over = budget_problem(label, started, 1800000)
+        if over.len() > 0: return emitc_fail(ctx, over)
+        return 0
+    if result.stderr.len() > 0:
+        ctx.diagnostics().error(emit_c_owned_text(result.stderr))
+    emitc_fail(ctx, "step '" ++ label ++ f"' failed with exit code {result.rc}; stdout=" ++ stdout_rel ++ " stderr=" ++ stderr_rel)
 
 fn emitc_test_target_files(ctx: &ActionCtx, entry: &str) -> List[str]:
     let files: List[str] = List.new()
@@ -665,12 +712,18 @@ fn emitc_run_test_group(ctx: &ActionCtx, compiler_path: &str, entry: &str, label
     let files = emitc_test_target_files(ctx, entry)
     if files.len() == 0:
         return emitc_fail(ctx, "matched no tests: " ++ entry)
-    for fi in 0..files.len():
-        let test_path = files[fi]
-        let base = emitc_basename(test_path)
-        let rc = emitc_run_single_test(ctx, compiler_path, test_path, label ++ "-" ++ base)
+    let batch_size: isize = 64
+    var batch_idx: isize = 0
+    var pos: isize = 0
+    while pos < files.len():
+        var end = pos + batch_size
+        if end > files.len():
+            end = files.len()
+        let rc = emitc_run_test_batch(ctx, compiler_path, files, pos, end, label ++ f"-b{batch_idx}")
         if rc != 0:
             return rc
+        pos = end
+        batch_idx = batch_idx + 1
     0
 
 fn emitc_run_compiler_test_suite(ctx: &ActionCtx, compiler_path: &str, label: &str) -> i32:
@@ -681,8 +734,15 @@ fn emitc_run_compiler_test_suite(ctx: &ActionCtx, compiler_path: &str, label: &s
         "test/spec/*.with",
         "test/phase/*.with",
     ]
+    let group_names: [5]str = [
+        "behavior",
+        "compile_errors",
+        "codegen",
+        "spec",
+        "phase",
+    ]
     for gi in 0..5:
-        let rc = emitc_run_test_group(ctx, compiler_path, groups[gi], label)
+        let rc = emitc_run_test_group(ctx, compiler_path, groups[gi], label ++ "-" ++ group_names[gi])
         if rc != 0:
             return rc
     0
@@ -831,6 +891,7 @@ pub fn run_emit_c_roundtrip_action(ctx: ActionCtx) -> i32:
     let migrated_w = emitc_join(out_dir, "main_roundtrip.with")
     let with_roundtrip = emitc_join(out_dir, emitc_exe_name("with-roundtrip"))
     let with_rebuilt_by_roundtrip = emitc_join(out_dir, emitc_exe_name("with-rebuilt-by-roundtrip"))
+    let roundtrip_units = emitc_join(out_dir, "with-rebuilt-by-roundtrip.units")
     var rc = emitc_build_compiler_c(ctx, compiler_path, main_c)
     if rc != 0: return rc
     rc = emitc_generate_stub_files(ctx, emitc_dirname(main_c))
@@ -839,13 +900,13 @@ pub fn run_emit_c_roundtrip_action(ctx: ActionCtx) -> i32:
     if rc != 0: return rc
     rc = emitc_migrate_compiler_c(ctx, compiler_path, main_c, migrated_w)
     if rc != 0: return rc
-    rc = emitc_build_with_compiler(ctx, compiler_path, migrated_w, with_roundtrip, "build-migrated-compiler")
+    rc = emitc_build_with_compiler(ctx, compiler_path, migrated_w, with_roundtrip, "build-migrated-compiler", true)
     if rc != 0: return rc
     rc = emitc_run_compiler_test_suite(ctx, with_from_c, "with-from-c")
     if rc != 0: return rc
     rc = emitc_run_compiler_test_suite(ctx, with_roundtrip, "with-roundtrip")
     if rc != 0: return rc
-    rc = emitc_build_with_compiler(ctx, with_roundtrip, "out/gen/main.with", with_rebuilt_by_roundtrip, "build-compiler-with-roundtrip")
+    rc = emitc_build_with_compiler(ctx, with_roundtrip, "out/gen/main.with", with_rebuilt_by_roundtrip, "build-compiler-with-roundtrip", false, roundtrip_units)
     if rc != 0: return rc
     let version = emitc_trim(fs.read_text("out/gen/version.txt"))
     if version.len() == 0:
@@ -856,7 +917,13 @@ pub fn run_emit_c_roundtrip_action(ctx: ActionCtx) -> i32:
     if runtime_generation.len() == 0: return 1
     rc = comp_patch_version_binary(ctx, with_rebuilt_by_roundtrip, with_rebuilt_by_roundtrip, version, runtime_generation)
     if rc != 0: return rc
-    rc = emitc_compare_files(ctx, compiler_path, with_rebuilt_by_roundtrip)
+    // Compare every compiled unit object's sha256 against stage2's (the same
+    // fixpoint contract `:fixpoint-compare` enforces; Mach-O UUID/__LINKEDIT
+    // vary per link on macOS even between stage2 and stage3).
+    let stage2_units = "out/stage/bin/with-stage2.units"
+    if not fs.exists(stage2_units):
+        return emitc_fail(ctx, "missing stage2 unit digests: " ++ stage2_units)
+    rc = emitc_compare_files(ctx, stage2_units, roundtrip_units)
     if rc != 0:
         ctx.diagnostics().error("EMIT-C ROUNDTRIP SELFHOST DIVERGED")
     if fs.mkdir_all(emitc_dirname(stamp_path)) != 0:

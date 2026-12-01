@@ -56,9 +56,8 @@ int c11_atomic_roundtrip(void) {
 }
 """
     let case_dir = p7_prepare_case("migrate_955_alloca_c11", "migrate_955_test")
-    assert(mkdir_p(p7_join(case_dir, "lib")) == 0)
     p7_write(case_dir, "input.c", c_source)
-    let migrated = p7_run(case_dir, "migrate_955", "migrate\0input.c\0--no-c-export\0-o\0lib/m955.with\0")
+    let migrated = p7_run(case_dir, "migrate_955", "migrate\0input.c\0--no-c-export\0-o\0src/m955.with\0")
     p7_assert_success(migrated, "migrate __builtin_alloca and C11 <stdatomic.h>")
     p7_write(case_dir, "src/main.with", """use m955
 fn main:

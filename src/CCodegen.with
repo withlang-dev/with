@@ -19,6 +19,8 @@ use MathBuiltins
 use MirCore
 use MirLower
 use SemaTypes
+use FnAbi
+use TargetSpec
 use rt.rt_core
 use rt.compat_runtime
 use std.collections.Minted
@@ -2035,11 +2037,13 @@ impl CCodegen:
             if pk == ProjKind.PK_INDEX:
                 if tk == TypeKind.TY_STR:
                     if emit_text:
-                        out = f"{out}.ptr[_{pd}]"
+                        // #955: `str[i]` yields an unsigned byte (`0..255`),
+                        // never a signed `char` (`with_str.ptr` is `const char*`).
+                        out = f"(((const uint8_t*)({out}.ptr))[_{pd}])"
                         tid = self.sema.ty_i32 as i32
                         continue
                     if ref_target:
-                        return CcPlaceWalk { tid: self.sema.find_exact_type(TypeKind.TY_PTR, self.sema.ty_i8 as i32, 0, 0) as i32, text: "" }
+                        return CcPlaceWalk { tid: self.sema.find_exact_type(TypeKind.TY_PTR, self.sema.ty_u8 as i32, 0, 0) as i32, text: "" }
                     tid = self.sema.ty_i32 as i32
                     continue
                 if tk == TypeKind.TY_ARRAY:
@@ -2373,6 +2377,18 @@ impl CCodegen:
             self.fail(f"unsupported checked integer binop {op}")
             return "0"
         helper ++ suffix ++ "((" ++ c_ty ++ ")(" ++ lhs ++ "), (" ++ c_ty ++ ")(" ++ rhs ++ "))"
+
+    // Signed wrapping arithmetic (+%, -%, *%) and narrow unsigned wrapping
+    // (uint8_t/uint16_t, which C promotes to signed int) compute in an unsigned
+    // C type at least 32 bits wide so C has defined modulo-2^N semantics and
+    // migrates back to With wrapping operators (#955).
+    mut fn wrapping_int_bin_op_text(op: i32, lhs: &str, rhs: &str, result_tid: i32) -> str:
+        let tok = self.binop_token(op)
+        let resolved = self.sema.resolve_alias(result_tid)
+        let bits = self.sema.get_type_d0(resolved)
+        let c_ty = self.c_type(result_tid, 0)
+        let u_ty = if bits == 128: "unsigned __int128" else if bits == 64: "uint64_t" else: "uint32_t"
+        "((" ++ c_ty ++ ")((" ++ u_ty ++ ")(" ++ lhs ++ ") " ++ tok ++ " (" ++ u_ty ++ ")(" ++ rhs ++ ")))"
 
     mut fn checked_int_neg_text(inner: &str, result_tid: i32) -> str:
         let suffix = self.checked_int_helper_suffix(result_tid)
@@ -3939,6 +3955,9 @@ impl CCodegen:
                 return "0"
             if result_is_int_bin and is_checked_arith_bin and self.overflow_mode != OVERFLOW_MODE_WRAP():
                 return self.checked_int_bin_op_text(d0, lhs, rhs, result_bin_tid)
+            let is_wrapping_arith_bin = d0 == BinaryOp.OP_ADD_WRAP or d0 == BinaryOp.OP_SUB_WRAP or d0 == BinaryOp.OP_MUL_WRAP
+            if result_is_int_bin and (is_wrapping_arith_bin or ((d0 == BinaryOp.OP_ADD or d0 == BinaryOp.OP_SUB or d0 == BinaryOp.OP_MUL) and self.overflow_mode == OVERFLOW_MODE_WRAP())):
+                return self.wrapping_int_bin_op_text(d0, lhs, rhs, result_bin_tid)
             let tok = self.binop_token(d0)
             if tok.len() == 0:
                 self.fail(f"unsupported binop {d0}")
@@ -6609,6 +6628,8 @@ impl CCodegen:
         // Resolve callee signature to know which params expect pointers
         let callee_sig = if body.call_requires_contract(args_id): body.call_sig_index(args_id) else: self.callee_sig_from_operand(body, callee_operand)
         let callee_extern_name = self.callee_extern_name_from_operand(body, callee_operand)
+        let callee_fn_sym = self.call_callee_fn_sym(body, callee_operand)
+        let callee_is_runtime_extern = callee_sig >= 0 and callee_fn_sym != 0 and self.callee_is_bodiless(body, callee_operand)
         let callee_fn_tid = if callee_sig >= 0: 0 else: self.callee_fn_type_from_operand(body, callee_operand)
         let callee_param_count = if callee_sig >= 0: self.sema.sig_get_param_count(callee_sig) else if callee_fn_tid != 0: self.sema.get_type_d1(callee_fn_tid) else: 0
         if with_getenv_str("WITH_TRACE_CARGS").len() > 0:
@@ -6625,6 +6646,10 @@ impl CCodegen:
             // to one (dereferenced down to the str by str_value_text).
             if i < callee_param_count:
                 let view_p_tid = if callee_sig >= 0: self.sema.sig_param_type(callee_sig, i) else: self.sema.fn_type_param_type(callee_fn_tid, i)
+                if callee_is_runtime_extern and self.tid_is_str_or_str_view(view_p_tid) and self.tid_is_str_or_str_view(self.operand_tid(body, op_id)) and self.runtime_extern_param_splits_str(callee_fn_sym, callee_sig, i):
+                    let sv = self.str_value_text(body, op_id)
+                    out = out ++ "(" ++ sv ++ ").ptr, (" ++ sv ++ ").len"
+                    continue
                 if self.sema.type_layout_is_str_view(view_p_tid) and self.tid_is_str_or_str_view(self.operand_tid(body, op_id)):
                     out = out ++ self.str_value_text(body, op_id)
                     continue
@@ -6960,7 +6985,12 @@ impl CCodegen:
             let recv_ptr = self.list_recv_ptr_text(body, args_id)
             let elem_operand = self.call_arg_operand(body, args_id, 1)
             let elem_text = self.operand_text(body, elem_operand)
-            var elem_tid = self.operand_tid(body, elem_operand)
+            // #955: size and widen the pushed temporary to the List's element
+            // type, never the argument operand's (e.g. `i32` pushed into
+            // `List[isize]` wrote 4-byte elements into an 8-byte list).
+            var elem_tid = self.list_element_tid(self.recv_value_tid(body, args_id))
+            if elem_tid == 0 or self.is_void_tid(elem_tid):
+                elem_tid = self.operand_tid(body, elem_operand)
             if elem_tid == 0 or self.is_void_tid(elem_tid):
                 elem_tid = self.sema.ty_i64 as i32
             let elem_ty = self.c_type(elem_tid, 0)
@@ -7057,9 +7087,15 @@ impl CCodegen:
 
         if kind == CcBuiltin.LIST_RESTORE_FRONT:
             let recv_ptr = self.list_recv_ptr_text(body, args_id)
-            let rf_es = self.list_recv_elem_sizeof_text(body, args_id)
-            let elem_text = self.operand_text(body, self.call_arg_operand(body, args_id, 1))
-            let out = "    " ++ cc_lbrace() ++ " with_vec_restore_front_es((uint8_t*)" ++ recv_ptr ++ ", (const uint8_t*)&(" ++ elem_text ++ "), " ++ rf_es ++ "); " ++ cc_rbrace() ++ "\n"
+            let elem_operand = self.call_arg_operand(body, args_id, 1)
+            let elem_text = self.operand_text(body, elem_operand)
+            var elem_tid = self.list_element_tid(self.recv_value_tid(body, args_id))
+            if elem_tid == 0 or self.is_void_tid(elem_tid):
+                elem_tid = self.operand_tid(body, elem_operand)
+            if elem_tid == 0 or self.is_void_tid(elem_tid):
+                elem_tid = self.sema.ty_i64 as i32
+            let elem_ty = self.c_type(elem_tid, 0)
+            let out = "    " ++ cc_lbrace() ++ " " ++ elem_ty ++ " __with_tmp = " ++ elem_text ++ "; with_vec_restore_front_es((uint8_t*)" ++ recv_ptr ++ ", (const uint8_t*)&__with_tmp, sizeof(" ++ elem_ty ++ ")); " ++ cc_rbrace() ++ "\n"
             return out ++ f"    goto bb{next_bb};"
 
         if kind == CcBuiltin.LIST_TAKE_FRONT:
@@ -7142,12 +7178,15 @@ impl CCodegen:
             let key_tid = self.map_call_key_tid(body, args_id, key_operand)
             // One-arg form is HashSet.insert(key): the value is a present
             // marker, mirroring the LLVM backend's set branch.
+            let map_tid = self.recv_value_tid(body, args_id)
             var val_text = "1"
             var val_tid = self.sema.ty_i64 as i32
             if argc >= 3:
                 let val_operand = self.call_arg_operand(body, args_id, 2)
                 val_text = self.operand_text(body, val_operand)
-                val_tid = self.operand_tid(body, val_operand)
+                val_tid = self.hashmap_value_tid(map_tid)
+                if val_tid == 0 or self.is_void_tid(val_tid):
+                    val_tid = self.operand_tid(body, val_operand)
                 if val_tid == 0 or self.is_void_tid(val_tid):
                     val_tid = self.sema.ty_i64 as i32
             let key_ty = self.c_type(key_tid, 0)
@@ -7157,7 +7196,6 @@ impl CCodegen:
             // handle MAP_NEW produced. Lazily creating wrote through const
             // receivers and silently accepted handles LLVM would crash on.
             var out = "    " ++ cc_lbrace() ++ " " ++ key_ty ++ " __with_k = " ++ key_text ++ "; " ++ val_ty ++ " __with_v = " ++ val_text ++ ";"
-            let map_tid = self.recv_value_tid(body, args_id)
             out = out ++ self.owned_map_insert_text("(void*)(intptr_t)(" ++ recv ++ ")", is_str_key, key_tid, self.hashmap_value_tid(map_tid)) ++ " " ++ cc_rbrace() ++ "\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
@@ -9957,6 +9995,51 @@ impl CCodegen:
             out.push(CGlobalDef { sym: slot_sym, name: self.global_c_name(slot_sym), text: "static " ++ self.c_decl(slot_tid, self.global_c_name(slot_sym)) ++ " = " ++ self.global_zero_text(slot_tid) ++ ";\n" })
         out
 
+    // #955: With's own runtime (`rt.o`, compiled under `FN_ABI_WITH`) passes
+    // `str` / `&str` as raw LLVM `{ ptr, i64 }` without `[2 x i64]` C-ABI
+    // packing. When a `str` parameter straddles the last integer argument
+    // register (7 used on AArch64, 5 used on SysV x86_64 — e.g. `cwd` in
+    // `with_exec_argv_capture_cwd`), LLVM splits `.ptr` into that register and
+    // `.len` onto the stack, whereas the target C ABI puts the whole struct on
+    // the stack. Passing `(ptr, len)` as two scalar arguments in the emitted C
+    // matches `rt.o`'s `FN_ABI_WITH` under both clang and migrated With.
+    mut fn runtime_extern_param_splits_str(fn_sym: i32, sig_idx: i32, param_idx: i32) -> bool:
+        if sig_idx < 0:
+            return false
+        let ext_name = self.extern_sym_c_name(fn_sym)
+        if not codegen_is_runtime_abi_symbol(ext_name):
+            return false
+        let arch = target_spec_arch()
+        let os = target_spec_os()
+        let int_reg_limit = if arch == "aarch64": 8 else if arch == "x86_64" and os != "Windows": 6 else: 0
+        if int_reg_limit == 0:
+            return false
+        let param_count = self.sema.sig_get_param_count(sig_idx)
+        if param_idx < 0 or param_idx >= param_count:
+            return false
+        let target_tid = self.sema.sig_param_type(sig_idx, param_idx)
+        if self.fn_param_is_c_pointer(fn_sym, param_idx) != 0 or not self.tid_is_str_or_str_view(target_tid):
+            return false
+        var int_regs_used = 0
+        if int_reg_limit == 6:
+            let ret_tid = self.c_sig_return_type(sig_idx)
+            if not self.is_void_tid(ret_tid) and self.sema.type_layout_size_of_frozen(ret_tid) > 16:
+                int_regs_used = 1
+        for k in 0..param_idx:
+            if self.fn_param_is_c_pointer(fn_sym, k) != 0:
+                int_regs_used = int_regs_used + 1
+                continue
+            let p_tid = self.sema.sig_param_type(sig_idx, k)
+            if self.tid_is_str_or_str_view(p_tid):
+                int_regs_used = int_regs_used + 2
+                continue
+            let resolved = self.sema.resolve_alias(p_tid as TypeId)
+            let tk = self.sema.get_type_kind(resolved)
+            if tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_VOID or tk == TypeKind.TY_NEVER:
+                continue
+            int_regs_used = int_regs_used + 1
+        int_regs_used == int_reg_limit - 1
+
     mut fn emit_extern_fn_decl(decl: NodeId) -> str:
         let fn_sym = self.ast.get_data0(decl)
         let sig_idx = self.sig_index_for_sym(fn_sym)
@@ -9969,7 +10052,9 @@ impl CCodegen:
             if i > 0:
                 params = params ++ ", "
             let p_tid = self.sema.sig_param_type(sig_idx, i)
-            if self.fn_param_is_c_pointer(fn_sym, i) != 0:
+            if self.runtime_extern_param_splits_str(fn_sym, sig_idx, i):
+                params = params ++ f"const char* _{i + 1}_ptr, int64_t _{i + 1}_len"
+            else if self.fn_param_is_c_pointer(fn_sym, i) != 0:
                 params = params ++ self.c_type(p_tid, 0) ++ f"* _{i + 1}"
             else:
                 params = params ++ self.c_decl(p_tid, f"_{i + 1}")
