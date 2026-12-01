@@ -600,7 +600,12 @@ else:
     measure("stable-sort", stable_sort_work, 4000, 0)
     measure("stack", stack_work, 4000, 0)
     measure("queue", queue_work, 4000, 0)
-    measure("linked-list", linked_list_work, 4000, 0)
+    // n=1000: at 4000 → 16000 the two lists' 48k heap nodes/slots jump from
+    // ~688 KiB to ~2.95 MiB across a 4-core release runner's 512 KiB L2 and
+    // the row read 7.1x–8.2x in five of five rounds (windows-x86_64, run
+    // 46546791860) while the same binary reads 4.99x on win10 and 4.83x on
+    // M-series; both sizes sit on one side of the cache cliff as hash-index does.
+    measure("linked-list", linked_list_work, 1000, 0)
     measure("priority-queue-slots", priority_queue_slots_work, 4000, 0)
     measure("unordered-set-slots", unordered_set_slots_work, 4000, 0)
     measure("quadratic-control", quadratic_work, 2000, -1)
