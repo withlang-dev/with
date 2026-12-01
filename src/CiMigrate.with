@@ -321,9 +321,36 @@ fn ci_migrate_note_complex_symbol(name: &str):
 fn ci_migrate_needs_complex -> bool:
     g_migrate_complex_symbols_used.len() > 0
 
+var g_migrate_void_fn_names: HashMap[str, bool] = [:]
+
 fn ci_migrate_reset_unsafe_extern_fns():
     g_migrate_unsafe_extern_fn_names = ""
+    g_migrate_void_fn_names = [:]
     return
+
+fn ci_migrate_body_calls_void_fn(body: &str) -> bool:
+    if g_migrate_void_fn_names.len() == 0:
+        return false
+    var i: isize = 0
+    let n = body.len()
+    while i < n:
+        let ch = body[i]
+        let is_start = (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95
+        if is_start:
+            let start = i
+            i = i + 1
+            while i < n:
+                let c2 = body[i]
+                if (c2 >= 65 and c2 <= 90) or (c2 >= 97 and c2 <= 122) or (c2 >= 48 and c2 <= 57) or c2 == 95:
+                    i = i + 1
+                else:
+                    break
+            if i < n and body[i] == 40:
+                if g_migrate_void_fn_names.contains(body.slice(start, i)):
+                    return true
+        else:
+            i = i + 1
+    false
 
 fn ci_migrate_note_unsafe_extern_fn(name: &str):
     if name.len() == 0:
@@ -402,18 +429,31 @@ fn ci_migrate_insert_rt_use(output: &str) -> str:
     else:
         "use rt.rt_core\n\n" ++ output
 
-// D119: a migrated module names `List` for its local and file-scope arrays;
-// a corpus module has no prelude, so it imports it as std's own modules do.
-fn ci_migrate_insert_collections_use(output: &str) -> str:
-    if ci_find_str(output, "List[") < 0:
-        return with_str_clone_ref(output)
-    if ci_find_str(output, "\nuse std.collections\n") >= 0 or ci_starts_with(output, "use std.collections\n"):
+// D259 (#955): a migrated module that lowered `alloca` / `__builtin_alloca`
+// uses `std.alloc.Arena` (`arena_new(4096)`) rather than `rt.rt_core` so user
+// code respects D30 even outside `lib/`.
+fn ci_migrate_insert_alloc_use(output: &str) -> str:
+    if ci_find_str(output, "\nuse std.alloc\n") >= 0 or ci_starts_with(output, "use std.alloc\n") or ci_find_str(output, "\nuse std.alloc.arena_new\n") >= 0:
         return with_str_clone_ref(output)
     let header_end = ci_find_str(output, "\n\n")
     if header_end >= 0:
-        output.slice(0, header_end) ++ "\nuse std.collections" ++ output.slice(header_end, output.len())
+        output.slice(0, header_end) ++ "\nuse std.alloc.Arena\nuse std.alloc.arena_new" ++ output.slice(header_end, output.len())
     else:
-        "use std.collections\n\n" ++ output
+        "use std.alloc.Arena\nuse std.alloc.arena_new\n\n" ++ output
+
+// D119: a migrated module names `List` for its local and file-scope arrays;
+// import only `std.collections.List` so unrelated std types (`BuilderError`
+// etc.) never collide with migrated C types in the flat namespace.
+fn ci_migrate_insert_collections_use(output: &str) -> str:
+    if ci_find_str(output, "List[") < 0:
+        return with_str_clone_ref(output)
+    if ci_find_str(output, "\nuse std.collections\n") >= 0 or ci_starts_with(output, "use std.collections\n") or ci_find_str(output, "\nuse std.collections.List\n") >= 0 or ci_starts_with(output, "use std.collections.List\n"):
+        return with_str_clone_ref(output)
+    let header_end = ci_find_str(output, "\n\n")
+    if header_end >= 0:
+        output.slice(0, header_end) ++ "\nuse std.collections.List" ++ output.slice(header_end, output.len())
+    else:
+        "use std.collections.List\n\n" ++ output
 
 // A migrated module that lowered an atomic builtin names `Atomic`, its
 // orderings and `fence` from std.sync (CImport records that it did).
@@ -1480,6 +1520,9 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     // Pre-scan: collect demoted types and prepopulate names
     let demoted_types = ci_collect_demoted_types(session, count)
     let typedef_shadowed = ci_prepopulate_names(session, count)
+    if ci_migrate_output_is_prelude_free():
+        with_cimport_mark_name_emitted("c_void")
+        ci_mark_type_name_emitted("c_void")
     g_macro_type_names = ci_collect_macro_type_names(session)
     g_macro_type_aliases = ci_collect_macro_type_aliases(session)
 
@@ -1513,7 +1556,7 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
                         let alias_name = "struct_" ++ sname
                         if with_cimport_is_name_emitted(alias_name) == 0:
                             with_cimport_mark_name_emitted(alias_name)
-                            output_parts.push("type " ++ alias_name ++ " = " ++ ci_escape_reserved(sname) ++ "\n")
+                            output_parts.push("type " ++ alias_name ++ " = " ++ ci_escape_type_name(sname) ++ "\n")
         else if kind == CK_ENUM:
             output_parts.push(ci_translate_enum(session, i))
         else if kind == CK_TYPEDEF:
@@ -1575,7 +1618,7 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     output = ci_migrate_insert_collections_use(output)
     output = ci_migrate_insert_atomic_support(output)
     if g_ci_file_alloca_used:
-        output = ci_migrate_insert_rt_use(output)
+        output = ci_migrate_insert_alloc_use(output)
     g_ci_file_alloca_used = false
 
     ci_migrate_shared_note_output_uses(output)
@@ -1893,7 +1936,10 @@ impl CiProject:
         self.symbols[symbol_id].ret_ty = ci_ir_owned_text(self.signature_type(with_cimport_fn_return_type_translated(session, decl_idx), with_cimport_fn_return_type_written(session, decl_idx)))
         self.symbols[symbol_id].variadic = with_cimport_fn_is_variadic(session, decl_idx)
         for pi in 0..count:
-            self.symbols[symbol_id].param_ty[pi] = ci_ir_owned_text(self.signature_type(with_cimport_fn_param_type_translated(session, decl_idx, pi), with_cimport_fn_param_type_written(session, decl_idx, pi)))
+            let pty_raw = with_cimport_fn_param_type_translated(session, decl_idx, pi)
+            self.symbols[symbol_id].param_ty[pi] = ci_ir_owned_text(self.signature_type(pty_raw, with_cimport_fn_param_type_written(session, decl_idx, pi)))
+            if ci_type_text_is_fn_ptr(pty_raw):
+                self.symbols[symbol_id].param_fn_ptr[pi] = 1
 
     mut fn record_fn_evidence(session: i64, decl_idx: i32, cursor: i32, symbol_id: i32):
         // §31.6.3: for a library linked as a prebuilt binary the units read
@@ -2105,10 +2151,12 @@ impl CiProject:
         g_migrate_fn_nullable_reasons = []
         g_migrate_fn_defined_param_types = []
         for si in 0..self.symbols.len():
-            if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN or self.symbols[si].has_definition == 0: continue
+            if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
+            let is_defined = self.symbols[si].has_definition != 0
             var bits = ""
             var reasons = ""
             var ptys = ""
+            var any_extern_nullable = false
             let count = self.symbols[si].param_fn_ptr.len()
             for pi in 0..count:
                 if pi > 0:
@@ -2119,9 +2167,18 @@ impl CiProject:
                 if self.symbols[si].param_fn_ptr[pi] == 0:
                     bits = bits ++ "?"
                     continue
+                if not is_defined:
+                    if self.symbols[si].param_nullable[pi] != 0:
+                        bits = bits ++ "1"
+                        reasons = reasons ++ self.symbols[si].param_reason[pi]
+                        any_extern_nullable = true
+                    else:
+                        bits = bits ++ "?"
+                    continue
                 bits = bits ++ (if self.symbols[si].param_nullable[pi] != 0: "1" else: "0")
                 reasons = reasons ++ self.symbols[si].param_reason[pi]
                 if verbose: eprint("migrate: " ++ self.symbols[si].name ++ f" param {pi}: " ++ self.symbols[si].param_reason[pi])
+            if not is_defined and not any_extern_nullable: continue
             g_migrate_fn_nullable_names.push(self.symbols[si].name)
             g_migrate_fn_nullable_bits.push(bits)
             g_migrate_fn_nullable_reasons.push(reasons)
@@ -3467,7 +3524,8 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
         // and inferring that from a body that reads the global is a cycle
         // (D143).
         let address_taken = project_active and project.value_reads.contains(with_cimport_decl_name(session, idx))
-        let ret_suffix = ci_def_ret_suffix(ret_render, (body_tail_unit or ci_migrate_text_is_blank(body)) and not ci_migrate_body_calls(body, safe_name) and not address_taken)
+        let void_calls_void = ret_render == "Unit" and ci_migrate_body_calls_void_fn(body)
+        let ret_suffix = ci_def_ret_suffix(ret_render, (body_tail_unit or ci_migrate_text_is_blank(body)) and not ci_migrate_body_calls(body, safe_name) and not void_calls_void and not address_taken)
         let body_for_emit = if ret == "Unit" and ci_migrate_text_is_blank(body): "    return\n" else: body
         let visibility = if g_migrate_no_c_export != 0 and (storage != CX_SC_STATIC or header_owner.len() > 0): "pub " else: ""
         let fn_keyword = visibility ++ if ci_migrate_extern_fn_call_requires_unsafe(safe_name): "unsafe fn " else: "fn "
@@ -3575,6 +3633,8 @@ fn ci_migrate_collect_unsafe_extern_fns(session: i64, count: i32, primary_path: 
             continue
         let owner_path = ci_migrate_project_fn_owner_path(project_active, project, name)
         let local_def = ci_find_fn_cursor(session, name)
+        if local_def >= 0 and with_cimport_fn_return_type_translated(session, i) == "Unit":
+            g_migrate_void_fn_names.insert(ci_migrate_c_function_name(name), true)
         if local_def >= 0 and (owner_path.len() == 0 or owner_path == primary_path) and ci_migrate_fn_is_unsafe_to_call(session, i):
             ci_migrate_note_unsafe_extern_fn(ci_migrate_c_function_name(name))
         // A static function stays local unless it is a header's inline
@@ -3603,12 +3663,27 @@ fn ci_migrate_collect_unsafe_extern_fns(session: i64, count: i32, primary_path: 
 // whose index is a raw index. The printer wraps those names in `unsafe`
 // (ci_print_set_extern_vars); the bodies were emitted bare and the output
 // did not check.
+fn ci_migrate_tu_has_fn_ptr_callbacks(session: i64, count: i32) -> bool:
+    if g_migrate_no_c_export == 0:
+        return true
+    var i: i32 = 0
+    while i < count:
+        let kind = with_cimport_decl_kind(session, i)
+        if kind == CK_FUNCTION:
+            let pcount = with_cimport_fn_param_count(session, i)
+            for pi in 0..pcount:
+                if ci_type_text_is_fn_ptr(with_cimport_fn_param_type_translated(session, i, pi)):
+                    return true
+        i = i + 1
+    false
+
 fn ci_migrate_collect_extern_vars(session: i64, count: i32, primary_path: &str, project_active: bool, project: &CiProject):
-    var raw = ""
-    var ptr = ""
+    let raw = StringBuilder.new()
+    let ptr = StringBuilder.new()
     // Sema's policy for an extern in a corpus migrated into a std package
     // is the compiler-implementation one, where a wrapper is vacuous (R4c).
     let foreign_is_safe = ci_migrate_shared_defs_active() and ci_migrate_shared_defs_targets_std_zone()
+    let tu_concurrent = not foreign_is_safe and ci_migrate_tu_has_fn_ptr_callbacks(session, count)
     var i: i32 = 0
     while i < count and not foreign_is_safe:
         let idx = i
@@ -3617,15 +3692,26 @@ fn ci_migrate_collect_extern_vars(session: i64, count: i32, primary_path: &str, 
         let name = with_cimport_decl_name(session, idx)
         if ci_migrate_decl_is_filtered(session, idx, name): continue
         if ci_migrate_find_best_var_decl(session, count, name, primary_path) != idx: continue
-        if with_cimport_var_storage_class(session, idx) == CX_SC_STATIC: continue
-        if ci_migrate_var_emits_definition(session, idx, primary_path, project_active, project): continue
-        // A global another file of the directory owns is `extern var` here
-        // too: this file is checked alone, where the name is a C global
-        // like any other (it was left bare: E0921 in the non-owner file).
+        let is_static = with_cimport_var_storage_class(session, idx) == CX_SC_STATIC
+        let is_def = is_static or ci_migrate_var_emits_definition(session, idx, primary_path, project_active, project)
+        let is_const = with_cimport_var_is_const(session, idx) != 0
+        let is_tl = with_cimport_var_is_threadlocal(session, idx) != 0
         let key = "|" ++ ci_escape_reserved(name) ++ "|"
-        if with_cimport_var_is_const(session, idx) == 0 and with_cimport_var_is_threadlocal(session, idx) == 0: raw = raw ++ key
-        if ci_migrate_var_resolved_type(session, idx, count, primary_path, project_active, project).starts_with("*") and ci_cursor_is_array_type(session, with_cimport_decl_cursor(session, idx)): ptr = ptr ++ key
-    ci_print_set_extern_vars(raw, ptr)
+        if not is_def:
+            // A global another file of the directory owns is `extern var` here
+            // too: this file is checked alone, where the name is a C global
+            // like any other (it was left bare: E0921 in the non-owner file).
+            if not is_const and not is_tl: raw.push_str(key)
+            if ci_migrate_var_resolved_type(session, idx, count, primary_path, project_active, project).starts_with("*") and ci_cursor_is_array_type(session, with_cimport_decl_cursor(session, idx)): ptr.push_str(key)
+        else if tu_concurrent and not is_const and not is_tl:
+            // A standalone migrated C unit with extern C callbacks or @[c_export]
+            // triggers E0921 on non-const, non-threadlocal, non-Atomic module
+            // globals accessed outside `unsafe`. Wrap accesses in `unsafe` in
+            // safe `fn` bodies so migrated C asserts its own concurrency model.
+            let vty = with_cimport_var_type_translated(session, idx)
+            if ci_atomic_inner_type(vty).len() == 0 and not ci_starts_with(vty, "List[") and not ci_starts_with(vty, "["):
+                raw.push_str(key)
+    ci_print_set_extern_vars(raw.to_str(), ptr.to_str())
 
 fn ci_migrate_var_emits_definition(session: i64, idx: i32, primary_path: &str, project_active: bool, project: &CiProject) -> bool:
     if ci_migrate_var_definition_kind(session, idx) == CI_VAR_DECL_ONLY:

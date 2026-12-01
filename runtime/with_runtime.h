@@ -324,8 +324,16 @@ int32_t with_exec_binary(with_str path);
 int32_t with_exec_argv(with_str args);
 int32_t with_exec_argv_cwd(with_str args, with_str cwd);
 int32_t with_exec_argv_capture(with_str args, with_str stdout_path, with_str stderr_path, int32_t timeout_ms);
+#if defined(__aarch64__) || defined(_M_ARM64)
+// #955: rt.o compiles these under FN_ABI_WITH (raw `{ ptr, i64 }` splits the
+// 5th `with_str` across x7 and [sp] after 7 int regs), whereas AAPCS64 C ABI
+// places the whole 16-byte struct on the stack.
+int32_t with_exec_argv_capture_input(with_str args, with_str stdout_path, with_str stderr_path, int32_t timeout_ms, const char *stdin_path_ptr, int64_t stdin_path_len);
+int32_t with_exec_argv_capture_cwd(with_str args, with_str stdout_path, with_str stderr_path, int32_t timeout_ms, const char *cwd_ptr, int64_t cwd_len);
+#else
 int32_t with_exec_argv_capture_input(with_str args, with_str stdout_path, with_str stderr_path, int32_t timeout_ms, with_str stdin_path);
 int32_t with_exec_argv_capture_cwd(with_str args, with_str stdout_path, with_str stderr_path, int32_t timeout_ms, with_str cwd);
+#endif
 int32_t with_exec_argv_capture_spawn(with_str args, with_str stdout_path, with_str stderr_path);
 int32_t with_exec_wait(int32_t pid, int32_t timeout_ms);
 int64_t with_thread_spawn(uint8_t *fn_ptr, uint8_t *ctx);

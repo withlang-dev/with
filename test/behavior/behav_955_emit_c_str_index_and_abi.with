@@ -1,0 +1,71 @@
+//! expect-stdout: ok
+
+// #955: `--emit-c` roundtrip regressions discovered running the migrated
+// compiler (`with-roundtrip`):
+// 1. Indexing a `str` (`data[offset]`) emitted signed `const char*` reads
+//    (`data.ptr[offset]`), sign-extending bytes >= 0x80 (breaking Mach-O
+//    0xfeedfacf probing and every binary/UTF-8 byte reader).
+// 2. Calling a With-ABI runtime function whose `&str` / `str` parameter
+//    straddles the last integer argument register (e.g. `cwd` on AArch64 in
+//    `with_exec_argv_capture_cwd`, where 7 regs are already used) mismatched
+//    the C ABI (entire struct on stack) against LLVM's With ABI (ptr in x7,
+//    len on stack).
+
+use pre_d_build_runner
+use std.fs
+use std.process
+use std.sysinfo
+
+fn main:
+    let case_dir = p7_prepare_case("emit_c_str_index_and_abi", "emitcstrabi")
+    p7_write(case_dir, "src/prog.with", """use std.collections.HashMap
+use std.process
+
+fn read_u32_le(data: &str, offset: isize) -> i64:
+    (data[offset] as i64) |
+        ((data[(offset + 1)] as i64) << 8) |
+        ((data[(offset + 2)] as i64) << 16) |
+        ((data[(offset + 3)] as i64) << 24)
+
+fn main:
+    let bytes = "\xcf\xfa\xed\xfe"
+    let magic = read_u32_le(bytes, 0)
+    assert(magic == 0xfeedfacf)
+    // Pushing a narrowed integer (i32) into List[isize] or HashMap[i32, i64]
+    // must size and widen to the container's element/value type, not the operand's.
+    let xs: List[isize] = []
+    let a: i32 = 11
+    let b: i32 = 22
+    xs.push(a)
+    xs.push(b)
+    assert(xs.contains(11 as isize))
+    assert(xs.contains(22 as isize))
+    assert(xs[0] == 11 and xs[1] == 22)
+    let m: HashMap[i32, i64] = HashMap.new()
+    m.insert(1, a)
+    m.insert(2, b)
+    assert((m.get(1) ?? -1) == 11)
+    assert((m.get(2) ?? -1) == 22)
+    let argv: List[str] = ["/nonexistent_with_955_probe_binary"]
+    let res = run_to_files_in(".", argv, "out/probe.out", "out/probe.err")
+    assert(res.code != 0)
+    print("ok")
+""")
+    let emitted = p7_run(case_dir, "emit-c prog", "build\0src/prog.with\0--emit-c\0-o\0out/prog.c\0")
+    p7_assert_success(emitted, "emit-c prog")
+    let rt_inc = p7_join(p7_repo_root(), "runtime")
+    let migrated = p7_run(case_dir, "migrate prog.c", "migrate\0out/prog.c\0-I\0" ++ rt_inc ++ "\0--no-c-export\0--no-prelude\0-o\0out/prog_rt.with\0")
+    p7_assert_success(migrated, "migrate prog.c")
+    let exe_rel = if os() == "Windows": "out/prog_rt.exe" else: "out/prog_rt"
+    let built = p7_run(case_dir, "build prog_rt.with", "build\0out/prog_rt.with\0--no-prelude\0-O1\0-o\0" ++ exe_rel ++ "\0")
+    p7_assert_success(built, "build prog_rt.with")
+    let run_argv: List[str] = [p7_join(case_dir, exe_rel)]
+    let out_path = p7_join(case_dir, "out/run.out")
+    let err_path = p7_join(case_dir, "out/run.err")
+    let ran = run_to_files_in(case_dir, run_argv, out_path, err_path)
+    if ran.code != 0:
+        let so = read_file(out_path) ?? ""
+        let se = read_file(err_path) ?? ""
+        eprint(f"prog_rt failed rc={ran.code}\nstdout:\n{so}\nstderr:\n{se}")
+    assert(ran.code == 0)
+    print("ok")

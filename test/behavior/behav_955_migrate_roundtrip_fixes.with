@@ -1,0 +1,85 @@
+//! expect-stdout: ok
+
+// #955: regressions surfaced while migrating the compiler's own emitted C:
+// - `memset((void*)&param, 0, sizeof(param))` rebinds the parameter as mutable
+// - `c_char` compared against `u8` or out-of-ASCII literal promotes to `i32`
+// - `_Bool` globals initialized to `0`/`1` render `false`/`true`
+// - `{0}`-initialized static arrays of structs render `[T.zeroed(); N]`
+// - anonymous union member with a nested struct arm lowers all fields
+// - mutually recursive `void` functions declare `-> Unit` (D143)
+// - `extern` function-pointer params called with `NULL` become `Option[...]`
+// - `typedef struct CStr CStr` / `struct BuilderError` escape cleanly
+use pre_d_build_runner
+
+fn main:
+    let c_source = """#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct CStr CStr;
+struct CStr { const char *ptr; int64_t len; };
+typedef struct BuilderError BuilderError;
+struct BuilderError { int tag; union { struct { int code; const char *msg; } payload0; }; };
+typedef struct Pair { int a; int b; } Pair;
+
+static bool g_flag = 0;
+static bool g_flag_on = 1;
+static Pair g_pairs[2] = {0};
+
+extern void take_opt_cb(int (*cb)(const void *));
+
+int zero_param(Pair p) {
+    int before = p.a + p.b;
+    memset((void*)&p, 0, sizeof(p));
+    return before + p.a + p.b;
+}
+
+bool cmp_cchar(const char *s, uint8_t b) {
+    bool a1 = (s[0] != 253);
+    bool a2 = (s[0] == b);
+    return a1 && a2;
+}
+
+BuilderError make_err(int code, const char *msg) {
+    return (BuilderError){ .tag = 1, .payload0 = { .code = code, .msg = msg } };
+}
+
+static void ping(int n);
+static void pong(int n) {
+    if (n > 0) ping(n - 1);
+}
+static void ping(int n) {
+    if (n > 0) pong(n - 1);
+}
+
+int read_globals(int x) {
+    g_flag = (x != 0);
+    if (0) take_opt_cb(0);
+    ping(2);
+    return (g_flag ? 1 : 0) + (g_flag_on ? 10 : 0) + g_pairs[0].a;
+}
+
+typedef struct Pair64 { int64_t a; int64_t b; } Pair64;
+int64_t read_addr_of_array(int64_t x, int64_t y) {
+    int64_t buf[2] = { x, y };
+    const int64_t (*ap)[2] = &buf;
+    const Pair64 *p = (const Pair64 *)ap;
+    return p->a * 100 + p->b;
+}
+"""
+    let case_dir = p7_prepare_case("migrate_955_roundtrip_fixes", "migrate_955_rt")
+    p7_write(case_dir, "input.c", c_source)
+    let migrated = p7_run(case_dir, "migrate_955_rt", "migrate\0input.c\0--no-c-export\0-o\0src/mrt.with\0")
+    p7_assert_success(migrated, "migrate roundtrip edge cases")
+    let checked = p7_run(case_dir, "check_955_rt", "check\0--no-prelude\0src/mrt.with\0")
+    p7_assert_success(checked, "check --no-prelude migrated roundtrip edge cases")
+    let main_src = """use mrt
+fn main:
+    let got = read_addr_of_array(12, 34)
+    assert(got == 1234)
+    print("ok")
+"""
+    p7_write(case_dir, "src/main.with", main_src)
+    let ran = p7_run(case_dir, "run_955_rt", "run\0src/main.with\0")
+    p7_assert_success(ran, "run migrated &arr -> element-0 pointer")
+    print("ok")

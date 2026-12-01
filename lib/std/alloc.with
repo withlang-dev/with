@@ -69,6 +69,9 @@ impl Arena:
     pub fn alloc(size: i32) -> *i8:
         with_arena_alloc_aligned(self.state, size as i64, 16) as *i8
 
+    pub fn alloc_aligned(size: i64, align: i64) -> *mut u8:
+        with_arena_alloc_aligned(self.state, size, align)
+
     pub fn alloc_zeroed(count: i32, size: i32) -> *i8:
         with_arena_alloc_zeroed(self.state, count, size) as *i8
 

@@ -529,10 +529,17 @@ impl Sema:
                 let decl = self.ast.get_decl(di)
                 if not self.interface_decl_is_named(decl):
                     continue
-                if self.ast.kind(decl) == NodeKind.NK_TYPE_DECL and source_type_names.contains(self.ast.get_data0(decl)) and not interface_type_mentions.contains(self.ast.get_data0(decl)):
+                let dk = self.ast.kind(decl)
+                if (dk == NodeKind.NK_TYPE_DECL or dk == NodeKind.NK_IMPL_DECL) and source_type_names.contains(self.ast.get_data0(decl)) and not interface_type_mentions.contains(self.ast.get_data0(decl)):
                     continue
                 self.decl_iface_demanded[di] = 1
                 changed = true
+                if dk == NodeKind.NK_IMPL_DECL:
+                    interface_type_mentions.insert(self.ast.get_data0(decl), 1)
+                else if dk == NodeKind.NK_FN_DECL:
+                    let owner = self.method_decl_owner_symbol(decl, self.ast.get_data0(decl))
+                    if owner != 0:
+                        interface_type_mentions.insert(owner, 1)
                 let file = self.ast.file(decl) as i32
                 if not file_first.contains(file):
                     continue
@@ -917,6 +924,7 @@ impl Sema:
             let node = self.ast.get_decl(di) as i32
             if not self.decl_index_by_node.contains(node):
                 self.decl_index_by_node.insert(node, di)
+        self.decl_index_by_node_count = self.ast.decl_count() as i32
 
     // D100 (§18.3): a `pub` field's alignment slot carries
     // FIELD_PUB_ALIGN_FLAG; Sema keeps the `pub` ones by (declaration, field
@@ -930,9 +938,8 @@ impl Sema:
         if self.decl_index_by_node.contains(node):
             return self.decl_index_by_node.get(node).unwrap()
         // Comptime transformation can append generated declarations after
-        // Sema construction. Preserve the old lookup behavior for those
-        // uncommon misses without making every established lookup O(decls).
-        for di in 0..self.ast.decl_count():
+        // Sema construction. Only scan entries appended past the indexed prefix.
+        for di in self.decl_index_by_node_count..self.ast.decl_count():
             if self.ast.get_decl(di) == node:
                 return di
         -1

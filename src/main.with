@@ -6000,7 +6000,7 @@ fn run_migrate_command(argc: i32) -> i32:
             output_path = source_path ++ ".with"
 
     let migrate_rc = migrate_c_file(source_path, output_path)
-    if migrate_rc != 0:
+    if migrate_rc != 0 or unchecked_output:
         return migrate_rc
     migrate_apply_std_use_fixits(output_path)
 

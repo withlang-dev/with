@@ -7457,6 +7457,7 @@ impl Sema:
         // Keep the loop move-state arrays aligned with label_syms (a boundary is never
         // a loop target, so no break region).
         self.label_loop_entry_binds.push(self.bind_names.len() as i32)
+        self.label_loop_entry_base.push(if self.any_global_state_moved: 0 else: self.local_scope_base())
         self.label_break_off.push(-1)
         self.label_break_seen.push(0)
         // #1722: the body behind the boundary has its own blocks and loops
@@ -7483,6 +7484,7 @@ impl Sema:
         self.label_break_value_types.push(0)
         self.label_break_expected.push(if kind == LabelFrameKind.LFK_LOOP: self.untyped_literal_context_type() as i32 else: 0)
         self.label_loop_entry_binds.push(self.bind_names.len() as i32)
+        self.label_loop_entry_base.push(if self.any_global_state_moved: 0 else: self.local_scope_base())
         self.label_break_off.push(-1)
         self.label_break_seen.push(0)
 
@@ -7498,6 +7500,7 @@ impl Sema:
         self.label_break_value_types.pop()
         self.label_break_expected.pop()
         self.label_loop_entry_binds.pop()
+        self.label_loop_entry_base.pop()
         self.label_break_off.pop()
         self.label_break_seen.pop()
 
@@ -18705,7 +18708,7 @@ impl Sema:
             if copy_consumed >= 0: self.bind_states[copy_consumed] = VarState.LIVE
             return self.ty_void as i32
         self.binding_decl_nodes.insert(name, node)
-        self.binding_value_nodes.insert(name, value)
+        self.record_binding_value_node(name, value)
         // D93: a literal's binding, or a later `let` of the name that is not one.
         let fn_name_key = (self.current_fn_sig_idx as i64) * 4294967296 + name as i64
         self.fn_literal_lets.insert(fn_name_key, if use_typed and self.ast.kind(node) == NodeKind.NK_LET_BINDING: node else: 0)
@@ -21444,7 +21447,7 @@ impl Sema:
         if self.ast.kind(target) == NodeKind.NK_IDENT:
             let target_sym = self.ast.get_data0(target)
             self.scope_set_state(target_sym, VarState.LIVE)
-            self.binding_value_nodes.insert(target_sym, value)
+            self.record_binding_value_node(target_sym, value)
             if self.binding_decl_nodes.contains(target_sym) and self.callable_let_decls.contains(self.binding_decl_nodes.get(target_sym).unwrap()):
                 self.note_callable_binding_value(self.binding_decl_nodes.get(target_sym).unwrap(), value)
             self.scope_set_is_task(target_sym, self.expr_is_task_value(value))
@@ -29212,7 +29215,7 @@ impl Sema:
             let had_binding = self.scope_has(name)
             self.scope_put_at(name, payload_ty, is_mut, node)
             self.binding_decl_nodes.insert(name, node)
-            self.binding_value_nodes.insert(name, source)
+            self.record_binding_value_node(name, source)
             if had_binding == 0:
                 self.register_pending_generic_binding(name, 0, source, payload_ty)
             if self.type_is_no_await_guard(source_ty as i32):
@@ -29244,7 +29247,7 @@ impl Sema:
         let had_binding = self.scope_has(name)
         self.scope_put_at(name, source_ty as i32, is_mut, node)
         self.binding_decl_nodes.insert(name, node)
-        self.binding_value_nodes.insert(name, source)
+        self.record_binding_value_node(name, source)
         if had_binding == 0:
             self.register_pending_generic_binding(name, 0, source, source_ty as i32)
         // §7.2 Form 2: `with <expr> as mut x:` always returns x, so the body's
@@ -42179,10 +42182,15 @@ impl Sema:
         let idx: i32 = found.unwrap()
         if self.bind_states[idx] != VarState.LIVE or self.expr_uses_symbol(value, sym) == 0: return -1
         if self.is_copy(self.bind_types[idx] as TypeId) == 0: return -1
-        for other in self.bind_names:
-            if other == sym: continue
-            for k in 0..self.binding_view_dep_count(other):
-                if self.binding_view_dep_at(other, k) == sym: return -1
+        if self.binding_view_dep_data.len() > 0:
+            let start_bi = if self.has_global_view_or_value_dep: 0 else: self.local_scope_base()
+            for bi in start_bi..self.bind_names.len():
+                if self.bind_names[bi] == sym: continue
+                let prov = self.bind_provenance[bi]
+                for k in 0..prov.view_dep_count:
+                    if self.binding_view_dep_data[(prov.view_dep_start + k)] == sym: return -1
+        if idx < self.local_scope_base():
+            self.any_global_state_moved = true
         self.bind_states[idx] = VarState.MOVED
         idx
 

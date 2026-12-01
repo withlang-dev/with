@@ -2721,6 +2721,11 @@ fn compiler_analysis_render(report: &AnalysisReport, request: &str) -> str:
 
 fn compiler_analysis_run(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str, request: &str, diagnostics: &DiagnosticList) -> CompilerAnalysisResult:
     var report = AnalysisReport.init()
+    if request == "select:kind=diagnostic":
+        analysis_collect_diagnostics(report, sema, diagnostics)
+        let diag_text = compiler_analysis_render(report, request)
+        let diag_status = (not report.ok()) as i32
+        return CompilerAnalysisResult { text: diag_text, status: diag_status, needs_codegen: false, codegen_query: "", report }
     analysis_collect_sema(report, sema, source_path, source_text)
     // The frontend moved the diagnostics out of Sema. Read the current
     // owner's list, including when compilation failed before MIR (#1945).

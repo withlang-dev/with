@@ -4219,11 +4219,15 @@ impl Codegen:
         let sret_ty = abi.ret.source_ty
         let byval_types = self.fn_abi_byval_attr_types(abi_index)
         let fn_type = abi.llvm_ty
-        let func = wl_add_function(self.llmod, name, fn_type)
-        if has_sret:
-            wl_add_sret_attr(self.context, func, 0, sret_ty)
-        self.apply_c_abi_byval_attrs(func, byval_types, param_count, (has_sret) as i32)
-        self.bind_fn_abi(sym, abi_index, func)
+        let existing = wl_get_named_function(self.llmod, name)
+        let func = if existing != 0: existing else: wl_add_function(self.llmod, name, fn_type)
+        if existing == 0:
+            if has_sret:
+                wl_add_sret_attr(self.context, func, 0, sret_ty)
+            self.apply_c_abi_byval_attrs(func, byval_types, param_count, (has_sret) as i32)
+        self.fn_abi_symbols.insert(sym, abi_index)
+        if existing == 0 and func != 0:
+            self.fn_abi_values.insert(func, abi_index)
         self.fn_values.insert(sym, func)
         self.fn_fn_types.insert(sym, fn_type)
         func
@@ -17532,8 +17536,10 @@ impl Codegen:
     // A `&str` is `{ptr, len}` by value — the header's own bits — so the
     // view of a str value is that value; no header address is taken.
     fn str_view_arg(value: i64) -> i64:
-        if not self.is_str_type(wl_type_of(value)):
-            sema_phase_bug(f"BUG: a `&str` runtime argument is not a str value (LLVM type kind {wl_get_type_kind(wl_type_of(value))})")
+        let ty = wl_type_of(value)
+        if not self.is_str_type(ty):
+            let fn_name = if self.current_function != 0: wl_get_value_name(self.current_function) else: "<none>"
+            sema_phase_bug(f"BUG: a `&str` runtime argument is not a str value (LLVM type kind {wl_get_type_kind(ty)}, type `{wl_print_type(ty)}`, in `{fn_name}`)")
         value
 
     // A str header in this frame's memory holding `value` — for the runtime
@@ -17551,20 +17557,18 @@ impl Codegen:
         if not st_opt.is_some():
             return self.build_str_value(ptr_val, wl_const_int(wl_i64_type(self.context), 0, 0))
         let str_type = self.struct_llvm_types[st_opt.unwrap()]
+        let ptr_ty = wl_ptr_type(self.context)
+        let param_types: List[i64] = []
+        param_types.push(ptr_ty)
+        let fn_ty = wl_function_type(str_type, list_data_i64(param_types), 1, 0)
         var fn_val = wl_get_named_function(self.llmod, "with_str_from_cstr")
         if fn_val == 0:
-            // Declare with_str_from_cstr if not already in the module
-            let ptr_ty = wl_ptr_type(self.context)
-            let param_types: List[i64] = []
-            param_types.push(ptr_ty)
-            let fn_ty = wl_function_type(str_type, list_data_i64(param_types), 1, 0)
             fn_val = wl_add_function(self.llmod, "with_str_from_cstr", fn_ty)
         if fn_val == 0:
             return self.build_str_value(ptr_val, wl_const_int(wl_i64_type(self.context), 0, 0))
-        let fn_type = wl_global_get_value_type(fn_val)
         let args: List[i64] = []
         args.push(ptr_val)
-        wl_build_call(self.builder, fn_type, fn_val, list_data_i64(args), 1)
+        wl_build_call(self.builder, fn_ty, fn_val, list_data_i64(args), 1)
 
     fn ensure_c_fn(name: &str, ret_ty: i64, param_count: i32) -> i64:
         let existing = wl_get_named_function(self.llmod, name)

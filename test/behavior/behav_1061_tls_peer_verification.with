@@ -140,7 +140,10 @@ fn pump_tamper(src: i32, dst: i32, mode: i32) -> isize:
             total = total + fwd.len()
             if fwd.len() > 0:
                 let _ = send(dst, fwd)
-    let _ = socket_close(dst)
+    // Do not close `dst` (cfd) here: `pump_plain` is still reading from it and
+    // the client may not have drained the forwarded TLS response + close_notify
+    // yet (on Winsock, closing a socket with a pending recv aborts with RST).
+    // `proxy_once` closes `cfd` once after `up.join()`.
     total
 
 fn proxy_once(lfd: i32, server_port: i32, mode: i32) -> isize:
