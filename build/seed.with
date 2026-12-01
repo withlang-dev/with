@@ -2,24 +2,27 @@ module build.seed
 
 use std.build
 use std.process
+use std.sysinfo
 use build.compiler
 use build.source_fetch
 use std.io.print_str
 fn seed_owned_text(s: &str): s ++ ""
+
+fn seed_exe_suffix() -> str: if os() == "Windows": ".exe" else: ""
 
 fn seed_join(left: &str, right: &str) -> str:
     if left.len() == 0:
         return seed_owned_text(right)
     if right.len() == 0:
         return seed_owned_text(left)
-    if left.ends_with("/"):
+    if left.ends_with("/") or left.ends_with("\\"):
         return left ++ right
     left ++ "/" ++ right
 
 fn seed_dirname(path: &str) -> str:
     var last_slash = -1
     for i in 0..path.len():
-        if path[i] == 47:
+        if path[i] == 47 or path[i] == 92:
             last_slash = i as i32
     if last_slash < 0:
         return "."
@@ -27,8 +30,13 @@ fn seed_dirname(path: &str) -> str:
         return "/"
     path.slice(0, last_slash as i64)
 
+fn seed_is_abs(path: &str) -> bool:
+    if path.len() > 0 and (path[0] == 47 or path[0] == 92):
+        return true
+    path.len() > 2 and path[1] == 58 and (path[2] == 47 or path[2] == 92)
+
 fn seed_abs(root: &str, path: &str) -> str:
-    if path.len() > 0 and path[0] == 47:
+    if seed_is_abs(path):
         return seed_owned_text(path)
     seed_join(root, path)
 
@@ -112,7 +120,7 @@ fn seed_fetch_to_file(ctx: &ActionCtx, scratch_dir: &str, label: &str, url: &str
 fn seed_gunzip_to_tar(ctx: &ActionCtx, scratch_dir: &str, archive_path: &str, tar_path: &str) -> i32:
     let fs = ctx.fs()
     let root = ctx.project_info().project_root()
-    let gunzip_bin = seed_join(scratch_dir, "zlib_gunzip")
+    let gunzip_bin = seed_join(scratch_dir, "zlib_gunzip" ++ seed_exe_suffix())
     if fs.mkdir_all(seed_dirname(gunzip_bin)) != 0:
         return seed_fail(ctx, "could not create gunzip helper directory")
     var rc = seed_compile_binary(ctx, "deps-gunzip-helper", "build/zlib_gunzip.with", gunzip_bin)

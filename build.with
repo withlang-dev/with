@@ -1111,7 +1111,7 @@ fn gate_fixed_targets() -> List[str]:
     // Built by push: the pinned seed evaluating build.with cannot take .len() of a
     // collection literal (the #1122 class).
     var fixed: List[str] = List.new()
-    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check freeze-door-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
+    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check freeze-door-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check uat-platform-passes-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
     fixed
 
 fn gate_times_ledger_path() -> str: "out/.build-state/battery-times.tsv"
@@ -2251,12 +2251,13 @@ fn uat_tests_run(ctx: &ActionCtx, root: &str, compiler: &str, out_dir: &str, nam
 
 // `with uat` over uat/*.uat with the release compiler: the scenarios'
 // report is out/battery-uat/uat.stdout (`uat: <scenario> FAIL` lines).
-// Measured 2026-11-29 on the release host (14 cores), every package built
-// from source for a new compiler: 2005 s. Three times that for a runner.
-const BATTERY_UAT_LIMIT_MS: i32 = 7200000
+// Measured 2026-11-30 on the release host (14 cores) with --from-source
+// --cold-and-warm --cross-check across all 34 applicable scenarios: 2724 s
+// (3 * 2724 = 8172 s; drops again once #3692 speeds up OpenSSL contract drawing).
+const BATTERY_UAT_LIMIT_MS: i32 = 9000000
 // The same scenarios on a release asset; the nightly's four-core runners
-// run this one.
-const RELEASE_UAT_LIMIT_MS: i32 = 7200000
+// run this one. Measured 2026-11-30 on windows-latest (nightly 46393576926): 6878 s.
+const RELEASE_UAT_LIMIT_MS: i32 = 10800000
 
 fn run_battery_uat_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()
@@ -2273,7 +2274,12 @@ fn run_battery_uat_action(ctx: ActionCtx) -> i32:
     argv.push("uat")
     // A scenario that cannot run here is not a pass (Eric, 2026-11-11):
     // an unmet requirement fails the battery.
+    // #3700: class 9 (--from-source), class 10 (--cold-and-warm), and
+    // class 5 (--cross-check) run on every battery.
     argv.push("--strict")
+    argv.push("--from-source")
+    argv.push("--cold-and-warm")
+    argv.push("--cross-check")
     let stdout_path = build_project_abs(root, build_project_join(out_dir, "uat.stdout"))
     let stderr_path = build_project_abs(root, build_project_join(out_dir, "uat.stderr"))
     // The scenarios' `with get` replays the answers a first run recorded
@@ -3684,19 +3690,37 @@ pub fn build(ctx: BuildCtx) -> Build:
         every_target_check = every_target_check.dep("every-target-check-" ++ target_name)
     out = out.add_target(every_target_check)
 
-    // #1915: the build reads no host toolchain (build/host_toolchain.with).
+    // #1915 + #3700 (class 6): the build and a real `with get --from-source`
+    // package UAT read no host toolchain (build/host_toolchain.with).
     var no_host_toolchain = target_new(.Action, "no-host-toolchain", "").output("out/.build-state/no-host-toolchain.txt")
     no_host_toolchain.action = run_no_host_toolchain_action
     no_host_toolchain = no_host_toolchain.input(release_compiler_bin("with"))
     no_host_toolchain = no_host_toolchain.input("test/host_toolchain")
     no_host_toolchain = no_host_toolchain.input("build/host_toolchain.with")
+    no_host_toolchain = no_host_toolchain.input("uat/cjson.uat")
+    no_host_toolchain = no_host_toolchain.input("uat/fixtures/cjson_main.with")
+    no_host_toolchain = no_host_toolchain.input("registry/README.md")
+    no_host_toolchain = no_host_toolchain.input("registry/c/cjson/facts.with")
     for rec in "out/bootstrap-lib out/bootstrap/lib out/lib".split(" "):
         for name in "llvm_ld.rsp llvm_link.rsp llvm_ld llvm_cc".split(" "):
             no_host_toolchain = no_host_toolchain.input(rec ++ "/" ++ name)
     no_host_toolchain = no_host_toolchain.dep("build")
     no_host_toolchain = no_host_toolchain.write_scope("out/.build-state")
     no_host_toolchain = no_host_toolchain.write_scope("out/command/no-host-toolchain")
+    no_host_toolchain = no_host_toolchain.allow_network()
     out = out.add_target(no_host_toolchain)
+
+    // #3700 (class 14): every platform a UAT scenario declares (`platforms:`
+    // or all four when omitted) needs a recorded pass in uat/platform-passes.tsv
+    // keyed by the scenario's D49 input digest.
+    var uat_platform_passes = guarded_check("uat-platform-passes-check", release_compiler_bin("with"))
+    uat_platform_passes = uat_platform_passes.output("out/.build-state/uat-platform-passes-check.txt")
+    uat_platform_passes = uat_platform_passes.arg("uat")
+    uat_platform_passes = uat_platform_passes.arg("--check-platform-passes")
+    uat_platform_passes = uat_platform_passes.input("uat")
+    uat_platform_passes = uat_platform_passes.input("registry")
+    uat_platform_passes = uat_platform_passes.dep("build")
+    out = out.add_target(uat_platform_passes)
 
     // #2062: a pinned source archive comes from the first of its sources
     // that delivers it, and a source that is down or silent costs seconds
@@ -5239,6 +5263,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     battery_checks = battery_checks.dep("user-programs-safe")
     battery_checks = battery_checks.dep("no-host-toolchain")
     battery_checks = battery_checks.dep("every-target-check")
+    battery_checks = battery_checks.dep("uat-platform-passes-check")
     battery_checks = battery_checks.dep("source-fetch-tests")
     battery_checks = battery_checks.dep("source-cache-tests")
     battery_checks = battery_checks.dep("last-green")

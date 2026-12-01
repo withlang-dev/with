@@ -334,7 +334,11 @@ let UO_IMAG: i32 = 13
 // Process a c_import header spec and return synthetic .w source text.
 // Returns "" if the bridge is unavailable or parsing fails.
 fn ci_prepare_clang_resource_dir():
-    let dir = ensure_clang_resource_dir()
+    // Respect WITH_CLANG_RESOURCE_DIR as the explicit override documented in
+    // build/clang_resource.with and ClangBridge.with (needed e.g. when
+    // cross-checking an x86_64 Windows header from an aarch64 host).
+    let explicit = with_getenv_str("WITH_CLANG_RESOURCE_DIR")
+    let dir = if explicit.len() > 0: explicit else: ensure_clang_resource_dir()
     if dir.len() > 0:
         with_cimport_set_resource_dir(dir)
     // #1915: the libc headers are the embedded sysroot's (macOS, and
