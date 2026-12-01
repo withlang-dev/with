@@ -10,6 +10,7 @@ use SemaCheck
 use Overflow
 use MathBuiltins
 use MirCore
+use std.collections.HashMap
 use std.collections.HashSet
 use SemaTypes
 use MirVector
@@ -228,6 +229,10 @@ type MirBuilder ephemeral {
     // Lexical local bindings (sym -> local id), scoped.
     bind_syms: List[i32],
     bind_local_ids: List[i32],
+    bind_prev_sym_local: List[i32],
+    bind_prev_text_local: List[i32],
+    bind_by_sym: HashMap[i32, i32, Minted],
+    bind_by_text: HashMap[str, i32],
     bind_scope_starts: List[i32],
     // A global's proxy local, for the whole body: a global first touched
     // inside a block keeps one proxy (D52, #3086), never a scope-dropped one
@@ -408,6 +413,10 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         global_proxy_syms: [],
         global_proxy_locals: [],
         bind_local_ids: [],
+        bind_prev_sym_local: [],
+        bind_prev_text_local: [],
+        bind_by_sym: HashMap[i32, i32, Minted].new(),
+        bind_by_text: HashMap[str, i32].new(),
         bind_scope_starts: [],
         alias_syms: [],
         alias_places: [],
@@ -1649,9 +1658,7 @@ impl MirBuilder:
         self.errdefer_scope_starts.pop()
 
         let bind_start = self.bind_scope_starts[scope_idx]
-        while self.bind_syms.len() > bind_start:
-            self.bind_syms.pop()
-            self.bind_local_ids.pop()
+        self.pop_bind_to(bind_start as isize)
         self.bind_scope_starts.pop()
 
         let alias_start = self.alias_scope_starts[scope_idx]
@@ -1684,9 +1691,7 @@ impl MirBuilder:
         self.errdefer_scope_starts.pop()
 
         let bind_start = self.bind_scope_starts[scope_idx]
-        while self.bind_syms.len() > bind_start:
-            self.bind_syms.pop()
-            self.bind_local_ids.pop()
+        self.pop_bind_to(bind_start as isize)
         self.bind_scope_starts.pop()
 
         let alias_start = self.alias_scope_starts[scope_idx]
@@ -2062,6 +2067,33 @@ impl MirBuilder:
     mut fn bind_local(sym: i32, local_id: i32) -> Unit:
         self.bind_syms.push(sym)
         self.bind_local_ids.push(local_id)
+        let prev_sym = self.bind_by_sym.get(sym) ?? -1
+        self.bind_prev_sym_local.push(prev_sym)
+        self.bind_by_sym.insert(sym, local_id)
+        let text = self.symbol_text(sym)
+        if text.len() > 0:
+            let prev_text = self.bind_by_text.get(text) ?? -1
+            self.bind_prev_text_local.push(prev_text)
+            self.bind_by_text.insert(text, local_id)
+        else:
+            self.bind_prev_text_local.push(-1)
+
+    mut fn pop_bind_to(target: isize) -> Unit:
+        while self.bind_syms.len() > target:
+            let sym = self.bind_syms.pop().unwrap()
+            self.bind_local_ids.pop()
+            let prev_sym = self.bind_prev_sym_local.pop().unwrap()
+            let prev_text = self.bind_prev_text_local.pop().unwrap()
+            if prev_sym >= 0:
+                self.bind_by_sym.insert(sym, prev_sym)
+            else:
+                self.bind_by_sym.remove(sym)
+            let text = self.symbol_text(sym)
+            if text.len() > 0:
+                if prev_text >= 0:
+                    self.bind_by_text.insert(text, prev_text)
+                else:
+                    self.bind_by_text.remove(text)
 
     mut fn bind_alias_place(sym: i32, place: i32, ty: i32) -> Unit:
         self.alias_syms.push(sym)
@@ -2077,13 +2109,13 @@ impl MirBuilder:
     fn symbols_match(a: i32, b: i32) -> bool:
         if a == b:
             return true
-        let a_text = self.symbol_text(a)
+        let a_text: &str = self.symbol_text(a)
         a_text.len() > 0 and a_text == self.symbol_text(b)
 
     fn sema_symbol_for_ast_symbol(sym: i32) -> i32:
         if sym == 0:
             return 0
-        let text = self.pool.resolve_symbol(sym)
+        let text: &str = self.pool.resolve_symbol(sym)
         if text.len() == 0:
             return sym
         let sema_sym = self.sema.pool_lookup_symbol(text)
@@ -2092,11 +2124,13 @@ impl MirBuilder:
         sym
 
     fn lookup_local(sym: i32) -> i32:
-        var i = self.bind_syms.len() - 1
-        while i >= 0:
-            if self.symbols_match(self.bind_syms[i], sym):
-                return self.bind_local_ids[i]
-            i = i - 1
+        if self.bind_syms.len() > 0:
+            if let Some(lid) = self.bind_by_sym.get(sym):
+                return lid
+            let text: &str = self.symbol_text(sym)
+            if text.len() > 0:
+                if let Some(lid) = self.bind_by_text.get(text):
+                    return lid
         var p = self.global_proxy_syms.len() - 1
         while p >= 0:
             if self.symbols_match(self.global_proxy_syms[p], sym):
@@ -3307,17 +3341,29 @@ impl MirBuilder:
         // Its evaluation must not bind to a caller local of the same name.
         let saved_bind_syms = move self.bind_syms
         let saved_bind_local_ids = move self.bind_local_ids
+        let saved_bind_prev_sym_local = move self.bind_prev_sym_local
+        let saved_bind_prev_text_local = move self.bind_prev_text_local
+        let saved_bind_by_sym = move self.bind_by_sym
+        let saved_bind_by_text = move self.bind_by_text
         let saved_alias_syms = move self.alias_syms
         let saved_alias_places = move self.alias_places
         let saved_alias_types = move self.alias_types
         self.bind_syms = []
         self.bind_local_ids = []
+        self.bind_prev_sym_local = []
+        self.bind_prev_text_local = []
+        self.bind_by_sym = HashMap[i32, i32, Minted].new()
+        self.bind_by_text = HashMap[str, i32].new()
         self.alias_syms = []
         self.alias_places = []
         self.alias_types = []
         let value = self.lower_call_arg(default_node, sig_idx, callable_fn_tid, param_idx)
         self.bind_syms = saved_bind_syms
         self.bind_local_ids = saved_bind_local_ids
+        self.bind_prev_sym_local = saved_bind_prev_sym_local
+        self.bind_prev_text_local = saved_bind_prev_text_local
+        self.bind_by_sym = saved_bind_by_sym
+        self.bind_by_text = saved_bind_by_text
         self.alias_syms = saved_alias_syms
         self.alias_places = saved_alias_places
         self.alias_types = saved_alias_types
@@ -12017,9 +12063,7 @@ impl MirBuilder:
                 while bi < self.bind_syms.len():
                     self.merge_or_binding(bind_base, bind_end, self.bind_syms[bi], self.bind_local_ids[bi], log_start, take_start, span)
                     bi += 1
-                while self.bind_syms.len() > bind_end:
-                    self.bind_syms.pop()
-                    self.bind_local_ids.pop()
+                self.pop_bind_to(bind_end)
             self.or_alt_logs.push(OrAltLog { alt_local, alt: pi, start: log_start, end: self.pattern_move_log.len(), take_start, take_end: self.pattern_take_log.len() })
             // A block's statements are written in one go, and what this path
             // must blank is known only once every alternative is lowered:
