@@ -81,7 +81,7 @@ contexts:
         2: entity.name.type.with
 
   keywords:
-    - match: \b(fn|let|var|type|use|if|else|match|for|while|return|break|continue|and|or|not|in|as|mut|pub|impl|trait|extend|defer|with|comptime|const|true|false|async|await|extern|unsafe|gen|yield|spawn|error|select|scope|move|where|enum|loop)\b
+    - match: \b(fn|let|var|type|use|if|else|match|for|while|return|break|continue|and|or|not|in|as|mut|pub|impl|trait|extend|defer|with|comptime|const|async|await|extern|unsafe|gen|yield|spawn|error|select|scope|move|where|enum|loop)\b
       scope: keyword.control.with
 
   builtins:

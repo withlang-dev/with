@@ -1,0 +1,27 @@
+// SYNTAX TEST "Packages/LSP-with/With.sublime-syntax"
+
+// normal comment
+// <- comment.line.double-slash.with
+
+fn main():
+// <- keyword.control.with
+// ^^^ entity.name.function.with
+
+let x: i32 = 42
+// <- keyword.control.with
+//     ^^^ entity.name.type.with
+//           ^^ constant.numeric.with
+
+let s = "hello"
+//      ^ punctuation.definition.string.begin.with
+//       ^^^^^ string.quoted.double.with
+//            ^ punctuation.definition.string.end.with
+
+let bad = "unclosed
+//        ^^^^^^^^^ invalid.illegal.unclosed-string.with
+
+let flag = true
+//         ^^^^ constant.language.with
+
+let opt = None
+//        ^^^^ constant.language.with
