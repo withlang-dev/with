@@ -111,6 +111,7 @@ test suite as the drift lane. What that resolves in this plan:
 | **TommyDS** | Phase 2 landed 2026-09-14 (`#1139`) | `HashIndex[K, V]` over `hashdyn`; hash-engine benchmark recorded | comparison yardstick for the default map |
 | **STC** | Phase 3 — **pending** (the macro-migrator campaign) | `List` engine, `Deque`, `Stack`, `Queue`, `PriorityQueue`, `LinkedList`, `HashMap`/`HashSet` (default engine), `OrderedMap`/`OrderedSet`, `BitSet`, spans, `std.algorithms` (`sort`, `binary_search`, bounds, `reverse`, `shuffle`) | §1.2 (#940), #938, #939 |
 | **M\*LIB `m-bptree`** | Phase 4 — pending | `BTreeMap`/`BTreeSet` (retires the sorted-List implementation, #937) | — |
+| **lexbor** | landed (#673) | `std.encoding.html`, `std.html` | HTML5 entity codec + tokenizer/text extraction |
 
 Sections below that the sourcing plan covers say so in their first line
 and carry no native API to implement. Candidates named in other status

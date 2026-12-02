@@ -1,0 +1,291 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.libc
+
+pub fn lexbor_mem_create() -> *mut lexbor_mem {
+    return ((lexbor_calloc((1 as u64), (sizeof[lexbor_mem]() as u64)) as *mut lexbor_mem))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_mem_init(__param_mem: *mut lexbor_mem, __param_min_chunk_size: u64) -> u32 {
+    if (__param_mem == null) {
+        return ((3 as u32))
+
+    }
+
+    if (__param_min_chunk_size == 0) {
+        return ((9 as u32))
+
+    }
+
+    ((*__param_mem).chunk_min_size = ((lexbor_mem_align(__param_min_chunk_size) as u64)))
+
+    ((*__param_mem).chunk = lexbor_mem_chunk_make(__param_mem, (*__param_mem).chunk_min_size))
+
+    if ((*__param_mem).chunk == null) {
+        return ((2 as u32))
+
+    }
+
+    ((*__param_mem).chunk_length = ((1 as u64)))
+
+    ((*__param_mem).chunk_first = (*__param_mem).chunk)
+
+    return ((0 as u32))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_mem_clean(__param_mem: *mut lexbor_mem) {
+    var __local_prev: *mut lexbor_mem_chunk
+
+    var __local_chunk: *mut lexbor_mem_chunk
+
+
+    if (__param_mem == null) {
+        return
+
+    }
+
+    (__local_chunk = (*__param_mem).chunk)
+
+    while ((*__local_chunk).prev != null) {
+        (__local_prev = (*__local_chunk).prev)
+
+        ((*__local_chunk).data = ((lexbor_free(((*__local_chunk).data as *mut c_void)) as *mut u8)))
+
+        lexbor_free((__local_chunk as *mut c_void))
+
+        (__local_chunk = __local_prev)
+
+    }
+
+    ((*__local_chunk).next = ((null as *mut lexbor_mem_chunk)))
+
+    ((*__local_chunk).length = ((0 as u64)))
+
+    ((*__param_mem).chunk = (*__param_mem).chunk_first)
+
+    ((*__param_mem).chunk_length = ((1 as u64)))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_mem_destroy(__param_mem: *mut lexbor_mem, __param_destroy_self: bool) -> *mut lexbor_mem {
+    var __local_chunk: *mut lexbor_mem_chunk
+
+    var __local_prev: *mut lexbor_mem_chunk
+
+
+    if (__param_mem == null) {
+        return ((null as *mut lexbor_mem))
+
+    }
+
+    if ((*__param_mem).chunk != null) {
+        (__local_chunk = (*__param_mem).chunk)
+
+        while (__local_chunk != null) {
+            (__local_prev = (*__local_chunk).prev)
+
+            lexbor_mem_chunk_destroy(__param_mem, __local_chunk, (true as bool))
+
+            (__local_chunk = __local_prev)
+
+        }
+
+        ((*__param_mem).chunk = ((null as *mut lexbor_mem_chunk)))
+
+    }
+
+    if __param_destroy_self {
+        return ((lexbor_free((__param_mem as *mut c_void)) as *mut lexbor_mem))
+
+    }
+
+    return __param_mem
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter read before the write
+pub unsafe fn lexbor_mem_chunk_init(__param_mem: *mut lexbor_mem, __param_chunk: *mut lexbor_mem_chunk, __param_length: u64) -> *mut u8 {
+    var __local_length = __param_length
+    (__local_length = ((lexbor_mem_align(__local_length) as u64)))
+
+    if (__local_length > (*__param_mem).chunk_min_size) {
+        if ((*__param_mem).chunk_min_size > ((libc.SIZE_MAX as u64) -% (__local_length as u64))) {
+            ((*__param_chunk).size = __local_length)
+
+        } else {
+            ((*__param_chunk).size = ((((__local_length as u64) +% ((*__param_mem).chunk_min_size as u64)) as u64)))
+
+        }
+
+    } else {
+        ((*__param_chunk).size = (*__param_mem).chunk_min_size)
+
+    }
+
+    ((*__param_chunk).length = ((0 as u64)))
+
+    ((*__param_chunk).data = ((lexbor_malloc(((((*__param_chunk).size as u64) *% (sizeof[u8]() as u64)) as u64)) as *mut u8)))
+
+    return (*__param_chunk).data
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_mem_chunk_make(__param_mem: *mut lexbor_mem, __param_length: u64) -> *mut lexbor_mem_chunk {
+    var __local_chunk: *mut lexbor_mem_chunk = ((lexbor_calloc((1 as u64), (sizeof[lexbor_mem_chunk]() as u64)) as *mut lexbor_mem_chunk))
+
+    if (__local_chunk == null) {
+        return ((null as *mut lexbor_mem_chunk))
+
+    }
+
+    if (lexbor_mem_chunk_init(__param_mem, __local_chunk, __param_length) == null) {
+        return ((lexbor_free((__local_chunk as *mut c_void)) as *mut lexbor_mem_chunk))
+
+    }
+
+    return __local_chunk
+
+}
+
+// contract: unproved:0:NULL is an accepted argument,unproved:1:out-parameter written conditionally
+pub unsafe fn lexbor_mem_chunk_destroy(__param_mem: *mut lexbor_mem, __param_chunk: *mut lexbor_mem_chunk, __param_self_destroy: bool) -> *mut lexbor_mem_chunk {
+    var __ci_expr_logic_0: i32
+
+    if (__param_chunk == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __param_mem == null: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((null as *mut lexbor_mem_chunk))
+
+    }
+
+
+    if ((*__param_chunk).data != null) {
+        ((*__param_chunk).data = ((lexbor_free(((*__param_chunk).data as *mut c_void)) as *mut u8)))
+
+    }
+
+    if __param_self_destroy {
+        return ((lexbor_free((__param_chunk as *mut c_void)) as *mut lexbor_mem_chunk))
+
+    }
+
+    return __param_chunk
+
+}
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+pub fn lexbor_mem_align_noi(__param_size: u64) -> u64 {
+    return lexbor_mem_align(__param_size)
+
+}
+
+pub fn lexbor_mem_align_floor_noi(__param_size: u64) -> u64 {
+    return lexbor_mem_align_floor(__param_size)
+
+}
+
+impl lexbor_mem {
+    pub mut fn alloc(__param_length: u64) -> *mut c_void {
+        let __param_mem: *mut lexbor_mem = self as *mut lexbor_mem
+        var __local_length = __param_length
+        if (__local_length == 0) {
+            return null
+
+        }
+
+        (__local_length = ((lexbor_mem_align(__local_length) as u64)))
+
+        if ((((unsafe *(*__param_mem).chunk).length as u64) +% (__local_length as u64)) > (unsafe *(*__param_mem).chunk).size) {
+            if (((libc.SIZE_MAX as u64) -% ((unsafe *__param_mem).chunk_length as u64)) == 0) {
+                return null
+
+            }
+
+            ((unsafe *(*__param_mem).chunk).next = unsafe { lexbor_mem_chunk_make(__param_mem, __local_length) })
+
+            if ((unsafe *(*__param_mem).chunk).next == null) {
+                return null
+
+            }
+
+            ((unsafe *(*(*__param_mem).chunk).next).prev = (unsafe *__param_mem).chunk)
+
+            ((unsafe *__param_mem).chunk = (unsafe *(*__param_mem).chunk).next)
+
+            ((unsafe *__param_mem).chunk_length = ((unsafe *__param_mem).chunk_length +% 1))
+
+        }
+
+        ((unsafe *(*__param_mem).chunk).length = ((unsafe *(*__param_mem).chunk).length +% __local_length))
+
+        return ((((&raw const (unsafe (*(*__param_mem).chunk).data[(((*(*__param_mem).chunk).length as u64) -% (__local_length as u64))]) as *const u8) as *mut u8) as *mut c_void))
+
+    }
+
+    pub mut fn calloc(__param_length: u64) -> *mut c_void {
+        let __param_mem: *mut lexbor_mem = self as *mut lexbor_mem
+        var __local_data: *mut c_void = unsafe { (*__param_mem).alloc(__param_length) }
+
+        if (__local_data != null) {
+            with_memset((__local_data as *mut u8), (0 as i32), (__param_length as i64))
+
+        }
+
+        return __local_data
+
+    }
+
+    pub fn current_length_noi() -> u64 {
+        let __param_mem: *mut lexbor_mem = (self as *const lexbor_mem) as *mut lexbor_mem
+        return unsafe { lexbor_mem_current_length(__param_mem) }
+
+    }
+
+    pub fn current_size_noi() -> u64 {
+        let __param_mem: *mut lexbor_mem = (self as *const lexbor_mem) as *mut lexbor_mem
+        return unsafe { lexbor_mem_current_size(__param_mem) }
+
+    }
+
+    pub fn chunk_length_noi() -> u64 {
+        let __param_mem: *mut lexbor_mem = (self as *const lexbor_mem) as *mut lexbor_mem
+        return unsafe { lexbor_mem_chunk_length(__param_mem) }
+
+    }
+
+}

@@ -1,0 +1,9 @@
+//! expect-stdout: Tom & Sue|&lt;b&gt;&amp;&lt;/b&gt;|Tom & Sue
+
+// #673 + #752: HTML entity codec and HTML text extraction work directly via
+// Tier 5 unique std fallback (closing the impossible_oneliners HTML recipes).
+fn main:
+    let a = decode_entities("Tom &amp; Sue")
+    let b = encode_entities("<b>&</b>")
+    let c = extract_text("<script>ignored</script><p>Tom &amp; Sue</p>")
+    print(f"{a}|{b}|{c}")

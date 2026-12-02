@@ -1,0 +1,453 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_mem
+use std.engines.lexbor.core_dobject
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+pub fn lexbor_in_create() -> *mut lexbor_in_t {
+    return ((lexbor_calloc((1 as u64), (sizeof[lexbor_in_t]() as u64)) as *mut lexbor_in_t))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_in_init(__param_incoming: *mut lexbor_in_t, __param_chunk_size: u64) -> u32 {
+    if (__param_incoming == null) {
+        return ((3 as u32))
+
+    }
+
+    if (__param_chunk_size == 0) {
+        return ((9 as u32))
+
+    }
+
+    ((*__param_incoming).nodes = lexbor_dobject_create())
+
+    return lexbor_dobject_init((*__param_incoming).nodes, __param_chunk_size, (sizeof[lexbor_in_node]() as u64))
+
+}
+
+// contract: unproved:0:lexbor_dobject_clean may write through it
+pub unsafe fn lexbor_in_clean(__param_incoming: *mut lexbor_in_t) {
+    lexbor_dobject_clean((*__param_incoming).nodes)
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_in_destroy(__param_incoming: *mut lexbor_in_t, __param_self_destroy: bool) -> *mut lexbor_in_t {
+    if (__param_incoming == null) {
+        return ((null as *mut lexbor_in_t))
+
+    }
+
+    ((*__param_incoming).nodes = lexbor_dobject_destroy((*__param_incoming).nodes, (true as bool)))
+
+    if (__param_self_destroy == 1) {
+        return ((lexbor_free((__param_incoming as *mut c_void)) as *mut lexbor_in_t))
+
+    }
+
+    return __param_incoming
+
+}
+
+// contract: stored-unknown:0,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_in_node_make(__param_incoming: *mut lexbor_in_t, __param_last_node: *mut lexbor_in_node, __param_buf: *const u8, __param_buf_size: u64) -> *mut lexbor_in_node {
+    var __local_node: *mut lexbor_in_node = (((*((*__param_incoming).nodes)).lexbor_dobject_alloc() as *mut lexbor_in_node))
+
+    if (__local_node == null) {
+        return ((null as *mut lexbor_in_node))
+
+    }
+
+    ((*__local_node).opt = LEXBOR_IN_OPT_UNDEF)
+
+    ((*__local_node).begin = __param_buf)
+
+    ((*__local_node).end = (if __param_buf != null: (__param_buf + (__param_buf_size as usize)) else: (null as *const u8)))
+
+    ((*__local_node).use = __param_buf)
+
+    if (__param_last_node != null) {
+        ((*__param_last_node).next = __local_node)
+
+        ((*__local_node).offset = (((((*__param_last_node).offset as u64) +% ((((((*__param_last_node).end as usize) -% ((*__param_last_node).begin as usize)) as i64) / (sizeof[u8]() as i64)) as u64)) as u64)))
+
+    } else {
+        ((*__local_node).offset = ((0 as u64)))
+
+    }
+
+    ((*__local_node).prev = __param_last_node)
+
+    ((*__local_node).next = ((null as *mut lexbor_in_node)))
+
+    ((*__local_node).incoming = __param_incoming)
+
+    return __local_node
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_in_node_clean(__param_node: *mut lexbor_in_node) {
+    var __local_incoming: *mut lexbor_in_t = (*__param_node).incoming
+
+    (*__param_node) = lexbor_in_node.zeroed()
+
+    ((*__param_node).incoming = __local_incoming)
+
+}
+
+// contract: unproved:0:lexbor_dobject_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_in_node_destroy(__param_incoming: *mut lexbor_in_t, __param_node: *mut lexbor_in_node, __param_self_destroy: bool) -> *mut lexbor_in_node {
+    if (__param_node == null) {
+        return ((null as *mut lexbor_in_node))
+
+    }
+
+    if __param_self_destroy {
+        return ((lexbor_dobject_free((*__param_incoming).nodes, (__param_node as *mut c_void)) as *mut lexbor_in_node))
+
+    }
+
+    return __param_node
+
+}
+
+// contract: receiver-mut:lexbor_in_node,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_in_node_split(__param_node: *mut lexbor_in_node, __param_pos: *const u8) -> *mut lexbor_in_node {
+    var __local_new_node: *mut lexbor_in_node
+
+    (__local_new_node = (((*((*(*__param_node).incoming).nodes)).lexbor_dobject_alloc() as *mut lexbor_in_node)))
+
+    if (__local_new_node == null) {
+        return ((null as *mut lexbor_in_node))
+
+    }
+
+    ((*__local_new_node).offset = (((((*__param_node).offset as u64) +% (((((__param_pos as usize) -% ((*__param_node).begin as usize)) as i64) / (sizeof[u8]() as i64)) as u64)) as u64)))
+
+    ((*__local_new_node).opt = LEXBOR_IN_OPT_UNDEF)
+
+    ((*__local_new_node).begin = __param_pos)
+
+    ((*__local_new_node).end = (*__param_node).end)
+
+    ((*__local_new_node).next = ((null as *mut lexbor_in_node)))
+
+    ((*__local_new_node).prev = __param_node)
+
+    ((*__local_new_node).incoming = (*__param_node).incoming)
+
+    ((*__param_node).end = __param_pos)
+
+    ((*__param_node).next = __local_new_node)
+
+    if ((*__param_node).use > __param_pos) {
+        ((*__local_new_node).use = (*__param_node).use)
+
+        ((*__param_node).use = __param_pos)
+
+    } else {
+        ((*__local_new_node).use = __param_pos)
+
+    }
+
+    return __local_new_node
+
+}
+
+// contract: receiver:lexbor_in_node,ret-from:0,unproved:1:read only
+pub unsafe fn lexbor_in_node_find(__param_node: *mut lexbor_in_node, __param_pos: *const u8) -> *mut lexbor_in_node {
+    var __local_node = __param_node
+    while ((*__local_node).next != null) {
+        (__local_node = (*__local_node).next)
+
+    }
+
+    while true {
+        var __ci_expr_logic_1: i32 = 0
+
+        if (__local_node != null) {
+            var __ci_expr_logic_0: i32
+
+            if ((*__local_node).begin > __param_pos) {
+                (__ci_expr_logic_0 = (if true: 1 else: 0))
+            } else {
+                (__ci_expr_logic_0 = (if (*__local_node).end < __param_pos: 1 else: 0))
+            }
+
+            (__ci_expr_logic_1 = (if __ci_expr_logic_0: 1 else: 0))
+
+        }
+
+        if (not __ci_expr_logic_1) {
+            break
+        }
+
+        (__local_node = (*__local_node).prev)
+
+    }
+
+    return __local_node
+
+}
+
+// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn lexbor_in_node_pos_up(__param_node: *mut lexbor_in_node, __param_return_node: *mut *mut lexbor_in_node, __param_pos: *const u8, __param_offset: u64) -> *const u8 {
+    var __local_node = __param_node
+    var __local_pos = __param_pos
+    var __local_offset = __param_offset
+    do {
+        (__local_pos = __local_pos + (__local_offset as usize))
+
+        if ((*__local_node).end >= __local_pos) {
+            var __ci_expr_logic_0: i32 = 0
+
+            if (__param_return_node != null) {
+                (__ci_expr_logic_0 = (if (*__param_return_node) != __local_node: 1 else: 0))
+            }
+
+            if __ci_expr_logic_0 {
+                ((*__param_return_node) = __local_node)
+
+            }
+
+
+            return __local_pos
+
+        }
+
+        if ((*__local_node).next == null) {
+            var __ci_expr_logic_1: i32 = 0
+
+            if (__param_return_node != null) {
+                (__ci_expr_logic_1 = (if (*__param_return_node) != __local_node: 1 else: 0))
+            }
+
+            if __ci_expr_logic_1 {
+                ((*__param_return_node) = __local_node)
+
+            }
+
+
+            return (*__local_node).end
+
+        }
+
+        (__local_offset = ((((((__local_pos as usize) -% ((*__local_node).end as usize)) as i64) / (sizeof[u8]() as i64)) as u64)))
+
+        (__local_node = (*__local_node).next)
+
+        (__local_pos = (*__local_node).begin)
+
+    } while true
+
+    return ((null as *const u8))
+
+}
+
+// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only — stores an argument; ownership not modeled
+pub unsafe fn lexbor_in_node_pos_down(__param_node: *mut lexbor_in_node, __param_return_node: *mut *mut lexbor_in_node, __param_pos: *const u8, __param_offset: u64) -> *const u8 {
+    var __local_node = __param_node
+    var __local_pos = __param_pos
+    var __local_offset = __param_offset
+    do {
+        (__local_pos = __local_pos - (__local_offset as usize))
+
+        if ((*__local_node).begin <= __local_pos) {
+            var __ci_expr_logic_0: i32 = 0
+
+            if (__param_return_node != null) {
+                (__ci_expr_logic_0 = (if (*__param_return_node) != __local_node: 1 else: 0))
+            }
+
+            if __ci_expr_logic_0 {
+                ((*__param_return_node) = __local_node)
+
+            }
+
+
+            return __local_pos
+
+        }
+
+        if ((*__local_node).prev == null) {
+            var __ci_expr_logic_1: i32 = 0
+
+            if (__param_return_node != null) {
+                (__ci_expr_logic_1 = (if (*__param_return_node) != __local_node: 1 else: 0))
+            }
+
+            if __ci_expr_logic_1 {
+                ((*__param_return_node) = __local_node)
+
+            }
+
+
+            return (*__local_node).begin
+
+        }
+
+        (__local_offset = (((((((*__local_node).begin as usize) -% (__local_pos as usize)) as i64) / (sizeof[u8]() as i64)) as u64)))
+
+        (__local_node = (*__local_node).prev)
+
+        (__local_pos = (*__local_node).end)
+
+    } while true
+
+    return ((null as *const u8))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_begin(__param_node: *const lexbor_in_node) -> *const u8 {
+    return (*__param_node).begin
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_end(__param_node: *const lexbor_in_node) -> *const u8 {
+    return (*__param_node).end
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_next(__param_node: *const lexbor_in_node) -> *mut lexbor_in_node {
+    return (*__param_node).next
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_prev(__param_node: *const lexbor_in_node) -> *mut lexbor_in_node {
+    return (*__param_node).prev
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_in(__param_node: *const lexbor_in_node) -> *mut lexbor_in_t {
+    return (*__param_node).incoming
+
+}
+
+// contract: receiver:lexbor_in_node,unproved:1:read only
+pub unsafe fn lexbor_in_segment(__param_node: *const lexbor_in_node, __param_data: *const u8) -> bool {
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__param_node).begin <= __param_data) {
+        (__ci_expr_logic_0 = (if (*__param_node).end >= __param_data: 1 else: 0))
+    }
+
+    return (((__ci_expr_logic_0 != 0) as bool))
+
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_begin_noi(__param_node: *const lexbor_in_node) -> *const u8 {
+    return ((lexbor_in_node_begin(__param_node) as *const u8))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_end_noi(__param_node: *const lexbor_in_node) -> *const u8 {
+    return ((lexbor_in_node_end(__param_node) as *const u8))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_next_noi(__param_node: *const lexbor_in_node) -> *mut lexbor_in_node {
+    return ((lexbor_in_node_next(__param_node) as *mut lexbor_in_node))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_prev_noi(__param_node: *const lexbor_in_node) -> *mut lexbor_in_node {
+    return ((lexbor_in_node_prev(__param_node) as *mut lexbor_in_node))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_in_node_in_noi(__param_node: *const lexbor_in_node) -> *mut lexbor_in_t {
+    return ((lexbor_in_node_in(__param_node) as *mut lexbor_in_t))
+
+}
+
+// contract: receiver:lexbor_in_node,unproved:1:read only
+pub unsafe fn lexbor_in_segment_noi(__param_node: *const lexbor_in_node, __param_data: *const u8) -> bool {
+    return lexbor_in_segment(__param_node, __param_data)
+
+}
+
+impl lexbor_in_node {
+    pub fn offset() -> u64 {
+        let __param_node: *const lexbor_in_node = self as *const lexbor_in_node
+        return (unsafe *__param_node).offset
+
+    }
+
+    pub fn offset_noi() -> u64 {
+        let __param_node: *const lexbor_in_node = self as *const lexbor_in_node
+        return unsafe { (*__param_node).offset() }
+
+    }
+
+}

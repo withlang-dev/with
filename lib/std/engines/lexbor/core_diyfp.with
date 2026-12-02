@@ -1,0 +1,232 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.collections.List
+
+pub unsafe fn lexbor_cached_power_dec(__param_exp: i32, __param_dec_exp: *mut i32) -> lexbor_diyfp_t {
+    var __local_index: u32
+
+    var __local_cp: *const lexbor_diyfp_cpe_t
+
+    (__local_index = ((((__param_exp + 348) / 8) as u32)))
+
+    (__local_cp = ((&raw const lexbor_cached_powers[__local_index] as *const lexbor_diyfp_cpe_t)))
+
+    ((*__param_dec_exp) = (((*__local_cp).dec_exp as i32)))
+
+    return ((lexbor_diyfp_t { significand: ((*__local_cp).significand), exp: (((*__local_cp).bin_exp) as i32) } as lexbor_diyfp_t))
+
+}
+
+pub unsafe fn lexbor_cached_power_bin(__param_exp: i32, __param_dec_exp: *mut i32) -> lexbor_diyfp_t {
+    var __local_k: i32
+
+    var __local_index: u32
+
+    var __local_cp: *const lexbor_diyfp_cpe_t
+
+    (__local_k = (((((ceil(((((-61 - __param_exp) as f64) * 3.0102999566398114e-01) as f64)) as i32) + 348) - 1) as i32)))
+
+    (__local_index = ((((((__local_k as i32) >> (3 as u32)) as u32) +% (1 as u32)) as u32)))
+
+    (__local_cp = ((&raw const lexbor_cached_powers[__local_index] as *const lexbor_diyfp_cpe_t)))
+
+    ((*__param_dec_exp) = (((0 - (-348 + (((__local_index as u32) << (3 as u32)) as i32))) as i32)))
+
+    return ((lexbor_diyfp_t { significand: ((*__local_cp).significand), exp: (((*__local_cp).bin_exp) as i32) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_leading_zeros64(__param_x: u64) -> u64 {
+    var __local_x = __param_x
+    var __local_n: u64
+
+    if (__local_x == 0) {
+        return ((64 as u64))
+
+    }
+
+    (__local_n = ((0 as u64)))
+
+    while (((__local_x as u64) & (((0 as u64) -% ((9223372036854775807 as u64) +% (1 as u64))) as u64)) == 0) {
+        (__local_n = (__local_n +% 1))
+
+        (__local_x = __local_x << (1 as u32))
+
+    }
+
+    return __local_n
+
+}
+
+@[repr(C)]
+pub type lexbor_diyfp_from_d2_u_anon = union { d: f64 = 0.0, u64: u64 = 0 }
+impl Copy for lexbor_diyfp_from_d2_u_anon
+fn lexbor_diyfp_from_d2(__param_d: f64) -> lexbor_diyfp_t {
+    var __local_biased_exp: i32
+
+    var __local_significand: u64
+
+    var __local_r: lexbor_diyfp_t
+
+    var __local_u: lexbor_diyfp_from_d2_u_anon
+
+    (__local_u.d = __param_d)
+
+    (__local_biased_exp = (((((((unsafe *(&raw const __local_u as *const lexbor_diyfp_from_d2_u_anon)).u64 as u64) & (((((2146435072 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64)) as u64) >> (52 as u32)) as i32)))
+
+    (__local_significand = (((((unsafe *(&raw const __local_u as *const lexbor_diyfp_from_d2_u_anon)).u64 as u64) & (((((1048575 as u64) << (32 as u32)) as u64) +% (4294967295 as u64)) as u64)) as u64)))
+
+    if (__local_biased_exp != 0) {
+        (__local_r.significand = ((((__local_significand as u64) +% (((((1048576 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64)) as u64)))
+
+        (__local_r.exp = (((__local_biased_exp - (1023 + 52)) as i32)))
+
+    } else {
+        (__local_r.significand = __local_significand)
+
+        (__local_r.exp = ((((0 - (1023 + 52)) + 1) as i32)))
+
+    }
+
+    return __local_r
+
+}
+
+@[repr(C)]
+pub type lexbor_diyfp_2d_u_anon = union { d: f64 = 0.0, u64: u64 = 0 }
+impl Copy for lexbor_diyfp_2d_u_anon
+fn lexbor_diyfp_2d(__param_v: lexbor_diyfp_t) -> f64 {
+    var __local_exp: i32
+
+    var __local_significand: u64
+
+    var __local_biased_exp: u64
+
+
+    var __local_u: lexbor_diyfp_2d_u_anon
+
+    (__local_exp = (unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).exp)
+
+    (__local_significand = (unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).significand)
+
+    while (__local_significand > ((((((1048576 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64) +% (((((1048575 as u64) << (32 as u32)) as u64) +% (4294967295 as u64)) as u64))) {
+        (__local_significand = __local_significand >> (1 as u32))
+
+        (__local_exp = __local_exp + 1)
+
+    }
+
+    if (__local_exp >= (2047 - (1023 + 52))) {
+        return ((((1.0 as f32) / (0.0 as f32)) as f64))
+
+    }
+
+    if (__local_exp < ((0 - (1023 + 52)) + 1)) {
+        return 0.0
+
+    }
+
+    while true {
+        var __ci_expr_logic_0: i32 = 0
+
+        if (__local_exp > ((0 - (1023 + 52)) + 1)) {
+            (__ci_expr_logic_0 = (if ((__local_significand as u64) & (((((1048576 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64)) == 0: 1 else: 0))
+        }
+
+        if (not __ci_expr_logic_0) {
+            break
+        }
+
+        (__local_significand = __local_significand << (1 as u32))
+
+        (__local_exp = __local_exp - 1)
+
+    }
+
+    var __ci_expr_logic_1: i32 = 0
+
+    if (__local_exp == ((0 - (1023 + 52)) + 1)) {
+        (__ci_expr_logic_1 = (if ((__local_significand as u64) & (((((1048576 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64)) == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_1 {
+        (__local_biased_exp = ((0 as u64)))
+
+    } else {
+        (__local_biased_exp = (((__local_exp + (1023 + 52)) as u64)))
+
+    }
+
+
+    (__local_u.u64 = ((((((__local_significand as u64) & (((((1048575 as u64) << (32 as u32)) as u64) +% (4294967295 as u64)) as u64)) as u64) | (((__local_biased_exp as u64) << (52 as u32)) as u64)) as u64)))
+
+    return (unsafe *(&raw const __local_u as *const lexbor_diyfp_2d_u_anon)).d
+
+}
+
+fn lexbor_diyfp_shift_left(__param_v: lexbor_diyfp_t, __param_shift: u32) -> lexbor_diyfp_t {
+    return ((lexbor_diyfp_t { significand: ((((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).significand as u64) << (__param_shift as u32))), exp: (((((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).exp as u32) -% (__param_shift as u32))) as i32) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_shift_right(__param_v: lexbor_diyfp_t, __param_shift: u32) -> lexbor_diyfp_t {
+    return ((lexbor_diyfp_t { significand: ((((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).significand as u64) >> (__param_shift as u32))), exp: (((((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).exp as u32) +% (__param_shift as u32))) as i32) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_sub(__param_lhs: lexbor_diyfp_t, __param_rhs: lexbor_diyfp_t) -> lexbor_diyfp_t {
+    return ((lexbor_diyfp_t { significand: ((((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).significand as u64) -% ((unsafe *(&raw const __param_rhs as *const lexbor_diyfp_t)).significand as u64))), exp: ((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).exp) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_mul(__param_lhs: lexbor_diyfp_t, __param_rhs: lexbor_diyfp_t) -> lexbor_diyfp_t {
+    var __local_a: u64
+
+    var __local_b: u64
+
+    var __local_c: u64
+
+    var __local_d: u64
+
+    var __local_ac: u64
+
+    var __local_bc: u64
+
+    var __local_ad: u64
+
+    var __local_bd: u64
+
+    var __local_tmp: u64
+
+
+    (__local_a = (((((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).significand as u64) >> (32 as u32)) as u64)))
+
+    (__local_b = (((((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).significand as u64) & (4294967295 as u64)) as u64)))
+
+    (__local_c = (((((unsafe *(&raw const __param_rhs as *const lexbor_diyfp_t)).significand as u64) >> (32 as u32)) as u64)))
+
+    (__local_d = (((((unsafe *(&raw const __param_rhs as *const lexbor_diyfp_t)).significand as u64) & (4294967295 as u64)) as u64)))
+
+    (__local_ac = ((((__local_a as u64) *% (__local_c as u64)) as u64)))
+
+    (__local_bc = ((((__local_b as u64) *% (__local_c as u64)) as u64)))
+
+    (__local_ad = ((((__local_a as u64) *% (__local_d as u64)) as u64)))
+
+    (__local_bd = ((((__local_b as u64) *% (__local_d as u64)) as u64)))
+
+    (__local_tmp = ((((((((__local_bd as u64) >> (32 as u32)) as u64) +% (((__local_ad as u64) & (4294967295 as u64)) as u64)) as u64) +% (((__local_bc as u64) & (4294967295 as u64)) as u64)) as u64)))
+
+    (__local_tmp = (__local_tmp +% 2147483648))
+
+    return ((lexbor_diyfp_t { significand: (((((((__local_ac as u64) +% ((((__local_ad as u64) >> (32 as u32))) as u64)) as u64) +% ((((__local_bc as u64) >> (32 as u32))) as u64)) as u64) +% ((((__local_tmp as u64) >> (32 as u32))) as u64))), exp: ((((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).exp + (unsafe *(&raw const __param_rhs as *const lexbor_diyfp_t)).exp) + 64)) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_normalize(__param_v: lexbor_diyfp_t) -> lexbor_diyfp_t {
+    return lexbor_diyfp_shift_left(__param_v, (lexbor_diyfp_leading_zeros64((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).significand) as u32))
+
+}
+
+let lexbor_cached_powers: List[lexbor_diyfp_cpe_t] = [lexbor_diyfp_cpe_t { significand: ((((((4203730336 as u64) << (32 as u32))) as u64) +% (136053384 as u64))), bin_exp: -1220, dec_exp: -348 }, lexbor_diyfp_cpe_t { significand: ((((((3132023167 as u64) << (32 as u32))) as u64) +% (2722021238 as u64))), bin_exp: -1193, dec_exp: -340 }, lexbor_diyfp_cpe_t { significand: ((((((2333539104 as u64) << (32 as u32))) as u64) +% (810921078 as u64))), bin_exp: -1166, dec_exp: -332 }, lexbor_diyfp_cpe_t { significand: ((((((3477244234 as u64) << (32 as u32))) as u64) +% (1573795306 as u64))), bin_exp: -1140, dec_exp: -324 }, lexbor_diyfp_cpe_t { significand: ((((((2590748842 as u64) << (32 as u32))) as u64) +% (1432697645 as u64))), bin_exp: -1113, dec_exp: -316 }, lexbor_diyfp_cpe_t { significand: ((((((3860516611 as u64) << (32 as u32))) as u64) +% (1025131999 as u64))), bin_exp: -1087, dec_exp: -308 }, lexbor_diyfp_cpe_t { significand: ((((((2876309015 as u64) << (32 as u32))) as u64) +% (3348809418 as u64))), bin_exp: -1060, dec_exp: -300 }, lexbor_diyfp_cpe_t { significand: ((((((4286034428 as u64) << (32 as u32))) as u64) +% (3200048207 as u64))), bin_exp: -1034, dec_exp: -292 }, lexbor_diyfp_cpe_t { significand: ((((((3193344495 as u64) << (32 as u32))) as u64) +% (1097586188 as u64))), bin_exp: -1007, dec_exp: -284 }, lexbor_diyfp_cpe_t { significand: ((((((2379227053 as u64) << (32 as u32))) as u64) +% (2424306748 as u64))), bin_exp: -980, dec_exp: -276 }, lexbor_diyfp_cpe_t { significand: ((((((3545324584 as u64) << (32 as u32))) as u64) +% (827693699 as u64))), bin_exp: -954, dec_exp: -268 }, lexbor_diyfp_cpe_t { significand: ((((((2641472655 as u64) << (32 as u32))) as u64) +% (2913388981 as u64))), bin_exp: -927, dec_exp: -260 }, lexbor_diyfp_cpe_t { significand: ((((((3936100983 as u64) << (32 as u32))) as u64) +% (602835915 as u64))), bin_exp: -901, dec_exp: -252 }, lexbor_diyfp_cpe_t { significand: ((((((2932623761 as u64) << (32 as u32))) as u64) +% (1081627501 as u64))), bin_exp: -874, dec_exp: -244 }, lexbor_diyfp_cpe_t { significand: ((((((2184974969 as u64) << (32 as u32))) as u64) +% (1572261463 as u64))), bin_exp: -847, dec_exp: -236 }, lexbor_diyfp_cpe_t { significand: ((((((3255866422 as u64) << (32 as u32))) as u64) +% (1308317239 as u64))), bin_exp: -821, dec_exp: -228 }, lexbor_diyfp_cpe_t { significand: ((((((2425809519 as u64) << (32 as u32))) as u64) +% (944281679 as u64))), bin_exp: -794, dec_exp: -220 }, lexbor_diyfp_cpe_t { significand: ((((((3614737867 as u64) << (32 as u32))) as u64) +% (629291719 as u64))), bin_exp: -768, dec_exp: -212 }, lexbor_diyfp_cpe_t { significand: ((((((2693189581 as u64) << (32 as u32))) as u64) +% (2545915892 as u64))), bin_exp: -741, dec_exp: -204 }, lexbor_diyfp_cpe_t { significand: ((((((4013165208 as u64) << (32 as u32))) as u64) +% (388672741 as u64))), bin_exp: -715, dec_exp: -196 }, lexbor_diyfp_cpe_t { significand: ((((((2990041083 as u64) << (32 as u32))) as u64) +% (708162190 as u64))), bin_exp: -688, dec_exp: -188 }, lexbor_diyfp_cpe_t { significand: ((((((2227754207 as u64) << (32 as u32))) as u64) +% (3536207675 as u64))), bin_exp: -661, dec_exp: -180 }, lexbor_diyfp_cpe_t { significand: ((((((3319612455 as u64) << (32 as u32))) as u64) +% (450088378 as u64))), bin_exp: -635, dec_exp: -172 }, lexbor_diyfp_cpe_t { significand: ((((((2473304014 as u64) << (32 as u32))) as u64) +% (3139815830 as u64))), bin_exp: -608, dec_exp: -164 }, lexbor_diyfp_cpe_t { significand: ((((((3685510180 as u64) << (32 as u32))) as u64) +% (2103616900 as u64))), bin_exp: -582, dec_exp: -156 }, lexbor_diyfp_cpe_t { significand: ((((((2745919064 as u64) << (32 as u32))) as u64) +% (224385782 as u64))), bin_exp: -555, dec_exp: -148 }, lexbor_diyfp_cpe_t { significand: ((((((4091738259 as u64) << (32 as u32))) as u64) +% (3737383206 as u64))), bin_exp: -529, dec_exp: -140 }, lexbor_diyfp_cpe_t { significand: ((((((3048582568 as u64) << (32 as u32))) as u64) +% (2868871352 as u64))), bin_exp: -502, dec_exp: -132 }, lexbor_diyfp_cpe_t { significand: ((((((2271371013 as u64) << (32 as u32))) as u64) +% (1820084875 as u64))), bin_exp: -475, dec_exp: -124 }, lexbor_diyfp_cpe_t { significand: ((((((3384606560 as u64) << (32 as u32))) as u64) +% (885076051 as u64))), bin_exp: -449, dec_exp: -116 }, lexbor_diyfp_cpe_t { significand: ((((((2521728396 as u64) << (32 as u32))) as u64) +% (2444895829 as u64))), bin_exp: -422, dec_exp: -108 }, lexbor_diyfp_cpe_t { significand: ((((((3757668132 as u64) << (32 as u32))) as u64) +% (1881767613 as u64))), bin_exp: -396, dec_exp: -100 }, lexbor_diyfp_cpe_t { significand: ((((((2799680927 as u64) << (32 as u32))) as u64) +% (3102062735 as u64))), bin_exp: -369, dec_exp: -92 }, lexbor_diyfp_cpe_t { significand: ((((((4171849679 as u64) << (32 as u32))) as u64) +% (2289335700 as u64))), bin_exp: -343, dec_exp: -84 }, lexbor_diyfp_cpe_t { significand: ((((((3108270227 as u64) << (32 as u32))) as u64) +% (2410191823 as u64))), bin_exp: -316, dec_exp: -76 }, lexbor_diyfp_cpe_t { significand: ((((((2315841784 as u64) << (32 as u32))) as u64) +% (3205436779 as u64))), bin_exp: -289, dec_exp: -68 }, lexbor_diyfp_cpe_t { significand: ((((((3450873173 as u64) << (32 as u32))) as u64) +% (1697722806 as u64))), bin_exp: -263, dec_exp: -60 }, lexbor_diyfp_cpe_t { significand: ((((((2571100870 as u64) << (32 as u32))) as u64) +% (3497754540 as u64))), bin_exp: -236, dec_exp: -52 }, lexbor_diyfp_cpe_t { significand: ((((((3831238852 as u64) << (32 as u32))) as u64) +% (707476230 as u64))), bin_exp: -210, dec_exp: -44 }, lexbor_diyfp_cpe_t { significand: ((((((2854495385 as u64) << (32 as u32))) as u64) +% (1769181907 as u64))), bin_exp: -183, dec_exp: -36 }, lexbor_diyfp_cpe_t { significand: ((((((4253529586 as u64) << (32 as u32))) as u64) +% (2197867022 as u64))), bin_exp: -157, dec_exp: -28 }, lexbor_diyfp_cpe_t { significand: ((((((3169126500 as u64) << (32 as u32))) as u64) +% (2450594539 as u64))), bin_exp: -130, dec_exp: -20 }, lexbor_diyfp_cpe_t { significand: ((((((2361183241 as u64) << (32 as u32))) as u64) +% (1867548876 as u64))), bin_exp: -103, dec_exp: -12 }, lexbor_diyfp_cpe_t { significand: ((((((3518437208 as u64) << (32 as u32))) as u64) +% (3793315116 as u64))), bin_exp: -77, dec_exp: -4 }, lexbor_diyfp_cpe_t { significand: ((((((2621440000 as u64) << (32 as u32))) as u64) +% (0 as u64))), bin_exp: -50, dec_exp: 4 }, lexbor_diyfp_cpe_t { significand: ((((((3906250000 as u64) << (32 as u32))) as u64) +% (0 as u64))), bin_exp: -24, dec_exp: 12 }, lexbor_diyfp_cpe_t { significand: ((((((2910383045 as u64) << (32 as u32))) as u64) +% (2892103680 as u64))), bin_exp: 3, dec_exp: 20 }, lexbor_diyfp_cpe_t { significand: ((((((2168404344 as u64) << (32 as u32))) as u64) +% (4170451332 as u64))), bin_exp: 30, dec_exp: 28 }, lexbor_diyfp_cpe_t { significand: ((((((3231174267 as u64) << (32 as u32))) as u64) +% (3372684723 as u64))), bin_exp: 56, dec_exp: 36 }, lexbor_diyfp_cpe_t { significand: ((((((2407412430 as u64) << (32 as u32))) as u64) +% (2078956656 as u64))), bin_exp: 83, dec_exp: 44 }, lexbor_diyfp_cpe_t { significand: ((((((3587324068 as u64) << (32 as u32))) as u64) +% (2884206696 as u64))), bin_exp: 109, dec_exp: 52 }, lexbor_diyfp_cpe_t { significand: ((((((2672764710 as u64) << (32 as u32))) as u64) +% (395977285 as u64))), bin_exp: 136, dec_exp: 60 }, lexbor_diyfp_cpe_t { significand: ((((((3982729777 as u64) << (32 as u32))) as u64) +% (3569679143 as u64))), bin_exp: 162, dec_exp: 68 }, lexbor_diyfp_cpe_t { significand: ((((((2967364920 as u64) << (32 as u32))) as u64) +% (2361961896 as u64))), bin_exp: 189, dec_exp: 76 }, lexbor_diyfp_cpe_t { significand: ((((((2210859150 as u64) << (32 as u32))) as u64) +% (447440347 as u64))), bin_exp: 216, dec_exp: 84 }, lexbor_diyfp_cpe_t { significand: ((((((3294436857 as u64) << (32 as u32))) as u64) +% (1114709402 as u64))), bin_exp: 242, dec_exp: 92 }, lexbor_diyfp_cpe_t { significand: ((((((2454546732 as u64) << (32 as u32))) as u64) +% (2786846552 as u64))), bin_exp: 269, dec_exp: 100 }, lexbor_diyfp_cpe_t { significand: ((((((3657559652 as u64) << (32 as u32))) as u64) +% (443583978 as u64))), bin_exp: 295, dec_exp: 108 }, lexbor_diyfp_cpe_t { significand: ((((((2725094297 as u64) << (32 as u32))) as u64) +% (2599384906 as u64))), bin_exp: 322, dec_exp: 116 }, lexbor_diyfp_cpe_t { significand: ((((((4060706939 as u64) << (32 as u32))) as u64) +% (3028118405 as u64))), bin_exp: 348, dec_exp: 124 }, lexbor_diyfp_cpe_t { significand: ((((((3025462433 as u64) << (32 as u32))) as u64) +% (2044532855 as u64))), bin_exp: 375, dec_exp: 132 }, lexbor_diyfp_cpe_t { significand: ((((((2254145170 as u64) << (32 as u32))) as u64) +% (1536935362 as u64))), bin_exp: 402, dec_exp: 140 }, lexbor_diyfp_cpe_t { significand: ((((((3358938053 as u64) << (32 as u32))) as u64) +% (3365297469 as u64))), bin_exp: 428, dec_exp: 148 }, lexbor_diyfp_cpe_t { significand: ((((((2502603868 as u64) << (32 as u32))) as u64) +% (4204241075 as u64))), bin_exp: 455, dec_exp: 156 }, lexbor_diyfp_cpe_t { significand: ((((((3729170365 as u64) << (32 as u32))) as u64) +% (2577424355 as u64))), bin_exp: 481, dec_exp: 164 }, lexbor_diyfp_cpe_t { significand: ((((((2778448436 as u64) << (32 as u32))) as u64) +% (3677981733 as u64))), bin_exp: 508, dec_exp: 172 }, lexbor_diyfp_cpe_t { significand: ((((((4140210802 as u64) << (32 as u32))) as u64) +% (2744688476 as u64))), bin_exp: 534, dec_exp: 180 }, lexbor_diyfp_cpe_t { significand: ((((((3084697427 as u64) << (32 as u32))) as u64) +% (1424604878 as u64))), bin_exp: 561, dec_exp: 188 }, lexbor_diyfp_cpe_t { significand: ((((((2298278679 as u64) << (32 as u32))) as u64) +% (4062331362 as u64))), bin_exp: 588, dec_exp: 196 }, lexbor_diyfp_cpe_t { significand: ((((((3424702107 as u64) << (32 as u32))) as u64) +% (3546052773 as u64))), bin_exp: 614, dec_exp: 204 }, lexbor_diyfp_cpe_t { significand: ((((((2551601907 as u64) << (32 as u32))) as u64) +% (2065781727 as u64))), bin_exp: 641, dec_exp: 212 }, lexbor_diyfp_cpe_t { significand: ((((((3802183132 as u64) << (32 as u32))) as u64) +% (2535403578 as u64))), bin_exp: 667, dec_exp: 220 }, lexbor_diyfp_cpe_t { significand: ((((((2832847187 as u64) << (32 as u32))) as u64) +% (1558426518 as u64))), bin_exp: 694, dec_exp: 228 }, lexbor_diyfp_cpe_t { significand: ((((((4221271257 as u64) << (32 as u32))) as u64) +% (2762425404 as u64))), bin_exp: 720, dec_exp: 236 }, lexbor_diyfp_cpe_t { significand: ((((((3145092172 as u64) << (32 as u32))) as u64) +% (2812560400 as u64))), bin_exp: 747, dec_exp: 244 }, lexbor_diyfp_cpe_t { significand: ((((((2343276271 as u64) << (32 as u32))) as u64) +% (3057687578 as u64))), bin_exp: 774, dec_exp: 252 }, lexbor_diyfp_cpe_t { significand: ((((((3491753744 as u64) << (32 as u32))) as u64) +% (2790753324 as u64))), bin_exp: 800, dec_exp: 260 }, lexbor_diyfp_cpe_t { significand: ((((((2601559269 as u64) << (32 as u32))) as u64) +% (3918606633 as u64))), bin_exp: 827, dec_exp: 268 }, lexbor_diyfp_cpe_t { significand: ((((((3876625403 as u64) << (32 as u32))) as u64) +% (2711358621 as u64))), bin_exp: 853, dec_exp: 276 }, lexbor_diyfp_cpe_t { significand: ((((((2888311001 as u64) << (32 as u32))) as u64) +% (1648096297 as u64))), bin_exp: 880, dec_exp: 284 }, lexbor_diyfp_cpe_t { significand: ((((((2151959390 as u64) << (32 as u32))) as u64) +% (2057817989 as u64))), bin_exp: 907, dec_exp: 292 }, lexbor_diyfp_cpe_t { significand: ((((((3206669376 as u64) << (32 as u32))) as u64) +% (61660461 as u64))), bin_exp: 933, dec_exp: 300 }, lexbor_diyfp_cpe_t { significand: ((((((2389154863 as u64) << (32 as u32))) as u64) +% (1581580175 as u64))), bin_exp: 960, dec_exp: 308 }, lexbor_diyfp_cpe_t { significand: ((((((3560118173 as u64) << (32 as u32))) as u64) +% (2626467905 as u64))), bin_exp: 986, dec_exp: 316 }, lexbor_diyfp_cpe_t { significand: ((((((2652494738 as u64) << (32 as u32))) as u64) +% (3034782633 as u64))), bin_exp: 1013, dec_exp: 324 }, lexbor_diyfp_cpe_t { significand: ((((((3952525166 as u64) << (32 as u32))) as u64) +% (3135207385 as u64))), bin_exp: 1039, dec_exp: 332 }, lexbor_diyfp_cpe_t { significand: ((((((2944860731 as u64) << (32 as u32))) as u64) +% (2616258155 as u64))), bin_exp: 1066, dec_exp: 340 }]

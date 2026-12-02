@@ -1,0 +1,195 @@
+// std.html — WHATWG HTML5 tokenizer and text extraction facade over the
+// migrated Lexbor v3.0.0 engine (`std.engines.lexbor`).
+
+use rt.rt_core
+use std.collections
+use std.string
+use std.engines.lexbor.defs
+use std.engines.lexbor.html_tokenizer
+use std.engines.lexbor.lxb_tag
+
+/// Classification of an HTML5 token emitted by `tokenize_html`.
+pub enum HtmlTokenKind {
+    Text,
+    StartTag,
+    EndTag,
+    Comment,
+    Doctype,
+}
+
+/// An attribute on an HTML start tag, with its value entity-decoded.
+pub type HtmlAttr {
+    pub name: str,
+    pub value: str,
+    pub has_value: bool,
+}
+
+/// A single token produced by WHATWG HTML5 tokenization.
+pub type HtmlToken {
+    pub kind: HtmlTokenKind,
+    pub name: str,
+    pub text: str,
+    pub attrs: List[HtmlAttr],
+    pub self_closing: bool,
+}
+
+type HtmlTokenizeState {
+    tokens: List[HtmlToken],
+}
+
+type HtmlTextState {
+    out: StringBuilder,
+    skip_non_visible: bool,
+    skip_depth: i32,
+}
+
+unsafe fn html_bytes_to_str(begin: *const u8, end: *const u8) -> str:
+    if begin == null or end == null:
+        return ""
+    let n = (end as i64) - (begin as i64)
+    if n <= 0:
+        return ""
+    with_str_from_bytes(begin, n)
+
+unsafe fn html_tag_name(token: *mut lxb_html_token_t) -> str:
+    var name_len: u64 = 0
+    let name_ptr = lxb_tag_name_by_id_noi((*token).tag_id, &raw mut name_len)
+    if name_ptr != null and name_len > 0 as u64:
+        return with_str_from_bytes(name_ptr, name_len as i64)
+    html_bytes_to_str((*token).begin, (*token).end)
+
+unsafe fn html_attr_name(attr: *mut lxb_html_token_attr) -> str:
+    let data = (*attr).name
+    if data != null:
+        let len = (*data).entry.length as i64
+        if len <= 0:
+            return ""
+        if len <= 16:
+            return with_str_from_bytes(&raw const (*data).entry.u.short_str[0], len)
+        let lp = (*data).entry.u.long_str
+        if lp != null:
+            return with_str_from_bytes(lp as *const u8, len)
+    html_bytes_to_str((*attr).name_begin, (*attr).name_end)
+
+fn html_is_non_visible_tag(tag_id: u64) -> bool:
+    tag_id == LXB_TAG_SCRIPT as u64 or tag_id == LXB_TAG_STYLE as u64 or tag_id == LXB_TAG_NOSCRIPT as u64 or tag_id == LXB_TAG_TEMPLATE as u64
+
+unsafe fn html_tokenize_cb(tkz: *mut lxb_html_tokenizer, token: *mut lxb_html_token_t, ctx_ptr: *mut c_void) -> *mut lxb_html_token_t:
+    let state = ctx_ptr as *mut HtmlTokenizeState
+    let tag_id = (*token).tag_id
+    if tag_id == LXB_TAG__END_OF_FILE as u64:
+        return token
+    if tag_id == LXB_TAG__TEXT as u64:
+        let text = html_bytes_to_str((*token).text_start, (*token).text_end)
+        if text.len() > 0:
+            (*state).tokens.push(HtmlToken { kind: .Text, name: "", text, attrs: [], self_closing: false })
+        return token
+    if tag_id == LXB_TAG__EM_COMMENT as u64:
+        let text = html_bytes_to_str((*token).text_start, (*token).text_end)
+        (*state).tokens.push(HtmlToken { kind: .Comment, name: "", text, attrs: [], self_closing: false })
+        return token
+    if tag_id == LXB_TAG__EM_DOCTYPE as u64:
+        let text = html_bytes_to_str((*token).begin, (*token).end)
+        (*state).tokens.push(HtmlToken { kind: .Doctype, name: "", text, attrs: [], self_closing: false })
+        return token
+    let name = html_tag_name(token)
+    let is_close = ((*token).type & LXB_HTML_TOKEN_TYPE_CLOSE) != 0
+    let self_closing = ((*token).type & LXB_HTML_TOKEN_TYPE_CLOSE_SELF) != 0
+    if is_close:
+        (*state).tokens.push(HtmlToken { kind: .EndTag, name, text: "", attrs: [], self_closing: false })
+        return token
+    let attrs = []
+    var attr = (*token).attr_first
+    while attr != null:
+        let aname = html_attr_name(attr)
+        let has_value = (*attr).value_begin != null
+        let aval = if (*attr).value != null and (*attr).value_size > 0 as u64:
+            with_str_from_bytes((*attr).value as *const u8, (*attr).value_size as i64)
+        else:
+            ""
+        attrs.push(HtmlAttr { name: aname, value: aval, has_value })
+        attr = (*attr).next
+    (*state).tokens.push(HtmlToken { kind: .StartTag, name, text: "", attrs, self_closing })
+    if not self_closing:
+        (*tkz).set_state_by_tag(true, tag_id, LXB_NS_HTML as u64)
+    token
+
+unsafe fn html_text_cb(tkz: *mut lxb_html_tokenizer, token: *mut lxb_html_token_t, ctx_ptr: *mut c_void) -> *mut lxb_html_token_t:
+    let state = ctx_ptr as *mut HtmlTextState
+    let tag_id = (*token).tag_id
+    if tag_id == LXB_TAG__END_OF_FILE as u64 or tag_id == LXB_TAG__EM_COMMENT as u64 or tag_id == LXB_TAG__EM_DOCTYPE as u64:
+        return token
+    if tag_id == LXB_TAG__TEXT as u64:
+        if (*state).skip_depth == 0:
+            let text = html_bytes_to_str((*token).text_start, (*token).text_end)
+            if text.len() > 0:
+                (*state).out.push_str(text)
+        return token
+    let is_close = ((*token).type & LXB_HTML_TOKEN_TYPE_CLOSE) != 0
+    let self_closing = ((*token).type & LXB_HTML_TOKEN_TYPE_CLOSE_SELF) != 0
+    if (*state).skip_non_visible and html_is_non_visible_tag(tag_id):
+        if is_close:
+            if (*state).skip_depth > 0:
+                (*state).skip_depth = (*state).skip_depth - 1
+        else if not self_closing:
+            (*state).skip_depth = (*state).skip_depth + 1
+    if not is_close and not self_closing:
+        (*tkz).set_state_by_tag(true, tag_id, LXB_NS_HTML as u64)
+    token
+
+fn html_collect_text(source: &str, skip_non_visible: bool) -> str:
+    if source.len() == 0:
+        return ""
+    let tkz = lxb_html_tokenizer_create()
+    if tkz == null:
+        return ""
+    let init_rc = unsafe { lxb_html_tokenizer_init(tkz) }
+    if init_rc != 0 as u32:
+        unsafe { lxb_html_tokenizer_destroy(tkz) }
+        return ""
+    var state = HtmlTextState { out: StringBuilder.new(), skip_non_visible, skip_depth: 0 }
+    unsafe { lxb_html_tokenizer_callback_token_done_set_noi(tkz, Some(html_text_cb), &raw mut state as *mut c_void) }
+    let src_len = source.len()
+    let begin_rc = unsafe { (*tkz).begin() }
+    if begin_rc == 0 as u32:
+        let src_ptr = unsafe { *(source as *const str as *const *const u8) }
+        let chunk_rc = unsafe { lxb_html_tokenizer_chunk(tkz, src_ptr, src_len as u64) }
+        if chunk_rc == 0 as u32:
+            unsafe { (*tkz).end() }
+    unsafe { lxb_html_tokenizer_destroy(tkz) }
+    state.out.to_str()
+
+/// Tokenize an HTML5 document or fragment into WHATWG HTML5 tokens with all
+/// text and attribute character references decoded.
+pub fn tokenize_html(source: &str) -> List[HtmlToken]:
+    if source.len() == 0:
+        return []
+    let tkz = lxb_html_tokenizer_create()
+    if tkz == null:
+        return []
+    let init_rc = unsafe { lxb_html_tokenizer_init(tkz) }
+    if init_rc != 0 as u32:
+        unsafe { lxb_html_tokenizer_destroy(tkz) }
+        return []
+    var state = HtmlTokenizeState { tokens: [] }
+    unsafe { lxb_html_tokenizer_callback_token_done_set_noi(tkz, Some(html_tokenize_cb), &raw mut state as *mut c_void) }
+    let src_len = source.len()
+    let begin_rc = unsafe { (*tkz).begin() }
+    if begin_rc == 0 as u32:
+        let src_ptr = unsafe { *(source as *const str as *const *const u8) }
+        let chunk_rc = unsafe { lxb_html_tokenizer_chunk(tkz, src_ptr, src_len as u64) }
+        if chunk_rc == 0 as u32:
+            unsafe { (*tkz).end() }
+    unsafe { lxb_html_tokenizer_destroy(tkz) }
+    state.tokens
+
+/// Extract visible text from HTML, stripping tags, comments, doctypes, and
+/// non-visible `<script>`, `<style>`, `<noscript>`, and `<template>` bodies,
+/// while decoding all HTML5 character references.
+pub fn extract_text(source: &str) -> str:
+    html_collect_text(source, true)
+
+/// Strip HTML tags, comments, and doctypes and decode all HTML5 character
+/// references in text tokens.
+pub fn strip_tags(source: &str) -> str:
+    html_collect_text(source, false)

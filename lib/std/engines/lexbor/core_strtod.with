@@ -1,0 +1,502 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_diyfp
+
+fn lexbor_diyfp_leading_zeros64(__param_x: u64) -> u64 {
+    var __local_x = __param_x
+    var __local_n: u64
+
+    if (__local_x == 0) {
+        return ((64 as u64))
+
+    }
+
+    (__local_n = ((0 as u64)))
+
+    while (((__local_x as u64) & (((0 as u64) -% ((9223372036854775807 as u64) +% (1 as u64))) as u64)) == 0) {
+        (__local_n = (__local_n +% 1))
+
+        (__local_x = __local_x << (1 as u32))
+
+    }
+
+    return __local_n
+
+}
+
+@[repr(C)]
+pub type lexbor_diyfp_from_d2_u_anon = union { d: f64 = 0.0, u64: u64 = 0 }
+impl Copy for lexbor_diyfp_from_d2_u_anon
+fn lexbor_diyfp_from_d2(__param_d: f64) -> lexbor_diyfp_t {
+    var __local_biased_exp: i32
+
+    var __local_significand: u64
+
+    var __local_r: lexbor_diyfp_t
+
+    var __local_u: lexbor_diyfp_from_d2_u_anon
+
+    (__local_u.d = __param_d)
+
+    (__local_biased_exp = (((((((unsafe *(&raw const __local_u as *const lexbor_diyfp_from_d2_u_anon)).u64 as u64) & (((((2146435072 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64)) as u64) >> (52 as u32)) as i32)))
+
+    (__local_significand = (((((unsafe *(&raw const __local_u as *const lexbor_diyfp_from_d2_u_anon)).u64 as u64) & (((((1048575 as u64) << (32 as u32)) as u64) +% (4294967295 as u64)) as u64)) as u64)))
+
+    if (__local_biased_exp != 0) {
+        (__local_r.significand = ((((__local_significand as u64) +% (((((1048576 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64)) as u64)))
+
+        (__local_r.exp = (((__local_biased_exp - (1023 + 52)) as i32)))
+
+    } else {
+        (__local_r.significand = __local_significand)
+
+        (__local_r.exp = ((((0 - (1023 + 52)) + 1) as i32)))
+
+    }
+
+    return __local_r
+
+}
+
+@[repr(C)]
+pub type lexbor_diyfp_2d_u_anon = union { d: f64 = 0.0, u64: u64 = 0 }
+impl Copy for lexbor_diyfp_2d_u_anon
+fn lexbor_diyfp_2d(__param_v: lexbor_diyfp_t) -> f64 {
+    var __local_exp: i32
+
+    var __local_significand: u64
+
+    var __local_biased_exp: u64
+
+
+    var __local_u: lexbor_diyfp_2d_u_anon
+
+    (__local_exp = (unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).exp)
+
+    (__local_significand = (unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).significand)
+
+    while (__local_significand > ((((((1048576 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64) +% (((((1048575 as u64) << (32 as u32)) as u64) +% (4294967295 as u64)) as u64))) {
+        (__local_significand = __local_significand >> (1 as u32))
+
+        (__local_exp = __local_exp + 1)
+
+    }
+
+    if (__local_exp >= (2047 - (1023 + 52))) {
+        return ((((1.0 as f32) / (0.0 as f32)) as f64))
+
+    }
+
+    if (__local_exp < ((0 - (1023 + 52)) + 1)) {
+        return 0.0
+
+    }
+
+    while true {
+        var __ci_expr_logic_0: i32 = 0
+
+        if (__local_exp > ((0 - (1023 + 52)) + 1)) {
+            (__ci_expr_logic_0 = (if ((__local_significand as u64) & (((((1048576 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64)) == 0: 1 else: 0))
+        }
+
+        if (not __ci_expr_logic_0) {
+            break
+        }
+
+        (__local_significand = __local_significand << (1 as u32))
+
+        (__local_exp = __local_exp - 1)
+
+    }
+
+    var __ci_expr_logic_1: i32 = 0
+
+    if (__local_exp == ((0 - (1023 + 52)) + 1)) {
+        (__ci_expr_logic_1 = (if ((__local_significand as u64) & (((((1048576 as u64) << (32 as u32)) as u64) +% (0 as u64)) as u64)) == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_1 {
+        (__local_biased_exp = ((0 as u64)))
+
+    } else {
+        (__local_biased_exp = (((__local_exp + (1023 + 52)) as u64)))
+
+    }
+
+
+    (__local_u.u64 = ((((((__local_significand as u64) & (((((1048575 as u64) << (32 as u32)) as u64) +% (4294967295 as u64)) as u64)) as u64) | (((__local_biased_exp as u64) << (52 as u32)) as u64)) as u64)))
+
+    return (unsafe *(&raw const __local_u as *const lexbor_diyfp_2d_u_anon)).d
+
+}
+
+fn lexbor_diyfp_shift_left(__param_v: lexbor_diyfp_t, __param_shift: u32) -> lexbor_diyfp_t {
+    return ((lexbor_diyfp_t { significand: ((((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).significand as u64) << (__param_shift as u32))), exp: (((((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).exp as u32) -% (__param_shift as u32))) as i32) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_shift_right(__param_v: lexbor_diyfp_t, __param_shift: u32) -> lexbor_diyfp_t {
+    return ((lexbor_diyfp_t { significand: ((((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).significand as u64) >> (__param_shift as u32))), exp: (((((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).exp as u32) +% (__param_shift as u32))) as i32) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_sub(__param_lhs: lexbor_diyfp_t, __param_rhs: lexbor_diyfp_t) -> lexbor_diyfp_t {
+    return ((lexbor_diyfp_t { significand: ((((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).significand as u64) -% ((unsafe *(&raw const __param_rhs as *const lexbor_diyfp_t)).significand as u64))), exp: ((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).exp) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_mul(__param_lhs: lexbor_diyfp_t, __param_rhs: lexbor_diyfp_t) -> lexbor_diyfp_t {
+    var __local_a: u64
+
+    var __local_b: u64
+
+    var __local_c: u64
+
+    var __local_d: u64
+
+    var __local_ac: u64
+
+    var __local_bc: u64
+
+    var __local_ad: u64
+
+    var __local_bd: u64
+
+    var __local_tmp: u64
+
+
+    (__local_a = (((((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).significand as u64) >> (32 as u32)) as u64)))
+
+    (__local_b = (((((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).significand as u64) & (4294967295 as u64)) as u64)))
+
+    (__local_c = (((((unsafe *(&raw const __param_rhs as *const lexbor_diyfp_t)).significand as u64) >> (32 as u32)) as u64)))
+
+    (__local_d = (((((unsafe *(&raw const __param_rhs as *const lexbor_diyfp_t)).significand as u64) & (4294967295 as u64)) as u64)))
+
+    (__local_ac = ((((__local_a as u64) *% (__local_c as u64)) as u64)))
+
+    (__local_bc = ((((__local_b as u64) *% (__local_c as u64)) as u64)))
+
+    (__local_ad = ((((__local_a as u64) *% (__local_d as u64)) as u64)))
+
+    (__local_bd = ((((__local_b as u64) *% (__local_d as u64)) as u64)))
+
+    (__local_tmp = ((((((((__local_bd as u64) >> (32 as u32)) as u64) +% (((__local_ad as u64) & (4294967295 as u64)) as u64)) as u64) +% (((__local_bc as u64) & (4294967295 as u64)) as u64)) as u64)))
+
+    (__local_tmp = (__local_tmp +% 2147483648))
+
+    return ((lexbor_diyfp_t { significand: (((((((__local_ac as u64) +% ((((__local_ad as u64) >> (32 as u32))) as u64)) as u64) +% ((((__local_bc as u64) >> (32 as u32))) as u64)) as u64) +% ((((__local_tmp as u64) >> (32 as u32))) as u64))), exp: ((((unsafe *(&raw const __param_lhs as *const lexbor_diyfp_t)).exp + (unsafe *(&raw const __param_rhs as *const lexbor_diyfp_t)).exp) + 64)) } as lexbor_diyfp_t))
+
+}
+
+fn lexbor_diyfp_normalize(__param_v: lexbor_diyfp_t) -> lexbor_diyfp_t {
+    return lexbor_diyfp_shift_left(__param_v, (lexbor_diyfp_leading_zeros64((unsafe *(&raw const __param_v as *const lexbor_diyfp_t)).significand) as u32))
+
+}
+
+// contract: unproved:0:read only
+pub unsafe fn lexbor_strtod_internal(__param_start: *const u8, __param_length: u64, __param_exp: i32) -> f64 {
+    var __local_start = __param_start
+    var __local_length = __param_length
+    var __local_exp = __param_exp
+    var __local_left: u64
+
+    var __local_right: u64
+
+
+    var __local_p: *const u8
+
+    var __local_e: *const u8
+
+    var __local_b: *const u8
+
+
+    (__local_p = __local_start)
+
+    (__local_e = __local_p + (__local_length as usize))
+
+    while (__local_p < __local_e) {
+        if ((*__local_p) != 48) {
+            (__local_start = __local_p)
+
+            break
+
+        }
+
+        (__local_p = __local_p + 1)
+
+    }
+
+    (__local_left = ((((((__local_e as usize) -% (__local_p as usize)) as i64) / (sizeof[u8]() as i64)) as u64)))
+
+    (__local_b = __local_start)
+
+    (__local_p = (__local_b + (__local_left as usize)) - ((1 as isize) as usize))
+
+    while (__local_p > __local_b) {
+        if ((*__local_p) != 48) {
+            break
+
+        }
+
+        (__local_p = __local_p - 1)
+
+    }
+
+    (__local_right = (((((((__local_p as usize) -% (__local_b as usize)) as i64) / (sizeof[u8]() as i64)) + 1) as u64)))
+
+    (__local_length = __local_right)
+
+    if (__local_length == 0) {
+        return 0.0
+
+    }
+
+    (__local_exp = __local_exp + (((__local_left as u64) -% (__local_right as u64)) as i32))
+
+    if (((__local_exp + (__local_length as i32)) - 1) >= 309) {
+        return ((((1.0 as f32) / (0.0 as f32)) as f64))
+
+    }
+
+    if ((__local_exp + (__local_length as i32)) <= -324) {
+        return 0.0
+
+    }
+
+    return lexbor_strtod_diyfp_strtod(__local_start, __local_length, __local_exp)
+
+}
+
+// contract: unproved:0:read only,out:2:i32
+unsafe fn lexbor_strtod_diyfp_read(__param_start: *const u8, __param_length: u64, __param_remaining: *mut i32) -> lexbor_diyfp_t {
+    var __local_read: u64
+
+    var __local_significand: u64
+
+    (__local_significand = ((lexbor_strtod_read_uint64(__param_start, __param_length, (&raw mut __local_read as *mut u64)) as u64)))
+
+    if (__param_length != __local_read) {
+        if ((__param_start[__local_read]) >= 53) {
+            (__local_significand = (__local_significand +% 1))
+
+        }
+
+    }
+
+    ((*__param_remaining) = ((((__param_length as u64) -% (__local_read as u64)) as i32)))
+
+    return ((lexbor_diyfp_t { significand: (__local_significand), exp: (0) } as lexbor_diyfp_t))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_strtod_diyfp_strtod(__param_start: *const u8, __param_length: u64, __param_exp: i32) -> f64 {
+    var __local_exp = __param_exp
+    var __local_magnitude: i32
+
+    var __local_prec_digits: i32
+
+
+    var __local_remaining: i32
+
+    var __local_dec_exp: i32
+
+    var __local_adj_exp: i32
+
+    var __local_orig_e: i32
+
+    var __local_shift: i32
+
+
+    var __local_error_: i64
+
+    var __local_prec_bits: u64
+
+    var __local_half_way: u64
+
+
+    var __local_value: lexbor_diyfp_t
+
+    var __local_pow: lexbor_diyfp_t
+
+    var __local_adj_pow: lexbor_diyfp_t
+
+    var __local_rounded: lexbor_diyfp_t
+
+
+    let __ci_copy_8: lexbor_diyfp_t = lexbor_strtod_diyfp_read(__param_start, __param_length, (&raw mut __local_remaining as *mut i32))
+    with_memcpy((&raw mut __local_value as *mut u8), (&raw const __ci_copy_8 as *const u8), sizeof[lexbor_diyfp_t]())
+
+    (__local_exp = __local_exp + __local_remaining)
+
+    (__local_error_ = (((if __local_remaining == 0: (0 as i32) else: ((((1 as i32) << (3 as u32)) / 2) as i32)) as i64)))
+
+    (__local_orig_e = (*(&raw const __local_value as *const lexbor_diyfp_t)).exp)
+
+    let __ci_copy_37: lexbor_diyfp_t = lexbor_diyfp_normalize(__local_value)
+    with_memcpy((&raw mut __local_value as *mut u8), (&raw const __ci_copy_37 as *const u8), sizeof[lexbor_diyfp_t]())
+
+    (__local_error_ = __local_error_ << ((__local_orig_e - (*(&raw const __local_value as *const lexbor_diyfp_t)).exp) as u32))
+
+    if (__local_exp < -348) {
+        return 0.0
+
+    }
+
+    let __ci_copy_59: lexbor_diyfp_t = lexbor_cached_power_dec(__local_exp, (&raw mut __local_dec_exp as *mut i32))
+    with_memcpy((&raw mut __local_pow as *mut u8), (&raw const __ci_copy_59 as *const u8), sizeof[lexbor_diyfp_t]())
+
+    if (__local_dec_exp != __local_exp) {
+        (__local_adj_exp = (((__local_exp - __local_dec_exp) as i32)))
+
+        let __ci_copy_77: lexbor_diyfp_t = lexbor_strtod_adjust_pow10(((__local_exp - __local_dec_exp) as i32))
+        with_memcpy((&raw mut __local_adj_pow as *mut u8), (&raw const __ci_copy_77 as *const u8), sizeof[lexbor_diyfp_t]())
+
+        let __ci_copy_82: lexbor_diyfp_t = lexbor_diyfp_mul(__local_value, __local_adj_pow)
+        with_memcpy((&raw mut __local_value as *mut u8), (&raw const __ci_copy_82 as *const u8), sizeof[lexbor_diyfp_t]())
+
+        if ((19 - (__param_length as i32)) < __local_adj_exp) {
+            (__local_error_ = __local_error_ + 4)
+
+        }
+
+    }
+
+    let __ci_copy_99: lexbor_diyfp_t = lexbor_diyfp_mul(__local_value, __local_pow)
+    with_memcpy((&raw mut __local_value as *mut u8), (&raw const __ci_copy_99 as *const u8), sizeof[lexbor_diyfp_t]())
+
+    (__local_error_ = __local_error_ + (((1 as i32) << (3 as u32)) + (if __local_error_ != 0: (1 as i32) else: (0 as i32))))
+
+    (__local_orig_e = (*(&raw const __local_value as *const lexbor_diyfp_t)).exp)
+
+    let __ci_copy_125: lexbor_diyfp_t = lexbor_diyfp_normalize(__local_value)
+    with_memcpy((&raw mut __local_value as *mut u8), (&raw const __ci_copy_125 as *const u8), sizeof[lexbor_diyfp_t]())
+
+    (__local_error_ = __local_error_ << ((__local_orig_e - (*(&raw const __local_value as *const lexbor_diyfp_t)).exp) as u32))
+
+    (__local_magnitude = (((64 + (*(&raw const __local_value as *const lexbor_diyfp_t)).exp) as i32)))
+
+    (__local_prec_digits = (((64 - lexbor_strtod_diyfp_sgnd_size(__local_magnitude)) as i32)))
+
+    if ((__local_prec_digits + 3) >= 64) {
+        (__local_shift = (((((__local_prec_digits + 3) - 64) + 1) as i32)))
+
+        let __ci_copy_168: lexbor_diyfp_t = lexbor_diyfp_shift_right(__local_value, (__local_shift as u32))
+        with_memcpy((&raw mut __local_value as *mut u8), (&raw const __ci_copy_168 as *const u8), sizeof[lexbor_diyfp_t]())
+
+        (__local_error_ = ((((((__local_error_ as i64) >> (__local_shift as u32)) + 1) + 8) as i64)))
+
+        (__local_prec_digits = __local_prec_digits - __local_shift)
+
+    }
+
+    (__local_prec_bits = (((((*(&raw const __local_value as *const lexbor_diyfp_t)).significand as u64) & (((((1 as u64) << (__local_prec_digits as u32)) as u64) -% (1 as u64)) as u64)) as u64)))
+
+    (__local_prec_bits = (__local_prec_bits *% 8))
+
+    (__local_half_way = ((((1 as u64) << ((__local_prec_digits - 1) as u32)) as u64)))
+
+    (__local_half_way = (__local_half_way *% 8))
+
+    let __ci_copy_221: lexbor_diyfp_t = lexbor_diyfp_shift_right(__local_value, (__local_prec_digits as u32))
+    with_memcpy((&raw mut __local_rounded as *mut u8), (&raw const __ci_copy_221 as *const u8), sizeof[lexbor_diyfp_t]())
+
+    if (__local_prec_bits >= ((__local_half_way as u64) +% (__local_error_ as u64))) {
+        (__local_rounded.significand = ((*(&raw const __local_rounded as *const lexbor_diyfp_t)).significand +% 1))
+
+    }
+
+    return lexbor_diyfp_2d(__local_rounded)
+
+}
+
+// contract: unproved:0:read only,out:2:u64
+unsafe fn lexbor_strtod_read_uint64(__param_start: *const u8, __param_length: u64, __param_ndigits: *mut u64) -> u64 {
+    var __local_d: u8
+
+    var __local_value: u64
+
+    var __local_p: *const u8
+
+    var __local_e: *const u8
+
+
+    (__local_value = ((0 as u64)))
+
+    (__local_p = __param_start)
+
+    (__local_e = __local_p + (__param_length as usize))
+
+    while true {
+        var __ci_expr_logic_0: i32 = 0
+
+        if (__local_p < __local_e) {
+            (__ci_expr_logic_0 = (if __local_value <= ((((((0 as u64) -% 1) as u64) / (10 as u64)) as u64) -% (1 as u64)): 1 else: 0))
+        }
+
+        if (not __ci_expr_logic_0) {
+            break
+        }
+
+        var __ci_expr_old_1: *const u8 = __local_p
+
+        (__local_p = __local_p + 1)
+
+        (__local_d = (((((*__ci_expr_old_1) as i32) - 48) as u8)))
+
+        (__local_value = ((((((10 as u64) *% (__local_value as u64)) as u64) +% ((__local_d as i32) as u64)) as u64)))
+
+    }
+
+    ((*__param_ndigits) = ((((((__local_p as usize) -% (__param_start as usize)) as i64) / (sizeof[u8]() as i64)) as u64)))
+
+    return __local_value
+
+}
+
+fn lexbor_strtod_adjust_pow10(__param_exp: i32) -> lexbor_diyfp_t {
+    match __param_exp {
+        1 => {
+            return ((lexbor_diyfp_t { significand: (((((((2684354560 as u64) << (32 as u32))) as u64) +% (0 as u64)))), exp: (-60) } as lexbor_diyfp_t))
+        },
+        2 => {
+            return ((lexbor_diyfp_t { significand: (((((((3355443200 as u64) << (32 as u32))) as u64) +% (0 as u64)))), exp: (-57) } as lexbor_diyfp_t))
+        },
+        3 => {
+            return ((lexbor_diyfp_t { significand: (((((((4194304000 as u64) << (32 as u32))) as u64) +% (0 as u64)))), exp: (-54) } as lexbor_diyfp_t))
+        },
+        4 => {
+            return ((lexbor_diyfp_t { significand: (((((((2621440000 as u64) << (32 as u32))) as u64) +% (0 as u64)))), exp: (-50) } as lexbor_diyfp_t))
+        },
+        5 => {
+            return ((lexbor_diyfp_t { significand: (((((((3276800000 as u64) << (32 as u32))) as u64) +% (0 as u64)))), exp: (-47) } as lexbor_diyfp_t))
+        },
+        6 => {
+            return ((lexbor_diyfp_t { significand: (((((((4096000000 as u64) << (32 as u32))) as u64) +% (0 as u64)))), exp: (-44) } as lexbor_diyfp_t))
+        },
+        7 => {
+            return ((lexbor_diyfp_t { significand: (((((((2560000000 as u64) << (32 as u32))) as u64) +% (0 as u64)))), exp: (-40) } as lexbor_diyfp_t))
+        },
+        _ => {
+            return ((lexbor_diyfp_t { significand: 0, exp: (0) } as lexbor_diyfp_t))
+        },
+    }
+
+}
+
+fn lexbor_strtod_diyfp_sgnd_size(__param_order: i32) -> i32 {
+    if (__param_order >= (((0 - (1023 + 52)) + 1) + 53)) {
+        return 53
+
+    }
+
+    if (__param_order <= ((0 - (1023 + 52)) + 1)) {
+        return 0
+
+    }
+
+    return (__param_order - ((0 - (1023 + 52)) + 1))
+
+}

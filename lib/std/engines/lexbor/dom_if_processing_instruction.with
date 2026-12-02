@@ -1,0 +1,683 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_mem
+use std.engines.lexbor.core_dobject
+use std.engines.lexbor.core_avl
+use std.engines.lexbor.core_bst
+use std.engines.lexbor.core_mraw
+use std.engines.lexbor.core_utils
+use std.engines.lexbor.core_str
+use std.engines.lexbor.core_hash
+use std.engines.lexbor.core_shs
+use std.engines.lexbor.dom_interface
+use std.engines.lexbor.dom_collection
+use std.engines.lexbor.dom_exception
+use std.engines.lexbor.dom_if_event_target
+use std.engines.lexbor.dom_if_node
+use std.engines.lexbor.lxb_ns
+use std.engines.lexbor.dom_if_attr
+use std.engines.lexbor.lxb_tag
+use std.engines.lexbor.dom_if_element
+use std.engines.lexbor.dom_if_document
+use std.engines.lexbor.dom_if_character_data
+use std.engines.lexbor.dom_if_text
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size(__param_data: *mut c_void) -> u64 {
+    return (*(((__param_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut u64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size_set(__param_data: *mut c_void, __param_size: u64) -> Unit {
+    var __local_data = __param_data
+    (__local_data = ((((__local_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut c_void)))
+
+    with_memcpy((__local_data as *mut u8), (((&raw mut __param_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+}
+
+// contract: receiver-mut:lexbor_mraw_t,unproved:1:read only
+unsafe fn lexbor_mraw_dup(__param_mraw: *mut lexbor_mraw_t, __param_src: *const c_void, __param_size: u64) -> *mut c_void {
+    var __local_data: *mut c_void = (*__param_mraw).lexbor_mraw_alloc(__param_size)
+
+    if (__local_data != null) {
+        with_memcpy((__local_data as *mut u8), (__param_src as *const u8), (__param_size as i64))
+
+    }
+
+    return __local_data
+
+}
+
+unsafe fn lexbor_mraw_reference_count(__param_mraw: *mut lexbor_mraw_t) -> u64 {
+    return (*__param_mraw).ref_count
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_hash_mraw(__param_hash: *const lexbor_hash) -> *mut lexbor_mraw_t {
+    return (*__param_hash).mraw
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_hash_entry_str(__param_entry: *const lexbor_hash_entry) -> *mut u8 {
+    if ((*__param_entry).length <= 16) {
+        return (&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8)
+
+    }
+
+    return (*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str
+
+}
+
+// contract: receiver-mut:lexbor_hash_entry,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_hash_entry_str_set(__param_entry: *mut lexbor_hash_entry, __param_data: *mut u8, __param_length: u64) -> *mut u8 {
+    ((*__param_entry).length = __param_length)
+
+    if (__param_length <= 16) {
+        with_memcpy(((&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8) as *mut u8), ((__param_data as *const c_void) as *const u8), (__param_length as i64))
+
+        return (&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8)
+
+    }
+
+    ((*__param_entry).u.long_str = __param_data)
+
+    return (*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str
+
+}
+
+// contract: unproved:0:lexbor_mraw_free may write through it,unproved:1:out-parameter read before the write
+unsafe fn lexbor_hash_entry_str_free(__param_hash: *mut lexbor_hash, __param_entry: *mut lexbor_hash_entry) {
+    if ((*__param_entry).length > 16) {
+        lexbor_mraw_free((*__param_hash).mraw, ((*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str as *mut c_void))
+
+    }
+
+    ((*__param_entry).length = ((0 as u64)))
+
+}
+
+// contract: unproved:0:lexbor_dobject_calloc may write through it
+unsafe fn lexbor_hash_entry_create(__param_hash: *mut lexbor_hash) -> *mut lexbor_hash_entry {
+    return (((*((*__param_hash).entries)).lexbor_dobject_calloc() as *mut lexbor_hash_entry))
+
+}
+
+// contract: unproved:0:lexbor_dobject_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_hash_entry_destroy(__param_hash: *mut lexbor_hash, __param_entry: *mut lexbor_hash_entry) -> *mut lexbor_hash_entry {
+    return ((lexbor_dobject_free((*__param_hash).entries, (__param_entry as *mut c_void)) as *mut lexbor_hash_entry))
+
+}
+
+unsafe fn lexbor_hash_entries_count(__param_hash: *mut lexbor_hash) -> u64 {
+    return lexbor_dobject_allocated((*__param_hash).entries)
+
+}
+
+// contract: stored-unknown:0 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_collection_make(__param_document: *mut lxb_dom_document, __param_start_list_size: u64) -> *mut lxb_dom_collection_t {
+    var __local_status: u32
+
+    var __local_col: *mut lxb_dom_collection_t
+
+    (__local_col = lxb_dom_collection_create(__param_document))
+
+    (__local_status = ((lxb_dom_collection_init(__local_col, __param_start_list_size) as u32)))
+
+    if (__local_status != 0) {
+        return ((lxb_dom_collection_destroy(__local_col, (true as bool)) as *mut lxb_dom_collection_t))
+
+    }
+
+    return __local_col
+
+}
+
+unsafe fn lxb_dom_collection_clean(__param_col: *mut lxb_dom_collection_t) {
+    lexbor_array_clean(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t))
+
+}
+
+// contract: receiver:lxb_dom_collection_t,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_collection_append(__param_col: *mut lxb_dom_collection_t, __param_value: *mut c_void) -> u32 {
+    return lexbor_array_push(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t), __param_value)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_collection_element(__param_col: *mut lxb_dom_collection_t, __param_idx: u64) -> *mut lxb_dom_element {
+    return ((lexbor_array_get(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t), __param_idx) as *mut lxb_dom_element))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_collection_node(__param_col: *mut lxb_dom_collection_t, __param_idx: u64) -> *mut lxb_dom_node {
+    return ((lexbor_array_get(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t), __param_idx) as *mut lxb_dom_node))
+
+}
+
+unsafe fn lxb_dom_collection_length(__param_col: *mut lxb_dom_collection_t) -> u64 {
+    return lexbor_array_length(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_str_data(__param_str: *mut lexbor_str_t) -> *mut u8 {
+    return (*__param_str).data
+
+}
+
+unsafe fn lexbor_str_length(__param_str: *mut lexbor_str_t) -> u64 {
+    return (*__param_str).length
+
+}
+
+unsafe fn lexbor_str_size(__param_str: *mut lexbor_str_t) -> u64 {
+    return lexbor_mraw_data_size(((*__param_str).data as *mut c_void))
+
+}
+
+// contract: receiver-mut:lexbor_str_t,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_str_data_set(__param_str: *mut lexbor_str_t, __param_data: *mut u8) {
+    ((*__param_str).data = __param_data)
+
+}
+
+// contract: receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally
+unsafe fn lexbor_str_length_set(__param_str: *mut lexbor_str_t, __param_mraw: *mut lexbor_mraw_t, __param_length: u64) -> *mut u8 {
+    if (__param_length >= lexbor_str_size(__param_str)) {
+        var __local_tmp: *mut u8
+
+        (__local_tmp = lexbor_str_realloc(__param_str, __param_mraw, (((__param_length as u64) +% (1 as u64)) as u64)))
+
+        if (__local_tmp == null) {
+            return ((null as *mut u8))
+
+        }
+
+    }
+
+    ((*__param_str).length = __param_length)
+
+    (((*__param_str).data[__param_length]) = ((0 as u8)))
+
+    return (*__param_str).data
+
+}
+
+unsafe fn lxb_dom_node_tag_id(__param_node: *mut lxb_dom_node) -> u64 {
+    return (*__param_node).local_name
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_next(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).next
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_prev(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).prev
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_parent(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).parent
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_first_child(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).first_child
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_last_child(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).last_child
+
+}
+
+unsafe fn lxb_dom_node_type(__param_node: *mut lxb_dom_node) -> i32 {
+    return (*__param_node).type
+
+}
+
+// contract: unproved:0:returns a pointer loaded from the parameter
+unsafe fn lexbor_shs_hash_get_static(__param_table: *const lexbor_shs_hash_t, __param_table_size: u64, __param_key: u32) -> *const lexbor_shs_hash_t {
+    var __local_entry: *const lexbor_shs_hash_t
+
+    (__local_entry = ((&raw const (__param_table[((((__param_key as u64) % (__param_table_size as u64)) as u64) +% (1 as u64))]) as *const lexbor_shs_hash_t)))
+
+    do {
+        if ((*__local_entry).key == __param_key) {
+            return __local_entry
+
+        }
+
+        (__local_entry = ((&raw const (__param_table[(*__local_entry).next]) as *const lexbor_shs_hash_t)))
+
+    } while (__local_entry != __param_table)
+
+    return ((null as *const lexbor_shs_hash_t))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+unsafe fn lxb_dom_attr_value(__param_attr: *mut lxb_dom_attr, __param_len: *mut u64) -> *const u8 {
+    if ((*__param_attr).value == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    if (__param_len != null) {
+        ((*__param_len) = (*(*__param_attr).value).length)
+
+    }
+
+    return (((*(*__param_attr).value).data as *const u8))
+
+}
+
+// contract: unproved:1:out-parameter written conditionally
+unsafe fn lxb_tag_name_by_id(__param_tag_id: u64, __param_len: *mut u64) -> *const u8 {
+    var __local_data: *const lxb_tag_data_t = lxb_tag_data_by_id(__param_tag_id)
+
+    if (__local_data == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    if (__param_len != null) {
+        ((*__param_len) = (*(&raw const (*__local_data).entry as *const lexbor_hash_entry)).length)
+
+    }
+
+    return ((lexbor_hash_entry_str((&raw const (*__local_data).entry as *const lexbor_hash_entry)) as *const u8))
+
+}
+
+// contract: unproved:1:out-parameter written conditionally
+unsafe fn lxb_tag_name_upper_by_id(__param_tag_id: u64, __param_len: *mut u64) -> *const u8 {
+    var __local_data: *const lxb_tag_data_t = lxb_tag_data_by_id(__param_tag_id)
+
+    if (__local_data == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    if (__param_len != null) {
+        ((*__param_len) = (*(&raw const (*__local_data).entry as *const lexbor_hash_entry)).length)
+
+    }
+
+    return ((lexbor_hash_entry_str((&raw const (*__local_data).entry as *const lexbor_hash_entry)) as *const u8))
+
+}
+
+// contract: receiver:lexbor_hash,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_tag_id_by_name(__param_hash: *mut lexbor_hash, __param_name: *const u8, __param_len: u64) -> u64 {
+    var __local_data: *const lxb_tag_data_t = lxb_tag_data_by_name(__param_hash, __param_name, __param_len)
+
+    if (__local_data == null) {
+        return ((0 as u64))
+
+    }
+
+    return (*__local_data).tag_id
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_tag_mraw(__param_hash: *mut lexbor_hash) -> *mut lexbor_mraw_t {
+    return ((lexbor_hash_mraw((__param_hash as *const lexbor_hash)) as *mut lexbor_mraw_t))
+
+}
+
+extern fn lxb_dom_element_attr_by_data(__param_element: *mut lxb_dom_element, __param_data: *const lxb_dom_attr_data_t) -> *mut lxb_dom_attr
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+unsafe fn lxb_dom_element_id(__param_element: *mut lxb_dom_element, __param_len: *mut u64) -> *const u8 {
+    if ((*__param_element).attr_id == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    return ((lxb_dom_attr_value((*__param_element).attr_id, __param_len) as *const u8))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+unsafe fn lxb_dom_element_class(__param_element: *mut lxb_dom_element, __param_len: *mut u64) -> *const u8 {
+    if ((*__param_element).attr_class == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    return ((lxb_dom_attr_value((*__param_element).attr_class, __param_len) as *const u8))
+
+}
+
+unsafe fn lxb_dom_element_is_custom(__param_element: *mut lxb_dom_element) -> bool {
+    return ((((((*__param_element).custom_state as u32) & (3 as u32)) != 0) as bool))
+
+}
+
+unsafe fn lxb_dom_element_custom_is_defined(__param_element: *mut lxb_dom_element) -> bool {
+    var __ci_expr_logic_0: i32
+
+    if (((*__param_element).custom_state as u32) & (3 as u32)) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if ((*__param_element).custom_state as u32) & (2 as u32): 1 else: 0))
+    }
+
+    return (((__ci_expr_logic_0 != 0) as bool))
+
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_first_attribute(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_attr {
+    return (*__param_element).first_attr
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_next_attribute(__param_attr: *mut lxb_dom_attr) -> *mut lxb_dom_attr {
+    return (*__param_attr).next
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_prev_attribute(__param_attr: *mut lxb_dom_attr) -> *mut lxb_dom_attr {
+    return (*__param_attr).prev
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_last_attribute(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_attr {
+    return (*__param_element).last_attr
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_id_attribute(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_attr {
+    return (*__param_element).attr_id
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_class_attribute(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_attr {
+    return (*__param_element).attr_class
+
+}
+
+unsafe fn lxb_dom_element_tag_id(__param_element: *mut lxb_dom_element) -> u64 {
+    return (*(__param_element as *mut lxb_dom_node)).local_name
+
+}
+
+unsafe fn lxb_dom_element_ns_id(__param_element: *mut lxb_dom_element) -> u64 {
+    return (*(__param_element as *mut lxb_dom_node)).ns
+
+}
+
+// contract: unproved:0:returns a pointer loaded from the parameter
+unsafe fn lxb_dom_element_document(__param_element: *const lxb_dom_element) -> *mut lxb_dom_document {
+    return (*(__param_element as *mut lxb_dom_node)).owner_document
+
+}
+
+// contract: stored-unknown:0 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_document_create_interface(__param_document: *mut lxb_dom_document, __param_tag_id: u64, __param_ns: u64) -> *mut c_void {
+    return (((*__param_document).create_interface.unwrap()(__param_document, __param_tag_id, __param_ns) as *mut c_void))
+
+}
+
+// contract: stored-unknown:0 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_document_destroy_interface(__param_intrfc: *mut c_void) -> *mut c_void {
+    return (((*(*(__param_intrfc as *mut lxb_dom_node)).owner_document).destroy_interface.unwrap()(__param_intrfc) as *mut c_void))
+
+}
+
+// contract: unproved:0:lexbor_mraw_calloc may write through it
+unsafe fn lxb_dom_document_create_struct(__param_document: *mut lxb_dom_document, __param_struct_size: u64) -> *mut c_void {
+    return (((*((*__param_document).mraw)).lexbor_mraw_calloc(__param_struct_size) as *mut c_void))
+
+}
+
+// contract: unproved:0:lexbor_mraw_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_document_destroy_struct(__param_document: *mut lxb_dom_document, __param_structure: *mut c_void) -> *mut c_void {
+    return ((lexbor_mraw_free((*__param_document).mraw, __param_structure) as *mut c_void))
+
+}
+
+// contract: unproved:0:lexbor_mraw_alloc may write through it
+unsafe fn lxb_dom_document_create_text(__param_document: *mut lxb_dom_document, __param_len: u64) -> *mut u8 {
+    return (((*((*__param_document).text)).lexbor_mraw_alloc((((sizeof[u8]() as u64) *% (__param_len as u64)) as u64)) as *mut u8))
+
+}
+
+// contract: unproved:0:lexbor_mraw_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_document_destroy_text(__param_document: *mut lxb_dom_document, __param_text: *mut u8) -> *mut c_void {
+    return ((lexbor_mraw_free((*__param_document).text, (__param_text as *mut c_void)) as *mut c_void))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_document_element(__param_document: *mut lxb_dom_document) -> *mut lxb_dom_element {
+    return (*__param_document).element
+
+}
+
+unsafe fn lxb_dom_document_scripting(__param_document: *mut lxb_dom_document) -> bool {
+    return (*__param_document).scripting
+
+}
+
+unsafe fn lxb_dom_document_scripting_set(__param_document: *mut lxb_dom_document, __param_scripting: bool) {
+    ((*__param_document).scripting = __param_scripting)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_document_owner(__param_document: *mut lxb_dom_document) -> *mut lxb_dom_document {
+    return (*(__param_document as *mut lxb_dom_node)).owner_document
+
+}
+
+unsafe fn lxb_dom_document_is_original(__param_document: *mut lxb_dom_document) -> bool {
+    return (((((*(__param_document as *mut lxb_dom_node)).owner_document == __param_document)) as bool))
+
+}
+
+unsafe fn lxb_dom_document_opt_set(__param_document: *mut lxb_dom_document, __param_opt: u32) {
+    ((*__param_document).options = __param_opt)
+
+}
+
+unsafe fn lxb_dom_document_opt(__param_document: *mut lxb_dom_document) -> u32 {
+    return (*__param_document).options
+
+}
+
+// contract: unproved:0:lexbor_mraw_calloc may write through it
+pub unsafe fn lxb_dom_processing_instruction_interface_create(__param_document: *mut lxb_dom_document) -> *mut lxb_dom_processing_instruction {
+    var __local_element: *mut lxb_dom_processing_instruction
+
+    (__local_element = (((*((*__param_document).mraw)).lexbor_mraw_calloc((sizeof[lxb_dom_processing_instruction]() as u64)) as *mut lxb_dom_processing_instruction)))
+
+    if (__local_element == null) {
+        return ((null as *mut lxb_dom_processing_instruction))
+
+    }
+
+    var __local_node: *mut lxb_dom_node = ((__local_element as *mut lxb_dom_node))
+
+    ((*__local_node).owner_document = lxb_dom_document_owner(__param_document))
+
+    ((*__local_node).type = ((7 as i32)))
+
+    return __local_element
+
+}
+
+// contract: unproved:0:lxb_dom_processing_instruction_interface_create may write through it,unproved:1:read only
+pub unsafe fn lxb_dom_processing_instruction_interface_clone(__param_document: *mut lxb_dom_document, __param_pinstr: *const lxb_dom_processing_instruction) -> *mut lxb_dom_processing_instruction {
+    var __local_status: u32
+
+    var __local_new: *mut lxb_dom_processing_instruction
+
+    (__local_new = lxb_dom_processing_instruction_interface_create(__param_document))
+
+    if (__local_new == null) {
+        return ((null as *mut lxb_dom_processing_instruction))
+
+    }
+
+    (__local_status = ((lxb_dom_processing_instruction_copy(__local_new, __param_pinstr) as u32)))
+
+    if (__local_status != 0) {
+        return ((lxb_dom_processing_instruction_interface_destroy(__local_new) as *mut lxb_dom_processing_instruction))
+
+    }
+
+    return __local_new
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_dom_processing_instruction_interface_destroy(__param_processing_instruction: *mut lxb_dom_processing_instruction) -> *mut lxb_dom_processing_instruction {
+    var __local_text: *mut lexbor_mraw_t
+
+    var __local_target: lexbor_str_t
+
+    (__local_text = (*(*(__param_processing_instruction as *mut lxb_dom_node)).owner_document).text)
+
+    with_memcpy((&raw mut __local_target as *mut u8), (&raw const (*__param_processing_instruction).target as *const u8), sizeof[lexbor_str_t]())
+
+    lxb_dom_character_data_interface_destroy((__param_processing_instruction as *mut lxb_dom_character_data))
+
+    lexbor_str_destroy((&raw mut __local_target as *mut lexbor_str_t), __local_text, (false as bool))
+
+    return ((null as *mut lxb_dom_processing_instruction))
+
+}
+
+// contract: receiver-mut:lxb_dom_processing_instruction,unproved:1:read only
+pub unsafe fn lxb_dom_processing_instruction_copy(__param_dst: *mut lxb_dom_processing_instruction, __param_src: *const lxb_dom_processing_instruction) -> u32 {
+    ((*__param_dst).target.length = ((0 as u64)))
+
+    if (lexbor_str_copy(((&raw const (*__param_dst).target as *const lexbor_str_t) as *mut lexbor_str_t), (&raw const (*__param_src).target as *const lexbor_str_t), (*(*(__param_dst as *mut lxb_dom_node)).owner_document).text) == null) {
+        return ((2 as u32))
+
+    }
+
+    return lxb_dom_character_data_interface_copy(((&raw const (*__param_dst).char_data as *const lxb_dom_character_data) as *mut lxb_dom_character_data), (&raw const (*__param_src).char_data as *const lxb_dom_character_data))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter read before the write
+unsafe fn lxb_dom_processing_instruction_target(__param_pi: *mut lxb_dom_processing_instruction, __param_len: *mut u64) -> *const u8 {
+    if (__param_len != null) {
+        ((*__param_len) = (*(&raw const (*__param_pi).target as *const lexbor_str_t)).length)
+
+    }
+
+    return (((*(&raw const (*__param_pi).target as *const lexbor_str_t)).data as *const u8))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+pub unsafe fn lxb_dom_processing_instruction_target_noi(__param_pi: *mut lxb_dom_processing_instruction, __param_len: *mut u64) -> *const u8 {
+    return ((lxb_dom_processing_instruction_target(__param_pi, __param_len) as *const u8))
+
+}

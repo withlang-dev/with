@@ -1,0 +1,59 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+
+pub fn lexbor_utils_power(__param_t: u64, __param_k: u64) -> u64 {
+    var __local_t = __param_t
+    var __local_k = __param_k
+    var __local_res: u64 = ((1 as u64))
+
+    while __local_k {
+        if ((__local_k as u64) & (1 as u64)) {
+            (__local_res = (__local_res *% __local_t))
+
+        }
+
+        (__local_t = (__local_t *% __local_t))
+
+        (__local_k = __local_k >> (1 as u32))
+
+    }
+
+    return __local_res
+
+}
+
+// contract: unproved:0:read only
+pub unsafe fn lexbor_utils_hash_hash(__param_key: *const u8, __param_key_size: u64) -> u64 {
+    var __local_hash: u64
+
+    var __local_i: u64
+
+
+    (__local_i = ((0 as u64)))
+
+    (__local_hash = __local_i)
+
+
+    while (__local_i < __param_key_size) {
+        (__local_hash = (__local_hash +% ((__param_key[__local_i]) as u64)))
+
+        (__local_hash = (__local_hash +% ((__local_hash as u64) << (10 as u32))))
+
+        (__local_hash = (__local_hash as u64) ^ (((__local_hash as u64) >> (6 as u32)) as u64))
+
+
+        (__local_i = (__local_i +% 1))
+
+    }
+
+
+    (__local_hash = (__local_hash +% ((__local_hash as u64) << (3 as u32))))
+
+    (__local_hash = (__local_hash as u64) ^ (((__local_hash as u64) >> (11 as u32)) as u64))
+
+    (__local_hash = (__local_hash +% ((__local_hash as u64) << (15 as u32))))
+
+    return __local_hash
+
+}

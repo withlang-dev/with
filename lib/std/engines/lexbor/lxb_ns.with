@@ -1,0 +1,383 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_mem
+use std.engines.lexbor.core_dobject
+use std.engines.lexbor.core_bst
+use std.engines.lexbor.core_mraw
+use std.engines.lexbor.core_hash
+use std.engines.lexbor.core_str
+use std.engines.lexbor.core_shs
+use std.collections.List
+
+// contract: unproved:0:returns a pointer loaded from the parameter
+unsafe fn lexbor_shs_hash_get_static(__param_table: *const lexbor_shs_hash_t, __param_table_size: u64, __param_key: u32) -> *const lexbor_shs_hash_t {
+    var __local_entry: *const lexbor_shs_hash_t
+
+    (__local_entry = ((&raw const (__param_table[((((__param_key as u64) % (__param_table_size as u64)) as u64) +% (1 as u64))]) as *const lexbor_shs_hash_t)))
+
+    do {
+        if ((*__local_entry).key == __param_key) {
+            return __local_entry
+
+        }
+
+        (__local_entry = ((&raw const (__param_table[(*__local_entry).next]) as *const lexbor_shs_hash_t)))
+
+    } while (__local_entry != __param_table)
+
+    return ((null as *const lexbor_shs_hash_t))
+
+}
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size(__param_data: *mut c_void) -> u64 {
+    return (*(((__param_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut u64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size_set(__param_data: *mut c_void, __param_size: u64) -> Unit {
+    var __local_data = __param_data
+    (__local_data = ((((__local_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut c_void)))
+
+    with_memcpy((__local_data as *mut u8), (((&raw mut __param_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+}
+
+// contract: receiver-mut:lexbor_mraw_t,unproved:1:read only
+unsafe fn lexbor_mraw_dup(__param_mraw: *mut lexbor_mraw_t, __param_src: *const c_void, __param_size: u64) -> *mut c_void {
+    var __local_data: *mut c_void = (*__param_mraw).lexbor_mraw_alloc(__param_size)
+
+    if (__local_data != null) {
+        with_memcpy((__local_data as *mut u8), (__param_src as *const u8), (__param_size as i64))
+
+    }
+
+    return __local_data
+
+}
+
+unsafe fn lexbor_mraw_reference_count(__param_mraw: *mut lexbor_mraw_t) -> u64 {
+    return (*__param_mraw).ref_count
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_hash_mraw(__param_hash: *const lexbor_hash) -> *mut lexbor_mraw_t {
+    return (*__param_hash).mraw
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_hash_entry_str(__param_entry: *const lexbor_hash_entry) -> *mut u8 {
+    if ((*__param_entry).length <= 16) {
+        return (&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8)
+
+    }
+
+    return (*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str
+
+}
+
+// contract: receiver-mut:lexbor_hash_entry,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_hash_entry_str_set(__param_entry: *mut lexbor_hash_entry, __param_data: *mut u8, __param_length: u64) -> *mut u8 {
+    ((*__param_entry).length = __param_length)
+
+    if (__param_length <= 16) {
+        with_memcpy(((&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8) as *mut u8), ((__param_data as *const c_void) as *const u8), (__param_length as i64))
+
+        return (&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8)
+
+    }
+
+    ((*__param_entry).u.long_str = __param_data)
+
+    return (*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str
+
+}
+
+// contract: unproved:0:lexbor_mraw_free may write through it,unproved:1:out-parameter read before the write
+unsafe fn lexbor_hash_entry_str_free(__param_hash: *mut lexbor_hash, __param_entry: *mut lexbor_hash_entry) {
+    if ((*__param_entry).length > 16) {
+        lexbor_mraw_free((*__param_hash).mraw, ((*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str as *mut c_void))
+
+    }
+
+    ((*__param_entry).length = ((0 as u64)))
+
+}
+
+// contract: unproved:0:lexbor_dobject_calloc may write through it
+unsafe fn lexbor_hash_entry_create(__param_hash: *mut lexbor_hash) -> *mut lexbor_hash_entry {
+    return (((*((*__param_hash).entries)).lexbor_dobject_calloc() as *mut lexbor_hash_entry))
+
+}
+
+// contract: unproved:0:lexbor_dobject_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_hash_entry_destroy(__param_hash: *mut lexbor_hash, __param_entry: *mut lexbor_hash_entry) -> *mut lexbor_hash_entry {
+    return ((lexbor_dobject_free((*__param_hash).entries, (__param_entry as *mut c_void)) as *mut lexbor_hash_entry))
+
+}
+
+unsafe fn lexbor_hash_entries_count(__param_hash: *mut lexbor_hash) -> u64 {
+    return lexbor_dobject_allocated((*__param_hash).entries)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:2:out-parameter written conditionally
+pub unsafe fn lxb_ns_by_id(__param_hash: *mut lexbor_hash, __param_ns_id: u64, __param_length: *mut u64) -> *const u8 {
+    var __local_data: *const lxb_ns_data_t
+
+    (__local_data = lxb_ns_data_by_id(__param_hash, __param_ns_id))
+
+    if (__local_data == null) {
+        if (__param_length != null) {
+            ((*__param_length) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    if (__param_length != null) {
+        ((*__param_length) = (*(&raw const (*__local_data).entry as *const lexbor_hash_entry)).length)
+
+    }
+
+    return ((lexbor_hash_entry_str((&raw const (*__local_data).entry as *const lexbor_hash_entry)) as *const u8))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_ns_data_by_id(__param_hash: *mut lexbor_hash, __param_ns_id: u64) -> *const lxb_ns_data_t {
+    if (__param_ns_id >= 8) {
+        if (__param_ns_id == 8) {
+            return ((null as *const lxb_ns_data_t))
+
+        }
+
+        return ((__param_ns_id as *const lxb_ns_data_t))
+
+    }
+
+    return ((&raw const lxb_ns_res_data[__param_ns_id] as *const lxb_ns_data_t))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_ns_data_by_link(__param_hash: *mut lexbor_hash, __param_link: *const u8, __param_length: u64) -> *const lxb_ns_data_t {
+    var __local_entry: *const lexbor_shs_entry_t
+
+    var __ci_expr_logic_0: i32
+
+    if (__param_link == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __param_length == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((null as *const lxb_ns_data_t))
+
+    }
+
+
+    (__local_entry = lexbor_shs_entry_get_lower_static((&lxb_ns_res_shs_link_data[0] as *mut lexbor_shs_entry_t), __param_link, __param_length))
+
+    if (__local_entry != null) {
+        return (((*__local_entry).value as *const lxb_ns_data_t))
+
+    }
+
+    return ((lexbor_hash_search(__param_hash, lexbor_hash_search_lower, __param_link, __param_length) as *const lxb_ns_data_t))
+
+}
+
+// contract: receiver-mut:lexbor_hash,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_ns_prefix_append(__param_hash: *mut lexbor_hash, __param_prefix: *const u8, __param_length: u64) -> *const lxb_ns_prefix_data_t {
+    var __local_data: *mut lxb_ns_prefix_data_t
+
+    var __local_entry: *const lexbor_shs_entry_t
+
+    var __ci_expr_logic_0: i32
+
+    if (__param_prefix == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __param_length == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((null as *const lxb_ns_prefix_data_t))
+
+    }
+
+
+    (__local_entry = lexbor_shs_entry_get_lower_static((&lxb_ns_res_shs_data[0] as *mut lexbor_shs_entry_t), __param_prefix, __param_length))
+
+    if (__local_entry != null) {
+        return (((*__local_entry).value as *const lxb_ns_prefix_data_t))
+
+    }
+
+    (__local_data = ((lexbor_hash_insert(__param_hash, lexbor_hash_insert_lower, __param_prefix, __param_length) as *mut lxb_ns_prefix_data_t)))
+
+    if (((__local_data as u64)) <= 8) {
+        return ((null as *const lxb_ns_prefix_data_t))
+
+    }
+
+    ((*__local_data).prefix_id = ((__local_data as u64)))
+
+    return ((__local_data as *const lxb_ns_prefix_data_t))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_ns_prefix_data_by_id(__param_hash: *mut lexbor_hash, __param_prefix_id: u64) -> *const lxb_ns_prefix_data_t {
+    if (__param_prefix_id >= 8) {
+        if (__param_prefix_id == 8) {
+            return ((null as *const lxb_ns_prefix_data_t))
+
+        }
+
+        return ((__param_prefix_id as *const lxb_ns_prefix_data_t))
+
+    }
+
+    return ((&raw const lxb_ns_prefix_res_data[__param_prefix_id] as *const lxb_ns_prefix_data_t))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_ns_prefix_data_by_name(__param_hash: *mut lexbor_hash, __param_prefix: *const u8, __param_length: u64) -> *const lxb_ns_prefix_data_t {
+    var __local_entry: *const lexbor_shs_entry_t
+
+    var __ci_expr_logic_0: i32
+
+    if (__param_prefix == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __param_length == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((null as *const lxb_ns_prefix_data_t))
+
+    }
+
+
+    (__local_entry = lexbor_shs_entry_get_lower_static((&lxb_ns_res_shs_data[0] as *mut lexbor_shs_entry_t), __param_prefix, __param_length))
+
+    if (__local_entry != null) {
+        return (((*__local_entry).value as *const lxb_ns_prefix_data_t))
+
+    }
+
+    return ((lexbor_hash_search(__param_hash, lexbor_hash_search_lower, __param_prefix, __param_length) as *const lxb_ns_prefix_data_t))
+
+}
+
+// contract: receiver-mut:lexbor_hash,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_ns_append(__param_hash: *mut lexbor_hash, __param_link: *const u8, __param_length: u64) -> *const lxb_ns_data_t {
+    var __local_data: *mut lxb_ns_data_t
+
+    var __local_entry: *const lexbor_shs_entry_t
+
+    var __ci_expr_logic_0: i32
+
+    if (__param_link == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __param_length == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((null as *const lxb_ns_data_t))
+
+    }
+
+
+    (__local_entry = lexbor_shs_entry_get_lower_static((&lxb_ns_res_shs_link_data[0] as *mut lexbor_shs_entry_t), __param_link, __param_length))
+
+    if (__local_entry != null) {
+        return (((*__local_entry).value as *const lxb_ns_data_t))
+
+    }
+
+    (__local_data = ((lexbor_hash_insert(__param_hash, lexbor_hash_insert_lower, __param_link, __param_length) as *mut lxb_ns_data_t)))
+
+    if (((__local_data as u64)) <= 8) {
+        return ((null as *const lxb_ns_data_t))
+
+    }
+
+    ((*__local_data).ns_id = ((__local_data as u64)))
+
+    return ((__local_data as *const lxb_ns_data_t))
+
+}
+
+let lxb_ns_res_data: List[lxb_ns_data_t] = [lxb_ns_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 0, next: ((null) as *mut lexbor_hash_entry) }, ns_id: 0, ref_count: 1, read_only: true }, lxb_ns_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 0, next: ((null) as *mut lexbor_hash_entry) }, ns_id: 1, ref_count: 1, read_only: true }, lxb_ns_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { long_str: (("http://www.w3.org/1999/xhtml" as *mut c_char) as *mut u8) }, length: 28, next: ((null) as *mut lexbor_hash_entry) }, ns_id: 2, ref_count: 1, read_only: true }, lxb_ns_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { long_str: (("http://www.w3.org/1998/Math/MathML" as *mut c_char) as *mut u8) }, length: 34, next: ((null) as *mut lexbor_hash_entry) }, ns_id: 3, ref_count: 1, read_only: true }, lxb_ns_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { long_str: (("http://www.w3.org/2000/svg" as *mut c_char) as *mut u8) }, length: 26, next: ((null) as *mut lexbor_hash_entry) }, ns_id: 4, ref_count: 1, read_only: true }, lxb_ns_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { long_str: (("http://www.w3.org/1999/xlink" as *mut c_char) as *mut u8) }, length: 28, next: ((null) as *mut lexbor_hash_entry) }, ns_id: 5, ref_count: 1, read_only: true }, lxb_ns_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { long_str: (("http://www.w3.org/XML/1998/namespace" as *mut c_char) as *mut u8) }, length: 36, next: ((null) as *mut lexbor_hash_entry) }, ns_id: 6, ref_count: 1, read_only: true }, lxb_ns_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { long_str: (("http://www.w3.org/2000/xmlns/" as *mut c_char) as *mut u8) }, length: 29, next: ((null) as *mut lexbor_hash_entry) }, ns_id: 7, ref_count: 1, read_only: true }]
+let lxb_ns_prefix_res_data: List[lxb_ns_prefix_data_t] = [lxb_ns_prefix_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [35, 117, 110, 100, 101, 102, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 6, next: ((null) as *mut lexbor_hash_entry) }, prefix_id: 0, ref_count: 1, read_only: true }, lxb_ns_prefix_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [35, 97, 110, 121, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 4, next: ((null) as *mut lexbor_hash_entry) }, prefix_id: 1, ref_count: 1, read_only: true }, lxb_ns_prefix_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [104, 116, 109, 108, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 4, next: ((null) as *mut lexbor_hash_entry) }, prefix_id: 2, ref_count: 1, read_only: true }, lxb_ns_prefix_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [109, 97, 116, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 4, next: ((null) as *mut lexbor_hash_entry) }, prefix_id: 3, ref_count: 1, read_only: true }, lxb_ns_prefix_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [115, 118, 103, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 3, next: ((null) as *mut lexbor_hash_entry) }, prefix_id: 4, ref_count: 1, read_only: true }, lxb_ns_prefix_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [120, 108, 105, 110, 107, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 5, next: ((null) as *mut lexbor_hash_entry) }, prefix_id: 5, ref_count: 1, read_only: true }, lxb_ns_prefix_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [120, 109, 108, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 3, next: ((null) as *mut lexbor_hash_entry) }, prefix_id: 6, ref_count: 1, read_only: true }, lxb_ns_prefix_data_t { entry: lexbor_hash_entry { u: lexbor_hash_entry_u { short_str: [120, 109, 108, 110, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 5, next: ((null) as *mut lexbor_hash_entry) }, prefix_id: 7, ref_count: 1, read_only: true }]
+let lxb_ns_res_shs_data: List[lexbor_shs_entry_t] = [lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 28, next: 0 }, lexbor_shs_entry_t { key: ("html" as *mut c_char), value: ((&raw const lxb_ns_prefix_res_data[2] as *const lxb_ns_prefix_data_t) as *mut c_void), key_len: 4, next: 0 }, lexbor_shs_entry_t { key: ("xmlns" as *mut c_char), value: ((&raw const lxb_ns_prefix_res_data[7] as *const lxb_ns_prefix_data_t) as *mut c_void), key_len: 5, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("svg" as *mut c_char), value: ((&raw const lxb_ns_prefix_res_data[4] as *const lxb_ns_prefix_data_t) as *mut c_void), key_len: 3, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("math" as *mut c_char), value: ((&raw const lxb_ns_prefix_res_data[3] as *const lxb_ns_prefix_data_t) as *mut c_void), key_len: 4, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("#undef" as *mut c_char), value: ((&raw const lxb_ns_prefix_res_data[0] as *const lxb_ns_prefix_data_t) as *mut c_void), key_len: 6, next: 0 }, lexbor_shs_entry_t { key: ("xlink" as *mut c_char), value: ((&raw const lxb_ns_prefix_res_data[5] as *const lxb_ns_prefix_data_t) as *mut c_void), key_len: 5, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("#any" as *mut c_char), value: ((&raw const lxb_ns_prefix_res_data[1] as *const lxb_ns_prefix_data_t) as *mut c_void), key_len: 4, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("xml" as *mut c_char), value: ((&raw const lxb_ns_prefix_res_data[6] as *const lxb_ns_prefix_data_t) as *mut c_void), key_len: 3, next: 0 }]
+let lxb_ns_res_shs_link_data: List[lexbor_shs_entry_t] = [lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 22, next: 0 }, lexbor_shs_entry_t { key: ("http://www.w3.org/1999/xhtml" as *mut c_char), value: ((&raw const lxb_ns_res_data[2] as *const lxb_ns_data_t) as *mut c_void), key_len: 28, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("http://www.w3.org/2000/xmlns/" as *mut c_char), value: ((&raw const lxb_ns_res_data[7] as *const lxb_ns_data_t) as *mut c_void), key_len: 29, next: 0 }, lexbor_shs_entry_t { key: ("http://www.w3.org/1998/math/mathml" as *mut c_char), value: ((&raw const lxb_ns_res_data[3] as *const lxb_ns_data_t) as *mut c_void), key_len: 34, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("http://www.w3.org/1999/xlink" as *mut c_char), value: ((&raw const lxb_ns_res_data[5] as *const lxb_ns_data_t) as *mut c_void), key_len: 28, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("#any" as *mut c_char), value: ((&raw const lxb_ns_res_data[1] as *const lxb_ns_data_t) as *mut c_void), key_len: 4, next: 0 }, lexbor_shs_entry_t { key: ("http://www.w3.org/2000/svg" as *mut c_char), value: ((&raw const lxb_ns_res_data[4] as *const lxb_ns_data_t) as *mut c_void), key_len: 26, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("#undef" as *mut c_char), value: ((&raw const lxb_ns_res_data[0] as *const lxb_ns_data_t) as *mut c_void), key_len: 6, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }, lexbor_shs_entry_t { key: ("http://www.w3.org/xml/1998/namespace" as *mut c_char), value: ((&raw const lxb_ns_res_data[6] as *const lxb_ns_data_t) as *mut c_void), key_len: 36, next: 0 }, lexbor_shs_entry_t { key: ((null) as *mut c_char), value: (null), key_len: 0, next: 0 }]

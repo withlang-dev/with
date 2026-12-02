@@ -1,0 +1,658 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_mem
+use std.engines.lexbor.core_dobject
+use std.option
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+pub fn lexbor_avl_create() -> *mut lexbor_avl {
+    return ((lexbor_calloc((1 as u64), (sizeof[lexbor_avl]() as u64)) as *mut lexbor_avl))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_avl_init(__param_avl: *mut lexbor_avl, __param_chunk_len: u64, __param_struct_size: u64) -> u32 {
+    var __local_struct_size = __param_struct_size
+    if (__param_avl == null) {
+        return ((3 as u32))
+
+    }
+
+    var __ci_expr_logic_1: i32
+
+    if (__param_chunk_len == 0) {
+        (__ci_expr_logic_1 = (if true: 1 else: 0))
+    } else {
+        var __ci_expr_logic_0: i32 = 0
+
+        if (__local_struct_size != 0) {
+            (__ci_expr_logic_0 = (if __local_struct_size < (sizeof[lexbor_avl_node]() as usize): 1 else: 0))
+        }
+
+        (__ci_expr_logic_1 = (if __ci_expr_logic_0: 1 else: 0))
+
+    }
+
+    if __ci_expr_logic_1 {
+        return ((9 as u32))
+
+    }
+
+
+    if (__local_struct_size == 0) {
+        (__local_struct_size = ((sizeof[lexbor_avl_node]() as u64)))
+
+    }
+
+    ((*__param_avl).last_right = ((null as *mut lexbor_avl_node)))
+
+    ((*__param_avl).nodes = lexbor_dobject_create())
+
+    return lexbor_dobject_init((*__param_avl).nodes, __param_chunk_len, __local_struct_size)
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_avl_destroy(__param_avl: *mut lexbor_avl, __param_self_destroy: bool) -> *mut lexbor_avl {
+    if (__param_avl == null) {
+        return ((null as *mut lexbor_avl))
+    }
+
+    ((*__param_avl).nodes = lexbor_dobject_destroy((*__param_avl).nodes, (true as bool)))
+
+    if __param_self_destroy {
+        return ((lexbor_free((__param_avl as *mut c_void)) as *mut lexbor_avl))
+
+    }
+
+    return __param_avl
+
+}
+
+// contract: unproved:0:lexbor_dobject_calloc may write through it,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_avl_node_make(__param_avl: *mut lexbor_avl, __param_type_: u64, __param_value: *mut c_void) -> *mut lexbor_avl_node {
+    var __local_node: *mut lexbor_avl_node = (((*((*__param_avl).nodes)).lexbor_dobject_calloc() as *mut lexbor_avl_node))
+
+    if (__local_node == null) {
+        return ((null as *mut lexbor_avl_node))
+
+    }
+
+    ((*__local_node).type = __param_type_)
+
+    ((*__local_node).value = __param_value)
+
+    return __local_node
+
+}
+
+// contract: unproved:0:memset is outside the corpus and not a known pure reader
+pub unsafe fn lexbor_avl_node_clean(__param_node: *mut lexbor_avl_node) -> Unit {
+    (*__param_node) = lexbor_avl_node.zeroed()
+
+}
+
+// contract: unproved:0:lexbor_dobject_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_avl_node_destroy(__param_avl: *mut lexbor_avl, __param_node: *mut lexbor_avl_node, __param_self_destroy: bool) -> *mut lexbor_avl_node {
+    if (__param_node == null) {
+        return ((null as *mut lexbor_avl_node))
+
+    }
+
+    if __param_self_destroy {
+        return ((lexbor_dobject_free((*__param_avl).nodes, (__param_node as *mut c_void)) as *mut lexbor_avl_node))
+
+    }
+
+    return __param_node
+
+}
+
+// contract: unproved:0:lexbor_avl_node_make may write through it,stored-unknown:1,stored-unknown:3 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_avl_insert(__param_avl: *mut lexbor_avl, __param_scope: *mut *mut lexbor_avl_node, __param_type_: u64, __param_value: *mut c_void) -> *mut lexbor_avl_node {
+    var __local_node: *mut lexbor_avl_node
+
+    var __local_new_node: *mut lexbor_avl_node
+
+
+    if ((*__param_scope) == null) {
+        ((*__param_scope) = lexbor_avl_node_make(__param_avl, __param_type_, __param_value))
+
+        return (*__param_scope)
+
+    }
+
+    (__local_node = (*__param_scope))
+
+    (__local_new_node = (((*((*__param_avl).nodes)).lexbor_dobject_calloc() as *mut lexbor_avl_node)))
+
+    while true {
+        if (__param_type_ == (*__local_node).type) {
+            ((*__local_node).value = __param_value)
+
+            return __local_node
+
+        }
+        if (__param_type_ < (*__local_node).type) {
+            if ((*__local_node).left == null) {
+                ((*__local_node).left = __local_new_node)
+
+                ((*__local_new_node).parent = __local_node)
+
+                ((*__local_new_node).type = __param_type_)
+
+                ((*__local_new_node).value = __param_value)
+
+                (__local_node = __local_new_node)
+
+                break
+
+            }
+
+            (__local_node = (*__local_node).left)
+
+        } else {
+            if ((*__local_node).right == null) {
+                ((*__local_node).right = __local_new_node)
+
+                ((*__local_new_node).parent = __local_node)
+
+                ((*__local_new_node).type = __param_type_)
+
+                ((*__local_new_node).value = __param_value)
+
+                (__local_node = __local_new_node)
+
+                break
+
+            }
+
+            (__local_node = (*__local_node).right)
+
+        }
+
+    }
+
+    while (__local_node != null) {
+        (__local_node = lexbor_avl_node_balance(__local_node, __param_scope))
+
+    }
+
+    return __local_new_node
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:returns a pointer loaded from the parameter
+pub unsafe fn lexbor_avl_search(__param_avl: *mut lexbor_avl, __param_node: *mut lexbor_avl_node, __param_type_: u64) -> *mut lexbor_avl_node {
+    var __local_node = __param_node
+    while (__local_node != null) {
+        if (__param_type_ == (*__local_node).type) {
+            return __local_node
+
+        }
+        if (__param_type_ < (*__local_node).type) {
+            (__local_node = (*__local_node).left)
+
+        } else {
+            (__local_node = (*__local_node).right)
+
+        }
+
+    }
+
+    return ((null as *mut lexbor_avl_node))
+
+}
+
+// contract: receiver-mut:lexbor_avl,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_avl_remove(__param_avl: *mut lexbor_avl, __param_scope: *mut *mut lexbor_avl_node, __param_type_: u64) -> *mut c_void {
+    var __local_value: *mut c_void
+
+    var __local_node: *mut lexbor_avl_node = (*__param_scope)
+
+    while (__local_node != null) {
+        if (__param_type_ == (*__local_node).type) {
+            ((*__param_avl).last_right = lexbor_avl_find_min((*__local_node).left))
+
+            lexbor_avl_rotate_for_delete(__local_node, (*__param_avl).last_right, __param_scope)
+
+            (__local_value = (*__local_node).value)
+
+            lexbor_dobject_free((*__param_avl).nodes, (__local_node as *mut c_void))
+
+            return __local_value
+
+        }
+        if (__param_type_ < (*__local_node).type) {
+            (__local_node = (*__local_node).left)
+
+        } else {
+            (__local_node = (*__local_node).right)
+
+        }
+
+    }
+
+    return null
+
+}
+
+// contract: receiver-mut:lexbor_avl,unproved:1:out-parameter read before the write,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_avl_remove_by_node(__param_avl: *mut lexbor_avl, __param_root: *mut *mut lexbor_avl_node, __param_node: *mut lexbor_avl_node) -> Unit {
+    ((*__param_avl).last_right = lexbor_avl_find_min((*__param_node).left))
+
+    lexbor_avl_rotate_for_delete(__param_node, (*__param_avl).last_right, __param_root)
+
+    lexbor_dobject_free((*__param_avl).nodes, (__param_node as *mut c_void))
+
+}
+
+// contract: stored-unknown:0,stored-unknown:1,stored-unknown:3 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_avl_foreach(__param_avl: *mut lexbor_avl, __param_scope: *mut *mut lexbor_avl_node, __param_cb: unsafe extern "C" fn(*mut lexbor_avl, *mut *mut lexbor_avl_node, *mut lexbor_avl_node, *mut c_void) -> u32, __param_ctx: *mut c_void) -> u32 {
+    var __local_next_type: u64
+
+    var __local_status: u32
+
+    var __local_node: *mut lexbor_avl_node
+
+    var __ci_expr_logic_0: i32
+
+    if (__param_scope == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if (*__param_scope) == null: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((9 as u32))
+
+    }
+
+
+    (__local_node = (*__param_scope))
+
+    while ((*__local_node).left != null) {
+        (__local_node = (*__local_node).left)
+
+    }
+
+    while (__local_node != null) {
+        (__local_next_type = (((((*__local_node).type as u64) +% (1 as u64)) as u64)))
+
+        (__local_status = ((__param_cb(__param_avl, __param_scope, __local_node, __param_ctx) as u32)))
+
+        if (__local_status != 0) {
+            return __local_status
+
+        }
+
+        if ((*__param_scope) == null) {
+            return ((0 as u32))
+
+        }
+
+        (__local_node = lexbor_avl_search_ge((*__param_scope), __local_next_type))
+
+    }
+
+    return ((0 as u32))
+
+}
+
+// contract: stored-unknown:0,stored-unknown:1,stored-unknown:3 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_avl_foreach_recursion(__param_avl: *mut lexbor_avl, __param_scope: *mut lexbor_avl_node, __param_callback: Option[unsafe extern "C" fn(*mut lexbor_avl, *mut *mut lexbor_avl_node, *mut lexbor_avl_node, *mut c_void) -> u32], __param_ctx: *mut c_void) -> Unit {
+    if (__param_scope == null) {
+        return
+
+    }
+
+    __param_callback.unwrap()(__param_avl, (null as *mut *mut lexbor_avl_node), __param_scope, __param_ctx)
+
+    lexbor_avl_foreach_recursion(__param_avl, (*__param_scope).left, __param_callback, __param_ctx)
+
+    lexbor_avl_foreach_recursion(__param_avl, (*__param_scope).right, __param_callback, __param_ctx)
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+unsafe fn lexbor_avl_node_height(__param_node: *mut lexbor_avl_node) -> i16 {
+    return (((if __param_node != null: ((*__param_node).height as i32) else: (0 as i32)) as i16))
+
+}
+
+unsafe fn lexbor_avl_node_balance_factor(__param_node: *mut lexbor_avl_node) -> i16 {
+    return ((((lexbor_avl_node_height((*__param_node).right) as i32) - (lexbor_avl_node_height((*__param_node).left) as i32)) as i16))
+
+}
+
+unsafe fn lexbor_avl_node_set_height(__param_node: *mut lexbor_avl_node) {
+    var __local_left_height: i16 = ((lexbor_avl_node_height((*__param_node).left) as i16))
+
+    var __local_right_height: i16 = ((lexbor_avl_node_height((*__param_node).right) as i16))
+
+    ((*__param_node).height = ((((if __local_left_height > __local_right_height: (__local_left_height as i32) else: (__local_right_height as i32)) + 1) as i16)))
+
+}
+
+unsafe fn lexbor_avl_node_rotate_right(__param_pos: *mut lexbor_avl_node) -> *mut lexbor_avl_node {
+    var __local_node: *mut lexbor_avl_node = (*__param_pos).left
+
+    ((*__local_node).parent = (*__param_pos).parent)
+
+    if ((*__local_node).right != null) {
+        ((*(*__local_node).right).parent = __param_pos)
+
+    }
+
+    ((*__param_pos).left = (*__local_node).right)
+
+    ((*__param_pos).parent = __local_node)
+
+    ((*__local_node).right = __param_pos)
+
+    lexbor_avl_node_set_height(__param_pos)
+
+    lexbor_avl_node_set_height(__local_node)
+
+    return __local_node
+
+}
+
+unsafe fn lexbor_avl_node_rotate_left(__param_pos: *mut lexbor_avl_node) -> *mut lexbor_avl_node {
+    var __local_node: *mut lexbor_avl_node = (*__param_pos).right
+
+    ((*__local_node).parent = (*__param_pos).parent)
+
+    if ((*__local_node).left != null) {
+        ((*(*__local_node).left).parent = __param_pos)
+
+    }
+
+    ((*__param_pos).right = (*__local_node).left)
+
+    ((*__param_pos).parent = __local_node)
+
+    ((*__local_node).left = __param_pos)
+
+    lexbor_avl_node_set_height(__param_pos)
+
+    lexbor_avl_node_set_height(__local_node)
+
+    return __local_node
+
+}
+
+// contract: receiver-mut:lexbor_avl_node,unproved:1:out-parameter a return before the write
+unsafe fn lexbor_avl_node_balance(__param_node: *mut lexbor_avl_node, __param_scope: *mut *mut lexbor_avl_node) -> *mut lexbor_avl_node {
+    var __local_parent: *mut lexbor_avl_node
+
+    var __local_left_height: i16 = ((lexbor_avl_node_height((*__param_node).left) as i16))
+
+    var __local_right_height: i16 = ((lexbor_avl_node_height((*__param_node).right) as i16))
+
+    ((*__param_node).height = ((((if __local_left_height > __local_right_height: (__local_left_height as i32) else: (__local_right_height as i32)) + 1) as i16)))
+
+    while true {
+        match ((__local_right_height as i32) - (__local_left_height as i32)) {
+            2 => {
+                if (lexbor_avl_node_balance_factor((*__param_node).right) < 0) {
+                    ((*__param_node).right = lexbor_avl_node_rotate_right((*__param_node).right))
+
+                }
+
+                (__local_parent = (*__param_node).parent)
+
+                if (__local_parent != null) {
+                    if ((*__local_parent).right == __param_node) {
+                        ((*__local_parent).right = lexbor_avl_node_rotate_left(__param_node))
+
+                        return (*__local_parent).right
+
+                    }
+                    ((*__local_parent).left = lexbor_avl_node_rotate_left(__param_node))
+
+                    return (*__local_parent).left
+
+
+                }
+
+                return ((lexbor_avl_node_rotate_left(__param_node) as *mut lexbor_avl_node))
+
+            },
+            -2 => {
+                if (lexbor_avl_node_balance_factor((*__param_node).left) > 0) {
+                    ((*__param_node).left = lexbor_avl_node_rotate_left((*__param_node).left))
+
+                }
+
+                (__local_parent = (*__param_node).parent)
+
+                if (__local_parent != null) {
+                    if ((*__local_parent).right == __param_node) {
+                        ((*__local_parent).right = lexbor_avl_node_rotate_right(__param_node))
+
+                        return (*__local_parent).right
+
+                    }
+                    ((*__local_parent).left = lexbor_avl_node_rotate_right(__param_node))
+
+                    return (*__local_parent).left
+
+
+                }
+
+                return ((lexbor_avl_node_rotate_right(__param_node) as *mut lexbor_avl_node))
+
+            },
+            _ => {
+                0
+            },
+        }
+
+        break
+
+    }
+
+    if ((*__param_node).parent == null) {
+        ((*__param_scope) = __param_node)
+
+    }
+
+    return (*__param_node).parent
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+unsafe fn lexbor_avl_find_min(__param_node: *mut lexbor_avl_node) -> *mut lexbor_avl_node {
+    var __local_node = __param_node
+    if (__local_node == null) {
+        return ((null as *mut lexbor_avl_node))
+
+    }
+
+    while ((*__local_node).right != null) {
+        (__local_node = (*__local_node).right)
+
+    }
+
+    return __local_node
+
+}
+
+// contract: receiver-mut:lexbor_avl_node,stored-unknown:1,unproved:2:out-parameter read before the write — stores an argument; ownership not modeled
+unsafe fn lexbor_avl_rotate_for_delete(__param_delete_node: *mut lexbor_avl_node, __param_node: *mut lexbor_avl_node, __param_scope: *mut *mut lexbor_avl_node) {
+    var __local_balance_node: *mut lexbor_avl_node
+
+    if (__param_node != null) {
+        if ((*__param_delete_node).left == __param_node) {
+            (__local_balance_node = (if (*__param_node).left != null: (*__param_node).left else: __param_node))
+
+            ((*__param_node).parent = (*__param_delete_node).parent)
+
+            ((*__param_node).right = (*__param_delete_node).right)
+
+            if ((*__param_delete_node).right != null) {
+                ((*(*__param_delete_node).right).parent = __param_node)
+            }
+
+        } else {
+            (__local_balance_node = __param_node)
+
+            ((*(*__param_node).parent).right = ((null as *mut lexbor_avl_node)))
+
+            ((*__param_node).parent = (*__param_delete_node).parent)
+
+            ((*__param_node).right = (*__param_delete_node).right)
+
+            ((*__param_node).left = (*__param_delete_node).left)
+
+            if ((*__param_delete_node).left != null) {
+                ((*(*__param_delete_node).left).parent = __param_node)
+
+            }
+
+            if ((*__param_delete_node).right != null) {
+                ((*(*__param_delete_node).right).parent = __param_node)
+
+            }
+
+        }
+
+        if ((*__param_delete_node).parent != null) {
+            if ((*(*__param_delete_node).parent).left == __param_delete_node) {
+                ((*(*__param_delete_node).parent).left = __param_node)
+
+            } else {
+                ((*(*__param_delete_node).parent).right = __param_node)
+
+            }
+
+        } else {
+            ((*__param_scope) = __param_node)
+
+        }
+
+    } else {
+        (__local_balance_node = (*__param_delete_node).parent)
+
+        if (__local_balance_node != null) {
+            if ((*__local_balance_node).left == __param_delete_node) {
+                ((*__local_balance_node).left = (*__param_delete_node).right)
+
+            } else {
+                ((*__local_balance_node).right = (*__param_delete_node).right)
+
+            }
+
+        } else {
+            ((*__param_scope) = (*__param_delete_node).right)
+
+        }
+
+        if ((*__param_delete_node).right != null) {
+            ((*(*__param_delete_node).right).parent = __local_balance_node)
+
+        }
+
+    }
+
+    while (__local_balance_node != null) {
+        (__local_balance_node = lexbor_avl_node_balance(__local_balance_node, __param_scope))
+
+    }
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_avl_search_ge(__param_root: *mut lexbor_avl_node, __param_type_: u64) -> *mut lexbor_avl_node {
+    var __local_root = __param_root
+    var __local_result: *mut lexbor_avl_node = ((null as *mut lexbor_avl_node))
+
+    while (__local_root != null) {
+        if (__param_type_ == (*__local_root).type) {
+            return __local_root
+
+        }
+        if (__param_type_ < (*__local_root).type) {
+            (__local_result = __local_root)
+
+            (__local_root = (*__local_root).left)
+
+        } else {
+            (__local_root = (*__local_root).right)
+
+        }
+
+    }
+
+    return __local_result
+
+}
+
+impl lexbor_avl {
+    pub mut fn clean() {
+        let __param_avl: *mut lexbor_avl = self as *mut lexbor_avl
+        ((unsafe *__param_avl).last_right = ((null as *mut lexbor_avl_node)))
+
+        unsafe { lexbor_dobject_clean((*__param_avl).nodes) }
+
+    }
+
+}

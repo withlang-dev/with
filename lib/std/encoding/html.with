@@ -1,0 +1,152 @@
+// std.encoding.html — HTML character reference (entity) codec backed by the
+// migrated Lexbor v3.0.0 engine (`std.engines.lexbor`).
+//
+// Entity table & semantics: WHATWG HTML Living Standard named character
+// references (2,231 entries, including multi-codepoint entities such as
+// `&NotEqualTilde;`), decimal (`&#NNN;`) and hexadecimal (`&#xHHH;`) numeric
+// character references, Windows-1252 C1 control mappings (`0x80..0x9F`),
+// Unicode scalar validation (NUL, surrogates, and > U+10FFFF map to U+FFFD),
+// and browser-compatible error recovery: legacy named references without a
+// trailing semicolon (`&copy`, `&amp`) decode in text context, attribute
+// context preserves legacy names followed by `=` or ASCII alphanumeric
+// (`decode_entities_attr`), and unknown or malformed references pass through
+// unchanged.
+
+use rt.rt_core
+use std.string
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.html_tokenizer
+use std.engines.lexbor.html_tok_state
+
+unsafe fn html_entity_ensure_cap(tkz: *mut lxb_html_tokenizer, extra: i64) -> bool:
+    let start = (*tkz).start as i64
+    let pos = (*tkz).pos as i64
+    let end = (*tkz).end as i64
+    let used = pos - start
+    let cap = end - start
+    if used + extra <= cap:
+        return true
+    var new_cap = cap * 2
+    if new_cap < used + extra + 4096:
+        new_cap = used + extra + 4096
+    let fresh = lexbor_realloc((*tkz).start as *mut c_void, new_cap as u64) as *mut u8
+    if fresh == null:
+        (*tkz).status = 2 as u32
+        return false
+    (*tkz).start = fresh
+    (*tkz).pos = (fresh as i64 + used) as *mut u8
+    (*tkz).end = (fresh as i64 + new_cap) as *const u8
+    true
+
+unsafe fn html_entity_append(tkz: *mut lxb_html_tokenizer, src: *const u8, len: i64) -> bool:
+    if len <= 0:
+        return true
+    if not html_entity_ensure_cap(tkz, len):
+        return false
+    with_memcpy((*tkz).pos, src, len)
+    (*tkz).pos = ((*tkz).pos as i64 + len) as *mut u8
+    true
+
+unsafe fn html_entity_attr_char_ref(tkz: *mut lxb_html_tokenizer, data: *const u8, end: *const u8) -> *const u8:
+    let next = lxb_html_tokenizer_state_char_ref(tkz, data, end)
+    (*tkz).is_attribute = true
+    next
+
+unsafe fn html_entity_scan_state(tkz: *mut lxb_html_tokenizer, data: *const u8, end: *const u8, attr_mode: bool) -> *const u8:
+    if (*tkz).is_eof:
+        return end
+    var cur = data
+    let end_addr = end as i64
+    while (cur as i64) < end_addr:
+        if *cur == 38 as u8:
+            let chunk_len = (cur as i64) - (data as i64) + 1
+            if not html_entity_append(tkz, data, chunk_len):
+                return end
+            if attr_mode:
+                (*tkz).state = Some(html_entity_attr_char_ref)
+                (*tkz).state_return = Some(html_entity_attr_state)
+            else:
+                (*tkz).state = Some(lxb_html_tokenizer_state_char_ref)
+                (*tkz).state_return = Some(html_entity_text_state)
+            return ((cur as i64) + 1) as *const u8
+        cur = ((cur as i64) + 1) as *const u8
+    let rem_len = end_addr - (data as i64)
+    html_entity_append(tkz, data, rem_len)
+    end
+
+unsafe fn html_entity_text_state(tkz: *mut lxb_html_tokenizer, data: *const u8, end: *const u8) -> *const u8:
+    html_entity_scan_state(tkz, data, end, false)
+
+unsafe fn html_entity_attr_state(tkz: *mut lxb_html_tokenizer, data: *const u8, end: *const u8) -> *const u8:
+    html_entity_scan_state(tkz, data, end, true)
+
+fn html_decode_entities_mode(text: &str, attr_mode: bool) -> str:
+    if text.len() == 0 or not text.contains("&"):
+        return text.to_owned()
+    let tkz = lxb_html_tokenizer_create()
+    if tkz == null:
+        return text.to_owned()
+    let init_rc = unsafe { lxb_html_tokenizer_init(tkz) }
+    if init_rc != 0 as u32:
+        unsafe { lxb_html_tokenizer_destroy(tkz) }
+        return text.to_owned()
+    let begin_rc = unsafe { (*tkz).begin() }
+    if begin_rc != 0 as u32:
+        unsafe { lxb_html_tokenizer_destroy(tkz) }
+        return text.to_owned()
+    unsafe:
+        (*tkz).state = if attr_mode: Some(html_entity_attr_state) else: Some(html_entity_text_state)
+        (*tkz).pos = (*tkz).start
+    let text_len = text.len()
+    let src_ptr = unsafe { *(text as *const str as *const *const u8) }
+    let chunk_rc = unsafe { lxb_html_tokenizer_chunk(tkz, src_ptr, text_len as u64) }
+    let end_rc = if chunk_rc == 0 as u32: unsafe { (*tkz).end() } else: chunk_rc
+    let out = if end_rc == 0 as u32:
+        let out_len = unsafe { ((*tkz).pos as i64) - ((*tkz).start as i64) }
+        if out_len <= 0: "" else: with_str_from_bytes(unsafe { (*tkz).start as *const u8 }, out_len)
+    else:
+        text.to_owned()
+    unsafe { lxb_html_tokenizer_destroy(tkz) }
+    out
+
+/// Decode all WHATWG HTML5 named and numeric character references in `text`
+/// using HTML text-content context rules. Tags, angle brackets, and line
+/// endings outside character references are preserved verbatim.
+pub fn decode_entities(text: &str) -> str:
+    html_decode_entities_mode(text, false)
+
+/// Decode all WHATWG HTML5 named and numeric character references in `text`
+/// using HTML attribute-value context rules (legacy entities without a
+/// trailing `;` followed by `=` or an ASCII alphanumeric remain literal).
+pub fn decode_entities_attr(text: &str) -> str:
+    html_decode_entities_mode(text, true)
+
+/// Encode HTML special characters (`&`, `<`, `>`, `"`, `'`) as character
+/// references safe for both HTML text content and quoted attribute values.
+pub fn encode_entities(text: &str) -> str:
+    let n = text.len()
+    if n == 0:
+        return ""
+    var needs_escape = false
+    var i: i64 = 0
+    while i < n:
+        let b = text[i]
+        if b == 38 or b == 60 or b == 62 or b == 34 or b == 39:
+            needs_escape = true
+            break
+        i = i + 1
+    if not needs_escape:
+        return text.to_owned()
+    let sb = StringBuilder.with_capacity(n + 16)
+    i = 0
+    while i < n:
+        let b = text[i]
+        if b == 38: sb.push_str("&amp;")
+        else if b == 60: sb.push_str("&lt;")
+        else if b == 62: sb.push_str("&gt;")
+        else if b == 34: sb.push_str("&quot;")
+        else if b == 39: sb.push_str("&#39;")
+        else: sb.push_byte(b as u8)
+        i = i + 1
+    sb.to_str()

@@ -1,0 +1,83 @@
+//! expect-stdout: ok
+
+// #673: std.encoding.html and std.html backed by the migrated Lexbor v3.0.0
+// WHATWG HTML5 tokenizer and named character reference engine.
+use std.encoding.html
+use std.html
+use std.string
+
+fn main:
+    // Named character references (standard, multi-codepoint, legacy no-semicolon).
+    assert(decode_entities("Tom &amp; Sue") == "Tom & Sue")
+    assert(decode_entities("&lt;a href=&quot;x&quot;&gt;&#39;hi&#39;&lt;/a&gt;") == "<a href=\"x\">'hi'</a>")
+    assert(decode_entities("&copy; 2026 &mdash; &euro;10") == "© 2026 — €10")
+    assert(decode_entities("a &NotEqualTilde; b") == "a \xE2\x89\x82\xCC\xB8 b")
+    assert(decode_entities("legacy &copy and &amp ok") == "legacy © and & ok")
+
+    // Numeric references: decimal, hex (lower/upper), supplementary plane, C1 Windows-1252, invalid -> U+FFFD.
+    assert(decode_entities("&#65;&#x42;&#X43;") == "ABC")
+    assert(decode_entities("&#x1F600;") == "😀")
+    assert(decode_entities("&#x80;&#128;") == "€€")
+    assert(decode_entities("&#0;&#xD800;&#x110000;") == "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD")
+
+    // Malformed / unknown references and literal markup/CRLF preserved verbatim.
+    assert(decode_entities("&unknown; & &#; &#x; <keep>\r\n") == "&unknown; & &#; &#x; <keep>\r\n")
+    assert(decode_entities("") == "")
+    assert(decode_entities("plain text without ampersands") == "plain text without ampersands")
+
+    // Attribute-value vs text-content context rules for legacy optional-semicolon entities.
+    assert(decode_entities("?a=1&copy=2&amp;b=3") == "?a=1©=2&b=3")
+    assert(decode_entities_attr("?a=1&copy=2&amp;b=3") == "?a=1&copy=2&b=3")
+    assert(decode_entities_attr("?a=1&copy;&amp;b=3") == "?a=1©&b=3")
+
+    // Large input (> 16 KiB initial tokenizer scratch buffer -> exercises growth).
+    let big = StringBuilder.new()
+    var rep = 0
+    while rep < 2000:
+        big.push_str("Tom &amp; Sue ")
+        rep = rep + 1
+    let decoded_big = decode_entities(big.to_str())
+    assert(decoded_big.len() == 2000 * 10)
+    assert(decoded_big.starts_with("Tom & Sue Tom & Sue "))
+
+    // Entity encoding round-trip.
+    let raw = "<a href=\"x\" data-k='v'>Tom & Sue</a>"
+    let enc = encode_entities(raw)
+    assert(enc == "&lt;a href=&quot;x&quot; data-k=&#39;v&#39;&gt;Tom &amp; Sue&lt;/a&gt;")
+    assert(decode_entities(enc) == raw)
+    assert(encode_entities("plain") == "plain")
+    assert(encode_entities("") == "")
+
+    // WHATWG HTML5 tokenization: doctype, comments, tags, decoded attributes, boolean attrs, script/style rawtext.
+    let doc = "<!DOCTYPE html><!--comment--><div id=\"a&amp;b\" disabled><style>p > b { content: \"&amp;\"; }</style><script>if (a < b && c > d) x();</script><p>Tom &amp; Sue</p><br/></div>"
+    let tokens = tokenize_html(doc)
+    var saw_doctype = false
+    var saw_comment = false
+    var saw_div_open = false
+    var saw_br_self_close = false
+    var saw_script_text = false
+    for tok in tokens:
+        match tok.kind:
+            .Doctype => saw_doctype = true
+            .Comment =>
+                if tok.text == "comment": saw_comment = true
+            .StartTag =>
+                if tok.name == "div":
+                    assert(tok.attrs.len() == 2)
+                    assert(tok.attrs[0].name == "id" and tok.attrs[0].value == "a&b" and tok.attrs[0].has_value)
+                    assert(tok.attrs[1].name == "disabled" and tok.attrs[1].value == "" and not tok.attrs[1].has_value)
+                    saw_div_open = true
+                if tok.name == "br" and tok.self_closing:
+                    saw_br_self_close = true
+            .Text =>
+                if tok.text == "if (a < b && c > d) x();":
+                    saw_script_text = true
+            .EndTag => 0
+    assert(saw_doctype and saw_comment and saw_div_open and saw_br_self_close and saw_script_text)
+
+    // Visible text extraction skips <script>, <style>, <noscript>, <template>, comments, and doctypes.
+    let page = "<!DOCTYPE html><html><head><title>Hi &amp; Bye</title><style>body{color:red}</style><script>if(a<b)alert('<b>no</b>')</script></head><body><!--note--><h1>Tom &amp; Sue</h1><noscript>hidden</noscript><template>tmpl</template><p>&copy; 2026</p></body></html>"
+    assert(extract_text(page) == "Hi & ByeTom & Sue© 2026")
+    assert(strip_tags("<p>Hello <b>&amp;</b> world&#x21;</p>") == "Hello & world!")
+
+    print("ok")

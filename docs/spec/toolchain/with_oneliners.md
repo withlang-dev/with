@@ -401,12 +401,11 @@ URL-unescape a string
 
 HTML-encode a string
 
-    with -e 'let s="<a href=\"x\">Tom & Sue</a>";print(s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("\x27","&#39;"))'
-    POSSIBLE_IMPROVE
+    with -e 'print(encode_entities("<a href=\"x\">Tom & Sue</a>"))'
 
 HTML-decode a string
 
-    IMPOSSIBLE_ONELINER
+    with -e 'print(decode_entities("Tom &amp; Sue"))'
 
 Convert all text to uppercase
 
@@ -657,7 +656,7 @@ Download a webpage and strip HTML tags
 
 Download a webpage, strip HTML, and decode all HTML entities
 
-    IMPOSSIBLE_ONELINER
+    with -e 'write(extract_text(https_get("https://example.com")))'
 
 Launch a simple web server
 

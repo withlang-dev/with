@@ -1,0 +1,232 @@
+module build.lexbor
+
+use std.build
+use build.corpus
+use build.wo
+
+// Lexbor 3.0.0 (lexbor/lexbor release tarball, Apache-2.0, LICENSE ships
+// beside the migration). Backing WHATWG HTML5 tokenizer and named character
+// reference engine for `std.encoding.html` and `std.html` (#673).
+
+const LEXBOR_RELEASE: str = "lexbor-3.0.0"
+const LEXBOR_URL: str = "https://github.com/lexbor/lexbor/archive/refs/tags/v3.0.0.tar.gz"
+const LEXBOR_SHA256: str = "eafaa79ef9871f0bbb1978eda8677d184f7ecdcaa203d7cd25b3f86e32c014c2"
+
+pub fn lexbor_corpus() -> Corpus:
+    Corpus {
+        name: "lexbor", stem: "lexbor", package: "std.engines.lexbor",
+        corpus_rel: "std/engines/lexbor", corpus_dir: "lib/std/engines/lexbor",
+        upstream: upstream_release("lexbor", LEXBOR_RELEASE, LEXBOR_URL, LEXBOR_SHA256),
+        license: "LICENSE",
+        harness: ["harness"], drift_harness: "harness.with", drift_harness_arg: "",
+        module_floor: 45,
+        defines: ["LEXBOR_STATIC"],
+        excludes: [],
+        include_dirs: ["source/include"],
+        declared_externs: lexbor_unstaged_functions(),
+        forced_includes: [],
+        promote_after: [],
+        test_lane: "lexbor-test",
+        extra_generated_dirs: [],
+        bundle_deps: [],
+        prepare_reference: corpus_no_prepare,
+        stage: lexbor_stage,
+        migrate: corpus_migrate_directory,
+        finish_generated: lexbor_finish,
+        verify_generated: corpus_no_verify,
+        lanes: lexbor_lanes,
+    }
+
+// Declared in Lexbor's tree/document headers included by tokenizer.c and
+// element.c; defined only in the unstaged tree-builder units. Nothing staged
+// calls one.
+fn lexbor_unstaged_functions() -> List[str]:
+    let names =
+        "lxb_dom_element_attr_by_data " ++
+        "lxb_html_document_body_element_noi lxb_html_document_clean lxb_html_document_create " ++
+        "lxb_html_document_create_element_noi lxb_html_document_create_struct_noi lxb_html_document_destroy " ++
+        "lxb_html_document_destroy_element_noi lxb_html_document_destroy_struct_noi lxb_html_document_dom_opt_noi " ++
+        "lxb_html_document_dom_opt_set_noi lxb_html_document_head_element_noi lxb_html_document_import_node " ++
+        "lxb_html_document_interface_create lxb_html_document_interface_destroy lxb_html_document_is_original_noi " ++
+        "lxb_html_document_mraw_noi lxb_html_document_mraw_text_noi lxb_html_document_mutation_erase " ++
+        "lxb_html_document_mutation_init lxb_html_document_opt_noi lxb_html_document_opt_set_noi " ++
+        "lxb_html_document_original_ref_noi lxb_html_document_parse lxb_html_document_parse_chunk " ++
+        "lxb_html_document_parse_chunk_begin lxb_html_document_parse_chunk_end lxb_html_document_parse_fragment " ++
+        "lxb_html_document_parse_fragment_chunk lxb_html_document_parse_fragment_chunk_begin " ++
+        "lxb_html_document_parse_fragment_chunk_end lxb_html_document_title lxb_html_document_title_raw " ++
+        "lxb_html_document_title_set lxb_html_interface_clone lxb_html_interface_create " ++
+        "lxb_html_interface_destroy lxb_html_node_is_void_noi lxb_html_tokenizer_change_incoming " ++
+        "lxb_html_tree_adjust_attributes_mathml lxb_html_tree_adjust_attributes_svg " ++
+        "lxb_html_tree_adjust_foreign_attributes lxb_html_tree_adjust_mathml_attributes " ++
+        "lxb_html_tree_adjust_svg_attributes lxb_html_tree_adoption_agency_algorithm " ++
+        "lxb_html_tree_append_attributes lxb_html_tree_append_attributes_from_element " ++
+        "lxb_html_tree_appropriate_place_inserting_node lxb_html_tree_check_scope_element " ++
+        "lxb_html_tree_clean lxb_html_tree_close_p_element lxb_html_tree_construction_dispatcher " ++
+        "lxb_html_tree_create lxb_html_tree_create_document_type_from_token " ++
+        "lxb_html_tree_create_element_for_token lxb_html_tree_destroy lxb_html_tree_element_in_scope " ++
+        "lxb_html_tree_element_in_scope_by_node lxb_html_tree_element_in_scope_h123456 " ++
+        "lxb_html_tree_element_in_scope_option_optgroup lxb_html_tree_element_in_scope_tbody_thead_tfoot " ++
+        "lxb_html_tree_element_in_scope_td_th lxb_html_tree_error_add lxb_html_tree_error_to_string " ++
+        "lxb_html_tree_generate_all_implied_end_tags_thoroughly lxb_html_tree_generate_implied_end_tags " ++
+        "lxb_html_tree_generic_rawtext_parsing lxb_html_tree_generic_rcdata_parsing " ++
+        "lxb_html_tree_html_integration_point lxb_html_tree_init lxb_html_tree_insert_character " ++
+        "lxb_html_tree_insert_character_for_data lxb_html_tree_insert_comment " ++
+        "lxb_html_tree_insert_foreign_element lxb_html_tree_node_delete_deep lxb_html_tree_parse_error " ++
+        "lxb_html_tree_process_abort lxb_html_tree_ref lxb_html_tree_reset_insertion_mode_appropriately " ++
+        "lxb_html_tree_stop_parsing lxb_html_tree_unref"
+    names.split(" ")
+
+// Strip the three unused tree.h inline wrappers from html_tokenizer.with whose
+// bodies call unstaged tree-builder functions (tokenizer.c includes tree.h
+// solely for lxb_html_tree_adjusted_current_node).
+fn lexbor_finish(ctx: &ActionCtx, corpus: &Corpus, generated: &str) -> i32:
+    let fs = ctx.fs()
+    let tok_path = generated ++ "/html_tokenizer.with"
+    var out = ""
+    var skip_fn = false
+    for line in fs.read_text(tok_path).split("\n"):
+        if line.starts_with("pub unsafe fn lxb_html_tree_create_node(") or line.starts_with("pub unsafe fn lxb_html_tree_insert_html_element(") or line.starts_with("pub unsafe fn lxb_html_tree_acknowledge_token_self_closing("):
+            skip_fn = true
+            continue
+        if skip_fn:
+            if line == "}": skip_fn = false
+            continue
+        out = out ++ line ++ "\n"
+    if fs.write_text(tok_path, out) != 0:
+        return corpus_fail(ctx, "cannot rewrite " ++ tok_path)
+    0
+
+fn lexbor_harness_source() -> str:
+    "#include <stdio.h>\n" ++
+    "#include <stdlib.h>\n" ++
+    "#include <string.h>\n" ++
+    "#include \"lexbor/html/tokenizer.h\"\n\n" ++
+    "typedef struct {\n" ++
+    "    char text[512];\n" ++
+    "    size_t text_len;\n" ++
+    "    int open_tags;\n" ++
+    "    int close_tags;\n" ++
+    "    int attr_seen;\n" ++
+    "    char attr_val[128];\n" ++
+    "} HarnessCtx;\n\n" ++
+    "static lxb_html_token_t *\n" ++
+    "token_cb(lxb_html_tokenizer_t *tkz, lxb_html_token_t *token, void *ctx_ptr)\n" ++
+    "{\n" ++
+    "    HarnessCtx *hc = (HarnessCtx *)ctx_ptr;\n" ++
+    "    if (token->tag_id == LXB_TAG__END_OF_FILE) return token;\n" ++
+    "    if (token->tag_id == LXB_TAG__TEXT) {\n" ++
+    "        size_t n = (size_t)(token->text_end - token->text_start);\n" ++
+    "        if (hc->text_len + n < sizeof(hc->text) - 1) {\n" ++
+    "            memcpy(hc->text + hc->text_len, token->text_start, n);\n" ++
+    "            hc->text_len += n;\n" ++
+    "            hc->text[hc->text_len] = 0;\n" ++
+    "        }\n" ++
+    "        return token;\n" ++
+    "    }\n" ++
+    "    if (token->tag_id == LXB_TAG__EM_COMMENT || token->tag_id == LXB_TAG__EM_DOCTYPE) {\n" ++
+    "        return token;\n" ++
+    "    }\n" ++
+    "    if (token->type & LXB_HTML_TOKEN_TYPE_CLOSE) {\n" ++
+    "        hc->close_tags++;\n" ++
+    "    } else {\n" ++
+    "        hc->open_tags++;\n" ++
+    "        lxb_html_token_attr_t *a = token->attr_first;\n" ++
+    "        while (a != NULL) {\n" ++
+    "            if (a->name != NULL && a->value != NULL && a->value_size < sizeof(hc->attr_val) - 1) {\n" ++
+    "                memcpy(hc->attr_val, a->value, a->value_size);\n" ++
+    "                hc->attr_val[a->value_size] = 0;\n" ++
+    "                hc->attr_seen++;\n" ++
+    "            }\n" ++
+    "            a = a->next;\n" ++
+    "        }\n" ++
+    "    }\n" ++
+    "    return token;\n" ++
+    "}\n\n" ++
+    "int main(void)\n" ++
+    "{\n" ++
+    "    const lxb_char_t html[] = \"<!DOCTYPE html><!--skip--><div title=\\\"a&amp;b\\\">Tom &amp; Sue &copy; &#x54;&#114;y&excl;</div>\";\n" ++
+    "    HarnessCtx hc;\n" ++
+    "    memset(&hc, 0, sizeof(hc));\n" ++
+    "    lxb_html_tokenizer_t *tkz = lxb_html_tokenizer_create();\n" ++
+    "    if (tkz == NULL) return 1;\n" ++
+    "    if (lxb_html_tokenizer_init(tkz) != LXB_STATUS_OK) return 2;\n" ++
+    "    lxb_html_tokenizer_callback_token_done_set(tkz, token_cb, &hc);\n" ++
+    "    if (lxb_html_tokenizer_begin(tkz) != LXB_STATUS_OK) return 3;\n" ++
+    "    if (lxb_html_tokenizer_chunk(tkz, html, sizeof(html) - 1) != LXB_STATUS_OK) return 4;\n" ++
+    "    if (lxb_html_tokenizer_end(tkz) != LXB_STATUS_OK) return 5;\n" ++
+    "    lxb_html_tokenizer_destroy(tkz);\n" ++
+    "    if (hc.open_tags != 1 || hc.close_tags != 1) return 6;\n" ++
+    "    if (hc.attr_seen != 1 || strcmp(hc.attr_val, \"a&b\") != 0) return 7;\n" ++
+    "    if (strcmp(hc.text, \"Tom & Sue \\xC2\\xA9 Try!\") != 0) return 8;\n" ++
+    "    printf(\"lexbor ok\\n\");\n" ++
+    "    return 0;\n" ++
+    "}\n"
+
+fn lexbor_stage_headers(ctx: &ActionCtx, reference: &str, source: &str) -> i32:
+    let fs = ctx.fs()
+    let base = reference ++ "/source/lexbor"
+    let target = source ++ "/include/lexbor"
+    for dir in ["core", "tag", "ns", "dom", "html"]:
+        let src_dir = base ++ "/" ++ dir
+        for path in fs.list_files(src_dir):
+            if not path.ends_with(".h"): continue
+            let relative = path.slice(base.len() + 1, path.len())
+            let destination = target ++ "/" ++ relative
+            if fs.mkdir_all(corpus_dirname(destination)) != 0:
+                return corpus_fail(ctx, "cannot create " ++ corpus_dirname(destination))
+            if corpus_copy(ctx, path, destination) != 0: return 1
+    0
+
+fn lexbor_stage(ctx: &ActionCtx, corpus: &Corpus, reference: &str, source: &str) -> i32:
+    if lexbor_stage_headers(ctx, reference, source) != 0: return 1
+    let base = reference ++ "/source/lexbor"
+    if corpus_copy(ctx, base ++ "/ports/posix/lexbor/core/memory.c", source ++ "/core_memory.c") != 0: return 1
+    for unit in ["array", "array_obj", "avl", "bst", "conv", "diyfp", "dobject", "dtoa", "hash", "in", "mem", "mraw", "shs", "str", "strtod", "utils"]:
+        if corpus_copy(ctx, base ++ "/core/" ++ unit ++ ".c", source ++ "/core_" ++ unit ++ ".c") != 0: return 1
+    if corpus_copy(ctx, base ++ "/tag/tag.c", source ++ "/lxb_tag.c") != 0: return 1
+    if corpus_copy(ctx, base ++ "/ns/ns.c", source ++ "/lxb_ns.c") != 0: return 1
+    for unit in ["collection", "exception", "interface"]:
+        if corpus_copy(ctx, base ++ "/dom/" ++ unit ++ ".c", source ++ "/dom_" ++ unit ++ ".c") != 0: return 1
+    for unit in ["attr", "cdata_section", "character_data", "comment", "document", "document_fragment", "document_type", "element", "event_target", "node", "processing_instruction", "shadow_root", "text"]:
+        if corpus_copy(ctx, base ++ "/dom/interfaces/" ++ unit ++ ".c", source ++ "/dom_if_" ++ unit ++ ".c") != 0: return 1
+    for unit in ["tag", "token", "token_attr", "tokenizer"]:
+        if corpus_copy(ctx, base ++ "/html/" ++ unit ++ ".c", source ++ "/html_" ++ unit ++ ".c") != 0: return 1
+    for unit in ["error", "state", "state_comment", "state_doctype", "state_rawtext", "state_rcdata", "state_script"]:
+        if corpus_copy(ctx, base ++ "/html/tokenizer/" ++ unit ++ ".c", source ++ "/html_tok_" ++ unit ++ ".c") != 0: return 1
+    if ctx.fs().write_text(source ++ "/harness.c", lexbor_harness_source()) != 0:
+        return corpus_fail(ctx, "cannot write harness.c")
+    0
+
+pub fn run_lexbor_test_action(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    let output = ctx.output()
+    if corpus_reset_dir(ctx, output) != 0: return 1
+    let compiler = corpus_abs(ctx, ctx.inputs()[0])
+    let binary = output ++ "/harness"
+    let compile_args = [
+        compiler,
+        "build",
+        "-O1",
+        "lib/std/engines/lexbor/harness.with",
+        "-o",
+        corpus_abs(ctx, binary),
+    ]
+    let compiled = ctx.process_runner().run_capture_cwd(compile_args, corpus_abs(ctx, binary ++ ".compile.stdout"), corpus_abs(ctx, binary ++ ".compile.stderr"), 600000, corpus_abs(ctx, "."))
+    if compiled.rc != 0: return corpus_fail(ctx, f"compile harness exited {compiled.rc}\n" ++ fs.read_text(binary ++ ".compile.stderr"))
+    if corpus_provenance(ctx, output, ctx.inputs()[0]) != 0: return 1
+    if corpus_provenance(ctx, output, binary) != 0: return 1
+    let argv = [corpus_abs(ctx, binary)]
+    let result = ctx.process_runner().run_capture(argv, corpus_abs(ctx, binary ++ ".stdout"), corpus_abs(ctx, binary ++ ".stderr"), 600000)
+    if result.rc != 0: return corpus_fail(ctx, f"harness exited {result.rc}\n" ++ result.stdout ++ result.stderr)
+    if not result.stdout.contains("lexbor ok"): return corpus_fail(ctx, "harness output missing ok line\n" ++ result.stdout)
+    if fs.write_text(output ++ "/report.txt", "upstream=" ++ LEXBOR_RELEASE ++ "\nPASS harness\n") != 0: return 1
+    print("lexbor harness passed")
+    0
+
+fn lexbor_lanes(out: Build, ctx: &BuildCtx, corpus: &Corpus, release_compiler: &str) -> Build:
+    var test = target_new(.Action, "lexbor-test", "").output("out/lexbor_test").timeout(3600000)
+    test.action = run_lexbor_test_action
+    test = test.input(release_compiler ++ "").dep("build").dep("lexbor-bundle-root-check")
+    test = test.input(corpus.corpus_dir ++ "/harness.with").input(corpus.corpus_dir ++ "/bundle.with")
+    test = test.write_scope("out/lexbor_test")
+    out.add_target(test)
