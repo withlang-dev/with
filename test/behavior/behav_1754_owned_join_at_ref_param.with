@@ -12,7 +12,7 @@ fn g(n: &i64) -> i64: *n + 1
 
 type W { n: i64 }
 extend W:
-    fn label(self: &Self, s: &str) -> i64: s.len() + self.n
+    fn label(s: &str) -> i64: s.len() + self.n
 
 fn main:
     let a = "x"

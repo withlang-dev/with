@@ -12,7 +12,7 @@ type Tok:
     n: i32
 
 impl Named for Tok:
-    fn name(self: &Self) -> i32: self.n
+    fn name() -> i32: self.n
 
 fn describe(s: dyn Named) -> i32: s.name()
 

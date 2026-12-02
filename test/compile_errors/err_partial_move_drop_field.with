@@ -2,12 +2,12 @@
 
 type PartialMoveFieldFile { id: str }
 impl Drop for PartialMoveFieldFile:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.id
 
 type PartialMoveFieldWrapper { fd: PartialMoveFieldFile, name: str }
 impl Drop for PartialMoveFieldWrapper:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.name
 
 fn bad_partial_field_move:

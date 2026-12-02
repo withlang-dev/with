@@ -5,8 +5,8 @@
 type Holder { name: str, items: List[str] }
 
 impl Holder:
-    fn name_view(self: &Self) -> &str: self.name
-    fn first(self: &Self) -> &str: self.items[0]
+    fn name_view() -> &str: self.name
+    fn first() -> &str: self.items[0]
 
 fn pick(h: &Holder) -> &str: h.name
 fn of_param(s: &str) -> &str: s

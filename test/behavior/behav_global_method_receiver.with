@@ -6,8 +6,9 @@ type Tool {
 
 global tool = Tool { prefix: "ok" }
 
-fn Tool.label(self: &Self) -> str:
-    self.prefix
+impl Tool:
+    fn label() -> str:
+        self.prefix
 
 fn main:
     assert(tool.label() == "ok")

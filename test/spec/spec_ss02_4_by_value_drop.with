@@ -4,12 +4,12 @@ var BY_VALUE_DROP_TRACE = ""
 
 type ByValueDropHandle { id: str }
 impl Drop for ByValueDropHandle:
-    fn drop(move self: Self):
+    move fn drop():
         BY_VALUE_DROP_TRACE = BY_VALUE_DROP_TRACE ++ self.id
 
 type ByValueDropWrapper { name: str, handle: ByValueDropHandle }
 impl Drop for ByValueDropWrapper:
-    fn drop(move self: Self):
+    move fn drop():
         BY_VALUE_DROP_TRACE = BY_VALUE_DROP_TRACE ++ self.name
 
 fn by_value_drop_make_wrapper:

@@ -12,7 +12,7 @@ extern fn with_free(ptr: *mut c_void)
 
 type Resource { ptr: *mut u8, slot: *mut i32 }
 impl Drop for Resource:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             with_free(self.ptr)
             *self.slot = *self.slot + 1

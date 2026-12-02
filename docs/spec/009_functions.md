@@ -567,10 +567,12 @@ impl Counter:
 fn Counter.zero() -> Counter: Counter { n: 0 }   // top level: associated
 ```
 
-*Transition:* the explicit receiver-parameter forms (`self: &Self`,
-`mut self: Self`, `move self: Self`) remain accepted while the compiler and
-stdlib migrate to the keyword form; the parser desugars the keyword form to
-them. See `docs/proposals/eliminate-self.md` for the phased plan.
+*Status:* explicit receiver parameters (`self: &Self`, `mut self: Self`,
+`move self: Self`) outside a `trait` body — and `mut`/`move` explicit
+receivers inside a `trait` body — are refused with a fix-it pointing to
+`fn` / `mut fn` / `move fn` (`with fix-ceremony --apply`, `with migrate-receivers`).
+Inside a `trait` body, `fn m(self: &Self)` remains the D7 read-receiver carve-out.
+See `docs/proposals/eliminate-self.md`.
 
 **Any owner type may be extended, primitives and `str` included — the
 receiver mode decides by-place behavior, not the owner's type (D12).** A `mut fn`

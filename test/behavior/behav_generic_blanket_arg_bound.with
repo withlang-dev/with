@@ -10,11 +10,11 @@ type Box[T] { value: T }
 type Person { name: str }
 
 impl Named for Person:
-    fn name(self: &Self) -> str:
+    fn name() -> str:
         self.name
 
 impl[T: Named] WrapNamed for Box[T]:
-    fn marker(self: &Self) -> i32:
+    fn marker() -> i32:
         1
 
 fn need_wrap_named[T: WrapNamed](x: T) -> i32:

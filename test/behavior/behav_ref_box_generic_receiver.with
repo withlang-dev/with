@@ -31,8 +31,8 @@ enum Expr:
 type Wrap[T] { inner: T, tag: i64 }
 
 impl[T] Wrap[T]:
-    fn get(self: &Self) -> &T: &self.inner
-    fn tag_of(self: &Self) -> i64: self.tag
+    fn get() -> &T: &self.inner
+    fn tag_of() -> i64: self.tag
 
 type Node { val: i64, child: Box[i64] }
 

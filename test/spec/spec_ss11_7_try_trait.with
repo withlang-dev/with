@@ -9,7 +9,7 @@ enum ParseResult[T]:
     ParseErr(ParseError)
 
 impl[T] Try[T, ParseError] for ParseResult[T]:
-    fn branch(move self: Self) -> ControlFlow[ParseError, T]:
+    move fn branch() -> ControlFlow[ParseError, T]:
         match self:
             ParseOk(v) => ControlFlow.Continue(v)
             ParseErr(e) => ControlFlow.Break(e)
@@ -34,7 +34,7 @@ enum Validation:
     Invalid(str)
 
 impl Try[i32, str] for Validation:
-    fn branch(move self: Self) -> ControlFlow[str, i32]:
+    move fn branch() -> ControlFlow[str, i32]:
         match self:
             Valid(v) => ControlFlow.Continue(v)
             Invalid(msg) => ControlFlow.Break(msg)

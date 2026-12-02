@@ -18,7 +18,7 @@ trait Grow:
 type W { x: i32 }
 
 impl Grow for W:
-    fn grow(self: &Self):
+    fn grow():
         G.name = [9, 9]
 
 fn run_dyn(g: &dyn Grow): g.grow()

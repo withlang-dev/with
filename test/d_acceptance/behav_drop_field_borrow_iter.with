@@ -15,7 +15,7 @@ var DROPS: i32 = 0
 
 type W { tag: i32 }
 impl Drop for W:
-    fn drop(move self: Self):
+    move fn drop():
         DROPS = DROPS + 1
 
 type H { items: List[W] }

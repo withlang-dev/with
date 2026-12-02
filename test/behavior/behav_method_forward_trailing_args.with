@@ -3,8 +3,9 @@
 use std.builtins.print_i32
 type Forwarder {}
 
-fn Forwarder.pair(mut self: Self, a: i32, b: i32): a * 100 + b
-fn Forwarder.forward(mut self: Self, a: i32, b: i32, c: i32, d: i32, e: i32): self.pair(d, e)
+impl Forwarder:
+    mut fn pair(a: i32, b: i32): a * 100 + b
+    mut fn forward(a: i32, b: i32, c: i32, d: i32, e: i32): self.pair(d, e)
 
 fn main:
     var f = Forwarder {}

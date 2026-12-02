@@ -3,7 +3,7 @@
 type Handle { value: i32 }
 
 impl Drop for Handle:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.value
 
 fn pick[T](val: T) -> i32:

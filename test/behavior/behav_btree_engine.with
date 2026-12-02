@@ -11,7 +11,7 @@ use std.collections.BTreeSet
 
 type Tag { id: i32, slot: *mut i32 }
 impl Drop for Tag:
-    fn drop(move self: Self):
+    move fn drop():
         // A clone the engine made for a separator (D151) has no slot and
         // counts nothing; it compares equal to its original.
         if self.slot != null:
@@ -105,10 +105,10 @@ fn drops():
     assert(total == 466)
 
 impl Clone for Tag:
-    fn clone(self: &Self) -> Tag: Tag { id: self.id, slot: null }
+    fn clone() -> Tag: Tag { id: self.id, slot: null }
 
 impl Ord for Tag:
-    fn cmp(self: &Self, other: &Tag) -> i32: self.id - other.id
+    fn cmp(other: &Tag) -> i32: self.id - other.id
 
 fn main:
     ints()

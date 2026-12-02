@@ -4,9 +4,10 @@
 var DROPS = 0
 type Token { id: i32 }
 impl Drop for Token:
-    fn drop(move self: Self): DROPS = DROPS + 1
-fn Token.consume(move self: Self) -> i32:
-    self.id * 2
+    move fn drop(): DROPS = DROPS + 1
+impl Token:
+    move fn consume() -> i32:
+        self.id * 2
 fn main:
     let t = Token { id: 21 }
     let v = t.consume()

@@ -12,13 +12,13 @@ trait Grow:
 type W { x: i32 }
 
 impl Grow for W:
-    fn grow(self: &Self):
+    fn grow():
         for i in 0..64: G.push(f"item{i}")
 
 type Quiet { x: i32 }
 
 impl Grow for Quiet:
-    fn grow(self: &Self): print("quiet")
+    fn grow(): print("quiet")
 
 fn run(g: &dyn Grow):
     let r: &str = G[0]

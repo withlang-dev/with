@@ -5,8 +5,9 @@ type TypeInfo { value: i32 }
 fn TypeInfo.new(value: i32) -> TypeInfo:
     TypeInfo { value }
 
-fn TypeInfo.fields(self: &Self) -> i32:
-    self.value + 1
+impl TypeInfo:
+    fn fields() -> i32:
+        self.value + 1
 
 fn main:
     let info = TypeInfo.new(41)

@@ -7,7 +7,7 @@
 type Holder { v: List[i32], n: i32 }
 
 impl Holder:
-    fn peek(self: &Self) -> &List[i32]: self.v
+    fn peek() -> &List[i32]: self.v
 
 fn main:
     var xs: List[i32] = List.new()

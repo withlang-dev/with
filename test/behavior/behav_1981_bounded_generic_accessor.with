@@ -7,7 +7,7 @@ trait HasV:
 
 type A { x: i32 }
 impl HasV for A:
-    fn v(self: &Self) -> i32: self.x
+    fn v() -> i32: self.x
 
 type B { v: i32 }
 

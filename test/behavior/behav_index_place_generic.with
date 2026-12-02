@@ -8,12 +8,12 @@
 
 pub type Box3[T] { items: List[T] }
 impl[T: Copy] IndexPlace[isize, T] for Box3[T]:
-    fn get(self: &Self, index: isize) -> T: self.items[index]
+    fn get(index: isize) -> T: self.items[index]
     mut fn set(index: isize, value: T): self.items[index] = value
 
 pub type Pairs[T] { items: List[T] }
 impl[T] IndexPlace[i32, T] for Pairs[T]:
-    fn get(self: &Self, index: i32) -> T: self.items[index].clone()
+    fn get(index: i32) -> T: self.items[index].clone()
     mut fn set(index: i32, value: T): self.items[index] = value
 
 fn ints():
@@ -34,7 +34,7 @@ fn floats():
 // `&T` into the owner; there is no store.
 pub type Views[T] { items: List[T] }
 impl[T] IndexGet[isize, &T] for Views[T]:
-    fn get(self: &Self, index: isize) -> &T from self: &self.items[index]
+    fn get(index: isize) -> &T from self: &self.items[index]
 
 fn views():
     let v = Views { items: ["x", "y"] }

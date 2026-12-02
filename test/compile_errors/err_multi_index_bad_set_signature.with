@@ -4,11 +4,11 @@ use std.collections.IndexSpec
 type Tensor { value: i32 }
 
 impl MultiIndex[i32] for Tensor:
-    fn multi_index(self: &Self, specs: &[IndexSpec], count: i32) -> i32:
+    fn multi_index(specs: &[IndexSpec], count: i32) -> i32:
         self.value
 
 impl Tensor:
-    fn multi_index_set(self: &Self, specs: &[IndexSpec], count: i32, v: i32):
+    fn multi_index_set(specs: &[IndexSpec], count: i32, v: i32):
         let _ = v
 
 fn main:

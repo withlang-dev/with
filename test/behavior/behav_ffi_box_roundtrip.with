@@ -9,7 +9,7 @@ global var FFI_TRACE = ""
 type Payload { tag: str }
 
 impl Drop for Payload:
-    fn drop(move self: Self):
+    move fn drop():
         FFI_TRACE = FFI_TRACE ++ self.tag
 
 fn test_ffi_box_unbox_roundtrip:

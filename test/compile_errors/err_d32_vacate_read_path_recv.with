@@ -9,7 +9,7 @@ type Holder { v: List[i32], n: i32 }
 fn consume(v: List[i32]): assert(v.len() >= 0)
 
 impl Holder:
-    fn take_it(self: &Self): consume(move self.v)
+    fn take_it(): consume(move self.v)
 
 fn main:
     var xs: List[i32] = List.new()

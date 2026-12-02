@@ -7,11 +7,11 @@ trait Show:
 
 type MyType { x: i32 }
 impl Show for MyType:
-    fn show(self: &MyType) -> str: f"MyType({self.x})"
+    fn show() -> str: f"MyType({self.x})"
 
 type Other { name: str }
 impl Show for Other:
-    fn show(self: &Other) -> str: f"Other({self.name})"
+    fn show() -> str: f"Other({self.name})"
 
 fn test_own_type_impl:
     let m = MyType { x: 42 }

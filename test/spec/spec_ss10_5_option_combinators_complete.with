@@ -4,7 +4,7 @@
 type Widget { id: i32 }
 
 impl Widget:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn fallback_some -> Option[i32]:
     Some(9)

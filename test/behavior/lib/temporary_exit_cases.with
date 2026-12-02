@@ -8,7 +8,7 @@ enum Validation:
     Invalid(str)
 
 impl Try[i32, str] for Validation:
-    fn branch(move self: Self) -> ControlFlow[str, i32]:
+    move fn branch() -> ControlFlow[str, i32]:
         match self:
             Valid(value) => ControlFlow.Continue(value)
             Invalid(message) => ControlFlow.Break(message)

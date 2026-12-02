@@ -9,7 +9,7 @@ var PRELUDE_DROP_TRACE = ""
 
 type PreludeDropProbe { label: str }
 impl Drop for PreludeDropProbe:
-    fn drop(move self: Self):
+    move fn drop():
         PRELUDE_DROP_TRACE = PRELUDE_DROP_TRACE ++ self.label
 
 fn test_drop_is_in_prelude:

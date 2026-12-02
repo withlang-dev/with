@@ -4,7 +4,7 @@ type Box[T] { value: T }
 type Cell[T] { value: T }
 
 extend Box[T]:
-    fn get(self: &Box[T]) -> T:
+    fn get() -> T:
         self.value
 
 fn main:

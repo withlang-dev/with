@@ -3,11 +3,11 @@
 type GenericGuard[T] { ptr: *mut T }
 
 impl[T] Scoped[&T] for GenericGuard[T]:
-    fn with_enter(self: &Self) -> &T: unsafe { self.ptr as &T }
-    fn with_exit(self: &Self) -> Unit: ()
+    fn with_enter() -> &T: unsafe { self.ptr as &T }
+    fn with_exit() -> Unit: ()
 
 impl[T] ScopedMut[T] for GenericGuard[T]:
-    fn with_enter_mut(self: &Self) -> T: unsafe *self.ptr
+    fn with_enter_mut() -> T: unsafe *self.ptr
     mut fn with_exit_mut(value: T) -> Unit: unsafe *self.ptr = move value
 
 fn main:

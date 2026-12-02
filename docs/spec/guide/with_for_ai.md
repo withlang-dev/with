@@ -193,23 +193,23 @@ with context(ctx):
 
 ```with
 extend User:
-    fn display_name(self: &Self) -> str:
-        self.name
+    fn display_name() -> str:
+        name
 
-    fn deactivate(mut self: Self):
-        self.active = false
+    mut fn deactivate():
+        active = false
 
-    fn into_id(move self: Self) -> UserId:
-        self.id
+    move fn into_id() -> UserId:
+        id
 ```
 
 Receiver forms:
 
-| Receiver | Meaning |
+| Method header | Meaning |
 |---|---|
-| `self: &Self` | borrow/read |
-| `mut self: Self` | mutate caller's place |
-| `move self: Self` | consume/move |
+| `fn m()` | borrow/read (`self: &Self`) |
+| `mut fn m()` | mutate caller's place |
+| `move fn m()` | consume/move |
 
 Do **not** write safe `&mut T`; With does not have it.
 
@@ -365,7 +365,7 @@ There is **no safe `&mut T`**. Mutation is expressed through:
 
 ```text
 - `var` local bindings
-- `mut self: Self` receivers
+- `mut fn` receivers and `mut` parameters
 - `with ... as mut`
 - IndexPlace projections
 ```
@@ -833,8 +833,8 @@ trait Show:
     fn show(self: &Self) -> str
 
 impl Show for Point:
-    fn show(self: &Self) -> str:
-        f"({self.x}, {self.y})"
+    fn show() -> str:
+        f"({x}, {y})"
 ```
 
 Generic bounds are optional:
@@ -1241,7 +1241,7 @@ type Parser ephemeral {
 }
 
 extend Parser:
-    fn next_token(mut self: Self) -> Option[Token]:
+    mut fn next_token() -> Option[Token]:
         ...
 ```
 
@@ -1269,7 +1269,7 @@ or store offsets/handles.
 fn process(data: &mut List[i32])  // wrong With
 ```
 
-Use `mut self: Self`, `move self: Self`, `var`, `with ... as mut`, or place projections.
+Use `mut fn`, `move fn`, `mut` parameters, `var`, `with ... as mut`, or place projections.
 
 ### Do not write `else: if`
 
@@ -1428,9 +1428,9 @@ enum Token:
 
 // extension methods
 extend User:
-    fn display(self: &Self) -> str: self.name
-    fn deactivate(mut self: Self):
-        self.active = false
+    fn display() -> str: name
+    mut fn deactivate():
+        active = false
 
 // with builder
 let cfg = with Config.default() as mut c:

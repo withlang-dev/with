@@ -4,7 +4,7 @@ trait Magic:
     fn marker(self: &Self) -> i32
 
 comptime fn derive_magic[T: type] -> str:
-    "impl Magic for " ++ T.name() ++ ":\n    fn marker(self: &Self) -> i32:\n        99\n"
+    "impl Magic for " ++ T.name() ++ ":\n    fn marker() -> i32:\n        99\n"
 
 @[derive(Magic)]
 type Spell { value: i32 }

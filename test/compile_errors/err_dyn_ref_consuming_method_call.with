@@ -2,15 +2,15 @@
 
 trait Consumable:
     fn peek(self: &Self) -> i32
-    fn consume(move self: Self) -> i32
+    move fn consume() -> i32
 
 type Food { value: i32 }
 
 impl Consumable for Food:
-    fn peek(self: &Self) -> i32:
+    fn peek() -> i32:
         self.value
 
-    fn consume(move self: Self) -> i32:
+    move fn consume() -> i32:
         self.value
 
 fn consume_dyn(c: &dyn Consumable) -> i32:

@@ -2,9 +2,10 @@
 
 type GenericMut { count: i32 }
 
-fn GenericMut.produce[T](mut self: Self, value: T) -> T:
-    self.count += 1
-    value
+impl[T] GenericMut[T]:
+    mut fn produce(value: T) -> T:
+        self.count += 1
+        value
 
 impl GenericMut:
     mut fn mark(): self.count += 1

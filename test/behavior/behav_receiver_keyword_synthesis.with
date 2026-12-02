@@ -9,7 +9,7 @@ type Counter { n: i32 }
 
 impl Counter:
     fn get(): self.n                     // plain fn = read borrow (implicit self: &Self)
-    fn getx(self: &Self): self.n         // explicit read borrow still parses (transition)
+    fn getx(): self.n         // explicit read borrow still parses (transition)
     mut fn bump(): self.n = self.n + 1
     mut fn add(k: i32): self.n = self.n + k
     move fn into_n(): self.n

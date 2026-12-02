@@ -14,10 +14,10 @@ trait Speak:
     fn say(self: &Self) -> str
 
 impl Speak for str:
-    fn say(self: &Self) -> str: self ++ "!"
+    fn say() -> str: self ++ "!"
 
 impl Speak for i32:
-    fn say(self: &Self) -> str: f"int {*self}"
+    fn say() -> str: f"int {*self}"
 
 fn show_dyn(d: &dyn Speak): print(d.say())
 

@@ -4,11 +4,12 @@ type PipeBox {
     value: i32,
 }
 
-fn PipeBox.add(self: &Self, n: i32) -> PipeBox:
-    PipeBox { value: self.value + n }
+impl PipeBox:
+    fn add(n: i32) -> PipeBox:
+        PipeBox { value: self.value + n }
 
-fn PipeBox.choose(self: &Self) -> i32:
-    1
+    fn choose() -> i32:
+        1
 
 fn choose(_box: PipeBox) -> i32:
     2

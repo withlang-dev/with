@@ -6,7 +6,8 @@ fn Pads.open(preferred_id: u32 = 0, platform_managed: bool = false) -> i32:
 
 type Digits { first: i32 }
 fn Digits.make(a: i32, b: i32, c: i32 = 3) -> i32: a * 100 + b * 10 + c
-fn Digits.combine(self: &Self, b: i32, c: i32 = 3) -> i32: self.first * 100 + b * 10 + c
+impl Digits:
+    fn combine(b: i32, c: i32 = 3) -> i32: self.first * 100 + b * 10 + c
 
 var calls: i32 = 0
 fn next -> i32:
@@ -16,7 +17,8 @@ fn Pads.count(value: i32 = next(), add: i32 = 0) -> i32: value + add
 
 type Multiplier { value: i32 }
 fn Pads.scaled(value: i32 = 2, add: i32 = 0, ctx: implicit &Multiplier) -> i32: value * ctx.value + add
-fn Digits.scaled(self: &Self, add: i32 = 0, ctx: implicit &Multiplier) -> i32: self.first * ctx.value + add
+impl Digits:
+    fn scaled(add: i32 = 0, ctx: implicit &Multiplier) -> i32: self.first * ctx.value + add
 
 fn main:
     assert(Pads.open(platform_managed: true) == 42)

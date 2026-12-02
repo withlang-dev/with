@@ -5,7 +5,7 @@
 // `r` is untouched after the call (the old rule moved it into the closure).
 type Resource { id: i32 }
 impl Resource:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn apply(f: fn(i32) -> i32, x: i32) -> i32: f(x)
 

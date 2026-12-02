@@ -5,11 +5,11 @@ error NarrowError =
 
 type Raw { value: i32 }
 impl Raw:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 type Parsed { value: i32 }
 impl Parsed:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn parse(raw: Raw) -> Result[Parsed, NarrowError]:
     Ok(Parsed { value: raw.value + 1 })

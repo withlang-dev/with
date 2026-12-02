@@ -4,7 +4,7 @@ use std.box.Box
 type BoxAutoDerefUser { name: str, score: i32 }
 
 impl BoxAutoDerefUser:
-    fn label(self: &Self) -> str:
+    fn label() -> str:
         self.name
 
 fn test_box_auto_deref_field:

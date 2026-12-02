@@ -7,12 +7,12 @@
 type V { x: f64 }
 
 impl V:
-    fn sub(self: &Self, rhs: f64) -> V: V { x: self.x - rhs }
+    fn sub(rhs: f64) -> V: V { x: self.x - rhs }
 
 extend f64:
-    fn mul(self: &Self, v: &V) -> V: V { x: *self * v.x }
-    fn sub(self: &Self, v: &V) -> V: V { x: *self - v.x }
-    fn div(self: &Self, v: &V) -> V: V { x: *self / v.x }
+    fn mul(v: &V) -> V: V { x: *self * v.x }
+    fn sub(v: &V) -> V: V { x: *self - v.x }
+    fn div(v: &V) -> V: V { x: *self / v.x }
 
 fn main:
     let a = V { x: 10.0 }

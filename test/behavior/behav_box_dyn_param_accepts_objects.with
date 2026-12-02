@@ -25,7 +25,7 @@ type Tok:
     n: i32
 
 impl Held for Tok:
-    fn held(self: &Self) -> i32: self.n
+    fn held() -> i32: self.n
 
 impl Drop for Tok:
     move fn drop(): note(f"drop{self.n}")

@@ -25,7 +25,7 @@ trait Sink:
 type S { t: i32 }
 
 impl Sink for S:
-    fn tag(self: &Self) -> i32: self.t
+    fn tag() -> i32: self.t
 
 fn main:
     let s = S { t: 1 }

@@ -9,7 +9,7 @@ trait Named:
 
 type Tok { n: i32 }
 impl Named for Tok:
-    fn name(self: &Self) -> i32: self.n
+    fn name() -> i32: self.n
 
 type Holder { t: Tok }
 impl Holder:

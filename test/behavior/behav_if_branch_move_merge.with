@@ -6,7 +6,7 @@
 
 type R { id: i32, slot: *mut i32 }
 impl Drop for R:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             *self.slot = *self.slot + 1
 

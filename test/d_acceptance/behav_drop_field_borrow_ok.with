@@ -13,7 +13,7 @@
 
 type W { tag: i32 }
 impl Drop for W:
-    fn drop(move self: Self):
+    move fn drop():
         ()
 
 type Holder { items: List[W], count: i32 }

@@ -9,7 +9,7 @@ var COUNT: i32 = 0
 
 type W { tag: i32 }
 impl Drop for W:
-    fn drop(move self: Self):
+    move fn drop():
         COUNT = COUNT + 1
 
 fn make() -> List[W]:

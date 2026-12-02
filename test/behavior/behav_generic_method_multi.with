@@ -1,7 +1,8 @@
 //! expect-stdout: ok
 type Cell[T] { value: T }
 
-fn Cell.get(self: &Self) -> T: self.value
+impl Cell:
+    fn get() -> T: self.value
 
 fn main:
     let c1 = Cell{ value: 42 }

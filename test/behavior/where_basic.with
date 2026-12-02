@@ -6,7 +6,7 @@ trait Printable:
 type Wrapper { value: i32 }
 
 impl Printable for Wrapper:
-    fn show(self: &Self) -> str:
+    fn show() -> str:
         "wrapped"
 
 fn display[T](x: T) -> str where T: Printable:

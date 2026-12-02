@@ -13,7 +13,7 @@ var SPARE: str = ""
 
 type Tag { id: str }
 impl Drop for Tag:
-    fn drop(move self: Self):
+    move fn drop():
         TRACE = TRACE ++ self.id
 
 fn main:

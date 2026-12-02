@@ -6,7 +6,7 @@ trait CloneLike:
 type Item { value: i32 }
 
 impl CloneLike for Item:
-    fn clone_like(self: &Self) -> Option[Self]:
+    fn clone_like() -> Option[Self]:
         Some(Item { value: self.value })
 
 fn accept(_c: &dyn CloneLike) -> i32:

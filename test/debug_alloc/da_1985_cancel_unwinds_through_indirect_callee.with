@@ -53,7 +53,7 @@ trait Eater:
 
 type Glutton { n: i32 }
 impl Eater for Glutton:
-    fn eat_tasks(self: &Self, tasks: List[Task[i32]]) -> Batch: eat(tasks)
+    fn eat_tasks(tasks: List[Task[i32]]) -> Batch: eat(tasks)
 
 async fn closure_parent -> i32:
     let c = (tasks: List[Task[i32]]) => eat(tasks)

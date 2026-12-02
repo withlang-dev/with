@@ -3,7 +3,7 @@
 // and propagates through an ephemeral parameter.
 type MIter ephemeral { limit: i64, pos: i64 }
 impl Iter[i64] for MIter:
-    fn next(mut self: Self) -> Option[i64]:
+    mut fn next() -> Option[i64]:
         if self.pos >= self.limit:
             return .None
         let v = self.pos

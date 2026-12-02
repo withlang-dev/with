@@ -10,10 +10,10 @@ trait Drawable:
 type Circle { id: i32 }
 
 impl Drawable for Circle:
-    fn draw(self: &Self):
+    fn draw():
         DRAW_TOTAL = DRAW_TOTAL + self.id
 
-    fn label(self: &Self) -> str:
+    fn label() -> str:
         "circle"
 
 fn render(d: &dyn Drawable) -> str:
@@ -27,12 +27,12 @@ fn test_ref_self_methods_are_object_safe:
     assert(DRAW_TOTAL == 7)
 
 trait Mutator:
-    fn bump(mut self: Self)
+    mut fn bump()
 
 type Counter { value: i32 }
 
 impl Mutator for Counter:
-    fn bump(mut self: Self):
+    mut fn bump():
         self.value = self.value + 1
 
 fn accepts_mutator(_m: &dyn Mutator) -> i32:
@@ -44,17 +44,17 @@ fn test_mut_self_methods_are_object_safe:
 
 trait Builder:
     fn preview(self: &Self) -> str
-    fn build(move self: Self) -> i32
+    move fn build() -> i32
 
 type MealBuilder { seed: i32 }
 
 impl Builder for MealBuilder:
-    fn preview(self: &Self) -> str:
+    fn preview() -> str:
         if self.seed == 40:
             return "meal"
         "wrong"
 
-    fn build(move self: Self) -> i32:
+    move fn build() -> i32:
         self.seed + 2
 
 fn preview_builder(b: &dyn Builder) -> str:

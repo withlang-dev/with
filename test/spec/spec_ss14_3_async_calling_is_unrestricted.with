@@ -21,7 +21,7 @@ type RemoteDb {
 }
 
 impl DataSource for RemoteDb:
-    async fn fetch(self: &Self, id: i32) -> i32:
+    async fn fetch(id: i32) -> i32:
         self.base + id
 
 fn test_regular_function_can_call_async:

@@ -3,7 +3,7 @@
 // Option[Option[T]]); a None receiver short-circuits.
 type Parser { n: i32 }
 impl Parser:
-    fn digit(self: &Self, i: i32) -> Option[i32]:
+    fn digit(i: i32) -> Option[i32]:
         if i < self.n: Some(i) else: None
 
 fn unwrap_or(o: Option[i32], d: i32) -> i32:

@@ -5,7 +5,7 @@ trait Shape:
     fn area(self: &Self) -> i32
 type Circle { radius: i32 }
 impl Shape for Circle:
-    fn area(self: &Self) -> i32: self.radius
+    fn area() -> i32: self.radius
 
 fn observe(s: &dyn Shape):
     match s:

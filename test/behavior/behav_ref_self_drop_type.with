@@ -3,8 +3,9 @@
 var DROPS = 0
 type Probe { n: i32 }
 impl Drop for Probe:
-    fn drop(move self: Self): DROPS = DROPS + 1
-fn Probe.peek(self: &Self) -> i32: self.n
+    move fn drop(): DROPS = DROPS + 1
+impl Probe:
+    fn peek() -> i32: self.n
 fn run() -> i32:
     let p = Probe { n: 9 }
     p.peek() + p.peek()

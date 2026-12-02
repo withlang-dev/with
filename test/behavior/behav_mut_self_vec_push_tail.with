@@ -2,8 +2,9 @@
 
 type Holder { values: List[i32] }
 
-fn Holder.add(mut self: Holder, value: i32):
-    self.values.push(value)
+impl Holder:
+    mut fn add(value: i32):
+        self.values.push(value)
 
 fn main:
     let holder = Holder { values: List.new() }

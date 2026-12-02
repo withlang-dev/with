@@ -5,7 +5,7 @@ trait Showable:
     fn show(self: &Self) -> str
 
 impl Showable for i32:
-    fn show(self: &Self) -> str:
+    fn show() -> str:
         int_to_string(self)
 
 // Blanket impl: anything Showable is also Displayable
@@ -13,7 +13,7 @@ trait Displayable:
     fn display(self: &Self) -> str
 
 impl[T: Showable] Displayable for T:
-    fn display(self: &Self) -> str:
+    fn display() -> str:
         self.show()
 
 // Generic function requiring Displayable bound — should pass for i32

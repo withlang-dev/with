@@ -5,7 +5,7 @@
 type Resource { id: i32 }
 
 impl Drop for Resource:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.id
 
 fn main:

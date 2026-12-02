@@ -5,7 +5,7 @@ extern fn with_free(ptr: *mut c_void)
 
 type W { ptr: *mut u8, slot: *mut i32 }
 impl Drop for W:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             with_free(self.ptr)
             *self.slot = *self.slot + 1
@@ -21,8 +21,9 @@ fn mkw(s: *mut i32) -> List[W]:
     values.push(new_w(s))
     values
 
-fn Holder.replace(mut self: Holder, s: *mut i32):
-    self.values = mkw(s)
+impl Holder:
+    mut fn replace(s: *mut i32):
+        self.values = mkw(s)
 
 fn run(s: *mut i32):
     let h = Holder { values: mkw(s) }

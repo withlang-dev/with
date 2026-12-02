@@ -7,7 +7,7 @@ trait Shape:
 type Circle { radius: i32 }
 
 impl Shape for Circle:
-    fn area(self: &Self) -> i32:
+    fn area() -> i32:
         self.radius * self.radius * 3
 
 fn main:

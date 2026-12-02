@@ -9,19 +9,19 @@ type BorrowBag { count: i32 }
 type BorrowIter { value: i32, done: bool }
 
 impl Iter[i32] for BorrowIter:
-    fn next(mut self: Self) -> Option[i32]:
+    mut fn next() -> Option[i32]:
         if self.done:
             return .None
         self.done = true
         .Some(self.value)
 
 impl BorrowBag:
-    fn add(mut self: Self, value: i32) -> i32:
+    mut fn add(value: i32) -> i32:
         self.count = self.count + value
         self.count
 
     @[iter_of_self]
-    fn borrowed_iter(self: &Self) -> BorrowIter:
+    fn borrowed_iter() -> BorrowIter:
         BorrowIter { value: self.count, done: false }
 
 fn consume_borrowed(iter: BorrowIter, cb: fn(i32) -> i32) -> i32:

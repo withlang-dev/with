@@ -27,8 +27,9 @@ fn test_generic_comparison:
 
 type Box[T] { value: T }
 
-fn Box.get(self: &Self) -> &T:
-    self.value
+impl Box:
+    fn get() -> &T:
+        self.value
 
 fn test_generic_struct:
     let b: Box[i32] = Box { value: 42 }
@@ -38,8 +39,9 @@ fn test_generic_struct:
 
 type Pair[T] { first: T, second: T }
 
-fn Pair.sum(self: &Self) -> i32:
-    self.first + self.second
+impl Pair:
+    fn sum() -> i32:
+        self.first + self.second
 
 fn test_generic_pair:
     let p: Pair[i32] = Pair { first: 10, second: 20 }

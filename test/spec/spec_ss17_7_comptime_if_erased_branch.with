@@ -7,7 +7,7 @@ type Person { name: str }
 type Plain: Copy { value: i32 }
 
 impl Named for Person:
-    fn name(self: &Self) -> str:
+    fn name() -> str:
         self.name
 
 fn describe[T](val: T) -> i32:

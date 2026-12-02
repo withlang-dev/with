@@ -9,20 +9,20 @@
 type Matrix { data: List[f64], rows: usize, cols: usize }
 
 impl IndexGet[(usize, usize), f64] for Matrix:
-    fn get(self: &Self, rc: (usize, usize)) -> f64:
+    fn get(rc: (usize, usize)) -> f64:
         let (r, c) = rc
         self.data[(r * self.cols + c) as isize]
 
 type Counts { names: List[str], values: List[i32] }
 
 impl Counts:
-    fn slot_of(self: &Self, key: &str) -> isize:
+    fn slot_of(key: &str) -> isize:
         for i in 0..self.names.len():
             if self.names[i] == key: return i
         -1
 
 impl IndexPlace[str, i32] for Counts:
-    fn get(self: &Self, key: str) -> i32:
+    fn get(key: str) -> i32:
         let i = self.slot_of(key)
         if i < 0: 0 else: self.values[i]
 

@@ -4,7 +4,7 @@ type DerefReturnValueUser { name: str }
 type DerefReturnValueBox { value: DerefReturnValueUser }
 
 impl Deref[DerefReturnValueUser] for DerefReturnValueBox:
-    fn deref(self: &Self) -> DerefReturnValueUser:
+    fn deref() -> DerefReturnValueUser:
         self.value
 
 fn main:

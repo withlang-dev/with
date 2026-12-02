@@ -12,7 +12,7 @@
 
 type R { id: i32 }
 impl Drop for R:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn take(r: &R): ()                // borrows by signature
 fn read(r: &R) -> i32: r.id       // borrows by signature

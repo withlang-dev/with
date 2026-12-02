@@ -3,7 +3,7 @@
 @[derive(Clone)]
 type Widget { id: i32 }
 impl Widget:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn consume(w: Widget) -> i32:
     return w.id

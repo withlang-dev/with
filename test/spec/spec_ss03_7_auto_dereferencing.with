@@ -3,19 +3,19 @@
 type AutoDerefUser { name: str, score: i32 }
 
 impl AutoDerefUser:
-    fn label(self: &Self) -> str:
+    fn label() -> str:
         self.name
 
 type AutoDerefHandle { ptr: *const AutoDerefUser }
 
 impl Deref[AutoDerefUser] for AutoDerefHandle:
-    fn deref(self: &Self) -> &AutoDerefUser:
+    fn deref() -> &AutoDerefUser:
         unsafe { self.ptr as &AutoDerefUser }
 
 type AutoDerefBox[T] { ptr: *const T }
 
 impl[T] Deref[T] for AutoDerefBox[T]:
-    fn deref(self: &Self) -> &T:
+    fn deref() -> &T:
         unsafe { self.ptr as &T }
 
 fn test_auto_deref_field_through_references:

@@ -6,12 +6,12 @@ fn auto_ref_len(s: &str) -> i64:
 type AutoRefPoint { x: i32, y: i32 }
 
 impl AutoRefPoint:
-    fn sum(self: &Self) -> i32:
+    fn sum() -> i32:
         self.x + self.y
 
 type AutoRefResource { id: i32 }
 impl AutoRefResource:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn consume_resource(r: AutoRefResource) -> i32:
     r.id

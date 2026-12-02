@@ -7,7 +7,7 @@
 type V { x: f64 }
 
 impl V:
-    fn sub(self: &Self, rhs: f64) -> V:
+    fn sub(rhs: f64) -> V:
         V { x: self.x - rhs }
 
 fn main:

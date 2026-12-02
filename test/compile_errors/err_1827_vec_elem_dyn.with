@@ -14,7 +14,7 @@ trait Grow:
 type W { x: i32 }
 
 impl Grow for W:
-    fn grow(self: &Self):
+    fn grow():
         for i in 0..64: G.push(f"item{i}")
 
 fn run_dyn(g: &dyn Grow): g.grow()

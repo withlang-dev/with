@@ -19,11 +19,11 @@ type Rect { width: i32, height: i32 }
 type Blob { n: i32 }
 
 impl Shape for Circle:
-    fn area(self: &Self) -> i32: self.radius
+    fn area() -> i32: self.radius
 impl Shape for Rect:
-    fn area(self: &Self) -> i32: self.width * self.height
+    fn area() -> i32: self.width * self.height
 impl Shape for Blob:
-    fn area(self: &Self) -> i32: self.n
+    fn area() -> i32: self.n
 
 impl Drop for Circle:
     move fn drop(): note(f"drop{self.radius}")

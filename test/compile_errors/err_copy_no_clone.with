@@ -4,7 +4,7 @@
 // so it still moves and still takes no copy.
 resource type Lock { id: i32 }
 impl Lock:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 // Lock has no Copy and no Clone impl
 
 fn use_lock(l: Lock) -> i32:

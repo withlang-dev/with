@@ -9,7 +9,7 @@ var G: List[str] = List.new()
 type Count { n: i32 }
 
 impl Iter[i32] for Count:
-    fn next(mut self: Self) -> Option[i32]:
+    mut fn next() -> Option[i32]:
         for i in 0..64: G.push(f"item{i}")
         if self.n == 0:
             return .None

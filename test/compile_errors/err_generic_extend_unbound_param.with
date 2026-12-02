@@ -3,7 +3,7 @@
 type Box[T] { value: T }
 
 extend Box[T]:
-    fn get(self: &Box[T]) -> U:
+    fn get() -> U:
         self.value
 
 fn main:

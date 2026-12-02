@@ -17,14 +17,14 @@ fn note(s: &str): TRACE = TRACE ++ " " ++ s
 
 trait Named:
     fn name(self: &Self) -> i32
-    fn take(move self: Self) -> i32
+    move fn take() -> i32
 
 type Tok:
     n: i32
 
 impl Named for Tok:
-    fn name(self: &Self) -> i32: self.n
-    fn take(move self: Self) -> i32: self.n * 10
+    fn name() -> i32: self.n
+    move fn take() -> i32: self.n * 10
 
 impl Drop for Tok:
     move fn drop(): note(f"drop{self.n}")
@@ -33,8 +33,8 @@ type Label:
     text: str
 
 impl Named for Label:
-    fn name(self: &Self) -> i32: self.text.len() as i32
-    fn take(move self: Self) -> i32: 0
+    fn name() -> i32: self.text.len() as i32
+    move fn take() -> i32: 0
 
 type Point:
     x: i32
@@ -42,8 +42,8 @@ type Point:
 impl Copy for Point
 
 impl Named for Point:
-    fn name(self: &Self) -> i32: self.x
-    fn take(move self: Self) -> i32: self.x
+    fn name() -> i32: self.x
+    move fn take() -> i32: self.x
 
 type Holder:
     b: Box[dyn Named]

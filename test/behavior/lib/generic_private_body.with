@@ -12,8 +12,9 @@ pub fn GenericPrivateWrapper.make[T](value: T) -> GenericPrivateWrapper[T]:
         panic("private helper mismatch")
     GenericPrivateWrapper { value }
 
-pub fn GenericPrivateWrapper.private_value[T](self: &Self) -> i32:
-    let helper = GenericPrivateHelper { value: 11 }
-    if helper.value != 11:
-        panic("private helper mismatch")
-    helper.value
+impl[T] GenericPrivateWrapper[T]:
+    pub fn private_value() -> i32:
+        let helper = GenericPrivateHelper { value: 11 }
+        if helper.value != 11:
+            panic("private helper mismatch")
+        helper.value

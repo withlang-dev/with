@@ -9,9 +9,10 @@
 resource type Payload { n: i32 }
 type Sink { total: i32 }
 
-fn Sink.absorb(mut self: Self, p: Payload) -> i32:
-    self.total = self.total + p.n
-    self.total
+impl Sink:
+    mut fn absorb(p: Payload) -> i32:
+        self.total = self.total + p.n
+        self.total
 
 fn main:
     var s = Sink { total: 0 }

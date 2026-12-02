@@ -3,5 +3,5 @@ pub type Target {
 }
 
 extend Target:
-    pub fn label(self: &Self) -> str:
+    pub fn label() -> str:
         "base"

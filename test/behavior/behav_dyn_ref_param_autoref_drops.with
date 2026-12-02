@@ -17,7 +17,7 @@ trait Shape:
 type Circle { radius: i32 }
 
 impl Shape for Circle:
-    fn area(self: &Self) -> i32: self.radius
+    fn area() -> i32: self.radius
 
 impl Drop for Circle:
     move fn drop(): note(f"drop{self.radius}")

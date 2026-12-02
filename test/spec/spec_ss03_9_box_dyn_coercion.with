@@ -7,7 +7,7 @@ type BoxDynConsole {
 }
 
 impl BoxDynLogger for BoxDynConsole:
-    fn message(self: &Self) -> str:
+    fn message() -> str:
         if self.level == 7:
             return "ready"
         "wrong"

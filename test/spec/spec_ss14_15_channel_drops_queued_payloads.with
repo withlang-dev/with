@@ -7,7 +7,7 @@ type ChannelDropProbe {
 }
 
 impl Drop for ChannelDropProbe:
-    fn drop(move self: Self):
+    move fn drop():
         CHANNEL_DROP_COUNT = CHANNEL_DROP_COUNT + self.value
 
 fn enqueue_and_drop:

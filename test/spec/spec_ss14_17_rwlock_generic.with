@@ -17,7 +17,7 @@ type DropPayload {
 }
 
 impl Drop for DropPayload:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             RWLOCK_DROP_TRACE = RWLOCK_DROP_TRACE ++ self.id
 

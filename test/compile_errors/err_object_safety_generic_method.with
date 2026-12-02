@@ -4,7 +4,7 @@ trait Container:
     fn id[T](self: &Self, value: T) -> T
 type Bag { n: i32 }
 impl Container for Bag:
-    fn id[T](self: &Self, value: T) -> T: value
+    fn id[T](value: T) -> T: value
 fn use_dyn(c: &dyn Container) -> i32: 1
 fn main:
     let b = Bag { n: 0 }

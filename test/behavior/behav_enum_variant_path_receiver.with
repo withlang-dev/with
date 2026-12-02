@@ -9,11 +9,11 @@
 enum S { A | B(i32) }
 
 impl S:
-    fn tag(self: &Self) -> i32:
+    fn tag() -> i32:
         match self:
             .A => 1
             .B(n) => n
-    fn name(self: &Self) -> str:
+    fn name() -> str:
         match self:
             .A => "A"
             .B(_) => "B"
@@ -21,7 +21,7 @@ impl S:
 enum Plain { X | Y }
 
 impl Plain:
-    fn code(self: &Self) -> i32:
+    fn code() -> i32:
         match self:
             .X => 10
             .Y => 20

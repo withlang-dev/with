@@ -9,9 +9,10 @@
 type Inner { token: str }
 type Outer { a: str, inner: Inner }
 fn touch(t: &str) -> i64: t.len()
-fn Outer.get(self: &Self) -> &Inner:
-    touch(self.a)
-    self.inner
+impl Outer:
+    fn get() -> &Inner:
+        touch(self.a)
+        self.inner
 fn check(i: &Inner) -> bool: i.token == "abc"
 fn main:
     let o = Outer { a: "x", inner: Inner { token: "abc" } }

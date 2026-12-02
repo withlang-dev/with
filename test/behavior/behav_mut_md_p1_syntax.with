@@ -15,10 +15,10 @@ global var g_rebindable: i32 = 0
 type Counter { value: i32 }
 
 extend Counter:
-    fn bump(mut self: Counter):
+    mut fn bump():
         self.value = self.value + 1
 
-    fn read(self: &Counter) -> i32:
+    fn read() -> i32:
         self.value
 
 fn test_globals:

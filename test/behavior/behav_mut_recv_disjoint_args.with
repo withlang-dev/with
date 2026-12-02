@@ -12,13 +12,14 @@
 
 type Acc { buf: str, n: i32 }
 
-fn Acc.add(mut self: Self, piece: str) -> i32:
-    self.n = self.n + 1
-    piece.len() as i32
+impl Acc:
+    mut fn add(piece: str) -> i32:
+        self.n = self.n + 1
+        piece.len() as i32
 
-fn Acc.bump(mut self: Self, by: i32) -> i32:
-    self.n = self.n + by
-    self.n
+    mut fn bump(by: i32) -> i32:
+        self.n = self.n + by
+        self.n
 
 fn main:
     var a = Acc { buf: "abc", n: 0 }

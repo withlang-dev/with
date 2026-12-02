@@ -5,4 +5,4 @@ trait Converter:
 
 type MyConv {}
 impl Converter for MyConv:
-    fn convert(self: &Self, x: i32) -> i32: x * 2
+    fn convert(x: i32) -> i32: x * 2

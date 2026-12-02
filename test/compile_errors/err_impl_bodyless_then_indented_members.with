@@ -10,7 +10,7 @@ trait Foo:
     fn a(self: &Self) -> i32
 
 impl Foo for X
-    fn a(self: &Self) -> i32: 5
+    fn a() -> i32: 5
 
 fn main:
     let x = X { v: 0 }

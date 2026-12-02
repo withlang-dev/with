@@ -4,7 +4,7 @@ var TEMP_DROP_TRACE = ""
 
 type TempDropResource { id: str }
 impl Drop for TempDropResource:
-    fn drop(move self: Self):
+    move fn drop():
         TEMP_DROP_TRACE = TEMP_DROP_TRACE ++ "[drop " ++ self.id ++ "]"
 
 fn make_temp_drop_resource(id: str) -> TempDropResource:
