@@ -901,6 +901,10 @@ type AstPoolState {
     // bare calls resolved to one (callee node to its type).
     receiver_method_keys: HashMap[i64, i32, Minted],
     receiver_method_calls: HashMap[i32, i32, Minted],
+    // #727: explicit `self.<member>` accesses in an own-package instance
+    // method whose bare spelling would re-resolve to the same receiver member
+    // (1 = field, 2 = method). Sema checks scope and module collisions.
+    explicit_self_member_candidates: HashMap[i32, i32, Minted],
     // §18.1: (file, last segment of its `module` header) pairs, in parse
     // order — a module's self-name when it has a header.
     module_header_files: List[i32],
@@ -1044,6 +1048,7 @@ fn AstPool.new -> AstPool:
             receiver_field_keys: [:],
             receiver_method_keys: [:],
             receiver_method_calls: [:],
+            explicit_self_member_candidates: [:],
             module_header_files: [],
             module_header_names: [],
             unsafe_fn_type_nodes: [:],
@@ -2222,6 +2227,9 @@ impl AstPool:
         // The function a pipeline names (`x |> f()`, `x |> f`) is found from
         // the value piped into it (§5): it is no bare use of a member.
         let piped: HashMap[i32, i32, Minted] = [:]
+        // #727: `move self.field` vacates a field of `self` (D82); keep `self.`
+        // explicit so the field-vacation spelling stays distinct from `move x`.
+        let move_arg_targets: HashMap[i32, i32, Minted] = [:]
         // The scope of each binding in the body that has a receiver field's
         // name (D260): within it the bare name is the binding, and the
         // field is `self.<name>`. A `let` binds from its end to the end of
@@ -2240,6 +2248,15 @@ impl AstPool:
             else if kind == NodeKind.NK_PIPELINE:
                 let target = self.get_data1(node) as NodeId
                 piped.insert(if self.kind(target) == NodeKind.NK_CALL: self.get_data0(target) else: target as i32, 1)
+            else if kind == NodeKind.NK_MOVE_ARG:
+                var cur = self.get_data0(node)
+                while cur != 0:
+                    move_arg_targets.insert(cur, 1)
+                    let ck = self.kind(cur as NodeId)
+                    if ck == NodeKind.NK_FIELD_ACCESS or ck == NodeKind.NK_INDEX:
+                        cur = self.get_data0(cur as NodeId)
+                    else:
+                        break
             else if kind == NodeKind.NK_CALL:
                 callees.insert(self.get_data0(node), self.get_data2(node) + 1)
                 let callee = self.get_data0(node) as NodeId
@@ -2292,7 +2309,36 @@ impl AstPool:
                         bound.push(ReceiverBinding { sym: self.get_extra(self.get_data1(node) + 1 + si * 2), from, to })
         for n in below + 1..fn_node as i32:
             let node = n as NodeId
-            if self.kind(node) != NodeKind.NK_IDENT or self.file(node) as i32 != file:
+            if self.file(node) as i32 != file:
+                continue
+            let nkind = self.kind(node)
+            if nkind == NodeKind.NK_FIELD_ACCESS:
+                let base = self.get_data0(node) as NodeId
+                if self.kind(base) == NodeKind.NK_IDENT and self.get_data0(base) == self_sym:
+                    let sym = self.get_data1(node)
+                    let start = self.get_start(node)
+                    let end = self.get_end(node)
+                    let most = (st.receiver_method_keys.get(ast_pair_key(owner, sym)) ?? 0) - 1
+                    let is_callee = callees.contains(n)
+                    let calls_method = is_callee and most >= 0 and (callees.get(n) ?? 1) - 1 <= most
+                    let is_field = not is_callee and self.receiver_type_has_field(owner, sym)
+                    if sym != self_sym and start >= body_start and end <= body_end and not field_names.contains(n) and not piped.contains(n) and not move_arg_targets.contains(n) and (calls_method or is_field):
+                        var is_bound = false
+                        for binding in bound:
+                            if binding.sym == sym and start >= binding.from and end <= binding.to: is_bound = true
+                        var is_param = false
+                        for pi in 0..param_count:
+                            if self.fn_param_name(param_start, pi) == sym: is_param = true
+                        var nested = false
+                        var ni = 0
+                        while ni < nested_starts.len():
+                            if start >= nested_starts[ni] and end <= nested_ends[ni]: nested = true
+                            ni = ni + 1
+                        if not nested:
+                            let kind_tag = if is_bound or is_param: 3 else if calls_method: 2 else: 1
+                            st.explicit_self_member_candidates.insert(n, kind_tag)
+                continue
+            if nkind != NodeKind.NK_IDENT:
                 continue
             let sym = self.get_data0(node)
             let start = self.get_start(node)
@@ -2402,6 +2448,10 @@ impl AstPool:
     // The type a bare field name `node` was resolved through, 0 when `node`
     // is no such access.
     fn receiver_field_access_owner(node: i32) -> i32: self.state.receiver_field_accesses.get(node) ?? 0
+
+    // #727: 1 when `node` is an explicit `self.field` whose bare name would
+    // resolve to the same field, 2 for `self.method` in a call, 0 otherwise.
+    fn explicit_self_member_candidate(node: i32) -> i32: self.state.explicit_self_member_candidates.get(node) ?? 0
 
     fn fn_param_name(param_start: i32, param_idx: isize) -> i32:
         self.get_extra(param_start + param_idx * FN_PARAM_STRIDE)

@@ -1,0 +1,113 @@
+//! expect-stdout: ok
+
+// #727 (D260/D262): `with check --ceremony-census` reports `self-member`
+// sites where bare names resolve identically, and `with fix-ceremony --only
+// self-member` rewrites them while preserving binding shadows, module
+// collisions, `move self.field`, pipeline targets, and foreign-package
+// extensions.
+use std.fs
+use std.process
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let dir = f"out/tmp/fix-ceremony-self-member-727-{pid()}"
+    assert(mkdir_p(dir) == 0)
+
+    let program = dir ++ "/main.with"
+    let source =
+        "fn tag() -> i32: 99\n" ++
+        "\n" ++
+        "type Inner { text: str }\n" ++
+        "type Boxed {\n" ++
+        "    n: i32,\n" ++
+        "    label: str,\n" ++
+        "    inner: Inner,\n" ++
+        "}\n" ++
+        "\n" ++
+        "impl Boxed:\n" ++
+        "    fn get() -> i32: self.n\n" ++
+        "    fn tag() -> i32: self.n + 1\n" ++
+        "    fn plus(x: i32) -> i32: self.get() + x\n" ++
+        "    mut fn set_n(n: i32): self.n = n\n" ++
+        "    fn shadowed_local() -> i32:\n" ++
+        "        let n = 10\n" ++
+        "        self.n + n\n" ++
+        "    fn collided() -> i32: self.tag() + main.tag()\n" ++
+        "    mut fn take_label() -> str:\n" ++
+        "        let s = move self.label\n" ++
+        "        self.label = \"gone\"\n" ++
+        "        let t = move self.inner.text\n" ++
+        "        self.inner.text = \"done\"\n" ++
+        "        s ++ t\n" ++
+        "\n" ++
+        "extend str:\n" ++
+        "    fn doubled_len() -> isize: self.len() * 2\n" ++
+        "\n" ++
+        "fn main:\n" ++
+        "    var b = Boxed { n: 4, label: \"hi\", inner: Inner { text: \"!\" } }\n" ++
+        "    b.set_n(7)\n" ++
+        "    let a = b.get()\n" ++
+        "    let c = b.plus(3)\n" ++
+        "    let d = b.shadowed_local()\n" ++
+        "    let e = b.collided()\n" ++
+        "    let lbl = b.take_label()\n" ++
+        "    let dl = lbl.doubled_len()\n" ++
+        "    print(f\"{a} {c} {d} {e} {lbl} {b.label} {b.inner.text} {dl}\")\n"
+    assert(write_file(program, source) == 0)
+
+    // Baseline output before rewrite.
+    let before_run = run_to_files(&[compiler, "run", program], dir ++ "/before.out", dir ++ "/before.err", 600000)
+    assert(before_run.code == 0)
+    let expected = read_file(dir ++ "/before.out").unwrap()
+    assert(expected == "7 10 17 107 hi! gone done 6\n")
+
+    // Ceremony census sees `self-member` sites in `program` before rewrite.
+    let census_before = run_to_files(&[compiler, "check", program, "--ceremony-census"], dir ++ "/census_before.out", dir ++ "/census_before.err", 600000)
+    assert(census_before.code == 0)
+    let cb_text = read_file(dir ++ "/census_before.out").unwrap()
+    assert(cb_text.contains(f"self-member\t{program}\t"))
+
+    // Report lists rewritable sites and summary counts.
+    let report = run_to_files(&[compiler, "fix-ceremony", "--only", "self-member", "--report", program], dir ++ "/report.out", dir ++ "/report.err", 600000)
+    assert(report.code == 0)
+    let rep_text = read_file(dir ++ "/report.out").unwrap()
+    assert(rep_text.contains("self.member summary:"))
+    assert(rep_text.contains("shadowed by local/param"))
+    assert(rep_text.contains("module/import collision(s)"))
+
+    // Apply `--only self-member` rewrites.
+    let applied = run_to_files(&[compiler, "fix-ceremony", "--only", "self-member", "--apply", program], dir ++ "/apply.out", dir ++ "/apply.err", 600000)
+    assert(applied.code == 0)
+    let after = read_file(program).unwrap()
+
+    // Safe bare rewrites applied.
+    assert(after.contains("    fn get() -> i32: n\n"))
+    assert(after.contains("    fn tag() -> i32: n + 1\n"))
+    assert(after.contains("    fn plus(x: i32) -> i32: get() + x\n"))
+    assert(after.contains("        label = \"gone\"\n"))
+
+    // Guardrails preserved.
+    assert(after.contains("    mut fn set_n(n: i32): self.n = n\n"))
+    assert(after.contains("        self.n + n\n"))
+    assert(after.contains("    fn collided() -> i32: self.tag() + main.tag()\n"))
+    assert(after.contains("        let s = move self.label\n"))
+    assert(after.contains("        let t = move self.inner.text\n"))
+    assert(after.contains("        inner.text = \"done\"\n"))
+    assert(after.contains("    fn doubled_len() -> isize: self.len() * 2\n"))
+
+    // Rewritten program compiles and produces identical output.
+    let after_run = run_to_files(&[compiler, "run", program], dir ++ "/after.out", dir ++ "/after.err", 600000)
+    assert(after_run.code == 0)
+    assert(read_file(dir ++ "/after.out").unwrap() == expected)
+
+    // Census has 0 `self-member` sites in `program` after rewrite.
+    let census_after = run_to_files(&[compiler, "check", program, "--ceremony-census"], dir ++ "/census_after.out", dir ++ "/census_after.err", 600000)
+    assert(census_after.code == 0)
+    assert(not read_file(dir ++ "/census_after.out").unwrap().contains(f"self-member\t{program}\t"))
+
+    // Idempotent: second report has 0 rewrites.
+    let again = run_to_files(&[compiler, "fix-ceremony", "--only", "self-member", "--report", program], dir ++ "/again.out", dir ++ "/again.err", 600000)
+    assert(again.code == 0)
+    assert(read_file(dir ++ "/again.out").unwrap().contains("fix-ceremony: 0 rewrite(s)"))
+    print("ok")

@@ -2367,8 +2367,12 @@ type Sema {
     // exactly as `&ctx` is (collect_expr_view_deps).
     auto_ref_payload_args: HashMap[i32, i32, Minted],
     // CLAUDE.md ceremony census: node -> pattern (1 `.clone()` on a str, 2 an
-    // explicit `&` at a `&T` parameter, 3 `Some(x)` where Option is demanded).
+    // explicit `&` at a `&T` parameter, 3 `Some(x)` where Option is demanded,
+    // 4 plain-bits field copy annotation, 5 str-view copy annotation,
+    // 6 `self.member` where bare name resolves under D260).
     ceremony_sites: HashMap[i32, i32, Minted],
+    ceremony_self_shadowed: HashMap[i32, i32, Minted],
+    ceremony_self_collisions: HashMap[i32, i32, Minted],
     // #1627/#1618: the `Some(...)` a nullable facade callback's userdata
     // argument is, while facade_prepare_callback_call checks it: the
     // parameter is `Option[&U]`, so its payload is borrowed, not moved.
@@ -3880,6 +3884,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
     let auto_ref_binding_values = sema_new_map_i32_i32()
     let auto_ref_payload_args = sema_new_map_i32_i32()
     let ceremony_sites = sema_new_map_i32_i32()
+    let ceremony_self_shadowed = sema_new_map_i32_i32()
+    let ceremony_self_collisions = sema_new_map_i32_i32()
     let typed_binding_names = sema_new_map_i32_i32()
     let typed_binding_muts = sema_new_map_i32_i32()
     let ephemeral_task_binding_nodes = sema_new_map_i32_i32()
@@ -4631,6 +4637,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         auto_ref_binding_values,
         auto_ref_payload_args,
         ceremony_sites,
+        ceremony_self_shadowed,
+        ceremony_self_collisions,
         facade_userdata_ctor: 0,
         typed_binding_names,
         typed_binding_muts,

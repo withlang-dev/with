@@ -85,22 +85,22 @@ fn main:
     assert(after.contains("    mut fn reset()\n"))
     assert(after.contains("    move fn finish() -> i32\n"))
 
-    // Impl methods rewritten cleanly.
-    assert(after.contains("    pub fn get() -> i32: self.value\n"))
-    assert(after.contains("    pub fn plus(delta: i32) -> i32: self.value + delta\n"))
-    assert(after.contains("    pub mut fn bump(): self.value = self.value + 1\n"))
-    assert(after.contains("    pub mut fn add_mut(delta: i32): self.value = self.value + delta\n"))
-    assert(after.contains("    pub move fn into_val() -> i32: self.value\n"))
-    assert(after.contains("    pub move fn into_sum(bias: i32) -> i32: self.value + bias\n"))
+    // Impl methods rewritten cleanly (both explicit receiver and bare member).
+    assert(after.contains("    pub fn get() -> i32: value\n"))
+    assert(after.contains("    pub fn plus(delta: i32) -> i32: value + delta\n"))
+    assert(after.contains("    pub mut fn bump(): value = value + 1\n"))
+    assert(after.contains("    pub mut fn add_mut(delta: i32): value = value + delta\n"))
+    assert(after.contains("    pub move fn into_val() -> i32: value\n"))
+    assert(after.contains("    pub move fn into_sum(bias: i32) -> i32: value + bias\n"))
     assert(after.contains("    pub fn pick[T](x: T) -> T: x\n"))
 
     // Trait impl methods rewritten cleanly (including restated return type).
     assert(after.contains("    fn label(): \"c\"\n"))
-    assert(after.contains("    mut fn reset(): self.value = 0\n"))
-    assert(after.contains("    move fn finish(): self.value\n"))
+    assert(after.contains("    mut fn reset(): value = 0\n"))
+    assert(after.contains("    move fn finish(): value\n"))
 
-    // Top-level dotted method preserved intact.
-    assert(after.contains("pub fn Counter.legacy_peek(self: &Self) -> i32: self.value\n"))
+    // Top-level dotted method preserved intact (and its member access rewritten).
+    assert(after.contains("pub fn Counter.legacy_peek(self: &Self) -> i32: value\n"))
 
     // Rewritten program compiles and produces the exact same output.
     let after_run = run_to_files(&[compiler, "run", program], dir ++ "/after.out", dir ++ "/after.err", 600000)

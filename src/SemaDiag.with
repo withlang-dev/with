@@ -285,20 +285,42 @@ impl Sema:
             if i < text.len() and text[i] == '\n': line += 1
         line
 
+    fn cached_line_of(mut line_tables: HashMap[i32, List[i32], Minted], file_id: i32, start: i32) -> i32:
+        if not line_tables.contains(file_id):
+            let text = self.source_text_view_for_file_id(file_id)
+            let newlines = []
+            var bi = 0
+            while bi < text.len():
+                if text[bi] == '\n': newlines.push(bi as i32)
+                bi = bi + 1
+            line_tables.insert(file_id, newlines)
+        let table = line_tables.get(file_id).unwrap()
+        var lo: isize = 0
+        var hi = table.len()
+        while lo < hi:
+            let mid = lo + (hi - lo) / 2
+            if table[mid] < start: lo = mid + 1
+            else: hi = mid
+        (lo + 1) as i32
+
     // `with check --ceremony-census`: one line per recorded ceremony site,
     // `pattern<TAB>path<TAB>line<TAB>start<TAB>end`, in the order Sema met them.
     fn ceremony_census_text() -> str:
         let paths: HashMap[i32, str, Minted] = [:]
-        for di in 0..self.decl_source_file_ids.len():
+        var di = 0
+        while di < self.decl_source_file_ids.len():
             let file_id = self.decl_source_file_ids[di]
             if not paths.contains(file_id) and di < self.decl_source_paths.len():
                 paths.insert(file_id, self.decl_source_paths[di])
-        var out = ""
+            di = di + 1
+        var line_tables: HashMap[i32, List[i32], Minted] = [:]
+        var out = StringBuilder.new()
         for (node, pattern) in self.ceremony_sites:
-            let name = if pattern == 1: "str-clone" else: if pattern == 2: "ref-at-ref-param" else: if pattern == 4: "plain-bits-field-copy-annotation" else: if pattern == 5: "str-view-copy-annotation" else: "some-at-option-demand"
+            let name = if pattern == 1: "str-clone" else if pattern == 2: "ref-at-ref-param" else if pattern == 4: "plain-bits-field-copy-annotation" else if pattern == 5: "str-view-copy-annotation" else if pattern == 6: "self-member" else: "some-at-option-demand"
             let file_id = self.ast.file(node as NodeId) as i32
             let path = paths.get(file_id) ?? &""
-            out = out ++ f"{name}\t{path}\t{self.node_line(node)}\t{self.ast.get_start(node)}\t{self.ast.get_end(node)}\n"
+            let start = self.ast.get_start(node)
+            out.push_str(f"{name}\t{path}\t{self.cached_line_of(line_tables, file_id, start)}\t{start}\t{self.ast.get_end(node)}\n")
         // #2857: a function declared to return an integer whose every result
         // is the literal 0 or 1 answers yes/no in a number; its callers write
         // `!= 0`. Judged per signature once every body is checked.
@@ -309,8 +331,10 @@ impl Sema:
             if ret == 0 or self.get_type_kind(self.resolve_alias(ret as TypeId)) != TypeKind.TY_INT: continue
             let decl = self.receiver_decl_node_for_sig(sig)
             if decl == 0: continue
-            let path = paths.get(self.ast.file(decl as NodeId) as i32) ?? &""
-            out = out ++ f"i32-predicate\t{path}\t{self.node_line(decl)}\t{self.ast.get_start(decl)}\t{self.ast.get_end(decl)}\n"
+            let file_id = self.ast.file(decl as NodeId) as i32
+            let path = paths.get(file_id) ?? &""
+            let start = self.ast.get_start(decl)
+            out.push_str(f"i32-predicate\t{path}\t{self.cached_line_of(line_tables, file_id, start)}\t{start}\t{self.ast.get_end(decl)}\n")
         // `move` of a str binding (D111: passing a str copies, so the spelling
         // says nothing; a field `move` vacates the field, D82, and is not
         // counted). Read off the recorded types, off the checker's hot path.
@@ -318,9 +342,11 @@ impl Sema:
             if self.ast.kind(n) != NodeKind.NK_MOVE_ARG or self.ast.kind(self.ast.get_data0(n)) != NodeKind.NK_IDENT: continue
             let ty = self.recorded_expr_type_or_zero(n)
             if ty == 0 or self.get_type_kind(self.resolve_alias(ty as TypeId)) != TypeKind.TY_STR: continue
-            let path = paths.get(self.ast.file(n as NodeId) as i32) ?? &""
-            out = out ++ f"str-move\t{path}\t{self.node_line(n)}\t{self.ast.get_start(n)}\t{self.ast.get_end(n)}\n"
-        out
+            let file_id = self.ast.file(n as NodeId) as i32
+            let path = paths.get(file_id) ?? &""
+            let start = self.ast.get_start(n)
+            out.push_str(f"str-move\t{path}\t{self.cached_line_of(line_tables, file_id, start)}\t{start}\t{self.ast.get_end(n)}\n")
+        out.to_str()
 
     fn diagnostic_node_span(node: i32) -> Span:
         // A deferred judgment can run after another module's body. Each

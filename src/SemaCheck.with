@@ -12982,6 +12982,7 @@ impl Sema:
             if result != 0:
                 self.typed_expr_types.insert(node, result as i32)
                 self.field_access_types.insert(sema_pair_key(self.current_specialization_sym, node), result as i32)
+                self.note_ceremony_self_member(node, false)
             return result
 
         if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS:
@@ -14015,6 +14016,33 @@ impl Sema:
             return ""
         let name = with_str_clone_ref(self.pool_resolve(sym))
         f"`{name}` is a field of the receiver; a method declared outside its type's package reaches it only as `self.{name}` (§9.5)"
+
+    // #727 (D260): record explicit `self.<member>` sites whose bare name would
+    // resolve to the same receiver member with no binding shadow or module
+    // collision. Shadowed and colliding sites are recorded separately for
+    // `with fix-ceremony --report`.
+    mut fn note_ceremony_self_member(node: i32, is_method_call: bool):
+        let cand = self.ast.explicit_self_member_candidate(node)
+        if cand == 0: return
+        if cand == 3:
+            self.ceremony_self_shadowed.insert(node, 1)
+            return
+        if is_method_call and cand != 2: return
+        if not is_method_call and cand != 1: return
+        let sym = self.ast.get_data1(node)
+        if self.scope_lookup(sym) >= 0 and self.scope_binding_is_local(sym):
+            self.ceremony_self_shadowed.insert(node, 1)
+            return
+        if self.receiver_field_name_other_meaning(sym).len() > 0:
+            self.ceremony_self_collisions.insert(node, 1)
+            return
+        let name = self.pool_resolve(sym)
+        if name.len() == 0 or name == "self" or name == "Self" or name == "_": return
+        let c0 = name[0]
+        let ident_start = (c0 >= 'a' and c0 <= 'z') or (c0 >= 'A' and c0 <= 'Z') or c0 == '_'
+        if not ident_start or tag_from_keyword(name) >= 0: return
+        self.ceremony_sites.insert(node, 6)
+        self.ceremony_let_paths.insert(node, self.ceremony_node_path(node))
 
     mut fn check_ident(ident_sym: i32, node: i32) -> i32:
         // D70 / #1757: `ns.T` names the import's type by identity, whatever
@@ -30488,6 +30516,8 @@ impl Sema:
             self.callee_ident_node = callee
         if self.ast.kind(callee) == NodeKind.NK_FIELD_ACCESS and not self.check_receiver_method_name(callee):
             return 0
+        if self.ast.kind(callee) == NodeKind.NK_FIELD_ACCESS:
+            self.note_ceremony_self_member(callee, true)
         // D70: `math.sqrt(x)` / `raylib.DrawText(...)` call the member the
         // import namespace names — resolved before the callee is read as a
         // method or a qualified extension call.
