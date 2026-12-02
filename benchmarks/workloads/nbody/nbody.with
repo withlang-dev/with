@@ -38,7 +38,7 @@ fn solar_system() -> System:
     System { bodies }
 
 extend System:
-    fn offset_momentum(mut self: Self):
+    mut fn offset_momentum():
         var px = 0.0
         var py = 0.0
         var pz = 0.0
@@ -50,7 +50,7 @@ extend System:
         self.bodies[0].vy = -py / solar_mass()
         self.bodies[0].vz = -pz / solar_mass()
 
-    fn energy(self: &Self) -> f64:
+    fn energy() -> f64:
         var e = 0.0
         let n = self.bodies.len()
         for i in 0..n:
@@ -64,7 +64,7 @@ extend System:
                 e = e - b.mass * o.mass / sqrt(dx * dx + dy * dy + dz * dz)
         e
 
-    fn advance(mut self: Self, dt: f64):
+    mut fn advance(dt: f64):
         let n = self.bodies.len()
         for i in 0..n:
             for j in (i + 1)..n:

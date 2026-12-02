@@ -10,7 +10,7 @@ impl Scoped[i32] for Issue546Guard:
     fn with_enter() -> i32:
         self.value
 
-    fn with_exit() -> Unit:
+    fn with_exit():
         return
 
 fn issue546_find(flag: bool) -> i32:

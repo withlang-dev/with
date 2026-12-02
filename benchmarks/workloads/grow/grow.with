@@ -15,12 +15,12 @@ fn next(state: u64) -> u64:
     x
 
 extend Table:
-    fn push_row(mut self: Self, r: u64, id: i64):
+    mut fn push_row(r: u64, id: i64):
         self.xs.push((r % 1000) as i64)
         self.ys.push(((r >> (10 as u32)) % 1000) as i64)
         self.ids.push(id)
 
-    fn fold(self: &Self) -> i64:
+    fn fold() -> i64:
         var total: i64 = 0
         for i in 0..self.ids.len():
             total = total +% (self.xs[i] * 3 + self.ys[i] * 7 + self.ids[i])

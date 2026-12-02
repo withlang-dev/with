@@ -6,8 +6,8 @@
 // `no_suspend` as `Barrier.wait` is.
 type Gate { n: i32 }
 
-@[suspends]
 impl Gate:
+    @[suspends]
     fn pass(): self.n
 
 fn main:

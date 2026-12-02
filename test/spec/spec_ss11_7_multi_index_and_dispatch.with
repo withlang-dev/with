@@ -21,7 +21,7 @@ impl Matrix:
             return self.a10
         self.a11
 
-    mut fn set_at(row: i64, col: i64, value: i32) -> Unit:
+    mut fn set_at(row: i64, col: i64, value: i32):
         if row == 0 and col == 0:
             self.a00 = value
             return
@@ -46,7 +46,7 @@ impl MultiIndex[i32] for Matrix:
         self.at(scalar_of(specs[0]), scalar_of(specs[1]))
 
 impl MultiIndexMut[i32] for Matrix:
-    mut fn multi_index_set(specs: &[IndexSpec], count: i32, value: i32) -> Unit:
+    mut fn multi_index_set(specs: &[IndexSpec], count: i32, value: i32):
         assert(count == 2)
         self.set_at(scalar_of(specs[0]), scalar_of(specs[1]), value)
         self.writes = self.writes + 1
@@ -81,7 +81,7 @@ impl MultiIndex[i32] for SpecProbe:
         self.marker
 
 impl MultiIndexMut[i32] for SpecProbe:
-    mut fn multi_index_set(specs: &[IndexSpec], count: i32, value: i32) -> Unit:
+    mut fn multi_index_set(specs: &[IndexSpec], count: i32, value: i32):
         assert(count == 4)
         check_probe_specs(specs)
         self.marker = value + count
