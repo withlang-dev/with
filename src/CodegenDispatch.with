@@ -2103,6 +2103,10 @@ impl Codegen:
                     ptr_ty = mir_sema_type_to_llvm(sema_ty)
             if ptr_ty == 0:
                 return mir_bug_undef(f"operand {operand_id}: place {od} has no type", fallback_ty)
+            if wl_get_type_kind(ptr_ty) == wl_void_type_kind():
+                if expected_ty != 0 and wl_get_type_kind(expected_ty) != wl_void_type_kind():
+                    return build_default_value(expected_ty)
+                return wl_const_int(wl_i32_type(context), 0, 0)
             // An unprojected local FnAbi passes by address (an indirect local)
             // is read through the address its slot holds. Decided before the
             // bitpacked view below: that one applies to projected places only.
@@ -17775,9 +17779,8 @@ impl Codegen:
             with_eprint(f"error: sizeof/alignof type argument did not resolve (node={tp_node}, fn={intern.resolve(current_function_name_sym)})")
             had_error = 1
             return wl_const_int(wl_i64_type(context), 0, 0)
-        let dl = wl_get_module_data_layout(llmod)
         if is_size:
-            return wl_const_int(wl_i64_type(context), wl_abi_size_of(dl, type_val), 0)
+            return wl_const_int(wl_i64_type(context), abi_size_of(type_val), 0)
         // alignof is the layout model's (TypeLayout), which honors §16.4
         // @[align]; LLVM's i8-padded struct body keeps the size but reports
         // only its members' ABI alignment. Every kind reads the model: a

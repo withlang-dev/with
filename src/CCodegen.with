@@ -8101,12 +8101,17 @@ impl CCodegen:
             if target_tid == 0:
                 fail("emit-c could not resolve the type argument '" ++ type_arg_text(type_node) ++ "' of " ++ name ++ " in '" ++ cc_intern_resolve(intern, body.fn_sym) ++ "' (resolved from module '" ++ sema.current_module_path ++ "')")
                 return "\n"
-            let type_text = c_decl(target_tid, "")
-            let op = if name == "sizeof" or name == "size_of": "sizeof" else: "_Alignof"
+            let is_size = name == "sizeof" or name == "size_of"
             let dst = place_text(body, dest_place)
             let dst_tid = place_tid(body, dest_place)
             let dst_ty = c_type(dst_tid, 0)
-            var out = "    " ++ dst ++ " = (" ++ dst_ty ++ ")" ++ op ++ "(" ++ type_text ++ ");\n"
+            let val_text = if is_void_tid(target_tid):
+                if is_size: "0" else: "1"
+            else:
+                let type_text = c_decl(target_tid, "")
+                let op = if is_size: "sizeof" else: "_Alignof"
+                op ++ "(" ++ type_text ++ ")"
+            var out = "    " ++ dst ++ " = (" ++ dst_ty ++ ")" ++ val_text ++ ";\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 

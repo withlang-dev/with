@@ -60,4 +60,15 @@ fn main:
     a.push(9)
     assert(a.len() == 1 and a[0] == 9)
 
+    // Zero-sized element type (Unit): sizeof[Unit]() == 0 and List[Unit] clear/pop/remove
+    assert(sizeof[Unit]() == 0)
+    var units: List[Unit] = []
+    units.push(())
+    units.push(())
+    units.push(())
+    assert(units.pop().is_some())
+    units.remove(0)
+    units.clear()
+    assert(units.is_empty())
+
     print("ok")

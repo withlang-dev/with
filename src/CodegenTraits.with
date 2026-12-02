@@ -2279,9 +2279,11 @@ impl Codegen:
                             pool.get_data1(callee)
                         let type_val = sema_type_level_arg_llvm(sema_type_level_arg(tp_node), tp_node)
                         if type_val != 0:
-                            let dl = wl_get_module_data_layout(llmod)
                             if name_sym == sym_sizeof or name_sym == sym_size_of:
-                                return const_int_ok(wl_abi_size_of(dl, type_val))
+                                return const_int_ok(abi_size_of(type_val))
+                            if wl_get_type_kind(type_val) == wl_void_type_kind():
+                                return const_int_ok(1)
+                            let dl = wl_get_module_data_layout(llmod)
                             return const_int_ok(wl_abi_align_of(dl, type_val))
             // `XS.len()` of a module constant whose initializer is a literal
             // sequence is its element count, as data: a migrated C
