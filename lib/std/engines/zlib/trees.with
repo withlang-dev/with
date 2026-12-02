@@ -13,10 +13,10 @@ use std.engines.zlib.gzclose
 use std.engines.zlib.adler32
 use std.engines.zlib.crc32
 use std.engines.zlib.inftrees
-use std.collections
+use std.collections.List
 
 // contract: receiver-mut:internal_state,unproved:1:read only
-pub unsafe fn _tr_flush_block(__param_s: *mut internal_state, __param_buf: *mut c_char, __param_stored_len: u64, __param_last: i32) {
+pub unsafe fn _tr_flush_block(__param_s: *mut internal_state, __param_buf: *mut c_char, __param_stored_len: u64, __param_last: i32) -> Unit {
     var __local_opt_lenb: u64
 
     var __local_static_lenb: u64
@@ -178,7 +178,7 @@ pub unsafe fn _tr_flush_block(__param_s: *mut internal_state, __param_buf: *mut 
 }
 
 // contract: receiver-mut:internal_state,unproved:1:read only
-pub unsafe fn _tr_stored_block(__param_s: *mut internal_state, __param_buf: *mut c_char, __param_stored_len: u64, __param_last: i32) {
+pub unsafe fn _tr_stored_block(__param_s: *mut internal_state, __param_buf: *mut c_char, __param_stored_len: u64, __param_last: i32) -> Unit {
     var __local_len: i32 = ((3 as i32))
 
     if ((*__param_s).bi_valid > (16 - __local_len)) {
@@ -274,7 +274,7 @@ fn bi_reverse(__param_code: u32, __param_len: i32) -> u32 {
     var __local_len = __param_len
     var __local_res: u32 = ((0 as u32))
 
-    loop {
+    do {
         (__local_res = (__local_res as u32) | (((__local_code as u32) & (1 as u32)) as u32))
 
         (__local_code = __local_code >> (1 as u32))
@@ -282,10 +282,9 @@ fn bi_reverse(__param_code: u32, __param_len: i32) -> u32 {
         (__local_res = __local_res << (1 as u32))
 
 
+    } while {
         (__local_len = __local_len - 1)
-        if not ((__local_len > 0)) {
-            break
-        }
+        (__local_len > 0)
     }
 
     return ((__local_res as u32) >> (1 as u32))
@@ -645,7 +644,7 @@ unsafe fn gen_bitlen(__param_s: *mut internal_state, __param_desc: *mut tree_des
     }
 
 
-    loop {
+    do {
         (__local_bits = (((__local_max_length - 1) as i32)))
 
         while ((*__param_s).bl_count[__local_bits] == 0) {
@@ -660,10 +659,7 @@ unsafe fn gen_bitlen(__param_s: *mut internal_state, __param_desc: *mut tree_des
 
         (__local_overflow = __local_overflow - 2)
 
-        if not ((__local_overflow > 0)) {
-            break
-        }
-    }
+    } while (__local_overflow > 0)
 
     (__local_bits = __local_max_length)
 
@@ -701,7 +697,7 @@ unsafe fn gen_bitlen(__param_s: *mut internal_state, __param_desc: *mut tree_des
 }
 
 // contract: receiver-mut:internal_state,unproved:1:out-parameter read before the write
-unsafe fn build_tree(__param_s: *mut internal_state, __param_desc: *mut tree_desc_s) {
+unsafe fn build_tree(__param_s: *mut internal_state, __param_desc: *mut tree_desc_s) -> Unit {
     var __local_tree: *mut ct_data_s = (*__param_desc).dyn_tree
 
     var __local_stree: *const ct_data_s = (*(*__param_desc).stat_desc).static_tree
@@ -791,7 +787,7 @@ unsafe fn build_tree(__param_s: *mut internal_state, __param_desc: *mut tree_des
 
     (__local_node = __local_elems)
 
-    loop {
+    do {
         (__local_n = (((*__param_s).heap[1] as i32)))
 
         var __ci_expr_old_1: i32 = (*__param_s).heap_len
@@ -835,10 +831,7 @@ unsafe fn build_tree(__param_s: *mut internal_state, __param_desc: *mut tree_des
 
         pqdownheap(__param_s, __local_tree, (1 as i32))
 
-        if not (((*__param_s).heap_len >= 2)) {
-            break
-        }
-    }
+    } while ((*__param_s).heap_len >= 2)
 
     ((*__param_s).heap_max = (*__param_s).heap_max - 1)
 
@@ -1001,7 +994,7 @@ unsafe fn send_tree(__param_s: *mut internal_state, __param_tree: *mut ct_data_s
 
         }
         if (__local_count < __local_min_count) {
-            loop {
+            do {
                 var __local_len: i32 = (((*(&raw const (*__param_s).bl_tree[__local_curlen].dl as *const ct_data_s_dl)).len as i32))
 
                 if ((*__param_s).bi_valid > (16 - __local_len)) {
@@ -1042,10 +1035,9 @@ unsafe fn send_tree(__param_s: *mut internal_state, __param_tree: *mut ct_data_s
 
 
 
+            } while {
                 (__local_count = __local_count - 1)
-                if not ((__local_count != 0)) {
-                    break
-                }
+                (__local_count != 0)
             }
 
         } else {
@@ -1407,7 +1399,7 @@ unsafe fn build_bl_tree(__param_s: *mut internal_state) -> i32 {
 
 }
 
-unsafe fn send_all_trees(__param_s: *mut internal_state, __param_lcodes: i32, __param_dcodes: i32, __param_blcodes: i32) {
+unsafe fn send_all_trees(__param_s: *mut internal_state, __param_lcodes: i32, __param_dcodes: i32, __param_blcodes: i32) -> Unit {
     var __local_rank: i32
 
 
@@ -1605,7 +1597,7 @@ unsafe fn compress_block(__param_s: *mut internal_state, __param_ltree: *const c
     var __local_extra: i32
 
     if ((*__param_s).sym_next != 0) {
-        loop {
+        do {
             var __ci_expr_old_0: u32 = __local_sx
 
             (__local_sx = (__local_sx +% 1))
@@ -1854,10 +1846,7 @@ unsafe fn compress_block(__param_s: *mut internal_state, __param_ltree: *const c
             }
 
 
-            if not ((__local_sx < (*__param_s).sym_next)) {
-                break
-            }
-        }
+        } while (__local_sx < (*__param_s).sym_next)
     }
 
     var __local_len_5: i32 = (((*(&raw const (__param_ltree[256]).dl as *const ct_data_s_dl)).len as i32))
@@ -1967,7 +1956,7 @@ unsafe fn detect_data_type(__param_s: *mut internal_state) -> i32 {
 }
 
 impl internal_state {
-    pub mut fn _tr_init() {
+    pub mut fn _tr_init() -> Unit {
         let __param_s: *mut internal_state = self as *mut internal_state
         tr_static_init()
 
@@ -2036,13 +2025,13 @@ impl internal_state {
 
     }
 
-    pub mut fn _tr_flush_bits() {
+    pub mut fn _tr_flush_bits() -> Unit {
         let __param_s: *mut internal_state = self as *mut internal_state
         unsafe { bi_flush(__param_s) }
 
     }
 
-    pub mut fn _tr_align() {
+    pub mut fn _tr_align() -> Unit {
         let __param_s: *mut internal_state = self as *mut internal_state
         var __local_len: i32 = ((3 as i32))
 

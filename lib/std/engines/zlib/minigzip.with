@@ -13,7 +13,7 @@ use std.engines.zlib.gzclose
 use std.engines.zlib.adler32
 use std.engines.zlib.crc32
 use std.libc
-use std.collections
+use std.collections.List
 
 // contract: unproved:0:out-parameter a return before the write,unproved:1:read only
 unsafe fn string_copy(__param_dst: *mut c_char, __param_src: *const c_char, __param_len: u64) -> *mut c_char {
@@ -59,8 +59,8 @@ unsafe fn error_(__param_msg: *const c_char) {
 
 }
 
-// contract: stored-unknown:0,stored-unknown:1 — stores an argument; ownership not modeled
-unsafe fn gz_compress(__param_in_: *mut c_void, __param_out: *mut gzFile_s) {
+// contract: stored-unknown:0,unproved:1:read only — stores an argument; ownership not modeled
+unsafe fn gz_compress(__param_in_: *mut c_void, __param_out: *mut gzFile_s) -> Unit {
     var __local_buf: List[c_char] = [0; 16384]
 
     var __local_len: i32
@@ -95,8 +95,8 @@ unsafe fn gz_compress(__param_in_: *mut c_void, __param_out: *mut gzFile_s) {
 
 }
 
-// contract: stored-unknown:0,unproved:1:read only — stores an argument; ownership not modeled
-unsafe fn gz_uncompress(__param_in_: *mut gzFile_s, __param_out: *mut c_void) {
+// contract: unproved:0:gzread may write through it,unproved:1:read only
+unsafe fn gz_uncompress(__param_in_: *mut gzFile_s, __param_out: *mut c_void) -> Unit {
     var __local_buf: List[c_char] = [0; 16384]
 
     var __local_len: i32
@@ -380,7 +380,7 @@ pub unsafe fn main(__param_argc: i32, __param_argv: *mut *mut c_char) -> i32 {
 
         }
 
-        loop {
+        do {
             if __local_uncompr {
                 if __local_copyout {
                     (__local_file = gzopen(((*__local_argv) as *const c_char), c"rb".ptr))
@@ -421,13 +421,12 @@ pub unsafe fn main(__param_argc: i32, __param_argv: *mut *mut c_char) -> i32 {
 
             }
 
+        } while {
             (__local_argv = __local_argv + 1)
 
             (__local_argc = __local_argc - 1)
 
-            if not (__local_argc) {
-                break
-            }
+            __local_argc
         }
 
     }

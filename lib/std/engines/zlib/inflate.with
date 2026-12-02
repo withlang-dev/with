@@ -14,13 +14,14 @@ use std.engines.zlib.crc32
 use std.engines.zlib.inftrees
 use std.engines.zlib.inffast
 use std.option
-use std.collections
+use std.collections.List
 
+var __static_inflate_order: [u16; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 // contract: unproved:0:NULL is an accepted argument
 pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 {
     var __local_state__goto_475_31: *mut inflate_state = null
 
-    var __local_next__goto_476_32: *mut u8 = null
+    var __local_next__goto_476_32: *const u8 = null
 
     var __local_put__goto_477_24: *mut u8 = null
 
@@ -50,154 +51,155 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     var __local_hbuf__goto_489_19: List[u8] = [0; 4]
 
-    var __local_order__goto_491_33: List[u16] = [0; 19]
-
     var __ci_expr_logic_2: i32 = 0
 
     var __ci_expr_logic_0: i32 = 0
 
-    var __ci_expr_old_3: *mut u8 = null
+    var __ci_expr_switch_3: i32 = 0
 
-    var __ci_expr_logic_4: i32 = 0
+    var __ci_expr_old_4: *const u8 = null
 
     var __ci_expr_logic_5: i32 = 0
 
     var __ci_expr_logic_6: i32 = 0
 
-    var __ci_expr_old_7: *mut u8 = null
+    var __ci_expr_logic_7: i32 = 0
 
-    var __ci_expr_logic_8: i32 = 0
+    var __ci_expr_old_8: *const u8 = null
 
-    var __ci_expr_old_9: *mut u8 = null
+    var __ci_expr_logic_9: i32 = 0
 
-    var __ci_expr_logic_10: i32 = 0
+    var __ci_expr_old_10: *const u8 = null
 
-    var __ci_expr_old_11: *mut u8 = null
+    var __ci_expr_logic_11: i32 = 0
 
-    var __ci_expr_logic_12: i32 = 0
+    var __ci_expr_old_12: *const u8 = null
 
-    var __ci_expr_old_13: *mut u8 = null
+    var __ci_expr_logic_13: i32 = 0
 
-    var __ci_expr_logic_14: i32 = 0
-
-    var __ci_expr_logic_16: i32 = 0
+    var __ci_expr_old_14: *const u8 = null
 
     var __ci_expr_logic_15: i32 = 0
 
     var __ci_expr_logic_17: i32 = 0
 
-    var __ci_expr_old_18: u32 = 0
+    var __ci_expr_logic_16: i32 = 0
+
+    var __ci_expr_logic_18: i32 = 0
+
+    var __ci_expr_old_19: u32 = 0
+
+    var __ci_expr_logic_21: i32 = 0
 
     var __ci_expr_logic_20: i32 = 0
 
-    var __ci_expr_logic_19: i32 = 0
-
-    var __ci_expr_old_21: u32 = 0
-
-    var __ci_expr_logic_22: i32 = 0
+    var __ci_expr_old_22: u32 = 0
 
     var __ci_expr_logic_23: i32 = 0
 
-    var __ci_expr_old_24: u32 = 0
+    var __ci_expr_logic_24: i32 = 0
+
+    var __ci_expr_old_25: u32 = 0
+
+    var __ci_expr_logic_27: i32 = 0
 
     var __ci_expr_logic_26: i32 = 0
 
-    var __ci_expr_logic_25: i32 = 0
-
-    var __ci_expr_old_27: u32 = 0
-
-    var __ci_expr_logic_28: i32 = 0
+    var __ci_expr_old_28: u32 = 0
 
     var __ci_expr_logic_29: i32 = 0
 
-    var __ci_expr_old_30: *mut u8 = null
+    var __ci_expr_logic_30: i32 = 0
 
-    var __ci_expr_logic_31: i32 = 0
+    var __ci_expr_old_31: *const u8 = null
 
-    var __ci_expr_old_32: *mut u8 = null
+    var __ci_expr_logic_32: i32 = 0
 
-    var __ci_expr_logic_33: i32 = 0
+    var __ci_expr_old_33: *const u8 = null
 
-    var __ci_expr_old_34: *mut u8 = null
+    var __ci_expr_logic_34: i32 = 0
 
-    var __ci_expr_old_35: *mut u8 = null
+    var __ci_expr_old_35: *const u8 = null
 
-    var __ci_expr_old_36: *mut u8 = null
+    var __ci_expr_switch_36: u32 = 0
 
-    var __ci_expr_logic_37: i32 = 0
+    var __ci_expr_old_37: *const u8 = null
 
-    var __ci_expr_old_38: *mut u8 = null
+    var __ci_expr_old_38: *const u8 = null
 
-    var __ci_expr_old_39: u32 = 0
+    var __ci_expr_logic_39: i32 = 0
 
-    var __ci_expr_old_40: u32 = 0
+    var __ci_expr_old_40: *const u8 = null
 
-    var __ci_expr_old_41: *mut u8 = null
+    var __ci_expr_old_41: u32 = 0
 
     var __ci_expr_old_42: u32 = 0
 
-    var __ci_expr_old_43: *mut u8 = null
+    var __ci_expr_old_43: *const u8 = null
 
-    var __ci_expr_old_44: *mut u8 = null
+    var __ci_expr_old_44: u32 = 0
 
-    var __ci_expr_old_45: *mut u8 = null
+    var __ci_expr_old_45: *const u8 = null
 
-    var __ci_expr_old_46: u32 = 0
+    var __ci_expr_old_46: *const u8 = null
 
-    var __ci_expr_old_47: u32 = 0
+    var __ci_expr_old_47: *const u8 = null
 
-    var __ci_expr_logic_48: i32 = 0
+    var __ci_expr_old_48: u32 = 0
 
-    var __ci_expr_old_49: *mut u8 = null
+    var __ci_expr_old_49: u32 = 0
 
     var __ci_expr_logic_50: i32 = 0
 
-    var __ci_expr_old_51: *mut u8 = null
+    var __ci_expr_old_51: *const u8 = null
 
-    var __ci_expr_old_52: *mut u8 = null
+    var __ci_expr_logic_52: i32 = 0
 
-    var __ci_expr_old_53: *mut u8 = null
+    var __ci_expr_old_53: *const u8 = null
 
-    var __ci_expr_old_54: *mut u8 = null
+    var __ci_expr_old_54: *const u8 = null
 
-    var __ci_expr_old_55: *mut u8 = null
+    var __ci_expr_old_55: *const u8 = null
 
-    var __ci_expr_old_56: *mut u8 = null
+    var __ci_expr_old_56: *const u8 = null
 
-    var __ci_expr_old_57: *mut u8 = null
+    var __ci_expr_old_57: *const u8 = null
 
     var __ci_expr_old_58: *mut u8 = null
 
     var __ci_expr_old_59: *mut u8 = null
 
-    var __ci_expr_logic_60: i32 = 0
+    var __ci_expr_old_60: *mut u8 = null
 
-    var __ci_expr_logic_61: i32 = 0
+    var __ci_expr_old_61: *const u8 = null
 
     var __ci_expr_logic_62: i32 = 0
 
-    var __ci_expr_old_63: *mut u8 = null
+    var __ci_expr_logic_63: i32 = 0
 
     var __ci_expr_logic_64: i32 = 0
 
-    var __ci_expr_logic_68: i32 = 0
+    var __ci_expr_old_65: *const u8 = null
 
-    var __ci_expr_logic_69: i32 = 0
-
-    var __ci_expr_ternary_71: i32 = 0
+    var __ci_expr_logic_66: i32 = 0
 
     var __ci_expr_logic_70: i32 = 0
 
-    var __ci_expr_logic_74: i32 = 0
+    var __ci_expr_logic_71: i32 = 0
 
-    var __ci_expr_logic_73: i32 = 0
+    var __ci_expr_ternary_73: i32 = 0
 
     var __ci_expr_logic_72: i32 = 0
+
+    var __ci_expr_logic_76: i32 = 0
+
+    var __ci_expr_logic_75: i32 = 0
+
+    var __ci_expr_logic_74: i32 = 0
 
     goto '__ci_bb_0
 
     '__ci_bb_0 {
-        (__local_order__goto_491_33 = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15])
         if inflateStateCheck(__param_strm) {
             (__ci_expr_logic_0 = (if true: 1 else: 0))
         } else {
@@ -274,6 +276,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_9 {
+        (__ci_expr_switch_3 = (*__local_state__goto_475_31).mode)
         goto '__ci_bb_12
     }
 
@@ -282,7 +285,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_12 {
-        if ((*__local_state__goto_475_31).mode == 16180) {
+        if (__ci_expr_switch_3 == 16180) {
             goto '__ci_bb_14
         } else {
             goto '__ci_bb_637
@@ -323,11 +326,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_19 {
-        (__ci_expr_logic_4 = 0)
+        (__ci_expr_logic_5 = 0)
         if (((*__local_state__goto_475_31).wrap as i32) & (2 as i32)) {
-            (__ci_expr_logic_4 = (if __local_hold__goto_479_19 == 35615: 1 else: 0))
+            (__ci_expr_logic_5 = (if __local_hold__goto_479_19 == 35615: 1 else: 0))
         }
-        if __ci_expr_logic_4 {
+        if __ci_expr_logic_5 {
             goto '__ci_bb_29
         } else {
             goto '__ci_bb_30
@@ -376,9 +379,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_27 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_3 = __local_next__goto_476_32)
+        (__ci_expr_old_4 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_3) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_4) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_24
     }
@@ -409,14 +412,14 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_32 {
-        ((*__local_state__goto_475_31).check_ = ((crc32((0 as u64), null, (0 as u32)) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((0 as u64), null, (0 as u32)) as u64)))
         goto '__ci_bb_33
     }
 
     '__ci_bb_33 {
         (__local_hbuf__goto_489_19[0] = ((__local_hold__goto_479_19 as u8)))
         (__local_hbuf__goto_489_19[1] = ((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u8)))
-        ((*__local_state__goto_475_31).check_ = ((crc32((*__local_state__goto_475_31).check_, (&__local_hbuf__goto_489_19[0] as *mut u8), (2 as u32)) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((*__local_state__goto_475_31).check, (&__local_hbuf__goto_489_19[0] as *mut u8), (2 as u32)) as u64)))
         goto '__ci_bb_34
     }
 
@@ -458,11 +461,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_40 {
         if (not (((*__local_state__goto_475_31).wrap as i32) & (1 as i32))) {
-            (__ci_expr_logic_5 = (if true: 1 else: 0))
+            (__ci_expr_logic_6 = (if true: 1 else: 0))
         } else {
-            (__ci_expr_logic_5 = (if (((((((__local_hold__goto_479_19 as u32) & (((((1 as u32) << (8 as u32)) as u32) -% (1 as u32)) as u32)) as u32) << (8 as u32)) as u64) +% (((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u64)) as u64) % (31 as u64): 1 else: 0))
+            (__ci_expr_logic_6 = (if (((((((__local_hold__goto_479_19 as u32) & (((((1 as u32) << (8 as u32)) as u32) -% (1 as u32)) as u32)) as u32) << (8 as u32)) as u64) +% (((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u64)) as u64) % (31 as u64): 1 else: 0))
         }
-        if __ci_expr_logic_5 {
+        if __ci_expr_logic_6 {
             goto '__ci_bb_41
         } else {
             goto '__ci_bb_42
@@ -470,7 +473,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_41 {
-        ((*__param_strm).msg = (("incorrect header check" as *mut c_char)))
+        ((*__param_strm).msg = (("incorrect header check" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -484,7 +487,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_43 {
-        ((*__param_strm).msg = (("unknown compression method" as *mut c_char)))
+        ((*__param_strm).msg = (("unknown compression method" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -523,11 +526,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_49 {
         if (__local_len__goto_486_14 > 15) {
-            (__ci_expr_logic_6 = (if true: 1 else: 0))
+            (__ci_expr_logic_7 = (if true: 1 else: 0))
         } else {
-            (__ci_expr_logic_6 = (if __local_len__goto_486_14 > (*__local_state__goto_475_31).wbits: 1 else: 0))
+            (__ci_expr_logic_7 = (if __local_len__goto_486_14 > (*__local_state__goto_475_31).wbits: 1 else: 0))
         }
-        if __ci_expr_logic_6 {
+        if __ci_expr_logic_7 {
             goto '__ci_bb_50
         } else {
             goto '__ci_bb_51
@@ -535,7 +538,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_50 {
-        ((*__param_strm).msg = (("invalid window size" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid window size" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -543,8 +546,8 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     '__ci_bb_51 {
         ((*__local_state__goto_475_31).dmax = ((((1 as u32) << (__local_len__goto_486_14 as u32)) as u32)))
         ((*__local_state__goto_475_31).flags = ((0 as i32)))
-        ((*__local_state__goto_475_31).check_ = ((adler32((0 as u64), null, (0 as u32)) as u64)))
-        ((*__param_strm).adler = (*__local_state__goto_475_31).check_)
+        ((*__local_state__goto_475_31).check = ((adler32((0 as u64), null, (0 as u32)) as u64)))
+        ((*__param_strm).adler = (*__local_state__goto_475_31).check)
         ((*__local_state__goto_475_31).mode = (((if (__local_hold__goto_479_19 as u64) & (512 as u64): DICTID else: TYPE) as i32)))
         goto '__ci_bb_52
     }
@@ -634,15 +637,15 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_66 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_7 = __local_next__goto_476_32)
+        (__ci_expr_old_8 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_7) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_8) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_63
     }
 
     '__ci_bb_67 {
-        ((*__param_strm).msg = (("unknown compression method" as *mut c_char)))
+        ((*__param_strm).msg = (("unknown compression method" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -656,7 +659,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_69 {
-        ((*__param_strm).msg = (("unknown header flags set" as *mut c_char)))
+        ((*__param_strm).msg = (("unknown header flags set" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -675,11 +678,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_72 {
-        (__ci_expr_logic_8 = 0)
+        (__ci_expr_logic_9 = 0)
         if (((*__local_state__goto_475_31).flags as i32) & (512 as i32)) {
-            (__ci_expr_logic_8 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
+            (__ci_expr_logic_9 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
         }
-        if __ci_expr_logic_8 {
+        if __ci_expr_logic_9 {
             goto '__ci_bb_73
         } else {
             goto '__ci_bb_74
@@ -697,7 +700,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     '__ci_bb_75 {
         (__local_hbuf__goto_489_19[0] = ((__local_hold__goto_479_19 as u8)))
         (__local_hbuf__goto_489_19[1] = ((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u8)))
-        ((*__local_state__goto_475_31).check_ = ((crc32((*__local_state__goto_475_31).check_, (&__local_hbuf__goto_489_19[0] as *mut u8), (2 as u32)) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((*__local_state__goto_475_31).check, (&__local_hbuf__goto_489_19[0] as *mut u8), (2 as u32)) as u64)))
         goto '__ci_bb_76
     }
 
@@ -798,9 +801,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_92 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_9 = __local_next__goto_476_32)
+        (__ci_expr_old_10 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_9) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_10) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_89
     }
@@ -811,11 +814,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_94 {
-        (__ci_expr_logic_10 = 0)
+        (__ci_expr_logic_11 = 0)
         if (((*__local_state__goto_475_31).flags as i32) & (512 as i32)) {
-            (__ci_expr_logic_10 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
+            (__ci_expr_logic_11 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
         }
-        if __ci_expr_logic_10 {
+        if __ci_expr_logic_11 {
             goto '__ci_bb_95
         } else {
             goto '__ci_bb_96
@@ -835,7 +838,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
         (__local_hbuf__goto_489_19[1] = ((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u8)))
         (__local_hbuf__goto_489_19[2] = ((((__local_hold__goto_479_19 as u64) >> (16 as u32)) as u8)))
         (__local_hbuf__goto_489_19[3] = ((((__local_hold__goto_479_19 as u64) >> (24 as u32)) as u8)))
-        ((*__local_state__goto_475_31).check_ = ((crc32((*__local_state__goto_475_31).check_, (&__local_hbuf__goto_489_19[0] as *mut u8), (4 as u32)) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((*__local_state__goto_475_31).check, (&__local_hbuf__goto_489_19[0] as *mut u8), (4 as u32)) as u64)))
         goto '__ci_bb_98
     }
 
@@ -936,9 +939,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_114 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_11 = __local_next__goto_476_32)
+        (__ci_expr_old_12 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_11) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_12) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_111
     }
@@ -950,11 +953,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_116 {
-        (__ci_expr_logic_12 = 0)
+        (__ci_expr_logic_13 = 0)
         if (((*__local_state__goto_475_31).flags as i32) & (512 as i32)) {
-            (__ci_expr_logic_12 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
+            (__ci_expr_logic_13 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
         }
-        if __ci_expr_logic_12 {
+        if __ci_expr_logic_13 {
             goto '__ci_bb_117
         } else {
             goto '__ci_bb_118
@@ -972,7 +975,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     '__ci_bb_119 {
         (__local_hbuf__goto_489_19[0] = ((__local_hold__goto_479_19 as u8)))
         (__local_hbuf__goto_489_19[1] = ((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u8)))
-        ((*__local_state__goto_475_31).check_ = ((crc32((*__local_state__goto_475_31).check_, (&__local_hbuf__goto_489_19[0] as *mut u8), (2 as u32)) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((*__local_state__goto_475_31).check, (&__local_hbuf__goto_489_19[0] as *mut u8), (2 as u32)) as u64)))
         goto '__ci_bb_120
     }
 
@@ -1095,9 +1098,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_139 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_13 = __local_next__goto_476_32)
+        (__ci_expr_old_14 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_13) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_14) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_136
     }
@@ -1108,11 +1111,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_141 {
-        (__ci_expr_logic_14 = 0)
+        (__ci_expr_logic_15 = 0)
         if (((*__local_state__goto_475_31).flags as i32) & (512 as i32)) {
-            (__ci_expr_logic_14 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
+            (__ci_expr_logic_15 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
         }
-        if __ci_expr_logic_14 {
+        if __ci_expr_logic_15 {
             goto '__ci_bb_142
         } else {
             goto '__ci_bb_143
@@ -1130,7 +1133,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     '__ci_bb_144 {
         (__local_hbuf__goto_489_19[0] = ((__local_hold__goto_479_19 as u8)))
         (__local_hbuf__goto_489_19[1] = ((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u8)))
-        ((*__local_state__goto_475_31).check_ = ((crc32((*__local_state__goto_475_31).check_, (&__local_hbuf__goto_489_19[0] as *mut u8), (2 as u32)) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((*__local_state__goto_475_31).check, (&__local_hbuf__goto_489_19[0] as *mut u8), (2 as u32)) as u64)))
         goto '__ci_bb_145
     }
 
@@ -1210,18 +1213,18 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_157 {
+        (__ci_expr_logic_17 = 0)
         (__ci_expr_logic_16 = 0)
-        (__ci_expr_logic_15 = 0)
         if ((*__local_state__goto_475_31).head != 0) {
-            (__ci_expr_logic_15 = (if (*(*__local_state__goto_475_31).head).extra != 0: 1 else: 0))
-        }
-        if __ci_expr_logic_15 {
-            (__local_len__goto_486_14 = (((((*(*__local_state__goto_475_31).head).extra_len as u32) -% ((*__local_state__goto_475_31).length as u32)) as u32)))
-
-            (__ci_expr_logic_16 = (if __local_len__goto_486_14 < (*(*__local_state__goto_475_31).head).extra_max: 1 else: 0))
-
+            (__ci_expr_logic_16 = (if (*(*__local_state__goto_475_31).head).extra != 0: 1 else: 0))
         }
         if __ci_expr_logic_16 {
+            (__local_len__goto_486_14 = (((((*(*__local_state__goto_475_31).head).extra_len as u32) -% ((*__local_state__goto_475_31).length as u32)) as u32)))
+
+            (__ci_expr_logic_17 = (if __local_len__goto_486_14 < (*(*__local_state__goto_475_31).head).extra_max: 1 else: 0))
+
+        }
+        if __ci_expr_logic_17 {
             goto '__ci_bb_159
         } else {
             goto '__ci_bb_160
@@ -1242,11 +1245,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_160 {
-        (__ci_expr_logic_17 = 0)
+        (__ci_expr_logic_18 = 0)
         if (((*__local_state__goto_475_31).flags as i32) & (512 as i32)) {
-            (__ci_expr_logic_17 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
+            (__ci_expr_logic_18 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
         }
-        if __ci_expr_logic_17 {
+        if __ci_expr_logic_18 {
             goto '__ci_bb_161
         } else {
             goto '__ci_bb_162
@@ -1254,7 +1257,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_161 {
-        ((*__local_state__goto_475_31).check_ = ((crc32((*__local_state__goto_475_31).check_, (__local_next__goto_476_32 as *const u8), __local_copy___goto_482_14) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((*__local_state__goto_475_31).check, __local_next__goto_476_32, __local_copy___goto_482_14) as u64)))
         goto '__ci_bb_162
     }
 
@@ -1313,18 +1316,18 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_171 {
-        (__ci_expr_old_18 = __local_copy___goto_482_14)
+        (__ci_expr_old_19 = __local_copy___goto_482_14)
         (__local_copy___goto_482_14 = (__local_copy___goto_482_14 +% 1))
-        (__local_len__goto_486_14 = (((__local_next__goto_476_32[__ci_expr_old_18]) as u32)))
+        (__local_len__goto_486_14 = (((__local_next__goto_476_32[__ci_expr_old_19]) as u32)))
+        (__ci_expr_logic_21 = 0)
         (__ci_expr_logic_20 = 0)
-        (__ci_expr_logic_19 = 0)
         if ((*__local_state__goto_475_31).head != 0) {
-            (__ci_expr_logic_19 = (if (*(*__local_state__goto_475_31).head).name != 0: 1 else: 0))
-        }
-        if __ci_expr_logic_19 {
-            (__ci_expr_logic_20 = (if (*__local_state__goto_475_31).length < (*(*__local_state__goto_475_31).head).name_max: 1 else: 0))
+            (__ci_expr_logic_20 = (if (*(*__local_state__goto_475_31).head).name != 0: 1 else: 0))
         }
         if __ci_expr_logic_20 {
+            (__ci_expr_logic_21 = (if (*__local_state__goto_475_31).length < (*(*__local_state__goto_475_31).head).name_max: 1 else: 0))
+        }
+        if __ci_expr_logic_21 {
             goto '__ci_bb_174
         } else {
             goto '__ci_bb_175
@@ -1332,11 +1335,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_172 {
-        (__ci_expr_logic_22 = 0)
+        (__ci_expr_logic_23 = 0)
         if __local_len__goto_486_14 {
-            (__ci_expr_logic_22 = (if __local_copy___goto_482_14 < __local_have__goto_478_14: 1 else: 0))
+            (__ci_expr_logic_23 = (if __local_copy___goto_482_14 < __local_have__goto_478_14: 1 else: 0))
         }
-        if __ci_expr_logic_22 {
+        if __ci_expr_logic_23 {
             goto '__ci_bb_171
         } else {
             goto '__ci_bb_173
@@ -1344,11 +1347,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_173 {
-        (__ci_expr_logic_23 = 0)
+        (__ci_expr_logic_24 = 0)
         if (((*__local_state__goto_475_31).flags as i32) & (512 as i32)) {
-            (__ci_expr_logic_23 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
+            (__ci_expr_logic_24 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
         }
-        if __ci_expr_logic_23 {
+        if __ci_expr_logic_24 {
             goto '__ci_bb_176
         } else {
             goto '__ci_bb_177
@@ -1356,9 +1359,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_174 {
-        (__ci_expr_old_21 = (*__local_state__goto_475_31).length)
+        (__ci_expr_old_22 = (*__local_state__goto_475_31).length)
         ((*__local_state__goto_475_31).length = ((*__local_state__goto_475_31).length +% 1))
-        (((*(*__local_state__goto_475_31).head).name[__ci_expr_old_21]) = ((__local_len__goto_486_14 as u8)))
+        (((*(*__local_state__goto_475_31).head).name[__ci_expr_old_22]) = ((__local_len__goto_486_14 as u8)))
         goto '__ci_bb_175
     }
 
@@ -1367,7 +1370,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_176 {
-        ((*__local_state__goto_475_31).check_ = ((crc32((*__local_state__goto_475_31).check_, (__local_next__goto_476_32 as *const u8), __local_copy___goto_482_14) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((*__local_state__goto_475_31).check, __local_next__goto_476_32, __local_copy___goto_482_14) as u64)))
         goto '__ci_bb_177
     }
 
@@ -1437,18 +1440,18 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_188 {
-        (__ci_expr_old_24 = __local_copy___goto_482_14)
+        (__ci_expr_old_25 = __local_copy___goto_482_14)
         (__local_copy___goto_482_14 = (__local_copy___goto_482_14 +% 1))
-        (__local_len__goto_486_14 = (((__local_next__goto_476_32[__ci_expr_old_24]) as u32)))
+        (__local_len__goto_486_14 = (((__local_next__goto_476_32[__ci_expr_old_25]) as u32)))
+        (__ci_expr_logic_27 = 0)
         (__ci_expr_logic_26 = 0)
-        (__ci_expr_logic_25 = 0)
         if ((*__local_state__goto_475_31).head != 0) {
-            (__ci_expr_logic_25 = (if (*(*__local_state__goto_475_31).head).comment != 0: 1 else: 0))
-        }
-        if __ci_expr_logic_25 {
-            (__ci_expr_logic_26 = (if (*__local_state__goto_475_31).length < (*(*__local_state__goto_475_31).head).comm_max: 1 else: 0))
+            (__ci_expr_logic_26 = (if (*(*__local_state__goto_475_31).head).comment != 0: 1 else: 0))
         }
         if __ci_expr_logic_26 {
+            (__ci_expr_logic_27 = (if (*__local_state__goto_475_31).length < (*(*__local_state__goto_475_31).head).comm_max: 1 else: 0))
+        }
+        if __ci_expr_logic_27 {
             goto '__ci_bb_191
         } else {
             goto '__ci_bb_192
@@ -1456,11 +1459,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_189 {
-        (__ci_expr_logic_28 = 0)
+        (__ci_expr_logic_29 = 0)
         if __local_len__goto_486_14 {
-            (__ci_expr_logic_28 = (if __local_copy___goto_482_14 < __local_have__goto_478_14: 1 else: 0))
+            (__ci_expr_logic_29 = (if __local_copy___goto_482_14 < __local_have__goto_478_14: 1 else: 0))
         }
-        if __ci_expr_logic_28 {
+        if __ci_expr_logic_29 {
             goto '__ci_bb_188
         } else {
             goto '__ci_bb_190
@@ -1468,11 +1471,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_190 {
-        (__ci_expr_logic_29 = 0)
+        (__ci_expr_logic_30 = 0)
         if (((*__local_state__goto_475_31).flags as i32) & (512 as i32)) {
-            (__ci_expr_logic_29 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
+            (__ci_expr_logic_30 = (if ((*__local_state__goto_475_31).wrap as i32) & (4 as i32): 1 else: 0))
         }
-        if __ci_expr_logic_29 {
+        if __ci_expr_logic_30 {
             goto '__ci_bb_193
         } else {
             goto '__ci_bb_194
@@ -1480,9 +1483,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_191 {
-        (__ci_expr_old_27 = (*__local_state__goto_475_31).length)
+        (__ci_expr_old_28 = (*__local_state__goto_475_31).length)
         ((*__local_state__goto_475_31).length = ((*__local_state__goto_475_31).length +% 1))
-        (((*(*__local_state__goto_475_31).head).comment[__ci_expr_old_27]) = ((__local_len__goto_486_14 as u8)))
+        (((*(*__local_state__goto_475_31).head).comment[__ci_expr_old_28]) = ((__local_len__goto_486_14 as u8)))
         goto '__ci_bb_192
     }
 
@@ -1491,7 +1494,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_193 {
-        ((*__local_state__goto_475_31).check_ = ((crc32((*__local_state__goto_475_31).check_, (__local_next__goto_476_32 as *const u8), __local_copy___goto_482_14) as u64)))
+        ((*__local_state__goto_475_31).check = ((crc32((*__local_state__goto_475_31).check, __local_next__goto_476_32, __local_copy___goto_482_14) as u64)))
         goto '__ci_bb_194
     }
 
@@ -1555,11 +1558,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_204 {
-        (__ci_expr_logic_31 = 0)
+        (__ci_expr_logic_32 = 0)
         if (((*__local_state__goto_475_31).wrap as i32) & (4 as i32)) {
-            (__ci_expr_logic_31 = (if __local_hold__goto_479_19 != (((*__local_state__goto_475_31).check_ as u64) & (65535 as u64)): 1 else: 0))
+            (__ci_expr_logic_32 = (if __local_hold__goto_479_19 != (((*__local_state__goto_475_31).check as u64) & (65535 as u64)): 1 else: 0))
         }
-        if __ci_expr_logic_31 {
+        if __ci_expr_logic_32 {
             goto '__ci_bb_213
         } else {
             goto '__ci_bb_214
@@ -1608,15 +1611,15 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_212 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_30 = __local_next__goto_476_32)
+        (__ci_expr_old_31 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_30) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_31) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_209
     }
 
     '__ci_bb_213 {
-        ((*__param_strm).msg = (("header crc mismatch" as *mut c_char)))
+        ((*__param_strm).msg = (("header crc mismatch" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -1650,8 +1653,8 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_219 {
-        ((*__local_state__goto_475_31).check_ = ((crc32((0 as u64), null, (0 as u32)) as u64)))
-        ((*__param_strm).adler = (*__local_state__goto_475_31).check_)
+        ((*__local_state__goto_475_31).check = ((crc32((0 as u64), null, (0 as u32)) as u64)))
+        ((*__param_strm).adler = (*__local_state__goto_475_31).check)
         ((*__local_state__goto_475_31).mode = ((16191 as i32)))
         goto '__ci_bb_13
     }
@@ -1673,8 +1676,8 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_223 {
-        ((*__local_state__goto_475_31).check_ = ((((((((((((__local_hold__goto_479_19 as u64) >> (24 as u32)) as u64) & (255 as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u64) & (65280 as u64)) as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) & (65280 as u64)) as u64) << (8 as u32)) as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) & (255 as u64)) as u64) << (24 as u32)) as u64)) as u64)))
-        ((*__param_strm).adler = (*__local_state__goto_475_31).check_)
+        ((*__local_state__goto_475_31).check = ((((((((((((__local_hold__goto_479_19 as u64) >> (24 as u32)) as u64) & (255 as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u64) & (65280 as u64)) as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) & (65280 as u64)) as u64) << (8 as u32)) as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) & (255 as u64)) as u64) << (24 as u32)) as u64)) as u64)))
+        ((*__param_strm).adler = (*__local_state__goto_475_31).check)
         goto '__ci_bb_232
     }
 
@@ -1720,9 +1723,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_231 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_32 = __local_next__goto_476_32)
+        (__ci_expr_old_33 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_32) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_33) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_228
     }
@@ -1759,8 +1762,8 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_237 {
-        ((*__local_state__goto_475_31).check_ = ((adler32((0 as u64), null, (0 as u32)) as u64)))
-        ((*__param_strm).adler = (*__local_state__goto_475_31).check_)
+        ((*__local_state__goto_475_31).check = ((adler32((0 as u64), null, (0 as u32)) as u64)))
+        ((*__param_strm).adler = (*__local_state__goto_475_31).check)
         ((*__local_state__goto_475_31).mode = ((16191 as i32)))
         goto '__ci_bb_241
     }
@@ -1789,11 +1792,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_241 {
         if (__param_flush == 5) {
-            (__ci_expr_logic_33 = (if true: 1 else: 0))
+            (__ci_expr_logic_34 = (if true: 1 else: 0))
         } else {
-            (__ci_expr_logic_33 = (if __param_flush == 6: 1 else: 0))
+            (__ci_expr_logic_34 = (if __param_flush == 6: 1 else: 0))
         }
-        if __ci_expr_logic_33 {
+        if __ci_expr_logic_34 {
             goto '__ci_bb_242
         } else {
             goto '__ci_bb_243
@@ -1902,9 +1905,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_260 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_34 = __local_next__goto_476_32)
+        (__ci_expr_old_35 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_34) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_35) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_257
     }
@@ -1924,11 +1927,12 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_263 {
+        (__ci_expr_switch_36 = ((((__local_hold__goto_479_19 as u32) & (((((1 as u32) << (2 as u32)) as u32) -% (1 as u32)) as u32)) as u32)))
         goto '__ci_bb_264
     }
 
     '__ci_bb_264 {
-        if (((__local_hold__goto_479_19 as u32) & (((((1 as u32) << (2 as u32)) as u32) -% (1 as u32)) as u32)) == 0) {
+        if (__ci_expr_switch_36 == 0) {
             goto '__ci_bb_266
         } else {
             goto '__ci_bb_275
@@ -1986,13 +1990,13 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_274 {
-        ((*__param_strm).msg = (("invalid block type" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid block type" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_265
     }
 
     '__ci_bb_275 {
-        if (((__local_hold__goto_479_19 as u32) & (((((1 as u32) << (2 as u32)) as u32) -% (1 as u32)) as u32)) == 1) {
+        if (__ci_expr_switch_36 == 1) {
             goto '__ci_bb_267
         } else {
             goto '__ci_bb_276
@@ -2000,7 +2004,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_276 {
-        if (((__local_hold__goto_479_19 as u32) & (((((1 as u32) << (2 as u32)) as u32) -% (1 as u32)) as u32)) == 2) {
+        if (__ci_expr_switch_36 == 2) {
             goto '__ci_bb_273
         } else {
             goto '__ci_bb_274
@@ -2109,15 +2113,15 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_294 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_35 = __local_next__goto_476_32)
+        (__ci_expr_old_37 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_35) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_37) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_291
     }
 
     '__ci_bb_295 {
-        ((*__param_strm).msg = (("invalid stored block lengths" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid stored block lengths" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -2288,9 +2292,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_323 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_36 = __local_next__goto_476_32)
+        (__ci_expr_old_38 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_36) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_38) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_320
     }
@@ -2349,11 +2353,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_332 {
         if ((*__local_state__goto_475_31).nlen > 286) {
-            (__ci_expr_logic_37 = (if true: 1 else: 0))
+            (__ci_expr_logic_39 = (if true: 1 else: 0))
         } else {
-            (__ci_expr_logic_37 = (if (*__local_state__goto_475_31).ndist > 30: 1 else: 0))
+            (__ci_expr_logic_39 = (if (*__local_state__goto_475_31).ndist > 30: 1 else: 0))
         }
-        if __ci_expr_logic_37 {
+        if __ci_expr_logic_39 {
             goto '__ci_bb_333
         } else {
             goto '__ci_bb_334
@@ -2361,7 +2365,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_333 {
-        ((*__param_strm).msg = (("too many length or distance symbols" as *mut c_char)))
+        ((*__param_strm).msg = (("too many length or distance symbols" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -2405,9 +2409,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_341 {
-        (__ci_expr_old_39 = (*__local_state__goto_475_31).have)
+        (__ci_expr_old_41 = (*__local_state__goto_475_31).have)
         ((*__local_state__goto_475_31).have = ((*__local_state__goto_475_31).have +% 1))
-        ((*__local_state__goto_475_31).lens[__local_order__goto_491_33[__ci_expr_old_39]] = ((((__local_hold__goto_479_19 as u32) & (((((1 as u32) << (3 as u32)) as u32) -% (1 as u32)) as u32)) as u16)))
+        ((*__local_state__goto_475_31).lens[__static_inflate_order[__ci_expr_old_41]] = ((((__local_hold__goto_479_19 as u32) & (((((1 as u32) << (3 as u32)) as u32) -% (1 as u32)) as u32)) as u16)))
         goto '__ci_bb_350
     }
 
@@ -2453,9 +2457,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_349 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_38 = __local_next__goto_476_32)
+        (__ci_expr_old_40 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_38) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_40) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_346
     }
@@ -2487,9 +2491,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_354 {
-        (__ci_expr_old_40 = (*__local_state__goto_475_31).have)
+        (__ci_expr_old_42 = (*__local_state__goto_475_31).have)
         ((*__local_state__goto_475_31).have = ((*__local_state__goto_475_31).have +% 1))
-        ((*__local_state__goto_475_31).lens[__local_order__goto_491_33[__ci_expr_old_40]] = ((0 as u16)))
+        ((*__local_state__goto_475_31).lens[__static_inflate_order[__ci_expr_old_42]] = ((0 as u16)))
         goto '__ci_bb_353
     }
 
@@ -2507,7 +2511,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_356 {
-        ((*__param_strm).msg = (("invalid code lengths set" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid code lengths set" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -2601,9 +2605,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_372 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_41 = __local_next__goto_476_32)
+        (__ci_expr_old_43 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_41) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_43) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_369
     }
@@ -2639,9 +2643,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_378 {
-        (__ci_expr_old_42 = (*__local_state__goto_475_31).have)
+        (__ci_expr_old_44 = (*__local_state__goto_475_31).have)
         ((*__local_state__goto_475_31).have = ((*__local_state__goto_475_31).have +% 1))
-        ((*__local_state__goto_475_31).lens[__ci_expr_old_42] = (*(&raw const __local_here__goto_484_10 as *const code)).val)
+        ((*__local_state__goto_475_31).lens[__ci_expr_old_44] = (*(&raw const __local_here__goto_484_10 as *const code)).val)
         goto '__ci_bb_375
     }
 
@@ -2723,9 +2727,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_392 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_43 = __local_next__goto_476_32)
+        (__ci_expr_old_45 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_43) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_45) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_389
     }
@@ -2753,7 +2757,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_396 {
-        ((*__param_strm).msg = (("invalid bit length repeat" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid bit length repeat" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_361
     }
@@ -2852,9 +2856,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_414 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_44 = __local_next__goto_476_32)
+        (__ci_expr_old_46 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_44) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_46) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_411
     }
@@ -2955,9 +2959,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_431 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_45 = __local_next__goto_476_32)
+        (__ci_expr_old_47 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_45) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_47) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_428
     }
@@ -3001,7 +3005,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_438 {
-        ((*__param_strm).msg = (("invalid bit length repeat" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid bit length repeat" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_361
     }
@@ -3011,9 +3015,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_440 {
-        (__ci_expr_old_46 = __local_copy___goto_482_14)
+        (__ci_expr_old_48 = __local_copy___goto_482_14)
         (__local_copy___goto_482_14 = (__local_copy___goto_482_14 -% 1))
-        if __ci_expr_old_46 {
+        if __ci_expr_old_48 {
             goto '__ci_bb_441
         } else {
             goto '__ci_bb_442
@@ -3021,9 +3025,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_441 {
-        (__ci_expr_old_47 = (*__local_state__goto_475_31).have)
+        (__ci_expr_old_49 = (*__local_state__goto_475_31).have)
         ((*__local_state__goto_475_31).have = ((*__local_state__goto_475_31).have +% 1))
-        ((*__local_state__goto_475_31).lens[__ci_expr_old_47] = ((__local_len__goto_486_14 as u16)))
+        ((*__local_state__goto_475_31).lens[__ci_expr_old_49] = ((__local_len__goto_486_14 as u16)))
         goto '__ci_bb_440
     }
 
@@ -3044,7 +3048,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_445 {
-        ((*__param_strm).msg = (("invalid code -- missing end-of-block" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid code -- missing end-of-block" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -3062,7 +3066,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_447 {
-        ((*__param_strm).msg = (("invalid literal/lengths set" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid literal/lengths set" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -3079,7 +3083,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_449 {
-        ((*__param_strm).msg = (("invalid distances set" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid distances set" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -3107,11 +3111,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_454 {
-        (__ci_expr_logic_48 = 0)
+        (__ci_expr_logic_50 = 0)
         if (__local_have__goto_478_14 >= 6) {
-            (__ci_expr_logic_48 = (if __local_left__goto_478_20 >= 258: 1 else: 0))
+            (__ci_expr_logic_50 = (if __local_left__goto_478_20 >= 258: 1 else: 0))
         }
-        if __ci_expr_logic_48 {
+        if __ci_expr_logic_50 {
             goto '__ci_bb_455
         } else {
             goto '__ci_bb_456
@@ -3203,11 +3207,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_468 {
-        (__ci_expr_logic_50 = 0)
+        (__ci_expr_logic_52 = 0)
         if (*(&raw const __local_here__goto_484_10 as *const code)).op {
-            (__ci_expr_logic_50 = (if (((*(&raw const __local_here__goto_484_10 as *const code)).op as i32) & (240 as i32)) == 0: 1 else: 0))
+            (__ci_expr_logic_52 = (if (((*(&raw const __local_here__goto_484_10 as *const code)).op as i32) & (240 as i32)) == 0: 1 else: 0))
         }
-        if __ci_expr_logic_50 {
+        if __ci_expr_logic_52 {
             goto '__ci_bb_476
         } else {
             goto '__ci_bb_477
@@ -3248,9 +3252,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_475 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_49 = __local_next__goto_476_32)
+        (__ci_expr_old_51 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_49) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_51) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_472
     }
@@ -3319,9 +3323,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_488 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_51 = __local_next__goto_476_32)
+        (__ci_expr_old_53 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_51) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_53) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_485
     }
@@ -3397,7 +3401,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_499 {
-        ((*__param_strm).msg = (("invalid literal/length code" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid literal/length code" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -3485,9 +3489,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_514 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_52 = __local_next__goto_476_32)
+        (__ci_expr_old_54 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_52) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_54) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_511
     }
@@ -3574,9 +3578,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_529 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_53 = __local_next__goto_476_32)
+        (__ci_expr_old_55 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_53) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_55) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_526
     }
@@ -3645,9 +3649,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_542 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_54 = __local_next__goto_476_32)
+        (__ci_expr_old_56 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_54) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_56) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_539
     }
@@ -3695,7 +3699,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_549 {
-        ((*__param_strm).msg = (("invalid distance code" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid distance code" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -3783,9 +3787,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_564 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_55 = __local_next__goto_476_32)
+        (__ci_expr_old_57 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_55) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_57) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_561
     }
@@ -3870,7 +3874,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_576 {
-        ((*__param_strm).msg = (("invalid distance too far back" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid distance too far back" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -3919,11 +3923,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_585 {
-        (__ci_expr_old_56 = __local_put__goto_477_24)
+        (__ci_expr_old_58 = __local_put__goto_477_24)
         (__local_put__goto_477_24 = __local_put__goto_477_24 + 1)
-        (__ci_expr_old_57 = __local_from__goto_483_24)
+        (__ci_expr_old_59 = __local_from__goto_483_24)
         (__local_from__goto_483_24 = __local_from__goto_483_24 + 1)
-        ((*__ci_expr_old_56) = (*__ci_expr_old_57))
+        ((*__ci_expr_old_58) = (*__ci_expr_old_59))
         goto '__ci_bb_586
     }
 
@@ -3966,9 +3970,9 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_592 {
-        (__ci_expr_old_58 = __local_put__goto_477_24)
+        (__ci_expr_old_60 = __local_put__goto_477_24)
         (__local_put__goto_477_24 = __local_put__goto_477_24 + 1)
-        ((*__ci_expr_old_58) = (((*__local_state__goto_475_31).length as u8)))
+        ((*__ci_expr_old_60) = (((*__local_state__goto_475_31).length as u8)))
         (__local_left__goto_478_20 = (__local_left__goto_478_20 -% 1))
         ((*__local_state__goto_475_31).mode = ((16200 as i32)))
         goto '__ci_bb_13
@@ -4007,11 +4011,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
         (__local_out__goto_481_18 = (__local_out__goto_481_18 -% __local_left__goto_478_20))
         ((*__param_strm).total_out = ((*__param_strm).total_out +% __local_out__goto_481_18))
         ((*__local_state__goto_475_31).total = ((*__local_state__goto_475_31).total +% __local_out__goto_481_18))
-        (__ci_expr_logic_60 = 0)
+        (__ci_expr_logic_62 = 0)
         if (((*__local_state__goto_475_31).wrap as i32) & (4 as i32)) {
-            (__ci_expr_logic_60 = (if __local_out__goto_481_18: 1 else: 0))
+            (__ci_expr_logic_62 = (if __local_out__goto_481_18: 1 else: 0))
         }
-        if __ci_expr_logic_60 {
+        if __ci_expr_logic_62 {
             goto '__ci_bb_607
         } else {
             goto '__ci_bb_608
@@ -4060,26 +4064,26 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_606 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_59 = __local_next__goto_476_32)
+        (__ci_expr_old_61 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_59) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_61) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_603
     }
 
     '__ci_bb_607 {
-        ((*__local_state__goto_475_31).check_ = (((if (*__local_state__goto_475_31).flags: (crc32((*__local_state__goto_475_31).check_, ((__local_put__goto_477_24 - (__local_out__goto_481_18 as usize)) as *const u8), __local_out__goto_481_18) as u64) else: (adler32((*__local_state__goto_475_31).check_, ((__local_put__goto_477_24 - (__local_out__goto_481_18 as usize)) as *const u8), __local_out__goto_481_18) as u64)) as u64)))
-        ((*__param_strm).adler = (*__local_state__goto_475_31).check_)
+        ((*__local_state__goto_475_31).check = (((if (*__local_state__goto_475_31).flags: (crc32((*__local_state__goto_475_31).check, ((__local_put__goto_477_24 - (__local_out__goto_481_18 as usize)) as *const u8), __local_out__goto_481_18) as u64) else: (adler32((*__local_state__goto_475_31).check, ((__local_put__goto_477_24 - (__local_out__goto_481_18 as usize)) as *const u8), __local_out__goto_481_18) as u64)) as u64)))
+        ((*__param_strm).adler = (*__local_state__goto_475_31).check)
         goto '__ci_bb_608
     }
 
     '__ci_bb_608 {
         (__local_out__goto_481_18 = __local_left__goto_478_20)
-        (__ci_expr_logic_61 = 0)
+        (__ci_expr_logic_63 = 0)
         if (((*__local_state__goto_475_31).wrap as i32) & (4 as i32)) {
-            (__ci_expr_logic_61 = (if (if (*__local_state__goto_475_31).flags: __local_hold__goto_479_19 else: (((((((((((__local_hold__goto_479_19 as u64) >> (24 as u32)) as u64) & (255 as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u64) & (65280 as u64)) as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) & (65280 as u64)) as u64) << (8 as u32)) as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) & (255 as u64)) as u64) << (24 as u32)) as u64)) as u64)) != (*__local_state__goto_475_31).check_: 1 else: 0))
+            (__ci_expr_logic_63 = (if (if (*__local_state__goto_475_31).flags: __local_hold__goto_479_19 else: (((((((((((__local_hold__goto_479_19 as u64) >> (24 as u32)) as u64) & (255 as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) >> (8 as u32)) as u64) & (65280 as u64)) as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) & (65280 as u64)) as u64) << (8 as u32)) as u64)) as u64) +% (((((__local_hold__goto_479_19 as u64) & (255 as u64)) as u64) << (24 as u32)) as u64)) as u64)) != (*__local_state__goto_475_31).check: 1 else: 0))
         }
-        if __ci_expr_logic_61 {
+        if __ci_expr_logic_63 {
             goto '__ci_bb_609
         } else {
             goto '__ci_bb_610
@@ -4087,7 +4091,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_609 {
-        ((*__param_strm).msg = (("incorrect data check" as *mut c_char)))
+        ((*__param_strm).msg = (("incorrect data check" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -4115,11 +4119,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_614 {
-        (__ci_expr_logic_62 = 0)
+        (__ci_expr_logic_64 = 0)
         if (*__local_state__goto_475_31).wrap {
-            (__ci_expr_logic_62 = (if (*__local_state__goto_475_31).flags: 1 else: 0))
+            (__ci_expr_logic_64 = (if (*__local_state__goto_475_31).flags: 1 else: 0))
         }
-        if __ci_expr_logic_62 {
+        if __ci_expr_logic_64 {
             goto '__ci_bb_615
         } else {
             goto '__ci_bb_616
@@ -4148,11 +4152,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_619 {
-        (__ci_expr_logic_64 = 0)
+        (__ci_expr_logic_66 = 0)
         if (((*__local_state__goto_475_31).wrap as i32) & (4 as i32)) {
-            (__ci_expr_logic_64 = (if __local_hold__goto_479_19 != (((*__local_state__goto_475_31).total as u64) & (4294967295 as u64)): 1 else: 0))
+            (__ci_expr_logic_66 = (if __local_hold__goto_479_19 != (((*__local_state__goto_475_31).total as u64) & (4294967295 as u64)): 1 else: 0))
         }
-        if __ci_expr_logic_64 {
+        if __ci_expr_logic_66 {
             goto '__ci_bb_628
         } else {
             goto '__ci_bb_629
@@ -4201,15 +4205,15 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_627 {
         (__local_have__goto_478_14 = (__local_have__goto_478_14 -% 1))
-        (__ci_expr_old_63 = __local_next__goto_476_32)
+        (__ci_expr_old_65 = __local_next__goto_476_32)
         (__local_next__goto_476_32 = __local_next__goto_476_32 + 1)
-        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_63) as u64) << (__local_bits__goto_480_14 as u32))))
+        (__local_hold__goto_479_19 = (__local_hold__goto_479_19 +% (((*__ci_expr_old_65) as u64) << (__local_bits__goto_480_14 as u32))))
         (__local_bits__goto_480_14 = (__local_bits__goto_480_14 +% 8))
         goto '__ci_bb_624
     }
 
     '__ci_bb_628 {
-        ((*__param_strm).msg = (("incorrect length check" as *mut c_char)))
+        ((*__param_strm).msg = (("incorrect length check" as *const c_char)))
         ((*__local_state__goto_475_31).mode = ((16209 as i32)))
         goto '__ci_bb_13
     }
@@ -4255,7 +4259,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_637 {
-        if ((*__local_state__goto_475_31).mode == 16181) {
+        if (__ci_expr_switch_3 == 16181) {
             goto '__ci_bb_55
         } else {
             goto '__ci_bb_638
@@ -4263,7 +4267,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_638 {
-        if ((*__local_state__goto_475_31).mode == 16182) {
+        if (__ci_expr_switch_3 == 16182) {
             goto '__ci_bb_81
         } else {
             goto '__ci_bb_639
@@ -4271,7 +4275,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_639 {
-        if ((*__local_state__goto_475_31).mode == 16183) {
+        if (__ci_expr_switch_3 == 16183) {
             goto '__ci_bb_103
         } else {
             goto '__ci_bb_640
@@ -4279,7 +4283,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_640 {
-        if ((*__local_state__goto_475_31).mode == 16184) {
+        if (__ci_expr_switch_3 == 16184) {
             goto '__ci_bb_125
         } else {
             goto '__ci_bb_641
@@ -4287,7 +4291,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_641 {
-        if ((*__local_state__goto_475_31).mode == 16185) {
+        if (__ci_expr_switch_3 == 16185) {
             goto '__ci_bb_152
         } else {
             goto '__ci_bb_642
@@ -4295,7 +4299,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_642 {
-        if ((*__local_state__goto_475_31).mode == 16186) {
+        if (__ci_expr_switch_3 == 16186) {
             goto '__ci_bb_165
         } else {
             goto '__ci_bb_643
@@ -4303,7 +4307,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_643 {
-        if ((*__local_state__goto_475_31).mode == 16187) {
+        if (__ci_expr_switch_3 == 16187) {
             goto '__ci_bb_182
         } else {
             goto '__ci_bb_644
@@ -4311,7 +4315,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_644 {
-        if ((*__local_state__goto_475_31).mode == 16188) {
+        if (__ci_expr_switch_3 == 16188) {
             goto '__ci_bb_199
         } else {
             goto '__ci_bb_645
@@ -4319,7 +4323,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_645 {
-        if ((*__local_state__goto_475_31).mode == 16189) {
+        if (__ci_expr_switch_3 == 16189) {
             goto '__ci_bb_220
         } else {
             goto '__ci_bb_646
@@ -4327,7 +4331,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_646 {
-        if ((*__local_state__goto_475_31).mode == 16190) {
+        if (__ci_expr_switch_3 == 16190) {
             goto '__ci_bb_235
         } else {
             goto '__ci_bb_647
@@ -4335,7 +4339,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_647 {
-        if ((*__local_state__goto_475_31).mode == 16191) {
+        if (__ci_expr_switch_3 == 16191) {
             goto '__ci_bb_241
         } else {
             goto '__ci_bb_648
@@ -4343,7 +4347,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_648 {
-        if ((*__local_state__goto_475_31).mode == 16192) {
+        if (__ci_expr_switch_3 == 16192) {
             goto '__ci_bb_244
         } else {
             goto '__ci_bb_649
@@ -4351,7 +4355,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_649 {
-        if ((*__local_state__goto_475_31).mode == 16193) {
+        if (__ci_expr_switch_3 == 16193) {
             goto '__ci_bb_280
         } else {
             goto '__ci_bb_650
@@ -4359,7 +4363,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_650 {
-        if ((*__local_state__goto_475_31).mode == 16194) {
+        if (__ci_expr_switch_3 == 16194) {
             goto '__ci_bb_302
         } else {
             goto '__ci_bb_651
@@ -4367,7 +4371,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_651 {
-        if ((*__local_state__goto_475_31).mode == 16195) {
+        if (__ci_expr_switch_3 == 16195) {
             goto '__ci_bb_303
         } else {
             goto '__ci_bb_652
@@ -4375,7 +4379,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_652 {
-        if ((*__local_state__goto_475_31).mode == 16196) {
+        if (__ci_expr_switch_3 == 16196) {
             goto '__ci_bb_312
         } else {
             goto '__ci_bb_653
@@ -4383,7 +4387,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_653 {
-        if ((*__local_state__goto_475_31).mode == 16197) {
+        if (__ci_expr_switch_3 == 16197) {
             goto '__ci_bb_335
         } else {
             goto '__ci_bb_654
@@ -4391,7 +4395,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_654 {
-        if ((*__local_state__goto_475_31).mode == 16198) {
+        if (__ci_expr_switch_3 == 16198) {
             goto '__ci_bb_358
         } else {
             goto '__ci_bb_655
@@ -4399,7 +4403,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_655 {
-        if ((*__local_state__goto_475_31).mode == 16199) {
+        if (__ci_expr_switch_3 == 16199) {
             goto '__ci_bb_453
         } else {
             goto '__ci_bb_656
@@ -4407,7 +4411,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_656 {
-        if ((*__local_state__goto_475_31).mode == 16200) {
+        if (__ci_expr_switch_3 == 16200) {
             goto '__ci_bb_454
         } else {
             goto '__ci_bb_657
@@ -4415,7 +4419,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_657 {
-        if ((*__local_state__goto_475_31).mode == 16201) {
+        if (__ci_expr_switch_3 == 16201) {
             goto '__ci_bb_501
         } else {
             goto '__ci_bb_658
@@ -4423,7 +4427,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_658 {
-        if ((*__local_state__goto_475_31).mode == 16202) {
+        if (__ci_expr_switch_3 == 16202) {
             goto '__ci_bb_518
         } else {
             goto '__ci_bb_659
@@ -4431,7 +4435,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_659 {
-        if ((*__local_state__goto_475_31).mode == 16203) {
+        if (__ci_expr_switch_3 == 16203) {
             goto '__ci_bb_551
         } else {
             goto '__ci_bb_660
@@ -4439,7 +4443,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_660 {
-        if ((*__local_state__goto_475_31).mode == 16204) {
+        if (__ci_expr_switch_3 == 16204) {
             goto '__ci_bb_568
         } else {
             goto '__ci_bb_661
@@ -4447,7 +4451,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_661 {
-        if ((*__local_state__goto_475_31).mode == 16205) {
+        if (__ci_expr_switch_3 == 16205) {
             goto '__ci_bb_590
         } else {
             goto '__ci_bb_662
@@ -4455,7 +4459,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_662 {
-        if ((*__local_state__goto_475_31).mode == 16206) {
+        if (__ci_expr_switch_3 == 16206) {
             goto '__ci_bb_593
         } else {
             goto '__ci_bb_663
@@ -4463,7 +4467,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_663 {
-        if ((*__local_state__goto_475_31).mode == 16207) {
+        if (__ci_expr_switch_3 == 16207) {
             goto '__ci_bb_614
         } else {
             goto '__ci_bb_664
@@ -4471,7 +4475,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_664 {
-        if ((*__local_state__goto_475_31).mode == 16208) {
+        if (__ci_expr_switch_3 == 16208) {
             goto '__ci_bb_633
         } else {
             goto '__ci_bb_665
@@ -4479,7 +4483,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_665 {
-        if ((*__local_state__goto_475_31).mode == 16209) {
+        if (__ci_expr_switch_3 == 16209) {
             goto '__ci_bb_634
         } else {
             goto '__ci_bb_666
@@ -4487,7 +4491,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_666 {
-        if ((*__local_state__goto_475_31).mode == 16210) {
+        if (__ci_expr_switch_3 == 16210) {
             goto '__ci_bb_635
         } else {
             goto '__ci_bb_667
@@ -4495,7 +4499,7 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_667 {
-        if ((*__local_state__goto_475_31).mode == 16211) {
+        if (__ci_expr_switch_3 == 16211) {
             goto '__ci_bb_636
         } else {
             goto '__ci_bb_636
@@ -4522,33 +4526,33 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
     '__ci_bb_670 {
         if (*__local_state__goto_475_31).wsize {
-            (__ci_expr_logic_68 = (if true: 1 else: 0))
+            (__ci_expr_logic_70 = (if true: 1 else: 0))
         } else {
+            var __ci_expr_logic_69: i32 = 0
+
             var __ci_expr_logic_67: i32 = 0
 
-            var __ci_expr_logic_65: i32 = 0
-
             if (__local_out__goto_481_18 != (*__param_strm).avail_out) {
-                (__ci_expr_logic_65 = (if (*__local_state__goto_475_31).mode < 16209: 1 else: 0))
+                (__ci_expr_logic_67 = (if (*__local_state__goto_475_31).mode < 16209: 1 else: 0))
             }
 
-            if __ci_expr_logic_65 {
-                var __ci_expr_logic_66: i32
+            if __ci_expr_logic_67 {
+                var __ci_expr_logic_68: i32
 
                 if ((*__local_state__goto_475_31).mode < 16206) {
-                    (__ci_expr_logic_66 = (if true: 1 else: 0))
+                    (__ci_expr_logic_68 = (if true: 1 else: 0))
                 } else {
-                    (__ci_expr_logic_66 = (if __param_flush != 4: 1 else: 0))
+                    (__ci_expr_logic_68 = (if __param_flush != 4: 1 else: 0))
                 }
 
-                (__ci_expr_logic_67 = (if __ci_expr_logic_66: 1 else: 0))
+                (__ci_expr_logic_69 = (if __ci_expr_logic_68: 1 else: 0))
 
             }
 
-            (__ci_expr_logic_68 = (if __ci_expr_logic_67: 1 else: 0))
+            (__ci_expr_logic_70 = (if __ci_expr_logic_69: 1 else: 0))
 
         }
-        if __ci_expr_logic_68 {
+        if __ci_expr_logic_70 {
             goto '__ci_bb_671
         } else {
             goto '__ci_bb_672
@@ -4569,11 +4573,11 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
         ((*__param_strm).total_in = ((*__param_strm).total_in +% __local_in___goto_481_14))
         ((*__param_strm).total_out = ((*__param_strm).total_out +% __local_out__goto_481_18))
         ((*__local_state__goto_475_31).total = ((*__local_state__goto_475_31).total +% __local_out__goto_481_18))
-        (__ci_expr_logic_69 = 0)
+        (__ci_expr_logic_71 = 0)
         if (((*__local_state__goto_475_31).wrap as i32) & (4 as i32)) {
-            (__ci_expr_logic_69 = (if __local_out__goto_481_18: 1 else: 0))
+            (__ci_expr_logic_71 = (if __local_out__goto_481_18: 1 else: 0))
         }
-        if __ci_expr_logic_69 {
+        if __ci_expr_logic_71 {
             goto '__ci_bb_675
         } else {
             goto '__ci_bb_676
@@ -4590,38 +4594,38 @@ pub unsafe fn inflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
     }
 
     '__ci_bb_675 {
-        ((*__local_state__goto_475_31).check_ = (((if (*__local_state__goto_475_31).flags: (crc32((*__local_state__goto_475_31).check_, (((*__param_strm).next_out - (__local_out__goto_481_18 as usize)) as *const u8), __local_out__goto_481_18) as u64) else: (adler32((*__local_state__goto_475_31).check_, (((*__param_strm).next_out - (__local_out__goto_481_18 as usize)) as *const u8), __local_out__goto_481_18) as u64)) as u64)))
-        ((*__param_strm).adler = (*__local_state__goto_475_31).check_)
+        ((*__local_state__goto_475_31).check = (((if (*__local_state__goto_475_31).flags: (crc32((*__local_state__goto_475_31).check, (((*__param_strm).next_out - (__local_out__goto_481_18 as usize)) as *const u8), __local_out__goto_481_18) as u64) else: (adler32((*__local_state__goto_475_31).check, (((*__param_strm).next_out - (__local_out__goto_481_18 as usize)) as *const u8), __local_out__goto_481_18) as u64)) as u64)))
+        ((*__param_strm).adler = (*__local_state__goto_475_31).check)
         goto '__ci_bb_676
     }
 
     '__ci_bb_676 {
-        (__ci_expr_ternary_71 = 0)
+        (__ci_expr_ternary_73 = 0)
         if ((*__local_state__goto_475_31).mode == 16199) {
-            (__ci_expr_logic_70 = (if true: 1 else: 0))
+            (__ci_expr_logic_72 = (if true: 1 else: 0))
         } else {
-            (__ci_expr_logic_70 = (if (*__local_state__goto_475_31).mode == 16194: 1 else: 0))
-        }
-        if __ci_expr_logic_70 {
-            (__ci_expr_ternary_71 = ((256 as i32)))
-        } else {
-            (__ci_expr_ternary_71 = ((0 as i32)))
-        }
-        ((*__param_strm).data_type = (((((((*__local_state__goto_475_31).bits as i32) + (if (*__local_state__goto_475_31).last: (64 as i32) else: (0 as i32))) + (if (*__local_state__goto_475_31).mode == 16191: (128 as i32) else: (0 as i32))) + __ci_expr_ternary_71) as i32)))
-        (__ci_expr_logic_74 = 0)
-        (__ci_expr_logic_72 = 0)
-        if (__local_in___goto_481_14 == 0) {
-            (__ci_expr_logic_72 = (if __local_out__goto_481_18 == 0: 1 else: 0))
+            (__ci_expr_logic_72 = (if (*__local_state__goto_475_31).mode == 16194: 1 else: 0))
         }
         if __ci_expr_logic_72 {
-            (__ci_expr_logic_73 = (if true: 1 else: 0))
+            (__ci_expr_ternary_73 = ((256 as i32)))
         } else {
-            (__ci_expr_logic_73 = (if __param_flush == 4: 1 else: 0))
+            (__ci_expr_ternary_73 = ((0 as i32)))
         }
-        if __ci_expr_logic_73 {
-            (__ci_expr_logic_74 = (if __local_ret__goto_487_9 == 0: 1 else: 0))
+        ((*__param_strm).data_type = (((((((*__local_state__goto_475_31).bits as i32) + (if (*__local_state__goto_475_31).last: (64 as i32) else: (0 as i32))) + (if (*__local_state__goto_475_31).mode == 16191: (128 as i32) else: (0 as i32))) + __ci_expr_ternary_73) as i32)))
+        (__ci_expr_logic_76 = 0)
+        (__ci_expr_logic_74 = 0)
+        if (__local_in___goto_481_14 == 0) {
+            (__ci_expr_logic_74 = (if __local_out__goto_481_18 == 0: 1 else: 0))
         }
         if __ci_expr_logic_74 {
+            (__ci_expr_logic_75 = (if true: 1 else: 0))
+        } else {
+            (__ci_expr_logic_75 = (if __param_flush == 4: 1 else: 0))
+        }
+        if __ci_expr_logic_75 {
+            (__ci_expr_logic_76 = (if __local_ret__goto_487_9 == 0: 1 else: 0))
+        }
+        if __ci_expr_logic_76 {
             goto '__ci_bb_677
         } else {
             goto '__ci_bb_678
@@ -4652,10 +4656,10 @@ pub unsafe fn inflateEnd(__param_strm: *mut z_stream_s) -> i32 {
     (__local_state = (((*__param_strm).state as *mut inflate_state)))
 
     if ((*__local_state).window != 0) {
-        (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*__local_state).window as *mut c_void))
+        (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*__local_state).window as *mut c_void))
     }
 
-    (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*__param_strm).state as *mut c_void))
+    (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*__param_strm).state as *mut c_void))
 
     ((*__param_strm).state = null)
 
@@ -4694,7 +4698,7 @@ pub unsafe fn inflateSetDictionary(__param_strm: *mut z_stream_s, __param_dictio
 
         (__local_dictid = ((adler32(__local_dictid, __param_dictionary, __param_dictLength) as u64)))
 
-        if (__local_dictid != (*__local_state).check_) {
+        if (__local_dictid != (*__local_state).check) {
             return -3
         }
 
@@ -4809,7 +4813,7 @@ pub unsafe fn inflateSync(__param_strm: *mut z_stream_s) -> i32 {
 
     }
 
-    (__local_len = ((syncsearch(((&raw const (*__local_state).have as *const u32) as *mut u32), ((*__param_strm).next_in as *const u8), (*__param_strm).avail_in) as u32)))
+    (__local_len = ((syncsearch(((&raw const (*__local_state).have as *const u32) as *mut u32), (*__param_strm).next_in, (*__param_strm).avail_in) as u32)))
 
     ((*__param_strm).avail_in = ((*__param_strm).avail_in -% __local_len))
 
@@ -4870,7 +4874,7 @@ pub unsafe fn inflateCopy(__param_dest: *mut z_stream_s, __param_source: *mut z_
 
     (__local_state = (((*__param_source).state as *mut inflate_state)))
 
-    (__local_copy_ = (((*__param_source).zalloc.unwrap()((*__param_source).opaque_, (1 as u32), (7160 as u32)) as *mut inflate_state)))
+    (__local_copy_ = (((*__param_source).zalloc.unwrap()((*__param_source).opaque, (1 as u32), (7160 as u32)) as *mut inflate_state)))
 
     if (__local_copy_ == 0) {
         return -4
@@ -4881,10 +4885,10 @@ pub unsafe fn inflateCopy(__param_dest: *mut z_stream_s, __param_source: *mut z_
     (__local_window = null)
 
     if ((*__local_state).window != 0) {
-        (__local_window = (((*__param_source).zalloc.unwrap()((*__param_source).opaque_, (((1 as u32) << ((*__local_state).wbits as u32)) as u32), (1 as u32)) as *mut u8)))
+        (__local_window = (((*__param_source).zalloc.unwrap()((*__param_source).opaque, (((1 as u32) << ((*__local_state).wbits as u32)) as u32), (1 as u32)) as *mut u8)))
 
         if (__local_window == 0) {
-            (*__param_source).zfree.unwrap()((*__param_source).opaque_, (__local_copy_ as *mut c_void))
+            (*__param_source).zfree.unwrap()((*__param_source).opaque, (__local_copy_ as *mut c_void))
 
             return -4
 
@@ -5004,7 +5008,7 @@ pub unsafe fn inflateReset2(__param_strm: *mut z_stream_s, __param_windowBits: i
     }
 
     if __ci_expr_logic_2 {
-        (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*__local_state).window as *mut c_void))
+        (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*__local_state).window as *mut c_void))
 
         ((*__local_state).window = null)
 
@@ -5144,7 +5148,7 @@ pub unsafe fn inflateInit2_(__param_strm: *mut z_stream_s, __param_windowBits: i
     if ((*__param_strm).zalloc == ((0 as unsafe extern "C" fn(*mut c_void, u32, u32) -> *mut c_void))) {
         ((*__param_strm).zalloc = Some(zcalloc))
 
-        ((*__param_strm).opaque_ = null)
+        ((*__param_strm).opaque = null)
 
     }
 
@@ -5152,7 +5156,7 @@ pub unsafe fn inflateInit2_(__param_strm: *mut z_stream_s, __param_windowBits: i
         ((*__param_strm).zfree = Some(zcfree))
     }
 
-    (__local_state = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque_, (1 as u32), (7160 as u32)) as *mut inflate_state)))
+    (__local_state = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque, (1 as u32), (7160 as u32)) as *mut inflate_state)))
 
     if (__local_state == 0) {
         return -4
@@ -5172,7 +5176,7 @@ pub unsafe fn inflateInit2_(__param_strm: *mut z_stream_s, __param_windowBits: i
     (__local_ret = ((inflateReset2(__param_strm, __param_windowBits) as i32)))
 
     if (__local_ret != 0) {
-        (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, (__local_state as *mut c_void))
+        (*__param_strm).zfree.unwrap()((*__param_strm).opaque, (__local_state as *mut c_void))
 
         ((*__param_strm).state = null)
 
@@ -5388,7 +5392,7 @@ unsafe fn updatewindow(__param_strm: *mut z_stream_s, __param_end: *const u8, __
     (__local_state = (((*__param_strm).state as *mut inflate_state)))
 
     if ((*__local_state).window == 0) {
-        ((*__local_state).window = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque_, (((1 as u32) << ((*__local_state).wbits as u32)) as u32), (1 as u32)) as *mut u8)))
+        ((*__local_state).window = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque, (((1 as u32) << ((*__local_state).wbits as u32)) as u32), (1 as u32)) as *mut u8)))
 
         if ((*__local_state).window == 0) {
             return 1
@@ -5449,7 +5453,7 @@ unsafe fn updatewindow(__param_strm: *mut z_stream_s, __param_end: *const u8, __
 
 }
 
-// contract: unproved:0:out-parameter read before the write,unproved:1:read only
+// contract: stored-unknown:0,unproved:1:read only — stores an argument; ownership not modeled
 unsafe fn syncsearch(__param_have: *mut u32, __param_buf: *const u8, __param_len: u32) -> u32 {
     var __local_got: u32
 

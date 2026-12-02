@@ -23,8 +23,8 @@ pub fn zlib_corpus() -> Corpus:
         // takes the .gz scratch file as its one argument, spelled inside the
         // drift dir so the harness never writes at the root
         harness: ["example", "minigzip"], drift_harness: "example.with", drift_harness_arg: "out/wo-drift/zlib/example.gz",
-        module_floor: 21, defines: List.new(), excludes: List.new(), include_dirs: List.new(), declared_externs: List.new(), forced_includes: List.new(),
-        promote_after: ["zlib-test"], test_lane: "",
+        module_floor: 22, defines: ["ZLIB_CONST"], excludes: List.new(), include_dirs: List.new(), declared_externs: List.new(), forced_includes: List.new(),
+        promote_after: ["zlib-test"], test_lane: "zlib-zip-roundtrip",
         extra_generated_dirs: List.new(),
         bundle_deps: [],
         prepare_reference: corpus_no_prepare, stage: zlib_stage,
@@ -40,14 +40,12 @@ fn zlib_source_files() -> List[str]:
      "zlib.h", "zutil.c", "zutil.h"]
 
 // contrib/minizip, from the same release: the ZIP container over the
-// library's raw inflate — reader (unzip), repair (mztools) and their stream
-// callbacks (ioapi). The writer (zip.c with skipset.h) waits on
-// setjmp/longjmp, which zipAlreadyThere uses as its out-of-memory landing
-// pad and the migrator refuses. The two command-line programs and the Win32
-// stream layer (iowin32) stay out.
+// library's raw inflate/deflate — reader (unzip), writer (zip + skipset),
+// repair (mztools) and their stream callbacks (ioapi). The two command-line
+// programs and the Win32 stream layer (iowin32) stay out.
 fn zlib_minizip_files() -> List[str]:
     ["crypt.h", "ints.h", "ioapi.c", "ioapi.h", "mztools.c", "mztools.h",
-     "unzip.c", "unzip.h"]
+     "skipset.h", "unzip.c", "unzip.h", "zip.c", "zip.h"]
 
 // The library's units and headers, flat. The test programs are not staged:
 // migrated as part of the directory they would become library modules.
@@ -144,6 +142,87 @@ pub fn run_zlib_test_action(ctx: ActionCtx) -> i32:
     print("VERIFIED: migrated zlib example and minigzip tests pass")
     0
 
+fn zlib_zip_roundtrip_source() -> str:
+    "use std.collections\n" ++
+    "use std.process\n" ++
+    "use std.fs\n" ++
+    "use std.string\n" ++
+    "use std.zip\n\n" ++
+    "fn bytes_to_str(bytes: &List[u8]) -> str:\n" ++
+    "    let sb = StringBuilder.new()\n" ++
+    "    for i in 0..bytes.len(): sb.push_byte(bytes[i])\n" ++
+    "    sb.to_str()\n\n" ++
+    "fn main:\n" ++
+    "    let work = args()[1]\n" ++
+    "    assert(mkdir_p(work) == 0)\n" ++
+    "    let archive_path = work ++ \"/roundtrip.zip\"\n" ++
+    "    let sb = StringBuilder.new()\n" ++
+    "    for i in 0..250: sb.push_str(f\"line {i}: minizip writer round-trip payload\\n\")\n" ++
+    "    let big_text = sb.to_str()\n" ++
+    "    let raw_bytes: List[u8] = [0, 1, 2, 127, 128, 254, 255]\n" ++
+    "    let empty_bytes: List[u8] = []\n" ++
+    "    var writer = ZipWriter.create(archive_path).unwrap()\n" ++
+    "    writer.add_dir(\"pkg\").unwrap()\n" ++
+    "    writer.add_text(\"pkg/hello.txt\", \"hello minizip\\n\").unwrap()\n" ++
+    "    writer.add_text(\"pkg/big.txt\", big_text).unwrap()\n" ++
+    "    writer.add_bytes(\"pkg/empty.bin\", &empty_bytes).unwrap()\n" ++
+    "    writer.add_bytes(\"pkg/raw.bin\", &raw_bytes).unwrap()\n" ++
+    "    writer.add_text_with_mode(\"pkg/run.sh\", \"#!/bin/sh\\necho roundtrip\\n\", 0o755).unwrap()\n" ++
+    "    assert(writer.contains(\"pkg/hello.txt\").unwrap())\n" ++
+    "    assert(not writer.contains(\"pkg/missing.txt\").unwrap())\n" ++
+    "    writer.finish().unwrap()\n" ++
+    "    var appender = ZipWriter.append(archive_path).unwrap()\n" ++
+    "    assert(appender.contains(\"pkg/hello.txt\").unwrap())\n" ++
+    "    assert(not appender.contains(\"pkg/extra.txt\").unwrap())\n" ++
+    "    appender.add_text(\"pkg/extra.txt\", \"appended via skipset\\n\").unwrap()\n" ++
+    "    appender.finish().unwrap()\n" ++
+    "    let reader = ZipArchive.open(archive_path).unwrap()\n" ++
+    "    let entries = reader.entries().unwrap()\n" ++
+    "    assert(entries.len() == 7)\n" ++
+    "    assert(bytes_to_str(&reader.read(\"pkg/hello.txt\").unwrap()) == \"hello minizip\\n\")\n" ++
+    "    assert(bytes_to_str(&reader.read(\"pkg/big.txt\").unwrap()) == big_text)\n" ++
+    "    assert(reader.read(\"pkg/empty.bin\").unwrap().len() == 0)\n" ++
+    "    let got_raw = reader.read(\"pkg/raw.bin\").unwrap()\n" ++
+    "    assert(got_raw.len() == raw_bytes.len())\n" ++
+    "    for i in 0..raw_bytes.len(): assert(got_raw[i] == raw_bytes[i])\n" ++
+    "    assert(bytes_to_str(&reader.read(\"pkg/extra.txt\").unwrap()) == \"appended via skipset\\n\")\n" ++
+    "    var saw_exec = false\n" ++
+    "    for e in entries:\n" ++
+    "        if e.name == \"pkg/run.sh\":\n" ++
+    "            assert(e.mode == 0o755)\n" ++
+    "            saw_exec = true\n" ++
+    "    assert(saw_exec)\n" ++
+    "    let dest = work ++ \"/extracted\"\n" ++
+    "    assert(extract(archive_path, dest).unwrap() == 6)\n" ++
+    "    assert(read_file(dest ++ \"/pkg/big.txt\").unwrap() == big_text)\n" ++
+    "    assert(read_file(dest ++ \"/pkg/extra.txt\").unwrap() == \"appended via skipset\\n\")\n" ++
+    "    print(\"zip roundtrip ok\")\n"
+
+pub fn run_zlib_zip_roundtrip_action(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    let output = ctx.output()
+    if corpus_reset_dir(ctx, output) != 0: return 1
+    let compiler = corpus_abs(ctx, ctx.inputs()[0])
+    let source = output ++ "/roundtrip.with"
+    let binary = output ++ "/roundtrip"
+    if fs.write_text(source, zlib_zip_roundtrip_source()) != 0:
+        return corpus_fail(ctx, "cannot write " ++ source)
+    let compile_args = [compiler, "build", "-O1", corpus_abs(ctx, source), "-o", corpus_abs(ctx, binary)]
+    let compiled = ctx.process_runner().run_capture_cwd(compile_args, corpus_abs(ctx, binary ++ ".compile.stdout"), corpus_abs(ctx, binary ++ ".compile.stderr"), 600000, corpus_abs(ctx, "."))
+    if compiled.rc != 0:
+        return corpus_fail(ctx, f"compile zip roundtrip exited {compiled.rc}\n" ++ fs.read_text(binary ++ ".compile.stderr"))
+    if corpus_provenance(ctx, output, ctx.inputs()[0]) != 0: return 1
+    if corpus_provenance(ctx, output, binary) != 0: return 1
+    let work = output ++ "/work"
+    let result = ctx.process_runner().run_capture([corpus_abs(ctx, binary), corpus_abs(ctx, work)], corpus_abs(ctx, binary ++ ".stdout"), corpus_abs(ctx, binary ++ ".stderr"), 600000)
+    if result.rc != 0:
+        return corpus_fail(ctx, f"zip roundtrip exited {result.rc}\n" ++ result.stdout ++ result.stderr)
+    if not result.stdout.contains("zip roundtrip ok"):
+        return corpus_fail(ctx, "zip roundtrip output missing ok line\n" ++ result.stdout)
+    if fs.write_text(output ++ "/report.txt", "upstream=" ++ ZLIB_RELEASE ++ "\nPASS zip-roundtrip\n") != 0: return 1
+    print("VERIFIED: minizip write/read-back/compare round trip passed")
+    0
+
 fn zlib_lanes(out: Build, ctx: &BuildCtx, corpus: &Corpus, release_compiler: &str) -> Build:
     var graph = out
     var build = target_new(.Action, "zlib-build", "").output("out/zlib_build")
@@ -154,4 +233,10 @@ fn zlib_lanes(out: Build, ctx: &BuildCtx, corpus: &Corpus, release_compiler: &st
     var test = target_new(.Action, "zlib-test", "").output("out/corpus/zlib-test")
     test.action = run_zlib_test_action
     test = test.input("out/zlib_migrated").input("out/zlib_build/bin/zlib_example").input("out/zlib_build/bin/minigzip").dep("zlib-build")
-    graph.add_target(test)
+    graph = graph.add_target(test)
+    var roundtrip = target_new(.Action, "zlib-zip-roundtrip", "").output("out/zlib_zip_roundtrip").timeout(3600000)
+    roundtrip.action = run_zlib_zip_roundtrip_action
+    roundtrip = roundtrip.input(release_compiler ++ "").dep("build").dep("zlib-bundle-root-check")
+    roundtrip = roundtrip.input("lib/std/zip.with").input(corpus.corpus_dir ++ "/zip.with").input(corpus.corpus_dir ++ "/unzip.with").input(corpus.corpus_dir ++ "/bundle.with")
+    roundtrip = roundtrip.write_scope("out/zlib_zip_roundtrip")
+    graph.add_target(roundtrip)

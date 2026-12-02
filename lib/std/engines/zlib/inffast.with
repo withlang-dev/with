@@ -19,9 +19,9 @@ impl z_stream_s {
         let __param_strm: *mut z_stream_s = self as *mut z_stream_s
         var __local_state__goto_51_31: *mut inflate_state = null
 
-        var __local_in___goto_52_32: *mut u8 = null
+        var __local_in___goto_52_32: *const u8 = null
 
-        var __local_last__goto_53_32: *mut u8 = null
+        var __local_last__goto_53_32: *const u8 = null
 
         var __local_out__goto_54_24: *mut u8 = null
 
@@ -59,21 +59,21 @@ impl z_stream_s {
 
         var __local_from__goto_75_24: *mut u8 = null
 
-        var __ci_expr_old_0: *mut u8 = null
+        var __ci_expr_old_0: *const u8 = null
 
-        var __ci_expr_old_1: *mut u8 = null
+        var __ci_expr_old_1: *const u8 = null
 
         var __ci_expr_old_2: *mut u8 = null
 
-        var __ci_expr_old_3: *mut u8 = null
+        var __ci_expr_old_3: *const u8 = null
 
-        var __ci_expr_old_4: *mut u8 = null
+        var __ci_expr_old_4: *const u8 = null
 
-        var __ci_expr_old_5: *mut u8 = null
+        var __ci_expr_old_5: *const u8 = null
 
-        var __ci_expr_old_6: *mut u8 = null
+        var __ci_expr_old_6: *const u8 = null
 
-        var __ci_expr_old_7: *mut u8 = null
+        var __ci_expr_old_7: *const u8 = null
 
         var __ci_expr_old_8: *mut u8 = null
 
@@ -413,7 +413,7 @@ impl z_stream_s {
         }
 
         '__ci_bb_32 {
-            ((unsafe *__param_strm).msg = (("invalid distance too far back" as *mut c_char)))
+            ((unsafe *__param_strm).msg = (("invalid distance too far back" as *const c_char)))
             ((unsafe *__local_state__goto_51_31).mode = ((16209 as i32)))
             goto '__ci_bb_3
         }
@@ -737,7 +737,7 @@ impl z_stream_s {
         }
 
         '__ci_bb_75 {
-            ((unsafe *__param_strm).msg = (("invalid distance code" as *mut c_char)))
+            ((unsafe *__param_strm).msg = (("invalid distance code" as *const c_char)))
             ((unsafe *__local_state__goto_51_31).mode = ((16209 as i32)))
             goto '__ci_bb_3
         }
@@ -761,7 +761,7 @@ impl z_stream_s {
         }
 
         '__ci_bb_81 {
-            ((unsafe *__param_strm).msg = (("invalid literal/length code" as *mut c_char)))
+            ((unsafe *__param_strm).msg = (("invalid literal/length code" as *const c_char)))
             ((unsafe *__local_state__goto_51_31).mode = ((16209 as i32)))
             goto '__ci_bb_3
         }

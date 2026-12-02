@@ -106,7 +106,7 @@ test suite as the drift lane. What that resolves in this plan:
 | Corpus | Phase / status | Facades landed | Resolves here |
 |---|---|---|---|
 | **pcre2** | landed (first bundle) | `std.regex` | §3.4 |
-| **zlib + minizip** | landed (second bundle; minizip writer waits on setjmp #1217) | `std.zlib`, `std.zip` | §3.1, part of §3.2 |
+| **zlib + minizip** | landed (second bundle; reader + writer landed #1217) | `std.zlib`, `std.zip` | §3.1, part of §3.2 |
 | **c-algorithms** | Phase 1 landed 2026-09-13 (`5809ac10`) | `SortedList[T]`, `BinaryHeap[T]`, `Trie[V]` (+ `engine_slot`) | part of §1.2 |
 | **TommyDS** | Phase 2 landed 2026-09-14 (`#1139`) | `HashIndex[K, V]` over `hashdyn`; hash-engine benchmark recorded | comparison yardstick for the default map |
 | **STC** | Phase 3 — **pending** (the macro-migrator campaign) | `List` engine, `Deque`, `Stack`, `Queue`, `PriorityQueue`, `LinkedList`, `HashMap`/`HashSet` (default engine), `OrderedMap`/`OrderedSet`, `BitSet`, spans, `std.algorithms` (`sort`, `binary_search`, bounds, `reverse`, `shuffle`) | §1.2 (#940), #938, #939 |
@@ -584,7 +584,7 @@ These round out the standard library for production use.
 
 #### 3.2 `std.archive` — Tar
 
-**Status (2026-09-22): tar not started; ZIP landed instead.** `lib/std/zip.with` (`ZipArchive.open`, `ZipEntry`, `extract`, `ZipError`) reads ZIP archives over minizip in the zlib corpus (`lib/std/engines/zlib/`); the minizip writer waits on `setjmp` (#1217). Tar: the format is small enough for native With; the sourcing rule does not demand a corpus for it.
+**Status (2026-12-02): tar not started; ZIP reader and writer landed.** `lib/std/zip.with` (`ZipArchive.open`, `ZipWriter.create`, `ZipWriter.append`, `ZipEntry`, `extract`, `ZipError`) reads and writes ZIP archives over migrated minizip (`unzip` + `zip` + `skipset`) in the zlib corpus (`lib/std/engines/zlib/`, #1217). Tar: the format is small enough for native With; the sourcing rule does not demand a corpus for it.
 
 ```
 // std.archive.tar

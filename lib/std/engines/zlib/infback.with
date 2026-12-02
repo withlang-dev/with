@@ -14,13 +14,13 @@ use std.engines.zlib.crc32
 use std.engines.zlib.inftrees
 use std.engines.zlib.inffast
 use std.option
-use std.collections
 
+var __static_inflateBack_order: [u16; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 // contract: unproved:0:NULL is an accepted argument,stored-unknown:2,stored-unknown:4 — stores an argument; ownership not modeled
-pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe extern "C" fn(*mut c_void, *mut *mut u8) -> u32, __param_in_desc: *mut c_void, __param_out: unsafe extern "C" fn(*mut c_void, *mut u8, u32) -> i32, __param_out_desc: *mut c_void) -> i32 {
+pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe extern "C" fn(*mut c_void, *mut *const u8) -> u32, __param_in_desc: *mut c_void, __param_out: unsafe extern "C" fn(*mut c_void, *mut u8, u32) -> i32, __param_out_desc: *mut c_void) -> i32 {
     var __local_state__goto_193_31: *mut inflate_state = null
 
-    var __local_next__goto_194_32: *mut u8 = null
+    var __local_next__goto_194_32: *const u8 = null
 
     var __local_put__goto_195_24: *mut u8 = null
 
@@ -44,66 +44,67 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     var __local_ret__goto_204_9: i32 = 0
 
-    var __local_order__goto_205_33: List[u16] = [0; 19]
-
     var __ci_expr_logic_0: i32 = 0
 
-    var __ci_expr_old_1: *mut u8 = null
+    var __ci_expr_switch_1: i32 = 0
 
-    var __ci_expr_old_2: *mut u8 = null
+    var __ci_expr_old_2: *const u8 = null
 
-    var __ci_expr_old_3: *mut u8 = null
+    var __ci_expr_switch_3: u32 = 0
 
-    var __ci_expr_logic_4: i32 = 0
+    var __ci_expr_old_4: *const u8 = null
 
-    var __ci_expr_old_5: *mut u8 = null
+    var __ci_expr_old_5: *const u8 = null
 
-    var __ci_expr_old_6: u32 = 0
+    var __ci_expr_logic_6: i32 = 0
 
-    var __ci_expr_old_7: u32 = 0
+    var __ci_expr_old_7: *const u8 = null
 
-    var __ci_expr_old_8: *mut u8 = null
+    var __ci_expr_old_8: u32 = 0
 
     var __ci_expr_old_9: u32 = 0
 
-    var __ci_expr_old_10: *mut u8 = null
+    var __ci_expr_old_10: *const u8 = null
 
-    var __ci_expr_old_11: *mut u8 = null
+    var __ci_expr_old_11: u32 = 0
 
-    var __ci_expr_old_12: *mut u8 = null
+    var __ci_expr_old_12: *const u8 = null
 
-    var __ci_expr_old_13: u32 = 0
+    var __ci_expr_old_13: *const u8 = null
 
-    var __ci_expr_old_14: u32 = 0
+    var __ci_expr_old_14: *const u8 = null
 
-    var __ci_expr_logic_15: i32 = 0
+    var __ci_expr_old_15: u32 = 0
 
-    var __ci_expr_old_16: *mut u8 = null
+    var __ci_expr_old_16: u32 = 0
 
     var __ci_expr_logic_17: i32 = 0
 
-    var __ci_expr_old_18: *mut u8 = null
+    var __ci_expr_old_18: *const u8 = null
 
-    var __ci_expr_old_19: *mut u8 = null
+    var __ci_expr_logic_19: i32 = 0
 
-    var __ci_expr_old_20: *mut u8 = null
+    var __ci_expr_old_20: *const u8 = null
 
     var __ci_expr_old_21: *mut u8 = null
 
-    var __ci_expr_old_22: *mut u8 = null
+    var __ci_expr_old_22: *const u8 = null
 
-    var __ci_expr_old_23: *mut u8 = null
+    var __ci_expr_old_23: *const u8 = null
 
-    var __ci_expr_old_24: *mut u8 = null
+    var __ci_expr_old_24: *const u8 = null
 
-    var __ci_expr_old_25: *mut u8 = null
+    var __ci_expr_old_25: *const u8 = null
 
-    var __ci_expr_logic_26: i32 = 0
+    var __ci_expr_old_26: *mut u8 = null
+
+    var __ci_expr_old_27: *mut u8 = null
+
+    var __ci_expr_logic_28: i32 = 0
 
     goto '__ci_bb_0
 
     '__ci_bb_0 {
-        (__local_order__goto_205_33 = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15])
         if (__param_strm == 0) {
             (__ci_expr_logic_0 = (if true: 1 else: 0))
         } else {
@@ -140,6 +141,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_4 {
+        (__ci_expr_switch_1 = (*__local_state__goto_193_31).mode)
         goto '__ci_bb_7
     }
 
@@ -148,7 +150,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_7 {
-        if ((*__local_state__goto_193_31).mode == 16191) {
+        if (__ci_expr_switch_1 == 16191) {
             goto '__ci_bb_9
         } else {
             goto '__ci_bb_430
@@ -261,15 +263,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_26 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_1 = __local_next__goto_194_32)
+        (__ci_expr_old_2 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_1) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_2) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_22
     }
 
     '__ci_bb_27 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_29
         } else {
@@ -314,11 +316,12 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_34 {
+        (__ci_expr_switch_3 = ((((__local_hold__goto_197_19 as u32) & (((((1 as u32) << (2 as u32)) as u32) -% (1 as u32)) as u32)) as u32)))
         goto '__ci_bb_35
     }
 
     '__ci_bb_35 {
-        if (((__local_hold__goto_197_19 as u32) & (((((1 as u32) << (2 as u32)) as u32) -% (1 as u32)) as u32)) == 0) {
+        if (__ci_expr_switch_3 == 0) {
             goto '__ci_bb_37
         } else {
             goto '__ci_bb_41
@@ -346,13 +349,13 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_40 {
-        ((*__param_strm).msg = (("invalid block type" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid block type" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_36
     }
 
     '__ci_bb_41 {
-        if (((__local_hold__goto_197_19 as u32) & (((((1 as u32) << (2 as u32)) as u32) -% (1 as u32)) as u32)) == 1) {
+        if (__ci_expr_switch_3 == 1) {
             goto '__ci_bb_38
         } else {
             goto '__ci_bb_42
@@ -360,7 +363,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_42 {
-        if (((__local_hold__goto_197_19 as u32) & (((((1 as u32) << (2 as u32)) as u32) -% (1 as u32)) as u32)) == 2) {
+        if (__ci_expr_switch_3 == 2) {
             goto '__ci_bb_39
         } else {
             goto '__ci_bb_40
@@ -477,15 +480,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_61 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_2 = __local_next__goto_194_32)
+        (__ci_expr_old_4 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_2) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_4) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_57
     }
 
     '__ci_bb_62 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_64
         } else {
@@ -508,7 +511,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_66 {
-        ((*__param_strm).msg = (("invalid stored block lengths" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid stored block lengths" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -575,7 +578,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_77 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_79
         } else {
@@ -744,15 +747,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_104 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_3 = __local_next__goto_194_32)
+        (__ci_expr_old_5 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_3) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_5) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_100
     }
 
     '__ci_bb_105 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_107
         } else {
@@ -828,11 +831,11 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_117 {
         if ((*__local_state__goto_193_31).nlen > 286) {
-            (__ci_expr_logic_4 = (if true: 1 else: 0))
+            (__ci_expr_logic_6 = (if true: 1 else: 0))
         } else {
-            (__ci_expr_logic_4 = (if (*__local_state__goto_193_31).ndist > 30: 1 else: 0))
+            (__ci_expr_logic_6 = (if (*__local_state__goto_193_31).ndist > 30: 1 else: 0))
         }
-        if __ci_expr_logic_4 {
+        if __ci_expr_logic_6 {
             goto '__ci_bb_118
         } else {
             goto '__ci_bb_119
@@ -840,7 +843,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_118 {
-        ((*__param_strm).msg = (("too many length or distance symbols" as *mut c_char)))
+        ((*__param_strm).msg = (("too many length or distance symbols" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -879,9 +882,9 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_125 {
-        (__ci_expr_old_6 = (*__local_state__goto_193_31).have)
+        (__ci_expr_old_8 = (*__local_state__goto_193_31).have)
         ((*__local_state__goto_193_31).have = ((*__local_state__goto_193_31).have +% 1))
-        ((*__local_state__goto_193_31).lens[__local_order__goto_205_33[__ci_expr_old_6]] = ((((__local_hold__goto_197_19 as u32) & (((((1 as u32) << (3 as u32)) as u32) -% (1 as u32)) as u32)) as u16)))
+        ((*__local_state__goto_193_31).lens[__static_inflateBack_order[__ci_expr_old_8]] = ((((__local_hold__goto_197_19 as u32) & (((((1 as u32) << (3 as u32)) as u32) -% (1 as u32)) as u32)) as u16)))
         goto '__ci_bb_139
     }
 
@@ -935,15 +938,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_134 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_5 = __local_next__goto_194_32)
+        (__ci_expr_old_7 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_5) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_7) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_130
     }
 
     '__ci_bb_135 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_137
         } else {
@@ -992,9 +995,9 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_143 {
-        (__ci_expr_old_7 = (*__local_state__goto_193_31).have)
+        (__ci_expr_old_9 = (*__local_state__goto_193_31).have)
         ((*__local_state__goto_193_31).have = ((*__local_state__goto_193_31).have +% 1))
-        ((*__local_state__goto_193_31).lens[__local_order__goto_205_33[__ci_expr_old_7]] = ((0 as u16)))
+        ((*__local_state__goto_193_31).lens[__static_inflateBack_order[__ci_expr_old_9]] = ((0 as u16)))
         goto '__ci_bb_142
     }
 
@@ -1011,7 +1014,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_145 {
-        ((*__param_strm).msg = (("invalid code lengths set" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid code lengths set" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -1108,15 +1111,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_161 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_8 = __local_next__goto_194_32)
+        (__ci_expr_old_10 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_8) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_10) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_157
     }
 
     '__ci_bb_162 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_164
         } else {
@@ -1169,9 +1172,9 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_171 {
-        (__ci_expr_old_9 = (*__local_state__goto_193_31).have)
+        (__ci_expr_old_11 = (*__local_state__goto_193_31).have)
         ((*__local_state__goto_193_31).have = ((*__local_state__goto_193_31).have +% 1))
-        ((*__local_state__goto_193_31).lens[__ci_expr_old_9] = (*(&raw const __local_here__goto_201_10 as *const code)).val)
+        ((*__local_state__goto_193_31).lens[__ci_expr_old_11] = (*(&raw const __local_here__goto_201_10 as *const code)).val)
         goto '__ci_bb_168
     }
 
@@ -1261,15 +1264,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_186 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_10 = __local_next__goto_194_32)
+        (__ci_expr_old_12 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_10) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_12) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_182
     }
 
     '__ci_bb_187 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_189
         } else {
@@ -1314,7 +1317,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_194 {
-        ((*__param_strm).msg = (("invalid bit length repeat" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid bit length repeat" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_149
     }
@@ -1421,15 +1424,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_213 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_11 = __local_next__goto_194_32)
+        (__ci_expr_old_13 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_11) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_13) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_209
     }
 
     '__ci_bb_214 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_216
         } else {
@@ -1555,15 +1558,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_235 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_12 = __local_next__goto_194_32)
+        (__ci_expr_old_14 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_12) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_14) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_231
     }
 
     '__ci_bb_236 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_238
         } else {
@@ -1624,7 +1627,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_246 {
-        ((*__param_strm).msg = (("invalid bit length repeat" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid bit length repeat" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_149
     }
@@ -1634,9 +1637,9 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_248 {
-        (__ci_expr_old_13 = __local_copy___goto_199_14)
+        (__ci_expr_old_15 = __local_copy___goto_199_14)
         (__local_copy___goto_199_14 = (__local_copy___goto_199_14 -% 1))
-        if __ci_expr_old_13 {
+        if __ci_expr_old_15 {
             goto '__ci_bb_249
         } else {
             goto '__ci_bb_250
@@ -1644,9 +1647,9 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_249 {
-        (__ci_expr_old_14 = (*__local_state__goto_193_31).have)
+        (__ci_expr_old_16 = (*__local_state__goto_193_31).have)
         ((*__local_state__goto_193_31).have = ((*__local_state__goto_193_31).have +% 1))
-        ((*__local_state__goto_193_31).lens[__ci_expr_old_14] = ((__local_len__goto_203_14 as u16)))
+        ((*__local_state__goto_193_31).lens[__ci_expr_old_16] = ((__local_len__goto_203_14 as u16)))
         goto '__ci_bb_248
     }
 
@@ -1667,7 +1670,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_253 {
-        ((*__param_strm).msg = (("invalid code -- missing end-of-block" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid code -- missing end-of-block" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -1685,7 +1688,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_255 {
-        ((*__param_strm).msg = (("invalid literal/lengths set" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid literal/lengths set" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -1702,7 +1705,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_257 {
-        ((*__param_strm).msg = (("invalid distances set" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid distances set" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -1713,11 +1716,11 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_259 {
-        (__ci_expr_logic_15 = 0)
+        (__ci_expr_logic_17 = 0)
         if (__local_have__goto_196_14 >= 6) {
-            (__ci_expr_logic_15 = (if __local_left__goto_196_20 >= 258: 1 else: 0))
+            (__ci_expr_logic_17 = (if __local_left__goto_196_20 >= 258: 1 else: 0))
         }
-        if __ci_expr_logic_15 {
+        if __ci_expr_logic_17 {
             goto '__ci_bb_260
         } else {
             goto '__ci_bb_261
@@ -1808,11 +1811,11 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_273 {
-        (__ci_expr_logic_17 = 0)
+        (__ci_expr_logic_19 = 0)
         if (*(&raw const __local_here__goto_201_10 as *const code)).op {
-            (__ci_expr_logic_17 = (if (((*(&raw const __local_here__goto_201_10 as *const code)).op as i32) & (240 as i32)) == 0: 1 else: 0))
+            (__ci_expr_logic_19 = (if (((*(&raw const __local_here__goto_201_10 as *const code)).op as i32) & (240 as i32)) == 0: 1 else: 0))
         }
-        if __ci_expr_logic_17 {
+        if __ci_expr_logic_19 {
             goto '__ci_bb_286
         } else {
             goto '__ci_bb_287
@@ -1861,15 +1864,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_281 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_16 = __local_next__goto_194_32)
+        (__ci_expr_old_18 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_16) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_18) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_277
     }
 
     '__ci_bb_282 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_284
         } else {
@@ -1963,15 +1966,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_299 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_18 = __local_next__goto_194_32)
+        (__ci_expr_old_20 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_18) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_20) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_295
     }
 
     '__ci_bb_300 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_302
         } else {
@@ -2063,9 +2066,9 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_314 {
-        (__ci_expr_old_19 = __local_put__goto_195_24)
+        (__ci_expr_old_21 = __local_put__goto_195_24)
         (__local_put__goto_195_24 = __local_put__goto_195_24 + 1)
-        ((*__ci_expr_old_19) = (((*__local_state__goto_193_31).length as u8)))
+        ((*__ci_expr_old_21) = (((*__local_state__goto_193_31).length as u8)))
         (__local_left__goto_196_20 = (__local_left__goto_196_20 -% 1))
         ((*__local_state__goto_193_31).mode = ((16200 as i32)))
         goto '__ci_bb_8
@@ -2109,7 +2112,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_321 {
-        ((*__param_strm).msg = (("invalid literal/length code" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid literal/length code" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -2198,15 +2201,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_336 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_20 = __local_next__goto_194_32)
+        (__ci_expr_old_22 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_20) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_22) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_332
     }
 
     '__ci_bb_337 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_339
         } else {
@@ -2313,15 +2316,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_355 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_21 = __local_next__goto_194_32)
+        (__ci_expr_old_23 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_21) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_23) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_351
     }
 
     '__ci_bb_356 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_358
         } else {
@@ -2415,15 +2418,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_373 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_22 = __local_next__goto_194_32)
+        (__ci_expr_old_24 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_22) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_24) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_369
     }
 
     '__ci_bb_374 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_376
         } else {
@@ -2486,7 +2489,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_384 {
-        ((*__param_strm).msg = (("invalid distance code" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid distance code" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -2580,15 +2583,15 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
 
     '__ci_bb_399 {
         (__local_have__goto_196_14 = (__local_have__goto_196_14 -% 1))
-        (__ci_expr_old_23 = __local_next__goto_194_32)
+        (__ci_expr_old_25 = __local_next__goto_194_32)
         (__local_next__goto_194_32 = __local_next__goto_194_32 + 1)
-        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_23) as u64) << (__local_bits__goto_198_14 as u32))))
+        (__local_hold__goto_197_19 = (__local_hold__goto_197_19 +% (((*__ci_expr_old_25) as u64) << (__local_bits__goto_198_14 as u32))))
         (__local_bits__goto_198_14 = (__local_bits__goto_198_14 +% 8))
         goto '__ci_bb_395
     }
 
     '__ci_bb_400 {
-        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *mut u8)) as u32)))
+        (__local_have__goto_196_14 = ((__param_in_(__param_in_desc, (&raw mut __local_next__goto_194_32 as *mut *const u8)) as u32)))
         if (__local_have__goto_196_14 == 0) {
             goto '__ci_bb_402
         } else {
@@ -2629,7 +2632,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_407 {
-        ((*__param_strm).msg = (("invalid distance too far back" as *mut c_char)))
+        ((*__param_strm).msg = (("invalid distance too far back" as *const c_char)))
         ((*__local_state__goto_193_31).mode = ((16209 as i32)))
         goto '__ci_bb_8
     }
@@ -2735,11 +2738,11 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_424 {
-        (__ci_expr_old_24 = __local_put__goto_195_24)
+        (__ci_expr_old_26 = __local_put__goto_195_24)
         (__local_put__goto_195_24 = __local_put__goto_195_24 + 1)
-        (__ci_expr_old_25 = __local_from__goto_200_24)
+        (__ci_expr_old_27 = __local_from__goto_200_24)
         (__local_from__goto_200_24 = __local_from__goto_200_24 + 1)
-        ((*__ci_expr_old_24) = (*__ci_expr_old_25))
+        ((*__ci_expr_old_26) = (*__ci_expr_old_27))
         goto '__ci_bb_425
     }
 
@@ -2772,7 +2775,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_430 {
-        if ((*__local_state__goto_193_31).mode == 16193) {
+        if (__ci_expr_switch_1 == 16193) {
             goto '__ci_bb_46
         } else {
             goto '__ci_bb_431
@@ -2780,7 +2783,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_431 {
-        if ((*__local_state__goto_193_31).mode == 16196) {
+        if (__ci_expr_switch_1 == 16196) {
             goto '__ci_bb_92
         } else {
             goto '__ci_bb_432
@@ -2788,7 +2791,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_432 {
-        if ((*__local_state__goto_193_31).mode == 16200) {
+        if (__ci_expr_switch_1 == 16200) {
             goto '__ci_bb_259
         } else {
             goto '__ci_bb_433
@@ -2796,7 +2799,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_433 {
-        if ((*__local_state__goto_193_31).mode == 16208) {
+        if (__ci_expr_switch_1 == 16208) {
             goto '__ci_bb_427
         } else {
             goto '__ci_bb_434
@@ -2804,7 +2807,7 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_434 {
-        if ((*__local_state__goto_193_31).mode == 16209) {
+        if (__ci_expr_switch_1 == 16209) {
             goto '__ci_bb_428
         } else {
             goto '__ci_bb_429
@@ -2812,11 +2815,11 @@ pub unsafe fn inflateBack(__param_strm: *mut z_stream_s, __param_in_: unsafe ext
     }
 
     '__ci_bb_435 {
-        (__ci_expr_logic_26 = 0)
+        (__ci_expr_logic_28 = 0)
         if __param_out(__param_out_desc, (*__local_state__goto_193_31).window, ((((*__local_state__goto_193_31).wsize as u32) -% (__local_left__goto_196_20 as u32)) as u32)) {
-            (__ci_expr_logic_26 = (if __local_ret__goto_204_9 == 1: 1 else: 0))
+            (__ci_expr_logic_28 = (if __local_ret__goto_204_9 == 1: 1 else: 0))
         }
-        if __ci_expr_logic_26 {
+        if __ci_expr_logic_28 {
             goto '__ci_bb_437
         } else {
             goto '__ci_bb_438
@@ -2865,7 +2868,7 @@ pub unsafe fn inflateBackEnd(__param_strm: *mut z_stream_s) -> i32 {
     }
 
 
-    (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*__param_strm).state as *mut c_void))
+    (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*__param_strm).state as *mut c_void))
 
     ((*__param_strm).state = null)
 
@@ -2933,7 +2936,7 @@ pub unsafe fn inflateBackInit_(__param_strm: *mut z_stream_s, __param_windowBits
     if ((*__param_strm).zalloc == ((0 as unsafe extern "C" fn(*mut c_void, u32, u32) -> *mut c_void))) {
         ((*__param_strm).zalloc = Some(zcalloc))
 
-        ((*__param_strm).opaque_ = null)
+        ((*__param_strm).opaque = null)
 
     }
 
@@ -2941,7 +2944,7 @@ pub unsafe fn inflateBackInit_(__param_strm: *mut z_stream_s, __param_windowBits
         ((*__param_strm).zfree = Some(zcfree))
     }
 
-    (__local_state = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque_, (1 as u32), (7160 as u32)) as *mut inflate_state)))
+    (__local_state = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque, (1 as u32), (7160 as u32)) as *mut inflate_state)))
 
     if (__local_state == 0) {
         return -4

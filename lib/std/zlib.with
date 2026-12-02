@@ -81,7 +81,7 @@ pub fn compress_gzip_level(data: &List[u8], level: i32) -> Result[List[u8], Zlib
     if out_ptr as i64 == 0:
         unsafe { deflateEnd(&raw mut stream) }
         return Err(zlib_code_error(Z_MEM_ERROR))
-    stream.next_in = zlib_list_data(data) as *mut u8
+    stream.next_in = zlib_list_data(data)
     stream.avail_in = data.len() as c_uint
     stream.next_out = out_ptr
     stream.avail_out = out_len as c_uint
@@ -147,7 +147,7 @@ unsafe fn zlib_inflate_to_buffer(dest: *mut u8, dest_len: *mut u64, source: *con
         return init_rc
     stream.next_out = dest
     stream.avail_out = 0
-    stream.next_in = source as *mut u8
+    stream.next_in = source
     stream.avail_in = 0
     var err = Z_OK
     while err == Z_OK:

@@ -1,39 +1,56 @@
+LoadCentralDirectoryRecord	receiver-mut:zip64_internal
+Write_EndOfCentralDirectoryRecord	unproved:0:zip64local_putValue may write through it
+Write_GlobalComment	unproved:0:zip64local_putValue may write through it,stored-unknown:1
+Write_LocalFileHeader	receiver-mut:zip64_internal,stored-unknown:1,stored-unknown:3
+Write_Zip64EndOfCentralDirectoryLocator	unproved:0:zip64local_putValue may write through it
+Write_Zip64EndOfCentralDirectoryRecord	unproved:0:zip64local_putValue may write through it
 _tr_align	receiver-mut:internal_state
 _tr_flush_bits	receiver-mut:internal_state
 _tr_flush_block	receiver-mut:internal_state,unproved:1:read only
 _tr_init	receiver-mut:internal_state
 _tr_stored_block	receiver-mut:internal_state,unproved:1:read only
 _tr_tally	receiver-mut:internal_state
+add_data_in_datablock	unproved:0:NULL is an accepted argument,unproved:1:read only
 adler32	unproved:1:read only
 adler32_combine	plain
 adler32_combine64	plain
 adler32_combine_	plain
 adler32_z	unproved:1:read only
+allocate_new_datablock	plain
 bi_flush	receiver-mut:internal_state
 bi_reverse	plain
 bi_windup	receiver-mut:internal_state
+block_central_name	receiver-mut:block_t,unproved:1:read only
+block_end	receiver:block_t
+block_get	receiver-mut:block_t
+block_get2	receiver-mut:block_t
+block_init	receiver-mut:block_t,unproved:1:read only
+block_read	receiver-mut:block_t,unproved:1:read only
+block_skip	receiver-mut:block_t
+block_stop	receiver-mut:block_t
 build_bl_tree	receiver-mut:internal_state
 build_tree	receiver-mut:internal_state,unproved:1:out-parameter read before the write
 byte_swap	plain
 call_zopen64	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
 call_zseek64	receiver:zlib_filefunc64_32_def_s,stored-unknown:1
 call_ztell64	receiver:zlib_filefunc64_32_def_s,stored-unknown:1
-compress	stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2
-compress2	stored-unknown:0,unproved:1:out-parameter read before the write,stored-unknown:2
-compress2_z	stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2
+compress	stored-unknown:0,stored-unknown:1,unproved:2:read only
+compress2	stored-unknown:0,stored-unknown:1,unproved:2:read only
+compress2_z	stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only
 compressBound	plain
 compressBound_z	plain
 compress_block	receiver-mut:internal_state,unproved:1:read only,unproved:2:read only
-compress_z	stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2
-crc32	stored-unknown:1
+compress_z	stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only
+crc32	unproved:1:read only
 crc32_combine	plain
 crc32_combine64	plain
 crc32_combine_gen	plain
 crc32_combine_gen64	plain
 crc32_combine_op	plain
-crc32_z	stored-unknown:1
+crc32_z	unproved:1:read only
 crc_word	plain
 crc_word_big	plain
+crypthead	unproved:0:read only,unproved:1:out-parameter a return before the write,unproved:3:out-parameter a return before the write,unproved:4:read only
 decrypt_byte	unproved:0:read only,unproved:1:read only
 deflate	unproved:0:NULL is an accepted argument
 deflateBound	unproved:0:NULL is an accepted argument
@@ -72,6 +89,8 @@ flush_pending	receiver-mut:z_stream_s
 fopen64_file_func	unproved:0:read only,unproved:1:read only
 fopen_file_func	unproved:0:read only,unproved:1:read only
 fread_file_func	unproved:0:read only,unproved:1:read only,unproved:2:read only
+free_datablock	unproved:0:free is outside the corpus and not a known pure reader
+free_linkedlist	receiver-mut:linkedlist_data_s
 fseek64_file_func	unproved:0:read only,unproved:1:read only
 fseek_file_func	unproved:0:read only,unproved:1:read only
 ftell64_file_func	unproved:0:read only,unproved:1:read only
@@ -82,7 +101,7 @@ gen_codes	unproved:0:indexed as an array,unproved:2:read only
 get_crc_table	plain
 gz_avail	receiver-mut:gz_state
 gz_comp	receiver-mut:gz_state
-gz_compress	stored-unknown:0,stored-unknown:1
+gz_compress	stored-unknown:0,unproved:1:read only
 gz_decomp	receiver-mut:gz_state
 gz_error	receiver-mut:gz_state,unproved:2:read only
 gz_fetch	receiver-mut:gz_state
@@ -94,15 +113,15 @@ gz_open	unproved:0:read only,unproved:2:read only
 gz_read	receiver-mut:gz_state,stored-unknown:1
 gz_reset	receiver-mut:gz_state
 gz_skip	receiver-mut:gz_state
-gz_uncompress	stored-unknown:0,unproved:1:read only
+gz_uncompress	unproved:0:gzread may write through it,unproved:1:read only
 gz_vacate	receiver-mut:gz_state
 gz_write	receiver-mut:gz_state,stored-unknown:1
 gz_zero	receiver-mut:gz_state
 gzbuffer	unproved:0:NULL is an accepted argument
 gzclearerr	unproved:0:NULL is an accepted argument
-gzclose	stored-unknown:0
-gzclose_r	stored-unknown:0
-gzclose_w	stored-unknown:0
+gzclose	unproved:0:gzclose_r may write through it
+gzclose_r	unproved:0:gz_error may write through it
+gzclose_w	unproved:0:gz_zero may write through it
 gzdirect	unproved:0:gz_look may write through it
 gzdopen	unproved:1:read only
 gzeof	unproved:0:NULL is an accepted argument
@@ -112,12 +131,12 @@ gzfread	stored-unknown:0,unproved:3:read only
 gzfwrite	stored-unknown:0,unproved:3:read only
 gzgetc	unproved:0:NULL is an accepted argument
 gzgetc_	unproved:0:NULL is an accepted argument
-gzgets	unproved:0:NULL is an accepted argument,stored-unknown:1
+gzgets	unproved:0:NULL is an accepted argument,unproved:1:out-parameter written conditionally
 gzoffset	unproved:0:NULL is an accepted argument
 gzoffset64	unproved:0:NULL is an accepted argument
 gzopen	unproved:0:read only,unproved:1:read only
 gzopen64	unproved:0:read only,unproved:1:read only
-gzprintf	unproved:0:NULL is an accepted argument,stored-unknown:1,variadic
+gzprintf	unproved:0:NULL is an accepted argument,unproved:1:read only,variadic
 gzputc	unproved:0:NULL is an accepted argument
 gzputs	unproved:0:gz_error may write through it,stored-unknown:1
 gzread	unproved:0:gz_error may write through it,stored-unknown:1
@@ -154,31 +173,47 @@ inflateUndermine	unproved:0:NULL is an accepted argument
 inflateValidate	unproved:0:NULL is an accepted argument
 inflate_fast	receiver-mut:z_stream_s
 inflate_fixed	receiver-mut:inflate_state
-inflate_table	unproved:1:read only,unproved:3:out-parameter written conditionally,unproved:4:out-parameter read before the write,unproved:5:out-parameter a return before the write
+inflate_table	unproved:1:read only,unproved:3:out-parameter written conditionally,stored-unknown:4,unproved:5:out-parameter a return before the write
 init_block	receiver-mut:internal_state
 init_keys	unproved:0:read only,unproved:1:out-parameter read before the write,unproved:2:read only
+init_linkedlist	receiver-mut:linkedlist_data_s
+isutf8	unproved:0:read only
 lm_init	receiver-mut:internal_state
 longest_match	receiver-mut:internal_state
 main	unproved:1:read only
 multmodp	plain
 pqdownheap	receiver-mut:internal_state,unproved:1:read only
 putShortMSB	receiver-mut:internal_state
-read_buf	receiver-mut:z_stream_s,stored-unknown:1
+read_buf	receiver-mut:z_stream_s,unproved:1:read only
 scan_tree	receiver-mut:internal_state,unproved:1:out-parameter read before the write
 send_all_trees	receiver-mut:internal_state
 send_tree	receiver-mut:internal_state,unproved:1:read only
+set_alloc	unproved:0:longjmp is outside the corpus and not a known pure reader,unproved:1:read only
+set_clear	receiver-mut:set_s
+set_end	receiver-mut:set_s
+set_found	receiver-mut:set_s,unproved:1:read only
+set_free	receiver:set_s,unproved:1:read only
+set_grow	unproved:0:set_alloc may write through it,unproved:1:out-parameter read before the write
+set_insert	receiver-mut:set_s,owned:1
+set_node	unproved:0:set_alloc may write through it
+set_ok	receiver:set_s
+set_rand	receiver-mut:set_rand_t
+set_seed	receiver-mut:set_rand_t
+set_start	receiver-mut:set_s
+set_sweep	receiver:set_s
+set_uniq	receiver-mut:set_rand_t,unproved:1:read only
 slide_hash	receiver-mut:internal_state
 strcmpcasenosensitive_internal	unproved:0:read only,unproved:1:read only
 string_copy	unproved:0:out-parameter a return before the write,unproved:1:read only
-syncsearch	unproved:0:out-parameter read before the write,unproved:1:read only
+syncsearch	stored-unknown:0,unproved:1:read only
 tr_static_init	plain
-uncompress	stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2
-uncompress2	stored-unknown:0,unproved:1:out-parameter read before the write,stored-unknown:2,unproved:3:out-parameter read before the write
-uncompress2_z	stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2,unproved:3:out-parameter written conditionally
-uncompress_z	stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2
+uncompress	stored-unknown:0,stored-unknown:1,unproved:2:read only
+uncompress2	stored-unknown:0,stored-unknown:1,unproved:2:read only,stored-unknown:3
+uncompress2_z	stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only,unproved:3:out-parameter written conditionally
+uncompress_z	stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only
 unz64local_CheckCurrentFileCoherencyHeader	unproved:0:call_zseek64 may write through it,out:1:u32,out:2:u64,out:3:u32
 unz64local_DosDateToTmuDate	unproved:1:out-parameter read before the write
-unz64local_GetCurrentFileInfoInternal	stored-unknown:0,unproved:1:out-parameter a return before the write,unproved:2:out-parameter a return before the write,stored-unknown:3,stored-unknown:5,stored-unknown:7
+unz64local_GetCurrentFileInfoInternal	unproved:0:read only,unproved:1:out-parameter a return before the write,unproved:2:out-parameter a return before the write,stored-unknown:3,stored-unknown:5,stored-unknown:7
 unz64local_SearchCentralDir	receiver:zlib_filefunc64_32_def_s,stored-unknown:1
 unz64local_SearchCentralDir64	receiver:zlib_filefunc64_32_def_s,stored-unknown:1
 unz64local_getLong	receiver:zlib_filefunc64_32_def_s,stored-unknown:1,unproved:2:out-parameter written conditionally
@@ -186,44 +221,75 @@ unz64local_getLong64	receiver:zlib_filefunc64_32_def_s,stored-unknown:1,unproved
 unz64local_getShort	receiver:zlib_filefunc64_32_def_s,stored-unknown:1,unproved:2:out-parameter written conditionally
 unzClose	unproved:0:out-parameter written conditionally
 unzCloseCurrentFile	unproved:0:out-parameter written conditionally
-unzGetCurrentFileInfo	stored-unknown:0,unproved:1:out-parameter read before the write,stored-unknown:2,stored-unknown:4,stored-unknown:6
-unzGetCurrentFileInfo64	stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2,stored-unknown:4,stored-unknown:6
+unzGetCurrentFileInfo	unproved:0:read only,unproved:1:out-parameter read before the write,stored-unknown:2,stored-unknown:4,stored-unknown:6
+unzGetCurrentFileInfo64	unproved:0:read only,unproved:1:out-parameter written conditionally,stored-unknown:2,stored-unknown:4,stored-unknown:6
 unzGetCurrentFileZStreamPos64	unproved:0:read only
 unzGetFilePos	unproved:0:read only,unproved:1:out-parameter read before the write
 unzGetFilePos64	unproved:0:read only,unproved:1:out-parameter written conditionally
-unzGetGlobalComment	stored-unknown:0,stored-unknown:1
+unzGetGlobalComment	unproved:0:read only,stored-unknown:1
 unzGetGlobalInfo	unproved:0:read only,unproved:1:out-parameter a return before the write
 unzGetGlobalInfo64	unproved:0:read only,unproved:1:out-parameter a return before the write
 unzGetLocalExtrafield	unproved:0:read only,stored-unknown:1
 unzGetOffset	unproved:0:read only
 unzGetOffset64	unproved:0:read only
-unzGoToFilePos	stored-unknown:0,unproved:1:read only
-unzGoToFilePos64	stored-unknown:0,unproved:1:read only
-unzGoToFirstFile	stored-unknown:0
-unzGoToNextFile	stored-unknown:0
-unzLocateFile	stored-unknown:0,unproved:1:read only
+unzGoToFilePos	unproved:0:out-parameter a return before the write,unproved:1:read only
+unzGoToFilePos64	unproved:0:out-parameter written conditionally,unproved:1:read only
+unzGoToFirstFile	unproved:0:out-parameter written conditionally
+unzGoToNextFile	unproved:0:out-parameter written conditionally
+unzLocateFile	unproved:0:out-parameter written conditionally,unproved:1:read only
 unzOpen	stored-unknown:0
 unzOpen2	stored-unknown:0,unproved:1:read only
 unzOpen2_64	stored-unknown:0,unproved:1:read only
 unzOpen64	stored-unknown:0
-unzOpenCurrentFile	stored-unknown:0
-unzOpenCurrentFile2	stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:out-parameter written conditionally
-unzOpenCurrentFile3	stored-unknown:0,unproved:1:out-parameter a return before the write,unproved:2:out-parameter a return before the write,unproved:4:read only
-unzOpenCurrentFilePassword	stored-unknown:0,unproved:1:read only
+unzOpenCurrentFile	unproved:0:out-parameter written conditionally
+unzOpenCurrentFile2	unproved:0:out-parameter written conditionally,unproved:1:out-parameter written conditionally,unproved:2:out-parameter written conditionally
+unzOpenCurrentFile3	unproved:0:out-parameter written conditionally,unproved:1:out-parameter a return before the write,unproved:2:out-parameter a return before the write,unproved:4:read only
+unzOpenCurrentFilePassword	unproved:0:out-parameter written conditionally,unproved:1:read only
 unzOpenInternal	stored-unknown:0,unproved:1:read only
 unzReadCurrentFile	unproved:0:read only,stored-unknown:1
 unzRepair	unproved:0:read only,unproved:1:read only,stored-unknown:2,unproved:3:out-parameter read before the write,unproved:4:out-parameter read before the write
-unzSetOffset	stored-unknown:0
-unzSetOffset64	stored-unknown:0
+unzSetOffset	unproved:0:out-parameter written conditionally
+unzSetOffset64	unproved:0:out-parameter written conditionally
 unzStringFileNameCompare	unproved:0:read only,unproved:1:read only
 unzeof	unproved:0:read only
 unztell	unproved:0:read only
 unztell64	unproved:0:read only
 update_keys	unproved:0:out-parameter read before the write,unproved:1:read only
 updatewindow	receiver:z_stream_s,unproved:1:read only
+utf8len	unproved:0:read only
 x2nmodp	plain
 zError	plain
 zcalloc	unproved:0:read only
 zcfree	unproved:0:read only,unproved:1:read only
+zip64FlushWriteBuffer	receiver-mut:zip64_internal
+zip64local_SearchCentralDir	receiver:zlib_filefunc64_32_def_s,stored-unknown:1
+zip64local_SearchCentralDir64	receiver:zlib_filefunc64_32_def_s,stored-unknown:1
+zip64local_TmzDateToDosDate	receiver:tm_zip_s
+zip64local_getByte	receiver:zlib_filefunc64_32_def_s,stored-unknown:1,unproved:2:out-parameter written conditionally
+zip64local_getLong	receiver:zlib_filefunc64_32_def_s,stored-unknown:1,unproved:2:out-parameter read before the write
+zip64local_getLong64	receiver:zlib_filefunc64_32_def_s,stored-unknown:1,unproved:2:out-parameter read before the write
+zip64local_getShort	receiver:zlib_filefunc64_32_def_s,stored-unknown:1,unproved:2:out-parameter read before the write
+zip64local_putValue	receiver:zlib_filefunc64_32_def_s,stored-unknown:1
+zip64local_putValue_inmemory	unproved:0:out-parameter read before the write
+zipAlreadyThere	unproved:0:read only,unproved:1:read only
+zipClose	unproved:0:out-parameter written conditionally,stored-unknown:1
+zipCloseFileInZip	unproved:0:out-parameter written conditionally
+zipCloseFileInZipRaw	unproved:0:out-parameter written conditionally
+zipCloseFileInZipRaw64	unproved:0:out-parameter written conditionally
+zipOpen	unproved:0:read only
+zipOpen2	stored-unknown:0,unproved:2:out-parameter written conditionally,unproved:3:read only
+zipOpen2_64	stored-unknown:0,unproved:2:out-parameter written conditionally,unproved:3:read only
+zipOpen3	stored-unknown:0,unproved:2:out-parameter a return before the write,unproved:3:read only
+zipOpen64	stored-unknown:0
+zipOpenNewFileInZip	unproved:0:out-parameter written conditionally,stored-unknown:1,unproved:2:read only,stored-unknown:3,unproved:5:read only,unproved:7:read only
+zipOpenNewFileInZip2	unproved:0:out-parameter written conditionally,stored-unknown:1,unproved:2:read only,stored-unknown:3,unproved:5:read only,unproved:7:read only
+zipOpenNewFileInZip2_64	unproved:0:out-parameter written conditionally,stored-unknown:1,unproved:2:read only,stored-unknown:3,unproved:5:read only,unproved:7:read only
+zipOpenNewFileInZip3	unproved:0:out-parameter written conditionally,stored-unknown:1,unproved:2:read only,stored-unknown:3,unproved:5:read only,unproved:7:read only,unproved:14:read only
+zipOpenNewFileInZip3_64	unproved:0:out-parameter written conditionally,stored-unknown:1,unproved:2:read only,stored-unknown:3,unproved:5:read only,unproved:7:read only,unproved:14:read only
+zipOpenNewFileInZip4	unproved:0:out-parameter written conditionally,stored-unknown:1,unproved:2:read only,stored-unknown:3,unproved:5:read only,unproved:7:read only,unproved:14:read only
+zipOpenNewFileInZip4_64	unproved:0:out-parameter written conditionally,stored-unknown:1,unproved:2:read only,stored-unknown:3,unproved:5:read only,unproved:7:read only,unproved:14:read only
+zipOpenNewFileInZip64	unproved:0:out-parameter written conditionally,stored-unknown:1,unproved:2:read only,stored-unknown:3,unproved:5:read only,unproved:7:read only
+zipRemoveExtraInfoBlock	unproved:0:read only,unproved:1:out-parameter written conditionally
+zipWriteInFileInZip	unproved:0:out-parameter written conditionally,stored-unknown:1
 zlibCompileFlags	plain
 zlibVersion	plain

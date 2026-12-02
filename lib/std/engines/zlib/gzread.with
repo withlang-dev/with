@@ -12,7 +12,7 @@ use std.engines.zlib.gzclose
 use std.engines.zlib.adler32
 use std.engines.zlib.crc32
 use std.libc
-use std.collections
+use std.collections.List
 
 // contract: unproved:0:gz_error may write through it,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn gzread(__param_file: *mut gzFile_s, __param_buf: *mut c_void, __param_len: u32) -> i32 {
@@ -137,7 +137,7 @@ pub unsafe fn gzfread(__param_buf: *mut c_void, __param_size: u64, __param_nitem
 
 }
 
-// contract: unproved:0:NULL is an accepted argument,stored-unknown:1 — stores an argument; ownership not modeled
+// contract: unproved:0:NULL is an accepted argument,unproved:1:out-parameter written conditionally
 pub unsafe fn gzgets(__param_file: *mut gzFile_s, __param_buf: *mut c_char, __param_len: i32) -> *mut c_char {
     var __local_buf = __param_buf
     var __local_left: u32
@@ -213,7 +213,7 @@ pub unsafe fn gzgets(__param_file: *mut gzFile_s, __param_buf: *mut c_char, __pa
     (__local_left = ((((__param_len as u32) -% (1 as u32)) as u32)))
 
     if __local_left {
-        loop {
+        do {
             var __ci_expr_logic_6: i32 = 0
 
             if ((*(&raw const (*__local_state).x as *const gzFile_s)).have == 0) {
@@ -252,15 +252,14 @@ pub unsafe fn gzgets(__param_file: *mut gzFile_s, __param_buf: *mut c_char, __pa
 
             (__local_buf = __local_buf + (__local_n as usize))
 
+        } while {
             var __ci_expr_logic_5: i32 = 0
 
             if __local_left {
                 (__ci_expr_logic_5 = (if __local_eol == null: 1 else: 0))
             }
 
-            if not (__ci_expr_logic_5) {
-                break
-            }
+            __ci_expr_logic_5
         }
     }
 
@@ -471,7 +470,7 @@ pub unsafe fn gzdirect(__param_file: *mut gzFile_s) -> i32 {
 
 }
 
-// contract: stored-unknown:0 — stores an argument; ownership not modeled
+// contract: unproved:0:gz_error may write through it
 pub unsafe fn gzclose_r(__param_file: *mut gzFile_s) -> i32 {
     var __local_ret: i32
 
@@ -495,7 +494,7 @@ pub unsafe fn gzclose_r(__param_file: *mut gzFile_s) -> i32 {
 
         with_free((((*__local_state).out as *mut c_void) as *mut u8))
 
-        with_free((((*__local_state).in_ as *mut c_void) as *mut u8))
+        with_free((((*__local_state).in as *mut c_void) as *mut u8))
 
     }
 
@@ -534,7 +533,7 @@ unsafe fn gz_load(__param_state: *mut gz_state, __param_buf: *mut u8, __param_le
 
     ((*__param_have) = ((0 as u32)))
 
-    loop {
+    do {
         (__local_get = ((((__param_len as u32) -% ((*__param_have) as u32)) as u32)))
 
         if (__local_get > __local_max) {
@@ -549,10 +548,7 @@ unsafe fn gz_load(__param_state: *mut gz_state, __param_buf: *mut u8, __param_le
 
         ((*__param_have) = ((*__param_have) +% (__local_ret as u32)))
 
-        if not (((*__param_have) < __param_len)) {
-            break
-        }
-    }
+    } while ((*__param_have) < __param_len)
 
     if (__local_ret < 0) {
         var __ci_expr_logic_0: i32
@@ -605,14 +601,14 @@ unsafe fn gz_avail(__param_state: *mut gz_state) -> i32 {
 
     if ((*__param_state).eof == 0) {
         if (*__local_strm).avail_in {
-            var __local_p: *mut u8 = (*__param_state).in_
+            var __local_p: *mut u8 = (*__param_state).in
 
-            var __local_q: *const u8 = (((*__local_strm).next_in as *const u8))
+            var __local_q: *const u8 = (*__local_strm).next_in
 
             if (__local_q != __local_p) {
                 var __local_n: u32 = (*__local_strm).avail_in
 
-                loop {
+                do {
                     var __ci_expr_old_1: *mut u8 = __local_p
 
                     (__local_p = __local_p + 1)
@@ -624,23 +620,22 @@ unsafe fn gz_avail(__param_state: *mut gz_state) -> i32 {
                     ((*__ci_expr_old_1) = (*__ci_expr_old_2))
 
 
+                } while {
                     (__local_n = (__local_n -% 1))
-                    if not (__local_n) {
-                        break
-                    }
+                    __local_n
                 }
 
             }
 
         }
 
-        if (gz_load(__param_state, ((*__param_state).in_ + ((*__local_strm).avail_in as usize)), ((((*__param_state).size as u32) -% ((*__local_strm).avail_in as u32)) as u32), (&raw mut __local_got as *mut u32)) == -1) {
+        if (gz_load(__param_state, ((*__param_state).in + ((*__local_strm).avail_in as usize)), ((((*__param_state).size as u32) -% ((*__local_strm).avail_in as u32)) as u32), (&raw mut __local_got as *mut u32)) == -1) {
             return -1
         }
 
         ((*__local_strm).avail_in = ((*__local_strm).avail_in +% __local_got))
 
-        ((*__local_strm).next_in = (*__param_state).in_)
+        ((*__local_strm).next_in = (((*__param_state).in as *const u8)))
 
     }
 
@@ -652,13 +647,13 @@ unsafe fn gz_look(__param_state: *mut gz_state) -> i32 {
     var __local_strm: *mut z_stream_s = (((&raw const (*__param_state).strm as *const z_stream_s) as *mut z_stream_s))
 
     if ((*__param_state).size == 0) {
-        ((*__param_state).in_ = (((with_alloc((((*__param_state).want as u64) as i64)) as *mut c_void) as *mut u8)))
+        ((*__param_state).in = (((with_alloc((((*__param_state).want as u64) as i64)) as *mut c_void) as *mut u8)))
 
         ((*__param_state).out = (((with_alloc((((((*__param_state).want as u32) << (1 as u32)) as u64) as i64)) as *mut c_void) as *mut u8)))
 
         var __ci_expr_logic_0: i32
 
-        if ((*__param_state).in_ == null) {
+        if ((*__param_state).in == null) {
             (__ci_expr_logic_0 = (if true: 1 else: 0))
         } else {
             (__ci_expr_logic_0 = (if (*__param_state).out == null: 1 else: 0))
@@ -667,7 +662,7 @@ unsafe fn gz_look(__param_state: *mut gz_state) -> i32 {
         if __ci_expr_logic_0 {
             with_free((((*__param_state).out as *mut c_void) as *mut u8))
 
-            with_free((((*__param_state).in_ as *mut c_void) as *mut u8))
+            with_free((((*__param_state).in as *mut c_void) as *mut u8))
 
             gz_error(__param_state, (-4 as i32), c"out of memory".ptr)
 
@@ -682,7 +677,7 @@ unsafe fn gz_look(__param_state: *mut gz_state) -> i32 {
 
         ((*__param_state).strm.zfree = null)
 
-        ((*__param_state).strm.opaque_ = null)
+        ((*__param_state).strm.opaque = null)
 
         ((*__param_state).strm.avail_in = ((0 as u32)))
 
@@ -691,7 +686,7 @@ unsafe fn gz_look(__param_state: *mut gz_state) -> i32 {
         if (inflateInit2_(((&raw const (*__param_state).strm as *const z_stream_s) as *mut z_stream_s), ((15 + 16) as i32), c"1.3.2".ptr, (sizeof[z_stream_s]() as i32)) != 0) {
             with_free((((*__param_state).out as *mut c_void) as *mut u8))
 
-            with_free((((*__param_state).in_ as *mut c_void) as *mut u8))
+            with_free((((*__param_state).in as *mut c_void) as *mut u8))
 
             ((*__param_state).size = ((0 as u32)))
 
@@ -810,7 +805,7 @@ unsafe fn gz_decomp(__param_state: *mut gz_state) -> i32 {
 
     (__local_had = (*__local_strm).avail_out)
 
-    loop {
+    do {
         var __ci_expr_logic_1: i32 = 0
 
         if ((*__local_strm).avail_in == 0) {
@@ -877,21 +872,20 @@ unsafe fn gz_decomp(__param_state: *mut gz_state) -> i32 {
 
             }
 
-            gz_error(__param_state, (-3 as i32), ((if (*__local_strm).msg == null: ("compressed data error" as *mut c_char) else: (*__local_strm).msg) as *const c_char))
+            gz_error(__param_state, (-3 as i32), (if (*__local_strm).msg == null: c"compressed data error".ptr else: (*__local_strm).msg))
 
             break
 
         }
 
+    } while {
         var __ci_expr_logic_0: i32 = 0
 
         if (*__local_strm).avail_out {
             (__ci_expr_logic_0 = (if __local_ret != 1: 1 else: 0))
         }
 
-        if not (__ci_expr_logic_0) {
-            break
-        }
+        __ci_expr_logic_0
     }
 
     ((*__param_state).x.have = ((((__local_had as u32) -% ((*__local_strm).avail_out as u32)) as u32)))
@@ -914,7 +908,7 @@ unsafe fn gz_decomp(__param_state: *mut gz_state) -> i32 {
 unsafe fn gz_fetch(__param_state: *mut gz_state) -> i32 {
     var __local_strm: *mut z_stream_s = (((&raw const (*__param_state).strm as *const z_stream_s) as *mut z_stream_s))
 
-    loop {
+    do {
         while true {
             match (*__param_state).how {
                 0 => {
@@ -959,6 +953,7 @@ unsafe fn gz_fetch(__param_state: *mut gz_state) -> i32 {
 
         }
 
+    } while {
         var __ci_expr_logic_1: i32 = 0
 
         if ((*(&raw const (*__param_state).x as *const gzFile_s)).have == 0) {
@@ -974,9 +969,7 @@ unsafe fn gz_fetch(__param_state: *mut gz_state) -> i32 {
 
         }
 
-        if not (__ci_expr_logic_1) {
-            break
-        }
+        __ci_expr_logic_1
     }
 
     return 0
@@ -986,7 +979,7 @@ unsafe fn gz_fetch(__param_state: *mut gz_state) -> i32 {
 unsafe fn gz_skip(__param_state: *mut gz_state) -> i32 {
     var __local_n: u32
 
-    loop {
+    do {
         if (*(&raw const (*__param_state).x as *const gzFile_s)).have {
             var __ci_expr_ternary_2: u32 = 0
 
@@ -1038,10 +1031,7 @@ unsafe fn gz_skip(__param_state: *mut gz_state) -> i32 {
 
         }
 
-        if not ((*__param_state).skip) {
-            break
-        }
-    }
+    } while (*__param_state).skip
 
     return 0
 
@@ -1076,7 +1066,7 @@ unsafe fn gz_read(__param_state: *mut gz_state, __param_buf: *mut c_void, __para
 
     (__local_err = ((0 as i32)))
 
-    loop {
+    do {
         (__local_n = ((-1 as u32)))
 
         if (__local_n > __local_len) {
@@ -1128,17 +1118,7 @@ unsafe fn gz_read(__param_state: *mut gz_state, __param_buf: *mut c_void, __para
                 }
 
 
-                var __ci_expr_logic_1: i32 = 0
-
-                if __local_len {
-                    (__ci_expr_logic_1 = (if not __local_err: 1 else: 0))
-                }
-
-                if __ci_expr_logic_1 {
-                    continue
-                }
-                break
-
+                continue
 
             }
             if ((*__param_state).how == 1) {
@@ -1167,15 +1147,14 @@ unsafe fn gz_read(__param_state: *mut gz_state, __param_buf: *mut c_void, __para
 
         ((*__param_state).x.pos = (*(&raw const (*__param_state).x as *const gzFile_s)).pos + __local_n)
 
+    } while {
         var __ci_expr_logic_1: i32 = 0
 
         if __local_len {
             (__ci_expr_logic_1 = (if not __local_err: 1 else: 0))
         }
 
-        if not (__ci_expr_logic_1) {
-            break
-        }
+        __ci_expr_logic_1
     }
 
     var __ci_expr_logic_5: i32 = 0

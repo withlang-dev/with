@@ -12,7 +12,7 @@ use std.engines.zlib.gzread
 use std.engines.zlib.adler32
 use std.engines.zlib.crc32
 
-// contract: stored-unknown:0 — stores an argument; ownership not modeled
+// contract: unproved:0:gzclose_r may write through it
 pub unsafe fn gzclose(__param_file: *mut gzFile_s) -> i32 {
     var __local_state: *mut gz_state
 

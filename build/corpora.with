@@ -191,7 +191,8 @@ pub fn run_corpus_promote_action(ctx: ActionCtx) -> i32:
         let base = corpus_basename(path)
         // The modules, the pin record, the license and the contracts the
         // bodies prove (D159, `contracts.tsv`) are the corpus.
-        if not path.ends_with(".with") and base != "UPSTREAM" and base != corpus_basename(corpus.license) and base != "contracts.tsv": continue
+        let is_license = corpus.license.len() > 0 and base == corpus_basename(corpus.license)
+        if not path.ends_with(".with") and base != "UPSTREAM" and not is_license and base != "contracts.tsv": continue
         if corpus_copy(ctx, path, destination ++ "/" ++ base) != 0: return 1
         if path.ends_with(".with"): copied = copied + 1
     if corpus_write_stamp(&ctx, corpus, trigger) != 0: return 1

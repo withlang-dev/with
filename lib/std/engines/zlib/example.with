@@ -14,7 +14,7 @@ use std.engines.zlib.adler32
 use std.engines.zlib.crc32
 use std.libc
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: stored-unknown:0,stored-unknown:2 — stores an argument; ownership not modeled
 unsafe fn test_compress(__param_compr: *mut u8, __param_comprLen: u64, __param_uncompr: *mut u8, __param_uncomprLen: u64) -> Unit {
@@ -184,7 +184,7 @@ unsafe fn test_gzio(__param_fname: *const c_char, __param_uncompr: *mut u8, __pa
 
     }
 
-    if strcmp(((__param_uncompr as *mut c_char) as *const c_char), (((&hello[0] as *mut c_char) + ((6 as isize) as usize)) as *const c_char)) {
+    if strcmp(((__param_uncompr as *mut c_char) as *const c_char), ((&hello[0] as *const c_char) + ((6 as isize) as usize))) {
         fprintf(libc_stderr(), c"bad gzgets after gzseek\n".ptr)
 
         exit((1 as i32))
@@ -210,7 +210,7 @@ unsafe fn test_deflate(__param_compr: *mut u8, __param_comprLen: u64) {
 
     (__local_c_stream.zfree = zfree)
 
-    (__local_c_stream.opaque_ = null)
+    (__local_c_stream.opaque = null)
 
     (__local_err = ((deflateInit_((&raw mut __local_c_stream as *mut z_stream_s), (-1 as i32), c"1.3.2".ptr, (sizeof[z_stream_s]() as i32)) as i32)))
 
@@ -223,7 +223,7 @@ unsafe fn test_deflate(__param_compr: *mut u8, __param_comprLen: u64) {
 
 
 
-    (__local_c_stream.next_in = (&hello[0] as *mut u8))
+    (__local_c_stream.next_in = (&hello[0] as *const u8))
 
     (__local_c_stream.next_out = __param_compr)
 
@@ -298,9 +298,9 @@ unsafe fn test_inflate(__param_compr: *mut u8, __param_comprLen: u64, __param_un
 
     (__local_d_stream.zfree = zfree)
 
-    (__local_d_stream.opaque_ = null)
+    (__local_d_stream.opaque = null)
 
-    (__local_d_stream.next_in = __param_compr)
+    (__local_d_stream.next_in = ((__param_compr as *const u8)))
 
     (__local_d_stream.avail_in = ((0 as u32)))
 
@@ -380,7 +380,7 @@ unsafe fn test_large_deflate(__param_compr: *mut u8, __param_comprLen: u64, __pa
 
     (__local_c_stream.zfree = zfree)
 
-    (__local_c_stream.opaque_ = null)
+    (__local_c_stream.opaque = null)
 
     (__local_err = ((deflateInit_((&raw mut __local_c_stream as *mut z_stream_s), (1 as i32), c"1.3.2".ptr, (sizeof[z_stream_s]() as i32)) as i32)))
 
@@ -397,7 +397,7 @@ unsafe fn test_large_deflate(__param_compr: *mut u8, __param_comprLen: u64, __pa
 
     (__local_c_stream.avail_out = ((__param_comprLen as u32)))
 
-    (__local_c_stream.next_in = __param_uncompr)
+    (__local_c_stream.next_in = ((__param_uncompr as *const u8)))
 
     (__local_c_stream.avail_in = ((__param_uncomprLen as u32)))
 
@@ -421,7 +421,7 @@ unsafe fn test_large_deflate(__param_compr: *mut u8, __param_comprLen: u64, __pa
 
     deflateParams((&raw mut __local_c_stream as *mut z_stream_s), (0 as i32), (0 as i32))
 
-    (__local_c_stream.next_in = __param_compr)
+    (__local_c_stream.next_in = ((__param_compr as *const u8)))
 
     (__local_c_stream.avail_in = ((((__param_uncomprLen as u32) / (2 as u32)) as u32)))
 
@@ -438,7 +438,7 @@ unsafe fn test_large_deflate(__param_compr: *mut u8, __param_comprLen: u64, __pa
 
     deflateParams((&raw mut __local_c_stream as *mut z_stream_s), (9 as i32), (1 as i32))
 
-    (__local_c_stream.next_in = __param_uncompr)
+    (__local_c_stream.next_in = ((__param_uncompr as *const u8)))
 
     (__local_c_stream.avail_in = ((__param_uncomprLen as u32)))
 
@@ -487,9 +487,9 @@ unsafe fn test_large_inflate(__param_compr: *mut u8, __param_comprLen: u64, __pa
 
     (__local_d_stream.zfree = zfree)
 
-    (__local_d_stream.opaque_ = null)
+    (__local_d_stream.opaque = null)
 
-    (__local_d_stream.next_in = __param_compr)
+    (__local_d_stream.next_in = ((__param_compr as *const u8)))
 
     (__local_d_stream.avail_in = ((__param_comprLen as u32)))
 
@@ -561,7 +561,7 @@ unsafe fn test_flush(__param_compr: *mut u8, __param_comprLen: *mut u64) {
 
     (__local_c_stream.zfree = zfree)
 
-    (__local_c_stream.opaque_ = null)
+    (__local_c_stream.opaque = null)
 
     (__local_err = ((deflateInit_((&raw mut __local_c_stream as *mut z_stream_s), (-1 as i32), c"1.3.2".ptr, (sizeof[z_stream_s]() as i32)) as i32)))
 
@@ -574,7 +574,7 @@ unsafe fn test_flush(__param_compr: *mut u8, __param_comprLen: *mut u64) {
 
 
 
-    (__local_c_stream.next_in = (&hello[0] as *mut u8))
+    (__local_c_stream.next_in = (&hello[0] as *const u8))
 
     (__local_c_stream.next_out = __param_compr)
 
@@ -638,9 +638,9 @@ unsafe fn test_sync(__param_compr: *mut u8, __param_comprLen: u64, __param_uncom
 
     (__local_d_stream.zfree = zfree)
 
-    (__local_d_stream.opaque_ = null)
+    (__local_d_stream.opaque = null)
 
-    (__local_d_stream.next_in = __param_compr)
+    (__local_d_stream.next_in = ((__param_compr as *const u8)))
 
     (__local_d_stream.avail_in = ((2 as u32)))
 
@@ -717,7 +717,7 @@ unsafe fn test_dict_deflate(__param_compr: *mut u8, __param_comprLen: u64) {
 
     (__local_c_stream.zfree = zfree)
 
-    (__local_c_stream.opaque_ = null)
+    (__local_c_stream.opaque = null)
 
     (__local_err = ((deflateInit_((&raw mut __local_c_stream as *mut z_stream_s), (9 as i32), c"1.3.2".ptr, (sizeof[z_stream_s]() as i32)) as i32)))
 
@@ -747,7 +747,7 @@ unsafe fn test_dict_deflate(__param_compr: *mut u8, __param_comprLen: u64) {
 
     (__local_c_stream.avail_out = ((__param_comprLen as u32)))
 
-    (__local_c_stream.next_in = (&hello[0] as *mut u8))
+    (__local_c_stream.next_in = (&hello[0] as *const u8))
 
     (__local_c_stream.avail_in = ((((strlen((&hello[0] as *mut c_char)) as u32) +% (1 as u32)) as u32)))
 
@@ -785,9 +785,9 @@ unsafe fn test_dict_inflate(__param_compr: *mut u8, __param_comprLen: u64, __par
 
     (__local_d_stream.zfree = zfree)
 
-    (__local_d_stream.opaque_ = null)
+    (__local_d_stream.opaque = null)
 
-    (__local_d_stream.next_in = __param_compr)
+    (__local_d_stream.next_in = ((__param_compr as *const u8)))
 
     (__local_d_stream.avail_in = ((__param_comprLen as u32)))
 
@@ -859,6 +859,7 @@ unsafe fn test_dict_inflate(__param_compr: *mut u8, __param_comprLen: u64, __par
 
 }
 
+var __static_main_myVersion: *const c_char = c"1.3.2".ptr as *const c_char
 // contract: unproved:1:read only
 pub unsafe fn main(__param_argc: i32, __param_argv: *mut *mut c_char) -> i32 {
     var __local_compr: *mut u8
@@ -870,9 +871,8 @@ pub unsafe fn main(__param_argc: i32, __param_argv: *mut *mut c_char) -> i32 {
 
     var __local_comprLen: u64 = ((((3 as u64) *% (__local_uncomprLen as u64)) as u64))
 
-    var __local_myVersion: *const c_char = c"1.3.2".ptr
 
-    if ((zlibVersion()[0]) != (__local_myVersion[0])) {
+    if ((zlibVersion()[0]) != (__static_main_myVersion[0])) {
         fprintf(libc_stderr(), c"incompatible zlib version\n".ptr)
 
         exit((1 as i32))
