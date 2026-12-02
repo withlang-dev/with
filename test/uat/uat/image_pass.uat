@@ -1,0 +1,7 @@
+scenario: expect image passes on exact match and within tolerance
+
+new directory
+write exact.png from ref_4x4.png
+expect image: exact.png ~ ref_4x4.png
+write near.png from near_4x4.png
+expect image: near.png ~ ref_4x4.png within 5%

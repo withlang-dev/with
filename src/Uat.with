@@ -17,6 +17,7 @@ use rt.rt_core
 use rt.compat_runtime
 use std.process
 use std.crypto.sha256
+use std.png
 use TargetSpec
 use compiler.Runtime.runtime_path_is_absolute
 use compiler.Runtime.runtime_cwd
@@ -55,6 +56,7 @@ type UatStep {
     verb: i32,
     a: str,       // the verb's first operand: a command line, a path, a name, text
     b: str,       // its second: a fixture, a destination, a value, an int as text
+    c: str,       // optional third operand (e.g. image tolerance percent text)
     line: isize,  // 1-based, for the report
 }
 
@@ -116,7 +118,47 @@ fn uat_indented_block(lines: &List[str], at: i32) -> (str, i32):
     // A block ends where the file does; trailing blank lines are not content.
     (uat_trim_trailing_line_endings(out) ++ "\n", i)
 
-fn uat_step(verb: i32, a: str, b: str, line: isize) -> UatStep: UatStep { verb, a, b, line }
+fn uat_step_ext(verb: i32, a: str, b: str, c: str, line: isize) -> UatStep: UatStep { verb, a, b, c, line }
+
+fn uat_step(verb: i32, a: str, b: str, line: isize) -> UatStep: uat_step_ext(verb, a, b, "", line)
+
+// A non-negative decimal percentage in [0, 100]; (false, 0.0) otherwise.
+fn uat_parse_percent(text: &str) -> (bool, f64):
+    if text.len() == 0: return (false, 0.0)
+    var whole: f64 = 0.0
+    var frac: f64 = 0.0
+    var div: f64 = 1.0
+    var seen_dot = false
+    var seen_digit = false
+    for ch in text.bytes():
+        if ch == '.':
+            if seen_dot: return (false, 0.0)
+            seen_dot = true
+        else if ch >= '0' and ch <= '9':
+            seen_digit = true
+            let d = (ch - '0') as f64
+            if seen_dot:
+                div = div * 10.0
+                frac = frac + d / div
+            else:
+                whole = whole * 10.0 + d
+        else:
+            return (false, 0.0)
+    if not seen_digit: return (false, 0.0)
+    let val = whole + frac
+    if val < 0.0 or val > 100.0: return (false, 0.0)
+    (true, val)
+
+fn uat_fmt_pct(pct: f64) -> str:
+    let scaled = (pct * 100.0 + 0.5) as i64
+    let whole = scaled / 100
+    let rem = scaled % 100
+    f"{whole}.{rem / 10}{rem % 10}"
+
+fn uat_fixture_path(root: &str, name: &str) -> str:
+    if name.starts_with("uat/"): return uat_join(root, name)
+    if name.starts_with("fixtures/"): return uat_join(root, "uat/" ++ name)
+    uat_join(root, "uat/fixtures/" ++ name)
 
 // A decimal integer with an optional sign; (false, 0) otherwise.
 fn uat_parse_int(text: &str) -> (bool, i64):
@@ -256,7 +298,27 @@ fn uat_parse(path: &str, text: &str) -> UatScenario:
                     return uat_error(sc, lineno, "'expect file' is 'expect file <path> exists' or 'expect file <path> contains: <text>'")
                 sc.steps.push(uat_step(UAT_EXPECT_FILE_CONTAINS, rest.slice(0, at).trim(), rest.slice(at + 10, rest.len()).trim(), lineno))
         else if line.starts_with("expect image:"):
-            return uat_error(sc, lineno, "'expect image:' is not implemented yet (uat-plan.md §5, #3013); record the check as 'expect (human):' meanwhile")
+            let rest = uat_rest_after(line, "expect image:")
+            let tilde = rest.find(" ~ ")
+            if tilde < 0:
+                return uat_error(sc, lineno, "'expect image:' is 'expect image: <path> ~ <fixture> [within N%]'")
+            let img_path = rest.slice(0, tilde).trim()
+            let rhs = rest.slice(tilde + 3, rest.len()).trim()
+            var fixture = rhs
+            var tol_text = "2"
+            let within_at = rhs.find(" within ")
+            if within_at >= 0:
+                fixture = rhs.slice(0, within_at).trim()
+                let tol_raw = rhs.slice(within_at + 8, rhs.len()).trim()
+                if not tol_raw.ends_with("%"):
+                    return uat_error(sc, lineno, "'expect image:' tolerance must end with '%' (e.g. 'within 2%')")
+                tol_text = tol_raw.slice(0, tol_raw.len() - 1).trim()
+                let (ok, _) = uat_parse_percent(tol_text)
+                if not ok:
+                    return uat_error(sc, lineno, "'expect image:' tolerance must be a percentage between 0 and 100")
+            if img_path.len() == 0 or fixture.len() == 0:
+                return uat_error(sc, lineno, "'expect image:' is 'expect image: <path> ~ <fixture> [within N%]'")
+            sc.steps.push(uat_step_ext(UAT_EXPECT_IMAGE, img_path, fixture, tol_text, lineno))
         else if line.starts_with("expect (human):"):
             sc.steps.push(uat_step(UAT_EXPECT_HUMAN, uat_rest_after(line, "expect (human):"), "", lineno))
         else:
@@ -434,6 +496,14 @@ fn uat_scenario_input_sha256(root: &str, sc: &UatScenario) -> str:
         let p = uat_join(root, "uat/fixtures/" ++ fix)
         if with_fs_file_exists(p) != 0:
             blob = blob ++ "fixture:" ++ fix ++ "\0" ++ uat_normalize_lf(uat_read_text(p)) ++ "\0"
+    let image_fixtures = []
+    for step in sc.steps:
+        if step.verb == UAT_EXPECT_IMAGE and not image_fixtures.contains(step.b):
+            image_fixtures.push(step.b.to_owned())
+    for fix in uat_sort_strings(image_fixtures):
+        let p = uat_fixture_path(root, fix)
+        if with_fs_file_exists(p) != 0:
+            blob = blob ++ "image:" ++ fix ++ "\0" ++ uat_read_text(p) ++ "\0"
     for pkg in uat_extract_get_packages(sc):
         let fpath = uat_join(root, "registry/c/" ++ pkg ++ "/facts.with")
         if with_fs_file_exists(fpath) != 0:
@@ -632,6 +702,7 @@ type UatRunOpts {
     from_source: bool,
     cold_and_warm: bool,
     cross_check: bool,
+    record_images: bool,
 }
 
 fn uat_inject_from_source(argv: List[str]) -> List[str]:
@@ -715,7 +786,7 @@ fn uat_run_scenario(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRun
         // #3700 (class 10): re-run package scenarios a second time so both the
         // cold build-from-source path and the warm build-cache restore path are
         // exercised.
-        let warm_opts = UatRunOpts { keep: opts.keep, from_source: opts.from_source, cold_and_warm: false, cross_check: false }
+        let warm_opts = UatRunOpts { keep: opts.keep, from_source: opts.from_source, cold_and_warm: false, cross_check: false, record_images: false }
         let warm = uat_run_steps(sc, root, self_path, warm_opts)
         if warm.verdict != "pass":
             return UatOutcome { verdict: "FAIL", detail: "warm pass: " ++ warm.detail, stderr_path: warm.stderr_path, steps: outcome.steps, human: outcome.human }
@@ -800,7 +871,7 @@ fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpt
         else if verb == UAT_EXPECT_HUMAN:
             human.push(step.a)
         else:
-            if not have_run and verb != UAT_EXPECT_FILE_EXISTS and verb != UAT_EXPECT_FILE_CONTAINS: return uat_fail(steps, step, "an 'expect' needs a 'run:' before it", "", human)
+            if not have_run and verb != UAT_EXPECT_FILE_EXISTS and verb != UAT_EXPECT_FILE_CONTAINS and verb != UAT_EXPECT_IMAGE: return uat_fail(steps, step, "an 'expect' needs a 'run:' before it", "", human)
             let err_path = if have_run: uat_join(capture_dir, last.label ++ ".stderr") else: ""
             if verb == UAT_EXPECT_EXIT:
                 let (_, want) = uat_parse_int(step.a)
@@ -818,6 +889,38 @@ fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpt
                 let p = uat_join(cwd, step.a)
                 if with_fs_file_exists(p) == 0: return uat_fail(steps, step, "no file " ++ step.a, err_path, human)
                 if not uat_read_text(p).contains(step.b): return uat_fail(steps, step, step.a ++ " did not contain '" ++ step.b ++ "'", err_path, human)
+            else if verb == UAT_EXPECT_IMAGE:
+                let actual_path = uat_join(cwd, step.a)
+                if with_fs_file_exists(actual_path) == 0:
+                    return uat_fail(steps, step, "no captured image " ++ step.a, err_path, human)
+                let actual_img = match read_rgba(actual_path):
+                    Ok(img) => img
+                    Err(e) => return uat_fail(steps, step, "cannot decode captured PNG " ++ step.a ++ ": " ++ e.message, err_path, human)
+                let fixture_path = uat_fixture_path(root, step.b)
+                if opts.record_images:
+                    if uat_write_text(fixture_path, uat_read_text(actual_path)) != 0:
+                        return uat_fail(steps, step, "could not record reference image " ++ step.b, err_path, human)
+                else:
+                    if with_fs_file_exists(fixture_path) == 0:
+                        return uat_fail(steps, step, "no reference image " ++ step.b ++ " (run 'with uat --record-images " ++ sc.name ++ "' to record it)", err_path, human)
+                    let ref_img = match read_rgba(fixture_path):
+                        Ok(img) => img
+                        Err(e) => return uat_fail(steps, step, "cannot decode reference PNG " ++ step.b ++ ": " ++ e.message, err_path, human)
+                    if actual_img.width != ref_img.width or actual_img.height != ref_img.height:
+                        return uat_fail(steps, step, f"image {step.a} is {actual_img.width}x{actual_img.height}, expected {ref_img.width}x{ref_img.height} ({step.b})", err_path, human)
+                    let count = actual_img.rgba.len()
+                    var sum_abs: i64 = 0
+                    var pi: isize = 0
+                    while pi < count:
+                        let av = actual_img.rgba[pi] as i64
+                        let bv = ref_img.rgba[pi] as i64
+                        sum_abs = sum_abs + (if av >= bv: av - bv else: bv - av)
+                        pi = pi + 1
+                    let denom = (count as f64) * 255.0
+                    let diff_pct = if denom > 0.0: ((sum_abs as f64) * 100.0) / denom else: 0.0
+                    let (_, tol_pct) = uat_parse_percent(step.c)
+                    if diff_pct > tol_pct:
+                        return uat_fail(steps, step, f"image {step.a} differs from {step.b} by {uat_fmt_pct(diff_pct)}% (limit {step.c}%)", err_path, human)
     if temp_dir.len() > 0 and opts.cross_check:
         let cross = uat_cross_check_project(sc, root, self_path, temp_dir, capture_dir, steps, human)
         if cross.verdict != "pass":
@@ -896,6 +999,7 @@ fn run_uat_command(argv: &List[str]) -> i32:
     var cross_check = env("WITH_UAT_CROSS_CHECK") == "1"
     var record_passes = false
     var check_passes = false
+    var record_images = false
     var wanted = ""
     for i in 2..argv.len():
         let a = argv[i]
@@ -907,11 +1011,12 @@ fn run_uat_command(argv: &List[str]) -> i32:
         else if a == "--cross-check": cross_check = true
         else if a == "--record-platform-passes": record_passes = true
         else if a == "--check-platform-passes": check_passes = true
+        else if a == "--record-images": record_images = true
         else if a == "--help" or a == "-h":
-            print("usage: with uat [<scenario>] [--list] [--keep] [--strict] [--from-source] [--cold-and-warm] [--cross-check] [--record-platform-passes] [--check-platform-passes]\n  runs the project's acceptance scenarios (uat/*.uat, spec §18.5d);\n  WITH_UAT_WITH=<path> names the toolchain a scenario's `with` runs")
+            print("usage: with uat [<scenario>] [--list] [--keep] [--strict] [--from-source] [--cold-and-warm] [--cross-check] [--record-images] [--record-platform-passes] [--check-platform-passes]\n  runs the project's acceptance scenarios (uat/*.uat, spec §18.5d);\n  WITH_UAT_WITH=<path> names the toolchain a scenario's `with` runs")
             return 0
         else if a.starts_with("-"):
-            eprint("error: unknown option '" ++ a ++ "' (with uat [<scenario>] [--list] [--keep] [--strict] [--from-source] [--cold-and-warm] [--cross-check] [--record-platform-passes] [--check-platform-passes])")
+            eprint("error: unknown option '" ++ a ++ "' (with uat [<scenario>] [--list] [--keep] [--strict] [--from-source] [--cold-and-warm] [--cross-check] [--record-images] [--record-platform-passes] [--check-platform-passes])")
             return 2
         else if wanted.len() == 0: wanted = a
         else:
@@ -929,7 +1034,7 @@ fn run_uat_command(argv: &List[str]) -> i32:
         return 1
     if check_passes:
         return (not uat_check_platform_passes(root, paths)) as i32
-    let run_opts = UatRunOpts { keep, from_source, cold_and_warm, cross_check }
+    let run_opts = UatRunOpts { keep, from_source, cold_and_warm, cross_check, record_images }
     let host_full = uat_host_platform_full()
     let scratch = uat_join(root, "out/uat/.probe")
     var pass = 0
