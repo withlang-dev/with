@@ -372,6 +372,8 @@ impl BundleEmitter:
             return "str"
         if tk == TypeKind.TY_VA_LIST:
             return "c_va_list"
+        if tk == TypeKind.TY_JMP_BUF:
+            return "c_jmp_buf"
         // §4.3d: the parameterized spelling, which every shape has.
         if tk == TypeKind.TY_VECTOR:
             return "Vector[" ++ self.spell(sema, sema.get_type_d0(resolved)) ++ f", {sema.get_type_d1(resolved)}]"

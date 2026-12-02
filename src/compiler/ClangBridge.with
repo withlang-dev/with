@@ -989,9 +989,27 @@ unsafe fn cimport_type_is_va_list_parameter(ty: CXType):
     canonical.kind == CXType_Pointer and
         cimport_type_decl_named(clang_getPointeeType(canonical), "__va_list_tag\0" as *const u8)
 
+// #1217: C's jmp_buf (array typedef `int[48]` on Darwin arm64, `struct
+// __jmp_buf_tag[1]` on glibc, `_JBTYPE[16]` on Windows) maps to With's
+// per-target opaque `c_jmp_buf` value type (and `*mut c_jmp_buf` in C
+// parameter position, where the array typedef decays to a pointer).
+unsafe fn cimport_type_is_jmp_buf(ty: CXType, depth: i32) -> bool:
+    if depth > MAX_TYPE_DEPTH: return false
+    if ty.kind == CXType_Elaborated:
+        return cimport_type_is_jmp_buf(clang_Type_getNamedType(ty), depth + 1)
+    if ty.kind == CXType_Typedef:
+        if cimport_type_decl_named(ty, "jmp_buf\0" as *const u8):
+            return true
+        return cimport_type_is_jmp_buf(clang_getTypedefDeclUnderlyingType(clang_getTypeDeclaration(ty)), depth + 1)
+    if ty.kind == CXType_ConstantArray and clang_getArraySize(ty) == 1:
+        return cimport_type_decl_named(clang_getArrayElementType(ty), "__jmp_buf_tag\0" as *const u8)
+    false
+
 unsafe fn translate_parameter_type(s: *mut CImportSession, ty: CXType, depth: i32):
     if cimport_type_is_va_list_parameter(ty):
         return session_strdup(s, "c_va_list\0" as *const u8)
+    if cimport_type_is_jmp_buf(ty, 0):
+        return session_strdup(s, "*mut c_jmp_buf\0" as *const u8)
     // C adjusts a parameter of array type to a pointer to its element
     // (`int v[4]` is `int *v`); libclang reports the written array type.
     // An incomplete array (`char *argv[]`) already translates as a pointer.
@@ -1054,6 +1072,8 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
     // Darwin. A substring in an unrelated name is never a type identity.
     if cimport_type_is_va_list(ty, depth):
         return session_strdup(s, "c_va_list\0" as *const u8)
+    if cimport_type_is_jmp_buf(ty, depth):
+        return session_strdup(s, "c_jmp_buf\0" as *const u8)
     if ty.kind == CXType_Typedef:
         return translate_type_recursive_mode(s, clang_getTypedefDeclUnderlyingType(clang_getTypeDeclaration(ty)), depth + 1, is_last_struct_field, preserve_incomplete_arrays)
     if ty.kind == CXType_Elaborated:

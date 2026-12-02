@@ -227,6 +227,12 @@ pub fn errno_ptr() -> *mut i32: with_libc_errno()
 
 // process / time
 pub extern fn abort() -> Never
+// #1217: C99 <setjmp.h> non-local jumps; lowered directly in the caller's
+// stack frame with LLVM's `returns_twice` / `noreturn` attributes and the
+// target's C runtime entry point. Calling `setjmp` requires `unsafe` and a
+// stack frame holding no owned values.
+pub extern fn setjmp(env: *mut c_jmp_buf) -> c_int
+pub extern fn longjmp(env: *mut c_jmp_buf, val: c_int) -> Never
 // Assertion reporters of the Darwin (`__assert_rtn`), glibc
 // (`__assert_fail`) and mingw-w64 (`_assert`) assert.h expansions, modeled
 // portably: none of the symbols exists on the other platforms, and a corpus

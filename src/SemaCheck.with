@@ -6501,6 +6501,12 @@ impl Sema:
         let saved_eff_param_direct_effs = sema_clone_i32_list(self.current_fn_param_direct_effs)
         let saved_raw_derefs = self.current_fn_raw_derefs
         self.current_fn_raw_derefs = 0
+        let saved_setjmp_node = self.cur_fn_setjmp_node
+        let saved_owned_local_node = self.cur_fn_owned_local_node
+        let saved_owned_local_sym = self.cur_fn_owned_local_sym
+        self.cur_fn_setjmp_node = 0
+        self.cur_fn_owned_local_node = 0
+        self.cur_fn_owned_local_sym = 0
         // §21.1 rule 6: a declaration check_bodies' loop skipped as lazy (a
         // std generic instantiated on demand) resolves its `from` clause
         // here, before its merge reads it.
@@ -6529,7 +6535,13 @@ impl Sema:
             let eff_ps = self.ast.fn_meta_param_start(meta)
             let eff_pc = self.ast.fn_meta_param_count(meta)
             for pi in 0..eff_pc:
-                self.current_fn_param_syms.push(self.ast.fn_param_name(eff_ps, pi))
+                let param_sym = self.ast.fn_param_name(eff_ps, pi)
+                self.current_fn_param_syms.push(param_sym)
+                if self.cur_fn_owned_local_node == 0 and pi < self.sig_get_param_count(sig_idx):
+                    let pty = self.sig_param_type(sig_idx, pi)
+                    if pty != 0 and not self.copy_is_bits(pty) and not self.param_is_by_reference(pty):
+                        self.cur_fn_owned_local_node = node
+                        self.cur_fn_owned_local_sym = param_sym
                 // §9.5/G2 (D6): a `move self` receiver is CONSUMED by the callee, so
                 // seed its effect with CONSUME. The declared mode (D5 superseded) decides
                 // it OWNED (not share-place), matching how the MIR already treats it —
@@ -6752,6 +6764,11 @@ impl Sema:
             self.declared_from_checks.push(self.local_file_id)
         if sig_idx >= 0 and self.current_fn_raw_derefs != 0: self.sig_raw_deref_bodies.insert(sig_idx, 1)
         self.current_fn_raw_derefs = saved_raw_derefs
+        if self.cur_fn_setjmp_node != 0 and self.cur_fn_owned_local_node != 0:
+            self.emit_error("cannot call 'setjmp' in a function holding owned value '" ++ self.pool_resolve(self.cur_fn_owned_local_sym) ++ "' (longjmp skips With drops; #1217)", self.cur_fn_setjmp_node)
+        self.cur_fn_setjmp_node = saved_setjmp_node
+        self.cur_fn_owned_local_node = saved_owned_local_node
+        self.cur_fn_owned_local_sym = saved_owned_local_sym
 
         // Restore state
         self.current_fn_sig_idx = saved_eff_sig_idx
@@ -7614,6 +7631,9 @@ impl Sema:
             // a C return type. The other target representations can return.
             if allow_void != 0 and fn_abi_c_va_list_uses_caller_place(target_spec_os(), target_spec_arch()): return 0
             return 1
+        if k == TypeKind.TY_JMP_BUF:
+            if allow_void != 0: return 0
+            return 1
         if k == TypeKind.TY_VOID:
             return allow_void
         if k == TypeKind.TY_PTR:
@@ -7734,6 +7754,7 @@ impl Sema:
         let r = self.resolve_alias(tid as TypeId) as i32
         let k = self.get_type_kind(r)
         if k == TypeKind.TY_VA_LIST: return "va_list"
+        if k == TypeKind.TY_JMP_BUF: return "jmp_buf"
         if k == TypeKind.TY_VOID:
             return "void"
         if k == TypeKind.TY_BOOL:
@@ -9974,6 +9995,23 @@ impl Sema:
             return false
         let path = self.fn_symbol_source_path(fn_sym)
         sema_path_is_std_module(path, "sync") or sema_path_is_std_module(path, "collections")
+
+    // #1217: recognize `extern fn setjmp(env: *mut c_jmp_buf) -> c_int` (1)
+    // and `extern fn longjmp(env: *mut c_jmp_buf, val: c_int) -> Never` (2).
+    fn fn_sig_c_setjmp_kind(fn_sym: i32, sig_idx: i32) -> i32:
+        if sig_idx < 0 or not self.extern_fn_names.contains(fn_sym) or not self.resolves_to_extern(fn_sym):
+            return 0
+        let raw = self.pool_resolve(fn_sym)
+        let pc = self.sig_get_param_count(sig_idx)
+        if (raw == "setjmp" or raw.ends_with(".setjmp")) and pc == 1:
+            let p0 = self.resolve_alias(self.sig_param_type(sig_idx, 0) as TypeId)
+            if self.get_type_kind(p0) == TypeKind.TY_PTR and self.get_type_kind(self.resolve_alias(self.get_type_d0(p0) as TypeId)) == TypeKind.TY_JMP_BUF:
+                return 1
+        if (raw == "longjmp" or raw.ends_with(".longjmp")) and pc == 2:
+            let p0 = self.resolve_alias(self.sig_param_type(sig_idx, 0) as TypeId)
+            if self.get_type_kind(p0) == TypeKind.TY_PTR and self.get_type_kind(self.resolve_alias(self.get_type_d0(p0) as TypeId)) == TypeKind.TY_JMP_BUF:
+                return 2
+        0
 
     // A cast to an integer, float or bool from a value with no numeric
     // conversion: a str, an array, a slice, a tuple, or a struct that is
@@ -18710,6 +18748,9 @@ impl Sema:
             return self.ty_void as i32
         self.binding_decl_nodes.insert(name, node)
         self.record_binding_value_node(name, value)
+        if self.cur_fn_owned_local_node == 0 and bind_type != 0 and field_view_let == 0 and not self.auto_ref_binding_values.contains(value) and not self.copy_is_bits(bind_type as i32) and self.get_type_kind(self.resolve_alias(bind_type)) != TypeKind.TY_REF:
+            self.cur_fn_owned_local_node = node
+            self.cur_fn_owned_local_sym = name
         // D93: a literal's binding, or a later `let` of the name that is not one.
         let fn_name_key = (self.current_fn_sig_idx as i64) * 4294967296 + name as i64
         self.fn_literal_lets.insert(fn_name_key, if use_typed and self.ast.kind(node) == NodeKind.NK_LET_BINDING: node else: 0)
@@ -31162,6 +31203,16 @@ impl Sema:
             // std's `fence` is the atomic fence intrinsic: its declaration,
             // not its name, says so (a user's own `fence` is a function).
             self.note_call_callee(node, if self.fn_symbol_is_std_fence(fn_sym): CallCalleeKind.AtomicFence else: CallCalleeKind.Function)
+            let sj_kind = self.fn_sig_c_setjmp_kind(fn_sym, sig_idx)
+            if sj_kind != 0:
+                if sj_kind == 1:
+                    if self.in_async_fn != 0:
+                        self.emit_error("cannot call 'setjmp' inside an async function (fiber suspension across setjmp is unsupported; #1217)", node)
+                    else if self.closure_body_depth > 0:
+                        self.emit_error("cannot call 'setjmp' inside a closure (#1217)", node)
+                    else if self.cur_fn_setjmp_node == 0:
+                        self.cur_fn_setjmp_node = node
+                self.setjmp_calls.insert(node, sj_kind)
             self.emit_no_await_guard_may_suspend_call(node, fn_sym)
             if self.task_fns.contains(fn_sym):
                 self.note_allocation_site(node, AllocConstructKind.ASYNC_FIBER, false, 0)
@@ -40735,7 +40786,7 @@ impl Sema:
         let resolved = self.resolve_alias(tid as TypeId) as i32
         let tk = self.get_type_kind(resolved as TypeId)
         let here = if path.len() == 0: f"type '{self.type_name(tid)}'" else: f"field '{path}' ({self.type_name(tid)})"
-        if tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_PTR or tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_VA_LIST: return ""
+        if tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_PTR or tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_VA_LIST or tk == TypeKind.TY_JMP_BUF: return ""
         if tk == TypeKind.TY_ENUM: return if self.enum_variant_sym_for_discriminant(resolved, 0) != 0: "" else: here
         if tk == TypeKind.TY_ARRAY: return self.zero_invalid_part(self.get_type_d0(resolved as TypeId), path ++ "[]")
         if tk == TypeKind.TY_GENERIC_INST:
@@ -41001,7 +41052,7 @@ impl Sema:
         cast_tid as TypeId
 
     mut fn check_static_type_method_call(obj_type: i32, field: i32, extra_start: i32, arg_count: i32, node: i32) -> i32:
-        if field == self.syms.zeroed and self.type_is_c_record(obj_type):
+        if field == self.syms.zeroed and (self.type_is_c_record(obj_type) or self.get_type_kind(self.resolve_alias(obj_type as TypeId)) == TypeKind.TY_JMP_BUF):
             return self.check_zeroed_call(obj_type, arg_count, node)
         let is_type_method =
             field == self.syms.fields or

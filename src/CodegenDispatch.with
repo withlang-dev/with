@@ -220,6 +220,8 @@ impl Codegen:
             return wl_i1_type(self.context)
         if tk == TypeKind.TY_VA_LIST:
             return self.c_va_list_llvm_type()
+        if tk == TypeKind.TY_JMP_BUF:
+            return self.c_jmp_buf_llvm_type()
         // §4.3d: `<N x T>`; a mask is `<N x iW>`.
         if tk == TypeKind.TY_VECTOR:
             return wl_vector_type(self.mir_sema_type_to_llvm(self.mir_type_d0_at(resolved)), self.mir_type_d1_at(resolved))
@@ -12848,6 +12850,63 @@ impl Codegen:
                 return false
             let value = self.emit_c_va_arg(list_ptr, arg_ty)
             self.mir_finish_intrinsic_call(body, dest_place, next_bb, value)
+            return true
+        if intrinsic == MirIntrinsic.C_SETJMP:
+            let env_ptr = self.mir_intrinsic_arg(body, args_id, 0)
+            let i32_ty = wl_i32_type(self.context)
+            let ptr_ty = wl_ptr_type(self.context)
+            var result: i64 = 0
+            if target_spec_arch() == "wasm32":
+                result = wl_const_int(i32_ty, 0, 0)
+            else if target_spec_os() == "Windows":
+                let ptypes = [ptr_ty, ptr_ty]
+                let fty = wl_function_type(i32_ty, list_data_i64(ptypes), 2, 0)
+                var fn_val = wl_get_named_function(self.llmod, "__intrinsic_setjmpex")
+                if fn_val == 0:
+                    fn_val = wl_add_function(self.llmod, "__intrinsic_setjmpex", fty)
+                wl_add_fn_attr(self.context, fn_val, "returns_twice")
+                let cargs = [env_ptr, wl_const_null(ptr_ty)]
+                result = wl_build_call(self.builder, fty, fn_val, list_data_i64(cargs), 2)
+                wl_add_call_attr(self.context, result, "returns_twice")
+            else:
+                let ptypes = [ptr_ty]
+                let fty = wl_function_type(i32_ty, list_data_i64(ptypes), 1, 0)
+                var fn_val = wl_get_named_function(self.llmod, "_setjmp")
+                if fn_val == 0:
+                    fn_val = wl_add_function(self.llmod, "_setjmp", fty)
+                wl_add_fn_attr(self.context, fn_val, "returns_twice")
+                let cargs = [env_ptr]
+                result = wl_build_call(self.builder, fty, fn_val, list_data_i64(cargs), 1)
+                wl_add_call_attr(self.context, result, "returns_twice")
+            self.mir_finish_intrinsic_call(body, dest_place, next_bb, result)
+            return true
+        if intrinsic == MirIntrinsic.C_LONGJMP:
+            let env_ptr = self.mir_intrinsic_arg(body, args_id, 0)
+            let val_raw = self.mir_intrinsic_arg(body, args_id, 1)
+            let i32_ty = wl_i32_type(self.context)
+            let void_ty = wl_void_type(self.context)
+            let ptr_ty = wl_ptr_type(self.context)
+            if target_spec_arch() == "wasm32":
+                let fty = wl_function_type(void_ty, 0, 0, 0)
+                var fn_val = wl_get_named_function(self.llmod, "abort")
+                if fn_val == 0:
+                    fn_val = wl_add_function(self.llmod, "abort", fty)
+                wl_add_fn_attr(self.context, fn_val, "noreturn")
+                let call_val = wl_build_call(self.builder, fty, fn_val, 0, 0)
+                wl_add_call_attr(self.context, call_val, "noreturn")
+            else:
+                let sym = if target_spec_os() == "Windows": "longjmp" else: "_longjmp"
+                let ptypes = [ptr_ty, i32_ty]
+                let fty = wl_function_type(void_ty, list_data_i64(ptypes), 2, 0)
+                var fn_val = wl_get_named_function(self.llmod, sym)
+                if fn_val == 0:
+                    fn_val = wl_add_function(self.llmod, sym, fty)
+                wl_add_fn_attr(self.context, fn_val, "noreturn")
+                let val_i32 = if wl_type_of(val_raw) != i32_ty: wl_build_trunc(self.builder, val_raw, i32_ty) else: val_raw
+                let cargs = [env_ptr, val_i32]
+                let call_val = wl_build_call(self.builder, fty, fn_val, list_data_i64(cargs), 2)
+                wl_add_call_attr(self.context, call_val, "noreturn")
+            wl_build_unreachable(self.builder)
             return true
         false
 

@@ -39,6 +39,10 @@ enum TypeKind: i32:
     // arguments (d0 = the value). Only ever a generic substitution, never
     // the type of a value.
     TY_CONST_INT = 24
+    // #1217: C's jmp_buf, modeled per target (size and alignment in
+    // TypeLayout). Opaque to With code; Copy; zero-valid; passed by pointer
+    // (`*mut c_jmp_buf`) to `setjmp` and `longjmp`.
+    TY_JMP_BUF = 25
 
 pub type TypeId = i32
 
@@ -261,6 +265,11 @@ enum MirIntrinsic: i32:
     VA_START
     VA_ARG
     VA_END
+    // #1217: C setjmp/longjmp lowered directly in the caller's stack frame
+    // with LLVM's `returns_twice` / `noreturn` attributes and the target's
+    // C runtime symbol (`_setjmp`/`_longjmp`, Windows `__intrinsic_setjmpex`/`longjmp`).
+    C_SETJMP
+    C_LONGJMP
     // §4.3d (D78): vector operations Sema decided (Sema.vector_ops).
     // SIMD_BITCAST: `.bits()` / `from_bits` — arg 0 reinterpreted as the
     // destination vector type. SIMD_SELECT: (mask, a, b) -> a lane where the
