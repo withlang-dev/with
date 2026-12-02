@@ -10135,11 +10135,9 @@ impl Sema:
         // park, and the lowering adds the §14.7 cancellation point (#1293).
         if type_name == "Sender":
             if method_name == "send": return MirIntrinsic.CHAN_SEND
-            if method_name == "close": return MirIntrinsic.CHAN_CLOSE
             return MirIntrinsic.NONE
         if type_name == "Receiver":
             if method_name == "recv": return MirIntrinsic.CHAN_RECV
-            if method_name == "close": return MirIntrinsic.CHAN_CLOSE
             return MirIntrinsic.NONE
         if type_name == "Task" or type_name == "ScopedTask":
             if method_name == "cancel": return MirIntrinsic.FIBER_CANCEL
@@ -37112,7 +37110,7 @@ impl Sema:
                     let atomic_payload = get_generic_inst_arg(resolved as i32, 0)
                     return ensure_result_type_for(atomic_payload, atomic_payload)
         if pool_resolve(owner_sym) == "Sender":
-            if method_name == "send" or method_name == "close":
+            if method_name == "send":
                 return ty_void as i32
         if pool_resolve(owner_sym) == "Receiver":
             if method_name == "recv":
@@ -37128,8 +37126,6 @@ impl Sema:
                     recv_args.push(recv_elem)
                     return ensure_generic_inst_type(syms.option, recv_args, 1) as i32
                 return ty_i32 as i32
-            if method_name == "close":
-                return ty_void as i32
 
         if tk == TypeKind.TY_STR:
             if len_method_ret != 0:
@@ -38763,7 +38759,6 @@ impl Sema:
         let owner = pool_resolve(get_type_d0(recv_r as TypeId))
         if owner == "Sender" and method == "send": return CallBuiltin.EndpointSend
         if owner == "Receiver" and method == "recv": return CallBuiltin.EndpointRecv
-        if (owner == "Sender" or owner == "Receiver") and method == "close": return CallBuiltin.EndpointClose
         CallBuiltin.None
 
     mut fn check_method_call_parts_inner(expr: i32, field: i32, extra_start: i32, arg_count: i32, node: i32, known_recv_ty: i32) -> i32:

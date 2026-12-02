@@ -12653,23 +12653,6 @@ impl Codegen:
                 wl_build_store(builder, recv_tag, option_tag_ptr(recv_opt_ty, recv_slot))
             result = wl_build_load(builder, recv_opt_ty, recv_slot)
 
-        else if intrinsic == MirIntrinsic.CHAN_CLOSE:
-            // .close(): extract handle, call with_channel_close(handle)
-            let close_recv = mir_intrinsic_arg(body, args_id, 0)
-            let close_handle = wl_build_extract_value(builder, close_recv, 0)
-            let cc_fn_name = "with_channel_close"
-            var cc_fn = wl_get_named_function(llmod, cc_fn_name)
-            if cc_fn == 0:
-                let ccp: List[i64] = []
-                ccp.push(wl_i64_type(context))
-                let ccft = wl_function_type(wl_void_type(context), list_data_i64(ccp), 1, 0)
-                cc_fn = wl_add_function(llmod, cc_fn_name, ccft)
-            let ccft2 = wl_global_get_value_type(cc_fn)
-            let cca: List[i64] = []
-            cca.push(close_handle)
-            wl_build_call(builder, ccft2, cc_fn, list_data_i64(cca), 1)
-            result = wl_const_int(wl_i32_type(context), 0, 0)
-
         else if intrinsic == MirIntrinsic.SCOPE_CREATE:
             // with_scope_create() -> i64
             var sc_fn = wl_get_named_function(llmod, "with_scope_create")
@@ -13378,9 +13361,9 @@ impl Codegen:
                 if gc_call_builtin == CallBuiltin.ScopeTrack:
                     if mir_emit_async_scope_track_call(body, args_id, dest_place, next_bb):
                         return true
-                // A channel endpoint's send/recv/close (Sema's record, #2043).
-                if gc_call_builtin == CallBuiltin.EndpointSend or gc_call_builtin == CallBuiltin.EndpointRecv or gc_call_builtin == CallBuiltin.EndpointClose:
-                    let gc_endpoint_intrinsic = if gc_call_builtin == CallBuiltin.EndpointSend: MirIntrinsic.CHAN_SEND else if gc_call_builtin == CallBuiltin.EndpointRecv: MirIntrinsic.CHAN_RECV else: MirIntrinsic.CHAN_CLOSE
+                // A channel endpoint's send/recv (Sema's record, #2043).
+                if gc_call_builtin == CallBuiltin.EndpointSend or gc_call_builtin == CallBuiltin.EndpointRecv:
+                    let gc_endpoint_intrinsic = if gc_call_builtin == CallBuiltin.EndpointSend: MirIntrinsic.CHAN_SEND else: MirIntrinsic.CHAN_RECV
                     return mir_emit_intrinsic_call(body, gc_endpoint_intrinsic, args_id, dest_place, next_bb)
 
                 if sema.try_branch_fns.contains(gc_node):
