@@ -54,16 +54,16 @@ impl[T] List[T]:
             return None
         let last = len - 1
         let es = sizeof[T]()
-        let slot = with_vec_get_ptr_es((&raw mut self) as *mut u8, last, es) as *mut T
-        let item: T = unsafe { *slot }
+        let item: T = unsafe { *((ptr as i64 + last * es) as *mut T) }
         with_vec_remove_es((&raw mut self) as *mut u8, last, es)
         Some(item)
 
     /// Remove and return the element at `index`, shifting later elements down.
     pub comptime mut fn remove(index: i64) -> T:
+        if index < 0 or index >= len:
+            panic("List index out of bounds")
         let es = sizeof[T]()
-        let slot = with_vec_get_ptr_es((&raw mut self) as *mut u8, index, es) as *mut T
-        let item: T = unsafe { *slot }
+        let item: T = unsafe { *((ptr as i64 + index * es) as *mut T) }
         with_vec_remove_es((&raw mut self) as *mut u8, index, es)
         item
 

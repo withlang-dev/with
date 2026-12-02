@@ -31841,6 +31841,10 @@ impl Sema:
     // Ceremony census: `Some(x)` where `Option[T]` is demanded and `x` is a
     // `T` that is not itself an Option — the demand converts `x` (D103).
     mut fn note_some_at_option_demand(node: i32, expected_option: i32):
+        // A generic body returning Option[T] must keep `Some(x)`: T may be
+        // instantiated with Unit or Option[U], where bare `x` does not wrap.
+        if in_concrete_generic_body != 0:
+            return
         if ast.kind(node) != NodeKind.NK_CALL or ast.get_data2(node) != 1:
             return
         let callee = ast.get_data0(node)

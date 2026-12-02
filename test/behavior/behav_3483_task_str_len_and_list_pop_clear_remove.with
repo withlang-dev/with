@@ -3,7 +3,7 @@
 // #3483: Task/ScopedTask is_done/was_cancelled, str is_empty/len32/len64/ulen32,
 // and List pop/clear/remove are stdlib methods.
 
-extern fn with_runtime_run_one_step() -> Unit
+extern fn with_runtime_run_one_step()
 
 async fn finish_now(v: i32) -> i32: v * 2
 
@@ -70,5 +70,11 @@ fn main:
     units.remove(0)
     units.clear()
     assert(units.is_empty())
+
+    // Nested Option[Option[i32]]: pop() must return Some(None), not None
+    var opts: List[Option[i32]] = [None, Some(7)]
+    assert(opts.pop() == Some(Some(7)))
+    assert(opts.pop() == Some(None))
+    assert(opts.pop() == None)
 
     print("ok")

@@ -10043,7 +10043,7 @@ impl CCodegen:
             return true
         // Runtime entry points with_runtime.h declares (in the runtime's
         // own signatures, rt_core.with): a second, emitted extern conflicted.
-        if name == "with_arg_at" or name == "with_vec_get_ptr_es":
+        if name == "with_arg_at" or name == "with_vec_get_ptr_es" or name == "with_vec_remove_es" or name == "with_vec_clear":
             return true
         if name == "mkstemp" or name == "strtod" or name == "realpath" or name == "getenv":
             return true

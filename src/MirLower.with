@@ -16624,7 +16624,7 @@ impl MirBuilder:
             expected_type = saved_expected
             // The new value moves into the result (#605's struct-literal rule):
             // a moved temporary's statement drop is retired, a moved local reset.
-            if field_ty != 0 and sema.type_needs_drop_frozen(field_ty) != 0:
+            if field_ty != 0 and (sema.type_needs_drop_frozen(field_ty) != 0 or sema.type_is_task(field_ty) != 0):
                 consume_moved_operand(f_val)
             update_ops.push(f_val)
 
@@ -16679,7 +16679,8 @@ impl MirBuilder:
         body.push_stmt(cur_bb, StmtKind.Assign, place, rv, ast.get_start(expr))
         // #605/#698: the wrapped Ok payload is moved into the aggregate —
         // consume it so a registered payload temp is not also flush-dropped.
-        if sema.type_needs_drop_frozen(expr_type(expr)) != 0:
+        let wrap_ty = expr_type(expr)
+        if sema.type_needs_drop_frozen(wrap_ty) != 0 or sema.type_is_task(wrap_ty) != 0:
             consume_moved_operand(op)
         body.new_operand(OperandKind.OK_COPY, place)
 
@@ -18101,7 +18102,7 @@ impl MirBuilder:
                         // never registered; the fn-level frame exposed it.
                         if vc_arg != 0:
                             let vc_arg_drop_ty = if vc_payload_ty != 0: vc_payload_ty else: expr_type(vc_arg)
-                            if sema.type_needs_drop_frozen(vc_arg_drop_ty) != 0:
+                            if sema.type_needs_drop_frozen(vc_arg_drop_ty) != 0 or sema.type_is_task(vc_arg_drop_ty) != 0:
                                 consume_moved_operand(vc_arg_op)
                     let vc_fid = body.new_agg_fields(vc_fields, vc_names)
                     let vc_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, vc_fid, vc_variant_idx)
@@ -18323,7 +18324,7 @@ impl MirBuilder:
                 // Drop impl: non-Drop value types are left to copy, which the
                 // codebase relies on to share data across constructions and which is
                 // harmless without a destructor.
-                if sema.type_needs_drop_frozen(f_ty) != 0:
+                if sema.type_needs_drop_frozen(f_ty) != 0 or sema.type_is_task(f_ty) != 0:
                     consume_moved_operand(f_op)
             if sema.struct_literal_decl_node(sl_name_sym, sl_struct_ty) != 0:
                 let sl_td_node = sema.struct_literal_decl_node(sl_name_sym, sl_struct_ty)
@@ -18433,7 +18434,7 @@ impl MirBuilder:
                 // element's own type it was copied in with no retain, and the
                 // tuple and the list each freed the buffer once.
                 let field_ty = tuple_field_type(node, i, elem_ty)
-                if sema.type_needs_drop_frozen(field_ty) != 0:
+                if sema.type_needs_drop_frozen(field_ty) != 0 or sema.type_is_task(field_ty) != 0:
                     consume_moved_operand(elem_op)
             let tup_fid = body.new_agg_fields(tup_fields, tup_names)
             let tup_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, tup_fid, 0)
@@ -18521,7 +18522,8 @@ impl MirBuilder:
                 // #605/#606: move a Drop element into the array; consume the source so
                 // it is not also dropped at scope exit. Paired with the array's
                 // element-drop (mir_emit_drop_array_ptr) — both land together.
-                if sema.type_needs_drop_frozen(expr_type(elem_node)) != 0:
+                let arr_elem_ty = expr_type(elem_node)
+                if sema.type_needs_drop_frozen(arr_elem_ty) != 0 or sema.type_is_task(arr_elem_ty) != 0:
                     consume_moved_operand(arr_elem_op)
             let arr_fid = body.new_agg_fields(arr_fields, arr_names)
             let arr_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, arr_fid, 0)
@@ -18594,7 +18596,7 @@ impl MirBuilder:
                 // source so it is not also dropped at scope exit. Paired with the
                 // enum's variant-aware payload drop (mir_emit_drop_enum_ptr).
                 let vs_arg_drop_ty = if vs_payload_ty != 0: vs_payload_ty else: expr_type(vs_arg)
-                if sema.type_needs_drop_frozen(vs_arg_drop_ty) != 0:
+                if sema.type_needs_drop_frozen(vs_arg_drop_ty) != 0 or sema.type_is_task(vs_arg_drop_ty) != 0:
                     consume_moved_operand(vs_arg_op)
             let vs_fid = body.new_agg_fields(vs_fields, vs_names)
             let vs_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, vs_fid, vs_variant_idx)
