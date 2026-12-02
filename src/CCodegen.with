@@ -106,7 +106,6 @@ enum CcBuiltin: i32:
     GENERIC_CALL
     DYN_VTABLE_CMP
     DYN_DOWNCAST
-    OPT_FILTER
     ROTATE_LEFT
     ROTATE_RIGHT
     LIST_WITH_CAPACITY
@@ -183,7 +182,6 @@ fn cc_builtin_uses_option_receiver(kind: CcBuiltin) -> bool:
     if kind == CcBuiltin.OPT_IS_NONE: return true
     if kind == CcBuiltin.OPT_UNWRAP: return true
     if kind == CcBuiltin.OPT_EXPECT: return true
-    if kind == CcBuiltin.OPT_FILTER: return true
     false
 
 enum CcCalleeHint: i32:
@@ -6812,7 +6810,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.DYN_VTABLE_CMP: return CcBuiltin.DYN_VTABLE_CMP
     if intrinsic == MirIntrinsic.DYN_DOWNCAST: return CcBuiltin.DYN_DOWNCAST
     if intrinsic == MirIntrinsic.DYN_CALL: return CcBuiltin.DYN_CALL
-    if intrinsic == MirIntrinsic.OPT_FILTER: return CcBuiltin.OPT_FILTER
     if intrinsic == MirIntrinsic.ROTATE_LEFT: return CcBuiltin.ROTATE_LEFT
     if intrinsic == MirIntrinsic.ROTATE_RIGHT: return CcBuiltin.ROTATE_RIGHT
     if intrinsic == MirIntrinsic.LIST_WITH_CAPACITY: return CcBuiltin.LIST_WITH_CAPACITY
@@ -8030,10 +8027,6 @@ impl CCodegen:
 
         if kind == CcBuiltin.DYN_DOWNCAST:
             fail("emit-c does not support dynamic trait downcast")
-            return "\n"
-
-        if kind == CcBuiltin.OPT_FILTER:
-            fail("emit-c does not support opt.filter (requires closure support)")
             return "\n"
 
         ""

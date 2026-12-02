@@ -10201,7 +10201,6 @@ impl Sema:
             if method_name == "is_none": return MirIntrinsic.OPT_IS_NONE
             if method_name == "unwrap": return MirIntrinsic.OPT_UNWRAP
             if method_name == "expect": return MirIntrinsic.OPT_EXPECT
-            if method_name == "filter": return MirIntrinsic.OPT_FILTER
             return MirIntrinsic.NONE
         if type_name == "Result":
             if method_name == "is_ok": return MirIntrinsic.OPT_IS_SOME
@@ -29072,7 +29071,7 @@ impl Sema:
                 return true
         if owner_sym == syms.result:
             let result_method_name = pool_resolve(field)
-            if field == syms.unwrap or field == syms.is_ok or field == syms.is_err or field == syms.map or field == syms.transpose or result_method_name == "map_err" or result_method_name == "unwrap_or" or result_method_name == "context" or result_method_name == "with_context":
+            if field == syms.unwrap or field == syms.is_ok or field == syms.is_err or field == syms.map or field == syms.transpose or result_method_name == "map_err" or result_method_name == "unwrap_or":
                 return true
         if owner_sym == syms.fixed_string:
             let fixed_method_name = pool_resolve(field)
@@ -36379,14 +36378,6 @@ impl Sema:
         args.push(err_ty)
         find_generic_inst_type(syms.result, args, 2) as i32
 
-    mut fn ensure_context_error_type_for(source_err_ty: i32) -> i32:
-        let found = find_generic_inst(syms.context_error, source_err_ty)
-        if found != 0:
-            return found
-        let args: List[i32] = []
-        args.push(source_err_ty)
-        ensure_generic_inst_type(syms.context_error, args, 1) as i32
-
     fn fn_return_type(fn_ty: i32) -> i32:
         let resolved = resolve_alias(fn_ty as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_FN:
@@ -36607,40 +36598,13 @@ impl Sema:
                 return 0
             let inner_ty = get_generic_inst_arg(ok_resolved as i32, 0)
             return ensure_option_type_for(ensure_result_type_for(inner_ty, err_ty))
-        if method_name == "ok":
-            if arg_count != 0:
-                emit_error("Result.ok() expects no arguments", node)
-                return 0
-            return ensure_option_type_for(get_generic_inst_arg(recv_type, 0))
-        if method_name == "err":
-            if arg_count != 0:
-                emit_error("Result.err() expects no arguments", node)
-                return 0
-            return ensure_option_type_for(get_generic_inst_arg(recv_type, 1))
-        if method_name != "map" and method_name != "map_err" and method_name != "context" and method_name != "with_context" and method_name != "and_then" and method_name != "or_else" and method_name != "unwrap_or_else" and method_name != "inspect" and method_name != "inspect_err":
+        if method_name != "map" and method_name != "map_err" and method_name != "and_then" and method_name != "or_else" and method_name != "unwrap_or_else" and method_name != "inspect" and method_name != "inspect_err":
             return 0
         if arg_count != 1:
             emit_error("Result." ++ method_name ++ "() expects exactly one argument", node)
             return 0
         let ok_ty = get_generic_inst_arg(recv_type, 0)
         let err_ty = get_generic_inst_arg(recv_type, 1)
-        if method_name == "context":
-            let msg_ty = arg_types[0]
-            let msg_node = if has_resolved_call_args(node): get_resolved_call_arg(node, 0) else: ast.get_extra(ast.get_data1(node))
-            check_builtin_method_call_arg("Result.context", 0, ty_str as i32, msg_ty, msg_node)
-            return ensure_result_type_for(ok_ty, ensure_context_error_type_for(err_ty))
-        if method_name == "with_context":
-            let fn_ty = callable_fn_type(arg_types[0] as TypeId)
-            if fn_ty == 0:
-                emit_error("Result.with_context() expects a function argument", node)
-                return 0
-            if get_type_d1(fn_ty) != 0:
-                emit_error("Result.with_context() expects a zero-argument function", node)
-                return 0
-            let msg_ty2 = get_type_d2(fn_ty)
-            if msg_ty2 != 0 and builtin_arg_type_compatible(ty_str as i32, msg_ty2) == false:
-                emit_argument_type_mismatch("Result.with_context", 0, 0, 0, ty_str as i32, msg_ty2, node)
-            return ensure_result_type_for(ok_ty, ensure_context_error_type_for(err_ty))
         let mapped_ty = fn_return_type(arg_types[0])
         if mapped_ty == 0:
             emit_error("Result." ++ method_name ++ "() expects a function argument", node)
@@ -37366,11 +37330,6 @@ impl Sema:
                 let inspect_params: List[i32] = []
                 inspect_params.push(inspect_ref)
                 return ensure_fn_type(inspect_params, 1, ty_void) as i32
-            if method_name == "context" and arg_index == 0:
-                return ty_str as i32
-            if method_name == "with_context" and arg_index == 0:
-                let context_params: List[i32] = []
-                return ensure_fn_type(context_params, 0, ty_str) as i32
         if (owner_sym == syms.option or owner_sym == syms.result) and method_name == "unwrap_or" and arg_index == 0:
             // The direct fallback is likewise a join input. Giving it the
             // payload as an expected type would make behavior order-dependent.
@@ -38152,7 +38111,7 @@ impl Sema:
             if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "and_then" or method_name == "or_else" or method_name == "filter" or method_name == "zip" or method_name == "unzip" or method_name == "flatten" or method_name == "inspect" or method_name == "transpose":
                 return ReceiverMode.Move
         if type_name_sym == syms.result:
-            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "map_err" or method_name == "and_then" or method_name == "or_else" or method_name == "ok" or method_name == "err" or method_name == "inspect" or method_name == "inspect_err" or method_name == "transpose" or method_name == "context" or method_name == "with_context":
+            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "map_err" or method_name == "and_then" or method_name == "or_else" or method_name == "inspect" or method_name == "inspect_err" or method_name == "transpose":
                 return ReceiverMode.Move
         ReceiverMode.Read
 
@@ -38606,14 +38565,10 @@ impl Sema:
         if is_result:
             if name == "map": return MethodLowering.ResMap
             if name == "map_err": return MethodLowering.ResMapErr
-            if name == "context": return MethodLowering.ResContext
-            if name == "with_context": return MethodLowering.ResWithContext
             if name == "and_then": return MethodLowering.ResAndThen
             if name == "or_else": return MethodLowering.ResOrElse
             if name == "inspect": return MethodLowering.ResInspect
             if name == "inspect_err": return MethodLowering.ResInspectErr
-            if name == "ok": return MethodLowering.ResOk
-            if name == "err": return MethodLowering.ResErr
         if name == "join_cleanup" and type_is_task(recv) != 0:
             return MethodLowering.TaskJoinCleanup
         if name == "transpose":

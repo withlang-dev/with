@@ -14137,11 +14137,8 @@ impl MirBuilder:
         if lowering == MethodLowering.OptFlatten:
             return lower_option_flatten_method(self_expr, arg_count, node)
 
-        if lowering == MethodLowering.ResMap or lowering == MethodLowering.ResMapErr or lowering == MethodLowering.ResContext or lowering == MethodLowering.ResWithContext or lowering == MethodLowering.ResAndThen or lowering == MethodLowering.ResOrElse or lowering == MethodLowering.ResInspect or lowering == MethodLowering.ResInspectErr:
+        if lowering == MethodLowering.ResMap or lowering == MethodLowering.ResMapErr or lowering == MethodLowering.ResAndThen or lowering == MethodLowering.ResOrElse or lowering == MethodLowering.ResInspect or lowering == MethodLowering.ResInspectErr:
             return lower_result_combinator_method(self_expr, lowering, arg_start, arg_count, node)
-
-        if lowering == MethodLowering.ResOk or lowering == MethodLowering.ResErr:
-            return lower_result_ok_err_method(self_expr, lowering, arg_count, node)
 
         if lowering == MethodLowering.TaskJoinCleanup:
             return lower_task_join_cleanup_call(self_expr, method_sym, node)
@@ -14512,7 +14509,7 @@ impl MirBuilder:
             recv_type_for_args = autoderef_result_type_for_method(recv_ty, method_sym)
             let recv_resolved = if recv_ty != 0: sema.resolve_alias(recv_ty as TypeId) else: 0
             let recv_kind = sema.get_type_kind(recv_resolved)
-            let raw_pointer_option_receiver = recv_kind == TypeKind.TY_PTR and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT or intrinsic == MirIntrinsic.OPT_IS_SOME or intrinsic == MirIntrinsic.OPT_IS_NONE or intrinsic == MirIntrinsic.OPT_FILTER)
+            let raw_pointer_option_receiver = recv_kind == TypeKind.TY_PTR and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT or intrinsic == MirIntrinsic.OPT_IS_SOME or intrinsic == MirIntrinsic.OPT_IS_NONE)
             let borrowed_payload_eliminator = recv_kind == TypeKind.TY_REF and sema.get_type_d1(recv_resolved) == 0 and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT)
             var recv_op: i32 = 0
             let recv_owner = sema.method_owner_symbol_for_type(recv_type_for_args)
@@ -14770,28 +14767,6 @@ impl MirBuilder:
         // #693: moved payload operands must be consumed (see the ctor twin).
         for field in fields:
             consume_moved_operand(field)
-
-    mut fn lower_context_error_operand(message_op: i32, source_op: i32, context_error_ty: i32, span: i32) -> i32:
-        let fields: List[i32] = []
-        fields.push(message_op)
-        fields.push(source_op)
-        let names: List[i32] = []
-        names.push(pool.intern("message"))
-        names.push(pool.intern("source"))
-        let fid = body.new_agg_fields(fields, names)
-        let rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, fid, 0)
-        let tmp = new_temp(context_error_ty)
-        let place = place_for_local(tmp)
-        body.push_stmt(cur_bb, StmtKind.Assign, place, rv, span)
-        // The source moves out of the Err payload into the ContextError: its
-        // reset-on-move keeps the receiver's scope-exit drop from freeing it
-        // again (#1394: `.context(..)` on an Err double-freed the error).
-        consume_moved_operand(source_op)
-        // The message is the ContextError's too: `with_context`'s closure
-        // result is a temporary, and its scope-exit drop stayed recorded
-        // beside the move into this aggregate.
-        consume_moved_operand(message_op)
-        operand_for_place(place, context_error_ty)
 
     mut fn lower_enum_accessor_call(self_expr: i32, method_sym: i32, node: i32) -> i32:
         var enum_ty = expr_type(self_expr)
@@ -15627,59 +15602,6 @@ impl MirBuilder:
         retire_decomposed_carrier(value_place)
         operand_for_place(result_place, result_ty)
 
-    mut fn lower_result_ok_err_method(self_expr: i32, lowering: MethodLowering, arg_count: i32, node: i32) -> i32:
-        if arg_count != 0:
-            mark_unsupported()
-            return unit_operand()
-        let span = ast.get_start(node)
-        var value_ty = expr_type(self_expr)
-        if value_ty == 0 or value_ty == sema.ty_void:
-            value_ty = type_receiver_type(self_expr)
-        let ok_ty = generic_inst_arg_type(value_ty, sema.syms.result, 0)
-        let err_ty = generic_inst_arg_type(value_ty, sema.syms.result, 1)
-        let result_ty = expr_type(node)
-        let payload_ty = if lowering == MethodLowering.ResOk: ok_ty else: err_ty
-        if value_ty == 0 or ok_ty == 0 or err_ty == 0 or result_ty == 0 or payload_ty == 0:
-            mark_unsupported()
-            return unit_operand()
-        let value_place = lower_owned_receiver_place(self_expr, value_ty)
-        let result_local = new_temp(result_ty)
-        let result_place = place_for_local(result_local)
-        let wanted_bb = new_block()
-        let other_bb = new_block()
-        let join_bb = new_block()
-        let wanted_variant: i32 = if lowering == MethodLowering.ResOk: sema.syms.ok else: sema.syms.err
-        let disc = lower_enum_discriminant(value_place)
-        let vals: List[i64] = []
-        vals.push(enum_variant_discriminant_for_type(value_ty, wanted_variant))
-        let targets: List[i32] = []
-        targets.push(wanted_bb as i32)
-        let table = body.new_switch_table(vals, targets)
-        terminate(TermKind.TK_SWITCH_INT, disc, table, other_bb, 0)
-
-        switch_to(other_bb)
-        let none_fields: List[i32] = []
-        assign_enum_variant_to_place(result_place, result_ty, sema.syms.none, none_fields, span)
-        terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-
-        switch_to(wanted_bb)
-        let variant_idx = enum_variant_index_for_type(value_ty, wanted_variant)
-        let downcast = body.new_downcast_place(value_place, variant_idx)
-        let payload_place = body.new_field_place(downcast, 0, payload_ty)
-        let some_fields: List[i32] = []
-        let ok_err_payload_op = body.new_operand(carrier_read_kind(payload_ty, local_type(place_base_local(payload_place))), payload_place)
-        some_fields.push(ok_err_payload_op)
-        // Consuming the payload into the Option queues its reset-on-move
-        // (§2.5.1): the blank lands on this path, before the goto, so the
-        // receiver temp's whole-enum scope drop frees nothing here. (The
-        // other_bb path keeps its payload — err() on an Ok value must still
-        // drop the un-extracted Ok payload.)
-        assign_enum_variant_to_place(result_place, result_ty, sema.syms.some, some_fields, span)
-        terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-
-        switch_to(join_bb)
-        operand_for_place(result_place, result_ty)
-
     mut fn lower_option_zip_method(self_expr: i32, arg_start: i32, arg_count: i32, node: i32) -> i32:
         if arg_count != 1:
             mark_unsupported()
@@ -16116,7 +16038,7 @@ impl MirBuilder:
     mut fn lower_result_combinator_method(self_expr: i32, lowering: MethodLowering, arg_start: i32, arg_count: i32, node: i32) -> i32:
         // The lowerings that decompose the subject (retire_decomposed_carrier
         // below) take its payloads; the others forward a copy.
-        let decomposed = lowering == MethodLowering.ResInspect or lowering == MethodLowering.ResInspectErr or lowering == MethodLowering.ResContext or lowering == MethodLowering.ResWithContext
+        let decomposed = lowering == MethodLowering.ResInspect or lowering == MethodLowering.ResInspectErr
         if arg_count != 1:
             mark_unsupported()
             return unit_operand()
@@ -16135,27 +16057,8 @@ impl MirBuilder:
             return unit_operand()
 
         let value_place = lower_owned_receiver_place(self_expr, value_ty)
-        var mapper_op: i32 = 0
-        var context_message_op: i32 = 0
-        var context_fn_op: i32 = 0
-        // `context(message)` owns its message on both paths: the Err arm
-        // moves it into the ContextError, the Ok arm drops it. Held in the
-        // call's own local, it was a statement temp the flush dropped after
-        // the Err arm had moved it (a DOUBLE FREE of the message).
-        var context_message_local: i32 = -1
-        if lowering == MethodLowering.ResContext:
-            context_message_op = lower_expr(ast.get_extra(arg_start))
-            let message_ty = operand_type(context_message_op)
-            if body.operand_kinds[context_message_op] == OperandKind.OK_MOVE and sema.type_needs_drop_frozen(message_ty) != 0:
-                context_message_local = new_temp(message_ty)
-                let message_place = place_for_local(context_message_local)
-                assign_operand_to_place(message_place, context_message_op, span)
-                context_message_op = body.new_operand(OperandKind.OK_MOVE, message_place)
-        else if lowering == MethodLowering.ResWithContext:
-            context_fn_op = mapper_callee_operand(lower_expr(ast.get_extra(arg_start)))
-        else:
-            mapper_op = lower_expr(ast.get_extra(arg_start))
-            mapper_op = mapper_callee_operand(mapper_op)
+        var mapper_op = lower_expr(ast.get_extra(arg_start))
+        mapper_op = mapper_callee_operand(mapper_op)
 
         let ok_bb = new_block()
         let err_bb = new_block()
@@ -16205,9 +16108,6 @@ impl MirBuilder:
         else:
             ok_fields.push(if decomposed: payload_take_operand(ok_payload_place, source_ok_ty) else: operand_for_place(ok_payload_place, source_ok_ty))
         assign_enum_variant_to_place(result_place, result_ty, sema.syms.ok, ok_fields, span)
-        if context_message_local >= 0:
-            let unused_message = place_for_local(context_message_local)
-            emit_drop_stmt(unused_message, "context-message-unused", span)
         terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
 
         switch_to(err_bb)
@@ -16227,13 +16127,6 @@ impl MirBuilder:
             terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
             switch_to(join_bb)
             return operand_for_place(result_place, result_ty)
-        else if lowering == MethodLowering.ResContext or lowering == MethodLowering.ResWithContext:
-            var message_op = context_message_op
-            if lowering == MethodLowering.ResWithContext:
-                let no_context_args: List[i32] = []
-                message_op = lower_call_with_operand_args(context_fn_op, no_context_args, sema.ty_str as i32, node)
-            let source_op = operand_for_place(err_payload_place, source_err_ty)
-            err_fields.push(lower_context_error_operand(message_op, source_op, result_err_ty, span))
         else if lowering == MethodLowering.ResInspectErr:
             let inspect_err_args: List[i32] = []
             let err_ref_ty = sema.find_exact_type(TypeKind.TY_REF, source_err_ty, 0, 0) as i32
@@ -16247,12 +16140,11 @@ impl MirBuilder:
 
         switch_to(join_bb)
         // inspect / inspect_err observe, then move each payload into the
-        // result; context / with_context move the Ok payload through and the
-        // Err payload into the context error. No path hands a payload to a
-        // consuming closure, so the subject is decomposed on every path
-        // (#1379 class; each was a DOUBLE FREE). map / map_err / and_then /
-        // or_else move one payload into a consuming closure (#1363).
-        if lowering == MethodLowering.ResInspect or lowering == MethodLowering.ResInspectErr or lowering == MethodLowering.ResContext or lowering == MethodLowering.ResWithContext:
+        // result. No path hands a payload to a consuming closure, so the
+        // subject is decomposed on every path (#1379 class; each was a DOUBLE
+        // FREE). map / map_err / and_then / or_else move one payload into a
+        // consuming closure (#1363).
+        if lowering == MethodLowering.ResInspect or lowering == MethodLowering.ResInspectErr:
             retire_decomposed_carrier(value_place)
         operand_for_place(result_place, result_ty)
 
