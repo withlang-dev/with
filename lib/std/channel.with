@@ -23,6 +23,14 @@ use rt.channel_runtime
 pub type Sender[T] { handle: i64 }
 pub type Receiver[T] { handle: i64 }
 
+impl[T] Sender[T]:
+    pub fn close():
+        with_channel_close(handle)
+
+impl[T] Receiver[T]:
+    pub fn close():
+        with_channel_close(handle)
+
 // §14.15: Sender[T] is Clone and never Copy. A shared producer is spelled
 // `tx.clone()`; every clone holds the channel open, and the channel closes
 // when the last sender drops. Sender[T]: Send only when T: Send.

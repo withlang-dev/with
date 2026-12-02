@@ -432,7 +432,6 @@ enum CallBuiltin: i32:
     AtomicNew = 14
     EndpointSend = 15
     EndpointRecv = 16
-    EndpointClose = 17
     ScopeTrack = 18
     ScopeSpawn = 19
     ScopedJoin = 20

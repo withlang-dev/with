@@ -64,6 +64,8 @@ fn math_fn_table():
     t.push(math_row("atan2", 2, "", "atan2"))
     t.push(math_row("fmod", 2, "", "fmod"))
     t.push(math_row("hypot", 2, "", "hypot"))
+    // Ternary, LLVM intrinsic (used by std.traits `f32.mul_add`/`f64.mul_add`, #3483).
+    t.push(math_row("fma", 3, "llvm.fma", "fma"))
     t
 
 /// The row id for `name`, or -1 when `name` is not a math builtin.
@@ -76,7 +78,7 @@ fn math_fn_lookup(name: &str) -> i32:
 /// The number of rows: ids are 0..math_fn_count().
 fn math_fn_count(): math_fn_table().len() as i32
 
-/// Operand count: 1 or 2. Every operand shares the argument's float type.
+/// Operand count: 1, 2, or 3. Every operand shares the argument's float type.
 fn math_fn_arity(id: i32):
     let t = math_fn_table()
     t[id].arity

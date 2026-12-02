@@ -9423,14 +9423,6 @@ impl Sema:
             return callable_value_may_suspend(ast.get_data0(expr), site)
         if kind == NodeKind.NK_CLOSURE:
             return suspend_fact_nodes.contains(expr)
-        // #2019: a lazy adapter Sema can see being built answers from its
-        // parts (`xs.iter()` holds no callable; `.map(f)` holds `f`).
-        if typed_expr_types.contains(expr) and is_iterator_type(typed_expr_types.get(expr).unwrap()):
-            if kind == NodeKind.NK_CALL and ast.kind(ast.get_data0(expr)) == NodeKind.NK_FIELD_ACCESS:
-                return adapter_parts_may_suspend(ast.get_data0(ast.get_data0(expr)), ast.get_data1(expr), ast.get_data2(expr), site)
-            if kind == NodeKind.NK_PIPELINE and ast.kind(ast.get_data1(expr)) == NodeKind.NK_CALL:
-                let stage = ast.get_data1(expr)
-                return adapter_parts_may_suspend(ast.get_data0(expr), ast.get_data1(stage), ast.get_data2(stage), site)
         // #2511: a callable held in a struct field (`(self.f)(x)` in an
         // adapter's `next`) answers from what the program stores in that
         // field, as a parameter answers from what its callers pass.
@@ -9495,37 +9487,7 @@ impl Sema:
         let callable = callable_any_fn_type(tid as TypeId)
         callable != 0 and get_type_kind(callable) == TypeKind.TY_FN
 
-    // #2019 (§14.3 INVARIANT 5): a lazy iterator adapter that holds a closure
-    // (`xs.iter().map(f)`: MappedIter, FilterIter, ...), directly or in the
-    // chain under it, is a callable value for the suspension summary: the
-    // closure runs inside whatever drives the adapter (`collect`, `fold`,
-    // `next`, ...), so the driving call reads the adapter's fact.
-    fn iterator_type_holds_callable(tid: i32) -> bool:
-        if tid <= 0 or not is_iterator_type(tid):
-            return false
-        var resolved = resolve_alias(tid as TypeId)
-        let tk = get_type_kind(resolved)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
-        let owner = get_generic_inst_base(resolved as i32)
-        let arg_start = get_type_d1(resolved)
-        for ai in 0..get_type_d2(resolved):
-            if iterator_type_holds_callable(type_extra[(arg_start + ai)]):
-                return true
-        false
-
-    fn type_carries_callable(tid: i32) -> bool: type_is_with_callable(tid) or iterator_type_holds_callable(tid)
-
-    // Whether the adapter `expr` builds (`recv.map(f)`, `it |> map(f)`) holds
-    // a callable that may suspend: its receiver does, or an argument is one.
-    mut fn adapter_parts_may_suspend(recv: i32, arg_start: i32, arg_count: i32, site: bool) -> bool:
-        if expr_is_callable_value(recv) and callable_value_may_suspend(recv, site):
-            return true
-        for ai in 0..arg_count:
-            let arg = ast.get_extra(arg_start + ai)
-            if expr_is_callable_value(arg) and callable_value_may_suspend(arg, site):
-                return true
-        false
+    fn type_carries_callable(tid: i32) -> bool: type_is_with_callable(tid)
 
     // #1985: the call `node` reaches a callable that may suspend — its callee
     // is a callable value (not a declaration Sema resolved it to: #916
@@ -9544,10 +9506,6 @@ impl Sema:
             // the program stores in the field (#2511).
             if typed_expr_types.contains(callee) and type_is_with_callable(typed_expr_types.get(callee).unwrap()):
                 return callable_value_may_suspend(callee, site)
-            // #2019: a method driven on a lazy adapter that holds a
-            // may-suspend closure (`it.collect()`, `it.fold(..)`, `it.next()`).
-            if typed_expr_types.contains(recv) and iterator_type_holds_callable(typed_expr_types.get(recv).unwrap()) and callable_value_may_suspend(recv, site):
-                return true
         else if callee_kind == NodeKind.NK_IDENT:
             if expr_is_callable_value(callee) and not fn_decl_nodes.contains(ast.get_data0(callee)) and callable_value_may_suspend(callee, site):
                 return true
@@ -10051,11 +10009,6 @@ impl Sema:
         builtin_sig_index.insert((pool_intern("float"), 0), row_index)
         builtin_sig_modes.push("tttt")
         builtin_sig_required.push(-1)
-        let iter = pool_intern("Iter")
-        for name in "MappedIter FilterIter FilterMapIter TakeIter DropIter TakeWhileIter SkipWhileIter ZipIter EnumerateIter ChainIter ZipWithIter StepByIter FlatMapIter".split(" "):
-            builtin_sig_owner_alias.insert(pool_intern(name), iter)
-        builtin_sig_owner_alias.insert(pool_intern("ScopedTask"), pool_intern("Task"))
-        builtin_sig_owner_alias.insert(-(TypeKind.TY_STR as i32), pool_intern("str"))
         builtin_sig_owner_alias.insert(-(TypeKind.TY_ARRAY as i32), pool_intern("array"))
         builtin_sig_owner_alias.insert(-(TypeKind.TY_SLICE as i32), pool_intern("array"))
         builtin_sig_owner_alias.insert(-(TypeKind.TY_INT as i32), pool_intern("int"))
@@ -10168,8 +10121,6 @@ impl Sema:
             if method_name == "bitreverse": return MirIntrinsic.BITREVERSE
             if method_name == "abs": return MirIntrinsic.ABS
         if tk == TypeKind.TY_FLOAT:
-            if method_name == "abs": return MirIntrinsic.ABS
-            if method_name == "mul_add": return MirIntrinsic.FMA
             if math_fn_lookup(method_name) >= 0: return MirIntrinsic.MATH_FN
         let type_name_sym = get_type_name(resolved)
         if type_name_sym == 0:
@@ -10182,11 +10133,9 @@ impl Sema:
         // park, and the lowering adds the §14.7 cancellation point (#1293).
         if type_name == "Sender":
             if method_name == "send": return MirIntrinsic.CHAN_SEND
-            if method_name == "close": return MirIntrinsic.CHAN_CLOSE
             return MirIntrinsic.NONE
         if type_name == "Receiver":
             if method_name == "recv": return MirIntrinsic.CHAN_RECV
-            if method_name == "close": return MirIntrinsic.CHAN_CLOSE
             return MirIntrinsic.NONE
         if type_name == "Task" or type_name == "ScopedTask":
             if method_name == "cancel": return MirIntrinsic.FIBER_CANCEL
@@ -10199,8 +10148,7 @@ impl Sema:
             if method_name == "new_in": return MirIntrinsic.LIST_NEW_IN
             if method_name == "push": return MirIntrinsic.LIST_PUSH
             if method_name == "get": return MirIntrinsic.LIST_GET
-            let list_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.LIST_LEN, method_name)
-            if list_len_intrinsic != MirIntrinsic.NONE: return list_len_intrinsic
+            if method_name == "len": return MirIntrinsic.LIST_LEN
             if method_name == "remove": return MirIntrinsic.LIST_REMOVE
             if method_name == "clear": return MirIntrinsic.LIST_CLEAR
             if method_name == "pop": return MirIntrinsic.LIST_POP
@@ -10223,8 +10171,7 @@ impl Sema:
             if method_name == "insert": return MirIntrinsic.MAP_INSERT
             if method_name == "get": return MirIntrinsic.MAP_GET
             if method_name == "contains": return MirIntrinsic.MAP_CONTAINS
-            let map_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.MAP_LEN, method_name)
-            if map_len_intrinsic != MirIntrinsic.NONE: return map_len_intrinsic
+            if method_name == "len": return MirIntrinsic.MAP_LEN
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             if method_name == "clear": return MirIntrinsic.MAP_CLEAR
             if method_name == "increment": return MirIntrinsic.MAP_INCREMENT
@@ -10243,8 +10190,7 @@ impl Sema:
             if method_name == "new": return MirIntrinsic.MAP_NEW
             if method_name == "insert": return MirIntrinsic.MAP_INSERT
             if method_name == "contains": return MirIntrinsic.MAP_CONTAINS
-            let set_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.MAP_LEN, method_name)
-            if set_len_intrinsic != MirIntrinsic.NONE: return set_len_intrinsic
+            if method_name == "len": return MirIntrinsic.MAP_LEN
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             if method_name == "clear": return MirIntrinsic.MAP_CLEAR
             let set_slot_intrinsic = mir_map_slot_intrinsic(method_name)
@@ -28446,13 +28392,6 @@ impl Sema:
         if not sema_iter_adapter_name(name):
             return 0
         let resolved = auto_deref_method_type(recv_type as TypeId, method, 0, 0)
-        // A built-in iterator (ListIter, the intrinsic adapter types) declares
-        // `next()` in std too, but its adapters are the compiler's intrinsics
-        // (builtin_intrinsic_method_return_type), with their own diagnostics
-        // (`unsupported collect target`) and lowering: this dispatch is only
-        // for a receiver that has no intrinsic adapter.
-        if iterator_owner_symbol(resolved as i32) != 0:
-            return 0
         var owner = method_owner_symbol_for_type(resolved as i32)
         if owner == 0:
             return 0
@@ -28509,9 +28448,7 @@ impl Sema:
         // of the view: std's `_views` twins over `Iter[&T]`.
         let predicate_over_views = name_text == "filter" or name_text == "take_while" or name_text == "skip_while" or name_text == "any" or name_text == "all" or name_text == "none" or name_text == "find" or name_text == "position"
         if predicate_over_views:
-            var pv_elem = iterator_element_type(recv_type)
-            if pv_elem == 0:
-                pv_elem = user_iter_element_type(recv_type)
+            let pv_elem = user_iter_element_type(recv_type)
             if pv_elem != 0:
                 let pv_resolved = resolve_alias(pv_elem as TypeId)
                 if get_type_kind(pv_resolved) == TypeKind.TY_REF and get_type_d1(pv_resolved) == 0:
@@ -28524,9 +28461,7 @@ impl Sema:
         // read their Copy elements out, an Iter element yields its own, a
         // collection moves them out.
         if name_text == "filter_map" or name_text == "flatten":
-            var el = iterator_element_type(recv_type)
-            if el == 0:
-                el = user_iter_element_type(recv_type)
+            let el = user_iter_element_type(recv_type)
             let el_resolved = if el != 0: resolve_alias(el as TypeId) else: 0 as TypeId
             let el_is_view = el != 0 and get_type_kind(el_resolved) == TypeKind.TY_REF and get_type_d1(el_resolved) == 0
             let pointee = if el_is_view: get_type_d0(el_resolved) else: 0
@@ -28551,9 +28486,7 @@ impl Sema:
                     emit_error(f"`flatten` over elements of `{type_name(el)}`: an element must be an iterator or a collection (§13.3)", node)
                     return 0
         if values_from_views:
-            var cv_elem = iterator_element_type(recv_type)
-            if cv_elem == 0:
-                cv_elem = user_iter_element_type(recv_type)
+            let cv_elem = user_iter_element_type(recv_type)
             if cv_elem != 0:
                 let cv_resolved = resolve_alias(cv_elem as TypeId)
                 // `(index, &T)` pairs (enumerate over views) collect as
@@ -28927,8 +28860,7 @@ impl Sema:
                             ret = check_method_call_parts(lhs, method, ast.get_data1(rhs), ast.get_data2(rhs), node, lhs_ty as i32)
                             user_collect_target = 0
                         else if method == syms.collect and ast.kind(rhs_callee) == NodeKind.NK_INDEX:
-                            ret = collect_target_type_from_callee(rhs_callee, lhs_ty as i32, node)
-                            if ret != 0: record_method_lowering(lhs, method, ast.get_data2(rhs), node, ret, lhs_ty as i32)
+                            ret = 0
                         else:
                             ret = check_method_call_parts(lhs, method, ast.get_data1(rhs), ast.get_data2(rhs), node, lhs_ty as i32)
                         if ret != 0:
@@ -28957,8 +28889,7 @@ impl Sema:
                     if method3 != 0 and pipeline_method_exists(lhs_ty as i32, method3):
                         var ret4: i32 = 0
                         if method3 == syms.collect:
-                            ret4 = collect_target_type_from_callee(rhs, lhs_ty as i32, node)
-                            if ret4 != 0: record_method_lowering(lhs, method3, 0, node, ret4, lhs_ty as i32)
+                            ret4 = 0
                         else:
                             ret4 = check_method_call_parts(lhs, method3, -1, 0, node, lhs_ty as i32)
                         if ret4 != 0:
@@ -30734,14 +30665,10 @@ impl Sema:
                     // #2319: collect[C]() gathers an iterator. Over anything
                     // else it resolved to nothing and said nothing, and MIR
                     // met an unresolved generic call.
-                    if recv_ty2 != 0 and get_type_kind(resolve_alias(recv_ty2 as TypeId)) != TypeKind.TY_ERR and iterator_element_type(recv_ty2 as i32) == 0 and user_iter_element_type(recv_ty2 as i32) == 0 and not generator_state_yield_types.contains(resolve_alias(recv_ty2 as TypeId) as i32):
+                    if recv_ty2 != 0 and get_type_kind(resolve_alias(recv_ty2 as TypeId)) != TypeKind.TY_ERR and user_iter_element_type(recv_ty2 as i32) == 0 and not generator_state_yield_types.contains(resolve_alias(recv_ty2 as TypeId) as i32):
                         emit_error(f"collect[C]() gathers an iterator, and `{type_name(recv_ty2 as i32)}` is not one: `.iter().collect[C]()` gathers its elements", node)
                         return 0
-                    let collect_ret = collect_target_type_from_callee(callee, recv_ty2 as i32, node)
-                    if collect_ret != 0:
-                        typed_expr_types.insert(node, collect_ret)
-                        record_method_lowering(recv_expr2, recv_field2, 0, node, collect_ret, recv_ty2 as i32)
-                    return collect_ret
+                    return 0
                 let ret_generic_method = check_method_call_parts(recv_expr2, recv_field2, extra_start, arg_count, node, recv_ty2 as i32)
                 if ret_generic_method != 0:
                     typed_expr_types.insert(node, ret_generic_method)
@@ -36274,24 +36201,8 @@ impl Sema:
         args.push(elem_ty)
         ensure_generic_inst_type(syms.listiter, args, 1) as i32
 
-    fn iterator_owner_symbol(tid: i32) -> i32:
-        if tid == 0:
-            return 0
-        var resolved = resolve_alias(tid as TypeId)
-        let tk = get_type_kind(resolved)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        let owner = get_generic_inst_base(resolved as i32)
-        0
-
-    fn is_iterator_type(tid: i32) -> bool:
-        iterator_owner_symbol(tid) != 0
-
     // The element type of a user type's `Iter[T]` impl, resolved the way
-    // bound inference resolves it (bind_type_params_from_trait_args);
-    // iterator_element_type covers only the compiler's iterator types.
+    // bound inference resolves it (bind_type_params_from_trait_args).
     // 0 when the type has no such impl. (#2271 collect dispatch.)
     mut fn user_iter_element_type(recv_type: i32) -> i32:
         let iter_sym = pool_lookup_symbol("Iter")
@@ -36314,18 +36225,6 @@ impl Sema:
             if impl_arg_count < 1:
                 continue
             return resolve_impl_trait_arg_for_source(decl, recv_type, ast.get_extra(impl_arg_start), target_match.subst_names, target_match.subst_types)
-        0
-
-    fn iterator_element_type(tid: i32) -> i32:
-        if tid == 0:
-            return 0
-        var resolved = resolve_alias(tid as TypeId)
-        let tk = get_type_kind(resolved)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        let owner = get_generic_inst_base(resolved as i32)
         0
 
     mut fn ensure_handle_type_for(elem_ty: i32) -> i32:
@@ -37060,29 +36959,6 @@ impl Sema:
         emit_error("unsupported collect target '" ++ type_name(target_ty) ++ "'", node)
         0
 
-    mut fn collect_target_type_from_callee(callee: i32, recv_type: i32, node: i32) -> i32:
-        if callee == 0 or ast.kind(callee) != NodeKind.NK_INDEX:
-            return 0
-        let iter_elem_ty = iterator_element_type(recv_type)
-        if iter_elem_ty == 0:
-            return 0
-        let type_node = ast.get_data1(callee)
-        collect_target_type_from_type_node(type_node, iter_elem_ty, node)
-
-    // The declared parameter type of a str intrinsic (BuiltinSigs): `i64` for
-    // slice/byte_at/repeat (#2023), `&str` for contains/starts_with/ends_with/
-    // index_of/split/replace (#2434).
-    fn str_intrinsic_param_type(method_name: &str) -> i32:
-        if method_name == "repeat": return ty_i64 as i32
-        if method_name == "contains" or method_name == "starts_with" or method_name == "ends_with" or method_name == "index_of" or method_name == "split" or method_name == "replace": return ty_str_view as i32
-        0
-
-    // What `sum` and `product` yield over elements of `elem`: the number,
-    // also when the elements are views of it (#2142).
-    fn summed_type(elem: i32) -> i32:
-        let resolved = resolve_alias(elem as TypeId)
-        if get_type_kind(resolved) == TypeKind.TY_REF: get_type_d0(resolved) as i32 else: elem
-
     // A builtin method's return type, built (an Option of the element, a
     // tuple of Lists) and remembered: a read path asks it again after the
     // types are frozen (builtin_intrinsic_method_return_type_frozen).
@@ -37175,48 +37051,6 @@ impl Sema:
         let method_name = pool_resolve(field)
         let len_method_ret = collection_len_method_return_type(method_name)
 
-        let iter_elem_ty = iterator_element_type(recv_type)
-        if iter_elem_ty != 0:
-            if field == syms.next:
-                return ensure_option_type_for(iter_elem_ty)
-            if field == syms.map:
-                return recv_type
-            if field == syms.filter or field == syms.filter_map or field == syms.take or field == syms.skip_items or field == syms.take_while or field == syms.skip_while or field == syms.zip or field == syms.enumerate or field == syms.chain or field == syms.zip_with or field == syms.step_by or field == syms.flat_map:
-                return recv_type
-            if field == syms.sum or field == syms.product:
-                return summed_type(iter_elem_ty)
-            if field == syms.fold:
-                return iter_elem_ty
-            if field == syms.min or field == syms.max or field == syms.min_by or field == syms.max_by or field == syms.find:
-                return ensure_option_type_for(iter_elem_ty)
-            if field == syms.any or field == syms.all or field == syms.none_pred:
-                return ty_bool as i32
-            if field == syms.position:
-                return ensure_option_type_for(ty_isize as i32)
-            if field == syms.for_each:
-                return ty_void as i32
-            if field == syms.reduce:
-                return ensure_option_type_for(iter_elem_ty)
-            if field == syms.count:
-                return ty_isize as i32
-            if field == syms.collect:
-                return ensure_list_type_for(iter_elem_ty)
-            if field == syms.partition:
-                let part_list_ty = ensure_list_type_for(iter_elem_ty)
-                let part_elems: List[i32] = []
-                part_elems.push(part_list_ty)
-                part_elems.push(part_list_ty)
-                return ensure_tuple_type(part_elems, 2) as i32
-            if field == syms.unzip:
-                let unzip_resolved = resolve_alias(iter_elem_ty as TypeId)
-                if get_type_kind(unzip_resolved) == TypeKind.TY_TUPLE and get_type_d1(unzip_resolved) == 2:
-                    let uz_start = get_type_d0(unzip_resolved)
-                    let uz_elems: List[i32] = []
-                    uz_elems.push(ensure_list_type_for(type_extra[uz_start]))
-                    uz_elems.push(ensure_list_type_for(type_extra[(uz_start + 1)]))
-                    return ensure_tuple_type(uz_elems, 2) as i32
-                return 0
-
         if owner_sym == syms.list:
             if field == syms.new or method_name == "with_capacity" or method_name == "new_in":
                 return recv_type
@@ -37241,21 +37075,6 @@ impl Sema:
         if owner_sym == syms.fixed_string:
             if field == syms.new:
                 return recv_type
-            if tk == TypeKind.TY_GENERIC_INST:
-                if len_method_ret != 0:
-                    return len_method_ret
-                if method_name == "len_i32":
-                    return ty_i32 as i32
-                if method_name == "len_i64":
-                    return ty_i64 as i32
-                if method_name == "capacity":
-                    return ty_isize as i32
-                if method_name == "is_empty" or method_name == "push_byte" or method_name == "push_str" or method_name == "equals":
-                    return ty_bool as i32
-                if method_name == "clear":
-                    return ty_void as i32
-                if method_name == "as_view":
-                    return ty_str as i32
         if owner_sym == syms.slotmap:
             if field == syms.new:
                 return recv_type
@@ -37286,7 +37105,7 @@ impl Sema:
                     let atomic_payload = get_generic_inst_arg(resolved as i32, 0)
                     return ensure_result_type_for(atomic_payload, atomic_payload)
         if pool_resolve(owner_sym) == "Sender":
-            if method_name == "send" or method_name == "close":
+            if method_name == "send":
                 return ty_void as i32
         if pool_resolve(owner_sym) == "Receiver":
             if method_name == "recv":
@@ -37302,8 +37121,6 @@ impl Sema:
                     recv_args.push(recv_elem)
                     return ensure_generic_inst_type(syms.option, recv_args, 1) as i32
                 return ty_i32 as i32
-            if method_name == "close":
-                return ty_void as i32
 
         if tk == TypeKind.TY_STR:
             if len_method_ret != 0:
@@ -37319,8 +37136,6 @@ impl Sema:
             if method_name == "abs":
                 return unsigned_counterpart(recv_type)
         if tk == TypeKind.TY_FLOAT:
-            if method_name == "abs" or method_name == "mul_add":
-                return recv_type
             // `x.cos()`: every MathBuiltins row is a width-generic float method
             // whose result is the receiver's own float type.
             if math_fn_lookup(method_name) >= 0:
@@ -37423,17 +37238,12 @@ impl Sema:
         // type so a mixed-type call like u32.min(i32) is rejected by normal
         // argument checking rather than silently accepted (#511).
         let recv_tk = get_type_kind(resolved)
-        if recv_tk == TypeKind.TY_INT or recv_tk == TypeKind.TY_FLOAT:
-            if (field == syms.min or field == syms.max) and arg_index == 0:
+        if recv_tk == TypeKind.TY_FLOAT and arg_index >= 0:
+            // A multi-operand math builtin as a method (`x.pow(y)`, `x.fma(a, b)`):
+            // every explicit argument shares the receiver's float type.
+            let math_id = math_fn_lookup(pool_resolve(field))
+            if math_id >= 0 and arg_index + 1 < math_fn_arity(math_id):
                 return resolved as i32
-            if pool_resolve(field) == "mul_add" and (arg_index == 0 or arg_index == 1):
-                return resolved as i32
-            // A two-operand math builtin as a method (`x.pow(y)`): the one
-            // explicit argument shares the receiver's float type.
-            if recv_tk == TypeKind.TY_FLOAT and arg_index == 0:
-                let math_id = math_fn_lookup(pool_resolve(field))
-                if math_id >= 0 and math_fn_arity(math_id) == 2:
-                    return resolved as i32
         var owner_sym: i32 = 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             owner_sym = get_generic_inst_base(resolved as i32)
@@ -37443,38 +37253,6 @@ impl Sema:
             return 0
         let owner_name = pool_resolve(owner_sym)
         let method_name = pool_resolve(field)
-        let iter_elem = iterator_element_type(resolved as i32)
-        if iter_elem != 0:
-            if (field == syms.map or field == syms.filter_map or field == syms.flat_map) and arg_index == 0:
-                let params: List[i32] = []
-                params.push(iter_elem)
-                return ensure_fn_type(params, 1, 0 as TypeId) as i32
-            if (field == syms.filter or field == syms.take_while or field == syms.skip_while or field == syms.partition or field == syms.find or field == syms.position or field == syms.any or field == syms.all or field == syms.none_pred) and arg_index == 0:
-                let params2: List[i32] = []
-                params2.push(iter_elem)
-                return ensure_fn_type(params2, 1, ty_bool) as i32
-            if (field == syms.reduce or field == syms.min_by or field == syms.max_by) and arg_index == 0:
-                let params3: List[i32] = []
-                params3.push(iter_elem)
-                params3.push(iter_elem)
-                let ret3 = if field == syms.reduce: iter_elem as TypeId else: ty_i32
-                return ensure_fn_type(params3, 2, ret3) as i32
-            if field == syms.for_each and arg_index == 0:
-                let params4: List[i32] = []
-                params4.push(iter_elem)
-                return ensure_fn_type(params4, 1, ty_void) as i32
-            if (field == syms.take or field == syms.skip_items or field == syms.step_by) and arg_index == 0:
-                return ty_i64 as i32
-            if (field == syms.zip or field == syms.chain) and arg_index == 0:
-                return recv_type
-            if field == syms.zip_with:
-                if arg_index == 0:
-                    return recv_type
-                if arg_index == 1:
-                    let params5: List[i32] = []
-                    params5.push(iter_elem)
-                    params5.push(iter_elem)
-                    return ensure_fn_type(params5, 2, 0 as TypeId) as i32
         if owner_sym == syms.list:
             if (field == syms.push or field == syms.contains) and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 0)
@@ -38971,7 +38749,6 @@ impl Sema:
         let owner = pool_resolve(get_type_d0(recv_r as TypeId))
         if owner == "Sender" and method == "send": return CallBuiltin.EndpointSend
         if owner == "Receiver" and method == "recv": return CallBuiltin.EndpointRecv
-        if (owner == "Sender" or owner == "Receiver") and method == "close": return CallBuiltin.EndpointClose
         CallBuiltin.None
 
     mut fn check_method_call_parts_inner(expr: i32, field: i32, extra_start: i32, arg_count: i32, node: i32, known_recv_ty: i32) -> i32:
@@ -39191,14 +38968,6 @@ impl Sema:
                 if ast.kind(expr) == NodeKind.NK_IDENT and is_active_sync_scope_symbol(ast.get_data0(expr)):
                     let spawn_params: List[i32] = []
                     mc_expected = ensure_fn_type(spawn_params, 0, ty_i32) as i32
-            if mc_expected == 0 and field == syms.fold and ai == 1 and arg_types.len() > 0:
-                let fold_elem = iterator_element_type(obj_type as i32)
-                let fold_acc = arg_types[0]
-                if fold_elem != 0 and fold_acc != 0:
-                    let fold_params: List[i32] = []
-                    fold_params.push(fold_acc)
-                    fold_params.push(fold_elem)
-                    mc_expected = ensure_fn_type(fold_params, 2, fold_acc as TypeId) as i32
             if mc_expected == 0 and ai < mc_static_variant_payload_tys.len():
                 mc_expected = mc_static_variant_payload_tys[ai]
             if mc_expected == 0 and mc_is_closure:
@@ -39944,7 +39713,6 @@ impl Sema:
                 if arg_count >= 1:
                     check_builtin_key_arg(mc_call_name, recv_type, node, 0, arg_types[0], ast.get_extra(extra_start))
             // Return types for builtin generic methods
-            let generic_len_ret = collection_len_method_return_type(mc_method_name_raw)
             if type_name_sym == syms.fixed_string:
                 if field == syms.new:
                     return recv_type as i32
@@ -39964,8 +39732,8 @@ impl Sema:
                     return get_generic_inst_arg(recv_type, 0)
                 if field == syms.pop:
                     return ensure_option_type_for(get_generic_inst_arg(recv_type, 0))
-                if generic_len_ret != 0:
-                    return generic_len_ret
+                if field == syms.len:
+                    return ty_isize as i32
                 if field == syms.contains:
                     return ty_bool as i32
                 if field == syms.slot:
@@ -40024,8 +39792,8 @@ impl Sema:
                     return ty_bool as i32
                 if field == syms.remove:
                     return ensure_option_type_for(get_generic_inst_arg(recv_type, 1))
-                if generic_len_ret != 0:
-                    return generic_len_ret
+                if field == syms.len:
+                    return ty_isize as i32
                 let map_slot_ret = map_slot_accessor_type(recv_type, mc_method_name_raw, node, expr)
                 if map_slot_ret != 0:
                     return map_slot_ret
@@ -40052,8 +39820,8 @@ impl Sema:
                     let set_slot_ret = map_slot_accessor_type(recv_type, mc_method_name_raw, node, expr)
                     if set_slot_ret != 0:
                         return set_slot_ret
-                if generic_len_ret != 0:
-                    return generic_len_ret
+                if field == syms.len:
+                    return ty_isize as i32
             if type_name_sym == syms.option:
                 // TODO(D22): Option/Result payload projection is transparent to
                 // view origins. These return-type branches currently recover the
@@ -40183,19 +39951,6 @@ impl Sema:
                 return primitive_len_ret
             let str_builtin_ret = builtin_intrinsic_method_return_type(recv_type as i32, type_name_sym, field)
             if str_builtin_ret != 0:
-                // #2023 (D22/D27): an index or count parameter is an owned i64
-                // demand; checking it records the materialization of a Copy
-                // view argument (`s.slice(0, xs[i])`) that MIR then performs.
-                // #2434: the `&str` parameters of contains/starts_with/
-                // ends_with/index_of/split/replace are checked the same way,
-                // so a non-str argument (such as a Regex) is refused in Sema
-                // instead of aborting Codegen.str_view_arg.
-                let str_param_ty = str_intrinsic_param_type(pool_resolve(field))
-                if str_param_ty != 0:
-                    for sai in 0..mc_resolved_arg_count:
-                        let sa_node = if mc_has_resolved_args: get_resolved_call_arg(node, sai) else: ast.get_extra(extra_start + sai)
-                        if check_builtin_method_call_arg("str." ++ pool_resolve(field), sai, str_param_ty, arg_types[sai], sa_node) == false:
-                            return 0
                 return str_builtin_ret
         // A slice's data pointer, named as List's is (#3130). Making the
         // pointer is safe; reading through it is `unsafe`.
@@ -40295,7 +40050,7 @@ impl Sema:
 
         let receiver_name = type_name(obj_type as i32)
         let method_name = with_str_clone_ref(pool_resolve(field))
-        if (iterator_element_type(obj_type as i32) != 0 or user_iter_element_type(obj_type as i32) != 0) and iterator_operation_known_but_unimplemented(method_name):
+        if user_iter_element_type(obj_type as i32) != 0 and iterator_operation_known_but_unimplemented(method_name):
             emit_error("iterator operation '" ++ method_name ++ "' from §13.3 is not implemented yet", node)
             return 0
         if method_name == "pull" and generator_state_yield_types.contains(resolve_alias(obj_type) as i32):
@@ -40541,8 +40296,10 @@ impl Sema:
             if arg_count != math_arity:
                 if math_arity == 1:
                     emit_error(pool_resolve(fn_sym) ++ "() expects one argument", node)
-                else:
+                else if math_arity == 2:
                     emit_error(pool_resolve(fn_sym) ++ "() expects two arguments", node)
+                else:
+                    emit_error(pool_resolve(fn_sym) ++ f"() expects {math_arity} arguments", node)
                 return 0
             // The call's float type is the float operand's width; with no
             // float operand it is f64. An integer operand converts to it, as
