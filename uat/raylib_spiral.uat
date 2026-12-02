@@ -1,6 +1,6 @@
 scenario: the raylib spiral renders
 requires: network
-platforms: darwin, linux
+platforms: darwin, linux, windows
 
 new directory
 # raylib's memory platform with its software renderer (raylib 6.0): the
@@ -10,9 +10,10 @@ new directory
 env WITH_GET_CMAKE_RAYLIB=PLATFORM=Memory;OPENGL_VERSION=Software;USE_EXTERNAL_GLFW=OFF
 run: with init .
 run: with get c.raylib
-write src/main.with from raylib_spiral_main.with
+write src/main.with from raylib_spiral_capture_main.with
 run: with check src/main.with
 expect stdout: ok
-run: with run
+run: with run -- --capture frame.png
 expect exit: 0
 expect stdout contains: raylib spiral UAT passed:
+expect image: frame.png ~ raylib_spiral.png

@@ -1042,6 +1042,8 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
 fn cli_driver_argc(argc: i32) -> i32:
     if cli_is_implicit_run(argc): return 2
     if cli_command(argc) != "run": return argc
+    for i in 2..argc:
+        if with_arg_at(i) == "--": return i
     let source = find_source_arg(argc)
     if source.len() == 0: return argc
     for i in 2..argc:
@@ -1505,8 +1507,11 @@ fn has_output_prefix(arg: &str) -> bool:
 // never found, so it forwarded nothing.
 fn run_program_args(argc: i32):
     // NUL-terminated argv blob (the format with_exec_argv expects).
+    var start = cli_driver_argc(argc)
+    if start < argc and with_arg_at(start) == "--":
+        start = start + 1
     var result = ""
-    for i in cli_driver_argc(argc)..argc: result = result ++ with_arg_at(i) ++ "\0"
+    for i in start..argc: result = result ++ with_arg_at(i) ++ "\0"
     result
 
 // Find the first positional (non-flag) argument starting from argv[2].
@@ -1516,6 +1521,7 @@ fn find_source_arg(argc: i32) -> str:
     var i = 2
     while i < argc:
         let arg = with_arg_at(i)
+        if arg == "--": break
         var step = 1
         var skip = false
         if cli_option_takes_value(arg):
@@ -4195,7 +4201,7 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
     link_stage_cleanup_current_process_temp_archives()
     0
 
-fn run_run_project_command(selected_target_hint: &str, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool) -> i32:
+fn run_run_project_command(selected_target_hint: &str, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool, prog_args: &str) -> i32:
     let root = build_graph_find_build_root(".")
     if root.len() == 0:
         with_eprint("error: 'run' requires a source file argument, build.with, or a with.toml project")
@@ -4256,11 +4262,14 @@ fn run_run_project_command(selected_target_hint: &str, opt_level: i32, no_std: b
     if bin_path.len() == 0 or with_fs_file_exists(bin_path) == 0:
         with_eprint("error: run target '" ++ selected_target_name ++ "' did not produce executable output")
         return 1
-    build_graph_rt_exec_binary(bin_path)
+    if prog_args == "":
+        build_graph_rt_exec_binary(bin_path)
+    else:
+        build_graph_rt_exec_argv(bin_path ++ "\0" ++ prog_args)
 
 fn run_run_command(source_file: &str, selected_target_hint: &str, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool, prog_args: &str) -> i32:
     if source_file == "":
-        return run_run_project_command(selected_target_hint, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info)
+        return run_run_project_command(selected_target_hint, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, prog_args)
     let comp = Compilation.init()
     comp.configure(opt_level, no_std, alloc_mode, runtime_available)
     comp.set_prelude_mode(prelude_mode)
