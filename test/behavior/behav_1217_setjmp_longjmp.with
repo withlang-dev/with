@@ -16,12 +16,12 @@ unsafe fn helper_bail(st: *mut JmpState, code: i32):
     (*st).code = code
     longjmp(&raw mut (*st).env, code)
 
-unsafe fn deep_call(st: *mut JmpState, depth: i32, trigger: bool, code: i32) -> Unit:
+unsafe fn deep_call(st: *mut JmpState, depth: i32, trigger: bool, code: i32):
     if depth <= 0:
         if trigger:
             helper_bail(st, code)
-        return
-    deep_call(st, depth - 1, trigger, code)
+    else:
+        deep_call(st, depth - 1, trigger, code)
 
 unsafe fn run_setjmp_case(trigger: bool, code: i32) -> i32:
     var st = JmpState.zeroed()
@@ -33,7 +33,7 @@ unsafe fn run_setjmp_case(trigger: bool, code: i32) -> i32:
 
 fn main:
     assert(sizeof[c_jmp_buf]() >= 64)
-    assert(alignof[c_jmp_buf]() >= 8)
+    assert(alignof[c_jmp_buf]() >= 4)
 
     // Direct With calls at -O1 (returns_twice keeps landing pad sound).
     assert(unsafe { run_setjmp_case(false, 42) } == 7)

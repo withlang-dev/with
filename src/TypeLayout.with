@@ -28,13 +28,13 @@ fn type_layout_c_va_list_size() -> i64:
 
 // #1217: C's jmp_buf has the target's own size and alignment, never the
 // migrating host's. One layout query Sema and Codegen share.
-pub fn type_layout_c_jmp_buf_align() -> i64:
+fn type_layout_c_jmp_buf_align() -> i64:
     let os = target_spec_os()
     if os == "Macos": return 4
     if os == "Windows" and target_spec_arch() == "x86_64": return 16
     8
 
-pub fn type_layout_c_jmp_buf_size() -> i64:
+fn type_layout_c_jmp_buf_size() -> i64:
     let os = target_spec_os()
     let arch = target_spec_arch()
     if os == "Macos":
