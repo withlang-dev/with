@@ -10263,11 +10263,6 @@ impl Codegen:
             let recv_ptr = mir_intrinsic_recv_ptr(body, args_id)
             result = mir_list_len_inline(recv_ptr)
 
-        else if intrinsic == MirIntrinsic.LIST_LEN32 or intrinsic == MirIntrinsic.LIST_LEN64 or intrinsic == MirIntrinsic.LIST_ULEN32:
-            let recv_ptr = mir_intrinsic_recv_ptr(body, args_id)
-            let raw_len = mir_list_len_inline(recv_ptr)
-            result = mir_convert_len_method_result(raw_len, intrinsic)
-
         else if intrinsic == MirIntrinsic.LIST_SET:
             let recv_ptr = mir_intrinsic_recv_ptr(body, args_id)
             let idx = mir_intrinsic_arg(body, args_id, 1)
@@ -10714,15 +10709,6 @@ impl Codegen:
             emit_runtime_panic_value(gen_string_literal_raw("map slot holds no entry: slot_take moved from a removed or out-of-range slot"), gen_string_literal_raw(""))
             wl_position_at_end(builder, live_bb)
             result = wl_build_load(builder, entry_ty, entry)
-
-        else if intrinsic == MirIntrinsic.MAP_LEN32 or intrinsic == MirIntrinsic.MAP_LEN64 or intrinsic == MirIntrinsic.MAP_ULEN32:
-            let map_ptr = mir_intrinsic_map_handle(body, args_id)
-            let fn_val = ensure_hm_fn("with_hashmap_len", i64_ty)
-            let fn_ty = wl_function_type(i64_ty, list_data_i64(make_ptr_list()), 1, 0)
-            let args: List[i64] = []
-            args.push(map_ptr)
-            let raw_len = wl_build_call(builder, fn_ty, fn_val, list_data_i64(args), 1)
-            result = mir_convert_len_method_result(raw_len, intrinsic)
 
         else if intrinsic == MirIntrinsic.MAP_REMOVE:
             let recv_op = body.call_arg_operands[arg_start]

@@ -146,12 +146,6 @@ enum CcBuiltin: i32:
     DYN_CALL
     SLOTMAP
     MULTI_INDEX
-    LIST_LEN32
-    LIST_LEN64
-    LIST_ULEN32
-    MAP_LEN32
-    MAP_LEN64
-    MAP_ULEN32
     STR_LEN32
     STR_LEN64
     STR_ULEN32
@@ -179,9 +173,6 @@ fn cc_builtin_uses_list_receiver(kind: CcBuiltin) -> bool:
     if kind == CcBuiltin.LIST_PUSH: return true
     if kind == CcBuiltin.LIST_GET: return true
     if kind == CcBuiltin.LIST_LEN: return true
-    if kind == CcBuiltin.LIST_LEN32: return true
-    if kind == CcBuiltin.LIST_LEN64: return true
-    if kind == CcBuiltin.LIST_ULEN32: return true
     if kind == CcBuiltin.LIST_REMOVE: return true
     if kind == CcBuiltin.LIST_CLEAR: return true
     if kind == CcBuiltin.LIST_MAKE_UNIQUE: return true
@@ -229,28 +220,22 @@ fn cc_len_method_builtin(base: CcBuiltin, method: &str) -> CcBuiltin:
     if method == "len":
         return base
     if method == "len32":
-        if base == CcBuiltin.LIST_LEN: return CcBuiltin.LIST_LEN32
-        if base == CcBuiltin.MAP_LEN: return CcBuiltin.MAP_LEN32
         if base == CcBuiltin.STR_LEN: return CcBuiltin.STR_LEN32
         if base == CcBuiltin.ARR_LEN: return CcBuiltin.ARR_LEN32
     if method == "len64":
-        if base == CcBuiltin.LIST_LEN: return CcBuiltin.LIST_LEN64
-        if base == CcBuiltin.MAP_LEN: return CcBuiltin.MAP_LEN64
         if base == CcBuiltin.STR_LEN: return CcBuiltin.STR_LEN64
         if base == CcBuiltin.ARR_LEN: return CcBuiltin.ARR_LEN64
     if method == "ulen32":
-        if base == CcBuiltin.LIST_LEN: return CcBuiltin.LIST_ULEN32
-        if base == CcBuiltin.MAP_LEN: return CcBuiltin.MAP_ULEN32
         if base == CcBuiltin.STR_LEN: return CcBuiltin.STR_ULEN32
         if base == CcBuiltin.ARR_LEN: return CcBuiltin.ARR_ULEN32
     CcBuiltin.NONE
 
 fn cc_builtin_len_mode(kind: CcBuiltin) -> CcLenMode:
-    if kind == CcBuiltin.LIST_LEN32 or kind == CcBuiltin.MAP_LEN32 or kind == CcBuiltin.STR_LEN32 or kind == CcBuiltin.ARR_LEN32:
+    if kind == CcBuiltin.STR_LEN32 or kind == CcBuiltin.ARR_LEN32:
         return CcLenMode.I32
-    if kind == CcBuiltin.LIST_LEN64 or kind == CcBuiltin.MAP_LEN64 or kind == CcBuiltin.STR_LEN64 or kind == CcBuiltin.ARR_LEN64:
+    if kind == CcBuiltin.STR_LEN64 or kind == CcBuiltin.ARR_LEN64:
         return CcLenMode.I64
-    if kind == CcBuiltin.LIST_ULEN32 or kind == CcBuiltin.MAP_ULEN32 or kind == CcBuiltin.STR_ULEN32 or kind == CcBuiltin.ARR_ULEN32:
+    if kind == CcBuiltin.STR_ULEN32 or kind == CcBuiltin.ARR_ULEN32:
         return CcLenMode.U32
     CcLenMode.USIZE
 
@@ -264,10 +249,10 @@ fn cc_len_result_c_type(mode: CcLenMode) -> str:
     "uint64_t"
 
 fn cc_builtin_is_map_len(kind: CcBuiltin):
-    kind == CcBuiltin.MAP_LEN or kind == CcBuiltin.MAP_LEN32 or kind == CcBuiltin.MAP_LEN64 or kind == CcBuiltin.MAP_ULEN32
+    kind == CcBuiltin.MAP_LEN
 
 fn cc_builtin_is_list_len(kind: CcBuiltin):
-    kind == CcBuiltin.LIST_LEN or kind == CcBuiltin.LIST_LEN32 or kind == CcBuiltin.LIST_LEN64 or kind == CcBuiltin.LIST_ULEN32
+    kind == CcBuiltin.LIST_LEN
 
 fn cc_builtin_is_str_len(kind: CcBuiltin):
     kind == CcBuiltin.STR_LEN or kind == CcBuiltin.STR_LEN32 or kind == CcBuiltin.STR_LEN64 or kind == CcBuiltin.STR_ULEN32
@@ -6014,12 +5999,6 @@ impl CCodegen:
             return sema.ty_i64 as i32
         if kind == CcBuiltin.LIST_LEN:
             return sema.ty_usize as i32
-        if kind == CcBuiltin.LIST_LEN32:
-            return sema.ty_i32 as i32
-        if kind == CcBuiltin.LIST_LEN64:
-            return sema.ty_i64 as i32
-        if kind == CcBuiltin.LIST_ULEN32:
-            return sema.ty_u32 as i32
         if kind == CcBuiltin.LIST_CONTAINS:
             return sema.ty_bool as i32
         if kind == CcBuiltin.LIST_WITH_CAPACITY or kind == CcBuiltin.LIST_NEW_IN:
@@ -6064,12 +6043,6 @@ impl CCodegen:
             return sema.ty_bool as i32
         if kind == CcBuiltin.MAP_LEN:
             return sema.ty_usize as i32
-        if kind == CcBuiltin.MAP_LEN32:
-            return sema.ty_i32 as i32
-        if kind == CcBuiltin.MAP_LEN64:
-            return sema.ty_i64 as i32
-        if kind == CcBuiltin.MAP_ULEN32:
-            return sema.ty_u32 as i32
         if kind == CcBuiltin.MAP_REMOVE:
             let owner = call_first_arg_owner_text(body, args_id)
             if owner == "HashMap":
@@ -6839,9 +6812,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.LIST_GET: return CcBuiltin.LIST_GET
     if intrinsic == MirIntrinsic.LIST_GET_REF: return CcBuiltin.LIST_GET
     if intrinsic == MirIntrinsic.LIST_LEN: return CcBuiltin.LIST_LEN
-    if intrinsic == MirIntrinsic.LIST_LEN32: return CcBuiltin.LIST_LEN32
-    if intrinsic == MirIntrinsic.LIST_LEN64: return CcBuiltin.LIST_LEN64
-    if intrinsic == MirIntrinsic.LIST_ULEN32: return CcBuiltin.LIST_ULEN32
 
     if intrinsic == MirIntrinsic.LIST_REMOVE: return CcBuiltin.LIST_REMOVE
     if intrinsic == MirIntrinsic.LIST_CLEAR: return CcBuiltin.LIST_CLEAR
@@ -6853,9 +6823,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.MAP_GET: return CcBuiltin.MAP_GET
     if intrinsic == MirIntrinsic.MAP_CONTAINS: return CcBuiltin.MAP_CONTAINS
     if intrinsic == MirIntrinsic.MAP_LEN: return CcBuiltin.MAP_LEN
-    if intrinsic == MirIntrinsic.MAP_LEN32: return CcBuiltin.MAP_LEN32
-    if intrinsic == MirIntrinsic.MAP_LEN64: return CcBuiltin.MAP_LEN64
-    if intrinsic == MirIntrinsic.MAP_ULEN32: return CcBuiltin.MAP_ULEN32
     if intrinsic == MirIntrinsic.MAP_REMOVE: return CcBuiltin.MAP_REMOVE
     if intrinsic == MirIntrinsic.COLLECTION_LITERAL or intrinsic == MirIntrinsic.MAP_LITERAL: return CcBuiltin.GENERIC_CALL
     if intrinsic == MirIntrinsic.OPT_IS_SOME: return CcBuiltin.OPT_IS_SOME

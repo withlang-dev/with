@@ -10150,8 +10150,7 @@ impl Sema:
             if method_name == "new_in": return MirIntrinsic.LIST_NEW_IN
             if method_name == "push": return MirIntrinsic.LIST_PUSH
             if method_name == "get": return MirIntrinsic.LIST_GET
-            let list_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.LIST_LEN, method_name)
-            if list_len_intrinsic != MirIntrinsic.NONE: return list_len_intrinsic
+            if method_name == "len": return MirIntrinsic.LIST_LEN
             if method_name == "remove": return MirIntrinsic.LIST_REMOVE
             if method_name == "clear": return MirIntrinsic.LIST_CLEAR
             if method_name == "pop": return MirIntrinsic.LIST_POP
@@ -10174,8 +10173,7 @@ impl Sema:
             if method_name == "insert": return MirIntrinsic.MAP_INSERT
             if method_name == "get": return MirIntrinsic.MAP_GET
             if method_name == "contains": return MirIntrinsic.MAP_CONTAINS
-            let map_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.MAP_LEN, method_name)
-            if map_len_intrinsic != MirIntrinsic.NONE: return map_len_intrinsic
+            if method_name == "len": return MirIntrinsic.MAP_LEN
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             if method_name == "clear": return MirIntrinsic.MAP_CLEAR
             if method_name == "increment": return MirIntrinsic.MAP_INCREMENT
@@ -10194,8 +10192,7 @@ impl Sema:
             if method_name == "new": return MirIntrinsic.MAP_NEW
             if method_name == "insert": return MirIntrinsic.MAP_INSERT
             if method_name == "contains": return MirIntrinsic.MAP_CONTAINS
-            let set_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.MAP_LEN, method_name)
-            if set_len_intrinsic != MirIntrinsic.NONE: return set_len_intrinsic
+            if method_name == "len": return MirIntrinsic.MAP_LEN
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             if method_name == "clear": return MirIntrinsic.MAP_CLEAR
             let set_slot_intrinsic = mir_map_slot_intrinsic(method_name)
@@ -39723,7 +39720,6 @@ impl Sema:
                 if arg_count >= 1:
                     check_builtin_key_arg(mc_call_name, recv_type, node, 0, arg_types[0], ast.get_extra(extra_start))
             // Return types for builtin generic methods
-            let generic_len_ret = collection_len_method_return_type(mc_method_name_raw)
             if type_name_sym == syms.fixed_string:
                 if field == syms.new:
                     return recv_type as i32
@@ -39743,8 +39739,8 @@ impl Sema:
                     return get_generic_inst_arg(recv_type, 0)
                 if field == syms.pop:
                     return ensure_option_type_for(get_generic_inst_arg(recv_type, 0))
-                if generic_len_ret != 0:
-                    return generic_len_ret
+                if field == syms.len:
+                    return ty_isize as i32
                 if field == syms.contains:
                     return ty_bool as i32
                 if field == syms.slot:
@@ -39803,8 +39799,8 @@ impl Sema:
                     return ty_bool as i32
                 if field == syms.remove:
                     return ensure_option_type_for(get_generic_inst_arg(recv_type, 1))
-                if generic_len_ret != 0:
-                    return generic_len_ret
+                if field == syms.len:
+                    return ty_isize as i32
                 let map_slot_ret = map_slot_accessor_type(recv_type, mc_method_name_raw, node, expr)
                 if map_slot_ret != 0:
                     return map_slot_ret
@@ -39831,8 +39827,8 @@ impl Sema:
                     let set_slot_ret = map_slot_accessor_type(recv_type, mc_method_name_raw, node, expr)
                     if set_slot_ret != 0:
                         return set_slot_ret
-                if generic_len_ret != 0:
-                    return generic_len_ret
+                if field == syms.len:
+                    return ty_isize as i32
             if type_name_sym == syms.option:
                 // TODO(D22): Option/Result payload projection is transparent to
                 // view origins. These return-type branches currently recover the

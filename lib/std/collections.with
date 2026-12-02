@@ -28,11 +28,22 @@ pub type List[T]  {
 }
 
 
+fn checked_len32(n: i64) -> i32:
+    if n < 0 or n > 2147483647: panic("collection length does not fit in len32()")
+    n as i32
+
+fn checked_ulen32(n: i64) -> u32:
+    if n < 0 or n > 4294967295: panic("collection length does not fit in ulen32()")
+    n as u32
+
 impl[T] List[T]:
     /// The number of elements (D108). Declared here, as D110 asks of every
     /// built-in method: calls, method values (`List[T].len`), move checking
     /// and lowering read this one signature (#3483, the first of them).
     pub comptime fn len() -> isize: len as isize
+    pub fn len32() -> i32: checked_len32(len)
+    pub fn len64() -> i64: len
+    pub fn ulen32() -> u32: checked_ulen32(len)
 
     /// Whether the list has no elements.
     pub fn is_empty() -> bool: self.len == 0
@@ -1044,6 +1055,11 @@ impl[K, V] Iter[&V] for MapValues[K, V]:
         Some(self.source.value_at(slot))
 
 impl[K, V] HashMap[K, V]:
+    pub fn len32() -> i32: checked_len32(self.len())
+    pub fn len64() -> i64: self.len()
+    pub fn ulen32() -> u32: checked_ulen32(self.len())
+    pub fn is_empty() -> bool: self.len() == 0
+
     @[iter_of_self]
     pub fn iter() -> MapIter[K, V]: MapIter { source: .Hash(self), at: 0 }
 
@@ -1141,6 +1157,11 @@ impl[T] Iter[&T] for SetIter[T]:
         None
 
 impl[T] HashSet[T]:
+    pub fn len32() -> i32: checked_len32(self.len())
+    pub fn len64() -> i64: self.len()
+    pub fn ulen32() -> u32: checked_ulen32(self.len())
+    pub fn is_empty() -> bool: self.len() == 0
+
     @[iter_of_self]
     pub fn iter() -> SetIter[T]: SetIter { set: self, at: 0 }
 
