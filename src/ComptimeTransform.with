@@ -1928,7 +1928,7 @@ impl Sema:
         let push_tail = out.ct_build_ident(decl, soa_out_sym)
         let push_body = out.ct_build_block(decl, push_stmts, push_tail)
         let push_param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, soa_self_type as i32, FN_PARAM_FLAG_MOVE_SELF)
+        out.ct_add_fn_param(self_sym, soa_self_type as i32, FN_PARAM_FLAG_MOVE_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         out.ct_add_fn_param(value_sym, source_type as i32, 0)
         let push_fn_sym = intern.intern(soa_name ++ ".push")
         let push_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, push_fn_sym, push_body as i32, 0)
@@ -1967,7 +1967,7 @@ impl Sema:
             out.add_extra(get_field_values[fi])
         let get_body = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, type_name_sym, get_field_extra, field_count)
         let get_param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, soa_self_ref_type as i32, FN_PARAM_FLAG_REF_SELF)
+        out.ct_add_fn_param(self_sym, soa_self_ref_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         out.ct_add_fn_param(idx_sym, idx_type as i32, 0)
         let get_fn_sym = intern.intern(soa_name ++ ".get")
         let get_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, get_fn_sym, get_body as i32, 0)
@@ -1983,7 +1983,7 @@ impl Sema:
             let len_args: List[i32] = []
             len_body = out.ct_build_call(decl, len_callee, len_args)
         let len_param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, soa_self_ref_type as i32, FN_PARAM_FLAG_REF_SELF)
+        out.ct_add_fn_param(self_sym, soa_self_ref_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let len_ret = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, i64_sym, 0, 0)
         let len_fn_sym = intern.intern(soa_name ++ ".len")
         let len_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, len_fn_sym, len_body as i32, 0)
@@ -2754,7 +2754,7 @@ impl Sema:
         out.mark_generated_debug_type(type_name_sym)
 
         let param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, self_type as i32, FN_PARAM_FLAG_REF_SELF)
+        out.ct_add_fn_param(self_sym, self_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let fn_sym = intern.intern(type_name ++ ".debug_str")
         let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
         out.add_fn_meta(fn_node, FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 1, 0, 0)
@@ -2943,7 +2943,7 @@ impl Sema:
         let self_pointee_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, self_type_sym, 0, 0)
         let self_param_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, self_pointee_type as i32, 0, 0)
         let param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, self_param_type as i32, FN_PARAM_FLAG_REF_SELF)
+        out.ct_add_fn_param(self_sym, self_param_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
 
         let fn_sym = intern.intern(type_name ++ ".clone")
         let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
@@ -3044,7 +3044,7 @@ impl Sema:
             let source_self = out.ct_build_ident(decl, self_sym)
             let body = out.add_node(NodeKind.NK_RECORD_UPDATE, start, end, source_self, update_extra, 1)
             let param_start = out.extra_len()
-            out.ct_add_fn_param(self_sym, builder_self_type as i32, FN_PARAM_FLAG_MOVE_SELF)
+            out.ct_add_fn_param(self_sym, builder_self_type as i32, FN_PARAM_FLAG_MOVE_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
             out.ct_add_fn_param(val_sym, param_type, 0)
             let fn_sym = intern.intern(builder_name ++ "." ++ intern.resolve(field_sym))
             let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
@@ -3090,7 +3090,7 @@ impl Sema:
         let build_lit = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, type_name_sym, build_field_extra, field_count)
         let build_body = out.ct_build_block(decl, build_stmts, build_lit as i32)
         let build_param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, builder_self_type as i32, FN_PARAM_FLAG_MOVE_SELF)
+        out.ct_add_fn_param(self_sym, builder_self_type as i32, FN_PARAM_FLAG_MOVE_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let build_fn_sym = intern.intern(builder_name ++ ".build")
         let build_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, build_fn_sym, build_body as i32, 0)
         out.add_fn_meta(build_fn, FN_META_REQUIRED_UNIT, build_ret_type, build_param_start, 1, 0, 0)
@@ -3190,7 +3190,7 @@ impl Sema:
         let body = out.ct_build_call(decl, end_callee, no_args)
 
         let param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, self_ref_type as i32, FN_PARAM_FLAG_REF_SELF)
+        out.ct_add_fn_param(self_sym, self_ref_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         out.ct_add_fn_param(out_sym, writer_type as i32, 0)
         let fn_sym = intern.intern(type_name ++ ".serialize")
         let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
@@ -3594,6 +3594,7 @@ impl Sema:
         transform_sema.lint_partial_statement_match = lint_partial_statement_match
         transform_sema.bundle_corpus = with_str_clone_ref(bundle_corpus)
         transform_sema.interface_eager = interface_eager
+        transform_sema.allow_legacy_explicit_self = allow_legacy_explicit_self
         transform_sema.copy_module_graph_parts(saved_module_paths, saved_module_import_starts, saved_module_import_counts, saved_module_import_targets, saved_module_import_paths, saved_module_import_selected, saved_module_import_offsets, saved_global_module_paths)
         transform_sema.copy_import_namespaces(self)
         transform_sema.set_tracked_input_context(tracked_input_root, tracked_input_paths)

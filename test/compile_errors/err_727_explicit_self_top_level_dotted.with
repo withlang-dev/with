@@ -1,0 +1,10 @@
+//! expect-check-fail: explicit `self` parameter on top-level method `Counter.get` is not allowed (§9.5, D7)
+//! expect-error: move `get` into `impl Counter:` as `fn get(...)`, or run `with migrate-receivers --apply`
+
+type Counter { n: i32 }
+
+fn Counter.get(self: &Self) -> i32: self.n
+
+fn main:
+    let c = Counter { n: 1 }
+    print(f"{c.get()}")

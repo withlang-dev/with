@@ -10686,18 +10686,15 @@ impl Parser:
             while rk < tokens.len() and tokens.get_tag(rk) == TokenKind.TK_NEWLINE:
                 rk = rk + 1
             var keyword = "fn"
-            var typed = "self: &Self"
             if rk < tokens.len() and tokens.get_tag(rk) == TokenKind.TK_KW_MUT:
                 keyword = "mut fn"
-                typed = "mut self: Self"
                 rk = rk + 1
             else if rk < tokens.len() and tokens.get_tag(rk) == TokenKind.TK_KW_MOVE:
                 keyword = "move fn"
-                typed = "move self: Self"
                 rk = rk + 1
             let bare_self = rk < tokens.len() and tokens.get_tag(rk) == TokenKind.TK_IDENT and source.slice(tokens.get_start(rk), tokens.get_end(rk)) == "self" and (rk + 1 >= tokens.len() or tokens.get_tag(rk + 1) != TokenKind.TK_COLON)
             if bare_self:
-                emit_error_span("a function outside a type has no receiver (§9.5), so this `self` needs its type: write `" ++ typed ++ "`, or declare the method inside `impl Type:` as `" ++ keyword ++ " name(…)`, where `self` is implicit", tokens.get_start(rk), tokens.get_end(rk))
+                emit_error_span("a function outside a type has no receiver (§9.5): declare the method inside `impl Type:` as `" ++ keyword ++ " name(…)`, where `self` is implicit", tokens.get_start(rk), tokens.get_end(rk))
                 pos = rk + 1
                 skip_newlines()
                 if peek() == TokenKind.TK_COMMA:

@@ -125,6 +125,10 @@ type Zcu {
     // Analysis commands preserve diagnostics but may continue past preliminary
     // semantic errors to produce a partial final-Sema fact snapshot.
     analysis_partial_semantics: i32,
+    // #727: migration tools (`fix-ceremony`, `migrate-receivers`) read legacy
+    // files before rewriting explicit `self` parameters; normal compilation
+    // keeps this 0 and refuses them.
+    allow_legacy_explicit_self: i32,
     // No-silent-fallbacks guard: set only when compile_source_frontend_mode
     // ran sema to completion. Success verdicts (check_pool) require this
     // POSITIVE evidence — a pipeline that stops before sema must never map
@@ -199,6 +203,7 @@ fn Zcu.init -> Zcu:
         project_config: project_config_default(),
         trace_c_import_cache: false,
         analysis_partial_semantics: 0,
+        allow_legacy_explicit_self: 0,
         frontend_sema_completed: 0,
         prelude_mode: PRELUDE_FULL(),
         cli_diag_gen_starts: [],
@@ -492,6 +497,7 @@ impl Zcu:
         sema.bundle_corpus = with_str_clone_ref(bundle_corpus)
         sema.interface_eager = (interface_eager or (bundle_corpus.len() > 0 and not bundle_corpus_is_tree(bundle_corpus))) as i32
         sema.std_fallback_enabled = prelude_mode == PRELUDE_FULL() and not project_config.no_std
+        sema.allow_legacy_explicit_self = allow_legacy_explicit_self
         sema
 
     mut fn set_extra_sources(names: List[str], texts: List[str]):

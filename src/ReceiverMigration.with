@@ -122,7 +122,9 @@ fn local_source_path(path: &str) -> str:
     if path.starts_with(embedded): "lib/" ++ slice(path, embedded.len(), path.len()) else: with_str_clone_ref(path)
 
 fn compiler_relocation_facts(entry: &str):
-    let result = compiler_analyze_file(entry, "select:kind=declaration")
+    let comp = Compilation.init()
+    comp.zcu.allow_legacy_explicit_self = 1
+    let result = comp.analyze_file(entry, "select:kind=declaration")
     let facts = RelocationFacts { paths: [], starts: [], ends: [], modes: [], matched: [] }
     for i in 0..result.report.facts.len():
         let fact = result.report.facts[i]

@@ -2267,10 +2267,14 @@ impl Sema:
                 // fix-it the spec promises. A bare `fn drop()` inherits the
                 // trait's move receiver and never reaches this branch.
                 let decl_name_for_drop = pool_resolve(fn_name)
+                var drop_error_emitted = false
                 if fn_param_is_move_self(p0_flags) == 0 and (decl_name_for_drop == "drop" or decl_name_for_drop.ends_with(".drop")):
                     let encl_impl = impl_node_for_method_decl(node)
                     if encl_impl != 0 and pool_resolve(ast.get_data2(encl_impl)) == "Drop":
                         emit_error_with_help("Drop.drop receiver must be 'move self: Self' — a destructor always consumes (§2.4)", node, "write `move fn drop()`")
+                        drop_error_emitted = true
+                if not drop_error_emitted and fn_param_is_synth_receiver(p0_flags) == 0:
+                    refuse_explicit_self_param(node, decl_index, fn_name, param_start, param_count)
 
         // Bind Self to method owner type for dot-name methods
         let self_sym = syms.self_type
@@ -2504,6 +2508,32 @@ impl Sema:
         // Unbind Self
         if self_type_id != 0:
             named_types.remove(self_sym)
+
+    // #727 (D7 phase 4): explicit `self` receiver parameters outside the D7
+    // trait-body read carve-out are refused with a fix-it pointing to `fn` /
+    // `mut fn` / `move fn`.
+    mut fn refuse_explicit_self_param(node: i32, decl_index: i32, fn_name: i32, param_start: i32, param_count: i32):
+        if allow_legacy_explicit_self != 0 or param_count <= 0: return
+        if ast.fn_decl_body_is_interface(node): return
+        if decl_index >= 0 and decl_is_interface(decl_index): return
+        if decl_index >= 0 and decl_index < decl_is_c_import.len() and decl_is_c_import[decl_index] != 0: return
+        let fpath = decl_source_path_for_node(node)
+        if fpath.starts_with("<c_import ") or fpath.starts_with("<facade ") or fpath.starts_with("<toolchain facade "): return
+        let mode = receiver_mode_from_param(param_start, param_count)
+        let kw = if mode == ReceiverMode.Mut: "mut fn" else if mode == ReceiverMode.Move: "move fn" else: "fn"
+        let in_impl = (decl_index >= 0 and method_decl_impl_nodes.contains(decl_index)) or impl_node_for_method_decl(node) != 0
+        let full = with_str_clone_ref(pool_resolve(fn_name))
+        let dot = full.find(".")
+        if in_impl:
+            let parts = full.split(".")
+            let short = parts[parts.len() - 1]
+            emit_error_with_help("explicit `self` parameter is not allowed inside an `impl`/`extend` block (§9.5, D7)", node, f"write `{kw} {short}(...)` without a `self` parameter, or run `with fix-ceremony --apply`")
+        else if dot > 0:
+            let owner = full.slice(0, dot)
+            let short = full.slice(dot + 1, full.len())
+            emit_error_with_help(f"explicit `self` parameter on top-level method `{full}` is not allowed (§9.5, D7)", node, f"move `{short}` into `impl {owner}:` as `{kw} {short}(...)`, or run `with migrate-receivers --apply`")
+        else:
+            emit_error_with_help("explicit `self` parameter is not allowed outside a `trait` body (§9.5, D7)", node, "rename the parameter, or declare the method inside an `impl` block")
 
     // A type expression that is, or points or refers to, `c_longdouble`.
     fn type_expr_names_c_longdouble(type_node: i32) -> bool:
@@ -3281,12 +3311,17 @@ impl Sema:
                 if pool_resolve(p0_name) == "self":
                     let p0_type = ast.get_extra(mt_param_start + 1)
                     let p0_flags = ast.get_extra(mt_param_start + 2)
+                    let mt_name_str = pool_resolve(mt_name)
+                    if allow_legacy_explicit_self == 0 and fn_param_is_synth_receiver(p0_flags) == 0:
+                        if fn_param_is_mut_self(p0_flags) != 0:
+                            emit_error_with_help(f"explicit `mut self` parameter in trait method '{mt_name_str}' is not allowed (§9.5, D7)", node, f"write `mut fn {mt_name_str}(...)` without a `self` parameter, or run `with fix-ceremony --apply`")
+                        else if fn_param_is_move_self(p0_flags) != 0:
+                            emit_error_with_help(f"explicit `move self` parameter in trait method '{mt_name_str}' is not allowed (§9.5, D7)", node, f"write `move fn {mt_name_str}(...)` without a `self` parameter, or run `with fix-ceremony --apply`")
                     let has_mode = fn_param_is_mut_self(p0_flags) + fn_param_is_ref_self(p0_flags) + fn_param_is_move_self(p0_flags)
                     if has_mode == 0 and p0_type != 0 and ast.kind(p0_type as NodeId) == NodeKind.NK_TYPE_NAMED:
                         let p0_ty_sym = ast.get_data0(p0_type as NodeId)
                         if pool_resolve(p0_ty_sym) == "Self":
-                            let mt_name_str = pool_resolve(mt_name)
-                            emit_error(f"trait method '{mt_name_str}' requires an explicit receiver mode: use 'self: &Self', 'mut self: Self', or 'move self: Self'", node)
+                            emit_error(f"trait method '{mt_name_str}' requires an explicit receiver mode: use 'fn {mt_name_str}(self: &Self)', 'mut fn {mt_name_str}(...)', or 'move fn {mt_name_str}(...)'", node)
             for mpi in 0..mt_param_count:
                 refuse_dyn_by_value_params(ast.fn_param_type(mt_param_start, mpi), true)
             refuse_dyn_by_value_params(mt_ret_node, false)

@@ -52,9 +52,10 @@ type Tree {
     vals: List[i32],
 }
 
-gen fn Tree.walk(self: &Tree) -> i32:
-    for v in self.vals:
-        yield v
+impl Tree:
+    gen fn walk() -> i32:
+        for v in self.vals:
+            yield v
 
 type Stack[T] {
     items: List[T],

@@ -1,0 +1,12 @@
+//! expect-check-fail: explicit `self` parameter is not allowed inside an `impl`/`extend` block (§9.5, D7)
+//! expect-error: write `mut fn inc(...)` without a `self` parameter, or run `with fix-ceremony --apply`
+
+type Counter { n: i32 }
+
+impl Counter:
+    fn inc(mut self: Self): n = n + 1
+
+fn main:
+    var c = Counter { n: 1 }
+    c.inc()
+    print(f"{c.n}")
