@@ -3427,20 +3427,40 @@ impl Sema:
     mut fn collect_impl_decl(node: i32, is_local_impl: bool):
         let type_name = self.ast.get_data0(node)
         let trait_sym = self.ast.get_data2(node)
+        let prev_in_impl_header = self.in_impl_header
+        self.in_impl_header = true
         let declared_target = self.lookup_named_type_visible(type_name)
-        // §18.3: an impl on another module's private type attaches to nothing;
-        // every method's `self` was silently an error type and each use
-        // surfaced as "unknown method … for type '&<error>'" far from the
-        // cause (#1520 fallout: `impl Codegen:` in CodegenDispatch.with).
-        if declared_target == 0 and self.private_symbol_path_from_current(type_name).len() > 0:
+        // §18.2 / §18.3: an impl/extend header cannot resolve a non-prelude std
+        // type via tier 5 fallback, nor attach to another module's private type;
+        // emit the exact import/privacy error instead of silent `<error>` methods.
+        if declared_target == 0 and (self.private_symbol_path_from_current(type_name).len() > 0 or self.std_gated_import_note(type_name).len() > 0):
             self.emit_private_symbol_error(type_name, node)
+            self.in_impl_header = prev_in_impl_header
             return
         self.impl_decl_target_types.insert(node, declared_target)
         if trait_sym == 0:
+            self.in_impl_header = prev_in_impl_header
             return
 
         let trait_name = self.pool_resolve(trait_sym)
         let is_lang_trait = self.lang_trait_syms.contains(trait_sym)
+        if not is_lang_trait and self.trait_name_known(trait_sym) and self.lookup_trait_visible(trait_sym) < 0:
+            // Language/operator traits declared in std.traits (Iter, Deref, Add,
+            // IndexGet, Clone, etc.) remain impl-able bare alongside the prelude;
+            // non-prelude std traits (e.g. std.string.Parse) require an explicit
+            // import in an `impl` header (§18.2).
+            var is_std_core_trait = false
+            var tci = self.trait_candidate_head(trait_sym)
+            while tci >= 0:
+                if sema_std_module_dotted(self.trait_candidate_paths[tci]) == "std.traits":
+                    is_std_core_trait = true
+                    break
+                tci = self.trait_candidate_nexts[tci]
+            if not is_std_core_trait and self.std_gated_import_note(trait_sym).len() > 0:
+                self.emit_private_symbol_error(trait_sym, node)
+                self.in_impl_header = prev_in_impl_header
+                return
+        self.in_impl_header = prev_in_impl_header
         if not is_lang_trait and not self.trait_name_known(trait_sym):
             self.emit_error("unknown trait", node)
             return

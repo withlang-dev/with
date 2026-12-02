@@ -1,0 +1,26 @@
+//! expect-stdout: 1:ok:50:1:true:1
+// D29 (§18.2 tier 5, #752): unique standard-library declarations resolve
+// without an explicit import, both from the prelude closure (HashMap,
+// StringBuilder, Task, is_alnum) and on demand from other non-engine std
+// modules (Duration, Deque).
+async fn work(x: i32) -> i32: x
+
+fn main:
+    let m: HashMap[str, i32] = HashMap.new()
+    m.insert("a".to_owned(), 1)
+
+    var sb = StringBuilder.new()
+    sb.push_str("ok")
+
+    let d = Duration.millis(50)
+
+    var dq: Deque[i32] = Deque.new()
+    dq.push_back(9)
+
+    let alnum = is_alnum(65 as u8)
+
+    var tasks = List[Task[i32]].new()
+    tasks.push(work(1))
+    let first = tasks.pop().unwrap().await
+
+    print(f"{m.len()}:{sb.to_str()}:{d.as_millis()}:{dq.len()}:{alnum}:{first}")

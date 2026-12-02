@@ -18471,14 +18471,15 @@ impl Sema:
         if type_node == 0 or self.ast.kind(type_node) != NodeKind.NK_TYPE_NAMED:
             return 0
         let base = self.canonical_symbol_by_text(self.ast.get_data0(type_node))
-        if base == self.syms.list or base == self.syms.hashset or base == self.syms.btreeset or base == self.syms.hashmap or base == self.syms.btreemap:
-            return base
-        // The declaration this module's annotation names (#750): the
+        // The declaration this module's annotation names (#750, #752): the
         // flat decl-node map holds the generic template of that name,
-        // which is std's Option even in a module whose own `type
-        // Option = i32` is what the annotation means.
+        // which is std's Option or HashMap even in a module whose own
+        // `type Option = i32` or `type HashMap = i32` is what the annotation
+        // means. Consult visible lookup before any builtin collection shortcut.
         let named_tid = self.lookup_named_type_visible(base)
-        if named_tid != 0 and self.type_decl_nodes_by_tid.contains(named_tid) and self.type_decl_tp_count(self.type_decl_nodes_by_tid.get(named_tid).unwrap()) > 0:
+        if named_tid != 0 and self.type_decl_nodes_by_tid.contains(named_tid):
+            return if self.type_decl_tp_count(self.type_decl_nodes_by_tid.get(named_tid).unwrap()) > 0: base else: 0
+        if base == self.syms.list:
             return base
         0
 

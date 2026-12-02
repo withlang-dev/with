@@ -17,6 +17,7 @@ use Overflow
 use TargetSpec
 use compiler.TrackedInputs
 use compiler.BundleInterfaces
+use compiler.EmbeddedStdlib
 use compiler.ModuleSource
 use FnAbi
 use SemaCheck
@@ -2791,6 +2792,8 @@ type Sema {
     in_async_fn: i32,
     no_std: i32,
     alloc: i32,
+    std_fallback_enabled: bool,
+    in_impl_header: bool,
     runtime_available: i32,
     runtime_fiber_stack_size: i64,
     runtime_fiber_pool_size: i32,
@@ -4811,6 +4814,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         in_async_fn: 0,
         no_std: 0,
         alloc: 0,
+        std_fallback_enabled: false,
+        in_impl_header: false,
         runtime_available: 1,
         runtime_fiber_stack_size: 0,
         runtime_fiber_pool_size: 0,
@@ -5377,13 +5382,40 @@ impl Sema:
                 if chosen == sym:
                     return sym
         if chosen == 0:
-            if self.decl_visibility_index.contains(sym) and self.symbol_visible_from_current(sym):
+            // Tiers 1-4 first: only accept a flat or displaced declaration
+            // visible through explicit imports or the enumerated prelude.
+            var flat_vis = false
+            var fi = if self.decl_visibility_index.contains(sym): self.decl_visibility_index.get(sym).unwrap() else: -1
+            while fi >= 0:
+                let fpath = self.decl_visibility_paths[fi]
+                let fpub = self.decl_visibility_pub[fi]
+                let fdi = self.find_decl_index(self.decl_visibility_nodes[fi])
+                let f_imported_c = fpath != self.current_module_path and fdi >= 0 and fdi < self.decl_is_c_import.len() and self.decl_is_c_import[fdi] != 0
+                if not f_imported_c and self.decl_visible_from_current_gated(fpath, fpub, sym) != 0:
+                    flat_vis = true
+                    break
+                fi = self.decl_visibility_prev[fi]
+            if flat_vis:
                 return sym
             i = head
             while i >= 0 and chosen == 0:
                 if self.decl_visible_from_current_gated(self.displaced_fn_paths[i], self.displaced_fn_pub[i], sym) != 0:
                     chosen = self.displaced_fn_syms[i]
                 i = self.displaced_fn_prev[i]
+        if chosen == 0:
+            // Tier 5 (§18.2): unique standard-library fallback.
+            let fb_path = self.std_fallback_path(sym)
+            if fb_path.len() > 0:
+                var fi = if self.decl_visibility_index.contains(sym): self.decl_visibility_index.get(sym).unwrap() else: -1
+                while fi >= 0:
+                    if self.decl_visibility_paths[fi] == fb_path and self.decl_visibility_pub[fi] != 0:
+                        return sym
+                    fi = self.decl_visibility_prev[fi]
+                i = head
+                while i >= 0 and chosen == 0:
+                    if self.displaced_fn_paths[i] == fb_path and self.displaced_fn_pub[i] != 0:
+                        chosen = self.displaced_fn_syms[i]
+                    i = self.displaced_fn_prev[i]
         if chosen == 0:
             return sym
         if node != 0 and self.ast.kind(node) == NodeKind.NK_IDENT and self.ast.get_data0(node) == sym:
@@ -5442,6 +5474,11 @@ impl Sema:
             if not self.ci_syms.contains(cands[ci]) and self.decl_visible_from_current_gated(cand_paths[ci], cand_pub[ci], sym) != 0:
                 fallback.push(ci as i32)
         if fallback.len() == 0:
+            let fb_path = self.std_fallback_path(sym)
+            if fb_path.len() > 0:
+                for ci in 0..cands.len():
+                    if not self.ci_syms.contains(cands[ci]) and cand_paths[ci] == fb_path and cand_pub[ci] != 0:
+                        return self.bind_displaced_global_ident(sym, node, cands[ci])
             return sym
         if fallback.len() > 1:
             self.emit_ambiguous_fallback_use(with_str_clone_ref(self.pool_resolve(sym)), node, cand_paths, fallback)
@@ -5581,14 +5618,13 @@ impl Sema:
             out = out ++ self.explain_one_candidate("displaced value (#1350: another std module declares the name)", sym, path, dpub)
             di = self.displaced_fn_prev[di]
         if candidates == 0: out = out ++ "  no declaration of that name in any loaded module\n"
-        // The §18.2 fallback bridge: the module a bare, displaced std name
-        // resolves to from user code, with the bridge's own reasoning.
+        // The §18.2 tier 5 unique standard-library fallback.
         g_vis_explain_log = []
         g_vis_explain_on = true
-        let bridge = self.std_fallback_bridge_path(sym)
+        let fb = self.std_fallback_path(sym)
         g_vis_explain_on = false
         for line in g_vis_explain_log: out = out ++ "  " ++ line ++ "\n"
-        out = out ++ "  fallback bridge: " ++ (if bridge.len() > 0: "resolves the bare name to " ++ bridge else: "names no module (the bare name does not resolve through it)".to_owned()) ++ "\n"
+        out = out ++ "  tier 5 fallback: " ++ (if fb.len() > 0: "resolves the bare name to " ++ fb else: "names no module (the bare name does not resolve through it)".to_owned()) ++ "\n"
         self.current_module_path = saved_module
         out
 
@@ -5968,62 +6004,58 @@ impl Sema:
             i = self.decl_visibility_prev[i]
         if saw_candidate == 0:
             return true
-        if self.std_fallback_bridge_path(sym).len() > 0: true else: false
+        self.std_fallback_path(sym).len() > 0
 
-    // #1362 bridge, until the §18.2 fallback tier lands (#752): a name that
-    // resolved from user code only because an engine corpus declared it too
-    // (std.string's is_alnum beside std.engines.pcre2.defs', reached over the prelude
-    // edge) keeps resolving — to the unique public declaration of a
-    // non-engine std module, the declaration §18.2's tier 5 names. Closing
-    // the engine leak never turns such a program into an error; a name
-    // with no engine twin keeps the prelude gate (#750). Returns that
-    // declaration's module path, "" when the bridge does not apply.
-    fn std_fallback_bridge_path(sym: i32) -> str:
+    // D29 (§18.2 tier 5): unique standard-library fallback.
+    // Consulted strictly after tiers 1-4 (lexical, current module, explicit
+    // imports, enumerated prelude) find nothing. Disabled under --no-std /
+    // --no-prelude / --prelude=core / --prelude=alloc, inside std itself, and
+    // inside `impl`/`extend` headers (§18.2). Engine packages and std.libc are
+    // never eligible (embedded_std_fallback_unique_module excludes them).
+    fn std_fallback_path(sym: i32) -> str:
+        if not self.std_fallback_enabled or self.no_std != 0 or self.in_impl_header:
+            return ""
         if sym == 0 or self.current_module_path.len() == 0 or sema_tier_path_is_std_implementation(self.current_module_path):
             return ""
-        let paths = sema_new_list_str()
-        let pubs: List[i32] = []
+        let raw_name = self.pool_resolve(sym)
+        let infix = raw_name.index_of("$in$")
+        let name = if infix > 0: raw_name.slice(0, infix) else: raw_name
+        if name.len() == 0 or sema_prelude_gate_allows_name(name):
+            return ""
+        let unique_mod = embedded_std_fallback_unique_module(name)
+        if unique_mod.len() == 0:
+            self.vis_note("  tier 5 fallback: '" ++ name ++ "' has no unique std module")
+            return ""
         var i = if self.decl_visibility_index.contains(sym): self.decl_visibility_index.get(sym).unwrap() else: -1
         while i >= 0:
-            paths.push(sema_owned_text(self.decl_visibility_paths[i]))
-            pubs.push(self.decl_visibility_pub[i])
+            let path = self.decl_visibility_paths[i]
+            if self.decl_visibility_pub[i] != 0 and sema_tier_path_is_std_implementation(path) and self.engine_corpus_id(path) == 0 and sema_std_module_dotted(path) == unique_mod:
+                self.vis_note("  tier 5 fallback: unique std module " ++ unique_mod ++ " (" ++ path ++ ")")
+                return sema_owned_text(path)
             i = self.decl_visibility_prev[i]
         i = self.named_type_candidate_head(sym)
         while i >= 0:
-            paths.push(sema_owned_text(self.named_type_candidate_paths[i]))
-            pubs.push(self.named_type_candidate_pub[i])
+            let path = self.named_type_candidate_paths[i]
+            if self.named_type_candidate_pub[i] != 0 and sema_tier_path_is_std_implementation(path) and self.engine_corpus_id(path) == 0 and sema_std_module_dotted(path) == unique_mod:
+                self.vis_note("  tier 5 fallback: unique std module " ++ unique_mod ++ " (" ++ path ++ ")")
+                return sema_owned_text(path)
             i = self.named_type_candidate_next[i]
         i = if self.displaced_fn_index.contains(sym): self.displaced_fn_index.get(sym).unwrap() else: -1
         while i >= 0:
-            paths.push(sema_owned_text(self.displaced_fn_paths[i]))
-            pubs.push(self.displaced_fn_pub[i])
+            let path = self.displaced_fn_paths[i]
+            if self.displaced_fn_pub[i] != 0 and sema_tier_path_is_std_implementation(path) and self.engine_corpus_id(path) == 0 and sema_std_module_dotted(path) == unique_mod:
+                self.vis_note("  tier 5 fallback: unique std module " ++ unique_mod ++ " (" ++ path ++ ")")
+                return sema_owned_text(path)
             i = self.displaced_fn_prev[i]
-        // A bare name that two std modules declare is displaced (#1350); the
-        // fallback tier names the one non-engine std module declaring it.
-        // This used to require the engine twin to be "ambient" (reachable
-        // through the std-tier walk) — a proxy for "the prelude's closure
-        // loaded the corpus" that was always true, until D39 §3.4's corpus
-        // boundary made a corpus never ambient (#2248) and the proxy went
-        // false for every program (#2249, `is_alnum`). The engine twin's
-        // reachability says nothing about the std module's; the unique
-        // non-engine std declaration is the answer on its own.
-        var engine_twin = ""
-        let modules = sema_new_list_str()
-        for pi in 0..paths.len():
-            let path = paths[pi]
-            if pubs[pi] == 0 or sema_tier_path_is_std_implementation(path) == false:
-                self.vis_note("  bridge: skip " ++ path ++ (if pubs[pi] == 0: " (not pub)" else: " (not std)"))
-                continue
-            if self.engine_corpus_id(path) != 0:
-                engine_twin = sema_owned_text(path)
-            else if self.corpus_private_modules.contains(path):
-                self.vis_note("  bridge: skip " ++ path ++ " (corpus-private, #2248)")
-            else if sema_list_str_contains(modules, path) == false:
-                modules.push(sema_owned_text(path))
-        self.vis_note(f"  bridge: {modules.len()} non-engine std module(s) declare it" ++ (if engine_twin.len() > 0: "; engine twin " ++ engine_twin else: "; no engine twin"))
-        // Only a name an engine twin displaced takes the bridge: a std name
-        // nothing displaces resolves (or not) through the gate alone.
-        if engine_twin.len() > 0 and modules.len() == 1: sema_owned_text(modules[0]) else: ""
+        i = self.trait_candidate_head(sym)
+        while i >= 0:
+            let path = self.trait_candidate_paths[i]
+            if self.trait_candidate_pubs[i] != 0 and sema_tier_path_is_std_implementation(path) and self.engine_corpus_id(path) == 0 and sema_std_module_dotted(path) == unique_mod:
+                self.vis_note("  tier 5 fallback: unique std module " ++ unique_mod ++ " (" ++ path ++ ")")
+                return sema_owned_text(path)
+            i = self.trait_candidate_nexts[i]
+        self.vis_note("  tier 5 fallback: unique std module " ++ unique_mod ++ " not loaded")
+        ""
 
     fn decl_node_visible_from_current(node: i32) -> i32:
         if node == 0:
@@ -6087,6 +6119,23 @@ impl Sema:
         let name = self.pool_resolve(sym)
         if name.len() == 0 or sema_prelude_gate_allows_name(name):
             return ""
+        let local_bound = self.scope_lookup(sym)
+        if not self.in_impl_header and local_bound >= 0 and not self.binding_index_is_global(local_bound, sym):
+            return ""
+        // D29 (§18.2 tier 5): consult the static embedded stdlib fallback
+        // catalog first so ambiguous std names (2+ candidates) and impl/extend
+        // header or --no-std/--prelude=core uses list every std candidate even
+        // when those modules were not loaded.
+        let fb_cands = embedded_std_fallback_candidates(name)
+        if fb_cands.len() >= 2:
+            var fb_listed = ""
+            for cand in fb_cands:
+                if fb_listed.len() > 0:
+                    fb_listed = fb_listed ++ " | "
+                fb_listed = fb_listed ++ "use " ++ cand ++ "." ++ name
+            return "; candidates: " ++ fb_listed
+        if fb_cands.len() == 1 and (self.in_impl_header or not self.std_fallback_enabled or self.no_std != 0):
+            return "; add: use " ++ fb_cands[0] ++ "." ++ name
         let paths = sema_new_list_str()
         var i = 0
         while i < self.named_type_candidate_syms.len():
@@ -6335,7 +6384,19 @@ impl Sema:
                 else if program_candidate < 0:
                     program_candidate = i
             i = self.trait_candidate_nexts[i]
-        if program_candidate >= 0: program_candidate else: std_candidate
+        if program_candidate >= 0:
+            return program_candidate
+        if std_candidate >= 0:
+            return std_candidate
+        if visible_only:
+            let fb_path = self.std_fallback_path(sym)
+            if fb_path.len() > 0:
+                var ti = self.trait_candidate_head(sym)
+                while ti >= 0:
+                    if self.trait_candidate_paths[ti] == fb_path and self.trait_candidate_pubs[ti] != 0:
+                        return ti
+                    ti = self.trait_candidate_nexts[ti]
+        -1
 
     // The trait index of `sym` in one tier (std or user), for the
     // compiler's own demands in another module's context.
@@ -6452,11 +6513,11 @@ impl Sema:
                     return self.named_type_candidate_tids[i]
                 i = self.named_type_candidate_next[i]
         if gated != 0 and saw_recorded != 0:
-            let bridged = self.std_fallback_bridge_path(sym)
-            if bridged.len() > 0:
+            let fb_path = self.std_fallback_path(sym)
+            if fb_path.len() > 0:
                 i = self.named_type_candidate_head(sym)
                 while i >= 0:
-                    if self.named_type_candidate_paths[i] == bridged:
+                    if self.named_type_candidate_paths[i] == fb_path and self.named_type_candidate_pub[i] != 0:
                         return self.named_type_candidate_tids[i]
                     i = self.named_type_candidate_next[i]
         // The builtin tier: a candidate recorded before any module path

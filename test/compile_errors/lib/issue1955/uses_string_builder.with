@@ -1,8 +1,5 @@
 // #1955: this module's own `use` must not reach its importers.
-use std.string.StringBuilder
+use std.os.env
 
-pub fn joined() -> str:
-    var sb = StringBuilder.new()
-    sb.push_str("a")
-    sb.push_str("b")
-    sb.to_str()
+pub fn read_env() -> str:
+    env("WITH_TEST_1955_NONEXISTENT") ?? "none"

@@ -1,0 +1,10 @@
+//! expect-check-fail: 'Parse' requires an explicit import (§18.1); add: use std.string.Parse
+// D29 (§18.2 tier 5, #752): a non-prelude standard-library trait may not
+// resolve through tier 5 fallback in an `impl` header.
+type Num { v: i32 }
+
+impl Parse for Num:
+    fn parse(s: &str) -> Result[Num, str]: Ok(Num { v: 0 })
+
+fn main:
+    print(1)
