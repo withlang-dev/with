@@ -51,33 +51,33 @@ impl StringBuilder:
     // ~100x slower natively and interpreted per byte under the comptime
     // evaluator (the test-green 77s anomaly's core).
     pub comptime mut fn push_str(s: &str):
-        with_vec_append_bytes((&raw mut self.bytes) as *mut u8, s)
+        with_vec_append_bytes((&raw mut bytes) as *mut u8, s)
         return
 
     /// Append one byte.
     pub comptime mut fn push_byte(b: u8):
-        self.bytes.push(b)
+        bytes.push(b)
         return
 
     /// Append one byte from an integer code point.
     pub comptime mut fn push_char(b: i32):
-        self.bytes.push(b as u8)
+        bytes.push(b as u8)
         return
 
     /// Number of bytes appended so far.
     pub comptime fn len() -> isize:
-        self.bytes.len()
+        bytes.len()
 
     /// True when no bytes have been appended.
     pub comptime fn is_empty() -> bool:
-        self.bytes.len == 0
+        bytes.len == 0
 
     /// Materialize the accumulated bytes as an owned str.
     pub comptime fn to_str() -> str:
-        with_str_from_vec_u8((&raw const self.bytes) as *const u8)
+        with_str_from_vec_u8((&raw const bytes) as *const u8)
 
 impl Finalize[str] for StringBuilder:
-    pub move fn finalize() -> str: self.to_str()
+    pub move fn finalize() -> str: to_str()
 
 /// String length (same as `s.len()`).
 pub fn string_len(s: &str) -> i64:
@@ -365,9 +365,9 @@ pub type ByteIter ephemeral { bytes: []u8, at: i64 }
 
 impl Iter[u8] for ByteIter:
     comptime mut fn next() -> Option[u8]:
-        if self.at >= self.bytes.len(): return None
-        let b = self.bytes[self.at]
-        self.at += 1
+        if at >= bytes.len(): return None
+        let b = bytes[at]
+        at += 1
         b
 
 /// Why a `str` could not be converted to a `CString`.
@@ -380,7 +380,7 @@ pub type CString { ptr: *mut u8, len: i64 }
 
 impl Drop for CString:
     move fn drop():
-        with_free(self.ptr)
+        with_free(ptr)
 
 /// Convert to an owned C string, rejecting an interior NUL loudly (§16.3c):
 /// the conversion never silently truncates. Returns `Err(.InteriorNul)` when
@@ -409,7 +409,7 @@ impl CString:
         unsafe { (self as *const CString as *const CStr) as &CStr }
 
     /// Byte length of the owned C string, excluding the terminator.
-    pub fn len(): self.len
+    pub fn len(): len
 
 /// Compare two strings for equality. Returns true if equal.
 pub fn string_eq(a: &str, b: &str) -> bool:

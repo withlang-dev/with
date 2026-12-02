@@ -27,19 +27,19 @@ type BuildGraphOutputOwners {
 impl BuildGraphOutputOwners:
     // The owner already declaring `path`, or "" when it is new.
     fn owner_of(path: &str) -> str:
-        for i in 0..self.paths.len():
-            if self.paths[i] == path: return with_str_clone_ref(self.owners[i])
+        for i in 0..paths.len():
+            if paths[i] == path: return with_str_clone_ref(owners[i])
         ""
 
     // 0 after recording `path` for `owner`; 1 after naming both declarers.
     mut fn claim(path: &str, owner: &str) -> i32:
         if path.len() == 0: return 0
-        let first = self.owner_of(path)
+        let first = owner_of(path)
         if first.len() > 0:
             build_graph_rt_eprint("error: duplicate build.with output path: " ++ path ++ " is declared by both " ++ first ++ " and " ++ owner ++ "; every output has exactly one producing target")
             return 1
-        self.paths.push(with_str_clone_ref(path))
-        self.owners.push(with_str_clone_ref(owner))
+        paths.push(with_str_clone_ref(path))
+        owners.push(with_str_clone_ref(owner))
         0
 
 // Run over the whole graph a build.with declares, not only the targets one

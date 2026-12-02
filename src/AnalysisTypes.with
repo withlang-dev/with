@@ -197,42 +197,42 @@ fn AnalysisFact.new(stage: AnalysisStage, kind: AnalysisFactKind) -> AnalysisFac
 impl AnalysisFact:
     fn owned_copy() -> AnalysisFact:
         AnalysisFact {
-            stage: self.stage,
-            kind: self.kind,
-            id: self.id,
-            parent: self.parent,
-            node: self.node,
-            body_sym: self.body_sym,
-            symbol: self.symbol,
-            owner: self.owner,
-            index: self.index,
-            type_id: self.type_id,
-            effects: self.effects,
-            flags: self.flags,
-            source_file: self.source_file,
-            start: self.start,
-            end: self.end,
-            line: self.line,
-            column: self.column,
-            path: with_str_clone_ref(self.path),
-            name: with_str_clone_ref(self.name),
-            detail: with_str_clone_ref(self.detail),
+            stage: stage,
+            kind: kind,
+            id: id,
+            parent: parent,
+            node: node,
+            body_sym: body_sym,
+            symbol: symbol,
+            owner: owner,
+            index: index,
+            type_id: type_id,
+            effects: effects,
+            flags: flags,
+            source_file: source_file,
+            start: start,
+            end: end,
+            line: line,
+            column: column,
+            path: with_str_clone_ref(path),
+            name: with_str_clone_ref(name),
+            detail: with_str_clone_ref(detail),
         }
 
 impl AnalysisReport:
-    mut fn add(fact: AnalysisFact): self.facts.push(fact)
-    mut fn fail(message: &str): self.violations.push(with_str_clone_ref(message))
-    mut fn note(message: &str): self.notes.push(with_str_clone_ref(message))
-    fn ok(): self.violations.len() == 0
+    mut fn add(fact: AnalysisFact): facts.push(fact)
+    mut fn fail(message: &str): violations.push(with_str_clone_ref(message))
+    mut fn note(message: &str): notes.push(with_str_clone_ref(message))
+    fn ok(): violations.len() == 0
 
     mut fn merge(other: &AnalysisReport):
         for i in 0..other.facts.len():
             let fact = other.facts[i]
-            self.facts.push(fact.owned_copy())
+            facts.push(fact.owned_copy())
         for i in 0..other.violations.len():
-            self.violations.push(with_str_clone_ref(copy other.violations[i]))
+            violations.push(with_str_clone_ref(copy other.violations[i]))
         for i in 0..other.notes.len():
-            self.notes.push(with_str_clone_ref(copy other.notes[i]))
+            notes.push(with_str_clone_ref(copy other.notes[i]))
 
 fn analysis_stage_name(stage: AnalysisStage) -> str:
     if stage == AnalysisStage.Ast: return "ast"
@@ -396,16 +396,16 @@ fn analysis_fact_matches(fact: &AnalysisFact, query: &str) -> bool:
 
 impl AnalysisFact:
     fn render_tsv() -> str:
-        "fact\t" ++ analysis_stage_name(self.stage) ++ "\t" ++ analysis_kind_name(self.kind) ++
-            f"\t{self.id}\t{self.parent}\t{self.node}\t{self.body_sym}\t{self.symbol}\t{self.owner}\t{self.index}\t{self.type_id}\t{self.effects}\t{self.flags}\t{self.source_file}\t{self.start}\t{self.end}\t{self.line}\t{self.column}\t" ++
-            analysis_escape(self.path) ++ "\t" ++ analysis_escape(self.name) ++ "\t" ++ analysis_escape(self.detail)
+        "fact\t" ++ analysis_stage_name(stage) ++ "\t" ++ analysis_kind_name(kind) ++
+            f"\t{id}\t{parent}\t{node}\t{body_sym}\t{symbol}\t{owner}\t{index}\t{type_id}\t{effects}\t{flags}\t{source_file}\t{start}\t{end}\t{line}\t{column}\t" ++
+            analysis_escape(path) ++ "\t" ++ analysis_escape(name) ++ "\t" ++ analysis_escape(detail)
 
 impl AnalysisReport:
     fn render_facts(query: &str) -> str:
         let lines: List[str] = []
         lines.push("analysis-facts\tv2\tstage\tkind\tid\tparent\tnode\tbody\tsymbol\towner\tindex\ttype\teffects\tflags\tsource-file\tstart\tend\tline\tcolumn\tpath\tname\tdetail\n")
-        for i in 0..self.facts.len():
-            let fact = self.facts[i]
+        for i in 0..facts.len():
+            let fact = facts[i]
             if analysis_fact_matches(fact, query):
                 lines.push(fact.render_tsv())
                 lines.push("\n")
@@ -413,8 +413,8 @@ impl AnalysisReport:
 
     fn count_matching(query: &str) -> isize:
         var count = 0
-        for i in 0..self.facts.len():
-            let fact = self.facts[i]
+        for i in 0..facts.len():
+            let fact = facts[i]
             if analysis_fact_matches(fact, query):
                 count = count + 1
         count
@@ -440,8 +440,8 @@ impl AnalysisReport:
         for i in 0..8: stage_counts.push(0)
         for i in 0..28: kind_counts.push(0)
         var total = 0
-        for i in 0..self.facts.len():
-            let fact = self.facts[i]
+        for i in 0..facts.len():
+            let fact = facts[i]
             if not analysis_fact_matches(fact, query): continue
             total = total + 1
             stage_counts[fact.stage] = stage_counts[fact.stage] + 1
@@ -466,8 +466,8 @@ impl AnalysisReport:
     fn render_matrix(query: &str) -> str:
         let lines: List[str] = []
         lines.push("analysis-matrix\tv2\tstage\tkind\tname\towner\tindex\ttype\teffects\tflags\tsource-file\tstart\tend\tdetail\n")
-        for i in 0..self.facts.len():
-            let fact = self.facts[i]
+        for i in 0..facts.len():
+            let fact = facts[i]
             if not analysis_fact_matches(fact, query):
                 continue
             lines.push("row\t")
@@ -483,15 +483,15 @@ impl AnalysisReport:
 
     fn render_verdict(label: &str) -> str:
         let lines: List[str] = []
-        for i in 0..self.notes.len():
+        for i in 0..notes.len():
             lines.push("note: ")
-            lines.push(with_str_clone_ref(self.notes[i]))
+            lines.push(with_str_clone_ref(notes[i]))
             lines.push("\n")
-        for i in 0..self.violations.len():
+        for i in 0..violations.len():
             lines.push("violation: ")
-            lines.push(with_str_clone_ref(self.violations[i]))
+            lines.push(with_str_clone_ref(violations[i]))
             lines.push("\n")
         lines.push(with_str_clone_ref(label))
-        lines.push(f": facts={self.facts.len()} violations={self.violations.len()}")
-        lines.push(if self.ok(): " ok\n" else: " FAILED\n")
+        lines.push(f": facts={facts.len()} violations={violations.len()}")
+        lines.push(if ok(): " ok\n" else: " FAILED\n")
         lines.join("")

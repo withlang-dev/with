@@ -23,6 +23,7 @@
 use std.process
 use std.collections.HashMap
 use std.builtins.eprint
+use std.string.StringBuilder
 use compiler.Compilation
 use Diagnostic
 use Ast
@@ -91,6 +92,23 @@ fn cf_arrow_before(text: &str, at: i32) -> i32:
     while i >= 0 and (text[i] == ' ' or text[i] == '\t'): i = i - 1
     i + 1
 
+fn cf_line_table(text: &str) -> List[i32]:
+    let newlines = []
+    var i = 0
+    while i < text.len():
+        if text[i] == '\n': newlines.push(i as i32)
+        i = i + 1
+    newlines
+
+fn cf_line_at(table: &List[i32], at: i32) -> i32:
+    var lo: isize = 0
+    var hi = table.len()
+    while lo < hi:
+        let mid = lo + (hi - lo) / 2
+        if table[mid] < at: lo = mid + 1
+        else: hi = mid
+    (lo + 1) as i32
+
 fn cf_line_of(text: &str, at: i32) -> i32:
     var line = 1
     for i in 0..at:
@@ -102,11 +120,16 @@ fn cf_excluded(path: &str, excludes: &List[str]) -> bool:
         if path.starts_with(prefix): return true
     false
 
-// A path the tool may rewrite: a file on disk, not the embedded std.
+fn cf_disk_path(path: &str, std_too: bool) -> str:
+    if std_too and path.starts_with("<embedded-std>/"):
+        return "lib/" ++ path.slice("<embedded-std>/".len(), path.len())
+    with_str_clone_ref(path)
+
+// A path the tool may rewrite: a file on disk, or `<embedded-std>/...` mapped
+// to `lib/...` when `--std` is passed.
 fn cf_rewritable(path: &str, excludes: &List[str], std_too: bool) -> bool:
     // A migrated corpus is never edited (D112); the standard library only on
-    // request (a program's entry reaches it compiled from source under a
-    // :dev stage1).
+    // request.
     if path.starts_with("lib/std/engines/") or path.starts_with("test/corpora/") or path.contains("/lib/std/engines/"): return false
     if not std_too and (path.starts_with("lib/std/") or path.contains("/lib/std/")): return false
     path.len() > 0 and not path.starts_with("<") and not cf_excluded(path, excludes) and with_fs_read_file(path).len() > 0
@@ -129,7 +152,9 @@ fn cf_unchecked_ranges(text: &str) -> List[i32]:
         var eol = at
         while eol < text.len() and text[eol] != '\n': eol = eol + 1
         let line = text.slice(at, eol)
-        if line.contains("comptime if ") or line.contains("comptime match "):
+        let trimmed = line.trim()
+        let is_comptime_branch = not trimmed.starts_with("//") and (trimmed.starts_with("comptime if ") or trimmed.starts_with("comptime match ") or trimmed.contains("= comptime if ") or trimmed.contains(": comptime if ") or trimmed.contains("= comptime match ") or trimmed.contains(": comptime match "))
+        if is_comptime_branch:
             let indent = cf_indent_at(text, at)
             var end = if eol < text.len(): eol + 1 else: eol
             while end < text.len():
@@ -171,7 +196,7 @@ fn cf_spans_unchecked(ranges: &List[i32], start: i32, end: i32) -> bool:
         r = r + 2
     false
 
-fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool) -> List[CeremonyEdit]:
+fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool, only_self_member: bool = false) -> List[CeremonyEdit]:
     let edits = []
     let texts: HashMap[str, str] = [:]
     let unchecked: HashMap[str, List[i32]] = [:]
@@ -179,7 +204,8 @@ fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool) 
     let let_news: HashMap[i32, i32] = [:]
     for (let_node, _) in sema.ceremony_list_news:
         let_news.insert(sema.ceremony_let_values.get(let_node) ?? 0, 1)
-    for (node, path) in sema.ceremony_let_paths:
+    for (node, raw_path) in sema.ceremony_let_paths:
+        let path = cf_disk_path(raw_path, std_too)
         if not cf_rewritable(path, excludes, std_too): continue
         if not texts.contains(path):
             texts.insert(with_str_clone_ref(path), with_fs_read_file(path))
@@ -189,9 +215,24 @@ fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool) 
         // The census's typed patterns (SemaDiag.with): `.clone()` on a str
         // (D111: a str is a value), an explicit `&x` at a `&T` parameter
         // (§3.8 auto-references), `Some(x)` where an Option is demanded
-        // (D103: the demand converts). Each is its inner expression.
+        // (D103: the demand converts), and `self.<member>` where the bare name
+        // resolves to the same receiver member (§9.5, D260).
         if sema.ceremony_sites.contains(node):
             let pattern = sema.ceremony_sites.get(node).unwrap()
+            if pattern == 6:
+                let base = pool.get_data0(node)
+                let base_start = pool.get_start(base)
+                let base_end = pool.get_end(base)
+                var dot_end = base_end
+                while dot_end < text.len() and (text[dot_end] == ' ' or text[dot_end] == '\t'): dot_end = dot_end + 1
+                if dot_end < text.len() and text[dot_end] == '.':
+                    dot_end = dot_end + 1
+                    while dot_end < text.len() and (text[dot_end] == ' ' or text[dot_end] == '\t'): dot_end = dot_end + 1
+                    let member = sema.pool_resolve(pool.get_data1(node))
+                    if base_start >= 0 and base_end <= text.len() and text.slice(base_start, base_end) == "self" and dot_end + member.len() <= text.len() and text.slice(dot_end, dot_end + member.len()) == member and not cf_named_unchecked(text, ranges, member):
+                        edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: base_start, end: dot_end, replacement: "", what: f"`self.{member}`: receiver member is in scope bare (§9.5, D260)" })
+                continue
+            if only_self_member: continue
             if pattern == 1:
                 let recv = pool.get_data0(pool.get_data0(node))
                 edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_end(recv), end: pool.get_end(node), replacement: "", what: "`.clone()` on a str: a str is a value (D111)" })
@@ -203,6 +244,7 @@ fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool) 
                 edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(node), end: pool.get_start(arg), replacement: "", what: "`Some(x)` where an Option is demanded: the demand converts (D103)" })
                 edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_end(arg), end: pool.get_end(node), replacement: "", what: "the closing paren" })
             continue
+        if only_self_member: continue
         // `for i in 0..xs.len():` whose every use of `i` is `xs[i]` read: the
         // loop iterates the list, and each `xs[i]` is the element.
         if sema.ceremony_index_loop_bases.contains(node):
@@ -361,13 +403,19 @@ fn cf_numbered_const_notes(sema: &Sema, pool: &AstPool, excludes: &List[str], st
         prev = value
     notes
 
-// Apply a file's edits from the end back, so earlier offsets stay valid.
+// Apply a file's edits in a single forward pass so large sweeps stay O(file_size).
 fn cf_rewrite(text: &str, edits: &List[CeremonyEdit]):
-    let last_first = [e for e in edits]
-    last_first.sort_by((a, b) => b.start - a.start)
-    var out = with_str_clone_ref(text)
-    for e in last_first: out = out.slice(0, e.start) ++ e.replacement ++ out.slice(e.end, out.len())
-    out
+    let ordered = [e for e in edits]
+    ordered.sort_by((a, b) => if a.start != b.start: a.start - b.start else: a.end - b.end)
+    var out = StringBuilder.with_capacity(text.len())
+    var cursor: isize = 0
+    for e in ordered:
+        if e.start < cursor or e.end < e.start or e.end > text.len(): continue
+        out.push_str(text.slice(cursor, e.start))
+        out.push_str(e.replacement)
+        cursor = e.end
+    out.push_str(text.slice(cursor, text.len()))
+    out.to_str()
 
 // #3061 item 1: a private function's written return type that its body
 // already has. The edit, the function's name and the declared type's name:
@@ -598,12 +646,13 @@ fn cf_top_level_self_notes(sema: &Sema, pool: &AstPool, excludes: &List[str], st
         notes.push(f"{path}:{line}: explicit `self` on top-level dotted method `{name}`: relocate into an `impl` block with `with migrate-receivers` (reported, not rewritten in place)")
     notes
 
-fn cf_usage(): "usage: with fix-ceremony [--report|--apply] [--std] [--exclude path ...] [--check-with compiler] <entry.with>\n  --report      list every rewrite Sema proves safe, by file and line (the default)\n  --apply       write them; a file that no longer checks is restored\n  --std         rewrite lib/std too (never a migrated corpus)\n  --exclude p   leave files under p alone\n  --check-with c  re-check with compiler c after applying\nrewrites: a redundant binding annotation, a `var` never rebound, a widening cast, `List.new()` / `HashMap.new()` where its type is demanded, an index loop over one list, `.clone()` on a str, `&x` at a `&T` parameter, `Some(x)` where an Option is demanded, an explicit `self` receiver parameter"
+fn cf_usage(): "usage: with fix-ceremony [--report|--apply] [--std] [--only self-member] [--exclude path ...] [--check-with compiler] <entry.with>\n  --report      list every rewrite Sema proves safe, by file and line (the default)\n  --apply       write them; a file that no longer checks is restored\n  --std         rewrite lib/std too (never a migrated corpus)\n  --only kind   restrict rewrites to one pattern (`self-member`)\n  --exclude p   leave files under p alone\n  --check-with c  re-check with compiler c after applying\nrewrites: a redundant binding annotation, a `var` never rebound, a widening cast, `List.new()` / `HashMap.new()` where its type is demanded, an index loop over one list, `.clone()` on a str, `&x` at a `&T` parameter, `Some(x)` where an Option is demanded, an explicit `self` receiver parameter, an unnecessary `self.` member prefix"
 
 fn run_ceremony_fix() -> i32:
     let argv = args()
     var apply = false
     var std_too = false
+    var only_self_member = false
     var check_with = ""
     var entry = ""
     let excludes = []
@@ -612,6 +661,12 @@ fn run_ceremony_fix() -> i32:
         if argv[i] == "--apply": apply = true
         else if argv[i] == "--std": std_too = true
         else if argv[i] == "--report": apply = false
+        else if argv[i] == "--only" and i + 1 < argv.len():
+            i = i + 1
+            if argv[i] == "self-member": only_self_member = true
+            else if argv[i] != "all":
+                eprint(f"fix-ceremony: unknown --only kind `{argv[i]}`\n" ++ cf_usage())
+                return 2
         else if argv[i] == "--check-with" and i + 1 < argv.len():
             i = i + 1
             check_with = argv[i]
@@ -636,29 +691,47 @@ fn run_ceremony_fix() -> i32:
     if pool.decl_count() == 0 or comp.zcu.diagnostics.has_errors():
         eprint(f"fix-ceremony: {entry} does not check; fix it first")
         return 1
-    var edits = cf_collect(comp.zcu.last_sema, pool, excludes, std_too)
-    for re in cf_collect_explicit_receivers(comp.zcu.last_sema, pool, excludes, std_too): edits.push(re)
-    let fn_rets = cf_collect_fn_rets(comp.zcu.last_sema, pool, excludes, std_too)
-    for fr in fn_rets: edits.push(fr.edit)
+    var edits = cf_collect(comp.zcu.last_sema, pool, excludes, std_too, only_self_member)
+    let fn_rets = if only_self_member: [] else: cf_collect_fn_rets(comp.zcu.last_sema, pool, excludes, std_too)
+    if not only_self_member:
+        for re in cf_collect_explicit_receivers(comp.zcu.last_sema, pool, excludes, std_too): edits.push(re)
+        for fr in fn_rets: edits.push(fr.edit)
     let paths = []
+    let path_idx: HashMap[str, isize] = [:]
+    let groups = []
     for e in edits:
-        if not paths.contains(e.path): paths.push(with_str_clone_ref(e.path))
-    for path in paths:
+        if not path_idx.contains(e.path):
+            path_idx.insert(with_str_clone_ref(e.path), paths.len())
+            paths.push(with_str_clone_ref(e.path))
+            groups.push([e])
+        else:
+            let gi = path_idx.get(e.path).unwrap()
+            groups[gi].push(e)
+    let tables: HashMap[str, List[i32]] = [:]
+    for (gi, path) in paths.enumerate():
         let text = with_fs_read_file(path)
-        for e in edits:
-            if e.path == path: print(f"{path}:{cf_line_of(text, e.start)}: {e.what}")
+        let table = cf_line_table(text)
+        let mine = groups[gi]
+        if not apply or edits.len() <= 200:
+            for e in mine: print(f"{path}:{cf_line_at(table, e.start)}: {e.what}")
+        else:
+            print(f"{path}: {mine.len()} rewrite(s)")
+        tables.insert(with_str_clone_ref(path), table)
     print(f"fix-ceremony: {edits.len()} rewrite(s) in {paths.len()} file(s)")
-    if not apply:
+    let shadowed = comp.zcu.last_sema.ceremony_self_shadowed.len()
+    let collisions = comp.zcu.last_sema.ceremony_self_collisions.len()
+    if only_self_member or shadowed > 0 or collisions > 0:
+        print(f"fix-ceremony: self.member summary: {edits.len()} rewrite(s), {shadowed} shadowed by local/param, {collisions} module/import collision(s)")
+    if not apply and not only_self_member:
         for note in cf_len_cast_notes(comp.zcu.last_sema, pool, excludes, std_too): print(note)
         for note in cf_numbered_const_notes(comp.zcu.last_sema, pool, excludes, std_too): print(note)
         for note in cf_top_level_self_notes(comp.zcu.last_sema, pool, excludes, std_too): print(note)
     if not apply or edits.len() == 0: return 0
     let originals: HashMap[str, str] = [:]
-    for path in paths:
+    for (gi, path) in paths.enumerate():
         let text = with_fs_read_file(path)
         originals.insert(with_str_clone_ref(path), with_str_clone_ref(text))
-        let mine = [e for e in edits if e.path == path]
-        if with_fs_write_file(path, cf_rewrite(text, mine)) != 0:
+        if with_fs_write_file(path, cf_rewrite(text, groups[gi])) != 0:
             eprint(f"fix-ceremony: could not write {path}")
             return 1
     // The proof: the entry still checks with every rewrite in. If not, every
@@ -717,7 +790,7 @@ fn run_ceremony_fix() -> i32:
     // written and reported, line by line, until it checks; a refusal at a
     // line no rewrite touched restores everything.
     if check_with.len() > 0:
-        let places = [CeremonyPlace { path: e.path, line: cf_line_of(originals.get(e.path).unwrap(), e.start), key: cf_edit_key(e), what: e.what } for e in edits]
+        let places = [CeremonyPlace { path: e.path, line: cf_line_at(tables.get(e.path).unwrap(), e.start), key: cf_edit_key(e), what: e.what } for e in edits]
         let refused = []
         let out_path = "out/fix-ceremony-check.out"
         let err_path = "out/fix-ceremony-check.err"

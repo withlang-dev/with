@@ -85,37 +85,37 @@ impl CfgGraph:
         return
 
     fn entry_node() -> i32:
-        let st = self.state
+        let st = state
         unsafe { st.entry }
 
     fn exit_node() -> i32:
-        let st = self.state
+        let st = state
         unsafe { st.exit }
 
     fn set_entry(node_id: i32):
-        let st = self.state
+        let st = state
         unsafe st.entry = node_id
 
     fn set_exit(node_id: i32):
-        let st = self.state
+        let st = state
         unsafe st.exit = node_id
 
     fn node_count() -> i32:
-        let st = self.state
+        let st = state
         (unsafe { st.nodes.len() }) as i32
 
     fn add_node(kind: i32, span_start: i32, span_end: i32) -> i32:
-        let st = self.state
+        let st = state
         let id = unsafe { st.nodes.len() as i32 }
         unsafe { st.nodes.push(CfgNode { kind, span_start, span_end }) }
         id
 
     fn add_edge(from: i32, to: i32) -> Unit:
-        let st = self.state
+        let st = state
         unsafe { st.edges.push(CfgEdge { from, to }) }
 
     fn out_degree(node_id: i32) -> isize:
-        let st = self.state
+        let st = state
         var n = 0
         for i in 0..unsafe { st.edges.len() }:
             if unsafe { st.edges[i] }.from == node_id:
@@ -123,7 +123,7 @@ impl CfgGraph:
         n
 
     fn has_edge(from: i32, to: i32) -> bool:
-        let st = self.state
+        let st = state
         for i in 0..unsafe { st.edges.len() }:
             let e = unsafe { st.edges[i] }
             if e.from == from and e.to == to:

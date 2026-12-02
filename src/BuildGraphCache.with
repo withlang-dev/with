@@ -1574,40 +1574,40 @@ fn bcg_parse_i64(s: &str) -> i64:
 
 impl BcgReader:
     mut fn read_line() -> str:
-        if not self.ok:
+        if not ok:
             return ""
-        var end = self.pos
-        while end < self.text.len() and self.text[end] != 10:
+        var end = pos
+        while end < text.len() and text[end] != 10:
             end = end + 1
-        if end >= self.text.len():
-            self.ok = false
+        if end >= text.len():
+            ok = false
             return ""
-        let line = self.text.slice(self.pos, end)
-        self.pos = end + 1
+        let line = text.slice(pos, end)
+        pos = end + 1
         line
 
     mut fn read_str() -> str:
-        let header = self.read_line()
-        if not self.ok or header.len() == 0 or header[0] != 115:
-            self.ok = false
+        let header = read_line()
+        if not ok or header.len() == 0 or header[0] != 115:
+            ok = false
             return ""
         let n = bcg_parse_i64(header.slice(1, header.len()))
-        if n < 0 or self.pos + n + 1 > self.text.len():
-            self.ok = false
+        if n < 0 or pos + n + 1 > text.len():
+            ok = false
             return ""
-        let s = self.text.slice(self.pos, self.pos + n)
-        self.pos = self.pos + n + 1
+        let s = text.slice(pos, pos + n)
+        pos = pos + n + 1
         s
 
     mut fn read_list() -> List[str]:
         let out: List[str] = []
-        let header = self.read_line()
-        if not self.ok or header.len() == 0 or header[0] != 108:
-            self.ok = false
+        let header = read_line()
+        if not ok or header.len() == 0 or header[0] != 108:
+            ok = false
             return out
         let n = bcg_parse_i64(header.slice(1, header.len()))
         for i in 0..n as i32:
-            out.push(self.read_str())
+            out.push(read_str())
         out
 
 fn build_cache_graph_try_read(root: &str, key: &str) -> BuildGraph:

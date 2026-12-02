@@ -452,41 +452,41 @@ fn MirModule.init -> MirModule:
 
 impl MirModule:
     fn mir_is_bitpacked(tid: i32) -> bool:
-        self.sema_bitpacked_types.contains(tid)
+        sema_bitpacked_types.contains(tid)
 
     fn mir_get_type_kind(tid: i32) -> i32:
-        if tid < 0 or tid >= self.sema_type_kinds.len():
+        if tid < 0 or tid >= sema_type_kinds.len():
             return 0
-        self.sema_type_kinds[tid]
+        sema_type_kinds[tid]
 
     fn mir_get_type_d0(tid: i32) -> i32:
-        if tid < 0 or tid >= self.sema_type_d0.len():
+        if tid < 0 or tid >= sema_type_d0.len():
             return 0
-        self.sema_type_d0[tid]
+        sema_type_d0[tid]
 
     fn mir_get_type_d1(tid: i32) -> i32:
-        if tid < 0 or tid >= self.sema_type_d1.len():
+        if tid < 0 or tid >= sema_type_d1.len():
             return 0
-        self.sema_type_d1[tid]
+        sema_type_d1[tid]
 
     fn mir_get_type_d2(tid: i32) -> i32:
-        if tid < 0 or tid >= self.sema_type_d2.len():
+        if tid < 0 or tid >= sema_type_d2.len():
             return 0
-        self.sema_type_d2[tid]
+        sema_type_d2[tid]
 
     fn mir_get_type_extra(idx: i32) -> i32:
-        if idx < 0 or idx >= self.sema_type_extra.len():
+        if idx < 0 or idx >= sema_type_extra.len():
             return 0
-        self.sema_type_extra[idx]
+        sema_type_extra[idx]
 
     fn mir_resolve_alias(tid: i32) -> i32:
         var cur = tid
         var depth = 0
         while depth < 20:
-            let k = self.mir_get_type_kind(cur)
+            let k = mir_get_type_kind(cur)
             if k != TypeKind.TY_ALIAS:
                 return cur
-            let target = self.mir_get_type_d0(cur)
+            let target = mir_get_type_d0(cur)
             if target <= 0 or target == cur:
                 return cur
             cur = target
@@ -494,12 +494,12 @@ impl MirModule:
         cur
 
     fn mir_get_type_name(tid: i32) -> i32:
-        let resolved = self.mir_resolve_alias(tid)
-        let tk = self.mir_get_type_kind(resolved)
+        let resolved = mir_resolve_alias(tid)
+        let tk = mir_get_type_kind(resolved)
         if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
-            return self.mir_get_type_name(self.mir_get_type_d0(resolved))
+            return mir_get_type_name(mir_get_type_d0(resolved))
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST:
-            return self.mir_get_type_d0(resolved)
+            return mir_get_type_d0(resolved)
         0
 
     // No-op: reserved for future manual memory management.
@@ -507,20 +507,20 @@ impl MirModule:
         return
 
     mut fn add_body(body: MirBody):
-        let body_idx = self.bodies.len() as i32
+        let body_idx = bodies.len() as i32
         let fn_sym = body.fn_sym
-        self.bodies.push(body)
-        self.body_fn_syms.push(fn_sym)
+        bodies.push(body)
+        body_fn_syms.push(fn_sym)
         if fn_sym != 0:
-            self.body_index_by_fn_sym.insert(fn_sym, body_idx)
+            body_index_by_fn_sym.insert(fn_sym, body_idx)
 
     fn body_count() -> i32:
-        self.bodies.len() as i32
+        bodies.len() as i32
 
     fn find_body(fn_sym: i32) -> i32:
         if fn_sym == 0:
             return -1
-        let body_idx = self.body_index_by_fn_sym.get(fn_sym)
+        let body_idx = body_index_by_fn_sym.get(fn_sym)
         if body_idx.is_some():
             return body_idx.unwrap()
         -1
@@ -628,71 +628,71 @@ fn MirBody.init_for_fn(fn_sym: i32) -> MirBody:
 impl MirBody:
     mut fn mark_local_ever_moved(local_id: i32) -> Unit:
         var i = 0
-        while i < self.ever_moved_locals.len():
-            if self.ever_moved_locals[i] == local_id:
+        while i < ever_moved_locals.len():
+            if ever_moved_locals[i] == local_id:
                 return
             i = i + 1
-        self.ever_moved_locals.push(local_id)
+        ever_moved_locals.push(local_id)
 
     fn local_ever_moved(local_id: i32) -> bool:
         var i = 0
-        while i < self.ever_moved_locals.len():
-            if self.ever_moved_locals[i] == local_id:
+        while i < ever_moved_locals.len():
+            if ever_moved_locals[i] == local_id:
                 return true
             i = i + 1
         false
 
 impl MirBody:
     mut fn new_block() -> BlockId:
-        let id = self.bb_stmt_starts.len()
-        self.bb_stmt_starts.push(self.stmt_kinds.len() as i32)
-        self.bb_stmt_counts.push(0)
-        self.bb_term_kinds.push(TermKind.TK_UNREACHABLE)
-        self.bb_term_d0.push(0)
-        self.bb_term_d1.push(0)
-        self.bb_term_d2.push(0)
-        self.bb_term_d3.push(0)
-        self.bb_is_cleanup.push(0)
-        self.bb_term_spans.push(0)
-        self.bb_no_suspend_nodes.push(0)
+        let id = bb_stmt_starts.len()
+        bb_stmt_starts.push(stmt_kinds.len() as i32)
+        bb_stmt_counts.push(0)
+        bb_term_kinds.push(TermKind.TK_UNREACHABLE)
+        bb_term_d0.push(0)
+        bb_term_d1.push(0)
+        bb_term_d2.push(0)
+        bb_term_d3.push(0)
+        bb_is_cleanup.push(0)
+        bb_term_spans.push(0)
+        bb_no_suspend_nodes.push(0)
         BlockId(id)
 
     mut fn push_stmt(bb: i32, kind: i32, d0: i32, d1: i32, span: i32):
-        let stmt_id = self.stmt_kinds.len() as i32
-        self.stmt_kinds.push(kind)
-        self.stmt_d0.push(d0)
-        self.stmt_d1.push(d1)
-        self.stmt_spans.push(span)
+        let stmt_id = stmt_kinds.len() as i32
+        stmt_kinds.push(kind)
+        stmt_d0.push(d0)
+        stmt_d1.push(d1)
+        stmt_spans.push(span)
 
-        if bb >= 0 and bb < self.bb_stmt_counts.len():
-            let old_count: i32 = self.bb_stmt_counts[bb]
+        if bb >= 0 and bb < bb_stmt_counts.len():
+            let old_count: i32 = bb_stmt_counts[bb]
             if old_count == 0:
-                self.bb_stmt_starts[bb] = stmt_id
-            self.bb_stmt_counts[bb] = old_count + 1
+                bb_stmt_starts[bb] = stmt_id
+            bb_stmt_counts[bb] = old_count + 1
 
     mut fn set_terminator(bb: i32, kind: i32, d0: i32, d1: i32, d2: i32, d3: i32, span: i32):
-        if bb < 0 or bb >= self.bb_term_kinds.len():
+        if bb < 0 or bb >= bb_term_kinds.len():
             return
-        self.bb_term_kinds[bb] = kind
-        self.bb_term_d0[bb] = d0
-        self.bb_term_d1[bb] = d1
-        self.bb_term_d2[bb] = d2
-        self.bb_term_d3[bb] = d3
-        self.bb_term_spans[bb] = span
+        bb_term_kinds[bb] = kind
+        bb_term_d0[bb] = d0
+        bb_term_d1[bb] = d1
+        bb_term_d2[bb] = d2
+        bb_term_d3[bb] = d3
+        bb_term_spans[bb] = span
 
     mut fn set_term_no_suspend_node(bb: i32, node: i32):
-        if bb < 0 or bb >= self.bb_no_suspend_nodes.len():
+        if bb < 0 or bb >= bb_no_suspend_nodes.len():
             return
-        self.bb_no_suspend_nodes[bb] = node
+        bb_no_suspend_nodes[bb] = node
 
     mut fn new_local(type_id: i32, mutable: i32, name: i32, is_user_var: i32) -> i32:
-        let id = self.local_type_ids.len() as i32
-        self.local_type_ids.push(type_id)
-        self.local_mutables.push(mutable)
-        self.local_names.push(name)
-        self.local_is_user_var.push(is_user_var)
-        self.local_is_global.push(0)
-        self.local_is_caller_place.push(0)
+        let id = local_type_ids.len() as i32
+        local_type_ids.push(type_id)
+        local_mutables.push(mutable)
+        local_names.push(name)
+        local_is_user_var.push(is_user_var)
+        local_is_global.push(0)
+        local_is_caller_place.push(0)
         id
 
     // A local that stands for module-level storage (ensure_global_local).
@@ -700,80 +700,80 @@ impl MirBody:
     // its name: a function's local may share a global's name (§18.1, the
     // unseen-global shadow), and that local is its own storage.
     mut fn mark_global_local(local_id: i32):
-        self.local_is_global[local_id] = 1
+        local_is_global[local_id] = 1
 
     mut fn mark_caller_place_local(local_id: i32):
-        self.local_is_caller_place[local_id] = 1
+        local_is_caller_place[local_id] = 1
 
     mut fn new_temp(type_id: i32) -> i32:
-        self.new_local(type_id, 1, 0, 0)
+        new_local(type_id, 1, 0, 0)
 
     mut fn new_place(local_id: i32) -> i32:
-        let id = self.place_locals.len() as i32
-        self.place_locals.push(local_id)
+        let id = place_locals.len() as i32
+        place_locals.push(local_id)
         // Sema type defaults to the local's type (overridden by projected places)
-        let sema_ty = if local_id >= 0 and local_id < self.local_type_ids.len(): self.local_type_ids[local_id] else: 0
-        self.place_sema_types.push(sema_ty)
-        self.place_proj_starts.push(self.proj_kinds.len() as i32)
-        self.place_proj_counts.push(0)
+        let sema_ty = if local_id >= 0 and local_id < local_type_ids.len(): local_type_ids[local_id] else: 0
+        place_sema_types.push(sema_ty)
+        place_proj_starts.push(proj_kinds.len() as i32)
+        place_proj_counts.push(0)
         id
 
     mut fn new_place_typed(local_id: i32, sema_ty: i32) -> i32:
-        let id = self.place_locals.len() as i32
-        self.place_locals.push(local_id)
-        self.place_sema_types.push(sema_ty)
-        self.place_proj_starts.push(self.proj_kinds.len() as i32)
-        self.place_proj_counts.push(0)
+        let id = place_locals.len() as i32
+        place_locals.push(local_id)
+        place_sema_types.push(sema_ty)
+        place_proj_starts.push(proj_kinds.len() as i32)
+        place_proj_counts.push(0)
         id
 
     mut fn new_place_with_projection(base: i32, proj_kind: i32, proj_data: i32, sema_ty: i32) -> i32:
-        self.new_place_with_projection_decl(base, proj_kind, proj_data, -1, sema_ty)
+        new_place_with_projection_decl(base, proj_kind, proj_data, -1, sema_ty)
 
     mut fn new_place_with_projection_decl(base: i32, proj_kind: i32, proj_data: i32, decl: i32, sema_ty: i32) -> i32:
-        if base < 0 or base >= self.place_locals.len():
-            return self.new_place(0)
+        if base < 0 or base >= place_locals.len():
+            return new_place(0)
 
-        let base_local: i32 = self.place_locals[base]
-        let base_proj_start: i32 = self.place_proj_starts[base]
-        let base_proj_count: i32 = self.place_proj_counts[base]
+        let base_local: i32 = place_locals[base]
+        let base_proj_start: i32 = place_proj_starts[base]
+        let base_proj_count: i32 = place_proj_counts[base]
 
-        let new_proj_start = self.proj_kinds.len() as i32
+        let new_proj_start = proj_kinds.len() as i32
         for i in 0..base_proj_count:
-            self.proj_kinds.push(self.proj_kinds[(base_proj_start + i)])
-            self.proj_d0.push(self.proj_d0[(base_proj_start + i)])
-            self.proj_decl.push(self.proj_decl[(base_proj_start + i)])
+            proj_kinds.push(proj_kinds[(base_proj_start + i)])
+            proj_d0.push(proj_d0[(base_proj_start + i)])
+            proj_decl.push(proj_decl[(base_proj_start + i)])
 
-        self.proj_kinds.push(proj_kind)
-        self.proj_d0.push(proj_data)
-        self.proj_decl.push(decl)
+        proj_kinds.push(proj_kind)
+        proj_d0.push(proj_data)
+        proj_decl.push(decl)
 
-        let id = self.place_locals.len() as i32
-        self.place_locals.push(base_local)
-        self.place_sema_types.push(sema_ty)
-        self.place_proj_starts.push(new_proj_start)
-        self.place_proj_counts.push(base_proj_count + 1)
+        let id = place_locals.len() as i32
+        place_locals.push(base_local)
+        place_sema_types.push(sema_ty)
+        place_proj_starts.push(new_proj_start)
+        place_proj_counts.push(base_proj_count + 1)
         id
 
     // A positional field: a variant payload, a tuple-like record's slot.
     mut fn new_field_place(base: i32, field_idx: i32, sema_ty: i32) -> i32:
-        self.new_place_with_projection(base, ProjKind.PK_FIELD, field_idx, sema_ty)
+        new_place_with_projection(base, ProjKind.PK_FIELD, field_idx, sema_ty)
 
     // A named struct field: its symbol, and its declaration index from Sema
     // (-1 when the owner has no struct declaration with it).
     mut fn new_named_field_place(base: i32, field_sym: i32, decl: i32, sema_ty: i32) -> i32:
-        self.new_place_with_projection_decl(base, ProjKind.PK_FIELD, field_sym, decl, sema_ty)
+        new_place_with_projection_decl(base, ProjKind.PK_FIELD, field_sym, decl, sema_ty)
 
     fn proj_decl_index(proj_idx: i32) -> i32:
-        if proj_idx < 0 or proj_idx >= self.proj_decl.len(): return -1
-        self.proj_decl[proj_idx]
+        if proj_idx < 0 or proj_idx >= proj_decl.len(): return -1
+        proj_decl[proj_idx]
 
     mut fn new_tuple_index_place(base: i32, elem_idx: i32, sema_ty: i32) -> i32:
-        self.new_place_with_projection(base, ProjKind.PK_TUPLE_INDEX, elem_idx, sema_ty)
+        new_place_with_projection(base, ProjKind.PK_TUPLE_INDEX, elem_idx, sema_ty)
 
     mut fn new_index_place(base: i32, idx_local: i32, sema_ty: i32) -> i32:
-        self.new_place_with_projection(base, ProjKind.PK_INDEX, idx_local, sema_ty)
+        new_place_with_projection(base, ProjKind.PK_INDEX, idx_local, sema_ty)
 
-    mut fn new_deref_place(base: i32, sema_ty: i32): self.new_place_with_projection(base, ProjKind.PK_DEREF, 0, sema_ty)
+    mut fn new_deref_place(base: i32, sema_ty: i32): new_place_with_projection(base, ProjKind.PK_DEREF, 0, sema_ty)
 
     // #1381: a downcast place has no type of its own. It names a variant's
     // payload layout — the variant struct codegen projects through — and
@@ -781,31 +781,31 @@ impl MirBody:
     // payload's type. Typing it as the enum (as most producers did) made
     // MIR and codegen disagree on every `??`/`unwrap_or`.
     mut fn new_downcast_place(base: i32, variant_idx: i32) -> i32:
-        self.new_place_with_projection(base, ProjKind.PK_DOWNCAST, variant_idx, 0)
+        new_place_with_projection(base, ProjKind.PK_DOWNCAST, variant_idx, 0)
 
     mut fn new_rvalue(kind: i32, d0: i32, d1: i32, d2: i32) -> i32:
-        let id = self.rval_kinds.len() as i32
-        self.rval_kinds.push(kind)
-        self.rval_d0.push(d0)
-        self.rval_d1.push(d1)
-        self.rval_d2.push(d2)
+        let id = rval_kinds.len() as i32
+        rval_kinds.push(kind)
+        rval_d0.push(d0)
+        rval_d1.push(d1)
+        rval_d2.push(d2)
         id
 
     mut fn new_operand(kind: i32, d0: i32) -> i32:
-        let id = self.operand_kinds.len() as i32
+        let id = operand_kinds.len() as i32
         if kind == 1 and with_getenv_str("WITH_TRACE_RESETS").len() > 0:
             with_eprint(f"[new-move-op] id={id} place={d0}")
-        self.operand_kinds.push(kind)
-        self.operand_d0.push(d0)
+        operand_kinds.push(kind)
+        operand_d0.push(d0)
         id
 
     mut fn new_const(kind: i32, d0: i32, d1: i32, d2: i32, type_id: i32) -> i32:
-        let id = self.const_kinds.len() as i32
-        self.const_kinds.push(kind)
-        self.const_d0.push(d0)
-        self.const_d1.push(d1)
-        self.const_d2.push(d2)
-        self.const_types.push(type_id)
+        let id = const_kinds.len() as i32
+        const_kinds.push(kind)
+        const_d0.push(d0)
+        const_d1.push(d1)
+        const_d2.push(d2)
+        const_types.push(type_id)
         id
 
 fn mir_const_int_value(body: &MirBody, const_id: i32):
@@ -817,245 +817,245 @@ fn mir_const_int_value(body: &MirBody, const_id: i32):
 
 impl MirBody:
     mut fn new_switch_table(vals: &List[i64], targets: &List[i32]) -> i32:
-        let id = self.switch_table_starts.len() as i32
-        let start = self.switch_table_vals.len() as i32
+        let id = switch_table_starts.len() as i32
+        let start = switch_table_vals.len() as i32
         let count = vals.len() as i32
-        self.switch_table_starts.push(start)
-        self.switch_table_counts.push(count)
+        switch_table_starts.push(start)
+        switch_table_counts.push(count)
 
         for i in 0..count:
-            self.switch_table_vals.push(vals[i])
+            switch_table_vals.push(vals[i])
             if i < targets.len():
-                self.switch_table_targets.push(targets[i])
+                switch_table_targets.push(targets[i])
             else:
-                self.switch_table_targets.push(0)
+                switch_table_targets.push(0)
 
         id
 
     mut fn new_agg_fields(operands: &List[i32], name_syms: &List[i32]) -> i32:
-        let id = self.agg_field_starts.len() as i32
-        let start = self.agg_field_operands.len() as i32
+        let id = agg_field_starts.len() as i32
+        let start = agg_field_operands.len() as i32
         let count = operands.len() as i32
-        self.agg_field_starts.push(start)
-        self.agg_field_counts.push(count)
+        agg_field_starts.push(start)
+        agg_field_counts.push(count)
         for i in 0..count:
-            self.agg_field_operands.push(operands[i])
-            self.agg_field_name_syms.push(name_syms[i])
+            agg_field_operands.push(operands[i])
+            agg_field_name_syms.push(name_syms[i])
         id
 
     mut fn new_call_args(operands: &List[i32]) -> i32:
         if with_getenv_str("WITH_TRACE_RESETS").len() > 0:
             for operand in operands:
                 let __op = operand
-                with_eprint(f"[call-arg] op={__op} kind={self.operand_kinds[__op]} place={self.operand_d0[__op]}")
-        let id = self.call_arg_starts.len() as i32
-        let start = self.call_arg_operands.len() as i32
+                with_eprint(f"[call-arg] op={__op} kind={operand_kinds[__op]} place={operand_d0[__op]}")
+        let id = call_arg_starts.len() as i32
+        let start = call_arg_operands.len() as i32
         let count = operands.len() as i32
-        self.call_arg_starts.push(start)
-        self.call_arg_counts.push(count)
-        self.call_intrinsic_kinds.push(MirIntrinsic.NONE)
-        self.call_math_fn_ids.push(-1)
-        self.call_ast_nodes.push(0)
-        self.call_sig_indices.push(-1)
-        self.call_mono_syms.push(0)
-        self.call_contract_required.push(0)
-        self.call_pipeline_receiver_places.push(-1)
-        self.call_machinery_dispatch.push(0)
+        call_arg_starts.push(start)
+        call_arg_counts.push(count)
+        call_intrinsic_kinds.push(MirIntrinsic.NONE)
+        call_math_fn_ids.push(-1)
+        call_ast_nodes.push(0)
+        call_sig_indices.push(-1)
+        call_mono_syms.push(0)
+        call_contract_required.push(0)
+        call_pipeline_receiver_places.push(-1)
+        call_machinery_dispatch.push(0)
         for i in 0..count:
-            self.call_arg_operands.push(operands[i])
+            call_arg_operands.push(operands[i])
         id
 
-    mut fn set_operand_hold(operand_id: i32, hold: i32): self.operand_holds.insert(operand_id, hold)
+    mut fn set_operand_hold(operand_id: i32, hold: i32): operand_holds.insert(operand_id, hold)
 
-    fn operand_hold(operand_id: i32) -> i32: self.operand_holds.get(operand_id) ?? 0
+    fn operand_hold(operand_id: i32) -> i32: operand_holds.get(operand_id) ?? 0
 
-    mut fn set_stack_literal_call(call_id: i32, kind: i32): self.stack_literal_calls.insert(call_id, kind)
+    mut fn set_stack_literal_call(call_id: i32, kind: i32): stack_literal_calls.insert(call_id, kind)
 
-    fn is_stack_literal_call(call_id: i32): self.stack_literal_calls.contains(call_id)
+    fn is_stack_literal_call(call_id: i32): stack_literal_calls.contains(call_id)
 
-    fn stack_literal_kind(call_id: i32) -> i32: self.stack_literal_calls.get(call_id) ?? 0
+    fn stack_literal_kind(call_id: i32) -> i32: stack_literal_calls.get(call_id) ?? 0
 
     // D127 (§3.1): the locals holding a constant whose view is taken
     // (`&-1`); codegen backs each with an immutable static.
-    mut fn mark_static_const_local(local_id: i32): self.static_const_locals.insert(local_id, 1)
+    mut fn mark_static_const_local(local_id: i32): static_const_locals.insert(local_id, 1)
 
-    fn is_static_const_local(local_id: i32): self.static_const_locals.contains(local_id)
+    fn is_static_const_local(local_id: i32): static_const_locals.contains(local_id)
 
     mut fn set_call_intrinsic(call_id: i32, kind: MirIntrinsic):
-        if call_id >= 0 and call_id < self.call_intrinsic_kinds.len():
-            with self.call_intrinsic_kinds.slot(call_id) as mut slot:
+        if call_id >= 0 and call_id < call_intrinsic_kinds.len():
+            with call_intrinsic_kinds.slot(call_id) as mut slot:
                 slot.set(kind)
 
     fn call_intrinsic(call_id: i32) -> MirIntrinsic:
-        if call_id < 0 or call_id >= self.call_intrinsic_kinds.len():
+        if call_id < 0 or call_id >= call_intrinsic_kinds.len():
             return MirIntrinsic.NONE
-        self.call_intrinsic_kinds[call_id]
+        call_intrinsic_kinds[call_id]
 
     mut fn set_call_math_fn_id(call_id: i32, math_id: i32):
-        if call_id >= 0 and call_id < self.call_math_fn_ids.len():
-            self.call_math_fn_ids[call_id] = math_id
+        if call_id >= 0 and call_id < call_math_fn_ids.len():
+            call_math_fn_ids[call_id] = math_id
 
     /// The MathBuiltins row id of a MirIntrinsic.MATH_FN call, else -1.
     fn call_math_fn_id(call_id: i32) -> i32:
-        if call_id < 0 or call_id >= self.call_math_fn_ids.len():
+        if call_id < 0 or call_id >= call_math_fn_ids.len():
             return -1
-        self.call_math_fn_ids[call_id]
+        call_math_fn_ids[call_id]
 
     mut fn set_call_ast_node(call_id: i32, node: i32):
-        if call_id >= 0 and call_id < self.call_ast_nodes.len():
-            self.call_ast_nodes[call_id] = node
+        if call_id >= 0 and call_id < call_ast_nodes.len():
+            call_ast_nodes[call_id] = node
 
     fn call_ast_node(call_id: isize) -> i32:
-        if call_id < 0 or call_id >= self.call_ast_nodes.len():
+        if call_id < 0 or call_id >= call_ast_nodes.len():
             return 0
-        self.call_ast_nodes[call_id]
+        call_ast_nodes[call_id]
 
     mut fn set_call_contract(call_id: i32, sig_idx: i32, mono_sym: i32):
-        if call_id < 0 or call_id >= self.call_sig_indices.len():
+        if call_id < 0 or call_id >= call_sig_indices.len():
             return
-        self.call_sig_indices[call_id] = sig_idx
-        self.call_mono_syms[call_id] = mono_sym
+        call_sig_indices[call_id] = sig_idx
+        call_mono_syms[call_id] = mono_sym
 
     mut fn require_call_contract(call_id: i32):
-        if call_id < 0 or call_id >= self.call_contract_required.len():
+        if call_id < 0 or call_id >= call_contract_required.len():
             return
-        self.call_contract_required[call_id] = 1
+        call_contract_required[call_id] = 1
 
     fn call_requires_contract(call_id: isize) -> bool:
-        if call_id < 0 or call_id >= self.call_contract_required.len():
+        if call_id < 0 or call_id >= call_contract_required.len():
             return false
-        self.call_contract_required[call_id] != 0
+        call_contract_required[call_id] != 0
 
     mut fn note_elided_call_node(node: i32):
-        if node > 0: self.elided_call_nodes.push(node)
+        if node > 0: elided_call_nodes.push(node)
 
     mut fn note_expr_operand(node: i32, sema_ty: i32, mir_ty: i32):
         if node <= 0: return
-        self.expr_operand_nodes.push(node)
-        self.expr_operand_sema_types.push(sema_ty)
-        self.expr_operand_mir_types.push(mir_ty)
+        expr_operand_nodes.push(node)
+        expr_operand_sema_types.push(sema_ty)
+        expr_operand_mir_types.push(mir_ty)
 
     mut fn note_let_binding(node: i32, alias_place: i32):
         if node <= 0: return
-        self.let_binding_nodes.push(node)
-        self.let_binding_aliases.push((alias_place >= 0) as i32)
-        self.let_binding_places.push(alias_place)
+        let_binding_nodes.push(node)
+        let_binding_aliases.push((alias_place >= 0) as i32)
+        let_binding_places.push(alias_place)
 
     mut fn note_unwritten_at_return(bb: i32, local: i32):
-        self.unwritten_at_return_bbs.push(bb)
-        self.unwritten_at_return_locals.push(local)
+        unwritten_at_return_bbs.push(bb)
+        unwritten_at_return_locals.push(local)
 
     fn local_unwritten_at_return(bb: i32, local: i32) -> bool:
-        for i in 0..self.unwritten_at_return_bbs.len():
-            if self.unwritten_at_return_bbs[i] == bb and self.unwritten_at_return_locals[i] == local: return true
+        for i in 0..unwritten_at_return_bbs.len():
+            if unwritten_at_return_bbs[i] == bb and unwritten_at_return_locals[i] == local: return true
         false
 
     mut fn note_index_place(node: i32, place: i32, base: i32):
         if node <= 0: return
-        self.index_place_nodes.push(node)
-        self.index_place_places.push(place)
-        self.index_place_bases.push(base)
+        index_place_nodes.push(node)
+        index_place_places.push(place)
+        index_place_bases.push(base)
 
     mut fn note_field_place(node: i32, place: i32, base: i32):
         if node <= 0: return
-        self.field_place_nodes.push(node)
-        self.field_place_places.push(place)
-        self.field_place_bases.push(base)
+        field_place_nodes.push(node)
+        field_place_places.push(place)
+        field_place_bases.push(base)
 
     mut fn set_call_machinery_dispatch(call_id: i32):
-        if call_id >= 0 and call_id < self.call_machinery_dispatch.len():
-            self.call_machinery_dispatch[call_id] = 1
+        if call_id >= 0 and call_id < call_machinery_dispatch.len():
+            call_machinery_dispatch[call_id] = 1
 
     fn call_is_machinery_dispatch(call_id: i32) -> bool:
-        if call_id < 0 or call_id >= self.call_machinery_dispatch.len():
+        if call_id < 0 or call_id >= call_machinery_dispatch.len():
             return false
-        self.call_machinery_dispatch[call_id] != 0
+        call_machinery_dispatch[call_id] != 0
 
     mut fn set_call_pipeline_receiver_place(call_id: i32, place_id: i32):
-        if call_id < 0 or call_id >= self.call_pipeline_receiver_places.len():
+        if call_id < 0 or call_id >= call_pipeline_receiver_places.len():
             return
-        self.call_pipeline_receiver_places[call_id] = place_id
+        call_pipeline_receiver_places[call_id] = place_id
 
     fn call_pipeline_receiver_place(call_id: i32) -> i32:
-        if call_id < 0 or call_id >= self.call_pipeline_receiver_places.len():
+        if call_id < 0 or call_id >= call_pipeline_receiver_places.len():
             return -1
-        self.call_pipeline_receiver_places[call_id]
+        call_pipeline_receiver_places[call_id]
 
     fn call_sig_index(call_id: isize) -> i32:
-        if call_id < 0 or call_id >= self.call_sig_indices.len():
+        if call_id < 0 or call_id >= call_sig_indices.len():
             return -1
-        self.call_sig_indices[call_id]
+        call_sig_indices[call_id]
 
     fn call_mono_sym(call_id: isize) -> i32:
-        if call_id < 0 or call_id >= self.call_mono_syms.len():
+        if call_id < 0 or call_id >= call_mono_syms.len():
             return 0
-        self.call_mono_syms[call_id]
+        call_mono_syms[call_id]
 
     // ── Query helpers ────────────────────────────────────────────────
 
     fn local_count() -> i32:
-        self.local_type_ids.len() as i32
+        local_type_ids.len() as i32
 
     fn block_count() -> i32:
-        self.bb_stmt_starts.len() as i32
+        bb_stmt_starts.len() as i32
 
     fn stmt_count() -> i32:
-        self.stmt_kinds.len() as i32
+        stmt_kinds.len() as i32
 
     fn get_local(idx: i32) -> MirLocalInfo:
-        if idx < 0 or idx >= self.local_type_ids.len():
+        if idx < 0 or idx >= local_type_ids.len():
             return MirLocalInfo { type_id: 0, is_mutable: 0, name_sym: 0, is_user_var: 0 }
         MirLocalInfo {
-            type_id: self.local_type_ids[idx],
-            is_mutable: self.local_mutables[idx],
-            name_sym: self.local_names[idx],
-            is_user_var: self.local_is_user_var[idx],
+            type_id: local_type_ids[idx],
+            is_mutable: local_mutables[idx],
+            name_sym: local_names[idx],
+            is_user_var: local_is_user_var[idx],
         }
 
     fn stmt_kind(idx: isize) -> i32:
-        if idx < 0 or idx >= self.stmt_kinds.len():
+        if idx < 0 or idx >= stmt_kinds.len():
             return StmtKind.Nop
-        self.stmt_kinds[idx]
+        stmt_kinds[idx]
 
     fn stmt_data0(idx: isize) -> i32:
-        if idx < 0 or idx >= self.stmt_d0.len():
+        if idx < 0 or idx >= stmt_d0.len():
             return 0
-        self.stmt_d0[idx]
+        stmt_d0[idx]
 
     fn stmt_data1(idx: isize) -> i32:
-        if idx < 0 or idx >= self.stmt_d1.len():
+        if idx < 0 or idx >= stmt_d1.len():
             return 0
-        self.stmt_d1[idx]
+        stmt_d1[idx]
 
     fn term_kind(bb: i32) -> i32:
-        if bb < 0 or bb >= self.bb_term_kinds.len():
+        if bb < 0 or bb >= bb_term_kinds.len():
             return TermKind.TK_UNREACHABLE
-        self.bb_term_kinds[bb]
+        bb_term_kinds[bb]
 
     fn term_data0(bb: i32) -> i32:
-        if bb < 0 or bb >= self.bb_term_d0.len():
+        if bb < 0 or bb >= bb_term_d0.len():
             return 0
-        self.bb_term_d0[bb]
+        bb_term_d0[bb]
 
     fn term_data1(bb: i32) -> i32:
-        if bb < 0 or bb >= self.bb_term_d1.len():
+        if bb < 0 or bb >= bb_term_d1.len():
             return 0
-        self.bb_term_d1[bb]
+        bb_term_d1[bb]
 
     fn term_data2(bb: i32) -> i32:
-        if bb < 0 or bb >= self.bb_term_d2.len():
+        if bb < 0 or bb >= bb_term_d2.len():
             return 0
-        self.bb_term_d2[bb]
+        bb_term_d2[bb]
 
     fn term_data3(bb: i32) -> i32:
-        if bb < 0 or bb >= self.bb_term_d3.len():
+        if bb < 0 or bb >= bb_term_d3.len():
             return 0
-        self.bb_term_d3[bb]
+        bb_term_d3[bb]
 
     fn term_no_suspend_node(bb: i32) -> i32:
-        if bb < 0 or bb >= self.bb_no_suspend_nodes.len():
+        if bb < 0 or bb >= bb_no_suspend_nodes.len():
             return 0
-        self.bb_no_suspend_nodes[bb]
+        bb_no_suspend_nodes[bb]
 
 // ── Deterministic dump rendering ─────────────────────────────────
 
@@ -1203,22 +1203,22 @@ type MirDropStateKeys {
 }
 
 impl MirDropStateKeys:
-    fn len(): self.names.len()
+    fn len(): names.len()
 
-    fn chunk_count(): (self.len() + self.chunk - 1) / self.chunk
+    fn chunk_count(): (len() + chunk - 1) / chunk
 
     fn find(name: &str) -> i32:
-        match self.index.get(name):
+        match index.get(name):
             Some(id) => *id
             None => -1
 
     fn initial(body: &MirBody) -> MirDropStateMap:
         let own: List[i32] = []
         let refs: List[i32] = []
-        for c in 0..self.chunk_count():
+        for c in 0..chunk_count():
             refs.push((-(c + 1)) as i32)
-        for id in 0..self.chunk_count() * self.chunk:
-            if id >= self.len():
+        for id in 0..chunk_count() * chunk:
+            if id >= len():
                 own.push(MirDropState.Absent)
             else if id >= body.local_count():
                 // A place inside a parameter or a global holds a value at
@@ -1227,7 +1227,7 @@ impl MirDropStateKeys:
                 // body was "partially moved" to the leak rule, and a
                 // parameter a match consumed had no payload to be held to
                 // (#3467).
-                let base: i32 = self.base_local[id]
+                let base: i32 = base_local[id]
                 own.push(if (base > 0 and base <= body.n_params) or body.local_is_global[base] != 0: MirDropState.Init else: MirDropState.Absent)
             else if id > 0 and id <= body.n_params:
                 own.push(MirDropState.Init)
@@ -1243,27 +1243,27 @@ impl MirDropStateKeys:
     // storing it first if no stored chunk has that content.
     mut fn intern_chunk(src: &List[i32], start: i32) -> i32:
         var hash: i64 = 0
-        for r in 0..self.chunk:
+        for r in 0..chunk:
             hash = hash *% 31 +% src[start + r]
-        let head = match self.chunk_heads.get(hash):
+        let head = match chunk_heads.get(hash):
             Some(first) => *first
             None => -1
         var id = head
         while id >= 0:
-            let base = id * self.chunk
+            let base = id * chunk
             var same = true
-            for r in 0..self.chunk:
-                if self.chunk_data[base + r] != src[start + r]:
+            for r in 0..chunk:
+                if chunk_data[base + r] != src[start + r]:
                     same = false
                     break
             if same:
                 return id
-            id = self.chunk_next[id]
-        let fresh = self.chunk_next.len() as i32
-        for r in 0..self.chunk:
-            self.chunk_data.push(src[start + r])
-        self.chunk_next.push(head)
-        self.chunk_heads.insert(hash, fresh)
+            id = chunk_next[id]
+        let fresh = chunk_next.len() as i32
+        for r in 0..chunk:
+            chunk_data.push(src[start + r])
+        chunk_next.push(head)
+        chunk_heads.insert(hash, fresh)
         fresh
 
     // The stored chunk that is the key-by-key join of stored chunks `a` and
@@ -1275,18 +1275,18 @@ impl MirDropStateKeys:
             return a
         var pair: i64 = a
         pair = pair * 4294967296 + b
-        let memo = match self.chunk_joins.get(pair):
+        let memo = match chunk_joins.get(pair):
             Some(joined) => *joined
             None => -1
         if memo >= 0:
             return memo
         let out: List[i32] = []
-        let a_base = a * self.chunk
-        let b_base = b * self.chunk
-        for k in 0..self.chunk:
-            out.push(mir_drop_state_join(self.chunk_data[a_base + k], self.chunk_data[b_base + k]))
-        let joined = self.intern_chunk(out, 0)
-        self.chunk_joins.insert(pair, joined)
+        let a_base = a * chunk
+        let b_base = b * chunk
+        for k in 0..chunk:
+            out.push(mir_drop_state_join(chunk_data[a_base + k], chunk_data[b_base + k]))
+        let joined = intern_chunk(out, 0)
+        chunk_joins.insert(pair, joined)
         joined
 
 fn mir_drop_state_keys_new(body: &MirBody) -> MirDropStateKeys:
@@ -1386,58 +1386,58 @@ fn mir_drop_state_join(a: i32, b: i32) -> i32:
 impl MirDropStateMap:
     // The state of key `id`.
     fn get(keys: &MirDropStateKeys, id: i32) -> i32:
-        let r: i32 = self.refs[id / keys.chunk]
+        let r: i32 = refs[id / keys.chunk]
         let offset = id % keys.chunk
-        if r >= 0: keys.chunk_data[r * keys.chunk + offset] else: self.own[(-r - 1) * keys.chunk + offset]
+        if r >= 0: keys.chunk_data[r * keys.chunk + offset] else: own[(-r - 1) * keys.chunk + offset]
 
     // Chunk `c` as a private chunk (copied out of the store on first use);
     // returns the offset of its first key in `own`.
     mut fn own_chunk(keys: &MirDropStateKeys, c: i32) -> i32:
-        let r: i32 = self.refs[c]
+        let r: i32 = refs[c]
         if r < 0:
             return (-r - 1) * keys.chunk
-        let slot = self.own.len() / keys.chunk
+        let slot = own.len() / keys.chunk
         let base = r * keys.chunk
         for k in 0..keys.chunk:
-            self.own.push(keys.chunk_data[base + k])
-        self.refs[c] = (-(slot + 1)) as i32
+            own.push(keys.chunk_data[base + k])
+        refs[c] = (-(slot + 1)) as i32
         (slot * keys.chunk) as i32
 
     mut fn set(keys: &MirDropStateKeys, id: i32, state: i32):
-        if self.get(keys, id) == state:
+        if get(keys, id) == state:
             return
-        let start = self.own_chunk(keys, id / keys.chunk)
-        self.own[start + id % keys.chunk] = state
+        let start = own_chunk(keys, id / keys.chunk)
+        own[start + id % keys.chunk] = state
 
     // The state of a MIR place; a never-touched projection reads as Uninit,
     // as a missing key did before.
     fn place(keys: &MirDropStateKeys, place_id: i32) -> i32:
         if place_id < 0 or place_id >= keys.place_key.len():
             return MirDropState.Uninit
-        let state = self.get(keys, keys.place_key[place_id])
+        let state = get(keys, keys.place_key[place_id])
         if state == MirDropState.Absent: MirDropState.Uninit else: state
 
     fn key(keys: &MirDropStateKeys, name: &str) -> i32:
         let id = keys.find(name)
         if id < 0:
             return MirDropState.Uninit
-        let state = self.get(keys, id)
+        let state = get(keys, id)
         if state == MirDropState.Absent: MirDropState.Uninit else: state
 
     mut fn mark_local(keys: &MirDropStateKeys, local_id: i32, state: i32):
         if local_id < 0 or local_id >= keys.child_starts.len() - 1:
             return
-        self.set(keys, local_id, state)
+        set(keys, local_id, state)
         let start: i32 = keys.child_starts[local_id]
         let end: i32 = keys.child_starts[local_id + 1]
         for i in start..end:
-            self.set(keys, keys.children[i], state)
+            set(keys, keys.children[i], state)
 
     mut fn mark_place(keys: &MirDropStateKeys, body: &MirBody, place_id: i32, state: i32) -> Unit:
         if place_id < 0 or place_id >= keys.place_key.len():
             return
         let id: i32 = keys.place_key[place_id]
-        self.set(keys, id, state)
+        set(keys, id, state)
         let base: i32 = keys.base_local[id]
         // A move out of a sub-place vacates only that sub-place: the whole
         // value is still there and its drop still runs over it, so the base
@@ -1451,7 +1451,7 @@ impl MirDropStateMap:
         // that holds one on every path. The dropped field stays Uninit in
         // its own key, which the vacated-sub-place rule reads.
         if body.place_proj_counts[place_id] == 0:
-            self.mark_local(keys, base, state)
+            mark_local(keys, base, state)
             return
         // What happens to a place happens to the places inside it: a field
         // assigned whole holds every sub-field again. Left as they were, a
@@ -1461,9 +1461,9 @@ impl MirDropStateMap:
         // reported as freeing it again.
         for i in keys.child_starts[base]..keys.child_starts[base + 1]:
             let child: i32 = keys.children[i]
-            if child != id and mir_drop_state_key_is_descendant(keys.names[child], keys.names[id]): self.set(keys, child, state)
+            if child != id and mir_drop_state_key_is_descendant(keys.names[child], keys.names[id]): set(keys, child, state)
         if state != MirDropState.Moved and state != MirDropState.Uninit:
-            self.set(keys, base, mir_drop_state_join(self.get(keys, base), state))
+            set(keys, base, mir_drop_state_join(get(keys, base), state))
 
     mut fn note_operand(keys: &MirDropStateKeys, body: &MirBody, operand_id: i32):
         if operand_id < 0 or operand_id >= body.operand_kinds.len():
@@ -1474,11 +1474,11 @@ impl MirDropStateMap:
         // validate-all (a tail `out` after `xs.push(out)` returned "").
         let kind = body.operand_kinds[operand_id]
         if kind == OperandKind.OK_COPY and body.operand_hold(operand_id) == MIR_HOLD_TAKE:
-            self.mark_place(keys, body, body.operand_d0[operand_id], MirDropState.Reset)
+            mark_place(keys, body, body.operand_d0[operand_id], MirDropState.Reset)
             return
         if kind != OperandKind.OK_MOVE:
             return
-        self.mark_place(keys, body, body.operand_d0[operand_id], MirDropState.Moved)
+        mark_place(keys, body, body.operand_d0[operand_id], MirDropState.Moved)
 
     mut fn note_call_args(keys: &MirDropStateKeys, body: &MirBody, args_id: i32):
         if args_id < 0 or args_id >= body.call_arg_starts.len():
@@ -1486,7 +1486,7 @@ impl MirDropStateMap:
         let start: i32 = body.call_arg_starts[args_id]
         let count: i32 = body.call_arg_counts[args_id]
         for i in 0..count:
-            self.note_operand(keys, body, body.call_arg_operands[start + i])
+            note_operand(keys, body, body.call_arg_operands[start + i])
 
     mut fn note_agg_fields(keys: &MirDropStateKeys, body: &MirBody, fields_id: i32):
         if fields_id < 0 or fields_id >= body.agg_field_starts.len():
@@ -1494,7 +1494,7 @@ impl MirDropStateMap:
         let start: i32 = body.agg_field_starts[fields_id]
         let count: i32 = body.agg_field_counts[fields_id]
         for i in 0..count:
-            self.note_operand(keys, body, body.agg_field_operands[start + i])
+            note_operand(keys, body, body.agg_field_operands[start + i])
 
     mut fn note_rvalue(keys: &MirDropStateKeys, body: &MirBody, rval_id: i32):
         if rval_id < 0 or rval_id >= body.rval_kinds.len():
@@ -1504,21 +1504,21 @@ impl MirDropStateMap:
         let d1: i32 = body.rval_d1[rval_id]
         let d2: i32 = body.rval_d2[rval_id]
         if kind == RvalueKind.RK_USE:
-            self.note_operand(keys, body, d0)
+            note_operand(keys, body, d0)
         else if kind == RvalueKind.RK_BIN_OP:
-            self.note_operand(keys, body, d1)
-            self.note_operand(keys, body, d2)
+            note_operand(keys, body, d1)
+            note_operand(keys, body, d2)
         else if kind == RvalueKind.RK_UN_OP:
-            self.note_operand(keys, body, d1)
+            note_operand(keys, body, d1)
         else if kind == RvalueKind.RK_CAST:
-            self.note_operand(keys, body, d0)
+            note_operand(keys, body, d0)
         else if kind == RvalueKind.RK_AGGREGATE:
-            self.note_agg_fields(keys, body, d1)
+            note_agg_fields(keys, body, d1)
         else if kind == RvalueKind.RK_STR_CONCAT_N:
-            self.note_call_args(keys, body, d0)
+            note_call_args(keys, body, d0)
         else if kind == RvalueKind.RK_SLICE:
-            self.note_operand(keys, body, d1)
-            self.note_operand(keys, body, d2)
+            note_operand(keys, body, d1)
+            note_operand(keys, body, d2)
 
     mut fn transfer_stmt(keys: &MirDropStateKeys, body: &MirBody, stmt_id: i32):
         let kind = body.stmt_kind(stmt_id)
@@ -1528,15 +1528,15 @@ impl MirDropStateMap:
             // Parameters contain the caller's value. A nonzero d1 explicitly
             // initializes ordinary storage to zero in both backends.
             let initial = if d1 != 0 or (d0 > 0 and d0 <= body.n_params): MirDropState.Init else: MirDropState.Uninit
-            self.mark_local(keys, d0, initial)
+            mark_local(keys, d0, initial)
         else if kind == StmtKind.StorageDead:
             // Ending a storage scope cannot discharge an owned value. Keep
             // tracking it until an explicit move or drop, including the tail
             // move that lowering can emit after the scope's marker (#1944).
             if d0 < 0 or d0 >= keys.owned_cleanup.len() or keys.owned_cleanup[d0] == 0:
-                self.mark_local(keys, d0, MirDropState.Uninit)
+                mark_local(keys, d0, MirDropState.Uninit)
         else if kind == StmtKind.Assign:
-            self.note_rvalue(keys, body, d1)
+            note_rvalue(keys, body, d1)
             // The reset-on-move blank (`x = const zst(T)`) stores the sentinel,
             // not a value: a moved or dropped place becomes Reset; reading the
             // blank as re-initialization made every moved-out local `Init` at
@@ -1544,12 +1544,12 @@ impl MirDropStateMap:
             // Every lowering site blanks a place it has moved from, some after
             // its StorageDead (`_11 = agg(move _4); StorageDead(_4); _4 = zst`),
             // so an Uninit place blanks to Reset too.
-            if mir_rvalue_is_zero_fill(body, d1) != 0 and self.place(keys, d0) != MirDropState.Init:
-                self.mark_place(keys, body, d0, MirDropState.Reset)
+            if mir_rvalue_is_zero_fill(body, d1) != 0 and place(keys, d0) != MirDropState.Init:
+                mark_place(keys, body, d0, MirDropState.Reset)
             else:
-                self.mark_place(keys, body, d0, MirDropState.Init)
+                mark_place(keys, body, d0, MirDropState.Init)
         else if kind == StmtKind.Drop:
-            self.mark_place(keys, body, d0, MirDropState.Uninit)
+            mark_place(keys, body, d0, MirDropState.Uninit)
 
     mut fn transfer_term(keys: &MirDropStateKeys, body: &MirBody, bb: i32):
         let kind = body.term_kind(bb)
@@ -1557,24 +1557,24 @@ impl MirDropStateMap:
         let d1 = body.term_data1(bb)
         let d2 = body.term_data2(bb)
         if kind == TermKind.TK_SWITCH_INT:
-            self.note_operand(keys, body, d0)
+            note_operand(keys, body, d0)
         else if kind == TermKind.TK_CALL:
-            self.note_operand(keys, body, d0)
-            self.note_call_args(keys, body, d1)
-            self.mark_place(keys, body, d2, MirDropState.Init)
+            note_operand(keys, body, d0)
+            note_call_args(keys, body, d1)
+            mark_place(keys, body, d2, MirDropState.Init)
         else if kind == TermKind.TK_DROP_AND_GOTO:
-            self.mark_place(keys, body, d0, MirDropState.Uninit)
+            mark_place(keys, body, d0, MirDropState.Uninit)
 
     // Every present key as `name=State`, capped like the old dump.
     fn format(keys: &MirDropStateKeys) -> str:
         var present = 0
         for i in 0..keys.len():
-            if self.get(keys, i as i32) != MirDropState.Absent:
+            if get(keys, i as i32) != MirDropState.Absent:
                 present = present + 1
         var out = ""
         var emitted = 0
         for i in 0..keys.len():
-            let state = self.get(keys, i as i32)
+            let state = get(keys, i as i32)
             if state == MirDropState.Absent:
                 continue
             if emitted > 0:
@@ -1590,11 +1590,11 @@ impl MirDropStateMap:
 
     fn selected_format(keys: &MirDropStateKeys, target: &str) -> str:
         if target.len() == 0:
-            return self.format(keys)
+            return format(keys)
         var out = ""
         var emitted = 0
         for i in 0..keys.len():
-            let state = self.get(keys, i as i32)
+            let state = get(keys, i as i32)
             if state == MirDropState.Absent:
                 continue
             if not mir_ownership_key_matches(keys.names[i], target):
@@ -1864,14 +1864,14 @@ type MirDropStateBlocks {
 }
 
 impl MirDropStateBlocks:
-    fn width(): self.keys.chunk_count()
+    fn width(): keys.chunk_count()
 
     // The stored out-state of `bb`, sharing the stored chunks.
     fn load_block(bb: i32) -> MirDropStateMap:
         let refs: List[i32] = []
-        let base = bb * self.width()
-        for c in 0..self.width():
-            refs.push(self.rows[base + c])
+        let base = bb * width()
+        for c in 0..width():
+            refs.push(rows[base + c])
         MirDropStateMap { refs, own: [] }
 
     // Whether `bb` has an input this sweep: the entry block always does; any
@@ -1882,10 +1882,10 @@ impl MirDropStateBlocks:
     fn has_input(bb: i32) -> bool:
         if bb == 0:
             return true
-        let start: i32 = self.pred_starts[bb]
-        let end: i32 = self.pred_starts[bb + 1]
+        let start: i32 = pred_starts[bb]
+        let end: i32 = pred_starts[bb + 1]
         for i in start..end:
-            if self.computed[self.preds[i]] != 0:
+            if computed[preds[i]] != 0:
                 return true
         false
 
@@ -1896,29 +1896,29 @@ impl MirDropStateBlocks:
     // the fixpoint driver revisits once it is. The entry block, and a block
     // with no computed predecessor, takes the entry state.
     mut fn load_input(bb: i32):
-        self.scratch.own.clear()
-        let width = self.width()
+        scratch.own.clear()
+        let width = width()
         var seen = false
         if bb != 0:
-            let start: i32 = self.pred_starts[bb]
-            let end: i32 = self.pred_starts[bb + 1]
+            let start: i32 = pred_starts[bb]
+            let end: i32 = pred_starts[bb + 1]
             for i in start..end:
-                let pred: i32 = self.preds[i]
-                if self.computed[pred] == 0:
+                let pred: i32 = preds[i]
+                if computed[pred] == 0:
                     continue
                 let base = pred * width
-                let refined = self.switch_key_starts[pred] < self.switch_key_starts[pred + 1]
-                if refined: self.load_edge(pred, bb)
+                let refined = switch_key_starts[pred] < switch_key_starts[pred + 1]
+                if refined: load_edge(pred, bb)
                 if not seen:
                     for c in 0..width:
-                        self.scratch.refs[c] = if refined: self.edge[c] else: self.rows[base + c]
+                        scratch.refs[c] = if refined: edge[c] else: rows[base + c]
                     seen = true
                 else:
                     for c in 0..width:
-                        self.scratch.refs[c] = self.keys.join_chunks(self.scratch.refs[c], if refined: self.edge[c] else: self.rows[base + c])
+                        scratch.refs[c] = keys.join_chunks(scratch.refs[c], if refined: edge[c] else: rows[base + c])
         if not seen:
             for c in 0..width:
-                self.scratch.refs[c] = self.entry[c]
+                scratch.refs[c] = entry[c]
 
     // #3467: the out-state of `pred` as its edge to `bb` sees it. A switch
     // over a consumed match subject's discriminant goes to `bb` only for
@@ -1926,52 +1926,52 @@ impl MirDropStateBlocks:
     // Reset, the state of a place a drop frees nothing from, so an arm is
     // not held to the payloads of a variant it did not match.
     mut fn load_edge(pred: i32, bb: i32):
-        let state = self.load_block(pred)
-        for i in self.switch_key_starts[pred]..self.switch_key_starts[pred + 1]:
-            if self.switch_key_targets[i] != bb and state.get(self.keys, self.switch_keys[i]) == MirDropState.Init:
-                state.set(self.keys, self.switch_keys[i], MirDropState.Reset)
-        self.edge.clear()
+        let state = load_block(pred)
+        for i in switch_key_starts[pred]..switch_key_starts[pred + 1]:
+            if switch_key_targets[i] != bb and state.get(keys, switch_keys[i]) == MirDropState.Init:
+                state.set(keys, switch_keys[i], MirDropState.Reset)
+        edge.clear()
         for r in state.refs:
-            self.edge.push(if r >= 0: r else: self.keys.intern_chunk(state.own, (-r - 1) * self.keys.chunk))
+            edge.push(if r >= 0: r else: keys.intern_chunk(state.own, (-r - 1) * keys.chunk))
 
     // The input state of `bb` (see load_input), sharing the stored chunks.
     mut fn input(bb: i32) -> MirDropStateMap:
-        self.load_input(bb)
-        MirDropStateMap { refs: self.scratch.refs.clone(), own: [] }
+        load_input(bb)
+        MirDropStateMap { refs: scratch.refs.clone(), own: [] }
 
     // Recompute the out-state of `bb` in `scratch`; store it and return true
     // when it differs from the stored one (or none was stored yet).
     mut fn visit(body: &MirBody, bb: i32) -> bool:
-        self.load_input(bb)
+        load_input(bb)
         let stmt_start: i32 = body.bb_stmt_starts[bb]
         let stmt_count: i32 = body.bb_stmt_counts[bb]
         for si in 0..stmt_count:
-            self.scratch.transfer_stmt(self.keys, body, stmt_start + si)
-        self.scratch.transfer_term(self.keys, body, bb)
-        if self.computed[bb] != 0 and self.scratch_is_stored(bb):
+            scratch.transfer_stmt(keys, body, stmt_start + si)
+        scratch.transfer_term(keys, body, bb)
+        if computed[bb] != 0 and scratch_is_stored(bb):
             return false
-        self.computed[bb] = 1
-        let base = bb * self.width()
-        for c in 0..self.width():
-            let r: i32 = self.scratch.refs[c]
-            self.rows[base + c] = if r >= 0: r else: self.keys.intern_chunk(self.scratch.own, (-r - 1) * self.keys.chunk)
+        computed[bb] = 1
+        let base = bb * width()
+        for c in 0..width():
+            let r: i32 = scratch.refs[c]
+            rows[base + c] = if r >= 0: r else: keys.intern_chunk(scratch.own, (-r - 1) * keys.chunk)
         true
 
     // Whether the stored out-state of `bb` equals `scratch`.
     fn scratch_is_stored(bb: i32) -> bool:
-        let base = bb * self.width()
-        for c in 0..self.width():
-            let r: i32 = self.scratch.refs[c]
-            let stored: i32 = self.rows[base + c]
+        let base = bb * width()
+        for c in 0..width():
+            let r: i32 = scratch.refs[c]
+            let stored: i32 = rows[base + c]
             if r == stored:
                 continue
             // Stored chunks are hash-consed: two different stored ids differ.
             if r >= 0:
                 return false
-            let own = (-r - 1) * self.keys.chunk
-            let data = stored * self.keys.chunk
-            for k in 0..self.keys.chunk:
-                if self.scratch.own[own + k] != self.keys.chunk_data[data + k]:
+            let own = (-r - 1) * keys.chunk
+            let data = stored * keys.chunk
+            for k in 0..keys.chunk:
+                if scratch.own[own + k] != keys.chunk_data[data + k]:
                     return false
         true
 
@@ -2801,11 +2801,11 @@ type MirDroppedSet {
 
 impl MirDroppedSet:
     fn has(slot: &List[i32], local: i32) -> bool:
-        local >= 0 and local < slot.len() and slot[local] >= 0 and self.flags[slot[local]] != 0
+        local >= 0 and local < slot.len() and slot[local] >= 0 and flags[slot[local]] != 0
 
     mut fn mark(slot: &List[i32], local: i32, dropped: i32):
         if local >= 0 and local < slot.len() and slot[local] >= 0:
-            self.flags[slot[local]] = dropped
+            flags[slot[local]] = dropped
 
     // One statement's effect; reads are judged before it. A whole write or a
     // StorageLive gives the local a new value (or fresh storage).
@@ -2813,18 +2813,18 @@ impl MirDroppedSet:
         let kind = body.stmt_kind(stmt_id)
         let d0 = body.stmt_data0(stmt_id)
         if kind == StmtKind.StorageLive:
-            self.mark(slot, d0, 0)
+            mark(slot, d0, 0)
         else if kind == StmtKind.Drop:
-            self.mark(slot, mir_whole_drop_local(body, d0), 1)
+            mark(slot, mir_whole_drop_local(body, d0), 1)
         else if kind == StmtKind.Assign:
-            self.mark(slot, mir_whole_drop_local(body, d0), 0)
+            mark(slot, mir_whole_drop_local(body, d0), 0)
 
     mut fn transfer_term(body: &MirBody, slot: &List[i32], bb: i32):
         let kind = body.term_kind(bb)
         if kind == TermKind.TK_DROP_AND_GOTO:
-            self.mark(slot, mir_whole_drop_local(body, body.term_data0(bb)), 1)
+            mark(slot, mir_whole_drop_local(body, body.term_data0(bb)), 1)
         else if kind == TermKind.TK_CALL:
-            self.mark(slot, mir_whole_drop_local(body, body.term_data2(bb)), 0)
+            mark(slot, mir_whole_drop_local(body, body.term_data2(bb)), 0)
 
 // #1991: a read of a local — whole, or through a projection (`_2[_4].f`) —
 // that every path reaching it has dropped and nothing rewrote. The value is

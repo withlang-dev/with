@@ -85,24 +85,24 @@ fn Diagnostic.warn(message: &str, span: Span):
 
 impl Diagnostic:
     mut fn set_code(new_code: &str):
-        self.code = diagnostic_owned_text(new_code)
+        code = diagnostic_owned_text(new_code)
 
     mut fn set_origin(file: &str, fn_name: &str, line: i32, node: i32):
-        self.origin_file = diagnostic_owned_text(file)
-        self.origin_fn = diagnostic_owned_text(fn_name)
-        self.origin_line = line
-        self.origin_node = node
+        origin_file = diagnostic_owned_text(file)
+        origin_fn = diagnostic_owned_text(fn_name)
+        origin_line = line
+        origin_node = node
 
-    mut fn add_label(span: Span, text: &str): self.labels.push(DiagnosticLabel { span, message: diagnostic_owned_text(text) })
+    mut fn add_label(span: Span, text: &str): labels.push(DiagnosticLabel { span, message: diagnostic_owned_text(text) })
 
-    mut fn add_note(text: &str): self.notes.push(diagnostic_owned_text(text))
+    mut fn add_note(text: &str): notes.push(diagnostic_owned_text(text))
 
-    mut fn add_help(text: &str): self.helps.push(diagnostic_owned_text(text))
+    mut fn add_help(text: &str): helps.push(diagnostic_owned_text(text))
 
     fn render(source: &Source):
         let no_paths: List[str] = []
         let no_texts: List[str] = []
-        self.render_with_label_sources(source, no_paths, no_texts)
+        render_with_label_sources(source, no_paths, no_texts)
 
     // Render with the primary span shifted back into an original file's
     // coordinates (generated-source mapping). Takes the offset instead of a
@@ -111,24 +111,24 @@ impl Diagnostic:
     fn render_at_offset(source: &Source, gen_start: i32):
         let no_paths: List[str] = []
         let no_texts: List[str] = []
-        self.render_with_label_sources_at_offset(source, no_paths, no_texts, gen_start)
+        render_with_label_sources_at_offset(source, no_paths, no_texts, gen_start)
 
     // #670: a label whose span lives in another file must resolve line/col
     // against THAT file's text and say which file it is. label_paths/label_texts
     // are parallel to labels; an empty path means "same file as the primary".
     fn render_with_label_sources(source: &Source, label_paths: &List[str], label_texts: &List[str]):
-        self.render_with_label_sources_at_offset(source, label_paths, label_texts, 0)
+        render_with_label_sources_at_offset(source, label_paths, label_texts, 0)
 
     fn render_with_label_sources_at_offset(source: &Source, label_paths: &List[str], label_texts: &List[str], gen_start: i32):
-        var pstart = self.primary.start - gen_start
+        var pstart = primary.start - gen_start
         if pstart < 0:
             pstart = 0
-        var pend = self.primary.end - gen_start
+        var pend = primary.end - gen_start
         if pend <= pstart:
             pend = pstart + 1
-        let diag_code = with_str_clone_ref(self.code)
-        let diag_message = with_str_clone_ref(self.message)
-        with_eprint(render_diag_header(self.severity, diag_code, diag_message))
+        let diag_code = with_str_clone_ref(code)
+        let diag_message = with_str_clone_ref(message)
+        with_eprint(render_diag_header(severity, diag_code, diag_message))
 
         let loc = source.offset_to_location(pstart)
         let source_path = with_str_clone_ref(source.path)
@@ -138,8 +138,8 @@ impl Diagnostic:
         with_eprint(render_diag_source_line(loc.line, line_text))
         with_eprint(render_diag_marker_line(loc.col, span_underline_len(pstart, pend)))
 
-        for i in 0..self.labels.len():
-            let lab = &self.labels[i]
+        for i in 0..labels.len():
+            let lab = &labels[i]
             let label_message = with_str_clone_ref(lab.message)
             var label_path = ""
             if i < label_paths.len():
@@ -155,11 +155,11 @@ impl Diagnostic:
                 let lloc = source.offset_to_location(if lstart < 0: 0 else: lstart)
                 with_eprint(render_diag_label_line(lloc.line, lloc.col, label_message))
 
-        for i in 0..self.notes.len():
-            let note = with_str_clone_ref(self.notes[i])
+        for i in 0..notes.len():
+            let note = with_str_clone_ref(notes[i])
             with_eprint(render_diag_note_line(note))
-        for i in 0..self.helps.len():
-            let help = with_str_clone_ref(self.helps[i])
+        for i in 0..helps.len():
+            let help = with_str_clone_ref(helps[i])
             with_eprint(render_diag_help_line(help))
 
 type DiagnosticList {
@@ -182,8 +182,8 @@ impl DiagnosticList:
         // diagnostic — the comptime-transform sema and check_module both
         // run declaration collection, and every decl-phase error rendered
         // twice. Same node + same words twice is never signal.
-        for i in 0..self.items.len():
-            let existing = self.items[i]
+        for i in 0..items.len():
+            let existing = items[i]
             if existing.severity == diag.severity and
                existing.primary.file == diag.primary.file and
                existing.primary.start == diag.primary.start and
@@ -191,7 +191,7 @@ impl DiagnosticList:
                existing.message == diag.message and
                existing.code == diag.code:
                 return
-        self.items.push(diag)
+        items.push(diag)
 
     // The diagnostics from `start` on in source order: file, then offset,
     // then message; equal keys keep their emission order. A phase whose
@@ -199,46 +199,46 @@ impl DiagnosticList:
     // parallel) reports in the program's order.
     mut fn sort_from(start: isize):
         let rest: List[Diagnostic] = []
-        while self.items.len() > start:
-            rest.push(self.items.remove(start))
+        while items.len() > start:
+            rest.push(items.remove(start))
         while rest.len() > 0:
             var best = 0
             for i in 1..rest.len():
                 if diagnostic_sorts_before(rest[i], rest[best]):
                     best = i as i32
-            self.items.push(rest.remove(best))
+            items.push(rest.remove(best))
 
     // Forgets the diagnostics from `count` on: a check whose only purpose
     // was to hear something reports nothing.
     mut fn truncate(count: i32):
-        while self.items.len() > count:
-            self.items.remove(count)
+        while items.len() > count:
+            items.remove(count)
 
     fn count() -> i32:
-        self.items.len() as i32
+        items.len() as i32
 
     fn count_by_severity(severity: i32) -> isize:
         var n = 0
-        for i in 0..self.items.len():
-            if self.items[i].severity == severity:
+        for i in 0..items.len():
+            if items[i].severity == severity:
                 n = n + 1
         n
 
     fn has_errors() -> bool:
-        self.count_by_severity(DiagSeverity.Error) > 0
+        count_by_severity(DiagSeverity.Error) > 0
 
     fn render_all(source: &Source):
-        for i in 0..self.items.len():
-            self.items[i].render(source)
-            if i + 1 < self.items.len():
+        for i in 0..items.len():
+            items[i].render(source)
+            if i + 1 < items.len():
                 with_eprint("")
 
     fn render_warnings(source: &Source):
         var printed = 0
-        for i in 0..self.items.len():
-            if self.items[i].severity != DiagSeverity.Warning:
+        for i in 0..items.len():
+            if items[i].severity != DiagSeverity.Warning:
                 continue
             if printed != 0:
                 with_eprint("")
-            self.items[i].render(source)
+            items[i].render(source)
             printed = printed + 1

@@ -55,8 +55,8 @@ fn InternStringArena.new():
 
 impl Drop for InternStringArena:
     move fn drop():
-        for i in 0..self.pages.len():
-            with_free(self.pages[i])
+        for i in 0..pages.len():
+            with_free(pages[i])
 
 impl InternStringArena:
     mut fn store(s: &str) -> str:
@@ -65,16 +65,16 @@ impl InternStringArena:
         let src = unsafe *(s as *const str as *const *const u8)
         let len = s.len()
         let need = len + 1
-        if self.offset + need > INTERN_PAGE_SIZE:
+        if offset + need > INTERN_PAGE_SIZE:
             let page_size = if INTERN_PAGE_LEAD + need > INTERN_PAGE_SIZE: INTERN_PAGE_LEAD + need else: INTERN_PAGE_SIZE
             let page = with_alloc(page_size)
-            self.pages.push(page)
-            self.offset = INTERN_PAGE_LEAD
-        let page = self.pages[self.pages.len() - 1]
-        let dest = (page as i64 + self.offset) as *mut u8
+            pages.push(page)
+            offset = INTERN_PAGE_LEAD
+        let page = pages[pages.len() - 1]
+        let dest = (page as i64 + offset) as *mut u8
         with_memcpy(dest, src, len)
         unsafe *((dest as i64 + len) as *mut u8) = 0
-        self.offset = self.offset + need
+        offset = offset + need
         let raw: [2]i64 = [dest as i64, len]
         let p = &raw as *const str
         unsafe *p
@@ -125,7 +125,7 @@ fn InternPool.new:
 
 impl Drop for InternPool:
     move fn drop():
-        let st = self.state
+        let st = state
         if st as i64 == 0:
             return
         if st.holders > 1:
@@ -139,23 +139,23 @@ impl InternPool:
     // Another holder of the same pool: a type that keeps the handle stores
     // this; a function that only reads takes `&InternPool`.
     fn clone() -> InternPool:
-        let st = self.state
+        let st = state
         st.holders = st.holders + 1
-        InternPool { state: self.state }
+        InternPool { state: state }
 
     fn holders() -> i64:
-        self.state.holders
+        state.holders
 
     // #2523: one pool per compilation. A phase handed this compilation's
     // pool hands the same one back; a different one would lose every symbol
     // interned since.
     fn require_same_storage(other: &InternPool, context: &str):
-        if self.state != other.state:
+        if state != other.state:
             with_eprint("BUG: mismatched InternPool storage at " ++ context)
             abort()
 
     fn intern_str(s: &str) -> Symbol:
-        let st = self.state
+        let st = state
         let existing = st.symbol_map.get(s)
         if existing.is_some():
             return existing.unwrap()
@@ -170,12 +170,12 @@ impl InternPool:
         id
 
     fn resolve_symbol(sym: Symbol) -> &str:
-        if sym <= 0 or sym >= self.state.symbol_texts.len():
+        if sym <= 0 or sym >= state.symbol_texts.len():
             return ""
-        self.state.symbol_texts[sym]
+        state.symbol_texts[sym]
 
     fn intern_type(key: TypeKey) -> TypeId:
-        let st = self.state
+        let st = state
         let canon = type_key_to_string(key)
         let existing = st.type_map.get(canon)
         if existing.is_some():
@@ -187,13 +187,13 @@ impl InternPool:
         id as TypeId
 
     fn resolve_type(id: TypeId) -> TypeKey:
-        let st = self.state
+        let st = state
         if id <= 0 or id >= st.type_keys.len():
             return type_key_invalid()
         type_key_clone(st.type_keys[id])
 
     fn intern_value(key: ValueKey) -> ValueId:
-        let st = self.state
+        let st = state
         let canon = value_key_to_string(key)
         let existing = st.value_map.get(canon)
         if existing.is_some():
@@ -205,29 +205,29 @@ impl InternPool:
         id
 
     fn resolve_value(id: ValueId) -> ValueKey:
-        let st = self.state
+        let st = state
         if id <= 0 or id >= st.value_keys.len():
             return value_key_invalid()
         value_key_clone(st.value_keys[id])
 
     fn symbol_count() -> i32:
-        (self.state.symbol_texts.len() - 1) as i32
+        (state.symbol_texts.len() - 1) as i32
 
     fn type_count() -> i32:
-        (self.state.type_keys.len() - 1) as i32
+        (state.type_keys.len() - 1) as i32
 
     fn value_count() -> i32:
-        (self.state.value_keys.len() - 1) as i32
+        (state.value_keys.len() - 1) as i32
 
     // Legacy compatibility entrypoints used throughout current parser/sema/codegen.
     fn intern(s: &str) -> Symbol:
-        self.intern_str(s)
+        intern_str(s)
 
     // The symbol for a text that is already interned, or 0: the on-demand
     // interface merge asks whether the source could spell a name at all.
     fn lookup_symbol(s: &str) -> Symbol:
-        let existing = self.state.symbol_map.get(s)
+        let existing = state.symbol_map.get(s)
         if existing.is_some(): existing.unwrap() else: 0
 
     fn resolve(sym: Symbol) -> &str:
-        self.resolve_symbol(sym)
+        resolve_symbol(sym)

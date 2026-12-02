@@ -251,11 +251,11 @@ impl RelocationFacts:
                 open_header = ""
                 i = i + 1
                 continue
-            if self.matched[semantic_index] != 0:
+            if matched[semantic_index] != 0:
                 print(f"error: {path}: duplicate relocation match at byte {fn_pos}")
                 return -1
-            self.matched[semantic_index] = 1
-            let mode = self.modes[semantic_index]
+            matched[semantic_index] = 1
+            let mode = modes[semantic_index]
             if source_mode != mode:
                 print(f"error: {path}: source/compiler receiver mode mismatch at byte {fn_pos}")
                 return -1
@@ -393,9 +393,9 @@ impl RelocationFacts:
             count = count + 1
             i = j
 
-        for fi in 0..self.matched.len():
-            if self.paths[fi] == path and self.matched[fi] == 0:
-                print(f"error: {path}: compiler-selected declaration at byte {self.starts[fi]} was not structurally matched")
+        for fi in 0..matched.len():
+            if paths[fi] == path and matched[fi] == 0:
+                print(f"error: {path}: compiler-selected declaration at byte {starts[fi]} was not structurally matched")
                 return -1
 
         if not apply:
@@ -451,7 +451,7 @@ fn verify_all_matched(facts: &RelocationFacts, excludes: &List[str]) -> bool:
 
 impl RelocationFacts:
     mut fn reset_matches():
-        for i in 0..self.matched.len(): self.matched[i] = 0
+        for i in 0..matched.len(): matched[i] = 0
 
 fn run_receiver_migration -> i32:
     let argv = args()

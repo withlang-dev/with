@@ -34,6 +34,8 @@
 //                          `move` vacates it, D82, and is not counted)
 //   str-view-copy-annotation  `let s: str = <a view of str>` (D179: the
 //                          unannotated binding takes the str)
+//   self-member            `self.field` / `self.method()` where the bare name
+//                          resolves to the same receiver member (§9.5, D260)
 //
 // The bar is main's own counts, recorded when main's compiler is installed
 // (`:install-user` publishes `--record-bar`'s file) into the green store beside green.tsv
@@ -258,8 +260,10 @@ fn typed_sites(compiler: &str) -> str:
 // the text of its line.
 type Site { key: str, path: str, line: i64, text: str }
 
-fn source_line(path: &str, line: i64) -> str:
-    let lines = (read_file(path) ?? "").split("\n")
+fn source_line_cached(mut cache: HashMap[str, List[str]], path: &str, line: i64) -> str:
+    if not cache.contains(path):
+        cache.insert(path.to_owned(), (read_file(path) ?? "").split("\n"))
+    let lines = cache.get(path).unwrap()
     if line >= 1 and line <= lines.len(): lines[line - 1].trim().to_owned() else: ""
 
 // The sites of `key` the bar did not record, by file and line text. A site
@@ -372,6 +376,7 @@ fn main:
     // some instance exists, so a count can rise through a call elsewhere:
     // the line was there all along and is measured for the first time.
     let sites = []
+    var line_cache: HashMap[str, List[str]] = [:]
     for line in typed.split("\n"):
         let cols = line.split("\t")
         if cols.len() < 3: continue
@@ -379,14 +384,14 @@ fn main:
         // Build-generated modules (out/gen) are not source anyone writes.
         if not path.starts_with("out/") and not under_any(path, &generated):
             census.bump(f"{cols[0]}\t{area_of(cols[1])}")
-            sites.push(Site { key: f"{cols[0]}\t{area_of(cols[1])}", path, line: string_to_int(cols[2]), text: source_line(path, string_to_int(cols[2])) })
+            sites.push(Site { key: f"{cols[0]}\t{area_of(cols[1])}", path, line: string_to_int(cols[2]), text: source_line_cached(line_cache, path, string_to_int(cols[2])) })
     let bar_file = green_dir() ++ "/ceremony-bar.tsv"
     if record_bar_to.len() > 0:
-        var text = ""
-        for (key, n) in census.counts: text = text ++ f"{key}\t{n}\n"
+        var out = StringBuilder.new()
+        for (key, n) in census.counts: out.push_str(f"{key}\t{n}\n")
         // The sites follow the counts, five columns to the counts' three.
-        for site in sites: text = text ++ f"site\t{site.key}\t{site.path}\t{site.text}\n"
-        if write_file(record_bar_to, text) != 0:
+        for site in sites: out.push_str(f"site\t{site.key}\t{site.path}\t{site.text}\n")
+        if write_file(record_bar_to, out.to_str()) != 0:
             eprint(f"ceremony-census: could not write {record_bar_to}")
             exit_code(2)
         print(f"ceremony-census: wrote the bar to {record_bar_to} ({census.counts.len()} counts)")

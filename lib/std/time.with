@@ -31,16 +31,16 @@ pub fn Duration.hours(n: i64) -> Duration: Duration { ns: n * 3600 * NS_PER_S }
 pub fn Duration.zero() -> Duration: Duration { ns: 0 }
 
 impl Duration:
-    pub fn as_nanos() -> i64: self.ns
-    pub fn as_micros() -> i64: self.ns / NS_PER_US
-    pub fn as_millis() -> i64: self.ns / NS_PER_MS
-    pub fn as_secs() -> i64: self.ns / NS_PER_S
-    pub fn as_secs_f64() -> f64: self.ns / 1e9
-    pub fn is_zero() -> bool: self.ns == 0
-    pub fn add(other: &Duration) -> Duration: Duration { ns: self.ns + other.ns }
-    pub fn sub(other: &Duration) -> Duration: Duration { ns: self.ns - other.ns }
-    pub fn mul(k: i64) -> Duration: Duration { ns: self.ns * k }
-    pub fn div(k: i64) -> Duration: Duration { ns: self.ns / k }
+    pub fn as_nanos() -> i64: ns
+    pub fn as_micros() -> i64: ns / NS_PER_US
+    pub fn as_millis() -> i64: ns / NS_PER_MS
+    pub fn as_secs() -> i64: ns / NS_PER_S
+    pub fn as_secs_f64() -> f64: ns / 1e9
+    pub fn is_zero() -> bool: ns == 0
+    pub fn add(other: &Duration) -> Duration: Duration { ns: ns + other.ns }
+    pub fn sub(other: &Duration) -> Duration: Duration { ns: ns - other.ns }
+    pub fn mul(k: i64) -> Duration: Duration { ns: ns * k }
+    pub fn div(k: i64) -> Duration: Duration { ns: ns / k }
 
 // `50.millis()`, `2.secs()`: a count of units reads as the spec writes it.
 extend isize:
@@ -74,8 +74,8 @@ pub type Instant { ns: i64 }
 pub fn Instant.now() -> Instant: Instant { ns: with_clock_nanos() }
 
 impl Instant:
-    pub fn elapsed() -> Duration: Duration { ns: with_clock_nanos() - self.ns }
-    pub fn duration_since(earlier: &Instant) -> Duration: Duration { ns: self.ns - earlier.ns }
+    pub fn elapsed() -> Duration: Duration { ns: with_clock_nanos() - ns }
+    pub fn duration_since(earlier: &Instant) -> Duration: Duration { ns: ns - earlier.ns }
 
 /// Get current time in seconds since Unix epoch.
 pub fn now -> i64:
@@ -204,26 +204,26 @@ pub fn Date.parse(text: &str) -> Result[Date, TimeError]:
 impl Date:
     /// Signed civil days since Unix epoch `1970-01-01`.
     pub fn days_since_epoch() -> i64:
-        let y = (self.year as i64) - (self.month <= 2) as i64
+        let y = (year as i64) - (month <= 2) as i64
         let era = (if y >= 0: y else: y - 399) / 400
         let yoe = y - era * 400
-        let m = self.month as i64
-        let doy = (153 * (m + (if m > 2: -3 else: 9)) + 2) / 5 + (self.day as i64) - 1
+        let m = month as i64
+        let doy = (153 * (m + (if m > 2: -3 else: 9)) + 2) / 5 + (day as i64) - 1
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
         era * 146097 + doe - 719468
 
     /// Non-negative days since `0001-01-01` (MS-TDS `DATE` wire encoding).
     pub fn days_since_0001() -> i32:
-        (self.days_since_epoch() + DAYS_0001_TO_1970) as i32
+        (days_since_epoch() + DAYS_0001_TO_1970) as i32
 
     pub fn format() -> str:
-        time_pad(self.year as i64, 4) ++ "-" ++ time_pad(self.month as i64, 2) ++ "-" ++ time_pad(self.day as i64, 2)
+        time_pad(year as i64, 4) ++ "-" ++ time_pad(month as i64, 2) ++ "-" ++ time_pad(day as i64, 2)
 
 impl Display for Date:
-    fn to_str() -> str: self.format()
+    fn to_str() -> str: format()
 
 impl Debug for Date:
-    fn debug_str() -> str: "Date(" ++ self.format() ++ ")"
+    fn debug_str() -> str: "Date(" ++ format() ++ ")"
 
 /// Time of day with nanosecond precision (`00:00:00.000000000`..`23:59:59.999999999`).
 @[derive(Eq, Ord)]
@@ -280,24 +280,24 @@ pub fn Time.parse(text: &str) -> Result[Time, TimeError]:
 
 impl Time:
     pub fn nanos_since_midnight() -> i64:
-        let secs = (self.hour as i64) * 3600 + (self.minute as i64) * 60 + (self.second as i64)
-        secs * NS_PER_S + (self.nanosecond as i64)
+        let secs = (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64)
+        secs * NS_PER_S + (nanosecond as i64)
 
     pub fn format() -> str:
-        let base = time_pad(self.hour as i64, 2) ++ ":" ++ time_pad(self.minute as i64, 2) ++ ":" ++ time_pad(self.second as i64, 2)
-        if self.nanosecond == 0:
+        let base = time_pad(hour as i64, 2) ++ ":" ++ time_pad(minute as i64, 2) ++ ":" ++ time_pad(second as i64, 2)
+        if nanosecond == 0:
             return base
-        let fs = time_pad(self.nanosecond as i64, 9)
+        let fs = time_pad(nanosecond as i64, 9)
         var end = fs.len()
         while end > 1 and fs[end - 1] == '0':
             end = end - 1
         base ++ "." ++ fs.slice(0, end)
 
 impl Display for Time:
-    fn to_str() -> str: self.format()
+    fn to_str() -> str: format()
 
 impl Debug for Time:
-    fn debug_str() -> str: "Time(" ++ self.format() ++ ")"
+    fn debug_str() -> str: "Time(" ++ format() ++ ")"
 
 /// Civil date + wall-clock time without timezone offset (MS-TDS `DATETIME2`).
 @[derive(Eq, Ord)]
@@ -331,16 +331,16 @@ pub fn DateTime.parse(text: &str) -> Result[DateTime, TimeError]:
 impl DateTime:
     /// Signed nanoseconds since `1970-01-01T00:00:00` (assuming UTC).
     pub fn unix_nanos() -> i64:
-        self.date.days_since_epoch() * NANOS_PER_DAY + self.time.nanos_since_midnight()
+        date.days_since_epoch() * NANOS_PER_DAY + self.time.nanos_since_midnight()
 
     pub fn format() -> str:
-        self.date.format() ++ "T" ++ self.time.format()
+        date.format() ++ "T" ++ self.time.format()
 
 impl Display for DateTime:
-    fn to_str() -> str: self.format()
+    fn to_str() -> str: format()
 
 impl Debug for DateTime:
-    fn debug_str() -> str: "DateTime(" ++ self.format() ++ ")"
+    fn debug_str() -> str: "DateTime(" ++ format() ++ ")"
 
 /// Local civil `DateTime` plus a fixed UTC offset in minutes (`-840..=840`,
 /// matching MS-TDS `DATETIMEOFFSET` and RFC 3339).
@@ -384,19 +384,19 @@ pub fn DateTimeOffset.parse(text: &str) -> Result[DateTimeOffset, TimeError]:
 impl DateTimeOffset:
     /// Convert this offset timestamp to its equivalent UTC `DateTime`.
     pub fn to_utc() -> Result[DateTime, TimeError]:
-        let utc_ns = self.datetime.unix_nanos() - (self.offset_minutes as i64) * 60 * NS_PER_S
+        let utc_ns = datetime.unix_nanos() - (offset_minutes as i64) * 60 * NS_PER_S
         DateTime.from_unix_nanos(utc_ns)
 
     pub fn format() -> str:
-        let base = self.datetime.format()
-        if self.offset_minutes == 0:
+        let base = datetime.format()
+        if offset_minutes == 0:
             return base ++ "Z"
-        let mag = if self.offset_minutes < 0: -(self.offset_minutes as i64) else: self.offset_minutes as i64
-        let sign = if self.offset_minutes < 0: "-" else: "+"
+        let mag = if offset_minutes < 0: -(offset_minutes as i64) else: offset_minutes as i64
+        let sign = if offset_minutes < 0: "-" else: "+"
         base ++ sign ++ time_pad(mag / 60, 2) ++ ":" ++ time_pad(mag % 60, 2)
 
 impl Display for DateTimeOffset:
-    fn to_str() -> str: self.format()
+    fn to_str() -> str: format()
 
 impl Debug for DateTimeOffset:
-    fn debug_str() -> str: "DateTimeOffset(" ++ self.format() ++ ")"
+    fn debug_str() -> str: "DateTimeOffset(" ++ format() ++ ")"

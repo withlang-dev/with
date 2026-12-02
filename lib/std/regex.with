@@ -312,12 +312,12 @@ fn regex_compile_flags(flags: &str) -> Result[RegexFlags, RegexError]:
 impl Regex:
     pub fn clone() -> Self:
         regex_attach_global_state(Regex {
-            ptr: unsafe { regex_copy_code(self.ptr, "Regex.clone") },
-            pattern_text: with_str_clone_ref(self.pattern_text),
-            flags_text: with_str_clone_ref(self.flags_text),
-            options: self.options,
-            flags: self.flags,
-            capture_count: self.capture_count,
+            ptr: unsafe { regex_copy_code(ptr, "Regex.clone") },
+            pattern_text: with_str_clone_ref(pattern_text),
+            flags_text: with_str_clone_ref(flags_text),
+            options: options,
+            flags: flags,
+            capture_count: capture_count,
             owned: 1,
             global_pos: null,
             global_subject_ptr: null,
@@ -325,18 +325,18 @@ impl Regex:
         })
 
     pub fn is_global() -> bool:
-        (self.flags & REGEX_FLAG_GLOBAL) != 0
+        (flags & REGEX_FLAG_GLOBAL) != 0
 
 impl Drop for Regex:
     move fn drop():
-        if self.owned != 0 and self.ptr != null:
-            unsafe { pcre2_code_free_8(self.ptr as *mut pcre2_real_code_8) }
-        if self.owned != 0 and self.global_pos != null:
-            with_free(self.global_pos as *mut u8)
+        if owned != 0 and ptr != null:
+            unsafe { pcre2_code_free_8(ptr as *mut pcre2_real_code_8) }
+        if owned != 0 and global_pos != null:
+            with_free(global_pos as *mut u8)
 
 impl Drop for Captures:
     move fn drop():
-        unsafe { pcre2_code_free_8(self.regex_ptr as *mut pcre2_real_code_8) }
+        unsafe { pcre2_code_free_8(regex_ptr as *mut pcre2_real_code_8) }
 
 pub fn Regex.compile(pattern: str) -> Result[Regex, RegexError]:
     Regex.compile_flags(pattern, "")
@@ -423,88 +423,88 @@ pub fn Regex.__capture_count(code: *const i8) -> i32:
 
 impl Regex:
     pub fn pattern() -> str:
-        self.pattern_text
+        pattern_text
 
     pub fn num_captures() -> i32:
-        self.capture_count
+        capture_count
 
     pub fn capture_index(name: &str) -> Option[i32]:
-        let number = unsafe { regex_group_index(self.ptr, name) }
+        let number = unsafe { regex_group_index(ptr, name) }
         if number < 0:
             return None
         number
 
     pub fn capture_names() -> List[str]:
         let out: List[str] = []
-        if self.ptr as i64 == 0:
+        if ptr as i64 == 0:
             return out
-        let count = unsafe { regex_pattern_info_count(self.ptr, PCRE2_INFO_NAMECOUNT, "capture_names") }
+        let count = unsafe { regex_pattern_info_count(ptr, PCRE2_INFO_NAMECOUNT, "capture_names") }
         if count == 0:
             return out
-        let entry_size = unsafe { regex_pattern_info_count(self.ptr, PCRE2_INFO_NAMEENTRYSIZE, "capture_names") }
+        let entry_size = unsafe { regex_pattern_info_count(ptr, PCRE2_INFO_NAMEENTRYSIZE, "capture_names") }
         var table: *const u8 = null
-        unsafe { regex_pattern_info(self.ptr, PCRE2_INFO_NAMETABLE, (&raw mut table) as *mut c_void, "capture_names") }
+        unsafe { regex_pattern_info(ptr, PCRE2_INFO_NAMETABLE, (&raw mut table) as *mut c_void, "capture_names") }
         // Each entry: a two-byte group number, then the NUL-terminated name.
         for i in 0..count:
             out.push(unsafe { regex_owned_cstr((table as i64 + i as i64 * entry_size as i64 + 2) as *const u8) })
         out
 
     pub fn captures(text: &str) -> Option[Captures]:
-        self.captures_at(text, 0)
+        captures_at(text, 0)
 
     pub fn captures_at(text: &str, start_offset: i32) -> Option[Captures]:
-        let spans = unsafe { regex_match_spans_at(self.ptr, text, start_offset) }
+        let spans = unsafe { regex_match_spans_at(ptr, text, start_offset) }
         if spans.len() == 0:
             return None
         // Captures is owned output: named lookup must remain valid after
         // the Regex dies, including when it was a temporary (#1098).
         Captures {
-            regex_ptr: unsafe { regex_copy_code(self.ptr, "Regex.captures") },
+            regex_ptr: unsafe { regex_copy_code(ptr, "Regex.captures") },
             subject: with_str_clone_ref(text),
             spans: spans,
         }
 
     pub fn is_match(text: &str) -> bool:
-        self.captures(text).is_some()
+        captures(text).is_some()
 
     pub fn captures_match_op(text: &str) -> Option[Captures]:
-        if not self.is_global() or self.global_pos as i64 == 0 or self.global_subject_ptr as i64 == 0 or self.global_subject_len as i64 == 0:
-            return self.captures(text)
+        if not is_global() or global_pos as i64 == 0 or global_subject_ptr as i64 == 0 or global_subject_len as i64 == 0:
+            return captures(text)
         let subject_ptr = regex_str_data(text) as i64
         let subject_len = text.len()
-        if unsafe *self.global_subject_ptr != subject_ptr or unsafe *self.global_subject_len != subject_len:
-            unsafe *self.global_subject_ptr = subject_ptr
-            unsafe *self.global_subject_len = subject_len
-            unsafe *self.global_pos = 0
-        let start_offset = unsafe *self.global_pos
-        match self.captures_at(text, start_offset):
+        if unsafe *global_subject_ptr != subject_ptr or unsafe *global_subject_len != subject_len:
+            unsafe *global_subject_ptr = subject_ptr
+            unsafe *global_subject_len = subject_len
+            unsafe *global_pos = 0
+        let start_offset = unsafe *global_pos
+        match captures_at(text, start_offset):
             Some(captures) => {
                 match captures.get(0):
                     Some(found) => {
                         if found.end == found.start:
                             if found.end >= text.len():
-                                unsafe *self.global_pos = (text.len() + 1) as i32
+                                unsafe *global_pos = (text.len() + 1) as i32
                             else:
-                                unsafe *self.global_pos = found.end + 1
+                                unsafe *global_pos = found.end + 1
                         else:
-                            unsafe *self.global_pos = found.end
+                            unsafe *global_pos = found.end
                         Some(captures)
                     }
                     None => {
-                        unsafe *self.global_pos = 0
+                        unsafe *global_pos = 0
                         None
                     }
             }
             None => {
-                unsafe *self.global_pos = 0
+                unsafe *global_pos = 0
                 None
             }
 
     pub fn find(text: &str) -> Option[Match]:
-        self.find_at(text, 0)
+        find_at(text, 0)
 
     pub fn find_at(text: &str, start_offset: i32) -> Option[Match]:
-        match self.captures_at(text, start_offset):
+        match captures_at(text, start_offset):
             Some(captures) => captures.get(0)
             None => None
 
@@ -512,7 +512,7 @@ impl Regex:
         let out: List[Match] = []
         var cursor: i32 = 0
         while cursor <= text.len():
-            match self.find_at(text, cursor):
+            match find_at(text, cursor):
                 Some(found) => {
                     // #747: Match is non-Copy — read the span before the push
                     // transfers ownership into the result vector.
@@ -533,7 +533,7 @@ impl Regex:
         let out: List[Captures] = []
         var cursor: i32 = 0
         while cursor <= text.len():
-            match self.captures_at(text, cursor):
+            match captures_at(text, cursor):
                 Some(captures) => {
                     match captures.get(0):
                         Some(found) => {
@@ -623,7 +623,7 @@ impl Regex:
         var out = ""
         var cursor: i32 = 0
         while cursor <= text.len():
-            match self.captures_at(text, cursor):
+            match captures_at(text, cursor):
                 Some(captures) => {
                     match captures.get(0):
                         Some(found) => {
@@ -652,16 +652,16 @@ impl Regex:
         out
 
     pub fn replace(text: &str, repl: &str) -> str:
-        regex_substitute(self.ptr, text, repl, self.is_global())
+        regex_substitute(ptr, text, repl, is_global())
 
     pub fn replace_all(text: &str, repl: &str) -> str:
-        regex_substitute(self.ptr, text, repl, true)
+        regex_substitute(ptr, text, repl, true)
 
     pub fn replace_fn(text: &str, replacement_callback: fn(&Captures) -> str) -> str:
         var out = ""
         let cursor: i32 = 0
         while cursor <= text.len():
-            match self.captures_at(text, cursor):
+            match captures_at(text, cursor):
                 Some(captures) => {
                     match captures.get(0):
                         Some(found) => {
@@ -678,7 +678,7 @@ impl Regex:
         var out = ""
         var cursor: i32 = 0
         while cursor <= text.len():
-            match self.captures_at(text, cursor):
+            match captures_at(text, cursor):
                 Some(captures) => {
                     match captures.get(0):
                         Some(found) => {
@@ -704,7 +704,7 @@ impl Regex:
         out
 
     pub fn split(text: &str) -> List[str]:
-        self.splitn(text, 0)
+        splitn(text, 0)
 
     pub fn splitn(text: &str, n: i32) -> List[str]:
         let out: List[str] = []
@@ -713,7 +713,7 @@ impl Regex:
             if n > 0 and out.len() >= n - 1:
                 out.push(with_str_slice_ref(text, cursor, text.len()))
                 return out
-            match self.find_at(text, cursor):
+            match find_at(text, cursor):
                 Some(found) => {
                     out.push(with_str_slice_ref(text, cursor, found.start))
                     if found.end == found.start:
@@ -733,32 +733,32 @@ impl Regex:
 impl Captures:
     pub fn get(index: i32) -> Option[Match]:
         let base = index * 2
-        if base < 0 or base + 1 >= self.spans.len():
+        if base < 0 or base + 1 >= spans.len():
             return None
-        let start = self.spans[base]
-        let end = self.spans[(base + 1)]
+        let start = spans[base]
+        let end = spans[(base + 1)]
         if start < 0 or end < 0:
             return None
         Match {
-            text: with_str_slice_ref(self.subject, start, end),
+            text: with_str_slice_ref(subject, start, end),
             start: start,
             end: end,
         }
 
     pub fn len() -> isize:
-        self.spans.len() / 2
+        spans.len() / 2
 
     pub fn by_name(name: &str) -> Option[Match]:
-        let number = unsafe { regex_group_index(self.regex_ptr, name) }
+        let number = unsafe { regex_group_index(regex_ptr, name) }
         if number < 0:
             return None
-        self.get(number)
+        get(number)
 
     pub fn name(name: &str) -> Option[Match]:
-        self.by_name(name)
+        by_name(name)
 
     pub fn text(index: i32) -> str:
-        match self.get(index):
+        match get(index):
             Some(found) => { var taken = found; let out = move taken.text; out }
             None => ""
 
@@ -773,7 +773,7 @@ impl Captures:
 
 impl Regex:
     pub fn capture_text(text: &str, index: i32) -> str:
-        match self.captures(text):
+        match captures(text):
             Some(captures) => {
                 match captures.get(index):
                     Some(found) => { var taken = found; let out = move taken.text; out }
@@ -786,7 +786,7 @@ impl Regex:
             with_str_slice_ref(name, 1, name.len())
         else:
             with_str_clone_ref(name)
-        match self.captures(text):
+        match captures(text):
             Some(captures) => {
                 match captures.name(lookup_name):
                     Some(found) => { var taken = found; let out = move taken.text; out }

@@ -37,7 +37,7 @@ pub type ZipArchive { handle: *mut c_void }
 
 impl Drop for ZipArchive:
     move fn drop():
-        if self.handle != null: unsafe { unzClose(self.handle) }
+        if handle != null: unsafe { unzClose(handle) }
 
 pub fn ZipArchive.open(path: &str) -> Result[ZipArchive, ZipError]:
     let cpath = match path.to_cstring():
@@ -68,10 +68,10 @@ impl ZipArchive:
     /// Every member, in archive order.
     pub fn entries() -> Result[List[ZipEntry], ZipError]:
         let out: List[ZipEntry] = []
-        var rc = unsafe { unzGoToFirstFile(self.handle) }
+        var rc = unsafe { unzGoToFirstFile(handle) }
         while rc == UNZ_OK:
-            out.push(unsafe { zip_current_entry(self.handle) }?)
-            rc = unsafe { unzGoToNextFile(self.handle) }
+            out.push(unsafe { zip_current_entry(handle) }?)
+            rc = unsafe { unzGoToNextFile(handle) }
         if rc != UNZ_END_OF_LIST_OF_FILE: return Err(zip_error(rc, "cannot walk the archive's directory"))
         out
 
@@ -80,9 +80,9 @@ impl ZipArchive:
         let cname = match name.to_cstring():
             Ok(c) => c
             Err(_) => return Err(zip_error(UNZ_PARAMERROR, "an entry name cannot hold a NUL byte"))
-        let rc = unsafe { unzLocateFile(self.handle, cname.ptr as *const c_char, 1) }
+        let rc = unsafe { unzLocateFile(handle, cname.ptr as *const c_char, 1) }
         if rc != UNZ_OK: return Err(zip_error(rc, "no entry named " ++ name))
-        unsafe { zip_drain_current(self.handle, null) }
+        unsafe { zip_drain_current(handle, null) }
 
     /// Writes every member under `dest` (created if missing) and returns the
     /// number of files written. An entry whose name would land outside
@@ -90,9 +90,9 @@ impl ZipArchive:
     pub fn extract_all(dest: &str) -> Result[isize, ZipError]:
         if mkdir_p(dest) != 0: return Err(zip_error(UNZ_ERRNO, "cannot create " ++ dest))
         var written = 0
-        var rc = unsafe { unzGoToFirstFile(self.handle) }
+        var rc = unsafe { unzGoToFirstFile(handle) }
         while rc == UNZ_OK:
-            let entry = unsafe { zip_current_entry(self.handle) }?
+            let entry = unsafe { zip_current_entry(handle) }?
             if not zip_name_is_contained(entry.name): return Err(zip_error(UNZ_BADZIPFILE, "an entry escapes the destination: " ++ entry.name))
             let target = dest ++ "/" ++ entry.name
             if entry.is_dir:
@@ -100,10 +100,10 @@ impl ZipArchive:
             else:
                 let slash = zip_last_slash(target)
                 if slash > 0 and mkdir_p(target.slice(0, slash)) != 0: return Err(zip_error(UNZ_ERRNO, "cannot create the directory of " ++ target))
-                unsafe { zip_write_current(self.handle, target) }?
+                unsafe { zip_write_current(handle, target) }?
                 if (entry.mode & 0o111) != 0: chmod(target, entry.mode)
                 written = written + 1
-            rc = unsafe { unzGoToNextFile(self.handle) }
+            rc = unsafe { unzGoToNextFile(handle) }
         if rc != UNZ_END_OF_LIST_OF_FILE: return Err(zip_error(rc, "cannot walk the archive's directory"))
         written
 
@@ -118,9 +118,9 @@ pub type ZipWriter { handle: *mut c_void }
 
 impl Drop for ZipWriter:
     move fn drop():
-        if self.handle != null:
-            let h = self.handle
-            self.handle = null
+        if handle != null:
+            let h = handle
+            handle = null
             unsafe { zipClose(h, null) }
 
 /// Creates a new ZIP archive at `path`, overwriting any existing file.
@@ -150,32 +150,32 @@ fn zip_default_fileinfo(external_fa: u64) -> zip_fileinfo:
 impl ZipWriter:
     /// Returns true if an entry named `name` is already recorded in the archive.
     pub fn contains(name: &str) -> Result[bool, ZipError]:
-        if self.handle == null: return Err(zip_error(ZIP_PARAMERROR, "ZIP writer is already closed"))
+        if handle == null: return Err(zip_error(ZIP_PARAMERROR, "ZIP writer is already closed"))
         let cname = match name.to_cstring():
             Ok(c) => c
             Err(_) => return Err(zip_error(ZIP_PARAMERROR, "an entry name cannot hold a NUL byte"))
-        let rc = unsafe { zipAlreadyThere(self.handle, cname.ptr as *const c_char) }
+        let rc = unsafe { zipAlreadyThere(handle, cname.ptr as *const c_char) }
         if rc < 0: return Err(zip_error(rc, "cannot check archive entries for " ++ name))
         Ok(rc != 0)
 
     /// Adds a regular file entry with Unix mode 0644 and the given bytes.
     pub mut fn add_bytes(name: &str, data: &List[u8]) -> Result[Unit, ZipError]:
-        self.add_bytes_with_mode(name, data, 0o644)
+        add_bytes_with_mode(name, data, 0o644)
 
     /// Adds a regular file entry with explicit Unix permission bits (`mode`).
     pub mut fn add_bytes_with_mode(name: &str, data: &List[u8], mode: i32) -> Result[Unit, ZipError]:
-        self.write_raw_entry(name, data.ptr as *const u8, data.len(), mode)
+        write_raw_entry(name, data.ptr as *const u8, data.len(), mode)
 
     /// Adds a UTF-8 text file entry with Unix mode 0644.
     pub mut fn add_text(name: &str, text: &str) -> Result[Unit, ZipError]:
-        self.add_text_with_mode(name, text, 0o644)
+        add_text_with_mode(name, text, 0o644)
 
     /// Adds a UTF-8 text file entry with explicit Unix permission bits (`mode`).
     pub mut fn add_text_with_mode(name: &str, text: &str, mode: i32) -> Result[Unit, ZipError]:
-        self.write_raw_entry(name, text.as_bytes().as_ptr(), text.len(), mode)
+        write_raw_entry(name, text.as_bytes().as_ptr(), text.len(), mode)
 
     mut fn write_raw_entry(name: &str, ptr: *const u8, len: isize, mode: i32) -> Result[Unit, ZipError]:
-        if self.handle == null: return Err(zip_error(ZIP_PARAMERROR, "ZIP writer is already closed"))
+        if handle == null: return Err(zip_error(ZIP_PARAMERROR, "ZIP writer is already closed"))
         if name.len() == 0 or name.ends_with("/"):
             return Err(zip_error(ZIP_PARAMERROR, "invalid file entry name: " ++ name))
         let cname = match name.to_cstring():
@@ -189,7 +189,7 @@ impl ZipWriter:
         let zip64: i32 = (len as i64 >= 4294967295) as i32
         let open_rc = unsafe {
             zipOpenNewFileInZip4_64(
-                self.handle, cname.ptr as *const c_char, &raw const fi,
+                handle, cname.ptr as *const c_char, &raw const fi,
                 null, 0, null, 0, null,
                 method, level, 0, -15, 8, 0, null, 0,
                 version_made_by, 0, zip64
@@ -203,10 +203,10 @@ impl ZipWriter:
             let rem = len - offset
             let chunk = if rem > ZIP_CHUNK as isize: ZIP_CHUNK as isize else: rem
             write_rc = unsafe {
-                zipWriteInFileInZip(self.handle, (ptr as i64 + offset as i64) as *const c_void, chunk as u32)
+                zipWriteInFileInZip(handle, (ptr as i64 + offset as i64) as *const c_void, chunk as u32)
             }
             offset = offset + chunk
-        let close_rc = unsafe { zipCloseFileInZip(self.handle) }
+        let close_rc = unsafe { zipCloseFileInZip(handle) }
         if write_rc != ZIP_OK:
             return Err(zip_error(write_rc, "cannot write ZIP entry data: " ++ name))
         if close_rc != ZIP_OK:
@@ -215,7 +215,7 @@ impl ZipWriter:
 
     /// Adds a directory entry (a trailing `/` is appended if absent).
     pub mut fn add_dir(name: &str) -> Result[Unit, ZipError]:
-        if self.handle == null: return Err(zip_error(ZIP_PARAMERROR, "ZIP writer is already closed"))
+        if handle == null: return Err(zip_error(ZIP_PARAMERROR, "ZIP writer is already closed"))
         if name.len() == 0:
             return Err(zip_error(ZIP_PARAMERROR, "directory entry name cannot be empty"))
         let cname = match (if name.ends_with("/"): name.to_cstring() else: (name ++ "/").to_cstring()):
@@ -225,7 +225,7 @@ impl ZipWriter:
         let version_made_by = ((ZIP_HOST_UNIX << 8) | 20) as u64
         let open_rc = unsafe {
             zipOpenNewFileInZip4_64(
-                self.handle, cname.ptr as *const c_char, &raw const fi,
+                handle, cname.ptr as *const c_char, &raw const fi,
                 null, 0, null, 0, null,
                 0, 0, 0, -15, 8, 0, null, 0,
                 version_made_by, 0, 0
@@ -233,16 +233,16 @@ impl ZipWriter:
         }
         if open_rc != ZIP_OK:
             return Err(zip_error(open_rc, "cannot add directory entry: " ++ name))
-        let close_rc = unsafe { zipCloseFileInZip(self.handle) }
+        let close_rc = unsafe { zipCloseFileInZip(handle) }
         if close_rc != ZIP_OK:
             return Err(zip_error(close_rc, "cannot close directory entry: " ++ name))
         Ok(())
 
     /// Flushes the central directory and closes the archive.
     pub move fn finish() -> Result[Unit, ZipError]:
-        if self.handle == null: return Ok(())
-        let h = self.handle
-        self.handle = null
+        if handle == null: return Ok(())
+        let h = handle
+        handle = null
         let rc = unsafe { zipClose(h, null) }
         if rc != ZIP_OK: return Err(zip_error(rc, "cannot finish ZIP archive"))
         Ok(())

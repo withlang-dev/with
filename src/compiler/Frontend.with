@@ -168,7 +168,7 @@ impl Zcu:
         // memory (release-lane c_import SEGV: quoted-path text read as a
         // str header in tracked_input_str_compare).
         let paths = move self.tracked_input_paths
-        self.tracked_input_paths = tracked_input_insert_unique(paths, path)
+        tracked_input_paths = tracked_input_insert_unique(paths, path)
 
 fn count_non_use_decls_frontend(pool: &AstPool):
     var count: i32 = 0
@@ -189,9 +189,9 @@ impl Zcu:
             if pool.kind(decl) != NodeKind.NK_USE_DECL: continue
             let ps = pool.get_data0(decl)
             let pc = pool.get_data1(decl)
-            if pc <= 0 or self.use_decl_is_local_type_selector_frontend(pool, decl): continue
-            let dotted = self.use_path_name_frontend(pool, ps, pc)
-            let target = self.resolve_module_path_frontend(dotted, self.decl_source_dir_frontend(di))
+            if pc <= 0 or use_decl_is_local_type_selector_frontend(pool, decl): continue
+            let dotted = use_path_name_frontend(pool, ps, pc)
+            let target = resolve_module_path_frontend(dotted, decl_source_dir_frontend(di))
             if target.len() == 0: continue
             // One module, one file: a directory holding both spellings of a
             // module would let an edit to one of them go unread.
@@ -201,11 +201,11 @@ impl Zcu:
                 // written before the extension changed: `with clean`.
                 let stale_output = ("/" ++ target.replace("\\", "/")).contains("/out/")
                 let advice = if stale_output: "; the `.w` file is an earlier build's output: `with clean` removes it" else: "; keep one (With source files are named `.with`)"
-                self.diagnostics.emit(Diagnostic.err("module '" ++ dotted.replace("/", ".") ++ "' is both '" ++ target ++ "' and '" ++ other ++ "'" ++ advice, Span { file: self.decl_source_file_id_frontend(di), start: pool.get_start(decl), end: pool.get_end(decl) }))
-            let refusal = resolve_internal_import_refusal(self.decl_source_path_frontend(di), target, dotted.replace("/", "."))
+                diagnostics.emit(Diagnostic.err("module '" ++ dotted.replace("/", ".") ++ "' is both '" ++ target ++ "' and '" ++ other ++ "'" ++ advice, Span { file: decl_source_file_id_frontend(di), start: pool.get_start(decl), end: pool.get_end(decl) }))
+            let refusal = resolve_internal_import_refusal(decl_source_path_frontend(di), target, dotted.replace("/", "."))
             if refusal.len() == 0: continue
-            let span = Span { file: self.decl_source_file_id_frontend(di), start: pool.get_start(decl), end: pool.get_end(decl) }
-            self.diagnostics.emit(Diagnostic.err(refusal, span))
+            let span = Span { file: decl_source_file_id_frontend(di), start: pool.get_start(decl), end: pool.get_end(decl) }
+            diagnostics.emit(Diagnostic.err(refusal, span))
 
     // §18.1 (#2948): a group whose base names no module (`use std.{fs,
     // process}`) names a module per member. The member files, or none
@@ -216,10 +216,10 @@ impl Zcu:
         let pc = pool.get_data1(decl)
         let sc = pool.get_data2(decl)
         if sc <= 0 or pool.use_alias(decl as NodeId) != 0: return out
-        let base = self.use_path_name_frontend(pool, ps, pc)
+        let base = use_path_name_frontend(pool, ps, pc)
         for si in 0..sc:
             let member = self.pool.resolve(pool.get_extra(ps + pc + si))
-            let path = self.resolve_module_path_frontend(base ++ "/" ++ member, dir)
+            let path = resolve_module_path_frontend(base ++ "/" ++ member, dir)
             if path.len() == 0: return []
             out.push(path)
         out
@@ -228,27 +228,27 @@ impl Zcu:
     // a fetched package is also this module's import of that package's
     // facade (Resolve.with makes the edge; this parses the file in).
     mut fn import_fetched_facade_frontend(pool: AstPool, decl: i32, di: i32) -> AstPool:
-        let dir = self.decl_source_dir_frontend(di)
-        for input in resolve_fetched_package_inputs(dir): self.record_frontend_tracked_input(input)
+        let dir = decl_source_dir_frontend(di)
+        for input in resolve_fetched_package_inputs(dir): record_frontend_tracked_input(input)
         let package = resolve_fetched_package_of_header(dir, self.pool.resolve(pool.get_data0(decl as NodeId)))
-        if package.len() == 0 or resolve_module_is_facade_of(self.decl_source_path_frontend(di), package): return pool
-        let path = self.resolve_module_path_frontend("contracts." ++ package, dir)
-        if path.len() == 0 or self.has_imported_path(path) or path == self.decl_source_path_frontend(di): return pool
-        self.add_imported_path(path)
-        self.parse_imported_file_frontend(path, pool)
+        if package.len() == 0 or resolve_module_is_facade_of(decl_source_path_frontend(di), package): return pool
+        let path = resolve_module_path_frontend("contracts." ++ package, dir)
+        if path.len() == 0 or has_imported_path(path) or path == decl_source_path_frontend(di): return pool
+        add_imported_path(path)
+        parse_imported_file_frontend(path, pool)
 
     // A `use` whose path names no module: a root group's members are
     // parsed in, anything else is reported.
     mut fn import_group_or_report_frontend(pool: AstPool, decl: i32, di: i32) -> AstPool:
         var merged = pool
-        let members = self.group_member_files_frontend(merged, decl, self.decl_source_dir_frontend(di))
+        let members = group_member_files_frontend(merged, decl, decl_source_dir_frontend(di))
         if members.len() == 0:
-            self.emit_missing_import_frontend(merged, decl)
+            emit_missing_import_frontend(merged, decl)
             return merged
         for m in members:
-            if self.has_imported_path(m) == false:
-                self.add_imported_path(m)
-                merged = self.parse_imported_file_frontend(m, merged)
+            if has_imported_path(m) == false:
+                add_imported_path(m)
+                merged = parse_imported_file_frontend(m, merged)
         merged
 
 
@@ -266,7 +266,7 @@ impl Zcu:
             start: pool.get_start(decl),
             end: pool.get_end(decl),
         }
-        self.diagnostics.emit(Diagnostic.err(import_not_found_message(dotted), span))
+        diagnostics.emit(Diagnostic.err(import_not_found_message(dotted), span))
 
 fn frontend_rt_in_unit_enabled() -> i32:
     1
@@ -326,44 +326,44 @@ fn frontend_dump_type_decl_names(stage: &str, pool: &AstPool, intern: &InternPoo
 
 impl Sema:
     mut fn init_module_graph(resolved: &ResolveResult) -> Unit:
-        self.module_paths = sema_new_list_str()
-        self.module_import_starts = sema_new_list_i32()
-        self.module_import_counts = sema_new_list_i32()
-        self.module_import_targets = sema_new_list_i32()
-        self.module_import_paths = sema_new_list_str()
-        self.module_import_selected = sema_new_list_str()
-        self.module_import_offsets = sema_new_list_i32()
-        self.ns_modules = sema_new_list_i32()
-        self.ns_names = sema_new_list_str()
-        self.ns_fulls = sema_new_list_str()
-        self.ns_targets = sema_new_list_i32()
-        self.ns_offsets = sema_new_list_i32()
-        self.module_index_by_path = [:]
-        self.global_visible_module_paths = [:]
-        self.module_visibility_cache = Memo.new()
+        module_paths = sema_new_list_str()
+        module_import_starts = sema_new_list_i32()
+        module_import_counts = sema_new_list_i32()
+        module_import_targets = sema_new_list_i32()
+        module_import_paths = sema_new_list_str()
+        module_import_selected = sema_new_list_str()
+        module_import_offsets = sema_new_list_i32()
+        ns_modules = sema_new_list_i32()
+        ns_names = sema_new_list_str()
+        ns_fulls = sema_new_list_str()
+        ns_targets = sema_new_list_i32()
+        ns_offsets = sema_new_list_i32()
+        module_index_by_path = [:]
+        global_visible_module_paths = [:]
+        module_visibility_cache = Memo.new()
 
         for mi in 0..resolved.modules.len():
             let mod = resolved.modules[mi]
             let owned_path = frontend_owned_text(mod.path)
-            self.module_paths.push(owned_path)
-            self.module_import_starts.push(self.module_import_targets.len() as i32)
+            module_paths.push(owned_path)
+            module_import_starts.push(module_import_targets.len() as i32)
             var visible_count: i32 = 0
             for ii in 0..mod.import_count:
                 let imp = resolved.imports[(mod.import_start + ii)]
                 if imp.namespace.len() > 0 and (imp.target_module >= 0 or imp.module_text.len() == 0):
-                    self.ns_modules.push(mi as i32)
-                    self.ns_names.push(frontend_owned_text(imp.namespace))
-                    self.ns_fulls.push(frontend_owned_text(imp.module_text))
-                    self.ns_targets.push(imp.target_module)
-                    self.ns_offsets.push(imp.span_start)
+                    ns_modules.push(mi as i32)
+                    ns_names.push(frontend_owned_text(imp.namespace))
+                    ns_fulls.push(frontend_owned_text(imp.module_text))
+                    ns_targets.push(imp.target_module)
+                    ns_offsets.push(imp.span_start)
                 if imp.target_module >= 0:
-                    self.module_import_targets.push(imp.target_module)
-                    self.module_import_paths.push(frontend_owned_text(imp.path_text))
-                    self.module_import_selected.push(frontend_owned_text(imp.selected))
-                    self.module_import_offsets.push(imp.span_start)
+                    module_import_targets.push(imp.target_module)
+                    module_import_paths.push(frontend_owned_text(imp.path_text))
+                    module_import_selected.push(frontend_owned_text(imp.selected))
+                    module_import_offsets.push(imp.span_start)
                     visible_count = visible_count + 1
-            self.module_import_counts.push(visible_count)
-            self.module_index_by_path.insert(frontend_owned_text(mod.path), mod.module_id)
+            module_import_counts.push(visible_count)
+            module_index_by_path.insert(frontend_owned_text(mod.path), mod.module_id)
         if resolved.modules.len() > 0:
             let global_frontier: List[i32] = []
             let root = resolved.modules[0]
@@ -387,15 +387,15 @@ impl Sema:
                     continue
                 seen_global.insert(mid, 1)
                 let mod = resolved.modules[mid]
-                self.global_visible_module_paths.insert(frontend_owned_text(mod.path), 1)
+                global_visible_module_paths.insert(frontend_owned_text(mod.path), 1)
                 for ii in 0..mod.import_count:
                     let imp = resolved.imports[(mod.import_start + ii)]
                     if imp.target_module < 0 or seen_global.contains(imp.target_module):
                         continue
                     seen_global.insert(imp.target_module, 1)
                     let named = resolved.modules[imp.target_module]
-                    self.global_visible_module_paths.insert(frontend_owned_text(named.path), 1)
-        self.record_engine_corpora()
+                    global_visible_module_paths.insert(frontend_owned_text(named.path), 1)
+        record_engine_corpora()
 
 impl Zcu:
     mut fn expand_c_imports_frontend(pool: AstPool) -> AstPool:
@@ -433,12 +433,12 @@ impl Zcu:
         // (Also keeps the materializer in the compile graph for the bridge's
         // with_ensure_clang_resource_dir extern.)
         let _resource_dir = ensure_clang_resource_dir()
-        self.record_frontend_tracked_input(ensure_clang_resource_identity_file())
+        record_frontend_tracked_input(ensure_clang_resource_identity_file())
 
         // Pass project config include paths to clang bridge. Always rebuild the
         // list (clear+set) so a prior compile in the same process — `with test`
         // runs many — cannot leak stale include dirs.
-        ci_set_include_paths(self.project_config.c_import_include_paths)
+        ci_set_include_paths(project_config.c_import_include_paths)
         // Windows: parse against the SDK's libc, the one the link
         // reads (#1915, Link.with link_stage_windows_libc_root). A Windows target
         // whose SDK carries no libc for its arch keeps the explicit
@@ -454,15 +454,15 @@ impl Zcu:
             ci_set_windows_target("", "")
             ci_add_windows_system_includes()
         // §16.1: pass the configured target SDK sysroot (empty resets any prior).
-        ci_set_sdk_path(self.project_config.c_import_sdk_path)
+        ci_set_sdk_path(project_config.c_import_sdk_path)
 
         for i in 0..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_C_IMPORT:
                 ordered.push(decl as i32)
-                ordered_paths.push(frontend_owned_text(self.decl_source_path_frontend(i)))
-                ordered_file_ids.push(self.decl_source_file_id_frontend(i))
-                let ci_f = if i < self.decl_is_c_import.len(): self.decl_is_c_import[i] else: 0
+                ordered_paths.push(frontend_owned_text(decl_source_path_frontend(i)))
+                ordered_file_ids.push(decl_source_file_id_frontend(i))
+                let ci_f = if i < decl_is_c_import.len(): decl_is_c_import[i] else: 0
                 ordered_ci.push(ci_f)
                 continue
 
@@ -470,25 +470,25 @@ impl Zcu:
             // later sema passes can still tell which modules directly use c_import,
             // even if header expansion is deduplicated elsewhere in the merged AST.
             ordered.push(decl as i32)
-            ordered_paths.push(frontend_owned_text(self.decl_source_path_frontend(i)))
-            ordered_file_ids.push(self.decl_source_file_id_frontend(i))
+            ordered_paths.push(frontend_owned_text(decl_source_path_frontend(i)))
+            ordered_file_ids.push(decl_source_file_id_frontend(i))
             ordered_ci.push(0)
 
             let header_sym = out.get_data0(decl)
             let header_spec = with_str_clone_ref(self.pool.resolve(header_sym))
-            let decl_dir = self.decl_source_dir_frontend(i)
+            let decl_dir = decl_source_dir_frontend(i)
             // §18.8: the fetched package this header belongs to is the one linked.
             let noted_config = move self.project_config
-            self.project_config = project_config_note_c_import(noted_config, decl_dir, header_spec)
-            let resolved_header_spec = project_config_resolve_c_import_header(self.project_config, decl_dir, header_spec)
-            self.record_frontend_tracked_input(c_import_absolute_quoted_path(resolved_header_spec))
-            let cache_key = self.c_import_cache_key_frontend(out, decl, resolved_header_spec)
+            project_config = project_config_note_c_import(noted_config, decl_dir, header_spec)
+            let resolved_header_spec = project_config_resolve_c_import_header(project_config, decl_dir, header_spec)
+            record_frontend_tracked_input(c_import_absolute_quoted_path(resolved_header_spec))
+            let cache_key = c_import_cache_key_frontend(out, decl, resolved_header_spec)
 
             var synthetic = ""
-            let cached = self.c_import_cache_lookup(cache_key)
+            let cached = c_import_cache_lookup(cache_key)
             if cached.len() > 0:
                 // Already injected in this compilation — skip to avoid duplicate declarations
-                if self.trace_c_import_cache:
+                if trace_c_import_cache:
                     runtime_eprint("c_import cache hit (memory) — skipping duplicate")
                 continue
             else:
@@ -498,7 +498,7 @@ impl Zcu:
                 // c_import; otherwise generate in-order so the dedup table is truthful.
                 let fs_cached = if c_import_count == 1: c_import_fs_cache_lookup(cache_key) else: ""
                 if fs_cached.len() > 0:
-                    if self.trace_c_import_cache:
+                    if trace_c_import_cache:
                         runtime_eprint("c_import cache hit (fs)")
                     // What the translator printed on the miss, printed again:
                     // a header warns on every build, not only the first (#1465).
@@ -506,16 +506,16 @@ impl Zcu:
                     if warnings.len() > 0:
                         runtime_eprint(warnings.slice(0, warnings.len() - 1))
                     synthetic = fs_cached
-                    self.c_import_cache_store(cache_key, synthetic)
+                    c_import_cache_store(cache_key, synthetic)
                     // Populate dedup table so subsequent c_imports don't re-emit these names
                     ci_mark_cached_names(synthetic)
                     // The cached translation depends on every header in its manifest;
                     // track them so incremental builds re-translate on header changes.
                     let hit_dep_paths = c_import_deps_manifest_paths(c_import_fs_cache_deps_manifest(cache_key))
                     for hit_dep_path in hit_dep_paths:
-                        self.record_frontend_tracked_input(hit_dep_path)
+                        record_frontend_tracked_input(hit_dep_path)
                 else:
-                    if self.trace_c_import_cache:
+                    if trace_c_import_cache:
                         runtime_eprint("c_import cache miss")
                     let libclang_header_spec = c_import_decode_escapes(resolved_header_spec)
                     // §16.2a: apply no_methods opt-out for this import before generation.
@@ -535,20 +535,20 @@ impl Zcu:
                         nm_types.push(frontend_owned_text(view_type))
                     ci_set_no_methods(c_import_no_methods_all(nm_packed), nm_types)
                     ci_set_migrating(false)
-                    let libclang_result = process_c_import_with_defines(libclang_header_spec, self.project_config.c_import_defines, self.c_import_is_cxx_frontend(out, decl))
+                    let libclang_result = process_c_import_with_defines(libclang_header_spec, project_config.c_import_defines, c_import_is_cxx_frontend(out, decl))
                     ci_clear_no_methods()
-                    if self.trace_c_import_cache != 0 and libclang_result.len() > 0:
+                    if trace_c_import_cache != 0 and libclang_result.len() > 0:
                         runtime_eprint("c_import generated:")
                         runtime_eprint(libclang_result)
                     if libclang_result.len() > 0:
                         synthetic = libclang_result
                         let gen_dep_paths = cimport_deps_sorted_unique_paths(c_import_included_files())
                         for gen_dep_path in gen_dep_paths:
-                            self.record_frontend_tracked_input(gen_dep_path)
+                            record_frontend_tracked_input(gen_dep_path)
                     else:
                         let libclang_error = c_import_last_error()
                         if libclang_error.len() > 0:
-                            self.c_import_emit_header_error_detail_frontend(decl, header_spec, libclang_error)
+                            c_import_emit_header_error_detail_frontend(decl, header_spec, libclang_error)
                             continue
                         else if with_cimport_available() != 0:
                             // #1753: libclang read the header and it adds
@@ -558,10 +558,10 @@ impl Zcu:
                             // without libclang) knows none of it.
                             continue
                         else:
-                            synthetic = self.c_import_expand_header_spec_frontend(header_spec, out, decl)
-                            if self.diagnostics.has_errors():
+                            synthetic = c_import_expand_header_spec_frontend(header_spec, out, decl)
+                            if diagnostics.has_errors():
                                 continue
-                    self.c_import_cache_store(cache_key, synthetic)
+                    c_import_cache_store(cache_key, synthetic)
                     // Store to file-system cache only when the expansion is not shaped
                     // by another c_import's dedup state.
                     if synthetic.len() > 0 and c_import_count == 1:
@@ -569,7 +569,7 @@ impl Zcu:
 
             if synthetic.len() == 0:
                 continue
-            self.c_import_record_omissions_frontend(synthetic)
+            c_import_record_omissions_frontend(synthetic)
             // #2244: a name the translator recorded as omitted must not also
             // be declared in the translation. A declaration without the body
             // the translator gave up on links to nothing and traps at the
@@ -578,7 +578,7 @@ impl Zcu:
             // reason, never a stub.
             for contradiction in c_import_declared_and_omitted(synthetic):
                 let span = Span { file: 0, start: out.get_start(decl), end: out.get_end(decl) }
-                self.diagnostics.emit(Diagnostic.err("c_import: '" ++ contradiction ++ "' is declared by the translation and recorded as omitted (" ++ self.c_import_omitted_reason_frontend(contradiction) ++ "); a translation that gave up on a body produces no declaration for it", span))
+                diagnostics.emit(Diagnostic.err("c_import: '" ++ contradiction ++ "' is declared by the translation and recorded as omitted (" ++ c_import_omitted_reason_frontend(contradiction) ++ "); a translation that gave up on a body produces no declaration for it", span))
 
             let before = out.decl_count()
             // The translation is a source of its own: a diagnostic inside it
@@ -587,9 +587,9 @@ impl Zcu:
             // c_import error and warning). Its decls keep the importer's
             // module path — ownership is the importer's — but carry this file
             // id, so span reasoning never crosses the two coordinate spaces.
-            let ci_file_id = self.next_file_id
-            self.next_file_id = self.next_file_id + 1
-            self.add_source_text_mapping(ci_file_id, "<c_import " ++ header_spec ++ ">", synthetic)
+            let ci_file_id = next_file_id
+            next_file_id = next_file_id + 1
+            add_source_text_mapping(ci_file_id, "<c_import " ++ header_spec ++ ">", synthetic)
             // WITH_DUMP_C_IMPORT=1: the header's translation, as the parser
             // sees it — a diagnostic at `<c_import HEADER>:line:col` points
             // into this (the facade's rendering has WITH_DUMP_CONTRACT).
@@ -599,7 +599,7 @@ impl Zcu:
             let tokens = lexer.tokenize()
             var parser = Parser.init_with_pool(tokens, synthetic, ci_file_id, self.pool, move self.diagnostics, out)
             out = parser.parse_module()
-            self.diagnostics = move parser.diags
+            diagnostics = move parser.diags
 
             let after = out.decl_count()
             // #1831: a declaration c_import records as unprototyped (`int
@@ -611,32 +611,32 @@ impl Zcu:
             if unprototyped.len() > 0:
                 for ui in before..after:
                     let udecl = out.get_decl(ui)
-                    if out.kind(udecl) == NodeKind.NK_EXTERN_FN and unprototyped.contains("|" ++ self.c_import_decl_bound_name_frontend(out, udecl) ++ "|"):
+                    if out.kind(udecl) == NodeKind.NK_EXTERN_FN and unprototyped.contains("|" ++ c_import_decl_bound_name_frontend(out, udecl) ++ "|"):
                         out.set_data2(udecl, out.get_data2(udecl) | 2)
             // Mark all c_import-synthesized declarations
-            let ci_owner_path = self.decl_source_path_frontend(i)
+            let ci_owner_path = decl_source_path_frontend(i)
             let ci_owner_file_id = ci_file_id
 
             // §16.2 selective import: keep only the requested symbols (and their
             // auto-methods); strict completeness is validated below.
-            let only_count = self.c_import_only_count_frontend(out, decl)
+            let only_count = c_import_only_count_frontend(out, decl)
             var di = before
             while di < after:
                 let dnode = out.get_decl(di)
                 if out.kind(dnode) == NodeKind.NK_USE_DECL:
-                    let upname = self.use_path_name_frontend(out, out.get_data0(dnode), out.get_data1(dnode))
+                    let upname = use_path_name_frontend(out, out.get_data0(dnode), out.get_data1(dnode))
                     if upname == "std/complex" and not complex_importers.contains(ci_owner_path):
                         complex_importers.push(frontend_owned_text(ci_owner_path))
                     di = di + 1
                     continue
                 var include = true
                 if only_count > 0:
-                    let dname = self.c_import_decl_bound_name_frontend(out, dnode)
-                    include = frontend_is_cimport_support_name(dname) or self.c_import_only_matches_frontend(out, decl, dname)
+                    let dname = c_import_decl_bound_name_frontend(out, dnode)
+                    include = frontend_is_cimport_support_name(dname) or c_import_only_matches_frontend(out, decl, dname)
                 if not include:
                     // A name the header provides but `only:` left out: a use
                     // names the list, not a misspelling (§16.2).
-                    let dropped = self.c_import_decl_bound_name_frontend(out, dnode)
+                    let dropped = c_import_decl_bound_name_frontend(out, dnode)
                     ci_forget_filtered_name(dropped)
                     if not self.c_import_omitted_symbols.contains(dropped):
                         self.c_import_omitted_symbols.insert(dropped, "|selective|not in this import's only: list")
@@ -654,13 +654,13 @@ impl Zcu:
             // absent from the header) is a loud failure (§16.2).
             if only_count > 0:
                 for oi in 0..only_count:
-                    let oname = self.c_import_only_name_frontend(out, decl, oi)
-                    if not self.c_import_produced_name_frontend(out, before, after, oname):
-                        self.c_import_emit_selective_missing_frontend(out, decl, oname)
+                    let oname = c_import_only_name_frontend(out, decl, oi)
+                    if not c_import_produced_name_frontend(out, before, after, oname):
+                        c_import_emit_selective_missing_frontend(out, decl, oname)
 
             // strict: any unacknowledged omission turns the whole import non-zero.
-            if self.c_import_is_strict_frontend(out, decl):
-                self.c_import_emit_strict_omissions_frontend(out, decl, synthetic)
+            if c_import_is_strict_frontend(out, decl):
+                c_import_emit_strict_omissions_frontend(out, decl, synthetic)
 
         // §16.2a: "User-written `impl` methods always take priority over
         // auto-generated ones." A method c_import generates for a C type
@@ -696,21 +696,21 @@ impl Zcu:
             kept_paths.push(frontend_owned_text(ordered_paths[oi]))
             kept_file_ids.push(ordered_file_ids[oi])
             kept_ci.push(ordered_ci[oi])
-        self.decl_source_paths = kept_paths
-        self.decl_source_file_ids = kept_file_ids
-        self.decl_is_c_import = kept_ci
+        decl_source_paths = kept_paths
+        decl_source_file_ids = kept_file_ids
+        decl_is_c_import = kept_ci
         frontend_cimport_unlock()
         if complex_importers.len() > 0:
-            out = self.import_std_complex_for_c_imports_frontend(out, complex_importers)
+            out = import_std_complex_for_c_imports_frontend(out, complex_importers)
         out
 
     mut fn find_or_add_resolved_module_frontend(path: &str) -> i32:
-        for mod in self.last_resolved.modules:
+        for mod in last_resolved.modules:
             if mod.path == path:
                 return mod.module_id
-        let mid: i32 = self.last_resolved.modules.len()
-        let import_start: i32 = self.last_resolved.imports.len()
-        self.last_resolved.modules.push(ResolvedModule {
+        let mid: i32 = last_resolved.modules.len()
+        let import_start: i32 = last_resolved.imports.len()
+        last_resolved.modules.push(ResolvedModule {
             module_id: mid,
             file_id: 0,
             path: frontend_owned_text(path),
@@ -721,34 +721,34 @@ impl Zcu:
         mid
 
     mut fn add_resolved_import_edge_frontend(from_mid: i32, to_mid: i32, path_text: &str):
-        let mod_count: i32 = self.last_resolved.modules.len()
+        let mod_count: i32 = last_resolved.modules.len()
         if from_mid < 0 or from_mid >= mod_count:
             return
-        let existing_start = self.last_resolved.modules[from_mid].import_start
-        let existing_count = self.last_resolved.modules[from_mid].import_count
+        let existing_start = last_resolved.modules[from_mid].import_start
+        let existing_count = last_resolved.modules[from_mid].import_count
         for ii in 0..existing_count:
-            let imp = self.last_resolved.imports[existing_start + ii]
+            let imp = last_resolved.imports[existing_start + ii]
             if imp.target_module == to_mid and imp.selected.len() == 0:
                 return
-        let new_start: i32 = self.last_resolved.imports.len()
+        let new_start: i32 = last_resolved.imports.len()
         for ii in 0..existing_count:
             let copy_imp = ResolvedImport {
-                module_id: self.last_resolved.imports[existing_start + ii].module_id,
-                index_in_module: self.last_resolved.imports[existing_start + ii].index_in_module,
-                kind: self.last_resolved.imports[existing_start + ii].kind,
-                path_text: frontend_owned_text(self.last_resolved.imports[existing_start + ii].path_text),
-                selected: frontend_owned_text(self.last_resolved.imports[existing_start + ii].selected),
-                namespace: frontend_owned_text(self.last_resolved.imports[existing_start + ii].namespace),
-                module_text: frontend_owned_text(self.last_resolved.imports[existing_start + ii].module_text),
-                target_module: self.last_resolved.imports[existing_start + ii].target_module,
-                span_start: self.last_resolved.imports[existing_start + ii].span_start,
-                span_end: self.last_resolved.imports[existing_start + ii].span_end,
+                module_id: last_resolved.imports[existing_start + ii].module_id,
+                index_in_module: last_resolved.imports[existing_start + ii].index_in_module,
+                kind: last_resolved.imports[existing_start + ii].kind,
+                path_text: frontend_owned_text(last_resolved.imports[existing_start + ii].path_text),
+                selected: frontend_owned_text(last_resolved.imports[existing_start + ii].selected),
+                namespace: frontend_owned_text(last_resolved.imports[existing_start + ii].namespace),
+                module_text: frontend_owned_text(last_resolved.imports[existing_start + ii].module_text),
+                target_module: last_resolved.imports[existing_start + ii].target_module,
+                span_start: last_resolved.imports[existing_start + ii].span_start,
+                span_end: last_resolved.imports[existing_start + ii].span_end,
             }
-            self.last_resolved.imports.push(copy_imp)
+            last_resolved.imports.push(copy_imp)
         let dotted = path_text.replace("/", ".")
         let segs = dotted.split(".")
         let ns = if segs.len() > 0: segs[segs.len() - 1] else: ""
-        self.last_resolved.imports.push(ResolvedImport {
+        last_resolved.imports.push(ResolvedImport {
             module_id: from_mid,
             index_in_module: existing_count,
             kind: 0,
@@ -760,19 +760,19 @@ impl Zcu:
             span_start: 0,
             span_end: 0,
         })
-        self.last_resolved.modules[from_mid].import_start = new_start
-        self.last_resolved.modules[from_mid].import_count = existing_count + 1
+        last_resolved.modules[from_mid].import_start = new_start
+        last_resolved.modules[from_mid].import_count = existing_count + 1
 
     // #2817: a c_import header that uses `_Complex` imports std.complex on demand
     // so Complex32/Complex64 are the single std.complex types (one type per meaning).
     mut fn import_std_complex_for_c_imports_frontend(pool: AstPool, importers: &List[str]) -> AstPool:
         var out = pool
-        let complex_fpath = self.resolve_module_path_frontend("std/complex", "")
+        let complex_fpath = resolve_module_path_frontend("std/complex", "")
         if complex_fpath.len() == 0:
             return out
-        let complex_mid = self.find_or_add_resolved_module_frontend(complex_fpath)
-        if not self.has_imported_path(complex_fpath):
-            self.add_imported_path(complex_fpath)
+        let complex_mid = find_or_add_resolved_module_frontend(complex_fpath)
+        if not has_imported_path(complex_fpath):
+            add_imported_path(complex_fpath)
             let pre_decls = out.decl_count()
             let existing_fns: HashMap[i32, i32] = [:]
             for ei in 0..pre_decls:
@@ -780,45 +780,45 @@ impl Zcu:
                 let ek = out.kind(edecl)
                 if ek == NodeKind.NK_FN_DECL or ek == NodeKind.NK_EXTERN_FN:
                     existing_fns.insert(out.get_data0(edecl), 1)
-            out = self.parse_imported_file_frontend(complex_fpath, out)
+            out = parse_imported_file_frontend(complex_fpath, out)
             var ui = pre_decls
             while ui < out.decl_count():
                 let udecl = out.get_decl(ui)
                 if out.kind(udecl) == NodeKind.NK_USE_DECL:
                     let ups = out.get_data0(udecl)
                     let upc = out.get_data1(udecl)
-                    if upc > 0 and not self.use_decl_is_local_type_selector_frontend(out, udecl):
-                        let upname = self.use_path_name_frontend(out, ups, upc)
-                        let upfpath = self.resolve_module_path_frontend(upname, self.decl_source_dir_frontend(ui))
+                    if upc > 0 and not use_decl_is_local_type_selector_frontend(out, udecl):
+                        let upname = use_path_name_frontend(out, ups, upc)
+                        let upfpath = resolve_module_path_frontend(upname, decl_source_dir_frontend(ui))
                         if upfpath.len() > 0:
-                            let from_mid = self.find_or_add_resolved_module_frontend(self.decl_source_path_frontend(ui))
-                            let to_mid = self.find_or_add_resolved_module_frontend(upfpath)
-                            self.add_resolved_import_edge_frontend(from_mid, to_mid, upname)
-                            if not self.has_imported_path(upfpath):
-                                self.add_imported_path(upfpath)
-                                out = self.parse_imported_file_frontend(upfpath, out)
+                            let from_mid = find_or_add_resolved_module_frontend(decl_source_path_frontend(ui))
+                            let to_mid = find_or_add_resolved_module_frontend(upfpath)
+                            add_resolved_import_edge_frontend(from_mid, to_mid, upname)
+                            if not has_imported_path(upfpath):
+                                add_imported_path(upfpath)
+                                out = parse_imported_file_frontend(upfpath, out)
                 ui = ui + 1
-            out = self.strip_use_decls_frontend(out)
-            if self.pending_iface_paths.len() > 0:
+            out = strip_use_decls_frontend(out)
+            if pending_iface_paths.len() > 0:
                 let pending_paths = move self.pending_iface_paths
                 let pending_texts = move self.pending_iface_texts
-                self.pending_iface_paths = frontend_new_list_str()
-                self.pending_iface_texts = frontend_new_list_str()
-                out = self.merge_interface_sections_on_demand(out, pending_paths, pending_texts, 0)
+                pending_iface_paths = frontend_new_list_str()
+                pending_iface_texts = frontend_new_list_str()
+                out = merge_interface_sections_on_demand(out, pending_paths, pending_texts, 0)
             for ni in pre_decls..out.decl_count():
                 let ndecl = out.get_decl(ni)
                 let nk = out.kind(ndecl)
                 if nk == NodeKind.NK_FN_DECL or nk == NodeKind.NK_EXTERN_FN:
                     let nsym = out.get_data0(ndecl)
                     if existing_fns.contains(nsym):
-                        frontend_displace_fn_decl(out, self.pool, ndecl, self.decl_source_path_frontend(ni))
+                        frontend_displace_fn_decl(out, self.pool, ndecl, decl_source_path_frontend(ni))
                     else:
                         existing_fns.insert(nsym, 1)
-            while self.decl_is_c_import.len() < out.decl_count():
-                self.decl_is_c_import.push(0)
+            while decl_is_c_import.len() < out.decl_count():
+                decl_is_c_import.push(0)
         for imp_path in importers:
-            let imp_mid = self.find_or_add_resolved_module_frontend(imp_path)
-            self.add_resolved_import_edge_frontend(imp_mid, complex_mid, "std.complex")
+            let imp_mid = find_or_add_resolved_module_frontend(imp_path)
+            add_resolved_import_edge_frontend(imp_mid, complex_mid, "std.complex")
         out
 
     // The toolchain libc facade (compiler/LibcContract.with; ruling §5, spec
@@ -829,7 +829,7 @@ impl Zcu:
     // renders beside that module's own facades. Names the program's own
     // facades state are left to them.
     mut fn inject_toolchain_facades_frontend(pool: AstPool) -> AstPool:
-        let out = self.project_owned_annotations_frontend(pool)
+        let out = project_owned_annotations_frontend(pool)
         var claimed = frontend_new_list_str()
         var owner: i32 = -1
         for i in 0..out.decl_count():
@@ -841,34 +841,34 @@ impl Zcu:
                 // they leave the toolchain facade its names. Claimed, they
                 // took `domain environ` out of its text while its getenv row
                 // still named it ("unknown domain 'environ'").
-                if not self.decl_source_path_frontend(i).starts_with("<embedded-rt>/"):
-                    claimed = self.collect_facade_claims_frontend(out, decl as i32, claimed)
+                if not decl_source_path_frontend(i).starts_with("<embedded-rt>/"):
+                    claimed = collect_facade_claims_frontend(out, decl as i32, claimed)
                 continue
-            if i >= self.decl_is_c_import.len() or self.decl_is_c_import[i] == 0:
+            if i >= decl_is_c_import.len() or decl_is_c_import[i] == 0:
                 continue
             if (kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_FN_DECL) and owner < 0:
                 owner = i
         if owner < 0:
             return out
-        let text = libc_facade_select(out, self.pool, self.decl_is_c_import, claimed)
+        let text = libc_facade_select(out, self.pool, decl_is_c_import, claimed)
         if text.len() == 0:
             return out
-        self.splice_facade_text_frontend(out, text, "<toolchain facade libc>", owner)
+        splice_facade_text_frontend(out, text, "<toolchain facade libc>", owner)
 
     // A facade's text parsed as its own synthetic file, owned by the module
     // of decl `owner`, like a `<c_import …>` translation.
     mut fn splice_facade_text_frontend(pool: AstPool, text: &str, file_name: &str, owner: i32) -> AstPool:
         var out = pool
-        let file_id = self.next_file_id
-        self.next_file_id = self.next_file_id + 1
-        self.add_source_text_mapping(file_id, file_name, text)
+        let file_id = next_file_id
+        next_file_id = next_file_id + 1
+        add_source_text_mapping(file_id, file_name, text)
         let before = out.decl_count()
         let lexer = Lexer.init(text, file_id)
         let tokens = lexer.tokenize()
         var parser = Parser.init_with_pool(tokens, text, file_id, self.pool, move self.diagnostics, out)
         out = parser.parse_module()
-        self.diagnostics = move parser.diags
-        self.append_decl_source_paths(out.decl_count() - before, self.decl_source_path_frontend(owner), file_id)
+        diagnostics = move parser.diags
+        append_decl_source_paths(out.decl_count() - before, decl_source_path_frontend(owner), file_id)
         out
 
     // `owns:`/`borrows:` are deprecated spellings of facade clauses (plan
@@ -887,48 +887,48 @@ impl Zcu:
             let decl = out.get_decl(i) as i32
             if out.kind(decl as NodeId) != NodeKind.NK_C_IMPORT:
                 continue
-            let owns = self.c_import_owns_count_frontend(out, decl)
-            let borrows = self.c_import_borrows_count_frontend(out, decl)
+            let owns = c_import_owns_count_frontend(out, decl)
+            let borrows = c_import_borrows_count_frontend(out, decl)
             if owns == 0 and borrows == 0:
                 continue
             let span = Span { file: 0, start: out.get_start(decl as NodeId), end: out.get_end(decl as NodeId) }
             var text = ""
             for oi in 0..owns:
-                let entry = self.c_import_owns_entry_frontend(out, decl, oi)
+                let entry = c_import_owns_entry_frontend(out, decl, oi)
                 let parts = entry.split("->")
                 let ctor = if parts.len() == 2: parts[0].trim() else: ""
                 let dtor = if parts.len() == 2: parts[1].trim() else: ""
-                let (found, ret, _) = facade_render_import_shape(out, self.pool, self.decl_is_c_import, ctor)
+                let (found, ret, _) = facade_render_import_shape(out, self.pool, decl_is_c_import, ctor)
                 if ctor.len() == 0 or dtor.len() == 0:
-                    self.diagnostics.emit(Diagnostic.err(f"c_import: owns: \"{entry}\" is not 'ctor -> dtor'; owns: is a deprecated spelling of a facade resource (§16.2b.3)", span))
+                    diagnostics.emit(Diagnostic.err(f"c_import: owns: \"{entry}\" is not 'ctor -> dtor'; owns: is a deprecated spelling of a facade resource (§16.2b.3)", span))
                     continue
                 if not found:
-                    self.diagnostics.emit(Diagnostic.err(f"c_import: owns: \"{entry}\" names '{ctor}', which this c_import does not declare (§16.2b.13)", span))
+                    diagnostics.emit(Diagnostic.err(f"c_import: owns: \"{entry}\" names '{ctor}', which this c_import does not declare (§16.2b.13)", span))
                     continue
                 let rname = facade_owns_resource_name(ctor)
                 text = text ++ f"    resource {rname} wraps {ret}\n        from {ctor}\n        drop {dtor}\n"
                 let w = Diagnostic.warn(f"c_import: owns: \"{entry}\" is a deprecated spelling of a facade resource; `{ctor}` produces a `{rname}` whose Drop calls `{dtor}` (§16.2b.3)", span)
                 w.add_help(f"write it in a contract: `contract NAME:` / `resource {rname} wraps {ret}` / `from {ctor}` / `drop {dtor}`")
-                self.diagnostics.emit(w)
+                diagnostics.emit(w)
             for bi in 0..borrows:
-                let entry = self.c_import_borrows_entry_frontend(out, decl, bi)
+                let entry = c_import_borrows_entry_frontend(out, decl, bi)
                 let parts = entry.split("->")
                 let lhs = if parts.len() == 2: parts[0].trim() else: ""
                 let open = lhs.split("(")
                 let fname = if open.len() == 2 and lhs.ends_with(")"): open[0].trim() else: ""
                 if fname.len() == 0:
-                    self.diagnostics.emit(Diagnostic.err(f"c_import: borrows: \"{entry}\" is not 'fn(index) -> ctor'; borrows: is a deprecated spelling of a facade lend (§16.2b.5)", span))
+                    diagnostics.emit(Diagnostic.err(f"c_import: borrows: \"{entry}\" is not 'fn(index) -> ctor'; borrows: is a deprecated spelling of a facade lend (§16.2b.5)", span))
                     continue
-                let (found, _, _) = facade_render_import_shape(out, self.pool, self.decl_is_c_import, fname)
+                let (found, _, _) = facade_render_import_shape(out, self.pool, decl_is_c_import, fname)
                 if not found:
-                    self.diagnostics.emit(Diagnostic.err(f"c_import: borrows: \"{entry}\" names '{fname}', which this c_import does not declare (§16.2b.13)", span))
+                    diagnostics.emit(Diagnostic.err(f"c_import: borrows: \"{entry}\" names '{fname}', which this c_import does not declare (§16.2b.13)", span))
                     continue
                 text = text ++ f"    fn {fname}\n        lend\n"
                 let w = Diagnostic.warn(f"c_import: borrows: \"{entry}\" is a deprecated spelling of a facade lend; `{fname}` lends the resource, as the method `{fname}` of it (§16.2b.5)", span)
                 w.add_help(f"write it in a contract: `contract NAME:` / `fn {fname}` / `lend`")
-                self.diagnostics.emit(w)
+                diagnostics.emit(w)
             if text.len() > 0:
-                out = self.splice_facade_text_frontend(out, ("contract c_import_annotations:\n" ++ text), "<c_import annotations>", i)
+                out = splice_facade_text_frontend(out, ("contract c_import_annotations:\n" ++ text), "<c_import annotations>", i)
         out
 
     // The names a program's facade block states: its resources, its
@@ -975,13 +975,13 @@ impl Zcu:
                 let dotted = facade_profile_dotted(out, self.pool, item)
                 let profile = facade_profile_find(out, self.pool, dotted)
                 if profile == 0:
-                    if self.resolve_module_path_frontend(dotted, self.decl_source_dir_frontend(i)).len() > 0:
-                        let span = Span { file: self.decl_source_file_id_frontend(i), start: out.get_start(item as NodeId), end: out.get_end(item as NodeId) }
+                    if resolve_module_path_frontend(dotted, decl_source_dir_frontend(i)).len() > 0:
+                        let span = Span { file: decl_source_file_id_frontend(i), start: out.get_start(item as NodeId), end: out.get_end(item as NodeId) }
                         let d = Diagnostic.err(f"use convention {dotted}: module '{dotted}' declares no convention profile '{dotted}' (§16.2b.12)", span)
                         d.add_help(f"a profile is the block `convention {dotted}:` in the package it is named after; its rules are '<name>: drop *_unref', '<name>: from *_new', '<name>: fn *_get lend'")
-                        self.diagnostics.emit(d)
+                        diagnostics.emit(d)
                     continue
-                out = facade_profile_apply(out, self.pool, self.decl_is_c_import, decl as i32, item, profile)
+                out = facade_profile_apply(out, self.pool, decl_is_c_import, decl as i32, item, profile)
         out
 
     // D51 §16.2b stage 4a: each `c facade` block's resources, rendered as
@@ -1006,7 +1006,7 @@ impl Zcu:
         let count = out.decl_count()
         for i in 0..count:
             let decl = out.get_decl(i)
-            if out.kind(decl) != NodeKind.NK_CONTRACT or not frontend_path_is_fetched_facade(self.decl_source_path_frontend(i)): continue
+            if out.kind(decl) != NodeKind.NK_CONTRACT or not frontend_path_is_fetched_facade(decl_source_path_frontend(i)): continue
             let name = out.get_data0(decl)
             let fn_syms: List[i32] = []
             let resource_syms: List[i32] = []
@@ -1016,7 +1016,7 @@ impl Zcu:
             for j in 0..count:
                 let other = out.get_decl(j)
                 if j == i or out.kind(other) != NodeKind.NK_CONTRACT or out.get_data0(other) != name: continue
-                if frontend_path_is_fetched_facade(self.decl_source_path_frontend(j)): continue
+                if frontend_path_is_fetched_facade(decl_source_path_frontend(j)): continue
                 project_blocks.push(other as i32)
                 let start = out.get_data1(other)
                 for k in 0..out.get_data2(other):
@@ -1047,7 +1047,7 @@ impl Zcu:
         out
 
     mut fn render_c_facades_frontend(pool: AstPool) -> AstPool:
-        var out = self.merge_fetched_facades_frontend(pool)
+        var out = merge_fetched_facades_frontend(pool)
         let base_count = out.decl_count()
         for i in 0..base_count:
             let decl = out.get_decl(i)
@@ -1060,7 +1060,7 @@ impl Zcu:
             // takes the import's origin: every rule that asks whether a
             // function is a c_import translation, and which library it
             // belongs to, answers for it as for the function it names.
-            let (aliases, origins, presented) = facade_render_presentation_aliases(out, self.pool, decl as i32, self.decl_is_c_import)
+            let (aliases, origins, presented) = facade_render_presentation_aliases(out, self.pool, decl as i32, decl_is_c_import)
             // D214: a second presentation of a producer is a producer too.
             var pi = 0
             while pi + 1 < presented.len():
@@ -1068,16 +1068,16 @@ impl Zcu:
                 pi = pi + 2
             if aliases.len() > 0:
                 let first = out.decl_count()
-                out = self.splice_facade_text_frontend(out, aliases, "<facade " ++ facade_name ++ " presentations>", i)
-                for k in 0..origins.len(): self.adopt_decl_origin((first + k) as i32, origins[k])
-            let text = facade_render_block(out, self.pool, decl as i32, self.decl_is_c_import)
+                out = splice_facade_text_frontend(out, aliases, "<facade " ++ facade_name ++ " presentations>", i)
+                for k in 0..origins.len(): adopt_decl_origin((first + k) as i32, origins[k])
+            let text = facade_render_block(out, self.pool, decl as i32, decl_is_c_import)
             if text.len() == 0:
                 continue
             // WITH_DUMP_CONTRACT=1: the rendered text, as the parser sees it — a
             // diagnostic at `<facade NAME>:line:col` points into this.
             if with_getenv_str("WITH_DUMP_CONTRACT").len() > 0:
                 eprint("<facade " ++ facade_name ++ ">\n" ++ text)
-            out = self.splice_facade_text_frontend(out, text, "<facade " ++ facade_name ++ ">", i)
+            out = splice_facade_text_frontend(out, text, "<facade " ++ facade_name ++ ">", i)
         out
 
     fn c_import_cache_key_frontend(pool: &AstPool, decl: i32, header_spec: &str) -> str:
@@ -1092,7 +1092,7 @@ impl Zcu:
         // suffixed >i64::MAX literals.
         var key = header_spec ++ "\n#format:cimport-v20\n#links:"
         // Preserve existing C cache keys; only C++ adds a language discriminator.
-        if self.c_import_is_cxx_frontend(pool, decl): key = key ++ "\n#lang:c++\n"
+        if c_import_is_cxx_frontend(pool, decl): key = key ++ "\n#lang:c++\n"
         let link_start = pool.get_data1(decl)
         let packed_counts = pool.get_data2(decl)
         let link_count = c_import_link_count(packed_counts)
@@ -1115,14 +1115,14 @@ impl Zcu:
             key = key ++ "|view:" ++ view_type
         // §16.2 selective/strict imports must not share cached output with a
         // permissive whole import of the same header.
-        let strict_flag = (self.c_import_is_strict_frontend(pool, decl)) as i32
+        let strict_flag = (c_import_is_strict_frontend(pool, decl)) as i32
         key = key ++ "\n#strict:" ++ f"{strict_flag}" ++ "\n#only:"
-        let only_count = self.c_import_only_count_frontend(pool, decl)
+        let only_count = c_import_only_count_frontend(pool, decl)
         for oi in 0..only_count:
-            key = key ++ "|" ++ self.c_import_only_name_frontend(pool, decl, oi)
+            key = key ++ "|" ++ c_import_only_name_frontend(pool, decl, oi)
         key = key ++ "\n#defines:"
-        for di in 0..self.project_config.c_import_defines.len():
-            key = key ++ "|" ++ self.project_config.c_import_defines[di]
+        for di in 0..project_config.c_import_defines.len():
+            key = key ++ "|" ++ project_config.c_import_defines[di]
         // The sysroot the header is read from (#2530): one compiler parses
         // `sqlite3.h` from the Xcode SDK under SDKROOT (which compiles out
         // the load-extension API) and from its embedded sysroot without it.
@@ -1384,8 +1384,8 @@ impl Zcu:
     mut fn c_import_emit_header_error_detail_frontend(decl: i32, header_spec: &str, detail: &str):
         let span = Span {
             file: 0,
-            start: self.current_source_text.len() as i32,
-            end: self.current_source_text.len() as i32,
+            start: current_source_text.len() as i32,
+            end: current_source_text.len() as i32,
         }
         let msg = if header_spec.len() > 0:
             "failed to compile C header snippet: " ++ header_spec
@@ -1405,10 +1405,10 @@ impl Zcu:
         // #1915: a Windows c_import parses the SDK's libc headers only.
         if with_cimport_windows_libc_missing():
             full_msg = full_msg ++ "; the LLVM SDK carries no Windows C runtime (libc/windows) — install an SDK built with `with build :sdk-windows-libc`, or name one with WITH_WINDOWS_LIBC_DIR"
-        self.diagnostics.emit(Diagnostic.err(full_msg, span))
+        diagnostics.emit(Diagnostic.err(full_msg, span))
 
     mut fn c_import_emit_header_error_frontend(decl: i32, header_spec: &str):
-        self.c_import_emit_header_error_detail_frontend(decl, header_spec, "")
+        c_import_emit_header_error_detail_frontend(decl, header_spec, "")
 
     mut fn c_import_emit_untranslated_error_frontend(pool: &AstPool, decl: i32, kind: &str, name: &str):
         let display_name = if name.len() > 0: with_str_clone_ref(name) else: "<unknown>"
@@ -1417,7 +1417,7 @@ impl Zcu:
             start: pool.get_start(decl),
             end: pool.get_end(decl),
         }
-        self.diagnostics.emit(Diagnostic.err("c_import: untranslated " ++ kind ++ " '" ++ display_name ++ "'; add it to allow_untranslated to acknowledge omission", span))
+        diagnostics.emit(Diagnostic.err("c_import: untranslated " ++ kind ++ " '" ++ display_name ++ "'; add it to allow_untranslated to acknowledge omission", span))
 
     // §16.2 selective-import record, appended to the extra array after the
     // no_methods group: [strict_flag, only_count, only_name_0, ...].
@@ -1427,35 +1427,35 @@ impl Zcu:
         link_start + c_import_link_count(packed) + c_import_allow_count(packed) + c_import_no_methods_count(packed)
 
     fn c_import_is_strict_frontend(pool: &AstPool, decl: i32) -> bool:
-        (pool.get_extra(self.c_import_select_base_frontend(pool, decl)) & 1) != 0
+        (pool.get_extra(c_import_select_base_frontend(pool, decl)) & 1) != 0
 
     fn c_import_is_cxx_frontend(pool: &AstPool, decl: i32):
-        (pool.get_extra(self.c_import_select_base_frontend(pool, decl)) & 2) != 0
+        (pool.get_extra(c_import_select_base_frontend(pool, decl)) & 2) != 0
 
     fn c_import_only_count_frontend(pool: &AstPool, decl: i32) -> i32:
-        pool.get_extra(self.c_import_select_base_frontend(pool, decl) + 1)
+        pool.get_extra(c_import_select_base_frontend(pool, decl) + 1)
 
     fn c_import_only_name_frontend(pool: &AstPool, decl: i32, idx: i32) -> str:
-        with_str_clone_ref(self.pool.resolve(pool.get_extra(self.c_import_select_base_frontend(pool, decl) + 2 + idx)))
+        with_str_clone_ref(self.pool.resolve(pool.get_extra(c_import_select_base_frontend(pool, decl) + 2 + idx)))
 
     // #357 ownership-annotation record: [owns_count, owns..., borrows_count,
     // borrows...] follows the selective-import record [strict, only_count, only...].
     fn c_import_ann_base_frontend(pool: &AstPool, decl: i32) -> i32:
-        let sel = self.c_import_select_base_frontend(pool, decl)
+        let sel = c_import_select_base_frontend(pool, decl)
         sel + 2 + pool.get_extra(sel + 1)
 
     fn c_import_owns_count_frontend(pool: &AstPool, decl: i32) -> i32:
-        pool.get_extra(self.c_import_ann_base_frontend(pool, decl))
+        pool.get_extra(c_import_ann_base_frontend(pool, decl))
 
     fn c_import_owns_entry_frontend(pool: &AstPool, decl: i32, idx: i32) -> str:
-        with_str_clone_ref(self.pool.resolve(pool.get_extra(self.c_import_ann_base_frontend(pool, decl) + 1 + idx)))
+        with_str_clone_ref(self.pool.resolve(pool.get_extra(c_import_ann_base_frontend(pool, decl) + 1 + idx)))
 
     fn c_import_borrows_count_frontend(pool: &AstPool, decl: i32) -> i32:
-        let ab = self.c_import_ann_base_frontend(pool, decl)
+        let ab = c_import_ann_base_frontend(pool, decl)
         pool.get_extra(ab + 1 + pool.get_extra(ab))
 
     fn c_import_borrows_entry_frontend(pool: &AstPool, decl: i32, idx: i32) -> str:
-        let ab = self.c_import_ann_base_frontend(pool, decl)
+        let ab = c_import_ann_base_frontend(pool, decl)
         with_str_clone_ref(self.pool.resolve(pool.get_extra(ab + 2 + pool.get_extra(ab) + idx)))
 
     // A produced declaration's bound name (fn/type/const/extern all store the
@@ -1485,16 +1485,16 @@ fn frontend_name_selects(want: &str, dname: &str) -> bool:
 
 impl Zcu:
     fn c_import_only_matches_frontend(pool: &AstPool, decl: i32, dname: &str) -> bool:
-        let n = self.c_import_only_count_frontend(pool, decl)
+        let n = c_import_only_count_frontend(pool, decl)
         for oi in 0..n:
-            if frontend_name_selects(self.c_import_only_name_frontend(pool, decl, oi), dname):
+            if frontend_name_selects(c_import_only_name_frontend(pool, decl, oi), dname):
                 return true
         false
 
     fn c_import_produced_name_frontend(pool: &AstPool, before: i32, after: i32, want: &str) -> bool:
         var di = before
         while di < after:
-            if frontend_name_selects(want, self.c_import_decl_bound_name_frontend(pool, pool.get_decl(di))):
+            if frontend_name_selects(want, c_import_decl_bound_name_frontend(pool, pool.get_decl(di))):
                 return true
             di = di + 1
         false
@@ -1506,7 +1506,7 @@ impl Zcu:
             msg = msg ++ " (omitted: " ++ self.c_import_omitted_symbols.get(name).unwrap() ++ ")"
         else:
             msg = msg ++ " (no such declaration in the header, or it was not translated)"
-        self.diagnostics.emit(Diagnostic.err(msg, span))
+        diagnostics.emit(Diagnostic.err(msg, span))
 
     // strict: every omission recorded in `synthetic` that is not acknowledged via
     // allow_untranslated becomes a non-zero import failure.
@@ -1529,9 +1529,9 @@ impl Zcu:
                             sep = ri as i32
                             break
                     let name = if sep > 0: rest.slice(0, sep) else: rest
-                    if name.len() > 0 and not self.c_import_decl_allows_untranslated_frontend(pool, decl, name):
+                    if name.len() > 0 and not c_import_decl_allows_untranslated_frontend(pool, decl, name):
                         let span = Span { file: 0, start: pool.get_start(decl), end: pool.get_end(decl) }
-                        self.diagnostics.emit(Diagnostic.err("c_import: strict import omitted '" ++ name ++ "'; add it to allow_untranslated to acknowledge omission, or drop strict", span))
+                        diagnostics.emit(Diagnostic.err("c_import: strict import omitted '" ++ name ++ "'; add it to allow_untranslated to acknowledge omission, or drop strict", span))
             if line_end >= total:
                 break
             pos = line_end + 1
@@ -1560,7 +1560,7 @@ impl Zcu:
                 i = i + 1
             if i > start:
                 let name = names.slice(start, i)
-                if not self.c_import_decl_allows_untranslated_frontend(pool, decl, name):
+                if not c_import_decl_allows_untranslated_frontend(pool, decl, name):
                     return name
         ""
 
@@ -1569,7 +1569,7 @@ impl Zcu:
         let rendered = c_import_render_header_spec(decoded)
         let header = c_import_trim(rendered)
         if header.len() == 0:
-            self.c_import_emit_header_error_frontend(decl, header_spec_raw)
+            c_import_emit_header_error_frontend(decl, header_spec_raw)
             return ""
 
         var generated = ""
@@ -1584,8 +1584,8 @@ impl Zcu:
                 let line = c_import_trim(raw_line)
                 if line.len() > 0:
                     if c_import_starts_with(line, "#include"):
-                        let inc = self.c_import_include_decls_frontend(line, decl, header_spec_raw)
-                        if self.diagnostics.has_errors():
+                        let inc = c_import_include_decls_frontend(line, decl, header_spec_raw)
+                        if diagnostics.has_errors():
                             return ""
                         generated = generated ++ inc
                     else if c_import_starts_with(line, "#define"):
@@ -1623,7 +1623,7 @@ impl Zcu:
     mut fn c_import_include_decls_frontend(line: &str, decl: i32, header_spec_raw: &str) -> str:
         let rest = c_import_trim(line.slice(8, line.len()))
         if rest.len() < 3:
-            self.c_import_emit_header_error_frontend(decl, header_spec_raw)
+            c_import_emit_header_error_frontend(decl, header_spec_raw)
             return ""
 
         var header_name = ""
@@ -1634,7 +1634,7 @@ impl Zcu:
         else if first == 34 and last == 34:
             header_name = rest.slice(1, rest.len() - 1)
         else:
-            self.c_import_emit_header_error_frontend(decl, header_spec_raw)
+            c_import_emit_header_error_frontend(decl, header_spec_raw)
             return ""
 
         if header_name == "stdio.h":
@@ -1689,7 +1689,7 @@ impl Zcu:
                    "extern fn atan(p0: f64) -> f64\n" ++
                    "extern fn atan2(p0: f64, p1: f64) -> f64\n"
 
-        self.c_import_emit_header_error_frontend(decl, header_spec_raw)
+        c_import_emit_header_error_frontend(decl, header_spec_raw)
         ""
 
 fn c_import_render_header_spec(spec_raw: &str) -> str:
@@ -2050,27 +2050,27 @@ impl Zcu:
         let ps = merged_pool.get_data0(first)
         let pc = merged_pool.get_data1(first)
         if pc > 0:
-            let pname = self.use_path_name_frontend(merged_pool, ps, pc)
-            let fpath = self.resolve_module_path_frontend(pname, self.decl_source_dir_frontend(0))
-            if fpath.len() > 0 and self.has_imported_path(fpath) == false:
-                self.add_imported_path(fpath)
-                merged_pool = self.parse_imported_file_frontend(fpath, merged_pool)
+            let pname = use_path_name_frontend(merged_pool, ps, pc)
+            let fpath = resolve_module_path_frontend(pname, decl_source_dir_frontend(0))
+            if fpath.len() > 0 and has_imported_path(fpath) == false:
+                add_imported_path(fpath)
+                merged_pool = parse_imported_file_frontend(fpath, merged_pool)
             else if fpath.len() == 0:
-                self.emit_missing_import_frontend(merged_pool, first)
+                emit_missing_import_frontend(merged_pool, first)
         var pi: i32 = 1
         while pi < merged_pool.decl_count():
             let decl = merged_pool.get_decl(pi)
             if merged_pool.kind(decl) == NodeKind.NK_USE_DECL:
                 let pps = merged_pool.get_data0(decl)
                 let ppc = merged_pool.get_data1(decl)
-                if ppc > 0 and not self.use_decl_is_local_type_selector_frontend(merged_pool, decl):
-                    let ppname = self.use_path_name_frontend(merged_pool, pps, ppc)
-                    let ppfpath = self.resolve_module_path_frontend(ppname, self.decl_source_dir_frontend(pi))
-                    if ppfpath.len() > 0 and self.has_imported_path(ppfpath) == false:
-                        self.add_imported_path(ppfpath)
-                        merged_pool = self.parse_imported_file_frontend(ppfpath, merged_pool)
+                if ppc > 0 and not use_decl_is_local_type_selector_frontend(merged_pool, decl):
+                    let ppname = use_path_name_frontend(merged_pool, pps, ppc)
+                    let ppfpath = resolve_module_path_frontend(ppname, decl_source_dir_frontend(pi))
+                    if ppfpath.len() > 0 and has_imported_path(ppfpath) == false:
+                        add_imported_path(ppfpath)
+                        merged_pool = parse_imported_file_frontend(ppfpath, merged_pool)
                     else if ppfpath.len() == 0:
-                        merged_pool = self.import_group_or_report_frontend(merged_pool, decl, pi)
+                        merged_pool = import_group_or_report_frontend(merged_pool, decl, pi)
             pi = pi + 1
         merged_pool
 
@@ -2084,7 +2084,7 @@ impl Zcu:
         var merged_pool = pool
         let platform = embedded_rt_platform_file()
         if platform.len() == 0:
-            self.diagnostics.emit(Diagnostic.err("rt-in-unit: no runtime platform source for target '" ++ target_spec_name() ++ "'", Span { file: 0, start: 0, end: 0 }))
+            diagnostics.emit(Diagnostic.err("rt-in-unit: no runtime platform source for target '" ++ target_spec_name() ++ "'", Span { file: 0, start: 0, end: 0 }))
             return merged_pool
         // The target's module set, owned by EmbeddedRuntime (on wasm the
         // fiber stubs stand in for the fiber and channel runtimes).
@@ -2093,69 +2093,69 @@ impl Zcu:
             let rel = file
             let path = embedded_rt_resolve_path(rel)
             if path.len() == 0:
-                self.diagnostics.emit(Diagnostic.err("rt-in-unit: runtime source not embedded: " ++ rel, Span { file: 0, start: 0, end: 0 }))
+                diagnostics.emit(Diagnostic.err("rt-in-unit: runtime source not embedded: " ++ rel, Span { file: 0, start: 0, end: 0 }))
                 return merged_pool
-            if self.has_imported_path(path) == false:
-                self.add_imported_path(path)
-                merged_pool = self.parse_imported_file_frontend(path, merged_pool)
+            if has_imported_path(path) == false:
+                add_imported_path(path)
+                merged_pool = parse_imported_file_frontend(path, merged_pool)
         merged_pool
 
     mut fn compile_file_frontend(path: &str) -> AstPool:
-        self.compile_file_frontend_with_config(path, project_config_load_for_source(path))
+        compile_file_frontend_with_config(path, project_config_load_for_source(path))
 
     mut fn compile_file_frontend_with_config(path: &str, cfg: ProjectConfig) -> AstPool:
         let do_profile = runtime_getenv("WITH_PROFILE").len() > 0
         if zcu_debug_init_enabled():
             runtime_eprint("[frontend] compile_file:start " ++ path)
         let source_dir = frontend_dirname(path)
-        self.reset_for_new_invocation(source_dir, path, "")
-        self.project_config = cfg
-        self.set_prelude_mode(compilation_effective_prelude_mode(self.prelude_mode, self.project_config.no_std, self.project_config.alloc_mode))
-        if self.project_config.manifest_error.len() > 0:
-            runtime_eprint("error: invalid with.toml: " ++ self.project_config.manifest_error)
-            self.set_resolve_snapshot(ResolveResult.init(), path)
+        reset_for_new_invocation(source_dir, path, "")
+        project_config = cfg
+        set_prelude_mode(compilation_effective_prelude_mode(prelude_mode, project_config.no_std, project_config.alloc_mode))
+        if project_config.manifest_error.len() > 0:
+            runtime_eprint("error: invalid with.toml: " ++ project_config.manifest_error)
+            set_resolve_snapshot(ResolveResult.init(), path)
             return AstPool.new()
 
         let t_read = runtime_clock_nanos()
         let raw_text = runtime_read_file(path)
         if raw_text.len() == 0:
             runtime_eprint("error: cannot open '" ++ path ++ "'")
-            self.set_resolve_snapshot(ResolveResult.init(), path)
+            set_resolve_snapshot(ResolveResult.init(), path)
             return AstPool.new()
         if do_profile:
             let read_ns = runtime_clock_nanos() - t_read
             runtime_eprint(f"[profile] frontend.read  {read_ns / 1000000}.{(read_ns % 1000000) / 1000} ms  bytes={raw_text.len()}")
 
         let text = frontend_normalize_source_text(raw_text)
-        self.set_current_source(source_dir, path, text)
+        set_current_source(source_dir, path, text)
         if zcu_debug_init_enabled():
             runtime_eprint(f"[frontend] compile_file:source_ready bytes={text.len()}")
-        let pool = self.compile_source_frontend(text, path, 0)
-        if pool.decl_count() == 0 and not self.diagnostics.has_errors():
+        let pool = compile_source_frontend(text, path, 0)
+        if pool.decl_count() == 0 and not diagnostics.has_errors():
             runtime_eprint("error: compiler produced an empty module for '" ++ path ++ "'")
         pool
 
     mut fn compile_file_frontend_entry(path: &str) -> AstPool:
-        self.compile_file_frontend_entry_with_config(path, project_config_load_for_source(path))
+        compile_file_frontend_entry_with_config(path, project_config_load_for_source(path))
 
     mut fn compile_file_frontend_entry_with_config(path: &str, cfg: ProjectConfig) -> AstPool:
         let do_profile = runtime_getenv("WITH_PROFILE").len() > 0
         if zcu_debug_init_enabled():
             runtime_eprint("[frontend] compile_file_entry:start " ++ path)
         let source_dir = frontend_dirname(path)
-        self.reset_for_new_invocation(source_dir, path, "")
-        self.project_config = cfg
-        self.set_prelude_mode(compilation_effective_prelude_mode(self.prelude_mode, self.project_config.no_std, self.project_config.alloc_mode))
-        if self.project_config.manifest_error.len() > 0:
-            runtime_eprint("error: invalid with.toml: " ++ self.project_config.manifest_error)
-            self.set_resolve_snapshot(ResolveResult.init(), path)
+        reset_for_new_invocation(source_dir, path, "")
+        project_config = cfg
+        set_prelude_mode(compilation_effective_prelude_mode(prelude_mode, project_config.no_std, project_config.alloc_mode))
+        if project_config.manifest_error.len() > 0:
+            runtime_eprint("error: invalid with.toml: " ++ project_config.manifest_error)
+            set_resolve_snapshot(ResolveResult.init(), path)
             return AstPool.new()
 
         let t_read = runtime_clock_nanos()
         let raw_text = runtime_read_file(path)
         if raw_text.len() == 0:
             runtime_eprint("error: cannot open '" ++ path ++ "'")
-            self.set_resolve_snapshot(ResolveResult.init(), path)
+            set_resolve_snapshot(ResolveResult.init(), path)
             return AstPool.new()
         if do_profile:
             let read_ns = runtime_clock_nanos() - t_read
@@ -2174,41 +2174,41 @@ impl Zcu:
             module_source_override(embedded, raw_text)
             diag_show_path_as(embedded, path)
         let text = if embedded.len() > 0: "use " ++ std_rel.slice(0, std_rel.len() - 5).replace("/", ".") ++ "\n" else: frontend_normalize_source_text(raw_text)
-        self.set_current_source(source_dir, path, text)
-        let pool = self.compile_source_frontend_mode(text, path, 0, 1)
-        if pool.decl_count() == 0 and not self.diagnostics.has_errors():
+        set_current_source(source_dir, path, text)
+        let pool = compile_source_frontend_mode(text, path, 0, 1)
+        if pool.decl_count() == 0 and not diagnostics.has_errors():
             runtime_eprint("error: compiler produced an empty module for '" ++ path ++ "'")
         pool
 
     mut fn compile_source_frontend(text: &str, name: &str, file_id: i32) -> AstPool:
-        self.compile_source_frontend_mode(text, name, file_id, 0)
+        compile_source_frontend_mode(text, name, file_id, 0)
 
     // The Sema that checks the final pool, configured from this frontend.
     mut fn new_module_sema(text: &str, pool: &AstPool) -> Sema:
-        let sema = self.configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
+        let sema = configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
         sema.source_text = with_str_clone_ref(text)
-        sema.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
-        sema.package_keys = self.package_key_map()
-        sema.decl_source_file_ids = sema_clone_i32_list(self.decl_source_file_ids)
-        sema.decl_is_c_import = sema_clone_i32_list(self.decl_is_c_import)
-        sema.source_text_file_ids = sema_clone_i32_list(self.source_text_file_ids)
-        sema.source_text_names = sema_clone_str_list(self.source_text_names)
-        sema.source_texts = sema_clone_str_list(self.source_texts)
+        sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
+        sema.package_keys = package_key_map()
+        sema.decl_source_file_ids = sema_clone_i32_list(decl_source_file_ids)
+        sema.decl_is_c_import = sema_clone_i32_list(decl_is_c_import)
+        sema.source_text_file_ids = sema_clone_i32_list(source_text_file_ids)
+        sema.source_text_names = sema_clone_str_list(source_text_names)
+        sema.source_texts = sema_clone_str_list(source_texts)
         sema.ci_omitted_symbols = sema_clone_str_str_hashmap(self.c_import_omitted_symbols)
-        sema.tool_mode_entry_path = frontend_owned_text(self.tool_mode_entry_path)
-        sema.runtime_available = (self.project_config.runtime_available) as i32
-        sema.runtime_fiber_stack_size = self.project_config.runtime_fiber_stack_size
-        sema.runtime_fiber_pool_size = self.project_config.runtime_fiber_pool_size
-        sema.runtime_fiber_worker_count = self.project_config.runtime_fiber_worker_count
-        sema.copy_warn_threshold = self.project_config.copy_warn_threshold
-        sema.lint_partial_statement_match = (self.project_config.lint_partial_statement_match) as i32
+        sema.tool_mode_entry_path = frontend_owned_text(tool_mode_entry_path)
+        sema.runtime_available = (project_config.runtime_available) as i32
+        sema.runtime_fiber_stack_size = project_config.runtime_fiber_stack_size
+        sema.runtime_fiber_pool_size = project_config.runtime_fiber_pool_size
+        sema.runtime_fiber_worker_count = project_config.runtime_fiber_worker_count
+        sema.copy_warn_threshold = project_config.copy_warn_threshold
+        sema.lint_partial_statement_match = (project_config.lint_partial_statement_match) as i32
         sema.emit_config_warnings = 1
-        sema.overflow_mode = self.project_config.overflow_mode
-        if self.project_config.no_std:
+        sema.overflow_mode = project_config.overflow_mode
+        if project_config.no_std:
             sema.no_std = 1
-        if self.project_config.alloc_mode:
+        if project_config.alloc_mode:
             sema.alloc = 1
-        sema.init_module_graph(self.last_resolved)
+        sema.init_module_graph(last_resolved)
         sema
 
     mut fn compile_source_frontend_mode(text: &str, name: &str, file_id: i32, implicit_main_mode: i32) -> AstPool:
@@ -2216,8 +2216,8 @@ impl Zcu:
         if zcu_debug_init_enabled():
             runtime_eprint("[frontend] compile_source:parse")
         let normalized_text = frontend_normalize_source_text(text)
-        self.current_source_path = with_str_clone_ref(name)
-        self.current_source_text = with_str_clone_ref(normalized_text)
+        current_source_path = with_str_clone_ref(name)
+        current_source_text = with_str_clone_ref(normalized_text)
 
         // Phase 1+2: Lex + Parse.  When prelude is enabled, parse the prelude
         // USE declaration first, then (#682-inc1) expand the prelude closure
@@ -2228,26 +2228,26 @@ impl Zcu:
         // three-tier import merge already emits prelude → user imports → root.
         let t_parse = runtime_clock_nanos()
         var pool = AstPool.new()
-        self.prelude_prefix_decls = 0
-        self.prelude_prefix_non_use = 0
+        prelude_prefix_decls = 0
+        prelude_prefix_non_use = 0
         // D39: a `.wi` root (`with check x.wi`) parses in interface flavor.
         let interface_root = name.ends_with(".wi")
-        if self.prelude_mode != PRELUDE_NONE():
-            let prelude_module = if self.prelude_mode == PRELUDE_CORE(): "std.prelude_core" else if self.prelude_mode == PRELUDE_ALLOC(): "std.prelude_alloc" else: "std.prelude"
+        if prelude_mode != PRELUDE_NONE():
+            let prelude_module = if prelude_mode == PRELUDE_CORE(): "std.prelude_core" else if prelude_mode == PRELUDE_ALLOC(): "std.prelude_alloc" else: "std.prelude"
             let synthetic = "use " ++ prelude_module ++ "\n"
             let plexer = Lexer.init(synthetic, 0)
             let ptokens = plexer.tokenize()
             var pparser = Parser.init(ptokens, synthetic, 0, self.pool, move self.diagnostics)
             pool = pparser.parse_module()
-            self.diagnostics = move pparser.diags
-            self.seed_decl_source_paths(pool, name, file_id)
-            pool = self.expand_prelude_closure_frontend(pool)
+            diagnostics = move pparser.diags
+            seed_decl_source_paths(pool, name, file_id)
+            pool = expand_prelude_closure_frontend(pool)
             // The in-unit runtime is written against std: a --no-std program
             // (core/alloc prelude, its own panic handler and entry) gets none.
-            if frontend_rt_in_unit_enabled() != 0 and not self.project_config.no_std:
-                pool = self.parse_runtime_modules_frontend(pool)
-            self.prelude_prefix_decls = pool.decl_count()
-            self.prelude_prefix_non_use = count_non_use_decls_frontend(pool)
+            if frontend_rt_in_unit_enabled() != 0 and not project_config.no_std:
+                pool = parse_runtime_modules_frontend(pool)
+            prelude_prefix_decls = pool.decl_count()
+            prelude_prefix_non_use = count_non_use_decls_frontend(pool)
             let before_user = pool.decl_count()
             let ulexer = Lexer.init(normalized_text, file_id)
             let utokens = ulexer.tokenize()
@@ -2257,8 +2257,8 @@ impl Zcu:
             if interface_root:
                 uparser.enable_interface_mode()
             pool = uparser.parse_module()
-            self.diagnostics = move uparser.diags
-            self.append_decl_source_paths(pool.decl_count() - before_user, name, file_id)
+            diagnostics = move uparser.diags
+            append_decl_source_paths(pool.decl_count() - before_user, name, file_id)
         else:
             let lexer = Lexer.init(normalized_text, file_id)
             let tokens = lexer.tokenize()
@@ -2268,33 +2268,33 @@ impl Zcu:
             if interface_root:
                 parser.enable_interface_mode()
             pool = parser.parse_module()
-            self.diagnostics = move parser.diags
-            self.seed_decl_source_paths(pool, name, file_id)
-        for extra_i in 0..self.extra_source_names.len():
-            let extra_name = with_str_clone_ref(self.extra_source_names[extra_i])
-            let extra_text = frontend_normalize_source_text(self.extra_source_texts[extra_i])
-            let extra_file_id = self.next_file_id
-            self.next_file_id = self.next_file_id + 1
-            self.add_source_text_mapping(extra_file_id, extra_name, extra_text)
+            diagnostics = move parser.diags
+            seed_decl_source_paths(pool, name, file_id)
+        for extra_i in 0..extra_source_names.len():
+            let extra_name = with_str_clone_ref(extra_source_names[extra_i])
+            let extra_text = frontend_normalize_source_text(extra_source_texts[extra_i])
+            let extra_file_id = next_file_id
+            next_file_id = next_file_id + 1
+            add_source_text_mapping(extra_file_id, extra_name, extra_text)
             let before = pool.decl_count()
             let extra_lexer = Lexer.init(extra_text, extra_file_id)
             let extra_tokens = extra_lexer.tokenize()
             var extra_parser = Parser.init_with_pool(extra_tokens, extra_text, extra_file_id, self.pool, move self.diagnostics, pool)
             pool = extra_parser.parse_module()
-            self.diagnostics = move extra_parser.diags
-            self.append_decl_source_paths(pool.decl_count() - before, extra_name, extra_file_id)
+            diagnostics = move extra_parser.diags
+            append_decl_source_paths(pool.decl_count() - before, extra_name, extra_file_id)
         if do_profile:
             let parse_ns = runtime_clock_nanos() - t_parse
             runtime_eprint(f"[profile] frontend.parse  {parse_ns / 1000000}.{(parse_ns % 1000000) / 1000} ms  decls={pool.decl_count()}")
 
         // #682-inc1: the pool now carries the prelude prefix ahead of user
         // decls — the root file's own decl count excludes it.
-        let root_local_decl_count = count_non_use_decls_frontend(pool) - self.prelude_prefix_non_use
+        let root_local_decl_count = count_non_use_decls_frontend(pool) - prelude_prefix_non_use
 
-        self.check_internal_imports_frontend(pool)
-        if self.diagnostics.has_errors():
-            self.render_all_diagnostics_frontend()
-            self.set_resolve_snapshot(ResolveResult.init(), name)
+        check_internal_imports_frontend(pool)
+        if diagnostics.has_errors():
+            render_all_diagnostics_frontend()
+            set_resolve_snapshot(ResolveResult.init(), name)
             return AstPool.new()
 
         if zcu_debug_init_enabled():
@@ -2302,30 +2302,30 @@ impl Zcu:
         // Wave 4: sidecar resolved artifact.
         let t_resolve = runtime_clock_nanos()
         let _sp_diag = move self.diagnostics
-        let std_fallback_enabled = self.prelude_mode == PRELUDE_FULL() and not self.project_config.no_std and not interface_root
-        var artifacts = resolve_from_root_pool_with_prefix(name, normalized_text, file_id, pool, self.pool, _sp_diag, false, self.prelude_prefix_decls, self.next_file_id, self.import_root_dir, std_fallback_enabled)
+        let std_fallback_enabled = prelude_mode == PRELUDE_FULL() and not project_config.no_std and not interface_root
+        var artifacts = resolve_from_root_pool_with_prefix(name, normalized_text, file_id, pool, self.pool, _sp_diag, false, prelude_prefix_decls, next_file_id, import_root_dir, std_fallback_enabled)
         if do_profile:
             let resolve_ns = runtime_clock_nanos() - t_resolve
             runtime_eprint(f"[profile] frontend.resolve  {resolve_ns / 1000000}.{(resolve_ns % 1000000) / 1000} ms")
-        self.diagnostics = move artifacts.diags
-        self.set_resolve_snapshot(artifacts.result, name)
+        diagnostics = move artifacts.diags
+        set_resolve_snapshot(artifacts.result, name)
         // #930: the resolver numbered imported modules from next_file_id;
         // advance past them so no later registration reuses one of their ids.
-        for mi in 0..self.last_resolved.modules.len():
-            let mod_file_id = self.last_resolved.modules[mi].file_id
-            if mod_file_id >= self.next_file_id:
-                self.next_file_id = mod_file_id + 1
-        self.capture_last_link_lib_names()
-        if self.diagnostics.has_errors():
+        for mi in 0..last_resolved.modules.len():
+            let mod_file_id = last_resolved.modules[mi].file_id
+            if mod_file_id >= next_file_id:
+                next_file_id = mod_file_id + 1
+        capture_last_link_lib_names()
+        if diagnostics.has_errors():
             // #661: resolve-phase parse errors carry resolve-generation file
             // ids the render lookup can't resolve, so rendering used to fall
             // back to the ROOT text (phantom carets at root EOF). Register the
             // resolved texts for this render only. Registering them on the
             // success path is forbidden: those ids collide with the merge
             // generation's ids and poison every span-derived fact (#667).
-            self.register_resolved_source_texts()
-            self.render_all_diagnostics_frontend()
-            self.set_typed_snapshot("", AstPool.new())
+            register_resolved_source_texts()
+            render_all_diagnostics_frontend()
+            set_typed_snapshot("", AstPool.new())
             return AstPool.new()
 
         if zcu_debug_init_enabled():
@@ -2335,7 +2335,7 @@ impl Zcu:
         // (its `use` decl sits at position 0); the merge collects that tier
         // from the prefix range and expands only user imports.
         let t_imports = runtime_clock_nanos()
-        pool = self.process_imports_frontend(pool)
+        pool = process_imports_frontend(pool)
         if do_profile:
             let imports_ns = runtime_clock_nanos() - t_imports
             runtime_eprint(f"[profile] frontend.imports  {imports_ns / 1000000}.{(imports_ns % 1000000) / 1000} ms")
@@ -2343,32 +2343,32 @@ impl Zcu:
         // root's imports here): a std module loaded from two files is
         // refused before anything resolves against two instances of it
         // (Zcu add_imported_path).
-        for message in self.import_conflict_messages():
-            self.diagnostics.emit(Diagnostic.err(message, Span { file: 0, start: 0, end: 0 }))
-        if self.pending_iface_paths.len() > 0:
+        for message in import_conflict_messages():
+            diagnostics.emit(Diagnostic.err(message, Span { file: 0, start: 0, end: 0 }))
+        if pending_iface_paths.len() > 0:
             let pending_paths = move self.pending_iface_paths
             let pending_texts = move self.pending_iface_texts
-            self.pending_iface_paths = frontend_new_list_str()
-            self.pending_iface_texts = frontend_new_list_str()
-            pool = self.merge_interface_sections_on_demand(pool, pending_paths, pending_texts, root_local_decl_count)
+            pending_iface_paths = frontend_new_list_str()
+            pending_iface_texts = frontend_new_list_str()
+            pool = merge_interface_sections_on_demand(pool, pending_paths, pending_texts, root_local_decl_count)
         let t_cimport = runtime_clock_nanos()
-        self.trace_c_import_cache = self.read_trace_c_import_cache_frontend()
-        pool = self.expand_c_imports_frontend(pool)
-        pool = self.inject_toolchain_facades_frontend(pool)
-        pool = self.apply_convention_profiles_frontend(pool)
-        pool = self.render_c_facades_frontend(pool)
-        self.displace_colliding_globals(pool)
-        self.displace_c_import_wrappers(pool)
-        self.displace_colliding_c_import_fns(pool)
+        trace_c_import_cache = read_trace_c_import_cache_frontend()
+        pool = expand_c_imports_frontend(pool)
+        pool = inject_toolchain_facades_frontend(pool)
+        pool = apply_convention_profiles_frontend(pool)
+        pool = render_c_facades_frontend(pool)
+        displace_colliding_globals(pool)
+        displace_c_import_wrappers(pool)
+        displace_colliding_c_import_fns(pool)
         if do_profile:
             let cimport_ns = runtime_clock_nanos() - t_cimport
             runtime_eprint(f"[profile] frontend.c_import  {cimport_ns / 1000000}.{(cimport_ns % 1000000) / 1000} ms")
         pool.set_local_decl_count(root_local_decl_count)
         frontend_dump_type_decl_names("post-imports", pool, self.pool)
 
-        if self.diagnostics.has_errors():
-            self.render_all_diagnostics_frontend()
-            self.set_typed_snapshot("", AstPool.new())
+        if diagnostics.has_errors():
+            render_all_diagnostics_frontend()
+            set_typed_snapshot("", AstPool.new())
             return AstPool.new()
 
         // D7's trait body carve-out keeps receiver-vs-associated information in
@@ -2382,38 +2382,46 @@ impl Zcu:
         if pool.has_comptime_nodes() or pool.has_type_derives():
             if zcu_debug_init_enabled():
                 runtime_eprint("[frontend] compile_source:comptime-transform")
-            var pre_sema = self.configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
+            let pre_generated_files = []
+            var pre_si = 0
+            while pre_si < source_text_names.len():
+                let pre_text_name = source_text_names[pre_si]
+                if pre_text_name.starts_with("<c_import ") or pre_text_name.starts_with("<facade ") or pre_text_name.starts_with("<toolchain facade "):
+                    pre_generated_files.push(source_text_file_ids[pre_si])
+                pre_si = pre_si + 1
+            pool.resolve_receiver_field_names(self.pool, decl_is_c_import, pre_generated_files, file_package_ids())
+            var pre_sema = configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
             pre_sema.source_text = with_str_clone_ref(text)
-            pre_sema.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
-            pre_sema.package_keys = self.package_key_map()
-            pre_sema.decl_source_file_ids = sema_clone_i32_list(self.decl_source_file_ids)
-            pre_sema.decl_is_c_import = sema_clone_i32_list(self.decl_is_c_import)
-            pre_sema.source_text_file_ids = sema_clone_i32_list(self.source_text_file_ids)
-            pre_sema.source_text_names = sema_clone_str_list(self.source_text_names)
-            pre_sema.source_texts = sema_clone_str_list(self.source_texts)
+            pre_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
+            pre_sema.package_keys = package_key_map()
+            pre_sema.decl_source_file_ids = sema_clone_i32_list(decl_source_file_ids)
+            pre_sema.decl_is_c_import = sema_clone_i32_list(decl_is_c_import)
+            pre_sema.source_text_file_ids = sema_clone_i32_list(source_text_file_ids)
+            pre_sema.source_text_names = sema_clone_str_list(source_text_names)
+            pre_sema.source_texts = sema_clone_str_list(source_texts)
             // PR#713: clone — the same map is handed to pre_sema AND sema below;
             // a shared header is a teardown double-free.
             pre_sema.ci_omitted_symbols = sema_clone_str_str_hashmap(self.c_import_omitted_symbols)
-            pre_sema.tool_mode_entry_path = frontend_owned_text(self.tool_mode_entry_path)
-            pre_sema.runtime_available = (self.project_config.runtime_available) as i32
+            pre_sema.tool_mode_entry_path = frontend_owned_text(tool_mode_entry_path)
+            pre_sema.runtime_available = (project_config.runtime_available) as i32
             // The pre-sema collects every declaration the comptime transform
             // demands and diagnoses them with the same tier flags as the
             // checker below; without `no_std` here a `--no-std` program's
             // `async fn` was judged against the std tier.
-            if self.project_config.no_std:
+            if project_config.no_std:
                 pre_sema.no_std = 1
-            if self.project_config.alloc_mode:
+            if project_config.alloc_mode:
                 pre_sema.alloc = 1
-            pre_sema.runtime_fiber_stack_size = self.project_config.runtime_fiber_stack_size
-            pre_sema.runtime_fiber_pool_size = self.project_config.runtime_fiber_pool_size
-            pre_sema.runtime_fiber_worker_count = self.project_config.runtime_fiber_worker_count
-            pre_sema.copy_warn_threshold = self.project_config.copy_warn_threshold
+            pre_sema.runtime_fiber_stack_size = project_config.runtime_fiber_stack_size
+            pre_sema.runtime_fiber_pool_size = project_config.runtime_fiber_pool_size
+            pre_sema.runtime_fiber_worker_count = project_config.runtime_fiber_worker_count
+            pre_sema.copy_warn_threshold = project_config.copy_warn_threshold
             pre_sema.emit_config_warnings = 0
-            pre_sema.lint_partial_statement_match = (self.project_config.lint_partial_statement_match) as i32
-            pre_sema.overflow_mode = self.project_config.overflow_mode
+            pre_sema.lint_partial_statement_match = (project_config.lint_partial_statement_match) as i32
+            pre_sema.overflow_mode = project_config.overflow_mode
             let profile_comptime = runtime_getenv("WITH_PROFILE").len() > 0
             let t_prepare = runtime_clock_nanos()
-            pre_sema.init_module_graph(self.last_resolved)
+            pre_sema.init_module_graph(last_resolved)
             pre_sema.prepare_for_comptime_transform()
             if profile_comptime:
                 let prepare_ns = runtime_clock_nanos() - t_prepare
@@ -2427,19 +2435,19 @@ impl Zcu:
             if profile_comptime:
                 let transform_ns = runtime_clock_nanos() - t_transform
                 runtime_eprint(f"[profile] frontend.comptime.transform  {transform_ns / 1000000}.{(transform_ns % 1000000) / 1000} ms")
-            self.diagnostics = move pre_sema.diags
-            self.decl_source_paths = sema_clone_str_list(pre_sema.decl_source_paths)
-            self.decl_source_file_ids = sema_clone_i32_list(pre_sema.decl_source_file_ids)
-            self.decl_is_c_import = sema_clone_i32_list(pre_sema.decl_is_c_import)
-            self.source_text_file_ids = sema_clone_i32_list(pre_sema.source_text_file_ids)
-            self.source_text_names = sema_clone_str_list(pre_sema.source_text_names)
-            self.source_texts = sema_clone_str_list(pre_sema.source_texts)
+            diagnostics = move pre_sema.diags
+            decl_source_paths = sema_clone_str_list(pre_sema.decl_source_paths)
+            decl_source_file_ids = sema_clone_i32_list(pre_sema.decl_source_file_ids)
+            decl_is_c_import = sema_clone_i32_list(pre_sema.decl_is_c_import)
+            source_text_file_ids = sema_clone_i32_list(pre_sema.source_text_file_ids)
+            source_text_names = sema_clone_str_list(pre_sema.source_text_names)
+            source_texts = sema_clone_str_list(pre_sema.source_texts)
             self.c_import_omitted_symbols = sema_clone_str_str_hashmap(pre_sema.ci_omitted_symbols)
             let tracked_paths = move self.tracked_input_paths
-            self.tracked_input_paths = tracked_input_merge_unique(tracked_paths, pre_sema.tracked_input_paths)
-            if self.diagnostics.has_errors() and self.analysis_partial_semantics == 0:
-                self.render_all_diagnostics_frontend()
-                self.set_typed_snapshot("", AstPool.new())
+            tracked_input_paths = tracked_input_merge_unique(tracked_paths, pre_sema.tracked_input_paths)
+            if diagnostics.has_errors() and analysis_partial_semantics == 0:
+                render_all_diagnostics_frontend()
+                set_typed_snapshot("", AstPool.new())
                 return AstPool.new()
 
             // The transform deep-clones function metadata. This is normally a
@@ -2456,18 +2464,18 @@ impl Zcu:
         // A c_import's translation and a rendered `c facade` are the
         // compiler's own text: the rule is for modules people write.
         let generated_files: List[i32] = []
-        for si in 0..self.source_text_names.len():
-            let text_name = self.source_text_names[si]
+        for si in 0..source_text_names.len():
+            let text_name = source_text_names[si]
             if text_name.starts_with("<c_import ") or text_name.starts_with("<facade ") or text_name.starts_with("<toolchain facade "):
-                generated_files.push(self.source_text_file_ids[si])
-        pool.resolve_receiver_field_names(self.pool, self.decl_is_c_import, generated_files, self.file_package_ids())
+                generated_files.push(source_text_file_ids[si])
+        pool.resolve_receiver_field_names(self.pool, decl_is_c_import, generated_files, file_package_ids())
         // Each impl's own copy of its trait's default method bodies.
         pool.clone_default_method_bodies()
 
         // The comptime transform may replace the AstPool and remap every node. Cache
         // only the final pool: MIR preparation must never re-enter Sema with the
         // pre-transform pool against post-transform semantic/intern state.
-        self.set_typed_snapshot("", pool)
+        set_typed_snapshot("", pool)
         // AstPool construction is complete — freeze to catch any future mutations.
         pool.freeze()
 
@@ -2484,18 +2492,18 @@ impl Zcu:
         // type decided. A program without one is checked once, as before.
         var field_decisions: List[i32] = []
         if frontend_has_inferred_numeric_fields(pool):
-            let reported = self.diagnostics.count()
-            var probe = self.new_module_sema(text, pool)
+            let reported = diagnostics.count()
+            var probe = new_module_sema(text, pool)
             probe.collect_field_demands = 1
             let t_probe = runtime_clock_nanos()
             probe.check_module()
             probe_ns = runtime_clock_nanos() - t_probe
             probed = 1
             field_decisions = probe.inferred_field_decisions()
-            self.diagnostics = move probe.diags
-            self.diagnostics.truncate(reported)
-        let reported_before_check = self.diagnostics.count()
-        var sema = self.new_module_sema(text, pool)
+            diagnostics = move probe.diags
+            diagnostics.truncate(reported)
+        let reported_before_check = diagnostics.count()
+        var sema = new_module_sema(text, pool)
         sema.field_decisions = sema_clone_i32_list(field_decisions)
         sema.check_module()
         // D93 (§4.3c rule 1): a binding whose literal takes its type from
@@ -2522,9 +2530,9 @@ impl Zcu:
         let round_forcers = if runtime_getenv("WITH_REFUSE_MODULE_ROUNDS").len() > 0: sema.literal_round_forcers() else: []
         while sema.literal_demands.len() > 0 and sema.literal_demands_change_types() and literal_rounds < 8:
             for code in sema.literal_decisions_from_demands(): literal_decisions.push(code)
-            self.diagnostics = move sema.diags
-            self.diagnostics.truncate(reported_before_check)
-            sema = self.new_module_sema(text, pool)
+            diagnostics = move sema.diags
+            diagnostics.truncate(reported_before_check)
+            sema = new_module_sema(text, pool)
             sema.field_decisions = sema_clone_i32_list(field_decisions)
             sema.literal_decisions = sema_clone_i32_list(literal_decisions)
             let t_round = runtime_clock_nanos()
@@ -2539,14 +2547,14 @@ impl Zcu:
             runtime_eprint(f"[profile] frontend.sema  {sema_ns / 1000000}.{(sema_ns % 1000000) / 1000} ms  decls={pool.decl_count()}  int-local-rechecks={sema.int_local_rechecks}  checks={1 + probed + literal_rounds} probe-ms={probe_ns / 1000000} literal-rounds={literal_rounds} rounds-ms={rounds_ns / 1000000}")
             for rechecked in sema.int_local_recheck_names: runtime_eprint(f"[profile] int-local-recheck {rechecked}")
             for d in demand_report: runtime_eprint("[profile] literal-demand " ++ d)
-        self.diagnostics = move sema.diags
-        self.sync_from_sema(sema)
-        frontend_dump_type_decl_names("post-sema", self.last_sema.ast, self.last_sema.pool)
-        self.last_typed_dump = ""
+        diagnostics = move sema.diags
+        sync_from_sema(sema)
+        frontend_dump_type_decl_names("post-sema", last_sema.ast, last_sema.pool)
+        last_typed_dump = ""
 
-        if self.diagnostics.has_errors():
-            self.render_all_diagnostics_frontend()
-            self.set_typed_snapshot("", AstPool.new())
+        if diagnostics.has_errors():
+            render_all_diagnostics_frontend()
+            set_typed_snapshot("", AstPool.new())
             return AstPool.new()
 
         if pool.decl_count() == 0:
@@ -2557,20 +2565,20 @@ impl Zcu:
         // only this return has run sema. Every earlier bail leaves the
         // marker unset, so a success verdict downstream cannot be minted
         // from a pipeline that silently stopped after parse (03f false-green).
-        self.frontend_sema_completed = 1
+        frontend_sema_completed = 1
         pool
 
     // Make every resolved module's source text findable by file id for
     // diagnostic rendering, regardless of whether its parse produced any
     // decls or the merge loop ever ran (#661).
     mut fn register_resolved_source_texts():
-        for mi in 0..self.last_resolved.modules.len():
-            let mod = self.last_resolved.modules[mi]
+        for mi in 0..last_resolved.modules.len():
+            let mod = last_resolved.modules[mi]
             if mod.module_id == 0 or mod.path.len() == 0:
                 continue
             var already = false
-            for si in 0..self.source_text_file_ids.len():
-                if self.source_text_file_ids[si] == mod.file_id:
+            for si in 0..source_text_file_ids.len():
+                if source_text_file_ids[si] == mod.file_id:
                     already = true
                     break
             if already:
@@ -2579,15 +2587,15 @@ impl Zcu:
             let path = mod.path
             let text = frontend_normalize_source_text(module_source_read(path).text)
             if text.len() > 0:
-                self.add_source_text_mapping(file_id, path, text)
+                add_source_text_mapping(file_id, path, text)
 
     mut fn merge_resolved_modules_frontend(root_pool: AstPool, root_path: &str) -> AstPool:
         var merged_pool = root_pool
         // Noted after the loop: `mod` is a view into self.last_resolved.
         let refused_runtime: List[str] = []
 
-        for mi in 0..self.last_resolved.modules.len():
-            let mod = self.last_resolved.modules[mi]
+        for mi in 0..last_resolved.modules.len():
+            let mod = last_resolved.modules[mi]
             if mod.module_id == 0:
                 continue
 
@@ -2597,29 +2605,29 @@ impl Zcu:
                 continue
 
             let src = module_source_read(path)
-            if self.runtime_source_is_refused(path, src):
+            if runtime_source_is_refused(path, src):
                 refused_runtime.push(frontend_owned_text(path))
                 continue
             let text = frontend_normalize_source_text(src.text)
             if text.len() == 0:
                 let span = Span { file: 0, start: 0, end: 0 }
-                self.diagnostics.emit(Diagnostic.err("failed to read imported module", span))
+                diagnostics.emit(Diagnostic.err("failed to read imported module", span))
                 continue
 
             let lexer = Lexer.init(text, file_id)
             let tokens = lexer.tokenize()
             let before = merged_pool.decl_count()
-            var parser = Parser.init_with_pool(tokens, text, file_id, self.pool, move self.diagnostics, merged_pool)
+            var parser = Parser.init_with_pool(tokens, text, file_id, pool, move self.diagnostics, merged_pool)
             if src.interface:
                 parser.enable_interface_mode()
             merged_pool = parser.parse_module()
-            self.diagnostics = move parser.diags
-            self.add_source_text_mapping(file_id, path, text)
-            self.append_decl_source_paths(merged_pool.decl_count() - before, path, file_id)
+            diagnostics = move parser.diags
+            add_source_text_mapping(file_id, path, text)
+            append_decl_source_paths(merged_pool.decl_count() - before, path, file_id)
 
         for refused_runtime_item in refused_runtime:
-            self.note_refused_runtime_source(refused_runtime_item)
-        self.strip_use_decls_frontend(merged_pool)
+            note_refused_runtime_source(refused_runtime_item)
+        strip_use_decls_frontend(merged_pool)
 
     // ── D39 on-demand interface sections ─────────────────────────────
     // S is every symbol the source's nodes carry. A declaration whose name
@@ -2633,12 +2641,12 @@ impl Zcu:
         var out = pool
         let base = out.decl_count()
         let t_start = runtime_clock_nanos()
-        self.iface_mentioned = [:]
-        self.note_interface_mentions(out, 0, out.node_count())
+        iface_mentioned = [:]
+        note_interface_mentions(out, 0, out.node_count())
         // A call the compiler emits on its own, which no source mentions:
         // main's `?` exit (§10.2, D190). Seeded here so its interface line
         // is merged and Sema resolves the callee it names (D65).
-        self.iface_mentioned.insert(self.pool.intern("with_main_error_exit"), 1)
+        iface_mentioned.insert(self.pool.intern("with_main_error_exit"), 1)
         let line_section: List[i32] = []
         let line_texts = frontend_new_list_str()
         let line_names = frontend_new_list_str()
@@ -2690,7 +2698,7 @@ impl Zcu:
                 let section = if li < line_kinds.len(): line_section[li] else: -1
                 if section != chunk_section:
                     if chunk_lines > 0:
-                        out = self.parse_interface_chunk(out, paths[chunk_section], chunk)
+                        out = parse_interface_chunk(out, paths[chunk_section], chunk)
                         parsed_lines = parsed_lines + chunk_lines
                         changed = true
                     chunk = ""
@@ -2698,12 +2706,12 @@ impl Zcu:
                     chunk_section = section
                 if section < 0 or line_done[li] != 0:
                     continue
-                if not self.interface_line_demanded(line_kinds[li], line_names[li]):
+                if not interface_line_demanded(line_kinds[li], line_names[li]):
                     continue
                 chunk = chunk ++ line_texts[li]
                 line_done[li] = 1
                 chunk_lines = chunk_lines + line_counts[li]
-        self.displace_colliding_interface_fns(out, base)
+        displace_colliding_interface_fns(out, base)
         // The root's declarations stay the pool's tail: after the import
         // merge the order is prelude → imports → root, and is_local_decl
         // takes the last root_tail entries. The chunks go before them.
@@ -2726,16 +2734,16 @@ impl Zcu:
             for oi in 0..total:
                 let di = order[oi]
                 ordered.push(decls[di])
-                ordered_paths.push(frontend_owned_text(self.decl_source_path_frontend(di)))
-                ordered_file_ids.push(self.decl_source_file_id_frontend(di))
-                ordered_ci.push(if di < self.decl_is_c_import.len(): self.decl_is_c_import[di] else: 0)
+                ordered_paths.push(frontend_owned_text(decl_source_path_frontend(di)))
+                ordered_file_ids.push(decl_source_file_id_frontend(di))
+                ordered_ci.push(if di < decl_is_c_import.len(): decl_is_c_import[di] else: 0)
             while out.decl_count() > 0:
                 out.state.decls.pop()
             for oi in 0..total:
                 out.add_decl(ordered[oi])
-            self.decl_source_paths = ordered_paths
-            self.decl_source_file_ids = ordered_file_ids
-            self.decl_is_c_import = ordered_ci
+            decl_source_paths = ordered_paths
+            decl_source_file_ids = ordered_file_ids
+            decl_is_c_import = ordered_ci
         if runtime_getenv("WITH_PROFILE").len() > 0:
             let ns = runtime_clock_nanos() - t_start
             runtime_eprint(f"[profile] frontend.interface  {ns / 1000000}.{(ns % 1000000) / 1000} ms  sections={paths.len()} lines={parsed_lines} of {decl_lines}")
@@ -2763,7 +2771,7 @@ impl Zcu:
             if frontend_fn_decl_is_method(pool, self.pool, decl):
                 continue
             let name = pool.get_data0(decl)
-            let path = self.decl_source_path_frontend(di)
+            let path = decl_source_path_frontend(di)
             if di < base or not pool.fn_decl_body_is_interface(decl as NodeId):
                 if not taken.contains(name):
                     taken.insert(name, frontend_owned_text(path))
@@ -2811,8 +2819,8 @@ impl Zcu:
                     continue
                 if kind == NodeKind.NK_LET_DECL and pool.let_decl_is_interface_provided(decl as NodeId):
                     continue
-                let from_c_import = di < self.decl_is_c_import.len() and self.decl_is_c_import[di] != 0
-                let path = self.decl_source_path_frontend(di)
+                let from_c_import = di < decl_is_c_import.len() and decl_is_c_import[di] != 0
+                let path = decl_source_path_frontend(di)
                 // Pass 0: externs take their names; 1: the root module's
                 // own values; 2: every other owner's, in declaration order.
                 // A With module's own `extern var` reaches another module's
@@ -2820,12 +2828,12 @@ impl Zcu:
                 // never a displacement (collect_extern_var accepts it).
                 if kind == NodeKind.NK_EXTERN_VAR and not from_c_import:
                     continue
-                let wanted_pass = if kind == NodeKind.NK_EXTERN_VAR: 0 else if not from_c_import and path == self.current_source_path: 1 else: 2
+                let wanted_pass = if kind == NodeKind.NK_EXTERN_VAR: 0 else if not from_c_import and path == current_source_path: 1 else: 2
                 if pass != wanted_pass:
                     continue
                 // Each c_import is an owner of its own (#1753): two headers
                 // that define one constant are two imports (D70).
-                let owner = if from_c_import: path ++ f"/c_import{self.decl_is_c_import[di]}" else: path
+                let owner = if from_c_import: path ++ f"/c_import{decl_is_c_import[di]}" else: path
                 let name = pool.get_data0(decl)
                 if not taken.contains(name):
                     taken.insert(name, frontend_owned_text(owner))
@@ -2852,15 +2860,15 @@ impl Zcu:
             let decl = pool.get_decl(di) as i32
             if pool.kind(decl) == NodeKind.NK_EXTERN_FN:
                 extern_names.push(pool.get_data0(decl))
-                extern_paths.push(self.decl_source_path_frontend(di))
-                extern_imports.push(di < self.decl_is_c_import.len() and self.decl_is_c_import[di] != 0)
+                extern_paths.push(decl_source_path_frontend(di))
+                extern_imports.push(di < decl_is_c_import.len() and decl_is_c_import[di] != 0)
         for di in 0..pool.decl_count():
             let decl = pool.get_decl(di) as i32
             if not frontend_fn_decl_is_displaceable(pool, self.pool, decl) or frontend_fn_decl_is_method(pool, self.pool, decl):
                 continue
-            let from_import = di < self.decl_is_c_import.len() and self.decl_is_c_import[di] != 0
+            let from_import = di < decl_is_c_import.len() and decl_is_c_import[di] != 0
             let name = pool.get_data0(decl)
-            let path = self.decl_source_path_frontend(di)
+            let path = decl_source_path_frontend(di)
             // D30: a c_import translation's `extern fn with_alloc` declares
             // the in-unit runtime's own symbol, not another C function; the
             // definition keeps its flat name and the extern binds to it.
@@ -2906,13 +2914,13 @@ impl Zcu:
                     continue
                 if frontend_fn_decl_is_method(pool, self.pool, decl):
                     continue
-                let from_c_import = di < self.decl_is_c_import.len() and self.decl_is_c_import[di] != 0
-                let path = self.decl_source_path_frontend(di)
+                let from_c_import = di < decl_is_c_import.len() and decl_is_c_import[di] != 0
+                let path = decl_source_path_frontend(di)
                 let displaceable_std = not from_c_import and sema_tier_path_is_std_implementation(path) and frontend_fn_decl_is_displaceable(pool, self.pool, decl)
                 let bucket = if from_c_import: 1 else if displaceable_std: 2 else: 0
                 if bucket != pass:
                     continue
-                let owner = if from_c_import: path ++ f"/c_import{self.decl_is_c_import[di]}" else: path
+                let owner = if from_c_import: path ++ f"/c_import{decl_is_c_import[di]}" else: path
                 let name = pool.get_data0(decl)
                 if not taken.contains(name):
                     taken.insert(name, frontend_owned_text(owner))
@@ -2921,8 +2929,8 @@ impl Zcu:
 
     mut fn parse_interface_chunk(pool: AstPool, path: &str, chunk: &str) -> AstPool:
         var out = pool
-        let chunk_file_id = self.next_file_id
-        self.next_file_id = self.next_file_id + 1
+        let chunk_file_id = next_file_id
+        next_file_id = next_file_id + 1
         let lexer = Lexer.init(chunk, chunk_file_id)
         let tokens = lexer.tokenize()
         let before_decls = out.decl_count()
@@ -2930,10 +2938,10 @@ impl Zcu:
         var parser = Parser.init_with_pool(tokens, chunk, chunk_file_id, self.pool, move self.diagnostics, out)
         parser.enable_interface_mode()
         out = parser.parse_module()
-        self.diagnostics = move parser.diags
-        self.add_source_text_mapping(chunk_file_id, path, chunk)
-        self.append_decl_source_paths(out.decl_count() - before_decls, path, chunk_file_id)
-        self.note_interface_mentions(out, before_nodes, out.node_count())
+        diagnostics = move parser.diags
+        add_source_text_mapping(chunk_file_id, path, chunk)
+        append_decl_source_paths(out.decl_count() - before_decls, path, chunk_file_id)
+        note_interface_mentions(out, before_nodes, out.node_count())
         out
 
     fn interface_line_demanded(kind: i32, name: &str) -> bool:
@@ -2941,14 +2949,14 @@ impl Zcu:
             return true
         if name.len() == 0:
             return false
-        let sym = self.pool.lookup_symbol(name)
-        if sym != 0 and self.iface_mentioned.contains(sym):
+        let sym = pool.lookup_symbol(name)
+        if sym != 0 and iface_mentioned.contains(sym):
             return true
         if kind == INTERFACE_LINE_FN:
             let dot = name.find(".")
             if dot > 0:
-                let bare = self.pool.lookup_symbol(name.slice(dot + 1, name.len()))
-                return bare != 0 and self.iface_mentioned.contains(bare)
+                let bare = pool.lookup_symbol(name.slice(dot + 1, name.len()))
+                return bare != 0 and iface_mentioned.contains(bare)
         false
 
     // The symbols nodes [from, to) carry: identifiers, member and type
@@ -2958,40 +2966,40 @@ impl Zcu:
             let node = n as NodeId
             let kind = pool.kind(node)
             if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_TRAIT_OBJ or kind == NodeKind.NK_STRUCT_LIT or kind == NodeKind.NK_VARIANT_SHORTHAND or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_TRAIT_DECL:
-                self.iface_mentioned.insert(pool.get_data0(node), 1)
+                iface_mentioned.insert(pool.get_data0(node), 1)
             else if kind == NodeKind.NK_FN_DECL:
                 let name = pool.get_data0(node)
-                self.iface_mentioned.insert(name, 1)
+                iface_mentioned.insert(name, 1)
                 // A `writes` clause names its globals in side tables, not
                 // identifier nodes; the globals it names are uses too (D79).
                 // Unnoted, a program built against a bundle never merged the
                 // .wi line of a global only its clause names, and the clause
                 // reported the global as none (pcre2-wo-drift).
                 for wi in 0..pool.fn_global_write_count(node):
-                    self.iface_mentioned.insert(pool.fn_global_write_name(node, wi), 1)
+                    iface_mentioned.insert(pool.fn_global_write_name(node, wi), 1)
                 // So are the globals a `from` clause names (§21.1 rule 6).
                 for oi in 0..pool.fn_view_origin_count(node):
-                    self.iface_mentioned.insert(pool.fn_view_origin_name(node, oi), 1)
+                    iface_mentioned.insert(pool.fn_view_origin_name(node, oi), 1)
                 let text = self.pool.resolve(name)
                 let dot = text.find(".")
                 if dot > 0:
                     let owner = self.pool.lookup_symbol(text.slice(0, dot))
                     if owner != 0:
-                        self.iface_mentioned.insert(owner, 1)
+                        iface_mentioned.insert(owner, 1)
             else if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_OPTIONAL_CHAIN:
-                self.iface_mentioned.insert(pool.get_data1(node), 1)
+                iface_mentioned.insert(pool.get_data1(node), 1)
             else if kind == NodeKind.NK_ENUM_VARIANT:
-                self.iface_mentioned.insert(pool.get_data0(node), 1)
-                self.iface_mentioned.insert(pool.get_data1(node), 1)
+                iface_mentioned.insert(pool.get_data0(node), 1)
+                iface_mentioned.insert(pool.get_data1(node), 1)
             else if kind == NodeKind.NK_IMPL_DECL:
-                self.iface_mentioned.insert(pool.get_data0(node), 1)
+                iface_mentioned.insert(pool.get_data0(node), 1)
                 if pool.get_data2(node) != 0:
-                    self.iface_mentioned.insert(pool.get_data2(node), 1)
+                    iface_mentioned.insert(pool.get_data2(node), 1)
             else if kind == NodeKind.NK_USE_DECL:
                 let path_start = pool.get_data0(node)
                 let count = pool.get_data1(node) + pool.get_data2(node)
                 for i in 0..count:
-                    self.iface_mentioned.insert(pool.get_extra(path_start + i), 1)
+                    iface_mentioned.insert(pool.get_extra(path_start + i), 1)
 
     mut fn strip_use_decls_frontend(pool: AstPool) -> AstPool:
         let out = pool
@@ -3012,18 +3020,18 @@ impl Zcu:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_USE_DECL or out.get_data2(decl) > 0:
                 ordered.push(decl as i32)
-                ordered_paths.push(frontend_owned_text(self.decl_source_path_frontend(i)))
-                ordered_file_ids.push(self.decl_source_file_id_frontend(i))
-                let ci_flag = if i < self.decl_is_c_import.len(): self.decl_is_c_import[i] else: 0
+                ordered_paths.push(frontend_owned_text(decl_source_path_frontend(i)))
+                ordered_file_ids.push(decl_source_file_id_frontend(i))
+                let ci_flag = if i < decl_is_c_import.len(): decl_is_c_import[i] else: 0
                 ordered_c_import.push(ci_flag)
 
         while out.decl_count() > 0:
             out.state.decls.pop()
         for ordered_item in ordered:
             out.add_decl(ordered_item)
-        self.decl_source_paths = ordered_paths
-        self.decl_source_file_ids = ordered_file_ids
-        self.decl_is_c_import = ordered_c_import
+        decl_source_paths = ordered_paths
+        decl_source_file_ids = ordered_file_ids
+        decl_is_c_import = ordered_c_import
         out
 
     mut fn process_imports_frontend(pool: AstPool) -> AstPool:
@@ -3036,9 +3044,9 @@ impl Zcu:
         var merged_pool = pool
         let initial_count = merged_pool.decl_count()
         if initial_count > 0:
-            let root_src_path = self.decl_source_path_frontend(0)
-            if root_src_path.len() > 0 and self.has_imported_path(root_src_path) == false:
-                self.add_imported_path(root_src_path)
+            let root_src_path = decl_source_path_frontend(0)
+            if root_src_path.len() > 0 and has_imported_path(root_src_path) == false:
+                add_imported_path(root_src_path)
         var prelude_ordered: List[i32] = []
         var prelude_paths = frontend_new_list_str()
         var prelude_file_ids: List[i32] = []
@@ -3053,85 +3061,85 @@ impl Zcu:
         let root_c_import: List[i32] = []
 
         // Phase 1: Expand prelude USE (position 0) and its transitive imports.
-        let has_prelude = self.prelude_mode != PRELUDE_NONE() and initial_count > 0 and merged_pool.kind(merged_pool.get_decl(0)) == NodeKind.NK_USE_DECL
+        let has_prelude = prelude_mode != PRELUDE_NONE() and initial_count > 0 and merged_pool.kind(merged_pool.get_decl(0)) == NodeKind.NK_USE_DECL
         if has_prelude:
             let first = merged_pool.get_decl(0)
             let ps = merged_pool.get_data0(first)
             let pc = merged_pool.get_data1(first)
             if pc > 0:
-                let pname = self.use_path_name_frontend(merged_pool, ps, pc)
-                let fpath = self.resolve_module_path_frontend(pname, self.decl_source_dir_frontend(0))
-                if fpath.len() > 0 and self.has_imported_path(fpath) == false:
-                    self.add_imported_path(fpath)
-                    merged_pool = self.parse_imported_file_frontend(fpath, merged_pool)
+                let pname = use_path_name_frontend(merged_pool, ps, pc)
+                let fpath = resolve_module_path_frontend(pname, decl_source_dir_frontend(0))
+                if fpath.len() > 0 and has_imported_path(fpath) == false:
+                    add_imported_path(fpath)
+                    merged_pool = parse_imported_file_frontend(fpath, merged_pool)
                 else if fpath.len() == 0:
-                    self.emit_missing_import_frontend(merged_pool, first)
+                    emit_missing_import_frontend(merged_pool, first)
             // Scan the prelude-closure decls. #682-inc1: when the frontend
             // pre-expanded the closure, it sits at the deterministic PREFIX
             // [1..prelude_prefix_decls) ahead of the user decls (and the
             // use-expansion above deduped to a no-op); otherwise (legacy
             // entries) the closure was just appended from initial_count on.
             // Nested USE decls get expanded transitively either way.
-            let prefix_decls = self.prelude_prefix_decls
+            let prefix_decls = prelude_prefix_decls
             var pi = if prefix_decls > 0: 1 else: initial_count
             while (prefix_decls > 0 and pi < prefix_decls) or (prefix_decls == 0 and pi < merged_pool.decl_count()):
                 let decl = merged_pool.get_decl(pi)
                 let kind = merged_pool.kind(decl)
                 if kind != NodeKind.NK_USE_DECL:
                     prelude_ordered.push(decl as i32)
-                    prelude_paths.push(self.decl_source_path_frontend(pi))
-                    prelude_file_ids.push(self.decl_source_file_id_frontend(pi))
-                    prelude_c_import.push(if pi < self.decl_is_c_import.len(): self.decl_is_c_import[pi] else: 0)
+                    prelude_paths.push(decl_source_path_frontend(pi))
+                    prelude_file_ids.push(decl_source_file_id_frontend(pi))
+                    prelude_c_import.push(if pi < decl_is_c_import.len(): decl_is_c_import[pi] else: 0)
                     pi = pi + 1
                     continue
                 let pps = merged_pool.get_data0(decl)
                 let ppc = merged_pool.get_data1(decl)
                 if ppc > 0:
-                    if self.use_decl_is_local_type_selector_frontend(merged_pool, decl):
+                    if use_decl_is_local_type_selector_frontend(merged_pool, decl):
                         prelude_ordered.push(decl as i32)
-                        prelude_paths.push(self.decl_source_path_frontend(pi))
-                        prelude_file_ids.push(self.decl_source_file_id_frontend(pi))
-                        prelude_c_import.push(if pi < self.decl_is_c_import.len(): self.decl_is_c_import[pi] else: 0)
+                        prelude_paths.push(decl_source_path_frontend(pi))
+                        prelude_file_ids.push(decl_source_file_id_frontend(pi))
+                        prelude_c_import.push(if pi < decl_is_c_import.len(): decl_is_c_import[pi] else: 0)
                     else:
-                        let ppname = self.use_path_name_frontend(merged_pool, pps, ppc)
-                        let ppfpath = self.resolve_module_path_frontend(ppname, self.decl_source_dir_frontend(pi))
-                        if ppfpath.len() > 0 and self.has_imported_path(ppfpath) == false:
-                            self.add_imported_path(ppfpath)
-                            merged_pool = self.parse_imported_file_frontend(ppfpath, merged_pool)
+                        let ppname = use_path_name_frontend(merged_pool, pps, ppc)
+                        let ppfpath = resolve_module_path_frontend(ppname, decl_source_dir_frontend(pi))
+                        if ppfpath.len() > 0 and has_imported_path(ppfpath) == false:
+                            add_imported_path(ppfpath)
+                            merged_pool = parse_imported_file_frontend(ppfpath, merged_pool)
                         else if ppfpath.len() == 0:
-                            merged_pool = self.import_group_or_report_frontend(merged_pool, decl, pi)
+                            merged_pool = import_group_or_report_frontend(merged_pool, decl, pi)
                 pi = pi + 1
         let after_prelude = merged_pool.decl_count()
 
         // Phase 2: Process root-file decls. With the #682-inc1 prefix they
         // start after it; legacy entries start right after the use decl.
-        let user_start = if self.prelude_prefix_decls > 0: self.prelude_prefix_decls else: (has_prelude) as i32
+        let user_start = if prelude_prefix_decls > 0: prelude_prefix_decls else: (has_prelude) as i32
         for ui in user_start..initial_count:
             let decl = merged_pool.get_decl(ui)
             let kind = merged_pool.kind(decl)
             if kind != NodeKind.NK_USE_DECL:
                 root_ordered.push(decl as i32)
-                root_paths.push(self.decl_source_path_frontend(ui))
-                root_file_ids.push(self.decl_source_file_id_frontend(ui))
-                root_c_import.push(if ui < self.decl_is_c_import.len(): self.decl_is_c_import[ui] else: 0)
-                if kind == NodeKind.NK_C_IMPORT: merged_pool = self.import_fetched_facade_frontend(merged_pool, decl as i32, ui)
+                root_paths.push(decl_source_path_frontend(ui))
+                root_file_ids.push(decl_source_file_id_frontend(ui))
+                root_c_import.push(if ui < decl_is_c_import.len(): decl_is_c_import[ui] else: 0)
+                if kind == NodeKind.NK_C_IMPORT: merged_pool = import_fetched_facade_frontend(merged_pool, decl as i32, ui)
                 continue
             let ups = merged_pool.get_data0(decl)
             let upc = merged_pool.get_data1(decl)
             if upc > 0:
-                if self.use_decl_is_local_type_selector_frontend(merged_pool, decl):
+                if use_decl_is_local_type_selector_frontend(merged_pool, decl):
                     root_ordered.push(decl as i32)
-                    root_paths.push(self.decl_source_path_frontend(ui))
-                    root_file_ids.push(self.decl_source_file_id_frontend(ui))
-                    root_c_import.push(if ui < self.decl_is_c_import.len(): self.decl_is_c_import[ui] else: 0)
+                    root_paths.push(decl_source_path_frontend(ui))
+                    root_file_ids.push(decl_source_file_id_frontend(ui))
+                    root_c_import.push(if ui < decl_is_c_import.len(): decl_is_c_import[ui] else: 0)
                 else:
-                    let upname = self.use_path_name_frontend(merged_pool, ups, upc)
-                    let upfpath = self.resolve_module_path_frontend(upname, self.decl_source_dir_frontend(ui))
-                    if upfpath.len() > 0 and self.has_imported_path(upfpath) == false:
-                        self.add_imported_path(upfpath)
-                        merged_pool = self.parse_imported_file_frontend(upfpath, merged_pool)
+                    let upname = use_path_name_frontend(merged_pool, ups, upc)
+                    let upfpath = resolve_module_path_frontend(upname, decl_source_dir_frontend(ui))
+                    if upfpath.len() > 0 and has_imported_path(upfpath) == false:
+                        add_imported_path(upfpath)
+                        merged_pool = parse_imported_file_frontend(upfpath, merged_pool)
                     else if upfpath.len() == 0:
-                        merged_pool = self.import_group_or_report_frontend(merged_pool, decl, ui)
+                        merged_pool = import_group_or_report_frontend(merged_pool, decl, ui)
 
         // Scan decls added by user-import expansion (from after_prelude onward).
         var ui2 = after_prelude
@@ -3140,79 +3148,79 @@ impl Zcu:
             let kind = merged_pool.kind(decl)
             if kind != NodeKind.NK_USE_DECL:
                 user_import_ordered.push(decl as i32)
-                user_import_paths.push(self.decl_source_path_frontend(ui2))
-                user_import_file_ids.push(self.decl_source_file_id_frontend(ui2))
-                user_import_c_import.push(if ui2 < self.decl_is_c_import.len(): self.decl_is_c_import[ui2] else: 0)
-                if kind == NodeKind.NK_C_IMPORT: merged_pool = self.import_fetched_facade_frontend(merged_pool, decl as i32, ui2)
+                user_import_paths.push(decl_source_path_frontend(ui2))
+                user_import_file_ids.push(decl_source_file_id_frontend(ui2))
+                user_import_c_import.push(if ui2 < decl_is_c_import.len(): decl_is_c_import[ui2] else: 0)
+                if kind == NodeKind.NK_C_IMPORT: merged_pool = import_fetched_facade_frontend(merged_pool, decl as i32, ui2)
                 ui2 = ui2 + 1
                 continue
             let ups = merged_pool.get_data0(decl)
             let upc = merged_pool.get_data1(decl)
             if upc > 0:
-                if self.use_decl_is_local_type_selector_frontend(merged_pool, decl):
+                if use_decl_is_local_type_selector_frontend(merged_pool, decl):
                     user_import_ordered.push(decl as i32)
-                    user_import_paths.push(self.decl_source_path_frontend(ui2))
-                    user_import_file_ids.push(self.decl_source_file_id_frontend(ui2))
-                    user_import_c_import.push(if ui2 < self.decl_is_c_import.len(): self.decl_is_c_import[ui2] else: 0)
+                    user_import_paths.push(decl_source_path_frontend(ui2))
+                    user_import_file_ids.push(decl_source_file_id_frontend(ui2))
+                    user_import_c_import.push(if ui2 < decl_is_c_import.len(): decl_is_c_import[ui2] else: 0)
                 else:
-                    let upname = self.use_path_name_frontend(merged_pool, ups, upc)
-                    let upfpath = self.resolve_module_path_frontend(upname, self.decl_source_dir_frontend(ui2))
-                    if upfpath.len() > 0 and self.has_imported_path(upfpath) == false:
-                        self.add_imported_path(upfpath)
-                        merged_pool = self.parse_imported_file_frontend(upfpath, merged_pool)
+                    let upname = use_path_name_frontend(merged_pool, ups, upc)
+                    let upfpath = resolve_module_path_frontend(upname, decl_source_dir_frontend(ui2))
+                    if upfpath.len() > 0 and has_imported_path(upfpath) == false:
+                        add_imported_path(upfpath)
+                        merged_pool = parse_imported_file_frontend(upfpath, merged_pool)
                     else if upfpath.len() == 0:
-                        self.emit_missing_import_frontend(merged_pool, decl)
+                        emit_missing_import_frontend(merged_pool, decl)
             ui2 = ui2 + 1
 
         // D29 (§18.2 tier 5): load on-demand unique std fallback modules (and
         // their transitive closure) into the prelude/std tier (lowest priority,
         // ahead of user imports and root decls), with no `use` edge from user
         // modules.
-        if self.prelude_mode == PRELUDE_FULL() and not self.project_config.no_std and self.last_resolved.fallback_modules.len() > 0:
+        if prelude_mode == PRELUDE_FULL() and not project_config.no_std and last_resolved.fallback_modules.len() > 0:
             let fallback_paths = frontend_new_list_str()
-            for fb_mod in self.last_resolved.fallback_modules:
+            for fb_mod in last_resolved.fallback_modules:
                 fallback_paths.push(frontend_owned_text(fb_mod))
             let fb_start = merged_pool.decl_count()
             for fb_path in fallback_paths:
-                if fb_path.len() > 0 and not self.has_imported_path(fb_path):
-                    self.add_imported_path(fb_path)
-                    merged_pool = self.parse_imported_file_frontend(fb_path, merged_pool)
+                if fb_path.len() > 0 and not has_imported_path(fb_path):
+                    add_imported_path(fb_path)
+                    merged_pool = parse_imported_file_frontend(fb_path, merged_pool)
             var fi = fb_start
             while fi < merged_pool.decl_count():
                 let decl = merged_pool.get_decl(fi)
                 let kind = merged_pool.kind(decl)
                 if kind != NodeKind.NK_USE_DECL:
                     prelude_ordered.push(decl as i32)
-                    prelude_paths.push(self.decl_source_path_frontend(fi))
-                    prelude_file_ids.push(self.decl_source_file_id_frontend(fi))
-                    prelude_c_import.push(if fi < self.decl_is_c_import.len(): self.decl_is_c_import[fi] else: 0)
+                    prelude_paths.push(decl_source_path_frontend(fi))
+                    prelude_file_ids.push(decl_source_file_id_frontend(fi))
+                    prelude_c_import.push(if fi < decl_is_c_import.len(): decl_is_c_import[fi] else: 0)
                     fi += 1
                     continue
                 let fps = merged_pool.get_data0(decl)
                 let fpc = merged_pool.get_data1(decl)
                 if fpc > 0:
-                    if self.use_decl_is_local_type_selector_frontend(merged_pool, decl):
+                    if use_decl_is_local_type_selector_frontend(merged_pool, decl):
                         prelude_ordered.push(decl as i32)
-                        prelude_paths.push(self.decl_source_path_frontend(fi))
-                        prelude_file_ids.push(self.decl_source_file_id_frontend(fi))
-                        prelude_c_import.push(if fi < self.decl_is_c_import.len(): self.decl_is_c_import[fi] else: 0)
+                        prelude_paths.push(decl_source_path_frontend(fi))
+                        prelude_file_ids.push(decl_source_file_id_frontend(fi))
+                        prelude_c_import.push(if fi < decl_is_c_import.len(): decl_is_c_import[fi] else: 0)
                     else:
-                        let fpname = self.use_path_name_frontend(merged_pool, fps, fpc)
-                        let fpfpath = self.resolve_module_path_frontend(fpname, self.decl_source_dir_frontend(fi))
-                        if fpfpath.len() > 0 and not self.has_imported_path(fpfpath):
-                            self.add_imported_path(fpfpath)
-                            merged_pool = self.parse_imported_file_frontend(fpfpath, merged_pool)
+                        let fpname = use_path_name_frontend(merged_pool, fps, fpc)
+                        let fpfpath = resolve_module_path_frontend(fpname, decl_source_dir_frontend(fi))
+                        if fpfpath.len() > 0 and not has_imported_path(fpfpath):
+                            add_imported_path(fpfpath)
+                            merged_pool = parse_imported_file_frontend(fpfpath, merged_pool)
                         else if fpfpath.len() == 0:
-                            merged_pool = self.import_group_or_report_frontend(merged_pool, decl, fi)
+                            merged_pool = import_group_or_report_frontend(merged_pool, decl, fi)
                 fi += 1
 
-        var prelude_reordered = self.reorder_import_tier_frontend(prelude_ordered, prelude_paths, prelude_file_ids, prelude_c_import)
+        var prelude_reordered = reorder_import_tier_frontend(prelude_ordered, prelude_paths, prelude_file_ids, prelude_c_import)
         prelude_ordered = move prelude_reordered.decls
         prelude_paths = move prelude_reordered.paths
         prelude_file_ids = move prelude_reordered.file_ids
         prelude_c_import = move prelude_reordered.ci_flags
 
-        var user_reordered = self.reorder_import_tier_frontend(user_import_ordered, user_import_paths, user_import_file_ids, user_import_c_import)
+        var user_reordered = reorder_import_tier_frontend(user_import_ordered, user_import_paths, user_import_file_ids, user_import_c_import)
         user_import_ordered = move user_reordered.decls
         user_import_paths = move user_reordered.paths
         user_import_file_ids = move user_reordered.file_ids
@@ -3315,7 +3323,7 @@ impl Zcu:
                     let shadowed_name = merged_pool.get_data0(id)
                     if frontend_name_shadowed_by_extern(root_ordered, merged_pool, shadowed_name):
                         let sname = self.pool.resolve(shadowed_name)
-                        self.diagnostics.emit(Diagnostic.err(f"extern fn '{sname}' shadows prelude function '{sname}'", Span { file: 0, start: merged_pool.get_start(id), end: merged_pool.get_end(id) }))
+                        diagnostics.emit(Diagnostic.err(f"extern fn '{sname}' shadows prelude function '{sname}'", Span { file: 0, start: merged_pool.get_start(id), end: merged_pool.get_end(id) }))
                         continue
                 // A runtime ABI symbol (FnAbi's codegen_is_runtime_abi_symbol:
                 // `with_*`, `rt_*`, ...) is a flat name the compiler emits
@@ -3357,9 +3365,9 @@ impl Zcu:
             rebuilt_paths.push(frontend_owned_text(root_paths[oi]))
             rebuilt_file_ids.push(root_file_ids[oi])
             rebuilt_c_import.push(root_c_import[oi])
-        self.decl_source_paths = rebuilt_paths
-        self.decl_source_file_ids = rebuilt_file_ids
-        self.decl_is_c_import = rebuilt_c_import
+        decl_source_paths = rebuilt_paths
+        decl_source_file_ids = rebuilt_file_ids
+        decl_is_c_import = rebuilt_c_import
         merged_pool
 
 fn frontend_path_is_std_box_module(path: &str) -> bool:
@@ -3579,8 +3587,8 @@ fn frontend_list_contains_i32(v: &List[i32], target: i32) -> bool:
 
 impl Zcu:
     fn find_module_id_by_path_frontend(path: &str) -> i32:
-        for mi in 0..self.last_resolved.modules.len():
-            let mod = self.last_resolved.modules[mi]
+        for mi in 0..last_resolved.modules.len():
+            let mod = last_resolved.modules[mi]
             if mod.path == path:
                 return mod.module_id
         -1
@@ -3615,16 +3623,16 @@ impl Zcu:
         if accum.state.seen.contains(path):
             return
         accum.state.seen.insert(frontend_owned_text(path), 1)
-        let module_id = self.find_module_id_by_path_frontend(path)
+        let module_id = find_module_id_by_path_frontend(path)
         if module_id >= 0:
-            let mod = self.last_resolved.modules[module_id]
+            let mod = last_resolved.modules[module_id]
             for ii in 0..mod.import_count:
-                let imp = self.last_resolved.imports[(mod.import_start + ii)]
+                let imp = last_resolved.imports[(mod.import_start + ii)]
                 if imp.target_module < 0:
                     continue
-                let dep = self.last_resolved.modules[imp.target_module]
+                let dep = last_resolved.modules[imp.target_module]
                 if wanted_paths.contains(with_str_clone_ref(dep.path)):
-                    self.collect_module_dependency_order_frontend(dep.path, wanted_paths, accum)
+                    collect_module_dependency_order_frontend(dep.path, wanted_paths, accum)
         accum.state.order.push(frontend_owned_text(path))
 
     fn reorder_import_tier_frontend(decls: &List[i32], paths: &List[str], file_ids: &List[i32], ci_flags: &List[i32]) -> ReorderedTier:
@@ -3641,7 +3649,7 @@ impl Zcu:
 
         let accum = DepOrderAccum.new()
         for first_seen_path in first_seen_paths:
-            self.collect_module_dependency_order_frontend(first_seen_path, wanted_paths, accum)
+            collect_module_dependency_order_frontend(first_seen_path, wanted_paths, accum)
 
         let module_order = accum.state.order
         let out_decls: List[i32] = []
@@ -3768,7 +3776,7 @@ impl Zcu:
                     return embedded_fallback
             // Not embedded — fall through to filesystem resolution
 
-        let source_dir = if source_dir_raw.len() > 0: with_str_clone_ref(source_dir_raw) else: self.source_dir
+        let source_dir = if source_dir_raw.len() > 0: with_str_clone_ref(source_dir_raw) else: source_dir
         let has_root_fallback = source_dir != self.source_dir
 
         let primary = frontend_resolve_module_rel(source_dir, rel_primary)
@@ -3796,19 +3804,19 @@ impl Zcu:
     fn runtime_source_is_refused(path: &str, src: &ModuleSource) -> bool:
         if src.interface or embedded_rt_rel_path(path).len() == 0:
             return false
-        frontend_rt_in_unit_enabled() == 0 and self.bundle_corpus != "rt"
+        frontend_rt_in_unit_enabled() == 0 and bundle_corpus != "rt"
 
     mut fn note_refused_runtime_source(path: &str):
-        for i in 0..self.refused_runtime_sources.len():
-            if self.refused_runtime_sources[i] == path:
+        for i in 0..refused_runtime_sources.len():
+            if refused_runtime_sources[i] == path:
                 return
-        self.refused_runtime_sources.push(frontend_owned_text(path))
-        self.diagnostics.emit(Diagnostic.err("module '" ++ bundle_module_dotted_name(path) ++ "' has no interface in this compiler for target " ++ target_spec_resolved_name() ++ " (no runtime bundle: a stage1 without `with build :dev`, or a cross target without one); the runtime's bodies cannot join a program that links the runtime objects (D30)", Span { file: 0, start: 0, end: 0 }))
+        refused_runtime_sources.push(frontend_owned_text(path))
+        diagnostics.emit(Diagnostic.err("module '" ++ bundle_module_dotted_name(path) ++ "' has no interface in this compiler for target " ++ target_spec_resolved_name() ++ " (no runtime bundle: a stage1 without `with build :dev`, or a cross target without one); the runtime's bodies cannot join a program that links the runtime objects (D30)", Span { file: 0, start: 0, end: 0 }))
 
     mut fn parse_imported_file_frontend(path: &str, target_pool: AstPool) -> AstPool:
         let src = module_source_read(path)
-        if self.runtime_source_is_refused(path, src):
-            self.note_refused_runtime_source(path)
+        if runtime_source_is_refused(path, src):
+            note_refused_runtime_source(path)
             return target_pool
         let full_text = frontend_normalize_source_text(src.text)
         if full_text.len() == 0:
@@ -3828,18 +3836,18 @@ impl Zcu:
         // other imported corpus interfaces on demand so colliding names
         // displace cleanly (#3013).
         let canonical = codegen_canonical_module_path(path)
-        let read_whole = if bundle_corpus_is_tree(self.bundle_corpus): self.interface_eager and bundle_corpus_contains(self.bundle_corpus, canonical) else if self.bundle_corpus.len() > 0: bundle_corpus_contains(self.bundle_corpus, canonical) or bundle_corpus_contains("rt", canonical) else: self.interface_eager
+        let read_whole = if bundle_corpus_is_tree(bundle_corpus): interface_eager and bundle_corpus_contains(bundle_corpus, canonical) else if bundle_corpus.len() > 0: bundle_corpus_contains(bundle_corpus, canonical) or bundle_corpus_contains("rt", canonical) else: interface_eager
         let on_demand = src.interface and not read_whole
         if on_demand:
-            let section_file_id = self.next_file_id
-            self.next_file_id = self.next_file_id + 1
-            self.add_source_text_mapping(section_file_id, path, full_text)
+            let section_file_id = next_file_id
+            next_file_id = next_file_id + 1
+            add_source_text_mapping(section_file_id, path, full_text)
             // Path and text go in together, before the imports below recurse
             // and push their own sections (an interleaved pair once attributed
             // pcre2_compile_8 to pcre2_compile_cgroup.with).
             let use_lines = resolve_interface_use_lines(full_text)
-            self.pending_iface_paths.push(frontend_owned_text(path))
-            self.pending_iface_texts.push(full_text)
+            pending_iface_paths.push(frontend_owned_text(path))
+            pending_iface_texts.push(full_text)
             var out = target_pool
             let dir = frontend_dirname(path)
             let lines = use_lines.split("\n")
@@ -3850,32 +3858,32 @@ impl Zcu:
                 let upname = line.slice(4, line.len()).trim().to_owned()
                 let memo_key = upname ++ "|" ++ dir
                 var upfpath = ""
-                if self.import_path_memo.contains(memo_key):
-                    upfpath = with_str_clone_ref(self.import_path_memo.get(memo_key).unwrap())
+                if import_path_memo.contains(memo_key):
+                    upfpath = with_str_clone_ref(import_path_memo.get(memo_key).unwrap())
                 else:
-                    upfpath = self.resolve_module_path_frontend(upname, dir)
-                    self.import_path_memo.insert(memo_key, with_str_clone_ref(upfpath))
-                if upfpath.len() > 0 and self.has_imported_path(upfpath) == false:
-                    self.add_imported_path(upfpath)
-                    out = self.parse_imported_file_frontend(upfpath, out)
+                    upfpath = resolve_module_path_frontend(upname, dir)
+                    import_path_memo.insert(memo_key, with_str_clone_ref(upfpath))
+                if upfpath.len() > 0 and has_imported_path(upfpath) == false:
+                    add_imported_path(upfpath)
+                    out = parse_imported_file_frontend(upfpath, out)
             return out
         let text = full_text
 
         let before = target_pool.decl_count()
-        let file_id = self.next_file_id
-        self.next_file_id = self.next_file_id + 1
-        self.add_source_text_mapping(file_id, path, text)
+        let file_id = next_file_id
+        next_file_id = next_file_id + 1
+        add_source_text_mapping(file_id, path, text)
 
         let lexer = Lexer.init(text, file_id)
         let tokens = lexer.tokenize()
 
-        var parser = Parser.init_with_pool(tokens, text, file_id, self.pool, move self.diagnostics, target_pool)
+        var parser = Parser.init_with_pool(tokens, text, file_id, pool, move self.diagnostics, target_pool)
         parser.enable_module_mode(path)
         if src.interface:
             parser.enable_interface_mode()
         let merged_pool = parser.parse_module()
-        self.diagnostics = move parser.diags
-        self.append_decl_source_paths(merged_pool.decl_count() - before, path, file_id)
+        diagnostics = move parser.diags
+        append_decl_source_paths(merged_pool.decl_count() - before, path, file_id)
         merged_pool
 
 // `std/<rel>.with` when `path` is a file of the standard library's source

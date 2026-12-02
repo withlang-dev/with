@@ -315,24 +315,24 @@ impl ForeignPairPlaces:
         // fixed in the same change); the `&` names the element as a
         // reference value, which it lowers. `[t for t in self.references[source]]`
         // once a seed carrying the fix is pinned.
-        let targets = &self.references[source]
-        self.references[dest] = [t for t in targets]
+        let targets = &references[source]
+        references[dest] = [t for t in targets]
 
     mut fn move_place(dest: i32, source: i32):
         if dest == source: return
-        self.values[dest] = foreign_pair_on_edge(self.values[source], -1, true)
-        self.values[source] = foreign_pair_absent()
+        values[dest] = foreign_pair_on_edge(values[source], -1, true)
+        values[source] = foreign_pair_absent()
         // An existing reference to the source still names that storage. Moving
         // the owner cannot silently retarget it and hide an invalidated borrow.
 
     mut fn apply_at(place: i32, block: &ForeignPairBlock) -> bool:
-        let count = self.references[place].len()
+        let count = references[place].len()
         if count == 0: return false
         var valid = true
-        for key in self.references[place]:
-            if (block.action == FOREIGN_PAIR_INVOKE or block.invokes) and not foreign_pair_can_invoke(self.values[key]): valid = false
-            let after = foreign_pair_transfer(self.values[key], block)
-            self.values[key] = if count == 1: after else: foreign_pair_join(self.values[key], after)
+        for key in references[place]:
+            if (block.action == FOREIGN_PAIR_INVOKE or block.invokes) and not foreign_pair_can_invoke(values[key]): valid = false
+            let after = foreign_pair_transfer(values[key], block)
+            values[key] = if count == 1: after else: foreign_pair_join(values[key], after)
         valid
 
 fn foreign_pair_origin_live(places: &ForeignPairPlaces, origin: i32) -> bool:

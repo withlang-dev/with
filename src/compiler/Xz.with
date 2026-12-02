@@ -92,176 +92,176 @@ const LEN_HIGH = 258
 
 impl XzLzma:
     mut fn fail(message: &str):
-        if self.problem.len() == 0: self.problem = message.to_owned()
+        if problem.len() == 0: problem = message.to_owned()
 
     mut fn next_byte() -> i64:
-        if self.at >= self.end:
-            self.fail("an LZMA chunk ends early")
+        if at >= end:
+            fail("an LZMA chunk ends early")
             return 0
-        let b = self.data[self.at] as i64
-        self.at = self.at + 1
+        let b = data[at] as i64
+        at = at + 1
         b
 
     mut fn init_range():
-        self.range = XZ_MASK32
-        self.code = 0
-        let first = self.next_byte()
-        if first != 0: self.fail("an LZMA chunk does not start with a zero byte")
+        range = XZ_MASK32
+        code = 0
+        let first = next_byte()
+        if first != 0: fail("an LZMA chunk does not start with a zero byte")
         for _ in 0..4:
-            self.code = ((self.code << 8) | self.next_byte()) & XZ_MASK32
+            code = ((code << 8) | next_byte()) & XZ_MASK32
 
     mut fn reset_state(new_lc: i32, new_lp: i32, new_pb: i32):
-        self.lc = new_lc
-        self.lp = new_lp
-        self.pb = new_pb
+        lc = new_lc
+        lp = new_lp
+        pb = new_pb
         let count = P_LITERAL + 768 * (1 << ((new_lc + new_lp) as u32))
-        self.probs = List.with_capacity(count as i64)
-        for _ in 0..count: self.probs.push(1024)
-        self.state = 0
-        self.rep0 = 0
-        self.rep1 = 0
-        self.rep2 = 0
-        self.rep3 = 0
+        probs = List.with_capacity(count as i64)
+        for _ in 0..count: probs.push(1024)
+        state = 0
+        rep0 = 0
+        rep1 = 0
+        rep2 = 0
+        rep3 = 0
 
     mut fn bit(index: isize) -> i32:
-        let p = self.probs[index] as i64
-        let bound = (self.range >> 11) * p
+        let p = probs[index] as i64
+        let bound = (range >> 11) * p
         var result: i32 = 0
-        if self.code < bound:
-            self.range = bound
-            self.probs[index] = (p + ((2048 - p) >> 5)) as i32
+        if code < bound:
+            range = bound
+            probs[index] = (p + ((2048 - p) >> 5)) as i32
         else:
-            self.range = self.range - bound
-            self.code = self.code - bound
-            self.probs[index] = (p - (p >> 5)) as i32
+            range = range - bound
+            code = code - bound
+            probs[index] = (p - (p >> 5)) as i32
             result = 1
-        if self.range < 16777216:
-            self.range = (self.range << 8) & XZ_MASK32
-            self.code = ((self.code << 8) | self.next_byte()) & XZ_MASK32
+        if range < 16777216:
+            range = (range << 8) & XZ_MASK32
+            code = ((code << 8) | next_byte()) & XZ_MASK32
         result
 
     mut fn direct_bits(count: i32) -> i64:
         var result: i64 = 0
         for _ in 0..count:
-            self.range = self.range >> 1
+            range = range >> 1
             var b: i64 = 0
-            if self.code >= self.range:
-                self.code = self.code - self.range
+            if code >= range:
+                code = code - range
                 b = 1
             result = (result << 1) | b
-            if self.range < 16777216:
-                self.range = (self.range << 8) & XZ_MASK32
-                self.code = ((self.code << 8) | self.next_byte()) & XZ_MASK32
+            if range < 16777216:
+                range = (range << 8) & XZ_MASK32
+                code = ((code << 8) | next_byte()) & XZ_MASK32
         result
 
     mut fn bittree(base: isize, bits: i32) -> i32:
         var m: i32 = 1
         for _ in 0..bits:
-            m = (m << 1) + self.bit(base + m)
+            m = (m << 1) + bit(base + m)
         m - (1 << bits)
 
     mut fn bittree_reverse(base: i32, bits: i32) -> i32:
         var m = 1
         var symbol: i32 = 0
         for i in 0..bits:
-            let b = self.bit(base + m)
+            let b = bit(base + m)
             m = (m << 1) + b
             symbol = symbol | (b << i)
         symbol
 
     mut fn length(base: i32, pos_state: isize) -> i32:
-        if self.bit(base + LEN_CHOICE) == 0:
-            return self.bittree(base + LEN_LOW + pos_state * 8, 3)
-        if self.bit(base + LEN_CHOICE2) == 0:
-            return 8 + self.bittree(base + LEN_MID + pos_state * 8, 3)
-        16 + self.bittree(base + LEN_HIGH, 8)
+        if bit(base + LEN_CHOICE) == 0:
+            return bittree(base + LEN_LOW + pos_state * 8, 3)
+        if bit(base + LEN_CHOICE2) == 0:
+            return 8 + bittree(base + LEN_MID + pos_state * 8, 3)
+        16 + bittree(base + LEN_HIGH, 8)
 
     mut fn distance(len: i32) -> i64:
         let len_state: i32 = if len < 3: len else: 3
-        let slot = self.bittree(P_POS_SLOT + len_state * 64, 6)
+        let slot = bittree(P_POS_SLOT + len_state * 64, 6)
         if slot < 4:
             return slot
         let direct = (slot >> 1) - 1
         var dist = ((2 | (slot & 1)) as i64) << direct
         if slot < 14:
-            dist = dist + self.bittree_reverse(P_SPEC_POS + dist as i32 - slot - 1, direct) as i64
+            dist = dist + bittree_reverse(P_SPEC_POS + dist as i32 - slot - 1, direct) as i64
         else:
-            dist = dist + (self.direct_bits(direct - 4) << 4)
-            dist = dist + self.bittree_reverse(P_ALIGN, 4) as i64
+            dist = dist + (direct_bits(direct - 4) << 4)
+            dist = dist + bittree_reverse(P_ALIGN, 4) as i64
         dist
 
     mut fn literal():
-        let pos = self.out.len()
-        let prev = if pos > self.dict_start: self.out[pos - 1] as i32 else: 0
-        let base = P_LITERAL + 768 * ((((pos as i32) & ((1 << self.lp) - 1)) << self.lc) + (prev >> ((8 - self.lc) as u32)))
+        let pos = out.len()
+        let prev = if pos > dict_start: out[pos - 1] as i32 else: 0
+        let base = P_LITERAL + 768 * ((((pos as i32) & ((1 << lp) - 1)) << lc) + (prev >> ((8 - lc) as u32)))
         var symbol = 1
-        if self.state >= 7:
-            var match_byte = self.out[pos - self.rep0 - 1] as i32
+        if state >= 7:
+            var match_byte = out[pos - rep0 - 1] as i32
             while symbol < 256:
                 let match_bit = (match_byte >> 7) & 1
                 match_byte = match_byte << 1
-                let b = self.bit(base + ((1 + match_bit) << 8) + symbol)
+                let b = bit(base + ((1 + match_bit) << 8) + symbol)
                 symbol = (symbol << 1) | b
                 if match_bit != b: break
         while symbol < 256:
-            symbol = (symbol << 1) | self.bit(base + symbol)
-        self.out.push((symbol - 256) as u8)
-        self.state = if self.state < 4: 0 else if self.state < 10: self.state - 3 else: self.state - 6
+            symbol = (symbol << 1) | bit(base + symbol)
+        out.push((symbol - 256) as u8)
+        state = if state < 4: 0 else if state < 10: state - 3 else: state - 6
 
     mut fn copy_match(len: i64):
-        let dist = self.rep0 + 1
-        if dist > self.out.len() - self.dict_start:
-            self.fail("an LZMA match reaches before the dictionary")
+        let dist = rep0 + 1
+        if dist > out.len() - dict_start:
+            fail("an LZMA match reaches before the dictionary")
             return
         for _ in 0..len:
-            let b: u8 = self.out[self.out.len() - dist]
-            self.out.push(b)
+            let b: u8 = out[out.len() - dist]
+            out.push(b)
 
     // One LZMA chunk: `unpacked` bytes out, reading the chunk's packed bytes.
     mut fn decode_chunk(unpacked: i64):
-        let goal = self.out.len() + unpacked
-        let pb_mask: i32 = (1 << self.pb) - 1
-        while self.out.len() < goal and self.problem.len() == 0:
-            let pos_state = self.out.len() & pb_mask
-            if self.bit(P_IS_MATCH + (self.state << 4) + pos_state) == 0:
-                self.literal()
+        let goal = out.len() + unpacked
+        let pb_mask: i32 = (1 << pb) - 1
+        while out.len() < goal and problem.len() == 0:
+            let pos_state = out.len() & pb_mask
+            if bit(P_IS_MATCH + (state << 4) + pos_state) == 0:
+                literal()
                 continue
             var len: i32 = 0
-            if self.bit(P_IS_REP + self.state) == 0:
-                self.rep3 = self.rep2
-                self.rep2 = self.rep1
-                self.rep1 = self.rep0
-                len = self.length(P_LEN, pos_state)
-                self.state = if self.state < 7: 7 else: 10
-                self.rep0 = self.distance(len)
-                if self.rep0 == XZ_MASK32:
-                    self.fail("an end marker inside an LZMA2 chunk")
+            if bit(P_IS_REP + state) == 0:
+                rep3 = rep2
+                rep2 = rep1
+                rep1 = rep0
+                len = length(P_LEN, pos_state)
+                state = if state < 7: 7 else: 10
+                rep0 = distance(len)
+                if rep0 == XZ_MASK32:
+                    fail("an end marker inside an LZMA2 chunk")
                     return
             else:
-                if self.bit(P_IS_REP_G0 + self.state) == 0:
-                    if self.bit(P_IS_REP0_LONG + (self.state << 4) + pos_state) == 0:
-                        self.state = if self.state < 7: 9 else: 11
-                        self.copy_match(1)
+                if bit(P_IS_REP_G0 + state) == 0:
+                    if bit(P_IS_REP0_LONG + (state << 4) + pos_state) == 0:
+                        state = if state < 7: 9 else: 11
+                        copy_match(1)
                         continue
                 else:
                     var dist: i64 = 0
-                    if self.bit(P_IS_REP_G1 + self.state) == 0:
-                        dist = self.rep1
+                    if bit(P_IS_REP_G1 + state) == 0:
+                        dist = rep1
                     else:
-                        if self.bit(P_IS_REP_G2 + self.state) == 0:
-                            dist = self.rep2
+                        if bit(P_IS_REP_G2 + state) == 0:
+                            dist = rep2
                         else:
-                            dist = self.rep3
-                            self.rep3 = self.rep2
-                        self.rep2 = self.rep1
-                    self.rep1 = self.rep0
-                    self.rep0 = dist
-                len = self.length(P_REP_LEN, pos_state)
-                self.state = if self.state < 7: 8 else: 11
+                            dist = rep3
+                            rep3 = rep2
+                        rep2 = rep1
+                    rep1 = rep0
+                    rep0 = dist
+                len = length(P_REP_LEN, pos_state)
+                state = if state < 7: 8 else: 11
             let count = len as i64 + 2
-            let left = goal - self.out.len()
-            self.copy_match(if count < left: count else: left)
-        if self.out.len() != goal: self.fail("an LZMA chunk decodes past its size")
+            let left = goal - out.len()
+            copy_match(if count < left: count else: left)
+        if out.len() != goal: fail("an LZMA chunk decodes past its size")
 
     // LZMA2 chunks from data[start..], until the end chunk. Returns the offset
     // after it, or -1 (the reason in self.problem).
@@ -269,56 +269,56 @@ impl XzLzma:
         var byte_at_pos = start
         var have_props = false
         while true:
-            if byte_at_pos >= self.data.len():
-                self.fail("an LZMA2 stream ends early")
+            if byte_at_pos >= data.len():
+                fail("an LZMA2 stream ends early")
                 return -1
-            let control = self.data[byte_at_pos] as i32
+            let control = data[byte_at_pos] as i32
             byte_at_pos = byte_at_pos + 1
             if control == 0:
                 return byte_at_pos
             if control == 1 or control == 2:
-                if control == 1: self.dict_start = self.out.len()
-                let size = ((self.data[byte_at_pos] as i64) << 8 | self.data[byte_at_pos + 1] as i64) + 1
+                if control == 1: dict_start = out.len()
+                let size = ((data[byte_at_pos] as i64) << 8 | data[byte_at_pos + 1] as i64) + 1
                 byte_at_pos = byte_at_pos + 2
-                if byte_at_pos + size > self.data.len():
-                    self.fail("an uncompressed LZMA2 chunk ends early")
+                if byte_at_pos + size > data.len():
+                    fail("an uncompressed LZMA2 chunk ends early")
                     return -1
-                for i in 0..size: self.out.push(self.data[byte_at_pos + i])
+                for i in 0..size: out.push(data[byte_at_pos + i])
                 byte_at_pos = byte_at_pos + size
                 continue
             if control < 128:
-                self.fail(f"an invalid LZMA2 control byte {control}")
+                fail(f"an invalid LZMA2 control byte {control}")
                 return -1
-            let unpacked = ((((control & 31) as i64) << 16) | (self.data[byte_at_pos] as i64) << 8 | self.data[byte_at_pos + 1] as i64) + 1
-            let packed = ((self.data[byte_at_pos + 2] as i64) << 8 | self.data[byte_at_pos + 3] as i64) + 1
+            let unpacked = ((((control & 31) as i64) << 16) | (data[byte_at_pos] as i64) << 8 | data[byte_at_pos + 1] as i64) + 1
+            let packed = ((data[byte_at_pos + 2] as i64) << 8 | data[byte_at_pos + 3] as i64) + 1
             byte_at_pos = byte_at_pos + 4
             let reset = (control >> 5) & 3
-            if reset == 3: self.dict_start = self.out.len()
+            if reset == 3: dict_start = out.len()
             if reset >= 2:
-                var d = self.data[byte_at_pos] as i32
+                var d = data[byte_at_pos] as i32
                 byte_at_pos = byte_at_pos + 1
                 let props_lc = d % 9
                 d = d / 9
                 let props_lp = d % 5
                 let props_pb = d / 5
                 if props_lc + props_lp > 4 or props_pb > 4:
-                    self.fail("invalid LZMA properties in an LZMA2 chunk")
+                    fail("invalid LZMA properties in an LZMA2 chunk")
                     return -1
-                self.reset_state(props_lc, props_lp, props_pb)
+                reset_state(props_lc, props_lp, props_pb)
                 have_props = true
             else if reset == 1:
-                self.reset_state(self.lc, self.lp, self.pb)
-            if not have_props and self.probs.len() == 0:
-                self.fail("an LZMA2 chunk before any properties")
+                reset_state(lc, lp, pb)
+            if not have_props and probs.len() == 0:
+                fail("an LZMA2 chunk before any properties")
                 return -1
-            self.at = byte_at_pos
-            self.end = byte_at_pos + packed
-            if self.end > self.data.len():
-                self.fail("an LZMA2 chunk ends early")
+            at = byte_at_pos
+            end = byte_at_pos + packed
+            if end > data.len():
+                fail("an LZMA2 chunk ends early")
                 return -1
-            self.init_range()
-            self.decode_chunk(unpacked)
-            if self.problem.len() > 0: return -1
+            init_range()
+            decode_chunk(unpacked)
+            if problem.len() > 0: return -1
             byte_at_pos = byte_at_pos + packed
         -1
 

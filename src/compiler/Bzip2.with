@@ -20,21 +20,21 @@ type BzBits {
 
 impl BzBits:
     mut fn bits(n: i32) -> i64:
-        while self.count < n:
-            if self.at >= self.data.len():
-                if self.problem.len() == 0: self.problem = "a bzip2 stream ends early"
+        while count < n:
+            if at >= data.len():
+                if problem.len() == 0: problem = "a bzip2 stream ends early"
                 return 0
-            self.buffer = ((self.buffer << 8) | self.data[self.at] as i64) & 0xFFFFFFFFFFFF
-            self.at = self.at + 1
-            self.count = self.count + 8
-        self.count = self.count - n
-        (self.buffer >> self.count) & ((1 << n) - 1)
+            buffer = ((buffer << 8) | data[at] as i64) & 0xFFFFFFFFFFFF
+            at = at + 1
+            count = count + 8
+        count = count - n
+        (buffer >> count) & ((1 << n) - 1)
 
-    mut fn bit() -> i32: self.bits(1) as i32
+    mut fn bit() -> i32: bits(1) as i32
 
     // To the next byte boundary, between streams.
     mut fn align():
-        self.count = self.count - self.count % 8
+        count = count - count % 8
 
 fn bz_crc_table():
     let table: List[i64] = []
@@ -88,15 +88,15 @@ fn bz_huffman(lengths: &List[i32]) -> BzHuffman:
 impl BzBits:
     mut fn symbol(table: &BzHuffman) -> i32:
         var len = table.min_len
-        var code = self.bits(len)
+        var code = bits(len)
         while len <= table.max_len:
             if table.limit[len] >= 0 and code <= table.limit[len]:
                 let bit_at = table.base[len] + code
                 if bit_at >= 0 and bit_at < table.perm.len():
                     return table.perm[bit_at as i32]
-            code = (code << 1) | self.bits(1)
+            code = (code << 1) | bits(1)
             len = len + 1
-        if self.problem.len() == 0: self.problem = "an invalid bzip2 Huffman code"
+        if problem.len() == 0: problem = "an invalid bzip2 Huffman code"
         0
 
 

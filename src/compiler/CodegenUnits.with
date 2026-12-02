@@ -205,36 +205,36 @@ fn codegen_unit_pipeline(unit_count: i32, obj_path: &str, opt_level: i32, do_pro
 impl CodegenUnitPipeline:
     // Unit k's module and context now belong to the pipeline.
     mut fn submit(k: i32, context: i64, llmod: i64):
-        if self.handles.len() - self.next_join >= self.window:
-            self.join_oldest()
+        if handles.len() - next_join >= window:
+            join_oldest()
         unsafe:
-            let job_ptr = with_vec_get_ptr_es(&raw mut self.jobs as *mut u8, k, sizeof[CodegenUnitEmitJob]()) as *mut CodegenUnitEmitJob
+            let job_ptr = with_vec_get_ptr_es(&raw mut jobs as *mut u8, k, sizeof[CodegenUnitEmitJob]()) as *mut CodegenUnitEmitJob
             (*job_ptr).context = context
             (*job_ptr).llmod = llmod
             // A one-unit window is a small host: no unit emits while the
             // next generates, as none did before the pipeline.
-            let handle = if self.window <= 1: -1 as i64 else: with_thread_spawn(codegen_unit_emit_thread_entry as *mut u8, job_ptr as *mut u8)
+            let handle = if window <= 1: -1 as i64 else: with_thread_spawn(codegen_unit_emit_thread_entry as *mut u8, job_ptr as *mut u8)
             if handle < 0:
                 codegen_unit_emit_thread_entry(job_ptr as *mut u8)
             else:
-                self.handles.push(handle)
+                handles.push(handle)
 
     mut fn join_oldest():
-        let status = with_thread_join(self.handles[self.next_join])
-        if status != 0 and self.rc == 0:
-            self.rc = status
-        self.next_join = self.next_join + 1
+        let status = with_thread_join(handles[next_join])
+        if status != 0 and rc == 0:
+            rc = status
+        next_join = next_join + 1
 
     // Joins every started unit; the first failing unit's code, or 0.
     mut fn finish() -> i32:
-        while self.next_join < self.handles.len():
-            self.join_oldest()
-        for k in 0..self.jobs.len():
-            if self.jobs[k].rc != 0 and self.rc == 0:
-                self.rc = self.jobs[k].rc
-        if self.rc != 0:
-            runtime_eprint(f"error: codegen-units generated emit failed with exit code {self.rc}")
-        self.rc
+        while next_join < handles.len():
+            join_oldest()
+        for k in 0..jobs.len():
+            if jobs[k].rc != 0 and rc == 0:
+                rc = jobs[k].rc
+        if rc != 0:
+            runtime_eprint(f"error: codegen-units generated emit failed with exit code {rc}")
+        rc
 
 fn codegen_unit_extra_objects(obj_path: &str, unit_count: i32):
     let extras: List[str] = []

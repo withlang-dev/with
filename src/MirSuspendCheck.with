@@ -33,19 +33,19 @@ impl Copy for SuspendBits
 
 impl SuspendBits:
     fn vget(idx: i64) -> i32:
-        let st = self.state
+        let st = state
         unsafe { st.w[idx] }
 
     fn vset(idx: isize, value: i32):
-        let st = self.state
+        let st = state
         unsafe { st.w[idx] = value }
 
     fn vlen() -> i64:
-        let st = self.state
+        let st = state
         unsafe { st.w.len() }
 
     fn vpush(value: i32):
-        let st = self.state
+        let st = state
         unsafe { st.w.push(value) }
 
 fn suspend_bits_fill(count: isize, value: i32) -> SuspendBits:

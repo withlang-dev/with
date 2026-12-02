@@ -22,7 +22,7 @@ pub unsafe fn Interior.new[T](contents: T) -> Interior[T]: Interior { value: con
 impl[T] Interior[T]:
     // The contents' address. Writes through it are visible to every view
     // of this `Interior`.
-    pub unsafe fn ptr() -> *mut T: &raw const self.value as *mut T
+    pub unsafe fn ptr() -> *mut T: &raw const value as *mut T
 
 pub type Memo[K, V] {
     cell: Interior[HashMap[K, V]],
@@ -34,7 +34,7 @@ pub fn Memo.new[K, V]() -> Memo[K, V]:
 impl[K, V] Memo[K, V]:
     // The value cached for `key`, copied out.
     pub fn get(key: &K) -> Option[V]:
-        let map = unsafe { self.cell.ptr() }
+        let map = unsafe { cell.ptr() }
         // SEED-BOUND: the pinned seed, which compiles src/ and so this module,
         // does not copy an `Option[&V]` out at an owned `Option[V]` tail (D22);
         // the tail is `(unsafe *map).get(key)` once a seed carries that.
@@ -43,21 +43,21 @@ impl[K, V] Memo[K, V]:
             None => None
 
     pub fn contains(key: &K) -> bool:
-        let map = unsafe { self.cell.ptr() }
+        let map = unsafe { cell.ptr() }
         (unsafe *map).contains(key)
 
     // Cache `value` for `key`, replacing what was there.
     pub fn insert(key: K, value: V):
-        let map = unsafe { self.cell.ptr() }
+        let map = unsafe { cell.ptr() }
         (unsafe *map).insert(key, value)
 
     // Forget `key`, returning what was cached for it.
     pub fn remove(key: &K) -> Option[V]:
-        let map = unsafe { self.cell.ptr() }
+        let map = unsafe { cell.ptr() }
         (unsafe *map).remove(key)
 
     pub fn len() -> isize:
-        let map = unsafe { self.cell.ptr() }
+        let map = unsafe { cell.ptr() }
         (unsafe *map).len()
 
     pub fn clear():

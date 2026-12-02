@@ -1145,11 +1145,11 @@ impl CiProject:
         let cursor = with_cimport_decl_cursor(session, idx)
         if cursor < 0:
             return 0 as CiTypeId
-        var ty_id = self.types.type_from_libclang(session, with_ci_cursor_type(session, cursor))
+        var ty_id = types.type_from_libclang(session, with_ci_cursor_type(session, cursor))
         if owner_type.len() == 0:
             return ty_id
-        if (ty_id as i32) == 0 or ci_print_type(self.types, ty_id) != owner_type:
-            ty_id = self.types.type_from_translated_text(owner_type)
+        if (ty_id as i32) == 0 or ci_print_type(types, ty_id) != owner_type:
+            ty_id = types.type_from_translated_text(owner_type)
         ty_id
 
     // The module that owns a header's inline definitions: the registered
@@ -1160,18 +1160,18 @@ impl CiProject:
     // unit publishes it, as a header's own unit would. Two definers keep a
     // private copy each.
     mut fn resolve_header_definers():
-        for symbol_id in 0..self.symbols.len():
-            if self.symbols[symbol_id].kind != CiProjectSymbolKind.CIPS_FN or self.symbols[symbol_id].owner_module >= 0: continue
-            let definers = self.symbols[symbol_id].header_definers
+        for symbol_id in 0..symbols.len():
+            if symbols[symbol_id].kind != CiProjectSymbolKind.CIPS_FN or symbols[symbol_id].owner_module >= 0: continue
+            let definers = symbols[symbol_id].header_definers
             if definers.len() == 0: continue
             let sole = ci_pipe_i32_sole(definers)
             // Several definers: a private copy per includer, static in each.
             if sole < 0:
-                self.symbols[symbol_id].static_definition = 1
+                symbols[symbol_id].static_definition = 1
                 continue
-            self.symbols[symbol_id].owner_module = sole
-            self.symbols[symbol_id].owner_rank = 1
-            self.symbols[symbol_id].owner_definition_kind = 1
+            symbols[symbol_id].owner_module = sole
+            symbols[symbol_id].owner_rank = 1
+            symbols[symbol_id].owner_definition_kind = 1
 
     fn header_owner_module(location: &str) -> i32:
         // Only a HEADER's definition is API; a unit's own `static inline`
@@ -1179,38 +1179,38 @@ impl CiProject:
         if not ci_migrate_location_is_header(location): return -1
         let stem = ci_migrate_location_stem(location)
         if stem.len() == 0: return -1
-        for i in 0..self.module_paths.len():
-            if ci_migrate_path_stem(ci_migrate_path_basename(self.module_paths[i])) == stem: return i as i32
+        for i in 0..module_paths.len():
+            if ci_migrate_path_stem(ci_migrate_path_basename(module_paths[i])) == stem: return i as i32
         -1
 
     // Every unit of the migration is a module before any file is scanned,
     // so a header's owner resolves whatever the scan order.
     mut fn register_modules(files: &List[str]):
-        for path in files: self.ensure_module(path)
+        for path in files: ensure_module(path)
 
     // A unit the scan cannot use: the reason is said, kept for a report that
     // names unread units (D121 step 5), and the session released.
     mut fn scan_fail(session: i64, message: &str) -> i32:
         eprint("migrate: " ++ message)
-        self.scan_problem = message.to_owned()
+        scan_problem = message.to_owned()
         if session != 0: with_cimport_dispose(session)
         1
 
     mut fn migrate_scan_file(input_path: &str) -> i32:
-        self.scan_problem = ""
+        scan_problem = ""
         ci_migrate_prepare_include_path(input_path)
         ci_prepare_clang_resource_dir()
         let source = ci_migrate_wrapped_source(input_path)
-        if source.len() == 0: return self.scan_fail(0, "cannot read " ++ input_path)
+        if source.len() == 0: return scan_fail(0, "cannot read " ++ input_path)
 
         let session = with_cimport_parse(source)
-        if session == 0: return self.scan_fail(0, "failed to parse " ++ input_path)
+        if session == 0: return scan_fail(0, "failed to parse " ++ input_path)
         with_cimport_session_set_migration(session)
 
         let err_msg = with_cimport_error(session)
-        if err_msg.len() > 0: return self.scan_fail(session, "parse error: " ++ err_msg)
+        if err_msg.len() > 0: return scan_fail(session, "parse error: " ++ err_msg)
 
-        let module_id = self.ensure_module(input_path)
+        let module_id = ensure_module(input_path)
         let count = with_cimport_decl_count(session)
         var i: i32 = 0
         while i < count:
@@ -1219,7 +1219,7 @@ impl CiProject:
             if decl_kind == CK_VAR or decl_kind == CK_FUNCTION:
                 let value_cursor = with_cimport_decl_cursor(session, i)
                 if value_cursor >= 0:
-                    for read in ci_value_reads(session, value_cursor): self.value_reads.insert(read, true)
+                    for read in ci_value_reads(session, value_cursor): value_reads.insert(read, true)
             // D159 step 2: the corpus's own records, for the methods.
             if decl_kind == CK_STRUCT or decl_kind == CK_UNION or decl_kind == CK_TYPEDEF:
                 let rname = with_cimport_decl_name(session, i)
@@ -1230,19 +1230,19 @@ impl CiProject:
                 let underlying = if decl_kind == CK_TYPEDEF: ci_trim(with_cimport_typedef_underlying_translated(session, i)) else: ""
                 let alias = underlying.len() > 0 and ci_is_c_ident(underlying) and underlying != rname
                 if rname.len() > 0 and not alias and not ci_symbol_is_system(rname, rloc):
-                    self.records.insert(ci_escape_reserved(rname), true)
+                    records.insert(ci_escape_reserved(rname), true)
                 // A record with a bitfield in it imports opaque (§16.9): no
                 // clause, stated or proven, can name it as a value record.
                 let rcanonical = if rcursor >= 0: with_ci_type_canonical(session, with_ci_cursor_type(session, rcursor)) else: -1
                 let imports_opaque = rname.len() > 0 and rcanonical >= 0 and with_ci_type_kind(session, rcanonical) == CXT_Record and ci_record_holds_bitfield(session, with_ci_type_declaration(session, rcanonical), 0)
-                if imports_opaque: self.opaque_records.insert(ci_escape_reserved(rname), true)
+                if imports_opaque: opaque_records.insert(ci_escape_reserved(rname), true)
                 // D198 (§16.2b.5): where a record is complete and flat; a value record
                 // must be complete in a header the package installs.
-                if rname.len() > 0 and rloc.len() > 0 and not imports_opaque and ci_decl_is_complete_record(session, i, decl_kind, rcursor): self.complete_records.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
+                if rname.len() > 0 and rloc.len() > 0 and not imports_opaque and ci_decl_is_complete_record(session, i, decl_kind, rcursor): complete_records.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
                 else if rname.len() > 0 and ci_decl_is_defined_record(session, i, decl_kind, rcursor):
-                    self.pointer_records.insert(ci_escape_reserved(rname), true)
-                    if rloc.len() > 0: self.pointer_record_files.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
-                    self.pointer_record_fields.insert(ci_escape_reserved(rname), ci_decl_record_field_names(session, rcursor))
+                    pointer_records.insert(ci_escape_reserved(rname), true)
+                    if rloc.len() > 0: pointer_record_files.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
+                    pointer_record_fields.insert(ci_escape_reserved(rname), ci_decl_record_field_names(session, rcursor))
             if decl_kind == CK_VAR:
                 let name = with_cimport_decl_name(session, i)
                 let cursor = with_cimport_decl_cursor(session, i)
@@ -1254,15 +1254,15 @@ impl CiProject:
                 // is one (libxml2's `xmlFreeFunc xmlFree = free`).
                 if cursor >= 0:
                     let alias = ci_var_initializer_alias(session, cursor)
-                    if ci_own_is_libc_allocator(alias) and not self.alloc_aliases.contains(name): self.alloc_aliases.push(name)
-                    if ci_own_is_libc_free(alias) and not self.free_aliases.contains(name): self.free_aliases.push(name)
+                    if ci_own_is_libc_allocator(alias) and not alloc_aliases.contains(name): alloc_aliases.push(name)
+                    if ci_own_is_libc_free(alias) and not free_aliases.contains(name): free_aliases.push(name)
                     // D198: an initializer that fills a table of functions.
-                    self.fnptr_evidence = self.fnptr_evidence ++ ci_fnptr_field_evidence(session, with_ci_var_initializer(session, cursor))
+                    fnptr_evidence = fnptr_evidence ++ ci_fnptr_field_evidence(session, with_ci_var_initializer(session, cursor))
                 if with_cimport_var_storage_class(session, i) == CX_SC_STATIC:
                     i = i + 1
                     continue
-                let symbol_id = self.ensure_symbol(CiProjectSymbolKind.CIPS_VAR, name)
-                self.symbols[symbol_id].add_consumer(module_id)
+                let symbol_id = ensure_symbol(CiProjectSymbolKind.CIPS_VAR, name)
+                symbols[symbol_id].add_consumer(module_id)
 
                 let owner_kind = ci_migrate_var_definition_kind(session, i)
                 if cursor < 0 or owner_kind == CI_VAR_DECL_ONLY:
@@ -1271,40 +1271,40 @@ impl CiProject:
 
                 let owner_type = ci_migrate_var_declared_type(session, ci_migrate_var_owner_type(session, i))
                 if owner_type.len() == 0 or ci_starts_with(owner_type, "__UNSUPPORTED:"):
-                    return self.scan_fail(session, "unsupported global owner type for " ++ name ++ " in " ++ input_path)
+                    return scan_fail(session, "unsupported global owner type for " ++ name ++ " in " ++ input_path)
 
                 let owner_rank = ci_migrate_project_var_owner_rank(owner_kind)
-                if self.symbols[symbol_id].owner_module < 0:
-                    self.symbols[symbol_id].owner_module = module_id
-                    self.symbols[symbol_id].owner_rank = owner_rank
-                    self.symbols[symbol_id].owner_definition_kind = owner_kind
-                    self.symbols[symbol_id].definition_location = ci_migrate_definition_identity(loc)
+                if symbols[symbol_id].owner_module < 0:
+                    symbols[symbol_id].owner_module = module_id
+                    symbols[symbol_id].owner_rank = owner_rank
+                    symbols[symbol_id].owner_definition_kind = owner_kind
+                    symbols[symbol_id].definition_location = ci_migrate_definition_identity(loc)
                     // owner_type's bytes live in THIS FILE's cimport session,
                     // which is disposed before emission — store an owned copy.
-                    self.symbols[symbol_id].resolved_ty_text = ci_ir_owned_text(owner_type)
-                    self.symbols[symbol_id].resolved_ty = self.migrate_var_type_id(session, i, owner_type)
+                    symbols[symbol_id].resolved_ty_text = ci_ir_owned_text(owner_type)
+                    symbols[symbol_id].resolved_ty = migrate_var_type_id(session, i, owner_type)
                     i = i + 1
                     continue
 
-                let existing_path = self.owner_module_path(symbol_id)
+                let existing_path = owner_module_path(symbol_id)
                 // #2980: one definition both units include (a unity unit
                 // `#include`s the .c that defines it) is one definition,
                 // as the function path reads it: the first owner publishes
                 // it and this unit imports it.
-                if existing_path != input_path and loc.len() > 0 and self.symbols[symbol_id].definition_location == ci_migrate_definition_identity(loc):
+                if existing_path != input_path and loc.len() > 0 and symbols[symbol_id].definition_location == ci_migrate_definition_identity(loc):
                     i = i + 1
                     continue
-                if self.symbols[symbol_id].owner_rank == owner_rank:
-                    if self.symbols[symbol_id].owner_definition_kind == CI_VAR_FULL_DEF and owner_kind == CI_VAR_FULL_DEF and existing_path != input_path:
-                        return self.scan_fail(session, "duplicate full global definition for " ++ name ++ " in " ++ existing_path ++ " and " ++ input_path)
-                    if self.symbols[symbol_id].resolved_ty_text.len() > 0 and self.symbols[symbol_id].resolved_ty_text != owner_type:
-                        return self.scan_fail(session, "conflicting global owner type for " ++ name ++ " in " ++ existing_path ++ " and " ++ input_path)
-                if owner_rank > self.symbols[symbol_id].owner_rank or (owner_rank == self.symbols[symbol_id].owner_rank and ci_str_compare(input_path, existing_path) < 0):
-                    self.symbols[symbol_id].owner_module = module_id
-                    self.symbols[symbol_id].owner_rank = owner_rank
-                    self.symbols[symbol_id].owner_definition_kind = owner_kind
-                    self.symbols[symbol_id].resolved_ty_text = ci_ir_owned_text(owner_type)
-                    self.symbols[symbol_id].resolved_ty = self.migrate_var_type_id(session, i, owner_type)
+                if symbols[symbol_id].owner_rank == owner_rank:
+                    if symbols[symbol_id].owner_definition_kind == CI_VAR_FULL_DEF and owner_kind == CI_VAR_FULL_DEF and existing_path != input_path:
+                        return scan_fail(session, "duplicate full global definition for " ++ name ++ " in " ++ existing_path ++ " and " ++ input_path)
+                    if symbols[symbol_id].resolved_ty_text.len() > 0 and symbols[symbol_id].resolved_ty_text != owner_type:
+                        return scan_fail(session, "conflicting global owner type for " ++ name ++ " in " ++ existing_path ++ " and " ++ input_path)
+                if owner_rank > symbols[symbol_id].owner_rank or (owner_rank == symbols[symbol_id].owner_rank and ci_str_compare(input_path, existing_path) < 0):
+                    symbols[symbol_id].owner_module = module_id
+                    symbols[symbol_id].owner_rank = owner_rank
+                    symbols[symbol_id].owner_definition_kind = owner_kind
+                    symbols[symbol_id].resolved_ty_text = ci_ir_owned_text(owner_type)
+                    symbols[symbol_id].resolved_ty = migrate_var_type_id(session, i, owner_type)
             else if with_cimport_decl_kind(session, i) == CK_FUNCTION:
                 let name = with_cimport_decl_name(session, i)
                 let cursor = with_cimport_decl_cursor(session, i)
@@ -1326,15 +1326,15 @@ impl CiProject:
                     // same name in another unit keeps the first's evidence.
                     let header_inline_definition = with_cimport_fn_is_inline(session, i) != 0 and cursor >= 0 and with_ci_cursor_is_definition(session, cursor) != 0 and ci_migrate_location_is_header(loc)
                     if cursor >= 0 and with_ci_cursor_is_definition(session, cursor) != 0:
-                        self.record_call_evidence(session, cursor, name, i)
-                        let static_symbol = self.ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
+                        record_call_evidence(session, cursor, name, i)
+                        let static_symbol = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
                         // A unit's own static keeps its raw signature; a
                         // header's inline definition is decided by who
                         // publishes it (header_owner_module,
                         // resolve_header_definers).
-                        if not header_inline_definition: self.symbols[static_symbol].static_definition = 1
-                        if self.symbols[static_symbol].has_definition == 0:
-                            self.record_fn_evidence(session, i, cursor, static_symbol)
+                        if not header_inline_definition: symbols[static_symbol].static_definition = 1
+                        if symbols[static_symbol].has_definition == 0:
+                            record_fn_evidence(session, i, cursor, static_symbol)
                     // A `static inline` function DEFINED in a header is the
                     // header's API: every includer compiles a private copy,
                     // and the unit of the same name (tommyhashdyn.c for
@@ -1342,32 +1342,32 @@ impl CiProject:
                     // header's code. That unit publishes the one definition;
                     // includers import it. A header no unit owns keeps a
                     // private copy per includer (tommytypes.h's tommy_ilog2).
-                    let header_owner = if header_inline_definition: self.header_owner_module(loc) else: -1
+                    let header_owner = if header_inline_definition: header_owner_module(loc) else: -1
                     // A header no unit owns: each includer that defines it is
                     // recorded; a sole definer publishes it once the scan is
                     // done (a template instantiated in one unit, STC's).
                     if header_owner < 0 and header_inline_definition:
-                        let definer_symbol = self.ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
-                        self.symbols[definer_symbol].add_header_definer(module_id)
+                        let definer_symbol = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
+                        symbols[definer_symbol].add_header_definer(module_id)
                     // The owner publishes it (`pub`), so it may be a method.
                     if header_owner >= 0:
-                        let symbol_id = self.ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
-                        self.symbols[symbol_id].add_consumer(module_id)
-                        self.symbols[symbol_id].owner_module = header_owner
-                        self.symbols[symbol_id].owner_rank = 1
-                        self.symbols[symbol_id].owner_definition_kind = 1
+                        let symbol_id = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
+                        symbols[symbol_id].add_consumer(module_id)
+                        symbols[symbol_id].owner_module = header_owner
+                        symbols[symbol_id].owner_rank = 1
+                        symbols[symbol_id].owner_definition_kind = 1
                         // D107: a header-owned inline definition is a corpus
                         // definition; its evidence counts once.
-                        if self.symbols[symbol_id].has_definition == 0:
-                            self.record_fn_evidence(session, i, cursor, symbol_id)
+                        if symbols[symbol_id].has_definition == 0:
+                            record_fn_evidence(session, i, cursor, symbol_id)
                     i = i + 1
                     continue
-                let symbol_id = self.ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
-                self.symbols[symbol_id].add_consumer(module_id)
+                let symbol_id = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
+                symbols[symbol_id].add_consumer(module_id)
                 // D121 step 3: the attributes any declaration carries, once.
                 let attrs = with_cimport_fn_attributes(session, i)
-                if attrs.len() > 0 and not self.symbols[symbol_id].attrs.contains(attrs):
-                    self.symbols[symbol_id].attrs = self.symbols[symbol_id].attrs ++ attrs
+                if attrs.len() > 0 and not symbols[symbol_id].attrs.contains(attrs):
+                    symbols[symbol_id].attrs = symbols[symbol_id].attrs ++ attrs
                 if cursor < 0 or with_ci_cursor_is_definition(session, cursor) == 0:
                     // D121: a prototype makes the function API a facade may
                     // describe; a definition alone is internal. The
@@ -1381,28 +1381,28 @@ impl CiProject:
                         // `__xmlParserInputBufferCreateFilename`, once proven
                         // a producer, was written into the facade and refused
                         // there as 'not a declaration in scope'.
-                        if not name.starts_with("_"): self.symbols[symbol_id].header_declared = 1
+                        if not name.starts_with("_"): symbols[symbol_id].header_declared = 1
                         // D121 step 5: the header this prototype is in.
-                        if self.symbols[symbol_id].header_file.len() == 0 and ci_migrate_location_is_header(loc): self.symbols[symbol_id].header_file = ci_migrate_location_file(loc)
-                        if self.symbols[symbol_id].has_definition == 0: self.record_fn_signature(session, i, symbol_id)
+                        if symbols[symbol_id].header_file.len() == 0 and ci_migrate_location_is_header(loc): symbols[symbol_id].header_file = ci_migrate_location_file(loc)
+                        if symbols[symbol_id].has_definition == 0: record_fn_signature(session, i, symbol_id)
                     i = i + 1
                     continue
-                let existing_path = self.owner_module_path(symbol_id)
-                if self.symbols[symbol_id].owner_module >= 0 and existing_path != input_path:
+                let existing_path = owner_module_path(symbol_id)
+                if symbols[symbol_id].owner_module >= 0 and existing_path != input_path:
                     // One definition both units include (the same file and line,
                     // an included .c under a header's switch): the first owner
                     // publishes it and this unit imports it, as the C link of
                     // upstream's own build resolves the two to one.
-                    if loc.len() > 0 and self.symbols[symbol_id].definition_location == ci_migrate_definition_identity(loc):
+                    if loc.len() > 0 and symbols[symbol_id].definition_location == ci_migrate_definition_identity(loc):
                         i = i + 1
                         continue
-                    return self.scan_fail(session, "duplicate function definition for " ++ name ++ " in " ++ existing_path ++ " (" ++ self.symbols[symbol_id].definition_location ++ ") and " ++ input_path ++ " (" ++ loc ++ ")")
-                self.symbols[symbol_id].owner_module = module_id
-                self.symbols[symbol_id].owner_rank = 1
-                self.symbols[symbol_id].owner_definition_kind = 1
-                self.symbols[symbol_id].definition_location = ci_migrate_definition_identity(loc)
+                    return scan_fail(session, "duplicate function definition for " ++ name ++ " in " ++ existing_path ++ " (" ++ symbols[symbol_id].definition_location ++ ") and " ++ input_path ++ " (" ++ loc ++ ")")
+                symbols[symbol_id].owner_module = module_id
+                symbols[symbol_id].owner_rank = 1
+                symbols[symbol_id].owner_definition_kind = 1
+                symbols[symbol_id].definition_location = ci_migrate_definition_identity(loc)
                 // D107: the evidence this definition's body gives.
-                self.record_fn_evidence(session, i, cursor, symbol_id)
+                record_fn_evidence(session, i, cursor, symbol_id)
             i = i + 1
 
         with_cimport_dispose(session)
@@ -1921,7 +1921,7 @@ impl CiProject:
         let kept = ci_void_typedef_pointer(translated, written)
         if kept != translated:
             let name = kept.slice(kept.find(" ") + 1, kept.len())
-            if not self.void_typedefs.contains(name): self.void_typedefs.push(name)
+            if not void_typedefs.contains(name): void_typedefs.push(name)
         kept
 
     // The evidence definition `decl_idx` (cursor `cursor`) gives: which
@@ -1932,14 +1932,14 @@ impl CiProject:
     // package declares and never defines (D121 step 3).
     mut fn record_fn_signature(session: i64, decl_idx: i32, symbol_id: i32):
         let count = with_cimport_fn_param_count(session, decl_idx)
-        self.symbols[symbol_id].grow_params(count)
-        self.symbols[symbol_id].ret_ty = ci_ir_owned_text(self.signature_type(with_cimport_fn_return_type_translated(session, decl_idx), with_cimport_fn_return_type_written(session, decl_idx)))
-        self.symbols[symbol_id].variadic = with_cimport_fn_is_variadic(session, decl_idx)
+        symbols[symbol_id].grow_params(count)
+        symbols[symbol_id].ret_ty = ci_ir_owned_text(signature_type(with_cimport_fn_return_type_translated(session, decl_idx), with_cimport_fn_return_type_written(session, decl_idx)))
+        symbols[symbol_id].variadic = with_cimport_fn_is_variadic(session, decl_idx)
         for pi in 0..count:
             let pty_raw = with_cimport_fn_param_type_translated(session, decl_idx, pi)
-            self.symbols[symbol_id].param_ty[pi] = ci_ir_owned_text(self.signature_type(pty_raw, with_cimport_fn_param_type_written(session, decl_idx, pi)))
+            symbols[symbol_id].param_ty[pi] = ci_ir_owned_text(signature_type(pty_raw, with_cimport_fn_param_type_written(session, decl_idx, pi)))
             if ci_type_text_is_fn_ptr(pty_raw):
-                self.symbols[symbol_id].param_fn_ptr[pi] = 1
+                symbols[symbol_id].param_fn_ptr[pi] = 1
 
     mut fn record_fn_evidence(session: i64, decl_idx: i32, cursor: i32, symbol_id: i32):
         // §31.6.3: for a library linked as a prebuilt binary the units read
@@ -1948,21 +1948,21 @@ impl CiProject:
         // as for a function no unit defines, from the headers, the
         // annotations and the registry.
         if g_migrate_facade_without_bodies != 0:
-            self.record_fn_signature(session, decl_idx, symbol_id)
+            record_fn_signature(session, decl_idx, symbol_id)
             return
         let count = with_cimport_fn_param_count(session, decl_idx)
         let names: List[str] = []
         for pi in 0..count:
             names.push(ci_escape_reserved(with_cimport_fn_param_name(session, decl_idx, pi)))
-        self.symbols[symbol_id].grow_params(count)
-        self.symbols[symbol_id].has_definition = 1
+        symbols[symbol_id].grow_params(count)
+        symbols[symbol_id].has_definition = 1
         // D121: the signature's types and the body's ownership records.
-        self.symbols[symbol_id].ret_ty = ci_ir_owned_text(self.signature_type(with_cimport_fn_return_type_translated(session, decl_idx), with_cimport_fn_return_type_written(session, decl_idx)))
-        self.symbols[symbol_id].variadic = with_cimport_fn_is_variadic(session, decl_idx)
+        symbols[symbol_id].ret_ty = ci_ir_owned_text(signature_type(with_cimport_fn_return_type_translated(session, decl_idx), with_cimport_fn_return_type_written(session, decl_idx)))
+        symbols[symbol_id].variadic = with_cimport_fn_is_variadic(session, decl_idx)
         // D198: with how the body uses each pointer parameter's record (`vw`/`vr`/`va`/`vx`).
         // D198: its writes of function-pointer fields and the records it lets escape.
         let field_evidence = ci_fnptr_field_evidence(session, cursor)
-        self.fnptr_evidence = self.fnptr_evidence ++ field_evidence
+        fnptr_evidence = fnptr_evidence ++ field_evidence
         // D213: the variadic lines, with the names a body reads turned into
         // its own parameter indexes (`p<k>`, or `?`).
         for line in ci_va_store_evidence(session, cursor, names).split("\n"):
@@ -1971,9 +1971,9 @@ impl CiProject:
             if line.starts_with("fv\t"):
                 let f = line.split("\t")
                 if f.len() == 9: said = "fv\t" ++ f[1] ++ "\t" ++ f[2] ++ "\t" ++ ci_param_shape(names, f[3]) ++ "\t" ++ ci_param_shape(names, f[4]) ++ "\t" ++ f[5] ++ "\t" ++ f[6] ++ "\t" ++ f[7] ++ "\t" ++ f[8]
-            self.va_evidence.push(self.symbols[symbol_id].name ++ "\t" ++ said)
+            va_evidence.push(symbols[symbol_id].name ++ "\t" ++ said)
         for line in ci_field_pointee_evidence(session, cursor, names).split("\n"):
-            if line.len() > 0: self.pointee_evidence.push(self.symbols[symbol_id].name ++ "\t" ++ line)
+            if line.len() > 0: pointee_evidence.push(symbols[symbol_id].name ++ "\t" ++ line)
         // D213: `fieldstore:<Record.field>` for each function-pointer field
         // the body stores a value that is not null into: it is a setter of
         // it. With it, where the value came from: `fieldstoreparam:<Record.
@@ -1992,45 +1992,45 @@ impl CiProject:
                     if name == ci_escape_reserved(f[3].slice(6, f[3].len())): source = f"fieldstoreparam:{field}:{pj}\n"
                     pj += 1
             if not setter_evidence.contains(source): setter_evidence = setter_evidence ++ source
-        self.symbols[symbol_id].own_evidence = ci_ir_owned_text(ci_body_ownership_evidence(session, cursor, names) ++ ci_value_record_evidence(session, cursor, names) ++ setter_evidence)
+        symbols[symbol_id].own_evidence = ci_ir_owned_text(ci_body_ownership_evidence(session, cursor, names) ++ ci_value_record_evidence(session, cursor, names) ++ setter_evidence)
         // D159: what the body proves about the pointers it is handed.
-        self.symbols[symbol_id].contract_evidence = ci_ir_owned_text(ci_body_contract_evidence(session, cursor, names))
+        symbols[symbol_id].contract_evidence = ci_ir_owned_text(ci_body_contract_evidence(session, cursor, names))
         for pi in 0..count:
-            let ptype = self.signature_type(with_cimport_fn_param_type_translated(session, decl_idx, pi), with_cimport_fn_param_type_written(session, decl_idx, pi))
-            self.symbols[symbol_id].param_ty[pi] = ci_ir_owned_text(ptype)
+            let ptype = signature_type(with_cimport_fn_param_type_translated(session, decl_idx, pi), with_cimport_fn_param_type_written(session, decl_idx, pi))
+            symbols[symbol_id].param_ty[pi] = ci_ir_owned_text(ptype)
             // D159 step 2: the first pointer's NULL test too — a handle the
             // body accepts as NULL (`if (ctx == NULL) return ERR`) is no
             // receiver.
             let first_pointer = pi == 0 and ci_migrate_type_is_raw_pointer(ptype)
             if not ci_type_text_is_fn_ptr(ptype) and not first_pointer: continue
-            if ci_type_text_is_fn_ptr(ptype): self.symbols[symbol_id].param_fn_ptr[pi] = 1
+            if ci_type_text_is_fn_ptr(ptype): symbols[symbol_id].param_fn_ptr[pi] = 1
             if names[pi].len() == 0:
-                if not first_pointer: self.symbols[symbol_id].unanalyzable = 1
+                if not first_pointer: symbols[symbol_id].unanalyzable = 1
                 continue
-            if ci_type_text_is_fn_ptr(ptype) and ci_param_only_called(session, cursor, names[pi], false): self.symbols[symbol_id].param_called_only[pi] = 1
+            if ci_type_text_is_fn_ptr(ptype) and ci_param_only_called(session, cursor, names[pi], false): symbols[symbol_id].param_called_only[pi] = 1
             let test = ci_body_null_test_evidence(session, cursor, names[pi])
-            if test == 1: self.symbols[symbol_id].param_tested[pi] = 1
-            else if test == -1: self.symbols[symbol_id].param_aborting[pi] = 1
-        let fname = with_str_clone_ref(self.symbols[symbol_id].name)
+            if test == 1: symbols[symbol_id].param_tested[pi] = 1
+            else if test == -1: symbols[symbol_id].param_aborting[pi] = 1
+        let fname = with_str_clone_ref(symbols[symbol_id].name)
         for line in ci_body_call_evidence(session, cursor, names).split("\n"):
             if line.len() == 0: continue
             let parts = line.split(":")
             if parts[0] == "null" and parts.len() == 3:
-                let callee = self.ensure_symbol(CiProjectSymbolKind.CIPS_FN, parts[1])
+                let callee = ensure_symbol(CiProjectSymbolKind.CIPS_FN, parts[1])
                 let index = parse(parts[2])
-                self.symbols[callee].grow_params(index + 1)
-                if self.symbols[callee].param_null_caller[index].len() == 0:
-                    self.symbols[callee].param_null_caller[index] = fname
+                symbols[callee].grow_params(index + 1)
+                if symbols[callee].param_null_caller[index].len() == 0:
+                    symbols[callee].param_null_caller[index] = fname
             else if parts[0] == "sink" and parts.len() == 4:
                 let pi = ci_index_of_name(names, parts[3])
-                if pi >= 0: self.symbols[symbol_id].param_sinks[pi] = self.symbols[symbol_id].param_sinks[pi] ++ parts[1] ++ ":" ++ parts[2] ++ ";"
+                if pi >= 0: symbols[symbol_id].param_sinks[pi] = symbols[symbol_id].param_sinks[pi] ++ parts[1] ++ ":" ++ parts[2] ++ ";"
             else if (parts[0] == "field" or parts[0] == "frame" or parts[0] == "global") and parts.len() == 2:
                 let pi = ci_index_of_name(names, parts[1])
-                if pi >= 0: self.symbols[symbol_id].param_sinks[pi] = self.symbols[symbol_id].param_sinks[pi] ++ parts[0] ++ ";"
+                if pi >= 0: symbols[symbol_id].param_sinks[pi] = symbols[symbol_id].param_sinks[pi] ++ parts[0] ++ ";"
             else if parts[0] == "calls" and parts.len() == 2:
-                if not self.symbols[symbol_id].callees.contains(parts[1]): self.symbols[symbol_id].callees.push(parts[1])
+                if not symbols[symbol_id].callees.contains(parts[1]): symbols[symbol_id].callees.push(parts[1])
             else if parts[0] == "assign" and parts.len() == 2:
-                if not self.symbols[symbol_id].assigned_globals.contains(parts[1]): self.symbols[symbol_id].assigned_globals.push(parts[1])
+                if not symbols[symbol_id].assigned_globals.contains(parts[1]): symbols[symbol_id].assigned_globals.push(parts[1])
 
     // A static definition is not a project symbol, but its calls are corpus
     // calls: a NULL it passes to a corpus function is caller evidence
@@ -2042,13 +2042,13 @@ impl CiProject:
         for line in ci_body_call_evidence(session, cursor, names).split("\n"):
             let parts = line.split(":")
             if parts.len() == 2 and (parts[0] == "assign" or parts[0] == "calls"):
-                self.note_static_evidence(fname.to_owned(), parts[0] == "assign", parts[1])
+                note_static_evidence(fname.to_owned(), parts[0] == "assign", parts[1])
             if parts.len() != 3 or parts[0] != "null": continue
-            let callee = self.ensure_symbol(CiProjectSymbolKind.CIPS_FN, parts[1])
+            let callee = ensure_symbol(CiProjectSymbolKind.CIPS_FN, parts[1])
             let index = parse(parts[2])
-            self.symbols[callee].grow_params(index + 1)
-            if self.symbols[callee].param_null_caller[index].len() == 0:
-                self.symbols[callee].param_null_caller[index] = fname.to_owned()
+            symbols[callee].grow_params(index + 1)
+            if symbols[callee].param_null_caller[index].len() == 0:
+                symbols[callee].param_null_caller[index] = fname.to_owned()
 
     // The least fixed point over the corpus (D107): a parameter is Option
     // when its body tests it with a continuing NULL branch, a corpus caller
@@ -2058,70 +2058,70 @@ impl CiProject:
     // sinks with no other evidence is Option for every member. The order
     // of units never enters: the result is a function of the evidence.
     mut fn resolve_fn_ptr_nullability():
-        let n = self.symbols.len()
+        let n = symbols.len()
         for si in 0..n:
-            if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
-            let count = self.symbols[si].param_fn_ptr.len()
-            self.symbols[si].grow_params(count)
+            if symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
+            let count = symbols[si].param_fn_ptr.len()
+            symbols[si].grow_params(count)
             for pi in 0..count:
-                if self.symbols[si].param_fn_ptr[pi] == 0: continue
-                if self.symbols[si].unanalyzable != 0:
-                    self.symbols[si].param_nullable[pi] = 1
-                    self.symbols[si].param_reason[pi] = "Option: body not analyzable"
-                else if self.symbols[si].param_tested[pi] != 0:
-                    self.symbols[si].param_nullable[pi] = 1
-                    self.symbols[si].param_reason[pi] = "Option: body tests it for NULL and continues"
-                else if self.symbols[si].param_null_caller[pi].len() > 0:
-                    self.symbols[si].param_nullable[pi] = 1
-                    self.symbols[si].param_reason[pi] = "Option: caller " ++ self.symbols[si].param_null_caller[pi] ++ " passes NULL"
-                else if self.symbols[si].param_sinks[pi].contains("field;") or self.symbols[si].param_sinks[pi].contains("frame;"):
-                    self.symbols[si].param_nullable[pi] = 1
-                    self.symbols[si].param_reason[pi] = "Option: stored into a record field"
-                else if self.symbols[si].param_sinks[pi].contains("global;"):
-                    self.symbols[si].param_nullable[pi] = 1
-                    self.symbols[si].param_reason[pi] = "Option: assigned to a global"
+                if symbols[si].param_fn_ptr[pi] == 0: continue
+                if symbols[si].unanalyzable != 0:
+                    symbols[si].param_nullable[pi] = 1
+                    symbols[si].param_reason[pi] = "Option: body not analyzable"
+                else if symbols[si].param_tested[pi] != 0:
+                    symbols[si].param_nullable[pi] = 1
+                    symbols[si].param_reason[pi] = "Option: body tests it for NULL and continues"
+                else if symbols[si].param_null_caller[pi].len() > 0:
+                    symbols[si].param_nullable[pi] = 1
+                    symbols[si].param_reason[pi] = "Option: caller " ++ symbols[si].param_null_caller[pi] ++ " passes NULL"
+                else if symbols[si].param_sinks[pi].contains("field;") or symbols[si].param_sinks[pi].contains("frame;"):
+                    symbols[si].param_nullable[pi] = 1
+                    symbols[si].param_reason[pi] = "Option: stored into a record field"
+                else if symbols[si].param_sinks[pi].contains("global;"):
+                    symbols[si].param_nullable[pi] = 1
+                    symbols[si].param_reason[pi] = "Option: assigned to a global"
         // Propagate through sinks to closure.
         var changed = true
         while changed:
             changed = false
             for si in 0..n:
-                if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
-                let count = self.symbols[si].param_fn_ptr.len()
+                if symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
+                let count = symbols[si].param_fn_ptr.len()
                 for pi in 0..count:
-                    if self.symbols[si].param_fn_ptr[pi] == 0 or self.symbols[si].param_nullable[pi] != 0: continue
-                    for sink in self.symbols[si].param_sinks[pi].split(";"):
+                    if symbols[si].param_fn_ptr[pi] == 0 or symbols[si].param_nullable[pi] != 0: continue
+                    for sink in symbols[si].param_sinks[pi].split(";"):
                         if not sink.contains(":"): continue
                         let kv = sink.split(":")
-                        let callee = self.find_symbol(CiProjectSymbolKind.CIPS_FN, kv[0])
+                        let callee = find_symbol(CiProjectSymbolKind.CIPS_FN, kv[0])
                         let index = parse(kv[1])
                         if callee < 0: continue   // not declared by the project: a system prototype, D102 non-null
-                        if self.symbols[callee].has_definition == 0:
-                            self.symbols[si].param_nullable[pi] = 1
-                            self.symbols[si].param_reason[pi] = "Option: passed to " ++ kv[0] ++ ", defined outside the corpus"
+                        if symbols[callee].has_definition == 0:
+                            symbols[si].param_nullable[pi] = 1
+                            symbols[si].param_reason[pi] = "Option: passed to " ++ kv[0] ++ ", defined outside the corpus"
                             changed = true
                             break
-                        if index < self.symbols[callee].param_nullable.len() and self.symbols[callee].param_nullable[index] != 0:
-                            self.symbols[si].param_nullable[pi] = 1
-                            self.symbols[si].param_reason[pi] = "Option: passed to " ++ kv[0] ++ f" param {index}, which is Option"
+                        if index < symbols[callee].param_nullable.len() and symbols[callee].param_nullable[index] != 0:
+                            symbols[si].param_nullable[pi] = 1
+                            symbols[si].param_reason[pi] = "Option: passed to " ++ kv[0] ++ f" param {index}, which is Option"
                             changed = true
                             break
         // A cycle with no other evidence: Option for every member. A
         // parameter still non-null whose sink chain reaches itself is one.
         for si in 0..n:
-            if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
-            let count = self.symbols[si].param_fn_ptr.len()
+            if symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
+            let count = symbols[si].param_fn_ptr.len()
             for pi in 0..count:
-                if self.symbols[si].param_fn_ptr[pi] == 0 or self.symbols[si].param_nullable[pi] != 0: continue
-                self.sink_seen = [:]
-                if self.sink_chain_reaches(si as i32, pi as i32, si as i32, pi as i32, 0):
-                    self.symbols[si].param_nullable[pi] = 1
-                    self.symbols[si].param_reason[pi] = "Option: part of a cycle of forwarded parameters"
+                if symbols[si].param_fn_ptr[pi] == 0 or symbols[si].param_nullable[pi] != 0: continue
+                sink_seen = [:]
+                if sink_chain_reaches(si as i32, pi as i32, si as i32, pi as i32, 0):
+                    symbols[si].param_nullable[pi] = 1
+                    symbols[si].param_reason[pi] = "Option: part of a cycle of forwarded parameters"
         for si in 0..n:
-            if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
-            let count = self.symbols[si].param_fn_ptr.len()
+            if symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
+            let count = symbols[si].param_fn_ptr.len()
             for pi in 0..count:
-                if self.symbols[si].param_fn_ptr[pi] != 0 and self.symbols[si].param_nullable[pi] == 0:
-                    self.symbols[si].param_reason[pi] = if self.symbols[si].param_aborting[pi] != 0: "non-null: the NULL branch aborts (a contract), no NULL callers" else: "non-null: called unconditionally, no NULL callers"
+                if symbols[si].param_fn_ptr[pi] != 0 and symbols[si].param_nullable[pi] == 0:
+                    symbols[si].param_reason[pi] = if symbols[si].param_aborting[pi] != 0: "non-null: the NULL branch aborts (a contract), no NULL callers" else: "non-null: called unconditionally, no NULL callers"
 
     // Whether `from`'s parameter forwards, through any chain of sinks, into
     // `target`'s. Each (symbol, parameter) is entered once per walk
@@ -2131,17 +2131,17 @@ impl CiProject:
     mut fn sink_chain_reaches(from_si: i32, from_pi: i32, target_si: i32, target_pi: i32, depth: i32) -> bool:
         if depth > 64: return false
         let mark = f"{from_si}:{from_pi}"
-        if self.sink_seen.contains(mark): return false
-        self.sink_seen.insert(mark, 1)
-        for sink in self.symbols[from_si].param_sinks[from_pi].split(";"):
+        if sink_seen.contains(mark): return false
+        sink_seen.insert(mark, 1)
+        for sink in symbols[from_si].param_sinks[from_pi].split(";"):
             if not sink.contains(":"): continue
             let kv = sink.split(":")
-            let callee = self.find_symbol(CiProjectSymbolKind.CIPS_FN, kv[0])
+            let callee = find_symbol(CiProjectSymbolKind.CIPS_FN, kv[0])
             if callee < 0: continue
             let index = parse(kv[1])
-            if index >= self.symbols[callee].param_fn_ptr.len(): continue
+            if index >= symbols[callee].param_fn_ptr.len(): continue
             if callee == target_si and index == target_pi: return true
-            if self.sink_chain_reaches(callee, index, target_si, target_pi, depth + 1): return true
+            if sink_chain_reaches(callee, index, target_si, target_pi, depth + 1): return true
         false
 
     // Export the verdicts for CImport and say each one once.
@@ -2150,36 +2150,36 @@ impl CiProject:
         g_migrate_fn_nullable_bits = []
         g_migrate_fn_nullable_reasons = []
         g_migrate_fn_defined_param_types = []
-        for si in 0..self.symbols.len():
-            if self.symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
-            let is_defined = self.symbols[si].has_definition != 0
+        for si in 0..symbols.len():
+            if symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
+            let is_defined = symbols[si].has_definition != 0
             var bits = ""
             var reasons = ""
             var ptys = ""
             var any_extern_nullable = false
-            let count = self.symbols[si].param_fn_ptr.len()
+            let count = symbols[si].param_fn_ptr.len()
             for pi in 0..count:
                 if pi > 0:
                     reasons = reasons ++ "|"
                     ptys = ptys ++ "|"
-                if pi < self.symbols[si].param_ty.len():
-                    ptys = ptys ++ self.symbols[si].param_ty[pi]
-                if self.symbols[si].param_fn_ptr[pi] == 0:
+                if pi < symbols[si].param_ty.len():
+                    ptys = ptys ++ symbols[si].param_ty[pi]
+                if symbols[si].param_fn_ptr[pi] == 0:
                     bits = bits ++ "?"
                     continue
                 if not is_defined:
-                    if self.symbols[si].param_nullable[pi] != 0:
+                    if symbols[si].param_nullable[pi] != 0:
                         bits = bits ++ "1"
-                        reasons = reasons ++ self.symbols[si].param_reason[pi]
+                        reasons = reasons ++ symbols[si].param_reason[pi]
                         any_extern_nullable = true
                     else:
                         bits = bits ++ "?"
                     continue
-                bits = bits ++ (if self.symbols[si].param_nullable[pi] != 0: "1" else: "0")
-                reasons = reasons ++ self.symbols[si].param_reason[pi]
-                if verbose: eprint("migrate: " ++ self.symbols[si].name ++ f" param {pi}: " ++ self.symbols[si].param_reason[pi])
+                bits = bits ++ (if symbols[si].param_nullable[pi] != 0: "1" else: "0")
+                reasons = reasons ++ symbols[si].param_reason[pi]
+                if verbose: eprint("migrate: " ++ symbols[si].name ++ f" param {pi}: " ++ symbols[si].param_reason[pi])
             if not is_defined and not any_extern_nullable: continue
-            g_migrate_fn_nullable_names.push(self.symbols[si].name)
+            g_migrate_fn_nullable_names.push(symbols[si].name)
             g_migrate_fn_nullable_bits.push(bits)
             g_migrate_fn_nullable_reasons.push(reasons)
             g_migrate_fn_defined_param_types.push(ptys)

@@ -384,28 +384,28 @@ impl TokenList:
         return
 
     mut fn append(tag: i32, start: i32, end: i32) -> Unit:
-        self.tags.push(tag)
-        self.starts.push(start)
-        self.ends.push(end)
+        tags.push(tag)
+        starts.push(start)
+        ends.push(end)
 
     fn len() -> i32:
-        self.tags.len() as i32
+        tags.len() as i32
 
     fn get_tag(index: isize) -> i32:
-        self.tags[index]
+        tags[index]
 
     fn get_start(index: isize) -> i32:
-        self.starts[index]
+        starts[index]
 
     fn get_end(index: isize) -> i32:
-        self.ends[index]
+        ends[index]
 
     // Convenience: construct a Span for token at index with a given file_id.
     fn get_span(index: i32, file_id: i32) -> Span:
         Span {
             file: file_id,
-            start: self.starts[index],
-            end: self.ends[index],
+            start: starts[index],
+            end: ends[index],
         }
 
 // Also expose a keyword_lookup alias for the lexer.

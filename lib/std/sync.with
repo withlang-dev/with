@@ -137,8 +137,8 @@ impl[T] Mutex[T]:
     /// Acquire the mutex for reading.
     @[suspends]
     pub fn enter() -> MutexGuard[T]:
-        unsafe { sync_mutex_lock_state(self.ptr as *mut MutexState) }
-        MutexGuard { ptr: self.ptr }
+        unsafe { sync_mutex_lock_state(ptr as *mut MutexState) }
+        MutexGuard { ptr: ptr }
 
     /// Acquire the mutex for writing.
     @[suspends]
@@ -149,7 +149,7 @@ impl[T] Mutex[T]:
 impl[T: Copy] MutexGuard[T]:
     /// Release the read guard, returning a Copy snapshot of the current value.
     pub move fn exit() -> T:
-        let state = self.ptr as *mut MutexState
+        let state = ptr as *mut MutexState
         unsafe { *((*state).value as *mut T) }
 
 impl[T: Copy] MutexGuardMut[T]:
@@ -189,7 +189,7 @@ impl[T] ScopedMut[T] for MutexGuardMut[T]:
 // forever, and the next `enter` spun.
 impl[T] Drop for MutexGuard[T]:
     move fn drop():
-        let state = self.ptr as *mut MutexState
+        let state = ptr as *mut MutexState
         let locked = (&raw mut (unsafe *state).locked as *mut i32) as *mut Atomic[i32]
         (unsafe *locked).store(0, .Release)
 
@@ -252,16 +252,16 @@ impl[T] RwLock[T]:
     /// Acquire for reading.
     @[suspends]
     pub fn enter() -> RwReadGuard[T]:
-        let state = self.ptr as *mut RwLockState
+        let state = ptr as *mut RwLockState
         let word = (&raw mut (unsafe *state).state as *mut i32) as *mut Atomic[i32]
         while true:
             let old = (unsafe *word).load(.Acquire)
             if old >= 0:
                 match (unsafe *word).compare_exchange(old, old + 1, .Acquire, .Relaxed):
-                    Ok(_) => return RwReadGuard { ptr: self.ptr }
+                    Ok(_) => return RwReadGuard { ptr: ptr }
                     Err(_) => ()
             sync_wait_for_progress()
-        RwReadGuard { ptr: self.ptr }
+        RwReadGuard { ptr: ptr }
 
     /// Acquire for writing.
     @[suspends]
@@ -278,7 +278,7 @@ impl[T] RwLock[T]:
 impl[T: Copy] RwReadGuard[T]:
     /// Release read guard, returning a Copy snapshot of the current value.
     pub move fn exit() -> T:
-        let state = self.ptr as *mut RwLockState
+        let state = ptr as *mut RwLockState
         unsafe { *((*state).value as *mut T) }
 
 impl[T: Copy] RwWriteGuard[T]:
@@ -314,7 +314,7 @@ impl[T] ScopedMut[T] for RwWriteGuard[T]:
 
 impl[T] Drop for RwReadGuard[T]:
     move fn drop():
-        let state = self.ptr as *mut RwLockState
+        let state = ptr as *mut RwLockState
         let word = (&raw mut (unsafe *state).state as *mut i32) as *mut Atomic[i32]
         (unsafe *word).fetch_sub(1, .Release)
 
@@ -363,7 +363,7 @@ pub fn Once.new() -> Once:
 impl Once:
     @[suspends]
     pub fn call_once(init: fn() -> Unit) -> Unit:
-        let state = self.ptr as *mut OnceState
+        let state = ptr as *mut OnceState
         let word = (&raw mut (unsafe *state).state as *mut i32) as *mut Atomic[i32]
         while true:
             let current = (unsafe *word).load(.Acquire)
@@ -386,7 +386,7 @@ impl Once:
 
 impl Drop for Once:
     move fn drop():
-        with_free(self.ptr)
+        with_free(ptr)
 
 pub fn Condvar.new() -> Condvar:
     let state = with_alloc(sizeof[CondvarState]() as i64) as *mut CondvarState
@@ -413,14 +413,14 @@ impl Condvar:
         unsafe { sync_mutex_lock_state(lock.ptr as *mut MutexState) }
 
     pub fn notify_one() -> Unit:
-        let state = self.ptr as *mut CondvarState
+        let state = ptr as *mut CondvarState
         let waiters = (&raw mut (unsafe *state).waiters as *mut i32) as *mut Atomic[i32]
         let signals = (&raw mut (unsafe *state).signals as *mut i32) as *mut Atomic[i32]
         if (unsafe *waiters).load(.Acquire) > 0:
             (unsafe *signals).fetch_add(1, .Release)
 
     pub fn notify_all() -> Unit:
-        let state = self.ptr as *mut CondvarState
+        let state = ptr as *mut CondvarState
         let waiters = (&raw mut (unsafe *state).waiters as *mut i32) as *mut Atomic[i32]
         let signals = (&raw mut (unsafe *state).signals as *mut i32) as *mut Atomic[i32]
         let count = (unsafe *waiters).load(.Acquire)
@@ -429,7 +429,7 @@ impl Condvar:
 
 impl Drop for Condvar:
     move fn drop():
-        with_free(self.ptr)
+        with_free(ptr)
 
 pub fn Barrier.new(parties: i32) -> Barrier:
     let state = with_alloc(sizeof[BarrierState]() as i64) as *mut BarrierState
@@ -442,7 +442,7 @@ pub fn Barrier.new(parties: i32) -> Barrier:
 impl Barrier:
     @[suspends]
     pub fn wait() -> bool:
-        let state = self.ptr as *mut BarrierState
+        let state = ptr as *mut BarrierState
         unsafe { sync_barrier_lock(state) }
         let generation = (unsafe *state).generation
         let arrived = (unsafe *state).arrived + 1
@@ -465,7 +465,7 @@ impl Barrier:
 
 impl Drop for Barrier:
     move fn drop():
-        with_free(self.ptr)
+        with_free(ptr)
 
 /// Compatibility alias for old code; prefer `Atomic[i64]`.
 pub type AtomicI64 = Atomic[i64]
