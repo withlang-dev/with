@@ -5395,7 +5395,7 @@ fn ci_parse_postfix_expr(s: &str, params: &str, known: &str) -> str:
             if inner.len() > 0 and inner[0] == 46:
                 let fields_result = ci_translate_designated_init(inner, params, known)
                 if fields_result.len() > 0:
-                    return ".{ " ++ fields_result ++ " }"
+                    return "{ " ++ fields_result ++ " }"
         return ""
     // Function call: ident(args)
     if ci_is_c_ident_prefix(t):
@@ -6848,7 +6848,7 @@ fn ci_translate_designated_init(s: &str, params: &str, known: &str) -> str:
             return ""
         if result.len() > 0:
             result = result ++ ", "
-        result = result ++ "." ++ field_name ++ " = " ++ val
+        result = result ++ ci_escape_reserved(field_name) ++ ": " ++ val
         // Skip comma
         if pos < slen and s[pos] == 44:
             pos = pos + 1
@@ -9065,6 +9065,11 @@ impl CiExprPool:
             return self.null_ptr(ty_id)
         if ci_expr_is_string_lit(self.val(), value_id) and ci_starts_with(ty, "*"):
             return value_id
+        if ci_expr_is_string_lit(self.val(), value_id) and ci_starts_with(ty, "["):
+            let arr_ty_id = types.type_from_translated_text(ty)
+            let arr_init = self.char_array_init_from_string_literal(types, arr_ty_id, self.get_string(self.get_d0(value_id)))
+            if arr_init != 0:
+                return arr_init
         // D102: a function named into a nullable function-pointer slot is
         // `Some` of it; a null, or an `Option` value, is already the slot's.
         if ci_nullable_fn_ptr_inner(ty).len() > 0 and ci_expr_is_null_like(self.val(), value_id):
@@ -9312,54 +9317,74 @@ fn ci_init_list_record_field_cxtype(session: i64, ty_text: &str, ty: i32, field_
 
 // #749: designator machinery for record initializers. A designated
 // initializer child (`.name = value`) surfaces as libclang's unexposed
-// DesignatedInitExpr: kind 100 with exactly one MemberRef designator child
+// DesignatedInitExpr: kind 100 with one or more MemberRef designator children
 // (kind 47 — the reference form, distinct from MemberRefExpr 102) plus the
-// value as the last child. Array and nested designators are not recognized.
+// value as the last child. Parses single (`.a = v`) and chained nested member
+// designators (`.a.b.c = v`); array designators return an empty path so the
+// caller distinguishes via ci_init_child_has_designator.
 let CXK_DESIGNATOR_MEMBER_REF: i32 = 47
 
-fn ci_init_child_designator_name(session: i64, child: i32) -> str:
+fn ci_parse_member_designator_path(src: &str) -> List[str]:
+    let parts = []
+    var pos = 0
+    while pos < src.len():
+        while pos < src.len() and (src[pos] == 32 or src[pos] == 9 or src[pos] == 10 or src[pos] == 13):
+            pos = pos + 1
+        if pos >= src.len() or src[pos] != 46:
+            break
+        pos = pos + 1
+        while pos < src.len() and (src[pos] == 32 or src[pos] == 9 or src[pos] == 10 or src[pos] == 13):
+            pos = pos + 1
+        if pos >= src.len():
+            return []
+        let first = src[pos]
+        if not ((first >= 65 and first <= 90) or (first >= 97 and first <= 122) or first == 95):
+            return []
+        let start = pos
+        pos = pos + 1
+        while pos < src.len():
+            let c = src[pos]
+            if not ((c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95):
+                break
+            pos = pos + 1
+        parts.push(src.slice(start, pos))
+    if parts.len() == 0:
+        return []
+    while pos < src.len() and (src[pos] == 32 or src[pos] == 9 or src[pos] == 10 or src[pos] == 13):
+        pos = pos + 1
+    if pos >= src.len() or src[pos] != 61:
+        return []
+    parts
+
+fn ci_init_child_designator_path(session: i64, child: i32) -> List[str]:
     if with_ci_cursor_kind(session, child) != 100:
-        return ""
-    // Prefer the structural designator when libclang surfaces it (a kind-47
-    // MemberRef child); the C visitor usually does NOT, so fall back to the
-    // child's source text, whose leading `.identifier` IS the designator
-    // (same spelling-location recovery the sizeof path uses).
+        return []
+    // Prefer structural designators when libclang surfaces all of them (kind-47
+    // MemberRef children); the C visitor usually does NOT, so fall back to the
+    // child's source text, whose leading `.a.b =` IS the designator chain.
     let nc = with_ci_num_children(session, child)
-    var member_refs = 0
-    var name = ""
+    let structural = []
     var i = 0
     while i < nc:
         let sub = with_ci_child(session, child, i)
         if with_ci_cursor_kind(session, sub) == CXK_DESIGNATOR_MEMBER_REF:
-            member_refs = member_refs + 1
-            name = with_ci_cursor_spelling(session, sub)
+            let sp = with_ci_cursor_spelling(session, sub)
+            if sp.len() > 0:
+                structural.push(sp)
         i = i + 1
-    if member_refs == 1 and name.len() > 0:
-        return name
+    if structural.len() > 0 and structural.len() + 1 == nc:
+        return structural
     var src = ci_trim(with_ci_cursor_source_text(session, child))
     if src.len() < 2 or src[0] != 46:
-        // The macro body's spelling (ci_init_child_has_designator); a name
-        // that is the macro's parameter resolves by the value's type.
         let spelled = with_ci_cursor_spelling_designator(session, child)
         src = if spelled.len() >= 2 and spelled[0] == 46: spelled ++ " =" else: ""
     if src.len() < 2 or src[0] != 46:
-        return ""
-    let first = src[1]
-    if not ((first >= 65 and first <= 90) or (first >= 97 and first <= 122) or first == 95):
-        return ""
-    var j = 2
-    while j < src.len():
-        let c = src[j]
-        if not ((c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95):
-            break
-        j = j + 1
-    // Only the clean `.name = value` shape resolves; nested (`.a.b = ...`)
-    // and array designators return "" — the caller distinguishes via
-    // ci_init_child_has_designator and bails rather than mis-assigning.
-    let rest = ci_trim(src.slice(j, src.len()))
-    if rest.len() == 0 or rest[0] != 61:
-        return ""
-    src.slice(1, j)
+        return []
+    ci_parse_member_designator_path(src)
+
+fn ci_init_child_designator_name(session: i64, child: i32) -> str:
+    let parts = ci_init_child_designator_path(session, child)
+    if parts.len() == 1: parts[0] else: ""
 
 // True when a kind-100 init child carries ANY designator syntax (leading
 // `.name` or `[index]`). A leading-dot float (`.5`) is a value, not a
@@ -9534,7 +9559,8 @@ impl CiExprPool:
             // member reference that ci_init_child_designator_name would
             // otherwise mistake for a `.member =` designator, misrouting the
             // positional value and failing the whole record init.
-            let designator = if ci_init_child_has_designator(session, child): ci_init_child_designator_name(session, child) else: ""
+            let desig_path = if ci_init_child_has_designator(session, child): ci_init_child_designator_path(session, child) else: []
+            let designator = if desig_path.len() > 0: desig_path[0] else: ""
             var slot: i32 = -1
             var arm_idx: i32 = -1
             if designator.len() == 0:
@@ -9587,11 +9613,32 @@ impl CiExprPool:
                 return 0
             let slot_is_member_record = with_cimport_struct_field_is_anonymous_record(session, decl_idx, slot) != 0
             let slot_is_named = with_cimport_struct_field_name(session, decl_idx, slot).len() > 0
-            if arm_idx < 0 and not record_is_union and slot_is_member_record and not slot_is_named:
+            if desig_path.len() > 1:
+                let field_cursor = ci_decl_field_cursor(session, decl_cursor, slot)
+                let member_decl = ci_field_cursor_anon_record_decl(session, field_cursor)
+                let sub_decl = if member_decl >= 0: member_decl else: ci_record_decl_cursor_for_type(session, with_ci_cursor_type(session, field_cursor))
+                let sub_name = if member_decl >= 0: ci_anon_member_synth_type_name(session, decl_idx, slot) else: with_cimport_struct_field_type_translated(session, decl_idx, slot)
+                if sub_decl < 0:
+                    if g_ci_bail_message.len() == 0:
+                        g_ci_bail_message = "initializer designator '" ++ desig_path[1] ++ "' targets non-record field '" ++ designator ++ "' in '" ++ ty_str ++ "'"
+                        g_ci_bail_location = with_ci_cursor_location(session, child)
+                    return 0
+                var tail_start: isize = 1
+                if arm_idx >= 0:
+                    tail_start = 0
+                let lowered = self.lower_record_designator_path_ir(session, sub_decl, sub_name, desig_path, tail_start, value_cursor, types, scope)
+                if lowered == 0:
+                    return 0
+                slot_exprs[slot] = self.merge_designated_init_slot(slot_exprs[slot], lowered) as i32
+            else if arm_idx < 0 and not record_is_union and slot_is_member_record and not slot_is_named:
                 // A positional value landing on an anonymous member
                 // initializes its first arm (C semantics).
                 arm_idx = 0
-            if arm_idx < 0 and slot_is_member_record and slot_is_named and with_ci_cursor_kind(session, value_cursor) == CXK_INIT_LIST:
+                let lowered = self.lower_anon_member_arm_init(session, decl_idx, decl_cursor, slot, arm_idx, value_cursor, ty_str, types, scope)
+                if lowered == 0:
+                    return 0
+                slot_exprs[slot] = self.merge_designated_init_slot(slot_exprs[slot], lowered) as i32
+            else if arm_idx < 0 and slot_is_member_record and slot_is_named and with_ci_cursor_kind(session, value_cursor) == CXK_INIT_LIST:
                 // A named field of member-record type takes its brace value
                 // as that record's own initializer (`.u8 = {{s, 0}}` fills
                 // `Parent_u8`), lowered against the member's declaration.
@@ -9623,9 +9670,15 @@ impl CiExprPool:
         si = 0
         while si < field_count:
             var v: i32 = slot_exprs[si]
+            let slot_fill_ty = if with_cimport_struct_field_is_anonymous_record(session, decl_idx, si) != 0: ci_anon_member_synth_type_name(session, decl_idx, si) else: with_cimport_struct_field_type_translated(session, decl_idx, si)
+            let slot_field_cursor = ci_decl_field_cursor(session, decl_cursor, si)
             if v == 0 and not record_is_union:
-                let slot_fill_ty = if with_cimport_struct_field_is_anonymous_record(session, decl_idx, si) != 0: ci_anon_member_synth_type_name(session, decl_idx, si) else: with_cimport_struct_field_type_translated(session, decl_idx, si)
-                v = self.zeroed_record_slot_fill(session, ci_decl_field_cursor(session, decl_cursor, si), slot_fill_ty, types) as i32
+                v = self.zeroed_record_slot_fill(session, slot_field_cursor, slot_fill_ty, types) as i32
+            else if v != 0 and self.kind(v as CiExprId) == CiExprKind.CIE_DESIGNATED_INIT:
+                let finalized = self.finalize_nested_record_init(session, slot_field_cursor, slot_fill_ty, v as CiExprId, types)
+                if finalized == 0:
+                    return 0
+                v = finalized as i32
             if v != 0:
                 let pair_name = self.add_string(ci_struct_field_emitted_name(session, decl_idx, si))
                 // D147: a bitfield member's pair is a setter pair (the printer
@@ -9715,15 +9768,196 @@ impl CiExprPool:
         let ec = self.get_d1(existing)
         let as_start = self.get_d0(added)
         let ac = self.get_d1(added)
-        let pairs: List[i32] = []
-        for i in 0..ec * 2:
-            pairs.push(self.get_extra(es + i))
-        for i in 0..ac * 2:
-            pairs.push(self.get_extra(as_start + i))
+        let names = []
+        let vals = []
+        var ncount: i32 = 0
+        var i: i32 = 0
+        while i < ec:
+            names.push(self.get_extra(es + i * 2))
+            vals.push(self.get_extra(es + i * 2 + 1))
+            ncount = ncount + 1
+            i = i + 1
+        var j: i32 = 0
+        while j < ac:
+            let aname_raw = self.get_extra(as_start + j * 2)
+            let aval = self.get_extra(as_start + j * 2 + 1)
+            let aname = ci_init_pair_name(self.val(), aname_raw)
+            var found: i32 = -1
+            var k: i32 = 0
+            while k < ncount and found < 0:
+                if ci_init_pair_name(self.val(), names[k]) == aname:
+                    found = k
+                k = k + 1
+            if found >= 0:
+                let prev = vals[found] as CiExprId
+                let next = aval as CiExprId
+                if self.kind(prev) == CiExprKind.CIE_DESIGNATED_INIT and self.kind(next) == CiExprKind.CIE_DESIGNATED_INIT:
+                    vals[found] = self.merge_designated_init_slot(prev as i32, next) as i32
+                else:
+                    names[found] = aname_raw
+                    vals[found] = aval
+            else:
+                names.push(aname_raw)
+                vals.push(aval)
+                ncount = ncount + 1
+            j = j + 1
         let merged_start = self.extra_len() as i32
-        for p in pairs:
-            self.add_extra(p)
-        self.designated_init(merged_start, ec + ac, self.get_type(added))
+        var m: i32 = 0
+        while m < ncount:
+            self.add_extra(names[m])
+            self.add_extra(vals[m])
+            m = m + 1
+        self.designated_init(merged_start, ncount, self.get_type(added))
+
+    // Lower a nested member designator path (`path[path_idx..] = value_cursor`)
+    // against `decl_cursor` (rendered as `ty_name`) into a single-pair
+    // CIE_DESIGNATED_INIT suitable for merging into the enclosing record slot.
+    fn lower_record_designator_path_ir(session: i64, decl_cursor: i32, ty_name: &str, path: &List[str], path_idx: isize, value_cursor: i32, types: CiTypePool, scope: CiScope) -> CiExprId:
+        let seg = path[path_idx]
+        var field_count: i32 = 0
+        while ci_decl_field_cursor(session, decl_cursor, field_count) >= 0:
+            field_count = field_count + 1
+        var slot: i32 = -1
+        var arm_idx: i32 = -1
+        var fi: i32 = 0
+        while fi < field_count and slot < 0:
+            if with_ci_cursor_spelling(session, ci_decl_field_cursor(session, decl_cursor, fi)) == seg:
+                slot = fi
+            fi = fi + 1
+        if slot < 0:
+            fi = 0
+            while fi < field_count and slot < 0:
+                if with_ci_cursor_is_anon_record_member(session, ci_decl_field_cursor(session, decl_cursor, fi)) != 0:
+                    let probe = ci_anon_member_field_index(session, decl_cursor, fi, seg)
+                    if probe >= 0:
+                        slot = fi
+                        arm_idx = probe
+                fi = fi + 1
+        if slot < 0:
+            if g_ci_bail_message.len() == 0:
+                g_ci_bail_message = "initializer designator '" ++ seg ++ "' not found in '" ++ ty_name ++ "'"
+                g_ci_bail_location = with_ci_cursor_location(session, value_cursor)
+            return 0
+        let field_cursor = ci_decl_field_cursor(session, decl_cursor, slot)
+        let member_decl = ci_field_cursor_anon_record_decl(session, field_cursor)
+        let member_name = self.member_record_synth_name(session, decl_cursor, slot, ty_name)
+        var lowered: CiExprId = 0
+        if path_idx + 1 < path.len():
+            if arm_idx >= 0:
+                lowered = self.lower_record_designator_path_ir(session, member_decl, member_name, path, path_idx, value_cursor, types, scope)
+            else:
+                let sub_decl = if member_decl >= 0: member_decl else: ci_record_decl_cursor_for_type(session, with_ci_cursor_type(session, field_cursor))
+                let sub_name = if member_decl >= 0: member_name else: with_ci_type_translated(session, with_ci_cursor_type(session, field_cursor))
+                if sub_decl < 0:
+                    if g_ci_bail_message.len() == 0:
+                        g_ci_bail_message = "initializer designator '" ++ path[path_idx + 1] ++ "' targets non-record field '" ++ seg ++ "' in '" ++ ty_name ++ "'"
+                        g_ci_bail_location = with_ci_cursor_location(session, value_cursor)
+                    return 0
+                lowered = self.lower_record_designator_path_ir(session, sub_decl, sub_name, path, path_idx + 1, value_cursor, types, scope)
+        else if arm_idx >= 0:
+            lowered = self.lower_member_arm_init_by_cursor(session, member_decl, member_name, arm_idx, value_cursor, types, scope)
+        else if member_decl >= 0 and with_ci_cursor_kind(session, value_cursor) == CXK_INIT_LIST:
+            lowered = self.lower_record_init_by_cursor(session, value_cursor, with_ci_num_children(session, value_cursor), member_decl, member_name, types.named_type_from_text(member_name), types, scope)
+        else:
+            var raw_id = self.lower_expr_ir(session, value_cursor, types, scope)
+            if raw_id == 0:
+                return 0
+            let field_ty = with_ci_type_translated(session, with_ci_cursor_type(session, field_cursor))
+            raw_id = self.decay_array_value_into_pointer_slot(session, value_cursor, raw_id, field_ty, types)
+            lowered = self.coerce_init_expr_to_type(types, raw_id, field_ty)
+        if lowered == 0:
+            return 0
+        let pair_name = self.add_string(self.member_slot_emitted_name(session, decl_cursor, slot))
+        let setter_pair = ci_translate_in_migrate_mode() and with_ci_cursor_is_bitfield(session, field_cursor) != 0
+        let fields_start = self.extra_len() as i32
+        self.add_extra(if setter_pair: ci_init_pair_setter_encode(pair_name) else: pair_name)
+        self.add_extra(lowered as i32)
+        self.designated_init(fields_start, 1, types.named_type_from_text(ty_name))
+
+    // Complete a nested CIE_DESIGNATED_INIT after all sibling designators have
+    // been merged: reject multi-arm union inits and zero-fill any omitted fields
+    // of a nested struct so expression-position struct literals stay complete.
+    fn finalize_nested_record_init(session: i64, field_cursor: i32, slot_ty: &str, init_id: CiExprId, types: CiTypePool) -> CiExprId:
+        if init_id == 0 or self.kind(init_id) != CiExprKind.CIE_DESIGNATED_INIT:
+            return init_id
+        let member_decl = ci_field_cursor_anon_record_decl(session, field_cursor)
+        let sub_decl = if member_decl >= 0: member_decl else: ci_record_decl_cursor_for_type(session, with_ci_cursor_type(session, field_cursor))
+        if sub_decl < 0:
+            return init_id
+        let sub_is_union = with_ci_cursor_kind(session, sub_decl) == CK_UNION
+        let start = self.get_d0(init_id)
+        let count = self.get_d1(init_id)
+        if count == 0:
+            return init_id
+        if sub_is_union:
+            if count > 1:
+                if g_ci_bail_message.len() == 0:
+                    g_ci_bail_message = "union initializer sets multiple arms in '" ++ slot_ty ++ "'"
+                    g_ci_bail_location = with_ci_cursor_location(session, field_cursor)
+                return 0
+            let arm_raw = self.get_extra(start)
+            let arm_val = self.get_extra(start + 1) as CiExprId
+            if self.kind(arm_val) == CiExprKind.CIE_DESIGNATED_INIT:
+                let arm_name = ci_init_pair_name(self.val(), arm_raw)
+                var fi: i32 = 0
+                while ci_decl_field_cursor(session, sub_decl, fi) >= 0:
+                    if self.member_slot_emitted_name(session, sub_decl, fi) == arm_name:
+                        let sub_fc = ci_decl_field_cursor(session, sub_decl, fi)
+                        let sub_ty = if ci_field_cursor_anon_record_decl(session, sub_fc) >= 0: self.member_record_synth_name(session, sub_decl, fi, slot_ty) else: with_ci_type_translated(session, with_ci_cursor_type(session, sub_fc))
+                        let fin = self.finalize_nested_record_init(session, sub_fc, sub_ty, arm_val, types)
+                        if fin == 0:
+                            return 0
+                        let fstart = self.extra_len() as i32
+                        self.add_extra(arm_raw)
+                        self.add_extra(fin as i32)
+                        return self.designated_init(fstart, 1, self.get_type(init_id))
+                    fi = fi + 1
+            return init_id
+        var field_count: i32 = 0
+        while ci_decl_field_cursor(session, sub_decl, field_count) >= 0:
+            field_count = field_count + 1
+        let out_names = []
+        let out_vals = []
+        var out_count: i32 = 0
+        var si: i32 = 0
+        while si < field_count:
+            let sub_fc = ci_decl_field_cursor(session, sub_decl, si)
+            let emitted = self.member_slot_emitted_name(session, sub_decl, si)
+            let sub_ty = if ci_field_cursor_anon_record_decl(session, sub_fc) >= 0: self.member_record_synth_name(session, sub_decl, si, slot_ty) else: with_ci_type_translated(session, with_ci_cursor_type(session, sub_fc))
+            var found_raw: i32 = 0
+            var found_val: i32 = 0
+            var pi: i32 = 0
+            while pi < count:
+                let praw = self.get_extra(start + pi * 2)
+                if ci_init_pair_name(self.val(), praw) == emitted:
+                    found_raw = praw
+                    found_val = self.get_extra(start + pi * 2 + 1)
+                pi = pi + 1
+            if found_val != 0:
+                if self.kind(found_val as CiExprId) == CiExprKind.CIE_DESIGNATED_INIT:
+                    let fin = self.finalize_nested_record_init(session, sub_fc, sub_ty, found_val as CiExprId, types)
+                    if fin == 0:
+                        return 0
+                    found_val = fin as i32
+                out_names.push(found_raw)
+                out_vals.push(found_val)
+                out_count = out_count + 1
+            else:
+                let z = self.zeroed_record_slot_fill(session, sub_fc, sub_ty, types) as i32
+                if z != 0:
+                    let p_name = self.add_string(emitted)
+                    let setter = ci_translate_in_migrate_mode() and with_ci_cursor_is_bitfield(session, sub_fc) != 0
+                    out_names.push(if setter: ci_init_pair_setter_encode(p_name) else: p_name)
+                    out_vals.push(z)
+                    out_count = out_count + 1
+            si = si + 1
+        let fields_start = self.extra_len() as i32
+        var oj: i32 = 0
+        while oj < out_count:
+            self.add_extra(out_names[oj])
+            self.add_extra(out_vals[oj])
+            oj = oj + 1
+        self.designated_init(fields_start, out_count, self.get_type(init_id))
 
     // A record initializer lowered against the record's declaration cursor,
     // for a record the declaration index does not name: one declared in a
@@ -9751,7 +9985,8 @@ impl CiExprPool:
         var next_positional: i32 = 0
         for ci2 in 0..nc:
             let child = with_ci_child(session, cursor, ci2)
-            let designator = if ci_init_child_has_designator(session, child): ci_init_child_designator_name(session, child) else: ""
+            let desig_path = if ci_init_child_has_designator(session, child): ci_init_child_designator_path(session, child) else: []
+            let designator = if desig_path.len() > 0: desig_path[0] else: ""
             var slot: i32 = -1
             var arm_idx: i32 = -1
             if designator.len() == 0:
@@ -9803,7 +10038,21 @@ impl CiExprPool:
                 // initializes its first arm (C semantics).
                 arm_idx = 0
             var lowered: CiExprId = 0
-            if member_decl >= 0 and field_name.len() > 0 and with_ci_cursor_kind(session, value_cursor) == CXK_INIT_LIST:
+            if desig_path.len() > 1:
+                let sub_decl = if member_decl >= 0: member_decl else: ci_record_decl_cursor_for_type(session, with_ci_cursor_type(session, field_cursor))
+                let sub_name = if member_decl >= 0: member_name else: with_ci_type_translated(session, with_ci_cursor_type(session, field_cursor))
+                if sub_decl < 0:
+                    if g_ci_bail_message.len() == 0:
+                        g_ci_bail_message = "initializer designator '" ++ desig_path[1] ++ "' targets non-record field '" ++ designator ++ "' in '" ++ ty_name ++ "'"
+                        g_ci_bail_location = with_ci_cursor_location(session, child)
+                    return 0
+                var tail_start: isize = 1
+                if arm_idx >= 0:
+                    tail_start = 0
+                lowered = self.lower_record_designator_path_ir(session, sub_decl, sub_name, desig_path, tail_start, value_cursor, types, scope)
+                if lowered != 0:
+                    lowered = self.merge_designated_init_slot(slot_exprs[slot], lowered)
+            else if member_decl >= 0 and field_name.len() > 0 and with_ci_cursor_kind(session, value_cursor) == CXK_INIT_LIST:
                 lowered = self.lower_record_init_by_cursor(session, value_cursor, with_ci_num_children(session, value_cursor), member_decl, member_name, types.named_type_from_text(member_name), types, scope)
             else if member_decl >= 0 and arm_idx >= 0 and not record_is_union:
                 lowered = self.lower_member_arm_init_by_cursor(session, member_decl, member_name, arm_idx, value_cursor, types, scope)
@@ -9825,12 +10074,17 @@ impl CiExprPool:
         let pair_values: List[i32] = []
         for si in 0..field_count:
             var v: i32 = slot_exprs[si]
+            let slot_cursor = ci_decl_field_cursor(session, decl_cursor, si)
+            var slot_ty = if ci_field_cursor_anon_record_decl(session, slot_cursor) >= 0: self.member_record_synth_name(session, decl_cursor, si, ty_name) else: ci_record_type_field_type(session, with_ci_cursor_type(session, cursor), si)
+            if slot_ty.len() == 0:
+                slot_ty = with_ci_type_translated(session, with_ci_cursor_type(session, slot_cursor))
             if v == 0 and not record_is_union:
-                let slot_cursor = ci_decl_field_cursor(session, decl_cursor, si)
-                var slot_ty = if ci_field_cursor_anon_record_decl(session, slot_cursor) >= 0: self.member_record_synth_name(session, decl_cursor, si, ty_name) else: ci_record_type_field_type(session, with_ci_cursor_type(session, cursor), si)
-                if slot_ty.len() == 0:
-                    slot_ty = with_ci_type_translated(session, with_ci_cursor_type(session, slot_cursor))
                 v = self.zeroed_record_slot_fill(session, slot_cursor, slot_ty, types) as i32
+            else if v != 0 and self.kind(v as CiExprId) == CiExprKind.CIE_DESIGNATED_INIT:
+                let finalized = self.finalize_nested_record_init(session, slot_cursor, slot_ty, v as CiExprId, types)
+                if finalized == 0:
+                    return 0
+                v = finalized as i32
             if v != 0:
                 let pair_name = self.add_string(self.member_slot_emitted_name(session, decl_cursor, si))
                 let setter_pair = ci_translate_in_migrate_mode() and with_ci_cursor_is_bitfield(session, ci_decl_field_cursor(session, decl_cursor, si)) != 0
@@ -12017,16 +12271,18 @@ impl CiExprPool:
             return self.int_lit(s, 0)
 
         if kind == CXK_FLOAT_LITERAL:
-            // A hexadecimal float (`0x1.0p-52`) has no With spelling: it is
-            // evaluated and written as the decimal that reads back to the
-            // same binary64 (17 significant digits).
-            let literal_text = with_ci_cursor_source_text(session, cursor)
-            if ci_is_hex_float_text(literal_text):
+            // A hexadecimal float (`0x1.0p-52`) or a macro-expanded float
+            // literal (`#define K 0.301...`, including `#undef`'d macros) has
+            // no direct numeric source text: evaluate it and write the decimal
+            // that reads back to the same binary64 (17 significant digits).
+            let literal_text = ci_trim(with_ci_cursor_source_text(session, cursor))
+            let starts_numeric = literal_text.len() > 0 and ((literal_text[0] >= 48 and literal_text[0] <= 57) or literal_text[0] == 46)
+            if ci_is_hex_float_text(literal_text) or not starts_numeric:
                 let value: f64 = 0.0
                 if unsafe { with_ci_eval_as_float(session, cursor, &raw mut value) } == 0:
                     g_ci_bail_location = with_ci_cursor_location(session, cursor)
                     g_ci_bail_kind = kind
-                    g_ci_bail_message = "hexadecimal float literal did not evaluate"
+                    g_ci_bail_message = "float literal did not evaluate"
                     return 0
                 let s = self.add_string(with_fmt_f64_spec(value, 0, 0, 16, 101))
                 return self.add(CiExprKind.CIE_FLOAT_LIT, s, 0, 0, 0)
@@ -19156,7 +19412,7 @@ fn ci_translate_c_initializer_for_cursor_type(session: i64, init_src: &str, ty: 
         var translated = ci_translate_c_expr(trimmed, "", "")
         if translated.len() == 0:
             return ""
-        if ci_starts_with(translated, ".{") and ty.len() > 0 and ty[0] != 91:
+        if ci_starts_with(translated, "{") and ty.len() > 0 and ty[0] != 91:
             translated = ty ++ " " ++ translated
         // C converts an initializer to the object's type as an assignment
         // does (C11 6.7.9p11); where With converts nothing implicitly but a
@@ -19186,7 +19442,7 @@ fn ci_translate_c_initializer_for_cursor_type(session: i64, init_src: &str, ty: 
         let designated = ci_translate_c_expr(trimmed, "", "")
         if designated.len() == 0:
             return ""
-        if ci_starts_with(designated, ".{") and ty.len() > 0 and ty[0] != 91:
+        if ci_starts_with(designated, "{") and ty.len() > 0 and ty[0] != 91:
             return ty ++ " " ++ designated
         return designated
 

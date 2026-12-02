@@ -1,0 +1,2368 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_array_obj
+use std.engines.lexbor.core_mem
+use std.engines.lexbor.core_dobject
+use std.engines.lexbor.core_avl
+use std.engines.lexbor.core_bst
+use std.engines.lexbor.core_mraw
+use std.engines.lexbor.core_utils
+use std.engines.lexbor.core_str
+use std.engines.lexbor.core_hash
+use std.engines.lexbor.core_shs
+use std.engines.lexbor.dom_interface
+use std.engines.lexbor.dom_collection
+use std.engines.lexbor.dom_exception
+use std.engines.lexbor.dom_if_event_target
+use std.engines.lexbor.dom_if_node
+use std.engines.lexbor.lxb_ns
+use std.engines.lexbor.dom_if_attr
+use std.engines.lexbor.lxb_tag
+use std.engines.lexbor.dom_if_element
+use std.engines.lexbor.dom_if_document
+use std.engines.lexbor.html_token_attr
+use std.engines.lexbor.html_token
+use std.engines.lexbor.html_tok_error
+use std.engines.lexbor.html_tag
+use std.engines.lexbor.html_tok_state
+use std.engines.lexbor.html_tok_state_rawtext
+use std.engines.lexbor.html_tok_state_rcdata
+use std.engines.lexbor.html_tok_state_script
+use std.option
+use std.collections.List
+
+// contract: unproved:0:indexed as an array,unproved:1:returns a pointer loaded from the parameter
+unsafe fn lexbor_sbst_entry_static_find(__param_strt: *const lexbor_sbst_entry_static_t, __param_root: *const lexbor_sbst_entry_static_t, __param_key: u8) -> *const lexbor_sbst_entry_static_t {
+    var __local_root = __param_root
+    while (__local_root != __param_strt) {
+        if ((*__local_root).key == __param_key) {
+            return __local_root
+
+        }
+        if (__param_key > (*__local_root).key) {
+            (__local_root = ((&raw const (__param_strt[(*__local_root).right]) as *const lexbor_sbst_entry_static_t)))
+
+        } else {
+            (__local_root = ((&raw const (__param_strt[(*__local_root).left]) as *const lexbor_sbst_entry_static_t)))
+
+        }
+
+    }
+
+    return ((null as *const lexbor_sbst_entry_static_t))
+
+}
+
+// contract: unproved:0:memset is outside the corpus and not a known pure reader
+unsafe fn lexbor_array_obj_erase(__param_array: *mut lexbor_array_obj_t) -> Unit {
+    (*__param_array) = lexbor_array_obj_t.zeroed()
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_obj_get(__param_array: *const lexbor_array_obj_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list + (((__param_idx as u64) *% ((*__param_array).struct_size as u64)) as usize)) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_obj_length(__param_array: *mut lexbor_array_obj_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_obj_size(__param_array: *mut lexbor_array_obj_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_array_obj_struct_size(__param_array: *mut lexbor_array_obj_t) -> u64 {
+    return (*__param_array).struct_size
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_obj_last(__param_array: *mut lexbor_array_obj_t) -> *mut c_void {
+    if ((*__param_array).length == 0) {
+        return null
+
+    }
+
+    return ((((*__param_array).list + ((((((*__param_array).length as u64) -% (1 as u64)) as u64) *% ((*__param_array).struct_size as u64)) as usize)) as *mut c_void))
+
+}
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size(__param_data: *mut c_void) -> u64 {
+    return (*(((__param_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut u64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size_set(__param_data: *mut c_void, __param_size: u64) -> Unit {
+    var __local_data = __param_data
+    (__local_data = ((((__local_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut c_void)))
+
+    with_memcpy((__local_data as *mut u8), (((&raw mut __param_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+}
+
+// contract: receiver-mut:lexbor_mraw_t,unproved:1:read only
+unsafe fn lexbor_mraw_dup(__param_mraw: *mut lexbor_mraw_t, __param_src: *const c_void, __param_size: u64) -> *mut c_void {
+    var __local_data: *mut c_void = (*__param_mraw).lexbor_mraw_alloc(__param_size)
+
+    if (__local_data != null) {
+        with_memcpy((__local_data as *mut u8), (__param_src as *const u8), (__param_size as i64))
+
+    }
+
+    return __local_data
+
+}
+
+unsafe fn lexbor_mraw_reference_count(__param_mraw: *mut lexbor_mraw_t) -> u64 {
+    return (*__param_mraw).ref_count
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_str_data(__param_str: *mut lexbor_str_t) -> *mut u8 {
+    return (*__param_str).data
+
+}
+
+unsafe fn lexbor_str_length(__param_str: *mut lexbor_str_t) -> u64 {
+    return (*__param_str).length
+
+}
+
+unsafe fn lexbor_str_size(__param_str: *mut lexbor_str_t) -> u64 {
+    return lexbor_mraw_data_size(((*__param_str).data as *mut c_void))
+
+}
+
+// contract: receiver-mut:lexbor_str_t,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_str_data_set(__param_str: *mut lexbor_str_t, __param_data: *mut u8) {
+    ((*__param_str).data = __param_data)
+
+}
+
+// contract: receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally
+unsafe fn lexbor_str_length_set(__param_str: *mut lexbor_str_t, __param_mraw: *mut lexbor_mraw_t, __param_length: u64) -> *mut u8 {
+    if (__param_length >= lexbor_str_size(__param_str)) {
+        var __local_tmp: *mut u8
+
+        (__local_tmp = lexbor_str_realloc(__param_str, __param_mraw, (((__param_length as u64) +% (1 as u64)) as u64)))
+
+        if (__local_tmp == null) {
+            return ((null as *mut u8))
+
+        }
+
+    }
+
+    ((*__param_str).length = __param_length)
+
+    (((*__param_str).data[__param_length]) = ((0 as u8)))
+
+    return (*__param_str).data
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_hash_mraw(__param_hash: *const lexbor_hash) -> *mut lexbor_mraw_t {
+    return (*__param_hash).mraw
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_hash_entry_str(__param_entry: *const lexbor_hash_entry) -> *mut u8 {
+    if ((*__param_entry).length <= 16) {
+        return (&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8)
+
+    }
+
+    return (*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str
+
+}
+
+// contract: receiver-mut:lexbor_hash_entry,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_hash_entry_str_set(__param_entry: *mut lexbor_hash_entry, __param_data: *mut u8, __param_length: u64) -> *mut u8 {
+    ((*__param_entry).length = __param_length)
+
+    if (__param_length <= 16) {
+        with_memcpy(((&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8) as *mut u8), ((__param_data as *const c_void) as *const u8), (__param_length as i64))
+
+        return (&(*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).short_str[0] as *mut u8)
+
+    }
+
+    ((*__param_entry).u.long_str = __param_data)
+
+    return (*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str
+
+}
+
+// contract: unproved:0:lexbor_mraw_free may write through it,unproved:1:out-parameter read before the write
+unsafe fn lexbor_hash_entry_str_free(__param_hash: *mut lexbor_hash, __param_entry: *mut lexbor_hash_entry) {
+    if ((*__param_entry).length > 16) {
+        lexbor_mraw_free((*__param_hash).mraw, ((*(&raw const (*__param_entry).u as *const lexbor_hash_entry_u)).long_str as *mut c_void))
+
+    }
+
+    ((*__param_entry).length = ((0 as u64)))
+
+}
+
+// contract: unproved:0:lexbor_dobject_calloc may write through it
+unsafe fn lexbor_hash_entry_create(__param_hash: *mut lexbor_hash) -> *mut lexbor_hash_entry {
+    return (((*((*__param_hash).entries)).lexbor_dobject_calloc() as *mut lexbor_hash_entry))
+
+}
+
+// contract: unproved:0:lexbor_dobject_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_hash_entry_destroy(__param_hash: *mut lexbor_hash, __param_entry: *mut lexbor_hash_entry) -> *mut lexbor_hash_entry {
+    return ((lexbor_dobject_free((*__param_hash).entries, (__param_entry as *mut c_void)) as *mut lexbor_hash_entry))
+
+}
+
+unsafe fn lexbor_hash_entries_count(__param_hash: *mut lexbor_hash) -> u64 {
+    return lexbor_dobject_allocated((*__param_hash).entries)
+
+}
+
+// contract: unproved:0:returns a pointer loaded from the parameter
+unsafe fn lexbor_shs_hash_get_static(__param_table: *const lexbor_shs_hash_t, __param_table_size: u64, __param_key: u32) -> *const lexbor_shs_hash_t {
+    var __local_entry: *const lexbor_shs_hash_t
+
+    (__local_entry = ((&raw const (__param_table[((((__param_key as u64) % (__param_table_size as u64)) as u64) +% (1 as u64))]) as *const lexbor_shs_hash_t)))
+
+    do {
+        if ((*__local_entry).key == __param_key) {
+            return __local_entry
+
+        }
+
+        (__local_entry = ((&raw const (__param_table[(*__local_entry).next]) as *const lexbor_shs_hash_t)))
+
+    } while (__local_entry != __param_table)
+
+    return ((null as *const lexbor_shs_hash_t))
+
+}
+
+// contract: stored-unknown:0 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_collection_make(__param_document: *mut lxb_dom_document, __param_start_list_size: u64) -> *mut lxb_dom_collection_t {
+    var __local_status: u32
+
+    var __local_col: *mut lxb_dom_collection_t
+
+    (__local_col = lxb_dom_collection_create(__param_document))
+
+    (__local_status = ((lxb_dom_collection_init(__local_col, __param_start_list_size) as u32)))
+
+    if (__local_status != 0) {
+        return ((lxb_dom_collection_destroy(__local_col, (true as bool)) as *mut lxb_dom_collection_t))
+
+    }
+
+    return __local_col
+
+}
+
+unsafe fn lxb_dom_collection_clean(__param_col: *mut lxb_dom_collection_t) {
+    lexbor_array_clean(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t))
+
+}
+
+// contract: receiver:lxb_dom_collection_t,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_collection_append(__param_col: *mut lxb_dom_collection_t, __param_value: *mut c_void) -> u32 {
+    return lexbor_array_push(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t), __param_value)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_collection_element(__param_col: *mut lxb_dom_collection_t, __param_idx: u64) -> *mut lxb_dom_element {
+    return ((lexbor_array_get(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t), __param_idx) as *mut lxb_dom_element))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_collection_node(__param_col: *mut lxb_dom_collection_t, __param_idx: u64) -> *mut lxb_dom_node {
+    return ((lexbor_array_get(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t), __param_idx) as *mut lxb_dom_node))
+
+}
+
+unsafe fn lxb_dom_collection_length(__param_col: *mut lxb_dom_collection_t) -> u64 {
+    return lexbor_array_length(((&raw const (*__param_col).array as *const lexbor_array_t) as *mut lexbor_array_t))
+
+}
+
+unsafe fn lxb_dom_node_tag_id(__param_node: *mut lxb_dom_node) -> u64 {
+    return (*__param_node).local_name
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_next(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).next
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_prev(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).prev
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_parent(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).parent
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_first_child(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).first_child
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_node_last_child(__param_node: *mut lxb_dom_node) -> *mut lxb_dom_node {
+    return (*__param_node).last_child
+
+}
+
+unsafe fn lxb_dom_node_type(__param_node: *mut lxb_dom_node) -> i32 {
+    return (*__param_node).type
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+unsafe fn lxb_dom_attr_value(__param_attr: *mut lxb_dom_attr, __param_len: *mut u64) -> *const u8 {
+    if ((*__param_attr).value == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    if (__param_len != null) {
+        ((*__param_len) = (*(*__param_attr).value).length)
+
+    }
+
+    return (((*(*__param_attr).value).data as *const u8))
+
+}
+
+// contract: unproved:1:out-parameter written conditionally
+unsafe fn lxb_tag_name_by_id(__param_tag_id: u64, __param_len: *mut u64) -> *const u8 {
+    var __local_data: *const lxb_tag_data_t = lxb_tag_data_by_id(__param_tag_id)
+
+    if (__local_data == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    if (__param_len != null) {
+        ((*__param_len) = (*(&raw const (*__local_data).entry as *const lexbor_hash_entry)).length)
+
+    }
+
+    return ((lexbor_hash_entry_str((&raw const (*__local_data).entry as *const lexbor_hash_entry)) as *const u8))
+
+}
+
+// contract: unproved:1:out-parameter written conditionally
+unsafe fn lxb_tag_name_upper_by_id(__param_tag_id: u64, __param_len: *mut u64) -> *const u8 {
+    var __local_data: *const lxb_tag_data_t = lxb_tag_data_by_id(__param_tag_id)
+
+    if (__local_data == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    if (__param_len != null) {
+        ((*__param_len) = (*(&raw const (*__local_data).entry as *const lexbor_hash_entry)).length)
+
+    }
+
+    return ((lexbor_hash_entry_str((&raw const (*__local_data).entry as *const lexbor_hash_entry)) as *const u8))
+
+}
+
+// contract: receiver:lexbor_hash,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_tag_id_by_name(__param_hash: *mut lexbor_hash, __param_name: *const u8, __param_len: u64) -> u64 {
+    var __local_data: *const lxb_tag_data_t = lxb_tag_data_by_name(__param_hash, __param_name, __param_len)
+
+    if (__local_data == null) {
+        return ((0 as u64))
+
+    }
+
+    return (*__local_data).tag_id
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_tag_mraw(__param_hash: *mut lexbor_hash) -> *mut lexbor_mraw_t {
+    return ((lexbor_hash_mraw((__param_hash as *const lexbor_hash)) as *mut lexbor_mraw_t))
+
+}
+
+// contract: unproved:0:memset is outside the corpus and not a known pure reader
+unsafe fn lxb_html_token_clean(__param_token: *mut lxb_html_token_t) -> Unit {
+    (*__param_token) = lxb_html_token_t.zeroed()
+
+}
+
+unsafe fn lxb_html_token_create_eof(__param_dobj: *mut lexbor_dobject_t) -> *mut lxb_html_token_t {
+    return (((*__param_dobj).lexbor_dobject_calloc() as *mut lxb_html_token_t))
+
+}
+
+pub fn lxb_html_tokenizer_create() -> *mut lxb_html_tokenizer {
+    return ((lexbor_calloc((1 as u64), (sizeof[lxb_html_tokenizer]() as u64)) as *mut lxb_html_tokenizer))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lxb_html_tokenizer_init(__param_tkz: *mut lxb_html_tokenizer) -> u32 {
+    var __local_status: u32
+
+    if (__param_tkz == null) {
+        return ((3 as u32))
+
+    }
+
+    ((*__param_tkz).mraw = lexbor_mraw_create())
+
+    (__local_status = ((lexbor_mraw_init((*__param_tkz).mraw, (1024 as u64)) as u32)))
+
+    if (__local_status != 0) {
+        return __local_status
+
+    }
+
+    ((*__param_tkz).token = ((null as *mut lxb_html_token_t)))
+
+    ((*__param_tkz).dobj_token = lexbor_dobject_create())
+
+    (__local_status = ((lexbor_dobject_init((*__param_tkz).dobj_token, (4096 as u64), (sizeof[lxb_html_token_t]() as u64)) as u32)))
+
+    if (__local_status != 0) {
+        return __local_status
+
+    }
+
+    ((*__param_tkz).dobj_token_attr = lexbor_dobject_create())
+
+    (__local_status = ((lexbor_dobject_init((*__param_tkz).dobj_token_attr, (4096 as u64), (sizeof[lxb_html_token_attr]() as u64)) as u32)))
+
+    if (__local_status != 0) {
+        return __local_status
+
+    }
+
+    ((*__param_tkz).parse_errors = lexbor_array_obj_create())
+
+    (__local_status = ((lexbor_array_obj_init((*__param_tkz).parse_errors, (16 as u64), (sizeof[lxb_html_tokenizer_error_t]() as u64)) as u32)))
+
+    if (__local_status != 0) {
+        return __local_status
+
+    }
+
+    ((*__param_tkz).start = ((lexbor_malloc((((16384 as u64) *% (sizeof[u8]() as u64)) as u64)) as *mut u8)))
+
+    if ((*__param_tkz).start == null) {
+        return ((2 as u32))
+
+    }
+
+    ((*__param_tkz).pos = (*__param_tkz).start)
+
+    ((*__param_tkz).end = ((((*__param_tkz).start + (((4096 * 4) as isize) as usize)) as *const u8)))
+
+    ((*__param_tkz).tree = ((null as *mut lxb_html_tree)))
+
+    ((*__param_tkz).tags = ((null as *mut lexbor_hash)))
+
+    ((*__param_tkz).attrs = ((null as *mut lexbor_hash)))
+
+    ((*__param_tkz).attrs_mraw = ((null as *mut lexbor_mraw_t)))
+
+    ((*__param_tkz).state = Some(lxb_html_tokenizer_state_data_before))
+
+    ((*__param_tkz).state_return = null)
+
+    ((*__param_tkz).callback_token_done = Some(lxb_html_tokenizer_token_done))
+
+    ((*__param_tkz).callback_token_ctx = null)
+
+    ((*__param_tkz).is_eof = false)
+
+    ((*__param_tkz).status = ((0 as u32)))
+
+    ((*__param_tkz).base = ((null as *mut lxb_html_tokenizer)))
+
+    ((*__param_tkz).ref_count = ((1 as u64)))
+
+    return ((0 as u32))
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,owned:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tokenizer_inherit(__param_tkz_to: *mut lxb_html_tokenizer, __param_tkz_from: *mut lxb_html_tokenizer) -> u32 {
+    var __local_status: u32
+
+    ((*__param_tkz_to).tags = (*__param_tkz_from).tags)
+
+    ((*__param_tkz_to).attrs = (*__param_tkz_from).attrs)
+
+    ((*__param_tkz_to).attrs_mraw = (*__param_tkz_from).attrs_mraw)
+
+    ((*__param_tkz_to).mraw = (*__param_tkz_from).mraw)
+
+    ((*__param_tkz_to).token = ((null as *mut lxb_html_token_t)))
+
+    ((*__param_tkz_to).dobj_token = (*__param_tkz_from).dobj_token)
+
+    ((*__param_tkz_to).dobj_token_attr = (*__param_tkz_from).dobj_token_attr)
+
+    ((*__param_tkz_to).parse_errors = lexbor_array_obj_create())
+
+    (__local_status = ((lexbor_array_obj_init((*__param_tkz_to).parse_errors, (16 as u64), (sizeof[lxb_html_tokenizer_error_t]() as u64)) as u32)))
+
+    if (__local_status != 0) {
+        return __local_status
+
+    }
+
+    ((*__param_tkz_to).state = Some(lxb_html_tokenizer_state_data_before))
+
+    ((*__param_tkz_to).state_return = null)
+
+    ((*__param_tkz_to).callback_token_done = Some(lxb_html_tokenizer_token_done))
+
+    ((*__param_tkz_to).callback_token_ctx = null)
+
+    ((*__param_tkz_to).is_eof = false)
+
+    ((*__param_tkz_to).status = ((0 as u32)))
+
+    ((*__param_tkz_to).base = __param_tkz_from)
+
+    ((*__param_tkz_to).ref_count = ((1 as u64)))
+
+    ((*__param_tkz_to).start = (*__param_tkz_from).start)
+
+    ((*__param_tkz_to).end = (*__param_tkz_from).end)
+
+    ((*__param_tkz_to).pos = (*__param_tkz_to).start)
+
+    return ((0 as u32))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lxb_html_tokenizer_ref(__param_tkz: *mut lxb_html_tokenizer) -> *mut lxb_html_tokenizer {
+    if (__param_tkz == null) {
+        return ((null as *mut lxb_html_tokenizer))
+
+    }
+
+    if ((*__param_tkz).base != null) {
+        return ((lxb_html_tokenizer_ref((*__param_tkz).base) as *mut lxb_html_tokenizer))
+
+    }
+
+    ((*__param_tkz).ref_count = ((*__param_tkz).ref_count +% 1))
+
+    return __param_tkz
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lxb_html_tokenizer_unref(__param_tkz: *mut lxb_html_tokenizer) -> *mut lxb_html_tokenizer {
+    var __ci_expr_logic_0: i32
+
+    if (__param_tkz == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if (*__param_tkz).ref_count == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((null as *mut lxb_html_tokenizer))
+
+    }
+
+
+    if ((*__param_tkz).base != null) {
+        ((*__param_tkz).base = lxb_html_tokenizer_unref((*__param_tkz).base))
+
+    }
+
+    ((*__param_tkz).ref_count = ((*__param_tkz).ref_count -% 1))
+
+    if ((*__param_tkz).ref_count == 0) {
+        lxb_html_tokenizer_destroy(__param_tkz)
+
+    }
+
+    return ((null as *mut lxb_html_tokenizer))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lxb_html_tokenizer_destroy(__param_tkz: *mut lxb_html_tokenizer) -> *mut lxb_html_tokenizer {
+    if (__param_tkz == null) {
+        return ((null as *mut lxb_html_tokenizer))
+
+    }
+
+    if ((*__param_tkz).base == null) {
+        if (((*__param_tkz).opt as u32) & (1 as u32)) {
+            (*__param_tkz).tags_destroy()
+
+        }
+
+        if (((*__param_tkz).opt as u32) & (2 as u32)) {
+            (*__param_tkz).attrs_destroy()
+
+        }
+
+        lexbor_mraw_destroy((*__param_tkz).mraw, (true as bool))
+
+        lexbor_dobject_destroy((*__param_tkz).dobj_token, (true as bool))
+
+        lexbor_dobject_destroy((*__param_tkz).dobj_token_attr, (true as bool))
+
+        lexbor_free(((*__param_tkz).start as *mut c_void))
+
+    }
+
+    ((*__param_tkz).parse_errors = lexbor_array_obj_destroy((*__param_tkz).parse_errors, (true as bool)))
+
+    return ((lexbor_free((__param_tkz as *mut c_void)) as *mut lxb_html_tokenizer))
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tokenizer_chunk(__param_tkz: *mut lxb_html_tokenizer, __param_data: *const u8, __param_size: u64) -> u32 {
+    var __local_data = __param_data
+    var __local_end: *const u8 = (__local_data + (__param_size as usize))
+
+    if (((*__param_tkz).opt as u32) & (8 as u32)) {
+        lxb_html_tokenizer_validate_input(__param_tkz, __local_data, __param_size)
+
+    }
+
+    ((*__param_tkz).is_eof = false)
+
+    ((*__param_tkz).status = ((0 as u32)))
+
+    ((*__param_tkz).last = __local_end)
+
+    while (__local_data < __local_end) {
+        (__local_data = (*__param_tkz).state.unwrap()(__param_tkz, __local_data, __local_end))
+
+    }
+
+    return (*__param_tkz).status
+
+}
+
+extern fn lxb_html_tokenizer_change_incoming(__param_tkz: *mut lxb_html_tokenizer, __param_pos: *const u8) -> *const u8
+// contract: unproved:0:lxb_html_tokenizer_error_add may write through it
+pub unsafe fn lxb_html_tokenizer_attr_last_duplicate(__param_tkz: *mut lxb_html_tokenizer) {
+    var __local_token: *mut lxb_html_token_t
+
+    var __local_attr: *mut lxb_html_token_attr
+
+    var __local_last: *mut lxb_html_token_attr
+
+
+    (__local_token = (*__param_tkz).token)
+
+    (__local_attr = (*__local_token).attr_first)
+
+    (__local_last = (*__local_token).attr_last)
+
+    while (__local_attr != __local_last) {
+        if ((*__local_attr).name == (*__local_last).name) {
+            lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, (*__local_last).name_begin, (9 as i32))
+
+            lxb_html_token_attr_remove(__local_token, __local_last)
+
+            lxb_html_token_attr_destroy(__local_last, (*__param_tkz).dobj_token_attr)
+
+            return
+
+        }
+
+        (__local_attr = (*__local_attr).next)
+
+    }
+
+}
+
+// contract: unproved:0:lxb_html_tokenizer_error_add may write through it
+pub unsafe fn lxb_html_tokenizer_validate_close_tag(__param_tkz: *mut lxb_html_tokenizer) {
+    if ((*(*__param_tkz).token).attr_last != null) {
+        lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, (*(*(*__param_tkz).token).attr_last).name_begin, (8 as i32))
+
+    }
+
+    if (((*(*__param_tkz).token).type as i32) & (LXB_HTML_TOKEN_TYPE_CLOSE_SELF as i32)) {
+        lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, (*(*__param_tkz).token).end, (10 as i32))
+
+    }
+
+}
+
+unsafe fn lxb_html_tokenizer_status_set(__param_tkz: *mut lxb_html_tokenizer, __param_status: u32) {
+    ((*__param_tkz).status = __param_status)
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,owned:1 — stores an argument; ownership not modeled
+unsafe fn lxb_html_tokenizer_tags_set(__param_tkz: *mut lxb_html_tokenizer, __param_tags: *mut lexbor_hash) {
+    ((*__param_tkz).tags = __param_tags)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_html_tokenizer_tags(__param_tkz: *mut lxb_html_tokenizer) -> *mut lexbor_hash {
+    return (*__param_tkz).tags
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,owned:1 — stores an argument; ownership not modeled
+unsafe fn lxb_html_tokenizer_attrs_set(__param_tkz: *mut lxb_html_tokenizer, __param_attrs: *mut lexbor_hash) {
+    ((*__param_tkz).attrs = __param_attrs)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_html_tokenizer_attrs(__param_tkz: *mut lxb_html_tokenizer) -> *mut lexbor_hash {
+    return (*__param_tkz).attrs
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_html_tokenizer_attrs_mraw_set(__param_tkz: *mut lxb_html_tokenizer, __param_mraw: *mut lexbor_mraw_t) {
+    ((*__param_tkz).attrs_mraw = __param_mraw)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_html_tokenizer_attrs_mraw(__param_tkz: *mut lxb_html_tokenizer) -> *mut lexbor_mraw_t {
+    return (*__param_tkz).attrs_mraw
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn lxb_html_tokenizer_callback_token_done_set(__param_tkz: *mut lxb_html_tokenizer, __param_call_func: Option[unsafe extern "C" fn(*mut lxb_html_tokenizer, *mut lxb_html_token_t, *mut c_void) -> *mut lxb_html_token_t], __param_ctx: *mut c_void) {
+    ((*__param_tkz).callback_token_done = __param_call_func)
+
+    ((*__param_tkz).callback_token_ctx = __param_ctx)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_html_tokenizer_callback_token_done_ctx(__param_tkz: *mut lxb_html_tokenizer) -> *mut c_void {
+    return (*__param_tkz).callback_token_ctx
+
+}
+
+unsafe fn lxb_html_tokenizer_state_set(__param_tkz: *mut lxb_html_tokenizer, __param_state: Option[unsafe extern "C" fn(*mut lxb_html_tokenizer, *const u8, *const u8) -> *const u8]) {
+    ((*__param_tkz).state = __param_state)
+
+}
+
+unsafe fn lxb_html_tokenizer_tmp_tag_id_set(__param_tkz: *mut lxb_html_tokenizer, __param_tag_id: u64) {
+    ((*__param_tkz).tmp_tag_id = __param_tag_id)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_html_tokenizer_tree(__param_tkz: *mut lxb_html_tokenizer) -> *mut lxb_html_tree {
+    return (*__param_tkz).tree
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_html_tokenizer_tree_set(__param_tkz: *mut lxb_html_tokenizer, __param_tree: *mut lxb_html_tree) {
+    ((*__param_tkz).tree = __param_tree)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_html_tokenizer_mraw(__param_tkz: *mut lxb_html_tokenizer) -> *mut lexbor_mraw_t {
+    return (*__param_tkz).mraw
+
+}
+
+unsafe fn lxb_html_tokenizer_input_validation_set(__param_tkz: *mut lxb_html_tokenizer, __param_enabled: bool) -> Unit {
+    if __param_enabled {
+        ((*__param_tkz).opt = ((*__param_tkz).opt as u32) | (8 as u32))
+
+    } else {
+        ((*__param_tkz).opt = ((*__param_tkz).opt as u32) & (4294967287 as u32))
+
+    }
+
+}
+
+unsafe fn lxb_html_tokenizer_keep_duplicate_set(__param_tkz: *mut lxb_html_tokenizer, __param_keep: bool) -> Unit {
+    if __param_keep {
+        ((*__param_tkz).opt = ((*__param_tkz).opt as u32) | (16 as u32))
+
+    } else {
+        ((*__param_tkz).opt = ((*__param_tkz).opt as u32) & (4294967279 as u32))
+
+    }
+
+}
+
+unsafe fn lxb_html_tokenizer_temp_realloc(__param_tkz: *mut lxb_html_tokenizer, __param_size: u64) -> u32 {
+    var __local_length: u64 = (((((((*__param_tkz).pos as usize) -% ((*__param_tkz).start as usize)) as i64) / (sizeof[u8]() as i64)) as u64))
+
+    var __local_new_size: u64 = (((((((((((*__param_tkz).end as usize) -% ((*__param_tkz).start as usize)) as i64) / (sizeof[u8]() as i64)) as u64) +% (__param_size as u64)) as u64) +% (4096 as u64)) as u64))
+
+    ((*__param_tkz).start = ((lexbor_realloc(((*__param_tkz).start as *mut c_void), __local_new_size) as *mut u8)))
+
+    if ((*__param_tkz).start == null) {
+        ((*__param_tkz).status = ((2 as u32)))
+
+        return (*__param_tkz).status
+
+    }
+
+    ((*__param_tkz).pos = (*__param_tkz).start + (__local_length as usize))
+
+    ((*__param_tkz).end = ((((*__param_tkz).start + (__local_new_size as usize)) as *const u8)))
+
+    return ((0 as u32))
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,unproved:1:read only
+unsafe fn lxb_html_tokenizer_temp_append_data(__param_tkz: *mut lxb_html_tokenizer, __param_data: *const u8) -> u32 {
+    var __local_size: u64 = ((((((__param_data as usize) -% ((*__param_tkz).begin as usize)) as i64) / (sizeof[u8]() as i64)) as u64))
+
+    if (((*__param_tkz).pos + (__local_size as usize)) > (*__param_tkz).end) {
+        if lxb_html_tokenizer_temp_realloc(__param_tkz, __local_size) {
+            return (*__param_tkz).status
+
+        }
+
+    }
+
+    ((*__param_tkz).pos = (with_memcpy((((*__param_tkz).pos as *mut c_void) as *mut u8), (((*__param_tkz).begin as *const c_void) as *const u8), (__local_size as i64)) as *mut u8) + (__local_size as usize))
+
+    return ((0 as u32))
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,unproved:1:read only
+unsafe fn lxb_html_tokenizer_temp_append(__param_tkz: *mut lxb_html_tokenizer, __param_data: *const u8, __param_size: u64) -> u32 {
+    if (((*__param_tkz).pos + (__param_size as usize)) > (*__param_tkz).end) {
+        if lxb_html_tokenizer_temp_realloc(__param_tkz, __param_size) {
+            return (*__param_tkz).status
+
+        }
+
+    }
+
+    ((*__param_tkz).pos = (with_memcpy((((*__param_tkz).pos as *mut c_void) as *mut u8), ((__param_data as *const c_void) as *const u8), (__param_size as i64)) as *mut u8) + (__param_size as usize))
+
+    return ((0 as u32))
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tokenizer_callback_token_done_set_noi(__param_tkz: *mut lxb_html_tokenizer, __param_call_func: Option[unsafe extern "C" fn(*mut lxb_html_tokenizer, *mut lxb_html_token_t, *mut c_void) -> *mut lxb_html_token_t], __param_ctx: *mut c_void) -> Unit {
+    lxb_html_tokenizer_callback_token_done_set(__param_tkz, __param_call_func, __param_ctx)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_tokenizer_callback_token_done_ctx_noi(__param_tkz: *mut lxb_html_tokenizer) -> *mut c_void {
+    return ((lxb_html_tokenizer_callback_token_done_ctx(__param_tkz) as *mut c_void))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_tokenizer_tree_noi(__param_tkz: *mut lxb_html_tokenizer) -> *mut lxb_html_tree {
+    return ((lxb_html_tokenizer_tree(__param_tkz) as *mut lxb_html_tree))
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tokenizer_tree_set_noi(__param_tkz: *mut lxb_html_tokenizer, __param_tree: *mut lxb_html_tree) -> Unit {
+    lxb_html_tokenizer_tree_set(__param_tkz, __param_tree)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_tokenizer_mraw_noi(__param_tkz: *mut lxb_html_tokenizer) -> *mut lexbor_mraw_t {
+    return ((lxb_html_tokenizer_mraw(__param_tkz) as *mut lexbor_mraw_t))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_tokenizer_tags_noi(__param_tkz: *mut lxb_html_tokenizer) -> *mut lexbor_hash {
+    return ((lxb_html_tokenizer_tags(__param_tkz) as *mut lexbor_hash))
+
+}
+
+extern fn lxb_html_node_is_void_noi(__param_node: *mut lxb_dom_node) -> bool
+extern fn lxb_html_interface_create(__param_document: *mut lxb_html_document, __param_tag_id: u64, __param_ns: u64) -> *mut c_void
+extern fn lxb_html_interface_clone(__param_document: *mut lxb_dom_document, __param_intrfc: *const c_void) -> *mut c_void
+extern fn lxb_html_interface_destroy(__param_intrfc: *mut c_void) -> *mut c_void
+extern fn lxb_dom_element_attr_by_data(__param_element: *mut lxb_dom_element, __param_data: *const lxb_dom_attr_data_t) -> *mut lxb_dom_attr
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+unsafe fn lxb_dom_element_id(__param_element: *mut lxb_dom_element, __param_len: *mut u64) -> *const u8 {
+    if ((*__param_element).attr_id == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    return ((lxb_dom_attr_value((*__param_element).attr_id, __param_len) as *const u8))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+unsafe fn lxb_dom_element_class(__param_element: *mut lxb_dom_element, __param_len: *mut u64) -> *const u8 {
+    if ((*__param_element).attr_class == null) {
+        if (__param_len != null) {
+            ((*__param_len) = ((0 as u64)))
+
+        }
+
+        return ((null as *const u8))
+
+    }
+
+    return ((lxb_dom_attr_value((*__param_element).attr_class, __param_len) as *const u8))
+
+}
+
+unsafe fn lxb_dom_element_is_custom(__param_element: *mut lxb_dom_element) -> bool {
+    return ((((((*__param_element).custom_state as u32) & (3 as u32)) != 0) as bool))
+
+}
+
+unsafe fn lxb_dom_element_custom_is_defined(__param_element: *mut lxb_dom_element) -> bool {
+    var __ci_expr_logic_0: i32
+
+    if (((*__param_element).custom_state as u32) & (3 as u32)) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if ((*__param_element).custom_state as u32) & (2 as u32): 1 else: 0))
+    }
+
+    return (((__ci_expr_logic_0 != 0) as bool))
+
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_first_attribute(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_attr {
+    return (*__param_element).first_attr
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_next_attribute(__param_attr: *mut lxb_dom_attr) -> *mut lxb_dom_attr {
+    return (*__param_attr).next
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_prev_attribute(__param_attr: *mut lxb_dom_attr) -> *mut lxb_dom_attr {
+    return (*__param_attr).prev
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_last_attribute(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_attr {
+    return (*__param_element).last_attr
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_id_attribute(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_attr {
+    return (*__param_element).attr_id
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_element_class_attribute(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_attr {
+    return (*__param_element).attr_class
+
+}
+
+unsafe fn lxb_dom_element_tag_id(__param_element: *mut lxb_dom_element) -> u64 {
+    return (*(__param_element as *mut lxb_dom_node)).local_name
+
+}
+
+unsafe fn lxb_dom_element_ns_id(__param_element: *mut lxb_dom_element) -> u64 {
+    return (*(__param_element as *mut lxb_dom_node)).ns
+
+}
+
+// contract: unproved:0:returns a pointer loaded from the parameter
+unsafe fn lxb_dom_element_document(__param_element: *const lxb_dom_element) -> *mut lxb_dom_document {
+    return (*(__param_element as *mut lxb_dom_node)).owner_document
+
+}
+
+// contract: stored-unknown:0 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_document_create_interface(__param_document: *mut lxb_dom_document, __param_tag_id: u64, __param_ns: u64) -> *mut c_void {
+    return (((*__param_document).create_interface.unwrap()(__param_document, __param_tag_id, __param_ns) as *mut c_void))
+
+}
+
+// contract: stored-unknown:0 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_document_destroy_interface(__param_intrfc: *mut c_void) -> *mut c_void {
+    return (((*(*(__param_intrfc as *mut lxb_dom_node)).owner_document).destroy_interface.unwrap()(__param_intrfc) as *mut c_void))
+
+}
+
+// contract: unproved:0:lexbor_mraw_calloc may write through it
+unsafe fn lxb_dom_document_create_struct(__param_document: *mut lxb_dom_document, __param_struct_size: u64) -> *mut c_void {
+    return (((*((*__param_document).mraw)).lexbor_mraw_calloc(__param_struct_size) as *mut c_void))
+
+}
+
+// contract: unproved:0:lexbor_mraw_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_document_destroy_struct(__param_document: *mut lxb_dom_document, __param_structure: *mut c_void) -> *mut c_void {
+    return ((lexbor_mraw_free((*__param_document).mraw, __param_structure) as *mut c_void))
+
+}
+
+// contract: unproved:0:lexbor_mraw_alloc may write through it
+unsafe fn lxb_dom_document_create_text(__param_document: *mut lxb_dom_document, __param_len: u64) -> *mut u8 {
+    return (((*((*__param_document).text)).lexbor_mraw_alloc((((sizeof[u8]() as u64) *% (__param_len as u64)) as u64)) as *mut u8))
+
+}
+
+// contract: unproved:0:lexbor_mraw_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_dom_document_destroy_text(__param_document: *mut lxb_dom_document, __param_text: *mut u8) -> *mut c_void {
+    return ((lexbor_mraw_free((*__param_document).text, (__param_text as *mut c_void)) as *mut c_void))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_document_element(__param_document: *mut lxb_dom_document) -> *mut lxb_dom_element {
+    return (*__param_document).element
+
+}
+
+unsafe fn lxb_dom_document_scripting(__param_document: *mut lxb_dom_document) -> bool {
+    return (*__param_document).scripting
+
+}
+
+unsafe fn lxb_dom_document_scripting_set(__param_document: *mut lxb_dom_document, __param_scripting: bool) {
+    ((*__param_document).scripting = __param_scripting)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lxb_dom_document_owner(__param_document: *mut lxb_dom_document) -> *mut lxb_dom_document {
+    return (*(__param_document as *mut lxb_dom_node)).owner_document
+
+}
+
+unsafe fn lxb_dom_document_is_original(__param_document: *mut lxb_dom_document) -> bool {
+    return (((((*(__param_document as *mut lxb_dom_node)).owner_document == __param_document)) as bool))
+
+}
+
+unsafe fn lxb_dom_document_opt_set(__param_document: *mut lxb_dom_document, __param_opt: u32) {
+    ((*__param_document).options = __param_opt)
+
+}
+
+unsafe fn lxb_dom_document_opt(__param_document: *mut lxb_dom_document) -> u32 {
+    return (*__param_document).options
+
+}
+
+extern fn lxb_html_document_interface_create(__param_document: *mut lxb_html_document) -> *mut lxb_html_document
+extern fn lxb_html_document_interface_destroy(__param_document: *mut lxb_html_document) -> *mut lxb_html_document
+extern fn lxb_html_document_create() -> *mut lxb_html_document
+extern fn lxb_html_document_clean(__param_document: *mut lxb_html_document)
+extern fn lxb_html_document_destroy(__param_document: *mut lxb_html_document) -> *mut lxb_html_document
+extern fn lxb_html_document_mutation_init(__param_document: *mut lxb_html_document)
+extern fn lxb_html_document_mutation_erase(__param_document: *mut lxb_html_document)
+extern fn lxb_html_document_parse(__param_document: *mut lxb_html_document, __param_html: *const u8, __param_size: u64) -> u32
+extern fn lxb_html_document_parse_chunk_begin(__param_document: *mut lxb_html_document) -> u32
+extern fn lxb_html_document_parse_chunk(__param_document: *mut lxb_html_document, __param_html: *const u8, __param_size: u64) -> u32
+extern fn lxb_html_document_parse_chunk_end(__param_document: *mut lxb_html_document) -> u32
+extern fn lxb_html_document_parse_fragment(__param_document: *mut lxb_html_document, __param_element: *mut lxb_dom_element, __param_html: *const u8, __param_size: u64) -> *mut lxb_dom_node
+extern fn lxb_html_document_parse_fragment_chunk_begin(__param_document: *mut lxb_html_document, __param_element: *mut lxb_dom_element) -> u32
+extern fn lxb_html_document_parse_fragment_chunk(__param_document: *mut lxb_html_document, __param_html: *const u8, __param_size: u64) -> u32
+extern fn lxb_html_document_parse_fragment_chunk_end(__param_document: *mut lxb_html_document) -> *mut lxb_dom_node
+extern fn lxb_html_document_title(__param_document: *mut lxb_html_document, __param_len: *mut u64) -> *const u8
+extern fn lxb_html_document_title_set(__param_document: *mut lxb_html_document, __param_title: *const u8, __param_len: u64) -> u32
+extern fn lxb_html_document_title_raw(__param_document: *mut lxb_html_document, __param_len: *mut u64) -> *const u8
+extern fn lxb_html_document_import_node(__param_doc: *mut lxb_html_document, __param_node: *mut lxb_dom_node, __param_deep: bool) -> *mut lxb_dom_node
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_document_head_element(__param_document: *mut lxb_html_document) -> *mut lxb_html_head_element {
+    return (*__param_document).head
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_document_body_element(__param_document: *mut lxb_html_document) -> *mut lxb_html_body_element {
+    return (*__param_document).body
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_document_original_ref(__param_document: *mut lxb_html_document) -> *mut lxb_dom_document {
+    if ((*(__param_document as *mut lxb_dom_node)).owner_document != (((&raw const (*__param_document).dom_document as *const lxb_dom_document) as *mut lxb_dom_document))) {
+        return (*(__param_document as *mut lxb_dom_node)).owner_document
+
+    }
+
+    return ((__param_document as *mut lxb_dom_document))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_document_mraw(__param_document: *mut lxb_html_document) -> *mut lexbor_mraw_t {
+    return (*(__param_document as *mut lxb_dom_document)).mraw
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_document_mraw_text(__param_document: *mut lxb_html_document) -> *mut lexbor_mraw_t {
+    return (*(__param_document as *mut lxb_dom_document)).text
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_document_tags(__param_document: *mut lxb_html_document) -> *mut lexbor_hash {
+    return (*(&raw const (*__param_document).dom_document as *const lxb_dom_document)).tags
+
+}
+
+// contract: unproved:0:lexbor_mraw_calloc may write through it
+pub unsafe fn lxb_html_document_create_struct(__param_document: *mut lxb_html_document, __param_struct_size: u64) -> *mut c_void {
+    return (((*((*(__param_document as *mut lxb_dom_document)).mraw)).lexbor_mraw_calloc(__param_struct_size) as *mut c_void))
+
+}
+
+// contract: unproved:0:lexbor_mraw_free may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_document_destroy_struct(__param_document: *mut lxb_html_document, __param_data: *mut c_void) -> *mut c_void {
+    return ((lexbor_mraw_free((*(__param_document as *mut lxb_dom_document)).mraw, __param_data) as *mut c_void))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1,unproved:3:read only — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_document_create_element(__param_document: *mut lxb_html_document, __param_local_name: *const u8, __param_lname_len: u64, __param_reserved_for_opt: *mut c_void) -> *mut lxb_html_element {
+    return ((lxb_dom_document_create_element(((&raw const (*__param_document).dom_document as *const lxb_dom_document) as *mut lxb_dom_document), __param_local_name, __param_lname_len, __param_reserved_for_opt) as *mut lxb_html_element))
+
+}
+
+// contract: stored-unknown:0 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_document_destroy_element(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_element {
+    return ((lxb_dom_document_destroy_element(__param_element) as *mut lxb_dom_element))
+
+}
+
+extern fn lxb_html_document_head_element_noi(__param_document: *mut lxb_html_document) -> *mut lxb_html_head_element
+extern fn lxb_html_document_body_element_noi(__param_document: *mut lxb_html_document) -> *mut lxb_html_body_element
+extern fn lxb_html_document_original_ref_noi(__param_document: *mut lxb_html_document) -> *mut lxb_dom_document
+extern fn lxb_html_document_is_original_noi(__param_document: *mut lxb_html_document) -> bool
+extern fn lxb_html_document_mraw_noi(__param_document: *mut lxb_html_document) -> *mut lexbor_mraw_t
+extern fn lxb_html_document_mraw_text_noi(__param_document: *mut lxb_html_document) -> *mut lexbor_mraw_t
+extern fn lxb_html_document_opt_set_noi(__param_document: *mut lxb_html_document, __param_opt: u32)
+extern fn lxb_html_document_opt_noi(__param_document: *mut lxb_html_document) -> u32
+extern fn lxb_html_document_create_struct_noi(__param_document: *mut lxb_html_document, __param_struct_size: u64) -> *mut c_void
+extern fn lxb_html_document_destroy_struct_noi(__param_document: *mut lxb_html_document, __param_data: *mut c_void) -> *mut c_void
+extern fn lxb_html_document_create_element_noi(__param_document: *mut lxb_html_document, __param_local_name: *const u8, __param_lname_len: u64, __param_reserved_for_opt: *mut c_void) -> *mut lxb_html_element
+extern fn lxb_html_document_destroy_element_noi(__param_element: *mut lxb_dom_element) -> *mut lxb_dom_element
+extern fn lxb_html_document_dom_opt_set_noi(__param_document: *mut lxb_html_document, __param_opt: u32)
+extern fn lxb_html_document_dom_opt_noi(__param_document: *mut lxb_html_document) -> u32
+fn lxb_html_tag_is_void(__param_tag_id: u64) -> bool {
+    match __param_tag_id {
+        18 => {
+            return ((true as bool))
+        },
+        23 => {
+            return ((true as bool))
+        },
+        32 => {
+            return ((true as bool))
+        },
+        40 => {
+            return ((true as bool))
+        },
+        55 => {
+            return ((true as bool))
+        },
+        100 => {
+            return ((true as bool))
+        },
+        105 => {
+            return ((true as bool))
+        },
+        106 => {
+            return ((true as bool))
+        },
+        115 => {
+            return ((true as bool))
+        },
+        124 => {
+            return ((true as bool))
+        },
+        168 => {
+            return ((true as bool))
+        },
+        190 => {
+            return ((true as bool))
+        },
+        196 => {
+            return ((true as bool))
+        },
+        _ => {
+            return ((false as bool))
+        },
+    }
+
+    return ((false as bool))
+
+}
+
+extern fn lxb_html_tree_error_add(__param_parse_errors: *mut lexbor_array_obj_t, __param_token: *mut lxb_html_token_t, __param_id: i32) -> *mut lxb_html_tree_error_t
+extern fn lxb_html_tree_error_to_string(__param_id: i32, __param_len: *mut u64) -> *const u8
+extern fn lxb_html_tree_create() -> *mut lxb_html_tree
+extern fn lxb_html_tree_init(__param_tree: *mut lxb_html_tree, __param_tkz: *mut lxb_html_tokenizer) -> u32
+extern fn lxb_html_tree_ref(__param_tree: *mut lxb_html_tree) -> *mut lxb_html_tree
+extern fn lxb_html_tree_unref(__param_tree: *mut lxb_html_tree) -> *mut lxb_html_tree
+extern fn lxb_html_tree_clean(__param_tree: *mut lxb_html_tree)
+extern fn lxb_html_tree_destroy(__param_tree: *mut lxb_html_tree) -> *mut lxb_html_tree
+extern fn lxb_html_tree_stop_parsing(__param_tree: *mut lxb_html_tree) -> u32
+extern fn lxb_html_tree_process_abort(__param_tree: *mut lxb_html_tree) -> bool
+extern fn lxb_html_tree_parse_error(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t, __param_id: i32)
+extern fn lxb_html_tree_construction_dispatcher(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t) -> bool
+extern fn lxb_html_tree_appropriate_place_inserting_node(__param_tree: *mut lxb_html_tree, __param_override_target: *mut lxb_dom_node, __param_ipos: *mut i32) -> *mut lxb_dom_node
+extern fn lxb_html_tree_insert_foreign_element(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t, __param_ns: u64, __param_only_add_stack: bool) -> *mut lxb_html_element
+extern fn lxb_html_tree_create_element_for_token(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t, __param_ns: u64) -> *mut lxb_html_element
+extern fn lxb_html_tree_append_attributes(__param_tree: *mut lxb_html_tree, __param_element: *mut lxb_dom_element, __param_token: *mut lxb_html_token_t, __param_ns: u64) -> u32
+extern fn lxb_html_tree_append_attributes_from_element(__param_tree: *mut lxb_html_tree, __param_element: *mut lxb_dom_element, __param_from: *mut lxb_dom_element, __param_ns: u64) -> u32
+extern fn lxb_html_tree_adjust_mathml_attributes(__param_tree: *mut lxb_html_tree, __param_attr: *mut lxb_dom_attr, __param_ctx: *mut c_void) -> u32
+extern fn lxb_html_tree_adjust_svg_attributes(__param_tree: *mut lxb_html_tree, __param_attr: *mut lxb_dom_attr, __param_ctx: *mut c_void) -> u32
+extern fn lxb_html_tree_adjust_foreign_attributes(__param_tree: *mut lxb_html_tree, __param_attr: *mut lxb_dom_attr, __param_ctx: *mut c_void) -> u32
+extern fn lxb_html_tree_insert_character(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t, __param_ret_node: *mut *mut lxb_dom_node) -> u32
+extern fn lxb_html_tree_insert_character_for_data(__param_tree: *mut lxb_html_tree, __param_str: *mut lexbor_str_t, __param_ret_node: *mut *mut lxb_dom_node) -> u32
+extern fn lxb_html_tree_insert_comment(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t, __param_pos: *mut lxb_dom_node) -> *mut lxb_dom_comment
+extern fn lxb_html_tree_create_document_type_from_token(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t) -> *mut lxb_dom_document_type
+extern fn lxb_html_tree_node_delete_deep(__param_tree: *mut lxb_html_tree, __param_node: *mut lxb_dom_node)
+extern fn lxb_html_tree_generic_rawtext_parsing(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t) -> *mut lxb_html_element
+extern fn lxb_html_tree_generic_rcdata_parsing(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t) -> *mut lxb_html_element
+extern fn lxb_html_tree_generate_implied_end_tags(__param_tree: *mut lxb_html_tree, __param_ex_tag: u64, __param_ex_ns: u64)
+extern fn lxb_html_tree_generate_all_implied_end_tags_thoroughly(__param_tree: *mut lxb_html_tree, __param_ex_tag: u64, __param_ex_ns: u64)
+extern fn lxb_html_tree_reset_insertion_mode_appropriately(__param_tree: *mut lxb_html_tree)
+extern fn lxb_html_tree_element_in_scope(__param_tree: *mut lxb_html_tree, __param_tag_id: u64, __param_ns: u64, __param_ct: i32) -> *mut lxb_dom_node
+extern fn lxb_html_tree_element_in_scope_by_node(__param_tree: *mut lxb_html_tree, __param_by_node: *mut lxb_dom_node, __param_ct: i32) -> *mut lxb_dom_node
+extern fn lxb_html_tree_element_in_scope_h123456(__param_tree: *mut lxb_html_tree) -> *mut lxb_dom_node
+extern fn lxb_html_tree_element_in_scope_tbody_thead_tfoot(__param_tree: *mut lxb_html_tree) -> *mut lxb_dom_node
+extern fn lxb_html_tree_element_in_scope_td_th(__param_tree: *mut lxb_html_tree) -> *mut lxb_dom_node
+extern fn lxb_html_tree_element_in_scope_option_optgroup(__param_tree: *mut lxb_html_tree) -> *mut lxb_dom_node
+extern fn lxb_html_tree_check_scope_element(__param_tree: *mut lxb_html_tree) -> bool
+extern fn lxb_html_tree_close_p_element(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t) -> u32
+extern fn lxb_html_tree_adoption_agency_algorithm(__param_tree: *mut lxb_html_tree, __param_token: *mut lxb_html_token_t, __param_status: *mut u32) -> bool
+extern fn lxb_html_tree_html_integration_point(__param_node: *mut lxb_dom_node) -> bool
+extern fn lxb_html_tree_adjust_attributes_mathml(__param_tree: *mut lxb_html_tree, __param_attr: *mut lxb_dom_attr, __param_ctx: *mut c_void) -> u32
+extern fn lxb_html_tree_adjust_attributes_svg(__param_tree: *mut lxb_html_tree, __param_attr: *mut lxb_dom_attr, __param_ctx: *mut c_void) -> u32
+// contract: receiver-mut:lxb_html_tree,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tree_begin(__param_tree: *mut lxb_html_tree, __param_document: *mut lxb_html_document) -> u32 {
+    ((*__param_tree).document = __param_document)
+
+    return (*((*__param_tree).tkz_ref)).begin()
+
+}
+
+// contract: unproved:0:lxb_html_tokenizer_chunk may write through it,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tree_chunk(__param_tree: *mut lxb_html_tree, __param_html: *const u8, __param_size: u64) -> u32 {
+    return lxb_html_tokenizer_chunk((*__param_tree).tkz_ref, __param_html, __param_size)
+
+}
+
+// contract: unproved:0:done is outside the corpus and not a known pure reader
+pub unsafe fn lxb_html_tree_end(__param_tree: *mut lxb_html_tree) -> u32 {
+    if ((*(*__param_tree).document).done != null) {
+        (*(*__param_tree).document).done.unwrap()((*__param_tree).document)
+
+    }
+
+    return (*((*__param_tree).tkz_ref)).end()
+
+}
+
+// contract: receiver-mut:lxb_html_tree,stored-unknown:1,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tree_build(__param_tree: *mut lxb_html_tree, __param_document: *mut lxb_html_document, __param_html: *const u8, __param_size: u64) -> u32 {
+    ((*__param_tree).status = ((lxb_html_tree_begin(__param_tree, __param_document) as u32)))
+
+    if ((*__param_tree).status != 0) {
+        return (*__param_tree).status
+
+    }
+
+    ((*__param_tree).status = ((lxb_html_tree_chunk(__param_tree, __param_html, __param_size) as u32)))
+
+    if ((*__param_tree).status != 0) {
+        return (*__param_tree).status
+
+    }
+
+    return lxb_html_tree_end(__param_tree)
+
+}
+
+// contract: unproved:0:lxb_html_interface_create is outside the corpus and not a known pure reader
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_tree_current_node(__param_tree: *mut lxb_html_tree) -> *mut lxb_dom_node {
+    if ((*(*__param_tree).open_elements).length == 0) {
+        return ((null as *mut lxb_dom_node))
+
+    }
+
+    return ((((*(*__param_tree).open_elements).list[(((*(*__param_tree).open_elements).length as u64) -% (1 as u64))]) as *mut lxb_dom_node))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lxb_html_tree_adjusted_current_node(__param_tree: *mut lxb_html_tree) -> *mut lxb_dom_node {
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__param_tree).fragment != null) {
+        (__ci_expr_logic_0 = (if (*(*__param_tree).open_elements).length == 1: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return (*__param_tree).fragment
+
+    }
+
+
+    return ((lxb_html_tree_current_node(__param_tree) as *mut lxb_dom_node))
+
+}
+
+// contract: stored-unknown:0,stored-unknown:1 — stores an argument; ownership not modeled
+
+// contract: receiver-mut:lxb_dom_node,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tree_insert_node(__param_to: *mut lxb_dom_node, __param_node: *mut lxb_dom_node, __param_ipos: i32) {
+    if (__param_ipos == 1) {
+        lxb_dom_node_insert_before_wo_events(__param_to, __param_node)
+
+        return
+
+    }
+
+    lxb_dom_node_insert_child(__param_to, __param_node)
+
+}
+
+// contract: stored-unknown:0,stored-unknown:1 — stores an argument; ownership not modeled
+
+// contract: receiver-mut:lxb_html_tree,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lxb_html_tree_attach_document(__param_tree: *mut lxb_html_tree, __param_doc: *mut lxb_html_document) {
+    ((*__param_tree).document = __param_doc)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,ret-from:1,unproved:2:read only
+unsafe fn lxb_html_tokenizer_token_done(__param_tkz: *mut lxb_html_tokenizer, __param_token: *mut lxb_html_token_t, __param_ctx: *mut c_void) -> *mut lxb_html_token_t {
+    return __param_token
+
+}
+
+// contract: unproved:0:lxb_html_tokenizer_error_add may write through it,stored-unknown:2 — stores an argument; ownership not modeled
+unsafe fn lxb_html_tokenizer_validate_codepoint(__param_tkz: *mut lxb_html_tokenizer, __param_cp: u32, __param_pos: *const u8) {
+    var __ci_expr_logic_0: i32 = 0
+
+    if (__param_cp >= 128) {
+        (__ci_expr_logic_0 = (if __param_cp <= 159: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, __param_pos, (6 as i32))
+
+        return
+
+    }
+
+
+    var __ci_expr_logic_1: i32 = 0
+
+    if (__param_cp >= 55296) {
+        (__ci_expr_logic_1 = (if __param_cp <= 57343: 1 else: 0))
+    }
+
+    if __ci_expr_logic_1 {
+        lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, __param_pos, (40 as i32))
+
+        return
+
+    }
+
+
+    var __ci_expr_logic_2: i32 = 0
+
+    if (__param_cp >= 64976) {
+        (__ci_expr_logic_2 = (if __param_cp <= 65007: 1 else: 0))
+    }
+
+    if __ci_expr_logic_2 {
+        lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, __param_pos, (36 as i32))
+
+        return
+
+    }
+
+
+    var __ci_expr_logic_3: i32 = 0
+
+    if (((__param_cp as u32) & (65534 as u32)) == 65534) {
+        (__ci_expr_logic_3 = (if __param_cp <= 1114111: 1 else: 0))
+    }
+
+    if __ci_expr_logic_3 {
+        lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, __param_pos, (36 as i32))
+
+    }
+
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_html_tokenizer_validate_flush_utf8(__param_tkz: *mut lxb_html_tokenizer, __param_pos: *const u8) -> Unit {
+    var __local_cp__goto_381_14: u32 = 0
+
+    var __local_len__goto_382_14: u32 = 0
+
+    var __local_b__goto_383_23: *const u8 = null
+
+    goto '__ci_bb_0
+
+    '__ci_bb_0 {
+        (__local_len__goto_382_14 = (*__param_tkz).utf8_buf_len)
+        (__local_b__goto_383_23 = ((&raw const (*__param_tkz).utf8_buf[0] as *const u8)))
+        if (__local_len__goto_382_14 < 2) {
+            goto '__ci_bb_1
+        } else {
+            goto '__ci_bb_2
+        }
+    }
+
+    '__ci_bb_1 {
+        goto '__ci_bb_3
+    }
+
+    '__ci_bb_2 {
+        if ((((__local_b__goto_383_23[0]) as i32) & (224 as i32)) == 192) {
+            goto '__ci_bb_4
+        } else {
+            goto '__ci_bb_5
+        }
+    }
+
+    '__ci_bb_3 {
+        ((*__param_tkz).utf8_buf_len = ((0 as u32)))
+        return
+    }
+
+    '__ci_bb_4 {
+        (__local_cp__goto_381_14 = (((((((((__local_b__goto_383_23[0]) as i32) & (31 as i32)) as u32) << (6 as u32)) as u32) | ((((__local_b__goto_383_23[1]) as i32) & (63 as i32)) as u32)) as u32)))
+        lxb_html_tokenizer_validate_codepoint(__param_tkz, __local_cp__goto_381_14, __param_pos)
+        goto '__ci_bb_3
+    }
+
+    '__ci_bb_5 {
+        if (__local_len__goto_382_14 < 3) {
+            goto '__ci_bb_6
+        } else {
+            goto '__ci_bb_7
+        }
+    }
+
+    '__ci_bb_6 {
+        goto '__ci_bb_3
+    }
+
+    '__ci_bb_7 {
+        if ((((__local_b__goto_383_23[0]) as i32) & (240 as i32)) == 224) {
+            goto '__ci_bb_8
+        } else {
+            goto '__ci_bb_9
+        }
+    }
+
+    '__ci_bb_8 {
+        (__local_cp__goto_381_14 = (((((((((((__local_b__goto_383_23[0]) as i32) & (15 as i32)) as u32) << (12 as u32)) as u32) | ((((((__local_b__goto_383_23[1]) as i32) & (63 as i32)) as u32) << (6 as u32)) as u32)) as u32) | ((((__local_b__goto_383_23[2]) as i32) & (63 as i32)) as u32)) as u32)))
+        lxb_html_tokenizer_validate_codepoint(__param_tkz, __local_cp__goto_381_14, __param_pos)
+        goto '__ci_bb_3
+    }
+
+    '__ci_bb_9 {
+        if (__local_len__goto_382_14 < 4) {
+            goto '__ci_bb_10
+        } else {
+            goto '__ci_bb_11
+        }
+    }
+
+    '__ci_bb_10 {
+        goto '__ci_bb_3
+    }
+
+    '__ci_bb_11 {
+        if ((((__local_b__goto_383_23[0]) as i32) & (248 as i32)) == 240) {
+            goto '__ci_bb_12
+        } else {
+            goto '__ci_bb_13
+        }
+    }
+
+    '__ci_bb_12 {
+        (__local_cp__goto_381_14 = (((((((((((((__local_b__goto_383_23[0]) as i32) & (7 as i32)) as u32) << (18 as u32)) as u32) | ((((((__local_b__goto_383_23[1]) as i32) & (63 as i32)) as u32) << (12 as u32)) as u32)) as u32) | ((((((__local_b__goto_383_23[2]) as i32) & (63 as i32)) as u32) << (6 as u32)) as u32)) as u32) | ((((__local_b__goto_383_23[3]) as i32) & (63 as i32)) as u32)) as u32)))
+        lxb_html_tokenizer_validate_codepoint(__param_tkz, __local_cp__goto_381_14, __param_pos)
+        goto '__ci_bb_13
+    }
+
+    '__ci_bb_13 {
+        goto '__ci_bb_3
+    }
+
+    __ci_unreachable()
+
+}
+
+// contract: receiver-mut:lxb_html_tokenizer,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lxb_html_tokenizer_validate_input(__param_tkz: *mut lxb_html_tokenizer, __param_data: *const u8, __param_size: u64) -> Unit {
+    var __local_cp: u32
+
+    var __local_need: u32
+
+    var __local_len: u32
+
+
+    var __local_p: *const u8
+
+    var __local_end: *const u8
+
+
+    (__local_p = __param_data)
+
+    (__local_end = __param_data + (__param_size as usize))
+
+    if ((*__param_tkz).utf8_buf_len > 0) {
+        var __local_lead: u8 = (((*__param_tkz).utf8_buf[0] as u8))
+
+        if (((__local_lead as i32) & (224 as i32)) == 192) {
+            (__local_need = ((2 as u32)))
+
+        } else {
+            if (((__local_lead as i32) & (240 as i32)) == 224) {
+                (__local_need = ((3 as u32)))
+
+            } else {
+                (__local_need = ((4 as u32)))
+
+            }
+        }
+
+        while true {
+            var __ci_expr_logic_0: i32 = 0
+
+            if ((*__param_tkz).utf8_buf_len < __local_need) {
+                (__ci_expr_logic_0 = (if __local_p < __local_end: 1 else: 0))
+            }
+
+            if (not __ci_expr_logic_0) {
+                break
+            }
+
+            if ((((*__local_p) as i32) & (192 as i32)) != 128) {
+                ((*__param_tkz).utf8_buf_len = ((0 as u32)))
+
+                break
+
+            }
+
+            var __ci_expr_old_1: u32 = (*__param_tkz).utf8_buf_len
+
+            ((*__param_tkz).utf8_buf_len = ((*__param_tkz).utf8_buf_len +% 1))
+
+            var __ci_expr_old_2: *const u8 = __local_p
+
+            (__local_p = __local_p + 1)
+
+            ((*__param_tkz).utf8_buf[__ci_expr_old_1] = (*__ci_expr_old_2))
+
+        }
+
+        if ((*__param_tkz).utf8_buf_len == __local_need) {
+            lxb_html_tokenizer_validate_flush_utf8(__param_tkz, __param_data)
+
+        } else {
+            if (__local_p >= __local_end) {
+                return
+
+            }
+        }
+
+    }
+
+    while (__local_p < __local_end) {
+        var __local_b: u8 = (*__local_p)
+
+        if (__local_b < 128) {
+            if lxb_html_tkz_validate_ctl[__local_b] {
+                lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, __local_p, (6 as i32))
+
+            }
+
+            (__local_p = __local_p + 1)
+
+            continue
+
+        }
+
+        if (((__local_b as i32) & (224 as i32)) == 192) {
+            (__local_need = ((2 as u32)))
+
+        } else {
+            if (((__local_b as i32) & (240 as i32)) == 224) {
+                (__local_need = ((3 as u32)))
+
+            } else {
+                if (((__local_b as i32) & (248 as i32)) == 240) {
+                    (__local_need = ((4 as u32)))
+
+                } else {
+                    (__local_p = __local_p + 1)
+
+                    continue
+
+                }
+            }
+        }
+
+        if (((((((__local_end as usize) -% (__local_p as usize)) as i64) / (sizeof[u8]() as i64)) as u32)) < __local_need) {
+            (__local_len = ((((((__local_end as usize) -% (__local_p as usize)) as i64) / (sizeof[u8]() as i64)) as u32)))
+
+            with_memcpy(((&(*__param_tkz).utf8_buf[0] as *mut u8) as *mut u8), ((__local_p as *const c_void) as *const u8), ((__local_len as u64) as i64))
+
+            ((*__param_tkz).utf8_buf_len = __local_len)
+
+            return
+
+        }
+
+        if (__local_b == 194) {
+            if ((__local_p[1]) <= 159) {
+                (__local_cp = ((((((((__local_b as i32) & (31 as i32)) as u32) << (6 as u32)) as u32) | ((((__local_p[1]) as i32) & (63 as i32)) as u32)) as u32)))
+
+                lxb_html_tokenizer_validate_codepoint(__param_tkz, __local_cp, __local_p)
+
+            }
+
+        } else {
+            if (__local_b == 237) {
+                if ((__local_p[1]) >= 160) {
+                    (__local_cp = ((((((((((__local_b as i32) & (15 as i32)) as u32) << (12 as u32)) as u32) | ((((((__local_p[1]) as i32) & (63 as i32)) as u32) << (6 as u32)) as u32)) as u32) | ((((__local_p[2]) as i32) & (63 as i32)) as u32)) as u32)))
+
+                    lxb_html_tokenizer_validate_codepoint(__param_tkz, __local_cp, __local_p)
+
+                }
+
+            } else {
+                if (__local_b == 239) {
+                    var __ci_expr_logic_4: i32 = 0
+
+                    var __ci_expr_logic_3: i32 = 0
+
+                    if ((__local_p[1]) == 183) {
+                        (__ci_expr_logic_3 = (if (__local_p[2]) >= 144: 1 else: 0))
+                    }
+
+                    if __ci_expr_logic_3 {
+                        (__ci_expr_logic_4 = (if (__local_p[2]) <= 175: 1 else: 0))
+                    }
+
+                    if __ci_expr_logic_4 {
+                        lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, __local_p, (36 as i32))
+
+                    } else {
+                        var __ci_expr_logic_6: i32 = 0
+
+                        if ((__local_p[1]) == 191) {
+                            var __ci_expr_logic_5: i32
+
+                            if ((__local_p[2]) == 190) {
+                                (__ci_expr_logic_5 = (if true: 1 else: 0))
+                            } else {
+                                (__ci_expr_logic_5 = (if (__local_p[2]) == 191: 1 else: 0))
+                            }
+
+                            (__ci_expr_logic_6 = (if __ci_expr_logic_5: 1 else: 0))
+
+                        }
+
+                        if __ci_expr_logic_6 {
+                            lxb_html_tokenizer_error_add((*__param_tkz).parse_errors, __local_p, (36 as i32))
+
+                        }
+
+                    }
+
+
+                } else {
+                    var __ci_expr_logic_7: i32 = 0
+
+                    if (__local_b >= 240) {
+                        (__ci_expr_logic_7 = (if __local_b <= 244: 1 else: 0))
+                    }
+
+                    if __ci_expr_logic_7 {
+                        var __ci_expr_logic_9: i32 = 0
+
+                        if ((__local_p[2]) == 191) {
+                            var __ci_expr_logic_8: i32
+
+                            if ((__local_p[3]) == 190) {
+                                (__ci_expr_logic_8 = (if true: 1 else: 0))
+                            } else {
+                                (__ci_expr_logic_8 = (if (__local_p[3]) == 191: 1 else: 0))
+                            }
+
+                            (__ci_expr_logic_9 = (if __ci_expr_logic_8: 1 else: 0))
+
+                        }
+
+                        if __ci_expr_logic_9 {
+                            (__local_cp = ((((((((((((__local_b as i32) & (7 as i32)) as u32) << (18 as u32)) as u32) | ((((((__local_p[1]) as i32) & (63 as i32)) as u32) << (12 as u32)) as u32)) as u32) | ((((((__local_p[2]) as i32) & (63 as i32)) as u32) << (6 as u32)) as u32)) as u32) | ((((__local_p[3]) as i32) & (63 as i32)) as u32)) as u32)))
+
+                            lxb_html_tokenizer_validate_codepoint(__param_tkz, __local_cp, __local_p)
+
+                        }
+
+
+                    }
+
+                }
+            }
+        }
+
+        (__local_p = __local_p + (__local_need as usize))
+
+    }
+
+}
+
+impl lxb_dom_node {
+    pub fn lxb_html_node_is_void() -> bool {
+        let __param_node: *const lxb_dom_node = self as *const lxb_dom_node
+        if ((unsafe *__param_node).ns != 2) {
+            return ((false as bool))
+
+        }
+
+        match (unsafe *__param_node).local_name {
+            18 => {
+                return ((true as bool))
+            },
+            23 => {
+                return ((true as bool))
+            },
+            24 => {
+                return ((true as bool))
+            },
+            27 => {
+                return ((true as bool))
+            },
+            32 => {
+                return ((true as bool))
+            },
+            40 => {
+                return ((true as bool))
+            },
+            55 => {
+                return ((true as bool))
+            },
+            88 => {
+                return ((true as bool))
+            },
+            100 => {
+                return ((true as bool))
+            },
+            105 => {
+                return ((true as bool))
+            },
+            106 => {
+                return ((true as bool))
+            },
+            110 => {
+                return ((true as bool))
+            },
+            115 => {
+                return ((true as bool))
+            },
+            124 => {
+                return ((true as bool))
+            },
+            146 => {
+                return ((true as bool))
+            },
+            168 => {
+                return ((true as bool))
+            },
+            190 => {
+                return ((true as bool))
+            },
+            196 => {
+                return ((true as bool))
+            },
+            _ => {
+                return ((false as bool))
+            },
+        }
+
+        return ((false as bool))
+
+    }
+
+    pub fn lxb_html_node_is(__param_tag_id: u64) -> bool {
+        let __param_node: *const lxb_dom_node = self as *const lxb_dom_node
+        var __ci_expr_logic_0: i32 = 0
+
+        if ((unsafe *__param_node).local_name == __param_tag_id) {
+            (__ci_expr_logic_0 = (if (unsafe *__param_node).ns == 2: 1 else: 0))
+        }
+
+        return (((__ci_expr_logic_0 != 0) as bool))
+
+
+    }
+
+    pub fn lxb_html_tree_node_is(__param_tag_id: u64) -> bool {
+        let __param_node: *const lxb_dom_node = self as *const lxb_dom_node
+        var __ci_expr_logic_0: i32 = 0
+
+        if ((unsafe *__param_node).local_name == __param_tag_id) {
+            (__ci_expr_logic_0 = (if (unsafe *__param_node).ns == 2: 1 else: 0))
+        }
+
+        return (((__ci_expr_logic_0 != 0) as bool))
+
+
+    }
+
+    pub fn lxb_html_tree_mathml_text_integration_point() -> bool {
+        let __param_node: *mut lxb_dom_node = (self as *const lxb_dom_node) as *mut lxb_dom_node
+        if ((unsafe *__param_node).ns == 3) {
+            match (unsafe *__param_node).local_name {
+                128 => {
+                    return ((true as bool))
+                },
+                130 => {
+                    return ((true as bool))
+                },
+                129 => {
+                    return ((true as bool))
+                },
+                131 => {
+                    return ((true as bool))
+                },
+                132 => {
+                    return ((true as bool))
+                },
+            }
+
+        }
+
+        return ((false as bool))
+
+    }
+
+}
+
+impl lxb_html_document {
+    pub fn is_original() -> bool {
+        let __param_document: *mut lxb_html_document = (self as *const lxb_html_document) as *mut lxb_html_document
+        return (((((unsafe *(__param_document as *mut lxb_dom_node)).owner_document == (((&raw const (unsafe *__param_document).dom_document as *const lxb_dom_document) as *mut lxb_dom_document)))) as bool))
+
+    }
+
+    pub mut fn opt_set(__param_opt: u32) {
+        let __param_document: *mut lxb_html_document = self as *mut lxb_html_document
+        ((unsafe *__param_document).opt = __param_opt)
+
+    }
+
+    pub fn opt() -> u32 {
+        let __param_document: *mut lxb_html_document = (self as *const lxb_html_document) as *mut lxb_html_document
+        return (unsafe *__param_document).opt
+
+    }
+
+    pub mut fn dom_opt_set(__param_opt: u32) {
+        let __param_document: *mut lxb_html_document = self as *mut lxb_html_document
+        ((unsafe *__param_document).dom_document.options = __param_opt)
+
+    }
+
+    pub fn dom_opt() -> u32 {
+        let __param_document: *const lxb_html_document = self as *const lxb_html_document
+        return (unsafe *(&raw const (*__param_document).dom_document as *const lxb_dom_document)).options
+
+    }
+
+    pub mut fn scripting_set(__param_scripting: bool) {
+        let __param_document: *mut lxb_html_document = self as *mut lxb_html_document
+        ((unsafe *__param_document).dom_document.scripting = __param_scripting)
+
+    }
+
+    pub fn scripting() -> bool {
+        let __param_document: *mut lxb_html_document = (self as *const lxb_html_document) as *mut lxb_html_document
+        return (unsafe *(&raw const (*__param_document).dom_document as *const lxb_dom_document)).scripting
+
+    }
+
+    pub fn done() -> Option[unsafe extern "C" fn(*mut lxb_html_document) -> u32] {
+        let __param_document: *mut lxb_html_document = (self as *const lxb_html_document) as *mut lxb_html_document
+        return (unsafe *__param_document).done
+
+    }
+
+    pub mut fn done_set(__param_done_cb: Option[unsafe extern "C" fn(*mut lxb_html_document) -> u32]) {
+        let __param_document: *mut lxb_html_document = self as *mut lxb_html_document
+        ((unsafe *__param_document).done = __param_done_cb)
+
+    }
+
+}
+
+impl lxb_html_tokenizer {
+    pub mut fn clean() {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        ((unsafe *__param_tkz).tree = ((null as *mut lxb_html_tree)))
+
+        ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_data_before))
+
+        ((unsafe *__param_tkz).state_return = null)
+
+        ((unsafe *__param_tkz).is_eof = false)
+
+        ((unsafe *__param_tkz).status = ((0 as u32)))
+
+        ((unsafe *__param_tkz).utf8_buf_len = ((0 as u32)))
+
+        ((unsafe *__param_tkz).pos = (unsafe *__param_tkz).start)
+
+        unsafe { lexbor_mraw_clean((*__param_tkz).mraw) }
+
+        unsafe { lexbor_dobject_clean((*__param_tkz).dobj_token) }
+
+        unsafe { lexbor_dobject_clean((*__param_tkz).dobj_token_attr) }
+
+        unsafe { lexbor_array_obj_clean((*__param_tkz).parse_errors) }
+
+    }
+
+    pub mut fn tags_make(__param_table_size: u64) -> u32 {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        ((unsafe *__param_tkz).tags = lexbor_hash_create())
+
+        return unsafe { lexbor_hash_init((*__param_tkz).tags, __param_table_size, (sizeof[lxb_tag_data_t]() as u64)) }
+
+    }
+
+    pub mut fn tags_destroy() {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        ((unsafe *__param_tkz).tags = unsafe { lexbor_hash_destroy((*__param_tkz).tags, (true as bool)) })
+
+    }
+
+    pub mut fn attrs_make(__param_table_size: u64) -> u32 {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        ((unsafe *__param_tkz).attrs = lexbor_hash_create())
+
+        return unsafe { lexbor_hash_init((*__param_tkz).attrs, __param_table_size, (sizeof[lxb_dom_attr_data_t]() as u64)) }
+
+    }
+
+    pub mut fn attrs_destroy() {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        ((unsafe *__param_tkz).attrs = unsafe { lexbor_hash_destroy((*__param_tkz).attrs, (true as bool)) })
+
+    }
+
+    pub mut fn begin() -> u32 {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        if ((unsafe *__param_tkz).tags == null) {
+            ((unsafe *__param_tkz).status = ((unsafe { (*__param_tkz).tags_make((256 as u64)) } as u32)))
+
+            if ((unsafe *__param_tkz).status != 0) {
+                return (unsafe *__param_tkz).status
+
+            }
+
+            ((unsafe *__param_tkz).opt = ((unsafe *__param_tkz).opt as u32) | (1 as u32))
+
+        }
+
+        if ((unsafe *__param_tkz).attrs == null) {
+            ((unsafe *__param_tkz).status = ((unsafe { (*__param_tkz).attrs_make((256 as u64)) } as u32)))
+
+            if ((unsafe *__param_tkz).status != 0) {
+                return (unsafe *__param_tkz).status
+
+            }
+
+            ((unsafe *__param_tkz).opt = ((unsafe *__param_tkz).opt as u32) | (2 as u32))
+
+        }
+
+        if ((unsafe *__param_tkz).attrs_mraw == null) {
+            ((unsafe *__param_tkz).attrs_mraw = (unsafe *__param_tkz).mraw)
+
+            ((unsafe *__param_tkz).opt = ((unsafe *__param_tkz).opt as u32) | (4 as u32))
+
+        }
+
+        ((unsafe *__param_tkz).token = unsafe { (*((*__param_tkz).dobj_token)).lxb_html_token_create() })
+
+        if ((unsafe *__param_tkz).token == null) {
+            return ((2 as u32))
+
+        }
+
+        return ((0 as u32))
+
+    }
+
+    pub mut fn end() -> u32 {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        var __local_data: *const u8
+
+        var __local_end: *const u8
+
+
+        ((unsafe *__param_tkz).status = ((0 as u32)))
+
+        (__local_data = lxb_html_tokenizer_eof)
+
+        (__local_end = lxb_html_tokenizer_eof + (1 as usize))
+
+        ((unsafe *__param_tkz).is_eof = true)
+
+        while (unsafe { (*__param_tkz).state.unwrap()(__param_tkz, __local_data, __local_end) } < __local_end) {
+            0
+        }
+
+        ((unsafe *__param_tkz).is_eof = false)
+
+        if ((unsafe *__param_tkz).status != 0) {
+            return (unsafe *__param_tkz).status
+
+        }
+
+        unsafe { lxb_html_token_clean((*__param_tkz).token) }
+
+        ((unsafe *(*__param_tkz).token).tag_id = ((1 as u64)))
+
+        ((unsafe *__param_tkz).token = unsafe { (*__param_tkz).callback_token_done.unwrap()(__param_tkz, (*__param_tkz).token, (*__param_tkz).callback_token_ctx) })
+
+        var __ci_expr_logic_0: i32 = 0
+
+        if ((unsafe *__param_tkz).token == null) {
+            (__ci_expr_logic_0 = (if (unsafe *__param_tkz).status == 0: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            ((unsafe *__param_tkz).status = ((1 as u32)))
+
+        }
+
+
+        return (unsafe *__param_tkz).status
+
+    }
+
+    pub fn current_namespace() -> u64 {
+        let __param_tkz: *mut lxb_html_tokenizer = (self as *const lxb_html_tokenizer) as *mut lxb_html_tokenizer
+        if ((unsafe *__param_tkz).tree == null) {
+            return ((0 as u64))
+
+        }
+
+        var __local_node: *mut lxb_dom_node = unsafe { lxb_html_tree_adjusted_current_node((*__param_tkz).tree) }
+
+        if (__local_node == null) {
+            return ((0 as u64))
+
+        }
+
+        return (unsafe *__local_node).ns
+
+    }
+
+    pub mut fn set_state_by_tag(__param_scripting: bool, __param_tag_id: u64, __param_ns: u64) {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        if (__param_ns != 2) {
+            ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_data_before))
+
+            return
+
+        }
+
+        while true {
+            match __param_tag_id {
+                188 => {
+                    ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_rcdata_before))
+
+                },
+                182 => {
+                    ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_rcdata_before))
+
+                },
+                173 => {
+                    ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_rawtext_before))
+
+                },
+                197 => {
+                    ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_rawtext_before))
+
+                },
+                103 => {
+                    ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_rawtext_before))
+
+                },
+                137 => {
+                    ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_rawtext_before))
+
+                },
+                138 => {
+                    ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_rawtext_before))
+
+                },
+                161 => {
+                    ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_script_data_before))
+
+                },
+                139 => {
+                    if __param_scripting {
+                        ((unsafe *__param_tkz).tmp_tag_id = __param_tag_id)
+
+                        ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_rawtext_before))
+
+                        return
+
+                    }
+
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_data_before))
+
+                },
+                149 => {
+                    ((unsafe *__param_tkz).state = Some(lxb_html_tokenizer_state_plaintext_before))
+                },
+                _ => {
+                    0
+                },
+            }
+
+            break
+
+        }
+
+    }
+
+    pub mut fn status_set_noi(__param_status: u32) -> Unit {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        unsafe { lxb_html_tokenizer_status_set(__param_tkz, __param_status) }
+
+    }
+
+    pub mut fn state_set_noi(__param_state: Option[unsafe extern "C" fn(*mut lxb_html_tokenizer, *const u8, *const u8) -> *const u8]) -> Unit {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        unsafe { lxb_html_tokenizer_state_set(__param_tkz, __param_state) }
+
+    }
+
+    pub mut fn tmp_tag_id_set_noi(__param_tag_id: u64) -> Unit {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        unsafe { lxb_html_tokenizer_tmp_tag_id_set(__param_tkz, __param_tag_id) }
+
+    }
+
+    pub mut fn input_validation_set_noi(__param_enabled: bool) -> Unit {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        unsafe { lxb_html_tokenizer_input_validation_set(__param_tkz, __param_enabled) }
+
+    }
+
+    pub mut fn keep_duplicate_set_noi(__param_keep: bool) -> Unit {
+        let __param_tkz: *mut lxb_html_tokenizer = self as *mut lxb_html_tokenizer
+        unsafe { lxb_html_tokenizer_keep_duplicate_set(__param_tkz, __param_keep) }
+
+    }
+
+}
+
+impl lxb_html_tree {
+    pub fn scripting() -> bool {
+        let __param_tree: *mut lxb_html_tree = (self as *const lxb_html_tree) as *mut lxb_html_tree
+        return (unsafe *__param_tree).scripting
+
+    }
+
+    pub mut fn scripting_set(__param_scripting: bool) {
+        let __param_tree: *mut lxb_html_tree = self as *mut lxb_html_tree
+        ((unsafe *__param_tree).scripting = __param_scripting)
+
+    }
+
+    pub fn is_fragment() -> bool {
+        let __param_tree: *mut lxb_html_tree = (self as *const lxb_html_tree) as *mut lxb_html_tree
+        return (((((unsafe *__param_tree).fragment != null)) as bool))
+
+    }
+
+    pub fn is_fragment_element(__param_tag_id: u64, __param_ns: u64) -> bool {
+        let __param_tree: *mut lxb_html_tree = (self as *const lxb_html_tree) as *mut lxb_html_tree
+        var __local_fragment: *mut lxb_dom_node = (unsafe *__param_tree).fragment
+
+        var __ci_expr_logic_1: i32 = 0
+
+        var __ci_expr_logic_0: i32 = 0
+
+        if unsafe { (*__param_tree).is_fragment() } {
+            (__ci_expr_logic_0 = (if (unsafe *__local_fragment).local_name == __param_tag_id: 1 else: 0))
+        }
+
+        if __ci_expr_logic_0 {
+            (__ci_expr_logic_1 = (if (unsafe *__local_fragment).ns == __param_ns: 1 else: 0))
+        }
+
+        return (((__ci_expr_logic_1 != 0) as bool))
+
+
+    }
+
+}
+
+let lxb_html_tkz_validate_ctl: List[u8] = [0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+

@@ -1,0 +1,32 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #673: std.encoding.html and std.html release every Lexbor tokenizer and
+// string allocation cleanly under --debug-alloc.
+use std.encoding.html
+use std.html
+use std.string
+
+fn main:
+    let a = decode_entities("Tom &amp; Sue &copy; &#x1F600; &NotEqualTilde;")
+    assert(a == "Tom & Sue \xC2\xA9 \xF0\x9F\x98\x80 \xE2\x89\x82\xCC\xB8")
+    let b = decode_entities_attr("?a=1&copy=2&amp;b=3")
+    assert(b == "?a=1&copy=2&b=3")
+    let c = encode_entities("<b>Tom & 'Sue'</b>")
+    assert(c == "&lt;b&gt;Tom &amp; &#39;Sue&#39;&lt;/b&gt;")
+
+    let big = StringBuilder.new()
+    var i = 0
+    while i < 1500:
+        big.push_str("&amp;&lt;&gt;")
+        i = i + 1
+    let d = decode_entities(big.to_str())
+    assert(d.len() == 4500)
+
+    let toks = tokenize_html("<!DOCTYPE html><!--hi--><a href=\"/x?a=1&amp;b=2\" rel>Go &copy;</a>")
+    assert(toks.len() >= 4)
+    let txt = extract_text("<style>p{}</style><script>a<b</script><p>Tom &amp; Sue</p>")
+    assert(txt == "Tom & Sue")
+    let stripped = strip_tags("<div>Hello &amp; world</div>")
+    assert(stripped == "Hello & world")
+    print("ok")

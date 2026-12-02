@@ -1,0 +1,253 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_mem
+use std.engines.lexbor.core_dobject
+use std.engines.lexbor.core_bst
+use std.engines.lexbor.core_mraw
+use std.engines.lexbor.core_utils
+use std.engines.lexbor.core_str
+
+// contract: unproved:0:returns a pointer loaded from the parameter,unproved:1:read only
+pub unsafe fn lexbor_shs_entry_get_static(__param_root: *const lexbor_shs_entry_t, __param_key: *const u8, __param_key_len: u64) -> *const lexbor_shs_entry_t {
+    var __local_entry: *const lexbor_shs_entry_t
+
+    (__local_entry = __param_root + (((((((((((__param_key[0]) as i32) * ((__param_key[((__param_key_len as u64) -% (1 as u64))]) as i32)) * ((__param_key[0]) as i32)) as u64) +% (__param_key_len as u64)) as u64) % ((*__param_root).key_len as u64)) as u64) +% (1 as u64)) as usize))
+
+    while ((*__local_entry).key != null) {
+        if ((*__local_entry).key_len == __param_key_len) {
+            if lexbor_str_data_ncmp(((*__local_entry).key as *const u8), __param_key, __param_key_len) {
+                return __local_entry
+
+            }
+
+            (__local_entry = ((&raw const (__param_root[(*__local_entry).next]) as *const lexbor_shs_entry_t)))
+
+        } else {
+            if ((*__local_entry).key_len > __param_key_len) {
+                return ((null as *const lexbor_shs_entry_t))
+
+            }
+            (__local_entry = ((&raw const (__param_root[(*__local_entry).next]) as *const lexbor_shs_entry_t)))
+
+        }
+
+    }
+
+    return ((null as *const lexbor_shs_entry_t))
+
+}
+
+// contract: unproved:0:returns a pointer loaded from the parameter,unproved:1:read only
+pub unsafe fn lexbor_shs_entry_get_lower_static(__param_root: *const lexbor_shs_entry_t, __param_key: *const u8, __param_key_len: u64) -> *const lexbor_shs_entry_t {
+    var __local_entry: *const lexbor_shs_entry_t
+
+    (__local_entry = __param_root + ((((((((((lexbor_str_res_map_lowercase[(__param_key[0])] as i32) * (lexbor_str_res_map_lowercase[(__param_key[((__param_key_len as u64) -% (1 as u64))])] as i32)) * (lexbor_str_res_map_lowercase[(__param_key[0])] as i32)) as u64) +% (__param_key_len as u64)) as u64) % ((*__param_root).key_len as u64)) as u64) +% (1 as u64)) as usize))
+
+    while ((*__local_entry).key != null) {
+        if ((*__local_entry).key_len == __param_key_len) {
+            if lexbor_str_data_nlocmp_right(((*__local_entry).key as *const u8), __param_key, __param_key_len) {
+                return __local_entry
+
+            }
+
+            (__local_entry = ((&raw const (__param_root[(*__local_entry).next]) as *const lexbor_shs_entry_t)))
+
+        } else {
+            if ((*__local_entry).key_len > __param_key_len) {
+                return ((null as *const lexbor_shs_entry_t))
+
+            }
+            (__local_entry = ((&raw const (__param_root[(*__local_entry).next]) as *const lexbor_shs_entry_t)))
+
+        }
+
+    }
+
+    return ((null as *const lexbor_shs_entry_t))
+
+}
+
+// contract: unproved:0:returns a pointer loaded from the parameter,unproved:1:read only
+pub unsafe fn lexbor_shs_entry_get_upper_static(__param_root: *const lexbor_shs_entry_t, __param_key: *const u8, __param_key_len: u64) -> *const lexbor_shs_entry_t {
+    var __local_entry: *const lexbor_shs_entry_t
+
+    (__local_entry = __param_root + ((((((((((lexbor_str_res_map_uppercase[(__param_key[0])] as i32) * (lexbor_str_res_map_uppercase[(__param_key[((__param_key_len as u64) -% (1 as u64))])] as i32)) * (lexbor_str_res_map_uppercase[(__param_key[0])] as i32)) as u64) +% (__param_key_len as u64)) as u64) % ((*__param_root).key_len as u64)) as u64) +% (1 as u64)) as usize))
+
+    while ((*__local_entry).key != null) {
+        if ((*__local_entry).key_len == __param_key_len) {
+            if lexbor_str_data_nupcmp_right(((*__local_entry).key as *const u8), __param_key, __param_key_len) {
+                return __local_entry
+
+            }
+
+            (__local_entry = ((&raw const (__param_root[(*__local_entry).next]) as *const lexbor_shs_entry_t)))
+
+        } else {
+            if ((*__local_entry).key_len > __param_key_len) {
+                return ((null as *const lexbor_shs_entry_t))
+
+            }
+            (__local_entry = ((&raw const (__param_root[(*__local_entry).next]) as *const lexbor_shs_entry_t)))
+
+        }
+
+    }
+
+    return ((null as *const lexbor_shs_entry_t))
+
+}
+
+// contract: unproved:0:returns a pointer loaded from the parameter
+unsafe fn lexbor_shs_hash_get_static(__param_table: *const lexbor_shs_hash_t, __param_table_size: u64, __param_key: u32) -> *const lexbor_shs_hash_t {
+    var __local_entry: *const lexbor_shs_hash_t
+
+    (__local_entry = ((&raw const (__param_table[((((__param_key as u64) % (__param_table_size as u64)) as u64) +% (1 as u64))]) as *const lexbor_shs_hash_t)))
+
+    do {
+        if ((*__local_entry).key == __param_key) {
+            return __local_entry
+
+        }
+
+        (__local_entry = ((&raw const (__param_table[(*__local_entry).next]) as *const lexbor_shs_hash_t)))
+
+    } while (__local_entry != __param_table)
+
+    return ((null as *const lexbor_shs_hash_t))
+
+}
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size(__param_data: *mut c_void) -> u64 {
+    return (*(((__param_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut u64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size_set(__param_data: *mut c_void, __param_size: u64) -> Unit {
+    var __local_data = __param_data
+    (__local_data = ((((__local_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut c_void)))
+
+    with_memcpy((__local_data as *mut u8), (((&raw mut __param_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+}
+
+// contract: receiver-mut:lexbor_mraw_t,unproved:1:read only
+unsafe fn lexbor_mraw_dup(__param_mraw: *mut lexbor_mraw_t, __param_src: *const c_void, __param_size: u64) -> *mut c_void {
+    var __local_data: *mut c_void = (*__param_mraw).lexbor_mraw_alloc(__param_size)
+
+    if (__local_data != null) {
+        with_memcpy((__local_data as *mut u8), (__param_src as *const u8), (__param_size as i64))
+
+    }
+
+    return __local_data
+
+}
+
+unsafe fn lexbor_mraw_reference_count(__param_mraw: *mut lexbor_mraw_t) -> u64 {
+    return (*__param_mraw).ref_count
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_str_data(__param_str: *mut lexbor_str_t) -> *mut u8 {
+    return (*__param_str).data
+
+}
+
+unsafe fn lexbor_str_length(__param_str: *mut lexbor_str_t) -> u64 {
+    return (*__param_str).length
+
+}
+
+unsafe fn lexbor_str_size(__param_str: *mut lexbor_str_t) -> u64 {
+    return lexbor_mraw_data_size(((*__param_str).data as *mut c_void))
+
+}
+
+// contract: receiver-mut:lexbor_str_t,stored-unknown:1 — stores an argument; ownership not modeled
+unsafe fn lexbor_str_data_set(__param_str: *mut lexbor_str_t, __param_data: *mut u8) {
+    ((*__param_str).data = __param_data)
+
+}
+
+// contract: receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally
+unsafe fn lexbor_str_length_set(__param_str: *mut lexbor_str_t, __param_mraw: *mut lexbor_mraw_t, __param_length: u64) -> *mut u8 {
+    if (__param_length >= lexbor_str_size(__param_str)) {
+        var __local_tmp: *mut u8
+
+        (__local_tmp = lexbor_str_realloc(__param_str, __param_mraw, (((__param_length as u64) +% (1 as u64)) as u64)))
+
+        if (__local_tmp == null) {
+            return ((null as *mut u8))
+
+        }
+
+    }
+
+    ((*__param_str).length = __param_length)
+
+    (((*__param_str).data[__param_length]) = ((0 as u8)))
+
+    return (*__param_str).data
+
+}

@@ -1,0 +1,75 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.option
+
+pub fn lexbor_malloc(__param_size: u64) -> *mut c_void {
+    return ((unsafe { lexbor_memory_malloc.unwrap()(__param_size) } as *mut c_void))
+
+}
+
+// contract: unproved:0:read only
+pub unsafe fn lexbor_realloc(__param_dst: *mut c_void, __param_size: u64) -> *mut c_void {
+    return ((lexbor_memory_realloc.unwrap()(__param_dst, __param_size) as *mut c_void))
+
+}
+
+pub fn lexbor_calloc(__param_num: u64, __param_size: u64) -> *mut c_void {
+    return ((unsafe { lexbor_memory_calloc.unwrap()(__param_num, __param_size) } as *mut c_void))
+
+}
+
+// contract: unproved:0:read only
+pub unsafe fn lexbor_free(__param_dst: *mut c_void) -> *mut c_void {
+    lexbor_memory_free.unwrap()(__param_dst)
+
+    return null
+
+}
+
+pub fn lexbor_memory_setup(__param_new_malloc: Option[unsafe extern "C" fn(u64) -> *mut c_void], __param_new_realloc: Option[unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void], __param_new_calloc: Option[unsafe extern "C" fn(u64, u64) -> *mut c_void], __param_new_free: Option[unsafe extern "C" fn(*mut c_void) -> Unit]) -> u32 {
+    var __ci_expr_logic_2: i32
+
+    var __ci_expr_logic_1: i32
+
+    var __ci_expr_logic_0: i32
+
+    if (__param_new_malloc == null) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __param_new_realloc == null: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        (__ci_expr_logic_1 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_1 = (if __param_new_calloc == null: 1 else: 0))
+    }
+
+    if __ci_expr_logic_1 {
+        (__ci_expr_logic_2 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_2 = (if __param_new_free == null: 1 else: 0))
+    }
+
+    if __ci_expr_logic_2 {
+        return ((3 as u32))
+
+    }
+
+
+    (lexbor_memory_malloc = __param_new_malloc)
+
+    (lexbor_memory_realloc = __param_new_realloc)
+
+    (lexbor_memory_calloc = __param_new_calloc)
+
+    (lexbor_memory_free = __param_new_free)
+
+    return ((0 as u32))
+
+}
+
+var lexbor_memory_malloc: Option[unsafe extern "C" fn(u64) -> *mut c_void] = Some(__with_migrate_malloc)
+var lexbor_memory_realloc: Option[unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void] = Some(__with_migrate_realloc)
+var lexbor_memory_calloc: Option[unsafe extern "C" fn(u64, u64) -> *mut c_void] = Some(__with_migrate_calloc)
+var lexbor_memory_free: Option[unsafe extern "C" fn(*mut c_void) -> Unit] = Some(__with_migrate_free)

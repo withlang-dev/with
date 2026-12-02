@@ -1,0 +1,668 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_mem
+use std.engines.lexbor.core_dobject
+use std.engines.lexbor.core_conv
+use std.option
+use std.collections.List
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+pub fn lexbor_bst_create() -> *mut lexbor_bst {
+    return ((lexbor_calloc((1 as u64), (sizeof[lexbor_bst]() as u64)) as *mut lexbor_bst))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_bst_init(__param_bst: *mut lexbor_bst, __param_size: u64) -> u32 {
+    var __local_status: u32
+
+    if (__param_bst == null) {
+        return ((3 as u32))
+
+    }
+
+    if (__param_size == 0) {
+        return ((9 as u32))
+
+    }
+
+    ((*__param_bst).dobject = lexbor_dobject_create())
+
+    (__local_status = ((lexbor_dobject_init((*__param_bst).dobject, __param_size, (sizeof[lexbor_bst_entry]() as u64)) as u32)))
+
+    if (__local_status != 0) {
+        return __local_status
+
+    }
+
+    ((*__param_bst).root = null)
+
+    ((*__param_bst).tree_length = ((0 as u64)))
+
+    return ((0 as u32))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_bst_clean(__param_bst: *mut lexbor_bst) {
+    if (__param_bst != null) {
+        lexbor_dobject_clean((*__param_bst).dobject)
+
+        ((*__param_bst).root = null)
+
+        ((*__param_bst).tree_length = ((0 as u64)))
+
+    }
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_bst_destroy(__param_bst: *mut lexbor_bst, __param_self_destroy: bool) -> *mut lexbor_bst {
+    if (__param_bst == null) {
+        return ((null as *mut lexbor_bst))
+
+    }
+
+    ((*__param_bst).dobject = lexbor_dobject_destroy((*__param_bst).dobject, (true as bool)))
+
+    if __param_self_destroy {
+        return ((lexbor_free((__param_bst as *mut c_void)) as *mut lexbor_bst))
+
+    }
+
+    return __param_bst
+
+}
+
+// contract: receiver-mut:lexbor_bst,stored-unknown:1,stored-unknown:3 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_bst_insert(__param_bst: *mut lexbor_bst, __param_scope: *mut *mut lexbor_bst_entry, __param_size: u64, __param_value: *mut c_void) -> *mut lexbor_bst_entry {
+    var __local_new_entry: *mut lexbor_bst_entry
+
+    var __local_entry: *mut lexbor_bst_entry
+
+
+    (__local_new_entry = (((*((*__param_bst).dobject)).lexbor_dobject_calloc() as *mut lexbor_bst_entry)))
+
+    if (__local_new_entry == null) {
+        return ((null as *mut lexbor_bst_entry))
+
+    }
+
+    ((*__local_new_entry).size = __param_size)
+
+    ((*__local_new_entry).value = __param_value)
+
+    ((*__param_bst).tree_length = ((*__param_bst).tree_length +% 1))
+
+    if ((*__param_scope) == null) {
+        ((*__param_scope) = __local_new_entry)
+
+        return __local_new_entry
+
+    }
+
+    (__local_entry = (*__param_scope))
+
+    while (__local_entry != null) {
+        if (__param_size == (*__local_entry).size) {
+            if ((*__local_entry).next != null) {
+                ((*__local_new_entry).next = (*__local_entry).next)
+
+            }
+
+            ((*__local_entry).next = __local_new_entry)
+
+            ((*__local_new_entry).parent = (*__local_entry).parent)
+
+            return __local_new_entry
+
+        }
+        if (__param_size > (*__local_entry).size) {
+            if ((*__local_entry).right == null) {
+                ((*__local_entry).right = __local_new_entry)
+
+                ((*__local_new_entry).parent = __local_entry)
+
+                return __local_new_entry
+
+            }
+
+            (__local_entry = (*__local_entry).right)
+
+        } else {
+            if ((*__local_entry).left == null) {
+                ((*__local_entry).left = __local_new_entry)
+
+                ((*__local_new_entry).parent = __local_entry)
+
+                return __local_new_entry
+
+            }
+
+            (__local_entry = (*__local_entry).left)
+
+        }
+
+    }
+
+    return ((null as *mut lexbor_bst_entry))
+
+}
+
+// contract: receiver-mut:lexbor_bst,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_bst_insert_not_exists(__param_bst: *mut lexbor_bst, __param_scope: *mut *mut lexbor_bst_entry, __param_size: u64) -> *mut lexbor_bst_entry {
+    var __local_entry: *mut lexbor_bst_entry
+
+    if ((*__param_scope) == null) {
+        ((*__param_scope) = (*__param_bst).entry_make(__param_size))
+
+        return (*__param_scope)
+
+    }
+
+    (__local_entry = (*__param_scope))
+
+    while (__local_entry != null) {
+        if (__param_size == (*__local_entry).size) {
+            return __local_entry
+
+        }
+        if (__param_size > (*__local_entry).size) {
+            if ((*__local_entry).right == null) {
+                ((*__local_entry).right = (*__param_bst).entry_make(__param_size))
+
+                ((*(*__local_entry).right).parent = __local_entry)
+
+                return (*__local_entry).right
+
+            }
+
+            (__local_entry = (*__local_entry).right)
+
+        } else {
+            if ((*__local_entry).left == null) {
+                ((*__local_entry).left = (*__param_bst).entry_make(__param_size))
+
+                ((*(*__local_entry).left).parent = __local_entry)
+
+                return (*__local_entry).left
+
+            }
+
+            (__local_entry = (*__local_entry).left)
+
+        }
+
+    }
+
+    return ((null as *mut lexbor_bst_entry))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:returns a pointer loaded from the parameter
+pub unsafe fn lexbor_bst_search(__param_bst: *mut lexbor_bst, __param_scope: *mut lexbor_bst_entry, __param_size: u64) -> *mut lexbor_bst_entry {
+    var __local_scope = __param_scope
+    while (__local_scope != null) {
+        if ((*__local_scope).size == __param_size) {
+            return __local_scope
+
+        }
+        if (__param_size > (*__local_scope).size) {
+            (__local_scope = (*__local_scope).right)
+
+        } else {
+            (__local_scope = (*__local_scope).left)
+
+        }
+
+    }
+
+    return ((null as *mut lexbor_bst_entry))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:returns a pointer loaded from the parameter
+pub unsafe fn lexbor_bst_search_close(__param_bst: *mut lexbor_bst, __param_scope: *mut lexbor_bst_entry, __param_size: u64) -> *mut lexbor_bst_entry {
+    var __local_scope = __param_scope
+    var __local_max: *mut lexbor_bst_entry = ((null as *mut lexbor_bst_entry))
+
+    while (__local_scope != null) {
+        if ((*__local_scope).size == __param_size) {
+            return __local_scope
+
+        }
+        if (__param_size > (*__local_scope).size) {
+            (__local_scope = (*__local_scope).right)
+
+        } else {
+            (__local_max = __local_scope)
+
+            (__local_scope = (*__local_scope).left)
+
+        }
+
+    }
+
+    return __local_max
+
+}
+
+// contract: receiver-mut:lexbor_bst,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_bst_remove(__param_bst: *mut lexbor_bst, __param_scope: *mut *mut lexbor_bst_entry, __param_size: u64) -> *mut c_void {
+    var __local_entry: *mut lexbor_bst_entry = (*__param_scope)
+
+    while (__local_entry != null) {
+        if ((*__local_entry).size == __param_size) {
+            return ((lexbor_bst_remove_by_pointer(__param_bst, __local_entry, __param_scope) as *mut c_void))
+
+        }
+        if (__param_size > (*__local_entry).size) {
+            (__local_entry = (*__local_entry).right)
+
+        } else {
+            (__local_entry = (*__local_entry).left)
+
+        }
+
+    }
+
+    return null
+
+}
+
+// contract: receiver-mut:lexbor_bst,stored-unknown:1,unproved:3:out-parameter written conditionally — stores an argument; ownership not modeled
+pub unsafe fn lexbor_bst_remove_close(__param_bst: *mut lexbor_bst, __param_scope: *mut *mut lexbor_bst_entry, __param_size: u64, __param_found_size: *mut u64) -> *mut c_void {
+    var __local_entry: *mut lexbor_bst_entry = (*__param_scope)
+
+    var __local_max: *mut lexbor_bst_entry = ((null as *mut lexbor_bst_entry))
+
+    while (__local_entry != null) {
+        if ((*__local_entry).size == __param_size) {
+            if (__param_found_size != null) {
+                ((*__param_found_size) = (*__local_entry).size)
+
+            }
+
+            return ((lexbor_bst_remove_by_pointer(__param_bst, __local_entry, __param_scope) as *mut c_void))
+
+        }
+        if (__param_size > (*__local_entry).size) {
+            (__local_entry = (*__local_entry).right)
+
+        } else {
+            (__local_max = __local_entry)
+
+            (__local_entry = (*__local_entry).left)
+
+        }
+
+    }
+
+    if (__local_max != null) {
+        if (__param_found_size != null) {
+            ((*__param_found_size) = (*__local_max).size)
+
+        }
+
+        return ((lexbor_bst_remove_by_pointer(__param_bst, __local_max, __param_scope) as *mut c_void))
+
+    }
+
+    if (__param_found_size != null) {
+        ((*__param_found_size) = ((0 as u64)))
+
+    }
+
+    return null
+
+}
+
+// contract: receiver-mut:lexbor_bst,stored-unknown:1,unproved:2:out-parameter a return before the write — stores an argument; ownership not modeled
+pub unsafe fn lexbor_bst_remove_by_pointer(__param_bst: *mut lexbor_bst, __param_entry: *mut lexbor_bst_entry, __param_root: *mut *mut lexbor_bst_entry) -> *mut c_void {
+    var __local_entry = __param_entry
+    var __local_value: *mut c_void
+
+    var __local_next: *mut lexbor_bst_entry
+
+    var __local_right: *mut lexbor_bst_entry
+
+    var __local_left: *mut lexbor_bst_entry
+
+
+    ((*__param_bst).tree_length = ((*__param_bst).tree_length -% 1))
+
+    if ((*__local_entry).next != null) {
+        (__local_next = (*__local_entry).next)
+
+        ((*__local_entry).next = (*(*__local_entry).next).next)
+
+        (__local_value = (*__local_next).value)
+
+        lexbor_dobject_free((*__param_bst).dobject, (__local_next as *mut c_void))
+
+        return __local_value
+
+    }
+
+    (__local_value = (*__local_entry).value)
+
+    var __ci_expr_logic_0: i32 = 0
+
+    if ((*__local_entry).left == null) {
+        (__ci_expr_logic_0 = (if (*__local_entry).right == null: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        if ((*__local_entry).parent != null) {
+            if ((*(*__local_entry).parent).left == __local_entry) {
+                ((*(*__local_entry).parent).left = ((null as *mut lexbor_bst_entry)))
+            }
+
+            if ((*(*__local_entry).parent).right == __local_entry) {
+                ((*(*__local_entry).parent).right = ((null as *mut lexbor_bst_entry)))
+            }
+
+        } else {
+            ((*__param_root) = ((null as *mut lexbor_bst_entry)))
+
+        }
+
+        lexbor_dobject_free((*__param_bst).dobject, (__local_entry as *mut c_void))
+
+    } else {
+        if ((*__local_entry).left == null) {
+            if ((*__local_entry).parent == null) {
+                ((*(*__local_entry).right).parent = ((null as *mut lexbor_bst_entry)))
+
+                ((*__param_root) = (*__local_entry).right)
+
+                lexbor_dobject_free((*__param_bst).dobject, (__local_entry as *mut c_void))
+
+                (__local_entry = (*__param_root))
+
+            } else {
+                (__local_right = (*__local_entry).right)
+
+                ((*__local_right).parent = (*__local_entry).parent)
+
+                with_memcpy(((__local_entry as *mut c_void) as *mut u8), ((__local_right as *const c_void) as *const u8), ((sizeof[lexbor_bst_entry]() as u64) as i64))
+
+                lexbor_dobject_free((*__param_bst).dobject, (__local_right as *mut c_void))
+
+            }
+
+            if ((*__local_entry).right != null) {
+                ((*(*__local_entry).right).parent = __local_entry)
+
+            }
+
+            if ((*__local_entry).left != null) {
+                ((*(*__local_entry).left).parent = __local_entry)
+
+            }
+
+        } else {
+            if ((*__local_entry).right == null) {
+                if ((*__local_entry).parent == null) {
+                    ((*(*__local_entry).left).parent = ((null as *mut lexbor_bst_entry)))
+
+                    ((*__param_root) = (*__local_entry).left)
+
+                    lexbor_dobject_free((*__param_bst).dobject, (__local_entry as *mut c_void))
+
+                    (__local_entry = (*__param_root))
+
+                } else {
+                    (__local_left = (*__local_entry).left)
+
+                    ((*__local_left).parent = (*__local_entry).parent)
+
+                    with_memcpy(((__local_entry as *mut c_void) as *mut u8), ((__local_left as *const c_void) as *const u8), ((sizeof[lexbor_bst_entry]() as u64) as i64))
+
+                    lexbor_dobject_free((*__param_bst).dobject, (__local_left as *mut c_void))
+
+                }
+
+                if ((*__local_entry).right != null) {
+                    ((*(*__local_entry).right).parent = __local_entry)
+
+                }
+
+                if ((*__local_entry).left != null) {
+                    ((*(*__local_entry).left).parent = __local_entry)
+
+                }
+
+            } else {
+                (__local_left = (*__local_entry).right)
+
+                while ((*__local_left).left != null) {
+                    (__local_left = (*__local_left).left)
+
+                }
+
+                ((*__local_entry).size = (*__local_left).size)
+
+                ((*__local_entry).next = (*__local_left).next)
+
+                ((*__local_entry).value = (*__local_left).value)
+
+                if ((*__local_entry).right == __local_left) {
+                    ((*__local_entry).right = (*__local_left).right)
+
+                    if ((*__local_entry).right != null) {
+                        ((*(*__local_left).right).parent = __local_entry)
+
+                    }
+
+                } else {
+                    ((*(*__local_left).parent).left = (*__local_left).right)
+
+                    if ((*__local_left).right != null) {
+                        ((*(*__local_left).right).parent = (*__local_left).parent)
+
+                    }
+
+                }
+
+                lexbor_dobject_free((*__param_bst).dobject, (__local_left as *mut c_void))
+
+            }
+        }
+    }
+
+
+    return __local_value
+
+}
+
+// contract: unproved:0:lexbor_bst_serialize_entry may write through it,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_bst_serialize(__param_bst: *mut lexbor_bst, __param_callback: unsafe extern "C" fn(*const u8, u64, *mut c_void) -> u32, __param_ctx: *mut c_void) -> Unit {
+    lexbor_bst_serialize_entry((*__param_bst).root, Some(__param_callback), __param_ctx, (0 as u64))
+
+}
+
+// contract: unproved:0:lexbor_conv_int64_to_data may write through it,stored-unknown:2 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_bst_serialize_entry(__param_entry: *mut lexbor_bst_entry, __param_callback: Option[unsafe extern "C" fn(*const u8, u64, *mut c_void) -> u32], __param_ctx: *mut c_void, __param_tabs: u64) -> Unit {
+    var __local_len: u64
+
+    var __local_buff: List[u8] = [0; 1024]
+
+    if (__param_entry == null) {
+        return
+
+    }
+
+    var __local_i: u64 = ((0 as u64))
+
+    while (__local_i < __param_tabs) {
+        __param_callback.unwrap()((("\t" as *mut u8) as *const u8), (1 as u64), __param_ctx)
+
+
+        (__local_i = (__local_i +% 1))
+
+    }
+
+
+    __param_callback.unwrap()((("<left " as *mut u8) as *const u8), (6 as u64), __param_ctx)
+
+    if ((*__param_entry).left != null) {
+        (__local_len = ((lexbor_conv_int64_to_data(((*(*__param_entry).left).size as i64), (&__local_buff[0] as *mut u8), ((1024 * (sizeof[u8]() as usize)) as u64)) as u64)))
+
+        __param_callback.unwrap()((&__local_buff[0] as *mut u8), __local_len, __param_ctx)
+
+        __param_callback.unwrap()(((">\n" as *mut u8) as *const u8), (2 as u64), __param_ctx)
+
+        lexbor_bst_serialize_entry((*__param_entry).left, __param_callback, __param_ctx, (((__param_tabs as u64) +% (1 as u64)) as u64))
+
+        var __local_i_1: u64 = ((0 as u64))
+
+        while (__local_i_1 < __param_tabs) {
+            __param_callback.unwrap()((("\t" as *mut u8) as *const u8), (1 as u64), __param_ctx)
+
+
+            (__local_i_1 = (__local_i_1 +% 1))
+
+        }
+
+
+    } else {
+        __param_callback.unwrap()((("NULL>" as *mut u8) as *const u8), (5 as u64), __param_ctx)
+
+    }
+
+    __param_callback.unwrap()((("</left>\n" as *mut u8) as *const u8), (8 as u64), __param_ctx)
+
+    var __local_i_2: u64 = ((0 as u64))
+
+    while (__local_i_2 < __param_tabs) {
+        __param_callback.unwrap()((("\t" as *mut u8) as *const u8), (1 as u64), __param_ctx)
+
+
+        (__local_i_2 = (__local_i_2 +% 1))
+
+    }
+
+
+    __param_callback.unwrap()((("<right " as *mut u8) as *const u8), (7 as u64), __param_ctx)
+
+    if ((*__param_entry).right != null) {
+        (__local_len = ((lexbor_conv_int64_to_data(((*(*__param_entry).right).size as i64), (&__local_buff[0] as *mut u8), ((1024 * (sizeof[u8]() as usize)) as u64)) as u64)))
+
+        __param_callback.unwrap()((&__local_buff[0] as *mut u8), __local_len, __param_ctx)
+
+        __param_callback.unwrap()(((">\n" as *mut u8) as *const u8), (2 as u64), __param_ctx)
+
+        lexbor_bst_serialize_entry((*__param_entry).right, __param_callback, __param_ctx, (((__param_tabs as u64) +% (1 as u64)) as u64))
+
+        var __local_i_3: u64 = ((0 as u64))
+
+        while (__local_i_3 < __param_tabs) {
+            __param_callback.unwrap()((("\t" as *mut u8) as *const u8), (1 as u64), __param_ctx)
+
+
+            (__local_i_3 = (__local_i_3 +% 1))
+
+        }
+
+
+    } else {
+        __param_callback.unwrap()((("NULL>" as *mut u8) as *const u8), (5 as u64), __param_ctx)
+
+    }
+
+    __param_callback.unwrap()((("</right>\n" as *mut u8) as *const u8), (9 as u64), __param_ctx)
+
+}
+
+fn lexbor_conv_double_to_long(__param_number: f64) -> i64 {
+    if (__param_number > ((9223372036854775807 as f64))) {
+        return 9223372036854775807
+
+    }
+
+    if (__param_number < (((-9223372036854775807 - 1) as f64))) {
+        return -9223372036854775807
+
+    }
+
+    return ((__param_number as i64))
+
+}
+
+impl lexbor_bst {
+    pub mut fn entry_make(__param_size: u64) -> *mut lexbor_bst_entry {
+        let __param_bst: *mut lexbor_bst = self as *mut lexbor_bst
+        var __local_new_entry: *mut lexbor_bst_entry = ((unsafe { (*((*__param_bst).dobject)).lexbor_dobject_calloc() } as *mut lexbor_bst_entry))
+
+        if (__local_new_entry == null) {
+            return ((null as *mut lexbor_bst_entry))
+
+        }
+
+        ((unsafe *__local_new_entry).size = __param_size)
+
+        ((unsafe *__param_bst).tree_length = ((unsafe *__param_bst).tree_length +% 1))
+
+        return __local_new_entry
+
+    }
+
+}

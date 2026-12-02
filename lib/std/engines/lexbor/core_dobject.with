@@ -1,0 +1,253 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_mem
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+pub fn lexbor_dobject_create() -> *mut lexbor_dobject_t {
+    return ((lexbor_calloc((1 as u64), (sizeof[lexbor_dobject_t]() as u64)) as *mut lexbor_dobject_t))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_dobject_init(__param_dobject: *mut lexbor_dobject_t, __param_chunk_size: u64, __param_struct_size: u64) -> u32 {
+    var __local_status: u32
+
+    if (__param_dobject == null) {
+        return ((3 as u32))
+
+    }
+
+    var __ci_expr_logic_0: i32
+
+    if (__param_chunk_size == 0) {
+        (__ci_expr_logic_0 = (if true: 1 else: 0))
+    } else {
+        (__ci_expr_logic_0 = (if __param_struct_size == 0: 1 else: 0))
+    }
+
+    if __ci_expr_logic_0 {
+        return ((9 as u32))
+
+    }
+
+
+    ((*__param_dobject).allocated = ((0 as u64)))
+
+    ((*__param_dobject).struct_size = __param_struct_size)
+
+    ((*__param_dobject).mem = lexbor_mem_create())
+
+    (__local_status = ((lexbor_mem_init((*__param_dobject).mem, (lexbor_mem_align((((__param_chunk_size as u64) *% ((*__param_dobject).struct_size as u64)) as u64)) as u64)) as u32)))
+
+    if __local_status {
+        return __local_status
+
+    }
+
+    ((*__param_dobject).cache = lexbor_array_create())
+
+    (__local_status = ((lexbor_array_init((*__param_dobject).cache, __param_chunk_size) as u32)))
+
+    if __local_status {
+        return __local_status
+    }
+
+    return ((0 as u32))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_dobject_clean(__param_dobject: *mut lexbor_dobject_t) {
+    if (__param_dobject != null) {
+        ((*__param_dobject).allocated = ((0 as u64)))
+
+        lexbor_mem_clean((*__param_dobject).mem)
+
+        lexbor_array_clean((*__param_dobject).cache)
+
+    }
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_dobject_destroy(__param_dobject: *mut lexbor_dobject_t, __param_destroy_self: bool) -> *mut lexbor_dobject_t {
+    if (__param_dobject == null) {
+        return ((null as *mut lexbor_dobject_t))
+    }
+
+    ((*__param_dobject).mem = lexbor_mem_destroy((*__param_dobject).mem, (true as bool)))
+
+    ((*__param_dobject).cache = lexbor_array_destroy((*__param_dobject).cache, (true as bool)))
+
+    if (__param_destroy_self == 1) {
+        return ((lexbor_free((__param_dobject as *mut c_void)) as *mut lexbor_dobject_t))
+
+    }
+
+    return __param_dobject
+
+}
+
+// contract: receiver-mut:lexbor_dobject_t,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_dobject_free(__param_dobject: *mut lexbor_dobject_t, __param_data: *mut c_void) -> *mut c_void {
+    if (__param_data == null) {
+        return null
+
+    }
+
+    if (lexbor_array_push((*__param_dobject).cache, __param_data) == 0) {
+        ((*__param_dobject).allocated = ((*__param_dobject).allocated -% 1))
+
+        return null
+
+    }
+
+    return __param_data
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+pub unsafe fn lexbor_dobject_by_absolute_position(__param_dobject: *mut lexbor_dobject_t, __param_pos: u64) -> *mut c_void {
+    var __local_chunk_idx: u64
+
+    var __local_chunk_pos: u64
+
+    var __local_i: u64
+
+
+    var __local_chunk: *mut lexbor_mem_chunk
+
+    if (__param_pos >= (*__param_dobject).allocated) {
+        return null
+
+    }
+
+    (__local_chunk = (*(*__param_dobject).mem).chunk_first)
+
+    (__local_chunk_pos = ((((__param_pos as u64) *% ((*__param_dobject).struct_size as u64)) as u64)))
+
+    (__local_chunk_idx = ((((__local_chunk_pos as u64) / ((*(*__param_dobject).mem).chunk_min_size as u64)) as u64)))
+
+    (__local_i = ((0 as u64)))
+
+    while (__local_i < __local_chunk_idx) {
+        (__local_chunk = (*__local_chunk).next)
+
+
+        (__local_i = (__local_i +% 1))
+
+    }
+
+
+    return ((((&raw const ((*__local_chunk).data[((__local_chunk_pos as u64) % ((*__local_chunk).size as u64))]) as *const u8) as *mut u8) as *mut c_void))
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+impl lexbor_dobject_t {
+    pub mut fn lexbor_dobject_alloc() -> *mut c_void {
+        let __param_dobject: *mut lexbor_dobject_t = self as *mut lexbor_dobject_t
+        var __local_data: *mut c_void
+
+        if (unsafe { lexbor_array_length((*__param_dobject).cache) } != 0) {
+            ((unsafe *__param_dobject).allocated = ((unsafe *__param_dobject).allocated +% 1))
+
+            return ((unsafe { (*((*__param_dobject).cache)).lexbor_array_pop() } as *mut c_void))
+
+        }
+
+        (__local_data = unsafe { (*((*__param_dobject).mem)).alloc((*__param_dobject).struct_size) })
+
+        if (__local_data == null) {
+            return null
+
+        }
+
+        ((unsafe *__param_dobject).allocated = ((unsafe *__param_dobject).allocated +% 1))
+
+        return __local_data
+
+    }
+
+    pub mut fn lexbor_dobject_calloc() -> *mut c_void {
+        let __param_dobject: *mut lexbor_dobject_t = self as *mut lexbor_dobject_t
+        var __local_data: *mut c_void = unsafe { (*__param_dobject).lexbor_dobject_alloc() }
+
+        if (__local_data != null) {
+            with_memset((__local_data as *mut u8), (0 as i32), ((unsafe *__param_dobject).struct_size as i64))
+
+        }
+
+        return __local_data
+
+    }
+
+    pub fn lexbor_dobject_allocated_noi() -> u64 {
+        let __param_dobject: *mut lexbor_dobject_t = (self as *const lexbor_dobject_t) as *mut lexbor_dobject_t
+        return unsafe { lexbor_dobject_allocated(__param_dobject) }
+
+    }
+
+    pub fn lexbor_dobject_cache_length_noi() -> u64 {
+        let __param_dobject: *mut lexbor_dobject_t = (self as *const lexbor_dobject_t) as *mut lexbor_dobject_t
+        return unsafe { lexbor_dobject_cache_length(__param_dobject) }
+
+    }
+
+}

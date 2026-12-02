@@ -1,0 +1,1635 @@
+// std.engines.lexbor.defs — shared definitions for migrated PCRE2
+use std.option
+use std.collections.List
+use rt.rt_core
+
+pub fn is_alpha(__with_c: i32) -> bool {
+    (__with_c >= 65 and __with_c <= 90) or (__with_c >= 97 and __with_c <= 122)
+}
+pub fn is_digit(__with_c: i32) -> bool {
+    __with_c >= 48 and __with_c <= 57
+}
+pub fn is_space(__with_c: i32) -> bool {
+    __with_c == 32 or __with_c == 9 or __with_c == 10 or __with_c == 13 or __with_c == 12 or __with_c == 11
+}
+pub fn is_alnum(__with_c: i32) -> bool {
+    is_alpha(__with_c) or is_digit(__with_c)
+}
+pub fn is_upper(__with_c: i32) -> bool {
+    __with_c >= 65 and __with_c <= 90
+}
+pub fn is_lower(__with_c: i32) -> bool {
+    __with_c >= 97 and __with_c <= 122
+}
+pub fn is_xdigit(__with_c: i32) -> bool {
+    (__with_c >= 48 and __with_c <= 57) or (__with_c >= 65 and __with_c <= 70) or (__with_c >= 97 and __with_c <= 102)
+}
+pub fn is_print(__with_c: i32) -> bool {
+    __with_c >= 32 and __with_c <= 126
+}
+pub fn to_lower(__with_c: i32) -> i32 {
+    if __with_c >= 65 and __with_c <= 90 { __with_c + 32 } else { __with_c }
+}
+pub fn to_upper(__with_c: i32) -> i32 {
+    if __with_c >= 97 and __with_c <= 122 { __with_c - 32 } else { __with_c }
+}
+pub extern fn strlen(s: *const c_char) -> u64
+pub extern fn strcmp(a: *const c_char, b: *const c_char) -> i32
+pub extern fn strncmp(a: *const c_char, b: *const c_char, n: i64) -> i32
+pub extern fn strchr(s: *const c_char, c: i32) -> *mut c_char
+pub extern fn memchr(s: *const c_void, c: i32, n: i64) -> *mut c_void
+pub extern fn isalpha(c: i32) -> i32
+pub extern fn isdigit(c: i32) -> i32
+pub extern fn isalnum(c: i32) -> i32
+pub extern fn isspace(c: i32) -> i32
+pub extern fn isupper(c: i32) -> i32
+pub extern fn islower(c: i32) -> i32
+pub extern fn isxdigit(c: i32) -> i32
+pub extern fn isprint(c: i32) -> i32
+pub extern fn isgraph(c: i32) -> i32
+pub extern fn ispunct(c: i32) -> i32
+pub extern fn iscntrl(c: i32) -> i32
+pub extern fn tolower(c: i32) -> i32
+pub extern fn toupper(c: i32) -> i32
+
+pub type c_void = opaque
+pub extern fn abort() -> Never
+pub fn __ci_unreachable() -> Never: abort()
+
+// data model: LP64 (arm64-apple-macosx11.0)
+pub const C_DATA_MODEL: str = "LP64 (arm64-apple-macosx11.0)"
+pub unsafe fn __with_migrate_malloc(__with_n: u64) -> *mut c_void {
+    with_alloc(__with_n as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_calloc(__with_n: u64, __with_size: u64) -> *mut c_void {
+    with_alloc_zeroed(__with_n as i64, __with_size as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_realloc(__with_p: *mut c_void, __with_n: u64) -> *mut c_void {
+    with_realloc(__with_p as *mut u8, 0, __with_n as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_free(__with_p: *mut c_void) {
+    with_free(__with_p as *mut u8)
+}
+pub unsafe fn __with_builtin_add_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u8(__with_a: u8, __with_b: u8, __with_out: *mut u8) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i16(__with_a: i16, __with_b: i16, __with_out: *mut i16) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u16(__with_a: u16, __with_b: u16, __with_out: *mut u16) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i32(__with_a: i32, __with_b: i32, __with_out: *mut i32) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u32(__with_a: u32, __with_b: u32, __with_out: *mut u32) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i64(__with_a: i64, __with_b: i64, __with_out: *mut i64) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_a == 0 or __with_b == 0: false else if __with_a == -1: __with_result == __with_b else if __with_b == -1: __with_result == __with_a else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u64(__with_a: u64, __with_b: u64, __with_out: *mut u64) -> bool {
+    let __with_result = __with_a *% __with_b
+    unsafe { (*__with_out = __with_result) }
+    if __with_b == 0: false else: __with_result / __with_b != __with_a
+}
+pub unsafe fn __with_builtin_add_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_result ^ __with_a) & (__with_result ^ __with_b)) < 0
+}
+pub unsafe fn __with_builtin_sub_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    ((__with_a ^ __with_b) & (__with_result ^ __with_a)) < 0
+}
+// The 128-bit overflow checks stay division-free on purpose: `/` on i128/u128
+// lowers to the __divti3/__udivti3 compiler-rt libcalls, and this shim is
+// compiled into freestanding runtime objects whose COFF link has no builtins
+// library to resolve them from. Limb decomposition keeps the check to multiplies
+// and shifts, which lower inline on every target and at every -O level.
+pub fn u128_mul_would_overflow(__with_a: u128, __with_b: u128) -> bool {
+    let __with_a_hi = (__with_a >> 64) as u64
+    let __with_b_hi = (__with_b >> 64) as u64
+    if __with_a_hi != 0 and __with_b_hi != 0: return true
+    let __with_a_lo = (__with_a as u64) as u128
+    let __with_b_lo = (__with_b as u64) as u128
+    let __with_cross = (__with_a_hi as u128) *% __with_b_lo +% (__with_b_hi as u128) *% __with_a_lo
+    if (__with_cross >> 64) != 0: return true
+    let __with_low = __with_a_lo *% __with_b_lo
+    ((__with_low >> 64) +% __with_cross) >> 64 != 0
+}
+pub unsafe fn __with_builtin_mul_overflow_i128(__with_a: i128, __with_b: i128, __with_out: *mut i128) -> bool {
+    unsafe { (*__with_out = __with_a *% __with_b) }
+    if __with_a == 0 or __with_b == 0: return false
+    let __with_neg = (__with_a < 0) != (__with_b < 0)
+    let __with_ua = if __with_a < 0: (0 as u128) -% (__with_a as u128) else: __with_a as u128
+    let __with_ub = if __with_b < 0: (0 as u128) -% (__with_b as u128) else: __with_b as u128
+    if u128_mul_would_overflow(__with_ua, __with_ub): return true
+    let __with_limit = if __with_neg: (1 as u128) << 127 else: ((1 as u128) << 127) -% 1
+    __with_ua *% __with_ub > __with_limit
+}
+pub unsafe fn __with_builtin_add_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    let __with_result = __with_a +% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_result < __with_a
+}
+pub unsafe fn __with_builtin_sub_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    let __with_result = __with_a -% __with_b
+    unsafe { (*__with_out = __with_result) }
+    __with_a < __with_b
+}
+pub unsafe fn __with_builtin_mul_overflow_u128(__with_a: u128, __with_b: u128, __with_out: *mut u128) -> bool {
+    unsafe { (*__with_out = __with_a *% __with_b) }
+    u128_mul_would_overflow(__with_a, __with_b)
+}
+
+pub type lxb_codepoint_t = u32
+
+pub type lxb_char_t = u8
+
+pub type lxb_status_t = u32
+
+pub type lexbor_callback_f = unsafe extern "C" fn(*const u8, u64, *mut c_void) -> u32
+
+pub type lexbor_memory_malloc_f = unsafe extern "C" fn(u64) -> *mut c_void
+
+pub type lexbor_memory_realloc_f = unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void
+
+pub type lexbor_memory_calloc_f = unsafe extern "C" fn(u64, u64) -> *mut c_void
+
+pub type lexbor_memory_free_f = unsafe extern "C" fn(*mut c_void) -> Unit
+
+pub type lexbor_status_t = i32
+
+pub let LXB_STATUS_OK: i32 = 0
+pub let LXB_STATUS_ERROR: i32 = 1
+pub let LXB_STATUS_ERROR_MEMORY_ALLOCATION: i32 = 2
+pub let LXB_STATUS_ERROR_OBJECT_IS_NULL: i32 = 3
+pub let LXB_STATUS_ERROR_SMALL_BUFFER: i32 = 4
+pub let LXB_STATUS_ERROR_INCOMPLETE_OBJECT: i32 = 5
+pub let LXB_STATUS_ERROR_NO_FREE_SLOT: i32 = 6
+pub let LXB_STATUS_ERROR_TOO_SMALL_SIZE: i32 = 7
+pub let LXB_STATUS_ERROR_NOT_EXISTS: i32 = 8
+pub let LXB_STATUS_ERROR_WRONG_ARGS: i32 = 9
+pub let LXB_STATUS_ERROR_WRONG_STAGE: i32 = 10
+pub let LXB_STATUS_ERROR_UNEXPECTED_RESULT: i32 = 11
+pub let LXB_STATUS_ERROR_UNEXPECTED_DATA: i32 = 12
+pub let LXB_STATUS_ERROR_OVERFLOW: i32 = 13
+pub let LXB_STATUS_CONTINUE: i32 = 14
+pub let LXB_STATUS_SMALL_BUFFER: i32 = 15
+pub let LXB_STATUS_ABORTED: i32 = 16
+pub let LXB_STATUS_STOPPED: i32 = 17
+pub let LXB_STATUS_NEXT: i32 = 18
+pub let LXB_STATUS_STOP: i32 = 19
+pub let LXB_STATUS_WARNING: i32 = 20
+pub let LXB_STATUS_SKIPPED: i32 = 21
+pub type lexbor_action_t = i32
+
+pub let LEXBOR_ACTION_OK: i32 = 0
+pub let LEXBOR_ACTION_STOP: i32 = 1
+pub let LEXBOR_ACTION_NEXT: i32 = 2
+pub type lexbor_serialize_cb_f = unsafe extern "C" fn(*const u8, u64, *mut c_void) -> u32
+
+pub type lexbor_serialize_cb_cp_f = unsafe extern "C" fn(*const u32, u64, *mut c_void) -> u32
+
+@[repr(C)]
+pub type lexbor_serialize_ctx_t { pub cb: Option[unsafe extern "C" fn(*const u8, u64, *mut c_void) -> u32] = null, pub ctx: *mut c_void = null, pub opt: i64 = 0, pub count: u64 = 0 }
+impl Copy for lexbor_serialize_ctx_t
+
+@[repr(C)]
+pub type lexbor_array_t { pub list: *mut *mut c_void = null, pub size: u64 = 0, pub length: u64 = 0 }
+impl Copy for lexbor_array_t
+
+pub fn LEXBOR_STRINGIZE_HELPER(x: str) -> str {
+    x
+}
+pub fn LEXBOR_STRINGIZE[T](x: T) -> T {
+    LEXBOR_STRINGIZE_HELPER(x)
+}
+pub let LEXBOR_FORMAT_Z = "%zu"
+pub let LEXBOR_MEM_ALIGN_STEP: u64 = 8
+pub fn lxb_size[T](_size: T) -> usize {
+    (_size as usize)
+}
+pub let LEXBOR_VERSION_MAJOR: i32 = 3
+pub let LEXBOR_VERSION_MINOR: i32 = 0
+pub let LEXBOR_VERSION_PATCH: i32 = 0
+pub let LEXBOR_VERSION_STRING: [c_char; 6] = [51, 46, 48, 46, 48, 0]
+pub fn lexbor_assert(val: i32) {
+    return
+}
+pub fn lexbor_max[T](val1: T, val2: T) -> T {
+    (if (val1 > val2): val1 else: val2)
+}
+pub fn lexbor_min[T](val1: T, val2: T) -> T {
+    (if (val1 < val2): val1 else: val2)
+}
+pub let LEXBOR_STR_RES_MAP_CHAR_OTHER: i32 = 0x00
+pub let LEXBOR_STR_RES_MAP_CHAR_A_Z_a_z: i32 = 0x01
+pub let LEXBOR_STR_RES_MAP_CHAR_WHITESPACE: i32 = 0x02
+pub let LEXBOR_STR_RES_SLIP: i32 = 0xFF
+@[repr(C)]
+pub type lexbor_array_obj_t { pub list: *mut u8 = null, pub size: u64 = 0, pub length: u64 = 0, pub struct_size: u64 = 0 }
+impl Copy for lexbor_array_obj_t
+
+pub type lexbor_mem_chunk_t = lexbor_mem_chunk
+
+pub type lexbor_mem_t = lexbor_mem
+
+@[repr(C)]
+pub type lexbor_mem_chunk { pub data: *mut u8 = null, pub length: u64 = 0, pub size: u64 = 0, pub next: *mut lexbor_mem_chunk = null, pub prev: *mut lexbor_mem_chunk = null }
+impl Copy for lexbor_mem_chunk
+
+@[repr(C)]
+pub type lexbor_mem { pub chunk: *mut lexbor_mem_chunk = null, pub chunk_first: *mut lexbor_mem_chunk = null, pub chunk_min_size: u64 = 0, pub chunk_length: u64 = 0 }
+impl Copy for lexbor_mem
+
+@[repr(C)]
+pub type lexbor_dobject_t { pub mem: *mut lexbor_mem = null, pub cache: *mut lexbor_array_t = null, pub allocated: u64 = 0, pub struct_size: u64 = 0 }
+impl Copy for lexbor_dobject_t
+
+pub type lexbor_avl_t = lexbor_avl
+
+pub type lexbor_avl_node_t = lexbor_avl_node
+
+pub type lexbor_avl_node_f = unsafe extern "C" fn(*mut lexbor_avl, *mut *mut lexbor_avl_node, *mut lexbor_avl_node, *mut c_void) -> u32
+
+@[repr(C)]
+pub type lexbor_avl_node { pub type: u64 = 0, pub height: i16 = 0, pub value: *mut c_void = null, pub left: *mut lexbor_avl_node = null, pub right: *mut lexbor_avl_node = null, pub parent: *mut lexbor_avl_node = null }
+impl Copy for lexbor_avl_node
+
+@[repr(C)]
+pub type lexbor_avl { pub nodes: *mut lexbor_dobject_t = null, pub last_right: *mut lexbor_avl_node = null }
+impl Copy for lexbor_avl
+
+pub type lexbor_bst_entry_t = lexbor_bst_entry
+
+pub type lexbor_bst_t = lexbor_bst
+
+pub type lexbor_bst_entry_f = unsafe extern "C" fn(*mut lexbor_bst, *mut lexbor_bst_entry, *mut c_void) -> bool
+
+@[repr(C)]
+pub type lexbor_bst_entry { pub value: *mut c_void = null, pub right: *mut lexbor_bst_entry = null, pub left: *mut lexbor_bst_entry = null, pub next: *mut lexbor_bst_entry = null, pub parent: *mut lexbor_bst_entry = null, pub size: u64 = 0 }
+impl Copy for lexbor_bst_entry
+
+@[repr(C)]
+pub type lexbor_bst { pub dobject: *mut lexbor_dobject_t = null, pub root: *mut lexbor_bst_entry = null, pub tree_length: u64 = 0 }
+impl Copy for lexbor_bst
+
+@[repr(C)]
+pub type lexbor_diyfp_t { pub significand: u64 = 0, pub exp: i32 = 0 }
+impl Copy for lexbor_diyfp_t
+
+@[repr(C)]
+pub type lexbor_diyfp_cpe_t { pub significand: u64 = 0, pub bin_exp: i16 = 0, pub dec_exp: i16 = 0 }
+impl Copy for lexbor_diyfp_cpe_t
+
+pub fn lexbor_diyfp[T](_s: T, _e: T) -> T {
+    lexbor_diyfp_t { significand: _s, exp: (_e as i32) }
+}
+pub fn lexbor_uint64_hl[T](h: T, l: T) -> T {
+    (((h as u64) << 32) + l)
+}
+pub let LEXBOR_DBL_SIGNIFICAND_SIZE: i32 = 52
+pub let LEXBOR_DBL_EXPONENT_BIAS: i32 = 1075
+pub let LEXBOR_DBL_EXPONENT_MIN: i32 = -1075
+pub let LEXBOR_DBL_EXPONENT_MAX: f64 = 2047.0
+pub let LEXBOR_DBL_EXPONENT_DENORMAL: i32 = -1074
+pub let LEXBOR_DBL_SIGNIFICAND_MASK: u64 = 4503599627370495
+pub let LEXBOR_DBL_HIDDEN_BIT: u64 = 4503599627370496
+pub let LEXBOR_DBL_EXPONENT_MASK: u64 = 9218868437227405312
+pub let LEXBOR_DIYFP_SIGNIFICAND_SIZE: i32 = 64
+pub let LEXBOR_SIGNIFICAND_SIZE: i32 = 53
+pub let LEXBOR_SIGNIFICAND_SHIFT: i32 = 12
+pub let LEXBOR_DECIMAL_EXPONENT_OFF: i32 = 348
+pub let LEXBOR_DECIMAL_EXPONENT_MIN: i32 = -348
+pub let LEXBOR_DECIMAL_EXPONENT_MAX: i32 = 340
+pub let LEXBOR_DECIMAL_EXPONENT_DIST: i32 = 8
+@[repr(C)]
+pub type lexbor_mraw_t { pub mem: *mut lexbor_mem = null, pub cache: *mut lexbor_bst = null, pub ref_count: u64 = 0 }
+impl Copy for lexbor_mraw_t
+
+@[repr(C)]
+pub type lexbor_str_t { pub data: *mut u8 = null, pub length: u64 = 0 }
+impl Copy for lexbor_str_t
+
+pub fn lexbor_mraw_meta_size() -> i32 {
+    (if (sizeof[u64]() != 0): sizeof[u64]() else: sizeof[u64]())
+}
+pub fn lexbor_str_get[T](str: T, attr: T) -> T {
+    str.attr
+}
+pub fn lexbor_str_set[T](str: T, attr: T) -> T {
+    lexbor_str_get(str, attr)
+}
+pub type lexbor_hash_search_t = lexbor_hash_search
+
+pub type lexbor_hash_insert_t = lexbor_hash_insert
+
+pub type lexbor_hash_t = lexbor_hash
+
+pub type lexbor_hash_entry_t = lexbor_hash_entry
+
+pub type lexbor_hash_id_f = unsafe extern "C" fn(*const u8, u64) -> u32
+
+pub type lexbor_hash_copy_f = unsafe extern "C" fn(*mut lexbor_hash, *mut lexbor_hash_entry, *const u8, u64) -> u32
+
+pub type lexbor_hash_cmp_f = unsafe extern "C" fn(*const u8, *const u8, u64) -> bool
+
+@[repr(C)]
+pub type lexbor_hash_entry_u = union { long_str: *mut u8 = null, short_str: [u8; 17] = [0 as u8; 17] }
+impl Copy for lexbor_hash_entry_u
+@[repr(C)]
+pub type lexbor_hash_entry { pub u: lexbor_hash_entry_u, pub length: u64 = 0, pub next: *mut lexbor_hash_entry = null }
+impl Copy for lexbor_hash_entry
+
+@[repr(C)]
+pub type lexbor_hash { pub entries: *mut lexbor_dobject_t = null, pub mraw: *mut lexbor_mraw_t = null, pub table: *mut *mut lexbor_hash_entry = null, pub table_size: u64 = 0, pub struct_size: u64 = 0 }
+impl Copy for lexbor_hash
+
+@[repr(C)]
+pub type lexbor_hash_insert { pub hash: Option[unsafe extern "C" fn(*const u8, u64) -> u32] = null, pub cmp: Option[unsafe extern "C" fn(*const u8, *const u8, u64) -> bool] = null, pub copy: Option[unsafe extern "C" fn(*mut lexbor_hash, *mut lexbor_hash_entry, *const u8, u64) -> u32] = null }
+impl Copy for lexbor_hash_insert
+
+@[repr(C)]
+pub type lexbor_hash_search { pub hash: Option[unsafe extern "C" fn(*const u8, u64) -> u32] = null, pub cmp: Option[unsafe extern "C" fn(*const u8, *const u8, u64) -> bool] = null }
+impl Copy for lexbor_hash_search
+
+pub let LEXBOR_HASH_SHORT_SIZE: i32 = 16
+pub let LEXBOR_HASH_TABLE_MIN_SIZE: i32 = 32
+pub type lexbor_in_node_t = lexbor_in_node
+
+pub type lexbor_in_opt_t = i32
+
+pub type lexbor_in_opt = i32
+
+pub let LEXBOR_IN_OPT_UNDEF: i32 = 0
+pub let LEXBOR_IN_OPT_READONLY: i32 = 1
+pub let LEXBOR_IN_OPT_DONE: i32 = 2
+pub let LEXBOR_IN_OPT_FAKE: i32 = 4
+pub let LEXBOR_IN_OPT_ALLOC: i32 = 8
+@[repr(C)]
+pub type lexbor_in_t { pub nodes: *mut lexbor_dobject_t = null }
+impl Copy for lexbor_in_t
+
+@[repr(C)]
+pub type lexbor_in_node { pub offset: u64 = 0, pub opt: i32 = 0, pub begin: *const u8 = null, pub end: *const u8 = null, pub use: *const u8 = null, pub next: *mut lexbor_in_node = null, pub prev: *mut lexbor_in_node = null, pub incoming: *mut lexbor_in_t = null }
+impl Copy for lexbor_in_node
+
+@[repr(C)]
+pub type lexbor_shs_entry_t { pub key: *mut c_char = null, pub value: *mut c_void = null, pub key_len: u64 = 0, pub next: u64 = 0 }
+impl Copy for lexbor_shs_entry_t
+
+@[repr(C)]
+pub type lexbor_shs_hash_t { pub key: u32 = 0, pub value: *mut c_void = null, pub next: u64 = 0 }
+impl Copy for lexbor_shs_hash_t
+
+pub fn lexbor_shs_make_id_m[T](key: T, size: T, table_size: T) -> T {
+    (((((key[0] * key[(size - 1)]) * key[0]) + size) % table_size) + 0x01)
+}
+pub fn lexbor_shs_make_id_lower_m[T](key: T, size: T, table_size: T) -> T {
+    (((((lexbor_str_res_map_lowercase[key[0]] * lexbor_str_res_map_lowercase[key[(size - 1)]]) * lexbor_str_res_map_lowercase[key[0]]) + size) % table_size) + 0x01)
+}
+pub fn lexbor_shs_make_id_upper_m[T](key: T, size: T, table_size: T) -> T {
+    (((((lexbor_str_res_map_uppercase[key[0]] * lexbor_str_res_map_uppercase[key[(size - 1)]]) * lexbor_str_res_map_uppercase[key[0]]) + size) % table_size) + 0x01)
+}
+pub let lexbor_str_res_ansi_replacement_character: List[u8] = [239, 191, 189, 0]
+
+pub let lexbor_str_res_map_num: List[u8] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+pub let lexbor_str_res_map_hex: List[u8] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 255, 255, 255, 255, 255, 255, 10, 11, 12, 13, 14, 15, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 10, 11, 12, 13, 14, 15, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+pub let lexbor_str_res_map_lowercase: List[u8] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]
+
+pub let lexbor_str_res_map_uppercase: List[u8] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]
+
+pub let lexbor_str_res_replacement_character: List[u64] = [65533, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143, 144, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376]
+
+pub let lexbor_str_res_alphanumeric_character: List[u64] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 255, 255, 255, 255, 255, 255, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 255, 255, 255, 255, 255, 255, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+pub let lexbor_str_res_alpha_character: List[u64] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 255, 255, 255, 255, 255, 255, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+pub let lexbor_tokenizer_chars_map: List[u8] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 2, 255, 2, 2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 255, 255, 255, 255, 255, 255, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+pub let lexbor_str_res_map_hex_to_char: List[u8] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70, 0]
+
+pub let lexbor_str_res_map_hex_to_char_lowercase: List[u8] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102, 0]
+
+pub let lexbor_str_res_char_to_two_hex_value: List[*const c_char] = [c"00".ptr as *const c_char, c"01".ptr as *const c_char, c"02".ptr as *const c_char, c"03".ptr as *const c_char, c"04".ptr as *const c_char, c"05".ptr as *const c_char, c"06".ptr as *const c_char, c"07".ptr as *const c_char, c"08".ptr as *const c_char, c"09".ptr as *const c_char, c"0A".ptr as *const c_char, c"0B".ptr as *const c_char, c"0C".ptr as *const c_char, c"0D".ptr as *const c_char, c"0E".ptr as *const c_char, c"0F".ptr as *const c_char, c"10".ptr as *const c_char, c"11".ptr as *const c_char, c"12".ptr as *const c_char, c"13".ptr as *const c_char, c"14".ptr as *const c_char, c"15".ptr as *const c_char, c"16".ptr as *const c_char, c"17".ptr as *const c_char, c"18".ptr as *const c_char, c"19".ptr as *const c_char, c"1A".ptr as *const c_char, c"1B".ptr as *const c_char, c"1C".ptr as *const c_char, c"1D".ptr as *const c_char, c"1E".ptr as *const c_char, c"1F".ptr as *const c_char, c"20".ptr as *const c_char, c"21".ptr as *const c_char, c"22".ptr as *const c_char, c"23".ptr as *const c_char, c"24".ptr as *const c_char, c"25".ptr as *const c_char, c"26".ptr as *const c_char, c"27".ptr as *const c_char, c"28".ptr as *const c_char, c"29".ptr as *const c_char, c"2A".ptr as *const c_char, c"2B".ptr as *const c_char, c"2C".ptr as *const c_char, c"2D".ptr as *const c_char, c"2E".ptr as *const c_char, c"2F".ptr as *const c_char, c"30".ptr as *const c_char, c"31".ptr as *const c_char, c"32".ptr as *const c_char, c"33".ptr as *const c_char, c"34".ptr as *const c_char, c"35".ptr as *const c_char, c"36".ptr as *const c_char, c"37".ptr as *const c_char, c"38".ptr as *const c_char, c"39".ptr as *const c_char, c"3A".ptr as *const c_char, c"3B".ptr as *const c_char, c"3C".ptr as *const c_char, c"3D".ptr as *const c_char, c"3E".ptr as *const c_char, c"3F".ptr as *const c_char, c"40".ptr as *const c_char, c"41".ptr as *const c_char, c"42".ptr as *const c_char, c"43".ptr as *const c_char, c"44".ptr as *const c_char, c"45".ptr as *const c_char, c"46".ptr as *const c_char, c"47".ptr as *const c_char, c"48".ptr as *const c_char, c"49".ptr as *const c_char, c"4A".ptr as *const c_char, c"4B".ptr as *const c_char, c"4C".ptr as *const c_char, c"4D".ptr as *const c_char, c"4E".ptr as *const c_char, c"4F".ptr as *const c_char, c"50".ptr as *const c_char, c"51".ptr as *const c_char, c"52".ptr as *const c_char, c"53".ptr as *const c_char, c"54".ptr as *const c_char, c"55".ptr as *const c_char, c"56".ptr as *const c_char, c"57".ptr as *const c_char, c"58".ptr as *const c_char, c"59".ptr as *const c_char, c"5A".ptr as *const c_char, c"5B".ptr as *const c_char, c"5C".ptr as *const c_char, c"5D".ptr as *const c_char, c"5E".ptr as *const c_char, c"5F".ptr as *const c_char, c"60".ptr as *const c_char, c"61".ptr as *const c_char, c"62".ptr as *const c_char, c"63".ptr as *const c_char, c"64".ptr as *const c_char, c"65".ptr as *const c_char, c"66".ptr as *const c_char, c"67".ptr as *const c_char, c"68".ptr as *const c_char, c"69".ptr as *const c_char, c"6A".ptr as *const c_char, c"6B".ptr as *const c_char, c"6C".ptr as *const c_char, c"6D".ptr as *const c_char, c"6E".ptr as *const c_char, c"6F".ptr as *const c_char, c"70".ptr as *const c_char, c"71".ptr as *const c_char, c"72".ptr as *const c_char, c"73".ptr as *const c_char, c"74".ptr as *const c_char, c"75".ptr as *const c_char, c"76".ptr as *const c_char, c"77".ptr as *const c_char, c"78".ptr as *const c_char, c"79".ptr as *const c_char, c"7A".ptr as *const c_char, c"7B".ptr as *const c_char, c"7C".ptr as *const c_char, c"7D".ptr as *const c_char, c"7E".ptr as *const c_char, c"7F".ptr as *const c_char, c"80".ptr as *const c_char, c"81".ptr as *const c_char, c"82".ptr as *const c_char, c"83".ptr as *const c_char, c"84".ptr as *const c_char, c"85".ptr as *const c_char, c"86".ptr as *const c_char, c"87".ptr as *const c_char, c"88".ptr as *const c_char, c"89".ptr as *const c_char, c"8A".ptr as *const c_char, c"8B".ptr as *const c_char, c"8C".ptr as *const c_char, c"8D".ptr as *const c_char, c"8E".ptr as *const c_char, c"8F".ptr as *const c_char, c"90".ptr as *const c_char, c"91".ptr as *const c_char, c"92".ptr as *const c_char, c"93".ptr as *const c_char, c"94".ptr as *const c_char, c"95".ptr as *const c_char, c"96".ptr as *const c_char, c"97".ptr as *const c_char, c"98".ptr as *const c_char, c"99".ptr as *const c_char, c"9A".ptr as *const c_char, c"9B".ptr as *const c_char, c"9C".ptr as *const c_char, c"9D".ptr as *const c_char, c"9E".ptr as *const c_char, c"9F".ptr as *const c_char, c"A0".ptr as *const c_char, c"A1".ptr as *const c_char, c"A2".ptr as *const c_char, c"A3".ptr as *const c_char, c"A4".ptr as *const c_char, c"A5".ptr as *const c_char, c"A6".ptr as *const c_char, c"A7".ptr as *const c_char, c"A8".ptr as *const c_char, c"A9".ptr as *const c_char, c"AA".ptr as *const c_char, c"AB".ptr as *const c_char, c"AC".ptr as *const c_char, c"AD".ptr as *const c_char, c"AE".ptr as *const c_char, c"AF".ptr as *const c_char, c"B0".ptr as *const c_char, c"B1".ptr as *const c_char, c"B2".ptr as *const c_char, c"B3".ptr as *const c_char, c"B4".ptr as *const c_char, c"B5".ptr as *const c_char, c"B6".ptr as *const c_char, c"B7".ptr as *const c_char, c"B8".ptr as *const c_char, c"B9".ptr as *const c_char, c"BA".ptr as *const c_char, c"BB".ptr as *const c_char, c"BC".ptr as *const c_char, c"BD".ptr as *const c_char, c"BE".ptr as *const c_char, c"BF".ptr as *const c_char, c"C0".ptr as *const c_char, c"C1".ptr as *const c_char, c"C2".ptr as *const c_char, c"C3".ptr as *const c_char, c"C4".ptr as *const c_char, c"C5".ptr as *const c_char, c"C6".ptr as *const c_char, c"C7".ptr as *const c_char, c"C8".ptr as *const c_char, c"C9".ptr as *const c_char, c"CA".ptr as *const c_char, c"CB".ptr as *const c_char, c"CC".ptr as *const c_char, c"CD".ptr as *const c_char, c"CE".ptr as *const c_char, c"CF".ptr as *const c_char, c"D0".ptr as *const c_char, c"D1".ptr as *const c_char, c"D2".ptr as *const c_char, c"D3".ptr as *const c_char, c"D4".ptr as *const c_char, c"D5".ptr as *const c_char, c"D6".ptr as *const c_char, c"D7".ptr as *const c_char, c"D8".ptr as *const c_char, c"D9".ptr as *const c_char, c"DA".ptr as *const c_char, c"DB".ptr as *const c_char, c"DC".ptr as *const c_char, c"DD".ptr as *const c_char, c"DE".ptr as *const c_char, c"DF".ptr as *const c_char, c"E0".ptr as *const c_char, c"E1".ptr as *const c_char, c"E2".ptr as *const c_char, c"E3".ptr as *const c_char, c"E4".ptr as *const c_char, c"E5".ptr as *const c_char, c"E6".ptr as *const c_char, c"E7".ptr as *const c_char, c"E8".ptr as *const c_char, c"E9".ptr as *const c_char, c"EA".ptr as *const c_char, c"EB".ptr as *const c_char, c"EC".ptr as *const c_char, c"ED".ptr as *const c_char, c"EE".ptr as *const c_char, c"EF".ptr as *const c_char, c"F0".ptr as *const c_char, c"F1".ptr as *const c_char, c"F2".ptr as *const c_char, c"F3".ptr as *const c_char, c"F4".ptr as *const c_char, c"F5".ptr as *const c_char, c"F6".ptr as *const c_char, c"F7".ptr as *const c_char, c"F8".ptr as *const c_char, c"F9".ptr as *const c_char, c"FA".ptr as *const c_char, c"FB".ptr as *const c_char, c"FC".ptr as *const c_char, c"FD".ptr as *const c_char, c"FE".ptr as *const c_char, c"FF".ptr as *const c_char, null]
+
+pub let lexbor_str_res_char_to_two_hex_value_lowercase: List[*const c_char] = [c"00".ptr as *const c_char, c"01".ptr as *const c_char, c"02".ptr as *const c_char, c"03".ptr as *const c_char, c"04".ptr as *const c_char, c"05".ptr as *const c_char, c"06".ptr as *const c_char, c"07".ptr as *const c_char, c"08".ptr as *const c_char, c"09".ptr as *const c_char, c"0a".ptr as *const c_char, c"0b".ptr as *const c_char, c"0c".ptr as *const c_char, c"0d".ptr as *const c_char, c"0e".ptr as *const c_char, c"0f".ptr as *const c_char, c"10".ptr as *const c_char, c"11".ptr as *const c_char, c"12".ptr as *const c_char, c"13".ptr as *const c_char, c"14".ptr as *const c_char, c"15".ptr as *const c_char, c"16".ptr as *const c_char, c"17".ptr as *const c_char, c"18".ptr as *const c_char, c"19".ptr as *const c_char, c"1a".ptr as *const c_char, c"1b".ptr as *const c_char, c"1c".ptr as *const c_char, c"1d".ptr as *const c_char, c"1e".ptr as *const c_char, c"1f".ptr as *const c_char, c"20".ptr as *const c_char, c"21".ptr as *const c_char, c"22".ptr as *const c_char, c"23".ptr as *const c_char, c"24".ptr as *const c_char, c"25".ptr as *const c_char, c"26".ptr as *const c_char, c"27".ptr as *const c_char, c"28".ptr as *const c_char, c"29".ptr as *const c_char, c"2a".ptr as *const c_char, c"2b".ptr as *const c_char, c"2c".ptr as *const c_char, c"2d".ptr as *const c_char, c"2e".ptr as *const c_char, c"2f".ptr as *const c_char, c"30".ptr as *const c_char, c"31".ptr as *const c_char, c"32".ptr as *const c_char, c"33".ptr as *const c_char, c"34".ptr as *const c_char, c"35".ptr as *const c_char, c"36".ptr as *const c_char, c"37".ptr as *const c_char, c"38".ptr as *const c_char, c"39".ptr as *const c_char, c"3a".ptr as *const c_char, c"3b".ptr as *const c_char, c"3c".ptr as *const c_char, c"3d".ptr as *const c_char, c"3e".ptr as *const c_char, c"3f".ptr as *const c_char, c"40".ptr as *const c_char, c"41".ptr as *const c_char, c"42".ptr as *const c_char, c"43".ptr as *const c_char, c"44".ptr as *const c_char, c"45".ptr as *const c_char, c"46".ptr as *const c_char, c"47".ptr as *const c_char, c"48".ptr as *const c_char, c"49".ptr as *const c_char, c"4a".ptr as *const c_char, c"4b".ptr as *const c_char, c"4c".ptr as *const c_char, c"4d".ptr as *const c_char, c"4e".ptr as *const c_char, c"4f".ptr as *const c_char, c"50".ptr as *const c_char, c"51".ptr as *const c_char, c"52".ptr as *const c_char, c"53".ptr as *const c_char, c"54".ptr as *const c_char, c"55".ptr as *const c_char, c"56".ptr as *const c_char, c"57".ptr as *const c_char, c"58".ptr as *const c_char, c"59".ptr as *const c_char, c"5a".ptr as *const c_char, c"5b".ptr as *const c_char, c"5c".ptr as *const c_char, c"5d".ptr as *const c_char, c"5e".ptr as *const c_char, c"5f".ptr as *const c_char, c"60".ptr as *const c_char, c"61".ptr as *const c_char, c"62".ptr as *const c_char, c"63".ptr as *const c_char, c"64".ptr as *const c_char, c"65".ptr as *const c_char, c"66".ptr as *const c_char, c"67".ptr as *const c_char, c"68".ptr as *const c_char, c"69".ptr as *const c_char, c"6a".ptr as *const c_char, c"6b".ptr as *const c_char, c"6c".ptr as *const c_char, c"6d".ptr as *const c_char, c"6e".ptr as *const c_char, c"6f".ptr as *const c_char, c"70".ptr as *const c_char, c"71".ptr as *const c_char, c"72".ptr as *const c_char, c"73".ptr as *const c_char, c"74".ptr as *const c_char, c"75".ptr as *const c_char, c"76".ptr as *const c_char, c"77".ptr as *const c_char, c"78".ptr as *const c_char, c"79".ptr as *const c_char, c"7a".ptr as *const c_char, c"7b".ptr as *const c_char, c"7c".ptr as *const c_char, c"7d".ptr as *const c_char, c"7e".ptr as *const c_char, c"7f".ptr as *const c_char, c"80".ptr as *const c_char, c"81".ptr as *const c_char, c"82".ptr as *const c_char, c"83".ptr as *const c_char, c"84".ptr as *const c_char, c"85".ptr as *const c_char, c"86".ptr as *const c_char, c"87".ptr as *const c_char, c"88".ptr as *const c_char, c"89".ptr as *const c_char, c"8a".ptr as *const c_char, c"8b".ptr as *const c_char, c"8c".ptr as *const c_char, c"8d".ptr as *const c_char, c"8e".ptr as *const c_char, c"8f".ptr as *const c_char, c"90".ptr as *const c_char, c"91".ptr as *const c_char, c"92".ptr as *const c_char, c"93".ptr as *const c_char, c"94".ptr as *const c_char, c"95".ptr as *const c_char, c"96".ptr as *const c_char, c"97".ptr as *const c_char, c"98".ptr as *const c_char, c"99".ptr as *const c_char, c"9a".ptr as *const c_char, c"9b".ptr as *const c_char, c"9c".ptr as *const c_char, c"9d".ptr as *const c_char, c"9e".ptr as *const c_char, c"9f".ptr as *const c_char, c"a0".ptr as *const c_char, c"a1".ptr as *const c_char, c"a2".ptr as *const c_char, c"a3".ptr as *const c_char, c"a4".ptr as *const c_char, c"a5".ptr as *const c_char, c"a6".ptr as *const c_char, c"a7".ptr as *const c_char, c"a8".ptr as *const c_char, c"a9".ptr as *const c_char, c"aa".ptr as *const c_char, c"ab".ptr as *const c_char, c"ac".ptr as *const c_char, c"ad".ptr as *const c_char, c"ae".ptr as *const c_char, c"af".ptr as *const c_char, c"b0".ptr as *const c_char, c"b1".ptr as *const c_char, c"b2".ptr as *const c_char, c"b3".ptr as *const c_char, c"b4".ptr as *const c_char, c"b5".ptr as *const c_char, c"b6".ptr as *const c_char, c"b7".ptr as *const c_char, c"b8".ptr as *const c_char, c"b9".ptr as *const c_char, c"ba".ptr as *const c_char, c"bb".ptr as *const c_char, c"bc".ptr as *const c_char, c"bd".ptr as *const c_char, c"be".ptr as *const c_char, c"bf".ptr as *const c_char, c"c0".ptr as *const c_char, c"c1".ptr as *const c_char, c"c2".ptr as *const c_char, c"c3".ptr as *const c_char, c"c4".ptr as *const c_char, c"c5".ptr as *const c_char, c"c6".ptr as *const c_char, c"c7".ptr as *const c_char, c"c8".ptr as *const c_char, c"c9".ptr as *const c_char, c"ca".ptr as *const c_char, c"cb".ptr as *const c_char, c"cc".ptr as *const c_char, c"cd".ptr as *const c_char, c"ce".ptr as *const c_char, c"cf".ptr as *const c_char, c"d0".ptr as *const c_char, c"d1".ptr as *const c_char, c"d2".ptr as *const c_char, c"d3".ptr as *const c_char, c"d4".ptr as *const c_char, c"d5".ptr as *const c_char, c"d6".ptr as *const c_char, c"d7".ptr as *const c_char, c"d8".ptr as *const c_char, c"d9".ptr as *const c_char, c"da".ptr as *const c_char, c"db".ptr as *const c_char, c"dc".ptr as *const c_char, c"dd".ptr as *const c_char, c"de".ptr as *const c_char, c"df".ptr as *const c_char, c"e0".ptr as *const c_char, c"e1".ptr as *const c_char, c"e2".ptr as *const c_char, c"e3".ptr as *const c_char, c"e4".ptr as *const c_char, c"e5".ptr as *const c_char, c"e6".ptr as *const c_char, c"e7".ptr as *const c_char, c"e8".ptr as *const c_char, c"e9".ptr as *const c_char, c"ea".ptr as *const c_char, c"eb".ptr as *const c_char, c"ec".ptr as *const c_char, c"ed".ptr as *const c_char, c"ee".ptr as *const c_char, c"ef".ptr as *const c_char, c"f0".ptr as *const c_char, c"f1".ptr as *const c_char, c"f2".ptr as *const c_char, c"f3".ptr as *const c_char, c"f4".ptr as *const c_char, c"f5".ptr as *const c_char, c"f6".ptr as *const c_char, c"f7".ptr as *const c_char, c"f8".ptr as *const c_char, c"f9".ptr as *const c_char, c"fa".ptr as *const c_char, c"fb".ptr as *const c_char, c"fc".ptr as *const c_char, c"fd".ptr as *const c_char, c"fe".ptr as *const c_char, c"ff".ptr as *const c_char, null]
+
+pub type lxb_tag_id_t = u64
+
+pub type lxb_tag_id_enum_t = i32
+
+pub let LXB_TAG__UNDEF: i32 = 0
+pub let LXB_TAG__END_OF_FILE: i32 = 1
+pub let LXB_TAG__TEXT: i32 = 2
+pub let LXB_TAG__DOCUMENT: i32 = 3
+pub let LXB_TAG__EM_COMMENT: i32 = 4
+pub let LXB_TAG__EM_DOCTYPE: i32 = 5
+pub let LXB_TAG__BEGIN: i32 = 6
+pub let LXB_TAG_A: i32 = 6
+pub let LXB_TAG_ABBR: i32 = 7
+pub let LXB_TAG_ACRONYM: i32 = 8
+pub let LXB_TAG_ADDRESS: i32 = 9
+pub let LXB_TAG_ALTGLYPH: i32 = 10
+pub let LXB_TAG_ALTGLYPHDEF: i32 = 11
+pub let LXB_TAG_ALTGLYPHITEM: i32 = 12
+pub let LXB_TAG_ANIMATECOLOR: i32 = 13
+pub let LXB_TAG_ANIMATEMOTION: i32 = 14
+pub let LXB_TAG_ANIMATETRANSFORM: i32 = 15
+pub let LXB_TAG_ANNOTATION_XML: i32 = 16
+pub let LXB_TAG_APPLET: i32 = 17
+pub let LXB_TAG_AREA: i32 = 18
+pub let LXB_TAG_ARTICLE: i32 = 19
+pub let LXB_TAG_ASIDE: i32 = 20
+pub let LXB_TAG_AUDIO: i32 = 21
+pub let LXB_TAG_B: i32 = 22
+pub let LXB_TAG_BASE: i32 = 23
+pub let LXB_TAG_BASEFONT: i32 = 24
+pub let LXB_TAG_BDI: i32 = 25
+pub let LXB_TAG_BDO: i32 = 26
+pub let LXB_TAG_BGSOUND: i32 = 27
+pub let LXB_TAG_BIG: i32 = 28
+pub let LXB_TAG_BLINK: i32 = 29
+pub let LXB_TAG_BLOCKQUOTE: i32 = 30
+pub let LXB_TAG_BODY: i32 = 31
+pub let LXB_TAG_BR: i32 = 32
+pub let LXB_TAG_BUTTON: i32 = 33
+pub let LXB_TAG_CANVAS: i32 = 34
+pub let LXB_TAG_CAPTION: i32 = 35
+pub let LXB_TAG_CENTER: i32 = 36
+pub let LXB_TAG_CITE: i32 = 37
+pub let LXB_TAG_CLIPPATH: i32 = 38
+pub let LXB_TAG_CODE: i32 = 39
+pub let LXB_TAG_COL: i32 = 40
+pub let LXB_TAG_COLGROUP: i32 = 41
+pub let LXB_TAG_DATA: i32 = 42
+pub let LXB_TAG_DATALIST: i32 = 43
+pub let LXB_TAG_DD: i32 = 44
+pub let LXB_TAG_DEL: i32 = 45
+pub let LXB_TAG_DESC: i32 = 46
+pub let LXB_TAG_DETAILS: i32 = 47
+pub let LXB_TAG_DFN: i32 = 48
+pub let LXB_TAG_DIALOG: i32 = 49
+pub let LXB_TAG_DIR: i32 = 50
+pub let LXB_TAG_DIV: i32 = 51
+pub let LXB_TAG_DL: i32 = 52
+pub let LXB_TAG_DT: i32 = 53
+pub let LXB_TAG_EM: i32 = 54
+pub let LXB_TAG_EMBED: i32 = 55
+pub let LXB_TAG_FEBLEND: i32 = 56
+pub let LXB_TAG_FECOLORMATRIX: i32 = 57
+pub let LXB_TAG_FECOMPONENTTRANSFER: i32 = 58
+pub let LXB_TAG_FECOMPOSITE: i32 = 59
+pub let LXB_TAG_FECONVOLVEMATRIX: i32 = 60
+pub let LXB_TAG_FEDIFFUSELIGHTING: i32 = 61
+pub let LXB_TAG_FEDISPLACEMENTMAP: i32 = 62
+pub let LXB_TAG_FEDISTANTLIGHT: i32 = 63
+pub let LXB_TAG_FEDROPSHADOW: i32 = 64
+pub let LXB_TAG_FEFLOOD: i32 = 65
+pub let LXB_TAG_FEFUNCA: i32 = 66
+pub let LXB_TAG_FEFUNCB: i32 = 67
+pub let LXB_TAG_FEFUNCG: i32 = 68
+pub let LXB_TAG_FEFUNCR: i32 = 69
+pub let LXB_TAG_FEGAUSSIANBLUR: i32 = 70
+pub let LXB_TAG_FEIMAGE: i32 = 71
+pub let LXB_TAG_FEMERGE: i32 = 72
+pub let LXB_TAG_FEMERGENODE: i32 = 73
+pub let LXB_TAG_FEMORPHOLOGY: i32 = 74
+pub let LXB_TAG_FEOFFSET: i32 = 75
+pub let LXB_TAG_FEPOINTLIGHT: i32 = 76
+pub let LXB_TAG_FESPECULARLIGHTING: i32 = 77
+pub let LXB_TAG_FESPOTLIGHT: i32 = 78
+pub let LXB_TAG_FETILE: i32 = 79
+pub let LXB_TAG_FETURBULENCE: i32 = 80
+pub let LXB_TAG_FIELDSET: i32 = 81
+pub let LXB_TAG_FIGCAPTION: i32 = 82
+pub let LXB_TAG_FIGURE: i32 = 83
+pub let LXB_TAG_FONT: i32 = 84
+pub let LXB_TAG_FOOTER: i32 = 85
+pub let LXB_TAG_FOREIGNOBJECT: i32 = 86
+pub let LXB_TAG_FORM: i32 = 87
+pub let LXB_TAG_FRAME: i32 = 88
+pub let LXB_TAG_FRAMESET: i32 = 89
+pub let LXB_TAG_GLYPHREF: i32 = 90
+pub let LXB_TAG_H1: i32 = 91
+pub let LXB_TAG_H2: i32 = 92
+pub let LXB_TAG_H3: i32 = 93
+pub let LXB_TAG_H4: i32 = 94
+pub let LXB_TAG_H5: i32 = 95
+pub let LXB_TAG_H6: i32 = 96
+pub let LXB_TAG_HEAD: i32 = 97
+pub let LXB_TAG_HEADER: i32 = 98
+pub let LXB_TAG_HGROUP: i32 = 99
+pub let LXB_TAG_HR: i32 = 100
+pub let LXB_TAG_HTML: i32 = 101
+pub let LXB_TAG_I: i32 = 102
+pub let LXB_TAG_IFRAME: i32 = 103
+pub let LXB_TAG_IMAGE: i32 = 104
+pub let LXB_TAG_IMG: i32 = 105
+pub let LXB_TAG_INPUT: i32 = 106
+pub let LXB_TAG_INS: i32 = 107
+pub let LXB_TAG_ISINDEX: i32 = 108
+pub let LXB_TAG_KBD: i32 = 109
+pub let LXB_TAG_KEYGEN: i32 = 110
+pub let LXB_TAG_LABEL: i32 = 111
+pub let LXB_TAG_LEGEND: i32 = 112
+pub let LXB_TAG_LI: i32 = 113
+pub let LXB_TAG_LINEARGRADIENT: i32 = 114
+pub let LXB_TAG_LINK: i32 = 115
+pub let LXB_TAG_LISTING: i32 = 116
+pub let LXB_TAG_MAIN: i32 = 117
+pub let LXB_TAG_MALIGNMARK: i32 = 118
+pub let LXB_TAG_MAP: i32 = 119
+pub let LXB_TAG_MARK: i32 = 120
+pub let LXB_TAG_MARQUEE: i32 = 121
+pub let LXB_TAG_MATH: i32 = 122
+pub let LXB_TAG_MENU: i32 = 123
+pub let LXB_TAG_META: i32 = 124
+pub let LXB_TAG_METER: i32 = 125
+pub let LXB_TAG_MFENCED: i32 = 126
+pub let LXB_TAG_MGLYPH: i32 = 127
+pub let LXB_TAG_MI: i32 = 128
+pub let LXB_TAG_MN: i32 = 129
+pub let LXB_TAG_MO: i32 = 130
+pub let LXB_TAG_MS: i32 = 131
+pub let LXB_TAG_MTEXT: i32 = 132
+pub let LXB_TAG_MULTICOL: i32 = 133
+pub let LXB_TAG_NAV: i32 = 134
+pub let LXB_TAG_NEXTID: i32 = 135
+pub let LXB_TAG_NOBR: i32 = 136
+pub let LXB_TAG_NOEMBED: i32 = 137
+pub let LXB_TAG_NOFRAMES: i32 = 138
+pub let LXB_TAG_NOSCRIPT: i32 = 139
+pub let LXB_TAG_OBJECT: i32 = 140
+pub let LXB_TAG_OL: i32 = 141
+pub let LXB_TAG_OPTGROUP: i32 = 142
+pub let LXB_TAG_OPTION: i32 = 143
+pub let LXB_TAG_OUTPUT: i32 = 144
+pub let LXB_TAG_P: i32 = 145
+pub let LXB_TAG_PARAM: i32 = 146
+pub let LXB_TAG_PATH: i32 = 147
+pub let LXB_TAG_PICTURE: i32 = 148
+pub let LXB_TAG_PLAINTEXT: i32 = 149
+pub let LXB_TAG_PRE: i32 = 150
+pub let LXB_TAG_PROGRESS: i32 = 151
+pub let LXB_TAG_Q: i32 = 152
+pub let LXB_TAG_RADIALGRADIENT: i32 = 153
+pub let LXB_TAG_RB: i32 = 154
+pub let LXB_TAG_RP: i32 = 155
+pub let LXB_TAG_RT: i32 = 156
+pub let LXB_TAG_RTC: i32 = 157
+pub let LXB_TAG_RUBY: i32 = 158
+pub let LXB_TAG_S: i32 = 159
+pub let LXB_TAG_SAMP: i32 = 160
+pub let LXB_TAG_SCRIPT: i32 = 161
+pub let LXB_TAG_SEARCH: i32 = 162
+pub let LXB_TAG_SECTION: i32 = 163
+pub let LXB_TAG_SELECT: i32 = 164
+pub let LXB_TAG_SELECTEDCONTENT: i32 = 165
+pub let LXB_TAG_SLOT: i32 = 166
+pub let LXB_TAG_SMALL: i32 = 167
+pub let LXB_TAG_SOURCE: i32 = 168
+pub let LXB_TAG_SPACER: i32 = 169
+pub let LXB_TAG_SPAN: i32 = 170
+pub let LXB_TAG_STRIKE: i32 = 171
+pub let LXB_TAG_STRONG: i32 = 172
+pub let LXB_TAG_STYLE: i32 = 173
+pub let LXB_TAG_SUB: i32 = 174
+pub let LXB_TAG_SUMMARY: i32 = 175
+pub let LXB_TAG_SUP: i32 = 176
+pub let LXB_TAG_SVG: i32 = 177
+pub let LXB_TAG_TABLE: i32 = 178
+pub let LXB_TAG_TBODY: i32 = 179
+pub let LXB_TAG_TD: i32 = 180
+pub let LXB_TAG_TEMPLATE: i32 = 181
+pub let LXB_TAG_TEXTAREA: i32 = 182
+pub let LXB_TAG_TEXTPATH: i32 = 183
+pub let LXB_TAG_TFOOT: i32 = 184
+pub let LXB_TAG_TH: i32 = 185
+pub let LXB_TAG_THEAD: i32 = 186
+pub let LXB_TAG_TIME: i32 = 187
+pub let LXB_TAG_TITLE: i32 = 188
+pub let LXB_TAG_TR: i32 = 189
+pub let LXB_TAG_TRACK: i32 = 190
+pub let LXB_TAG_TT: i32 = 191
+pub let LXB_TAG_U: i32 = 192
+pub let LXB_TAG_UL: i32 = 193
+pub let LXB_TAG_VAR: i32 = 194
+pub let LXB_TAG_VIDEO: i32 = 195
+pub let LXB_TAG_WBR: i32 = 196
+pub let LXB_TAG_XMP: i32 = 197
+pub let LXB_TAG__LAST_ENTRY: i32 = 198
+pub type lxb_ns_id_t = u64
+
+pub type lxb_ns_prefix_id_t = u64
+
+pub type lxb_ns_id_enum_t = i32
+
+pub let LXB_NS__UNDEF: i32 = 0
+pub let LXB_NS__ANY: i32 = 1
+pub let LXB_NS_HTML: i32 = 2
+pub let LXB_NS_MATH: i32 = 3
+pub let LXB_NS_SVG: i32 = 4
+pub let LXB_NS_XLINK: i32 = 5
+pub let LXB_NS_XML: i32 = 6
+pub let LXB_NS_XMLNS: i32 = 7
+pub let LXB_NS__LAST_ENTRY: i32 = 8
+pub type lxb_dom_event_target_t = lxb_dom_event_target
+
+pub type lxb_dom_node_t = lxb_dom_node
+
+pub type lxb_dom_element_t = lxb_dom_element
+
+pub type lxb_dom_attr_t = lxb_dom_attr
+
+pub type lxb_dom_document_t = lxb_dom_document
+
+@[repr(C)]
+pub type lxb_dom_document_type { pub node: lxb_dom_node, pub name: u64 = 0, pub public_id: lexbor_str_t, pub system_id: lexbor_str_t }
+impl Copy for lxb_dom_document_type
+
+pub type lxb_dom_document_type_t = lxb_dom_document_type
+
+@[repr(C)]
+pub type lxb_dom_document_fragment { pub node: lxb_dom_node, pub host: *mut lxb_dom_element = null }
+impl Copy for lxb_dom_document_fragment
+
+pub type lxb_dom_document_fragment_t = lxb_dom_document_fragment
+
+@[repr(C)]
+pub type lxb_dom_shadow_root { pub document_fragment: lxb_dom_document_fragment, pub mode: i32 = 0, pub host: *mut lxb_dom_element = null }
+impl Copy for lxb_dom_shadow_root
+
+pub type lxb_dom_shadow_root_t = lxb_dom_shadow_root
+
+@[repr(C)]
+pub type lxb_dom_character_data { pub node: lxb_dom_node, pub data: lexbor_str_t }
+impl Copy for lxb_dom_character_data
+
+pub type lxb_dom_character_data_t = lxb_dom_character_data
+
+@[repr(C)]
+pub type lxb_dom_text { pub char_data: lxb_dom_character_data }
+impl Copy for lxb_dom_text
+
+pub type lxb_dom_text_t = lxb_dom_text
+
+@[repr(C)]
+pub type lxb_dom_cdata_section { pub text: lxb_dom_text }
+impl Copy for lxb_dom_cdata_section
+
+pub type lxb_dom_cdata_section_t = lxb_dom_cdata_section
+
+@[repr(C)]
+pub type lxb_dom_processing_instruction { pub char_data: lxb_dom_character_data, pub target: lexbor_str_t }
+impl Copy for lxb_dom_processing_instruction
+
+pub type lxb_dom_processing_instruction_t = lxb_dom_processing_instruction
+
+@[repr(C)]
+pub type lxb_dom_comment { pub char_data: lxb_dom_character_data }
+impl Copy for lxb_dom_comment
+
+pub type lxb_dom_comment_t = lxb_dom_comment
+
+pub type lxb_dom_interface_t = c_void
+
+pub type lxb_dom_interface_constructor_f = unsafe extern "C" fn(*mut c_void) -> *mut c_void
+
+pub type lxb_dom_interface_destructor_f = unsafe extern "C" fn(*mut c_void) -> *mut c_void
+
+pub type lxb_dom_interface_create_f = unsafe extern "C" fn(*mut lxb_dom_document, u64, u64) -> *mut c_void
+
+pub type lxb_dom_interface_clone_f = unsafe extern "C" fn(*mut lxb_dom_document, *const c_void) -> *mut c_void
+
+pub type lxb_dom_interface_destroy_f = unsafe extern "C" fn(*mut c_void) -> *mut c_void
+
+@[repr(C)]
+pub type lxb_dom_collection_t { pub array: lexbor_array_t, pub document: *mut lxb_dom_document = null }
+impl Copy for lxb_dom_collection_t
+
+pub type lxb_dom_exception_code_t = i32
+
+pub let LXB_DOM_EXCEPTION_OK: i32 = -1
+pub let LXB_DOM_EXCEPTION_ERR: i32 = 0
+pub let LXB_DOM_EXCEPTION_INDEX_SIZE_ERR: i32 = 1
+pub let LXB_DOM_EXCEPTION_DOMSTRING_SIZE_ERR: i32 = 2
+pub let LXB_DOM_EXCEPTION_HIERARCHY_REQUEST_ERR: i32 = 3
+pub let LXB_DOM_EXCEPTION_WRONG_DOCUMENT_ERR: i32 = 4
+pub let LXB_DOM_EXCEPTION_INVALID_CHARACTER_ERR: i32 = 5
+pub let LXB_DOM_EXCEPTION_NO_DATA_ALLOWED_ERR: i32 = 6
+pub let LXB_DOM_EXCEPTION_NO_MODIFICATION_ALLOWED_ERR: i32 = 7
+pub let LXB_DOM_EXCEPTION_NOT_FOUND_ERR: i32 = 8
+pub let LXB_DOM_EXCEPTION_NOT_SUPPORTED_ERR: i32 = 9
+pub let LXB_DOM_EXCEPTION_INUSE_ATTRIBUTE_ERR: i32 = 10
+pub let LXB_DOM_EXCEPTION_INVALID_STATE_ERR: i32 = 11
+pub let LXB_DOM_EXCEPTION_SYNTAX_ERR: i32 = 12
+pub let LXB_DOM_EXCEPTION_INVALID_MODIFICATION_ERR: i32 = 13
+pub let LXB_DOM_EXCEPTION_NAMESPACE_ERR: i32 = 14
+pub let LXB_DOM_EXCEPTION_INVALID_ACCESS_ERR: i32 = 15
+pub let LXB_DOM_EXCEPTION_VALIDATION_ERR: i32 = 16
+pub let LXB_DOM_EXCEPTION_TYPE_MISMATCH_ERR: i32 = 17
+pub let LXB_DOM_EXCEPTION_SECURITY_ERR: i32 = 18
+pub let LXB_DOM_EXCEPTION_NETWORK_ERR: i32 = 19
+pub let LXB_DOM_EXCEPTION_ABORT_ERR: i32 = 20
+pub let LXB_DOM_EXCEPTION_URL_MISMATCH_ERR: i32 = 21
+pub let LXB_DOM_EXCEPTION_QUOTA_EXCEEDED_ERR: i32 = 22
+pub let LXB_DOM_EXCEPTION_TIMEOUT_ERR: i32 = 23
+pub let LXB_DOM_EXCEPTION_INVALID_NODE_TYPE_ERR: i32 = 24
+pub let LXB_DOM_EXCEPTION_DATA_CLONE_ERR: i32 = 25
+pub let LXB_DOM_EXCEPTION_ENCODING_ERR: i32 = 26
+pub let LXB_DOM_EXCEPTION_NOT_READABLE_ERR: i32 = 27
+pub let LXB_DOM_EXCEPTION_UNKNOWN_ERR: i32 = 28
+pub let LXB_DOM_EXCEPTION_CONSTRAINT_ERR: i32 = 29
+pub let LXB_DOM_EXCEPTION_DATA_ERR: i32 = 30
+pub let LXB_DOM_EXCEPTION_TRANSACTION_INACTIVE_ERR: i32 = 31
+pub let LXB_DOM_EXCEPTION_READ_ONLY_ERR: i32 = 32
+pub let LXB_DOM_EXCEPTION_VERSION_ERR: i32 = 33
+pub let LXB_DOM_EXCEPTION_OPERATION_ERR: i32 = 34
+pub let LXB_DOM_EXCEPTION_NOT_ALLOWED_ERR: i32 = 35
+pub let LXB_DOM_EXCEPTION_OPT_OUT_ERR: i32 = 36
+pub let LXB_DOM_EXCEPTION__LAST_ENTRY: i32 = 37
+@[repr(C)]
+pub type lxb_dom_exception_t { pub name: lexbor_str_t, pub message: lexbor_str_t, pub code: i32 = 0, pub document: *mut lxb_dom_document = null }
+impl Copy for lxb_dom_exception_t
+
+@[repr(C)]
+pub type lxb_dom_event_target { pub events: *mut c_void = null }
+impl Copy for lxb_dom_event_target
+
+pub type lxb_dom_node_simple_walker_f = unsafe extern "C" fn(*mut lxb_dom_node, *mut c_void) -> i32
+
+pub type lxb_dom_node_descendants_f = unsafe extern "C" fn(*mut lxb_dom_node, *mut c_void) -> u32
+
+pub type lxb_dom_node_cb_insertion_f = unsafe extern "C" fn(*mut lxb_dom_node) -> u32
+
+pub type lxb_dom_node_cb_removing_f = unsafe extern "C" fn(*mut lxb_dom_node, *mut lxb_dom_node) -> u32
+
+pub type lxb_dom_node_cb_moving_f = unsafe extern "C" fn(*mut lxb_dom_node, *mut lxb_dom_node) -> u32
+
+pub type lxb_dom_node_cb_destroy_f = unsafe extern "C" fn(*mut lxb_dom_node) -> u32
+
+pub type lxb_dom_node_cb_children_changed_f = unsafe extern "C" fn(*mut lxb_dom_node) -> u32
+
+pub type lxb_dom_node_cb_post_connection_f = unsafe extern "C" fn(*mut lxb_dom_node) -> u32
+
+pub type lxb_dom_node_cb_set_value_f = unsafe extern "C" fn(*mut lxb_dom_node, *const u8, u64) -> u32
+
+pub type lxb_dom_node_type_t = i32
+
+pub let LXB_DOM_NODE_TYPE_UNDEF: i32 = 0
+pub let LXB_DOM_NODE_TYPE_ELEMENT: i32 = 1
+pub let LXB_DOM_NODE_TYPE_ATTRIBUTE: i32 = 2
+pub let LXB_DOM_NODE_TYPE_TEXT: i32 = 3
+pub let LXB_DOM_NODE_TYPE_CDATA_SECTION: i32 = 4
+pub let LXB_DOM_NODE_TYPE_ENTITY_REFERENCE: i32 = 5
+pub let LXB_DOM_NODE_TYPE_ENTITY: i32 = 6
+pub let LXB_DOM_NODE_TYPE_PROCESSING_INSTRUCTION: i32 = 7
+pub let LXB_DOM_NODE_TYPE_COMMENT: i32 = 8
+pub let LXB_DOM_NODE_TYPE_DOCUMENT: i32 = 9
+pub let LXB_DOM_NODE_TYPE_DOCUMENT_TYPE: i32 = 10
+pub let LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT: i32 = 11
+pub let LXB_DOM_NODE_TYPE_NOTATION: i32 = 12
+pub let LXB_DOM_NODE_TYPE_CHARACTER_DATA: i32 = 13
+pub let LXB_DOM_NODE_TYPE_SHADOW_ROOT: i32 = 14
+pub let LXB_DOM_NODE_TYPE_LAST_ENTRY: i32 = 15
+@[repr(C)]
+pub type lxb_dom_node { pub event_target: lxb_dom_event_target, pub local_name: u64 = 0, pub prefix: u64 = 0, pub ns: u64 = 0, pub owner_document: *mut lxb_dom_document = null, pub next: *mut lxb_dom_node = null, pub prev: *mut lxb_dom_node = null, pub parent: *mut lxb_dom_node = null, pub first_child: *mut lxb_dom_node = null, pub last_child: *mut lxb_dom_node = null, pub user: *mut c_void = null, pub type: i32 = 0 }
+impl Copy for lxb_dom_node
+
+@[repr(C)]
+pub type lxb_ns_data_t { pub entry: lexbor_hash_entry, pub ns_id: u64 = 0, pub ref_count: u64 = 0, pub read_only: bool = false }
+impl Copy for lxb_ns_data_t
+
+@[repr(C)]
+pub type lxb_ns_prefix_data_t { pub entry: lexbor_hash_entry, pub prefix_id: u64 = 0, pub ref_count: u64 = 0, pub read_only: bool = false }
+impl Copy for lxb_ns_prefix_data_t
+
+pub type lxb_dom_attr_id_t = u64
+
+pub type lxb_dom_attr_id_enum_t = i32
+
+pub let LXB_DOM_ATTR__UNDEF: i32 = 0
+pub let LXB_DOM_ATTR_ACTIVE: i32 = 1
+pub let LXB_DOM_ATTR_ALT: i32 = 2
+pub let LXB_DOM_ATTR_CHARSET: i32 = 3
+pub let LXB_DOM_ATTR_CHECKED: i32 = 4
+pub let LXB_DOM_ATTR_CLASS: i32 = 5
+pub let LXB_DOM_ATTR_COLOR: i32 = 6
+pub let LXB_DOM_ATTR_CONTENT: i32 = 7
+pub let LXB_DOM_ATTR_DIR: i32 = 8
+pub let LXB_DOM_ATTR_DISABLED: i32 = 9
+pub let LXB_DOM_ATTR_FACE: i32 = 10
+pub let LXB_DOM_ATTR_FOCUS: i32 = 11
+pub let LXB_DOM_ATTR_FOR: i32 = 12
+pub let LXB_DOM_ATTR_HEIGHT: i32 = 13
+pub let LXB_DOM_ATTR_HOVER: i32 = 14
+pub let LXB_DOM_ATTR_HREF: i32 = 15
+pub let LXB_DOM_ATTR_HTML: i32 = 16
+pub let LXB_DOM_ATTR_HTTP_EQUIV: i32 = 17
+pub let LXB_DOM_ATTR_ID: i32 = 18
+pub let LXB_DOM_ATTR_IS: i32 = 19
+pub let LXB_DOM_ATTR_MAXLENGTH: i32 = 20
+pub let LXB_DOM_ATTR_MULTIPLE: i32 = 21
+pub let LXB_DOM_ATTR_PLACEHOLDER: i32 = 22
+pub let LXB_DOM_ATTR_POOL: i32 = 23
+pub let LXB_DOM_ATTR_PUBLIC: i32 = 24
+pub let LXB_DOM_ATTR_READONLY: i32 = 25
+pub let LXB_DOM_ATTR_REQUIRED: i32 = 26
+pub let LXB_DOM_ATTR_SCHEME: i32 = 27
+pub let LXB_DOM_ATTR_SELECTED: i32 = 28
+pub let LXB_DOM_ATTR_SIZE: i32 = 29
+pub let LXB_DOM_ATTR_SLOT: i32 = 30
+pub let LXB_DOM_ATTR_SRC: i32 = 31
+pub let LXB_DOM_ATTR_STYLE: i32 = 32
+pub let LXB_DOM_ATTR_SYSTEM: i32 = 33
+pub let LXB_DOM_ATTR_TITLE: i32 = 34
+pub let LXB_DOM_ATTR_TYPE: i32 = 35
+pub let LXB_DOM_ATTR_WIDTH: i32 = 36
+pub let LXB_DOM_ATTR_XMLNS: i32 = 37
+pub let LXB_DOM_ATTR__LAST_ENTRY: i32 = 38
+@[repr(C)]
+pub type lxb_dom_attr_data_t { pub entry: lexbor_hash_entry, pub attr_id: u64 = 0, pub ref_count: u64 = 0, pub read_only: bool = false }
+impl Copy for lxb_dom_attr_data_t
+
+@[repr(C)]
+pub type lxb_dom_attr { pub node: lxb_dom_node, pub upper_name: u64 = 0, pub qualified_name: u64 = 0, pub value: *mut lexbor_str_t = null, pub owner: *mut lxb_dom_element = null, pub next: *mut lxb_dom_attr = null, pub prev: *mut lxb_dom_attr = null }
+impl Copy for lxb_dom_attr
+
+@[repr(C)]
+pub type lxb_tag_data_t { pub entry: lexbor_hash_entry, pub tag_id: u64 = 0, pub ref_count: u64 = 0, pub read_only: bool = false }
+impl Copy for lxb_tag_data_t
+
+pub type lxb_dom_element_custom_state_t = i32
+
+pub let LXB_DOM_ELEMENT_CUSTOM_STATE_UNDEFINED: i32 = 0
+pub let LXB_DOM_ELEMENT_CUSTOM_STATE_FAILED: i32 = 1
+pub let LXB_DOM_ELEMENT_CUSTOM_STATE_UNCUSTOMIZED: i32 = 2
+pub let LXB_DOM_ELEMENT_CUSTOM_STATE_CUSTOM: i32 = 3
+pub type lxb_dom_element_condition_t = i32
+
+pub let LXB_DOM_ELEMENT_CONDITION_OK: i32 = 0
+pub let LXB_DOM_ELEMENT_CONDITION_DIRTY_STYLE: i32 = 1
+pub type lxb_dom_element_attr_change_f = unsafe extern "C" fn(*mut lxb_dom_element, u64, *const u8, u64, *const u8, u64, u64) -> u32
+
+@[repr(C)]
+pub type lxb_dom_element { pub node: lxb_dom_node, pub upper_name: u64 = 0, pub qualified_name: u64 = 0, pub is_value: *mut lexbor_str_t = null, pub first_attr: *mut lxb_dom_attr = null, pub last_attr: *mut lxb_dom_attr = null, pub attr_id: *mut lxb_dom_attr = null, pub attr_class: *mut lxb_dom_attr = null, pub style: *mut lexbor_avl_node = null, pub list: *mut c_void = null, pub condition: i32 = 0, pub custom_state: i32 = 0 }
+impl Copy for lxb_dom_element
+
+pub type lxb_dom_document_cmode_t = i32
+
+pub let LXB_DOM_DOCUMENT_CMODE_NO_QUIRKS: i32 = 0
+pub let LXB_DOM_DOCUMENT_CMODE_QUIRKS: i32 = 1
+pub let LXB_DOM_DOCUMENT_CMODE_LIMITED_QUIRKS: i32 = 2
+pub type lxb_dom_document_dtype_t = i32
+
+pub let LXB_DOM_DOCUMENT_DTYPE_UNDEF: i32 = 0
+pub let LXB_DOM_DOCUMENT_DTYPE_HTML: i32 = 1
+pub let LXB_DOM_DOCUMENT_DTYPE_XML: i32 = 2
+pub type lxb_dom_document_opt_t = u32
+
+pub type lxb_dom_document_opt = i32
+
+pub let LXB_DOM_DOCUMENT_OPT_UNDEF: i32 = 0
+pub let LXB_DOM_DOCUMENT_OPT_WO_EVENTS: i32 = 1
+// include/lexbor/dom/interfaces/document.h:43:16: demoted to opaque
+pub type lxb_dom_document_css = opaque
+
+pub type lxb_dom_document_css_t = lxb_dom_document_css
+
+@[repr(C)]
+pub type lxb_dom_document_mutation_cb_t { pub inserted: Option[unsafe extern "C" fn(*mut lxb_dom_node) -> u32] = null, pub removed: Option[unsafe extern "C" fn(*mut lxb_dom_node, *mut lxb_dom_node) -> u32] = null, pub moved: Option[unsafe extern "C" fn(*mut lxb_dom_node, *mut lxb_dom_node) -> u32] = null, pub destroy: Option[unsafe extern "C" fn(*mut lxb_dom_node) -> u32] = null, pub children_changed: Option[unsafe extern "C" fn(*mut lxb_dom_node) -> u32] = null, pub connected: Option[unsafe extern "C" fn(*mut lxb_dom_node) -> u32] = null }
+impl Copy for lxb_dom_document_mutation_cb_t
+
+@[repr(C)]
+pub type lxb_dom_document_attr_mutation_cb_t { pub change: Option[unsafe extern "C" fn(*mut lxb_dom_element, u64, *const u8, u64, *const u8, u64, u64) -> u32] = null, pub append: Option[unsafe extern "C" fn(*mut lxb_dom_element, u64, *const u8, u64, *const u8, u64, u64) -> u32] = null, pub remove: Option[unsafe extern "C" fn(*mut lxb_dom_element, u64, *const u8, u64, *const u8, u64, u64) -> u32] = null, pub replace: Option[unsafe extern "C" fn(*mut lxb_dom_element, u64, *const u8, u64, *const u8, u64, u64) -> u32] = null }
+impl Copy for lxb_dom_document_attr_mutation_cb_t
+
+@[repr(C)]
+pub type lxb_dom_document { pub node: lxb_dom_node, pub compat_mode: i32 = 0, pub type: i32 = 0, pub doctype: *mut lxb_dom_document_type = null, pub element: *mut lxb_dom_element = null, pub create_interface: Option[unsafe extern "C" fn(*mut lxb_dom_document, u64, u64) -> *mut c_void] = null, pub clone_interface: Option[unsafe extern "C" fn(*mut lxb_dom_document, *const c_void) -> *mut c_void] = null, pub destroy_interface: Option[unsafe extern "C" fn(*mut c_void) -> *mut c_void] = null, pub mutation: *const lxb_dom_document_mutation_cb_t = null, pub attr_mutation: *const lxb_dom_document_attr_mutation_cb_t = null, pub mraw: *mut lexbor_mraw_t = null, pub text: *mut lexbor_mraw_t = null, pub tags: *mut lexbor_hash = null, pub attrs: *mut lexbor_hash = null, pub prefix: *mut lexbor_hash = null, pub ns: *mut lexbor_hash = null, pub parser: *mut c_void = null, pub user: *mut c_void = null, pub css: *mut lxb_dom_document_css = null, pub options: u32 = 0, pub tags_inherited: bool = false, pub ns_inherited: bool = false, pub scripting: bool = false }
+impl Copy for lxb_dom_document
+
+pub let LXB_TAG_CONST_VERSION = "5AB3094FB370521074947DC082575715"
+pub let LXB_NS_CONST_VERSION = "253D4AFDA959234B48A478B956C3C777"
+@[repr(C)]
+pub type lxb_dom_exception_data_t { pub name: lexbor_str_t, pub message: lexbor_str_t }
+impl Copy for lxb_dom_exception_data_t
+
+pub type lxb_dom_shadow_root_mode_t = i32
+
+pub let LXB_DOM_SHADOW_ROOT_MODE_OPEN: i32 = 0
+pub let LXB_DOM_SHADOW_ROOT_MODE_CLOSED: i32 = 1
+pub type lxb_dom_node_cb_ctx_t = lxb_dom_node_cb_ctx
+
+pub type lxb_dom_node_attr_cmp_f = unsafe extern "C" fn(*mut lxb_dom_node_cb_ctx, *mut lxb_dom_attr) -> bool
+
+@[repr(C)]
+pub type lxb_dom_node_cb_ctx { pub col: *mut lxb_dom_collection_t = null, pub status: u32 = 0, pub cmp_func: Option[unsafe extern "C" fn(*mut lxb_dom_node_cb_ctx, *mut lxb_dom_attr) -> bool] = null, pub name_id: u64 = 0, pub prefix_id: u64 = 0, pub value: *const u8 = null, pub value_length: u64 = 0 }
+impl Copy for lxb_dom_node_cb_ctx
+
+@[repr(C)]
+pub type lxb_dom_node_id_cb_ctx_t { pub node: *mut lxb_dom_node = null, pub value: *const u8 = null, pub length: u64 = 0 }
+impl Copy for lxb_dom_node_id_cb_ctx_t
+
+@[repr(C)]
+pub type lexbor_sbst_entry_static_t { pub key: u8 = 0, pub value: *mut c_void = null, pub value_len: u64 = 0, pub left: u64 = 0, pub right: u64 = 0, pub next: u64 = 0 }
+impl Copy for lexbor_sbst_entry_static_t
+
+pub type lxb_html_tokenizer_t = lxb_html_tokenizer
+
+pub type lxb_html_tokenizer_opt_t = u32
+
+@[repr(C)]
+pub type lxb_html_tree { pub tkz_ref: *mut lxb_html_tokenizer = null, pub document: *mut lxb_html_document = null, pub fragment: *mut lxb_dom_node = null, pub form: *mut lxb_html_form_element = null, pub open_elements: *mut lexbor_array_t = null, pub active_formatting: *mut lexbor_array_t = null, pub template_insertion_modes: *mut lexbor_array_obj_t = null, pub pending_table: lxb_html_tree_pending_table_t, pub parse_errors: *mut lexbor_array_obj_t = null, pub foster_parenting: bool = false, pub frameset_ok: bool = false, pub scripting: bool = false, pub mode: Option[unsafe extern "C" fn(*mut lxb_html_tree, *mut lxb_html_token_t) -> bool] = null, pub original_mode: Option[unsafe extern "C" fn(*mut lxb_html_tree, *mut lxb_html_token_t) -> bool] = null, pub before_append_attr: Option[unsafe extern "C" fn(*mut lxb_html_tree, *mut lxb_dom_attr, *mut c_void) -> u32] = null, pub status: u32 = 0, pub ref_count: u64 = 0 }
+impl Copy for lxb_html_tree
+
+pub type lxb_html_tree_t = lxb_html_tree
+
+pub type lxb_html_status_t = i32
+
+pub let LXB_HTML_STATUS_OK: i32 = 0
+pub type lxb_html_token_attr_t = lxb_html_token_attr
+
+pub type lxb_html_token_attr_type_t = i32
+
+pub type lxb_html_token_attr_type = i32
+
+pub let LXB_HTML_TOKEN_ATTR_TYPE_UNDEF: i32 = 0
+pub let LXB_HTML_TOKEN_ATTR_TYPE_NAME_NULL: i32 = 1
+pub let LXB_HTML_TOKEN_ATTR_TYPE_VALUE_NULL: i32 = 2
+@[repr(C)]
+pub type lxb_html_token_attr { pub name_begin: *const u8 = null, pub name_end: *const u8 = null, pub value_begin: *const u8 = null, pub value_end: *const u8 = null, pub name: *const lxb_dom_attr_data_t = null, pub value: *mut u8 = null, pub value_size: u64 = 0, pub next: *mut lxb_html_token_attr = null, pub prev: *mut lxb_html_token_attr = null, pub type: i32 = 0 }
+impl Copy for lxb_html_token_attr
+
+pub type lxb_html_token_type_t = i32
+
+pub type lxb_html_token_type = i32
+
+pub let LXB_HTML_TOKEN_TYPE_OPEN: i32 = 0
+pub let LXB_HTML_TOKEN_TYPE_CLOSE: i32 = 1
+pub let LXB_HTML_TOKEN_TYPE_CLOSE_SELF: i32 = 2
+pub let LXB_HTML_TOKEN_TYPE_FORCE_QUIRKS: i32 = 4
+pub let LXB_HTML_TOKEN_TYPE_DONE: i32 = 8
+@[repr(C)]
+pub type lxb_html_token_t { pub begin: *const u8 = null, pub end: *const u8 = null, pub text_start: *const u8 = null, pub text_end: *const u8 = null, pub attr_first: *mut lxb_html_token_attr = null, pub attr_last: *mut lxb_html_token_attr = null, pub base_element: *mut c_void = null, pub null_count: u64 = 0, pub tag_id: u64 = 0, pub type: i32 = 0 }
+impl Copy for lxb_html_token_t
+
+pub let LXB_HTML_TOKENIZER_OPT_UNDEF: i32 = 0
+pub let LXB_HTML_TOKENIZER_OPT_VALIDATE_INPUT: i32 = 8
+pub let LXB_HTML_TOKENIZER_OPT_ATTR_KEEP_DUPLICATE: i32 = 16
+pub type lxb_html_tokenizer_state_f = unsafe extern "C" fn(*mut lxb_html_tokenizer, *const u8, *const u8) -> *const u8
+
+pub type lxb_html_tokenizer_token_f = unsafe extern "C" fn(*mut lxb_html_tokenizer, *mut lxb_html_token_t, *mut c_void) -> *mut lxb_html_token_t
+
+@[repr(C)]
+pub type lxb_html_tokenizer { pub state: Option[unsafe extern "C" fn(*mut lxb_html_tokenizer, *const u8, *const u8) -> *const u8] = null, pub state_return: Option[unsafe extern "C" fn(*mut lxb_html_tokenizer, *const u8, *const u8) -> *const u8] = null, pub callback_token_done: Option[unsafe extern "C" fn(*mut lxb_html_tokenizer, *mut lxb_html_token_t, *mut c_void) -> *mut lxb_html_token_t] = null, pub callback_token_ctx: *mut c_void = null, pub tags: *mut lexbor_hash = null, pub attrs: *mut lexbor_hash = null, pub attrs_mraw: *mut lexbor_mraw_t = null, pub mraw: *mut lexbor_mraw_t = null, pub token: *mut lxb_html_token_t = null, pub dobj_token: *mut lexbor_dobject_t = null, pub dobj_token_attr: *mut lexbor_dobject_t = null, pub parse_errors: *mut lexbor_array_obj_t = null, pub tree: *mut lxb_html_tree = null, pub markup: *const u8 = null, pub temp: *const u8 = null, pub tmp_tag_id: u64 = 0, pub start: *mut u8 = null, pub pos: *mut u8 = null, pub end: *const u8 = null, pub begin: *const u8 = null, pub last: *const u8 = null, pub entity: *const lexbor_sbst_entry_static_t = null, pub entity_match: *const lexbor_sbst_entry_static_t = null, pub entity_start: u64 = 0, pub entity_end: u64 = 0, pub entity_length: u32 = 0, pub entity_number: u32 = 0, pub is_attribute: bool = false, pub opt: u32 = 0, pub status: u32 = 0, pub is_eof: bool = false, pub utf8_buf: [u8; 4] = [0 as u8; 4], pub utf8_buf_len: u32 = 0, pub base: *mut lxb_html_tokenizer = null, pub ref_count: u64 = 0 }
+impl Copy for lxb_html_tokenizer
+
+pub type lxb_html_tokenizer_error_id_t = i32
+
+pub let LXB_HTML_TOKENIZER_ERROR_ABCLOFEMCO: i32 = 0
+pub let LXB_HTML_TOKENIZER_ERROR_ABDOPUID: i32 = 1
+pub let LXB_HTML_TOKENIZER_ERROR_ABDOSYID: i32 = 2
+pub let LXB_HTML_TOKENIZER_ERROR_ABOFDIINNUCHRE: i32 = 3
+pub let LXB_HTML_TOKENIZER_ERROR_CDINHTCO: i32 = 4
+pub let LXB_HTML_TOKENIZER_ERROR_CHREOUUNRA: i32 = 5
+pub let LXB_HTML_TOKENIZER_ERROR_COCHININST: i32 = 6
+pub let LXB_HTML_TOKENIZER_ERROR_COCHRE: i32 = 7
+pub let LXB_HTML_TOKENIZER_ERROR_ENTAWIAT: i32 = 8
+pub let LXB_HTML_TOKENIZER_ERROR_DUAT: i32 = 9
+pub let LXB_HTML_TOKENIZER_ERROR_ENTAWITRSO: i32 = 10
+pub let LXB_HTML_TOKENIZER_ERROR_EOBETANA: i32 = 11
+pub let LXB_HTML_TOKENIZER_ERROR_EOINCD: i32 = 12
+pub let LXB_HTML_TOKENIZER_ERROR_EOINCO: i32 = 13
+pub let LXB_HTML_TOKENIZER_ERROR_EOINDO: i32 = 14
+pub let LXB_HTML_TOKENIZER_ERROR_EOINSCHTCOLITE: i32 = 15
+pub let LXB_HTML_TOKENIZER_ERROR_EOINTA: i32 = 16
+pub let LXB_HTML_TOKENIZER_ERROR_INCLCO: i32 = 17
+pub let LXB_HTML_TOKENIZER_ERROR_INOPCO: i32 = 18
+pub let LXB_HTML_TOKENIZER_ERROR_INCHSEAFDONA: i32 = 19
+pub let LXB_HTML_TOKENIZER_ERROR_INFICHOFTANA: i32 = 20
+pub let LXB_HTML_TOKENIZER_ERROR_MIATVA: i32 = 21
+pub let LXB_HTML_TOKENIZER_ERROR_MIDONA: i32 = 22
+pub let LXB_HTML_TOKENIZER_ERROR_MIDOPUID: i32 = 23
+pub let LXB_HTML_TOKENIZER_ERROR_MIDOSYID: i32 = 24
+pub let LXB_HTML_TOKENIZER_ERROR_MIENTANA: i32 = 25
+pub let LXB_HTML_TOKENIZER_ERROR_MIQUBEDOPUID: i32 = 26
+pub let LXB_HTML_TOKENIZER_ERROR_MIQUBEDOSYID: i32 = 27
+pub let LXB_HTML_TOKENIZER_ERROR_MISEAFCHRE: i32 = 28
+pub let LXB_HTML_TOKENIZER_ERROR_MIWHAFDOPUKE: i32 = 29
+pub let LXB_HTML_TOKENIZER_ERROR_MIWHAFDOSYKE: i32 = 30
+pub let LXB_HTML_TOKENIZER_ERROR_MIWHBEDONA: i32 = 31
+pub let LXB_HTML_TOKENIZER_ERROR_MIWHBEAT: i32 = 32
+pub let LXB_HTML_TOKENIZER_ERROR_MIWHBEDOPUANSYID: i32 = 33
+pub let LXB_HTML_TOKENIZER_ERROR_NECO: i32 = 34
+pub let LXB_HTML_TOKENIZER_ERROR_NOCHRE: i32 = 35
+pub let LXB_HTML_TOKENIZER_ERROR_NOININST: i32 = 36
+pub let LXB_HTML_TOKENIZER_ERROR_NOVOHTELSTTAWITRSO: i32 = 37
+pub let LXB_HTML_TOKENIZER_ERROR_NUCHRE: i32 = 38
+pub let LXB_HTML_TOKENIZER_ERROR_SUCHRE: i32 = 39
+pub let LXB_HTML_TOKENIZER_ERROR_SUININST: i32 = 40
+pub let LXB_HTML_TOKENIZER_ERROR_UNCHAFDOSYID: i32 = 41
+pub let LXB_HTML_TOKENIZER_ERROR_UNCHINATNA: i32 = 42
+pub let LXB_HTML_TOKENIZER_ERROR_UNCHINUNATVA: i32 = 43
+pub let LXB_HTML_TOKENIZER_ERROR_UNEQSIBEATNA: i32 = 44
+pub let LXB_HTML_TOKENIZER_ERROR_UNNUCH: i32 = 45
+pub let LXB_HTML_TOKENIZER_ERROR_UNQUMAINOFTANA: i32 = 46
+pub let LXB_HTML_TOKENIZER_ERROR_UNSOINTA: i32 = 47
+pub let LXB_HTML_TOKENIZER_ERROR_UNNACHRE: i32 = 48
+pub let LXB_HTML_TOKENIZER_ERROR_LAST_ENTRY: i32 = 49
+@[repr(C)]
+pub type lxb_html_tokenizer_error_t { pub pos: *const u8 = null, pub id: i32 = 0 }
+impl Copy for lxb_html_tokenizer_error_t
+
+@[repr(C)]
+pub type HarnessCtx { pub text: [c_char; 512] = [0 as c_char; 512], pub text_len: u64 = 0, pub open_tags: i32 = 0, pub close_tags: i32 = 0, pub attr_seen: i32 = 0, pub attr_val: [c_char; 128] = [0 as c_char; 128] }
+impl Copy for HarnessCtx
+
+pub let LXB_HTML_VERSION_MAJOR: i32 = 2
+pub let LXB_HTML_VERSION_MINOR: i32 = 9
+pub let LXB_HTML_VERSION_PATCH: i32 = 0
+pub let LXB_HTML_VERSION_STRING: [c_char; 6] = [50, 46, 57, 46, 48, 0]
+pub type lxb_html_tag_category_t = i32
+
+pub type lxb_html_tag_category = i32
+
+pub let LXB_HTML_TAG_CATEGORY__UNDEF: i32 = 0
+pub let LXB_HTML_TAG_CATEGORY_ORDINARY: i32 = 1
+pub let LXB_HTML_TAG_CATEGORY_SPECIAL: i32 = 2
+pub let LXB_HTML_TAG_CATEGORY_FORMATTING: i32 = 4
+pub let LXB_HTML_TAG_CATEGORY_SCOPE: i32 = 8
+pub let LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM: i32 = 16
+pub let LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON: i32 = 32
+pub let LXB_HTML_TAG_CATEGORY_SCOPE_TABLE: i32 = 64
+@[repr(C)]
+pub type lxb_html_tag_fixname_t { pub name: *const u8 = null, pub len: u32 = 0 }
+impl Copy for lxb_html_tag_fixname_t
+
+pub let lxb_html_tag_res_cats: List[[i32; 8]] = [[LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY], [LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY], [LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY], [LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY_ORDINARY], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_TABLE as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_TABLE as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_TABLE as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, ((((((LXB_HTML_TAG_CATEGORY_SCOPE as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_BUTTON as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32)) as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_FORMATTING, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, ((LXB_HTML_TAG_CATEGORY_SCOPE_LIST_ITEM as i32) | (LXB_HTML_TAG_CATEGORY_SPECIAL as i32)), LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_ORDINARY, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF], [LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY_SPECIAL, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF, LXB_HTML_TAG_CATEGORY__UNDEF]]
+
+pub let lxb_html_tag_res_fixname_svg: List[lxb_html_tag_fixname_t] = [lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: (("altGlyph" as *mut c_char) as *const u8), len: 8 }, lxb_html_tag_fixname_t { name: (("altGlyphDef" as *mut c_char) as *const u8), len: 11 }, lxb_html_tag_fixname_t { name: (("altGlyphItem" as *mut c_char) as *const u8), len: 12 }, lxb_html_tag_fixname_t { name: (("animateColor" as *mut c_char) as *const u8), len: 12 }, lxb_html_tag_fixname_t { name: (("animateMotion" as *mut c_char) as *const u8), len: 13 }, lxb_html_tag_fixname_t { name: (("animateTransform" as *mut c_char) as *const u8), len: 16 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: (("clipPath" as *mut c_char) as *const u8), len: 8 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: (("feBlend" as *mut c_char) as *const u8), len: 7 }, lxb_html_tag_fixname_t { name: (("feColorMatrix" as *mut c_char) as *const u8), len: 13 }, lxb_html_tag_fixname_t { name: (("feComponentTransfer" as *mut c_char) as *const u8), len: 19 }, lxb_html_tag_fixname_t { name: (("feComposite" as *mut c_char) as *const u8), len: 11 }, lxb_html_tag_fixname_t { name: (("feConvolveMatrix" as *mut c_char) as *const u8), len: 16 }, lxb_html_tag_fixname_t { name: (("feDiffuseLighting" as *mut c_char) as *const u8), len: 17 }, lxb_html_tag_fixname_t { name: (("feDisplacementMap" as *mut c_char) as *const u8), len: 17 }, lxb_html_tag_fixname_t { name: (("feDistantLight" as *mut c_char) as *const u8), len: 14 }, lxb_html_tag_fixname_t { name: (("feDropShadow" as *mut c_char) as *const u8), len: 12 }, lxb_html_tag_fixname_t { name: (("feFlood" as *mut c_char) as *const u8), len: 7 }, lxb_html_tag_fixname_t { name: (("feFuncA" as *mut c_char) as *const u8), len: 7 }, lxb_html_tag_fixname_t { name: (("feFuncB" as *mut c_char) as *const u8), len: 7 }, lxb_html_tag_fixname_t { name: (("feFuncG" as *mut c_char) as *const u8), len: 7 }, lxb_html_tag_fixname_t { name: (("feFuncR" as *mut c_char) as *const u8), len: 7 }, lxb_html_tag_fixname_t { name: (("feGaussianBlur" as *mut c_char) as *const u8), len: 14 }, lxb_html_tag_fixname_t { name: (("feImage" as *mut c_char) as *const u8), len: 7 }, lxb_html_tag_fixname_t { name: (("feMerge" as *mut c_char) as *const u8), len: 7 }, lxb_html_tag_fixname_t { name: (("feMergeNode" as *mut c_char) as *const u8), len: 11 }, lxb_html_tag_fixname_t { name: (("feMorphology" as *mut c_char) as *const u8), len: 12 }, lxb_html_tag_fixname_t { name: (("feOffset" as *mut c_char) as *const u8), len: 8 }, lxb_html_tag_fixname_t { name: (("fePointLight" as *mut c_char) as *const u8), len: 12 }, lxb_html_tag_fixname_t { name: (("feSpecularLighting" as *mut c_char) as *const u8), len: 18 }, lxb_html_tag_fixname_t { name: (("feSpotLight" as *mut c_char) as *const u8), len: 11 }, lxb_html_tag_fixname_t { name: (("feTile" as *mut c_char) as *const u8), len: 6 }, lxb_html_tag_fixname_t { name: (("feTurbulence" as *mut c_char) as *const u8), len: 12 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: (("foreignObject" as *mut c_char) as *const u8), len: 13 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: (("glyphRef" as *mut c_char) as *const u8), len: 8 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: (("linearGradient" as *mut c_char) as *const u8), len: 14 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: (("radialGradient" as *mut c_char) as *const u8), len: 14 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: (("textPath" as *mut c_char) as *const u8), len: 8 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }, lxb_html_tag_fixname_t { name: ((null) as *const u8), len: 0 }]
+
+pub let LEXBOR_SWAR_ONES: u64 = 72340172838076673
+pub fn LEXBOR_SWAR_REPEAT[T](x: T) -> T {
+    (LEXBOR_SWAR_ONES * x)
+}
+pub type lxb_html_document_t = lxb_html_document
+
+// include/lexbor/html/interface.h:97:16: demoted to opaque
+pub type lxb_html_anchor_element = opaque
+
+pub type lxb_html_anchor_element_t = lxb_html_anchor_element
+
+// include/lexbor/html/interface.h:98:16: demoted to opaque
+pub type lxb_html_area_element = opaque
+
+pub type lxb_html_area_element_t = lxb_html_area_element
+
+// include/lexbor/html/interface.h:99:16: demoted to opaque
+pub type lxb_html_audio_element = opaque
+
+pub type lxb_html_audio_element_t = lxb_html_audio_element
+
+// include/lexbor/html/interface.h:100:16: demoted to opaque
+pub type lxb_html_br_element = opaque
+
+pub type lxb_html_br_element_t = lxb_html_br_element
+
+// include/lexbor/html/interface.h:101:16: demoted to opaque
+pub type lxb_html_base_element = opaque
+
+pub type lxb_html_base_element_t = lxb_html_base_element
+
+// include/lexbor/html/interface.h:102:16: demoted to opaque
+pub type lxb_html_body_element = opaque
+
+pub type lxb_html_body_element_t = lxb_html_body_element
+
+// include/lexbor/html/interface.h:103:16: demoted to opaque
+pub type lxb_html_button_element = opaque
+
+pub type lxb_html_button_element_t = lxb_html_button_element
+
+// include/lexbor/html/interface.h:104:16: demoted to opaque
+pub type lxb_html_canvas_element = opaque
+
+pub type lxb_html_canvas_element_t = lxb_html_canvas_element
+
+// include/lexbor/html/interface.h:105:16: demoted to opaque
+pub type lxb_html_d_list_element = opaque
+
+pub type lxb_html_d_list_element_t = lxb_html_d_list_element
+
+// include/lexbor/html/interface.h:106:16: demoted to opaque
+pub type lxb_html_data_element = opaque
+
+pub type lxb_html_data_element_t = lxb_html_data_element
+
+// include/lexbor/html/interface.h:107:16: demoted to opaque
+pub type lxb_html_data_list_element = opaque
+
+pub type lxb_html_data_list_element_t = lxb_html_data_list_element
+
+// include/lexbor/html/interface.h:108:16: demoted to opaque
+pub type lxb_html_details_element = opaque
+
+pub type lxb_html_details_element_t = lxb_html_details_element
+
+// include/lexbor/html/interface.h:109:16: demoted to opaque
+pub type lxb_html_dialog_element = opaque
+
+pub type lxb_html_dialog_element_t = lxb_html_dialog_element
+
+// include/lexbor/html/interface.h:110:16: demoted to opaque
+pub type lxb_html_directory_element = opaque
+
+pub type lxb_html_directory_element_t = lxb_html_directory_element
+
+// include/lexbor/html/interface.h:111:16: demoted to opaque
+pub type lxb_html_div_element = opaque
+
+pub type lxb_html_div_element_t = lxb_html_div_element
+
+// include/lexbor/html/interface.h:112:16: demoted to opaque
+pub type lxb_html_element = opaque
+
+pub type lxb_html_element_t = lxb_html_element
+
+// include/lexbor/html/interface.h:113:16: demoted to opaque
+pub type lxb_html_embed_element = opaque
+
+pub type lxb_html_embed_element_t = lxb_html_embed_element
+
+// include/lexbor/html/interface.h:114:16: demoted to opaque
+pub type lxb_html_field_set_element = opaque
+
+pub type lxb_html_field_set_element_t = lxb_html_field_set_element
+
+// include/lexbor/html/interface.h:115:16: demoted to opaque
+pub type lxb_html_font_element = opaque
+
+pub type lxb_html_font_element_t = lxb_html_font_element
+
+// include/lexbor/html/interface.h:116:16: demoted to opaque
+pub type lxb_html_form_element = opaque
+
+pub type lxb_html_form_element_t = lxb_html_form_element
+
+// include/lexbor/html/interface.h:117:16: demoted to opaque
+pub type lxb_html_frame_element = opaque
+
+pub type lxb_html_frame_element_t = lxb_html_frame_element
+
+// include/lexbor/html/interface.h:118:16: demoted to opaque
+pub type lxb_html_frame_set_element = opaque
+
+pub type lxb_html_frame_set_element_t = lxb_html_frame_set_element
+
+// include/lexbor/html/interface.h:119:16: demoted to opaque
+pub type lxb_html_hr_element = opaque
+
+pub type lxb_html_hr_element_t = lxb_html_hr_element
+
+// include/lexbor/html/interface.h:120:16: demoted to opaque
+pub type lxb_html_head_element = opaque
+
+pub type lxb_html_head_element_t = lxb_html_head_element
+
+// include/lexbor/html/interface.h:121:16: demoted to opaque
+pub type lxb_html_heading_element = opaque
+
+pub type lxb_html_heading_element_t = lxb_html_heading_element
+
+// include/lexbor/html/interface.h:122:16: demoted to opaque
+pub type lxb_html_html_element = opaque
+
+pub type lxb_html_html_element_t = lxb_html_html_element
+
+// include/lexbor/html/interface.h:123:16: demoted to opaque
+pub type lxb_html_iframe_element = opaque
+
+pub type lxb_html_iframe_element_t = lxb_html_iframe_element
+
+// include/lexbor/html/interface.h:124:16: demoted to opaque
+pub type lxb_html_image_element = opaque
+
+pub type lxb_html_image_element_t = lxb_html_image_element
+
+// include/lexbor/html/interface.h:125:16: demoted to opaque
+pub type lxb_html_input_element = opaque
+
+pub type lxb_html_input_element_t = lxb_html_input_element
+
+// include/lexbor/html/interface.h:126:16: demoted to opaque
+pub type lxb_html_li_element = opaque
+
+pub type lxb_html_li_element_t = lxb_html_li_element
+
+// include/lexbor/html/interface.h:127:16: demoted to opaque
+pub type lxb_html_label_element = opaque
+
+pub type lxb_html_label_element_t = lxb_html_label_element
+
+// include/lexbor/html/interface.h:128:16: demoted to opaque
+pub type lxb_html_legend_element = opaque
+
+pub type lxb_html_legend_element_t = lxb_html_legend_element
+
+// include/lexbor/html/interface.h:129:16: demoted to opaque
+pub type lxb_html_link_element = opaque
+
+pub type lxb_html_link_element_t = lxb_html_link_element
+
+// include/lexbor/html/interface.h:130:16: demoted to opaque
+pub type lxb_html_map_element = opaque
+
+pub type lxb_html_map_element_t = lxb_html_map_element
+
+// include/lexbor/html/interface.h:131:16: demoted to opaque
+pub type lxb_html_marquee_element = opaque
+
+pub type lxb_html_marquee_element_t = lxb_html_marquee_element
+
+// include/lexbor/html/interface.h:132:16: demoted to opaque
+pub type lxb_html_media_element = opaque
+
+pub type lxb_html_media_element_t = lxb_html_media_element
+
+// include/lexbor/html/interface.h:133:16: demoted to opaque
+pub type lxb_html_menu_element = opaque
+
+pub type lxb_html_menu_element_t = lxb_html_menu_element
+
+// include/lexbor/html/interface.h:134:16: demoted to opaque
+pub type lxb_html_meta_element = opaque
+
+pub type lxb_html_meta_element_t = lxb_html_meta_element
+
+// include/lexbor/html/interface.h:135:16: demoted to opaque
+pub type lxb_html_meter_element = opaque
+
+pub type lxb_html_meter_element_t = lxb_html_meter_element
+
+// include/lexbor/html/interface.h:136:16: demoted to opaque
+pub type lxb_html_mod_element = opaque
+
+pub type lxb_html_mod_element_t = lxb_html_mod_element
+
+// include/lexbor/html/interface.h:137:16: demoted to opaque
+pub type lxb_html_o_list_element = opaque
+
+pub type lxb_html_o_list_element_t = lxb_html_o_list_element
+
+// include/lexbor/html/interface.h:138:16: demoted to opaque
+pub type lxb_html_object_element = opaque
+
+pub type lxb_html_object_element_t = lxb_html_object_element
+
+// include/lexbor/html/interface.h:139:16: demoted to opaque
+pub type lxb_html_opt_group_element = opaque
+
+pub type lxb_html_opt_group_element_t = lxb_html_opt_group_element
+
+// include/lexbor/html/interface.h:140:16: demoted to opaque
+pub type lxb_html_option_element = opaque
+
+pub type lxb_html_option_element_t = lxb_html_option_element
+
+// include/lexbor/html/interface.h:141:16: demoted to opaque
+pub type lxb_html_output_element = opaque
+
+pub type lxb_html_output_element_t = lxb_html_output_element
+
+// include/lexbor/html/interface.h:142:16: demoted to opaque
+pub type lxb_html_paragraph_element = opaque
+
+pub type lxb_html_paragraph_element_t = lxb_html_paragraph_element
+
+// include/lexbor/html/interface.h:143:16: demoted to opaque
+pub type lxb_html_param_element = opaque
+
+pub type lxb_html_param_element_t = lxb_html_param_element
+
+// include/lexbor/html/interface.h:144:16: demoted to opaque
+pub type lxb_html_picture_element = opaque
+
+pub type lxb_html_picture_element_t = lxb_html_picture_element
+
+// include/lexbor/html/interface.h:145:16: demoted to opaque
+pub type lxb_html_pre_element = opaque
+
+pub type lxb_html_pre_element_t = lxb_html_pre_element
+
+// include/lexbor/html/interface.h:146:16: demoted to opaque
+pub type lxb_html_progress_element = opaque
+
+pub type lxb_html_progress_element_t = lxb_html_progress_element
+
+// include/lexbor/html/interface.h:147:16: demoted to opaque
+pub type lxb_html_quote_element = opaque
+
+pub type lxb_html_quote_element_t = lxb_html_quote_element
+
+// include/lexbor/html/interface.h:148:16: demoted to opaque
+pub type lxb_html_script_element = opaque
+
+pub type lxb_html_script_element_t = lxb_html_script_element
+
+// include/lexbor/html/interface.h:149:16: demoted to opaque
+pub type lxb_html_select_element = opaque
+
+pub type lxb_html_select_element_t = lxb_html_select_element
+
+// include/lexbor/html/interface.h:150:16: demoted to opaque
+pub type lxb_html_selectedcontent_element = opaque
+
+pub type lxb_html_selectedcontent_element_t = lxb_html_selectedcontent_element
+
+// include/lexbor/html/interface.h:151:16: demoted to opaque
+pub type lxb_html_search_element = opaque
+
+pub type lxb_html_search_element_t = lxb_html_search_element
+
+// include/lexbor/html/interface.h:152:16: demoted to opaque
+pub type lxb_html_slot_element = opaque
+
+pub type lxb_html_slot_element_t = lxb_html_slot_element
+
+// include/lexbor/html/interface.h:153:16: demoted to opaque
+pub type lxb_html_source_element = opaque
+
+pub type lxb_html_source_element_t = lxb_html_source_element
+
+// include/lexbor/html/interface.h:154:16: demoted to opaque
+pub type lxb_html_span_element = opaque
+
+pub type lxb_html_span_element_t = lxb_html_span_element
+
+// include/lexbor/html/interface.h:155:16: demoted to opaque
+pub type lxb_html_style_element = opaque
+
+pub type lxb_html_style_element_t = lxb_html_style_element
+
+// include/lexbor/html/interface.h:156:16: demoted to opaque
+pub type lxb_html_table_caption_element = opaque
+
+pub type lxb_html_table_caption_element_t = lxb_html_table_caption_element
+
+// include/lexbor/html/interface.h:157:16: demoted to opaque
+pub type lxb_html_table_cell_element = opaque
+
+pub type lxb_html_table_cell_element_t = lxb_html_table_cell_element
+
+// include/lexbor/html/interface.h:158:16: demoted to opaque
+pub type lxb_html_table_col_element = opaque
+
+pub type lxb_html_table_col_element_t = lxb_html_table_col_element
+
+// include/lexbor/html/interface.h:159:16: demoted to opaque
+pub type lxb_html_table_element = opaque
+
+pub type lxb_html_table_element_t = lxb_html_table_element
+
+// include/lexbor/html/interface.h:160:16: demoted to opaque
+pub type lxb_html_table_row_element = opaque
+
+pub type lxb_html_table_row_element_t = lxb_html_table_row_element
+
+// include/lexbor/html/interface.h:161:16: demoted to opaque
+pub type lxb_html_table_section_element = opaque
+
+pub type lxb_html_table_section_element_t = lxb_html_table_section_element
+
+// include/lexbor/html/interface.h:162:16: demoted to opaque
+pub type lxb_html_template_element = opaque
+
+pub type lxb_html_template_element_t = lxb_html_template_element
+
+// include/lexbor/html/interface.h:163:16: demoted to opaque
+pub type lxb_html_text_area_element = opaque
+
+pub type lxb_html_text_area_element_t = lxb_html_text_area_element
+
+// include/lexbor/html/interface.h:164:16: demoted to opaque
+pub type lxb_html_time_element = opaque
+
+pub type lxb_html_time_element_t = lxb_html_time_element
+
+// include/lexbor/html/interface.h:165:16: demoted to opaque
+pub type lxb_html_title_element = opaque
+
+pub type lxb_html_title_element_t = lxb_html_title_element
+
+// include/lexbor/html/interface.h:166:16: demoted to opaque
+pub type lxb_html_track_element = opaque
+
+pub type lxb_html_track_element_t = lxb_html_track_element
+
+// include/lexbor/html/interface.h:167:16: demoted to opaque
+pub type lxb_html_u_list_element = opaque
+
+pub type lxb_html_u_list_element_t = lxb_html_u_list_element
+
+// include/lexbor/html/interface.h:168:16: demoted to opaque
+pub type lxb_html_unknown_element = opaque
+
+pub type lxb_html_unknown_element_t = lxb_html_unknown_element
+
+// include/lexbor/html/interface.h:169:16: demoted to opaque
+pub type lxb_html_video_element = opaque
+
+pub type lxb_html_video_element_t = lxb_html_video_element
+
+// include/lexbor/html/interface.h:170:16: demoted to opaque
+pub type lxb_html_window = opaque
+
+pub type lxb_html_window_t = lxb_html_window
+
+pub type lxb_html_document_done_cb_f = unsafe extern "C" fn(*mut lxb_html_document) -> u32
+
+pub type lxb_html_document_open_elements_pop_f = unsafe extern "C" fn(*mut lxb_dom_node) -> u32
+
+pub type lxb_html_document_ready_state_t = i32
+
+pub let LXB_HTML_DOCUMENT_READY_STATE_UNDEF: i32 = 0
+pub let LXB_HTML_DOCUMENT_READY_STATE_LOADING: i32 = 1
+pub let LXB_HTML_DOCUMENT_READY_STATE_INTERACTIVE: i32 = 2
+pub let LXB_HTML_DOCUMENT_READY_STATE_COMPLETE: i32 = 3
+pub type lxb_html_document_opt_t = u32
+
+pub type lxb_html_document_opt = i32
+
+pub let LXB_HTML_DOCUMENT_OPT_UNDEF: i32 = 0
+@[repr(C)]
+pub type lxb_html_document { pub dom_document: lxb_dom_document, pub iframe_srcdoc: *mut c_void = null, pub head: *mut lxb_html_head_element = null, pub body: *mut lxb_html_body_element = null, pub done: Option[unsafe extern "C" fn(*mut lxb_html_document) -> u32] = null, pub ready_state: i32 = 0, pub open_pop: *const Option[unsafe extern "C" fn(*mut lxb_dom_node) -> u32] = null, pub opt: u32 = 0 }
+impl Copy for lxb_html_document
+
+pub type lxb_html_tree_error_id_t = i32
+
+pub let LXB_HTML_RULES_ERROR_UNTO: i32 = 0
+pub let LXB_HTML_RULES_ERROR_UNCLTO: i32 = 1
+pub let LXB_HTML_RULES_ERROR_NUCH: i32 = 2
+pub let LXB_HTML_RULES_ERROR_UNCHTO: i32 = 3
+pub let LXB_HTML_RULES_ERROR_UNTOININMO: i32 = 4
+pub let LXB_HTML_RULES_ERROR_BADOTOININMO: i32 = 5
+pub let LXB_HTML_RULES_ERROR_DOTOINBEHTMO: i32 = 6
+pub let LXB_HTML_RULES_ERROR_UNCLTOINBEHTMO: i32 = 7
+pub let LXB_HTML_RULES_ERROR_DOTOINBEHEMO: i32 = 8
+pub let LXB_HTML_RULES_ERROR_UNCLTOINBEHEMO: i32 = 9
+pub let LXB_HTML_RULES_ERROR_DOTOINHEMO: i32 = 10
+pub let LXB_HTML_RULES_ERROR_NOVOHTELSTTAWITRSO: i32 = 11
+pub let LXB_HTML_RULES_ERROR_HETOINHEMO: i32 = 12
+pub let LXB_HTML_RULES_ERROR_UNCLTOINHEMO: i32 = 13
+pub let LXB_HTML_RULES_ERROR_TECLTOWIOPINHEMO: i32 = 14
+pub let LXB_HTML_RULES_ERROR_TEELISNOCUINHEMO: i32 = 15
+pub let LXB_HTML_RULES_ERROR_DOTOINHENOMO: i32 = 16
+pub let LXB_HTML_RULES_ERROR_DOTOAFHEMO: i32 = 17
+pub let LXB_HTML_RULES_ERROR_HETOAFHEMO: i32 = 18
+pub let LXB_HTML_RULES_ERROR_DOTOINBOMO: i32 = 19
+pub let LXB_HTML_RULES_ERROR_BAENOPELISWR: i32 = 20
+pub let LXB_HTML_RULES_ERROR_OPELISWR: i32 = 21
+pub let LXB_HTML_RULES_ERROR_UNELINOPELST: i32 = 22
+pub let LXB_HTML_RULES_ERROR_MIELINOPELST: i32 = 23
+pub let LXB_HTML_RULES_ERROR_NOBOELINSC: i32 = 24
+pub let LXB_HTML_RULES_ERROR_MIELINSC: i32 = 25
+pub let LXB_HTML_RULES_ERROR_UNELINSC: i32 = 26
+pub let LXB_HTML_RULES_ERROR_UNELINACFOST: i32 = 27
+pub let LXB_HTML_RULES_ERROR_UNENOFFI: i32 = 28
+pub let LXB_HTML_RULES_ERROR_CHINTATE: i32 = 29
+pub let LXB_HTML_RULES_ERROR_DOTOINTAMO: i32 = 30
+pub let LXB_HTML_RULES_ERROR_DOTOINSEMO: i32 = 31
+pub let LXB_HTML_RULES_ERROR_DOTOAFBOMO: i32 = 32
+pub let LXB_HTML_RULES_ERROR_DOTOINFRMO: i32 = 33
+pub let LXB_HTML_RULES_ERROR_DOTOAFFRMO: i32 = 34
+pub let LXB_HTML_RULES_ERROR_DOTOFOCOMO: i32 = 35
+pub let LXB_HTML_RULES_ERROR_SEINSC: i32 = 36
+pub let LXB_HTML_RULES_ERROR_FRPASEINCOPAIN: i32 = 37
+pub let LXB_HTML_RULES_ERROR_FRPASEINCOPASE: i32 = 38
+pub let LXB_HTML_RULES_ERROR_HRPASEOPOPINSC: i32 = 39
+pub let LXB_HTML_RULES_ERROR_OPPAOPINSC: i32 = 40
+pub let LXB_HTML_RULES_ERROR_OPPAOPOPINSC: i32 = 41
+pub let LXB_HTML_RULES_ERROR_LAST_ENTRY: i32 = 42
+@[repr(C)]
+pub type lxb_html_tree_error_t { pub id: i32 = 0, pub begin: *const u8 = null, pub end: *const u8 = null }
+impl Copy for lxb_html_tree_error_t
+
+pub type lxb_html_tree_insertion_mode_f = unsafe extern "C" fn(*mut lxb_html_tree, *mut lxb_html_token_t) -> bool
+
+pub type lxb_html_tree_append_attr_f = unsafe extern "C" fn(*mut lxb_html_tree, *mut lxb_dom_attr, *mut c_void) -> u32
+
+@[repr(C)]
+pub type lxb_html_tree_pending_table_t { pub text_list: *mut lexbor_array_obj_t = null, pub have_non_ws: bool = false }
+impl Copy for lxb_html_tree_pending_table_t
+
+pub type lxb_html_tree_insertion_position_t = i32
+
+pub let LXB_HTML_TREE_INSERTION_POSITION_CHILD: i32 = 0
+pub let LXB_HTML_TREE_INSERTION_POSITION_BEFORE: i32 = 1
+pub let LXB_HTML_TOKENIZER_OPT_TAGS_SELF: i32 = 1
+pub let LXB_HTML_TOKENIZER_OPT_ATTRS_SELF: i32 = 2
+pub let LXB_HTML_TOKENIZER_OPT_ATTRS_MRAW_SELF: i32 = 4
+pub var lxb_html_tokenizer_eof: *const u8 = ("\x00" as *const u8)
+
+pub let LXB_HTML_TKZ_TEMP_SIZE: i32 = 16384

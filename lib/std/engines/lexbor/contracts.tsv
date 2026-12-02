@@ -1,0 +1,765 @@
+_lexbor_hash_entry_create	stored-unknown:0,stored-unknown:2
+_lxb_html_tokenizer_state_char_ref	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lexbor_array_clean	unproved:0:NULL is an accepted argument
+lexbor_array_create	plain
+lexbor_array_delete	receiver-mut:lexbor_array_t
+lexbor_array_destroy	unproved:0:NULL is an accepted argument
+lexbor_array_expand	receiver-mut:lexbor_array_t
+lexbor_array_get	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_array_get_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_array_init	unproved:0:NULL is an accepted argument
+lexbor_array_insert	receiver-mut:lexbor_array_t,stored-unknown:2
+lexbor_array_length	receiver:lexbor_array_t
+lexbor_array_length_noi	receiver:lexbor_array_t
+lexbor_array_obj_clean	unproved:0:NULL is an accepted argument
+lexbor_array_obj_create	plain
+lexbor_array_obj_delete	receiver-mut:lexbor_array_obj_t
+lexbor_array_obj_destroy	unproved:0:NULL is an accepted argument
+lexbor_array_obj_erase	unproved:0:memset is outside the corpus and not a known pure reader
+lexbor_array_obj_erase_noi	unproved:0:lexbor_array_obj_erase may write through it
+lexbor_array_obj_expand	receiver-mut:lexbor_array_obj_t
+lexbor_array_obj_get	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_array_obj_get_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_array_obj_init	unproved:0:NULL is an accepted argument
+lexbor_array_obj_last	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_array_obj_last_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_array_obj_length	receiver:lexbor_array_obj_t
+lexbor_array_obj_length_noi	receiver:lexbor_array_obj_t
+lexbor_array_obj_pop	receiver-mut:lexbor_array_obj_t
+lexbor_array_obj_push	receiver-mut:lexbor_array_obj_t
+lexbor_array_obj_push_n	receiver-mut:lexbor_array_obj_t
+lexbor_array_obj_push_wo_cls	receiver-mut:lexbor_array_obj_t
+lexbor_array_obj_size	receiver:lexbor_array_obj_t
+lexbor_array_obj_size_noi	receiver:lexbor_array_obj_t
+lexbor_array_obj_struct_size	receiver:lexbor_array_obj_t
+lexbor_array_obj_struct_size_noi	receiver:lexbor_array_obj_t
+lexbor_array_pop	receiver-mut:lexbor_array_t
+lexbor_array_push	receiver-mut:lexbor_array_t,stored-unknown:1
+lexbor_array_set	receiver-mut:lexbor_array_t,stored-unknown:2
+lexbor_array_size	receiver:lexbor_array_t
+lexbor_array_size_noi	receiver:lexbor_array_t
+lexbor_avl_clean	receiver-mut:lexbor_avl
+lexbor_avl_create	plain
+lexbor_avl_destroy	unproved:0:NULL is an accepted argument
+lexbor_avl_find_min	unproved:0:NULL is an accepted argument
+lexbor_avl_foreach	stored-unknown:0,stored-unknown:1,stored-unknown:3
+lexbor_avl_foreach_recursion	stored-unknown:0,stored-unknown:1,stored-unknown:3
+lexbor_avl_init	unproved:0:NULL is an accepted argument
+lexbor_avl_insert	unproved:0:lexbor_avl_node_make may write through it,stored-unknown:1,stored-unknown:3
+lexbor_avl_node_balance	receiver-mut:lexbor_avl_node,unproved:1:out-parameter a return before the write
+lexbor_avl_node_balance_factor	receiver:lexbor_avl_node
+lexbor_avl_node_clean	unproved:0:memset is outside the corpus and not a known pure reader
+lexbor_avl_node_destroy	unproved:0:lexbor_dobject_free may write through it,stored-unknown:1
+lexbor_avl_node_height	unproved:0:NULL is an accepted argument
+lexbor_avl_node_make	unproved:0:lexbor_dobject_calloc may write through it,stored-unknown:2
+lexbor_avl_node_rotate_left	receiver-mut:lexbor_avl_node
+lexbor_avl_node_rotate_right	receiver-mut:lexbor_avl_node
+lexbor_avl_node_set_height	receiver-mut:lexbor_avl_node
+lexbor_avl_remove	receiver-mut:lexbor_avl,stored-unknown:1
+lexbor_avl_remove_by_node	receiver-mut:lexbor_avl,unproved:1:out-parameter read before the write,stored-unknown:2
+lexbor_avl_rotate_for_delete	receiver-mut:lexbor_avl_node,stored-unknown:1,unproved:2:out-parameter read before the write
+lexbor_avl_search	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:returns a pointer loaded from the parameter
+lexbor_avl_search_ge	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_bst_clean	unproved:0:NULL is an accepted argument
+lexbor_bst_create	plain
+lexbor_bst_destroy	unproved:0:NULL is an accepted argument
+lexbor_bst_entry_make	receiver-mut:lexbor_bst
+lexbor_bst_init	unproved:0:NULL is an accepted argument
+lexbor_bst_insert	receiver-mut:lexbor_bst,stored-unknown:1,stored-unknown:3
+lexbor_bst_insert_not_exists	receiver-mut:lexbor_bst,stored-unknown:1
+lexbor_bst_remove	receiver-mut:lexbor_bst,stored-unknown:1
+lexbor_bst_remove_by_pointer	receiver-mut:lexbor_bst,stored-unknown:1,unproved:2:out-parameter a return before the write
+lexbor_bst_remove_close	receiver-mut:lexbor_bst,stored-unknown:1,unproved:3:out-parameter written conditionally
+lexbor_bst_search	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:returns a pointer loaded from the parameter
+lexbor_bst_search_close	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:returns a pointer loaded from the parameter
+lexbor_bst_serialize	unproved:0:lexbor_bst_serialize_entry may write through it,stored-unknown:2
+lexbor_bst_serialize_entry	unproved:0:lexbor_conv_int64_to_data may write through it,stored-unknown:2
+lexbor_cached_power_bin	out:1:i32
+lexbor_cached_power_dec	out:1:i32
+lexbor_calloc	plain
+lexbor_conv_data_to_double	unproved:0:out-parameter read before the write
+lexbor_conv_data_to_long	unproved:0:out-parameter read before the write
+lexbor_conv_data_to_uint	unproved:0:out-parameter read before the write
+lexbor_conv_data_to_ulong	unproved:0:out-parameter read before the write
+lexbor_conv_dec_to_hex	unproved:1:out-parameter written conditionally
+lexbor_conv_double_to_long	plain
+lexbor_conv_float_to_data	unproved:1:out-parameter written conditionally
+lexbor_conv_int64_to_data	unproved:1:out-parameter written conditionally
+lexbor_conv_long_to_data	unproved:1:out-parameter written conditionally
+lexbor_dec_count	plain
+lexbor_diyfp_2d	plain
+lexbor_diyfp_from_d2	plain
+lexbor_diyfp_leading_zeros64	plain
+lexbor_diyfp_mul	plain
+lexbor_diyfp_normalize	plain
+lexbor_diyfp_normalize_boundaries	out-record:1:lexbor_diyfp_t,out-record:2:lexbor_diyfp_t
+lexbor_diyfp_normalize_boundary	plain
+lexbor_diyfp_shift_left	plain
+lexbor_diyfp_shift_right	plain
+lexbor_diyfp_sub	plain
+lexbor_dobject_alloc	receiver-mut:lexbor_dobject_t
+lexbor_dobject_allocated	receiver:lexbor_dobject_t
+lexbor_dobject_allocated_noi	receiver:lexbor_dobject_t
+lexbor_dobject_by_absolute_position	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_dobject_cache_length	receiver:lexbor_dobject_t
+lexbor_dobject_cache_length_noi	receiver:lexbor_dobject_t
+lexbor_dobject_calloc	receiver-mut:lexbor_dobject_t
+lexbor_dobject_clean	unproved:0:NULL is an accepted argument
+lexbor_dobject_create	plain
+lexbor_dobject_destroy	unproved:0:NULL is an accepted argument
+lexbor_dobject_free	receiver-mut:lexbor_dobject_t,stored-unknown:1
+lexbor_dobject_init	unproved:0:NULL is an accepted argument
+lexbor_dtoa	unproved:1:out-parameter read before the write
+lexbor_free	unproved:0:read only
+lexbor_grisu2	unproved:1:out-parameter written conditionally,unproved:2:read only,unproved:3:out-parameter read before the write
+lexbor_grisu2_gen	unproved:3:out-parameter read before the write,unproved:4:read only,unproved:5:out-parameter written conditionally
+lexbor_grisu2_round	unproved:0:out-parameter read before the write
+lexbor_hash_clean	unproved:0:lexbor_hash_table_clean may write through it
+lexbor_hash_copy	unproved:0:lexbor_mraw_alloc may write through it,unproved:1:out-parameter written conditionally,unproved:2:read only
+lexbor_hash_copy_lower	unproved:0:lexbor_mraw_alloc may write through it,unproved:1:out-parameter written conditionally,unproved:2:read only
+lexbor_hash_copy_upper	unproved:0:lexbor_mraw_alloc may write through it,unproved:1:out-parameter written conditionally,unproved:2:read only
+lexbor_hash_create	plain
+lexbor_hash_destroy	unproved:0:NULL is an accepted argument
+lexbor_hash_entries_count	receiver:lexbor_hash
+lexbor_hash_entry_create	unproved:0:lexbor_dobject_calloc may write through it
+lexbor_hash_entry_destroy	unproved:0:lexbor_dobject_free may write through it,stored-unknown:1
+lexbor_hash_entry_str	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_hash_entry_str_free	unproved:0:lexbor_mraw_free may write through it,unproved:1:out-parameter read before the write
+lexbor_hash_entry_str_set	receiver-mut:lexbor_hash_entry,stored-unknown:1
+lexbor_hash_init	unproved:0:NULL is an accepted argument
+lexbor_hash_insert	receiver-mut:lexbor_hash,unproved:1:read only,stored-unknown:2
+lexbor_hash_insert_by_entry	receiver-mut:lexbor_hash,stored-unknown:1,unproved:2:read only,unproved:3:read only
+lexbor_hash_make_id	unproved:0:read only
+lexbor_hash_make_id_lower	unproved:0:read only
+lexbor_hash_make_id_upper	unproved:0:read only
+lexbor_hash_mraw	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_hash_remove	receiver-mut:lexbor_hash,unproved:1:read only,stored-unknown:2
+lexbor_hash_remove_by_hash_id	receiver-mut:lexbor_hash,stored-unknown:2
+lexbor_hash_search	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:read only,stored-unknown:2
+lexbor_hash_search_by_hash_id	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:2
+lexbor_hash_table_clean	unproved:0:memset is outside the corpus and not a known pure reader
+lexbor_hash_table_create	unproved:0:lexbor_calloc may write through it
+lexbor_hash_table_destroy	unproved:0:lexbor_free may write through it
+lexbor_in_clean	unproved:0:lexbor_dobject_clean may write through it
+lexbor_in_create	plain
+lexbor_in_destroy	unproved:0:NULL is an accepted argument
+lexbor_in_init	unproved:0:NULL is an accepted argument
+lexbor_in_node_begin	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_begin_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_clean	unproved:0:NULL is an accepted argument
+lexbor_in_node_destroy	unproved:0:lexbor_dobject_free may write through it,stored-unknown:1
+lexbor_in_node_end	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_end_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_find	receiver:lexbor_in_node,ret-from:0,unproved:1:read only
+lexbor_in_node_in	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_in_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_make	stored-unknown:0,stored-unknown:1,stored-unknown:2
+lexbor_in_node_next	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_next_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_offset	receiver:lexbor_in_node
+lexbor_in_node_offset_noi	receiver:lexbor_in_node
+lexbor_in_node_pos_down	stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only
+lexbor_in_node_pos_up	stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only
+lexbor_in_node_prev	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_prev_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_in_node_split	receiver-mut:lexbor_in_node,stored-unknown:1
+lexbor_in_segment	receiver:lexbor_in_node,unproved:1:read only
+lexbor_in_segment_noi	receiver:lexbor_in_node,unproved:1:read only
+lexbor_malloc	plain
+lexbor_mem_align	plain
+lexbor_mem_align_floor	plain
+lexbor_mem_align_floor_noi	plain
+lexbor_mem_align_noi	plain
+lexbor_mem_alloc	receiver-mut:lexbor_mem
+lexbor_mem_calloc	receiver-mut:lexbor_mem
+lexbor_mem_chunk_destroy	unproved:0:NULL is an accepted argument,unproved:1:out-parameter written conditionally
+lexbor_mem_chunk_init	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter read before the write
+lexbor_mem_chunk_length	receiver:lexbor_mem
+lexbor_mem_chunk_length_noi	receiver:lexbor_mem
+lexbor_mem_chunk_make	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_mem_clean	unproved:0:NULL is an accepted argument
+lexbor_mem_create	plain
+lexbor_mem_current_length	receiver:lexbor_mem
+lexbor_mem_current_length_noi	receiver:lexbor_mem
+lexbor_mem_current_size	receiver:lexbor_mem
+lexbor_mem_current_size_noi	receiver:lexbor_mem
+lexbor_mem_destroy	unproved:0:NULL is an accepted argument
+lexbor_mem_init	unproved:0:NULL is an accepted argument
+lexbor_memory_setup	plain
+lexbor_mraw_alloc	receiver-mut:lexbor_mraw_t
+lexbor_mraw_calloc	receiver-mut:lexbor_mraw_t
+lexbor_mraw_clean	unproved:0:NULL is an accepted argument
+lexbor_mraw_create	plain
+lexbor_mraw_data_size	unproved:0:read only
+lexbor_mraw_data_size_noi	unproved:0:read only
+lexbor_mraw_data_size_set	unproved:0:read only
+lexbor_mraw_data_size_set_noi	unproved:0:read only
+lexbor_mraw_destroy	unproved:0:NULL is an accepted argument
+lexbor_mraw_dup	receiver-mut:lexbor_mraw_t,unproved:1:read only
+lexbor_mraw_dup_noi	receiver-mut:lexbor_mraw_t,unproved:1:read only
+lexbor_mraw_free	receiver-mut:lexbor_mraw_t,stored-unknown:1
+lexbor_mraw_init	unproved:0:NULL is an accepted argument
+lexbor_mraw_mem_alloc	unproved:0:lexbor_bst_insert may write through it
+lexbor_mraw_realloc	receiver-mut:lexbor_mraw_t,stored-unknown:1
+lexbor_mraw_realloc_tail	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:read only,unproved:2:read only,unproved:6:out-parameter written conditionally
+lexbor_mraw_reference_count	receiver:lexbor_mraw_t
+lexbor_prettify	unproved:0:out-parameter written conditionally,unproved:1:read only
+lexbor_realloc	unproved:0:read only
+lexbor_sbst_entry_static_find	unproved:0:indexed as an array,unproved:1:returns a pointer loaded from the parameter
+lexbor_shs_entry_get_lower_static	unproved:0:returns a pointer loaded from the parameter,unproved:1:read only
+lexbor_shs_entry_get_static	unproved:0:returns a pointer loaded from the parameter,unproved:1:read only
+lexbor_shs_entry_get_upper_static	unproved:0:returns a pointer loaded from the parameter,unproved:1:read only
+lexbor_shs_hash_get_static	unproved:0:returns a pointer loaded from the parameter
+lexbor_str_append	receiver-mut:lexbor_str_t,unproved:1:out-parameter a return before the write,unproved:2:read only
+lexbor_str_append_before	receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally,unproved:2:read only
+lexbor_str_append_lowercase	receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally,unproved:2:read only
+lexbor_str_append_one	receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally
+lexbor_str_append_with_rep_null_chars	receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally,unproved:2:read only
+lexbor_str_check_size	receiver-mut:lexbor_str_t,unproved:1:out-parameter a return before the write
+lexbor_str_clean	receiver-mut:lexbor_str_t
+lexbor_str_clean_all	unproved:0:memset is outside the corpus and not a known pure reader
+lexbor_str_copy	unproved:0:NULL is an accepted argument,unproved:1:read only,unproved:2:out-parameter a return before the write
+lexbor_str_copy_to	receiver-mut:lexbor_str_t,unproved:1:read only
+lexbor_str_copy_to_with_null	receiver-mut:lexbor_str_t,unproved:1:read only
+lexbor_str_create	plain
+lexbor_str_crop_whitespace_from_begin	receiver-mut:lexbor_str_t
+lexbor_str_data	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_str_data_casecmp	unproved:0:read only,unproved:1:read only
+lexbor_str_data_cmp	unproved:0:read only,unproved:1:read only
+lexbor_str_data_cmp_ws	unproved:0:read only,unproved:1:read only
+lexbor_str_data_find_lowercase	unproved:0:read only
+lexbor_str_data_find_uppercase	unproved:0:read only
+lexbor_str_data_ncasecmp	unproved:0:read only,unproved:1:read only
+lexbor_str_data_ncasecmp_contain	unproved:0:read only,unproved:2:read only
+lexbor_str_data_ncasecmp_end	unproved:0:read only,unproved:1:read only
+lexbor_str_data_ncasecmp_first	unproved:0:read only,unproved:1:read only
+lexbor_str_data_ncmp	unproved:0:read only,unproved:1:read only
+lexbor_str_data_ncmp_contain	unproved:0:read only,unproved:2:read only
+lexbor_str_data_ncmp_end	unproved:0:read only,unproved:1:read only
+lexbor_str_data_nlocmp_right	unproved:0:read only,unproved:1:read only
+lexbor_str_data_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lexbor_str_data_nupcmp_right	unproved:0:read only,unproved:1:read only
+lexbor_str_data_set	receiver-mut:lexbor_str_t,stored-unknown:1
+lexbor_str_data_set_noi	receiver-mut:lexbor_str_t,stored-unknown:1
+lexbor_str_data_to_lowercase	unproved:0:out-parameter read before the write,unproved:1:read only
+lexbor_str_data_to_uppercase	unproved:0:out-parameter read before the write,unproved:1:read only
+lexbor_str_destroy	unproved:0:NULL is an accepted argument,unproved:1:out-parameter a return before the write
+lexbor_str_init	unproved:0:NULL is an accepted argument,unproved:1:out-parameter a return before the write
+lexbor_str_init_append	unproved:0:NULL is an accepted argument,unproved:1:out-parameter a return before the write,unproved:2:read only
+lexbor_str_length	receiver:lexbor_str_t
+lexbor_str_length_noi	receiver:lexbor_str_t
+lexbor_str_length_set	receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally
+lexbor_str_length_set_noi	receiver-mut:lexbor_str_t,unproved:1:out-parameter written conditionally
+lexbor_str_realloc	receiver-mut:lexbor_str_t,unproved:1:out-parameter read before the write
+lexbor_str_size	receiver:lexbor_str_t
+lexbor_str_size_noi	receiver:lexbor_str_t
+lexbor_str_stay_only_whitespace	receiver-mut:lexbor_str_t
+lexbor_str_strip_collapse_whitespace	receiver-mut:lexbor_str_t
+lexbor_str_whitespace_from_begin	receiver:lexbor_str_t
+lexbor_str_whitespace_from_end	receiver:lexbor_str_t
+lexbor_strtod_adjust_pow10	plain
+lexbor_strtod_diyfp_read	unproved:0:read only,out:2:i32
+lexbor_strtod_diyfp_sgnd_size	plain
+lexbor_strtod_diyfp_strtod	unproved:0:read only
+lexbor_strtod_internal	unproved:0:read only
+lexbor_strtod_read_uint64	unproved:0:read only,out:2:u64
+lexbor_swar_seek3	ret-from:0,unproved:1:read only
+lexbor_swar_seek4	ret-from:0,unproved:1:read only
+lexbor_utils_hash_hash	unproved:0:read only
+lexbor_utils_power	plain
+lexbor_write_exponent	unproved:1:out-parameter written conditionally,unproved:2:read only
+lxb_dom_attr_clone_name_value	receiver:lxb_dom_attr,unproved:1:out-parameter read before the write
+lxb_dom_attr_compare	unproved:0:lexbor_str_data_ncmp may write through it,unproved:1:read only
+lxb_dom_attr_data_by_id	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_attr_data_by_local_name	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_dom_attr_data_by_qualified_name	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_dom_attr_data_undef	plain
+lxb_dom_attr_interface_clone	unproved:0:lxb_dom_attr_interface_create may write through it,unproved:1:read only
+lxb_dom_attr_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_attr_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_attr_local_name	unproved:0:lxb_dom_attr_data_by_id may write through it,unproved:1:out-parameter read before the write
+lxb_dom_attr_local_name_append	receiver-mut:lexbor_hash,stored-unknown:1
+lxb_dom_attr_local_name_noi	unproved:0:lxb_dom_attr_local_name may write through it,unproved:1:out-parameter written conditionally
+lxb_dom_attr_qualified_name	unproved:0:lxb_dom_attr_data_by_id may write through it,unproved:1:out-parameter read before the write
+lxb_dom_attr_qualified_name_append	receiver-mut:lexbor_hash,stored-unknown:1
+lxb_dom_attr_remove	receiver-mut:lxb_dom_attr
+lxb_dom_attr_set_existing_value	receiver-mut:lxb_dom_attr,unproved:1:read only
+lxb_dom_attr_set_name	receiver-mut:lxb_dom_attr,stored-unknown:1
+lxb_dom_attr_set_name_ns	receiver-mut:lxb_dom_attr,stored-unknown:1,stored-unknown:3
+lxb_dom_attr_set_value	receiver-mut:lxb_dom_attr,unproved:1:read only
+lxb_dom_attr_set_value_wo_copy	receiver-mut:lxb_dom_attr,stored-unknown:1
+lxb_dom_attr_value	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_attr_value_noi	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_cdata_section_interface_clone	unproved:0:lxb_dom_cdata_section_interface_create may write through it,unproved:1:read only
+lxb_dom_cdata_section_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_cdata_section_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_character_data_interface_clone	unproved:0:lxb_dom_character_data_interface_create may write through it,unproved:1:read only
+lxb_dom_character_data_interface_copy	receiver-mut:lxb_dom_character_data,unproved:1:read only
+lxb_dom_character_data_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_character_data_interface_destroy	stored-unknown:0
+lxb_dom_character_data_replace	receiver-mut:lxb_dom_character_data,unproved:1:read only
+lxb_dom_collection_append	receiver:lxb_dom_collection_t,stored-unknown:1
+lxb_dom_collection_append_noi	receiver:lxb_dom_collection_t,stored-unknown:1
+lxb_dom_collection_clean	receiver:lxb_dom_collection_t
+lxb_dom_collection_clean_noi	receiver:lxb_dom_collection_t
+lxb_dom_collection_create	stored-unknown:0
+lxb_dom_collection_destroy	unproved:0:NULL is an accepted argument
+lxb_dom_collection_element	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_collection_element_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_collection_init	unproved:0:NULL is an accepted argument
+lxb_dom_collection_length	receiver:lxb_dom_collection_t
+lxb_dom_collection_length_noi	receiver:lxb_dom_collection_t
+lxb_dom_collection_make	stored-unknown:0
+lxb_dom_collection_make_noi	stored-unknown:0
+lxb_dom_collection_node	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_collection_node_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_comment_interface_clone	unproved:0:lxb_dom_comment_interface_create may write through it,unproved:1:read only
+lxb_dom_comment_interface_copy	receiver:lxb_dom_comment,unproved:1:read only
+lxb_dom_comment_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_comment_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_document_attach_doctype	receiver-mut:lxb_dom_document,stored-unknown:1
+lxb_dom_document_attach_element	receiver-mut:lxb_dom_document,stored-unknown:1
+lxb_dom_document_clean	receiver-mut:lxb_dom_document
+lxb_dom_document_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_document_create_cdata_section	unproved:0:lxb_dom_cdata_section_interface_create may write through it,unproved:1:read only
+lxb_dom_document_create_comment	stored-unknown:0,unproved:1:read only
+lxb_dom_document_create_document_fragment	unproved:0:lxb_dom_document_fragment_interface_create may write through it
+lxb_dom_document_create_element	stored-unknown:0,stored-unknown:1,unproved:3:read only
+lxb_dom_document_create_interface	stored-unknown:0
+lxb_dom_document_create_interface_noi	stored-unknown:0
+lxb_dom_document_create_processing_instruction	unproved:0:lxb_dom_processing_instruction_interface_create may write through it,unproved:1:read only,unproved:3:read only
+lxb_dom_document_create_struct	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_document_create_struct_noi	unproved:0:lxb_dom_document_create_struct may write through it
+lxb_dom_document_create_text	unproved:0:lexbor_mraw_alloc may write through it
+lxb_dom_document_create_text_node	stored-unknown:0,unproved:1:read only
+lxb_dom_document_create_text_noi	unproved:0:lxb_dom_document_create_text may write through it
+lxb_dom_document_destroy	stored-unknown:0
+lxb_dom_document_destroy_element	stored-unknown:0
+lxb_dom_document_destroy_interface	stored-unknown:0
+lxb_dom_document_destroy_interface_noi	stored-unknown:0
+lxb_dom_document_destroy_struct	unproved:0:lexbor_mraw_free may write through it,stored-unknown:1
+lxb_dom_document_destroy_struct_noi	unproved:0:lxb_dom_document_destroy_struct may write through it,stored-unknown:1
+lxb_dom_document_destroy_text	unproved:0:lexbor_mraw_free may write through it,stored-unknown:1
+lxb_dom_document_destroy_text_noi	unproved:0:lxb_dom_document_destroy_text may write through it,stored-unknown:1
+lxb_dom_document_element	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_document_element_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_document_fragment_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_document_fragment_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_document_import_node	stored-unknown:0,stored-unknown:1
+lxb_dom_document_init	unproved:0:NULL is an accepted argument,stored-unknown:1
+lxb_dom_document_interface_clone	stored-unknown:0,unproved:1:read only
+lxb_dom_document_interface_create	stored-unknown:0
+lxb_dom_document_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_document_is_original	receiver:lxb_dom_document
+lxb_dom_document_mutation_erase	receiver-mut:lxb_dom_document
+lxb_dom_document_mutation_init	receiver-mut:lxb_dom_document
+lxb_dom_document_opt	receiver:lxb_dom_document
+lxb_dom_document_opt_noi	receiver:lxb_dom_document
+lxb_dom_document_opt_set	receiver-mut:lxb_dom_document
+lxb_dom_document_opt_set_noi	receiver-mut:lxb_dom_document
+lxb_dom_document_owner	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_document_root	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_document_scripting	receiver:lxb_dom_document
+lxb_dom_document_scripting_noi	receiver:lxb_dom_document
+lxb_dom_document_scripting_set	receiver-mut:lxb_dom_document
+lxb_dom_document_scripting_set_noi	receiver-mut:lxb_dom_document
+lxb_dom_document_set_default_node_cb	receiver-mut:lxb_dom_document
+lxb_dom_document_type_create	unproved:0:lxb_dom_document_type_interface_create may write through it,stored-unknown:1,unproved:3:read only,unproved:5:read only,unproved:7:out-parameter written conditionally
+lxb_dom_document_type_interface_clone	unproved:0:lxb_dom_document_type_interface_create may write through it,unproved:1:read only
+lxb_dom_document_type_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_document_type_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_document_type_name	unproved:0:lxb_dom_attr_data_by_id may write through it,unproved:1:out-parameter written conditionally
+lxb_dom_document_type_name_noi	unproved:0:lxb_dom_document_type_name may write through it,unproved:1:out-parameter written conditionally
+lxb_dom_document_type_public_id	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter read before the write
+lxb_dom_document_type_public_id_noi	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_document_type_system_id	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter read before the write
+lxb_dom_document_type_system_id_noi	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_document_type_valid_name	unproved:0:read only
+lxb_dom_element_attr_append	unproved:0:NULL is an accepted argument,stored-unknown:1
+lxb_dom_element_attr_by_id	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_attr_by_local_name_data	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:read only
+lxb_dom_element_attr_by_name	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_dom_element_attr_is_exist	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_dom_element_attr_remove	receiver:lxb_dom_element,unproved:1:out-parameter read before the write
+lxb_dom_element_by_id	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_dom_element_class	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_element_class_attribute	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_class_attribute_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_class_noi	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_element_compare	receiver:lxb_dom_element,unproved:1:read only
+lxb_dom_element_create	stored-unknown:0,stored-unknown:1,stored-unknown:3,stored-unknown:5,unproved:7:read only
+lxb_dom_element_custom_is_defined	receiver:lxb_dom_element
+lxb_dom_element_custom_is_defined_noi	receiver:lxb_dom_element
+lxb_dom_element_destroy	stored-unknown:0
+lxb_dom_element_document	unproved:0:returns a pointer loaded from the parameter
+lxb_dom_element_first_attribute	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_first_attribute_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_get_attribute	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1,unproved:3:out-parameter written conditionally
+lxb_dom_element_has_attribute	receiver:lxb_dom_element,stored-unknown:1
+lxb_dom_element_has_attributes	receiver:lxb_dom_element
+lxb_dom_element_id	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_element_id_attribute	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_id_attribute_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_id_noi	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_element_interface_clone	unproved:0:lxb_dom_element_interface_create may write through it,unproved:1:read only
+lxb_dom_element_interface_copy	unproved:0:NULL is an accepted argument,unproved:1:read only
+lxb_dom_element_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_element_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_is_custom	receiver:lxb_dom_element
+lxb_dom_element_is_custom_noi	receiver:lxb_dom_element
+lxb_dom_element_is_set	receiver-mut:lxb_dom_element,unproved:1:read only
+lxb_dom_element_last_attribute	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_last_attribute_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_local_name	unproved:0:lxb_tag_data_by_id may write through it,unproved:1:out-parameter written conditionally
+lxb_dom_element_next_attribute	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_next_attribute_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_ns_id	receiver:lxb_dom_element
+lxb_dom_element_prefix	unproved:0:lxb_ns_prefix_data_by_id may write through it,unproved:1:out-parameter a return before the write
+lxb_dom_element_prev_attribute	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_prev_attribute_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_element_qualified_name	unproved:0:lxb_tag_data_by_id may write through it,unproved:1:out-parameter read before the write
+lxb_dom_element_qualified_name_set	receiver-mut:lxb_dom_element,unproved:1:read only,stored-unknown:3
+lxb_dom_element_qualified_name_upper	receiver-mut:lxb_dom_element,unproved:1:out-parameter written conditionally
+lxb_dom_element_remove_attribute	receiver:lxb_dom_element,stored-unknown:1
+lxb_dom_element_set_attribute	unproved:0:NULL is an accepted argument,stored-unknown:1,unproved:3:read only
+lxb_dom_element_tag_id	receiver:lxb_dom_element
+lxb_dom_element_tag_name	receiver-mut:lxb_dom_element,unproved:1:out-parameter written conditionally
+lxb_dom_element_upper_update	receiver-mut:lxb_dom_element,unproved:1:out-parameter a return before the write
+lxb_dom_elements_by_attr	receiver:lxb_dom_element,stored-unknown:1,stored-unknown:2,stored-unknown:4
+lxb_dom_elements_by_attr_begin	receiver:lxb_dom_element,stored-unknown:1,stored-unknown:2,stored-unknown:4
+lxb_dom_elements_by_attr_contain	receiver:lxb_dom_element,stored-unknown:1,stored-unknown:2,stored-unknown:4
+lxb_dom_elements_by_attr_end	receiver:lxb_dom_element,stored-unknown:1,stored-unknown:2,stored-unknown:4
+lxb_dom_elements_by_class_name	receiver:lxb_dom_element,stored-unknown:1,stored-unknown:2
+lxb_dom_elements_by_tag_name	receiver:lxb_dom_element,stored-unknown:1,stored-unknown:2
+lxb_dom_event_target_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_event_target_destroy	stored-unknown:0,unproved:1:read only
+lxb_dom_exception_code_by_name	unproved:0:read only
+lxb_dom_exception_create	stored-unknown:0,unproved:1:read only,unproved:3:read only
+lxb_dom_exception_create_by_code	stored-unknown:0,unproved:1:read only
+lxb_dom_exception_destroy	stored-unknown:0
+lxb_dom_exception_message_by_code	plain
+lxb_dom_exception_name_by_code	plain
+lxb_dom_interface_clone	stored-unknown:0,unproved:1:read only
+lxb_dom_interface_create	unproved:0:lxb_dom_element_interface_create may write through it
+lxb_dom_interface_destroy	stored-unknown:0
+lxb_dom_node_adopt	receiver-mut:lxb_dom_node
+lxb_dom_node_append_child	unproved:0:NULL is an accepted argument,stored-unknown:1
+lxb_dom_node_by_attr	receiver:lxb_dom_node,stored-unknown:1,stored-unknown:2,stored-unknown:4
+lxb_dom_node_by_attr_begin	receiver:lxb_dom_node,stored-unknown:1,stored-unknown:2,stored-unknown:4
+lxb_dom_node_by_attr_cb	stored-unknown:0,unproved:1:out-parameter a return before the write
+lxb_dom_node_by_attr_cmp_begin	unproved:0:lexbor_str_data_ncmp may write through it,unproved:1:read only
+lxb_dom_node_by_attr_cmp_begin_case	unproved:0:lexbor_str_data_ncasecmp may write through it,unproved:1:read only
+lxb_dom_node_by_attr_cmp_contain	unproved:0:lexbor_str_data_ncmp_contain may write through it,unproved:1:read only
+lxb_dom_node_by_attr_cmp_contain_case	unproved:0:lexbor_str_data_ncasecmp_contain may write through it,unproved:1:read only
+lxb_dom_node_by_attr_cmp_end	unproved:0:lexbor_str_data_ncmp_end may write through it,unproved:1:read only
+lxb_dom_node_by_attr_cmp_end_case	unproved:0:lexbor_str_data_ncasecmp_end may write through it,unproved:1:read only
+lxb_dom_node_by_attr_cmp_full	unproved:0:lexbor_str_data_ncmp may write through it,unproved:1:read only
+lxb_dom_node_by_attr_cmp_full_case	unproved:0:lexbor_str_data_ncasecmp may write through it,unproved:1:read only
+lxb_dom_node_by_attr_contain	receiver:lxb_dom_node,stored-unknown:1,stored-unknown:2,stored-unknown:4
+lxb_dom_node_by_attr_end	receiver:lxb_dom_node,stored-unknown:1,stored-unknown:2,stored-unknown:4
+lxb_dom_node_by_class_name	receiver:lxb_dom_node,stored-unknown:1,stored-unknown:2
+lxb_dom_node_by_class_name_cb	stored-unknown:0,unproved:1:out-parameter a return before the write
+lxb_dom_node_by_id	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_dom_node_by_id_cb	stored-unknown:0,unproved:1:out-parameter a return before the write
+lxb_dom_node_by_tag_name	receiver:lxb_dom_node,stored-unknown:1,stored-unknown:2
+lxb_dom_node_by_tag_name_cb	stored-unknown:0,unproved:1:out-parameter a return before the write
+lxb_dom_node_by_tag_name_cb_all	stored-unknown:0,unproved:1:out-parameter a return before the write
+lxb_dom_node_clone	stored-unknown:0
+lxb_dom_node_destroy	receiver-mut:lxb_dom_node
+lxb_dom_node_destroy_deep	stored-unknown:0
+lxb_dom_node_first_child	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_first_child_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_host_including_inclusive_ancestor	receiver:lxb_dom_node,unproved:1:read only
+lxb_dom_node_insert	receiver-mut:lxb_dom_node,stored-unknown:1,stored-unknown:2
+lxb_dom_node_insert_after	receiver-mut:lxb_dom_node,stored-unknown:1
+lxb_dom_node_insert_after_wo_events	receiver-mut:lxb_dom_node,stored-unknown:1
+lxb_dom_node_insert_before	receiver-mut:lxb_dom_node,stored-unknown:1
+lxb_dom_node_insert_before_spec	unproved:0:NULL is an accepted argument,stored-unknown:1,stored-unknown:2
+lxb_dom_node_insert_before_wo_events	receiver-mut:lxb_dom_node,stored-unknown:1
+lxb_dom_node_insert_child	receiver-mut:lxb_dom_node,stored-unknown:1
+lxb_dom_node_insert_child_wo_events	receiver-mut:lxb_dom_node,stored-unknown:1
+lxb_dom_node_insert_node	receiver-mut:lxb_dom_node,stored-unknown:1,stored-unknown:2
+lxb_dom_node_interface_clone	unproved:0:lxb_dom_node_interface_create may write through it,unproved:1:read only
+lxb_dom_node_interface_copy	receiver-mut:lxb_dom_node,unproved:1:read only
+lxb_dom_node_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_node_interface_destroy	stored-unknown:0
+lxb_dom_node_is_empty	receiver:lxb_dom_node
+lxb_dom_node_last_child	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_last_child_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_name	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_node_next	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_next_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_parent	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_parent_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_pre_insert	unproved:0:NULL is an accepted argument,stored-unknown:1,stored-unknown:2
+lxb_dom_node_pre_insert_validity	unproved:0:lxb_dom_node_host_including_inclusive_ancestor may write through it,unproved:1:read only,unproved:2:read only
+lxb_dom_node_prepare_by	receiver:lxb_dom_document,unproved:1:out-parameter read before the write,stored-unknown:2
+lxb_dom_node_prepare_by_attr	receiver:lxb_dom_document,unproved:1:out-parameter read before the write,stored-unknown:2
+lxb_dom_node_prev	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_prev_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_node_remove	receiver-mut:lxb_dom_node
+lxb_dom_node_remove_child	receiver:lxb_dom_node,stored-unknown:1
+lxb_dom_node_remove_spec	receiver-mut:lxb_dom_node
+lxb_dom_node_remove_wo_events	receiver-mut:lxb_dom_node
+lxb_dom_node_replace_all	receiver-mut:lxb_dom_node,stored-unknown:1
+lxb_dom_node_replace_all_spec	unproved:0:NULL is an accepted argument,stored-unknown:1
+lxb_dom_node_replace_child	unproved:0:NULL is an accepted argument,stored-unknown:1,stored-unknown:2
+lxb_dom_node_shadow_including_descendants	stored-unknown:0,stored-unknown:2
+lxb_dom_node_shadow_including_walker	stored-unknown:0,unproved:1:read only
+lxb_dom_node_simple_walk	receiver:lxb_dom_node,stored-unknown:2
+lxb_dom_node_tag_id	receiver:lxb_dom_node
+lxb_dom_node_tag_id_noi	receiver:lxb_dom_node
+lxb_dom_node_text_content	unproved:0:lxb_dom_document_create_text may write through it,unproved:1:out-parameter read before the write
+lxb_dom_node_text_content_concatenate	receiver:lxb_dom_node,unproved:1:out-parameter a return before the write
+lxb_dom_node_text_content_set	receiver-mut:lxb_dom_node,unproved:1:read only
+lxb_dom_node_text_content_size	receiver:lxb_dom_node,unproved:1:out-parameter read before the write
+lxb_dom_node_type	receiver:lxb_dom_node
+lxb_dom_node_type_noi	receiver:lxb_dom_node
+lxb_dom_processing_instruction_copy	receiver-mut:lxb_dom_processing_instruction,unproved:1:read only
+lxb_dom_processing_instruction_interface_clone	unproved:0:lxb_dom_processing_instruction_interface_create may write through it,unproved:1:read only
+lxb_dom_processing_instruction_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_processing_instruction_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_processing_instruction_target	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter read before the write
+lxb_dom_processing_instruction_target_noi	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_dom_shadow_root_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_shadow_root_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_dom_text_interface_clone	unproved:0:lxb_dom_text_interface_create may write through it,unproved:1:read only
+lxb_dom_text_interface_copy	receiver:lxb_dom_text,unproved:1:read only
+lxb_dom_text_interface_create	unproved:0:lexbor_mraw_calloc may write through it
+lxb_dom_text_interface_destroy	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_document_body_element	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_document_create_element	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1,unproved:3:read only
+lxb_html_document_create_struct	unproved:0:lexbor_mraw_calloc may write through it
+lxb_html_document_destroy_element	stored-unknown:0
+lxb_html_document_destroy_struct	unproved:0:lexbor_mraw_free may write through it,stored-unknown:1
+lxb_html_document_dom_opt	receiver:lxb_html_document
+lxb_html_document_dom_opt_set	receiver-mut:lxb_html_document
+lxb_html_document_done	receiver:lxb_html_document
+lxb_html_document_done_set	receiver-mut:lxb_html_document
+lxb_html_document_head_element	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_document_is_original	receiver:lxb_html_document
+lxb_html_document_mraw	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_document_mraw_text	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_document_opt	receiver:lxb_html_document
+lxb_html_document_opt_set	receiver-mut:lxb_html_document
+lxb_html_document_original_ref	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_document_scripting	receiver:lxb_html_document
+lxb_html_document_scripting_set	receiver-mut:lxb_html_document
+lxb_html_document_tags	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_node_is	receiver:lxb_dom_node
+lxb_html_node_is_void	receiver:lxb_dom_node
+lxb_html_tag_fixname_svg	plain
+lxb_html_tag_is_category	plain
+lxb_html_tag_is_void	plain
+lxb_html_token_attr_append	receiver-mut:lxb_html_token_t,unproved:1:out-parameter read before the write
+lxb_html_token_attr_clean	unproved:0:memset is outside the corpus and not a known pure reader
+lxb_html_token_attr_create	receiver-mut:lexbor_dobject_t
+lxb_html_token_attr_delete	receiver-mut:lxb_html_token_t,stored-unknown:1,unproved:2:out-parameter read before the write
+lxb_html_token_attr_destroy	stored-unknown:0,unproved:1:out-parameter written conditionally
+lxb_html_token_attr_name	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:out-parameter written conditionally
+lxb_html_token_attr_remove	receiver-mut:lxb_html_token_t,unproved:1:out-parameter read before the write
+lxb_html_token_clean	unproved:0:memset is outside the corpus and not a known pure reader
+lxb_html_token_clean_noi	unproved:0:lxb_html_token_clean may write through it
+lxb_html_token_create	receiver-mut:lexbor_dobject_t
+lxb_html_token_create_eof	receiver-mut:lexbor_dobject_t
+lxb_html_token_create_eof_noi	receiver-mut:lexbor_dobject_t
+lxb_html_token_data_skip_one_newline_begin	receiver-mut:lxb_html_token_t
+lxb_html_token_data_skip_ws_begin	receiver-mut:lxb_html_token_t
+lxb_html_token_data_split_ws_begin	receiver-mut:lxb_html_token_t,out-record:1:lxb_html_token_t
+lxb_html_token_destroy	stored-unknown:0,unproved:1:out-parameter written conditionally
+lxb_html_token_doctype_parse	receiver:lxb_html_token_t,unproved:1:out-parameter read before the write
+lxb_html_token_find_attr	unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:returns a pointer loaded from the parameter,stored-unknown:2
+lxb_html_token_make_text	unproved:0:memcpy is outside the corpus and not a known pure reader,unproved:1:out-parameter read before the write,unproved:2:out-parameter read before the write
+lxb_html_token_make_text_drop_null	receiver:lxb_html_token_t,unproved:1:out-parameter read before the write,unproved:2:out-parameter read before the write
+lxb_html_token_make_text_replace_null	receiver:lxb_html_token_t,unproved:1:out-parameter read before the write,unproved:2:out-parameter read before the write
+lxb_html_tokenizer_attr_last_duplicate	unproved:0:lxb_html_tokenizer_error_add may write through it
+lxb_html_tokenizer_attrs	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_attrs_destroy	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_attrs_make	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_attrs_mraw	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_attrs_mraw_set	receiver-mut:lxb_html_tokenizer,stored-unknown:1
+lxb_html_tokenizer_attrs_set	receiver-mut:lxb_html_tokenizer,owned:1
+lxb_html_tokenizer_begin	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_callback_token_done_ctx	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_callback_token_done_ctx_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_callback_token_done_set	receiver-mut:lxb_html_tokenizer,stored-unknown:2
+lxb_html_tokenizer_callback_token_done_set_noi	receiver-mut:lxb_html_tokenizer,stored-unknown:2
+lxb_html_tokenizer_chunk	receiver-mut:lxb_html_tokenizer,stored-unknown:1
+lxb_html_tokenizer_clean	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_create	plain
+lxb_html_tokenizer_current_namespace	receiver:lxb_html_tokenizer
+lxb_html_tokenizer_destroy	unproved:0:NULL is an accepted argument
+lxb_html_tokenizer_end	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_error_add	unproved:0:NULL is an accepted argument,stored-unknown:1
+lxb_html_tokenizer_error_to_string	unproved:1:out-parameter written conditionally
+lxb_html_tokenizer_inherit	receiver-mut:lxb_html_tokenizer,owned:1
+lxb_html_tokenizer_init	unproved:0:NULL is an accepted argument
+lxb_html_tokenizer_input_validation_set	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_input_validation_set_noi	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_keep_duplicate_set	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_keep_duplicate_set_noi	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_mraw	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_mraw_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_ref	unproved:0:NULL is an accepted argument
+lxb_html_tokenizer_set_state_by_tag	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_state_after_attribute_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_after_attribute_value_quoted	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_attribute_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_attribute_value_double_quoted	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_attribute_value_single_quoted	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_attribute_value_unquoted	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_before_attribute_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_before_attribute_value	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_bogus_comment	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_bogus_comment_before	receiver-mut:lxb_html_tokenizer,ret-from:1,unproved:2:read only
+lxb_html_tokenizer_state_cdata_section	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_cdata_section_before	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_cdata_section_bracket	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_cdata_section_end	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_char_ref	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_ambiguous_ampersand	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_attr	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_decimal	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_decimal_start	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_hexademical	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_hexademical_start	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_named	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_numeric	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_char_ref_numeric_end	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_comment	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_comment_before_start	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_comment_end	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_comment_end_bang	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_comment_end_dash	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_comment_less_than_sign	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_comment_less_than_sign_bang	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_comment_less_than_sign_bang_dash	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_comment_less_than_sign_bang_dash_dash	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_comment_start	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_comment_start_dash	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_cr	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_data	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_data_before	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_after_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_after_name_public	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_after_name_system	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_after_public_identifier	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_after_public_keyword	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_after_system_identifier	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_after_system_keyword	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_before	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_before_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_before_public_identifier	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_before_system_identifier	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_between_public_and_system_identifiers	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_bogus	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_public_identifier_double_quoted	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_public_identifier_single_quoted	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_system_identifier_double_quoted	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_doctype_system_identifier_single_quoted	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_end_tag_open	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_markup_declaration_cdata	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_markup_declaration_comment	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_markup_declaration_doctype	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_markup_declaration_open	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_plaintext	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_plaintext_before	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rawtext	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rawtext_before	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rawtext_end_tag_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rawtext_end_tag_open	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rawtext_less_than_sign	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_rcdata	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rcdata_before	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rcdata_end_tag_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rcdata_end_tag_open	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_rcdata_less_than_sign	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_script_data	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_before	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_double_escape_end	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_double_escape_start	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_double_escaped	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_double_escaped_dash	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_double_escaped_dash_dash	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_double_escaped_end_tag_open	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_script_data_double_escaped_less_than_sign	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_script_data_end_tag_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_end_tag_open	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_escape_start	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_script_data_escape_start_dash	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_script_data_escaped	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_escaped_dash	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_escaped_dash_dash	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_escaped_end_tag_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_escaped_end_tag_open	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_script_data_escaped_less_than_sign	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_script_data_less_than_sign	receiver-mut:lxb_html_tokenizer,unproved:1:read only,unproved:2:read only
+lxb_html_tokenizer_state_self_closing_start_tag	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_set	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_state_set_noi	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_state_tag_name	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_tag_open	receiver-mut:lxb_html_tokenizer,stored-unknown:1,unproved:2:read only
+lxb_html_tokenizer_state_to_ascii_utf_8	unproved:1:out-parameter written conditionally
+lxb_html_tokenizer_status_set	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_status_set_noi	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_tags	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_tags_destroy	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_tags_make	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_tags_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_tags_set	receiver-mut:lxb_html_tokenizer,owned:1
+lxb_html_tokenizer_temp_append	receiver-mut:lxb_html_tokenizer,unproved:1:read only
+lxb_html_tokenizer_temp_append_data	receiver-mut:lxb_html_tokenizer,unproved:1:read only
+lxb_html_tokenizer_temp_realloc	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_tmp_tag_id_set	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_tmp_tag_id_set_noi	receiver-mut:lxb_html_tokenizer
+lxb_html_tokenizer_token_done	unproved:0:returns a pointer the receiver's view cannot carry,ret-from:1,unproved:2:read only
+lxb_html_tokenizer_tree	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_tree_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tokenizer_tree_set	receiver-mut:lxb_html_tokenizer,stored-unknown:1
+lxb_html_tokenizer_tree_set_noi	receiver-mut:lxb_html_tokenizer,stored-unknown:1
+lxb_html_tokenizer_unref	unproved:0:NULL is an accepted argument
+lxb_html_tokenizer_validate_close_tag	unproved:0:lxb_html_tokenizer_error_add may write through it
+lxb_html_tokenizer_validate_codepoint	unproved:0:lxb_html_tokenizer_error_add may write through it,stored-unknown:2
+lxb_html_tokenizer_validate_flush_utf8	receiver-mut:lxb_html_tokenizer,stored-unknown:1
+lxb_html_tokenizer_validate_input	receiver-mut:lxb_html_tokenizer,stored-unknown:1
+lxb_html_tree_acknowledge_token_self_closing	stored-unknown:0,stored-unknown:1
+lxb_html_tree_adjusted_current_node	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tree_attach_document	receiver-mut:lxb_html_tree,stored-unknown:1
+lxb_html_tree_begin	receiver-mut:lxb_html_tree,stored-unknown:1
+lxb_html_tree_build	receiver-mut:lxb_html_tree,stored-unknown:1,stored-unknown:2
+lxb_html_tree_chunk	unproved:0:lxb_html_tokenizer_chunk may write through it,stored-unknown:1
+lxb_html_tree_create_node	unproved:0:lxb_html_interface_create is outside the corpus and not a known pure reader
+lxb_html_tree_current_node	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_html_tree_end	unproved:0:done is outside the corpus and not a known pure reader
+lxb_html_tree_insert_html_element	stored-unknown:0,stored-unknown:1
+lxb_html_tree_insert_node	receiver-mut:lxb_dom_node,stored-unknown:1
+lxb_html_tree_is_fragment	receiver:lxb_html_tree
+lxb_html_tree_is_fragment_element	receiver:lxb_html_tree
+lxb_html_tree_mathml_text_integration_point	receiver:lxb_dom_node
+lxb_html_tree_node_is	receiver:lxb_dom_node
+lxb_html_tree_scripting	receiver:lxb_html_tree
+lxb_html_tree_scripting_set	receiver-mut:lxb_html_tree
+lxb_ns_append	receiver-mut:lexbor_hash,stored-unknown:1
+lxb_ns_by_id	unproved:0:returns a pointer the receiver's view cannot carry,unproved:2:out-parameter written conditionally
+lxb_ns_data_by_id	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_ns_data_by_link	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_ns_prefix_append	receiver-mut:lexbor_hash,stored-unknown:1
+lxb_ns_prefix_data_by_id	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_ns_prefix_data_by_name	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_tag_append	receiver-mut:lexbor_hash,stored-unknown:2
+lxb_tag_append_lower	receiver-mut:lexbor_hash,stored-unknown:1
+lxb_tag_data_by_id	plain
+lxb_tag_data_by_name	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_tag_data_by_name_upper	unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1
+lxb_tag_id_by_name	receiver:lexbor_hash,stored-unknown:1
+lxb_tag_id_by_name_noi	receiver:lexbor_hash,stored-unknown:1
+lxb_tag_mraw	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_tag_mraw_noi	unproved:0:returns a pointer the receiver's view cannot carry
+lxb_tag_name_by_id	unproved:1:out-parameter written conditionally
+lxb_tag_name_by_id_noi	unproved:1:out-parameter written conditionally
+lxb_tag_name_upper_by_id	unproved:1:out-parameter written conditionally
+lxb_tag_name_upper_by_id_noi	unproved:1:out-parameter written conditionally
+main	plain
+token_cb	unproved:0:returns a pointer the receiver's view cannot carry,ret-from:1,unproved:2:out-parameter read before the write

@@ -8,43 +8,15 @@ never be forced onto one physical line.
 
 ## Missing HTML entity codec
 
-Affected recipes:
+**Status (resolved, #673):** Implemented via the migrated Lexbor v3.0.0 corpus
+(`std.engines.lexbor`) with facades `std.encoding.html` (`decode_entities`,
+`decode_entities_attr`, `encode_entities`) and `std.html` (`tokenize_html`,
+`extract_text`, `strip_tags`). Both affected recipes now work as concise
+one-liners (and via Tier 5 unique std fallback without explicit `use` lines):
 
-- HTML-decode a string
-- Download a webpage, strip HTML, and decode all HTML entities
+    with -e 'print(decode_entities("Tom &amp; Sue"))'
 
-With can fetch a page through `std.http` and remove tags with a regex, but it
-has no HTML entity encoder or decoder. A complete decoder is not just five
-calls to `replace`: it must handle the full named-entity table, decimal and
-hexadecimal numeric references, Unicode scalar validation, legacy names with
-optional semicolons, and the context-sensitive error recovery defined for
-HTML. Embedding a partial table in a one-liner would silently change the
-recipe’s meaning, while embedding the complete table would no longer be a
-useful one-liner.
-
-The planned XML tokenizer only covers XML’s five predefined entity references,
-which is deliberately smaller than HTML’s entity vocabulary. Reusing that
-subset would therefore not implement either affected recipe correctly.
-
-Potential redesigns:
-
-- Specify and implement `std.encoding.html.decode_entities(text)` and
-  `encode_entities(text)`. The specification should name the HTML entity-table
-  version and define strict versus browser-compatible handling of malformed
-  references.
-- Generate an embedded trie or perfect-hash table from the chosen entity data,
-  then decode numeric references directly into a `StringBuilder`. Generated
-  data keeps the implementation complete without hand-maintained replacement
-  chains.
-- If HTML remains outside the standard library, make ecosystem dependencies
-  usable from a one-liner: for example, a package-qualified `use` that the
-  compiler can resolve and fetch without requiring a throwaway project file.
-
-With a standard module, the shapes could be as small as:
-
-    with -e 'use std.encoding.html;print(decode_entities("Tom &amp; Sue"))'
-
-    with -e 'use std.encoding.html;use std.http;write(decode_entities(/<[^>]+>/g.replace_all(https_get("https://example.com"),"")))'
+    with -e 'write(extract_text(https_get("https://example.com")))'
 
 ## Listener APIs are runtime stubs
 

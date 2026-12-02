@@ -1,0 +1,476 @@
+// Migrated from C
+use std.engines.lexbor.defs
+use std.engines.lexbor.core_memory
+use std.engines.lexbor.core_array
+use std.engines.lexbor.core_mem
+use std.engines.lexbor.core_dobject
+use std.engines.lexbor.core_bst
+use std.libc
+
+unsafe fn lexbor_mem_current_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).length
+
+}
+
+unsafe fn lexbor_mem_current_size(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*(*__param_mem).chunk).size
+
+}
+
+unsafe fn lexbor_mem_chunk_length(__param_mem: *mut lexbor_mem) -> u64 {
+    return (*__param_mem).chunk_length
+
+}
+
+fn lexbor_mem_align(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) +% (((8 as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+fn lexbor_mem_align_floor(__param_size: u64) -> u64 {
+    return (if ((__param_size as u64) % (8 as u64)) != 0: (((__param_size as u64) -% (((__param_size as u64) % (8 as u64)) as u64)) as u64) else: __param_size)
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry
+unsafe fn lexbor_array_get(__param_array: *mut lexbor_array_t, __param_idx: u64) -> *mut c_void {
+    if (__param_idx >= (*__param_array).length) {
+        return null
+
+    }
+
+    return ((((*__param_array).list[__param_idx]) as *mut c_void))
+
+}
+
+unsafe fn lexbor_array_length(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).length
+
+}
+
+unsafe fn lexbor_array_size(__param_array: *mut lexbor_array_t) -> u64 {
+    return (*__param_array).size
+
+}
+
+unsafe fn lexbor_dobject_allocated(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return (*__param_dobject).allocated
+
+}
+
+unsafe fn lexbor_dobject_cache_length(__param_dobject: *mut lexbor_dobject_t) -> u64 {
+    return lexbor_array_length((*__param_dobject).cache)
+
+}
+
+pub fn lexbor_mraw_create() -> *mut lexbor_mraw_t {
+    return ((lexbor_calloc((1 as u64), (sizeof[lexbor_mraw_t]() as u64)) as *mut lexbor_mraw_t))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_mraw_init(__param_mraw: *mut lexbor_mraw_t, __param_chunk_size: u64) -> u32 {
+    var __local_status: u32
+
+    if (__param_mraw == null) {
+        return ((3 as u32))
+
+    }
+
+    if (__param_chunk_size == 0) {
+        return ((9 as u32))
+
+    }
+
+    ((*__param_mraw).mem = lexbor_mem_create())
+
+    (__local_status = ((lexbor_mem_init((*__param_mraw).mem, (((__param_chunk_size as u64) +% ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as u64)) as u64)) as u32)))
+
+    if __local_status {
+        return __local_status
+
+    }
+
+    ((*__param_mraw).cache = lexbor_bst_create())
+
+    (__local_status = ((lexbor_bst_init((*__param_mraw).cache, (512 as u64)) as u32)))
+
+    if __local_status {
+        return __local_status
+
+    }
+
+    ((*__param_mraw).ref_count = ((0 as u64)))
+
+    return ((0 as u32))
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_mraw_clean(__param_mraw: *mut lexbor_mraw_t) {
+    if (__param_mraw != null) {
+        lexbor_mem_clean((*__param_mraw).mem)
+
+        lexbor_bst_clean((*__param_mraw).cache)
+
+        ((*__param_mraw).ref_count = ((0 as u64)))
+
+    }
+
+}
+
+// contract: unproved:0:NULL is an accepted argument
+pub unsafe fn lexbor_mraw_destroy(__param_mraw: *mut lexbor_mraw_t, __param_destroy_self: bool) -> *mut lexbor_mraw_t {
+    if (__param_mraw == null) {
+        return ((null as *mut lexbor_mraw_t))
+
+    }
+
+    ((*__param_mraw).mem = lexbor_mem_destroy((*__param_mraw).mem, (true as bool)))
+
+    ((*__param_mraw).cache = lexbor_bst_destroy((*__param_mraw).cache, (true as bool)))
+
+    if __param_destroy_self {
+        return ((lexbor_free((__param_mraw as *mut c_void)) as *mut lexbor_mraw_t))
+
+    }
+
+    return __param_mraw
+
+}
+
+// contract: receiver-mut:lexbor_mraw_t,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_mraw_realloc(__param_mraw: *mut lexbor_mraw_t, __param_data: *mut c_void, __param_new_size: u64) -> *mut c_void {
+    var __local_new_size = __param_new_size
+    var __local_begin: *mut c_void
+
+    var __local_size: u64
+
+    var __local_begin_len: u64
+
+
+    var __local_chunk: *mut lexbor_mem_chunk = (*(*__param_mraw).mem).chunk
+
+    (__local_begin = ((((__param_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut c_void)))
+
+    with_memcpy((((&raw mut __local_size as *mut u64) as *mut c_void) as *mut u8), ((__local_begin as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+    (__local_new_size = ((lexbor_mem_align(__local_new_size) as u64)))
+
+    if ((*__local_chunk).length >= __local_size) {
+        (__local_begin_len = (((((*__local_chunk).length as u64) -% (__local_size as u64)) as u64)))
+
+        if ((((&raw const ((*__local_chunk).data[__local_begin_len]) as *const u8) as *mut u8)) == __param_data) {
+            var __local_is_valid: bool
+
+            var __local_ptr: *mut c_void = lexbor_mraw_realloc_tail(__param_mraw, __param_data, __local_begin, __local_size, __local_begin_len, __local_new_size, (&raw mut __local_is_valid as *mut bool))
+
+            if (__local_is_valid == 1) {
+                return __local_ptr
+
+            }
+
+        }
+
+    }
+
+    if (__local_new_size < __local_size) {
+        if (__local_new_size == 0) {
+            ((*__param_mraw).ref_count = ((*__param_mraw).ref_count -% 1))
+
+            lexbor_bst_insert((*__param_mraw).cache, ((&raw const (*(*__param_mraw).cache).root as *const *mut lexbor_bst_entry) as *mut *mut lexbor_bst_entry), __local_size, __param_data)
+
+            return null
+
+        }
+
+        var __local_diff: u64 = ((lexbor_mem_align_floor((((__local_size as u64) -% (__local_new_size as u64)) as u64)) as u64))
+
+        if (__local_diff > (if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64))) {
+            with_memcpy((__local_begin as *mut u8), (((&raw mut __local_new_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+            (__local_new_size = ((((__local_diff as u64) -% ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as u64)) as u64)))
+
+            (__local_begin = ((((&raw const ((__param_data as *mut u8)[__local_diff]) as *const u8) as *mut u8) as *mut c_void)))
+
+            do {
+                with_memcpy((__local_begin as *mut u8), (((&raw mut __local_new_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+            } while false
+
+            lexbor_bst_insert((*__param_mraw).cache, ((&raw const (*(*__param_mraw).cache).root as *const *mut lexbor_bst_entry) as *mut *mut lexbor_bst_entry), __local_new_size, (((&raw const ((__local_begin as *mut u8)[(if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64))]) as *const u8) as *mut u8) as *mut c_void))
+
+        }
+
+        return __param_data
+
+    }
+
+    (__local_begin = (*__param_mraw).lexbor_mraw_alloc(__local_new_size))
+
+    if (__local_begin == null) {
+        return null
+
+    }
+
+    if (__local_size != 0) {
+        with_memcpy((__local_begin as *mut u8), ((__param_data as *const c_void) as *const u8), ((((sizeof[u8]() as u64) *% (__local_size as u64)) as u64) as i64))
+
+    }
+
+    lexbor_mraw_free(__param_mraw, __param_data)
+
+    return __local_begin
+
+}
+
+// contract: receiver-mut:lexbor_mraw_t,stored-unknown:1 — stores an argument; ownership not modeled
+pub unsafe fn lexbor_mraw_free(__param_mraw: *mut lexbor_mraw_t, __param_data: *mut c_void) -> *mut c_void {
+    var __local_size: u64 = ((lexbor_mraw_data_size(__param_data) as u64))
+
+    lexbor_bst_insert((*__param_mraw).cache, ((&raw const (*(*__param_mraw).cache).root as *const *mut lexbor_bst_entry) as *mut *mut lexbor_bst_entry), __local_size, __param_data)
+
+    ((*__param_mraw).ref_count = ((*__param_mraw).ref_count -% 1))
+
+    return null
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size(__param_data: *mut c_void) -> u64 {
+    return (*(((__param_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut u64))
+
+}
+
+// contract: unproved:0:read only
+unsafe fn lexbor_mraw_data_size_set(__param_data: *mut c_void, __param_size: u64) -> Unit {
+    var __local_data = __param_data
+    (__local_data = ((((__local_data as *mut u8) - ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as usize)) as *mut c_void)))
+
+    with_memcpy((__local_data as *mut u8), (((&raw mut __param_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+}
+
+// contract: receiver-mut:lexbor_mraw_t,unproved:1:read only
+unsafe fn lexbor_mraw_dup(__param_mraw: *mut lexbor_mraw_t, __param_src: *const c_void, __param_size: u64) -> *mut c_void {
+    var __local_data: *mut c_void = (*__param_mraw).lexbor_mraw_alloc(__param_size)
+
+    if (__local_data != null) {
+        with_memcpy((__local_data as *mut u8), (__param_src as *const u8), (__param_size as i64))
+
+    }
+
+    return __local_data
+
+}
+
+unsafe fn lexbor_mraw_reference_count(__param_mraw: *mut lexbor_mraw_t) -> u64 {
+    return (*__param_mraw).ref_count
+
+}
+
+// contract: unproved:0:read only
+pub unsafe fn lexbor_mraw_data_size_noi(__param_data: *mut c_void) -> u64 {
+    return lexbor_mraw_data_size(__param_data)
+
+}
+
+// contract: unproved:0:read only
+pub unsafe fn lexbor_mraw_data_size_set_noi(__param_data: *mut c_void, __param_size: u64) -> Unit {
+    lexbor_mraw_data_size_set(__param_data, __param_size)
+
+}
+
+// contract: receiver-mut:lexbor_mraw_t,unproved:1:read only
+pub unsafe fn lexbor_mraw_dup_noi(__param_mraw: *mut lexbor_mraw_t, __param_src: *const c_void, __param_size: u64) -> *mut c_void {
+    return ((lexbor_mraw_dup(__param_mraw, __param_src, __param_size) as *mut c_void))
+
+}
+
+// contract: unproved:0:returns a pointer the receiver's view cannot carry,unproved:1:read only,unproved:2:read only,unproved:6:out-parameter written conditionally
+unsafe fn lexbor_mraw_realloc_tail(__param_mraw: *mut lexbor_mraw_t, __param_data: *mut c_void, __param_begin: *mut c_void, __param_size: u64, __param_begin_len: u64, __param_new_size: u64, __param_is_valid: *mut bool) -> *mut c_void {
+    var __local_size = __param_size
+    var __local_length: u64
+
+    var __local_tmp: *mut u8
+
+    var __local_chunk: *mut lexbor_mem_chunk = (*(*__param_mraw).mem).chunk
+
+    if ((*__local_chunk).size > ((__param_begin_len as u64) +% (__param_new_size as u64))) {
+        ((*__param_is_valid) = true)
+
+        if (__param_new_size == 0) {
+            ((*__local_chunk).length = ((((__param_begin_len as u64) -% ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as u64)) as u64)))
+
+            return null
+
+        }
+
+        ((*__local_chunk).length = ((((__param_begin_len as u64) +% (__param_new_size as u64)) as u64)))
+
+        with_memcpy((__param_begin as *mut u8), (((&raw mut __param_new_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+        return __param_data
+
+    }
+
+    if (__param_begin_len == (if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64))) {
+        ((*__param_is_valid) = true)
+
+        (__local_length = ((lexbor_mem_align((((((__param_new_size as u64) +% ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as u64)) as u64) +% ((*(*__param_mraw).mem).chunk_min_size as u64)) as u64)) as u64)))
+
+        (__local_tmp = ((lexbor_realloc(((*__local_chunk).data as *mut c_void), __local_length) as *mut u8)))
+
+        if (__local_tmp == null) {
+            return null
+
+        }
+
+        ((*__local_chunk).data = __local_tmp)
+
+        ((*__local_chunk).size = __local_length)
+
+        ((*__local_chunk).length = ((((__param_new_size as u64) +% ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as u64)) as u64)))
+
+        do {
+            with_memcpy(((__local_tmp as *mut c_void) as *mut u8), (((&raw mut __param_new_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+        } while false
+
+        return ((((&raw const (__local_tmp[(if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64))]) as *const u8) as *mut u8) as *mut c_void))
+
+    }
+
+    ((*__param_is_valid) = false)
+
+    (__local_size = ((lexbor_mem_align_floor((((__local_size as u64) +% ((((*__local_chunk).size as u64) -% ((*__local_chunk).length as u64)) as u64)) as u64)) as u64)))
+
+    with_memcpy((__param_begin as *mut u8), (((&raw mut __local_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+    ((*__local_chunk).length = (*__local_chunk).size)
+
+    return null
+
+}
+
+// contract: unproved:0:lexbor_bst_insert may write through it
+unsafe fn lexbor_mraw_mem_alloc(__param_mraw: *mut lexbor_mraw_t, __param_length: u64) -> *mut c_void {
+    var __local_data: *mut u8
+
+    var __local_mem: *mut lexbor_mem = (*__param_mraw).mem
+
+    if (__param_length == 0) {
+        return null
+
+    }
+
+    if ((((*(*__local_mem).chunk).length as u64) +% (__param_length as u64)) > (*(*__local_mem).chunk).size) {
+        var __local_chunk: *mut lexbor_mem_chunk = (*__local_mem).chunk
+
+        if (((libc.SIZE_MAX as u64) -% ((*__local_mem).chunk_length as u64)) == 0) {
+            return null
+
+        }
+
+        if ((*__local_chunk).length == 0) {
+            lexbor_mem_chunk_destroy(__local_mem, __local_chunk, (false as bool))
+
+            lexbor_mem_chunk_init(__local_mem, __local_chunk, __param_length)
+
+            ((*__local_chunk).length = __param_length)
+
+            return (((*__local_chunk).data as *mut c_void))
+
+        }
+
+        var __local_diff: u64 = ((lexbor_mem_align_floor(((((*__local_chunk).size as u64) -% ((*__local_chunk).length as u64)) as u64)) as u64))
+
+        if (__local_diff > (if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64))) {
+            (__local_diff = (__local_diff -% (if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64))))
+
+            do {
+                with_memcpy(((((&raw const ((*__local_chunk).data[(*__local_chunk).length]) as *const u8) as *mut u8) as *mut c_void) as *mut u8), (((&raw mut __local_diff as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+            } while false
+
+            lexbor_bst_insert((*__param_mraw).cache, ((&raw const (*(*__param_mraw).cache).root as *const *mut lexbor_bst_entry) as *mut *mut lexbor_bst_entry), __local_diff, (((&raw const (((&raw const ((*__local_chunk).data[(*__local_chunk).length]) as *const u8) as *mut u8)[(if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64))]) as *const u8) as *mut u8) as *mut c_void))
+
+            ((*__local_chunk).length = (*__local_chunk).size)
+
+        }
+
+        ((*__local_chunk).next = lexbor_mem_chunk_make(__local_mem, __param_length))
+
+        if ((*__local_chunk).next == null) {
+            return null
+
+        }
+
+        ((*(*__local_chunk).next).prev = __local_chunk)
+
+        ((*__local_mem).chunk = (*__local_chunk).next)
+
+        ((*__local_mem).chunk_length = ((*__local_mem).chunk_length +% 1))
+
+    }
+
+    (__local_data = (((&raw const ((*(*__local_mem).chunk).data[(*(*__local_mem).chunk).length]) as *const u8) as *mut u8)))
+
+    ((*(*__local_mem).chunk).length = ((*(*__local_mem).chunk).length +% __param_length))
+
+    return ((__local_data as *mut c_void))
+
+}
+
+impl lexbor_mraw_t {
+    pub mut fn lexbor_mraw_alloc(__param_size: u64) -> *mut c_void {
+        let __param_mraw: *mut lexbor_mraw_t = self as *mut lexbor_mraw_t
+        var __local_size = __param_size
+        var __local_data: *mut c_void
+
+        (__local_size = ((lexbor_mem_align(__local_size) as u64)))
+
+        if ((unsafe *(*__param_mraw).cache).tree_length != 0) {
+            (__local_data = unsafe { lexbor_bst_remove_close((*__param_mraw).cache, ((&raw const (*(*__param_mraw).cache).root as *const *mut lexbor_bst_entry) as *mut *mut lexbor_bst_entry), __local_size, (null as *mut u64)) })
+
+            if (__local_data != null) {
+                ((unsafe *__param_mraw).ref_count = ((unsafe *__param_mraw).ref_count +% 1))
+
+                return __local_data
+
+            }
+
+        }
+
+        (__local_data = unsafe { lexbor_mraw_mem_alloc(__param_mraw, (((__local_size as u64) +% ((if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64)) as u64)) as u64)) })
+
+        if (__local_data == null) {
+            return null
+
+        }
+
+        ((unsafe *__param_mraw).ref_count = ((unsafe *__param_mraw).ref_count +% 1))
+
+        do {
+            with_memcpy((__local_data as *mut u8), (((&raw mut __local_size as *mut u64) as *const c_void) as *const u8), ((sizeof[u64]() as u64) as i64))
+
+        } while false
+
+        return ((((&raw const (unsafe (__local_data as *mut u8)[(if ((sizeof[u64]() as u64) % (8 as u64)) != 0: (((sizeof[u64]() as u64) +% (((8 as u64) -% (((sizeof[u64]() as u64) % (8 as u64)) as u64)) as u64)) as u64) else: (sizeof[u64]() as u64))]) as *const u8) as *mut u8) as *mut c_void))
+
+    }
+
+    pub mut fn lexbor_mraw_calloc(__param_size: u64) -> *mut c_void {
+        let __param_mraw: *mut lexbor_mraw_t = self as *mut lexbor_mraw_t
+        var __local_data: *mut c_void = unsafe { (*__param_mraw).lexbor_mraw_alloc(__param_size) }
+
+        if (__local_data != null) {
+            with_memset((__local_data as *mut u8), (0 as i32), ((unsafe { lexbor_mraw_data_size(__local_data) } as u64) as i64))
+
+        }
+
+        return __local_data
+
+    }
+
+}
