@@ -6,7 +6,7 @@ trait Comparable:
 type Item { value: i32 }
 
 impl Comparable for Item:
-    fn compare(self: &Self, other: &Self) -> i32:
+    fn compare(other: &Self) -> i32:
         self.value - other.value
 
 fn accept(_c: &dyn Comparable) -> i32:

@@ -9,10 +9,10 @@ type LocalSource {
 }
 
 impl DataSource for LocalSource:
-    async fn fetch(self: &Self, id: i32) -> i32:
+    async fn fetch(id: i32) -> i32:
         self.base + id
 
-    fn tag(self: &Self) -> i32:
+    fn tag() -> i32:
         self.base
 
 async fn check_source(source: &dyn DataSource):

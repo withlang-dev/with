@@ -13,7 +13,7 @@ trait Grow:
 type W { x: i32 }
 
 impl Grow for W:
-    fn tag(self: &Self) -> i32: self.x
+    fn tag() -> i32: self.x
 
 fn run(g: &dyn Grow):
     let r: &str = G[0]

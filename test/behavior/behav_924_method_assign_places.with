@@ -32,7 +32,7 @@ impl Counts:
         -1
 
 impl IndexPlace[str, i32] for Counts:
-    fn get(self: &Self, key: str) -> i32:
+    fn get(key: str) -> i32:
         let i = self.slot_of(key)
         if i < 0: 0 else: self.values[i]
 

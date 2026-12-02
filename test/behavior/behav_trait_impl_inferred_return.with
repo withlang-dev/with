@@ -9,7 +9,7 @@ trait Bar:
 type D { m: i32 }
 
 impl Bar for D:
-    fn val(self: &Self): self.m
+    fn val(): self.m
 
 fn main:
     let d = D { m: 9 }

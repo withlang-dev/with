@@ -28,8 +28,9 @@ pub type Counter {
 pub fn Counter.new() -> Self:
     Self { value: 0 }
 
-pub fn Counter.bump(self: &Self, delta: i32) -> Self:
-    Self { value: self.value + delta }
+impl Counter:
+    pub fn bump(delta: i32) -> Self:
+        Self { value: self.value + delta }
 
-pub fn Counter.get(self: &Self) -> i32:
-    self.value
+    pub fn get() -> i32:
+        self.value

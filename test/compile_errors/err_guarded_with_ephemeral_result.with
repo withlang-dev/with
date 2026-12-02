@@ -5,10 +5,10 @@ type Guard {
 }
 
 impl Scoped[i32] for Guard:
-    fn with_enter(self: &Self) -> i32:
+    fn with_enter() -> i32:
         self.value
 
-    fn with_exit(self: &Self) -> Unit:
+    fn with_exit():
         ()
 
 fn main:

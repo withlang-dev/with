@@ -2,12 +2,12 @@
 
 type ConditionalDropFieldFile { id: str }
 impl Drop for ConditionalDropFieldFile:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.id
 
 type ConditionalDropFieldWrapper { fd: ConditionalDropFieldFile, enabled: bool }
 impl Drop for ConditionalDropFieldWrapper:
-    fn drop(move self: Self):
+    move fn drop():
         // §2.4: a drop-body field let CONSUMES; consuming under a conditional
         // is rejected (the glue cannot statically skip a maybe-moved field).
         if self.enabled:

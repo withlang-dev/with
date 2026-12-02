@@ -13,7 +13,7 @@ fn prog -> str:
     "type Pair[T] { left: T, right: T }\n" ++
     "\n" ++
     "impl[T] Pair[T]:\n" ++
-    "    fn swap_sides(self: &Self, extra: i32) -> i32:\n" ++
+    "    fn swap_sides(extra: i32) -> i32:\n" ++
     "        let widened = extra + args().len() as i32\n" ++
     "        widened * 2\n" ++
     "\n" ++

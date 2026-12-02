@@ -10,7 +10,7 @@ type Holder { v: List[i32], n: i32 }
 var drop_count = 0
 
 impl Drop for Holder:
-    fn drop(move self: Self):
+    move fn drop():
         drop_count = drop_count + 1
         assert(self.v.len() == 0)
 

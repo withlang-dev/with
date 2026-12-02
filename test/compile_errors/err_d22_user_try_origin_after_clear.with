@@ -14,7 +14,7 @@ enum Probe[T]:
     Bad(str)
 
 impl[T] Try[T, str] for Probe[T]:
-    fn branch(move self: Self) -> ControlFlow[str, T]:
+    move fn branch() -> ControlFlow[str, T]:
         match self:
             Good(value) => ControlFlow.Continue(value)
             Bad(message) => ControlFlow.Break(message)

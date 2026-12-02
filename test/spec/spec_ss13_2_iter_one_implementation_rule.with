@@ -6,7 +6,7 @@ fn CountUp.new(limit: i32) -> CountUp:
     CountUp { current: 0, limit }
 
 impl Iter[i32] for CountUp:
-    fn next(mut self: Self) -> Option[i32]:
+    mut fn next() -> Option[i32]:
         if self.current >= self.limit:
             return .None
         let value: i32 = self.current
@@ -16,7 +16,7 @@ impl Iter[i32] for CountUp:
 type WordIter { index: i32 }
 
 impl Iter[str] for WordIter:
-    fn next(mut self: Self) -> Option[str]:
+    mut fn next() -> Option[str]:
         if self.index == 0:
             self.index = 1
             return .Some("alpha")
@@ -26,7 +26,7 @@ impl Iter[str] for WordIter:
         .None
 
 extend CountUp:
-    fn words(self: &Self) -> WordIter:
+    fn words() -> WordIter:
         WordIter { index: 0 }
 
 fn test_primary_iter_impl:

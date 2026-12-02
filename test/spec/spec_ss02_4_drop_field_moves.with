@@ -4,17 +4,17 @@ var DROP_FIELD_MOVE_TRACE = ""
 
 type DropFieldMoveFile { id: str }
 impl Drop for DropFieldMoveFile:
-    fn drop(move self: Self):
+    move fn drop():
         DROP_FIELD_MOVE_TRACE = DROP_FIELD_MOVE_TRACE ++ self.id
 
 type DropFieldMoveName { id: str }
 impl Drop for DropFieldMoveName:
-    fn drop(move self: Self):
+    move fn drop():
         DROP_FIELD_MOVE_TRACE = DROP_FIELD_MOVE_TRACE ++ self.id
 
 type DropFieldMoveWrapper { fd: DropFieldMoveFile, name: DropFieldMoveName }
 impl Drop for DropFieldMoveWrapper:
-    fn drop(move self: Self):
+    move fn drop():
         let taken = self.fd
         DROP_FIELD_MOVE_TRACE = DROP_FIELD_MOVE_TRACE ++ "W"
 

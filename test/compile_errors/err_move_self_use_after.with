@@ -4,7 +4,7 @@
 resource type Counter { value: i32 }
 
 impl Counter:
-    fn into_value(move self: Self) -> i32:
+    move fn into_value() -> i32:
         self.value
 
 fn main:

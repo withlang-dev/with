@@ -20,7 +20,7 @@ trait Scaler:
 type Twice { k: i32 }
 
 impl Scaler for Twice:
-    fn factor(self: &Self) -> i32: self.k
+    fn factor() -> i32: self.k
 
 fn main:
     let t = Twice { k: 2 }

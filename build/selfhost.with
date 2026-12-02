@@ -886,10 +886,10 @@ fn bs_check_lsp_references_rename_hover(ctx: &ActionCtx, compiler_path: &str) ->
         "    y: i32,\n" ++
         "}\n\n" ++
         "extend Point:\n" ++
-        "    fn distance(self: Point) -> i32:\n" ++
-        "        self.x + self.y\n\n" ++
-        "    fn translate(self: Point, dx: i32) -> Point:\n" ++
-        "        Point { x: self.x + dx, y: self.y }\n\n" ++
+        "    fn distance() -> i32:\n" ++
+        "        x + y\n\n" ++
+        "    fn translate(dx: i32) -> Point:\n" ++
+        "        Point { x: x + dx, y: y }\n\n" ++
         "fn main:\n" ++
         "    let p = Point { x: 1, y: 2 }\n" ++
         "    p.\n"
@@ -953,10 +953,10 @@ fn bs_check_lsp_prelude_trait_scope_slow(ctx: &ActionCtx, compiler_path: &str) -
         "    radius: i32,\n" ++
         "}\n\n" ++
         "impl Drawable for Circle:\n" ++
-        "    fn draw(self: &Self) -> str:\n" ++
+        "    fn draw() -> str:\n" ++
         "        \"circle\"\n" ++
-        "    fn area(self: &Self) -> i32:\n" ++
-        "        self.radius * self.radius\n\n" ++
+        "    fn area() -> i32:\n" ++
+        "        radius * radius\n\n" ++
         "fn main:\n" ++
         "    let c = Circle { radius: 5 }\n" ++
         "    c.\n"
@@ -3574,7 +3574,7 @@ fn bs_check_by_value_read_only_warning(ctx: &ActionCtx, compiler_path: &str, cas
         "    value: i32,\n" ++
         "}\n\n" ++
         "impl Drop for DropRead:\n" ++
-        "    fn drop(move self: Self): ()\n\n" ++
+        "    move fn drop(): ()\n\n" ++
         "fn inspect(x: ReadOnly) -> i32:\n" ++
         "    x.value\n\n" ++
         "fn inspect_ref(x: &ReadOnly) -> i32:\n" ++
@@ -4031,9 +4031,10 @@ fn bs_check_emit_c_receiver_abi(ctx: &ActionCtx, compiler_path: &str, case_dir: 
         "type Counter {\n" ++
         "    value: i32,\n" ++
         "}\n\n" ++
-        "fn Counter.bump(move self: Counter, amount: i32) -> Counter:\n" ++
-        "    self.value = self.value + amount\n" ++
-        "    self\n\n" ++
+        "impl Counter:\n" ++
+        "    move fn bump(amount: i32) -> Counter:\n" ++
+        "        value = value + amount\n" ++
+        "        self\n\n" ++
         "fn main() -> i32:\n" ++
         "    var c = Counter { value: 0 }\n" ++
         "    c = c.bump(2)\n" ++

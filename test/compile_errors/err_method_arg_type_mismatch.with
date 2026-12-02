@@ -5,8 +5,9 @@
 
 type Acc { n: i32 }
 
-fn Acc.take(self: &Self, x: i32) -> i32:
-    self.n + x
+impl Acc:
+    fn take(x: i32) -> i32:
+        self.n + x
 
 fn main:
     let a = Acc { n: 1 }

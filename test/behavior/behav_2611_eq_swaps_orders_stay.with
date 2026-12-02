@@ -6,15 +6,15 @@
 type V { x: f64 }
 
 impl V:
-    fn eq(self: &Self, rhs: f64) -> bool:
+    fn eq(rhs: f64) -> bool:
         self.x == rhs
-    fn sub(self: &Self, rhs: f64) -> V:
+    fn sub(rhs: f64) -> V:
         V { x: self.x - rhs }
 
 type W { n: i32 }
 
 impl W:
-    fn sub(self: &Self, rhs: V) -> i32:
+    fn sub(rhs: V) -> i32:
         self.n - rhs.x as i32
 
 fn main:

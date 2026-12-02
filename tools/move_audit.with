@@ -77,7 +77,7 @@ fn argv3(a: &str, b: &str, c: &str) -> str:
 fn shape_prelude(shape: &str) -> str:
     if shape == "drop":
         return "type D { id: i32 }\n" ++
-            "impl Drop for D:\n    fn drop(move self: Self): ()\n" ++
+            "impl Drop for D:\n    move fn drop(): ()\n" ++
             "fn consume(d: D): ()\n" ++
             "fn mk() -> D: D { id: 1 }\n"
     if shape == "vec":

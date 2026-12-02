@@ -1,8 +1,8 @@
 use extension_coherence.base
 
 extend Target:
-    pub fn tag(self: &Self) -> str:
+    pub fn tag() -> str:
         "slug"
 
-    pub fn label(self: &Self) -> str:
+    pub fn label() -> str:
         "slug-extension"

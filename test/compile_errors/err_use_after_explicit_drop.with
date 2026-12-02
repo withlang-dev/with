@@ -4,7 +4,7 @@ use std.builtins.print_i32
 var DROPS = 0
 type W { id: i32 }
 impl Drop for W:
-    fn drop(move self: Self): DROPS = DROPS + 1
+    move fn drop(): DROPS = DROPS + 1
 
 fn main:
     let w = W { id: 1 }

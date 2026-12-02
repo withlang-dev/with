@@ -6,7 +6,7 @@ resource type Buffer:
     len: i32
 
 impl Buffer:
-    fn drop(mut self: Self):
+    mut fn drop():
         self.len = 0
 
 fn callee(b: Buffer):

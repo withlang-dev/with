@@ -12,8 +12,9 @@ type Item { value: i32, name: str }
 
 type Counter { val: i32 }
 
-fn Counter.increment(mut self: Self):
-    self.val = self.val + 1
+impl Counter:
+    mut fn increment():
+        self.val = self.val + 1
 
 var f_calls = 0
 var g_calls = 0

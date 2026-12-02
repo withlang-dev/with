@@ -12,7 +12,7 @@ trait Printable:
     fn show_it(self: &Self)
 
 impl[T: Display] Printable for T:
-    fn show_it(self: &Self):
+    fn show_it():
         print(self)
 
 fn call_bounded[T: Printable](v: &T):

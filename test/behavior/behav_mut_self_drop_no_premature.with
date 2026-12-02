@@ -5,10 +5,11 @@
 var DROPS = 0
 type Counter { n: i32 }
 impl Drop for Counter:
-    fn drop(move self: Self): DROPS = DROPS + 1
-fn Counter.bump(mut self: Self) -> i32:
-    self.n = self.n + 1
-    self.n
+    move fn drop(): DROPS = DROPS + 1
+impl Counter:
+    mut fn bump() -> i32:
+        self.n = self.n + 1
+        self.n
 fn run() -> i32:
     var c = Counter { n: 0 }
     let a = c.bump()

@@ -3,11 +3,11 @@
 type Box[T] { value: T }
 
 extend Box[T]:
-    fn get(self: &Box[T]) -> T:
+    fn get() -> T:
         self.value
 
 extend List[T]:
-    fn is_empty(self: &List[T]) -> bool:
+    fn is_empty() -> bool:
         self.len() == 0
 
 fn main:

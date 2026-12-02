@@ -2,7 +2,7 @@
 
 type Resource { id: i32 }
 impl Resource:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 // pin declares an escaping value, but the body only reads the parameter.
 @[effect(r: escape_value)]

@@ -6,7 +6,7 @@ enum TextResult:
     TextErr(str)
 
 impl Try[i32, str] for TextResult:
-    fn branch(move self: Self) -> ControlFlow[str, i32]:
+    move fn branch() -> ControlFlow[str, i32]:
         match self:
             TextOk(v) => ControlFlow.Continue(v)
             TextErr(msg) => ControlFlow.Break(msg)
@@ -19,7 +19,7 @@ enum OtherResult:
     OtherErr(i32)
 
 impl Try[i32, i32] for OtherResult:
-    fn branch(move self: Self) -> ControlFlow[i32, i32]:
+    move fn branch() -> ControlFlow[i32, i32]:
         match self:
             OtherOk(v) => ControlFlow.Continue(v)
             OtherErr(code) => ControlFlow.Break(code)

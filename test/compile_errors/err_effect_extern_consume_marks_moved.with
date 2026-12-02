@@ -6,7 +6,7 @@
 
 type Handle { id: i32 }
 impl Handle:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 @[effect(handle: consume)]
 extern "C" fn close_external(handle: Handle) -> Unit

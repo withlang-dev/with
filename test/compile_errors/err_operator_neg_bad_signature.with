@@ -3,7 +3,7 @@
 type BadNeg { value: i32 }
 
 impl BadNeg:
-    fn neg(self: &Self, extra: i32) -> BadNeg:
+    fn neg(extra: i32) -> BadNeg:
         BadNeg { value: -self.value + extra }
 
 fn main:

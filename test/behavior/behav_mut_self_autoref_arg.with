@@ -12,10 +12,11 @@ fn find_in(big: &Big, x: i32) -> i32:
             return i
     -1
 
-fn Big.poke(mut self: Big, x: i32) -> i32:
-    let idx = find_in(self, x)
-    self.a.push(x)
-    idx
+impl Big:
+    mut fn poke(x: i32) -> i32:
+        let idx = find_in(self, x)
+        self.a.push(x)
+        idx
 
 fn main:
     var b = Big { a: List.new(), names: List.new() }

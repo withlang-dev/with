@@ -13,7 +13,7 @@ var SS167_DROPS = 0
 type State { count: i32 }
 
 impl Drop for State:
-    fn drop(move self: Self):
+    move fn drop():
         SS167_DROPS = SS167_DROPS + 1
 
 @[repr(C)]

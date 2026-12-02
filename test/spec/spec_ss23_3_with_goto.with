@@ -6,8 +6,8 @@
 var LOG = ""
 type Guard {}
 impl Scoped[i32] for Guard:
-    fn with_enter(self: &Self) -> i32: 0
-    fn with_exit(self: &Self) -> Unit: LOG = LOG ++ "R"
+    fn with_enter() -> i32: 0
+    fn with_exit(): LOG = LOG ++ "R"
 
 fn goto_path(jump: bool) -> str:
     LOG = ""

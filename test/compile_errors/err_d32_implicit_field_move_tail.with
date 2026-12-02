@@ -10,7 +10,7 @@ impl Drop for Tok:
 type Holder { v: List[Tok], n: i32 }
 
 impl Holder:
-    fn grab(self: &Self) -> List[Tok]: self.v
+    fn grab() -> List[Tok]: self.v
 
 fn main:
     var xs: List[Tok] = List.new()

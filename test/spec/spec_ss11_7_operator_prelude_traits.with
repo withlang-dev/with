@@ -4,27 +4,27 @@ type Number { value: i32 }
 type Matrix1 { value: i32 }
 
 impl Add[Number, Number] for Number:
-    fn add(self: &Self, rhs: &Number) -> Number:
+    fn add(rhs: &Number) -> Number:
         Number { value: self.value + rhs.value }
 
 impl Sub[Number, Number] for Number:
-    fn sub(self: &Self, rhs: &Number) -> Number:
+    fn sub(rhs: &Number) -> Number:
         Number { value: self.value - rhs.value }
 
 impl Mul[Number, Number] for Number:
-    fn mul(self: &Self, rhs: &Number) -> Number:
+    fn mul(rhs: &Number) -> Number:
         Number { value: self.value * rhs.value }
 
 impl Div[Number, Number] for Number:
-    fn div(self: &Self, rhs: &Number) -> Number:
+    fn div(rhs: &Number) -> Number:
         Number { value: self.value / rhs.value }
 
 impl Neg[Number] for Number:
-    fn neg(self: &Self) -> Number:
+    fn neg() -> Number:
         Number { value: 0 - self.value }
 
 impl MatMul[Matrix1, Matrix1] for Matrix1:
-    fn matmul(self: &Self, rhs: &Matrix1) -> Matrix1:
+    fn matmul(rhs: &Matrix1) -> Matrix1:
         Matrix1 { value: self.value * rhs.value }
 
 fn add_value[T: Add[T, T]](left: T, right: T) -> T:

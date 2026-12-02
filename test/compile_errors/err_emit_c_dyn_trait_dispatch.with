@@ -7,7 +7,7 @@ trait Greet:
 type English {}
 
 impl Greet for English:
-    fn hello(self: &Self) -> str: "Hello"
+    fn hello() -> str: "Hello"
 
 fn accept(g: &dyn Greet) -> str:
     g.hello()

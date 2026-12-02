@@ -3,7 +3,7 @@
 type Marker { value: i32 }
 
 impl Marker:
-    fn eq(self: &Self, rhs: &Self) -> i32:
+    fn eq(rhs: &Self) -> i32:
         self.value - rhs.value
 
 fn main:

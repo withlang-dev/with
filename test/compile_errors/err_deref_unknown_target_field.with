@@ -4,7 +4,7 @@ type DerefTarget { name: str }
 type DerefWrapper { ptr: *const DerefTarget }
 
 impl Deref[DerefTarget] for DerefWrapper:
-    fn deref(self: &Self) -> &DerefTarget:
+    fn deref() -> &DerefTarget:
         unsafe { self.ptr as &DerefTarget }
 
 fn main:

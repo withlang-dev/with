@@ -3,7 +3,7 @@
 type Score { value: i32 }
 
 impl Score:
-    fn neg(self: &Self) -> Score:
+    fn neg() -> Score:
         Score { value: -self.value }
 
 fn negate_generic[T](value: T) -> T:

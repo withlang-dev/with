@@ -3,7 +3,7 @@
 type DerefCycle { value: i32 }
 
 impl Deref[DerefCycle] for DerefCycle:
-    fn deref(self: &Self) -> &DerefCycle:
+    fn deref() -> &DerefCycle:
         self
 
 fn main:

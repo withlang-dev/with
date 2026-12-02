@@ -4,10 +4,10 @@
 var LOG = ""
 type Inner { id: i32 }
 impl Drop for Inner:
-    fn drop(move self: Self): LOG = LOG ++ "I"
+    move fn drop(): LOG = LOG ++ "I"
 type Outer { inner: Inner, tag: i32 }
 impl Drop for Outer:
-    fn drop(move self: Self):
+    move fn drop():
         LOG = LOG ++ "O"
         let consumed = self.inner
         let _ = consumed.id

@@ -6,7 +6,8 @@ async fn echo[T](value: T) -> T: value
 
 async fn await_one[T](task: Task[T]) -> T: task.await
 
-async fn Pair.total(self: &Self) -> T: self.first + self.second
+impl[T] Pair[T]:
+    async fn total() -> T: first + second
 
 async fn main:
     assert(echo(42).await == 42)

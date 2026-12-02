@@ -3,7 +3,7 @@ global var RC_ARC_DROP_TRACE = ""
 type RefCountGuard { id: str }
 
 impl Drop for RefCountGuard:
-    fn drop(move self: Self):
+    move fn drop():
         RC_ARC_DROP_TRACE = RC_ARC_DROP_TRACE ++ self.id
 
 type RefCountPayload {
@@ -12,7 +12,7 @@ type RefCountPayload {
 }
 
 impl RefCountPayload:
-    fn label(self: &Self) -> str:
+    fn label() -> str:
         self.name.clone()
 
 fn test_rc_clone_count_and_last_drop:

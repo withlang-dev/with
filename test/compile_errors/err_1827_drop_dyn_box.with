@@ -17,7 +17,7 @@ type Tok:
     n: i32
 
 impl Named for Tok:
-    fn name(self: &Self) -> i32: self.n
+    fn name() -> i32: self.n
 
 impl Drop for Tok:
     move fn drop():

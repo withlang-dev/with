@@ -3,15 +3,15 @@
 use std.box.Box
 trait BoxDynConsumable:
     fn peek(self: &Self) -> i32
-    fn consume(move self: Self) -> i32
+    move fn consume() -> i32
 
 type BoxDynFood { value: i32 }
 
 impl BoxDynConsumable for BoxDynFood:
-    fn peek(self: &Self) -> i32:
+    fn peek() -> i32:
         self.value
 
-    fn consume(move self: Self) -> i32:
+    move fn consume() -> i32:
         self.value
 
 fn main:

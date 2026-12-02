@@ -88,7 +88,7 @@ fn resource_prelude():
     "use std.mem.free_mem\n" ++
     "type R { id: i32, ptr: *i8, slot: *mut i32 }\n" ++
     "impl Drop for R:\n" ++
-    "    fn drop(move self: Self):\n" ++
+    "    move fn drop():\n" ++
     "        if self.slot != null:\n" ++
     "            unsafe:\n" ++
     "                *self.slot = *self.slot + self.id\n" ++
@@ -97,7 +97,7 @@ fn resource_prelude():
     // engine that copies keys into its index (the B+tree's separators, D151)
     // clones them, and the audit measures the originals.
     "impl Clone for R:\n" ++
-    "    fn clone(self: &Self) -> R: R { id: self.id, ptr: alloc(16), slot: null }\n" ++
+    "    fn clone() -> R: R { id: self.id, ptr: alloc(16), slot: null }\n" ++
     "fn mk(id: i32, slot: *mut i32): R { id, ptr: alloc(16), slot }\n"
 
 // A cell: name, generated source, expected final drop-sum printed by main,
@@ -124,8 +124,8 @@ fn cell(name: str, decls: str, expect_sum: i32) -> Cell:
 // and a box stored into a List or a field aborted codegen, with every cell
 // green. `boxdyn` / `boxdynfield` hold R behind `dyn Held`.
 fn dyn_held_decls() -> str:
-    "trait Held:\n    fn held(self: &Self) -> i32\n    fn yield_id(move self: Self) -> i32\n" ++
-    "impl Held for R:\n    fn held(self: &Self) -> i32: self.id\n    fn yield_id(move self: Self) -> i32: self.id\n"
+    "trait Held:\n    fn held(self: &Self) -> i32\n    move fn yield_id() -> i32\n" ++
+    "impl Held for R:\n    fn held() -> i32: self.id\n    move fn yield_id() -> i32: self.id\n"
 
 fn shape_decls(shape: &str) -> str:
     if shape == "field":
@@ -187,7 +187,7 @@ fn sc_block_scope(shape: &str) -> str:
     shape_decls(shape) ++
     "type Scale { slot: *mut i32 }\n" ++
     "impl Drop for Scale:\n" ++
-    "    fn drop(move self: Self):\n" ++
+    "    move fn drop():\n" ++
     "        unsafe:\n" ++
     "            *self.slot = *self.slot * 10\n" ++
     "fn go(slot: *mut i32):\n" ++
@@ -744,7 +744,7 @@ fn sc_btree_map_str(kind: &str):
     source
 
 fn sc_btree_set(kind: &str):
-    var source = "use std.collections.BTreeSet\nimpl Ord for R:\n    fn cmp(self: &Self, other: &Self) -> i32: self.id - other.id\nfn go(slot: *mut i32):\n    var set = BTreeSet[R].new()\n"
+    var source = "use std.collections.BTreeSet\nimpl Ord for R:\n    fn cmp(other: &Self) -> i32: self.id - other.id\nfn go(slot: *mut i32):\n    var set = BTreeSet[R].new()\n"
     if kind == "empty": return source
     source = source ++ "    for i in 1..9: set.insert(mk(9 - i, slot))\n    let probe3 = mk(3, slot)\n    assert(set.len() == 8 and set.contains(&probe3))\n"
     if kind == "partial":
@@ -756,7 +756,7 @@ fn sc_btree_set(kind: &str):
     source
 
 fn sc_unordered_set(kind: &str):
-    var source = "use std.collections.unordered_set.UnorderedSet\nimpl Key for R:\n    fn key(self: &Self): self.id\nfn go(slot: *mut i32):\n    var set = UnorderedSet[R].new()\n"
+    var source = "use std.collections.unordered_set.UnorderedSet\nimpl Key for R:\n    fn key(): self.id\nfn go(slot: *mut i32):\n    var set = UnorderedSet[R].new()\n"
     if kind == "empty": return source
     source = source ++ "    for i in 1..9: assert(set.insert(mk(9 - i, slot)))\n    assert(set.len() == 8 and set.contains(&mk(3, slot)))\n"
     if kind == "partial":

@@ -1,0 +1,11 @@
+//! expect-check-fail: explicit `self` parameter is not allowed inside an `impl`/`extend` block (§9.5, D7)
+//! expect-error: write `fn get(...)` without a `self` parameter, or run `with fix-ceremony --apply`
+
+type Counter { n: i32 }
+
+impl Counter:
+    fn get(self: &Self) -> i32: n
+
+fn main:
+    let c = Counter { n: 1 }
+    print(f"{c.get()}")

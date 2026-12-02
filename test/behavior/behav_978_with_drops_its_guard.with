@@ -11,10 +11,10 @@ var TRACE = ""
 type Traced { n: i32 }
 
 impl Scoped[i32] for Traced:
-    fn with_enter(self: &Self) -> i32:
+    fn with_enter() -> i32:
         TRACE = TRACE ++ "enter "
         self.n
-    fn with_exit(self: &Self):
+    fn with_exit():
         TRACE = TRACE ++ "exit "
 
 impl Drop for Traced:

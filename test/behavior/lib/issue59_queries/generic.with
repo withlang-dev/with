@@ -5,8 +5,9 @@ pub type Cell[T] {
 pub fn Cell.wrap(value: T) -> Self:
     Self { value }
 
-pub fn Cell.get(self: &Self) -> T:
-    self.value
+impl Cell:
+    pub fn get() -> T:
+        self.value
 
 pub fn cell_sum(cells: List[Cell[i32]]) -> i32:
     var total: i32 = 0

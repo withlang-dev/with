@@ -4,14 +4,14 @@ type Vector { x: i32, y: i32 }
 type Bias { amount: i32 }
 
 impl Vector:
-    fn add(self: &Self, rhs: &Self) -> Vector:
+    fn add(rhs: &Self) -> Vector:
         Vector { x: self.x + rhs.x, y: self.y + rhs.y }
 
-    fn sub(self: &Self, rhs: Bias) -> Vector:
+    fn sub(rhs: Bias) -> Vector:
         Vector { x: self.x - rhs.amount, y: self.y - rhs.amount }
 
 impl Bias:
-    fn add(self: &Self, rhs: Vector) -> Vector:
+    fn add(rhs: Vector) -> Vector:
         Vector { x: rhs.x + self.amount, y: rhs.y + self.amount }
 
 fn main:

@@ -10,15 +10,15 @@ type Left { value: i32 }
 type Right { value: i32 }
 
 impl Left:
-    fn eq(self: &Self, rhs: Right) -> bool:
+    fn eq(rhs: Right) -> bool:
         self.value == rhs.value
-    fn add(self: &Self, rhs: Right) -> i32:
+    fn add(rhs: Right) -> i32:
         self.value + rhs.value
 
 impl Right:
-    fn eq(self: &Self, lhs: Left) -> bool:
+    fn eq(lhs: Left) -> bool:
         lhs.value == self.value
-    fn add(self: &Self, lhs: Left) -> i32:
+    fn add(lhs: Left) -> i32:
         lhs.value + self.value
 
 fn main:

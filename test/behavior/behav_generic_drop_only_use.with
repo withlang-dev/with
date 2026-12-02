@@ -21,7 +21,7 @@ impl[T] Drop for Holder[T]:
 
 type R { id: i32 }
 impl Drop for R:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn main:
     var h = Holder[R].new()

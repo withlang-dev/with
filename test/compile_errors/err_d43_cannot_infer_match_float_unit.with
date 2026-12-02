@@ -9,7 +9,7 @@ pub enum K { | A | B }
 impl Copy for K
 pub type G { frozen: f64 = 0.0, health: i32 = 3 }
 extend G:
-    fn f(mut self: Self, k: K):
+    mut fn f(k: K):
         match k:
             .A => { self.frozen = 5.0 }
             .B => {

@@ -21,7 +21,7 @@ trait Pick:
 type W { n: i32 }
 
 impl Pick for W:
-    fn code(self: &Self) -> i32: self.n
+    fn code() -> i32: self.n
 
 fn main:
     print(f"{Z} {A} {X} {M}")

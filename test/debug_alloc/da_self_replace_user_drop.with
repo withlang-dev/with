@@ -11,7 +11,7 @@ extern fn with_free(ptr: *mut c_void)
 
 type R { id: i32, ptr: *mut u8, slot: *mut i32 }
 impl Drop for R:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             *self.slot = *self.slot + self.id
             with_free(self.ptr)

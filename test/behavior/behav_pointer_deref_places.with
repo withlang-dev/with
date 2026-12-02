@@ -34,11 +34,13 @@ unsafe fn read_field(ptr: *const Pair) -> i32:
 unsafe fn read_offset(ptr: *const Pair, idx: i64) -> i32:
     (*(ptr + idx as u64)).y
 
-unsafe fn PairView.read_x(self: &Self) -> i32:
-    (*(self.tokens + self.index as u64)).x
+impl PairView:
+    unsafe fn read_x() -> i32:
+        (*(tokens + index as u64)).x
 
-unsafe fn ForwardView.read_kind(self: &Self) -> i32:
-    (*(self.tokens + self.index as u64)).kind
+impl ForwardView:
+    unsafe fn read_kind() -> i32:
+        (*(tokens + index as u64)).kind
 
 unsafe fn get_element_field(arr: *const Pair, idx: i64) -> i32:
     (*(arr + idx as u64)).x
@@ -47,8 +49,9 @@ fn get_from_container(c: &Container) -> i32:
     let ptr = &raw const c.items[0] as *const Pair
     unsafe (*(ptr + 1 as u64)).y
 
-fn PairDocument.first_ptr(self: &PairDocument) -> *const Pair:
-    &raw const self.tokens[0] as *const Pair
+impl PairDocument:
+    fn first_ptr() -> *const Pair:
+        &raw const tokens[0] as *const Pair
 
 fn main:
     var p = Pair { x: 10, y: 20 }

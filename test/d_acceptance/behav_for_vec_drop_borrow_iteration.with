@@ -9,7 +9,7 @@
 
 type W { tag: i32 }
 impl Drop for W:
-    fn drop(move self: Self):
+    move fn drop():
         print_i32(self.tag)
 
 fn main:

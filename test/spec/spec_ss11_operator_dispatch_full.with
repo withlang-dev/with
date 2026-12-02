@@ -2,13 +2,13 @@
 // §11: user operator methods dispatch for mul/div and the comparison family.
 type Num { v: i32 }
 impl Num:
-    fn mul(self: &Self, o: &Num) -> Num: Num { v: self.v * o.v }
-    fn div(self: &Self, o: &Num) -> Num: Num { v: self.v / o.v }
-    fn ne(self: &Self, o: &Num) -> bool: self.v != o.v
-    fn lt(self: &Self, o: &Num) -> bool: self.v < o.v
-    fn le(self: &Self, o: &Num) -> bool: self.v <= o.v
-    fn gt(self: &Self, o: &Num) -> bool: self.v > o.v
-    fn ge(self: &Self, o: &Num) -> bool: self.v >= o.v
+    fn mul(o: &Num) -> Num: Num { v: self.v * o.v }
+    fn div(o: &Num) -> Num: Num { v: self.v / o.v }
+    fn ne(o: &Num) -> bool: self.v != o.v
+    fn lt(o: &Num) -> bool: self.v < o.v
+    fn le(o: &Num) -> bool: self.v <= o.v
+    fn gt(o: &Num) -> bool: self.v > o.v
+    fn ge(o: &Num) -> bool: self.v >= o.v
 fn main:
     let a = Num { v: 6 }
     let b = Num { v: 3 }

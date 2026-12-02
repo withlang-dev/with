@@ -9,7 +9,7 @@
 
 type D { id: i32 }
 impl Drop for D:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn consume(d: D): ()
 

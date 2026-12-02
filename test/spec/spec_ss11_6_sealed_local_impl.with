@@ -7,7 +7,7 @@ trait Marker:
 
 type Leaf { n: i32 }
 impl Marker for Leaf:
-    fn tag(self: &Self) -> i32: self.n
+    fn tag() -> i32: self.n
 
 fn main:
     let l = Leaf { n: 5 }

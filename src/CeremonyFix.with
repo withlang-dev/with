@@ -687,6 +687,7 @@ fn run_ceremony_fix() -> i32:
         print(cf_usage())
         return 2
     let comp = Compilation.init()
+    comp.zcu.allow_legacy_explicit_self = 1
     let pool = comp.compile_entry_file(entry)
     if pool.decl_count() == 0 or comp.zcu.diagnostics.has_errors():
         eprint(f"fix-ceremony: {entry} does not check; fix it first")
@@ -722,10 +723,11 @@ fn run_ceremony_fix() -> i32:
     let collisions = comp.zcu.last_sema.ceremony_self_collisions.len()
     if only_self_member or shadowed > 0 or collisions > 0:
         print(f"fix-ceremony: self.member summary: {edits.len()} rewrite(s), {shadowed} shadowed by local/param, {collisions} module/import collision(s)")
+    let top_level_self_notes = if only_self_member: [] else: cf_top_level_self_notes(comp.zcu.last_sema, pool, excludes, std_too)
     if not apply and not only_self_member:
         for note in cf_len_cast_notes(comp.zcu.last_sema, pool, excludes, std_too): print(note)
         for note in cf_numbered_const_notes(comp.zcu.last_sema, pool, excludes, std_too): print(note)
-        for note in cf_top_level_self_notes(comp.zcu.last_sema, pool, excludes, std_too): print(note)
+        for note in top_level_self_notes: print(note)
     if not apply or edits.len() == 0: return 0
     let originals: HashMap[str, str] = [:]
     for (gi, path) in paths.enumerate():
@@ -736,7 +738,11 @@ fn run_ceremony_fix() -> i32:
             return 1
     // The proof: the entry still checks with every rewrite in. If not, every
     // rewritten file is restored; the report above says what was tried.
+    // If top-level dotted methods remain for `with migrate-receivers`, allow
+    // them during this recheck so in-place `impl`/`trait` rewrites still land.
+    let recheck_allow_legacy = (top_level_self_notes.len() > 0) as i32
     var again = Compilation.init()
+    again.zcu.allow_legacy_explicit_self = recheck_allow_legacy
     var pool2 = again.compile_entry_file(entry)
     var rechecks = pool2.decl_count() > 0 and not again.zcu.diagnostics.has_errors()
     // A removed return type is kept only if the function then infers the
@@ -760,6 +766,7 @@ fn run_ceremony_fix() -> i32:
                     let mine = [e for e in edits if e.path == path and not refused.contains(cf_edit_key(e))]
                     with_fs_write_file(path, cf_rewrite(originals.get(path).unwrap(), mine))
                 again = Compilation.init()
+                again.zcu.allow_legacy_explicit_self = recheck_allow_legacy
                 pool2 = again.compile_entry_file(entry)
                 rechecks = pool2.decl_count() > 0 and not again.zcu.diagnostics.has_errors()
         let put_back = []
@@ -778,6 +785,7 @@ fn run_ceremony_fix() -> i32:
                 let mine = [e for e in edits if e.path == path]
                 with_fs_write_file(path, cf_rewrite(originals.get(path).unwrap(), mine))
             again = Compilation.init()
+            again.zcu.allow_legacy_explicit_self = recheck_allow_legacy
             pool2 = again.compile_entry_file(entry)
             rechecks = pool2.decl_count() > 0 and not again.zcu.diagnostics.has_errors()
             print(f"fix-ceremony: {put_back.len()} return type(s) kept as written")

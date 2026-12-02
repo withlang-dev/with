@@ -2,12 +2,13 @@
 
 type ComptimeGenericMut { count: i32 }
 
-comptime fn ComptimeGenericMut.produce[T](mut self: Self, value: T) -> T:
-    self.count += 1
-    value
+impl ComptimeGenericMut:
+    comptime mut fn produce[T](value: T) -> T:
+        count += 1
+        value
 
-comptime fn ComptimeGenericMut.mark(mut self: Self):
-    self.count += 1
+    comptime mut fn mark():
+        count += 1
 
 comptime fn comptime_unit() -> Unit:
     return

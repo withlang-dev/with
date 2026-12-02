@@ -3,7 +3,7 @@ global var BOX_DROP_TRACE = ""
 type BoxDropGuard { id: str }
 
 impl Drop for BoxDropGuard:
-    fn drop(move self: Self):
+    move fn drop():
         BOX_DROP_TRACE = BOX_DROP_TRACE ++ self.id
 
 fn test_box_drops_payload_at_scope_exit:

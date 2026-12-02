@@ -7,7 +7,7 @@
 
 type D { id: i32 }
 impl Drop for D:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 type Holder { d: D, tag: i32 }
 

@@ -4,8 +4,8 @@
 // from a `with` block is rejected with the same diagnostic as outside `with`.
 type Guard {}
 impl Scoped[i32] for Guard:
-    fn with_enter(self: &Self) -> i32: 0
-    fn with_exit(self: &Self) -> Unit: return
+    fn with_enter() -> i32: 0
+    fn with_exit(): return
 
 fn f(j: bool) -> i32:
     let g = Guard {}

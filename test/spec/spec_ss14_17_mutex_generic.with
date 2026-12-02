@@ -17,7 +17,7 @@ type DropPayload {
 }
 
 impl Drop for DropPayload:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             MUTEX_DROP_TRACE = MUTEX_DROP_TRACE ++ self.id
 

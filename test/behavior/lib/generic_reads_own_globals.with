@@ -13,4 +13,4 @@ pub fn bump[T](a: T) -> i32:
 
 pub type Cell[T] { v: T }
 extend Cell[T]:
-    pub fn scaled(self: &Self) -> i32: HIDDEN * 2
+    pub fn scaled() -> i32: HIDDEN * 2

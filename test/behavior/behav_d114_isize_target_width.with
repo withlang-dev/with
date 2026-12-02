@@ -19,7 +19,7 @@ type Header { len: isize, tag: i32 }
 type Record { count: usize, id: i64 }
 
 impl Serialize for Record:
-    fn serialize(self: &Record, out: JsonWriter) -> JsonWriter: out.value_i64(self.id)
+    fn serialize(out: JsonWriter) -> JsonWriter: out.value_i64(self.id)
 
 type Plain { len: isize }
 

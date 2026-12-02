@@ -4,8 +4,8 @@
 var REL = 0
 type Guard {}
 impl Scoped[i32] for Guard:
-    fn with_enter(self: &Self) -> i32: 0
-    fn with_exit(self: &Self) -> Unit: REL = REL + 1
+    fn with_enter() -> i32: 0
+    fn with_exit(): REL = REL + 1
 
 fn labeled_break() -> i32:
     var hits = 0

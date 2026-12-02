@@ -9,7 +9,7 @@ type Item { value: i32 }
 impl Transformer for Item:
     type Output = i32
 
-    fn transform(self: &Self) -> Self.Output:
+    fn transform() -> Self.Output:
         self.value
 
 fn accept(_c: &dyn Transformer) -> i32:

@@ -42,46 +42,46 @@ fn World.new() -> World:
     }
 
 extend World:
-    fn create(mut self: Self) -> i32:
+    mut fn create() -> i32:
         let id: i32 = self.count
         self.count += 1
         id
 
-    fn add_pos(mut self: Self, id: i32, p: Position):
+    mut fn add_pos(id: i32, p: Position):
         self.mask[id] = self.mask[id] | HAS_POS
         self.pos[id] = p
 
-    fn add_vel(mut self: Self, id: i32, v: Velocity):
+    mut fn add_vel(id: i32, v: Velocity):
         self.mask[id] = self.mask[id] | HAS_VEL
         self.vel[id] = v
 
-    fn add_health(mut self: Self, id: i32, h: Health):
+    mut fn add_health(id: i32, h: Health):
         self.mask[id] = self.mask[id] | HAS_HP
         self.hp[id] = h
 
-    fn add_damage(mut self: Self, id: i32, d: Damage):
+    mut fn add_damage(id: i32, d: Damage):
         self.mask[id] = self.mask[id] | HAS_DMG
         self.dmg[id] = d
 
-    fn system_movement(mut self: Self, dt: f32):
+    mut fn system_movement(dt: f32):
         let need = HAS_POS | HAS_VEL
         for i in 0..self.count:
             if (self.mask[i] & need) == need:
                 self.pos[i].x = self.pos[i].x + self.vel[i].x * dt
                 self.pos[i].y = self.pos[i].y + self.vel[i].y * dt
 
-    fn system_damage(mut self: Self, dt: f32):
+    mut fn system_damage(dt: f32):
         let need = HAS_HP | HAS_DMG
         for i in 0..self.count:
             if (self.mask[i] & need) == need:
                 self.hp[i].hp = self.hp[i].hp - self.dmg[i].dps * dt
 
-    fn system_cleanup(mut self: Self):
+    mut fn system_cleanup():
         for i in 0..self.count:
             if (self.mask[i] & HAS_HP) != 0 and self.hp[i].hp <= 0.0:
                 self.mask[i] = 0
 
-    fn count_alive(self: &Self) -> i32:
+    fn count_alive() -> i32:
         var n: i32 = 0
         for i in 0..self.count:
             if self.mask[i] != 0: n += 1

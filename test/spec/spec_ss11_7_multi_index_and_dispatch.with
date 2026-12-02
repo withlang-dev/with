@@ -12,7 +12,7 @@ type Matrix {
 }
 
 impl Matrix:
-    fn at(self: &Self, row: i64, col: i64) -> i32:
+    fn at(row: i64, col: i64) -> i32:
         if row == 0 and col == 0:
             return self.a00
         if row == 0 and col == 1:
@@ -21,7 +21,7 @@ impl Matrix:
             return self.a10
         self.a11
 
-    fn set_at(mut self: Self, row: i64, col: i64, value: i32) -> Unit:
+    mut fn set_at(row: i64, col: i64, value: i32):
         if row == 0 and col == 0:
             self.a00 = value
             return
@@ -41,12 +41,12 @@ fn scalar_of(spec: &IndexSpec) -> i64:
         _ => panic("not a scalar spec")
 
 impl MultiIndex[i32] for Matrix:
-    fn multi_index(self: &Self, specs: &[IndexSpec], count: i32) -> i32:
+    fn multi_index(specs: &[IndexSpec], count: i32) -> i32:
         assert(count == 2)
         self.at(scalar_of(specs[0]), scalar_of(specs[1]))
 
 impl MultiIndexMut[i32] for Matrix:
-    fn multi_index_set(mut self: Self, specs: &[IndexSpec], count: i32, value: i32) -> Unit:
+    mut fn multi_index_set(specs: &[IndexSpec], count: i32, value: i32):
         assert(count == 2)
         self.set_at(scalar_of(specs[0]), scalar_of(specs[1]), value)
         self.writes = self.writes + 1
@@ -75,13 +75,13 @@ fn check_probe_specs(specs: &[IndexSpec]):
 type SpecProbe { marker: i32 }
 
 impl MultiIndex[i32] for SpecProbe:
-    fn multi_index(self: &Self, specs: &[IndexSpec], count: i32) -> i32:
+    fn multi_index(specs: &[IndexSpec], count: i32) -> i32:
         assert(count == 4)
         check_probe_specs(specs)
         self.marker
 
 impl MultiIndexMut[i32] for SpecProbe:
-    fn multi_index_set(mut self: Self, specs: &[IndexSpec], count: i32, value: i32) -> Unit:
+    mut fn multi_index_set(specs: &[IndexSpec], count: i32, value: i32):
         assert(count == 4)
         check_probe_specs(specs)
         self.marker = value + count
@@ -89,13 +89,13 @@ impl MultiIndexMut[i32] for SpecProbe:
 type Offset { value: i32 }
 
 impl Offset:
-    fn add(self: &Self, rhs: i32) -> Offset:
+    fn add(rhs: i32) -> Offset:
         Offset { value: self.value + rhs * 10 }
 
 type Mat2 { a: i32, b: i32, c: i32, d: i32 }
 
 impl Mat2:
-    fn matmul(self: &Self, rhs: Mat2) -> Mat2:
+    fn matmul(rhs: Mat2) -> Mat2:
         Mat2 {
             a: self.a * rhs.a + self.b * rhs.c,
             b: self.a * rhs.b + self.b * rhs.d,

@@ -1,0 +1,14 @@
+//! expect-check-fail: explicit `mut self` parameter in trait method 'reset' is not allowed (§9.5, D7)
+//! expect-error: write `mut fn reset(...)` without a `self` parameter, or run `with fix-ceremony --apply`
+
+trait Resettable:
+    fn reset(mut self: Self)
+
+type Counter { n: i32 }
+
+impl Resettable for Counter:
+    mut fn reset(): n = 0
+
+fn main:
+    var c = Counter { n: 1 }
+    c.reset()

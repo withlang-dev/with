@@ -16,7 +16,7 @@ impl Copy for K
 pub type G { frozen: f64 = 0.0, health: i32 = 3 }
 extend G:
     // The issue's method, spelled with the `-> Unit` the D43 remedy names.
-    fn f(mut self: Self, k: K) -> Unit:
+    mut fn f(k: K) -> Unit:
         match k:
             .A => { self.frozen = 5.0 }
             .B => {

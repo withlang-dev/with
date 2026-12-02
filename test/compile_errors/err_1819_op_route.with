@@ -9,7 +9,7 @@ var G: List[str] = List.new()
 type P { x: i32 }
 
 impl Add[P, P] for P:
-    fn add(self: &Self, rhs: &P) -> P:
+    fn add(rhs: &P) -> P:
         for i in 0..64: G.push(f"item{i}")
         P { x: self.x + rhs.x }
 

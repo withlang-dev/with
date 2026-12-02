@@ -2,12 +2,12 @@
 
 type DropTempChild { id: str }
 impl Drop for DropTempChild:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.id
 
 type DropTempWrapper { child: DropTempChild }
 impl Drop for DropTempWrapper:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn make_drop_temp_wrapper -> DropTempWrapper:
     DropTempWrapper { child: DropTempChild { id: "child" } }

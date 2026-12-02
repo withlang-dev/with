@@ -6,14 +6,15 @@
 
 type W { slot: *mut i32 }
 impl Drop for W:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             *self.slot = *self.slot + 1
 
 type Holder { pair: (W, W) }
 
-fn Holder.replace_pair(mut self: Holder, slot: *mut i32):
-    self.pair = (W { slot: slot }, W { slot: slot })
+impl Holder:
+    mut fn replace_pair(slot: *mut i32):
+        self.pair = (W { slot: slot }, W { slot: slot })
 
 fn run(slot: *mut i32):
     let holder = Holder { pair: (W { slot: slot }, W { slot: slot }) }

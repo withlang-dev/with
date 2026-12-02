@@ -11,7 +11,7 @@ impl Ord for Tag:
     fn cmp(other: &Tag) -> i32:
         if self.id < other.id: -1 else if self.id > other.id: 1 else: 0
 impl Drop for Tag:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             *self.slot = *self.slot + self.id
 

@@ -9,7 +9,7 @@ impl Friendly for Robot
 type Loud { id: i32 }
 
 impl Friendly for Loud:
-    fn greet(self: &Self) -> str:
+    fn greet() -> str:
         "LOUD"
 
 trait Named:
@@ -20,7 +20,7 @@ trait Named:
 type Person { name_text: str }
 
 impl Named for Person:
-    fn name(self: &Self) -> str:
+    fn name() -> str:
         self.name_text
 
 trait Echo[T]:

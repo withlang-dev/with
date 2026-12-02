@@ -13,7 +13,7 @@ trait Greeter:
 type Quiet { tag: i32 }
 
 impl Greeter for Quiet:
-    fn name(self: &Self) -> str: "quiet"
+    fn name() -> str: "quiet"
 
 fn main:
     let q = Quiet { tag: 1 }

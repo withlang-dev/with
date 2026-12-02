@@ -6,7 +6,7 @@
 var T = ""
 type R { id: str }
 impl Drop for R:
-    fn drop(move self: Self):
+    move fn drop():
         T = T ++ self.id
 
 fn three:

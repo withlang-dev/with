@@ -6,12 +6,13 @@ type ListIter_i32 { data_ptr: i64, len: i64, idx: i64 }
 
 extern fn with_ptr_get_i32(ptr: *const u8, index: i64) -> i32
 
-fn ListIter_i32.next(mut self: ListIter_i32) -> Option[i32]:
-    if self.idx >= self.len:
-        return .None
-    let val = unsafe { with_ptr_get_i32(self.data_ptr as *const u8, self.idx) }
-    self.idx = self.idx + 1
-    .Some(val)
+impl ListIter_i32:
+    mut fn next() -> Option[i32]:
+        if self.idx >= self.len:
+            return .None
+        let val = unsafe { with_ptr_get_i32(self.data_ptr as *const u8, self.idx) }
+        self.idx = self.idx + 1
+        .Some(val)
 
 fn list_iter(v: List[i32]) -> ListIter_i32:
     // Extract data pointer (field 0 of List struct is the raw pointer)

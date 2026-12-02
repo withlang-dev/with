@@ -4,7 +4,7 @@
 type Rec { data: *mut i32, n: i32 }
 type Wrap { repr: Rec, live: bool }
 impl Deref[Rec] for Wrap:
-    fn deref(self: &Self) -> &Rec: &self.repr
+    fn deref() -> &Rec: &self.repr
 
 fn main:
     var w = Wrap { repr: Rec { data: null, n: 4 }, live: true }

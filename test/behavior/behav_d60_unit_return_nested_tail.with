@@ -12,7 +12,7 @@ var count: i32 = 0
 type Tracer { id: str }
 
 impl Drop for Tracer:
-    fn drop(move self: Self):
+    move fn drop():
         {
             trace = trace ++ self.id
         }

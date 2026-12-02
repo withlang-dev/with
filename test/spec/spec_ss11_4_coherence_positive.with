@@ -5,11 +5,11 @@
 trait Describe:
     fn describe(self: &Self) -> i32
 impl Describe for i32:
-    fn describe(self: &Self) -> i32: *self + 1
+    fn describe() -> i32: *self + 1
 
 type Local { n: i32 }
 impl ToString for Local:
-    fn to_string(self: &Local) -> str: f"Local({self.n})"
+    fn to_string() -> str: f"Local({self.n})"
 
 fn main:
     let a: i32 = 41

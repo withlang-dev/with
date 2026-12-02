@@ -47,7 +47,7 @@ type Quiet:
     x: i32
 
 impl Grow for Quiet:
-    fn grow(self: &Self): B.push("q")
+    fn grow(): B.push("q")
 
 type Twice:
     f: fn(i32) -> i32

@@ -22,7 +22,7 @@ enum Validation:
     Invalid(str)
 
 impl Try[i32, str] for Validation:
-    fn branch(move self: Self) -> ControlFlow[str, i32]:
+    move fn branch() -> ControlFlow[str, i32]:
         match self:
             Valid(value) => ControlFlow.Continue(value)
             Invalid(message) => ControlFlow.Break(message)
@@ -41,7 +41,7 @@ enum Named:
     Missing(str)
 
 impl Try[str, str] for Named:
-    fn branch(move self: Self) -> ControlFlow[str, str]:
+    move fn branch() -> ControlFlow[str, str]:
         match self:
             Found(value) => ControlFlow.Continue(value)
             Missing(message) => ControlFlow.Break(message)

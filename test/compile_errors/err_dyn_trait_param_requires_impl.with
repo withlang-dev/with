@@ -7,7 +7,7 @@ type English {}
 type French {}
 
 impl Greet for English:
-    fn hello(self: &Self) -> str: "Hello"
+    fn hello() -> str: "Hello"
 
 fn accept(_g: &dyn Greet) -> i32: 1
 

@@ -6918,8 +6918,8 @@ fn print_help_type:
         "  type Scalar = union { i: i32, f: f32 }\n\n" ++
         "Related syntax:\n\n" ++
         "  extend Point:\n" ++
-        "      fn norm(self: Point) -> i32:\n" ++
-        "          self.x + self.y\n"
+        "      fn norm() -> i32:\n" ++
+        "          x + y\n"
     )
 
 fn print_help_let:

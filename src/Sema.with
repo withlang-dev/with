@@ -2373,6 +2373,8 @@ type Sema {
     ceremony_sites: HashMap[i32, i32, Minted],
     ceremony_self_shadowed: HashMap[i32, i32, Minted],
     ceremony_self_collisions: HashMap[i32, i32, Minted],
+    // #727: 1 only inside `fix-ceremony` / `migrate-receivers` pre-rewrite pass.
+    allow_legacy_explicit_self: i32,
     // #1627/#1618: the `Some(...)` a nullable facade callback's userdata
     // argument is, while facade_prepare_callback_call checks it: the
     // parameter is `Option[&U]`, so its payload is borrowed, not moved.
@@ -4639,6 +4641,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         ceremony_sites,
         ceremony_self_shadowed,
         ceremony_self_collisions,
+        allow_legacy_explicit_self: 0,
         facade_userdata_ctor: 0,
         typed_binding_names,
         typed_binding_muts,

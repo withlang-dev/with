@@ -12,7 +12,7 @@
 
 type Resource { id: i32 }
 impl Resource:
-    fn drop(move self: Self): ()
+    move fn drop(): ()
 
 fn main:
     var xs: List[i32] = List.new()

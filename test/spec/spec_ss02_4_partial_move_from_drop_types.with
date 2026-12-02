@@ -4,12 +4,12 @@ var PARTIAL_MOVE_DROP_TRACE = ""
 
 type PartialMoveFile { id: str }
 impl Drop for PartialMoveFile:
-    fn drop(move self: Self):
+    move fn drop():
         PARTIAL_MOVE_DROP_TRACE = PARTIAL_MOVE_DROP_TRACE ++ self.id
 
 type PartialMoveWrapper { fd: PartialMoveFile, name: str }
 impl Drop for PartialMoveWrapper:
-    fn drop(move self: Self):
+    move fn drop():
         PARTIAL_MOVE_DROP_TRACE = PARTIAL_MOVE_DROP_TRACE ++ self.name
 
 fn partial_move_make_wrapper:

@@ -4,11 +4,12 @@
 var DROPS = 0
 type Holder { n: i32 }
 impl Drop for Holder:
-    fn drop(move self: Self): DROPS = DROPS + 1
+    move fn drop(): DROPS = DROPS + 1
 type BoxLike[T] { v: T, count: i32 }
-fn BoxLike.touch[T](mut self: Self) -> i32:
-    self.count = self.count + 1
-    self.count
+impl[T] BoxLike[T]:
+    mut fn touch() -> i32:
+        self.count = self.count + 1
+        self.count
 fn run() -> i32:
     var b = BoxLike { v: Holder { n: 5 }, count: 0 }
     let a = b.touch()

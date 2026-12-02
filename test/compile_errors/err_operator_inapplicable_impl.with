@@ -4,7 +4,7 @@ type Vector { value: i32 }
 type Matrix { value: i32 }
 
 impl Vector:
-    fn add(self: &Self, rhs: Matrix) -> Vector:
+    fn add(rhs: Matrix) -> Vector:
         Vector { value: self.value + rhs.value }
 
 fn main:

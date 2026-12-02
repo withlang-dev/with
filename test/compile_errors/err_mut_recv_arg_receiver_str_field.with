@@ -5,9 +5,10 @@
 
 type Acc { buf: str, n: i32 }
 
-fn Acc.add(mut self: Self, piece: str) -> i32:
-    self.n = self.n + 1
-    piece.len() as i32
+impl Acc:
+    mut fn add(piece: str) -> i32:
+        self.n = self.n + 1
+        piece.len() as i32
 
 fn main:
     var a = Acc { buf: "xyz", n: 0 }

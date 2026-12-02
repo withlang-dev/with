@@ -7,7 +7,7 @@ trait Describable:
 type Box { value: i32 }
 
 impl Describable for Box:
-    fn describe(self: &Self) -> i32: self.value
+    fn describe() -> i32: self.value
 
 fn main:
     let b = Box { value: 10 }

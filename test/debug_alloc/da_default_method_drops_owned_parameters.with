@@ -12,7 +12,7 @@ trait Counter:
 type C { n: i32 }
 
 impl Counter for C:
-    fn base(self: &Self) -> i32: self.n
+    fn base() -> i32: self.n
 
 fn main:
     let c = C { n: 1 }

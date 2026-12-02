@@ -28,23 +28,23 @@ fn banner(b: BannerKind) -> i32:
 
 pub type G { n: i32 = 0 }
 extend G:
-    fn place(mut self: Self, x: i32, kind: Kind, elite: bool = false) -> i32:
+    mut fn place(x: i32, kind: Kind, elite: bool = false) -> i32:
         self.n += x
         ord(kind) + (if elite: 100 else: 0)
-    fn look(self: &Self, kind: Kind) -> i32: ord(kind)
-    fn relay(mut self: Self) -> i32: self.place(1, .Boss)
-    fn show(self: &Self, b: BannerKind, k: Kind) -> i32: banner(b) + ord(k) - 10
+    fn look(kind: Kind) -> i32: ord(kind)
+    mut fn relay() -> i32: self.place(1, .Boss)
+    fn show(b: BannerKind, k: Kind) -> i32: banner(b) + ord(k) - 10
     // A `&T` parameter meets its argument through auto-ref (§3.8): an owned
     // join with a literal arm still passes (the compiler's own source).
-    fn label(self: &Self, s: &str) -> i32: s.len() as i32
+    fn label(s: &str) -> i32: s.len() as i32
 
 fn G.make(kind: Kind) -> i32: ord(kind)
 
 // A generic owner: the parameter type is substituted for the receiver.
 type Slot[T] { v: T }
 extend Slot[T]:
-    fn tag(self: &Self, kind: Kind) -> i32: ord(kind) * 10
-    fn put(mut self: Self, value: T, kind: Kind) -> i32:
+    fn tag(kind: Kind) -> i32: ord(kind) * 10
+    mut fn put(value: T, kind: Kind) -> i32:
         self.v = value
         ord(kind)
 

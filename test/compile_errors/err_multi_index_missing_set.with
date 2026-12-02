@@ -4,7 +4,7 @@ use std.collections.IndexSpec
 type Tensor { value: i32 }
 
 impl Tensor:
-    fn multi_index(self: &Self, specs: &[IndexSpec], count: i32) -> i32:
+    fn multi_index(specs: &[IndexSpec], count: i32) -> i32:
         self.value
 
 fn main:

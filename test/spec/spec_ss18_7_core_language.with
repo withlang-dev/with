@@ -13,7 +13,7 @@ trait Area:
 type P { x: i32, y: i32 }
 
 impl Area for P:
-    fn area(self: &Self) -> i32:
+    fn area() -> i32:
         self.x * self.y
 
 @[entry]

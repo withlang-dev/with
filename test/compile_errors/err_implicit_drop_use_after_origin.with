@@ -2,7 +2,7 @@
 
 type Rule7Holder ephemeral { view: &i32 }
 impl Drop for Rule7Holder:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.view
 
 fn main:

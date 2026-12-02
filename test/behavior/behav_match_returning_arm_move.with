@@ -6,7 +6,7 @@
 
 type State { mode: i32 }
 impl Drop for State:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.mode
 
 fn consume(s: State) -> i32: s.mode

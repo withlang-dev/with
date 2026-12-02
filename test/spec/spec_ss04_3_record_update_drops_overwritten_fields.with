@@ -5,7 +5,7 @@ var RECORD_UPDATE_DROP_TRACE = ""
 type RecordUpdateDropField { id: str }
 
 impl Drop for RecordUpdateDropField:
-    fn drop(move self: Self):
+    move fn drop():
         RECORD_UPDATE_DROP_TRACE = RECORD_UPDATE_DROP_TRACE ++ self.id
 
 type RecordUpdateDropPoint {

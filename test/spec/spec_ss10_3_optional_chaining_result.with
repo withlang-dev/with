@@ -9,14 +9,15 @@ type Response {
     maybe_detail: Option[Detail],
 }
 
-fn Response.body_len(self: &Self) -> usize:
-    self.body.len() as usize
+impl Response:
+    fn body_len() -> usize:
+        self.body.len() as usize
 
-fn Response.try_body(self: &Self) -> Result[str, str]:
-    Ok(self.body)
+    fn try_body() -> Result[str, str]:
+        Ok(self.body)
 
-fn Response.add_to_len(self: &Self, n: usize) -> usize:
-    self.body.len() as usize + n
+    fn add_to_len(n: usize) -> usize:
+        self.body.len() as usize + n
 
 fn explode -> usize:
     assert(false)

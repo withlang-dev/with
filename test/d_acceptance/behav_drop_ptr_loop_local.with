@@ -6,7 +6,7 @@ var DROPS: i32 = 0
 var PTARGET: i32 = 0
 type S { a: i32, p: *mut i32 }
 impl Drop for S:
-    fn drop(move self: Self):
+    move fn drop():
         DROPS = DROPS + 1
 fn mk() -> S: S { a: 1, p: &raw mut PTARGET }
 fn use_s(x: S): ()

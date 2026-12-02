@@ -7,7 +7,7 @@ type Point: Copy { x: i32, y: i32 }
 enum Val { Num(i32) | Empty }
 
 impl Named for Point:
-    fn label(self: &Self) -> str:
+    fn label() -> str:
         "Point"
 
 const POINT_NAME: str = comptime TypeInfo.name[Point]()

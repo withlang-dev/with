@@ -60,11 +60,12 @@ fn main:
         "    print(f\"{a} {b} {p} {l} {k} {c.value} {d} {e} {f}\")\n"
     assert(write_file(program, source) == 0)
 
-    // Baseline output before rewrite.
-    let before_run = run_to_files(&[compiler, "run", program], dir ++ "/before.out", dir ++ "/before.err", 600000)
-    assert(before_run.code == 0)
-    let expected = read_file(dir ++ "/before.out").unwrap()
-    assert(expected == "15 17 7 c 15 0 5 9 8\n")
+    // Before migration, normal compilation refuses explicit `self` outside the D7 trait-body read carve-out.
+    let before_check = run_to_files(&[compiler, "check", program], dir ++ "/before.out", dir ++ "/before.err", 600000)
+    assert(before_check.code != 0)
+    let before_err = read_file(dir ++ "/before.err").unwrap()
+    assert(before_err.contains("explicit `self` parameter is not allowed inside an `impl`/`extend` block"))
+    let expected = "15 17 7 c 15 0 5 9 8\n"
 
     // Report lists explicit-self rewrites AND the top-level dotted method note.
     let report = run_to_files(&[compiler, "fix-ceremony", "--report", program], dir ++ "/report.out", dir ++ "/report.err", 600000)
@@ -101,6 +102,11 @@ fn main:
 
     // Top-level dotted method preserved intact (and its member access rewritten).
     assert(after.contains("pub fn Counter.legacy_peek(self: &Self) -> i32: value\n"))
+
+    // Relocate the top-level dotted method via `with migrate-receivers --apply`,
+    // then verify the fully migrated program compiles and runs under the refusal.
+    let migrated = run_to_files(&[compiler, "migrate-receivers", "--apply", program], dir ++ "/mig.out", dir ++ "/mig.err", 600000)
+    assert(migrated.code == 0)
 
     // Rewritten program compiles and produces the exact same output.
     let after_run = run_to_files(&[compiler, "run", program], dir ++ "/after.out", dir ++ "/after.err", 600000)

@@ -5,10 +5,10 @@
 var LOG = ""
 type Inner { id: i32 }
 impl Drop for Inner:
-    fn drop(move self: Self): LOG = LOG ++ "I"
+    move fn drop(): LOG = LOG ++ "I"
 type Outer { inner: Inner }
 impl Drop for Outer:
-    fn drop(move self: Self): LOG = LOG ++ "O"
+    move fn drop(): LOG = LOG ++ "O"
 fn run():
     var o = Outer { inner: Inner { id: 1 } }
     o.drop()

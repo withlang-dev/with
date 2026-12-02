@@ -9,12 +9,12 @@ trait Showable:
 type Pair { a: i32, b: i32 }
 
 impl Describable for Pair:
-    fn describe(self: &Self) -> str:
+    fn describe() -> str:
         "pair"
 
 // where clause on impl (parsed, not yet enforced)
 impl Showable for Pair where Pair: Describable:
-    fn show(self: &Self) -> str:
+    fn show() -> str:
         self.describe()
 
 fn main:

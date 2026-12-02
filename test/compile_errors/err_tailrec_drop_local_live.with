@@ -2,7 +2,7 @@
 
 type TailrecDropGuard { n: i32 }
 impl Drop for TailrecDropGuard:
-    fn drop(move self: Self):
+    move fn drop():
         let _ = self.n
 
 @[tailrec]

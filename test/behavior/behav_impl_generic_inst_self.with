@@ -12,11 +12,11 @@ type Box[T] { value: T }
 type Mixed[T] { value: T, k: i32 }
 
 impl Tag for Box[i32]:
-    fn tag(self: &Self) -> i32:
+    fn tag() -> i32:
         self.value
 
 impl Tag for Mixed[i32]:
-    fn tag(self: &Self) -> i32:
+    fn tag() -> i32:
         self.value + self.k
 
 fn main:

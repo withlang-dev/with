@@ -13,8 +13,9 @@ fn main:
         "pub fn Pads.open(id: i32 = DEFAULT_ID, add: i32 = 0) -> i32 { id + add }\n" ++
         "pub fn Pads.private_default(id: i32 = PRIVATE_ID) -> i32 { id }\n" ++
         "pub fn Pads.count(id: i32 = next()) -> i32 { id }\n" ++
-        "pub fn Pads.instance(self: &Self, id: i32 = DEFAULT_ID) -> i32 { id }\n" ++
-        "pub fn Pads.mutate(mut self: Self, id: i32 = DEFAULT_ID) -> i32 { id }\n" ++
+        "impl Pads:\n" ++
+        "    pub fn instance(id: i32 = DEFAULT_ID) -> i32 { id }\n" ++
+        "    pub mut fn mutate(id: i32 = DEFAULT_ID) -> i32 { id }\n" ++
         "pub fn Pads.caller(file: str = __FILE__, name: str = __FN__) -> bool { file.contains(\"src/main.with\") and name == \"main\" }\n" ++
         "pub fn Pads.line(line: u32 = __LINE__) -> u32 { line }\n" ++
         "pub fn free_default(id: i32 = DEFAULT_ID, add: i32 = 0) -> i32 { id + add }\n")

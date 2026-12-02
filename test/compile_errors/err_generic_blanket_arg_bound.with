@@ -11,7 +11,7 @@ type Box[T] { value: T }
 type NoName { value: i32 }
 
 impl[T: Named] WrapNamed for Box[T]:
-    fn marker(self: &Self) -> i32:
+    fn marker() -> i32:
         1
 
 fn need_wrap_named[T: WrapNamed](x: T) -> i32:

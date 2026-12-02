@@ -8,9 +8,9 @@ use std.collections.unordered_set.UnorderedSet
 
 type Tag { id: i32, slot: *mut i32 }
 impl Key for Tag:
-    fn key(self: &Self): self.id
+    fn key(): self.id
 impl Drop for Tag:
-    fn drop(move self: Self):
+    move fn drop():
         unsafe:
             *self.slot = *self.slot + self.id
 
