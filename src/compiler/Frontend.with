@@ -2382,6 +2382,14 @@ impl Zcu:
         if pool.has_comptime_nodes() or pool.has_type_derives():
             if zcu_debug_init_enabled():
                 runtime_eprint("[frontend] compile_source:comptime-transform")
+            let pre_generated_files = []
+            var pre_si = 0
+            while pre_si < source_text_names.len():
+                let pre_text_name = source_text_names[pre_si]
+                if pre_text_name.starts_with("<c_import ") or pre_text_name.starts_with("<facade ") or pre_text_name.starts_with("<toolchain facade "):
+                    pre_generated_files.push(source_text_file_ids[pre_si])
+                pre_si = pre_si + 1
+            pool.resolve_receiver_field_names(self.pool, decl_is_c_import, pre_generated_files, file_package_ids())
             var pre_sema = configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
             pre_sema.source_text = with_str_clone_ref(text)
             pre_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)

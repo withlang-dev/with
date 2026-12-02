@@ -2145,7 +2145,7 @@ impl AstPool:
             let fn_node = get_decl(di)
             if (di < decl_is_c_import.len() and decl_is_c_import[di] != 0) or generated.contains(file(fn_node) as i32):
                 continue
-            let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages)
+            let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages, false)
             if owner != 0:
                 let name = intern.resolve(get_data0(fn_node))
                 let method_sym = intern.lookup_symbol(name.slice(name.find(".") + 1, name.len()))
@@ -2158,7 +2158,7 @@ impl AstPool:
             let fn_node = get_decl(di)
             if (di < decl_is_c_import.len() and decl_is_c_import[di] != 0) or generated.contains(file(fn_node) as i32):
                 continue
-            let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages)
+            let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages, true)
             if owner != 0:
                 resolve_method_receiver_field_names(fn_node, owner, self_sym, intern.lookup_symbol("offsetof"), decl_nodes)
 
@@ -2167,8 +2167,10 @@ impl AstPool:
     // declares, or the one type of that name when the method's file is in
     // that type's package. A derive the compiler generates carries its
     // type's span: it is not a method anyone wrote.
-    fn own_package_receiver_type(fn_node: NodeId, self_sym: i32, intern: &InternPool, struct_decls: &HashMap[i64, i32, Minted], named: &HashMap[i32, i32, Minted], file_packages: &HashMap[i32, i32, Minted]) -> i32:
-        if kind(fn_node) != NodeKind.NK_FN_DECL or get_data1(fn_node) == 0 or fn_decl_body_is_interface(fn_node):
+    fn own_package_receiver_type(fn_node: NodeId, self_sym: i32, intern: &InternPool, struct_decls: &HashMap[i64, i32, Minted], named: &HashMap[i32, i32, Minted], file_packages: &HashMap[i32, i32, Minted], require_body: bool) -> i32:
+        if kind(fn_node) != NodeKind.NK_FN_DECL:
+            return 0
+        if require_body and fn_decl_evaluation_body(fn_node) == 0:
             return 0
         let meta = find_fn_meta(fn_node)
         if meta < 0 or fn_meta_param_count(meta) == 0 or fn_param_name(fn_meta_param_start(meta), 0) != self_sym:
@@ -2206,7 +2208,7 @@ impl AstPool:
             for fi in 0..get_extra(fields_ex):
                 st.receiver_field_keys.insert(ast_pair_key(owner, get_extra(fields_ex + 1 + fi * 3)), 1)
         let file = file(fn_node) as i32
-        let body = get_data1(fn_node) as NodeId
+        let body = fn_decl_evaluation_body(fn_node) as NodeId
         let body_start = get_start(body)
         let body_end = get_end(body)
         let meta = find_fn_meta(fn_node)
@@ -2229,7 +2231,7 @@ impl AstPool:
         let piped: HashMap[i32, i32, Minted] = [:]
         // #727: `move self.field` vacates a field of `self` (D82); keep `self.`
         // explicit so the field-vacation spelling stays distinct from `move x`.
-        let move_arg_targets: HashMap[i32, i32, Minted] = [:]
+        let move_arg_targets = []
         // The scope of each binding in the body that has a receiver field's
         // name (D260): within it the bare name is the binding, and the
         // field is `self.<name>`. A `let` binds from its end to the end of
@@ -2251,7 +2253,7 @@ impl AstPool:
             else if kind == NodeKind.NK_MOVE_ARG:
                 var cur = get_data0(node)
                 while cur != 0:
-                    move_arg_targets.insert(cur, 1)
+                    move_arg_targets.push(cur)
                     let ck = self.kind(cur as NodeId)
                     if ck == NodeKind.NK_FIELD_ACCESS or ck == NodeKind.NK_INDEX:
                         cur = get_data0(cur as NodeId)
@@ -2312,6 +2314,13 @@ impl AstPool:
             if self.file(node) as i32 != file:
                 continue
             let nkind = kind(node)
+            if nkind == NodeKind.NK_GROUPED:
+                let inner = get_data0(node) as NodeId
+                if inner != 0 and kind(inner) == NodeKind.NK_FIELD_ACCESS:
+                    let ibase = get_data0(inner) as NodeId
+                    if kind(ibase) == NodeKind.NK_IDENT and get_data0(ibase) == self_sym and get_end(ibase) == get_end(inner):
+                        st.receiver_field_accesses.insert(inner as i32, owner)
+                continue
             if nkind == NodeKind.NK_FIELD_ACCESS:
                 let base = get_data0(node) as NodeId
                 if kind(base) == NodeKind.NK_IDENT and get_data0(base) == self_sym:
@@ -2322,6 +2331,11 @@ impl AstPool:
                     let is_callee = callees.contains(n)
                     let calls_method = is_callee and most >= 0 and (callees.get(n) ?? 1) - 1 <= most
                     let is_field = not is_callee and receiver_type_has_field(owner, sym)
+                    if get_end(base) == end:
+                        // Already rewritten from a bare member before comptime transform.
+                        if calls_method: st.receiver_method_calls.insert(n, owner)
+                        else if is_field: st.receiver_field_accesses.insert(n, owner)
+                        continue
                     if sym != self_sym and start >= body_start and end <= body_end and not field_names.contains(n) and not piped.contains(n) and not move_arg_targets.contains(n) and (calls_method or is_field):
                         var is_bound = false
                         for binding in bound:

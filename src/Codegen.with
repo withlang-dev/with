@@ -7939,6 +7939,8 @@ impl Codegen:
                 // Type safety enforced by sema, not by LLVM types.
                 continue
             if sub_kind == TypeDeclKind.Alias:
+                if type_decl_tp_count(decl) > 0:
+                    continue
                 // #2043: the target is Sema's alias record.
                 let aliased_node = pool.get_extra(pool.get_data1(decl))
                 let target_fact = sema_type_to_llvm(type_decl_sema_tid(decl))
