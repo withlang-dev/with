@@ -38,7 +38,6 @@ fn builtin_sig_table():
     t.push(sig("List", "range", "r: Range[i32]"))
     t.push(sig("List", "split_at", "mid: i64"))
     t.push(sig("List", "split_at_mut", "mid: i64"))
-    t.push(sig("List", "contains", "value: &T"))
     t.push(sig("HashMap", "insert", "key: K, value: V"))
     t.push(sig("HashMap", "get", "key: &K"))
     t.push(sig("HashMap", "contains", "key: &K"))

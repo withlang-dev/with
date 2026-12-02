@@ -10106,9 +10106,6 @@ impl Sema:
         if tk == TypeKind.TY_STR:
             let str_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.STR_LEN, method_name)
             if str_len_intrinsic != MirIntrinsic.NONE: return str_len_intrinsic
-            // `find` is std.string's `find(needle, from = 0)` (#2377, D129);
-            // STR_FIND serves only the pinned seed's lowering of the
-            // compiler's own calls and retires with the next seed bump.
             return MirIntrinsic.NONE
         if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE:
             let arr_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.ARR_LEN, method_name)
@@ -10158,7 +10155,6 @@ impl Sema:
             if method_name == "split_at": return MirIntrinsic.SPLIT_AT
             if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
             if method_name == "iter_place": return MirIntrinsic.LIST_ITER_PLACE
-            if method_name == "contains": return MirIntrinsic.LIST_CONTAINS
             return MirIntrinsic.NONE
         if type_name == "FixedString" or type_name.starts_with("FixedString__"):
             if method_name == "new": return MirIntrinsic.FIXED_STRING_NEW
@@ -13884,7 +13880,7 @@ impl Sema:
     // receiver field name collides with, "" when none is found here.
     mut fn receiver_field_other_qualified(sym: i32) -> str:
         let name = with_str_clone_ref(pool_resolve(sym))
-        if is_intrinsic_fn_sym(sym) or generic_builtin_syms().contains(&sym):
+        if is_intrinsic_fn_sym(sym) or generic_builtin_syms().contains(sym):
             return f"builtins.{name}"
         var i = if decl_visibility_index.contains(sym): decl_visibility_index.get(sym).unwrap() else: -1
         while i >= 0:
@@ -15984,16 +15980,25 @@ impl Sema:
         if sig_get_param_count(sig_idx) != 2:
             emit_error("Contains.contains used by `in` must take exactly one value parameter", node)
             return false
-        let recv_expected = sig_param_type(sig_idx, 0)
+        let saved_subst_syms = sema_clone_i32_list(generic_subst_param_syms)
+        let saved_subst_tys = sema_clone_i32_list(generic_subst_type_ids)
+        let has_subst = get_type_kind(resolve_alias(recv_type as TypeId)) == TypeKind.TY_GENERIC_INST and setup_generic_inst_substitution(recv_type, owner_sym) != 0
+        let subst_count = if has_subst: generic_subst_param_syms.len() else: 0
+        let raw_recv_expected = sig_param_type(sig_idx, 0)
+        let recv_expected = if has_subst and raw_recv_expected > 0: substitute_current(raw_recv_expected, subst_count) else: raw_recv_expected
+        let raw_value_expected = sig_param_type(sig_idx, 1)
+        let value_expected = if has_subst and raw_value_expected > 0: substitute_current(raw_value_expected, subst_count) else: raw_value_expected
+        let raw_ret = sig_return_type(sig_idx)
+        let ret = if has_subst and raw_ret > 0: substitute_current(raw_ret, subst_count) else: raw_ret
+        generic_subst_param_syms = saved_subst_syms
+        generic_subst_type_ids = saved_subst_tys
         if recv_expected != 0 and call_arg_type_compatible(recv_expected, rhs_ty) == 0:
             emit_argument_type_mismatch(method_name, fn_sym, 0, 0, recv_expected, rhs_ty, node)
             return false
-        let value_expected = sig_param_type(sig_idx, 1)
         if value_expected != 0: value_ty = retype_literal_call_arg(lhs_node, value_expected, value_ty)
         if value_expected != 0 and call_arg_type_compatible(value_expected, value_ty) == 0:
             emit_argument_type_mismatch(method_name, fn_sym, 0, 1, value_expected, value_ty, lhs_node)
             return false
-        let ret = sig_return_type(sig_idx)
         if types_compatible(ty_bool as i32, ret) == false:
             emit_error("Contains.contains used by `in` must return bool", node)
             return false
@@ -18237,7 +18242,7 @@ impl Sema:
             let args: List[i32] = []
             args.push(elem)
             let candidate = ensure_generic_inst_type(base, args, 1) as i32
-            if builtin_method_intrinsic(candidate, method_name) != MirIntrinsic.NONE:
+            if builtin_method_intrinsic(candidate, method_name) != MirIntrinsic.NONE or lookup_method_sig(base, field) >= 0 or lookup_generic_method_fn(base, field) != 0:
                 found = candidate
                 count = count + 1
         if count != 1:
@@ -29025,11 +29030,7 @@ impl Sema:
         // instance method lookup should use the same method table path as ordinary
         // methods and this stdlib-specific list should disappear.
         if owner_sym == syms.list:
-            if field == syms.push or field == syms.clear:
-                return true
-            if field == syms.get or field == syms.pop or field == syms.remove:
-                return true
-            if is_collection_len_method(field) or field == syms.contains or field == syms.join:
+            if field == syms.push or field == syms.get or field == syms.join:
                 return true
             if field == syms.iter or field == syms.slot or field == syms.get_disjoint:
                 return true
@@ -30159,7 +30160,7 @@ impl Sema:
             if sema_path_is_std_builtins(displaced_fn_paths[i]):
                 return bind_qualified_module_member(node, with_str_clone_ref(displaced_fn_paths[i]), member, "builtins")
             i = displaced_fn_prev[i]
-        if is_intrinsic_fn_sym(member) or generic_builtin_syms().contains(&member):
+        if is_intrinsic_fn_sym(member) or generic_builtin_syms().contains(member):
             ast.bind_namespace_ident(node as NodeId, member, 0)
             builtins_intrinsic_nodes.insert(node, 1)
             return 1
@@ -31474,7 +31475,7 @@ impl Sema:
             // reaches it.
             if ast.kind(callee) == NodeKind.NK_GROUPED and ast.receiver_field_access_owner(ast.get_data0(callee)) != 0:
                 let field_sym = ast.get_data1(ast.get_data0(callee))
-                if is_intrinsic_fn_sym(field_sym) or generic_builtin_syms().contains(&field_sym) or get_visible_sig(field_sym) >= 0 or generic_fn_node_for_symbol(field_sym) != 0:
+                if is_intrinsic_fn_sym(field_sym) or generic_builtin_syms().contains(field_sym) or get_visible_sig(field_sym) >= 0 or generic_fn_node_for_symbol(field_sym) != 0:
                     let field_name = with_str_clone_ref(pool_resolve(field_sym))
                     emit_error_with_help(f"`{field_name}` here is the field `self.{field_name}`, which is not callable (§9.5)", callee, f"for the prelude function write `builtins.{field_name}(...)`")
                     return 0
@@ -37161,7 +37162,7 @@ impl Sema:
         let owner_name = pool_resolve(owner_sym)
         let method_name = pool_resolve(field)
         if owner_sym == syms.list:
-            if (field == syms.push or field == syms.contains) and arg_index == 0:
+            if field == syms.push and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 0)
             // `map`/`traverse` closure parameters are the element type; push `fn(elem) -> _`
             // as the expected arg type so the closure param is typed from the List's
@@ -38364,11 +38365,6 @@ impl Sema:
                 if base == syms.hashmap or base == syms.hashset:
                     check_map_key(get_generic_inst_arg(map_ty, 0), node)
                     note_structural_equality(get_generic_inst_arg(map_ty, 0), node)
-        // `v.contains(x)` and `x in v` compare each element with `x` (#2137).
-        if intrinsic == MirIntrinsic.LIST_CONTAINS and recv > 0:
-            let list_ty = auto_deref_ref_ptr_type(resolve_alias(recv as TypeId)) as i32
-            if get_type_kind(list_ty as TypeId) == TypeKind.TY_GENERIC_INST and get_generic_inst_arg_count(list_ty) == 1:
-                note_structural_equality(get_generic_inst_arg(list_ty, 0), node)
         if lowering == MethodLowering.IsEmptyViaLen:
             intrinsic = builtin_method_intrinsic(recv, "len")
         // A builtin constructor on a written type (`List[str].new()`, the
@@ -39541,15 +39537,6 @@ impl Sema:
                     let range_arg_ty = arg_types[0]
                     if range_arg_ty != 0 and get_type_kind(resolve_alias(range_arg_ty as TypeId)) != TypeKind.TY_RANGE:
                         emit_error("range() expects a range argument, `v.range(start..end)`, found " ++ type_name(range_arg_ty), ast.get_extra(extra_start))
-            else if type_name_sym == syms.list and field == syms.contains:
-                // D22: List.contains(value: &T) observes — arg[0] is &T; an
-                // owned argument auto-refs at the call site.
-                if arg_count >= 1:
-                    let elem_ty = get_generic_inst_arg(recv_type, 0)
-                    let a0_ty = arg_types[0]
-                    if elem_ty != 0 and a0_ty != 0:
-                        let elem_ref_ty = ensure_exact_type(TypeKind.TY_REF, elem_ty, 0, 0) as i32
-                        check_builtin_method_call_arg(mc_call_name, 0, elem_ref_ty, a0_ty, ast.get_extra(extra_start))
             else if type_name_sym == syms.hashmap and (field == syms.get or field == syms.contains or field == syms.remove or mc_method_name_raw == "increment" or mc_method_name_raw == "decrement"):
                 // D110: the key in its declared mode (BuiltinSigs): a `&K` probe;
                 // an owned argument auto-refs at the call site.
@@ -39596,8 +39583,6 @@ impl Sema:
                     return ensure_exact_type(TypeKind.TY_REF, get_generic_inst_arg(recv_type, 0), 0, 0) as i32
                 if field == syms.len:
                     return ty_isize as i32
-                if field == syms.contains:
-                    return ty_bool as i32
                 if field == syms.slot:
                     let slot_elem_ty = get_generic_inst_arg(recv_type, 0)
                     let slot_tid = find_generic_inst(syms.listslot, slot_elem_ty)

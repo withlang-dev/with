@@ -1,0 +1,158 @@
+//! expect-stdout: ok_err=10,none,none,bad
+//! expect-stdout: opt_in_res=some_none,some_some
+//! expect-stdout: unit_res=some,none
+//! expect-stdout: ctx=ok:7,calls=0,err:outer:inner:root,wcalls=1
+//! expect-stdout: opt_comb=kept:12,rej:none,insp:12,orelse:12,99,orelse_calls=1
+//! expect-stdout: res_comb=ok:5,e0,err:boom,o0
+//! expect-stdout: list_contains=true,false,true,false,true,false,true,true,false
+//! expect-stdout: dedup_len=2
+//! expect-stdout: comptime_contains=true,false
+
+// #3483 Wave 12: Result.{ok, err, context, with_context, inspect, inspect_err},
+// Option.{filter, inspect, or_else}, and List.contains moved to std.
+
+type Tag {
+    id: i32,
+    label: str,
+}
+
+comptime fn ct_has(target: i32) -> bool:
+    let nums = [10, 20, 30]
+    nums.contains(target)
+
+fn main:
+    // Result.ok / Result.err
+    let r_ok: Result[i32, str] = Ok(10)
+    let r_err: Result[i32, str] = Err("bad")
+    let o1 = r_ok.ok()
+    let r_ok2: Result[i32, str] = Ok(10)
+    let o2 = r_ok2.err()
+    let o3 = r_err.ok()
+    let r_err2: Result[i32, str] = Err("bad")
+    let o4 = r_err2.err()
+    let s1 = match o1:
+        Some(v) => f"{v}"
+        None => "none"
+    let s2 = match o2:
+        Some(v) => v
+        None => "none"
+    let s3 = match o3:
+        Some(v) => f"{v}"
+        None => "none"
+    let s4 = match o4:
+        Some(v) => v
+        None => "none"
+    print(f"ok_err={s1},{s2},{s3},{s4}")
+
+    // Result[Option[i32], str].ok() must preserve Some(None) vs None
+    let r_sn: Result[Option[i32], str] = Ok(None)
+    let r_ss: Result[Option[i32], str] = Ok(Some(4))
+    let sn_tag = match r_sn.ok():
+        Some(None) => "some_none"
+        Some(Some(_)) => "some_some"
+        None => "none"
+    let ss_tag = match r_ss.ok():
+        Some(Some(4)) => "some_some"
+        _ => "other"
+    print(f"opt_in_res={sn_tag},{ss_tag}")
+
+    // Result[Unit, str].ok()
+    let r_u1: Result[Unit, str] = Ok(())
+    let r_u2: Result[Unit, str] = Err("e")
+    let u1 = if r_u1.ok().is_some(): "some" else: "none"
+    let u2 = if r_u2.ok().is_some(): "some" else: "none"
+    print(f"unit_res={u1},{u2}")
+
+    // Result.context / Result.with_context (laziness + chaining)
+    var wcalls = 0
+    let c_ok: Result[i32, str] = Ok(7)
+    let c_ok_out = c_ok.with_context(() => {
+        wcalls += 1
+        "unused"
+    })
+    let c_ok_v = match c_ok_out:
+        Ok(v) => v
+        Err(_) => -1
+    let c_ok_calls = wcalls
+
+    let c_err: Result[i32, str] = Err("root")
+    let c_wrapped = c_err.context("inner").with_context(() => {
+        wcalls += 1
+        "outer"
+    })
+    let c_err_text = match c_wrapped:
+        Ok(_) => "bad"
+        Err(ce) => f"{ce.message}:{ce.source.message}:{ce.source.source}"
+    print(f"ctx=ok:{c_ok_v},calls={c_ok_calls},err:{c_err_text},wcalls={wcalls}")
+
+    // Option.filter / Option.inspect / Option.or_else
+    var saw_opt = 0
+    var orelse_calls = 0
+    let opt_a: Option[i32] = Some(12)
+    let kept = opt_a.inspect((v) => { saw_opt = *v }).filter((v) => *v > 10).or_else(() => {
+        orelse_calls += 1
+        Some(99)
+    })
+    let opt_b: Option[i32] = Some(3)
+    let rej = opt_b.filter((v) => *v > 10)
+    let opt_none: Option[i32] = None
+    let fb = opt_none.or_else(() => {
+        orelse_calls += 1
+        Some(99)
+    })
+    let k_s = match kept:
+        Some(v) => f"{v}"
+        None => "none"
+    let r_s = match rej:
+        Some(v) => f"{v}"
+        None => "none"
+    let f_s = match fb:
+        Some(v) => f"{v}"
+        None => "none"
+    print(f"opt_comb=kept:{k_s},rej:{r_s},insp:{saw_opt},orelse:{k_s},{f_s},orelse_calls={orelse_calls}")
+
+    // Result.inspect / Result.inspect_err
+    var ok_seen = 0
+    var err_seen = 0
+    let ri_ok: Result[i32, str] = Ok(5)
+    let ri_ok2 = ri_ok.inspect((v) => { ok_seen = *v }).inspect_err((_) => { err_seen += 1 })
+    let ri_ok_v = match ri_ok2:
+        Ok(v) => v
+        Err(_) => -1
+    var ok_seen2 = 0
+    var err_msg = ""
+    let ri_err: Result[i32, str] = Err("boom")
+    let ri_err2 = ri_err.inspect((_) => { ok_seen2 += 1 }).inspect_err((e) => { err_msg = e.clone() })
+    let _ = ri_err2
+    print(f"res_comb=ok:{ri_ok_v},e{err_seen},err:{err_msg},o{ok_seen2}")
+
+    // List.contains + `in` / `not in` (primitives, str, non-Copy structs, empty, pending)
+    let nums = [1, 2, 3]
+    let c1 = nums.contains(2)
+    let c2 = nums.contains(9)
+    let words = ["alpha", "beta"]
+    let needle = "be" ++ "ta"
+    let c3 = words.contains(needle)
+    let c4 = "gamma" in words
+    let tags = [Tag { id: 1, label: "a" ++ "1" }, Tag { id: 2, label: "b" ++ "2" }]
+    let probe_yes = Tag { id: 2, label: "b" ++ "2" }
+    let probe_no = Tag { id: 2, label: "b" ++ "3" }
+    let c5 = tags.contains(probe_yes)
+    let c6 = probe_no in tags
+    let c7 = probe_no not in tags
+    let empty_pending = List.new()
+    let c8 = not empty_pending.contains(42)
+    let c9 = empty_pending.contains(42)
+    print(f"list_contains={c1},{c2},{c3},{c4},{c5},{c6},{c7},{c8},{c9}")
+
+    // §4.3c: unannotated `[]` using both `.contains()` and `.push()` settles to List
+    let dedup = []
+    for item in ["x", "y", "x"]:
+        if not dedup.contains(item):
+            dedup.push(item.to_owned())
+    print(f"dedup_len={dedup.len()}")
+
+    // comptime List.contains
+    let ct1 = comptime { ct_has(20) }
+    let ct2 = comptime { ct_has(99) }
+    print(f"comptime_contains={ct1},{ct2}")

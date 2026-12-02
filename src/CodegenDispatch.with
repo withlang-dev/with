@@ -11152,17 +11152,6 @@ impl Codegen:
             let raw = call_internal_runtime_fn("with_str_contains_char_ref", param_types, args, 2, i32_ty)
             result = wl_build_icmp(builder, wl_int_ne(), raw, wl_const_int(i32_ty, 0, 0))
 
-        else if intrinsic == MirIntrinsic.STR_FIND:
-            let recv = mir_intrinsic_recv_str_value(body, args_id)
-            let needle = mir_intrinsic_arg_str_value(body, args_id, 1)
-            let param_types: List[i64] = []
-            param_types.push(str_llvm_type())
-            param_types.push(str_llvm_type())
-            let args: List[i64] = []
-            args.push(str_view_arg(recv))
-            args.push(str_view_arg(needle))
-            result = call_internal_runtime_fn("with_str_index_of_ref", param_types, args, 2, i64_ty)
-
         else if intrinsic == MirIntrinsic.LIST_SLOT:
             // List.slot(index) — create ListSlot[T] from List
             // ListSlot = { data_ptr: i64, index: i64 }
@@ -12242,19 +12231,6 @@ impl Codegen:
         mir_finish_intrinsic_call(body, dest_place, next_bb, result)
         true
 
-    mut fn mir_emit_ext_iter_intrinsic_call(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
-        let i64_ty = wl_i64_type(context)
-        let ptr_ty = wl_ptr_type(context)
-        let arg_start = body.call_arg_starts[args_id]
-        var result: i64 = 0
-        if intrinsic == MirIntrinsic.LIST_CONTAINS:
-            result = mir_emit_list_contains(body, args_id)
-
-        else:
-            return false
-        mir_finish_intrinsic_call(body, dest_place, next_bb, result)
-        true
-
     mut fn mir_emit_ext_format_intrinsic_call(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
         let i64_ty = wl_i64_type(context)
         let arg_start = body.call_arg_starts[args_id]
@@ -12642,8 +12618,6 @@ impl Codegen:
             return true
         if mir_emit_ext_numeric_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
             return true
-        if mir_emit_ext_iter_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
-            return true
         if mir_emit_ext_format_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
             return true
         if mir_emit_ext_channel_scope_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
@@ -12920,64 +12894,6 @@ impl Codegen:
         else:
             fn_ty = wl_global_get_value_type(fn_ptr)
         wl_build_call(builder, fn_ty, fn_ptr, list_data_i64(call_args), arg_count + is_fat)
-
-    mut fn mir_emit_list_contains(body: &MirBody, args_id: i32) -> i64:
-        let i64_ty = wl_i64_type(context)
-        let i1_ty = wl_i1_type(context)
-        let ptr_ty = wl_ptr_type(context)
-        let recv = mir_intrinsic_recv_list_value(body, args_id)
-        let needle_raw = mir_intrinsic_arg(body, args_id, 1)
-        let arg_start = body.call_arg_starts[args_id]
-        let recv_op = body.call_arg_operands[arg_start]
-        var elem_ty = mir_list_elem_type(body, recv_op)
-        if elem_ty == 0:
-            elem_ty = wl_type_of(needle_raw)
-        if elem_ty == 0:
-            elem_ty = i64_ty
-        let needle = mir_intrinsic_value_as(body, args_id, 1, needle_raw, elem_ty)
-        let len = wl_build_extract_value(builder, recv, 1)
-        let sa = create_entry_alloca(wl_type_of(recv))
-        wl_build_store(builder, recv, sa)
-        let ctr = create_entry_alloca(i64_ty)
-        wl_build_store(builder, wl_const_int(i64_ty, 0, 0), ctr)
-        let found = create_entry_alloca(i1_ty)
-        wl_build_store(builder, wl_const_int(i1_ty, 0, 0), found)
-        let cb = wl_append_bb(context, current_function, "vc.c")
-        let bb = wl_append_bb(context, current_function, "vc.b")
-        let ib = wl_append_bb(context, current_function, "vc.i")
-        let fb = wl_append_bb(context, current_function, "vc.f")
-        let eb = wl_append_bb(context, current_function, "vc.e")
-        wl_build_br(builder, cb)
-        wl_position_at_end(builder, cb)
-        let cv = wl_build_load(builder, i64_ty, ctr)
-        wl_build_cond_br(builder, wl_build_icmp(builder, wl_int_slt(), cv, len), bb, eb)
-        wl_position_at_end(builder, bb)
-        let gf = ensure_list_runtime_fn("with_vec_get_ptr_es", ptr_ty, 3)
-        let gt = get_list_fn_type("with_vec_get_ptr_es", ptr_ty, 3)
-        let ga: List[i64] = []
-        ga.push(sa)
-        ga.push(wl_build_load(builder, i64_ty, ctr))
-        ga.push(wl_const_int(i64_ty, abi_size_of(elem_ty), 0))
-        let ep = wl_build_call(builder, gt, gf, list_data_i64(ga), 3)
-        // #2137: an element equals the needle as its With type says.
-        let elem_sema = mir_list_elem_sema_type_from_sema_type(mir_operand_sema_type(body, recv_op))
-        var eq: i64 = 0
-        if elem_sema > 0 and wl_type_of(needle) == elem_ty:
-            let needle_slot = create_entry_alloca(elem_ty)
-            wl_build_store(builder, needle, needle_slot)
-            eq = mir_emit_eq_ptrs(ep, needle_slot, elem_ty, elem_sema)
-        else:
-            eq = compare_value_eq(wl_build_load(builder, elem_ty, ep), needle, elem_ty, BinaryOp.OP_EQ)
-        wl_build_cond_br(builder, eq, fb, ib)
-        wl_position_at_end(builder, fb)
-        wl_build_store(builder, wl_const_int(i1_ty, 1, 0), found)
-        wl_build_br(builder, eb)
-        wl_position_at_end(builder, ib)
-        wl_build_store(builder, wl_build_add(builder, wl_build_load(builder, i64_ty, ctr), wl_const_int(i64_ty, 1, 0)), ctr)
-        wl_build_br(builder, cb)
-        wl_position_at_end(builder, eb)
-        wl_build_load(builder, i1_ty, found)
-
 
     mut fn mir_emit_async_scope_track_call(body: &MirBody, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
         let gc_mir_start2 = body.call_arg_starts[args_id]
