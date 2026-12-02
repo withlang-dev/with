@@ -1,0 +1,80 @@
+//! expect-stdout: ok
+
+// #3483: Task/ScopedTask is_done/was_cancelled, str is_empty/len32/len64/ulen32,
+// and List pop/clear/remove are stdlib methods.
+
+extern fn with_runtime_run_one_step()
+
+async fn finish_now(v: i32) -> i32: v * 2
+
+comptime fn ct_check() -> i64:
+    let empty = ""
+    let word = "hello"
+    var xs: List[i32] = [10, 20, 30, 40]
+    let popped = xs.pop().unwrap()
+    let removed = xs.remove(1)
+    let kept = xs.len()
+    xs.clear()
+    let cleared = xs.len()
+    let empty_flag: i64 = if empty.is_empty() and not word.is_empty(): 1 else: 0
+    empty_flag + word.len64() + popped as i64 + removed as i64 + kept as i64 + cleared as i64
+
+fn main:
+    // 1 + 5 + 40 + 20 + 2 + 0 = 68
+    assert(ct_check() == 68)
+
+    // str length / emptiness methods at runtime
+    let s0 = ""
+    let s1 = "abcdef"
+    assert(s0.is_empty())
+    assert(not s1.is_empty())
+    assert(s0.len32() == 0 and s0.len64() == 0 and s0.ulen32() == 0)
+    assert(s1.len32() == 6 and s1.len64() == 6 and s1.ulen32() == 6)
+
+    // Task.is_done / was_cancelled
+    let t = finish_now(21)
+    var steps = 0
+    while not t.is_done() and steps < 64:
+        unsafe { with_runtime_run_one_step() }
+        steps += 1
+    assert(t.is_done())
+    assert(not t.was_cancelled())
+    assert(t.await == 42)
+
+    // List.pop / remove / clear + CoW value isolation
+    var a: List[i32] = [1, 2, 3, 4]
+    let b = a
+    assert(a.pop() == Some(4))
+    assert(a.remove(0) == 1)
+    assert(a.remove(1) == 3)
+    assert(a.len() == 1 and a[0] == 2)
+    assert(a.pop() == Some(2))
+    assert(a.pop() == None)
+    assert(b.len() == 4 and b[0] == 1 and b[3] == 4)
+
+    a.push(7)
+    a.push(8)
+    a.clear()
+    assert(a.is_empty() and a.len() == 0)
+    assert(a.pop() == None)
+    a.push(9)
+    assert(a.len() == 1 and a[0] == 9)
+
+    // Zero-sized element type (Unit): sizeof[Unit]() == 0 and List[Unit] clear/pop/remove
+    assert(sizeof[Unit]() == 0)
+    var units: List[Unit] = []
+    units.push(())
+    units.push(())
+    units.push(())
+    assert(units.pop().is_some())
+    units.remove(0)
+    units.clear()
+    assert(units.is_empty())
+
+    // Nested Option[Option[i32]]: pop() must return Some(None), not None
+    var opts: List[Option[i32]] = [None, Some(7)]
+    assert(opts.pop() == Some(Some(7)))
+    assert(opts.pop() == Some(None))
+    assert(opts.pop() == None)
+
+    print("ok")

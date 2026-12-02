@@ -16,10 +16,24 @@ use rt.rt_core
 /// writes its return value. Await loads from it and frees it.
 pub resource type Task[T] { fiber_id: i32, result_buf: *mut u8 }
 
+impl[T] Task[T]:
+    pub fn is_done() -> bool:
+        with_runtime_fiber_is_completed(fiber_id) != 0
+
+    pub fn was_cancelled() -> bool:
+        with_fiber_was_cancelled_return(fiber_id) != 0
+
 /// Scope-owned task handle returned by `async scope`'s `s.track(...)`.
 /// It has the same ABI as Task[T], but its cleanup is owned by the scope,
 /// so dropping the handle itself does not cancel the fiber.
 pub resource type ScopedTask[T] ephemeral { fiber_id: i32, result_buf: *mut u8 }
+
+impl[T] ScopedTask[T]:
+    pub fn is_done() -> bool:
+        with_runtime_fiber_is_completed(fiber_id) != 0
+
+    pub fn was_cancelled() -> bool:
+        with_fiber_was_cancelled_return(fiber_id) != 0
 
 async fn task_cancel_point(): ()
 

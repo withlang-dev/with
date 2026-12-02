@@ -77,7 +77,6 @@ enum CcBuiltin: i32:
     LIST_LEN
 
     LIST_REMOVE
-    LIST_CLEAR
     LIST_MAKE_UNIQUE
     MAP_MAKE_UNIQUE
     MAP_NEW
@@ -89,7 +88,6 @@ enum CcBuiltin: i32:
     OPT_IS_SOME
     OPT_UNWRAP
     OPT_EXPECT
-    LIST_POP
     LIST_CONCAT
     LIST_EXTEND
     LIST_TAKE_FRONT
@@ -145,9 +143,6 @@ enum CcBuiltin: i32:
     DYN_CALL
     SLOTMAP
     MULTI_INDEX
-    STR_LEN32
-    STR_LEN64
-    STR_ULEN32
     ARR_LEN32
     ARR_LEN64
     ARR_ULEN32
@@ -173,10 +168,8 @@ fn cc_builtin_uses_list_receiver(kind: CcBuiltin) -> bool:
     if kind == CcBuiltin.LIST_GET: return true
     if kind == CcBuiltin.LIST_LEN: return true
     if kind == CcBuiltin.LIST_REMOVE: return true
-    if kind == CcBuiltin.LIST_CLEAR: return true
     if kind == CcBuiltin.LIST_MAKE_UNIQUE: return true
     if kind == CcBuiltin.MAP_MAKE_UNIQUE: return true
-    if kind == CcBuiltin.LIST_POP: return true
     if kind == CcBuiltin.LIST_EXTEND: return true
     if kind == CcBuiltin.LIST_TAKE_FRONT: return true
     if kind == CcBuiltin.LIST_RESTORE_FRONT: return true
@@ -219,22 +212,19 @@ fn cc_len_method_builtin(base: CcBuiltin, method: &str) -> CcBuiltin:
     if method == "len":
         return base
     if method == "len32":
-        if base == CcBuiltin.STR_LEN: return CcBuiltin.STR_LEN32
         if base == CcBuiltin.ARR_LEN: return CcBuiltin.ARR_LEN32
     if method == "len64":
-        if base == CcBuiltin.STR_LEN: return CcBuiltin.STR_LEN64
         if base == CcBuiltin.ARR_LEN: return CcBuiltin.ARR_LEN64
     if method == "ulen32":
-        if base == CcBuiltin.STR_LEN: return CcBuiltin.STR_ULEN32
         if base == CcBuiltin.ARR_LEN: return CcBuiltin.ARR_ULEN32
     CcBuiltin.NONE
 
 fn cc_builtin_len_mode(kind: CcBuiltin) -> CcLenMode:
-    if kind == CcBuiltin.STR_LEN32 or kind == CcBuiltin.ARR_LEN32:
+    if kind == CcBuiltin.ARR_LEN32:
         return CcLenMode.I32
-    if kind == CcBuiltin.STR_LEN64 or kind == CcBuiltin.ARR_LEN64:
+    if kind == CcBuiltin.ARR_LEN64:
         return CcLenMode.I64
-    if kind == CcBuiltin.STR_ULEN32 or kind == CcBuiltin.ARR_ULEN32:
+    if kind == CcBuiltin.ARR_ULEN32:
         return CcLenMode.U32
     CcLenMode.USIZE
 
@@ -254,7 +244,7 @@ fn cc_builtin_is_list_len(kind: CcBuiltin):
     kind == CcBuiltin.LIST_LEN
 
 fn cc_builtin_is_str_len(kind: CcBuiltin):
-    kind == CcBuiltin.STR_LEN or kind == CcBuiltin.STR_LEN32 or kind == CcBuiltin.STR_LEN64 or kind == CcBuiltin.STR_ULEN32
+    kind == CcBuiltin.STR_LEN
 
 fn cc_builtin_is_arr_len(kind: CcBuiltin):
     kind == CcBuiltin.ARR_LEN or kind == CcBuiltin.ARR_LEN32 or kind == CcBuiltin.ARR_LEN64 or kind == CcBuiltin.ARR_ULEN32
@@ -5877,14 +5867,6 @@ impl CCodegen:
             if recv_kind_is_list:
                 return CcBuiltin.LIST_PUSH
             return CcBuiltin.NONE
-        if method == "clear":
-            if recv_kind_is_list:
-                return CcBuiltin.LIST_CLEAR
-            return CcBuiltin.NONE
-        if method == "pop":
-            if recv_kind_is_list:
-                return CcBuiltin.LIST_POP
-            return CcBuiltin.NONE
         if method == "insert":
             if recv_kind_is_map:
                 return CcBuiltin.MAP_INSERT
@@ -5928,8 +5910,6 @@ impl CCodegen:
         if method == "remove":
             if recv_kind_is_map:
                 return CcBuiltin.MAP_REMOVE
-            if recv_kind_is_list:
-                return CcBuiltin.LIST_REMOVE
             return CcBuiltin.NONE
 
         CcBuiltin.NONE
@@ -5978,16 +5958,6 @@ impl CCodegen:
         // `remove` transfers the element out (D27).
         if kind == CcBuiltin.LIST_REMOVE:
             return list_element_tid(recv_value_tid(body, args_id))
-        if kind == CcBuiltin.LIST_CLEAR:
-            return sema.ty_void as i32
-        if kind == CcBuiltin.LIST_POP:
-            let hinted = call_dest_expected_tid(body, dest_place)
-            if hinted != 0 and is_void_tid(hinted) == false:
-                return hinted
-            let dst = place_local_tid(body, dest_place)
-            if dst != 0 and is_void_tid(dst) == false:
-                return dst
-            return sema.ty_i64 as i32
         if kind == CcBuiltin.LIST_GET:
             let hinted = call_dest_expected_tid(body, dest_place)
             if hinted != 0 and is_void_tid(hinted) == false:
@@ -6089,12 +6059,6 @@ impl CCodegen:
             return sema.ty_i32 as i32
         if kind == CcBuiltin.STR_LEN:
             return sema.ty_usize as i32
-        if kind == CcBuiltin.STR_LEN32:
-            return sema.ty_i32 as i32
-        if kind == CcBuiltin.STR_LEN64:
-            return sema.ty_i64 as i32
-        if kind == CcBuiltin.STR_ULEN32:
-            return sema.ty_u32 as i32
         if kind == CcBuiltin.STR_FIND:
             return sema.ty_i64 as i32
         if kind == CcBuiltin.ARR_LEN:
@@ -6389,7 +6353,7 @@ impl CCodegen:
                 // Don't infer container type if this local is the call destination (it's the result, not the receiver)
                 if allow_container_receiver_infer != 0 and place_is_direct_local(body, recv_place, local_id) and place_is_direct_local(body, dest_place, local_id) == false:
                     let kind = call_builtin_kind(body, callee_operand, args_id, dest_place)
-                    if kind == CcBuiltin.LIST_NEW or kind == CcBuiltin.LIST_PUSH or kind == CcBuiltin.LIST_GET or kind == CcBuiltin.LIST_LEN or kind == CcBuiltin.LIST_REMOVE or kind == CcBuiltin.LIST_CLEAR or kind == CcBuiltin.LIST_POP:
+                    if kind == CcBuiltin.LIST_NEW or kind == CcBuiltin.LIST_PUSH or kind == CcBuiltin.LIST_GET or kind == CcBuiltin.LIST_LEN or kind == CcBuiltin.LIST_REMOVE:
                         if recv_hint == 0:
                             recv_hint = CC_PSEUDO_TID_LIST
                     if kind == CcBuiltin.MAP_NEW or kind == CcBuiltin.MAP_INSERT or kind == CcBuiltin.MAP_GET or kind == CcBuiltin.MAP_CONTAINS or kind == CcBuiltin.MAP_LEN or kind == CcBuiltin.MAP_REMOVE:
@@ -6805,10 +6769,8 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.LIST_LEN: return CcBuiltin.LIST_LEN
 
     if intrinsic == MirIntrinsic.LIST_REMOVE: return CcBuiltin.LIST_REMOVE
-    if intrinsic == MirIntrinsic.LIST_CLEAR: return CcBuiltin.LIST_CLEAR
     if intrinsic == MirIntrinsic.LIST_MAKE_UNIQUE: return CcBuiltin.LIST_MAKE_UNIQUE
     if intrinsic == MirIntrinsic.MAP_MAKE_UNIQUE: return CcBuiltin.MAP_MAKE_UNIQUE
-    if intrinsic == MirIntrinsic.LIST_POP: return CcBuiltin.LIST_POP
     if intrinsic == MirIntrinsic.MAP_NEW: return CcBuiltin.MAP_NEW
     if intrinsic == MirIntrinsic.MAP_INSERT: return CcBuiltin.MAP_INSERT
     if intrinsic == MirIntrinsic.MAP_GET: return CcBuiltin.MAP_GET
@@ -6833,9 +6795,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.ATOMIC_CAS_WEAK: return CcBuiltin.ATOMIC_CAS_WEAK
     if intrinsic == MirIntrinsic.ATOMIC_FENCE: return CcBuiltin.ATOMIC_FENCE
     if intrinsic == MirIntrinsic.STR_LEN: return CcBuiltin.STR_LEN
-    if intrinsic == MirIntrinsic.STR_LEN32: return CcBuiltin.STR_LEN32
-    if intrinsic == MirIntrinsic.STR_LEN64: return CcBuiltin.STR_LEN64
-    if intrinsic == MirIntrinsic.STR_ULEN32: return CcBuiltin.STR_ULEN32
     if intrinsic == MirIntrinsic.STR_CONTAINS_CHAR: return CcBuiltin.STR_CONTAINS_CHAR
     if intrinsic == MirIntrinsic.STR_FIND: return CcBuiltin.STR_FIND
     if intrinsic == MirIntrinsic.MAP_CLEAR: return CcBuiltin.MAP_CLEAR
@@ -7010,21 +6969,6 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        if kind == CcBuiltin.LIST_CLEAR:
-            if argc < 1:
-                fail("vec.clear expects one argument")
-                return "    abort();"
-            let recv_ptr = list_recv_ptr_text(body, args_id)
-            // #606: each live element drops before the length resets.
-            let elem = list_element_tid(recv_value_tid(body, args_id))
-            var out = ""
-            if glue_needed(elem):
-                let elem_c = c_type(elem, 0)
-                out = "    " ++ cc_lbrace() ++ " with_vec* __l = " ++ recv_ptr ++ "; for (int64_t __i = 0; __i < __l->len; __i++) " ++ cc_lbrace() ++ " " ++ drop_call_text("((" ++ elem_c ++ "*)__l->ptr)[__i]", elem, true) ++ " " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ "\n"
-            out = out ++ "    with_vec_clear(" ++ recv_ptr ++ ");\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
         if kind == CcBuiltin.LIST_MAKE_UNIQUE:
             // D120: copy-on-write before a mutation of a value List; a fresh
             // buffer's elements with copy glue take their holds.
@@ -7070,37 +7014,6 @@ impl CCodegen:
                 out = out ++ " memcpy(&(" ++ dst ++ "), with_vec_get_ptr_es(" ++ recv_ptr ++ ", 0, " ++ tf_es ++ "), sizeof(" ++ dst ++ "));"
             out = out ++ " with_vec_take_front_es((uint8_t*)" ++ recv_ptr ++ ", " ++ tf_es ++ "); " ++ cc_rbrace() ++ "\n"
             return out ++ f"    goto bb{next_bb};"
-
-        if kind == CcBuiltin.LIST_POP:
-            if argc < 1:
-                fail("vec.pop expects one argument")
-                return "    abort();"
-            let recv_ptr = list_recv_ptr_text(body, args_id)
-            let pop_es = list_recv_elem_sizeof_text(body, args_id)
-            var out = "    " ++ cc_lbrace() ++ " int64_t __with_n = with_vec_len(" ++ recv_ptr ++ ");\n"
-            if has_ret != 0:
-                let dst = place_text(body, dest_place)
-                let dst_tid = ret_tid
-                if type_is_payload_enum(dst_tid):
-                    let some_variant = payload_enum_single_payload_variant(dst_tid)
-                    let none_variant = payload_enum_single_unit_variant(dst_tid)
-                    if some_variant < 0 or none_variant < 0:
-                        fail("List.pop Option result requires one payload variant and one unit variant")
-                        return "    abort();"
-                    let payload_tid = sema.type_reflection_variant_payload_type_frozen(dst_tid, some_variant, 0)
-                    let payload_c = c_type(payload_tid, 0)
-                    out = out ++ "        if (__with_n > 0) " ++ cc_lbrace() ++ " " ++ payload_c ++ " __with_v = " ++ zero_value_text(payload_tid) ++ "; memcpy(&__with_v, with_vec_get_ptr_es(" ++ recv_ptr ++ ", __with_n - 1, " ++ pop_es ++ "), sizeof(__with_v)); with_vec_remove_es(" ++ recv_ptr ++ ", __with_n - 1, " ++ pop_es ++ "); " ++ dst ++ " = " ++ payload_enum_literal(dst_tid, some_variant, "__with_v") ++ "; " ++ cc_rbrace() ++ "\n"
-                    out = out ++ "        else " ++ cc_lbrace() ++ " " ++ dst ++ " = " ++ payload_enum_literal(dst_tid, none_variant, "") ++ "; " ++ cc_rbrace() ++ "\n"
-                else:
-                    // Pointer-niche Option: zero is None and the payload itself
-                    // is Some. Keep this fallback representation-preserving.
-                    out = out ++ "        memset(&(" ++ dst ++ "), 0, sizeof(" ++ dst ++ "));\n"
-                    out = out ++ "        if (__with_n > 0) " ++ cc_lbrace() ++ " memcpy(&(" ++ dst ++ "), with_vec_get_ptr_es(" ++ recv_ptr ++ ", __with_n - 1, " ++ pop_es ++ "), sizeof(" ++ dst ++ ")); with_vec_remove_es(" ++ recv_ptr ++ ", __with_n - 1, " ++ pop_es ++ "); " ++ cc_rbrace() ++ "\n"
-            else:
-                out = out ++ "        if (__with_n > 0) " ++ cc_lbrace() ++ " with_vec_remove_es(" ++ recv_ptr ++ ", __with_n - 1, " ++ pop_es ++ "); " ++ cc_rbrace() ++ "\n"
-            out = out ++ "    " ++ cc_rbrace() ++ "\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
 
         ""
 
@@ -8188,12 +8101,17 @@ impl CCodegen:
             if target_tid == 0:
                 fail("emit-c could not resolve the type argument '" ++ type_arg_text(type_node) ++ "' of " ++ name ++ " in '" ++ cc_intern_resolve(intern, body.fn_sym) ++ "' (resolved from module '" ++ sema.current_module_path ++ "')")
                 return "\n"
-            let type_text = c_decl(target_tid, "")
-            let op = if name == "sizeof" or name == "size_of": "sizeof" else: "_Alignof"
+            let is_size = name == "sizeof" or name == "size_of"
             let dst = place_text(body, dest_place)
             let dst_tid = place_tid(body, dest_place)
             let dst_ty = c_type(dst_tid, 0)
-            var out = "    " ++ dst ++ " = (" ++ dst_ty ++ ")" ++ op ++ "(" ++ type_text ++ ");\n"
+            let val_text = if is_void_tid(target_tid):
+                if is_size: "0" else: "1"
+            else:
+                let type_text = c_decl(target_tid, "")
+                let op = if is_size: "sizeof" else: "_Alignof"
+                op ++ "(" ++ type_text ++ ")"
+            var out = "    " ++ dst ++ " = (" ++ dst_ty ++ ")" ++ val_text ++ ";\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 
@@ -10125,7 +10043,7 @@ impl CCodegen:
             return true
         // Runtime entry points with_runtime.h declares (in the runtime's
         // own signatures, rt_core.with): a second, emitted extern conflicted.
-        if name == "with_arg_at" or name == "with_vec_get_ptr_es":
+        if name == "with_arg_at" or name == "with_vec_get_ptr_es" or name == "with_vec_remove_es" or name == "with_vec_clear":
             return true
         if name == "mkstemp" or name == "strtod" or name == "realpath" or name == "getenv":
             return true

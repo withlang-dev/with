@@ -14510,49 +14510,43 @@ impl MirBuilder:
         if not is_static:
             let recv_ty = expr_type(self_expr)
             recv_type_for_args = autoderef_result_type_for_method(recv_ty, method_sym)
-            if intrinsic == MirIntrinsic.FIBER_IS_DONE or intrinsic == MirIntrinsic.FIBER_WAS_CANCELLED_RETURN:
-                let recv_autoderef_op = lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
-                let recv_place = materialize_operand(recv_autoderef_op, recv_type_for_args, ast.get_start(self_expr))
-                let fid_place = body.new_field_place(recv_place, 0, sema.ty_i32 as i32)
-                call_args.push(body.new_operand(OperandKind.OK_COPY, fid_place))
-            else:
-                let recv_resolved = if recv_ty != 0: sema.resolve_alias(recv_ty as TypeId) else: 0
-                let recv_kind = sema.get_type_kind(recv_resolved)
-                let raw_pointer_option_receiver = recv_kind == TypeKind.TY_PTR and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT or intrinsic == MirIntrinsic.OPT_IS_SOME or intrinsic == MirIntrinsic.OPT_IS_NONE or intrinsic == MirIntrinsic.OPT_FILTER)
-                let borrowed_payload_eliminator = recv_kind == TypeKind.TY_REF and sema.get_type_d1(recv_resolved) == 0 and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT)
-                var recv_op: i32 = 0
-                let recv_owner = sema.method_owner_symbol_for_type(recv_type_for_args)
-                if has_contextual_copy_adjustment(self_expr) != 0:
-                    recv_op = lower_contextual_copy_adjustment(self_expr)
-                else if borrowed_payload_eliminator:
-                    // D22 exact-payload elimination observes a borrowed carrier
-                    // in place. Keep the &Option/&Result operand; codegen extracts
-                    // a payload address instead of moving the carrier value.
-                    recv_op = lower_expr(self_expr)
-                else if recv_owner != 0 and sema.builtin_method_requires_move_receiver(recv_owner, method_sym):
-                    let recv_place = lower_expr_place(self_expr)
-                    // A Copy receiver is copied in, not moved: the source keeps
-                    // its value and the method takes the copy. With drop glue
-                    // (D111: an Option[str]) the copy takes its own hold; plain
-                    // bits take none. Marked `move`, a Copy field of a global
-                    // (`table[i].f.unwrap()` on a table of C function pointers,
-                    // zlib's configuration_table) was a move out of a global,
-                    // which D52 forbids and validate-all refused.
-                    if sema.is_copy_frozen(recv_type_for_args as TypeId) != 0:
-                        recv_op = body.new_operand(OperandKind.OK_COPY, recv_place)
-                        if not copy_is_bits(recv_type_for_args): body.set_operand_hold(recv_op, MIR_HOLD_RETAIN)
-                    else:
-                        recv_op = body.new_operand(OperandKind.OK_MOVE, recv_place)
-                else if raw_pointer_option_receiver:
-                    recv_op = lower_expr(self_expr)
+            let recv_resolved = if recv_ty != 0: sema.resolve_alias(recv_ty as TypeId) else: 0
+            let recv_kind = sema.get_type_kind(recv_resolved)
+            let raw_pointer_option_receiver = recv_kind == TypeKind.TY_PTR and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT or intrinsic == MirIntrinsic.OPT_IS_SOME or intrinsic == MirIntrinsic.OPT_IS_NONE or intrinsic == MirIntrinsic.OPT_FILTER)
+            let borrowed_payload_eliminator = recv_kind == TypeKind.TY_REF and sema.get_type_d1(recv_resolved) == 0 and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT)
+            var recv_op: i32 = 0
+            let recv_owner = sema.method_owner_symbol_for_type(recv_type_for_args)
+            if has_contextual_copy_adjustment(self_expr) != 0:
+                recv_op = lower_contextual_copy_adjustment(self_expr)
+            else if borrowed_payload_eliminator:
+                // D22 exact-payload elimination observes a borrowed carrier
+                // in place. Keep the &Option/&Result operand; codegen extracts
+                // a payload address instead of moving the carrier value.
+                recv_op = lower_expr(self_expr)
+            else if recv_owner != 0 and sema.builtin_method_requires_move_receiver(recv_owner, method_sym):
+                let recv_place = lower_expr_place(self_expr)
+                // A Copy receiver is copied in, not moved: the source keeps
+                // its value and the method takes the copy. With drop glue
+                // (D111: an Option[str]) the copy takes its own hold; plain
+                // bits take none. Marked `move`, a Copy field of a global
+                // (`table[i].f.unwrap()` on a table of C function pointers,
+                // zlib's configuration_table) was a move out of a global,
+                // which D52 forbids and validate-all refused.
+                if sema.is_copy_frozen(recv_type_for_args as TypeId) != 0:
+                    recv_op = body.new_operand(OperandKind.OK_COPY, recv_place)
+                    if not copy_is_bits(recv_type_for_args): body.set_operand_hold(recv_op, MIR_HOLD_RETAIN)
                 else:
-                    recv_op = lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
-                let channel_endpoint_method = intrinsic == MirIntrinsic.CHAN_SEND or intrinsic == MirIntrinsic.CHAN_RECV
-                // A builtin reads its receiver in place (D110): only a move
-                // receiver transfers, so a copied one takes no hold.
-                if intrinsic != MirIntrinsic.FIBER_CANCEL and not channel_endpoint_method and body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
-                    consume_moved_operand(recv_op)
-                call_args.push(recv_op)
+                    recv_op = body.new_operand(OperandKind.OK_MOVE, recv_place)
+            else if raw_pointer_option_receiver:
+                recv_op = lower_expr(self_expr)
+            else:
+                recv_op = lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
+            let channel_endpoint_method = intrinsic == MirIntrinsic.CHAN_SEND or intrinsic == MirIntrinsic.CHAN_RECV
+            // A builtin reads its receiver in place (D110): only a move
+            // receiver transfers, so a copied one takes no hold.
+            if intrinsic != MirIntrinsic.FIBER_CANCEL and not channel_endpoint_method and body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
+                consume_moved_operand(recv_op)
+            call_args.push(recv_op)
         let sig_row = sema.builtin_call_sig(node)
         for i in 0..arg_count:
             call_args.push(lower_builtin_arg(sig_row, recv_type_for_args, method_sym, ast.get_extra(arg_start + i), i))
@@ -15291,7 +15285,7 @@ impl MirBuilder:
     // D120 (§2.3): the List, HashMap and HashSet intrinsics that write
     // their receiver.
     fn list_intrinsic_mutates(kind: MirIntrinsic) -> bool:
-        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_CLEAR or kind == MirIntrinsic.LIST_POP or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_INCREMENT or kind == MirIntrinsic.MAP_DECREMENT or kind == MirIntrinsic.MAP_UPDATE or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
+        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_INCREMENT or kind == MirIntrinsic.MAP_DECREMENT or kind == MirIntrinsic.MAP_UPDATE or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
 
     // D120 (§2.3): whether a place holds a collection of values whose
     // buffer may be shared: a List (stage 1), a HashMap or HashSet (stage
@@ -16630,7 +16624,7 @@ impl MirBuilder:
             expected_type = saved_expected
             // The new value moves into the result (#605's struct-literal rule):
             // a moved temporary's statement drop is retired, a moved local reset.
-            if field_ty != 0 and sema.type_needs_drop_frozen(field_ty) != 0:
+            if field_ty != 0 and (sema.type_needs_drop_frozen(field_ty) != 0 or sema.type_is_task(field_ty) != 0):
                 consume_moved_operand(f_val)
             update_ops.push(f_val)
 
@@ -16685,7 +16679,8 @@ impl MirBuilder:
         body.push_stmt(cur_bb, StmtKind.Assign, place, rv, ast.get_start(expr))
         // #605/#698: the wrapped Ok payload is moved into the aggregate —
         // consume it so a registered payload temp is not also flush-dropped.
-        if sema.type_needs_drop_frozen(expr_type(expr)) != 0:
+        let wrap_ty = expr_type(expr)
+        if sema.type_needs_drop_frozen(wrap_ty) != 0 or sema.type_is_task(wrap_ty) != 0:
             consume_moved_operand(op)
         body.new_operand(OperandKind.OK_COPY, place)
 
@@ -18107,7 +18102,7 @@ impl MirBuilder:
                         // never registered; the fn-level frame exposed it.
                         if vc_arg != 0:
                             let vc_arg_drop_ty = if vc_payload_ty != 0: vc_payload_ty else: expr_type(vc_arg)
-                            if sema.type_needs_drop_frozen(vc_arg_drop_ty) != 0:
+                            if sema.type_needs_drop_frozen(vc_arg_drop_ty) != 0 or sema.type_is_task(vc_arg_drop_ty) != 0:
                                 consume_moved_operand(vc_arg_op)
                     let vc_fid = body.new_agg_fields(vc_fields, vc_names)
                     let vc_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, vc_fid, vc_variant_idx)
@@ -18329,7 +18324,7 @@ impl MirBuilder:
                 // Drop impl: non-Drop value types are left to copy, which the
                 // codebase relies on to share data across constructions and which is
                 // harmless without a destructor.
-                if sema.type_needs_drop_frozen(f_ty) != 0:
+                if sema.type_needs_drop_frozen(f_ty) != 0 or sema.type_is_task(f_ty) != 0:
                     consume_moved_operand(f_op)
             if sema.struct_literal_decl_node(sl_name_sym, sl_struct_ty) != 0:
                 let sl_td_node = sema.struct_literal_decl_node(sl_name_sym, sl_struct_ty)
@@ -18439,7 +18434,7 @@ impl MirBuilder:
                 // element's own type it was copied in with no retain, and the
                 // tuple and the list each freed the buffer once.
                 let field_ty = tuple_field_type(node, i, elem_ty)
-                if sema.type_needs_drop_frozen(field_ty) != 0:
+                if sema.type_needs_drop_frozen(field_ty) != 0 or sema.type_is_task(field_ty) != 0:
                     consume_moved_operand(elem_op)
             let tup_fid = body.new_agg_fields(tup_fields, tup_names)
             let tup_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, tup_fid, 0)
@@ -18527,7 +18522,8 @@ impl MirBuilder:
                 // #605/#606: move a Drop element into the array; consume the source so
                 // it is not also dropped at scope exit. Paired with the array's
                 // element-drop (mir_emit_drop_array_ptr) — both land together.
-                if sema.type_needs_drop_frozen(expr_type(elem_node)) != 0:
+                let arr_elem_ty = expr_type(elem_node)
+                if sema.type_needs_drop_frozen(arr_elem_ty) != 0 or sema.type_is_task(arr_elem_ty) != 0:
                     consume_moved_operand(arr_elem_op)
             let arr_fid = body.new_agg_fields(arr_fields, arr_names)
             let arr_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, arr_fid, 0)
@@ -18600,7 +18596,7 @@ impl MirBuilder:
                 // source so it is not also dropped at scope exit. Paired with the
                 // enum's variant-aware payload drop (mir_emit_drop_enum_ptr).
                 let vs_arg_drop_ty = if vs_payload_ty != 0: vs_payload_ty else: expr_type(vs_arg)
-                if sema.type_needs_drop_frozen(vs_arg_drop_ty) != 0:
+                if sema.type_needs_drop_frozen(vs_arg_drop_ty) != 0 or sema.type_is_task(vs_arg_drop_ty) != 0:
                     consume_moved_operand(vs_arg_op)
             let vs_fid = body.new_agg_fields(vs_fields, vs_names)
             let vs_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, vs_fid, vs_variant_idx)
@@ -18959,7 +18955,7 @@ type LoweredFunction {
 // §4.3c (D119): the List intrinsics that read a list or write an element in
 // place. A literal they alone touch keeps its elements where they were built.
 fn stack_literal_reads(kind: MirIntrinsic):
-    kind == MirIntrinsic.LIST_GET or kind == MirIntrinsic.LIST_LEN or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_CLEAR or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_CONTAINS or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RANGE or kind == MirIntrinsic.LIST_GET_REF
+    kind == MirIntrinsic.LIST_GET or kind == MirIntrinsic.LIST_LEN or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_CONTAINS or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RANGE or kind == MirIntrinsic.LIST_GET_REF
 
 // The local holding what `local` was moved into, through every move.
 fn stack_literal_final(fwd: &List[i32], local: i32):
@@ -19626,7 +19622,7 @@ fn mir_mark_stack_literals(sema: &Sema, body: MirBody) -> MirBody:
             // A write of an element in place, or the buffer's raw address
             // handed out (`as_mut_ptr()` for a C call): the frame keeps the
             // elements; a constant table cannot.
-            if kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_CLEAR or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT: written[local] = 1
+            if kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT: written[local] = 1
             if dest > 0 and dest < local_count and sema.get_type_kind(sema.resolve_alias(out.local_type_ids[dest] as TypeId)) == TypeKind.TY_PTR: written[local] = 1
             if local != direct:
                 continue

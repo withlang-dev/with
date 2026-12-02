@@ -1,4 +1,4 @@
-//! expect-error: task method expects zero arguments
+//! expect-error: method 'Task.was_cancelled' expects 0 argument(s), found 1
 
 async fn complete(value: i32) -> i32:
     value

@@ -83,7 +83,7 @@ void with_vec_append_bytes(uint8_t *v, with_str s);
 // every call. D116: `++` and `++=`.
 void with_vec_push_es(with_vec *v, const void *elem, int64_t elem_size);
 void *with_vec_get_ptr_es(const void *v, int64_t index, int64_t elem_size);
-void with_vec_remove_es(with_vec *v, int64_t index, int64_t elem_size);
+void with_vec_remove_es(void *v, int64_t index, int64_t elem_size);
 void with_vec_extend_bits_es(uint8_t *v, const uint8_t *src, int64_t n, int64_t elem_size);
 void with_vec_extend_str(uint8_t *v, const uint8_t *src, int64_t n);
 void with_vec_take_into_es(uint8_t *v, uint8_t *src, int64_t elem_size);
@@ -97,7 +97,7 @@ void with_vec_retain(const with_vec *v, int64_t elem_size);
 int64_t with_vec_release_last(with_vec *v, int64_t elem_size);
 int64_t with_vec_is_unique(with_vec *v, int64_t elem_size);
 int64_t with_vec_make_unique_bits(with_vec *v, int64_t elem_size);
-void with_vec_clear(with_vec *v);
+void with_vec_clear(void *v);
 
 // Type-specific push/get helpers (avoid pointer-to-temp issues)
 void with_vec_push_i32(with_vec *v, int32_t val);

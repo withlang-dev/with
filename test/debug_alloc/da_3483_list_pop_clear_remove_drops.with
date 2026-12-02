@@ -1,0 +1,87 @@
+//! expect-debug-alloc: leak count=0
+// #3483: List.pop, List.remove, and List.clear with Copy-with-drop-glue (str,
+// struct carrying str, nested List[str]), Box[T], and Drop resources under CoW
+// must drop every element once with zero leaks and zero double-frees.
+
+use std.box.Box
+
+var g_drops: i32 = 0
+
+type Courier {
+    name: str,
+    n: i32,
+}
+
+resource type Ticket {
+    id: i32,
+    label: str,
+}
+
+impl Drop for Ticket:
+    move fn drop():
+        g_drops = g_drops + 1
+
+fn heap_str(tag: &str, k: i32) -> str:
+    f"heap-{tag}-{k}-payload"
+
+fn main:
+    // 1. Copy-with-drop-glue struct + CoW sibling
+    var cs: List[Courier] = List.new()
+    cs.push(Courier { name: heap_str("c", 1), n: 1 })
+    cs.push(Courier { name: heap_str("c", 2), n: 2 })
+    cs.push(Courier { name: heap_str("c", 3), n: 3 })
+    cs.push(Courier { name: heap_str("c", 4), n: 4 })
+    let cs_copy = cs
+    let popped = cs.pop().unwrap()
+    assert(popped.name == "heap-c-4-payload" and popped.n == 4)
+    let r0 = cs.remove(0)
+    assert(r0.name == "heap-c-1-payload" and r0.n == 1)
+    let rmid = cs.remove(1)
+    assert(rmid.name == "heap-c-3-payload" and rmid.n == 3)
+    cs.clear()
+    assert(cs.is_empty())
+    assert(cs_copy.len() == 4 and cs_copy[0].name == "heap-c-1-payload" and cs_copy[3].name == "heap-c-4-payload")
+
+    // 2. Nested List[List[str]]
+    var nested: List[List[str]] = List.new()
+    var inner1: List[str] = List.new()
+    inner1.push(heap_str("n1", 1))
+    inner1.push(heap_str("n1", 2))
+    var inner2: List[str] = List.new()
+    inner2.push(heap_str("n2", 1))
+    nested.push(inner1)
+    nested.push(inner2)
+    let taken = nested.remove(0)
+    assert(taken.len() == 2 and taken[1] == "heap-n1-2-payload")
+    nested.clear()
+    assert(nested.is_empty())
+
+    // 3. Owned Box[i32]
+    var boxes: List[Box[i32]] = List.new()
+    boxes.push(Box.new(10))
+    boxes.push(Box.new(20))
+    boxes.push(Box.new(30))
+    let b_last = boxes.pop().unwrap()
+    assert(b_last.into_inner() == 30)
+    let b_first = boxes.remove(0)
+    assert(*(b_first.as_ref()) == 10)
+    boxes.clear()
+    assert(boxes.is_empty())
+
+    // 4. Custom Drop resource: exact drop count
+    g_drops = 0
+    var tickets: List[Ticket] = List.new()
+    tickets.push(Ticket { id: 1, label: heap_str("t", 1) })
+    tickets.push(Ticket { id: 2, label: heap_str("t", 2) })
+    tickets.push(Ticket { id: 3, label: heap_str("t", 3) })
+    tickets.push(Ticket { id: 4, label: heap_str("t", 4) })
+    let t4 = tickets.pop().unwrap()
+    assert(t4.id == 4 and g_drops == 0)
+    drop(t4)
+    assert(g_drops == 1)
+    let t2 = tickets.remove(1)
+    assert(t2.id == 2 and g_drops == 1)
+    drop(t2)
+    assert(g_drops == 2)
+    tickets.clear()
+    assert(g_drops == 4 and tickets.is_empty())
