@@ -1,8 +1,14 @@
 use compiler.EmbeddedStdlibData
 use compiler.BundleInterfaces
+use MathBuiltins
+use std.collections.HashMap
 use rt.rt_core
 
 fn EMBEDDED_STD_PREFIX: "<embedded-std>/"
+
+var g_std_fallback_ready = false
+var g_std_fallback_mods: HashMap[str, str] = [:]
+var g_std_fallback_dotted_to_rel: HashMap[str, str] = [:]
 
 fn embedded_std_is_module_rel(rel_path: &str):
     rel_path.starts_with("std/")
@@ -42,3 +48,192 @@ fn embedded_std_rel_path(path: &str) -> str:
     if not path.starts_with(prefix):
         return ""
     path.slice(prefix.len(), path.len())
+
+fn embedded_std_is_ident_start(ch: u8) -> bool:
+    (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95
+
+fn embedded_std_is_ident_cont(ch: u8) -> bool:
+    embedded_std_is_ident_start(ch) or (ch >= 48 and ch <= 57)
+
+fn embedded_std_rel_dirname(rel: &str) -> str:
+    var slash: isize = -1
+    var i: isize = 0
+    while i < rel.len():
+        if rel[i] == 47:
+            slash = i
+        i += 1
+    if slash <= 0: "" else: rel.slice(0, slash)
+
+// D29 (§18.2 tier 5): eligible standard-library modules for unique fallback.
+// Engine packages (`std/engines/*` or any bundled corpus directory), internal
+// modules (`std/internal/*`), convention profiles (`std/conventions/*`),
+// prelude entry modules (tier 4), and raw C extern surface (`std/libc.with`)
+// are never ambient.
+fn embedded_std_is_fallback_module(rel: &str) -> bool:
+    if not rel.starts_with("std/") or not rel.ends_with(".with"):
+        return false
+    if rel.starts_with("std/engines/") or rel.starts_with("std/internal/") or rel.starts_with("std/conventions/"):
+        return false
+    if rel == "std/prelude.with" or rel == "std/prelude_core.with" or rel == "std/prelude_alloc.with" or rel == "std/libc.with":
+        return false
+    if rel.ends_with("/bundle.with"):
+        return false
+    let dir = embedded_std_rel_dirname(rel)
+    if dir.len() > 3 and bundle_interface_registered(EMBEDDED_STD_PREFIX() ++ dir ++ "/bundle.with"):
+        return false
+    true
+
+fn embedded_std_rel_to_dotted(rel: &str) -> str:
+    let stem = if rel.ends_with(".with"): rel.slice(0, rel.len() - 5) else: rel
+    stem.replace("/", ".")
+
+fn embedded_std_is_decl_modifier(word: &str) -> bool:
+    word == "unsafe" or word == "async" or word == "comptime" or word == "extern" or word == "resource" or word == "value" or word == "opaque" or word == "sealed" or word == "mut" or word == "pure"
+
+fn embedded_std_is_decl_keyword(word: &str) -> bool:
+    word == "fn" or word == "type" or word == "enum" or word == "error" or word == "trait" or word == "const" or word == "let" or word == "var"
+
+// Extract the top-level declared identifier from a line starting at column 0
+// with `pub `, skipping dotted methods (`Type.method`) and `pub use`.
+fn embedded_std_extract_pub_decl_name(line: &str) -> str:
+    if not line.starts_with("pub "):
+        return ""
+    var pos: isize = 4
+    let n = line.len()
+    var saw_keyword = false
+    while pos < n:
+        while pos < n and (line[pos] == 32 or line[pos] == 9):
+            pos += 1
+        if pos >= n or not embedded_std_is_ident_start(line[pos]):
+            return ""
+        let start = pos
+        while pos < n and embedded_std_is_ident_cont(line[pos]):
+            pos += 1
+        let word = line.slice(start, pos)
+        if saw_keyword:
+            if pos < n and line[pos] == 46:
+                return ""
+            return word
+        if embedded_std_is_decl_modifier(word):
+            continue
+        if embedded_std_is_decl_keyword(word):
+            saw_keyword = true
+            continue
+        return ""
+    ""
+
+fn embedded_std_pipe_contains(joined: &str, item: &str) -> bool:
+    if joined == item:
+        return true
+    var start: isize = 0
+    var i: isize = 0
+    let n = joined.len()
+    while i <= n:
+        if i == n or joined[i] == 124:
+            if joined.slice(start, i) == item:
+                return true
+            start = i + 1
+        i += 1
+    false
+
+fn embedded_std_ensure_fallback_index():
+    if g_std_fallback_ready:
+        return
+    g_std_fallback_ready = true
+    let modules = embedded_std_list_modules()
+    for rel in modules.split("\n"):
+        if not embedded_std_is_fallback_module(rel):
+            continue
+        let dotted = embedded_std_rel_to_dotted(rel)
+        g_std_fallback_dotted_to_rel.insert(dotted, rel)
+        let source = embedded_std_source(rel)
+        let total = source.len()
+        var line_start: isize = 0
+        var i: isize = 0
+        while i <= total:
+            if i == total or source[i] == 10:
+                var line_end = i
+                if line_end > line_start and source[line_end - 1] == 13:
+                    line_end -= 1
+                if line_end - line_start > 4 and source[line_start] == 112 and source[line_start + 1] == 117 and source[line_start + 2] == 98 and source[line_start + 3] == 32:
+                    let name = embedded_std_extract_pub_decl_name(source.slice(line_start, line_end))
+                    if name.len() > 0:
+                        if g_std_fallback_mods.contains(name):
+                            let existing = g_std_fallback_mods.get(name).unwrap()
+                            if not embedded_std_pipe_contains(existing, dotted):
+                                g_std_fallback_mods.insert(name, existing ++ "|" ++ dotted)
+                        else:
+                            g_std_fallback_mods.insert(name, dotted)
+                line_start = i + 1
+            i += 1
+
+// Compiler builtins, intrinsics, and D155 ambient C aliases outrank Tier 5
+// (§18.2): Tier 5 must never shadow a compiler intrinsic (`send`, `recv`,
+// `close`, `TypeInfo`, width-generic math builtins `sin`/`cos`/`sqrt`, etc.).
+fn embedded_std_is_compiler_builtin(name: &str) -> bool:
+    if name == "Channel" or name == "send" or name == "recv" or name == "close" or name == "va_start" or name == "src" or name == "embed_file":
+        return true
+    if name == "TypeInfo" or name == "FieldInfo" or name == "VariantInfo":
+        return true
+    if name == "sizeof" or name == "alignof" or name == "offsetof" or name == "typeof" or name == "chan" or name == "spawn":
+        return true
+    if name == "Vector" or name == "Mask" or name == "FixedString":
+        return true
+    if name == "c_char" or name == "c_schar" or name == "c_uchar" or name == "c_short" or name == "c_ushort" or name == "c_int" or name == "c_uint" or name == "c_long" or name == "c_ulong" or name == "c_longlong" or name == "c_ulonglong" or name == "c_float" or name == "c_double" or name == "c_longdouble" or name == "c_void" or name == "c_va_list":
+        return true
+    math_fn_lookup(name) >= 0
+
+// Unique eligible std module declaring `pub <name>`, or "" when absent or ambiguous.
+fn embedded_std_fallback_unique_module(name: &str) -> str:
+    if name.len() == 0 or embedded_std_is_compiler_builtin(name):
+        return ""
+    embedded_std_ensure_fallback_index()
+    if not g_std_fallback_mods.contains(name):
+        return ""
+    let joined = g_std_fallback_mods.get(name).unwrap()
+    if joined.contains("|"):
+        return ""
+    joined
+
+// Sorted list of eligible std modules declaring `pub <name>`.
+fn embedded_std_fallback_candidates(name: &str) -> List[str]:
+    if name.len() == 0 or embedded_std_is_compiler_builtin(name):
+        return []
+    embedded_std_ensure_fallback_index()
+    if not g_std_fallback_mods.contains(name):
+        return []
+    let joined = g_std_fallback_mods.get(name).unwrap()
+    let raw = []
+    var start: isize = 0
+    var i: isize = 0
+    let n = joined.len()
+    while i <= n:
+        if i == n or joined[i] == 124:
+            if i > start:
+                raw.push(joined.slice(start, i))
+            start = i + 1
+        i += 1
+    // Deterministic alphabetical order.
+    let taken = []
+    for _ in raw:
+        taken.push(false)
+    let out = []
+    for _ in raw:
+        var best: isize = -1
+        var ri: isize = 0
+        while ri < raw.len():
+            if not taken[ri] and (best < 0 or raw[ri] < raw[best]):
+                best = ri
+            ri += 1
+        if best >= 0:
+            taken[best] = true
+            out.push(raw[best])
+    out
+
+fn embedded_std_fallback_module_path(dotted: &str) -> str:
+    if dotted.len() == 0:
+        return ""
+    embedded_std_ensure_fallback_index()
+    if not g_std_fallback_dotted_to_rel.contains(dotted):
+        return ""
+    embedded_std_resolve_path(g_std_fallback_dotted_to_rel.get(dotted).unwrap())

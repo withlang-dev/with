@@ -3589,6 +3589,7 @@ impl Sema:
         // `--no-std` program is judged as std.
         transform_sema.no_std = self.no_std
         transform_sema.alloc = self.alloc
+        transform_sema.std_fallback_enabled = self.std_fallback_enabled
         transform_sema.runtime_available = self.runtime_available
         transform_sema.lint_partial_statement_match = self.lint_partial_statement_match
         transform_sema.bundle_corpus = with_str_clone_ref(self.bundle_corpus)

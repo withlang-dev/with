@@ -1,0 +1,8 @@
+//! expect-check-fail: 'HashMap' requires an explicit import (§18.1); add: use std.collections.HashMap
+// D29 (§18.2 tier 5, #752): a non-prelude standard-library type may not
+// resolve through tier 5 fallback in an `impl` or `extend` header.
+extend HashMap[str, i32]:
+    fn extra_count() -> isize: self.len()
+
+fn main:
+    print(1)

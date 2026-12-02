@@ -1,5 +1,5 @@
 ruling	claim	state	fixture	issue
-D29	a unique standard-library name resolves with no import (§18.1 tier 5)	open		#752
+D29	a unique standard-library name resolves with no import (§18.1 tier 5)	implemented	test/behavior/behav_d29_fallback_tier.with	#752
 D87	an implicit fill observes the binding and never consumes it; std.context APIs take implicit &Context (§7.3a)	implemented	test/debug_alloc/da_2049_context_arena_implicit_borrow.with	#2049
 D91	Target.os and Target.arch are compile-time constants; a per-target value is an exhaustive comptime match (§17.5)	open		#2949
 D95	structural types derive: a tuple implements Clone (and Eq, Ord, Hash, Debug) when every element does (§11.8)	implemented	test/behavior/behav_d95_tuple_clone.with	#2945

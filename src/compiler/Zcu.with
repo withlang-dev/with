@@ -491,6 +491,7 @@ impl Zcu:
         sema.set_tracked_input_context(self.tracked_input_root(), self.tracked_input_paths)
         sema.bundle_corpus = with_str_clone_ref(self.bundle_corpus)
         sema.interface_eager = (self.interface_eager or (self.bundle_corpus.len() > 0 and not bundle_corpus_is_tree(self.bundle_corpus))) as i32
+        sema.std_fallback_enabled = self.prelude_mode == PRELUDE_FULL() and not self.project_config.no_std
         sema
 
     mut fn set_extra_sources(names: List[str], texts: List[str]):
@@ -614,6 +615,10 @@ impl Zcu:
         for i in 0..result.link_libs.len():
             link_libs.push(result.link_libs[i])
 
+        let fallback_modules = zcu_new_list_str()
+        for fb in result.fallback_modules:
+            fallback_modules.push(zcu_owned_text(fb))
+
         self.last_resolved = ResolveResult {
             modules,
             imports,
@@ -622,6 +627,7 @@ impl Zcu:
             bindings,
             uses,
             link_libs,
+            fallback_modules,
         }
         self.resolved_root_path = zcu_owned_text(root_path)
 

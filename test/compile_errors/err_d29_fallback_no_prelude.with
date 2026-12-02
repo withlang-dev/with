@@ -1,0 +1,6 @@
+//! args: --prelude=core
+//! expect-check-fail: 'HashMap' requires an explicit import (§18.1); add: use std.collections.HashMap
+// D29 (§18.2 tier 5, #752): tier 5 fallback is disabled under --prelude=core.
+fn main:
+    let m: HashMap[str, i32] = HashMap.new()
+    print(m.len())

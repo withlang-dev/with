@@ -1,0 +1,5 @@
+//! expect-check-fail: 'os' requires an explicit import (§18.1); candidates: use std.os.os | use std.sysinfo.os
+// D29 (§18.2 tier 5, #752): two or more standard-library candidates for one
+// name is a hard ambiguity error offering every candidate import.
+fn main:
+    print(os())

@@ -2302,7 +2302,8 @@ impl Zcu:
         // Wave 4: sidecar resolved artifact.
         let t_resolve = runtime_clock_nanos()
         let _sp_diag = move self.diagnostics
-        var artifacts = resolve_from_root_pool_with_prefix(name, normalized_text, file_id, pool, self.pool, _sp_diag, false, self.prelude_prefix_decls, self.next_file_id, self.import_root_dir)
+        let std_fallback_enabled = self.prelude_mode == PRELUDE_FULL() and not self.project_config.no_std and not interface_root
+        var artifacts = resolve_from_root_pool_with_prefix(name, normalized_text, file_id, pool, self.pool, _sp_diag, false, self.prelude_prefix_decls, self.next_file_id, self.import_root_dir, std_fallback_enabled)
         if do_profile:
             let resolve_ns = runtime_clock_nanos() - t_resolve
             runtime_eprint(f"[profile] frontend.resolve  {resolve_ns / 1000000}.{(resolve_ns % 1000000) / 1000} ms")
@@ -2893,7 +2894,11 @@ impl Zcu:
     // one global C symbol (D29).
     fn displace_colliding_c_import_fns(pool: &AstPool):
         let taken: HashMap[i32, str, Minted] = [:]
-        for pass in 0..2:
+        // §18.2 precedence:
+        //   pass 0: non-c_import user decls and non-displaceable bundle interfaces
+        //   pass 1: user c_import decls (tier 3 — beat displaceable std fns)
+        //   pass 2: displaceable std decls (tier 4/5 — yield to user & c_import)
+        for pass in 0..3:
             for di in 0..pool.decl_count():
                 let decl = pool.get_decl(di) as i32
                 let kind = pool.kind(decl)
@@ -2902,14 +2907,16 @@ impl Zcu:
                 if frontend_fn_decl_is_method(pool, self.pool, decl):
                     continue
                 let from_c_import = di < self.decl_is_c_import.len() and self.decl_is_c_import[di] != 0
-                if (pass == 0) == from_c_import:
-                    continue
                 let path = self.decl_source_path_frontend(di)
+                let displaceable_std = not from_c_import and sema_tier_path_is_std_implementation(path) and frontend_fn_decl_is_displaceable(pool, self.pool, decl)
+                let bucket = if from_c_import: 1 else if displaceable_std: 2 else: 0
+                if bucket != pass:
+                    continue
                 let owner = if from_c_import: path ++ f"/c_import{self.decl_is_c_import[di]}" else: path
                 let name = pool.get_data0(decl)
                 if not taken.contains(name):
                     taken.insert(name, frontend_owned_text(owner))
-                else if from_c_import and taken.get(name).unwrap() != owner and frontend_fn_decl_is_displaceable(pool, self.pool, decl):
+                else if (from_c_import or displaceable_std) and taken.get(name).unwrap() != owner and frontend_fn_decl_is_displaceable(pool, self.pool, decl):
                     frontend_displace_fn_decl(pool, self.pool, decl, owner)
 
     mut fn parse_interface_chunk(pool: AstPool, path: &str, chunk: &str) -> AstPool:
@@ -3156,6 +3163,48 @@ impl Zcu:
                     else if upfpath.len() == 0:
                         self.emit_missing_import_frontend(merged_pool, decl)
             ui2 = ui2 + 1
+
+        // D29 (§18.2 tier 5): load on-demand unique std fallback modules (and
+        // their transitive closure) into the prelude/std tier (lowest priority,
+        // ahead of user imports and root decls), with no `use` edge from user
+        // modules.
+        if self.prelude_mode == PRELUDE_FULL() and not self.project_config.no_std and self.last_resolved.fallback_modules.len() > 0:
+            let fallback_paths = frontend_new_list_str()
+            for fb_mod in self.last_resolved.fallback_modules:
+                fallback_paths.push(frontend_owned_text(fb_mod))
+            let fb_start = merged_pool.decl_count()
+            for fb_path in fallback_paths:
+                if fb_path.len() > 0 and not self.has_imported_path(fb_path):
+                    self.add_imported_path(fb_path)
+                    merged_pool = self.parse_imported_file_frontend(fb_path, merged_pool)
+            var fi = fb_start
+            while fi < merged_pool.decl_count():
+                let decl = merged_pool.get_decl(fi)
+                let kind = merged_pool.kind(decl)
+                if kind != NodeKind.NK_USE_DECL:
+                    prelude_ordered.push(decl as i32)
+                    prelude_paths.push(self.decl_source_path_frontend(fi))
+                    prelude_file_ids.push(self.decl_source_file_id_frontend(fi))
+                    prelude_c_import.push(if fi < self.decl_is_c_import.len(): self.decl_is_c_import[fi] else: 0)
+                    fi += 1
+                    continue
+                let fps = merged_pool.get_data0(decl)
+                let fpc = merged_pool.get_data1(decl)
+                if fpc > 0:
+                    if self.use_decl_is_local_type_selector_frontend(merged_pool, decl):
+                        prelude_ordered.push(decl as i32)
+                        prelude_paths.push(self.decl_source_path_frontend(fi))
+                        prelude_file_ids.push(self.decl_source_file_id_frontend(fi))
+                        prelude_c_import.push(if fi < self.decl_is_c_import.len(): self.decl_is_c_import[fi] else: 0)
+                    else:
+                        let fpname = self.use_path_name_frontend(merged_pool, fps, fpc)
+                        let fpfpath = self.resolve_module_path_frontend(fpname, self.decl_source_dir_frontend(fi))
+                        if fpfpath.len() > 0 and not self.has_imported_path(fpfpath):
+                            self.add_imported_path(fpfpath)
+                            merged_pool = self.parse_imported_file_frontend(fpfpath, merged_pool)
+                        else if fpfpath.len() == 0:
+                            merged_pool = self.import_group_or_report_frontend(merged_pool, decl, fi)
+                fi += 1
 
         var prelude_reordered = self.reorder_import_tier_frontend(prelude_ordered, prelude_paths, prelude_file_ids, prelude_c_import)
         prelude_ordered = move prelude_reordered.decls

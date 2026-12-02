@@ -790,7 +790,7 @@ pub fn fence(order: Order) -> Unit:
 /// Lock-free atomic operations on integer types.
 /// Create with `Atomic.new(0)`, read with `.load(.acquire)`,
 /// write with `.store(val, .release)`.
-pub type Atomic[T]  {
+pub resource type Atomic[T] {
     val: T,
 }
 

@@ -1,0 +1,17 @@
+//! expect-stdout: 42:local:foo:7
+// D29 (§18.2 tier 5, #752): tiers 1-3 strictly shadow the std fallback tier.
+// A user's own type or function declaration is never shadowed, merged, or
+// impl-captured by tier 5; a lexical binding shadows it within its scope.
+type HashMap = i32
+
+fn read_file(p: &str) -> str:
+    "local:" ++ p
+
+fn lexical_shadows_std(is_alnum: i32) -> i32:
+    is_alnum
+
+fn main:
+    let x: HashMap = 42
+    let r = read_file("foo")
+    let v = lexical_shadows_std(7)
+    print(f"{x}:{r}:{v}")

@@ -134,6 +134,7 @@ type ResolveResult {
     bindings: List[ResolvedBinding],
     uses: List[ResolvedUse],
     link_libs: List[i32],
+    fallback_modules: List[str],
 }
 
 fn ResolveResult.init -> ResolveResult:
@@ -145,6 +146,7 @@ fn ResolveResult.init -> ResolveResult:
         bindings: [],
         uses: [],
         link_libs: [],
+        fallback_modules: resolve_new_list_str(),
     }
 
 type ResolveArtifacts {
@@ -179,6 +181,14 @@ type ResolveState ephemeral {
     // the prelude modules, which resolve discovers normally through the use
     // decl at position 0. 0 = no prefix.
     root_prefix_skip: i32,
+    // D29 (§18.2 tier 5): on-demand unique std fallback module discovery.
+    std_fallback_enabled: bool,
+    fb_ref_mods: List[i32],
+    fb_ref_syms: List[i32],
+    fb_ref_seen: HashMap[i64, i32, Minted],
+    fb_bound_counts: HashMap[i32, i32, Minted],
+    fb_bound_stack: List[i32],
+    fb_extra_defs: HashMap[i64, i32, Minted],
 }
 
 fn resolve_normalize_source_text(text: &str):
@@ -196,7 +206,7 @@ fn resolve_normalize_source_text(text: &str):
     out.to_str()
 
 fn resolve_from_root_pool(root_path: &str, root_text: &str, root_file_id: i32, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool):
-    resolve_from_root_pool_with_prefix(root_path, root_text, root_file_id, root_pool, pool, diags, emit_resolve_diags, 0, 1, "")
+    resolve_from_root_pool_with_prefix(root_path, root_text, root_file_id, root_pool, pool, diags, emit_resolve_diags, 0, 1, "", false)
 
 // `first_file_id` is the caller's next unused file id: imported modules are
 // numbered from it so their ids never collide with texts the caller already
@@ -206,10 +216,11 @@ fn resolve_from_root_pool(root_path: &str, root_text: &str, root_file_id: i32, r
 // `import_root` ("" for the entry's own directory) is where a `use` that the
 // importing module's directory does not answer resolves: a compiler hook
 // runner is generated into the temp dir but imports the project's modules.
-fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_file_id: i32, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str) -> ResolveArtifacts:
+fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_file_id: i32, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool) -> ResolveArtifacts:
     var state = ResolveState.init(pool, diags, emit_resolve_diags)
     state.root_prefix_skip = root_prefix_skip
     state.next_file_id = first_file_id
+    state.std_fallback_enabled = std_fallback_enabled
     let normalized_root_text = resolve_normalize_source_text(root_text)
     let root_dir = resolve_dirname(root_path)
     state.root_source_dir = if import_root.len() > 0: import_root else: root_dir
@@ -222,41 +233,10 @@ fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_fil
     state.module_paths[root_module] = resolve_owned_text(root_path)
 
     var work: i32 = 0
-    while work < state.module_paths.len():
-        if state.module_processed[work] != 0:
-            work = work + 1
-            continue
-
-        if work == root_module:
-            state.process_module_with_pool(work, normalized_root_text, root_pool)
-        else:
-            let path = state.module_paths[work]
-            let src = module_source_read(path)
-            // D39: an interface section's imports are its `use` lines, read
-            // as text; its declarations are parsed on demand by the merge.
-            if src.interface:
-                state.process_interface_module(work, src.text)
-                work = work + 1
-                continue
-            let text = resolve_normalize_source_text(src.text)
-            if text.len() == 0:
-                state.emit_import_error(work, "failed to read imported module")
-                state.module_processed[work] = 1
-                work = work + 1
-                continue
-
-            let file_id = state.module_file_ids[work]
-            let lexer = Lexer.init(text, file_id)
-            let tokens = lexer.tokenize()
-            var parser = Parser.init(tokens, text, file_id, state.pool, move state.diags)
-            parser.enable_module_mode(path)
-            if src.interface:
-                parser.enable_interface_mode()
-            let parsed = parser.parse_module()
-            state.diags = move parser.diags
-            state.process_module_with_pool(work, text, parsed)
-
-        work = work + 1
+    work = state.run_module_worklist(work, root_module, normalized_root_text, root_pool)
+    if state.std_fallback_enabled and state.fb_ref_syms.len() > 0:
+        state.enqueue_fallback_std_modules()
+        work = state.run_module_worklist(work, root_module, normalized_root_text, root_pool)
 
     let modules = state.build_module_table()
     ResolveArtifacts {
@@ -269,6 +249,7 @@ fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_fil
             bindings: move state.result.bindings,
             uses: move state.result.uses,
             link_libs: move state.result.link_libs,
+            fallback_modules: move state.result.fallback_modules,
         },
     }
 
@@ -300,6 +281,13 @@ fn ResolveState.init(pool: &InternPool, diags: DiagnosticList, emit_resolve_diag
         next_file_id: 1,
         emit_resolve_diags,
         root_prefix_skip: 0,
+        std_fallback_enabled: false,
+        fb_ref_mods: [],
+        fb_ref_syms: [],
+        fb_ref_seen: [:],
+        fb_bound_counts: [:],
+        fb_bound_stack: [],
+        fb_extra_defs: [:],
     }
 
 fn resolve_node_valid(pool: &AstPool, node: i32) -> bool:
@@ -554,6 +542,9 @@ impl ResolveState:
             let fn_node = pending_fn_nodes[fi]
             let fn_def = pending_fn_defs[fi]
             self.resolve_fn_body(ast_pool, module_id, module_scope, fn_node, fn_def, walk_bodies)
+
+        if self.std_fallback_enabled and not resolve_path_is_std_or_rt(self.module_paths[module_id]):
+            self.collect_module_fallback_refs(ast_pool, module_id)
 
     mut fn record_link_lib(lib_sym: i32) -> Unit:
         if lib_sym <= 0:
@@ -1194,6 +1185,13 @@ impl ResolveState:
         let lines = text.split("\n")
         for i in 0..lines.len():
             let line = lines[i]
+            if line.starts_with("pub "):
+                let pub_name = embedded_std_extract_pub_decl_name(line)
+                if pub_name.len() > 0:
+                    let pub_sym = self.pool.intern(pub_name)
+                    if pub_sym > 0:
+                        self.fb_extra_defs.insert(resolve_binding_key(module_id, pub_sym), 1)
+                continue
             if not line.starts_with("use "):
                 continue
             let dotted = line.slice(4, line.len()).trim().to_owned()
@@ -2027,3 +2025,684 @@ fn resolve_path_is_compiler_source(path: &str) -> bool:
         if (at.starts_with("src/") or at.starts_with("src\\")) and resolve_dir_is_compiler_checkout(path.slice(0, i)):
             return true
     false
+
+fn resolve_path_is_std_or_rt(path: &str) -> bool:
+    path.starts_with("<embedded-std>/") or path.starts_with("<embedded-rt>/") or path.starts_with("lib/std/") or path.contains("/lib/std/") or path.contains("\\lib\\std\\")
+
+fn resolve_selected_contains(selected: &str, name: &str) -> bool:
+    if selected == name:
+        return true
+    var start: isize = 0
+    var i: isize = 0
+    let n = selected.len()
+    while i <= n:
+        if i == n or selected[i] == 44:
+            if selected.slice(start, i) == name:
+                return true
+            start = i + 1
+        i += 1
+    false
+
+// §13.3 iterator/pipeline adapters & terminals: in `lhs |> stage(...)`, these
+// resolve as methods on `lhs` / `lhs.iter()` before any Tier 5 free function.
+fn resolve_is_pipeline_adapter_name(name: &str) -> bool:
+    if name == "sum" or name == "count" or name == "contains" or name == "map" or name == "filter" or name == "take" or name == "skip":
+        return true
+    if name == "fold" or name == "reduce" or name == "any" or name == "all" or name == "find" or name == "min" or name == "max" or name == "product" or name == "collect":
+        return true
+    name == "enumerate" or name == "zip" or name == "chain" or name == "flat_map" or name == "position" or name == "for_each" or name == "unzip" or name == "partition" or name == "step_by" or name == "take_while" or name == "skip_while" or name == "filter_map" or name == "zip_with" or name == "none_pred" or name == "sequence" or name == "traverse" or name == "transpose"
+
+impl ResolveState:
+    mut fn run_module_worklist(start_work: i32, root_module: i32, normalized_root_text: &str, root_pool: &AstPool) -> i32:
+        var work = start_work
+        while work < self.module_paths.len():
+            if self.module_processed[work] != 0:
+                work += 1
+                continue
+            if work == root_module:
+                self.process_module_with_pool(work, normalized_root_text, root_pool)
+            else:
+                let path = self.module_paths[work]
+                let src = module_source_read(path)
+                // D39: an interface section's imports are its `use` lines, read
+                // as text; its declarations are parsed on demand by the merge.
+                if src.interface:
+                    self.process_interface_module(work, src.text)
+                    work += 1
+                    continue
+                let text = resolve_normalize_source_text(src.text)
+                if text.len() == 0:
+                    self.emit_import_error(work, "failed to read imported module")
+                    self.module_processed[work] = 1
+                    work += 1
+                    continue
+                let file_id = self.module_file_ids[work]
+                let lexer = Lexer.init(text, file_id)
+                let tokens = lexer.tokenize()
+                var parser = Parser.init(tokens, text, file_id, self.pool, move self.diags)
+                parser.enable_module_mode(path)
+                if src.interface:
+                    parser.enable_interface_mode()
+                let parsed = parser.parse_module()
+                self.diags = move parser.diags
+                self.process_module_with_pool(work, text, parsed)
+            work += 1
+        work
+
+    mut fn fb_push_bound(sym: i32):
+        if sym <= 0:
+            return
+        let prev = self.fb_bound_counts.get(sym) ?? 0
+        self.fb_bound_counts.insert(sym, prev + 1)
+        self.fb_bound_stack.push(sym)
+
+    mut fn fb_pop_to(mark: isize):
+        while self.fb_bound_stack.len() > mark:
+            let sym = self.fb_bound_stack[self.fb_bound_stack.len() - 1]
+            self.fb_bound_stack.pop()
+            let prev = self.fb_bound_counts.get(sym) ?? 0
+            if prev > 0:
+                self.fb_bound_counts.insert(sym, prev - 1)
+
+    mut fn fb_record_ref(module_id: i32, sym: i32):
+        if sym <= 0:
+            return
+        if (self.fb_bound_counts.get(sym) ?? 0) > 0:
+            return
+        let key = resolve_binding_key(module_id, sym)
+        if self.fb_ref_seen.contains(key):
+            return
+        self.fb_ref_seen.insert(key, 1)
+        self.fb_ref_mods.push(module_id)
+        self.fb_ref_syms.push(sym)
+
+    // Bind and publish every type/fn name declared by a `contract` block
+    // (resources, handles, messages, error types, fn items, and renames) so
+    // neither this module nor its importers trigger Tier 5 std fallback for
+    // names the rendered contract supplies.
+    mut fn fb_record_contract_decls(ast_pool: &AstPool, module_id: i32, decl: i32):
+        let extra_start = ast_pool.get_data1(decl)
+        let item_count = ast_pool.get_data2(decl)
+        for ii in 0..item_count:
+            let item = resolve_extra_or_zero(ast_pool, extra_start + ii)
+            if not resolve_node_valid(ast_pool, item):
+                continue
+            let ik = ast_pool.kind(item)
+            if ik == NodeKind.NK_CONTRACT_RESOURCE or ik == NodeKind.NK_CONTRACT_MESSAGE or ik == NodeKind.NK_CONTRACT_ERROR:
+                let sym = ast_pool.get_data0(item)
+                if sym > 0:
+                    self.fb_push_bound(sym)
+                    self.fb_extra_defs.insert(resolve_binding_key(module_id, sym), 1)
+            else if ik == NodeKind.NK_CONTRACT_FN:
+                let sym = ast_pool.get_data0(item)
+                if sym > 0:
+                    self.fb_push_bound(sym)
+                    self.fb_extra_defs.insert(resolve_binding_key(module_id, sym), 1)
+                let cstart = ast_pool.get_data1(item)
+                let ccount = ast_pool.get_data2(item)
+                for ci in 0..ccount:
+                    let clause = resolve_extra_or_zero(ast_pool, cstart + ci)
+                    if resolve_node_valid(ast_pool, clause) and ast_pool.get_data0(clause) == CONTRACT_CLAUSE_RENAME:
+                        let rsym = resolve_extra_or_zero(ast_pool, ast_pool.get_data1(clause))
+                        if rsym > 0:
+                            self.fb_push_bound(rsym)
+                            self.fb_extra_defs.insert(resolve_binding_key(module_id, rsym), 1)
+
+    mut fn collect_module_fallback_refs(ast_pool: &AstPool, module_id: i32):
+        self.fb_bound_counts = [:]
+        self.fb_bound_stack = []
+        let decl_count = ast_pool.decl_count()
+        // Bind all top-level declarations in this module (tier 2 shadows tier 5).
+        for di in 0..decl_count:
+            if module_id == 0 and self.root_prefix_skip > 0 and di >= 1 and di < self.root_prefix_skip:
+                continue
+            let decl = ast_pool.get_decl(di)
+            let kind = ast_pool.kind(decl)
+            if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_TRAIT_DECL:
+                let sym = ast_pool.get_data0(decl)
+                if sym > 0 and not self.pool.resolve(sym).contains("."):
+                    self.fb_push_bound(sym)
+            else if kind == NodeKind.NK_CONTRACT:
+                self.fb_record_contract_decls(ast_pool, module_id, decl as i32)
+        // Bind explicit import namespaces of this module so `ns.member` does not look unbound.
+        let imp_start = self.module_import_starts[module_id]
+        let imp_count = self.module_import_counts[module_id]
+        for ii in 0..imp_count:
+            let imp = self.result.imports[imp_start + ii]
+            if imp.namespace.len() > 0:
+                self.fb_push_bound(self.pool.intern(imp.namespace))
+        // Walk declarations for bare references; skip NK_IMPL_DECL header target/trait (§18.2).
+        for di in 0..decl_count:
+            if module_id == 0 and self.root_prefix_skip > 0 and di >= 1 and di < self.root_prefix_skip:
+                continue
+            let decl = ast_pool.get_decl(di)
+            let kind = ast_pool.kind(decl)
+            if kind == NodeKind.NK_FN_DECL:
+                self.fb_walk_fn_decl(ast_pool, module_id, decl as i32)
+            else if kind == NodeKind.NK_EXTERN_FN:
+                self.fb_walk_extern_fn(ast_pool, module_id, decl as i32)
+            else if kind == NodeKind.NK_TYPE_DECL:
+                self.fb_walk_type_decl(ast_pool, module_id, decl as i32)
+            else if kind == NodeKind.NK_LET_DECL:
+                self.fb_walk_let_decl(ast_pool, module_id, decl as i32)
+            else if kind == NodeKind.NK_TRAIT_DECL:
+                self.fb_walk_trait_decl(ast_pool, module_id, decl as i32)
+
+    mut fn fb_walk_fn_decl(ast_pool: &AstPool, module_id: i32, fn_node: i32):
+        let mark = self.fb_bound_stack.len()
+        let meta = ast_pool.find_fn_meta(fn_node)
+        if meta >= 0:
+            let tp_start = ast_pool.fn_meta_tp_start(meta)
+            let tp_count = ast_pool.fn_meta_tp_count(meta)
+            for ti in 0..tp_count:
+                self.fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
+            let param_start = ast_pool.fn_meta_param_start(meta)
+            let param_count = ast_pool.fn_meta_param_count(meta)
+            for pi in 0..param_count:
+                self.fb_push_bound(ast_pool.fn_param_name(param_start, pi))
+            for pi in 0..param_count:
+                let ty_node = ast_pool.fn_param_type(param_start, pi)
+                if resolve_node_valid(ast_pool, ty_node):
+                    self.fb_walk_type(ast_pool, module_id, ty_node)
+            let ret_ty = ast_pool.fn_meta_ret(meta)
+            if resolve_node_valid(ast_pool, ret_ty):
+                self.fb_walk_type(ast_pool, module_id, ret_ty)
+        let body = ast_pool.get_data1(fn_node)
+        if not ast_pool.fn_decl_body_is_interface(fn_node) and resolve_node_valid(ast_pool, body):
+            self.fb_walk_expr(ast_pool, module_id, body)
+        self.fb_pop_to(mark)
+
+    mut fn fb_walk_extern_fn(ast_pool: &AstPool, module_id: i32, decl: i32):
+        let es = ast_pool.get_data1(decl)
+        if not resolve_extra_valid(ast_pool, es + 1):
+            return
+        let ret_ty = resolve_extra_or_zero(ast_pool, es)
+        self.fb_walk_type(ast_pool, module_id, ret_ty)
+        let pcount = resolve_extra_or_zero(ast_pool, es + 1)
+        for pi in 0..pcount:
+            let pty = resolve_extra_or_zero(ast_pool, es + 2 + pi * 3 + 1)
+            self.fb_walk_type(ast_pool, module_id, pty)
+
+    mut fn fb_walk_type_decl(ast_pool: &AstPool, module_id: i32, decl: i32):
+        let es = ast_pool.get_data1(decl)
+        let sub_kind = type_decl_sub_kind(ast_pool.get_data2(decl))
+        let mark = self.fb_bound_stack.len()
+        if sub_kind == TypeDeclKind.Struct or sub_kind == TypeDeclKind.Union:
+            let fcount = resolve_extra_or_zero(ast_pool, es)
+            let after_fields = es + 1 + fcount * 3
+            let tp_start = resolve_extra_or_zero(ast_pool, after_fields + 1)
+            let tp_count = resolve_extra_or_zero(ast_pool, after_fields + 2)
+            for ti in 0..tp_count:
+                self.fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
+            for fi in 0..fcount:
+                let fty = resolve_extra_or_zero(ast_pool, es + 1 + fi * 3 + 1)
+                let fdef = resolve_extra_or_zero(ast_pool, es + 1 + fi * 3 + 2)
+                self.fb_walk_type(ast_pool, module_id, fty)
+                if fdef != 0:
+                    self.fb_walk_expr(ast_pool, module_id, fdef)
+        else if type_decl_is_enum(sub_kind):
+            let vcount = resolve_extra_or_zero(ast_pool, es)
+            var scan = es + 1
+            for _ in 0..vcount:
+                let pcount = resolve_extra_or_zero(ast_pool, scan + 1)
+                scan = scan + 2 + pcount
+            let tp_start = resolve_extra_or_zero(ast_pool, scan + 1)
+            let tp_count = resolve_extra_or_zero(ast_pool, scan + 2)
+            for ti in 0..tp_count:
+                self.fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
+            var pos = es + 1
+            for _ in 0..vcount:
+                let pcount = resolve_extra_or_zero(ast_pool, pos + 1)
+                for pi in 0..pcount:
+                    self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, pos + 2 + pi))
+                pos = pos + 2 + pcount
+        else if sub_kind == TypeDeclKind.Alias or sub_kind == TypeDeclKind.Distinct:
+            let tp_start = resolve_extra_or_zero(ast_pool, es + 2)
+            let tp_count = resolve_extra_or_zero(ast_pool, es + 3)
+            for ti in 0..tp_count:
+                self.fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
+            self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, es))
+        self.fb_pop_to(mark)
+
+    mut fn fb_walk_let_decl(ast_pool: &AstPool, module_id: i32, decl: i32):
+        let flags = ast_pool.get_data2(decl)
+        let packed = flags / 16
+        if packed > 0:
+            self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, packed - 1))
+        let val = ast_pool.get_data1(decl)
+        if resolve_node_valid(ast_pool, val) and ast_pool.kind(val) != NodeKind.NK_INTERFACE_PROVIDED:
+            self.fb_walk_expr(ast_pool, module_id, val)
+
+    mut fn fb_walk_trait_decl(ast_pool: &AstPool, module_id: i32, decl: i32):
+        let es = ast_pool.get_data1(decl)
+        let mcount = resolve_extra_or_zero(ast_pool, es)
+        for mi in 0..mcount:
+            let mnode = resolve_extra_or_zero(ast_pool, es + 1 + mi)
+            if resolve_node_valid(ast_pool, mnode) and ast_pool.kind(mnode) == NodeKind.NK_FN_DECL:
+                self.fb_walk_fn_decl(ast_pool, module_id, mnode)
+
+    mut fn fb_walk_type(ast_pool: &AstPool, module_id: i32, node: i32):
+        if not resolve_node_valid(ast_pool, node):
+            return
+        let kind = ast_pool.kind(node)
+        if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
+            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            return
+        if kind == NodeKind.NK_TYPE_GENERIC:
+            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            let start = ast_pool.get_data1(node)
+            let count = ast_pool.get_data2(node)
+            for i in 0..count:
+                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+            return
+        if kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_OPTIONAL or kind == NodeKind.NK_TYPE_SLICE:
+            self.fb_walk_type(ast_pool, module_id, ast_pool.get_data0(node))
+            return
+        if kind == NodeKind.NK_TYPE_ARRAY:
+            self.fb_walk_type(ast_pool, module_id, ast_pool.get_data0(node))
+            if ast_pool.get_data2(node) != 0:
+                self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            return
+        if kind == NodeKind.NK_TYPE_TUPLE:
+            let start = ast_pool.get_data0(node)
+            let count = ast_pool.get_data1(node)
+            for i in 0..count:
+                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+            return
+        if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
+            let start = ast_pool.get_data0(node)
+            let count = ast_pool.get_data1(node)
+            for i in 0..count:
+                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+            self.fb_walk_type(ast_pool, module_id, ast_pool.get_data2(node))
+            return
+        if kind == NodeKind.NK_TYPE_TYPEOF:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+
+    mut fn fb_bind_pattern(ast_pool: &AstPool, module_id: i32, pat: i32):
+        if not resolve_node_valid(ast_pool, pat):
+            return
+        let kind = ast_pool.kind(pat)
+        if kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_REST:
+            self.fb_push_bound(ast_pool.get_data0(pat))
+            return
+        if kind == NodeKind.NK_PAT_AT_BINDING:
+            self.fb_push_bound(ast_pool.get_data0(pat))
+            self.fb_bind_pattern(ast_pool, module_id, ast_pool.get_data1(pat))
+            return
+        if kind == NodeKind.NK_PAT_TYPED_BIND:
+            self.fb_record_ref(module_id, ast_pool.get_data1(pat))
+            self.fb_push_bound(ast_pool.get_data0(pat))
+            return
+        if kind == NodeKind.NK_PAT_VARIANT or kind == NodeKind.NK_PAT_ENUM_SHORTHAND:
+            if kind == NodeKind.NK_PAT_VARIANT:
+                self.fb_record_ref(module_id, ast_pool.get_data0(pat))
+            let start = ast_pool.get_data1(pat)
+            let count = ast_pool.get_data2(pat)
+            for i in 0..count:
+                let inner = resolve_extra_or_zero(ast_pool, start + i)
+                if inner != pat and ast_pool.is_pattern_node(inner):
+                    self.fb_bind_pattern(ast_pool, module_id, inner)
+            return
+        if kind == NodeKind.NK_PAT_TUPLE or kind == NodeKind.NK_PAT_OR:
+            let start = ast_pool.get_data0(pat)
+            let count = ast_pool.get_data1(pat)
+            for i in 0..count:
+                self.fb_bind_pattern(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+            return
+        if kind == NodeKind.NK_PAT_STRUCT:
+            self.fb_record_ref(module_id, ast_pool.get_data0(pat))
+            let start = ast_pool.get_data1(pat)
+            let count = ast_pool.get_data2(pat)
+            for i in 0..count:
+                let fpat = resolve_extra_or_zero(ast_pool, start + i * 2 + 1)
+                if fpat != 0:
+                    self.fb_bind_pattern(ast_pool, module_id, fpat)
+                else:
+                    self.fb_push_bound(resolve_extra_or_zero(ast_pool, start + i * 2))
+            return
+        if kind == NodeKind.NK_PAT_SLICE:
+            let start = ast_pool.get_data0(pat)
+            let head_count = ast_pool.get_data1(pat)
+            for i in 0..head_count:
+                self.fb_push_bound(resolve_extra_or_zero(ast_pool, start + 1 + i))
+            self.fb_push_bound(ast_pool.get_data2(pat))
+
+    mut fn fb_walk_expr(ast_pool: &AstPool, module_id: i32, node: i32):
+        if not resolve_node_valid(ast_pool, node):
+            return
+        let kind = ast_pool.kind(node)
+        if kind == NodeKind.NK_IDENT:
+            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            return
+        if kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT or kind == NodeKind.NK_STRING_LIT or kind == NodeKind.NK_BOOL_LIT or kind == NodeKind.NK_C_STRING_LIT or kind == NodeKind.NK_NULL_LIT or kind == NodeKind.NK_GOTO or kind == NodeKind.NK_REGEX_LIT:
+            return
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_BREAK or kind == NodeKind.NK_COMPTIME_ERROR:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            return
+        if kind == NodeKind.NK_UNARY or kind == NodeKind.NK_LABEL:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            return
+        if kind == NodeKind.NK_BINARY:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            return
+        if kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS or kind == NodeKind.NK_RANGE:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            return
+        if kind == NodeKind.NK_PIPELINE:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let rhs = ast_pool.get_data1(node)
+            if resolve_node_valid(ast_pool, rhs):
+                let rkind = ast_pool.kind(rhs)
+                if rkind == NodeKind.NK_IDENT and resolve_is_pipeline_adapter_name(self.pool.resolve(ast_pool.get_data0(rhs))):
+                    return
+                if rkind == NodeKind.NK_CALL:
+                    let callee = ast_pool.get_data0(rhs)
+                    if resolve_node_valid(ast_pool, callee) and ast_pool.kind(callee) == NodeKind.NK_IDENT and resolve_is_pipeline_adapter_name(self.pool.resolve(ast_pool.get_data0(callee))):
+                        let astart = ast_pool.get_data1(rhs)
+                        let acount = ast_pool.get_data2(rhs)
+                        for ai in 0..acount:
+                            self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, astart + ai))
+                        return
+                self.fb_walk_expr(ast_pool, module_id, rhs)
+            return
+        if kind == NodeKind.NK_FIELD_ACCESS:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            return
+        if kind == NodeKind.NK_CALL:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let start = ast_pool.get_data1(node)
+            let count = ast_pool.get_data2(node)
+            for i in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+            return
+        if kind == NodeKind.NK_INDEX:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            if ast_pool.get_data2(node) != 0:
+                self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            return
+        if kind == NodeKind.NK_MULTI_INDEX:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let start = ast_pool.get_data1(node)
+            let count = ast_pool.get_data2(node)
+            for i in 0..count:
+                let spec = resolve_extra_or_zero(ast_pool, start + i)
+                if resolve_node_valid(ast_pool, spec):
+                    self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(spec))
+                    self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(spec))
+            return
+        if kind == NodeKind.NK_SLICE or kind == NodeKind.NK_IF_EXPR:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            return
+        if kind == NodeKind.NK_CAST:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_walk_type(ast_pool, module_id, ast_pool.get_data1(node))
+            return
+        if kind == NodeKind.NK_FSTRING:
+            let seg_count = ast_pool.get_data0(node)
+            var pos = ast_pool.get_data1(node)
+            for _ in 0..seg_count:
+                let seg_kind = resolve_extra_or_zero(ast_pool, pos)
+                if seg_kind == FStringSegmentKind.EXPR:
+                    self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, pos + 1))
+                    pos += 3
+                else:
+                    pos += 2
+            return
+        if kind == NodeKind.NK_BLOCK:
+            let mark = self.fb_bound_stack.len()
+            let start = ast_pool.get_data0(node)
+            let count = ast_pool.get_data1(node)
+            for si in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + si))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_LET_BINDING:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            let flags = ast_pool.get_data2(node)
+            let encoded = flags / 2
+            if encoded > 0:
+                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, encoded - 1))
+            self.fb_push_bound(ast_pool.get_data0(node))
+            return
+        if kind == NodeKind.NK_LET_ELSE:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_walk_type(ast_pool, module_id, ast_pool.let_pattern_type_ann(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            self.fb_bind_pattern(ast_pool, module_id, ast_pool.let_pattern(node))
+            return
+        if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            let start = ast_pool.get_data0(node)
+            let count = ast_pool.get_data1(node)
+            for ni in 0..count:
+                self.fb_push_bound(resolve_extra_or_zero(ast_pool, start + ni))
+            return
+        if kind == NodeKind.NK_WHILE:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let mark = self.fb_bound_stack.len()
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_DO_WHILE:
+            let mark = self.fb_bound_stack.len()
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_pop_to(mark)
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            return
+        if kind == NodeKind.NK_LOOP:
+            let mark = self.fb_bound_stack.len()
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_FOR:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            let mark = self.fb_bound_stack.len()
+            let binding = ast_pool.get_data0(node)
+            if ast_pool.for_binding_is_pattern(node):
+                self.fb_bind_pattern(ast_pool, module_id, binding)
+            else:
+                self.fb_push_bound(binding)
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_MATCH:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let start = ast_pool.get_data1(node)
+            let count = ast_pool.get_data2(node)
+            for ai in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + ai))
+            return
+        if kind == NodeKind.NK_MATCH_ARM:
+            let mark = self.fb_bound_stack.len()
+            self.fb_bind_pattern(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT:
+            let start = ast_pool.get_data0(node)
+            let count = ast_pool.get_data1(node)
+            for i in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+            if kind == NodeKind.NK_ARRAY_LIT and ast_pool.get_data2(node) != 0:
+                self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            return
+        if kind == NodeKind.NK_MAP_LIT:
+            let start = ast_pool.get_data0(node)
+            let count = ast_pool.get_data1(node)
+            for i in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i * 2))
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i * 2 + 1))
+            return
+        if kind == NodeKind.NK_ARRAY_COMPREHENSION:
+            let mark = self.fb_bound_stack.len()
+            let comp_start = ast_pool.get_data1(node)
+            let clause_count = ast_pool.get_data2(node)
+            for ci in 0..clause_count:
+                let base = comp_start + ci * 3
+                let binding = resolve_extra_or_zero(ast_pool, base)
+                let iterable = resolve_extra_or_zero(ast_pool, base + 1)
+                let filter = resolve_extra_or_zero(ast_pool, base + 2)
+                self.fb_walk_expr(ast_pool, module_id, iterable)
+                if ast_pool.comprehension_binding_is_pattern(node, binding):
+                    self.fb_bind_pattern(ast_pool, module_id, binding)
+                else:
+                    self.fb_push_bound(binding)
+                if filter != 0:
+                    self.fb_walk_expr(ast_pool, module_id, filter)
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_MAP_COMPREHENSION:
+            let mark = self.fb_bound_stack.len()
+            let comp_start = ast_pool.get_data0(node)
+            let clause_count = ast_pool.get_data1(node)
+            for ci in 0..clause_count:
+                let base = comp_start + 2 + ci * 3
+                let binding = resolve_extra_or_zero(ast_pool, base)
+                let iterable = resolve_extra_or_zero(ast_pool, base + 1)
+                let filter = resolve_extra_or_zero(ast_pool, base + 2)
+                self.fb_walk_expr(ast_pool, module_id, iterable)
+                if ast_pool.comprehension_binding_is_pattern(node, binding):
+                    self.fb_bind_pattern(ast_pool, module_id, binding)
+                else:
+                    self.fb_push_bound(binding)
+                if filter != 0:
+                    self.fb_walk_expr(ast_pool, module_id, filter)
+            self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, comp_start))
+            self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, comp_start + 1))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_STRUCT_LIT:
+            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            let start = ast_pool.get_data1(node)
+            let count = ast_pool.get_data2(node)
+            for fi in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + fi * 2 + 1))
+            return
+        if kind == NodeKind.NK_RECORD_UPDATE:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let start = ast_pool.get_data1(node)
+            let count = ast_pool.get_data2(node)
+            for fi in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + fi * 2 + 1))
+            return
+        if kind == NodeKind.NK_CLOSURE:
+            let mark = self.fb_bound_stack.len()
+            let start = ast_pool.get_data1(node)
+            let count = ast_pool.get_data2(node)
+            for pi in 0..count:
+                self.fb_push_bound(resolve_extra_or_zero(ast_pool, start + pi * 2))
+                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + pi * 2 + 1))
+            self.fb_walk_type(ast_pool, module_id, ast_pool.closure_ret_type(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_OPTIONAL_CHAIN:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let es = ast_pool.get_data2(node)
+            let arg_count = ast_pool.optional_chain_arg_count(es)
+            let arg_start = ast_pool.optional_chain_arg_start(es)
+            for ai in 0..arg_count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, arg_start + ai))
+            return
+        if kind == NodeKind.NK_VARIANT_SHORTHAND:
+            let start = ast_pool.get_data1(node)
+            let count = ast_pool.get_data2(node)
+            for i in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+            return
+        if kind == NodeKind.NK_ENUM_VARIANT:
+            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            let es = ast_pool.get_data2(node)
+            let count = resolve_extra_or_zero(ast_pool, es)
+            for i in 0..count:
+                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, es + 1 + i))
+            return
+        if kind == NodeKind.NK_WITH_EXPR:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let mark = self.fb_bound_stack.len()
+            self.fb_push_bound(decode_with_binding_sym(ast_pool.get_data2(node)))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_WITH_IMPLICIT:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let mark = self.fb_bound_stack.len()
+            self.fb_push_bound(ast_pool.get_data2(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_WITH_TUPLE:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let mark = self.fb_bound_stack.len()
+            let wt_extra = ast_pool.get_data2(node)
+            let wt_count = resolve_extra_or_zero(ast_pool, wt_extra)
+            for wti in 0..wt_count:
+                self.fb_push_bound(resolve_extra_or_zero(ast_pool, wt_extra + 2 + wti))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_ASYNC_SCOPE or kind == NodeKind.NK_SCOPE:
+            let mark = self.fb_bound_stack.len()
+            self.fb_push_bound(ast_pool.get_data0(node))
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            self.fb_pop_to(mark)
+            return
+        if kind == NodeKind.NK_SELECT_AWAIT:
+            let start = ast_pool.get_data0(node)
+            let count = ast_pool.get_data1(node)
+            for ai in 0..count:
+                let name_sym = resolve_extra_or_zero(ast_pool, start + ai * 3)
+                let task_expr = resolve_extra_or_zero(ast_pool, start + ai * 3 + 1)
+                let arm_body = resolve_extra_or_zero(ast_pool, start + ai * 3 + 2)
+                self.fb_walk_expr(ast_pool, module_id, task_expr)
+                let mark = self.fb_bound_stack.len()
+                self.fb_push_bound(name_sym)
+                self.fb_walk_expr(ast_pool, module_id, arm_body)
+                self.fb_pop_to(mark)
+
+    mut fn enqueue_fallback_std_modules():
+        let mod_defs: HashMap[i64, i32, Minted] = [:]
+        for d in self.result.defs:
+            if d.parent_def < 0 and d.name_sym > 0:
+                mod_defs.insert(resolve_binding_key(d.module_id, d.name_sym), 1)
+        var ri: isize = 0
+        while ri < self.fb_ref_syms.len():
+            let mid = self.fb_ref_mods[ri]
+            let sym = self.fb_ref_syms[ri]
+            ri += 1
+            let name = self.pool.resolve(sym)
+            // Skip if an explicit non-prelude import of `mid` already supplies `sym` (tier 3).
+            var imported = false
+            let imp_start = self.module_import_starts[mid]
+            let imp_count = self.module_import_counts[mid]
+            for ii in 0..imp_count:
+                let imp = self.result.imports[imp_start + ii]
+                if imp.target_module < 0:
+                    continue
+                if imp.path_text == "std.prelude" or imp.path_text == "std.prelude_core" or imp.path_text == "std.prelude_alloc":
+                    continue
+                if imp.selected.len() > 0:
+                    if resolve_selected_contains(imp.selected, name):
+                        imported = true
+                        break
+                else if mod_defs.contains(resolve_binding_key(imp.target_module, sym)) or self.fb_extra_defs.contains(resolve_binding_key(imp.target_module, sym)):
+                    imported = true
+                    break
+            if imported:
+                continue
+            let unique_mod = embedded_std_fallback_unique_module(name)
+            if unique_mod.len() == 0:
+                continue
+            let fpath = embedded_std_fallback_module_path(unique_mod)
+            if fpath.len() > 0 and not self.module_map.contains(fpath):
+                self.reserve_module(fpath, resolve_dirname(fpath), -1)
+                self.result.fallback_modules.push(resolve_owned_text(fpath))
