@@ -23,16 +23,16 @@ fn Span.zero:
 
 impl Span:
     fn len() -> i32:
-        self.end - self.start
+        end - start
 
     fn is_valid() -> bool:
-        self.file >= 0 and self.start >= 0 and self.end >= self.start
+        file >= 0 and start >= 0 and end >= start
 
     fn merge(other: &Span) -> Span:
         Span {
-            file: self.file,
-            start: span_min_i32(self.start, other.start),
-            end: span_max_i32(self.end, other.end),
+            file: file,
+            start: span_min_i32(start, other.start),
+            end: span_max_i32(end, other.end),
         }
 
 fn span_min_i32(a: i32, b: i32) -> i32:

@@ -2580,35 +2580,35 @@ fn PoolState.new() -> Self:
 // outlived `:battery` by minutes). Killing them here covers every such return.
 impl Drop for PoolState:
     move fn drop():
-        for i in 0..self.names.len():
-            if i < self.oldest or self.done[i] != 0: continue
-            with_eprint("build: stopping '" ++ self.names[i] ++ "', still running when the build ended")
-            build_graph_rt_exec_wait(self.pids[i], 1)
-            if self.slots[i] >= 0: build_graph_jobserver_release(with_getenv_str("WITH_BUILD_JOBSERVER"), self.slots[i])
+        for i in 0..names.len():
+            if i < oldest or done[i] != 0: continue
+            with_eprint("build: stopping '" ++ names[i] ++ "', still running when the build ended")
+            build_graph_rt_exec_wait(pids[i], 1)
+            if slots[i] >= 0: build_graph_jobserver_release(with_getenv_str("WITH_BUILD_JOBSERVER"), slots[i])
 
 impl PoolState:
-    fn has_live(): self.oldest < self.names.len()
+    fn has_live(): oldest < names.len()
 
-    fn live_len(): self.names.len() - self.oldest
+    fn live_len(): names.len() - oldest
 
     // Children still running: spawned and not yet reaped by a sweep.
     fn running_len() -> isize:
         var n = 0
-        for i in self.oldest..self.names.len():
-            if self.done[i] == 0: n += 1
+        for i in oldest..names.len():
+            if done[i] == 0: n += 1
         n
 
-    fn head_done(): self.has_live() and self.done[self.oldest] != 0
+    fn head_done(): has_live() and done[oldest] != 0
 
     // Lane `i` has exited with `rc`: timestamp it and free its slot.
     mut fn finish(i: isize, rc: i32):
-        self.done[i] = 1
-        self.done_rcs[i] = rc
-        self.done_ats[i] = with_clock_nanos()
-        self.done_rsss[i] = build_graph_rt_child_maxrss()
-        if self.slots[i] >= 0:
-            build_graph_jobserver_release(with_getenv_str("WITH_BUILD_JOBSERVER"), self.slots[i])
-            self.slots[i] = -1
+        done[i] = 1
+        done_rcs[i] = rc
+        done_ats[i] = with_clock_nanos()
+        done_rsss[i] = build_graph_rt_child_maxrss()
+        if slots[i] >= 0:
+            build_graph_jobserver_release(with_getenv_str("WITH_BUILD_JOBSERVER"), slots[i])
+            slots[i] = -1
 
     // Admission counts running children, not unretired ones: a lane that
     // finishes behind a slower, older sibling frees its slot at once instead
@@ -2618,47 +2618,47 @@ impl PoolState:
     // not being retired, so its budget runs from spawn: one past it is killed
     // (with_exec_wait's timeout path) and reads as a timeout at retire.
     mut fn wait_for_slot(width: i32):
-        self.sweep()
-        while self.running_len() >= width:
+        sweep()
+        while running_len() >= width:
             build_graph_rt_usleep(10000)
-            self.sweep()
+            sweep()
             let now = with_clock_nanos()
-            for i in self.oldest..self.names.len():
-                if self.done[i] != 0 or now - self.t0s[i] < self.timeouts[i] as i64 * 1000000: continue
-                self.finish(i, build_graph_rt_exec_wait(self.pids[i], 1))
+            for i in oldest..names.len():
+                if done[i] != 0 or now - t0s[i] < timeouts[i] as i64 * 1000000: continue
+                finish(i, build_graph_rt_exec_wait(pids[i], 1))
 
     fn dep_inflight(dep_name: &str) -> bool:
-        for pi in self.oldest..self.names.len():
-            if self.retired[pi] == 0 and self.names[pi] == dep_name:
+        for pi in oldest..names.len():
+            if retired[pi] == 0 and names[pi] == dep_name:
                 return true
         false
 
     mut fn push(name: str, pid: i32, t0: i64, out_path: str, err_path: str, timeout_ms: i32, ran_via_runner: i32, effects_path: str, slot: i32):
-        self.slots.push(slot)
-        self.names.push(name)
-        self.pids.push(pid)
-        self.t0s.push(t0)
-        self.outs.push(out_path)
-        self.errs.push(err_path)
-        self.timeouts.push(timeout_ms)
-        self.via_runner.push(ran_via_runner)
-        self.effects_paths.push(effects_path)
-        self.done.push(0)
-        self.done_rcs.push(0)
-        self.done_ats.push(0)
-        self.done_rsss.push(0)
-        self.retired.push(0)
+        slots.push(slot)
+        names.push(name)
+        pids.push(pid)
+        t0s.push(t0)
+        outs.push(out_path)
+        errs.push(err_path)
+        timeouts.push(timeout_ms)
+        via_runner.push(ran_via_runner)
+        effects_paths.push(effects_path)
+        done.push(0)
+        done_rcs.push(0)
+        done_ats.push(0)
+        done_rsss.push(0)
+        retired.push(0)
 
     // One nonblocking pass over the live entries: reap and timestamp any
     // child that has exited, in-order or not.
     mut fn sweep() -> Unit:
-        for i in self.oldest..self.names.len():
-            if self.done[i] != 0:
+        for i in oldest..names.len():
+            if done[i] != 0:
                 continue
-            let rc = build_graph_rt_exec_try_wait(self.pids[i])
+            let rc = build_graph_rt_exec_try_wait(pids[i])
             if rc == -2:
                 continue
-            self.finish(i, rc)
+            finish(i, rc)
         return
 
     // Block until the oldest worker is done (sweeping siblings while we
@@ -2668,60 +2668,60 @@ impl PoolState:
     // The first lane (in spawn order) that has finished and is not yet
     // retired, or -1.
     mut fn next_done() -> isize:
-        self.sweep()
-        for i in self.oldest as isize..self.names.len():
-            if self.retired[i] == 0 and self.done[i] != 0: return i
+        sweep()
+        for i in oldest as isize..names.len():
+            if retired[i] == 0 and done[i] != 0: return i
         -1
 
     // Block until some lane finishes (enforcing each lane's budget as
     // wait_for_slot does) and return it.
     mut fn wait_any_done() -> isize:
         while true:
-            let d = self.next_done()
+            let d = next_done()
             if d >= 0: return d
             build_graph_rt_usleep(10000)
             let now = with_clock_nanos()
-            for i in self.oldest as isize..self.names.len():
-                if self.retired[i] != 0 or self.done[i] != 0 or now - self.t0s[i] < self.timeouts[i] as i64 * 1000000: continue
-                self.finish(i, build_graph_rt_exec_wait(self.pids[i], 1))
+            for i in oldest as isize..names.len():
+                if retired[i] != 0 or done[i] != 0 or now - t0s[i] < timeouts[i] as i64 * 1000000: continue
+                finish(i, build_graph_rt_exec_wait(pids[i], 1))
         -1
 
-    mut fn retire_oldest() -> PoolRetireResult: self.retire_at(self.oldest)
+    mut fn retire_oldest() -> PoolRetireResult: retire_at(oldest)
 
     // Retire lane `at`: wait for it, replay its output, report its wall.
     mut fn retire_at(at: isize) -> PoolRetireResult:
         let idx = at as i64
-        self.sweep()
-        if self.done[idx] == 0:
-            let deadline = with_clock_nanos() + self.timeouts[idx] as i64 * 1000000
-            while self.done[idx] == 0:
+        sweep()
+        if done[idx] == 0:
+            let deadline = with_clock_nanos() + timeouts[idx] as i64 * 1000000
+            while done[idx] == 0:
                 if with_clock_nanos() >= deadline:
-                    self.finish(at, build_graph_rt_exec_wait(self.pids[idx], 1))
+                    finish(at, build_graph_rt_exec_wait(pids[idx], 1))
                     break
                 build_graph_rt_usleep(10000)
-                self.sweep()
-        self.retired[idx] = 1
-        while self.oldest < self.names.len() and self.retired[self.oldest] != 0:
-            self.oldest = self.oldest + 1
-        let name = self.names[idx]
-        let rc = self.done_rcs[idx]
-        let spent = self.done_ats[idx] - self.t0s[idx]
-        let child_rss = self.done_rsss[idx]
-        let out_text = with_fs_read_file(self.outs[idx])
+                sweep()
+        retired[idx] = 1
+        while oldest < names.len() and retired[oldest] != 0:
+            oldest = oldest + 1
+        let name = names[idx]
+        let rc = done_rcs[idx]
+        let spent = done_ats[idx] - t0s[idx]
+        let child_rss = done_rsss[idx]
+        let out_text = with_fs_read_file(outs[idx])
         if out_text.len() > 0:
             with_write(out_text)
-        let err_text = with_fs_read_file(self.errs[idx])
+        let err_text = with_fs_read_file(errs[idx])
         if err_text.len() > 0:
             with_ewrite(err_text)
         // A worker whose capture files are gone at retire ran an action that
         // removed out/command/<target> (its scratch, once); whatever it
         // printed is lost, and a failure would otherwise arrive with no
         // message (the no-host-toolchain lane, 2026-10-18).
-        if with_fs_file_exists(self.errs[idx]) == 0 or with_fs_file_exists(self.outs[idx]) == 0:
+        if with_fs_file_exists(errs[idx]) == 0 or with_fs_file_exists(outs[idx]) == 0:
             with_eprint("error: build.with target '" ++ name ++ "' removed its own capture files under out/command/ while it ran; its output is lost (an action's scratch is a subdirectory of its capture directory, never the directory)")
         build_graph_time_eprint("[time] " ++ name ++ " " ++ build_graph_time_fmt(spent))
-        let ran_via_runner = self.via_runner[idx]
-        let effects_path = with_str_clone_ref(self.effects_paths[idx])
+        let ran_via_runner = via_runner[idx]
+        let effects_path = with_str_clone_ref(effects_paths[idx])
         if rc == 124:
             with_eprint("error: build.with target '" ++ name ++ "' timed out")
             return PoolRetireResult { rc: 124, name: with_str_clone_ref(name), spent, maxrss: child_rss, via_runner: ran_via_runner, effects_path }

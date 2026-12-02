@@ -9,33 +9,33 @@ use std.string.StringBuilder
 impl MirModule:
     mut fn snapshot_sema_types(sema: &Sema):
         for i in 0..sema.type_kinds.len():
-            self.sema_type_kinds.push(sema.type_kinds[i])
+            sema_type_kinds.push(sema.type_kinds[i])
         for i in 0..sema.type_d0.len():
-            self.sema_type_d0.push(sema.type_d0[i])
+            sema_type_d0.push(sema.type_d0[i])
         for i in 0..sema.type_d1.len():
-            self.sema_type_d1.push(sema.type_d1[i])
+            sema_type_d1.push(sema.type_d1[i])
         for i in 0..sema.type_d2.len():
-            self.sema_type_d2.push(sema.type_d2[i])
+            sema_type_d2.push(sema.type_d2[i])
         for i in 0..sema.type_extra.len():
-            self.sema_type_extra.push(sema.type_extra[i])
+            sema_type_extra.push(sema.type_extra[i])
         // Deep-copy like the type-table Vecs above: assigning the handle would
         // leave sema and this module as two owners of one map, and both drop.
-        for (tid, packed) in sema.bitpacked_types: self.sema_bitpacked_types.insert(tid, packed)
-        for (tid, repr) in sema.disc_repr_types: self.sema_disc_repr_types.insert(tid, repr)
-        for (sym, name) in sema.distinct_type_names: self.sema_distinct_type_names.insert(sym, name)
+        for (tid, packed) in sema.bitpacked_types: sema_bitpacked_types.insert(tid, packed)
+        for (tid, repr) in sema.disc_repr_types: sema_disc_repr_types.insert(tid, repr)
+        for (sym, name) in sema.distinct_type_names: sema_distinct_type_names.insert(sym, name)
         for tid in 1..sema.type_kinds.len():
-            if sema.is_c_void_like_type(tid as i32): self.sema_c_void_like_types.insert(tid as i32, 1)
-        self.sema_result_sym = sema.syms.result
-        self.sema_task_sym = sema.syms.task
-        self.sema_scoped_task_sym = sema.syms.scoped_task
+            if sema.is_c_void_like_type(tid as i32): sema_c_void_like_types.insert(tid as i32, 1)
+        sema_result_sym = sema.syms.result
+        sema_task_sym = sema.syms.task
+        sema_scoped_task_sym = sema.syms.scoped_task
         // Sema's option-pointer rule (is_option_pointer_type) keys on the
         // Option symbol alone. This was set only beside Box's, so a program
         // that never loads std.box (`--no-prelude`) had a function pointer
         // stored into an `Option[fn]` refused by the validator.
-        self.sema_option_sym = sema.syms.option
+        sema_option_sym = sema.syms.option
         if sema.type_symbol_is_std_box(sema.syms.box):
-            self.sema_box_sym = sema.syms.box
-        self.snapshot_moved_drop_types(sema)
+            sema_box_sym = sema.syms.box
+        snapshot_moved_drop_types(sema)
 
     // D65 (#1647, #1639): Sema's call targets, keyed by this module's pool.
     // Symbol ids belong to their pool (a Sema id probed against the output
@@ -47,22 +47,22 @@ impl MirModule:
         for si in 0..sema.sig_names.len():
             let name = sema.pool_resolve(sema.sig_names[si])
             if name.len() > 0:
-                self.sema_callable_syms.insert(pool.intern(name), MirCallableClass.Signature as i32)
+                sema_callable_syms.insert(pool.intern(name), MirCallableClass.Signature as i32)
         for (sym, _) in sema.generic_fn_nodes:
             if sema.generic_fn_node_for_symbol(sym) == 0: continue
             let mir_sym = pool.intern(sema.pool_resolve(sym))
-            if not self.sema_callable_syms.contains(mir_sym):
-                self.sema_callable_syms.insert(mir_sym, MirCallableClass.Generic as i32)
+            if not sema_callable_syms.contains(mir_sym):
+                sema_callable_syms.insert(mir_sym, MirCallableClass.Generic as i32)
         let builtins = sema.intrinsic_fn_syms()
         for builtin in builtins:
             let mir_sym = pool.intern(sema.pool_resolve(builtin))
-            if not self.sema_callable_syms.contains(mir_sym):
-                self.sema_callable_syms.insert(mir_sym, MirCallableClass.Intrinsic as i32)
+            if not sema_callable_syms.contains(mir_sym):
+                sema_callable_syms.insert(mir_sym, MirCallableClass.Intrinsic as i32)
         let generic_builtins = sema.generic_builtin_syms()
         for generic_builtin in generic_builtins:
             let mir_sym = pool.intern(sema.pool_resolve(generic_builtin))
-            if not self.sema_callable_syms.contains(mir_sym):
-                self.sema_callable_syms.insert(mir_sym, MirCallableClass.Intrinsic as i32)
+            if not sema_callable_syms.contains(mir_sym):
+                sema_callable_syms.insert(mir_sym, MirCallableClass.Intrinsic as i32)
         // #1735, #1742: each name's canonical signature (the one get_sig
         // answers) — its parameter types and which parameters consume.
         for si in 0..sema.sig_names.len() as i32:
@@ -73,19 +73,19 @@ impl MirModule:
             if name.len() == 0:
                 continue
             let mir_sym = pool.intern(name)
-            if self.sema_sig_param_starts.contains(mir_sym):
+            if sema_sig_param_starts.contains(mir_sym):
                 continue
             if sema.get_type_kind(sema.resolve_alias(sema.sig_return_type(si) as TypeId)) == TypeKind.TY_NEVER:
-                self.sema_never_returning_syms.insert(mir_sym, 1)
+                sema_never_returning_syms.insert(mir_sym, 1)
             let count = sema.sig_get_param_count(si)
-            self.sema_sig_param_starts.insert(mir_sym, self.sema_sig_param_data.len() as i32)
-            self.sema_sig_param_data.push(count)
+            sema_sig_param_starts.insert(mir_sym, sema_sig_param_data.len() as i32)
+            sema_sig_param_data.push(count)
             for pi in 0..count:
                 let param_ty = sema.sig_param_type(si, pi)
                 let kind = sema.get_type_kind(sema.resolve_alias(param_ty as TypeId))
                 let borrows = kind == TypeKind.TY_REF or kind == TypeKind.TY_PTR or sema.sig_param_uses_value_ref_abi(si, pi) != 0 or sema.extern_param_is_bit_copy(sema_sym, si, pi)
-                self.sema_sig_param_data.push(param_ty)
-                self.sema_sig_param_data.push((not (borrows)) as i32)
+                sema_sig_param_data.push(param_ty)
+                sema_sig_param_data.push((not (borrows)) as i32)
 
     // #1394, #1414: the drop-bearing types of every place a body moves out
     // of — a vacated sub-place (#1394) and a move of an already-moved place
@@ -93,8 +93,8 @@ impl MirModule:
     // so the ownership validator looks a place up by the same type.
     mut fn snapshot_moved_drop_types(sema: &Sema):
         let moved: List[i32] = []
-        for bi in 0..self.bodies.len():
-            let body = &self.bodies[bi]
+        for bi in 0..bodies.len():
+            let body = &bodies[bi]
             for op in 0..body.operand_kinds.len():
                 if body.operand_kinds[op] != OperandKind.OK_MOVE:
                     continue
@@ -104,12 +104,12 @@ impl MirModule:
                 moved.push(mir_validate_place_type(self, body, place))
         for moved_item in moved:
             let ty = moved_item
-            if ty > 0 and not self.sema_moved_drop_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
-                self.sema_moved_drop_types.insert(ty, 1)
+            if ty > 0 and not sema_moved_drop_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
+                sema_moved_drop_types.insert(ty, 1)
         // #1559: every dropped place's type with drop glue.
         let dropped: List[i32] = []
-        for bi in 0..self.bodies.len():
-            let body = &self.bodies[bi]
+        for bi in 0..bodies.len():
+            let body = &bodies[bi]
             for si in 0..body.stmt_kinds.len():
                 if body.stmt_kinds[si] == StmtKind.Drop and body.stmt_d0[si] >= 0 and body.stmt_d0[si] < body.place_locals.len():
                     dropped.push(mir_validate_place_type(self, body, body.stmt_d0[si]))
@@ -118,24 +118,24 @@ impl MirModule:
                     dropped.push(mir_validate_place_type(self, body, body.term_data0(bb)))
         for dropped_item in dropped:
             let ty = dropped_item
-            if ty > 0 and not self.sema_dropped_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
-                self.sema_dropped_types.insert(ty, 1)
+            if ty > 0 and not sema_dropped_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
+                sema_dropped_types.insert(ty, 1)
         // #2702: every local whose storage ends, by its type with drop glue.
         let dead: List[i32] = []
-        for bi in 0..self.bodies.len():
-            let body = &self.bodies[bi]
+        for bi in 0..bodies.len():
+            let body = &bodies[bi]
             for si in 0..body.stmt_kinds.len():
                 let local = body.stmt_d0[si]
                 if body.stmt_kinds[si] == StmtKind.StorageDead and local > 0 and local < body.local_type_ids.len():
                     dead.push(body.local_type_ids[local])
         for dead_item in dead:
             let ty = dead_item
-            if ty > 0 and not self.sema_storage_dead_drop_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
-                self.sema_storage_dead_drop_types.insert(ty, 1)
+            if ty > 0 and not sema_storage_dead_drop_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
+                sema_storage_dead_drop_types.insert(ty, 1)
         // #1814: every non-Copy element type an `array_fill` copies.
         let filled: List[i32] = []
-        for bi in 0..self.bodies.len():
-            let body = &self.bodies[bi]
+        for bi in 0..bodies.len():
+            let body = &bodies[bi]
             for si in 0..body.stmt_kinds.len():
                 if body.stmt_kinds[si] != StmtKind.Assign: continue
                 let rv = body.stmt_d1[si]
@@ -147,23 +147,23 @@ impl MirModule:
         // D111: a Copy element with drop glue (a str) needs a copy per slot too.
         for filled_item in filled:
             let ty = filled_item
-            if ty > 0 and not self.sema_non_copy_fill_types.contains(ty) and (sema.is_copy_frozen(ty) == 0 or sema.type_needs_drop_frozen(ty) != 0):
-                self.sema_non_copy_fill_types.insert(ty, 1)
+            if ty > 0 and not sema_non_copy_fill_types.contains(ty) and (sema.is_copy_frozen(ty) == 0 or sema.type_needs_drop_frozen(ty) != 0):
+                sema_non_copy_fill_types.insert(ty, 1)
         // #2108: every local typed as a generic declaration itself.
         // Judged by the type's own declaration (#750), not by its name:
         // a user's non-generic `type Option` shares std Option's name,
         // and the flat name map answers with std's generic template.
-        for bi in 0..self.bodies.len():
-            let body = &self.bodies[bi]
+        for bi in 0..bodies.len():
+            let body = &bodies[bi]
             for li in 0..body.local_type_ids.len():
                 let ty = sema.resolve_alias(body.local_type_ids[li] as TypeId) as i32
-                if ty <= 0 or self.sema_uninstantiated_generic_types.contains(ty): continue
+                if ty <= 0 or sema_uninstantiated_generic_types.contains(ty): continue
                 let kind = sema.get_type_kind(ty as TypeId)
                 var decl_tp_count = 0
                 if sema.type_decl_nodes_by_tid.contains(ty):
                     decl_tp_count = sema.type_decl_tp_count(sema.type_decl_nodes_by_tid.get(ty).unwrap())
                 if (kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_ENUM) and decl_tp_count > 0:
-                    self.sema_uninstantiated_generic_types.insert(ty, 1)
+                    sema_uninstantiated_generic_types.insert(ty, 1)
 
 
 fn MirBody.init(fn_sym: i32, sema: &Sema):

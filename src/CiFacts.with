@@ -79,7 +79,7 @@ impl Facts:
     /// The ownership fact for the C function `name` as `kind|record|cite`,
     /// or "".
     fn of(name: &str) -> str:
-        for e in self.entries:
+        for e in entries:
             if e.fn_name == name and not facts_is_presentation(e.kind): return e.kind ++ "|" ++ e.record ++ "|" ++ e.cite
         ""
 
@@ -88,26 +88,26 @@ impl Facts:
     mut fn drop_citing(setting: &str) -> List[str]:
         let dropped = []
         let kept = []
-        for e in self.entries:
+        for e in entries:
             if e.cite.contains(setting): dropped.push(e.fn_name ++ ": `" ++ e.kind ++ "`")
             else: kept.push(FactsEntry { fn_name: e.fn_name.to_owned(), kind: e.kind.to_owned(), record: e.record.to_owned(), cite: e.cite.to_owned() })
-        self.entries = kept
+        entries = kept
         var text = ""
-        for line in self.value_text.split("\n"):
+        for line in value_text.split("\n"):
             if line.contains("// registry: ") and line.slice(line.find("// registry: "), line.len()).contains(setting): dropped.push("`" ++ line.slice(0, line.find("// registry: ")).trim() ++ "`")
             else: text = text ++ line ++ "\n"
-        self.value_text = if text.len() > 0: text.slice(0, text.len() - 1).to_owned() else: ""
+        value_text = if text.len() > 0: text.slice(0, text.len() - 1).to_owned() else: ""
         let roles = []
-        for (field, role) in self.field_roles:
+        for (field, role) in field_roles:
             if facts_cite(role).contains(setting): dropped.push("`field " ++ field ++ "`")
             else: roles.push((field.to_owned(), role.to_owned()))
-        self.field_roles = roles
+        field_roles = roles
         dropped
 
     /// Every `reads param N` the file states, as `function:N`.
     fn reads() -> List[str]:
         let out = []
-        for e in self.entries:
+        for e in entries:
             if e.kind.starts_with("reads:"): out.push(e.fn_name ++ ":" ++ e.kind.slice(6, e.kind.len()))
         out
 
@@ -115,7 +115,7 @@ impl Facts:
     /// in the file's order; "" when it states none.
     fn presentation(name: &str) -> str:
         var out = ""
-        for e in self.entries:
+        for e in entries:
             if e.fn_name == name and facts_is_presentation(e.kind): out = out ++ e.kind ++ "|" ++ e.record ++ "|" ++ e.cite ++ "\n"
         out
 

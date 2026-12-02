@@ -312,50 +312,50 @@ impl ResolveState:
         // to one module (#592). The stored path is the normalized spelling
         // (the root's is the one it was given, resolve_from_root_pool_with_prefix).
         let canon_key = resolve_canonical_module_key(canon)
-        let existing = self.module_map.get(canon_key)
+        let existing = module_map.get(canon_key)
         if existing.is_some():
             return existing.unwrap()
 
-        let id = self.module_paths.len() as i32
-        self.module_map.insert(resolve_owned_text(canon_key), id)
+        let id = module_paths.len() as i32
+        module_map.insert(resolve_owned_text(canon_key), id)
 
-        self.module_paths.push(resolve_owned_text(canon))
-        self.module_dirs.push(resolve_owned_text(source_dir))
+        module_paths.push(resolve_owned_text(canon))
+        module_dirs.push(resolve_owned_text(source_dir))
         if file_id_hint >= 0:
-            self.module_file_ids.push(file_id_hint)
+            module_file_ids.push(file_id_hint)
         else:
-            self.module_file_ids.push(self.next_file_id)
-            self.next_file_id = self.next_file_id + 1
-        self.module_decl_counts.push(0)
-        self.module_import_starts.push(0)
-        self.module_import_counts.push(0)
-        self.module_scope_ids.push(-1)
-        self.module_processed.push(0)
+            module_file_ids.push(next_file_id)
+            next_file_id = next_file_id + 1
+        module_decl_counts.push(0)
+        module_import_starts.push(0)
+        module_import_counts.push(0)
+        module_scope_ids.push(-1)
+        module_processed.push(0)
         id
 
     fn build_module_table() -> List[ResolvedModule]:
         let out: List[ResolvedModule] = []
-        for mid in 0..self.module_paths.len():
+        for mid in 0..module_paths.len():
             out.push(ResolvedModule {
                 module_id: mid as i32,
-                file_id: self.module_file_ids[mid],
-                path: resolve_owned_text(self.module_paths[mid]),
-                import_start: self.module_import_starts[mid],
-                import_count: self.module_import_counts[mid],
-                decl_count: self.module_decl_counts[mid],
+                file_id: module_file_ids[mid],
+                path: resolve_owned_text(module_paths[mid]),
+                import_start: module_import_starts[mid],
+                import_count: module_import_counts[mid],
+                decl_count: module_decl_counts[mid],
             })
         out
 
     mut fn process_module_with_pool(module_id: i32, source_text: &str, ast_pool: &AstPool):
-        self.module_processed[module_id] = 1
+        module_processed[module_id] = 1
         // #682-inc1: root's own decl count excludes the prelude prefix
         // (decl 0's use plus everything from the skip boundary on).
-        let owned_decls = if module_id == 0 and self.root_prefix_skip > 1: ast_pool.decl_count() - (self.root_prefix_skip - 1) else: ast_pool.decl_count()
-        self.module_decl_counts[module_id] = owned_decls
-        self.module_import_starts[module_id] = self.result.imports.len() as i32
+        let owned_decls = if module_id == 0 and root_prefix_skip > 1: ast_pool.decl_count() - (root_prefix_skip - 1) else: ast_pool.decl_count()
+        module_decl_counts[module_id] = owned_decls
+        module_import_starts[module_id] = result.imports.len() as i32
 
-        let module_scope = self.add_scope(module_id, -1, -1, ScopeKind.SK_MODULE)
-        self.module_scope_ids[module_id] = module_scope
+        let module_scope = add_scope(module_id, -1, -1, ScopeKind.SK_MODULE)
+        module_scope_ids[module_id] = module_scope
 
         let pending_fn_nodes: List[i32] = []
         let pending_fn_defs: List[i32] = []
@@ -366,7 +366,7 @@ impl ResolveState:
         for di in 0..ast_pool.decl_count():
             // #682-inc1: prelude-prefix decls in the root pool belong to the
             // prelude modules (discovered via the use decl at 0) — skip them.
-            if module_id == 0 and self.root_prefix_skip > 0 and di >= 1 and di < self.root_prefix_skip:
+            if module_id == 0 and root_prefix_skip > 0 and di >= 1 and di < root_prefix_skip:
                 continue
             let decl = ast_pool.get_decl(di)
             let kind = ast_pool.kind(decl)
@@ -376,8 +376,8 @@ impl ResolveState:
             if kind == NodeKind.NK_USE_DECL:
                 let path_start = ast_pool.get_data0(decl)
                 let path_count = ast_pool.get_data1(decl)
-                let dotted = self.use_path_dotted(ast_pool, path_start, path_count)
-                let resolved_path = self.resolve_use_file(module_id, ast_pool, path_start, path_count)
+                let dotted = use_path_dotted(ast_pool, path_start, path_count)
+                let resolved_path = resolve_use_file(module_id, ast_pool, path_start, path_count)
                 // §18.1 (#2948): a group at a package root (`use std.{fs,
                 // process}`): `std` names no module and each member names one,
                 // so the group is one import per member, under the member's name.
@@ -385,15 +385,15 @@ impl ResolveState:
                     let member_paths: List[str] = []
                     var all_members = true
                     for si in 0..ast_pool.get_data2(decl):
-                        let member = self.pool.resolve(resolve_extra_or_zero(ast_pool, path_start + path_count + si))
-                        let member_path = self.resolve_use_file_dotted(module_id, dotted ++ "." ++ member)
+                        let member = pool.resolve(resolve_extra_or_zero(ast_pool, path_start + path_count + si))
+                        let member_path = resolve_use_file_dotted(module_id, dotted ++ "." ++ member)
                         if member_path.len() == 0: all_members = false
                         member_paths.push(member_path)
                     if all_members:
                         for si in 0..ast_pool.get_data2(decl):
-                            let member = self.pool.resolve(resolve_extra_or_zero(ast_pool, path_start + path_count + si))
+                            let member = pool.resolve(resolve_extra_or_zero(ast_pool, path_start + path_count + si))
                             let member_dotted = dotted ++ "." ++ member
-                            self.result.imports.push(ResolvedImport {
+                            result.imports.push(ResolvedImport {
                                 module_id,
                                 index_in_module: import_index,
                                 kind: ImportKind.IK_USE,
@@ -401,7 +401,7 @@ impl ResolveState:
                                 selected: "",
                                 namespace: resolve_owned_text(member),
                                 module_text: resolve_owned_text(member_dotted),
-                                target_module: self.reserve_module(member_paths[si], resolve_dirname(member_paths[si]), -1),
+                                target_module: reserve_module(member_paths[si], resolve_dirname(member_paths[si]), -1),
                                 span_start: start,
                                 span_end: end,
                             })
@@ -410,20 +410,20 @@ impl ResolveState:
 
                 var target_module: i32 = -1
                 if resolved_path.len() > 0:
-                    target_module = self.reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
+                    target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
                 else:
-                    self.emit_import_decl_error(module_id, start, end, import_not_found_message(dotted))
+                    emit_import_decl_error(module_id, start, end, import_not_found_message(dotted))
                 var selected = ""
                 for si in 0..ast_pool.get_data2(decl):
-                    selected = selected ++ (if si > 0: "," else: "") ++ self.pool.resolve(resolve_extra_or_zero(ast_pool, path_start + path_count + si))
+                    selected = selected ++ (if si > 0: "," else: "") ++ pool.resolve(resolve_extra_or_zero(ast_pool, path_start + path_count + si))
                 var module_text = resolve_owned_text(dotted)
                 if selected.len() == 0:
                     selected = resolve_dotted_selection(dotted, resolved_path)
                     if selected.len() > 0:
                         module_text = dotted.slice(0, dotted.len() - selected.len() - 1)
                 let alias = ast_pool.use_alias(decl as NodeId)
-                let namespace = if alias != 0: resolve_owned_text(self.pool.resolve(alias)) else if resolve_is_prelude_path(module_text): "" else: resolve_last_segment(module_text)
-                self.result.imports.push(ResolvedImport {
+                let namespace = if alias != 0: resolve_owned_text(pool.resolve(alias)) else if resolve_is_prelude_path(module_text): "" else: resolve_last_segment(module_text)
+                result.imports.push(ResolvedImport {
                     module_id,
                     index_in_module: import_index,
                     kind: ImportKind.IK_USE,
@@ -444,14 +444,14 @@ impl ResolveState:
             // import of std.box — the way the prelude's own `use std.box` is
             // text. Without the edge the D29 gate would refuse the cell's
             // type in the rendered file.
-            if kind == NodeKind.NK_CONTRACT and (self.facade_declares_pinned_resource(ast_pool, decl) or self.facade_declares_kept_userdata(ast_pool, decl)):
-                let resolved_path = self.resolve_use_file_dotted(module_id, "std.box")
+            if kind == NodeKind.NK_CONTRACT and (facade_declares_pinned_resource(ast_pool, decl) or facade_declares_kept_userdata(ast_pool, decl)):
+                let resolved_path = resolve_use_file_dotted(module_id, "std.box")
                 var target_module: i32 = -1
                 if resolved_path.len() > 0:
-                    target_module = self.reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
+                    target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
                 else:
-                    self.emit_import_decl_error(module_id, start, end, import_not_found_message("std.box"))
-                self.result.imports.push(ResolvedImport {
+                    emit_import_decl_error(module_id, start, end, import_not_found_message("std.box"))
+                result.imports.push(ResolvedImport {
                     module_id,
                     index_in_module: import_index,
                     kind: ImportKind.IK_USE,
@@ -467,14 +467,14 @@ impl ResolveState:
 
             if kind == NodeKind.NK_C_IMPORT:
                 let header_sym = ast_pool.get_data0(decl)
-                let header = with_str_clone_ref(self.pool.resolve(header_sym))
-                self.result.imports.push(ResolvedImport {
+                let header = with_str_clone_ref(pool.resolve(header_sym))
+                result.imports.push(ResolvedImport {
                     module_id,
                     index_in_module: import_index,
                     kind: ImportKind.IK_C_IMPORT,
                     path_text: resolve_owned_text(header),
                     selected: "",
-                    namespace: if ast_pool.use_alias(decl as NodeId) != 0: resolve_owned_text(self.pool.resolve(ast_pool.use_alias(decl as NodeId))) else: resolve_header_namespace(header),
+                    namespace: if ast_pool.use_alias(decl as NodeId) != 0: resolve_owned_text(pool.resolve(ast_pool.use_alias(decl as NodeId))) else: resolve_header_namespace(header),
                     module_text: "",
                     target_module: -1,
                     span_start: start,
@@ -486,24 +486,24 @@ impl ResolveState:
                 let link_count = c_import_link_count(ast_pool.get_data2(decl))
                 for li in 0..link_count:
                     let lib_sym = resolve_extra_or_zero(ast_pool, link_start + li)
-                    self.record_link_lib(lib_sym)
+                    record_link_lib(lib_sym)
 
                 // D198 (§16.2b.15): a facade states facts about C symbols,
                 // whichever import names them. A header that resolves to a
                 // file inside a fetched package brings that package's facade:
                 // this module's import of `facades.<name>`, as if written.
-                let package = resolve_fetched_package_of_header(self.module_dirs[module_id], header)
+                let package = resolve_fetched_package_of_header(module_dirs[module_id], header)
                 if package.len() > 0:
                     let facade_dotted = "contracts." ++ package
-                    let facade_path = self.resolve_use_file_dotted(module_id, facade_dotted)
-                    var written = facade_path.len() == 0 or facade_path == self.module_paths[module_id] or resolve_module_is_facade_of(self.module_paths[module_id], package)
+                    let facade_path = resolve_use_file_dotted(module_id, facade_dotted)
+                    var written = facade_path.len() == 0 or facade_path == module_paths[module_id] or resolve_module_is_facade_of(module_paths[module_id], package)
                     for other in 0..ast_pool.decl_count():
                         let od = ast_pool.get_decl(other)
-                        if ast_pool.kind(od) == NodeKind.NK_USE_DECL and self.use_path_dotted(ast_pool, ast_pool.get_data0(od), ast_pool.get_data1(od)) == facade_dotted: written = true
-                    for imp in self.result.imports:
+                        if ast_pool.kind(od) == NodeKind.NK_USE_DECL and use_path_dotted(ast_pool, ast_pool.get_data0(od), ast_pool.get_data1(od)) == facade_dotted: written = true
+                    for imp in result.imports:
                         if imp.module_id == module_id and imp.kind == ImportKind.IK_USE and imp.path_text == facade_dotted: written = true
                     if not written:
-                        self.result.imports.push(ResolvedImport {
+                        result.imports.push(ResolvedImport {
                             module_id,
                             index_in_module: import_index,
                             kind: ImportKind.IK_USE,
@@ -511,14 +511,14 @@ impl ResolveState:
                             selected: "",
                             namespace: resolve_owned_text(package),
                             module_text: resolve_owned_text(facade_dotted),
-                            target_module: self.reserve_module(facade_path, resolve_dirname(facade_path), -1),
+                            target_module: reserve_module(facade_path, resolve_dirname(facade_path), -1),
                             span_start: start,
                             span_end: end,
                         })
                         import_index = import_index + 1
 
-                let cdef = self.add_def(module_id, -1, DefKind.DK_C_IMPORT, header_sym, start, end)
-                self.add_binding(module_scope, header_sym, cdef)
+                let cdef = add_def(module_id, -1, DefKind.DK_C_IMPORT, header_sym, start, end)
+                add_binding(module_scope, header_sym, cdef)
                 continue
 
             let def_kind = resolve_decl_def_kind(kind)
@@ -526,33 +526,33 @@ impl ResolveState:
                 continue
 
             let name_sym = resolve_decl_name(ast_pool, decl)
-            let did = self.add_def(module_id, -1, def_kind, name_sym, start, end)
+            let did = add_def(module_id, -1, def_kind, name_sym, start, end)
             if name_sym > 0:
-                self.add_binding(module_scope, name_sym, did)
+                add_binding(module_scope, name_sym, did)
 
             if kind == NodeKind.NK_FN_DECL:
                 pending_fn_nodes.push(decl as i32)
                 pending_fn_defs.push(did)
 
-        self.module_import_counts[module_id] = import_index
+        module_import_counts[module_id] = import_index
 
         // Pass 2: register function parameter defs/bindings.
         let walk_bodies = module_id == 0
         for fi in 0..pending_fn_nodes.len():
             let fn_node = pending_fn_nodes[fi]
             let fn_def = pending_fn_defs[fi]
-            self.resolve_fn_body(ast_pool, module_id, module_scope, fn_node, fn_def, walk_bodies)
+            resolve_fn_body(ast_pool, module_id, module_scope, fn_node, fn_def, walk_bodies)
 
-        if self.std_fallback_enabled and not resolve_path_is_std_or_rt(self.module_paths[module_id]):
-            self.collect_module_fallback_refs(ast_pool, module_id)
+        if std_fallback_enabled and not resolve_path_is_std_or_rt(module_paths[module_id]):
+            collect_module_fallback_refs(ast_pool, module_id)
 
     mut fn record_link_lib(lib_sym: i32) -> Unit:
         if lib_sym <= 0:
             return
-        if self.link_lib_set.contains(lib_sym):
+        if link_lib_set.contains(lib_sym):
             return
-        self.link_lib_set.insert(lib_sym, 1)
-        self.result.link_libs.push(lib_sym)
+        link_lib_set.insert(lib_sym, 1)
+        result.link_libs.push(lib_sym)
 
 fn resolve_decl_def_kind(kind: i32) -> i32:
     if kind == NodeKind.NK_FN_DECL: return DefKind.DK_FN
@@ -576,8 +576,8 @@ fn resolve_decl_name(pool: &AstPool, decl: NodeId) -> i32:
 
 impl ResolveState:
     mut fn add_def(module_id: i32, parent_def: i32, kind: i32, name_sym: i32, span_start: i32, span_end: i32) -> i32:
-        let did = self.result.defs.len() as i32
-        self.result.defs.push(ResolvedDef {
+        let did = result.defs.len() as i32
+        result.defs.push(ResolvedDef {
             def_id: did,
             module_id,
             parent_def,
@@ -589,8 +589,8 @@ impl ResolveState:
         did
 
     mut fn add_scope(module_id: i32, parent_scope: i32, owner_def: i32, kind: i32) -> i32:
-        let sid = self.result.scopes.len() as i32
-        self.result.scopes.push(ResolvedScope {
+        let sid = result.scopes.len() as i32
+        result.scopes.push(ResolvedScope {
             scope_id: sid,
             module_id,
             parent_scope,
@@ -602,15 +602,15 @@ impl ResolveState:
     mut fn add_binding(scope_id: i32, symbol: i32, def_id: i32):
         if scope_id < 0 or symbol <= 0 or def_id < 0:
             return
-        self.result.bindings.push(ResolvedBinding {
+        result.bindings.push(ResolvedBinding {
             scope_id,
             symbol,
             def_id,
         })
-        self.binding_map.insert(resolve_binding_key(scope_id, symbol), def_id)
+        binding_map.insert(resolve_binding_key(scope_id, symbol), def_id)
 
     mut fn resolve_fn_body(ast_pool: &AstPool, module_id: i32, module_scope: i32, fn_node: i32, fn_def: i32, walk_body: bool):
-        let fn_scope = self.add_scope(module_id, module_scope, fn_def, ScopeKind.SK_FN)
+        let fn_scope = add_scope(module_id, module_scope, fn_def, ScopeKind.SK_FN)
 
         // Register parameters as defs/bindings in function scope.
         let meta = ast_pool.find_fn_meta(fn_node)
@@ -619,21 +619,21 @@ impl ResolveState:
             let param_count = ast_pool.fn_meta_param_count(meta)
             for pi in 0..param_count:
                 let name_sym = ast_pool.fn_param_name(param_start, pi)
-                let pdef = self.add_def(module_id, fn_def, DefKind.DK_PARAM, name_sym, ast_pool.get_start(fn_node), ast_pool.get_end(fn_node))
-                self.add_binding(fn_scope, name_sym, pdef)
+                let pdef = add_def(module_id, fn_def, DefKind.DK_PARAM, name_sym, ast_pool.get_start(fn_node), ast_pool.get_end(fn_node))
+                add_binding(fn_scope, name_sym, pdef)
 
                 let ty_node = ast_pool.fn_param_type(param_start, pi)
                 if resolve_node_valid(ast_pool, ty_node):
-                    self.walk_type_expr(ast_pool, module_id, fn_scope, ty_node)
+                    walk_type_expr(ast_pool, module_id, fn_scope, ty_node)
 
             let ret_ty = ast_pool.fn_meta_ret(meta)
             if resolve_node_valid(ast_pool, ret_ty):
-                self.walk_type_expr(ast_pool, module_id, fn_scope, ret_ty)
+                walk_type_expr(ast_pool, module_id, fn_scope, ret_ty)
 
         // D39: an interface declaration has no body to walk.
         let body = ast_pool.get_data1(fn_node)
         if walk_body and not ast_pool.fn_decl_body_is_interface(fn_node) and resolve_node_valid(ast_pool, body):
-            self.walk_expr(ast_pool, module_id, fn_def, fn_scope, body)
+            walk_expr(ast_pool, module_id, fn_def, fn_scope, body)
 
     mut fn walk_type_expr(ast_pool: &AstPool, module_id: i32, current_scope: i32, node: i32):
         if not resolve_node_valid(ast_pool, node):
@@ -642,26 +642,26 @@ impl ResolveState:
 
         if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
             let sym = ast_pool.get_data0(node)
-            self.record_identifier_use(ast_pool, module_id, current_scope, node, sym)
+            record_identifier_use(ast_pool, module_id, current_scope, node, sym)
             return
 
         if kind == NodeKind.NK_TYPE_GENERIC:
             let sym = ast_pool.get_data0(node)
-            self.record_identifier_use(ast_pool, module_id, current_scope, node, sym)
+            record_identifier_use(ast_pool, module_id, current_scope, node, sym)
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for i in 0..count:
                 let arg = resolve_extra_or_zero(ast_pool, start + i)
-                self.walk_type_expr(ast_pool, module_id, current_scope, arg)
+                walk_type_expr(ast_pool, module_id, current_scope, arg)
             return
 
         if kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_OPTIONAL or kind == NodeKind.NK_TYPE_SLICE:
-            self.walk_type_expr(ast_pool, module_id, current_scope, ast_pool.get_data0(node))
+            walk_type_expr(ast_pool, module_id, current_scope, ast_pool.get_data0(node))
             return
 
         if kind == NodeKind.NK_TYPE_ARRAY:
-            self.walk_type_expr(ast_pool, module_id, current_scope, ast_pool.get_data0(node))
-            if ast_pool.get_data2(node) != 0: self.walk_expr(ast_pool, module_id, 0, current_scope, ast_pool.get_data2(node))
+            walk_type_expr(ast_pool, module_id, current_scope, ast_pool.get_data0(node))
+            if ast_pool.get_data2(node) != 0: walk_expr(ast_pool, module_id, 0, current_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_TYPE_TUPLE:
@@ -669,7 +669,7 @@ impl ResolveState:
             let count = ast_pool.get_data1(node)
             for i in 0..count:
                 let child = resolve_extra_or_zero(ast_pool, start + i)
-                self.walk_type_expr(ast_pool, module_id, current_scope, child)
+                walk_type_expr(ast_pool, module_id, current_scope, child)
             return
 
         if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
@@ -677,8 +677,8 @@ impl ResolveState:
             let count = ast_pool.get_data1(node)
             for i in 0..count:
                 let p = resolve_extra_or_zero(ast_pool, start + i)
-                self.walk_type_expr(ast_pool, module_id, current_scope, p)
-            self.walk_type_expr(ast_pool, module_id, current_scope, ast_pool.get_data2(node))
+                walk_type_expr(ast_pool, module_id, current_scope, p)
+            walk_type_expr(ast_pool, module_id, current_scope, ast_pool.get_data2(node))
             return
 
     mut fn walk_expr(ast_pool: &AstPool, module_id: i32, parent_def: i32, current_scope: i32, node: i32):
@@ -689,115 +689,115 @@ impl ResolveState:
 
         if kind == NodeKind.NK_IDENT:
             let sym = ast_pool.get_data0(node)
-            self.record_identifier_use(ast_pool, module_id, current_scope, node, sym)
+            record_identifier_use(ast_pool, module_id, current_scope, node, sym)
             return
 
         if kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT or kind == NodeKind.NK_STRING_LIT or kind == NodeKind.NK_BOOL_LIT or kind == NodeKind.NK_C_STRING_LIT:
             return
 
         if kind == NodeKind.NK_GROUPED:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
             return
 
         if kind == NodeKind.NK_UNARY:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_BINARY:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_ASSIGN:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_CALL:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
             let arg_start = ast_pool.get_data1(node)
             let arg_count = ast_pool.get_data2(node)
             for ai in 0..arg_count:
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, arg_start + ai))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, arg_start + ai))
             return
 
         if kind == NodeKind.NK_FIELD_ACCESS:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
             return
 
         if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_INDEX:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_SLICE:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_CAST:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_type_expr(ast_pool, module_id, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_type_expr(ast_pool, module_id, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_COMPTIME:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
             return
 
         if kind == NodeKind.NK_IF_EXPR:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_BLOCK:
-            let block_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
+            let block_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
             let stmt_start = ast_pool.get_data0(node)
             let stmt_count = ast_pool.get_data1(node)
             for si in 0..stmt_count:
                 let stmt = resolve_extra_or_zero(ast_pool, stmt_start + si)
-                self.walk_expr(ast_pool, module_id, parent_def, block_scope, stmt)
-            self.walk_expr(ast_pool, module_id, parent_def, block_scope, ast_pool.get_data2(node))
+                walk_expr(ast_pool, module_id, parent_def, block_scope, stmt)
+            walk_expr(ast_pool, module_id, parent_def, block_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_LABEL:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_GOTO:
             return
 
         if kind == NodeKind.NK_LET_BINDING:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
 
             let name_sym = ast_pool.get_data0(node)
-            let did = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
-            self.add_binding(current_scope, name_sym, did)
+            let did = add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
+            add_binding(current_scope, name_sym, did)
 
             let flags = ast_pool.get_data2(node)
             let encoded = flags / 2
             if encoded > 0:
                 let ty_node = resolve_extra_or_zero(ast_pool, encoded - 1)
-                self.walk_type_expr(ast_pool, module_id, current_scope, ty_node)
+                walk_type_expr(ast_pool, module_id, current_scope, ty_node)
             return
 
         if kind == NodeKind.NK_LET_ELSE:
             // let-else: walk value, bind pattern into current scope (visible after).
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
-            self.bind_pattern(ast_pool, module_id, parent_def, current_scope, ast_pool.let_pattern(node))
-            self.walk_type_expr(ast_pool, module_id, current_scope, ast_pool.let_pattern_type_ann(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            bind_pattern(ast_pool, module_id, parent_def, current_scope, ast_pool.let_pattern(node))
+            walk_type_expr(ast_pool, module_id, current_scope, ast_pool.let_pattern_type_ann(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
@@ -806,73 +806,73 @@ impl ResolveState:
             for ni in 0..names_count:
                 let sym = resolve_extra_or_zero(ast_pool, names_start + ni)
                 if sym > 0:
-                    let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, sym, ast_pool.get_start(node), ast_pool.get_end(node))
-                    self.add_binding(current_scope, sym, d)
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
+                    let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, sym, ast_pool.get_start(node), ast_pool.get_end(node))
+                    add_binding(current_scope, sym, d)
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_WHILE:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            let loop_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_LOOP)
-            self.walk_expr(ast_pool, module_id, parent_def, loop_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            let loop_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_LOOP)
+            walk_expr(ast_pool, module_id, parent_def, loop_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_DO_WHILE:
-            let loop_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_LOOP)
-            self.walk_expr(ast_pool, module_id, parent_def, loop_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            let loop_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_LOOP)
+            walk_expr(ast_pool, module_id, parent_def, loop_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_LOOP:
-            let loop_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_LOOP)
-            self.walk_expr(ast_pool, module_id, parent_def, loop_scope, ast_pool.get_data0(node))
+            let loop_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_LOOP)
+            walk_expr(ast_pool, module_id, parent_def, loop_scope, ast_pool.get_data0(node))
             return
 
         if kind == NodeKind.NK_FOR:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
-            let loop_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_LOOP)
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            let loop_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_LOOP)
 
             let binding = ast_pool.get_data0(node)
             if ast_pool.for_binding_is_pattern(node):
-                self.bind_pattern(ast_pool, module_id, parent_def, loop_scope, binding)
+                bind_pattern(ast_pool, module_id, parent_def, loop_scope, binding)
             else if binding > 0:
-                let did = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, binding, ast_pool.get_start(node), ast_pool.get_end(node))
-                self.add_binding(loop_scope, binding, did)
+                let did = add_def(module_id, parent_def, DefKind.DK_LOCAL, binding, ast_pool.get_start(node), ast_pool.get_end(node))
+                add_binding(loop_scope, binding, did)
 
-            self.walk_expr(ast_pool, module_id, parent_def, loop_scope, ast_pool.get_data2(node))
+            walk_expr(ast_pool, module_id, parent_def, loop_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_MATCH:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
             let arm_start = ast_pool.get_data1(node)
             let arm_count = ast_pool.get_data2(node)
             for ai in 0..arm_count:
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, arm_start + ai))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, arm_start + ai))
             return
 
         if kind == NodeKind.NK_MATCH_ARM:
-            let arm_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_MATCH_ARM)
-            self.bind_pattern(ast_pool, module_id, parent_def, arm_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, arm_scope, ast_pool.get_data2(node))
-            self.walk_expr(ast_pool, module_id, parent_def, arm_scope, ast_pool.get_data1(node))
+            let arm_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_MATCH_ARM)
+            bind_pattern(ast_pool, module_id, parent_def, arm_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, arm_scope, ast_pool.get_data2(node))
+            walk_expr(ast_pool, module_id, parent_def, arm_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT:
             let start = ast_pool.get_data0(node)
             let count = ast_pool.get_data1(node)
             for i in 0..count:
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i))
             // §4.3a (#1478): a fill's count expression (`[v; N]`, d2) names a const.
             if kind == NodeKind.NK_ARRAY_LIT and ast_pool.get_data2(node) != 0:
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data2(node))
             return
 
         if kind == NodeKind.NK_MAP_LIT:
             let start = ast_pool.get_data0(node)
             let count = ast_pool.get_data1(node)
             for i in 0..count:
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i * 2))
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i * 2 + 1))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i * 2))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i * 2 + 1))
             return
 
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
@@ -884,17 +884,17 @@ impl ResolveState:
                 let binding = resolve_extra_or_zero(ast_pool, base)
                 let iterable = resolve_extra_or_zero(ast_pool, base + 1)
                 let filter = resolve_extra_or_zero(ast_pool, base + 2)
-                self.walk_expr(ast_pool, module_id, parent_def, comp_scope, iterable)
-                let clause_scope = self.add_scope(module_id, comp_scope, parent_def, ScopeKind.SK_COMPREHENSION)
+                walk_expr(ast_pool, module_id, parent_def, comp_scope, iterable)
+                let clause_scope = add_scope(module_id, comp_scope, parent_def, ScopeKind.SK_COMPREHENSION)
                 if ast_pool.comprehension_binding_is_pattern(node, binding):
-                    self.bind_pattern(ast_pool, module_id, parent_def, clause_scope, binding)
+                    bind_pattern(ast_pool, module_id, parent_def, clause_scope, binding)
                 else if binding > 0:
-                    let bdef = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, binding, ast_pool.get_start(node), ast_pool.get_end(node))
-                    self.add_binding(clause_scope, binding, bdef)
+                    let bdef = add_def(module_id, parent_def, DefKind.DK_LOCAL, binding, ast_pool.get_start(node), ast_pool.get_end(node))
+                    add_binding(clause_scope, binding, bdef)
                 if filter != 0:
-                    self.walk_expr(ast_pool, module_id, parent_def, clause_scope, filter)
+                    walk_expr(ast_pool, module_id, parent_def, clause_scope, filter)
                 comp_scope = clause_scope
-            self.walk_expr(ast_pool, module_id, parent_def, comp_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, comp_scope, ast_pool.get_data0(node))
             return
 
         if kind == NodeKind.NK_MAP_COMPREHENSION:
@@ -906,18 +906,18 @@ impl ResolveState:
                 let binding = resolve_extra_or_zero(ast_pool, base)
                 let iterable = resolve_extra_or_zero(ast_pool, base + 1)
                 let filter = resolve_extra_or_zero(ast_pool, base + 2)
-                self.walk_expr(ast_pool, module_id, parent_def, comp_scope, iterable)
-                let clause_scope = self.add_scope(module_id, comp_scope, parent_def, ScopeKind.SK_COMPREHENSION)
+                walk_expr(ast_pool, module_id, parent_def, comp_scope, iterable)
+                let clause_scope = add_scope(module_id, comp_scope, parent_def, ScopeKind.SK_COMPREHENSION)
                 if ast_pool.comprehension_binding_is_pattern(node, binding):
-                    self.bind_pattern(ast_pool, module_id, parent_def, clause_scope, binding)
+                    bind_pattern(ast_pool, module_id, parent_def, clause_scope, binding)
                 else if binding > 0:
-                    let bdef = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, binding, ast_pool.get_start(node), ast_pool.get_end(node))
-                    self.add_binding(clause_scope, binding, bdef)
+                    let bdef = add_def(module_id, parent_def, DefKind.DK_LOCAL, binding, ast_pool.get_start(node), ast_pool.get_end(node))
+                    add_binding(clause_scope, binding, bdef)
                 if filter != 0:
-                    self.walk_expr(ast_pool, module_id, parent_def, clause_scope, filter)
+                    walk_expr(ast_pool, module_id, parent_def, clause_scope, filter)
                 comp_scope = clause_scope
-            self.walk_expr(ast_pool, module_id, parent_def, comp_scope, resolve_extra_or_zero(ast_pool, comp_start))
-            self.walk_expr(ast_pool, module_id, parent_def, comp_scope, resolve_extra_or_zero(ast_pool, comp_start + 1))
+            walk_expr(ast_pool, module_id, parent_def, comp_scope, resolve_extra_or_zero(ast_pool, comp_start))
+            walk_expr(ast_pool, module_id, parent_def, comp_scope, resolve_extra_or_zero(ast_pool, comp_start + 1))
             return
 
         if kind == NodeKind.NK_STRUCT_LIT:
@@ -925,114 +925,114 @@ impl ResolveState:
             let field_count = ast_pool.get_data2(node)
             for fi in 0..field_count:
                 let val = resolve_extra_or_zero(ast_pool, field_start + fi * 2 + 1)
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, val)
+                walk_expr(ast_pool, module_id, parent_def, current_scope, val)
             return
 
         if kind == NodeKind.NK_RECORD_UPDATE:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
             let field_start = ast_pool.get_data1(node)
             let field_count = ast_pool.get_data2(node)
             for fi in 0..field_count:
                 let val = resolve_extra_or_zero(ast_pool, field_start + fi * 2 + 1)
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, val)
+                walk_expr(ast_pool, module_id, parent_def, current_scope, val)
             return
 
         if kind == NodeKind.NK_CLOSURE:
-            let closure_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_CLOSURE)
+            let closure_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_CLOSURE)
             let param_start = ast_pool.get_data1(node)
             let param_count = ast_pool.get_data2(node)
             for pi in 0..param_count:
                 let name_sym = resolve_extra_or_zero(ast_pool, param_start + pi * 2)
-                let pdef = self.add_def(module_id, parent_def, DefKind.DK_PARAM, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
-                self.add_binding(closure_scope, name_sym, pdef)
+                let pdef = add_def(module_id, parent_def, DefKind.DK_PARAM, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
+                add_binding(closure_scope, name_sym, pdef)
                 let ty = resolve_extra_or_zero(ast_pool, param_start + pi * 2 + 1)
-                self.walk_type_expr(ast_pool, module_id, closure_scope, ty)
-            self.walk_type_expr(ast_pool, module_id, closure_scope, ast_pool.closure_ret_type(node))
-            self.walk_expr(ast_pool, module_id, parent_def, closure_scope, ast_pool.get_data0(node))
+                walk_type_expr(ast_pool, module_id, closure_scope, ty)
+            walk_type_expr(ast_pool, module_id, closure_scope, ast_pool.closure_ret_type(node))
+            walk_expr(ast_pool, module_id, parent_def, closure_scope, ast_pool.get_data0(node))
             return
 
         if kind == NodeKind.NK_OPTIONAL_CHAIN:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
             let extra_start = ast_pool.get_data2(node)
             let arg_count = ast_pool.optional_chain_arg_count(extra_start)
             let arg_start = ast_pool.optional_chain_arg_start(extra_start)
             for ai in 0..arg_count:
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, arg_start + ai))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, arg_start + ai))
             return
 
         if kind == NodeKind.NK_PIPELINE:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_RANGE:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_VARIANT_SHORTHAND:
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for i in 0..count:
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i))
             return
 
         if kind == NodeKind.NK_ENUM_VARIANT:
             let extra_start = ast_pool.get_data2(node)
             let count = resolve_extra_or_zero(ast_pool, extra_start)
             for i in 0..count:
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, extra_start + 1 + i))
+                walk_expr(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, extra_start + 1 + i))
             return
 
         if kind == NodeKind.NK_WITH_EXPR:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            let with_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            let with_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
             let name_sym = decode_with_binding_sym(ast_pool.get_data2(node))
-            let bdef = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
-            self.add_binding(with_scope, name_sym, bdef)
-            self.walk_expr(ast_pool, module_id, parent_def, with_scope, ast_pool.get_data1(node))
+            let bdef = add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
+            add_binding(with_scope, name_sym, bdef)
+            walk_expr(ast_pool, module_id, parent_def, with_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_WITH_IMPLICIT:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            let wi_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            let wi_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
             let wi_name_sym = ast_pool.get_data2(node)
-            let wi_def = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, wi_name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
-            self.add_binding(wi_scope, wi_name_sym, wi_def)
-            self.walk_expr(ast_pool, module_id, parent_def, wi_scope, ast_pool.get_data1(node))
+            let wi_def = add_def(module_id, parent_def, DefKind.DK_LOCAL, wi_name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
+            add_binding(wi_scope, wi_name_sym, wi_def)
+            walk_expr(ast_pool, module_id, parent_def, wi_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_WITH_TUPLE:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
-            let wt_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            let wt_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
             let wt_extra = ast_pool.get_data2(node)
             let wt_count = ast_pool.get_extra(wt_extra)
             for wti in 0..wt_count:
                 let wt_sym = ast_pool.get_extra(wt_extra + 2 + wti)
                 if wt_sym != 0:
-                    let wt_def = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, wt_sym, ast_pool.get_start(node), ast_pool.get_end(node))
-                    self.add_binding(wt_scope, wt_sym, wt_def)
-            self.walk_expr(ast_pool, module_id, parent_def, wt_scope, ast_pool.get_data1(node))
+                    let wt_def = add_def(module_id, parent_def, DefKind.DK_LOCAL, wt_sym, ast_pool.get_start(node), ast_pool.get_end(node))
+                    add_binding(wt_scope, wt_sym, wt_def)
+            walk_expr(ast_pool, module_id, parent_def, wt_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_ASYNC_BLOCK:
-            self.walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
+            walk_expr(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data0(node))
             return
 
         if kind == NodeKind.NK_ASYNC_SCOPE:
-            let async_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
+            let async_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
             let name_sym = ast_pool.get_data0(node)
-            let sdef = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
-            self.add_binding(async_scope, name_sym, sdef)
-            self.walk_expr(ast_pool, module_id, parent_def, async_scope, ast_pool.get_data1(node))
+            let sdef = add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
+            add_binding(async_scope, name_sym, sdef)
+            walk_expr(ast_pool, module_id, parent_def, async_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_SCOPE:
-            let sync_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
+            let sync_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_BLOCK)
             let name_sym2 = ast_pool.get_data0(node)
-            let sdef2 = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym2, ast_pool.get_start(node), ast_pool.get_end(node))
-            self.add_binding(sync_scope, name_sym2, sdef2)
-            self.walk_expr(ast_pool, module_id, parent_def, sync_scope, ast_pool.get_data1(node))
+            let sdef2 = add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym2, ast_pool.get_start(node), ast_pool.get_end(node))
+            add_binding(sync_scope, name_sym2, sdef2)
+            walk_expr(ast_pool, module_id, parent_def, sync_scope, ast_pool.get_data1(node))
             return
 
         if kind == NodeKind.NK_SELECT_AWAIT:
@@ -1042,11 +1042,11 @@ impl ResolveState:
                 let name_sym = resolve_extra_or_zero(ast_pool, arm_start + ai * 3)
                 let task_expr = resolve_extra_or_zero(ast_pool, arm_start + ai * 3 + 1)
                 let arm_body = resolve_extra_or_zero(ast_pool, arm_start + ai * 3 + 2)
-                self.walk_expr(ast_pool, module_id, parent_def, current_scope, task_expr)
-                let arm_scope = self.add_scope(module_id, current_scope, parent_def, ScopeKind.SK_MATCH_ARM)
-                let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
-                self.add_binding(arm_scope, name_sym, d)
-                self.walk_expr(ast_pool, module_id, parent_def, arm_scope, arm_body)
+                walk_expr(ast_pool, module_id, parent_def, current_scope, task_expr)
+                let arm_scope = add_scope(module_id, current_scope, parent_def, ScopeKind.SK_MATCH_ARM)
+                let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(node), ast_pool.get_end(node))
+                add_binding(arm_scope, name_sym, d)
+                walk_expr(ast_pool, module_id, parent_def, arm_scope, arm_body)
             return
 
     mut fn bind_pattern(ast_pool: &AstPool, module_id: i32, parent_def: i32, current_scope: i32, pat: i32):
@@ -1057,29 +1057,29 @@ impl ResolveState:
 
         if kind == NodeKind.NK_PAT_IDENT:
             let name_sym = ast_pool.get_data0(pat)
-            let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
-            self.add_binding(current_scope, name_sym, d)
+            let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
+            add_binding(current_scope, name_sym, d)
             return
 
         // A named tuple rest `..tail` (#1366) binds its name.
         if kind == NodeKind.NK_PAT_REST:
             let rest_sym = ast_pool.get_data0(pat)
             if rest_sym != 0:
-                let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, rest_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
-                self.add_binding(current_scope, rest_sym, d)
+                let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, rest_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
+                add_binding(current_scope, rest_sym, d)
             return
 
         if kind == NodeKind.NK_PAT_AT_BINDING:
             let name_sym = ast_pool.get_data0(pat)
-            let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
-            self.add_binding(current_scope, name_sym, d)
-            self.bind_pattern(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(pat))
+            let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
+            add_binding(current_scope, name_sym, d)
+            bind_pattern(ast_pool, module_id, parent_def, current_scope, ast_pool.get_data1(pat))
             return
 
         if kind == NodeKind.NK_PAT_TYPED_BIND:
             let name_sym = ast_pool.get_data0(pat)
-            let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
-            self.add_binding(current_scope, name_sym, d)
+            let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, name_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
+            add_binding(current_scope, name_sym, d)
             return
 
         if kind == NodeKind.NK_PAT_VARIANT or kind == NodeKind.NK_PAT_ENUM_SHORTHAND:
@@ -1097,14 +1097,14 @@ impl ResolveState:
                 // malformed and is skipped rather than mis-bound.
                 let inner = resolve_extra_or_zero(ast_pool, start + i)
                 if inner != pat and ast_pool.is_pattern_node(inner):
-                    self.bind_pattern(ast_pool, module_id, parent_def, current_scope, inner)
+                    bind_pattern(ast_pool, module_id, parent_def, current_scope, inner)
             return
 
         if kind == NodeKind.NK_PAT_TUPLE or kind == NodeKind.NK_PAT_OR:
             let start = ast_pool.get_data0(pat)
             let count = ast_pool.get_data1(pat)
             for i in 0..count:
-                self.bind_pattern(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i))
+                bind_pattern(ast_pool, module_id, parent_def, current_scope, resolve_extra_or_zero(ast_pool, start + i))
             return
 
         if kind == NodeKind.NK_PAT_STRUCT:
@@ -1113,11 +1113,11 @@ impl ResolveState:
             for i in 0..count:
                 let fpat = resolve_extra_or_zero(ast_pool, start + i * 2 + 1)
                 if fpat != 0:
-                    self.bind_pattern(ast_pool, module_id, parent_def, current_scope, fpat)
+                    bind_pattern(ast_pool, module_id, parent_def, current_scope, fpat)
                 else:
                     let fname = resolve_extra_or_zero(ast_pool, start + i * 2)
-                    let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, fname, ast_pool.get_start(pat), ast_pool.get_end(pat))
-                    self.add_binding(current_scope, fname, d)
+                    let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, fname, ast_pool.get_start(pat), ast_pool.get_end(pat))
+                    add_binding(current_scope, fname, d)
             return
 
         if kind == NodeKind.NK_PAT_SLICE:
@@ -1125,21 +1125,21 @@ impl ResolveState:
             let head_count = ast_pool.get_data1(pat)
             for i in 0..head_count:
                 let sym = resolve_extra_or_zero(ast_pool, start + 1 + i)
-                let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
-                self.add_binding(current_scope, sym, d)
+                let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
+                add_binding(current_scope, sym, d)
 
             let rest_sym = ast_pool.get_data2(pat)
             if rest_sym != 0:
-                let d = self.add_def(module_id, parent_def, DefKind.DK_LOCAL, rest_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
-                self.add_binding(current_scope, rest_sym, d)
+                let d = add_def(module_id, parent_def, DefKind.DK_LOCAL, rest_sym, ast_pool.get_start(pat), ast_pool.get_end(pat))
+                add_binding(current_scope, rest_sym, d)
             return
 
     mut fn record_identifier_use(ast_pool: &AstPool, module_id: i32, current_scope: i32, node: i32, sym: i32):
         if sym <= 0 or (not resolve_node_valid(ast_pool, node)):
             return
 
-        let target = self.lookup_binding(current_scope, sym)
-        self.result.uses.push(ResolvedUse {
+        let target = lookup_binding(current_scope, sym)
+        result.uses.push(ResolvedUse {
             module_id,
             node_id: node,
             symbol: sym,
@@ -1152,13 +1152,13 @@ impl ResolveState:
         var sid = current_scope
         while sid >= 0:
             let key = resolve_binding_key(sid, sym)
-            let found = self.binding_map.get(key)
+            let found = binding_map.get(key)
             if found.is_some():
                 return found.unwrap()
 
-            if sid >= self.result.scopes.len():
+            if sid >= result.scopes.len():
                 return -1
-            let scope = self.result.scopes[sid]
+            let scope = result.scopes[sid]
             sid = scope.parent_scope
 
         -1
@@ -1169,18 +1169,18 @@ impl ResolveState:
             if i > 0:
                 out = out ++ "."
             let seg = resolve_extra_or_zero(ast_pool, path_start + i)
-            out = out ++ self.pool.resolve(seg)
+            out = out ++ pool.resolve(seg)
         out
 
     // An interface section (D39): no declarations to resolve, its `use`
     // lines become the module's import edges — the same records
     // process_module_with_pool writes for a parsed module.
     mut fn process_interface_module(module_id: i32, text: &str):
-        self.module_processed[module_id] = 1
-        self.module_decl_counts[module_id] = 0
-        self.module_import_starts[module_id] = self.result.imports.len() as i32
-        let module_scope = self.add_scope(module_id, -1, -1, ScopeKind.SK_MODULE)
-        self.module_scope_ids[module_id] = module_scope
+        module_processed[module_id] = 1
+        module_decl_counts[module_id] = 0
+        module_import_starts[module_id] = result.imports.len() as i32
+        let module_scope = add_scope(module_id, -1, -1, ScopeKind.SK_MODULE)
+        module_scope_ids[module_id] = module_scope
         var import_index: i32 = 0
         let lines = text.split("\n")
         for i in 0..lines.len():
@@ -1188,20 +1188,20 @@ impl ResolveState:
             if line.starts_with("pub "):
                 let pub_name = embedded_std_extract_pub_decl_name(line)
                 if pub_name.len() > 0:
-                    let pub_sym = self.pool.intern(pub_name)
+                    let pub_sym = pool.intern(pub_name)
                     if pub_sym > 0:
-                        self.fb_extra_defs.insert(resolve_binding_key(module_id, pub_sym), 1)
+                        fb_extra_defs.insert(resolve_binding_key(module_id, pub_sym), 1)
                 continue
             if not line.starts_with("use "):
                 continue
             let dotted = line.slice(4, line.len()).trim().to_owned()
-            let resolved_path = self.resolve_use_file_dotted(module_id, dotted)
+            let resolved_path = resolve_use_file_dotted(module_id, dotted)
             var target_module: i32 = -1
             if resolved_path.len() > 0:
-                target_module = self.reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
+                target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
             else:
-                self.emit_import_decl_error(module_id, 0, 0, import_not_found_message(dotted))
-            self.result.imports.push(ResolvedImport {
+                emit_import_decl_error(module_id, 0, 0, import_not_found_message(dotted))
+            result.imports.push(ResolvedImport {
                 module_id,
                 index_in_module: import_index,
                 kind: ImportKind.IK_USE,
@@ -1214,7 +1214,7 @@ impl ResolveState:
                 span_end: 0,
             })
             import_index = import_index + 1
-        self.module_import_counts[module_id] = import_index
+        module_import_counts[module_id] = import_index
 
     // resolve_use_file for a dotted name: the embedded std tree first, then
     // the module's directory, the root's, and the parent module of the path.
@@ -1258,8 +1258,8 @@ impl ResolveState:
     fn resolve_use_file_dotted(module_id: i32, dotted: &str) -> str:
         if dotted.len() == 0:
             return ""
-        let module_dir = self.module_dirs[module_id]
-        let has_root_fallback = module_dir != self.root_source_dir
+        let module_dir = module_dirs[module_id]
+        let has_root_fallback = module_dir != root_source_dir
         let rel_primary = dotted.replace(".", "/") ++ ".with"
         var last_dot = -1
         for i in 0..dotted.len():
@@ -1280,34 +1280,34 @@ impl ResolveState:
                 let embedded_fallback = embedded_std_resolve_path(rel_fallback)
                 if embedded_fallback.len() > 0:
                     return embedded_fallback
-        let path1 = self.resolve_module_rel(module_dir, rel_primary)
+        let path1 = resolve_module_rel(module_dir, rel_primary)
         if path1.len() > 0:
             return path1
         if has_root_fallback:
-            let path_root = self.resolve_module_rel(self.root_source_dir, rel_primary)
+            let path_root = resolve_module_rel(root_source_dir, rel_primary)
             if path_root.len() > 0:
                 return path_root
         if rel_fallback.len() > 0:
-            let path2 = self.resolve_module_rel(module_dir, rel_fallback)
+            let path2 = resolve_module_rel(module_dir, rel_fallback)
             if path2.len() > 0:
                 return path2
             if has_root_fallback:
-                return self.resolve_module_rel(self.root_source_dir, rel_fallback)
+                return resolve_module_rel(root_source_dir, rel_fallback)
         ""
 
     fn resolve_use_file(module_id: i32, ast_pool: &AstPool, path_start: i32, path_count: i32) -> str:
         if path_count <= 0:
             return ""
 
-        let module_dir = self.module_dirs[module_id]
-        let has_root_fallback = module_dir != self.root_source_dir
+        let module_dir = module_dirs[module_id]
+        let has_root_fallback = module_dir != root_source_dir
 
         var rel_primary = ""
         for i in 0..path_count:
             if i > 0:
                 rel_primary = rel_primary ++ "/"
             let seg = resolve_extra_or_zero(ast_pool, path_start + i)
-            rel_primary = rel_primary ++ self.pool.resolve(seg)
+            rel_primary = rel_primary ++ pool.resolve(seg)
         rel_primary = rel_primary ++ ".with"
 
         // Try embedded stdlib first (fast path for built-in modules).
@@ -1330,18 +1330,18 @@ impl ResolveState:
                     if i > 0:
                         rel_fallback_embedded = rel_fallback_embedded ++ "/"
                     let seg = resolve_extra_or_zero(ast_pool, path_start + i)
-                    rel_fallback_embedded = rel_fallback_embedded ++ self.pool.resolve(seg)
+                    rel_fallback_embedded = rel_fallback_embedded ++ pool.resolve(seg)
                 rel_fallback_embedded = rel_fallback_embedded ++ ".with"
                 let embedded_fallback = embedded_std_resolve_path(rel_fallback_embedded)
                 if embedded_fallback.len() > 0:
                     return embedded_fallback
             // Not embedded — fall through to filesystem resolution
 
-        let path1 = self.resolve_module_rel(module_dir, rel_primary)
+        let path1 = resolve_module_rel(module_dir, rel_primary)
         if path1.len() > 0:
             return path1
         if has_root_fallback:
-            let path_root = self.resolve_module_rel(self.root_source_dir, rel_primary)
+            let path_root = resolve_module_rel(root_source_dir, rel_primary)
             if path_root.len() > 0:
                 return path_root
 
@@ -1351,13 +1351,13 @@ impl ResolveState:
                 if i > 0:
                     rel_fallback = rel_fallback ++ "/"
                 let seg = resolve_extra_or_zero(ast_pool, path_start + i)
-                rel_fallback = rel_fallback ++ self.pool.resolve(seg)
+                rel_fallback = rel_fallback ++ pool.resolve(seg)
             rel_fallback = rel_fallback ++ ".with"
-            let path2 = self.resolve_module_rel(module_dir, rel_fallback)
+            let path2 = resolve_module_rel(module_dir, rel_fallback)
             if path2.len() > 0:
                 return path2
             if has_root_fallback:
-                let path2_root = self.resolve_module_rel(self.root_source_dir, rel_fallback)
+                let path2_root = resolve_module_rel(root_source_dir, rel_fallback)
                 if path2_root.len() > 0:
                     return path2_root
 
@@ -1366,9 +1366,9 @@ impl ResolveState:
     // The toolchain finds a module as `name.with`. During the change of
     // extension it also finds `name.w`, and `name.with` wins.
     fn resolve_module_rel(module_dir: &str, rel_path: &str) -> str:
-        let found = self.resolve_module_rel_named(module_dir, rel_path)
+        let found = resolve_module_rel_named(module_dir, rel_path)
         if found.len() > 0 or not rel_path.ends_with(".with"): return found
-        self.resolve_module_rel_named(module_dir, rel_path.slice(0, rel_path.len() - 3))
+        resolve_module_rel_named(module_dir, rel_path.slice(0, rel_path.len() - 3))
 
     fn resolve_module_rel_named(module_dir: &str, rel_path: &str) -> str:
         // Strategy 1: relative to current module's directory.
@@ -1866,24 +1866,24 @@ fn resolve_find_project_root(start_dir: &str) -> str:
 
 impl ResolveState:
     mut fn emit_import_error(module_id: i32, message: &str):
-        if not self.emit_resolve_diags:
+        if not emit_resolve_diags:
             return
         let span = Span {
-            file: self.module_file_ids[module_id],
+            file: module_file_ids[module_id],
             start: 0,
             end: 0,
         }
-        self.diags.emit(Diagnostic.err(message, span))
+        diags.emit(Diagnostic.err(message, span))
 
     mut fn emit_import_decl_error(module_id: i32, start: i32, end: i32, message: &str):
-        if not self.emit_resolve_diags:
+        if not emit_resolve_diags:
             return
         let span = Span {
-            file: self.module_file_ids[module_id],
+            file: module_file_ids[module_id],
             start,
             end,
         }
-        self.diags.emit(Diagnostic.err(message, span))
+        diags.emit(Diagnostic.err(message, span))
 
 fn resolved_import_kind_name(kind: i32) -> str:
     if kind == ImportKind.IK_USE:
@@ -2055,66 +2055,66 @@ fn resolve_is_pipeline_adapter_name(name: &str) -> bool:
 impl ResolveState:
     mut fn run_module_worklist(start_work: i32, root_module: i32, normalized_root_text: &str, root_pool: &AstPool) -> i32:
         var work = start_work
-        while work < self.module_paths.len():
-            if self.module_processed[work] != 0:
+        while work < module_paths.len():
+            if module_processed[work] != 0:
                 work += 1
                 continue
             if work == root_module:
-                self.process_module_with_pool(work, normalized_root_text, root_pool)
+                process_module_with_pool(work, normalized_root_text, root_pool)
             else:
-                let path = self.module_paths[work]
+                let path = module_paths[work]
                 let src = module_source_read(path)
                 // D39: an interface section's imports are its `use` lines, read
                 // as text; its declarations are parsed on demand by the merge.
                 if src.interface:
-                    self.process_interface_module(work, src.text)
+                    process_interface_module(work, src.text)
                     work += 1
                     continue
                 let text = resolve_normalize_source_text(src.text)
                 if text.len() == 0:
-                    self.emit_import_error(work, "failed to read imported module")
-                    self.module_processed[work] = 1
+                    emit_import_error(work, "failed to read imported module")
+                    module_processed[work] = 1
                     work += 1
                     continue
-                let file_id = self.module_file_ids[work]
+                let file_id = module_file_ids[work]
                 let lexer = Lexer.init(text, file_id)
                 let tokens = lexer.tokenize()
-                var parser = Parser.init(tokens, text, file_id, self.pool, move self.diags)
+                var parser = Parser.init(tokens, text, file_id, pool, move self.diags)
                 parser.enable_module_mode(path)
                 if src.interface:
                     parser.enable_interface_mode()
                 let parsed = parser.parse_module()
-                self.diags = move parser.diags
-                self.process_module_with_pool(work, text, parsed)
+                diags = move parser.diags
+                process_module_with_pool(work, text, parsed)
             work += 1
         work
 
     mut fn fb_push_bound(sym: i32):
         if sym <= 0:
             return
-        let prev = self.fb_bound_counts.get(sym) ?? 0
-        self.fb_bound_counts.insert(sym, prev + 1)
-        self.fb_bound_stack.push(sym)
+        let prev = fb_bound_counts.get(sym) ?? 0
+        fb_bound_counts.insert(sym, prev + 1)
+        fb_bound_stack.push(sym)
 
     mut fn fb_pop_to(mark: isize):
-        while self.fb_bound_stack.len() > mark:
-            let sym = self.fb_bound_stack[self.fb_bound_stack.len() - 1]
-            self.fb_bound_stack.pop()
-            let prev = self.fb_bound_counts.get(sym) ?? 0
+        while fb_bound_stack.len() > mark:
+            let sym = fb_bound_stack[fb_bound_stack.len() - 1]
+            fb_bound_stack.pop()
+            let prev = fb_bound_counts.get(sym) ?? 0
             if prev > 0:
-                self.fb_bound_counts.insert(sym, prev - 1)
+                fb_bound_counts.insert(sym, prev - 1)
 
     mut fn fb_record_ref(module_id: i32, sym: i32):
         if sym <= 0:
             return
-        if (self.fb_bound_counts.get(sym) ?? 0) > 0:
+        if (fb_bound_counts.get(sym) ?? 0) > 0:
             return
         let key = resolve_binding_key(module_id, sym)
-        if self.fb_ref_seen.contains(key):
+        if fb_ref_seen.contains(key):
             return
-        self.fb_ref_seen.insert(key, 1)
-        self.fb_ref_mods.push(module_id)
-        self.fb_ref_syms.push(sym)
+        fb_ref_seen.insert(key, 1)
+        fb_ref_mods.push(module_id)
+        fb_ref_syms.push(sym)
 
     // Bind and publish every type/fn name declared by a `contract` block
     // (resources, handles, messages, error types, fn items, and renames) so
@@ -2131,13 +2131,13 @@ impl ResolveState:
             if ik == NodeKind.NK_CONTRACT_RESOURCE or ik == NodeKind.NK_CONTRACT_MESSAGE or ik == NodeKind.NK_CONTRACT_ERROR:
                 let sym = ast_pool.get_data0(item)
                 if sym > 0:
-                    self.fb_push_bound(sym)
-                    self.fb_extra_defs.insert(resolve_binding_key(module_id, sym), 1)
+                    fb_push_bound(sym)
+                    fb_extra_defs.insert(resolve_binding_key(module_id, sym), 1)
             else if ik == NodeKind.NK_CONTRACT_FN:
                 let sym = ast_pool.get_data0(item)
                 if sym > 0:
-                    self.fb_push_bound(sym)
-                    self.fb_extra_defs.insert(resolve_binding_key(module_id, sym), 1)
+                    fb_push_bound(sym)
+                    fb_extra_defs.insert(resolve_binding_key(module_id, sym), 1)
                 let cstart = ast_pool.get_data1(item)
                 let ccount = ast_pool.get_data2(item)
                 for ci in 0..ccount:
@@ -2145,101 +2145,101 @@ impl ResolveState:
                     if resolve_node_valid(ast_pool, clause) and ast_pool.get_data0(clause) == CONTRACT_CLAUSE_RENAME:
                         let rsym = resolve_extra_or_zero(ast_pool, ast_pool.get_data1(clause))
                         if rsym > 0:
-                            self.fb_push_bound(rsym)
-                            self.fb_extra_defs.insert(resolve_binding_key(module_id, rsym), 1)
+                            fb_push_bound(rsym)
+                            fb_extra_defs.insert(resolve_binding_key(module_id, rsym), 1)
 
     mut fn collect_module_fallback_refs(ast_pool: &AstPool, module_id: i32):
-        self.fb_bound_counts = [:]
-        self.fb_bound_stack = []
+        fb_bound_counts = [:]
+        fb_bound_stack = []
         let decl_count = ast_pool.decl_count()
         // Bind all top-level declarations in this module (tier 2 shadows tier 5).
         for di in 0..decl_count:
-            if module_id == 0 and self.root_prefix_skip > 0 and di >= 1 and di < self.root_prefix_skip:
+            if module_id == 0 and root_prefix_skip > 0 and di >= 1 and di < root_prefix_skip:
                 continue
             let decl = ast_pool.get_decl(di)
             let kind = ast_pool.kind(decl)
             if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_TRAIT_DECL:
                 let sym = ast_pool.get_data0(decl)
-                if sym > 0 and not self.pool.resolve(sym).contains("."):
-                    self.fb_push_bound(sym)
+                if sym > 0 and not pool.resolve(sym).contains("."):
+                    fb_push_bound(sym)
             else if kind == NodeKind.NK_CONTRACT:
-                self.fb_record_contract_decls(ast_pool, module_id, decl as i32)
+                fb_record_contract_decls(ast_pool, module_id, decl as i32)
         // Bind explicit import namespaces of this module so `ns.member` does not look unbound.
-        let imp_start = self.module_import_starts[module_id]
-        let imp_count = self.module_import_counts[module_id]
+        let imp_start = module_import_starts[module_id]
+        let imp_count = module_import_counts[module_id]
         for ii in 0..imp_count:
-            let imp = self.result.imports[imp_start + ii]
+            let imp = result.imports[imp_start + ii]
             if imp.namespace.len() > 0:
-                self.fb_push_bound(self.pool.intern(imp.namespace))
+                fb_push_bound(pool.intern(imp.namespace))
         // Walk declarations for bare references; skip NK_IMPL_DECL header target/trait (§18.2).
         for di in 0..decl_count:
-            if module_id == 0 and self.root_prefix_skip > 0 and di >= 1 and di < self.root_prefix_skip:
+            if module_id == 0 and root_prefix_skip > 0 and di >= 1 and di < root_prefix_skip:
                 continue
             let decl = ast_pool.get_decl(di)
             let kind = ast_pool.kind(decl)
             if kind == NodeKind.NK_FN_DECL:
-                self.fb_walk_fn_decl(ast_pool, module_id, decl as i32)
+                fb_walk_fn_decl(ast_pool, module_id, decl as i32)
             else if kind == NodeKind.NK_EXTERN_FN:
-                self.fb_walk_extern_fn(ast_pool, module_id, decl as i32)
+                fb_walk_extern_fn(ast_pool, module_id, decl as i32)
             else if kind == NodeKind.NK_TYPE_DECL:
-                self.fb_walk_type_decl(ast_pool, module_id, decl as i32)
+                fb_walk_type_decl(ast_pool, module_id, decl as i32)
             else if kind == NodeKind.NK_LET_DECL:
-                self.fb_walk_let_decl(ast_pool, module_id, decl as i32)
+                fb_walk_let_decl(ast_pool, module_id, decl as i32)
             else if kind == NodeKind.NK_TRAIT_DECL:
-                self.fb_walk_trait_decl(ast_pool, module_id, decl as i32)
+                fb_walk_trait_decl(ast_pool, module_id, decl as i32)
 
     mut fn fb_walk_fn_decl(ast_pool: &AstPool, module_id: i32, fn_node: i32):
-        let mark = self.fb_bound_stack.len()
+        let mark = fb_bound_stack.len()
         let meta = ast_pool.find_fn_meta(fn_node)
         if meta >= 0:
             let tp_start = ast_pool.fn_meta_tp_start(meta)
             let tp_count = ast_pool.fn_meta_tp_count(meta)
             for ti in 0..tp_count:
-                self.fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
+                fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
             let param_start = ast_pool.fn_meta_param_start(meta)
             let param_count = ast_pool.fn_meta_param_count(meta)
             for pi in 0..param_count:
-                self.fb_push_bound(ast_pool.fn_param_name(param_start, pi))
+                fb_push_bound(ast_pool.fn_param_name(param_start, pi))
             for pi in 0..param_count:
                 let ty_node = ast_pool.fn_param_type(param_start, pi)
                 if resolve_node_valid(ast_pool, ty_node):
-                    self.fb_walk_type(ast_pool, module_id, ty_node)
+                    fb_walk_type(ast_pool, module_id, ty_node)
             let ret_ty = ast_pool.fn_meta_ret(meta)
             if resolve_node_valid(ast_pool, ret_ty):
-                self.fb_walk_type(ast_pool, module_id, ret_ty)
+                fb_walk_type(ast_pool, module_id, ret_ty)
         let body = ast_pool.get_data1(fn_node)
         if not ast_pool.fn_decl_body_is_interface(fn_node) and resolve_node_valid(ast_pool, body):
-            self.fb_walk_expr(ast_pool, module_id, body)
-        self.fb_pop_to(mark)
+            fb_walk_expr(ast_pool, module_id, body)
+        fb_pop_to(mark)
 
     mut fn fb_walk_extern_fn(ast_pool: &AstPool, module_id: i32, decl: i32):
         let es = ast_pool.get_data1(decl)
         if not resolve_extra_valid(ast_pool, es + 1):
             return
         let ret_ty = resolve_extra_or_zero(ast_pool, es)
-        self.fb_walk_type(ast_pool, module_id, ret_ty)
+        fb_walk_type(ast_pool, module_id, ret_ty)
         let pcount = resolve_extra_or_zero(ast_pool, es + 1)
         for pi in 0..pcount:
             let pty = resolve_extra_or_zero(ast_pool, es + 2 + pi * 3 + 1)
-            self.fb_walk_type(ast_pool, module_id, pty)
+            fb_walk_type(ast_pool, module_id, pty)
 
     mut fn fb_walk_type_decl(ast_pool: &AstPool, module_id: i32, decl: i32):
         let es = ast_pool.get_data1(decl)
         let sub_kind = type_decl_sub_kind(ast_pool.get_data2(decl))
-        let mark = self.fb_bound_stack.len()
+        let mark = fb_bound_stack.len()
         if sub_kind == TypeDeclKind.Struct or sub_kind == TypeDeclKind.Union:
             let fcount = resolve_extra_or_zero(ast_pool, es)
             let after_fields = es + 1 + fcount * 3
             let tp_start = resolve_extra_or_zero(ast_pool, after_fields + 1)
             let tp_count = resolve_extra_or_zero(ast_pool, after_fields + 2)
             for ti in 0..tp_count:
-                self.fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
+                fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
             for fi in 0..fcount:
                 let fty = resolve_extra_or_zero(ast_pool, es + 1 + fi * 3 + 1)
                 let fdef = resolve_extra_or_zero(ast_pool, es + 1 + fi * 3 + 2)
-                self.fb_walk_type(ast_pool, module_id, fty)
+                fb_walk_type(ast_pool, module_id, fty)
                 if fdef != 0:
-                    self.fb_walk_expr(ast_pool, module_id, fdef)
+                    fb_walk_expr(ast_pool, module_id, fdef)
         else if type_decl_is_enum(sub_kind):
             let vcount = resolve_extra_or_zero(ast_pool, es)
             var scan = es + 1
@@ -2249,29 +2249,29 @@ impl ResolveState:
             let tp_start = resolve_extra_or_zero(ast_pool, scan + 1)
             let tp_count = resolve_extra_or_zero(ast_pool, scan + 2)
             for ti in 0..tp_count:
-                self.fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
+                fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
             var pos = es + 1
             for _ in 0..vcount:
                 let pcount = resolve_extra_or_zero(ast_pool, pos + 1)
                 for pi in 0..pcount:
-                    self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, pos + 2 + pi))
+                    fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, pos + 2 + pi))
                 pos = pos + 2 + pcount
         else if sub_kind == TypeDeclKind.Alias or sub_kind == TypeDeclKind.Distinct:
             let tp_start = resolve_extra_or_zero(ast_pool, es + 2)
             let tp_count = resolve_extra_or_zero(ast_pool, es + 3)
             for ti in 0..tp_count:
-                self.fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
-            self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, es))
-        self.fb_pop_to(mark)
+                fb_push_bound(resolve_extra_or_zero(ast_pool, tp_start + ti))
+            fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, es))
+        fb_pop_to(mark)
 
     mut fn fb_walk_let_decl(ast_pool: &AstPool, module_id: i32, decl: i32):
         let flags = ast_pool.get_data2(decl)
         let packed = flags / 16
         if packed > 0:
-            self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, packed - 1))
+            fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, packed - 1))
         let val = ast_pool.get_data1(decl)
         if resolve_node_valid(ast_pool, val) and ast_pool.kind(val) != NodeKind.NK_INTERFACE_PROVIDED:
-            self.fb_walk_expr(ast_pool, module_id, val)
+            fb_walk_expr(ast_pool, module_id, val)
 
     mut fn fb_walk_trait_decl(ast_pool: &AstPool, module_id: i32, decl: i32):
         let es = ast_pool.get_data1(decl)
@@ -2279,169 +2279,169 @@ impl ResolveState:
         for mi in 0..mcount:
             let mnode = resolve_extra_or_zero(ast_pool, es + 1 + mi)
             if resolve_node_valid(ast_pool, mnode) and ast_pool.kind(mnode) == NodeKind.NK_FN_DECL:
-                self.fb_walk_fn_decl(ast_pool, module_id, mnode)
+                fb_walk_fn_decl(ast_pool, module_id, mnode)
 
     mut fn fb_walk_type(ast_pool: &AstPool, module_id: i32, node: i32):
         if not resolve_node_valid(ast_pool, node):
             return
         let kind = ast_pool.kind(node)
         if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
-            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            fb_record_ref(module_id, ast_pool.get_data0(node))
             return
         if kind == NodeKind.NK_TYPE_GENERIC:
-            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            fb_record_ref(module_id, ast_pool.get_data0(node))
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for i in 0..count:
-                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+                fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
             return
         if kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_OPTIONAL or kind == NodeKind.NK_TYPE_SLICE:
-            self.fb_walk_type(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_type(ast_pool, module_id, ast_pool.get_data0(node))
             return
         if kind == NodeKind.NK_TYPE_ARRAY:
-            self.fb_walk_type(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_type(ast_pool, module_id, ast_pool.get_data0(node))
             if ast_pool.get_data2(node) != 0:
-                self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+                fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
             return
         if kind == NodeKind.NK_TYPE_TUPLE:
             let start = ast_pool.get_data0(node)
             let count = ast_pool.get_data1(node)
             for i in 0..count:
-                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+                fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
             return
         if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
             let start = ast_pool.get_data0(node)
             let count = ast_pool.get_data1(node)
             for i in 0..count:
-                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
-            self.fb_walk_type(ast_pool, module_id, ast_pool.get_data2(node))
+                fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+            fb_walk_type(ast_pool, module_id, ast_pool.get_data2(node))
             return
         if kind == NodeKind.NK_TYPE_TYPEOF:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
 
     mut fn fb_bind_pattern(ast_pool: &AstPool, module_id: i32, pat: i32):
         if not resolve_node_valid(ast_pool, pat):
             return
         let kind = ast_pool.kind(pat)
         if kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_REST:
-            self.fb_push_bound(ast_pool.get_data0(pat))
+            fb_push_bound(ast_pool.get_data0(pat))
             return
         if kind == NodeKind.NK_PAT_AT_BINDING:
-            self.fb_push_bound(ast_pool.get_data0(pat))
-            self.fb_bind_pattern(ast_pool, module_id, ast_pool.get_data1(pat))
+            fb_push_bound(ast_pool.get_data0(pat))
+            fb_bind_pattern(ast_pool, module_id, ast_pool.get_data1(pat))
             return
         if kind == NodeKind.NK_PAT_TYPED_BIND:
-            self.fb_record_ref(module_id, ast_pool.get_data1(pat))
-            self.fb_push_bound(ast_pool.get_data0(pat))
+            fb_record_ref(module_id, ast_pool.get_data1(pat))
+            fb_push_bound(ast_pool.get_data0(pat))
             return
         if kind == NodeKind.NK_PAT_VARIANT or kind == NodeKind.NK_PAT_ENUM_SHORTHAND:
             if kind == NodeKind.NK_PAT_VARIANT:
-                self.fb_record_ref(module_id, ast_pool.get_data0(pat))
+                fb_record_ref(module_id, ast_pool.get_data0(pat))
             let start = ast_pool.get_data1(pat)
             let count = ast_pool.get_data2(pat)
             for i in 0..count:
                 let inner = resolve_extra_or_zero(ast_pool, start + i)
                 if inner != pat and ast_pool.is_pattern_node(inner):
-                    self.fb_bind_pattern(ast_pool, module_id, inner)
+                    fb_bind_pattern(ast_pool, module_id, inner)
             return
         if kind == NodeKind.NK_PAT_TUPLE or kind == NodeKind.NK_PAT_OR:
             let start = ast_pool.get_data0(pat)
             let count = ast_pool.get_data1(pat)
             for i in 0..count:
-                self.fb_bind_pattern(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+                fb_bind_pattern(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
             return
         if kind == NodeKind.NK_PAT_STRUCT:
-            self.fb_record_ref(module_id, ast_pool.get_data0(pat))
+            fb_record_ref(module_id, ast_pool.get_data0(pat))
             let start = ast_pool.get_data1(pat)
             let count = ast_pool.get_data2(pat)
             for i in 0..count:
                 let fpat = resolve_extra_or_zero(ast_pool, start + i * 2 + 1)
                 if fpat != 0:
-                    self.fb_bind_pattern(ast_pool, module_id, fpat)
+                    fb_bind_pattern(ast_pool, module_id, fpat)
                 else:
-                    self.fb_push_bound(resolve_extra_or_zero(ast_pool, start + i * 2))
+                    fb_push_bound(resolve_extra_or_zero(ast_pool, start + i * 2))
             return
         if kind == NodeKind.NK_PAT_SLICE:
             let start = ast_pool.get_data0(pat)
             let head_count = ast_pool.get_data1(pat)
             for i in 0..head_count:
-                self.fb_push_bound(resolve_extra_or_zero(ast_pool, start + 1 + i))
-            self.fb_push_bound(ast_pool.get_data2(pat))
+                fb_push_bound(resolve_extra_or_zero(ast_pool, start + 1 + i))
+            fb_push_bound(ast_pool.get_data2(pat))
 
     mut fn fb_walk_expr(ast_pool: &AstPool, module_id: i32, node: i32):
         if not resolve_node_valid(ast_pool, node):
             return
         let kind = ast_pool.kind(node)
         if kind == NodeKind.NK_IDENT:
-            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            fb_record_ref(module_id, ast_pool.get_data0(node))
             return
         if kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT or kind == NodeKind.NK_STRING_LIT or kind == NodeKind.NK_BOOL_LIT or kind == NodeKind.NK_C_STRING_LIT or kind == NodeKind.NK_NULL_LIT or kind == NodeKind.NK_GOTO or kind == NodeKind.NK_REGEX_LIT:
             return
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_BREAK or kind == NodeKind.NK_COMPTIME_ERROR:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             return
         if kind == NodeKind.NK_UNARY or kind == NodeKind.NK_LABEL:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
             return
         if kind == NodeKind.NK_BINARY:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
             return
         if kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS or kind == NodeKind.NK_RANGE:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
             return
         if kind == NodeKind.NK_PIPELINE:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             let rhs = ast_pool.get_data1(node)
             if resolve_node_valid(ast_pool, rhs):
                 let rkind = ast_pool.kind(rhs)
-                if rkind == NodeKind.NK_IDENT and resolve_is_pipeline_adapter_name(self.pool.resolve(ast_pool.get_data0(rhs))):
+                if rkind == NodeKind.NK_IDENT and resolve_is_pipeline_adapter_name(pool.resolve(ast_pool.get_data0(rhs))):
                     return
                 if rkind == NodeKind.NK_CALL:
                     let callee = ast_pool.get_data0(rhs)
-                    if resolve_node_valid(ast_pool, callee) and ast_pool.kind(callee) == NodeKind.NK_IDENT and resolve_is_pipeline_adapter_name(self.pool.resolve(ast_pool.get_data0(callee))):
+                    if resolve_node_valid(ast_pool, callee) and ast_pool.kind(callee) == NodeKind.NK_IDENT and resolve_is_pipeline_adapter_name(pool.resolve(ast_pool.get_data0(callee))):
                         let astart = ast_pool.get_data1(rhs)
                         let acount = ast_pool.get_data2(rhs)
                         for ai in 0..acount:
-                            self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, astart + ai))
+                            fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, astart + ai))
                         return
-                self.fb_walk_expr(ast_pool, module_id, rhs)
+                fb_walk_expr(ast_pool, module_id, rhs)
             return
         if kind == NodeKind.NK_FIELD_ACCESS:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             return
         if kind == NodeKind.NK_CALL:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for i in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
             return
         if kind == NodeKind.NK_INDEX:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
             if ast_pool.get_data2(node) != 0:
-                self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+                fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
             return
         if kind == NodeKind.NK_MULTI_INDEX:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for i in 0..count:
                 let spec = resolve_extra_or_zero(ast_pool, start + i)
                 if resolve_node_valid(ast_pool, spec):
-                    self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(spec))
-                    self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(spec))
+                    fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(spec))
+                    fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(spec))
             return
         if kind == NodeKind.NK_SLICE or kind == NodeKind.NK_IF_EXPR:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
             return
         if kind == NodeKind.NK_CAST:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_walk_type(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_type(ast_pool, module_id, ast_pool.get_data1(node))
             return
         if kind == NodeKind.NK_FSTRING:
             let seg_count = ast_pool.get_data0(node)
@@ -2449,100 +2449,100 @@ impl ResolveState:
             for _ in 0..seg_count:
                 let seg_kind = resolve_extra_or_zero(ast_pool, pos)
                 if seg_kind == FStringSegmentKind.EXPR:
-                    self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, pos + 1))
+                    fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, pos + 1))
                     pos += 3
                 else:
                     pos += 2
             return
         if kind == NodeKind.NK_BLOCK:
-            let mark = self.fb_bound_stack.len()
+            let mark = fb_bound_stack.len()
             let start = ast_pool.get_data0(node)
             let count = ast_pool.get_data1(node)
             for si in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + si))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
-            self.fb_pop_to(mark)
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + si))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_LET_BINDING:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
             let flags = ast_pool.get_data2(node)
             let encoded = flags / 2
             if encoded > 0:
-                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, encoded - 1))
-            self.fb_push_bound(ast_pool.get_data0(node))
+                fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, encoded - 1))
+            fb_push_bound(ast_pool.get_data0(node))
             return
         if kind == NodeKind.NK_LET_ELSE:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_walk_type(ast_pool, module_id, ast_pool.let_pattern_type_ann(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
-            self.fb_bind_pattern(ast_pool, module_id, ast_pool.let_pattern(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_walk_type(ast_pool, module_id, ast_pool.let_pattern_type_ann(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            fb_bind_pattern(ast_pool, module_id, ast_pool.let_pattern(node))
             return
         if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
             let start = ast_pool.get_data0(node)
             let count = ast_pool.get_data1(node)
             for ni in 0..count:
-                self.fb_push_bound(resolve_extra_or_zero(ast_pool, start + ni))
+                fb_push_bound(resolve_extra_or_zero(ast_pool, start + ni))
             return
         if kind == NodeKind.NK_WHILE:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            let mark = self.fb_bound_stack.len()
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_pop_to(mark)
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let mark = fb_bound_stack.len()
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_DO_WHILE:
-            let mark = self.fb_bound_stack.len()
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_pop_to(mark)
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            let mark = fb_bound_stack.len()
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_pop_to(mark)
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
             return
         if kind == NodeKind.NK_LOOP:
-            let mark = self.fb_bound_stack.len()
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_pop_to(mark)
+            let mark = fb_bound_stack.len()
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_FOR:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            let mark = self.fb_bound_stack.len()
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            let mark = fb_bound_stack.len()
             let binding = ast_pool.get_data0(node)
             if ast_pool.for_binding_is_pattern(node):
-                self.fb_bind_pattern(ast_pool, module_id, binding)
+                fb_bind_pattern(ast_pool, module_id, binding)
             else:
-                self.fb_push_bound(binding)
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
-            self.fb_pop_to(mark)
+                fb_push_bound(binding)
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_MATCH:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for ai in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + ai))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + ai))
             return
         if kind == NodeKind.NK_MATCH_ARM:
-            let mark = self.fb_bound_stack.len()
-            self.fb_bind_pattern(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_pop_to(mark)
+            let mark = fb_bound_stack.len()
+            fb_bind_pattern(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT:
             let start = ast_pool.get_data0(node)
             let count = ast_pool.get_data1(node)
             for i in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
             if kind == NodeKind.NK_ARRAY_LIT and ast_pool.get_data2(node) != 0:
-                self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
+                fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
             return
         if kind == NodeKind.NK_MAP_LIT:
             let start = ast_pool.get_data0(node)
             let count = ast_pool.get_data1(node)
             for i in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i * 2))
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i * 2 + 1))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i * 2))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i * 2 + 1))
             return
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
-            let mark = self.fb_bound_stack.len()
+            let mark = fb_bound_stack.len()
             let comp_start = ast_pool.get_data1(node)
             let clause_count = ast_pool.get_data2(node)
             for ci in 0..clause_count:
@@ -2550,18 +2550,18 @@ impl ResolveState:
                 let binding = resolve_extra_or_zero(ast_pool, base)
                 let iterable = resolve_extra_or_zero(ast_pool, base + 1)
                 let filter = resolve_extra_or_zero(ast_pool, base + 2)
-                self.fb_walk_expr(ast_pool, module_id, iterable)
+                fb_walk_expr(ast_pool, module_id, iterable)
                 if ast_pool.comprehension_binding_is_pattern(node, binding):
-                    self.fb_bind_pattern(ast_pool, module_id, binding)
+                    fb_bind_pattern(ast_pool, module_id, binding)
                 else:
-                    self.fb_push_bound(binding)
+                    fb_push_bound(binding)
                 if filter != 0:
-                    self.fb_walk_expr(ast_pool, module_id, filter)
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_pop_to(mark)
+                    fb_walk_expr(ast_pool, module_id, filter)
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_MAP_COMPREHENSION:
-            let mark = self.fb_bound_stack.len()
+            let mark = fb_bound_stack.len()
             let comp_start = ast_pool.get_data0(node)
             let clause_count = ast_pool.get_data1(node)
             for ci in 0..clause_count:
@@ -2569,92 +2569,92 @@ impl ResolveState:
                 let binding = resolve_extra_or_zero(ast_pool, base)
                 let iterable = resolve_extra_or_zero(ast_pool, base + 1)
                 let filter = resolve_extra_or_zero(ast_pool, base + 2)
-                self.fb_walk_expr(ast_pool, module_id, iterable)
+                fb_walk_expr(ast_pool, module_id, iterable)
                 if ast_pool.comprehension_binding_is_pattern(node, binding):
-                    self.fb_bind_pattern(ast_pool, module_id, binding)
+                    fb_bind_pattern(ast_pool, module_id, binding)
                 else:
-                    self.fb_push_bound(binding)
+                    fb_push_bound(binding)
                 if filter != 0:
-                    self.fb_walk_expr(ast_pool, module_id, filter)
-            self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, comp_start))
-            self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, comp_start + 1))
-            self.fb_pop_to(mark)
+                    fb_walk_expr(ast_pool, module_id, filter)
+            fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, comp_start))
+            fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, comp_start + 1))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_STRUCT_LIT:
-            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            fb_record_ref(module_id, ast_pool.get_data0(node))
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for fi in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + fi * 2 + 1))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + fi * 2 + 1))
             return
         if kind == NodeKind.NK_RECORD_UPDATE:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for fi in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + fi * 2 + 1))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + fi * 2 + 1))
             return
         if kind == NodeKind.NK_CLOSURE:
-            let mark = self.fb_bound_stack.len()
+            let mark = fb_bound_stack.len()
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for pi in 0..count:
-                self.fb_push_bound(resolve_extra_or_zero(ast_pool, start + pi * 2))
-                self.fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + pi * 2 + 1))
-            self.fb_walk_type(ast_pool, module_id, ast_pool.closure_ret_type(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            self.fb_pop_to(mark)
+                fb_push_bound(resolve_extra_or_zero(ast_pool, start + pi * 2))
+                fb_walk_type(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + pi * 2 + 1))
+            fb_walk_type(ast_pool, module_id, ast_pool.closure_ret_type(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_OPTIONAL_CHAIN:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             let es = ast_pool.get_data2(node)
             let arg_count = ast_pool.optional_chain_arg_count(es)
             let arg_start = ast_pool.optional_chain_arg_start(es)
             for ai in 0..arg_count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, arg_start + ai))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, arg_start + ai))
             return
         if kind == NodeKind.NK_VARIANT_SHORTHAND:
             let start = ast_pool.get_data1(node)
             let count = ast_pool.get_data2(node)
             for i in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, start + i))
             return
         if kind == NodeKind.NK_ENUM_VARIANT:
-            self.fb_record_ref(module_id, ast_pool.get_data0(node))
+            fb_record_ref(module_id, ast_pool.get_data0(node))
             let es = ast_pool.get_data2(node)
             let count = resolve_extra_or_zero(ast_pool, es)
             for i in 0..count:
-                self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, es + 1 + i))
+                fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, es + 1 + i))
             return
         if kind == NodeKind.NK_WITH_EXPR:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            let mark = self.fb_bound_stack.len()
-            self.fb_push_bound(decode_with_binding_sym(ast_pool.get_data2(node)))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_pop_to(mark)
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let mark = fb_bound_stack.len()
+            fb_push_bound(decode_with_binding_sym(ast_pool.get_data2(node)))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_WITH_IMPLICIT:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            let mark = self.fb_bound_stack.len()
-            self.fb_push_bound(ast_pool.get_data2(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_pop_to(mark)
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let mark = fb_bound_stack.len()
+            fb_push_bound(ast_pool.get_data2(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_WITH_TUPLE:
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
-            let mark = self.fb_bound_stack.len()
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let mark = fb_bound_stack.len()
             let wt_extra = ast_pool.get_data2(node)
             let wt_count = resolve_extra_or_zero(ast_pool, wt_extra)
             for wti in 0..wt_count:
-                self.fb_push_bound(resolve_extra_or_zero(ast_pool, wt_extra + 2 + wti))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_pop_to(mark)
+                fb_push_bound(resolve_extra_or_zero(ast_pool, wt_extra + 2 + wti))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_ASYNC_SCOPE or kind == NodeKind.NK_SCOPE:
-            let mark = self.fb_bound_stack.len()
-            self.fb_push_bound(ast_pool.get_data0(node))
-            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
-            self.fb_pop_to(mark)
+            let mark = fb_bound_stack.len()
+            fb_push_bound(ast_pool.get_data0(node))
+            fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            fb_pop_to(mark)
             return
         if kind == NodeKind.NK_SELECT_AWAIT:
             let start = ast_pool.get_data0(node)
@@ -2663,29 +2663,29 @@ impl ResolveState:
                 let name_sym = resolve_extra_or_zero(ast_pool, start + ai * 3)
                 let task_expr = resolve_extra_or_zero(ast_pool, start + ai * 3 + 1)
                 let arm_body = resolve_extra_or_zero(ast_pool, start + ai * 3 + 2)
-                self.fb_walk_expr(ast_pool, module_id, task_expr)
-                let mark = self.fb_bound_stack.len()
-                self.fb_push_bound(name_sym)
-                self.fb_walk_expr(ast_pool, module_id, arm_body)
-                self.fb_pop_to(mark)
+                fb_walk_expr(ast_pool, module_id, task_expr)
+                let mark = fb_bound_stack.len()
+                fb_push_bound(name_sym)
+                fb_walk_expr(ast_pool, module_id, arm_body)
+                fb_pop_to(mark)
 
     mut fn enqueue_fallback_std_modules():
         let mod_defs: HashMap[i64, i32, Minted] = [:]
-        for d in self.result.defs:
+        for d in result.defs:
             if d.parent_def < 0 and d.name_sym > 0:
                 mod_defs.insert(resolve_binding_key(d.module_id, d.name_sym), 1)
         var ri: isize = 0
-        while ri < self.fb_ref_syms.len():
-            let mid = self.fb_ref_mods[ri]
-            let sym = self.fb_ref_syms[ri]
+        while ri < fb_ref_syms.len():
+            let mid = fb_ref_mods[ri]
+            let sym = fb_ref_syms[ri]
             ri += 1
-            let name = self.pool.resolve(sym)
+            let name = pool.resolve(sym)
             // Skip if an explicit non-prelude import of `mid` already supplies `sym` (tier 3).
             var imported = false
-            let imp_start = self.module_import_starts[mid]
-            let imp_count = self.module_import_counts[mid]
+            let imp_start = module_import_starts[mid]
+            let imp_count = module_import_counts[mid]
             for ii in 0..imp_count:
-                let imp = self.result.imports[imp_start + ii]
+                let imp = result.imports[imp_start + ii]
                 if imp.target_module < 0:
                     continue
                 if imp.path_text == "std.prelude" or imp.path_text == "std.prelude_core" or imp.path_text == "std.prelude_alloc":
@@ -2694,7 +2694,7 @@ impl ResolveState:
                     if resolve_selected_contains(imp.selected, name):
                         imported = true
                         break
-                else if mod_defs.contains(resolve_binding_key(imp.target_module, sym)) or self.fb_extra_defs.contains(resolve_binding_key(imp.target_module, sym)):
+                else if mod_defs.contains(resolve_binding_key(imp.target_module, sym)) or fb_extra_defs.contains(resolve_binding_key(imp.target_module, sym)):
                     imported = true
                     break
             if imported:
@@ -2703,6 +2703,6 @@ impl ResolveState:
             if unique_mod.len() == 0:
                 continue
             let fpath = embedded_std_fallback_module_path(unique_mod)
-            if fpath.len() > 0 and not self.module_map.contains(fpath):
-                self.reserve_module(fpath, resolve_dirname(fpath), -1)
-                self.result.fallback_modules.push(resolve_owned_text(fpath))
+            if fpath.len() > 0 and not module_map.contains(fpath):
+                reserve_module(fpath, resolve_dirname(fpath), -1)
+                result.fallback_modules.push(resolve_owned_text(fpath))

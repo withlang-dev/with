@@ -57,26 +57,26 @@ fn AsyncMirBody.init(fn_sym: i32, flavor: i32) -> AsyncMirBody:
 
 impl AsyncMirBody:
     mut fn add_suspend(kind: i32, span_start: i32, span_end: i32, resume_bb: i32, live_locals: i32, storage_dead: i32, drop_count: i32) -> Unit:
-        let idx = self.suspend_kinds.len() as i32
-        self.suspend_kinds.push(kind)
-        self.suspend_span_starts.push(span_start)
-        self.suspend_span_ends.push(span_end)
-        self.suspend_resume_bbs.push(resume_bb)
-        self.suspend_state_from.push(idx)
-        self.suspend_state_to.push((idx + 1) as i32)
-        self.suspend_live_locals.push(live_locals)
-        self.suspend_storage_dead.push(storage_dead)
-        self.suspend_drop_counts.push(drop_count)
+        let idx = suspend_kinds.len() as i32
+        suspend_kinds.push(kind)
+        suspend_span_starts.push(span_start)
+        suspend_span_ends.push(span_end)
+        suspend_resume_bbs.push(resume_bb)
+        suspend_state_from.push(idx)
+        suspend_state_to.push((idx + 1) as i32)
+        suspend_live_locals.push(live_locals)
+        suspend_storage_dead.push(storage_dead)
+        suspend_drop_counts.push(drop_count)
 
     mut fn finalize_states():
-        self.state_count = (self.suspend_kinds.len() + 1) as i32
+        state_count = (suspend_kinds.len() + 1) as i32
 
     fn suspend_count() -> i32:
-        self.suspend_kinds.len() as i32
+        suspend_kinds.len() as i32
 
     fn has_kind(kind: i32) -> bool:
-        for i in 0..self.suspend_kinds.len():
-            if self.suspend_kinds[i] == kind:
+        for i in 0..suspend_kinds.len():
+            if suspend_kinds[i] == kind:
                 return true
         false
 
@@ -93,21 +93,21 @@ impl AsyncMirModule:
 
     mut fn add_body(body: AsyncMirBody) -> Unit:
         let fn_sym = body.fn_sym
-        self.bodies.push(body)
-        self.body_fn_syms.push(fn_sym)
+        bodies.push(body)
+        body_fn_syms.push(fn_sym)
 
     fn body_count() -> i32:
-        self.bodies.len() as i32
+        bodies.len() as i32
 
     fn total_suspend_points() -> isize:
         var total = 0
-        for i in 0..self.bodies.len():
-            total = total + self.bodies[i].suspend_count()
+        for i in 0..bodies.len():
+            total = total + bodies[i].suspend_count()
         total
 
     fn requires_async_runtime() -> bool:
-        for i in 0..self.bodies.len():
-            let body = &self.bodies[i]
+        for i in 0..bodies.len():
+            let body = &bodies[i]
             if body.flavor == AsyncBodyKind.Async:
                 return true
             if body.has_kind(AsyncSuspendKind.Await) or body.has_kind(AsyncSuspendKind.SelectAwait):

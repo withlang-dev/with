@@ -323,18 +323,18 @@ fn TlsConn.new(fd: i32) -> TlsConn:
 impl Drop for TlsConn:
     move fn drop():
         // A connection never closed still gives its socket back.
-        if self.fd >= 0: socket_close(self.fd)
+        if fd >= 0: socket_close(fd)
         unsafe:
-            if self.check as i64 != 0:
-                if (*self.check).chain as i64 != 0: with_free((*self.check).chain as *mut c_void)
-                if (*self.check).ip_host as i64 != 0: str_free_bytes((*self.check).ip_host)
-                with_free(self.check as *mut c_void)
-            if self.client as i64 != 0: with_free(self.client as *mut c_void)
-            if self.server as i64 != 0: with_free(self.server as *mut c_void)
-            if self.minimal as i64 != 0: with_free(self.minimal as *mut c_void)
-            if self.records as i64 != 0: with_free(self.records as *mut c_void)
-            tls_free_anchors(self.anchors)
-            tls_free_server_keys(self.keys)
+            if check as i64 != 0:
+                if (*check).chain as i64 != 0: with_free((*check).chain as *mut c_void)
+                if (*check).ip_host as i64 != 0: str_free_bytes((*check).ip_host)
+                with_free(check as *mut c_void)
+            if client as i64 != 0: with_free(client as *mut c_void)
+            if server as i64 != 0: with_free(server as *mut c_void)
+            if minimal as i64 != 0: with_free(minimal as *mut c_void)
+            if records as i64 != 0: with_free(records as *mut c_void)
+            tls_free_anchors(anchors)
+            tls_free_server_keys(keys)
 
 // The six suites offered, in preference order: ephemeral ECDH with an
 // AEAD, for ECDSA and for RSA certificates.
@@ -439,17 +439,17 @@ unsafe fn tls_run_until(fd: i32, engine: *mut br_ssl_engine_context, want: i32) 
 
 impl TlsConn:
     /// Whether the handshake completed and the connection has not been closed.
-    pub fn is_open() -> bool: self.fd >= 0
+    pub fn is_open() -> bool: fd >= 0
 
     /// Sends all of `text`. False when the connection ended first.
     pub mut fn write(text: &str) -> bool:
-        if self.engine as i64 == 0 or self.fd < 0: return false
+        if engine as i64 == 0 or fd < 0: return false
         unsafe:
             let bytes = str_copy_bytes(text)
             var done: isize = 0
             var open = true
             while open and done < text.len():
-                if tls_run_until(self.fd, engine, BR_SSL_SENDAPP) < 0:
+                if tls_run_until(fd, engine, BR_SSL_SENDAPP) < 0:
                     open = false
                 else:
                     var room: u64 = 0
@@ -461,14 +461,14 @@ impl TlsConn:
             str_free_bytes(bytes)
             if not open: return false
             (*engine).br_ssl_engine_flush(0)
-            tls_run_until(self.fd, engine, BR_SSL_SENDAPP) == 0
+            tls_run_until(fd, engine, BR_SSL_SENDAPP) == 0
 
     /// What the peer sent next, up to `max` bytes. Empty when the connection
     /// has ended.
     pub mut fn read(max: isize) -> str:
-        if self.engine as i64 == 0 or self.fd < 0: return ""
+        if engine as i64 == 0 or fd < 0: return ""
         unsafe:
-            if tls_run_until(self.fd, engine, BR_SSL_RECVAPP) < 0: return ""
+            if tls_run_until(fd, engine, BR_SSL_RECVAPP) < 0: return ""
             var have: u64 = 0
             let from = br_ssl_engine_recvapp_buf(engine as *const br_ssl_engine_context, &raw mut have)
             let n = if have as i64 < max: have as i64 else: max as i64
@@ -478,15 +478,15 @@ impl TlsConn:
 
     /// Tells the peer the connection is over and closes the socket.
     pub mut fn close():
-        if self.fd < 0: return
+        if fd < 0: return
         unsafe:
             if engine as i64 != 0:
                 (*engine).br_ssl_engine_close()
                 var sending = true
                 while sending and ((*engine).br_ssl_engine_current_state() as i32 & BR_SSL_SENDREC) != 0:
-                    sending = tls_send_records(self.fd, engine)
-        socket_close(self.fd)
-        self.fd = -1
+                    sending = tls_send_records(fd, engine)
+        socket_close(fd)
+        fd = -1
 
 // ── Public API: TLS connect ────────────────────────────────────────
 

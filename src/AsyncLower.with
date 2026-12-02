@@ -78,22 +78,22 @@ fn lower_async_module(mir_mod: &MirModule, ast: &AstPool, pool: &InternPool, sem
 
 impl AsyncLower:
     mut fn run():
-        for bi in 0..self.mir_mod.bodies.len():
-            self.lower_body(bi as i32)
+        for bi in 0..mir_mod.bodies.len():
+            lower_body(bi as i32)
 
     mut fn lower_body(body_index: i32):
-        let body_fn_sym = (&self.mir_mod.bodies[body_index]).fn_sym
-        let fn_decl = async_find_fn_decl(self.ast, body_fn_sym)
-        let flavor = async_fn_flavor(self.ast, fn_decl)
-        self.cur_mir_body_index = body_index
-        self.cur_body = AsyncMirBody.init(body_fn_sym, flavor)
+        let body_fn_sym = (&mir_mod.bodies[body_index]).fn_sym
+        let fn_decl = async_find_fn_decl(ast, body_fn_sym)
+        let flavor = async_fn_flavor(ast, fn_decl)
+        cur_mir_body_index = body_index
+        cur_body = AsyncMirBody.init(body_fn_sym, flavor)
 
         if fn_decl != 0:
-            let fn_body_node = async_ast_get_data1(self.ast, fn_decl as i32)
-            self.walk_expr(fn_body_node)
+            let fn_body_node = async_ast_get_data1(ast, fn_decl as i32)
+            walk_expr(fn_body_node)
 
-        self.cur_body.finalize_states()
-        self.out_mod.add_body(move self.cur_body)
+        cur_body.finalize_states()
+        out_mod.add_body(move self.cur_body)
 
     mut fn emit_error_at_span(message: &str, start: i32, end: i32):
         let span = Span {
@@ -101,34 +101,34 @@ impl AsyncLower:
             start,
             end,
         }
-        self.diags.emit(Diagnostic.err(message, span))
+        diags.emit(Diagnostic.err(message, span))
 
     mut fn record_suspend(node: i32, suspend_kind: i32):
-        let span_start = async_ast_get_start(self.ast, node)
-        let span_end = async_ast_get_end(self.ast, node)
-        let snap = async_snapshot_for_span(self.mir_mod.bodies[self.cur_mir_body_index], span_start)
-        self.cur_body.add_suspend(suspend_kind, span_start, span_end, snap.resume_bb, snap.live_locals, snap.storage_dead, snap.drop_count)
+        let span_start = async_ast_get_start(ast, node)
+        let span_end = async_ast_get_end(ast, node)
+        let snap = async_snapshot_for_span(mir_mod.bodies[cur_mir_body_index], span_start)
+        cur_body.add_suspend(suspend_kind, span_start, span_end, snap.resume_bb, snap.live_locals, snap.storage_dead, snap.drop_count)
 
     mut fn walk_expr(node: i32):
-        if not async_node_valid(self.ast, node):
+        if not async_node_valid(ast, node):
             return
 
-        let kind = async_ast_kind(self.ast, node)
+        let kind = async_ast_kind(ast, node)
 
         if kind == NodeKind.NK_AWAIT:
-            self.record_suspend(node, AsyncSuspendKind.Await)
-            self.walk_expr(async_ast_get_data0(self.ast, node))
+            record_suspend(node, AsyncSuspendKind.Await)
+            walk_expr(async_ast_get_data0(ast, node))
             return
 
         if kind == NodeKind.NK_SELECT_AWAIT:
-            self.record_suspend(node, AsyncSuspendKind.SelectAwait)
-            let arm_start = async_ast_get_data0(self.ast, node)
-            let arm_count = async_ast_get_data1(self.ast, node)
+            record_suspend(node, AsyncSuspendKind.SelectAwait)
+            let arm_start = async_ast_get_data0(ast, node)
+            let arm_count = async_ast_get_data1(ast, node)
             for ai in 0..arm_count:
-                let task_expr = async_extra_or_zero(self.ast, arm_start + ai * 3 + 1)
-                let arm_body = async_extra_or_zero(self.ast, arm_start + ai * 3 + 2)
-                self.walk_expr(task_expr)
-                self.walk_expr(arm_body)
+                let task_expr = async_extra_or_zero(ast, arm_start + ai * 3 + 1)
+                let arm_body = async_extra_or_zero(ast, arm_start + ai * 3 + 2)
+                walk_expr(task_expr)
+                walk_expr(arm_body)
             return
 
         if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT or kind == NodeKind.NK_STRING_LIT or kind == NodeKind.NK_BOOL_LIT or kind == NodeKind.NK_C_STRING_LIT:
@@ -137,213 +137,213 @@ impl AsyncLower:
         // D69 (§13.4): a `yield` calls the consumer's body; it is not a
         // suspension point.
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_YIELD:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
             return
 
         if kind == NodeKind.NK_UNARY:
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_BINARY:
-            self.walk_expr(async_ast_get_data1(self.ast, node))
-            self.walk_expr(async_ast_get_data2(self.ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
+            walk_expr(async_ast_get_data2(ast, node))
             return
 
         if kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_PIPELINE or kind == NodeKind.NK_RANGE or kind == NodeKind.NK_INDEX:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_CALL:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            let arg_start = async_ast_get_data1(self.ast, node)
-            let arg_count = async_ast_get_data2(self.ast, node)
+            walk_expr(async_ast_get_data0(ast, node))
+            let arg_start = async_ast_get_data1(ast, node)
+            let arg_count = async_ast_get_data2(ast, node)
             for ai in 0..arg_count:
-                self.walk_expr(async_extra_or_zero(self.ast, arg_start + ai))
+                walk_expr(async_extra_or_zero(ast, arg_start + ai))
             return
 
         if kind == NodeKind.NK_FIELD_ACCESS:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
             return
 
         if kind == NodeKind.NK_SLICE:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
-            self.walk_expr(async_ast_get_data2(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
+            walk_expr(async_ast_get_data2(ast, node))
             return
 
         if kind == NodeKind.NK_CAST:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
             return
 
         if kind == NodeKind.NK_IF_EXPR:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
-            self.walk_expr(async_ast_get_data2(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
+            walk_expr(async_ast_get_data2(ast, node))
             return
 
         if kind == NodeKind.NK_BLOCK:
-            let stmt_start = async_ast_get_data0(self.ast, node)
-            let stmt_count = async_ast_get_data1(self.ast, node)
+            let stmt_start = async_ast_get_data0(ast, node)
+            let stmt_count = async_ast_get_data1(ast, node)
             for si in 0..stmt_count:
-                self.walk_expr(async_extra_or_zero(self.ast, stmt_start + si))
-            self.walk_expr(async_ast_get_data2(self.ast, node))
+                walk_expr(async_extra_or_zero(ast, stmt_start + si))
+            walk_expr(async_ast_get_data2(ast, node))
             return
 
         if kind == NodeKind.NK_LABEL:
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_GOTO:
             return
 
         if kind == NodeKind.NK_LET_BINDING:
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_LET_ELSE:
-            self.walk_expr(async_ast_get_data1(self.ast, node))
-            self.walk_expr(async_ast_get_data2(self.ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
+            walk_expr(async_ast_get_data2(ast, node))
             return
 
         if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
-            self.walk_expr(async_ast_get_data2(self.ast, node))
+            walk_expr(async_ast_get_data2(ast, node))
             return
 
         if kind == NodeKind.NK_WHILE:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_DO_WHILE:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_LOOP:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
             return
 
         if kind == NodeKind.NK_FOR:
-            self.walk_expr(async_ast_get_data1(self.ast, node))
-            self.walk_expr(async_ast_get_data2(self.ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
+            walk_expr(async_ast_get_data2(ast, node))
             return
 
         if kind == NodeKind.NK_MATCH:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            let arm_start = async_ast_get_data1(self.ast, node)
-            let arm_count = async_ast_get_data2(self.ast, node)
+            walk_expr(async_ast_get_data0(ast, node))
+            let arm_start = async_ast_get_data1(ast, node)
+            let arm_count = async_ast_get_data2(ast, node)
             for ai in 0..arm_count:
-                self.walk_expr(async_extra_or_zero(self.ast, arm_start + ai))
+                walk_expr(async_extra_or_zero(ast, arm_start + ai))
             return
 
         if kind == NodeKind.NK_MATCH_ARM:
-            self.walk_expr(async_ast_get_data2(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data2(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT:
-            let start = async_ast_get_data0(self.ast, node)
-            let count = async_ast_get_data1(self.ast, node)
+            let start = async_ast_get_data0(ast, node)
+            let count = async_ast_get_data1(ast, node)
             for i in 0..count:
-                self.walk_expr(async_extra_or_zero(self.ast, start + i))
+                walk_expr(async_extra_or_zero(ast, start + i))
             return
 
         if kind == NodeKind.NK_MAP_LIT:
-            let start = async_ast_get_data0(self.ast, node)
-            let count = async_ast_get_data1(self.ast, node)
+            let start = async_ast_get_data0(ast, node)
+            let count = async_ast_get_data1(ast, node)
             for i in 0..count:
-                self.walk_expr(async_extra_or_zero(self.ast, start + i * 2))
-                self.walk_expr(async_extra_or_zero(self.ast, start + i * 2 + 1))
+                walk_expr(async_extra_or_zero(ast, start + i * 2))
+                walk_expr(async_extra_or_zero(ast, start + i * 2 + 1))
             return
 
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
-            let comp_start = async_ast_get_data1(self.ast, node)
-            let clause_count = async_ast_get_data2(self.ast, node)
+            let comp_start = async_ast_get_data1(ast, node)
+            let clause_count = async_ast_get_data2(ast, node)
             for ci in 0..clause_count:
                 let base = comp_start + ci * 3
-                self.walk_expr(async_extra_or_zero(self.ast, base + 1))
-                self.walk_expr(async_extra_or_zero(self.ast, base + 2))
-            self.walk_expr(async_ast_get_data0(self.ast, node))
+                walk_expr(async_extra_or_zero(ast, base + 1))
+                walk_expr(async_extra_or_zero(ast, base + 2))
+            walk_expr(async_ast_get_data0(ast, node))
             return
 
         if kind == NodeKind.NK_MAP_COMPREHENSION:
-            let comp_start = async_ast_get_data0(self.ast, node)
-            let clause_count = async_ast_get_data1(self.ast, node)
+            let comp_start = async_ast_get_data0(ast, node)
+            let clause_count = async_ast_get_data1(ast, node)
             for ci in 0..clause_count:
                 let base = comp_start + 2 + ci * 3
-                self.walk_expr(async_extra_or_zero(self.ast, base + 1))
-                self.walk_expr(async_extra_or_zero(self.ast, base + 2))
-            self.walk_expr(async_extra_or_zero(self.ast, comp_start))
-            self.walk_expr(async_extra_or_zero(self.ast, comp_start + 1))
+                walk_expr(async_extra_or_zero(ast, base + 1))
+                walk_expr(async_extra_or_zero(ast, base + 2))
+            walk_expr(async_extra_or_zero(ast, comp_start))
+            walk_expr(async_extra_or_zero(ast, comp_start + 1))
             return
 
         if kind == NodeKind.NK_STRUCT_LIT:
             // d0 is a symbol, not a node — don't walk it
-            let field_start = async_ast_get_data1(self.ast, node)
-            let field_count = async_ast_get_data2(self.ast, node)
+            let field_start = async_ast_get_data1(ast, node)
+            let field_count = async_ast_get_data2(ast, node)
             for fi in 0..field_count:
-                let val = async_extra_or_zero(self.ast, field_start + fi * 2 + 1)
-                self.walk_expr(val)
+                let val = async_extra_or_zero(ast, field_start + fi * 2 + 1)
+                walk_expr(val)
             return
 
         if kind == NodeKind.NK_RECORD_UPDATE:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            let field_start = async_ast_get_data1(self.ast, node)
-            let field_count = async_ast_get_data2(self.ast, node)
+            walk_expr(async_ast_get_data0(ast, node))
+            let field_start = async_ast_get_data1(ast, node)
+            let field_count = async_ast_get_data2(ast, node)
             for fi in 0..field_count:
-                let val = async_extra_or_zero(self.ast, field_start + fi * 2 + 1)
-                self.walk_expr(val)
+                let val = async_extra_or_zero(ast, field_start + fi * 2 + 1)
+                walk_expr(val)
             return
 
         if kind == NodeKind.NK_CLOSURE or kind == NodeKind.NK_ASYNC_BLOCK:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
             return
 
         if kind == NodeKind.NK_OPTIONAL_CHAIN:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            let extra_start = async_ast_get_data2(self.ast, node)
-            let arg_count = self.ast.optional_chain_arg_count(extra_start)
-            let arg_start = self.ast.optional_chain_arg_start(extra_start)
+            walk_expr(async_ast_get_data0(ast, node))
+            let extra_start = async_ast_get_data2(ast, node)
+            let arg_count = ast.optional_chain_arg_count(extra_start)
+            let arg_start = ast.optional_chain_arg_start(extra_start)
             for ai in 0..arg_count:
-                self.walk_expr(async_extra_or_zero(self.ast, arg_start + ai))
+                walk_expr(async_extra_or_zero(ast, arg_start + ai))
             return
 
         if kind == NodeKind.NK_VARIANT_SHORTHAND:
-            let start = async_ast_get_data1(self.ast, node)
-            let count = async_ast_get_data2(self.ast, node)
+            let start = async_ast_get_data1(ast, node)
+            let count = async_ast_get_data2(ast, node)
             for i in 0..count:
-                self.walk_expr(async_extra_or_zero(self.ast, start + i))
+                walk_expr(async_extra_or_zero(ast, start + i))
             return
 
         if kind == NodeKind.NK_ENUM_VARIANT:
-            let extra_start = async_ast_get_data2(self.ast, node)
-            let count = async_extra_or_zero(self.ast, extra_start)
+            let extra_start = async_ast_get_data2(ast, node)
+            let count = async_extra_or_zero(ast, extra_start)
             for i in 0..count:
-                self.walk_expr(async_extra_or_zero(self.ast, extra_start + 1 + i))
+                walk_expr(async_extra_or_zero(ast, extra_start + 1 + i))
             return
 
         if kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_TUPLE:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_WITH_IMPLICIT:
-            self.walk_expr(async_ast_get_data0(self.ast, node))
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data0(ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_ASYNC_SCOPE:
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
         if kind == NodeKind.NK_SCOPE:
-            self.walk_expr(async_ast_get_data1(self.ast, node))
+            walk_expr(async_ast_get_data1(ast, node))
             return
 
 fn async_node_valid(ast: &AstPool, node: i32) -> bool:

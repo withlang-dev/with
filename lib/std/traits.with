@@ -520,10 +520,10 @@ pub type Zipped[A, B, L, R] { l: L, r: R }
 
 impl[A, B, L: Iter[A], R: Iter[B]] Iter[(A, B)] for Zipped[A, B, L, R]:
     mut fn next() -> Option[(A, B)]:
-        match self.l.next():
+        match l.next():
             None => None
             Some(x) =>
-                match self.r.next():
+                match r.next():
                     None => None
                     Some(y) => (x, y)
 
@@ -727,11 +727,11 @@ pub type Enumerated[T, I] { inner: I, index: i64 }
 
 impl[T, I: Iter[T]] Iter[(i64, T)] for Enumerated[T, I]:
     mut fn next() -> Option[(i64, T)]:
-        match self.inner.next():
+        match inner.next():
             None => None
             Some(x) =>
-                let i = self.index
-                self.index += 1
+                let i = index
+                index += 1
                 Some((i, x))
 
 pub fn iter_enumerate[T, I: Iter[T]](iter: I) -> Enumerated[T, I]: Enumerated { inner: iter, index: 0 }

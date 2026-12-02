@@ -312,540 +312,540 @@ type PyNode { kind: i32, a: i32, b: i32, c: i32, s: str, kids: List[i32], line: 
 type PyParser { toks: List[PyTok], at: i32, nodes: List[PyNode], err: str }
 
 impl PyParser:
-    fn kind() -> i32: self.toks[self.at].kind
-    fn text() -> str: self.toks[self.at].text
-    fn line() -> i32: self.toks[self.at].line
-    fn is_op(op: &str) -> bool: self.toks[self.at].kind == PT_OP and self.toks[self.at].text == op
-    fn is_word(word: &str) -> bool: self.toks[self.at].kind == PT_NAME and self.toks[self.at].text == word
+    fn kind() -> i32: toks[at].kind
+    fn text() -> str: toks[at].text
+    fn line() -> i32: toks[at].line
+    fn is_op(op: &str) -> bool: toks[at].kind == PT_OP and toks[at].text == op
+    fn is_word(word: &str) -> bool: toks[at].kind == PT_NAME and toks[at].text == word
 
     mut fn advance():
-        if self.at < self.toks.len() - 1: self.at = self.at + 1
+        if at < toks.len() - 1: at = at + 1
 
     mut fn accept_op(op: &str) -> bool:
-        if not self.is_op(op): return false
-        self.advance()
+        if not is_op(op): return false
+        advance()
         true
 
     mut fn accept_word(word: &str) -> bool:
-        if not self.is_word(word): return false
-        self.advance()
+        if not is_word(word): return false
+        advance()
         true
 
     mut fn fail(what: &str):
-        if self.err.len() == 0: self.err = f"line {self.line()}: {what}"
+        if err.len() == 0: err = f"line {line()}: {what}"
 
     mut fn expect_op(op: &str):
-        if not self.accept_op(op): self.fail("expected '" ++ op ++ "'")
+        if not accept_op(op): fail("expected '" ++ op ++ "'")
 
     mut fn mk(kind: i32, a: i32, b: i32, c: i32, s: &str, kids: List[i32], line: i32) -> i32:
-        self.nodes.push(PyNode { kind, a, b, c, s: s.to_owned(), kids, line })
-        (self.nodes.len() - 1) as i32
+        nodes.push(PyNode { kind, a, b, c, s: s.to_owned(), kids, line })
+        (nodes.len() - 1) as i32
 
-    mut fn leaf(kind: i32, s: &str) -> i32: self.mk(kind, -1, -1, -1, s, [], self.line())
+    mut fn leaf(kind: i32, s: &str) -> i32: mk(kind, -1, -1, -1, s, [], line())
 
     // ── Expressions ──
 
     mut fn expression() -> i32:
-        if self.is_word("lambda"):
+        if is_word("lambda"):
             // A lambda's value is a function this subset does not call.
-            while self.kind() != PT_NEWLINE and self.kind() != PT_EOF and not self.is_op(")") and not self.is_op(","): self.advance()
-            return self.leaf(N_UNSUPPORTED, "lambda")
-        let line = self.line()
-        let value = self.or_test()
-        if not self.accept_word("if"): return value
-        let cond = self.or_test()
-        if not self.accept_word("else"):
-            self.fail("expected 'else' in a conditional expression")
+            while kind() != PT_NEWLINE and kind() != PT_EOF and not is_op(")") and not is_op(","): advance()
+            return leaf(N_UNSUPPORTED, "lambda")
+        let line = line()
+        let value = or_test()
+        if not accept_word("if"): return value
+        let cond = or_test()
+        if not accept_word("else"):
+            fail("expected 'else' in a conditional expression")
             return value
-        let other = self.expression()
-        self.mk(N_COND, cond, value, other, "", [], line)
+        let other = expression()
+        mk(N_COND, cond, value, other, "", [], line)
 
     mut fn or_test() -> i32:
-        var left = self.and_test()
-        while self.is_word("or"):
-            let line = self.line()
-            self.advance()
-            let right = self.and_test()
-            left = self.mk(N_OR, left, right, -1, "", [], line)
+        var left = and_test()
+        while is_word("or"):
+            let line = line()
+            advance()
+            let right = and_test()
+            left = mk(N_OR, left, right, -1, "", [], line)
         left
 
     mut fn and_test() -> i32:
-        var left = self.not_test()
-        while self.is_word("and"):
-            let line = self.line()
-            self.advance()
-            let right = self.not_test()
-            left = self.mk(N_AND, left, right, -1, "", [], line)
+        var left = not_test()
+        while is_word("and"):
+            let line = line()
+            advance()
+            let right = not_test()
+            left = mk(N_AND, left, right, -1, "", [], line)
         left
 
     mut fn not_test() -> i32:
-        if self.is_word("not"):
-            let line = self.line()
-            self.advance()
-            let inner = self.not_test()
-            return self.mk(N_NOT, inner, -1, -1, "", [], line)
-        self.comparison()
+        if is_word("not"):
+            let line = line()
+            advance()
+            let inner = not_test()
+            return mk(N_NOT, inner, -1, -1, "", [], line)
+        comparison()
 
     mut fn comparison() -> i32:
-        var left = self.arith()
+        var left = arith()
         while true:
-            let line = self.line()
+            let line = line()
             var op = ""
-            if self.kind() == PT_OP and (self.text() == "==" or self.text() == "!=" or self.text() == "<" or self.text() == ">" or self.text() == "<=" or self.text() == ">="):
-                op = self.text()
-                self.advance()
-            else if self.is_word("in"):
+            if kind() == PT_OP and (text() == "==" or text() == "!=" or text() == "<" or text() == ">" or text() == "<=" or text() == ">="):
+                op = text()
+                advance()
+            else if is_word("in"):
                 op = "in"
-                self.advance()
-            else if self.is_word("not") and self.toks[self.at + 1].kind == PT_NAME and self.toks[self.at + 1].text == "in":
+                advance()
+            else if is_word("not") and toks[at + 1].kind == PT_NAME and toks[at + 1].text == "in":
                 op = "not in"
-                self.advance()
-                self.advance()
-            else if self.is_word("is"):
-                self.advance()
-                op = if self.accept_word("not"): "!=" else: "=="
+                advance()
+                advance()
+            else if is_word("is"):
+                advance()
+                op = if accept_word("not"): "!=" else: "=="
             else: break
-            let right = self.arith()
-            left = self.mk(N_CMP, left, right, -1, op, [], line)
+            let right = arith()
+            left = mk(N_CMP, left, right, -1, op, [], line)
         left
 
     mut fn arith() -> i32:
-        var left = self.term()
-        while self.is_op("+") or self.is_op("-") or self.is_op("|") or self.is_op("&"):
-            let line = self.line()
-            let op = self.text()
-            self.advance()
-            let right = self.term()
-            left = self.mk(N_BIN, left, right, -1, op, [], line)
+        var left = term()
+        while is_op("+") or is_op("-") or is_op("|") or is_op("&"):
+            let line = line()
+            let op = text()
+            advance()
+            let right = term()
+            left = mk(N_BIN, left, right, -1, op, [], line)
         left
 
     mut fn term() -> i32:
-        var left = self.unary()
-        while self.is_op("*") or self.is_op("/") or self.is_op("//") or self.is_op("%"):
-            let line = self.line()
-            let op = self.text()
-            self.advance()
-            let right = self.unary()
-            left = self.mk(N_BIN, left, right, -1, op, [], line)
+        var left = unary()
+        while is_op("*") or is_op("/") or is_op("//") or is_op("%"):
+            let line = line()
+            let op = text()
+            advance()
+            let right = unary()
+            left = mk(N_BIN, left, right, -1, op, [], line)
         left
 
     mut fn unary() -> i32:
-        if self.is_op("-"):
-            let line = self.line()
-            self.advance()
-            let inner = self.unary()
-            return self.mk(N_NEG, inner, -1, -1, "", [], line)
-        if self.is_op("+"):
-            self.advance()
-            return self.unary()
-        self.primary()
+        if is_op("-"):
+            let line = line()
+            advance()
+            let inner = unary()
+            return mk(N_NEG, inner, -1, -1, "", [], line)
+        if is_op("+"):
+            advance()
+            return unary()
+        primary()
 
     // The names a `for` binds: `x` or `k, v` (parentheses allowed).
     mut fn for_targets() -> i32:
         let names: List[i32] = []
-        let line = self.line()
-        let paren = self.accept_op("(")
-        while self.kind() == PT_NAME and not self.is_word("in"):
-            names.push(self.leaf(N_NAME, self.text()))
-            self.advance()
-            if not self.accept_op(","): break
-        if paren: self.expect_op(")")
-        if names.len() == 0: self.fail("expected a name after 'for'")
-        self.mk(N_LIST, -1, -1, -1, "", names, line)
+        let line = line()
+        let paren = accept_op("(")
+        while kind() == PT_NAME and not is_word("in"):
+            names.push(leaf(N_NAME, text()))
+            advance()
+            if not accept_op(","): break
+        if paren: expect_op(")")
+        if names.len() == 0: fail("expected a name after 'for'")
+        mk(N_LIST, -1, -1, -1, "", names, line)
 
     // The rest of a comprehension whose element `elt` was just parsed.
     mut fn comprehension(elt: i32) -> i32:
-        let line = self.line()
-        self.advance()
-        let targets = self.for_targets()
-        if not self.accept_word("in"): self.fail("expected 'in' in a comprehension")
-        let iter = self.or_test()
+        let line = line()
+        advance()
+        let targets = for_targets()
+        if not accept_word("in"): fail("expected 'in' in a comprehension")
+        let iter = or_test()
         var cond: i32 = -1
-        if self.accept_word("if"): cond = self.or_test()
-        if self.is_word("for") or self.is_word("if"):
+        if accept_word("if"): cond = or_test()
+        if is_word("for") or is_word("if"):
             // A nested comprehension is outside the subset.
-            while not self.is_op(")") and not self.is_op("]") and not self.is_op("}") and self.kind() != PT_EOF: self.advance()
-            return self.leaf(N_UNSUPPORTED, "nested comprehension")
+            while not is_op(")") and not is_op("]") and not is_op("}") and kind() != PT_EOF: advance()
+            return leaf(N_UNSUPPORTED, "nested comprehension")
         let kids: List[i32] = []
         kids.push(targets)
-        self.mk(N_COMP, elt, iter, cond, "", kids, line)
+        mk(N_COMP, elt, iter, cond, "", kids, line)
 
     mut fn call_args() -> List[i32]:
         let args: List[i32] = []
-        while not self.is_op(")") and self.kind() != PT_EOF and self.err.len() == 0:
-            if self.is_op("*") or self.is_op("**"):
-                self.advance()
-                self.expression()
-                args.push(self.leaf(N_UNSUPPORTED, "argument unpacking"))
-            else if self.kind() == PT_NAME and self.toks[self.at + 1].kind == PT_OP and self.toks[self.at + 1].text == "=":
-                let name = self.text()
-                let line = self.line()
-                self.advance()
-                self.advance()
-                let value = self.expression()
-                args.push(self.mk(N_KW, value, -1, -1, name, [], line))
+        while not is_op(")") and kind() != PT_EOF and err.len() == 0:
+            if is_op("*") or is_op("**"):
+                advance()
+                expression()
+                args.push(leaf(N_UNSUPPORTED, "argument unpacking"))
+            else if kind() == PT_NAME and toks[at + 1].kind == PT_OP and toks[at + 1].text == "=":
+                let name = text()
+                let line = line()
+                advance()
+                advance()
+                let value = expression()
+                args.push(mk(N_KW, value, -1, -1, name, [], line))
             else:
-                let value = self.expression()
-                if self.is_word("for"): args.push(self.comprehension(value))
+                let value = expression()
+                if is_word("for"): args.push(comprehension(value))
                 else: args.push(value)
-            if not self.accept_op(","): break
-        self.expect_op(")")
+            if not accept_op(","): break
+        expect_op(")")
         args
 
     mut fn primary() -> i32:
-        var node = self.atom()
-        while self.err.len() == 0:
-            let line = self.line()
-            if self.accept_op("."):
-                let name = self.text()
-                if self.kind() != PT_NAME:
-                    self.fail("expected an attribute name")
+        var node = atom()
+        while err.len() == 0:
+            let line = line()
+            if accept_op("."):
+                let name = text()
+                if kind() != PT_NAME:
+                    fail("expected an attribute name")
                     break
-                self.advance()
-                node = self.mk(N_ATTR, node, -1, -1, name, [], line)
-            else if self.accept_op("("):
-                let args = self.call_args()
-                node = self.mk(N_CALL, node, -1, -1, "", args, line)
-            else if self.accept_op("["):
-                if self.is_op(":"):
+                advance()
+                node = mk(N_ATTR, node, -1, -1, name, [], line)
+            else if accept_op("("):
+                let args = call_args()
+                node = mk(N_CALL, node, -1, -1, "", args, line)
+            else if accept_op("["):
+                if is_op(":"):
                     // A slice: outside the subset.
-                    while not self.is_op("]") and self.kind() != PT_EOF: self.advance()
-                    self.expect_op("]")
-                    node = self.leaf(N_UNSUPPORTED, "slice")
+                    while not is_op("]") and kind() != PT_EOF: advance()
+                    expect_op("]")
+                    node = leaf(N_UNSUPPORTED, "slice")
                     continue
-                let index = self.expression()
-                if self.is_op(":"):
-                    while not self.is_op("]") and self.kind() != PT_EOF: self.advance()
-                    self.expect_op("]")
-                    node = self.leaf(N_UNSUPPORTED, "slice")
+                let index = expression()
+                if is_op(":"):
+                    while not is_op("]") and kind() != PT_EOF: advance()
+                    expect_op("]")
+                    node = leaf(N_UNSUPPORTED, "slice")
                     continue
-                self.expect_op("]")
-                node = self.mk(N_SUB, node, index, -1, "", [], line)
+                expect_op("]")
+                node = mk(N_SUB, node, index, -1, "", [], line)
             else: break
         node
 
     mut fn atom() -> i32:
-        let line = self.line()
-        let k = self.kind()
+        let line = line()
+        let k = kind()
         if k == PT_NAME:
-            let name = self.text()
-            self.advance()
-            if name == "True" or name == "False" or name == "None": return self.mk(N_CONST, -1, -1, -1, name, [], line)
-            return self.mk(N_NAME, -1, -1, -1, name, [], line)
+            let name = text()
+            advance()
+            if name == "True" or name == "False" or name == "None": return mk(N_CONST, -1, -1, -1, name, [], line)
+            return mk(N_NAME, -1, -1, -1, name, [], line)
         if k == PT_NUM:
-            let text = self.text()
-            self.advance()
-            return self.mk(N_NUM, -1, -1, -1, text, [], line)
-        if k == PT_STR or self.is_op("fstr["):
+            let text = text()
+            advance()
+            return mk(N_NUM, -1, -1, -1, text, [], line)
+        if k == PT_STR or is_op("fstr["):
             // Adjacent literals are one string.
             let parts: List[i32] = []
-            while self.kind() == PT_STR or self.is_op("fstr["):
-                if self.kind() == PT_STR:
-                    parts.push(self.leaf(N_STR, self.text()))
-                    self.advance()
+            while kind() == PT_STR or is_op("fstr["):
+                if kind() == PT_STR:
+                    parts.push(leaf(N_STR, text()))
+                    advance()
                     continue
-                self.advance()
-                while not self.is_op("]fstr") and self.kind() != PT_EOF and self.err.len() == 0:
-                    if self.kind() == PT_STR:
-                        parts.push(self.leaf(N_STR, self.text()))
-                        self.advance()
-                    else if self.accept_op("f{"):
-                        parts.push(self.expression())
-                        self.expect_op("f}")
-                    else: self.fail("malformed f-string")
-                self.expect_op("]fstr")
-            if parts.len() == 1 and self.nodes[parts[0]].kind == N_STR: return parts[0]
-            return self.mk(N_FSTR, -1, -1, -1, "", parts, line)
-        if self.accept_op("("):
+                advance()
+                while not is_op("]fstr") and kind() != PT_EOF and err.len() == 0:
+                    if kind() == PT_STR:
+                        parts.push(leaf(N_STR, text()))
+                        advance()
+                    else if accept_op("f{"):
+                        parts.push(expression())
+                        expect_op("f}")
+                    else: fail("malformed f-string")
+                expect_op("]fstr")
+            if parts.len() == 1 and nodes[parts[0]].kind == N_STR: return parts[0]
+            return mk(N_FSTR, -1, -1, -1, "", parts, line)
+        if accept_op("("):
             let items: List[i32] = []
-            if self.accept_op(")"): return self.mk(N_LIST, -1, -1, -1, "", items, line)
-            let first = self.expression()
-            if self.is_word("for"):
-                let comp = self.comprehension(first)
-                self.expect_op(")")
+            if accept_op(")"): return mk(N_LIST, -1, -1, -1, "", items, line)
+            let first = expression()
+            if is_word("for"):
+                let comp = comprehension(first)
+                expect_op(")")
                 return comp
-            if self.accept_op(")"): return first
+            if accept_op(")"): return first
             items.push(first)
-            while self.accept_op(","):
-                if self.is_op(")"): break
-                items.push(self.expression())
-            self.expect_op(")")
-            return self.mk(N_LIST, -1, -1, -1, "", items, line)
-        if self.accept_op("["):
+            while accept_op(","):
+                if is_op(")"): break
+                items.push(expression())
+            expect_op(")")
+            return mk(N_LIST, -1, -1, -1, "", items, line)
+        if accept_op("["):
             let items: List[i32] = []
-            if self.accept_op("]"): return self.mk(N_LIST, -1, -1, -1, "", items, line)
-            let first = self.expression()
-            if self.is_word("for"):
-                let comp = self.comprehension(first)
-                self.expect_op("]")
+            if accept_op("]"): return mk(N_LIST, -1, -1, -1, "", items, line)
+            let first = expression()
+            if is_word("for"):
+                let comp = comprehension(first)
+                expect_op("]")
                 return comp
             items.push(first)
-            while self.accept_op(","):
-                if self.is_op("]"): break
-                items.push(self.expression())
-            self.expect_op("]")
-            return self.mk(N_LIST, -1, -1, -1, "", items, line)
-        if self.accept_op("{"):
+            while accept_op(","):
+                if is_op("]"): break
+                items.push(expression())
+            expect_op("]")
+            return mk(N_LIST, -1, -1, -1, "", items, line)
+        if accept_op("{"):
             let items: List[i32] = []
             var is_dict = true
-            while not self.is_op("}") and self.kind() != PT_EOF and self.err.len() == 0:
-                if self.is_op("**"):
+            while not is_op("}") and kind() != PT_EOF and err.len() == 0:
+                if is_op("**"):
                     // `**other`: the entries of another dict, in place.
                     let spread_line = self.line()
-                    self.advance()
-                    let inner = self.expression()
-                    let spread = self.mk(N_SPREAD, inner, -1, -1, "", [], spread_line)
+                    advance()
+                    let inner = expression()
+                    let spread = mk(N_SPREAD, inner, -1, -1, "", [], spread_line)
                     items.push(spread)
                     items.push(spread)
                 else:
-                    let key = self.expression()
-                    if self.accept_op(":"):
-                        let value = self.expression()
-                        if self.is_word("for"):
+                    let key = expression()
+                    if accept_op(":"):
+                        let value = expression()
+                        if is_word("for"):
                             // `{k: v for names in iterable if cond}`
                             let comp_line = self.line()
-                            self.advance()
-                            let targets = self.for_targets()
-                            if not self.accept_word("in"): self.fail("expected 'in' in a comprehension")
-                            let iter = self.or_test()
+                            advance()
+                            let targets = for_targets()
+                            if not accept_word("in"): fail("expected 'in' in a comprehension")
+                            let iter = or_test()
                             var cond: i32 = -1
-                            if self.accept_word("if"): cond = self.or_test()
-                            self.expect_op("}")
+                            if accept_word("if"): cond = or_test()
+                            expect_op("}")
                             let kids: List[i32] = []
                             kids.push(targets)
                             kids.push(iter)
                             kids.push(value)
-                            return self.mk(N_DICTCOMP, key, -1, cond, "", kids, comp_line)
+                            return mk(N_DICTCOMP, key, -1, cond, "", kids, comp_line)
                         items.push(key)
                         items.push(value)
                     else:
                         // A set, or a set comprehension.
-                        if self.is_word("for"):
-                            while not self.is_op("}") and self.kind() != PT_EOF: self.advance()
+                        if is_word("for"):
+                            while not is_op("}") and kind() != PT_EOF: advance()
                         is_dict = false
-                if not self.accept_op(","): break
-            self.expect_op("}")
-            if not is_dict: return self.leaf(N_UNSUPPORTED, "set or dict unpacking")
-            return self.mk(N_DICT, -1, -1, -1, "", items, line)
-        if self.accept_op("..."): return self.leaf(N_UNSUPPORTED, "...")
-        self.fail("unexpected '" ++ self.text() ++ "'")
-        self.advance()
-        self.leaf(N_UNSUPPORTED, "")
+                if not accept_op(","): break
+            expect_op("}")
+            if not is_dict: return leaf(N_UNSUPPORTED, "set or dict unpacking")
+            return mk(N_DICT, -1, -1, -1, "", items, line)
+        if accept_op("..."): return leaf(N_UNSUPPORTED, "...")
+        fail("unexpected '" ++ text() ++ "'")
+        advance()
+        leaf(N_UNSUPPORTED, "")
 
     // ── Statements ──
 
     // An expression list: `a`, or the tuple `a, b`.
     mut fn expression_list() -> i32:
-        let line = self.line()
-        let first = self.expression()
-        if not self.is_op(","): return first
+        let line = line()
+        let first = expression()
+        if not is_op(","): return first
         let items: List[i32] = []
         items.push(first)
-        while self.accept_op(","):
-            if self.kind() == PT_NEWLINE or self.is_op("="): break
-            items.push(self.expression())
-        self.mk(N_LIST, -1, -1, -1, "", items, line)
+        while accept_op(","):
+            if kind() == PT_NEWLINE or is_op("="): break
+            items.push(expression())
+        mk(N_LIST, -1, -1, -1, "", items, line)
 
     // Skips to the end of the logical line.
     mut fn skip_line():
-        while self.kind() != PT_NEWLINE and self.kind() != PT_EOF: self.advance()
-        if self.kind() == PT_NEWLINE: self.advance()
+        while kind() != PT_NEWLINE and kind() != PT_EOF: advance()
+        if kind() == PT_NEWLINE: advance()
 
     // Skips the indented block that follows, when one does.
     mut fn skip_block():
-        if self.kind() != PT_INDENT: return
+        if kind() != PT_INDENT: return
         var depth = 0
-        while self.kind() != PT_EOF:
-            if self.kind() == PT_INDENT: depth = depth + 1
-            if self.kind() == PT_DEDENT:
+        while kind() != PT_EOF:
+            if kind() == PT_INDENT: depth = depth + 1
+            if kind() == PT_DEDENT:
                 depth = depth - 1
                 if depth == 0:
-                    self.advance()
+                    advance()
                     return
-            self.advance()
+            advance()
 
     // The statements after a `:` — an indented block, or the rest of the line.
     mut fn block() -> List[i32]:
         let stmts: List[i32] = []
-        if self.kind() != PT_NEWLINE:
-            let s = self.statement()
+        if kind() != PT_NEWLINE:
+            let s = statement()
             if s >= 0: stmts.push(s)
             return stmts
-        self.advance()
-        if self.kind() != PT_INDENT:
-            self.fail("expected an indented block")
+        advance()
+        if kind() != PT_INDENT:
+            fail("expected an indented block")
             return stmts
-        self.advance()
-        while self.kind() != PT_DEDENT and self.kind() != PT_EOF and self.err.len() == 0:
-            let s = self.statement()
+        advance()
+        while kind() != PT_DEDENT and kind() != PT_EOF and err.len() == 0:
+            let s = statement()
             if s >= 0: stmts.push(s)
-        if self.kind() == PT_DEDENT: self.advance()
+        if kind() == PT_DEDENT: advance()
         stmts
 
     // An `if`'s `elif`/`else` tail, as the block to run when it is false.
     mut fn orelse() -> i32:
-        let line = self.line()
-        if self.accept_word("elif"):
-            let cond = self.expression()
-            self.expect_op(":")
-            let body = self.block()
-            let tail = self.orelse()
-            let nested = self.mk(N_IF, cond, tail, -1, "", body, line)
+        let line = line()
+        if accept_word("elif"):
+            let cond = expression()
+            expect_op(":")
+            let body = block()
+            let tail = orelse()
+            let nested = mk(N_IF, cond, tail, -1, "", body, line)
             let kids: List[i32] = []
             kids.push(nested)
-            return self.mk(N_BLOCK, -1, -1, -1, "", kids, line)
-        if self.accept_word("else"):
-            self.expect_op(":")
-            let body = self.block()
-            return self.mk(N_BLOCK, -1, -1, -1, "", body, line)
+            return mk(N_BLOCK, -1, -1, -1, "", kids, line)
+        if accept_word("else"):
+            expect_op(":")
+            let body = block()
+            return mk(N_BLOCK, -1, -1, -1, "", body, line)
         -1
 
     // A `def`, whose body is parsed on its own: a method this subset cannot
     // read is recorded as unreadable (c = 1) and costs only itself.
     mut fn definition(is_property: bool) -> i32:
-        let line = self.line()
-        self.advance()
-        let name = self.text()
-        self.advance()
+        let line = line()
+        advance()
+        let name = text()
+        advance()
         let params: List[i32] = []
-        self.expect_op("(")
-        while not self.is_op(")") and self.kind() != PT_EOF and self.err.len() == 0:
-            if self.is_op("*") or self.is_op("**"): self.advance()
-            let pname = self.text()
+        expect_op("(")
+        while not is_op(")") and kind() != PT_EOF and err.len() == 0:
+            if is_op("*") or is_op("**"): advance()
+            let pname = text()
             let pline = self.line()
-            self.advance()
-            if self.accept_op(":"):
-                self.expression()
-            if self.accept_op("="):
-                let default = self.expression()
-                params.push(self.mk(N_KW, default, -1, -1, pname, [], pline))
-            else: params.push(self.mk(N_NAME, -1, -1, -1, pname, [], pline))
-            if not self.accept_op(","): break
-        self.expect_op(")")
-        if self.accept_op("->"):
-            self.expression()
-        self.expect_op(":")
-        let header_ok = self.err.len() == 0
-        let body_at = self.at
-        let body = self.block()
+            advance()
+            if accept_op(":"):
+                expression()
+            if accept_op("="):
+                let default = expression()
+                params.push(mk(N_KW, default, -1, -1, pname, [], pline))
+            else: params.push(mk(N_NAME, -1, -1, -1, pname, [], pline))
+            if not accept_op(","): break
+        expect_op(")")
+        if accept_op("->"):
+            expression()
+        expect_op(":")
+        let header_ok = err.len() == 0
+        let body_at = at
+        let body = block()
         var unreadable: i32 = 0
-        if self.err.len() > 0 and header_ok:
+        if err.len() > 0 and header_ok:
             // Resynchronize after the body and keep going.
             unreadable = 1
-            self.at = body_at
-            if self.kind() == PT_NEWLINE:
-                self.advance()
-                self.skip_block()
-            else: self.skip_line()
-        let plist = self.mk(N_LIST, -1, -1, -1, "", params, line)
-        let why = if unreadable == 1: self.err else: ""
-        if unreadable == 1: self.err = ""
-        let node = self.mk(N_DEF, plist, (is_property) as i32, unreadable, name, if unreadable == 1: [] else: body, line)
-        if unreadable == 1: self.nodes[node].s = name ++ "\n" ++ why
+            at = body_at
+            if kind() == PT_NEWLINE:
+                advance()
+                skip_block()
+            else: skip_line()
+        let plist = mk(N_LIST, -1, -1, -1, "", params, line)
+        let why = if unreadable == 1: err else: ""
+        if unreadable == 1: err = ""
+        let node = mk(N_DEF, plist, (is_property) as i32, unreadable, name, if unreadable == 1: [] else: body, line)
+        if unreadable == 1: nodes[node].s = name ++ "\n" ++ why
         node
 
     mut fn statement() -> i32:
-        let line = self.line()
-        if self.kind() == PT_NEWLINE:
-            self.advance()
+        let line = line()
+        if kind() == PT_NEWLINE:
+            advance()
             return -1
-        if self.is_op("@"):
+        if is_op("@"):
             // Decorators: only `property` changes what the name means here.
             var is_property = false
-            while self.is_op("@"):
-                self.advance()
-                if self.is_word("property"): is_property = true
-                self.skip_line()
-            if self.is_word("def"): return self.definition(is_property)
+            while is_op("@"):
+                advance()
+                if is_word("property"): is_property = true
+                skip_line()
+            if is_word("def"): return definition(is_property)
             return -1
-        if self.is_word("def"): return self.definition(false)
-        if self.is_word("class"):
-            self.advance()
-            let name = self.text()
-            self.advance()
-            if self.accept_op("("):
-                while not self.is_op(")") and self.kind() != PT_EOF: self.advance()
-                self.expect_op(")")
-            self.expect_op(":")
-            let body = self.block()
-            return self.mk(N_CLASS, -1, -1, -1, name, body, line)
-        if self.accept_word("if"):
-            let cond = self.expression()
-            self.expect_op(":")
-            let body = self.block()
-            let tail = self.orelse()
-            return self.mk(N_IF, cond, tail, -1, "", body, line)
-        if self.accept_word("for"):
-            let targets = self.for_targets()
-            if not self.accept_word("in"): self.fail("expected 'in'")
-            let iter = self.expression_list()
-            self.expect_op(":")
-            let body = self.block()
-            if self.accept_word("else"):
-                self.expect_op(":")
-                self.block()
-            return self.mk(N_FOR, targets, iter, -1, "", body, line)
-        if self.is_word("try"):
+        if is_word("def"): return definition(false)
+        if is_word("class"):
+            advance()
+            let name = text()
+            advance()
+            if accept_op("("):
+                while not is_op(")") and kind() != PT_EOF: advance()
+                expect_op(")")
+            expect_op(":")
+            let body = block()
+            return mk(N_CLASS, -1, -1, -1, name, body, line)
+        if accept_word("if"):
+            let cond = expression()
+            expect_op(":")
+            let body = block()
+            let tail = orelse()
+            return mk(N_IF, cond, tail, -1, "", body, line)
+        if accept_word("for"):
+            let targets = for_targets()
+            if not accept_word("in"): fail("expected 'in'")
+            let iter = expression_list()
+            expect_op(":")
+            let body = block()
+            if accept_word("else"):
+                expect_op(":")
+                block()
+            return mk(N_FOR, targets, iter, -1, "", body, line)
+        if is_word("try"):
             // The body runs; handlers describe failures that do not happen here.
-            self.advance()
-            self.expect_op(":")
-            let body = self.block()
-            while self.is_word("except") or self.is_word("else") or self.is_word("finally"):
-                let is_finally = self.is_word("finally")
-                while not self.is_op(":") and self.kind() != PT_EOF: self.advance()
-                self.expect_op(":")
-                let handler = self.block()
+            advance()
+            expect_op(":")
+            let body = block()
+            while is_word("except") or is_word("else") or is_word("finally"):
+                let is_finally = is_word("finally")
+                while not is_op(":") and kind() != PT_EOF: advance()
+                expect_op(":")
+                let handler = block()
                 if is_finally:
                     for h in handler: body.push(h)
-            return self.mk(N_BLOCK, -1, -1, -1, "", body, line)
-        if self.is_word("with") or self.is_word("while"):
+            return mk(N_BLOCK, -1, -1, -1, "", body, line)
+        if is_word("with") or is_word("while"):
             // `with` runs its body; a `while` is outside the subset.
-            let is_while = self.is_word("while")
-            while not self.is_op(":") and self.kind() != PT_EOF and self.kind() != PT_NEWLINE: self.advance()
-            self.expect_op(":")
-            let body = self.block()
+            let is_while = is_word("while")
+            while not is_op(":") and kind() != PT_EOF and kind() != PT_NEWLINE: advance()
+            expect_op(":")
+            let body = block()
             if is_while:
-                let unsupported = self.leaf(N_UNSUPPORTED, "while")
-                return self.mk(N_EXPR, unsupported, -1, -1, "", [], line)
-            return self.mk(N_BLOCK, -1, -1, -1, "", body, line)
-        if self.is_word("import") or self.is_word("from") or self.is_word("assert") or self.is_word("global") or self.is_word("nonlocal"):
-            self.skip_line()
+                let unsupported = leaf(N_UNSUPPORTED, "while")
+                return mk(N_EXPR, unsupported, -1, -1, "", [], line)
+            return mk(N_BLOCK, -1, -1, -1, "", body, line)
+        if is_word("import") or is_word("from") or is_word("assert") or is_word("global") or is_word("nonlocal"):
+            skip_line()
             return -1
         var node: i32 = -1
-        if self.accept_word("return"):
-            let value = if self.kind() == PT_NEWLINE or self.kind() == PT_EOF: -1 else: self.expression_list()
-            node = self.mk(N_RETURN, value, -1, -1, "", [], line)
-        else if self.accept_word("pass"): node = self.mk(N_PASS, -1, -1, -1, "", [], line)
-        else if self.accept_word("break"): node = self.mk(N_BREAK, -1, -1, -1, "", [], line)
-        else if self.accept_word("continue"): node = self.mk(N_CONTINUE, -1, -1, -1, "", [], line)
-        else if self.accept_word("raise"):
-            while self.kind() != PT_NEWLINE and self.kind() != PT_EOF: self.advance()
-            node = self.mk(N_RAISE, -1, -1, -1, "", [], line)
-        else if self.accept_word("del"):
-            let target = self.expression_list()
-            node = self.mk(N_DEL, target, -1, -1, "", [], line)
+        if accept_word("return"):
+            let value = if kind() == PT_NEWLINE or kind() == PT_EOF: -1 else: expression_list()
+            node = mk(N_RETURN, value, -1, -1, "", [], line)
+        else if accept_word("pass"): node = mk(N_PASS, -1, -1, -1, "", [], line)
+        else if accept_word("break"): node = mk(N_BREAK, -1, -1, -1, "", [], line)
+        else if accept_word("continue"): node = mk(N_CONTINUE, -1, -1, -1, "", [], line)
+        else if accept_word("raise"):
+            while kind() != PT_NEWLINE and kind() != PT_EOF: advance()
+            node = mk(N_RAISE, -1, -1, -1, "", [], line)
+        else if accept_word("del"):
+            let target = expression_list()
+            node = mk(N_DEL, target, -1, -1, "", [], line)
         else:
-            let target = self.expression_list()
-            if self.accept_op("="):
-                var value = self.expression_list()
+            let target = expression_list()
+            if accept_op("="):
+                var value = expression_list()
                 // `a = b = c` assigns the last value to the first target.
-                while self.accept_op("="): value = self.expression_list()
-                node = self.mk(N_ASSIGN, target, value, -1, "", [], line)
-            else if self.is_op("+=") or self.is_op("-=") or self.is_op("*=") or self.is_op("|="):
-                let op = self.text().slice(0, 1).to_owned()
-                self.advance()
-                let value = self.expression_list()
-                node = self.mk(N_AUG, target, value, -1, op, [], line)
-            else if self.accept_op(":"):
+                while accept_op("="): value = expression_list()
+                node = mk(N_ASSIGN, target, value, -1, "", [], line)
+            else if is_op("+=") or is_op("-=") or is_op("*=") or is_op("|="):
+                let op = text().slice(0, 1).to_owned()
+                advance()
+                let value = expression_list()
+                node = mk(N_AUG, target, value, -1, op, [], line)
+            else if accept_op(":"):
                 // An annotation, with or without a value.
-                self.expression()
-                if self.accept_op("="):
-                    let value = self.expression_list()
-                    node = self.mk(N_ASSIGN, target, value, -1, "", [], line)
-            else: node = self.mk(N_EXPR, target, -1, -1, "", [], line)
-        if self.accept_op(";"): return node
-        if self.kind() == PT_NEWLINE: self.advance()
-        else if self.kind() != PT_EOF and self.kind() != PT_DEDENT: self.fail("unexpected '" ++ self.text() ++ "'")
+                expression()
+                if accept_op("="):
+                    let value = expression_list()
+                    node = mk(N_ASSIGN, target, value, -1, "", [], line)
+            else: node = mk(N_EXPR, target, -1, -1, "", [], line)
+        if accept_op(";"): return node
+        if kind() == PT_NEWLINE: advance()
+        else if kind() != PT_EOF and kind() != PT_DEDENT: fail("unexpected '" ++ text() ++ "'")
         node
 
 // The recipe as a tree: the nodes, the top-level statements, and what could
@@ -967,83 +967,83 @@ impl PyInterp:
     // ── Arenas ──
 
     mut fn new_list(items: List[PyVal]) -> PyVal:
-        self.lists.push(PyList { items })
-        pv(V_LIST, self.lists.len() as i64 - 1, "")
+        lists.push(PyList { items })
+        pv(V_LIST, lists.len() as i64 - 1, "")
 
     mut fn new_str_list(items: &List[str]) -> PyVal:
         let out: List[PyVal] = []
         for s in items: out.push(pv_str(s))
-        self.new_list(out)
+        new_list(out)
 
     mut fn new_dict() -> PyVal:
-        self.dkeys.push(PyList { items: [] })
-        self.dvals.push(PyList { items: [] })
-        pv(V_DICT, self.dkeys.len() as i64 - 1, "")
+        dkeys.push(PyList { items: [] })
+        dvals.push(PyList { items: [] })
+        pv(V_DICT, dkeys.len() as i64 - 1, "")
 
     mut fn new_obj(cls: &str) -> i32:
-        self.objs.push(PyObj { cls: cls.to_owned(), names: [], vals: [] })
-        (self.objs.len() - 1) as i32
+        objs.push(PyObj { cls: cls.to_owned(), names: [], vals: [] })
+        (objs.len() - 1) as i32
 
     fn obj_find(obj: i32, name: &str) -> i32:
-        for i in 0..self.objs[obj].names.len():
-            if self.objs[obj].names[i] == name: return i as i32
+        for i in 0..objs[obj].names.len():
+            if objs[obj].names[i] == name: return i as i32
         -1
 
     mut fn obj_set(obj: i32, name: &str, value: PyVal):
-        let at = self.obj_find(obj, name)
+        let at = obj_find(obj, name)
         if at >= 0:
-            self.objs[obj].vals[at] = value
+            objs[obj].vals[at] = value
             return
-        self.objs[obj].names.push(name.to_owned())
-        self.objs[obj].vals.push(value)
+        objs[obj].names.push(name.to_owned())
+        objs[obj].vals.push(value)
 
     mut fn obj_remove(obj: i32, name: &str):
-        let at = self.obj_find(obj, name)
+        let at = obj_find(obj, name)
         if at < 0: return
         let names: List[str] = []
         let vals: List[PyVal] = []
-        for i in 0..self.objs[obj].names.len():
+        for i in 0..objs[obj].names.len():
             if i == at: continue
-            names.push(self.objs[obj].names[i])
-            vals.push(pv_copy(self.objs[obj].vals[i]))
-        self.objs[obj].names = names
-        self.objs[obj].vals = vals
+            names.push(objs[obj].names[i])
+            vals.push(pv_copy(objs[obj].vals[i]))
+        objs[obj].names = names
+        objs[obj].vals = vals
 
     mut fn bound(receiver: &PyVal, name: &str) -> PyVal:
-        self.recv.push(pv_copy(receiver))
-        pv(V_BOUND, self.recv.len() as i64 - 1, name)
+        recv.push(pv_copy(receiver))
+        pv(V_BOUND, recv.len() as i64 - 1, name)
 
     mut fn note(line: i32, what: &str):
         let text = f"line {line}: {what}"
-        for n in self.notes:
+        for n in notes:
             if n == text: return
-        self.notes.push(text)
+        notes.push(text)
 
     // ── Truth, equality, order ──
 
     // A setting object stands for its value.
     fn plain(v: &PyVal) -> PyVal:
-        if v.k == V_OBJ and self.objs[v.n as i32].cls == "setting":
-            let at = self.obj_find(v.n as i32, "value")
-            if at >= 0: return pv_copy(self.objs[v.n as i32].vals[at])
+        if v.k == V_OBJ and objs[v.n as i32].cls == "setting":
+            let at = obj_find(v.n as i32, "value")
+            if at >= 0: return pv_copy(objs[v.n as i32].vals[at])
         pv_copy(v)
 
     // 1 true, 0 false, -1 not known.
     fn truth(v0: &PyVal) -> i32:
-        let v = self.plain(v0)
+        let v = plain(v0)
         if v.k == V_UNKNOWN or v.k == V_SINK or v.k == V_NAMED: return -1
         if v.k == V_NONE: return 0
         if v.k == V_BOOL or v.k == V_INT: return (v.n != 0) as i32
         if v.k == V_STR or v.k == V_VER: return (v.s.len() > 0) as i32
         if v.k == V_OPT: return (not (v.s == "False" or v.s == "None" or v.s == "" or v.s == "0")) as i32
-        if v.k == V_LIST: return (self.lists[v.n as i32].items.len() > 0) as i32
-        if v.k == V_DICT: return (self.dkeys[v.n as i32].items.len() > 0) as i32
+        if v.k == V_LIST: return (lists[v.n as i32].items.len() > 0) as i32
+        if v.k == V_DICT: return (dkeys[v.n as i32].items.len() > 0) as i32
         1
 
     // 1 equal, 0 not, -1 not known.
     fn equal(a0: &PyVal, b0: &PyVal) -> i32:
-        let a = self.plain(a0)
-        let b = self.plain(b0)
+        let a = plain(a0)
+        let b = plain(b0)
         if a.k == V_UNKNOWN or b.k == V_UNKNOWN or a.k == V_SINK or b.k == V_SINK or a.k == V_NAMED or b.k == V_NAMED: return -1
         if a.k == V_OPT or b.k == V_OPT:
             let x = py_option_text(a)
@@ -1057,18 +1057,18 @@ impl PyInterp:
         if a.k == V_BOOL or a.k == V_INT: return (a.n == b.n) as i32
         if a.k == V_STR: return (a.s == b.s) as i32
         if a.k == V_LIST:
-            let n = self.lists[a.n as i32].items.len()
-            if n != self.lists[b.n as i32].items.len(): return 0
+            let n = lists[a.n as i32].items.len()
+            if n != lists[b.n as i32].items.len(): return 0
             for i in 0..n:
-                let e = self.equal(self.lists[a.n as i32].items[i], self.lists[b.n as i32].items[i])
+                let e = equal(lists[a.n as i32].items[i], lists[b.n as i32].items[i])
                 if e != 1: return e
             return 1
         (a.n == b.n) as i32
 
     // -1, 0, 1, or 2 when the two do not order.
     fn order(a0: &PyVal, b0: &PyVal) -> i32:
-        let a = self.plain(a0)
-        let b = self.plain(b0)
+        let a = plain(a0)
+        let b = plain(b0)
         if a.k == V_VER or b.k == V_VER:
             if (a.k != V_VER and a.k != V_STR and a.k != V_INT) or (b.k != V_VER and b.k != V_STR and b.k != V_INT): return 2
             return py_version_order(py_option_text(a), py_option_text(b))
@@ -1078,25 +1078,25 @@ impl PyInterp:
 
     // 1 contained, 0 not, -1 not known.
     fn contains(item0: &PyVal, container0: &PyVal) -> i32:
-        let item = self.plain(item0)
-        let container = self.plain(container0)
+        let item = plain(item0)
+        let container = plain(container0)
         if container.k == V_LIST:
             var unknown = false
-            for i in 0..self.lists[container.n as i32].items.len():
-                let e = self.equal(item, self.lists[container.n as i32].items[i])
+            for i in 0..lists[container.n as i32].items.len():
+                let e = equal(item, lists[container.n as i32].items[i])
                 if e == 1: return 1
                 if e < 0: unknown = true
             return if unknown: -1 else: 0
         if container.k == V_DICT:
-            for i in 0..self.dkeys[container.n as i32].items.len():
-                if self.equal(item, self.dkeys[container.n as i32].items[i]) == 1: return 1
+            for i in 0..dkeys[container.n as i32].items.len():
+                if equal(item, dkeys[container.n as i32].items[i]) == 1: return 1
             return if item.k == V_UNKNOWN: -1 else: 0
         if (container.k == V_STR or container.k == V_OPT) and (item.k == V_STR or item.k == V_OPT): return (container.s.contains(item.s)) as i32
         -1
 
     // The text `str(v)` gives, or Unknown.
     fn to_text(v0: &PyVal) -> PyVal:
-        let v = self.plain(v0)
+        let v = plain(v0)
         if v.k == V_STR or v.k == V_VER or v.k == V_OPT: return pv_str(v.s)
         if v.k == V_BOOL or v.k == V_NONE or v.k == V_INT: return pv_str(py_option_text(v))
         pv_unknown()
@@ -1104,66 +1104,66 @@ impl PyInterp:
     // ── Names ──
 
     fn lookup(name: &str) -> PyVal:
-        let top = self.frame_names.len() - 1
-        for i in 0..self.frame_names[top].items.len():
-            if self.frame_names[top].items[i] == name: return pv_copy(self.frame_vals[top].items[i])
+        let top = frame_names.len() - 1
+        for i in 0..frame_names[top].items.len():
+            if frame_names[top].items[i] == name: return pv_copy(frame_vals[top].items[i])
         if top > 0:
-            for i in 0..self.frame_names[0].items.len():
-                if self.frame_names[0].items[i] == name: return pv_copy(self.frame_vals[0].items[i])
-        for i in 0..self.func_names.len():
-            if self.func_names[i] == name: return pv(V_FUNC, self.func_nodes[i] as i64, name)
+            for i in 0..frame_names[0].items.len():
+                if frame_names[0].items[i] == name: return pv_copy(frame_vals[0].items[i])
+        for i in 0..func_names.len():
+            if func_names[i] == name: return pv(V_FUNC, func_nodes[i] as i64, name)
         if name == "conan_version": return pv(V_VER, 0, "2.0")
         // A name the recipe imports: what it is shows when it is used.
         pv(V_NAMED, 0, name)
 
     mut fn bind(name: &str, value: PyVal):
-        let top = self.frame_names.len() - 1
-        for i in 0..self.frame_names[top].items.len():
-            if self.frame_names[top].items[i] == name:
-                self.frame_vals[top].items[i] = value
+        let top = frame_names.len() - 1
+        for i in 0..frame_names[top].items.len():
+            if frame_names[top].items[i] == name:
+                frame_vals[top].items[i] = value
                 return
-        self.frame_names[top].items.push(name.to_owned())
-        self.frame_vals[top].items.push(value)
+        frame_names[top].items.push(name.to_owned())
+        frame_vals[top].items.push(value)
 
     // ── The recipe's objects ──
 
     // The list a cpp_info attribute holds, created on first use.
     mut fn cppinfo_attr(obj: i32, name: &str) -> PyVal:
-        let at = self.obj_find(obj, name)
-        if at >= 0: return pv_copy(self.objs[obj].vals[at])
+        let at = obj_find(obj, name)
+        if at >= 0: return pv_copy(objs[obj].vals[at])
         if name == "components":
-            let comps = self.new_obj("components")
-            self.obj_set(obj, name, pv(V_OBJ, comps, ""))
+            let comps = new_obj("components")
+            obj_set(obj, name, pv(V_OBJ, comps, ""))
             return pv(V_OBJ, comps, "")
         if name == "libs" or name == "system_libs" or name == "frameworks" or name == "defines" or name == "cflags" or name == "cxxflags" or name == "sharedlinkflags" or name == "exelinkflags" or name == "requires" or name == "objects" or name == "libdirs" or name == "includedirs" or name == "bindirs" or name == "resdirs" or name == "srcdirs" or name == "builddirs" or name == "frameworkdirs":
             let items: List[PyVal] = []
             if name == "libdirs": items.push(pv_str("lib"))
             if name == "includedirs": items.push(pv_str("include"))
             if name == "bindirs": items.push(pv_str("bin"))
-            let list = self.new_list(items)
-            self.obj_set(obj, name, pv_copy(list))
+            let list = new_list(items)
+            obj_set(obj, name, pv_copy(list))
             return list
-        if name == "set_property" or name == "get_property": return self.bound(pv(V_OBJ, obj, ""), name)
+        if name == "set_property" or name == "get_property": return bound(pv(V_OBJ, obj, ""), name)
         // names, filenames, build_modules, version and the rest: not link facts.
         pv_sink()
 
     // A recipe method or property, looked up by name on `self`.
     mut fn self_attr(name: &str, line: i32) -> PyVal:
-        let at = self.obj_find(self.self_obj, name)
-        if at >= 0: return pv_copy(self.objs[self.self_obj].vals[at])
+        let at = obj_find(self_obj, name)
+        if at >= 0: return pv_copy(objs[self_obj].vals[at])
         if name == "requires" or name == "tool_requires" or name == "build_requires" or name == "test_requires":
             // `self.requires("zlib/1.3")`, unless the class states `requires = …`.
             var stated = false
-            for i in 0..self.attr_names.len():
-                if self.attr_names[i] == name: stated = true
-            if not stated: return self.bound(pv(V_OBJ, self.self_obj, ""), name)
-        for i in 0..self.method_names.len():
-            if self.method_names[i] != name: continue
-            let node: i32 = self.method_nodes[i]
-            if self.nodes[node].b == 1: return self.call_def(node, [], line)
+            for i in 0..attr_names.len():
+                if attr_names[i] == name: stated = true
+            if not stated: return bound(pv(V_OBJ, self_obj, ""), name)
+        for i in 0..method_names.len():
+            if method_names[i] != name: continue
+            let node: i32 = method_nodes[i]
+            if nodes[node].b == 1: return call_def(node, [], line)
             return pv(V_FUNC, node, name)
-        for i in 0..self.attr_names.len():
-            if self.attr_names[i] == name: return pv_copy(self.attr_vals[i])
+        for i in 0..attr_names.len():
+            if attr_names[i] == name: return pv_copy(attr_vals[i])
         if name == "output" or name == "conf" or name == "runenv_info" or name == "buildenv_info" or name == "env_info" or name == "user_info" or name == "conf_info" or name == "info" or name == "cpp" or name == "layouts" or name == "folders" or name == "win_bash" or name == "python_requires": return pv_sink()
         pv_unknown()
 
@@ -1176,48 +1176,48 @@ impl PyInterp:
             let parts = target.s.split(".")
             if index >= parts.len(): return pv(V_VER, 0, "0")
             return pv(V_VER, 0, parts[index])
-        if target.k == V_STR or target.k == V_LIST or target.k == V_DICT or target.k == V_OPT: return self.bound(target, name)
+        if target.k == V_STR or target.k == V_LIST or target.k == V_DICT or target.k == V_OPT: return bound(target, name)
         if target.k != V_OBJ: return pv_unknown()
         let obj = target.n as i32
-        let cls = self.objs[obj].cls
-        if cls == "self": return self.self_attr(name, line)
-        if cls == "cppinfo": return self.cppinfo_attr(obj, name)
+        let cls = objs[obj].cls
+        if cls == "self": return self_attr(name, line)
+        if cls == "cppinfo": return cppinfo_attr(obj, name)
         if cls == "options":
-            if name == "get_safe" or name == "rm_safe" or name == "items" or name == "values" or name == "update": return self.bound(target, name)
-            let at = self.obj_find(obj, name)
-            if at >= 0: return pv_copy(self.objs[obj].vals[at])
+            if name == "get_safe" or name == "rm_safe" or name == "items" or name == "values" or name == "update": return bound(target, name)
+            let at = obj_find(obj, name)
+            if at >= 0: return pv_copy(objs[obj].vals[at])
             // Conan raises on an option the package does not have.
-            self.note(line, "the recipe reads option '" ++ name ++ "', which this package does not have")
+            note(line, "the recipe reads option '" ++ name ++ "', which this package does not have")
             return pv_unknown()
         if cls == "settings" or cls == "setting":
-            if name == "get_safe" or name == "rm_safe": return self.bound(target, name)
-            let at = self.obj_find(obj, name)
-            if at >= 0: return pv_copy(self.objs[obj].vals[at])
+            if name == "get_safe" or name == "rm_safe": return bound(target, name)
+            let at = obj_find(obj, name)
+            if at >= 0: return pv_copy(objs[obj].vals[at])
             return pv_none()
-        if cls == "toolchain" and self.obj_find(obj, name) < 0: return pv_sink()
-        let at = self.obj_find(obj, name)
-        if at >= 0: return pv_copy(self.objs[obj].vals[at])
+        if cls == "toolchain" and obj_find(obj, name) < 0: return pv_sink()
+        let at = obj_find(obj, name)
+        if at >= 0: return pv_copy(objs[obj].vals[at])
         pv_unknown()
 
     mut fn subscript(target: &PyVal, index: &PyVal) -> PyVal:
         if target.k == V_SINK: return pv_sink()
-        if target.k == V_OBJ and self.objs[target.n as i32].cls == "components":
+        if target.k == V_OBJ and objs[target.n as i32].cls == "components":
             if index.k != V_STR: return pv_unknown()
             let obj = target.n as i32
-            let at = self.obj_find(obj, index.s)
-            if at >= 0: return pv_copy(self.objs[obj].vals[at])
-            let comp = self.new_obj("cppinfo")
-            self.obj_set(obj, index.s, pv(V_OBJ, comp, ""))
+            let at = obj_find(obj, index.s)
+            if at >= 0: return pv_copy(objs[obj].vals[at])
+            let comp = new_obj("cppinfo")
+            obj_set(obj, index.s, pv(V_OBJ, comp, ""))
             return pv(V_OBJ, comp, "")
-        if target.k == V_OBJ and self.objs[target.n as i32].cls == "options": return pv_sink()
+        if target.k == V_OBJ and objs[target.n as i32].cls == "options": return pv_sink()
         if target.k == V_LIST and index.k == V_INT:
-            let n = self.lists[target.n as i32].items.len() as i64
+            let n = lists[target.n as i32].items.len() as i64
             let i = if index.n < 0: n + index.n else: index.n
             if i < 0 or i >= n: return pv_unknown()
-            return pv_copy(self.lists[target.n as i32].items[i as i32])
+            return pv_copy(lists[target.n as i32].items[i as i32])
         if target.k == V_DICT:
-            for i in 0..self.dkeys[target.n as i32].items.len():
-                if self.equal(index, self.dkeys[target.n as i32].items[i]) == 1: return pv_copy(self.dvals[target.n as i32].items[i])
+            for i in 0..dkeys[target.n as i32].items.len():
+                if equal(index, dkeys[target.n as i32].items[i]) == 1: return pv_copy(dvals[target.n as i32].items[i])
         pv_unknown()
 
     // ── Calls ──
@@ -1226,50 +1226,50 @@ impl PyInterp:
         var cur = pv_copy(root)
         for part in path.split("."):
             if cur.k != V_OBJ: return pv_none()
-            let at = self.obj_find(cur.n as i32, part)
+            let at = obj_find(cur.n as i32, part)
             if at < 0: return pv_none()
-            cur = pv_copy(self.objs[cur.n as i32].vals[at])
-        self.plain(cur)
+            cur = pv_copy(objs[cur.n as i32].vals[at])
+        plain(cur)
 
     mut fn call_method(receiver: &PyVal, name: &str, args: &List[PyVal], line: i32) -> PyVal:
         let arg0 = if args.len() > 0: pv_copy(args[0]) else: pv_unknown()
         if receiver.k == V_LIST:
             let id = receiver.n as i32
             if name == "append":
-                self.lists[id].items.push(arg0)
+                lists[id].items.push(arg0)
                 return pv_none()
             if name == "extend":
                 if arg0.k != V_LIST:
-                    self.note(line, "a list is extended by something that could not be evaluated")
+                    note(line, "a list is extended by something that could not be evaluated")
                     return pv_none()
                 let items: List[PyVal] = []
-                for i in 0..self.lists[arg0.n as i32].items.len(): items.push(pv_copy(self.lists[arg0.n as i32].items[i]))
-                for item in items: self.lists[id].items.push(pv_copy(item))
+                for i in 0..lists[arg0.n as i32].items.len(): items.push(pv_copy(lists[arg0.n as i32].items[i]))
+                for item in items: lists[id].items.push(pv_copy(item))
                 return pv_none()
             if name == "insert" and args.len() > 1:
                 let items: List[PyVal] = []
-                let n = self.lists[id].items.len() as i32
+                let n = lists[id].items.len() as i32
                 let at = if arg0.k == V_INT and arg0.n >= 0 and arg0.n as i32 <= n: arg0.n as i32 else: n
                 for i in 0..n:
                     if i == at: items.push(pv_copy(args[1]))
-                    items.push(pv_copy(self.lists[id].items[i]))
+                    items.push(pv_copy(lists[id].items[i]))
                 if at >= n: items.push(pv_copy(args[1]))
-                self.lists[id].items = items
+                lists[id].items = items
                 return pv_none()
             if name == "remove":
                 let items: List[PyVal] = []
                 var removed = false
-                for i in 0..self.lists[id].items.len():
-                    if not removed and self.equal(arg0, self.lists[id].items[i]) == 1:
+                for i in 0..lists[id].items.len():
+                    if not removed and equal(arg0, lists[id].items[i]) == 1:
                         removed = true
                         continue
-                    items.push(pv_copy(self.lists[id].items[i]))
-                self.lists[id].items = items
+                    items.push(pv_copy(lists[id].items[i]))
+                lists[id].items = items
                 return pv_none()
             if name == "copy":
                 let items: List[PyVal] = []
-                for i in 0..self.lists[id].items.len(): items.push(pv_copy(self.lists[id].items[i]))
-                return self.new_list(items)
+                for i in 0..lists[id].items.len(): items.push(pv_copy(lists[id].items[i]))
+                return new_list(items)
             return pv_unknown()
         if receiver.k == V_STR or receiver.k == V_OPT:
             let s = receiver.s
@@ -1282,7 +1282,7 @@ impl PyInterp:
             if name == "split" and arg0.k == V_STR:
                 let items: List[PyVal] = []
                 for part in s.split(arg0.s): items.push(pv_str(part))
-                return self.new_list(items)
+                return new_list(items)
             if name == "format":
                 // `{}` takes the next argument, `{N}` the Nth.
                 var out = ""
@@ -1307,7 +1307,7 @@ impl PyInterp:
                             if not ok: return pv_unknown()
                             index = wanted as i32
                         if index >= args.len(): return pv_unknown()
-                        let part = self.to_text(args[index])
+                        let part = to_text(args[index])
                         if part.k != V_STR: return pv_unknown()
                         out = out ++ part.s
                         i = i + close + 1
@@ -1317,8 +1317,8 @@ impl PyInterp:
                 return pv_str(out)
             if name == "join" and arg0.k == V_LIST:
                 var out = ""
-                for i in 0..self.lists[arg0.n as i32].items.len():
-                    let part = self.to_text(self.lists[arg0.n as i32].items[i])
+                for i in 0..lists[arg0.n as i32].items.len():
+                    let part = to_text(lists[arg0.n as i32].items[i])
                     if part.k != V_STR: return pv_unknown()
                     out = out ++ (if i > 0: s else: "") ++ part.s
                 return pv_str(out)
@@ -1326,87 +1326,87 @@ impl PyInterp:
         if receiver.k == V_DICT:
             let id = receiver.n as i32
             if name == "get":
-                for i in 0..self.dkeys[id].items.len():
-                    if self.equal(arg0, self.dkeys[id].items[i]) == 1: return pv_copy(self.dvals[id].items[i])
+                for i in 0..dkeys[id].items.len():
+                    if equal(arg0, dkeys[id].items[i]) == 1: return pv_copy(dvals[id].items[i])
                 return if args.len() > 1: pv_copy(args[1]) else: pv_none()
             if name == "keys" or name == "values" or name == "items":
                 let items: List[PyVal] = []
-                for i in 0..self.dkeys[id].items.len():
-                    if name == "keys": items.push(pv_copy(self.dkeys[id].items[i]))
-                    else if name == "values": items.push(pv_copy(self.dvals[id].items[i]))
+                for i in 0..dkeys[id].items.len():
+                    if name == "keys": items.push(pv_copy(dkeys[id].items[i]))
+                    else if name == "values": items.push(pv_copy(dvals[id].items[i]))
                     else:
                         let pair: List[PyVal] = []
-                        pair.push(pv_copy(self.dkeys[id].items[i]))
-                        pair.push(pv_copy(self.dvals[id].items[i]))
-                        items.push(self.new_list(pair))
-                return self.new_list(items)
+                        pair.push(pv_copy(dkeys[id].items[i]))
+                        pair.push(pv_copy(dvals[id].items[i]))
+                        items.push(new_list(pair))
+                return new_list(items)
             return pv_unknown()
         if receiver.k != V_OBJ: return pv_unknown()
         let obj = receiver.n as i32
-        let cls = self.objs[obj].cls
+        let cls = objs[obj].cls
         if cls == "cppinfo": return if name == "set_property": pv_none() else: pv_unknown()
         if cls == "self":
             if name == "test_requires": return pv_none()
             if name == "requires" or name == "tool_requires" or name == "build_requires":
-                let reference = self.to_text(arg0)
+                let reference = to_text(arg0)
                 if reference.k != V_STR:
-                    self.note(line, "a requirement could not be evaluated")
+                    note(line, "a requirement could not be evaluated")
                     return pv_none()
-                if name == "requires": self.reqs.push(reference.s)
-                else: self.tool_reqs.push(reference.s)
+                if name == "requires": reqs.push(reference.s)
+                else: tool_reqs.push(reference.s)
                 return pv_none()
             return pv_unknown()
         if cls == "options":
             if name == "get_safe" and arg0.k == V_STR:
-                let at = self.obj_find(obj, arg0.s)
-                if at >= 0: return pv_copy(self.objs[obj].vals[at])
+                let at = obj_find(obj, arg0.s)
+                if at >= 0: return pv_copy(objs[obj].vals[at])
                 return if args.len() > 1: pv_copy(args[1]) else: pv_none()
             if name == "rm_safe" and arg0.k == V_STR:
-                self.obj_remove(obj, arg0.s)
+                obj_remove(obj, arg0.s)
                 return pv_none()
             return pv_unknown()
         if cls == "settings" or cls == "setting":
             if name == "get_safe" and arg0.k == V_STR:
-                let found = self.dotted_setting(receiver, arg0.s)
+                let found = dotted_setting(receiver, arg0.s)
                 return if found.k == V_NONE and args.len() > 1: pv_copy(args[1]) else: found
             if name == "rm_safe": return pv_none()
         pv_unknown()
 
     // A function the recipe imports, by the name it calls it under.
     mut fn call_named(name: &str, args: &List[PyVal], line: i32) -> PyVal:
-        let arg0 = if args.len() > 0: self.plain(args[0]) else: pv_unknown()
-        let os = self.env.os
+        let arg0 = if args.len() > 0: plain(args[0]) else: pv_unknown()
+        let os = env.os
         if name == "is_apple_os": return pv_bool(os == "Macos" or os == "iOS" or os == "watchOS" or os == "tvOS" or os == "visionOS")
-        if name == "is_msvc": return pv_bool(self.env.compiler == "msvc" or self.env.compiler == "Visual Studio")
-        if name == "is_msvc_static_runtime": return if self.env.compiler == "msvc" or self.env.compiler == "Visual Studio": pv_unknown() else: pv_bool(false)
+        if name == "is_msvc": return pv_bool(env.compiler == "msvc" or env.compiler == "Visual Studio")
+        if name == "is_msvc_static_runtime": return if env.compiler == "msvc" or env.compiler == "Visual Studio": pv_unknown() else: pv_bool(false)
         if name == "cross_building": return pv_bool(false)
         if name == "can_run": return pv_bool(true)
         if name == "Version":
-            let text = self.to_text(arg0)
+            let text = to_text(arg0)
             return if text.k == V_STR: pv(V_VER, 0, text.s) else: pv_unknown()
-        if name == "str": return self.to_text(arg0)
+        if name == "str": return to_text(arg0)
         if name == "bool":
-            let t = self.truth(arg0)
+            let t = truth(arg0)
             return if t < 0: pv_unknown() else: pv_bool(t == 1)
         if name == "int":
-            let text = self.to_text(arg0)
+            let text = to_text(arg0)
             if text.k != V_STR: return pv_unknown()
             let (ok, n) = py_parse_int(text.s)
             return if ok: pv(V_INT, n, "") else: pv_unknown()
         if name == "len":
-            if arg0.k == V_LIST: return pv(V_INT, self.lists[arg0.n as i32].items.len(), "")
+            if arg0.k == V_LIST: return pv(V_INT, lists[arg0.n as i32].items.len(), "")
             if arg0.k == V_STR: return pv(V_INT, arg0.s.len(), "")
-            if arg0.k == V_DICT: return pv(V_INT, self.dkeys[arg0.n as i32].items.len(), "")
+            if arg0.k == V_DICT: return pv(V_INT, dkeys[arg0.n as i32].items.len(), "")
             return pv_unknown()
         if name == "list" or name == "tuple" or name == "sorted" or name == "set":
-            if args.len() == 0: return self.new_list([])
+            if args.len() == 0: return new_list([])
             if arg0.k != V_LIST: return pv_unknown()
-            return self.call_method(arg0, "copy", &[], line)
+            return call_method(arg0, "copy", &[], line)
         if name == "any" or name == "all":
             if arg0.k != V_LIST: return pv_unknown()
             var unknown = false
-            for i in 0..self.lists[arg0.n as i32].items.len():
-                let t = self.truth(self.lists[arg0.n as i32].items[i])
+            for i in 0..lists[arg0.n as i32].items.len():
+                let t = truth(lists[arg0.n as i32].items[i])
                 if t < 0: unknown = true
                 else if name == "any" and t == 1: return pv_bool(true)
                 else if name == "all" and t == 0: return pv_bool(false)
@@ -1414,7 +1414,7 @@ impl PyInterp:
         if name == "os.path.join":
             var out = ""
             for arg in args:
-                let part = self.to_text(arg)
+                let part = to_text(arg)
                 if part.k != V_STR: return pv_unknown()
                 if part.s.len() == 0: continue
                 out = if out.len() == 0 or runtime_path_is_absolute(part.s): part.s else: out ++ "/" ++ part.s
@@ -1428,7 +1428,7 @@ impl PyInterp:
         if name == "collect_libs":
             // Conan's helper: the libraries the package holds in its library
             // directories, by the names a linker is given.
-            let folder = self.env.package_folder
+            let folder = env.package_folder
             if folder.len() == 0: return pv_unknown()
             let names: List[str] = []
             for dir in ["lib"]:
@@ -1448,337 +1448,337 @@ impl PyInterp:
                     for n in names:
                         if n == stem: seen = true
                     if not seen: names.push(stem)
-            return self.new_str_list(names)
+            return new_str_list(names)
         if name == "CMakeToolchain":
             // What `generate` sets on it is what the build is configured with.
-            let tc = self.new_obj("toolchain")
-            let variables = self.new_dict()
-            let cache = self.new_dict()
-            self.obj_set(tc, "variables", variables)
-            self.obj_set(tc, "cache_variables", cache)
-            self.toolchains.push(tc)
+            let tc = new_obj("toolchain")
+            let variables = new_dict()
+            let cache = new_dict()
+            obj_set(tc, "variables", variables)
+            obj_set(tc, "cache_variables", cache)
+            toolchains.push(tc)
             return pv(V_OBJ, tc, "")
         if name == "PkgConfig" or name == "VirtualBuildEnv" or name == "VirtualRunEnv" or name == "Environment": return pv_sink()
         pv_unknown()
 
     mut fn call_def(node: i32, args: List[PyVal], line: i32) -> PyVal:
-        if self.nodes[node].c == 1:
-            self.note(line, "the recipe's '" ++ self.nodes[node].s.split("\n")[0] ++ "' could not be read (" ++ self.nodes[node].s.split("\n")[1] ++ ")")
+        if nodes[node].c == 1:
+            note(line, "the recipe's '" ++ nodes[node].s.split("\n")[0] ++ "' could not be read (" ++ nodes[node].s.split("\n")[1] ++ ")")
             return pv_unknown()
-        if self.depth > 40:
-            self.note(line, "the recipe recurses too deeply")
+        if depth > 40:
+            note(line, "the recipe recurses too deeply")
             return pv_unknown()
         let names: List[str] = []
         let vals: List[PyVal] = []
-        let params = self.nodes[node].a
+        let params = nodes[node].a
         var next = 0
-        for pi in 0..self.nodes[params].kids.len():
-            let p: i32 = self.nodes[params].kids[pi]
-            let pname = self.nodes[p].s
+        for pi in 0..nodes[params].kids.len():
+            let p: i32 = nodes[params].kids[pi]
+            let pname = nodes[p].s
             if pi == 0 and pname == "self":
                 names.push(pname)
-                vals.push(pv(V_OBJ, self.self_obj, ""))
+                vals.push(pv(V_OBJ, self_obj, ""))
                 continue
             names.push(pname)
             if next < args.len():
                 vals.push(pv_copy(args[next]))
                 next = next + 1
-            else if self.nodes[p].kind == N_KW: vals.push(self.eval(self.nodes[p].a))
+            else if nodes[p].kind == N_KW: vals.push(eval(nodes[p].a))
             else: vals.push(pv_unknown())
-        self.frame_names.push(PyNames { items: names })
-        self.frame_vals.push(PyList { items: vals })
-        self.depth = self.depth + 1
-        self.ret = pv_none()
-        self.exec_block(node)
-        self.depth = self.depth - 1
-        let _n = self.frame_names.pop()
-        let _v = self.frame_vals.pop()
-        let out = pv_copy(self.ret)
-        self.ret = pv_none()
+        frame_names.push(PyNames { items: names })
+        frame_vals.push(PyList { items: vals })
+        depth = depth + 1
+        ret = pv_none()
+        exec_block(node)
+        depth = depth - 1
+        let _n = frame_names.pop()
+        let _v = frame_vals.pop()
+        let out = pv_copy(ret)
+        ret = pv_none()
         out
 
     mut fn call(node: i32) -> PyVal:
-        let line = self.nodes[node].line
-        let callee = self.eval(self.nodes[node].a)
+        let line = nodes[node].line
+        let callee = eval(nodes[node].a)
         let args: List[PyVal] = []
-        for i in 0..self.nodes[node].kids.len():
-            let arg: i32 = self.nodes[node].kids[i]
+        for i in 0..nodes[node].kids.len():
+            let arg: i32 = nodes[node].kids[i]
             // A keyword argument is passed by position after the others;
             // the functions modeled here take theirs that way.
-            if self.nodes[arg].kind == N_KW: args.push(self.eval(self.nodes[arg].a))
-            else: args.push(self.eval(arg))
+            if nodes[arg].kind == N_KW: args.push(eval(nodes[arg].a))
+            else: args.push(eval(arg))
         if callee.k == V_SINK: return pv_sink()
-        if callee.k == V_FUNC: return self.call_def(callee.n as i32, args, line)
-        if callee.k == V_NAMED: return self.call_named(callee.s, args, line)
+        if callee.k == V_FUNC: return call_def(callee.n as i32, args, line)
+        if callee.k == V_NAMED: return call_named(callee.s, args, line)
         if callee.k == V_BOUND:
-            let receiver = pv_copy(self.recv[callee.n as i32])
-            return self.call_method(receiver, callee.s, args, line)
+            let receiver = pv_copy(recv[callee.n as i32])
+            return call_method(receiver, callee.s, args, line)
         pv_unknown()
 
     // ── Expressions ──
 
     mut fn eval(node: i32) -> PyVal:
-        self.steps = self.steps + 1
-        if self.steps > PY_STEP_LIMIT:
-            if self.problem.len() == 0: self.problem = "the recipe did not finish evaluating"
+        steps = steps + 1
+        if steps > PY_STEP_LIMIT:
+            if problem.len() == 0: problem = "the recipe did not finish evaluating"
             return pv_unknown()
-        let kind = self.nodes[node].kind
-        let line = self.nodes[node].line
-        if kind == N_NAME: return self.lookup(self.nodes[node].s)
-        if kind == N_STR: return pv_str(self.nodes[node].s)
+        let kind = nodes[node].kind
+        let line = nodes[node].line
+        if kind == N_NAME: return lookup(nodes[node].s)
+        if kind == N_STR: return pv_str(nodes[node].s)
         if kind == N_NUM:
-            let (ok, n) = py_parse_int(self.nodes[node].s)
-            return if ok: pv(V_INT, n, "") else: pv_str(self.nodes[node].s)
+            let (ok, n) = py_parse_int(nodes[node].s)
+            return if ok: pv(V_INT, n, "") else: pv_str(nodes[node].s)
         if kind == N_CONST:
-            let s = self.nodes[node].s
+            let s = nodes[node].s
             return if s == "None": pv_none() else: pv_bool(s == "True")
         if kind == N_FSTR:
             var out = ""
-            for i in 0..self.nodes[node].kids.len():
-                let part = self.to_text(self.eval(self.nodes[node].kids[i]))
+            for i in 0..nodes[node].kids.len():
+                let part = to_text(eval(nodes[node].kids[i]))
                 if part.k != V_STR: return pv_unknown()
                 out = out ++ part.s
             return pv_str(out)
         if kind == N_LIST:
             let items: List[PyVal] = []
-            for i in 0..self.nodes[node].kids.len(): items.push(self.eval(self.nodes[node].kids[i]))
-            return self.new_list(items)
+            for i in 0..nodes[node].kids.len(): items.push(eval(nodes[node].kids[i]))
+            return new_list(items)
         if kind == N_DICT:
-            let dict = self.new_dict()
+            let dict = new_dict()
             var i = 0
-            while i + 1 < self.nodes[node].kids.len():
-                let key_node: i32 = self.nodes[node].kids[i]
-                if self.nodes[key_node].kind == N_SPREAD:
-                    let other = self.eval(self.nodes[key_node].a)
+            while i + 1 < nodes[node].kids.len():
+                let key_node: i32 = nodes[node].kids[i]
+                if nodes[key_node].kind == N_SPREAD:
+                    let other = eval(nodes[key_node].a)
                     if other.k != V_DICT: return pv_unknown()
-                    for j in 0..self.dkeys[other.n as i32].items.len():
-                        let k = pv_copy(self.dkeys[other.n as i32].items[j])
-                        let v = pv_copy(self.dvals[other.n as i32].items[j])
-                        self.dkeys[dict.n as i32].items.push(k)
-                        self.dvals[dict.n as i32].items.push(v)
+                    for j in 0..dkeys[other.n as i32].items.len():
+                        let k = pv_copy(dkeys[other.n as i32].items[j])
+                        let v = pv_copy(dvals[other.n as i32].items[j])
+                        dkeys[dict.n as i32].items.push(k)
+                        dvals[dict.n as i32].items.push(v)
                     i = i + 2
                     continue
-                let key = self.eval(key_node)
-                let value = self.eval(self.nodes[node].kids[i + 1])
-                self.dkeys[dict.n as i32].items.push(key)
-                self.dvals[dict.n as i32].items.push(value)
+                let key = eval(key_node)
+                let value = eval(nodes[node].kids[i + 1])
+                dkeys[dict.n as i32].items.push(key)
+                dvals[dict.n as i32].items.push(value)
                 i = i + 2
             return dict
         if kind == N_DICTCOMP:
-            let iter = self.eval(self.nodes[node].kids[1])
+            let iter = eval(nodes[node].kids[1])
             if iter.k != V_LIST: return pv_unknown()
-            let dict = self.new_dict()
+            let dict = new_dict()
             let source: List[PyVal] = []
-            for i in 0..self.lists[iter.n as i32].items.len(): source.push(pv_copy(self.lists[iter.n as i32].items[i]))
+            for i in 0..lists[iter.n as i32].items.len(): source.push(pv_copy(lists[iter.n as i32].items[i]))
             for item in source:
-                self.bind_targets(self.nodes[node].kids[0], item)
-                if self.nodes[node].c >= 0:
-                    let t = self.truth(self.eval(self.nodes[node].c))
+                bind_targets(nodes[node].kids[0], item)
+                if nodes[node].c >= 0:
+                    let t = truth(eval(nodes[node].c))
                     if t < 0: return pv_unknown()
                     if t == 0: continue
-                let key = self.eval(self.nodes[node].a)
-                let value = self.eval(self.nodes[node].kids[2])
-                self.dkeys[dict.n as i32].items.push(key)
-                self.dvals[dict.n as i32].items.push(value)
+                let key = eval(nodes[node].a)
+                let value = eval(nodes[node].kids[2])
+                dkeys[dict.n as i32].items.push(key)
+                dvals[dict.n as i32].items.push(value)
             return dict
         if kind == N_ATTR:
-            let target = self.eval(self.nodes[node].a)
-            let name = self.nodes[node].s
-            return self.attribute(target, name, line)
-        if kind == N_CALL: return self.call(node)
+            let target = eval(nodes[node].a)
+            let name = nodes[node].s
+            return attribute(target, name, line)
+        if kind == N_CALL: return call(node)
         if kind == N_SUB:
-            let target = self.eval(self.nodes[node].a)
-            let index = self.eval(self.nodes[node].b)
-            return self.subscript(target, index)
+            let target = eval(nodes[node].a)
+            let index = eval(nodes[node].b)
+            return subscript(target, index)
         if kind == N_NOT:
-            let t = self.truth(self.eval(self.nodes[node].a))
+            let t = truth(eval(nodes[node].a))
             return if t < 0: pv_unknown() else: pv_bool(t == 0)
         if kind == N_NEG:
-            let v = self.eval(self.nodes[node].a)
+            let v = eval(nodes[node].a)
             return if v.k == V_INT: pv(V_INT, 0 - v.n, "") else: pv_unknown()
         if kind == N_AND or kind == N_OR:
             // `a and b` is a when a is false, else b; `or` mirrors it. A side
             // that decides the result alone decides it though the other is
             // not known.
-            let left = self.eval(self.nodes[node].a)
-            let lt = self.truth(left)
+            let left = eval(nodes[node].a)
+            let lt = truth(left)
             let decides = (not (kind == N_AND)) as i32
             if lt == decides: return left
-            let right = self.eval(self.nodes[node].b)
+            let right = eval(nodes[node].b)
             if lt >= 0: return right
-            return if self.truth(right) == decides: right else: pv_unknown()
+            return if truth(right) == decides: right else: pv_unknown()
         if kind == N_CMP:
-            let left = self.eval(self.nodes[node].a)
-            let right = self.eval(self.nodes[node].b)
-            let op = self.nodes[node].s
+            let left = eval(nodes[node].a)
+            let right = eval(nodes[node].b)
+            let op = nodes[node].s
             if op == "==" or op == "!=":
-                let e = self.equal(left, right)
+                let e = equal(left, right)
                 return if e < 0: pv_unknown() else: pv_bool((e == 1) == (op == "=="))
             if op == "in" or op == "not in":
-                let c = self.contains(left, right)
+                let c = contains(left, right)
                 return if c < 0: pv_unknown() else: pv_bool((c == 1) == (op == "in"))
             if left.k == V_UNKNOWN or right.k == V_UNKNOWN or left.k == V_SINK or right.k == V_SINK: return pv_unknown()
-            let o = self.order(left, right)
+            let o = order(left, right)
             if o == 2: return pv_unknown()
             if op == "<": return pv_bool(o < 0)
             if op == "<=": return pv_bool(o <= 0)
             if op == ">": return pv_bool(o > 0)
             return pv_bool(o >= 0)
         if kind == N_COND:
-            let t = self.truth(self.eval(self.nodes[node].a))
+            let t = truth(eval(nodes[node].a))
             if t < 0: return pv_unknown()
-            return if t == 1: self.eval(self.nodes[node].b) else: self.eval(self.nodes[node].c)
+            return if t == 1: eval(nodes[node].b) else: eval(nodes[node].c)
         if kind == N_BIN:
-            let left = self.plain(self.eval(self.nodes[node].a))
-            let right = self.plain(self.eval(self.nodes[node].b))
-            let op = self.nodes[node].s
+            let left = plain(eval(nodes[node].a))
+            let right = plain(eval(nodes[node].b))
+            let op = nodes[node].s
             if op == "+":
                 if left.k == V_LIST and right.k == V_LIST:
                     let items: List[PyVal] = []
-                    for i in 0..self.lists[left.n as i32].items.len(): items.push(pv_copy(self.lists[left.n as i32].items[i]))
-                    for i in 0..self.lists[right.n as i32].items.len(): items.push(pv_copy(self.lists[right.n as i32].items[i]))
-                    return self.new_list(items)
+                    for i in 0..lists[left.n as i32].items.len(): items.push(pv_copy(lists[left.n as i32].items[i]))
+                    for i in 0..lists[right.n as i32].items.len(): items.push(pv_copy(lists[right.n as i32].items[i]))
+                    return new_list(items)
                 if left.k == V_INT and right.k == V_INT: return pv(V_INT, left.n + right.n, "")
                 if (left.k == V_STR or left.k == V_OPT) and (right.k == V_STR or right.k == V_OPT): return pv_str(left.s ++ right.s)
             if op == "-" and left.k == V_INT and right.k == V_INT: return pv(V_INT, left.n - right.n, "")
             if op == "*" and left.k == V_INT and right.k == V_INT: return pv(V_INT, left.n * right.n, "")
             return pv_unknown()
         if kind == N_COMP:
-            let iter = self.eval(self.nodes[node].b)
+            let iter = eval(nodes[node].b)
             if iter.k != V_LIST: return pv_unknown()
             let items: List[PyVal] = []
             let source: List[PyVal] = []
-            for i in 0..self.lists[iter.n as i32].items.len(): source.push(pv_copy(self.lists[iter.n as i32].items[i]))
+            for i in 0..lists[iter.n as i32].items.len(): source.push(pv_copy(lists[iter.n as i32].items[i]))
             for item in source:
-                self.bind_targets(self.nodes[node].kids[0], item)
-                if self.nodes[node].c >= 0:
-                    let t = self.truth(self.eval(self.nodes[node].c))
+                bind_targets(nodes[node].kids[0], item)
+                if nodes[node].c >= 0:
+                    let t = truth(eval(nodes[node].c))
                     if t < 0: return pv_unknown()
                     if t == 0: continue
-                items.push(self.eval(self.nodes[node].a))
-            return self.new_list(items)
+                items.push(eval(nodes[node].a))
+            return new_list(items)
         pv_unknown()
 
     // ── Statements ──
 
     // Binds a `for`'s names to one item: the item, or its parts.
     mut fn bind_targets(targets: i32, item: &PyVal):
-        let count = self.nodes[targets].kids.len()
+        let count = nodes[targets].kids.len()
         if count == 1:
-            let name = self.nodes[self.nodes[targets].kids[0]].s
-            self.bind(name, pv_copy(item))
+            let name = nodes[nodes[targets].kids[0]].s
+            bind(name, pv_copy(item))
             return
         for i in 0..count:
-            let name = self.nodes[self.nodes[targets].kids[i]].s
-            if item.k == V_LIST and i < self.lists[item.n as i32].items.len(): self.bind(name, pv_copy(self.lists[item.n as i32].items[i]))
-            else: self.bind(name, pv_unknown())
+            let name = nodes[nodes[targets].kids[i]].s
+            if item.k == V_LIST and i < lists[item.n as i32].items.len(): bind(name, pv_copy(lists[item.n as i32].items[i]))
+            else: bind(name, pv_unknown())
 
     mut fn assign(target: i32, value: PyVal, line: i32):
-        let kind = self.nodes[target].kind
+        let kind = nodes[target].kind
         if kind == N_NAME:
-            let name = self.nodes[target].s
-            self.bind(name, value)
+            let name = nodes[target].s
+            bind(name, value)
             return
         if kind == N_LIST:
-            for i in 0..self.nodes[target].kids.len():
-                if value.k == V_LIST and i < self.lists[value.n as i32].items.len(): self.assign(self.nodes[target].kids[i], pv_copy(self.lists[value.n as i32].items[i]), line)
-                else: self.assign(self.nodes[target].kids[i], pv_unknown(), line)
+            for i in 0..nodes[target].kids.len():
+                if value.k == V_LIST and i < lists[value.n as i32].items.len(): assign(nodes[target].kids[i], pv_copy(lists[value.n as i32].items[i]), line)
+                else: assign(nodes[target].kids[i], pv_unknown(), line)
             return
         if kind == N_ATTR:
-            let owner = self.eval(self.nodes[target].a)
+            let owner = eval(nodes[target].a)
             if owner.k != V_OBJ: return
             let obj = owner.n as i32
-            let name = self.nodes[target].s
-            if self.objs[obj].cls == "options":
-                self.obj_set(obj, name, pv(V_OPT, 0, py_option_text(self.plain(value))))
+            let name = nodes[target].s
+            if objs[obj].cls == "options":
+                obj_set(obj, name, pv(V_OPT, 0, py_option_text(plain(value))))
                 return
-            if self.objs[obj].cls == "cppinfo" and value.k != V_LIST and (name == "libs" or name == "system_libs" or name == "frameworks" or name == "requires" or name == "libdirs" or name == "exelinkflags" or name == "defines"):
-                self.note(line, "cpp_info." ++ name ++ " is assigned something that could not be evaluated")
+            if objs[obj].cls == "cppinfo" and value.k != V_LIST and (name == "libs" or name == "system_libs" or name == "frameworks" or name == "requires" or name == "libdirs" or name == "exelinkflags" or name == "defines"):
+                note(line, "cpp_info." ++ name ++ " is assigned something that could not be evaluated")
                 return
-            self.obj_set(obj, name, value)
+            obj_set(obj, name, value)
             return
         if kind == N_SUB:
-            let owner = self.eval(self.nodes[target].a)
-            let index = self.eval(self.nodes[target].b)
+            let owner = eval(nodes[target].a)
+            let index = eval(nodes[target].b)
             if owner.k == V_DICT:
                 let id = owner.n as i32
-                for i in 0..self.dkeys[id].items.len():
-                    if self.equal(index, self.dkeys[id].items[i]) == 1:
-                        self.dvals[id].items[i] = value
+                for i in 0..dkeys[id].items.len():
+                    if equal(index, dkeys[id].items[i]) == 1:
+                        dvals[id].items[i] = value
                         return
-                self.dkeys[id].items.push(index)
-                self.dvals[id].items.push(value)
+                dkeys[id].items.push(index)
+                dvals[id].items.push(value)
 
     // Runs a node's statements (its kids); how it ended.
     mut fn exec_block(node: i32) -> i32:
-        for i in 0..self.nodes[node].kids.len():
-            let flow = self.exec(self.nodes[node].kids[i])
+        for i in 0..nodes[node].kids.len():
+            let flow = exec(nodes[node].kids[i])
             if flow != PY_NORMAL: return flow
         PY_NORMAL
 
     mut fn exec(node: i32) -> i32:
-        self.steps = self.steps + 1
-        if self.steps > PY_STEP_LIMIT:
-            if self.problem.len() == 0: self.problem = "the recipe did not finish evaluating"
+        steps = steps + 1
+        if steps > PY_STEP_LIMIT:
+            if problem.len() == 0: problem = "the recipe did not finish evaluating"
             return PY_RETURN
-        let kind = self.nodes[node].kind
-        let line = self.nodes[node].line
+        let kind = nodes[node].kind
+        let line = nodes[node].line
         if kind == N_EXPR:
-            if self.nodes[self.nodes[node].a].kind == N_UNSUPPORTED: self.note(line, "a '" ++ self.nodes[self.nodes[node].a].s ++ "' statement is not evaluated")
+            if nodes[nodes[node].a].kind == N_UNSUPPORTED: note(line, "a '" ++ nodes[nodes[node].a].s ++ "' statement is not evaluated")
             else:
-                self.eval(self.nodes[node].a)
+                eval(nodes[node].a)
             return PY_NORMAL
         if kind == N_ASSIGN:
-            let value = self.eval(self.nodes[node].b)
-            self.assign(self.nodes[node].a, value, line)
+            let value = eval(nodes[node].b)
+            assign(nodes[node].a, value, line)
             return PY_NORMAL
         if kind == N_AUG:
-            let current = self.eval(self.nodes[node].a)
-            let value = self.eval(self.nodes[node].b)
-            if current.k == V_LIST and self.nodes[node].s == "+":
+            let current = eval(nodes[node].a)
+            let value = eval(nodes[node].b)
+            if current.k == V_LIST and nodes[node].s == "+":
                 // `list += other` grows the list in place.
-                self.call_method(current, "extend", py_one(value), line)
+                call_method(current, "extend", py_one(value), line)
                 return PY_NORMAL
             var result = pv_unknown()
-            if self.nodes[node].s == "+":
+            if nodes[node].s == "+":
                 if (current.k == V_STR or current.k == V_OPT) and (value.k == V_STR or value.k == V_OPT): result = pv_str(current.s ++ value.s)
                 else if current.k == V_INT and value.k == V_INT: result = pv(V_INT, current.n + value.n, "")
-            self.assign(self.nodes[node].a, result, line)
+            assign(nodes[node].a, result, line)
             return PY_NORMAL
         if kind == N_IF:
-            let t = self.truth(self.eval(self.nodes[node].a))
+            let t = truth(eval(nodes[node].a))
             if t < 0:
-                self.note(line, "an 'if' could not be decided; neither branch was taken")
+                note(line, "an 'if' could not be decided; neither branch was taken")
                 return PY_NORMAL
-            if t == 1: return self.exec_block(node)
-            if self.nodes[node].b >= 0: return self.exec_block(self.nodes[node].b)
+            if t == 1: return exec_block(node)
+            if nodes[node].b >= 0: return exec_block(nodes[node].b)
             return PY_NORMAL
-        if kind == N_BLOCK: return self.exec_block(node)
+        if kind == N_BLOCK: return exec_block(node)
         if kind == N_FOR:
-            let iter = self.eval(self.nodes[node].b)
+            let iter = eval(nodes[node].b)
             if iter.k != V_LIST:
-                if iter.k != V_SINK: self.note(line, "a 'for' runs over something that could not be evaluated; its body was not run")
+                if iter.k != V_SINK: note(line, "a 'for' runs over something that could not be evaluated; its body was not run")
                 return PY_NORMAL
             let source: List[PyVal] = []
-            for i in 0..self.lists[iter.n as i32].items.len(): source.push(pv_copy(self.lists[iter.n as i32].items[i]))
+            for i in 0..lists[iter.n as i32].items.len(): source.push(pv_copy(lists[iter.n as i32].items[i]))
             for item in source:
-                self.bind_targets(self.nodes[node].a, item)
-                let flow = self.exec_block(node)
+                bind_targets(nodes[node].a, item)
+                let flow = exec_block(node)
                 if flow == PY_BREAK: break
                 if flow == PY_RETURN: return flow
             return PY_NORMAL
         if kind == N_RETURN:
-            self.ret = if self.nodes[node].a >= 0: self.eval(self.nodes[node].a) else: pv_none()
+            ret = if nodes[node].a >= 0: eval(nodes[node].a) else: pv_none()
             return PY_RETURN
         if kind == N_BREAK: return PY_BREAK
         if kind == N_CONTINUE: return PY_CONTINUE
         if kind == N_RAISE: return PY_RETURN
         if kind == N_DEL:
-            let target = self.nodes[node].a
-            if self.nodes[target].kind == N_ATTR:
-                let owner = self.eval(self.nodes[target].a)
-                let name = self.nodes[target].s
-                if owner.k == V_OBJ: self.obj_remove(owner.n as i32, name)
+            let target = nodes[node].a
+            if nodes[target].kind == N_ATTR:
+                let owner = eval(nodes[target].a)
+                let name = nodes[target].s
+                if owner.k == V_OBJ: obj_remove(owner.n as i32, name)
             return PY_NORMAL
         PY_NORMAL
 
@@ -1795,29 +1795,29 @@ fn recipe_failed(problem: &str): RecipePackageInfo { ok: false, problem: problem
 
 impl PyInterp:
     mut fn setting(value: &str) -> PyVal:
-        let obj = self.new_obj("setting")
-        self.obj_set(obj, "value", pv_str(value))
+        let obj = new_obj("setting")
+        obj_set(obj, "value", pv_str(value))
         pv(V_OBJ, obj, "")
 
     // A cpp_info list attribute as text; an entry that is not text is noted.
     mut fn component_strings(obj: i32, name: &str, component: &str) -> List[str]:
         let out: List[str] = []
-        let list = self.cppinfo_attr(obj, name)
+        let list = cppinfo_attr(obj, name)
         if list.k != V_LIST: return out
-        for i in 0..self.lists[list.n as i32].items.len():
-            let text = self.to_text(self.lists[list.n as i32].items[i])
+        for i in 0..lists[list.n as i32].items.len():
+            let text = to_text(lists[list.n as i32].items[i])
             if text.k == V_STR: out.push(text.s)
-            else: self.note(0, "an entry of " ++ (if component.len() > 0: "component '" ++ component ++ "' " else: "") ++ "cpp_info." ++ name ++ " could not be evaluated")
+            else: note(0, "an entry of " ++ (if component.len() > 0: "component '" ++ component ++ "' " else: "") ++ "cpp_info." ++ name ++ " could not be evaluated")
         out
 
     mut fn component(obj: i32, name: &str) -> RecipeComponent:
-        RecipeComponent { name: name.to_owned(), libs: self.component_strings(obj, "libs", name), system_libs: self.component_strings(obj, "system_libs", name), frameworks: self.component_strings(obj, "frameworks", name), libdirs: self.component_strings(obj, "libdirs", name), includedirs: self.component_strings(obj, "includedirs", name), defines: self.component_strings(obj, "defines", name), exelinkflags: self.component_strings(obj, "exelinkflags", name), requires: self.component_strings(obj, "requires", name) }
+        RecipeComponent { name: name.to_owned(), libs: component_strings(obj, "libs", name), system_libs: component_strings(obj, "system_libs", name), frameworks: component_strings(obj, "frameworks", name), libdirs: component_strings(obj, "libdirs", name), includedirs: component_strings(obj, "includedirs", name), defines: component_strings(obj, "defines", name), exelinkflags: component_strings(obj, "exelinkflags", name), requires: component_strings(obj, "requires", name) }
 
     // Runs the recipe method `name` when the recipe defines it.
     mut fn run_method(name: &str) -> bool:
-        for i in 0..self.method_names.len():
-            if self.method_names[i] != name: continue
-            self.call_def(self.method_nodes[i], [], self.nodes[self.method_nodes[i]].line)
+        for i in 0..method_names.len():
+            if method_names[i] != name: continue
+            call_def(method_nodes[i], [], nodes[method_nodes[i]].line)
             return true
         false
 

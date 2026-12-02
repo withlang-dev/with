@@ -19,7 +19,7 @@ fn backend_debug_pool_flow_enabled() -> bool:
 
 impl Zcu:
     mut fn compile_to_object_backend(pool: &AstPool, opt_level: i32, output_path: &str, debug_info: bool, release: bool, module_object_mode: bool) -> i32:
-        if self.last_mir_module.body_count() == 0:
+        if last_mir_module.body_count() == 0:
             runtime_eprint("error: missing MIR input for LLVM backend")
             return 1
         // #681: multi-unit builds generate each unit's module directly from
@@ -28,26 +28,26 @@ impl Zcu:
         // unit module, replacing whole-module bitcode + K full parses.
         if not module_object_mode:
             let env_units0 = codegen_units_env_count()
-            let unit_count0 = if env_units0 > 0: env_units0 else: codegen_units_default_count(self.last_mir_module.body_count())
+            let unit_count0 = if env_units0 > 0: env_units0 else: codegen_units_default_count(last_mir_module.body_count())
             if unit_count0 > 1:
-                self.verify_backend_pools(pool)
-                return self.compile_units_generated(pool, opt_level, output_path, debug_info, release, unit_count0)
+                verify_backend_pools(pool)
+                return compile_units_generated(pool, opt_level, output_path, debug_info, release, unit_count0)
         // D17/#697: codegen OWNS the sema for the emission (take-and-return,
         // the lower_module pattern) and every exit path hands it back —
         // last_sema is blank in between, never aliased. Codegen borrows
         // the compilation's pool and tree (#2523).
-        let sema_decls = self.last_sema.ast.decl_count()
-        let sema_symbols = self.last_sema.pool.symbol_count()
-        self.verify_backend_pools(pool)
+        let sema_decls = last_sema.ast.decl_count()
+        let sema_symbols = last_sema.pool.symbol_count()
+        verify_backend_pools(pool)
         let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, pool, self.pool, move self.last_sema)
-        cg.source_file = with_str_clone_ref(self.current_source_path)
+        cg.source_file = with_str_clone_ref(current_source_path)
         // Cloned, never moved (here and at the other Codegen seams): the root
         // file's warnings render after codegen (#1447).
-        cg.source_text = with_str_clone_ref(self.current_source_text)
-        cg.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
-        cg.current_decl_source_file = with_str_clone_ref(self.current_source_path)
-        cg.add_bundle_prefixes(self.link_bundle_prefixes)
-        cg.bundle_corpus = with_str_clone_ref(self.bundle_corpus)
+        cg.source_text = with_str_clone_ref(current_source_text)
+        cg.decl_source_paths = sema_clone_str_list(decl_source_paths)
+        cg.current_decl_source_file = with_str_clone_ref(current_source_path)
+        cg.add_bundle_prefixes(link_bundle_prefixes)
+        cg.bundle_corpus = with_str_clone_ref(bundle_corpus)
         cg.module_object_mode = (module_object_mode) as i32
         if not debug_info:
             cg.debug_info = 0
@@ -66,18 +66,18 @@ impl Zcu:
         let backend_mir = move self.last_mir_module
         let result = cg.gen_module_from_mir(&raw const backend_mir as i64, pool)
         let tracked_paths = move self.tracked_input_paths
-        self.tracked_input_paths = tracked_input_merge_unique(tracked_paths, cg.tracked_input_paths)
-        self.last_bundle_unlowered_globals = sema_clone_str_list(cg.bundle_unlowered_globals)
-        self.last_bundle_carried_paths = sema_clone_str_list(cg.bundle_carried_paths)
+        tracked_input_paths = tracked_input_merge_unique(tracked_paths, cg.tracked_input_paths)
+        last_bundle_unlowered_globals = sema_clone_str_list(cg.bundle_unlowered_globals)
+        last_bundle_carried_paths = sema_clone_str_list(cg.bundle_carried_paths)
         if result != 0:
-            self.last_sema = cg.take_sema()
+            last_sema = cg.take_sema()
             runtime_eprint(codegen_failure_message("error: code generation failed", cg.codegen_error_detail))
             cg.deinit()
             return 1
         if do_profile:
             let codegen_ns = runtime_clock_nanos() - t_codegen
             runtime_eprint(f"[profile] llvm.gen_module  {codegen_ns / 1000000}.{(codegen_ns % 1000000) / 1000} ms")
-        self.last_codegen_unit_count = 1
+        last_codegen_unit_count = 1
         if opt_level > 0:
             let t_opt = runtime_clock_nanos()
             cg.optimize(opt_level)
@@ -86,7 +86,7 @@ impl Zcu:
                 runtime_eprint(f"[profile] llvm.optimize  {opt_ns / 1000000}.{(opt_ns % 1000000) / 1000} ms")
         let t_emit = runtime_clock_nanos()
         let emit_result = cg.emit_object_file(output_path)
-        self.last_sema = cg.take_sema()
+        last_sema = cg.take_sema()
         // #1027: the single-unit path never disposed its Codegen's LLVM
         // resources (the debug-info builder, the module, the context, the
         // target machine); only the per-unit path did. `leaks` named the
@@ -116,7 +116,7 @@ impl Zcu:
         let assign = codegen_units_assign_from_mir(mir_ptr, unit_count)
         // Pin main's body to unit 0: the exit wrapper is synthesized there
         // and must wrap the definition, not a declaration.
-        let main_sym = self.last_sema.pool_lookup_symbol("main")
+        let main_sym = last_sema.pool_lookup_symbol("main")
         if main_sym != 0:
             var mi = 0
             while mi < assign.fn_syms.len():
@@ -138,14 +138,14 @@ impl Zcu:
         while k < unit_count:
             // D17/#697: per-round take-and-return — each round's Codegen owns
             // the sema and hands it back before deinit or any early return.
-            self.verify_backend_pools(pool)
+            verify_backend_pools(pool)
             let cg = Codegen.init_with_opt_and_intern(f"with_module_u{k}", opt_level, pool, self.pool, move self.last_sema)
-            cg.source_file = with_str_clone_ref(self.current_source_path)
-            cg.source_text = with_str_clone_ref(self.current_source_text)
-            cg.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
-            cg.current_decl_source_file = with_str_clone_ref(self.current_source_path)
-            cg.add_bundle_prefixes(self.link_bundle_prefixes)
-            cg.bundle_corpus = with_str_clone_ref(self.bundle_corpus)
+            cg.source_file = with_str_clone_ref(current_source_path)
+            cg.source_text = with_str_clone_ref(current_source_text)
+            cg.decl_source_paths = sema_clone_str_list(decl_source_paths)
+            cg.current_decl_source_file = with_str_clone_ref(current_source_path)
+            cg.add_bundle_prefixes(link_bundle_prefixes)
+            cg.bundle_corpus = with_str_clone_ref(bundle_corpus)
             cg.module_object_mode = 0
             if not debug_info:
                 cg.debug_info = 0
@@ -163,15 +163,15 @@ impl Zcu:
             if do_profile:
                 runtime_eprint(f"[profile] llvm.unit{k}.symbols_added {cg.intern.symbol_count() - unit_symbols_before}")
             let tracked = move self.tracked_input_paths
-            self.tracked_input_paths = tracked_input_merge_unique(tracked, cg.tracked_input_paths)
+            tracked_input_paths = tracked_input_merge_unique(tracked, cg.tracked_input_paths)
             if rc != 0:
-                self.last_sema = cg.take_sema()
+                last_sema = cg.take_sema()
                 runtime_eprint(codegen_failure_message(f"error: code generation failed for unit {k}", cg.codegen_error_detail))
                 pipeline.finish()
                 return 1
             codegen_units_apply_global_ownership(cg.llmod, k)
             if keep_bitcode and wl_write_bitcode(cg.llmod, f"{output_path}.u{k}.gen.bc") != 0:
-                self.last_sema = cg.take_sema()
+                last_sema = cg.take_sema()
                 runtime_eprint(f"error: unit bitcode write failed for unit {k}")
                 pipeline.finish()
                 return 1
@@ -179,7 +179,7 @@ impl Zcu:
             let unit_module = cg.llmod
             cg.release_llvm_module()
             pipeline.submit(k, unit_context, unit_module)
-            self.last_sema = cg.take_sema()
+            last_sema = cg.take_sema()
             cg.deinit()
             k = k + 1
         if do_profile:
@@ -194,26 +194,26 @@ impl Zcu:
         if runtime_file_exists(output_path) == 0:
             runtime_eprint(f"error: codegen-units reported success but no object file exists at {output_path}")
             return 1
-        self.last_codegen_unit_count = unit_count
+        last_codegen_unit_count = unit_count
         0
 
     mut fn emit_ir_backend(pool: &AstPool, opt_level: i32) -> bool:
-        if self.last_mir_module.body_count() == 0:
+        if last_mir_module.body_count() == 0:
             runtime_eprint("error: missing MIR input for LLVM backend")
             return false
         // D17/#697: take-and-return (memory-model.md
         // seam rule) — sema moved in, handed back on every exit; the pools are
         // further holders (#2449).
-        let sema_decls = self.last_sema.ast.decl_count()
-        let sema_symbols = self.last_sema.pool.symbol_count()
-        self.verify_backend_pools(pool)
+        let sema_decls = last_sema.ast.decl_count()
+        let sema_symbols = last_sema.pool.symbol_count()
+        verify_backend_pools(pool)
         let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, pool, self.pool, move self.last_sema)
-        cg.source_file = with_str_clone_ref(self.current_source_path)
-        cg.source_text = with_str_clone_ref(self.current_source_text)
-        cg.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
-        cg.current_decl_source_file = with_str_clone_ref(self.current_source_path)
-        cg.add_bundle_prefixes(self.link_bundle_prefixes)
-        cg.bundle_corpus = with_str_clone_ref(self.bundle_corpus)
+        cg.source_file = with_str_clone_ref(current_source_path)
+        cg.source_text = with_str_clone_ref(current_source_text)
+        cg.decl_source_paths = sema_clone_str_list(decl_source_paths)
+        cg.current_decl_source_file = with_str_clone_ref(current_source_path)
+        cg.add_bundle_prefixes(link_bundle_prefixes)
+        cg.bundle_corpus = with_str_clone_ref(bundle_corpus)
         if self.pool.symbol_count() <= 3 or sema_symbols <= 3 or backend_debug_pool_flow_enabled():
             runtime_eprint(f"[backend] zcu.pool symbols={self.pool.symbol_count()}")
             runtime_eprint(f"[backend] sema.pool symbols={sema_symbols}")
@@ -223,8 +223,8 @@ impl Zcu:
         let backend_mir = move self.last_mir_module
         let result = cg.gen_module_from_mir(&raw const backend_mir as i64, pool)
         let tracked_paths = move self.tracked_input_paths
-        self.tracked_input_paths = tracked_input_merge_unique(tracked_paths, cg.tracked_input_paths)
-        self.last_sema = cg.take_sema()
+        tracked_input_paths = tracked_input_merge_unique(tracked_paths, cg.tracked_input_paths)
+        last_sema = cg.take_sema()
         if result != 0:
             runtime_eprint(codegen_failure_message("error: code generation failed", cg.codegen_error_detail))
             return false
@@ -235,7 +235,7 @@ impl Zcu:
     // print IR or emit an object. The returned facts come from the same marshalling
     // and callee-binding branches used for production codegen.
     mut fn analyze_codegen_backend(pool: &AstPool, opt_level: i32, query: &str) -> AnalysisBackendResult:
-        if self.last_mir_module.body_count() == 0:
+        if last_mir_module.body_count() == 0:
             let report = AnalysisReport.init()
             report.fail("missing MIR input for codegen analysis")
             return AnalysisBackendResult { report, status: 1 }
@@ -248,14 +248,14 @@ impl Zcu:
         // Now (#2449): the codegen run holds the pools it works from as
         // further holders; nothing is lent, so nothing is restored after
         // take_sema.
-        self.verify_backend_pools(pool)
+        verify_backend_pools(pool)
         var cg = Codegen.init_with_opt_and_intern("with_analysis", opt_level, pool, self.pool, move self.last_sema)
-        cg.source_file = with_str_clone_ref(self.current_source_path)
-        cg.source_text = with_str_clone_ref(self.current_source_text)
-        cg.decl_source_paths = sema_clone_str_list(self.decl_source_paths)
-        cg.current_decl_source_file = with_str_clone_ref(self.current_source_path)
-        cg.add_bundle_prefixes(self.link_bundle_prefixes)
-        cg.bundle_corpus = with_str_clone_ref(self.bundle_corpus)
+        cg.source_file = with_str_clone_ref(current_source_path)
+        cg.source_text = with_str_clone_ref(current_source_text)
+        cg.decl_source_paths = sema_clone_str_list(decl_source_paths)
+        cg.current_decl_source_file = with_str_clone_ref(current_source_path)
+        cg.add_bundle_prefixes(link_bundle_prefixes)
+        cg.bundle_corpus = with_str_clone_ref(bundle_corpus)
         cg.enable_analysis(query)
         let backend_mir = move self.last_mir_module
         let rc = cg.gen_module_from_mir(&raw const backend_mir as i64, pool)
@@ -268,8 +268,8 @@ impl Zcu:
         if rc != 0:
             cg.analysis_fail("code generation failed during integrated analysis")
         let status = if rc != 0: 1 else: cg.analysis_status()
-        self.last_mir_module = backend_mir
-        self.last_sema = cg.take_sema()
+        last_mir_module = backend_mir
+        last_sema = cg.take_sema()
         AnalysisBackendResult { report: move cg.analysis_report, status }
 
 fn backend_dump_struct_extras(pool: &AstPool, intern: &InternPool):

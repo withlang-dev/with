@@ -173,9 +173,9 @@ fn CiTypePool.new -> CiTypePool:
 
 impl CiTypePool:
     fn deinit():
-        if self.state as i64 == 0:
+        if state as i64 == 0:
             return
-        let st = self.state
+        let st = state
         ci_ir_free_list_i32(st.kinds)
         ci_ir_free_list_i32(st.data0)
         ci_ir_free_list_i32(st.data1)
@@ -185,7 +185,7 @@ impl CiTypePool:
         with_free(st as *mut u8)
 
     fn add(kind: i32, d0: i32, d1: i32, d2: i32) -> CiTypeId:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiTypePool.add called after freeze")
         let id = st.kinds.len()
@@ -196,7 +196,7 @@ impl CiTypePool:
         id as CiTypeId
 
     fn add_extra(value: i32) -> i32:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiTypePool.add_extra called after freeze")
         let idx = st.extra.len() as i32
@@ -204,7 +204,7 @@ impl CiTypePool:
         idx
 
     fn add_string(s: &str) -> i32:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiTypePool.add_string called after freeze")
         let idx = st.strings.len() as i32
@@ -212,56 +212,56 @@ impl CiTypePool:
         idx
 
     mut fn freeze():
-        self.state.frozen = 1
+        state.frozen = 1
 
     fn kind(id: CiTypeId) -> i32:
-        self.state.kinds[(id as i32)]
+        state.kinds[(id as i32)]
 
     fn get_d0(id: CiTypeId) -> i32:
-        self.state.data0[(id as i32)]
+        state.data0[(id as i32)]
 
     fn get_d1(id: CiTypeId) -> i32:
-        self.state.data1[(id as i32)]
+        state.data1[(id as i32)]
 
     fn get_d2(id: CiTypeId) -> i32:
-        self.state.data2[(id as i32)]
+        state.data2[(id as i32)]
 
     fn get_extra(idx: isize) -> i32:
-        self.state.extra[idx]
+        state.extra[idx]
 
     fn get_string(idx: i32) -> &str:
-        self.state.strings[idx]
+        state.strings[idx]
 
     // Type constructor helpers.
     fn ty_void() -> CiTypeId:
-        self.add(CiTypeKind.CT_VOID, 0, 0, 0)
+        add(CiTypeKind.CT_VOID, 0, 0, 0)
 
     fn ty_bool() -> CiTypeId:
-        self.add(CiTypeKind.CT_BOOL, 0, 0, 0)
+        add(CiTypeKind.CT_BOOL, 0, 0, 0)
 
     fn ty_int(bits: i32, is_unsigned: i32) -> CiTypeId:
-        self.add(CiTypeKind.CT_INT, bits, is_unsigned, 0)
+        add(CiTypeKind.CT_INT, bits, is_unsigned, 0)
 
     fn ty_float(bits: i32) -> CiTypeId:
-        self.add(CiTypeKind.CT_FLOAT, bits, 0, 0)
+        add(CiTypeKind.CT_FLOAT, bits, 0, 0)
 
     fn ty_pointer(pointee: CiTypeId, is_const: i32) -> CiTypeId:
-        self.add(CiTypeKind.CT_POINTER, pointee as i32, is_const, 0)
+        add(CiTypeKind.CT_POINTER, pointee as i32, is_const, 0)
 
     fn ty_array(elem: CiTypeId, size: i32) -> CiTypeId:
-        self.add(CiTypeKind.CT_ARRAY, elem as i32, size, 0)
+        add(CiTypeKind.CT_ARRAY, elem as i32, size, 0)
 
     fn ty_struct(name_sym: i32) -> CiTypeId:
-        self.add(CiTypeKind.CT_STRUCT, name_sym, 0, 0)
+        add(CiTypeKind.CT_STRUCT, name_sym, 0, 0)
 
     fn ty_enum(name_sym: i32) -> CiTypeId:
-        self.add(CiTypeKind.CT_ENUM, name_sym, 0, 0)
+        add(CiTypeKind.CT_ENUM, name_sym, 0, 0)
 
     fn ty_named(name_sym: i32) -> CiTypeId:
-        self.add(CiTypeKind.CT_NAMED, name_sym, 0, 0)
+        add(CiTypeKind.CT_NAMED, name_sym, 0, 0)
 
     fn ty_fn_ptr(ret: CiTypeId, params_start: i32, param_count: i32) -> CiTypeId:
-        self.add(CiTypeKind.CT_FN_PTR, ret as i32, params_start, param_count)
+        add(CiTypeKind.CT_FN_PTR, ret as i32, params_start, param_count)
 
 
 // ── CiExpr ────────────────────────────────────────────────────
@@ -397,9 +397,9 @@ fn CiExprPool.new -> CiExprPool:
 
 impl CiExprPool:
     fn deinit():
-        if self.state as i64 == 0:
+        if state as i64 == 0:
             return
-        let st = self.state
+        let st = state
         ci_ir_free_list_i32(st.kinds)
         ci_ir_free_list_i32(st.data0)
         ci_ir_free_list_i32(st.data1)
@@ -410,7 +410,7 @@ impl CiExprPool:
         with_free(st as *mut u8)
 
     fn add(kind: i32, d0: i32, d1: i32, d2: i32, ty: CiTypeId) -> CiExprId:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiExprPool.add called after freeze")
         let id = st.kinds.len()
@@ -422,7 +422,7 @@ impl CiExprPool:
         id as CiExprId
 
     fn add_extra(value: i32) -> i32:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiExprPool.add_extra called after freeze")
         let idx = st.extra.len() as i32
@@ -430,7 +430,7 @@ impl CiExprPool:
         idx
 
     fn add_string(s: &str) -> i32:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiExprPool.add_string called after freeze")
         let idx = st.strings.len() as i32
@@ -438,25 +438,25 @@ impl CiExprPool:
         idx
 
     mut fn freeze():
-        self.state.frozen = 1
+        state.frozen = 1
 
     fn kind(id: CiExprId) -> i32:
-        self.state.kinds[(id as i32)]
+        state.kinds[(id as i32)]
 
     fn get_d0(id: CiExprId) -> i32:
-        self.state.data0[(id as i32)]
+        state.data0[(id as i32)]
 
     fn get_d1(id: CiExprId) -> i32:
-        self.state.data1[(id as i32)]
+        state.data1[(id as i32)]
 
     fn get_d2(id: CiExprId) -> i32:
-        self.state.data2[(id as i32)]
+        state.data2[(id as i32)]
 
     fn get_type(id: CiExprId) -> CiTypeId:
-        (self.state.types[(id as i32) as i64]) as CiTypeId
+        (state.types[(id as i32) as i64]) as CiTypeId
 
     fn set_type(id: CiExprId, ty: CiTypeId):
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiExprPool.set_type called after freeze")
         let idx = (id as i32) as i64
@@ -472,43 +472,43 @@ impl CiExprPool:
         st.types = out
 
     fn get_extra(idx: isize) -> i32:
-        self.state.extra[idx]
+        state.extra[idx]
 
     fn get_string(idx: i32) -> &str:
-        self.state.strings[idx]
+        state.strings[idx]
 
     fn extra_len() -> i32:
-        self.state.extra.len() as i32
+        state.extra.len() as i32
 
     fn int_lit(text_idx: i32, ty: CiTypeId) -> CiExprId:
-        self.add(CiExprKind.CIE_INT_LIT, text_idx, 0, 0, ty)
+        add(CiExprKind.CIE_INT_LIT, text_idx, 0, 0, ty)
 
     fn bool_lit(value: i32, ty: CiTypeId) -> CiExprId:
-        self.add(CiExprKind.CIE_BOOL_LIT, value, 0, 0, ty)
+        add(CiExprKind.CIE_BOOL_LIT, value, 0, 0, ty)
 
     fn null_ptr(ty: CiTypeId) -> CiExprId:
-        self.add(CiExprKind.CIE_NULL_PTR, 0, 0, 0, ty)
+        add(CiExprKind.CIE_NULL_PTR, 0, 0, 0, ty)
 
     fn ident(name_sym: i32, ty: CiTypeId) -> CiExprId:
-        self.add(CiExprKind.CIE_IDENT, name_sym, 0, 0, ty)
+        add(CiExprKind.CIE_IDENT, name_sym, 0, 0, ty)
 
     fn binary(op: i32, lhs: CiExprId, rhs: CiExprId, ty: CiTypeId) -> CiExprId:
-        self.add(CiExprKind.CIE_BINARY, op, lhs as i32, rhs as i32, ty)
+        add(CiExprKind.CIE_BINARY, op, lhs as i32, rhs as i32, ty)
 
     fn unary(op: i32, operand: CiExprId, ty: CiTypeId) -> CiExprId:
-        self.add(CiExprKind.CIE_UNARY, op, operand as i32, 0, ty)
+        add(CiExprKind.CIE_UNARY, op, operand as i32, 0, ty)
 
     fn cast(target: CiTypeId, operand: CiExprId) -> CiExprId:
-        self.add(CiExprKind.CIE_CAST, target as i32, operand as i32, 0, target)
+        add(CiExprKind.CIE_CAST, target as i32, operand as i32, 0, target)
 
     fn init_list(items_start: i32, item_count: i32, ty: CiTypeId) -> CiExprId:
-        self.add(CiExprKind.CIE_INIT_LIST, items_start, item_count, 0, ty)
+        add(CiExprKind.CIE_INIT_LIST, items_start, item_count, 0, ty)
 
     fn designated_init(fields_start: i32, field_count: i32, ty: CiTypeId) -> CiExprId:
-        self.add(CiExprKind.CIE_DESIGNATED_INIT, fields_start, field_count, 0, ty)
+        add(CiExprKind.CIE_DESIGNATED_INIT, fields_start, field_count, 0, ty)
 
     fn val() -> CiExprPool:
-        CiExprPool { state: self.state }
+        CiExprPool { state: state }
 
 
 // ── CiStmt ────────────────────────────────────────────────────
@@ -579,9 +579,9 @@ fn CiStmtPool.new -> CiStmtPool:
 
 impl CiStmtPool:
     fn deinit():
-        if self.state as i64 == 0:
+        if state as i64 == 0:
             return
-        let st = self.state
+        let st = state
         ci_ir_free_list_i32(st.kinds)
         ci_ir_free_list_i32(st.data0)
         ci_ir_free_list_i32(st.data1)
@@ -592,7 +592,7 @@ impl CiStmtPool:
         with_free(st as *mut u8)
 
     fn add(kind: i32, d0: i32, d1: i32, d2: i32, flags: i32) -> CiStmtId:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiStmtPool.add called after freeze")
         let id = st.kinds.len()
@@ -604,7 +604,7 @@ impl CiStmtPool:
         id as CiStmtId
 
     fn add_extra(value: i32) -> i32:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiStmtPool.add_extra called after freeze")
         let idx = st.extra.len() as i32
@@ -612,7 +612,7 @@ impl CiStmtPool:
         idx
 
     fn add_string(s: &str) -> i32:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiStmtPool.add_string called after freeze")
         let idx = st.strings.len() as i32
@@ -620,81 +620,81 @@ impl CiStmtPool:
         idx
 
     mut fn freeze():
-        self.state.frozen = 1
+        state.frozen = 1
 
     fn extra_len() -> i32:
-        self.state.extra.len() as i32
+        state.extra.len() as i32
 
     fn val() -> CiStmtPool:
-        CiStmtPool { state: self.state }
+        CiStmtPool { state: state }
 
     fn kind(id: CiStmtId) -> i32:
-        self.state.kinds[(id as i32)]
+        state.kinds[(id as i32)]
 
     fn get_d0(id: CiStmtId) -> i32:
-        self.state.data0[(id as i32)]
+        state.data0[(id as i32)]
 
     fn get_d1(id: CiStmtId) -> i32:
-        self.state.data1[(id as i32)]
+        state.data1[(id as i32)]
 
     fn get_d2(id: CiStmtId) -> i32:
-        self.state.data2[(id as i32)]
+        state.data2[(id as i32)]
 
     fn get_flags(id: CiStmtId) -> i32:
-        self.state.flags[(id as i32)]
+        state.flags[(id as i32)]
 
     fn get_extra(idx: isize) -> i32:
-        self.state.extra[idx]
+        state.extra[idx]
 
     fn get_string(idx: i32) -> &str:
-        self.state.strings[idx]
+        state.strings[idx]
 
     // Statement constructor helpers.
     fn expr_stmt(expr: CiExprId) -> CiStmtId:
-        self.add(CiStmtKind.CIS_EXPR, expr as i32, 0, 0, 0)
+        add(CiStmtKind.CIS_EXPR, expr as i32, 0, 0, 0)
 
     // An expression statement whose C expression is `void` (a call of a void
     // function): its rendering, as a body's tail, infers Unit (#1838).
     fn expr_stmt_void(expr: CiExprId) -> CiStmtId:
-        self.add(CiStmtKind.CIS_EXPR, expr as i32, 0, 0, CI_STMT_EXPR_VOID)
+        add(CiStmtKind.CIS_EXPR, expr as i32, 0, 0, CI_STMT_EXPR_VOID)
 
     fn return_(expr: CiExprId) -> CiStmtId:
-        self.add(CiStmtKind.CIS_RETURN, expr as i32, 0, 0, 0)
+        add(CiStmtKind.CIS_RETURN, expr as i32, 0, 0, 0)
 
     fn break_() -> CiStmtId:
-        self.add(CiStmtKind.CIS_BREAK, 0, 0, 0, 0)
+        add(CiStmtKind.CIS_BREAK, 0, 0, 0, 0)
 
     fn continue_() -> CiStmtId:
-        self.add(CiStmtKind.CIS_CONTINUE, 0, 0, 0, 0)
+        add(CiStmtKind.CIS_CONTINUE, 0, 0, 0, 0)
 
     fn break_label(label_sym: i32) -> CiStmtId:
-        self.add(CiStmtKind.CIS_BREAK, label_sym, 0, 0, 0)
+        add(CiStmtKind.CIS_BREAK, label_sym, 0, 0, 0)
 
     fn continue_label(label_sym: i32) -> CiStmtId:
-        self.add(CiStmtKind.CIS_CONTINUE, label_sym, 0, 0, 0)
+        add(CiStmtKind.CIS_CONTINUE, label_sym, 0, 0, 0)
 
     fn assign(lhs: CiExprId, rhs: CiExprId) -> CiStmtId:
-        self.add(CiStmtKind.CIS_ASSIGN, lhs as i32, rhs as i32, 0, 0)
+        add(CiStmtKind.CIS_ASSIGN, lhs as i32, rhs as i32, 0, 0)
 
     // Block: caller has already pushed `count` stmt ids into pool.extra and
     // knows the start index.
     fn block(stmts_start: i32, stmts_count: i32) -> CiStmtId:
-        self.add(CiStmtKind.CIS_BLOCK, stmts_start, stmts_count, 0, 0)
+        add(CiStmtKind.CIS_BLOCK, stmts_start, stmts_count, 0, 0)
 
     fn block_labeled(stmts_start: i32, stmts_count: i32, label_sym: i32) -> CiStmtId:
-        self.add(CiStmtKind.CIS_BLOCK, stmts_start, stmts_count, label_sym, 0)
+        add(CiStmtKind.CIS_BLOCK, stmts_start, stmts_count, label_sym, 0)
 
     fn if_stmt(cond: CiExprId, then_block: CiStmtId, else_block: CiStmtId) -> CiStmtId:
-        self.add(CiStmtKind.CIS_IF, cond as i32, then_block as i32, else_block as i32, 0)
+        add(CiStmtKind.CIS_IF, cond as i32, then_block as i32, else_block as i32, 0)
 
     fn while_stmt(cond: CiExprId, body: CiStmtId) -> CiStmtId:
-        self.add(CiStmtKind.CIS_WHILE, cond as i32, body as i32, 0, 0)
+        add(CiStmtKind.CIS_WHILE, cond as i32, body as i32, 0, 0)
 
     fn while_labeled(cond: CiExprId, body: CiStmtId, label_sym: i32) -> CiStmtId:
-        self.add(CiStmtKind.CIS_WHILE, cond as i32, body as i32, label_sym, 0)
+        add(CiStmtKind.CIS_WHILE, cond as i32, body as i32, label_sym, 0)
 
     fn do_while_stmt(body: CiStmtId, cond: CiExprId, cond_setup: CiStmtId) -> CiStmtId:
-        self.add(CiStmtKind.CIS_DO_WHILE, body as i32, cond as i32, cond_setup as i32, 0)
+        add(CiStmtKind.CIS_DO_WHILE, body as i32, cond as i32, cond_setup as i32, 0)
 
     // Variable decl. flags bit0 = is_mut, bit1 = has_init.
     fn var_decl(name_sym: i32, ty: CiTypeId, init: CiExprId, is_mut: i32) -> CiStmtId:
@@ -703,13 +703,13 @@ impl CiStmtPool:
             f = f + 1
         if (init as i32) != 0:
             f = f + 2
-        self.add(CiStmtKind.CIS_VAR_DECL, name_sym, ty as i32, init as i32, f)
+        add(CiStmtKind.CIS_VAR_DECL, name_sym, ty as i32, init as i32, f)
 
     fn label(label_sym: i32) -> CiStmtId:
-        self.add(CiStmtKind.CIS_LABEL, label_sym, 0, 0, 0)
+        add(CiStmtKind.CIS_LABEL, label_sym, 0, 0, 0)
 
     fn goto_label(label_sym: i32) -> CiStmtId:
-        self.add(CiStmtKind.CIS_GOTO, label_sym, 0, 0, 0)
+        add(CiStmtKind.CIS_GOTO, label_sym, 0, 0, 0)
 
 // ── CiDecl ────────────────────────────────────────────────────
 
@@ -793,7 +793,7 @@ fn CiDeclPool.new -> CiDeclPool:
 
 impl CiDeclPool:
     fn add(kind: i32, d0: i32, d1: i32, d2: i32, flags: i32) -> CiDeclId:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiDeclPool.add called after freeze")
         let id = st.kinds.len()
@@ -806,7 +806,7 @@ impl CiDeclPool:
         id as CiDeclId
 
     fn add_extra(value: i32) -> i32:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiDeclPool.add_extra called after freeze")
         let idx = st.extra.len() as i32
@@ -814,7 +814,7 @@ impl CiDeclPool:
         idx
 
     fn add_string(s: &str) -> i32:
-        let st = self.state
+        let st = state
         if st.frozen != 0:
             ci_ir_phase_bug("BUG: CiDeclPool.add_string called after freeze")
         let idx = st.strings.len() as i32
@@ -822,47 +822,47 @@ impl CiDeclPool:
         idx
 
     mut fn freeze():
-        self.state.frozen = 1
+        state.frozen = 1
 
     fn kind(id: CiDeclId) -> i32:
-        self.state.kinds[(id as i32)]
+        state.kinds[(id as i32)]
 
     fn get_d0(id: CiDeclId) -> i32:
-        self.state.data0[(id as i32)]
+        state.data0[(id as i32)]
 
     fn get_d1(id: CiDeclId) -> i32:
-        self.state.data1[(id as i32)]
+        state.data1[(id as i32)]
 
     fn get_d2(id: CiDeclId) -> i32:
-        self.state.data2[(id as i32)]
+        state.data2[(id as i32)]
 
     fn get_flags(id: CiDeclId) -> i32:
-        self.state.flags[(id as i32)]
+        state.flags[(id as i32)]
 
     fn get_extra(idx: isize) -> i32:
-        self.state.extra[idx]
+        state.extra[idx]
 
     fn get_string(idx: i32) -> &str:
-        self.state.strings[idx]
+        state.strings[idx]
 
     // Decl constructor helpers.
     fn fn_decl(name_sym: i32, ret_ty: CiTypeId, body: CiStmtId, flags: i32) -> CiDeclId:
-        self.add(CiDeclKind.CID_FN_DECL, name_sym, ret_ty as i32, body as i32, flags)
+        add(CiDeclKind.CID_FN_DECL, name_sym, ret_ty as i32, body as i32, flags)
 
     fn var_global(name_sym: i32, ty: CiTypeId, init: CiExprId, flags: i32) -> CiDeclId:
-        self.add(CiDeclKind.CID_VAR_GLOBAL, name_sym, ty as i32, init as i32, flags)
+        add(CiDeclKind.CID_VAR_GLOBAL, name_sym, ty as i32, init as i32, flags)
 
     fn typedef(name_sym: i32, target: CiTypeId) -> CiDeclId:
-        self.add(CiDeclKind.CID_TYPEDEF, name_sym, target as i32, 0, 0)
+        add(CiDeclKind.CID_TYPEDEF, name_sym, target as i32, 0, 0)
 
     fn struct_def(name_sym: i32, fields_start: i32, field_count: i32) -> CiDeclId:
-        self.add(CiDeclKind.CID_STRUCT_DEF, name_sym, fields_start, field_count, 0)
+        add(CiDeclKind.CID_STRUCT_DEF, name_sym, fields_start, field_count, 0)
 
     fn enum_def(name_sym: i32, variants_start: i32, variant_count: i32) -> CiDeclId:
-        self.add(CiDeclKind.CID_ENUM_DEF, name_sym, variants_start, variant_count, 0)
+        add(CiDeclKind.CID_ENUM_DEF, name_sym, variants_start, variant_count, 0)
 
     fn extern_fn(name_sym: i32, ret_ty: CiTypeId, flags: i32) -> CiDeclId:
-        self.add(CiDeclKind.CID_EXTERN_FN, name_sym, ret_ty as i32, 0, flags)
+        add(CiDeclKind.CID_EXTERN_FN, name_sym, ret_ty as i32, 0, flags)
 
 
 // ── CiModule ──────────────────────────────────────────────────
@@ -897,10 +897,10 @@ fn CiModule.new(name: &str, source_path: &str) -> CiModule:
 
 impl CiModule:
     mut fn add_decl(decl: CiDeclId) -> Unit:
-        self.top_level_decls.push(decl as i32)
+        top_level_decls.push(decl as i32)
 
     mut fn add_import(path: &str):
-        self.imports.push(with_str_clone_ref(path))
+        imports.push(with_str_clone_ref(path))
 
 
 // ── CiProject ────────────────────────────────────────────────
@@ -1126,34 +1126,34 @@ fn ci_pipe_i32_sole(items: &str) -> i32:
 
 impl CiProjectSymbol:
     mut fn add_header_definer(module_id: i32):
-        if module_id < 0 or ci_pipe_i32_contains(self.header_definers, module_id):
+        if module_id < 0 or ci_pipe_i32_contains(header_definers, module_id):
             return
-        self.header_definers = self.header_definers ++ "|" ++ i64_to_string(module_id) ++ "|"
+        header_definers = header_definers ++ "|" ++ i64_to_string(module_id) ++ "|"
 
     mut fn add_consumer(module_id: i32):
         if module_id < 0:
             return
-        if ci_pipe_i32_contains(self.consumers, module_id):
+        if ci_pipe_i32_contains(consumers, module_id):
             return
-        self.consumers = self.consumers ++ "|" ++ i64_to_string(module_id) ++ "|"
+        consumers = consumers ++ "|" ++ i64_to_string(module_id) ++ "|"
 
     // D107: size every per-parameter vector to at least `n` entries.
     mut fn grow_params(n: isize):
-        while self.param_fn_ptr.len() < n: self.param_fn_ptr.push(0)
-        while self.param_tested.len() < n: self.param_tested.push(0)
-        while self.param_aborting.len() < n: self.param_aborting.push(0)
-        while self.param_null_caller.len() < n: self.param_null_caller.push("")
-        while self.param_sinks.len() < n: self.param_sinks.push("")
-        while self.param_called_only.len() < n: self.param_called_only.push(0)
-        while self.param_nullable.len() < n: self.param_nullable.push(0)
-        while self.param_reason.len() < n: self.param_reason.push("")
-        while self.param_ty.len() < n: self.param_ty.push("")
-        while self.param_stores.len() < n: self.param_stores.push(0)
-        while self.param_out_returns.len() < n: self.param_out_returns.push("")
-        while self.param_destroys.len() < n: self.param_destroys.push(0)
-        while self.param_mutates.len() < n: self.param_mutates.push(0)
-        while self.param_array.len() < n: self.param_array.push(0)
-        while self.param_readonly.len() < n: self.param_readonly.push(0)
+        while param_fn_ptr.len() < n: param_fn_ptr.push(0)
+        while param_tested.len() < n: param_tested.push(0)
+        while param_aborting.len() < n: param_aborting.push(0)
+        while param_null_caller.len() < n: param_null_caller.push("")
+        while param_sinks.len() < n: param_sinks.push("")
+        while param_called_only.len() < n: param_called_only.push(0)
+        while param_nullable.len() < n: param_nullable.push(0)
+        while param_reason.len() < n: param_reason.push("")
+        while param_ty.len() < n: param_ty.push("")
+        while param_stores.len() < n: param_stores.push(0)
+        while param_out_returns.len() < n: param_out_returns.push("")
+        while param_destroys.len() < n: param_destroys.push(0)
+        while param_mutates.len() < n: param_mutates.push(0)
+        while param_array.len() < n: param_array.push(0)
+        while param_readonly.len() < n: param_readonly.push(0)
 
 fn ci_project_symbol_key(kind: i32, name: &str) -> str:
     if kind == CiProjectSymbolKind.CIPS_VAR:
@@ -1325,49 +1325,49 @@ fn CiProject.new -> CiProject:
 impl CiProject:
     mut fn ensure_module(path: &str) -> i32:
         var i: i32 = 0
-        while i < self.module_paths.len():
-            if self.module_paths[i] == path:
+        while i < module_paths.len():
+            if module_paths[i] == path:
                 return i
             i = i + 1
-        let id = self.module_paths.len() as i32
-        self.module_paths.push(ci_ir_owned_text(path))
+        let id = module_paths.len() as i32
+        module_paths.push(ci_ir_owned_text(path))
         id
 
     mut fn note_static_evidence(name: str, assigns: bool, what: str):
         var at = -1
-        match self.static_index.get(name):
+        match static_index.get(name):
             Some(i) => at = *i
             None => {}
         if at < 0:
-            at = self.static_names.len()
-            self.static_index.insert(name, at)
-            self.static_names.push(name)
-            self.static_assigns.push([])
-            self.static_callees.push([])
+            at = static_names.len()
+            static_index.insert(name, at)
+            static_names.push(name)
+            static_assigns.push([])
+            static_callees.push([])
         if assigns:
-            if not self.static_assigns[at].contains(what): self.static_assigns[at].push(what)
-        else if not self.static_callees[at].contains(what): self.static_callees[at].push(what)
+            if not static_assigns[at].contains(what): static_assigns[at].push(what)
+        else if not static_callees[at].contains(what): static_callees[at].push(what)
 
     fn find_symbol(kind: i32, name: &str) -> i32:
-        match self.symbol_index.get(ci_project_symbol_key(kind, name)):
+        match symbol_index.get(ci_project_symbol_key(kind, name)):
             Some(i) => *i
             None => -1
 
     mut fn ensure_symbol(kind: i32, name: &str) -> i32:
-        let existing = self.find_symbol(kind, name)
+        let existing = find_symbol(kind, name)
         if existing >= 0:
             return existing
-        let id = self.symbols.len() as i32
-        self.symbols.push(CiProjectSymbol.new(name, kind))
-        self.symbol_index.insert(ci_project_symbol_key(kind, name), id)
+        let id = symbols.len() as i32
+        symbols.push(CiProjectSymbol.new(name, kind))
+        symbol_index.insert(ci_project_symbol_key(kind, name), id)
         id
 
     fn owner_module_path(symbol_id: i32) -> str:
-        if symbol_id < 0 or symbol_id >= self.symbols.len():
+        if symbol_id < 0 or symbol_id >= symbols.len():
             return ""
-        let owner_module = self.symbols[symbol_id].owner_module
-        if owner_module < 0 or owner_module >= self.module_paths.len():
+        let owner_module = symbols[symbol_id].owner_module
+        if owner_module < 0 or owner_module >= module_paths.len():
             return ""
-        with_str_clone_ref(self.module_paths[owner_module])
+        with_str_clone_ref(module_paths[owner_module])
 
 const _ci_ir_eof_guard = 0

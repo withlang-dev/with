@@ -33,42 +33,42 @@ fn Source.from_file(path: &str, file_id: i32):
 
 impl Source:
     fn line_count() -> i32:
-        self.line_offsets.len() as i32
+        line_offsets.len() as i32
 
     fn offset_to_location(offset: i32) -> SourceLocation:
         if offset <= 0:
             return SourceLocation { line: 0, col: 0 }
 
         var clamped = offset
-        if clamped > self.text.len():
-            clamped = self.text.len() as i32
+        if clamped > text.len():
+            clamped = text.len() as i32
 
         var lo: i32 = 0
-        var hi = self.line_offsets.len()
+        var hi = line_offsets.len()
         while lo < hi:
             let mid = lo + ((hi - lo) / 2)
-            if self.line_offsets[mid] <= clamped:
+            if line_offsets[mid] <= clamped:
                 lo = (mid + 1) as i32
             else:
                 hi = mid
 
         let line = lo - 1
-        let line_start = self.line_offsets[line]
+        let line_start = line_offsets[line]
         SourceLocation {
             line,
             col: clamped - line_start,
         }
 
     fn line_text(line: i32) -> str:
-        if line < 0 or line >= self.line_offsets.len():
+        if line < 0 or line >= line_offsets.len():
             return ""
 
-        let start = self.line_offsets[line]
-        var end = self.text.len()
-        if line + 1 < self.line_offsets.len():
-            end = self.line_offsets[(line + 1)]
+        let start = line_offsets[line]
+        var end = text.len()
+        if line + 1 < line_offsets.len():
+            end = line_offsets[(line + 1)]
 
-        let slice = self.text.slice(start, end)
+        let slice = text.slice(start, end)
         if slice.len() > 0 and slice[slice.len() - 1] == 10:
             return slice.slice(0, (slice.len() - 1))
         slice

@@ -211,28 +211,28 @@ impl Zcu:
     mut fn add_link_bundle_prefixes(prefixes: &List[str]):
         for prefixe in prefixes:
             let prefix = prefixe
-            if not self.link_bundle_prefixes.contains(prefix):
-                self.link_bundle_prefixes.push(with_str_clone_ref(prefix))
+            if not link_bundle_prefixes.contains(prefix):
+                link_bundle_prefixes.push(with_str_clone_ref(prefix))
 
     mut fn reset_import_state():
         let empty = zcu_new_list_str()
-        self.imported_paths = empty
-        self.imported_std_identities = zcu_new_list_str()
-        self.imported_std_files = zcu_new_list_str()
-        self.import_conflicts = zcu_new_list_str()
-        self.decl_source_paths = zcu_new_list_str()
-        self.decl_source_file_ids = []
-        self.decl_is_c_import = []
-        self.c_import_omitted_symbols = [:]
-        self.next_file_id = 1
+        imported_paths = empty
+        imported_std_identities = zcu_new_list_str()
+        imported_std_files = zcu_new_list_str()
+        import_conflicts = zcu_new_list_str()
+        decl_source_paths = zcu_new_list_str()
+        decl_source_file_ids = []
+        decl_is_c_import = []
+        c_import_omitted_symbols = [:]
+        next_file_id = 1
 
     // #592: import dedup compares CANONICAL keys, so different spellings of the
     // same file (root vs import-resolved, ./-prefixed, absolute, via ..) collapse
     // to one import and the loader never parses a file twice.
     fn has_imported_path(path: &str) -> bool:
         let key = resolve_canonical_module_key(path)
-        for i in 0..self.imported_paths.len():
-            if self.imported_paths[i] == key:
+        for i in 0..imported_paths.len():
+            if imported_paths[i] == key:
                 return true
         false
 
@@ -246,7 +246,7 @@ impl Zcu:
     // once the graph is loaded (Frontend check_internal_imports_frontend).
     mut fn add_imported_path(path: &str) -> Unit:
         let key = resolve_canonical_module_key(path)
-        self.imported_paths.push(zcu_owned_text(key))
+        imported_paths.push(zcu_owned_text(key))
         let identity = codegen_canonical_module_path(path)
         // WITH_DEBUG_IMPORTS=1: every module the loader registers, with the
         // key it dedups on and the identity a std module is one source under.
@@ -257,36 +257,36 @@ impl Zcu:
         // the same module) is one module, the way a stage compiler resolves
         // its own std from the tree (Resolve resolve_own_tree_candidate).
         if not identity.starts_with("<embedded-std>/") or key.starts_with("<"): return
-        for i in 0..self.imported_std_identities.len():
-            if self.imported_std_identities[i] == identity:
-                if self.imported_std_files[i] != key:
+        for i in 0..imported_std_identities.len():
+            if imported_std_identities[i] == identity:
+                if imported_std_files[i] != key:
                     let dotted = bundle_module_dotted_name(identity)
-                    self.import_conflicts.push("module '" ++ dotted ++ "' is loaded from two files in one compilation: " ++ self.imported_std_files[i] ++ " and " ++ key ++ "; a std module has one source, so every `use " ++ dotted ++ "` must reach the same file (a harness compiled from its own lib/std tree while the prelude reaches the checkout's: compile it with --no-prelude, or run it from its tree)")
+                    import_conflicts.push("module '" ++ dotted ++ "' is loaded from two files in one compilation: " ++ imported_std_files[i] ++ " and " ++ key ++ "; a std module has one source, so every `use " ++ dotted ++ "` must reach the same file (a harness compiled from its own lib/std tree while the prelude reaches the checkout's: compile it with --no-prelude, or run it from its tree)")
                 return
-        self.imported_std_identities.push(zcu_owned_text(identity))
-        self.imported_std_files.push(zcu_owned_text(key))
+        imported_std_identities.push(zcu_owned_text(identity))
+        imported_std_files.push(zcu_owned_text(key))
 
     fn import_conflict_messages() -> List[str]:
         let out = zcu_new_list_str()
-        for i in 0..self.import_conflicts.len():
-            out.push(zcu_owned_text(self.import_conflicts[i]))
+        for i in 0..import_conflicts.len():
+            out.push(zcu_owned_text(import_conflicts[i]))
         out
 
     mut fn seed_decl_source_paths(new_pool: &AstPool, path: &str, file_id: i32):
-        self.decl_source_paths = []
-        self.decl_source_file_ids = []
-        self.decl_is_c_import = []
+        decl_source_paths = []
+        decl_source_file_ids = []
+        decl_is_c_import = []
         for _ in 0..new_pool.decl_count():
-            self.decl_source_paths.push(zcu_owned_text(path))
-            self.decl_source_file_ids.push(file_id)
-            self.decl_is_c_import.push(0)
+            decl_source_paths.push(zcu_owned_text(path))
+            decl_source_file_ids.push(file_id)
+            decl_is_c_import.push(0)
 
     // D100 (§18.4): each declaration path's package, for Sema's visibility
     // rule; computed here, where with.toml can be probed (Sema reads no
     // files).
     fn package_key_map() -> HashMap[str, str]:
         let out = HashMap[str, str].new()
-        for path in self.decl_source_paths:
+        for path in decl_source_paths:
             if not out.contains(path): out.insert(path, zcu_package_key(path))
         out
 
@@ -296,8 +296,8 @@ impl Zcu:
         let out: HashMap[i32, i32, Minted] = [:]
         let ids: HashMap[str, i32] = HashMap.new()
         var next_id = 0
-        for (di, path) in self.decl_source_paths.enumerate():
-            let file_id = self.decl_source_file_ids[di]
+        for (di, path) in decl_source_paths.enumerate():
+            let file_id = decl_source_file_ids[di]
             if out.contains(file_id): continue
             let key = zcu_package_key(path)
             if not ids.contains(key):
@@ -308,69 +308,69 @@ impl Zcu:
 
     mut fn append_decl_source_paths(count: i32, path: &str, file_id: i32) -> Unit:
         for _ in 0..count:
-            self.decl_source_paths.push(zcu_owned_text(path))
-            self.decl_source_file_ids.push(file_id)
-            self.decl_is_c_import.push(0)
+            decl_source_paths.push(zcu_owned_text(path))
+            decl_source_file_ids.push(file_id)
+            decl_is_c_import.push(0)
 
     mut fn append_c_import_decl_paths(count: i32, path: &str, file_id: i32) -> Unit:
         for _ in 0..count:
-            self.decl_source_paths.push(zcu_owned_text(path))
-            self.decl_source_file_ids.push(file_id)
-            self.decl_is_c_import.push(1)
+            decl_source_paths.push(zcu_owned_text(path))
+            decl_source_file_ids.push(file_id)
+            decl_is_c_import.push(1)
 
     // `decl_index` is a declaration the compiler made for something
     // declaration `like` already declares: it has that declaration's module,
     // file and c_import origin.
     mut fn adopt_decl_origin(decl_index: i32, like: i32):
-        self.decl_source_paths[decl_index] = zcu_owned_text(self.decl_source_paths[like])
-        self.decl_source_file_ids[decl_index] = self.decl_source_file_ids[like]
-        self.decl_is_c_import[decl_index] = self.decl_is_c_import[like]
+        decl_source_paths[decl_index] = zcu_owned_text(decl_source_paths[like])
+        decl_source_file_ids[decl_index] = decl_source_file_ids[like]
+        decl_is_c_import[decl_index] = decl_is_c_import[like]
 
     fn decl_source_path_frontend(decl_index: i32) -> str:
-        if decl_index >= 0 and decl_index < self.decl_source_paths.len():
-            return with_str_clone_ref(self.decl_source_paths[decl_index])
-        self.current_source_path
+        if decl_index >= 0 and decl_index < decl_source_paths.len():
+            return with_str_clone_ref(decl_source_paths[decl_index])
+        current_source_path
 
     fn decl_source_file_id_frontend(decl_index: i32) -> i32:
-        if decl_index >= 0 and decl_index < self.decl_source_file_ids.len():
-            return self.decl_source_file_ids[decl_index]
+        if decl_index >= 0 and decl_index < decl_source_file_ids.len():
+            return decl_source_file_ids[decl_index]
         0
 
     fn decl_source_dir_frontend(decl_index: i32) -> str:
-        let path = self.decl_source_path_frontend(decl_index)
+        let path = decl_source_path_frontend(decl_index)
         if path.len() == 0:
-            return self.source_dir
+            return source_dir
         resolve_dirname(path)
 
     fn c_import_cache_lookup(key: &str) -> str:
-        for i in 0..self.c_import_cache_keys.len():
-            if self.c_import_cache_keys[i] == key:
-                return with_str_clone_ref(self.c_import_cache_values[i])
+        for i in 0..c_import_cache_keys.len():
+            if c_import_cache_keys[i] == key:
+                return with_str_clone_ref(c_import_cache_values[i])
         ""
 
     mut fn c_import_cache_store(key: &str, value: &str) -> Unit:
-        self.c_import_cache_keys.push(with_str_clone_ref(key))
-        self.c_import_cache_values.push(with_str_clone_ref(value))
+        c_import_cache_keys.push(with_str_clone_ref(key))
+        c_import_cache_values.push(with_str_clone_ref(value))
 
     mut fn set_prelude_mode(mode: i32):
-        self.prelude_mode = compilation_normalize_prelude_mode(mode)
+        prelude_mode = compilation_normalize_prelude_mode(mode)
 
     mut fn clear_cli_diag_mappings():
-        self.cli_diag_gen_starts = []
-        self.cli_diag_gen_ends = []
-        self.cli_diag_source_names = []
-        self.cli_diag_source_texts = []
+        cli_diag_gen_starts = []
+        cli_diag_gen_ends = []
+        cli_diag_source_names = []
+        cli_diag_source_texts = []
 
     mut fn add_cli_diag_mapping(gen_start: i32, gen_end: i32, source_name: &str, source_text: &str) -> Unit:
-        self.cli_diag_gen_starts.push(gen_start)
-        self.cli_diag_gen_ends.push(gen_end)
-        self.cli_diag_source_names.push(with_str_clone_ref(source_name))
-        self.cli_diag_source_texts.push(with_str_clone_ref(source_text))
+        cli_diag_gen_starts.push(gen_start)
+        cli_diag_gen_ends.push(gen_end)
+        cli_diag_source_names.push(with_str_clone_ref(source_name))
+        cli_diag_source_texts.push(with_str_clone_ref(source_text))
 
     fn cli_diag_mapping_index(offset: i32) -> i32:
-        for i in 0..self.cli_diag_gen_starts.len():
-            let start = self.cli_diag_gen_starts[i]
-            let end = self.cli_diag_gen_ends[i]
+        for i in 0..cli_diag_gen_starts.len():
+            let start = cli_diag_gen_starts[i]
+            let end = cli_diag_gen_ends[i]
             if offset >= start and offset <= end:
                 return i as i32
         -1
@@ -380,8 +380,8 @@ impl Zcu:
     // drop freed the stored diagnostic's label/note buffers (#715 class,
     // reproduced as a DOUBLE FREE under --debug-alloc).
     fn render_diag_frontend(diag: &Diagnostic):
-        let source = self.source_for_file_id_frontend(diag.primary.file)
-        self.render_diag_frontend_with(diag, source)
+        let source = source_for_file_id_frontend(diag.primary.file)
+        render_diag_frontend_with(diag, source)
 
     // Renders against a caller-supplied primary Source so diagnostic loops
     // can reuse one Source per file. Building a fresh Source per diagnostic
@@ -390,10 +390,10 @@ impl Zcu:
     // migrate fix-it pass spent minutes here on the emitted compiler C).
     // CLI-mapped diagnostics resolve their own source and ignore `source`.
     fn render_diag_frontend_with(diag: &Diagnostic, source: &Source):
-        let map_idx = self.cli_diag_mapping_index(diag.primary.start)
+        let map_idx = cli_diag_mapping_index(diag.primary.start)
         if map_idx >= 0:
-            let gen_start = self.cli_diag_gen_starts[map_idx]
-            let mapped = Source.from_string(self.cli_diag_source_names[map_idx], self.cli_diag_source_texts[map_idx], 0)
+            let gen_start = cli_diag_gen_starts[map_idx]
+            let mapped = Source.from_string(cli_diag_source_names[map_idx], cli_diag_source_texts[map_idx], 0)
             diag.render_at_offset(mapped, gen_start)
             return
         // #670: labels can point into other files (e.g. E0921's concurrency
@@ -405,7 +405,7 @@ impl Zcu:
             // File 0 is the root source, and is a cross-file label when the
             // primary belongs to an imported module.
             if lab_file != diag.primary.file:
-                var lab_source = self.source_for_file_id_frontend(lab_file)
+                var lab_source = source_for_file_id_frontend(lab_file)
                 label_paths.push(move lab_source.path)
                 label_texts.push(move lab_source.text)
             else:
@@ -415,156 +415,156 @@ impl Zcu:
 
     fn source_for_file_id_frontend(file_id: i32) -> Source:
         if file_id == 0:
-            return Source.from_string(self.current_source_path, self.current_source_text, 0)
+            return Source.from_string(current_source_path, current_source_text, 0)
         // #661: consult the unconditional file registry FIRST. Gating it
         // behind the per-decl tables meant a module whose parse produced
         // zero decls was unfindable, and its errors rendered against the
         // ROOT module's text — phantom carets at root EOF.
-        for si in 0..self.source_text_file_ids.len():
-            if self.source_text_file_ids[si] == file_id:
-                return Source.from_string(self.source_text_names[si], self.source_texts[si], file_id)
-        for i in 0..self.decl_source_file_ids.len():
-            if self.decl_source_file_ids[i] != file_id:
+        for si in 0..source_text_file_ids.len():
+            if source_text_file_ids[si] == file_id:
+                return Source.from_string(source_text_names[si], source_texts[si], file_id)
+        for i in 0..decl_source_file_ids.len():
+            if decl_source_file_ids[i] != file_id:
                 continue
-            let path = self.decl_source_path_frontend(i as i32)
+            let path = decl_source_path_frontend(i as i32)
             let embedded_rel = embedded_std_rel_path(path)
             let embedded_rt_rel = embedded_rt_rel_path(path)
             let text = if embedded_rel.len() > 0: embedded_std_source(embedded_rel)
                 else if embedded_rt_rel.len() > 0: embedded_rt_source(embedded_rt_rel)
                 else: runtime_read_file(path)
             return Source.from_string(path, text, file_id)
-        Source.from_string(self.current_source_path, self.current_source_text, 0)
+        Source.from_string(current_source_path, current_source_text, 0)
 
     fn render_all_diagnostics_frontend():
         // One Source per file, not per diagnostic (#747; see
         // render_diag_frontend_with).
         var cached_file = -2147483648
         var cached_source = Source.from_string("", "", 0)
-        for i in 0..self.diagnostics.items.len():
-            let diag = &self.diagnostics.items[i]
-            if self.cli_diag_mapping_index(diag.primary.start) < 0 and diag.primary.file != cached_file:
-                cached_source = self.source_for_file_id_frontend(diag.primary.file)
+        for i in 0..diagnostics.items.len():
+            let diag = &diagnostics.items[i]
+            if cli_diag_mapping_index(diag.primary.start) < 0 and diag.primary.file != cached_file:
+                cached_source = source_for_file_id_frontend(diag.primary.file)
                 cached_file = diag.primary.file
-            self.render_diag_frontend_with(diag, cached_source)
-            if i + 1 < self.diagnostics.items.len():
+            render_diag_frontend_with(diag, cached_source)
+            if i + 1 < diagnostics.items.len():
                 runtime_eprint("")
 
     fn render_warnings_frontend():
         var printed = 0
         var cached_file = -2147483648
         var cached_source = Source.from_string("", "", 0)
-        for i in 0..self.diagnostics.items.len():
-            let diag = &self.diagnostics.items[i]
+        for i in 0..diagnostics.items.len():
+            let diag = &diagnostics.items[i]
             if diag.severity != DiagSeverity.Warning:
                 continue
             if printed != 0:
                 runtime_eprint("")
             if diag.primary.file != cached_file:
-                cached_source = self.source_for_file_id_frontend(diag.primary.file)
+                cached_source = source_for_file_id_frontend(diag.primary.file)
                 cached_file = diag.primary.file
             diag.render(cached_source)
             printed = printed + 1
 
     fn print_warnings():
-        self.render_warnings_frontend()
+        render_warnings_frontend()
 
     mut fn reset_pending_warnings():
         let empty = zcu_new_list_str()
-        self.pending_warnings = empty
+        pending_warnings = empty
 
     mut fn capture_pending_warnings():
-        self.reset_pending_warnings()
+        reset_pending_warnings()
 
     // A named import root (Compilation.set_import_root_dir) is where a `use`
     // falls back to, in place of the entry's own directory.
     mut fn set_current_source(dir: &str, path: &str, text: &str):
-        self.source_dir = if self.import_root_dir.len() > 0: self.import_root_dir else: dir
-        self.current_source_path = with_str_clone_ref(path)
-        self.current_source_text = with_str_clone_ref(text)
+        source_dir = if import_root_dir.len() > 0: import_root_dir else: dir
+        current_source_path = with_str_clone_ref(path)
+        current_source_text = with_str_clone_ref(text)
 
     fn tracked_input_root() -> str:
-        if self.project_config.root_dir.len() > 0:
-            return self.project_config.root_dir
-        self.source_dir
+        if project_config.root_dir.len() > 0:
+            return project_config.root_dir
+        source_dir
 
     fn configure_tracked_input_sema(sema: Sema) -> Sema:
-        sema.set_tracked_input_context(self.tracked_input_root(), self.tracked_input_paths)
-        sema.bundle_corpus = with_str_clone_ref(self.bundle_corpus)
-        sema.interface_eager = (self.interface_eager or (self.bundle_corpus.len() > 0 and not bundle_corpus_is_tree(self.bundle_corpus))) as i32
-        sema.std_fallback_enabled = self.prelude_mode == PRELUDE_FULL() and not self.project_config.no_std
+        sema.set_tracked_input_context(tracked_input_root(), tracked_input_paths)
+        sema.bundle_corpus = with_str_clone_ref(bundle_corpus)
+        sema.interface_eager = (interface_eager or (bundle_corpus.len() > 0 and not bundle_corpus_is_tree(bundle_corpus))) as i32
+        sema.std_fallback_enabled = prelude_mode == PRELUDE_FULL() and not project_config.no_std
         sema
 
     mut fn set_extra_sources(names: List[str], texts: List[str]):
-        self.extra_source_names = names
-        self.extra_source_texts = texts
+        extra_source_names = names
+        extra_source_texts = texts
 
     mut fn add_source_text_mapping(file_id: i32, name: &str, text: &str) -> Unit:
-        self.source_text_file_ids.push(file_id)
-        self.source_text_names.push(zcu_owned_text(name))
-        self.source_texts.push(zcu_owned_text(text))
+        source_text_file_ids.push(file_id)
+        source_text_names.push(zcu_owned_text(name))
+        source_texts.push(zcu_owned_text(text))
         // A source the compilation read from disk is an input of what it
         // builds: a module reached through `use` (a fetched package's
         // contract among them) must make the target stale when it changes.
         // A name that is no file (an embedded std module) is skipped there.
-        self.record_frontend_tracked_input(name)
+        record_frontend_tracked_input(name)
 
     mut fn clear_stage_outputs():
-        self.last_resolved = ResolveResult.init()
-        self.resolved_root_path = ""
-        self.last_typed_dump = ""
-        self.typed_pool_identity = 0
+        last_resolved = ResolveResult.init()
+        resolved_root_path = ""
+        last_typed_dump = ""
+        typed_pool_identity = 0
         // Reset the active diagnostics and the placeholder snapshot independently.
         // Moving one list into both roles leaves the active List as a reset sentinel,
         // which is not a reusable empty List (its element-size metadata is zero).
-        self.diagnostics = DiagnosticList.init()
-        self.last_sema = Sema.placeholder(self.pool, DiagnosticList.init(), AstPool.new())
-        self.last_mir_module = MirModule.init()
-        self.last_mir_dump = ""
-        self.last_async_mir_module = AsyncMirModule.init()
-        self.last_async_mir_dump = ""
-        self.reset_last_link_lib_names()
-        self.tracked_input_paths = []
-        self.trace_c_import_cache = false
-        self.source_text_file_ids = []
-        self.source_text_names = []
-        self.source_texts = []
+        diagnostics = DiagnosticList.init()
+        last_sema = Sema.placeholder(pool, DiagnosticList.init(), AstPool.new())
+        last_mir_module = MirModule.init()
+        last_mir_dump = ""
+        last_async_mir_module = AsyncMirModule.init()
+        last_async_mir_dump = ""
+        reset_last_link_lib_names()
+        tracked_input_paths = []
+        trace_c_import_cache = false
+        source_text_file_ids = []
+        source_text_names = []
+        source_texts = []
 
     mut fn reset_for_new_invocation(dir: &str, path: &str, text: &str):
-        self.set_current_source(dir, path, text)
-        self.frontend_sema_completed = 0
-        self.extra_source_names = []
-        self.extra_source_texts = []
-        self.reset_import_state()
-        self.reset_pending_warnings()
-        self.clear_stage_outputs()
-        self.project_config = project_config_default()
+        set_current_source(dir, path, text)
+        frontend_sema_completed = 0
+        extra_source_names = []
+        extra_source_texts = []
+        reset_import_state()
+        reset_pending_warnings()
+        clear_stage_outputs()
+        project_config = project_config_default()
 
     mut fn set_pending_warnings(warnings: List[str]):
-        self.pending_warnings = warnings
+        pending_warnings = warnings
 
     // #2523: the pools a backend run borrows are this compilation's. A Sema
     // that has checked the program interned into the same pool and typed
     // the same tree; a blank one (between a take and its return) holds none.
     fn verify_backend_pools(tree: &AstPool):
-        if self.last_sema.pool.symbol_count() > 0: self.pool.require_same_storage(self.last_sema.pool, "Zcu.backend_intern")
-        if self.last_sema.ast.decl_count() > 0: self.last_sema.ast.require_same_storage(tree, "Zcu.backend_ast")
+        if last_sema.pool.symbol_count() > 0: pool.require_same_storage(last_sema.pool, "Zcu.backend_intern")
+        if last_sema.ast.decl_count() > 0: last_sema.ast.require_same_storage(tree, "Zcu.backend_ast")
 
     mut fn sync_from_sema(sema: Sema):
         if zcu_debug_pool_flow_enabled():
-            runtime_eprint(f"[zcu] sync_from_sema:before zcu.pool={self.pool.symbol_count()} sema.pool={sema.pool.symbol_count()} sema.ast.decls={sema.ast.decl_count()}")
+            runtime_eprint(f"[zcu] sync_from_sema:before zcu.pool={pool.symbol_count()} sema.pool={sema.pool.symbol_count()} sema.ast.decls={sema.ast.decl_count()}")
         // Sema interned into this compilation's own pool (#2523): there is
         // nothing to take back.
-        self.pool.require_same_storage(sema.pool, "Zcu.sync_from_sema")
+        pool.require_same_storage(sema.pool, "Zcu.sync_from_sema")
         let tracked_paths = move self.tracked_input_paths
-        self.tracked_input_paths = tracked_input_merge_unique(tracked_paths, sema.tracked_input_paths)
+        tracked_input_paths = tracked_input_merge_unique(tracked_paths, sema.tracked_input_paths)
         // Callers move sema.diags into Zcu.diagnostics before syncing. The moved
         // field is an all-zero reset sentinel, not a reusable List: pushing a
         // later comptime/action diagnostic would allocate zero bytes and leave
         // stale allocator contents to be dropped as a Diagnostic (#743).
         sema.diags = DiagnosticList.init()
-        self.last_sema = sema
+        last_sema = sema
         if zcu_debug_pool_flow_enabled():
-            runtime_eprint(f"[zcu] sync_from_sema:after zcu.pool={self.pool.symbol_count()} last_sema.pool={self.last_sema.pool.symbol_count()} last_sema.ast.decls={self.last_sema.ast.decl_count()}")
+            runtime_eprint(f"[zcu] sync_from_sema:after zcu.pool={pool.symbol_count()} last_sema.pool={last_sema.pool.symbol_count()} last_sema.ast.decls={last_sema.ast.decl_count()}")
 
     mut fn set_resolve_snapshot(result: &ResolveResult, root_path: &str):
         let modules: List[ResolvedModule] = []
@@ -619,7 +619,7 @@ impl Zcu:
         for fb in result.fallback_modules:
             fallback_modules.push(zcu_owned_text(fb))
 
-        self.last_resolved = ResolveResult {
+        last_resolved = ResolveResult {
             modules,
             imports,
             defs,
@@ -629,42 +629,42 @@ impl Zcu:
             link_libs,
             fallback_modules,
         }
-        self.resolved_root_path = zcu_owned_text(root_path)
+        resolved_root_path = zcu_owned_text(root_path)
 
     mut fn set_typed_snapshot(typed_dump: &str, typed_pool: &AstPool):
-        self.last_typed_dump = with_str_clone_ref(typed_dump)
-        self.typed_pool_identity = if typed_pool.decl_count() > 0: typed_pool.identity() else: 0
+        last_typed_dump = with_str_clone_ref(typed_dump)
+        typed_pool_identity = if typed_pool.decl_count() > 0: typed_pool.identity() else: 0
 
     mut fn set_codegen_snapshot(mir_mod: MirModule, mir_dump: &str, async_mod: AsyncMirModule, async_dump: &str):
-        self.last_mir_module = mir_mod
-        self.last_mir_dump = with_str_clone_ref(mir_dump)
-        self.last_async_mir_module = async_mod
-        self.last_async_mir_dump = with_str_clone_ref(async_dump)
+        last_mir_module = mir_mod
+        last_mir_dump = with_str_clone_ref(mir_dump)
+        last_async_mir_module = async_mod
+        last_async_mir_dump = with_str_clone_ref(async_dump)
 
     mut fn set_link_lib_names(names: List[str]):
-        self.last_link_lib_names = names
+        last_link_lib_names = names
 
     mut fn reset_last_link_lib_names():
         let empty = zcu_new_list_str()
-        self.last_link_lib_names = empty
+        last_link_lib_names = empty
 
     // The link library names of the last resolve, read from this Zcu's own
     // pool and result (D172, §3.2: not passed to a `mut` method on `self`).
     mut fn capture_last_link_lib_names():
-        self.reset_last_link_lib_names()
-        for li in 0..self.last_resolved.link_libs.len():
-            let lib_sym = self.last_resolved.link_libs[li]
+        reset_last_link_lib_names()
+        for li in 0..last_resolved.link_libs.len():
+            let lib_sym = last_resolved.link_libs[li]
             if lib_sym <= 0:
                 continue
-            let lib_name = with_str_clone_ref(self.pool.resolve(lib_sym))
+            let lib_name = with_str_clone_ref(pool.resolve(lib_sym))
             if lib_name.len() > 0:
-                self.last_link_lib_names.push(lib_name)
+                last_link_lib_names.push(lib_name)
 
     mut fn set_diagnostics(diags: DiagnosticList):
-        self.diagnostics = diags
+        diagnostics = diags
 
     fn render_current_diagnostics():
-        self.render_all_diagnostics_frontend()
+        render_all_diagnostics_frontend()
 
 // D100 (§18.4): the package a module belongs to. The standard library is
 // one package; otherwise the nearest directory holding a `with.toml`; a file

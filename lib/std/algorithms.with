@@ -130,9 +130,9 @@ impl[T] List[T]:
     /// place through the engine's own instantiation; every other `T` requires
     /// `T: Ord` via `ord_compare` and sorts through references.
     pub mut fn sort():
-        let n = self.len()
+        let n = len()
         if n < 2: return
-        let base = self.ptr as *mut T
+        let base = ptr as *mut T
         comptime if T.name() == "i64":
             unsafe { stc_i64s_sort(base as *mut c_longlong, n as i64) }
         else if T.name() == "u64":
@@ -140,7 +140,7 @@ impl[T] List[T]:
         else if T.name() == "f64":
             unsafe { stc_f64s_sort(base as *mut f64, n as i64) }
         else:
-            unsafe { sort_through_refs(base, n, ord_compare(self.ptr)) }
+            unsafe { sort_through_refs(base, n, ord_compare(ptr)) }
 
 impl[T: Ord] List[T]:
     /// Sorts ascending by `Ord`, keeping equal elements in their input
@@ -184,9 +184,9 @@ impl[T: Ord] List[T]:
 impl[T] List[T]:
     /// Sorts by `cmp` (negative: a before b). Not stable.
     pub mut fn sort_by(cmp: fn(&T, &T) -> i32):
-        let n = self.len()
+        let n = len()
         if n < 2: return
-        let base = self.ptr as *mut T
+        let base = ptr as *mut T
         unsafe { sort_through_refs(base, n, by_compare(cmp)) }
 
     /// Sorts by `cmp`, keeping elements `cmp` calls equal in their input

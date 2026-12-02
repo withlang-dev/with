@@ -38,11 +38,11 @@ fn GirFacts.new() -> GirFacts: GirFacts { fns: [], drops: [] }
 impl GirFacts:
     /// The facts for the C function named `c_name`, or "".
     fn facts_of(c_name: &str) -> str:
-        for f in self.fns:
+        for f in fns:
             if f.c_name == c_name: return f.facts
         ""
 
-    fn names_drop(c_name: &str) -> bool: self.drops.contains(c_name)
+    fn names_drop(c_name: &str) -> bool: drops.contains(c_name)
 
 fn gir_attr_or(el: &XmlElement, name: &str, fallback: &str) -> str:
     match el.attr(name):

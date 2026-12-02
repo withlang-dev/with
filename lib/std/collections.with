@@ -32,7 +32,7 @@ impl[T] List[T]:
     /// The number of elements (D108). Declared here, as D110 asks of every
     /// built-in method: calls, method values (`List[T].len`), move checking
     /// and lowering read this one signature (#3483, the first of them).
-    pub comptime fn len() -> isize: self.len as isize
+    pub comptime fn len() -> isize: len as isize
 
     /// Whether the list has no elements.
     pub fn is_empty() -> bool: self.len == 0
@@ -68,7 +68,7 @@ impl[T: Clone] Clone for List[T]:
     fn clone() -> Self:
         var out: List[T] = List.new()
         var index: i64 = 0
-        while index < self.len():
+        while index < len():
             let item = self[index]
             comptime if T.is_copy():
                 out.push(item)
@@ -806,14 +806,14 @@ pub type ListSlot[T] ephemeral { data_ptr: i64, index: i64 }
 impl[T: Copy] ListSlot[T]:
     /// Copy out the element at this slot. Requires `T: Copy`.
     pub fn get() -> T:
-        let slot = (self.data_ptr + self.index * sizeof[T]()) as *const T
+        let slot = (data_ptr + index * sizeof[T]()) as *const T
         let v: &T = unsafe { &*slot }
         *v
 
 impl[T] ListSlot[T]:
     /// Replace the element at this slot, dropping the previous occupant.
     pub fn set(value: T):
-        let slot = (self.data_ptr + self.index * sizeof[T]()) as *mut T
+        let slot = (data_ptr + index * sizeof[T]()) as *mut T
         let _old: T = unsafe { *slot }
         unsafe { *slot = value }
 
@@ -960,7 +960,7 @@ impl[T] List[T]:
 
     // The result type is the body's: over elements that own something
     // `iter()` yields views (#2145), so the pairs hold `&T`.
-    fn enumerate(): self.iter() |> enumerate()
+    fn enumerate(): iter() |> enumerate()
 
 /// Consuming iterator over List[T] (§13, D33). Obtain via `vec.into_iter()`:
 /// the List moves into the iterator and each `.next()` moves one element out.
@@ -981,8 +981,8 @@ impl[T] Iter[T] for ListIntoIter[T]:
     // remove(0) is D27's proven element transfer, and the runtime takes the
     // head by advancing the buffer's start (D115), O(1) per element (#938).
     mut fn next() -> Option[T]:
-        if self.list.len() == 0: return None
-        self.list.remove(0)
+        if list.len() == 0: return None
+        list.remove(0)
 
 // ── Map traversal (D44) ───────────────────────────────────────────
 // The observing traversals of a keyed map: concrete ephemeral structs over a
@@ -1192,10 +1192,10 @@ impl[T] Iter[&T] for ListIter[T]:
     // The tail is the Option (D103). The return stays written until a
     // generic impl takes it from the trait (D140, #2531).
     mut fn next() -> Option[&T]:
-        if self.idx >= self.list.len(): return None
-        let i = self.idx
-        self.idx += 1
-        &self.list[i]
+        if idx >= list.len(): return None
+        let i = idx
+        idx += 1
+        &list[i]
 
 // #2152 (§13.1, §13.5): every adapter is an iterator, so a `for` steps
 // through it. Each `next` is the adapter's own.

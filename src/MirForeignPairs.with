@@ -182,23 +182,23 @@ fn pairs_body_new(body: &MirBody) -> PairsBody:
     PairsBody { keys: keys, key_resource: pairs_list_i32(width, -1), key_alias: pairs_list_i32(width, -1), key_is_ref: pairs_list_i32(width, 0), ref_origin: pairs_list_i32(width, -2), origin_key: pairs_list_i32(width, 0), origin_is_resource: pairs_list_i32(width, 0), origin_bb: pairs_list_i32(width, -1), guard_alias: pairs_list_i32(width, -1), guard_ok: pairs_list_i64(width, -1), guard_err: pairs_list_i64(width, -1), cond_guard: pairs_list_i32(width, -1), cond_is_eq: pairs_list_i32(width, 1), steps: [], sites: [], starts: [], counts: [], edges: [] }
 
 impl PairsBody:
-    fn width(): self.key_resource.len()
+    fn width(): key_resource.len()
 
     fn key_of(place_id: isize) -> i32:
-        let raw = pairs_place_key(self.keys, place_id)
-        if raw >= 0 and self.key_alias[raw] >= 0: self.key_alias[raw] else: raw
+        let raw = pairs_place_key(keys, place_id)
+        if raw >= 0 and key_alias[raw] >= 0: key_alias[raw] else: raw
 
-    fn is_resource(key: i32) -> bool: key >= 0 and key < self.width() and self.key_resource[key] >= 0
+    fn is_resource(key: i32) -> bool: key >= 0 and key < width() and key_resource[key] >= 0
 
-    fn is_ref(key: i32) -> bool: key >= 0 and key < self.width() and self.key_is_ref[key] != 0
+    fn is_ref(key: i32) -> bool: key >= 0 and key < width() and key_is_ref[key] != 0
 
-    fn is_origin(key: i32) -> bool: key >= 0 and key < self.width() and self.origin_key[key] != 0
+    fn is_origin(key: i32) -> bool: key >= 0 and key < width() and origin_key[key] != 0
 
     // The base local of a place key, and its user name when it has one.
     fn key_name(sema: &Sema, body: &MirBody, key: i32) -> str:
-        if key < 0 or key >= self.keys.base_local.len():
+        if key < 0 or key >= keys.base_local.len():
             return "this value"
-        let local = self.keys.base_local[key]
+        let local = keys.base_local[key]
         let sym = if local >= 0 and local < body.local_names.len(): body.local_names[local] else: 0
         if sym != 0:
             return "'" ++ sema.pool_resolve(sym) ++ "'"
@@ -206,9 +206,9 @@ impl PairsBody:
 
     fn resource_name(sema: &Sema, key: i32) -> str:
         var ri: i32 = -1
-        if key >= 0 and key < self.width():
-            ri = self.key_resource[key]
-            if ri < 0 and self.is_ref(key) and self.ref_origin[key] >= 0: ri = self.key_resource[self.ref_origin[key]]
+        if key >= 0 and key < width():
+            ri = key_resource[key]
+            if ri < 0 and is_ref(key) and ref_origin[key] >= 0: ri = key_resource[ref_origin[key]]
         if ri < 0:
             return "the resource"
         sema.facade_pair_resource_display(ri)
@@ -223,21 +223,21 @@ impl PairsBody:
         if param < 0 or param >= count:
             return -1
         let place = pairs_operand_place(body, body.call_arg_operands[(start + param)])
-        let key = self.key_of(place)
+        let key = key_of(place)
         if key < 0:
             return -1
-        let origin = self.ref_origin[key]
+        let origin = ref_origin[key]
         if origin >= 0: origin else: key
 
     mut fn push(step: ForeignPairStep, site: PairsStepSite):
-        self.steps.push(step)
-        self.sites.push(site)
+        steps.push(step)
+        sites.push(site)
 
     mut fn classify(sema: &Sema, body: &MirBody):
         // A projection through a reference local names what the local
         // refers to: its key is the local's, whose targets a BORROW set.
         for p in 0..body.place_sema_types.len():
-            let raw = pairs_place_key(self.keys, p as i32)
+            let raw = pairs_place_key(keys, p as i32)
             if raw < 0 or body.place_proj_counts[p] == 0:
                 continue
             let base = body.place_locals[p]
@@ -245,10 +245,10 @@ impl PairsBody:
                 continue
             let base_ty = sema.resolve_alias(body.local_type_ids[base] as TypeId)
             if sema.get_type_kind(base_ty) == TypeKind.TY_REF and sema.facade_pair_resource_for_type(base_ty as i32) >= 0:
-                self.key_alias[raw] = base
+                key_alias[raw] = base
         for p in 0..body.place_sema_types.len():
-            let key = self.key_of(p)
-            if key < 0 or self.is_resource(key) or self.is_ref(key) or self.key_alias[pairs_place_key(self.keys, p)] >= 0:
+            let key = key_of(p)
+            if key < 0 or is_resource(key) or is_ref(key) or key_alias[pairs_place_key(keys, p)] >= 0:
                 continue
             let ty = body.place_sema_types[p]
             let ri = sema.facade_pair_resource_for_type(ty)
@@ -256,13 +256,13 @@ impl PairsBody:
                 continue
             let resolved = sema.resolve_alias(ty as TypeId)
             if sema.get_type_kind(resolved) == TypeKind.TY_REF:
-                self.key_is_ref[key] = 1
+                key_is_ref[key] = 1
             else:
-                self.key_resource[key] = ri
+                key_resource[key] = ri
 
     mut fn note_ref(dest: i32, src: i32):
-        if self.ref_origin[dest] == -2: self.ref_origin[dest] = src
-        else if self.ref_origin[dest] != src: self.ref_origin[dest] = -1
+        if ref_origin[dest] == -2: ref_origin[dest] = src
+        else if ref_origin[dest] != src: ref_origin[dest] = -1
 
     // Pass 1 over the body: referents of references, setter status guards
     // and the userdata origins the setters retain — facts the step builder
@@ -271,50 +271,50 @@ impl PairsBody:
         for stmt in 0..body.stmt_count():
             if body.stmt_kind(stmt) != StmtKind.Assign:
                 continue
-            let dest = self.key_of(body.stmt_data0(stmt))
+            let dest = key_of(body.stmt_data0(stmt))
             let rv = body.stmt_data1(stmt)
             if dest < 0 or rv < 0 or rv >= body.rval_kinds.len():
                 continue
             if body.rval_kinds[rv] == RvalueKind.RK_REF:
-                self.note_ref(dest, self.key_of(body.rval_d1[rv]))
+                note_ref(dest, key_of(body.rval_d1[rv]))
             else if body.rval_kinds[rv] == RvalueKind.RK_SLICE:
                 // D250: a slice of an array or buffer borrows that base place.
-                let src = self.key_of(body.rval_d0[rv])
+                let src = key_of(body.rval_d0[rv])
                 if src >= 0:
-                    self.note_ref(dest, if self.ref_origin[src] >= 0: self.ref_origin[src] else: src)
+                    note_ref(dest, if ref_origin[src] >= 0: ref_origin[src] else: src)
             else if body.rval_kinds[rv] == RvalueKind.RK_USE:
                 // A copied reference or moved slice/ref temp names what it borrows.
                 let op = body.rval_d0[rv]
                 let src_place = pairs_operand_place(body, op)
                 if src_place >= 0:
-                    let src = self.key_of(src_place)
-                    if src >= 0 and (self.ref_origin[src] >= 0 or (not pairs_operand_is_move(body, op) and self.ref_origin[src] != -2)):
-                        self.note_ref(dest, self.ref_origin[src])
+                    let src = key_of(src_place)
+                    if src >= 0 and (ref_origin[src] >= 0 or (not pairs_operand_is_move(body, op) and ref_origin[src] != -2)):
+                        note_ref(dest, ref_origin[src])
         // D250: a call returning a slice (e.g. `s.as_bytes()`, `list.as_slice()`)
         // borrows its first argument's owning place; propagate through any
         // subsequent `RK_USE` copies/moves of that slice temporary.
         for bb in 0..body.block_count():
             if body.term_kind(bb) != TermKind.TK_CALL: continue
             let dest_place = body.term_data2(bb)
-            let dest = self.key_of(dest_place)
+            let dest = key_of(dest_place)
             if dest < 0 or dest_place < 0 or dest_place >= body.place_sema_types.len(): continue
             let dty = sema.resolve_alias(body.place_sema_types[dest_place] as TypeId)
             if sema.get_type_kind(dty) != TypeKind.TY_SLICE: continue
             let call_id = body.term_data1(bb)
             if call_id < 0 or call_id >= body.call_arg_starts.len() or body.call_arg_counts[call_id] < 1: continue
             let arg0 = pairs_operand_place(body, body.call_arg_operands[body.call_arg_starts[call_id]])
-            let src = self.key_of(arg0)
+            let src = key_of(arg0)
             if src >= 0:
-                self.note_ref(dest, if self.ref_origin[src] >= 0: self.ref_origin[src] else: src)
+                note_ref(dest, if ref_origin[src] >= 0: ref_origin[src] else: src)
         for stmt in 0..body.stmt_count():
             if body.stmt_kind(stmt) != StmtKind.Assign: continue
-            let dest = self.key_of(body.stmt_data0(stmt))
+            let dest = key_of(body.stmt_data0(stmt))
             let rv = body.stmt_data1(stmt)
             if dest < 0 or rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE: continue
             let src_place = pairs_operand_place(body, body.rval_d0[rv])
-            let src = self.key_of(src_place)
-            if src >= 0 and self.ref_origin[src] >= 0:
-                self.note_ref(dest, self.ref_origin[src])
+            let src = key_of(src_place)
+            if src >= 0 and ref_origin[src] >= 0:
+                note_ref(dest, ref_origin[src])
         for bb in 0..body.block_count():
             if body.term_kind(bb) != TermKind.TK_CALL:
                 continue
@@ -327,75 +327,75 @@ impl PairsBody:
             let action = sema.facade_pair_ops[opi].action
             let ok = sema.facade_pair_ops[opi].guard_ok
             let dest_place = body.term_data2(bb)
-            let dest = self.key_of(dest_place)
+            let dest = key_of(dest_place)
             let reads_status = action == FOREIGN_PAIR_CALLBACK or action == FOREIGN_PAIR_USERDATA or action == FOREIGN_PAIR_RETAIN or sema.facade_pair_ops[opi].releases != 0
             if reads_status and ok >= 0 and dest >= 0:
                 let dest_ty = if dest_place >= 0 and dest_place < body.place_sema_types.len(): body.place_sema_types[dest_place] else: 0
                 if dest_ty != 0 and sema.enum_variant_index_for_type(dest_ty, sema.syms.ok) >= 0 and sema.enum_variant_index_for_type(dest_ty, sema.syms.err) >= 0:
-                    self.guard_ok[dest] = sema.enum_variant_discriminant_for_type(dest_ty, sema.syms.ok)
-                    self.guard_err[dest] = sema.enum_variant_discriminant_for_type(dest_ty, sema.syms.err)
+                    guard_ok[dest] = sema.enum_variant_discriminant_for_type(dest_ty, sema.syms.ok)
+                    guard_err[dest] = sema.enum_variant_discriminant_for_type(dest_ty, sema.syms.err)
                 else:
-                    self.guard_ok[dest] = ok
+                    guard_ok[dest] = ok
             if action == FOREIGN_PAIR_USERDATA or action == FOREIGN_PAIR_RETAIN:
-                let origin = self.userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param)
+                let origin = userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param)
                 if origin >= 0:
-                    self.origin_key[origin] = 1
-                    self.origin_bb[origin] = bb
-                    if action == FOREIGN_PAIR_RETAIN and origin < self.keys.base_local.len():
-                        let base_local = self.keys.base_local[origin]
+                    origin_key[origin] = 1
+                    origin_bb[origin] = bb
+                    if action == FOREIGN_PAIR_RETAIN and origin < keys.base_local.len():
+                        let base_local = keys.base_local[origin]
                         if base_local >= 0 and base_local < body.local_type_ids.len() and sema.facade_resource_index_for_type(body.local_type_ids[base_local]) >= 0:
-                            self.origin_is_resource[origin] = 1
+                            origin_is_resource[origin] = 1
                 if action == FOREIGN_PAIR_RETAIN and sema.facade_pair_ops[opi].retained_param2 >= 0:
-                    let origin2 = self.userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param2)
+                    let origin2 = userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param2)
                     if origin2 >= 0:
-                        self.origin_key[origin2] = 1
-                        self.origin_bb[origin2] = bb
-                        if origin2 < self.keys.base_local.len():
-                            let base_local2 = self.keys.base_local[origin2]
+                        origin_key[origin2] = 1
+                        origin_bb[origin2] = bb
+                        if origin2 < keys.base_local.len():
+                            let base_local2 = keys.base_local[origin2]
                             if base_local2 >= 0 and base_local2 < body.local_type_ids.len() and sema.facade_resource_index_for_type(body.local_type_ids[base_local2]) >= 0:
-                                self.origin_is_resource[origin2] = 1
+                                origin_is_resource[origin2] = 1
         // A setter's status or Result bound to a local (`let r = h.set(…)`),
         // moved/copied into a temporary (`?`), or its enum discriminant read
         // (`RK_DISCRIMINANT`): each stands for the call's status in a branch.
         for stmt in 0..body.stmt_count():
             if body.stmt_kind(stmt) != StmtKind.Assign:
                 continue
-            let dest = self.key_of(body.stmt_data0(stmt))
+            let dest = key_of(body.stmt_data0(stmt))
             let rv = body.stmt_data1(stmt)
             if dest < 0 or rv < 0 or rv >= body.rval_kinds.len():
                 continue
             let rk = body.rval_kinds[rv]
             var src: i32 = -1
             if rk == RvalueKind.RK_USE:
-                src = self.key_of(pairs_operand_place(body, body.rval_d0[rv]))
+                src = key_of(pairs_operand_place(body, body.rval_d0[rv]))
             else if rk == RvalueKind.RK_DISCRIMINANT:
-                src = self.key_of(body.rval_d0[rv])
+                src = key_of(body.rval_d0[rv])
             if src < 0:
                 continue
-            if self.guard_alias[src] >= 0: self.guard_alias[dest] = self.guard_alias[src]
-            else if self.guard_ok[src] >= 0: self.guard_alias[dest] = src
+            if guard_alias[src] >= 0: guard_alias[dest] = guard_alias[src]
+            else if guard_ok[src] >= 0: guard_alias[dest] = src
         // `status == OK`, `status != OK`, `disc == ok_tag` (`.is_ok()`),
         // `disc == err_tag` (`.is_err()`), and `not cond`: the branch they
         // decide refines the setter's outcome along its edges.
         for stmt in 0..body.stmt_count():
             if body.stmt_kind(stmt) != StmtKind.Assign:
                 continue
-            let dest = self.key_of(body.stmt_data0(stmt))
+            let dest = key_of(body.stmt_data0(stmt))
             let rv = body.stmt_data1(stmt)
             if dest < 0 or rv < 0 or rv >= body.rval_kinds.len():
                 continue
             let rk = body.rval_kinds[rv]
             if rk == RvalueKind.RK_USE:
-                let src = self.key_of(pairs_operand_place(body, body.rval_d0[rv]))
-                if src >= 0 and self.cond_guard[src] >= 0:
-                    self.cond_guard[dest] = self.cond_guard[src]
-                    self.cond_is_eq[dest] = self.cond_is_eq[src]
+                let src = key_of(pairs_operand_place(body, body.rval_d0[rv]))
+                if src >= 0 and cond_guard[src] >= 0:
+                    cond_guard[dest] = cond_guard[src]
+                    cond_is_eq[dest] = cond_is_eq[src]
                 continue
             if rk == RvalueKind.RK_UN_OP and body.rval_d0[rv] == UnaryOp.UOP_NOT:
-                let src = self.key_of(pairs_operand_place(body, body.rval_d1[rv]))
-                if src >= 0 and self.cond_guard[src] >= 0:
-                    self.cond_guard[dest] = self.cond_guard[src]
-                    self.cond_is_eq[dest] = (self.cond_is_eq[src] == 0) as i32
+                let src = key_of(pairs_operand_place(body, body.rval_d1[rv]))
+                if src >= 0 and cond_guard[src] >= 0:
+                    cond_guard[dest] = cond_guard[src]
+                    cond_is_eq[dest] = (cond_is_eq[src] == 0) as i32
                 continue
             if rk != RvalueKind.RK_BIN_OP:
                 continue
@@ -411,20 +411,20 @@ impl PairsBody:
             let lp = pairs_operand_place(body, lhs)
             let rp = pairs_operand_place(body, rhs)
             if lp >= 0 and rknown:
-                guard = self.key_of(lp)
+                guard = key_of(lp)
                 value = rvalue
             else if rp >= 0 and lknown:
-                guard = self.key_of(rp)
+                guard = key_of(rp)
                 value = lvalue
-            if guard >= 0 and self.guard_alias[guard] >= 0: guard = self.guard_alias[guard]
-            if guard < 0 or self.guard_ok[guard] < 0:
+            if guard >= 0 and guard_alias[guard] >= 0: guard = guard_alias[guard]
+            if guard < 0 or guard_ok[guard] < 0:
                 continue
-            if self.guard_ok[guard] == value:
-                self.cond_guard[dest] = guard
-                self.cond_is_eq[dest] = (bop == BinaryOp.OP_EQ) as i32
-            else if self.guard_err[guard] >= 0 and self.guard_err[guard] == value:
-                self.cond_guard[dest] = guard
-                self.cond_is_eq[dest] = (bop == BinaryOp.OP_NEQ) as i32
+            if guard_ok[guard] == value:
+                cond_guard[dest] = guard
+                cond_is_eq[dest] = (bop == BinaryOp.OP_EQ) as i32
+            else if guard_err[guard] >= 0 and guard_err[guard] == value:
+                cond_guard[dest] = guard
+                cond_is_eq[dest] = (bop == BinaryOp.OP_NEQ) as i32
 
     // A moved operand: a resource's state moves with it (and escapes with
     // it into the return place or a projection); a retained origin cannot
@@ -433,50 +433,50 @@ impl PairsBody:
         if not pairs_operand_is_move(body, operand_id):
             return
         let src_place = pairs_operand_place(body, operand_id)
-        let src = self.key_of(src_place)
+        let src = key_of(src_place)
         if src < 0:
             return
-        if self.is_resource(src):
+        if is_resource(src):
             if dest_place >= 0 and pairs_place_escapes(body, dest_place):
-                self.push(pairs_step(FOREIGN_STEP_ESCAPE, src, -1, pairs_keep()), pairs_site(PairsSiteKind.Escape, bb, stmt, src, -1))
-            let dest = self.key_of(dest_place)
+                push(pairs_step(FOREIGN_STEP_ESCAPE, src, -1, pairs_keep()), pairs_site(PairsSiteKind.Escape, bb, stmt, src, -1))
+            let dest = key_of(dest_place)
             if dest >= 0:
                 // Extracting a resource out of a non-resource container (such as
                 // `let Some(h) = opt` or `match res: Ok(h) => ...`) is the same
                 // birth as `Option.unwrap()` / `Result.unwrap()`: a container
                 // cannot hold a retaining resource (FOREIGN_STEP_ESCAPE), so the
                 // extracted resource starts with a compatible pair.
-                let from_container = src_place >= 0 and src_place < body.place_proj_counts.len() and body.place_proj_counts[src_place] != 0 and not self.is_resource(body.place_locals[src_place])
+                let from_container = src_place >= 0 and src_place < body.place_proj_counts.len() and body.place_proj_counts[src_place] != 0 and not is_resource(body.place_locals[src_place])
                 if from_container:
-                    self.push(pairs_step(FOREIGN_STEP_APPLY, dest, -1, pairs_block(FOREIGN_PAIR_CREATE, 0, -1, -1, false, false)), pairs_site(PairsSiteKind.Invoke, bb, stmt, dest, -1))
+                    push(pairs_step(FOREIGN_STEP_APPLY, dest, -1, pairs_block(FOREIGN_PAIR_CREATE, 0, -1, -1, false, false)), pairs_site(PairsSiteKind.Invoke, bb, stmt, dest, -1))
                 else:
-                    self.push(pairs_step(FOREIGN_STEP_MOVE, dest, src, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
-        if self.is_origin(src):
-            self.push(pairs_step(FOREIGN_STEP_EXPIRE, src, -1, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
+                    push(pairs_step(FOREIGN_STEP_MOVE, dest, src, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
+        if is_origin(src):
+            push(pairs_step(FOREIGN_STEP_EXPIRE, src, -1, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
 
     mut fn destroy(sema: &Sema, key: i32, bb: i32, stmt: i32):
-        let invokes = sema.facade_pair_drop_invokes(self.key_resource[key])
-        self.push(pairs_step(FOREIGN_STEP_APPLY, key, -1, pairs_block(FOREIGN_PAIR_DESTROY, 0, -1, -1, false, invokes)), pairs_site(PairsSiteKind.Invoke, bb, stmt, key, -1))
+        let invokes = sema.facade_pair_drop_invokes(key_resource[key])
+        push(pairs_step(FOREIGN_STEP_APPLY, key, -1, pairs_block(FOREIGN_PAIR_DESTROY, 0, -1, -1, false, invokes)), pairs_site(PairsSiteKind.Invoke, bb, stmt, key, -1))
 
     mut fn build_stmt(sema: &Sema, body: &MirBody, bb: i32, stmt: i32):
         let kind = body.stmt_kind(stmt)
         if kind == StmtKind.Drop:
-            let key = self.key_of(body.stmt_data0(stmt))
-            if self.is_resource(key): self.destroy(sema, key, bb, stmt)
+            let key = key_of(body.stmt_data0(stmt))
+            if is_resource(key): destroy(sema, key, bb, stmt)
             // A dropped origin (a capturing callable or retained resource
             // ends by a drop, not only by its storage dying) dies here.
-            if self.is_origin(key):
-                self.push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Expire, bb, stmt, key, -1))
+            if is_origin(key):
+                push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Expire, bb, stmt, key, -1))
             return
         if kind == StmtKind.StorageDead:
             let key = body.stmt_data0(stmt)
-            if self.is_origin(key):
-                self.push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Expire, bb, stmt, key, -1))
+            if is_origin(key):
+                push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Expire, bb, stmt, key, -1))
             return
         if kind != StmtKind.Assign:
             return
         let dest_place = body.stmt_data0(stmt)
-        let dest = self.key_of(dest_place)
+        let dest = key_of(dest_place)
         let rv = body.stmt_data1(stmt)
         if dest < 0 or rv < 0 or rv >= body.rval_kinds.len():
             return
@@ -484,16 +484,16 @@ impl PairsBody:
         if rk == RvalueKind.RK_USE:
             let op = body.rval_d0[rv]
             if pairs_operand_is_move(body, op):
-                self.move_operand(body, op, dest_place, bb, stmt)
+                move_operand(body, op, dest_place, bb, stmt)
             else:
-                let src = self.key_of(pairs_operand_place(body, op))
-                if self.is_ref(src) and self.is_ref(dest):
-                    self.push(pairs_step(FOREIGN_STEP_BORROW, dest, src, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
+                let src = key_of(pairs_operand_place(body, op))
+                if is_ref(src) and is_ref(dest):
+                    push(pairs_step(FOREIGN_STEP_BORROW, dest, src, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
             return
         if rk == RvalueKind.RK_REF:
-            let src = self.key_of(body.rval_d1[rv])
-            if (self.is_resource(src) or self.is_ref(src)) and self.is_ref(dest):
-                self.push(pairs_step(FOREIGN_STEP_BORROW, dest, src, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
+            let src = key_of(body.rval_d1[rv])
+            if (is_resource(src) or is_ref(src)) and is_ref(dest):
+                push(pairs_step(FOREIGN_STEP_BORROW, dest, src, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
             return
         if rk == RvalueKind.RK_AGGREGATE:
             let fields = body.rval_d1[rv]
@@ -507,23 +507,23 @@ impl PairsBody:
                 let op = body.agg_field_operands[(start + fi)]
                 if not pairs_operand_is_move(body, op):
                     continue
-                let src = self.key_of(pairs_operand_place(body, op))
-                if self.is_resource(src):
-                    self.push(pairs_step(FOREIGN_STEP_ESCAPE, src, -1, pairs_keep()), pairs_site(PairsSiteKind.Escape, bb, stmt, src, -1))
-                    self.push(pairs_step(FOREIGN_STEP_MOVE, dest, src, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
-                if self.is_origin(src):
-                    self.push(pairs_step(FOREIGN_STEP_EXPIRE, src, -1, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
+                let src = key_of(pairs_operand_place(body, op))
+                if is_resource(src):
+                    push(pairs_step(FOREIGN_STEP_ESCAPE, src, -1, pairs_keep()), pairs_site(PairsSiteKind.Escape, bb, stmt, src, -1))
+                    push(pairs_step(FOREIGN_STEP_MOVE, dest, src, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
+                if is_origin(src):
+                    push(pairs_step(FOREIGN_STEP_EXPIRE, src, -1, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, stmt, src, -1))
 
     // A resource born from a call's result (a constructor, `unwrap`, a
     // helper that returns one): the foreign defaults, a compatible pair.
     mut fn create_result(body: &MirBody, bb: i32):
-        let dest = self.key_of(body.term_data2(bb))
-        if self.is_resource(dest):
-            self.push(pairs_step(FOREIGN_STEP_APPLY, dest, -1, pairs_block(FOREIGN_PAIR_CREATE, 0, -1, -1, false, false)), pairs_site(PairsSiteKind.Invoke, bb, -1, dest, -1))
+        let dest = key_of(body.term_data2(bb))
+        if is_resource(dest):
+            push(pairs_step(FOREIGN_STEP_APPLY, dest, -1, pairs_block(FOREIGN_PAIR_CREATE, 0, -1, -1, false, false)), pairs_site(PairsSiteKind.Invoke, bb, -1, dest, -1))
 
     mut fn build_call(sema: &Sema, body: &MirBody, bb: i32):
-        self.build_call_args(sema, body, bb)
-        self.create_result(body, bb)
+        build_call_args(sema, body, bb)
+        create_result(body, bb)
 
     // §16.2b.5 (#3120): while a resource is held as a retained borrow, any
     // call that receives it (borrowed or moved) without `preserves` is
@@ -533,14 +533,14 @@ impl PairsBody:
         for ai in 0..count:
             if ai == skip_arg or ai == skip_arg2: continue
             let operand = body.call_arg_operands[(start + ai)]
-            let key = self.key_of(pairs_operand_place(body, operand))
+            let key = key_of(pairs_operand_place(body, operand))
             if key < 0: continue
-            let origin = if self.ref_origin[key] >= 0: self.ref_origin[key] else: key
-            if origin < 0 or origin >= self.origin_is_resource.len() or self.origin_is_resource[origin] == 0: continue
+            let origin = if ref_origin[key] >= 0: ref_origin[key] else: key
+            if origin < 0 or origin >= origin_is_resource.len() or origin_is_resource[origin] == 0: continue
             if pairs_operand_is_move(body, operand):
-                self.push(pairs_step(FOREIGN_STEP_EXPIRE, origin, -1, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, -1, origin, -1))
+                push(pairs_step(FOREIGN_STEP_EXPIRE, origin, -1, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, -1, origin, -1))
             else if not sema.facade_sig_preserves_param(sig, ai):
-                self.push(pairs_step(FOREIGN_STEP_EXPIRE, origin, -1, pairs_keep()), pairs_site(PairsSiteKind.NonPreserving, bb, -1, origin, sig))
+                push(pairs_step(FOREIGN_STEP_EXPIRE, origin, -1, pairs_keep()), pairs_site(PairsSiteKind.NonPreserving, bb, -1, origin, sig))
 
     mut fn build_call_args(sema: &Sema, body: &MirBody, bb: i32):
         let call_id = body.term_data1(bb)
@@ -560,11 +560,11 @@ impl PairsBody:
                 return
             let skip_arg = if action == FOREIGN_PAIR_RETAIN: sema.facade_pair_ops[opi].retained_param else: -1
             let skip_arg2 = if action == FOREIGN_PAIR_RETAIN: sema.facade_pair_ops[opi].retained_param2 else: -1
-            self.check_retained_resource_args(sema, body, bb, start, count, sig, skip_arg, skip_arg2)
-            let recv = self.key_of(pairs_operand_place(body, body.call_arg_operands[(start + subject)]))
+            check_retained_resource_args(sema, body, bb, start, count, sig, skip_arg, skip_arg2)
+            let recv = key_of(pairs_operand_place(body, body.call_arg_operands[(start + subject)]))
             if recv < 0:
                 return
-            let dest = self.key_of(body.term_data2(bb))
+            let dest = key_of(body.term_data2(bb))
             let releases = sema.facade_pair_ops[opi].releases
             let guard = if ok >= 0: dest else: -1
             if action == FOREIGN_PAIR_RETAIN:
@@ -572,40 +572,40 @@ impl PairsBody:
                 // their slot(s) whatever the status (a failed setter may have
                 // stored them); previous storage is released on the success
                 // edge only.
-                let origin = self.userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param)
-                self.push(pairs_step(FOREIGN_STEP_APPLY, recv, -1, pairs_retain_block(sema.facade_pair_ops[opi].slot, origin, guard, releases, invokes)), pairs_site(PairsSiteKind.Invoke, bb, -1, recv, opi))
+                let origin = userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param)
+                push(pairs_step(FOREIGN_STEP_APPLY, recv, -1, pairs_retain_block(sema.facade_pair_ops[opi].slot, origin, guard, releases, invokes)), pairs_site(PairsSiteKind.Invoke, bb, -1, recv, opi))
                 if sema.facade_pair_ops[opi].retained_param2 >= 0:
-                    let origin2 = self.userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param2)
-                    self.push(pairs_step(FOREIGN_STEP_APPLY, recv, -1, pairs_retain_block(sema.facade_pair_ops[opi].slot + 1, origin2, guard, 0, invokes)), pairs_site(PairsSiteKind.Invoke, bb, -1, recv, opi))
+                    let origin2 = userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param2)
+                    push(pairs_step(FOREIGN_STEP_APPLY, recv, -1, pairs_retain_block(sema.facade_pair_ops[opi].slot + 1, origin2, guard, 0, invokes)), pairs_site(PairsSiteKind.Invoke, bb, -1, recv, opi))
             else if action == FOREIGN_PAIR_CALLBACK or action == FOREIGN_PAIR_USERDATA:
-                let origin = if action == FOREIGN_PAIR_USERDATA: self.userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param) else: -1
+                let origin = if action == FOREIGN_PAIR_USERDATA: userdata_origin(body, call_id, sema.facade_pair_ops[opi].retained_param) else: -1
                 var cb_block = pairs_releasing(pairs_block(action, u_tid, origin, guard, true, invokes), releases, guard)
                 cb_block.slot = sema.facade_pair_ops[opi].slot
-                self.push(pairs_step(FOREIGN_STEP_APPLY, recv, -1, cb_block), pairs_site(PairsSiteKind.Invoke, bb, -1, recv, opi))
+                push(pairs_step(FOREIGN_STEP_APPLY, recv, -1, cb_block), pairs_site(PairsSiteKind.Invoke, bb, -1, recv, opi))
             else:
-                self.push(pairs_step(FOREIGN_STEP_APPLY, recv, -1, pairs_releasing(pairs_block(action, 0, -1, -1, false, invokes), releases, guard)), pairs_site(PairsSiteKind.Invoke, bb, -1, recv, opi))
+                push(pairs_step(FOREIGN_STEP_APPLY, recv, -1, pairs_releasing(pairs_block(action, 0, -1, -1, false, invokes), releases, guard)), pairs_site(PairsSiteKind.Invoke, bb, -1, recv, opi))
             return
         // Not a pair operation: a resource handed to it may be invoked and
         // changed in any way (checked as callback-capable, then unknown
         // until a reset); a resource moved into it is checked and gone; a
         // retained origin moved into it dies here; a retained resource passed
         // to an operation not marked `preserves` is refused.
-        self.check_retained_resource_args(sema, body, bb, start, count, sig, -1, -1)
+        check_retained_resource_args(sema, body, bb, start, count, sig, -1, -1)
         for ai in 0..count:
             let operand = body.call_arg_operands[(start + ai)]
-            let key = self.key_of(pairs_operand_place(body, operand))
+            let key = key_of(pairs_operand_place(body, operand))
             if key < 0:
                 continue
-            let ri = if self.is_resource(key): self.key_resource[key] else if self.is_ref(key) and self.ref_origin[key] >= 0: self.key_resource[self.ref_origin[key]] else: -1
+            let ri = if is_resource(key): key_resource[key] else if is_ref(key) and ref_origin[key] >= 0: key_resource[ref_origin[key]] else: -1
             let has_cb_pair = ri >= 0 and sema.facade_resource_has_callback_pair(ri)
-            if self.is_resource(key) and pairs_operand_is_move(body, operand):
+            if is_resource(key) and pairs_operand_is_move(body, operand):
                 if not has_cb_pair:
-                    self.push(pairs_step(FOREIGN_STEP_ESCAPE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Escape, bb, -1, key, -1))
-                self.push(pairs_step(FOREIGN_STEP_APPLY, key, -1, pairs_block(FOREIGN_PAIR_DESTROY, 0, -1, -1, false, true)), pairs_site(PairsSiteKind.Helper, bb, -1, key, -1))
-            else if (self.is_resource(key) or self.is_ref(key)) and has_cb_pair:
-                self.push(pairs_step(FOREIGN_STEP_APPLY, key, -1, pairs_block(FOREIGN_PAIR_UNKNOWN, 0, -1, -1, false, true)), pairs_site(PairsSiteKind.Helper, bb, -1, key, -1))
-            if self.is_origin(key) and self.origin_is_resource[key] == 0 and pairs_operand_is_move(body, operand):
-                self.push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, -1, key, -1))
+                    push(pairs_step(FOREIGN_STEP_ESCAPE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Escape, bb, -1, key, -1))
+                push(pairs_step(FOREIGN_STEP_APPLY, key, -1, pairs_block(FOREIGN_PAIR_DESTROY, 0, -1, -1, false, true)), pairs_site(PairsSiteKind.Helper, bb, -1, key, -1))
+            else if (is_resource(key) or is_ref(key)) and has_cb_pair:
+                push(pairs_step(FOREIGN_STEP_APPLY, key, -1, pairs_block(FOREIGN_PAIR_UNKNOWN, 0, -1, -1, false, true)), pairs_site(PairsSiteKind.Helper, bb, -1, key, -1))
+            if is_origin(key) and origin_is_resource[key] == 0 and pairs_operand_is_move(body, operand):
+                push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Moved, bb, -1, key, -1))
 
     mut fn build_edges(body: &MirBody, bb: i32):
         let kind = body.term_kind(bb)
@@ -614,72 +614,72 @@ impl PairsBody:
         let d2 = body.term_data2(bb)
         let d3 = body.term_data3(bb)
         if kind == TermKind.TK_GOTO:
-            self.edges.push(ForeignPairEdge { from: bb, to: d0, guard: -1, succeeded: true })
+            edges.push(ForeignPairEdge { from: bb, to: d0, guard: -1, succeeded: true })
         else if kind == TermKind.TK_CALL:
-            self.edges.push(ForeignPairEdge { from: bb, to: d3, guard: -1, succeeded: true })
+            edges.push(ForeignPairEdge { from: bb, to: d3, guard: -1, succeeded: true })
         else if kind == TermKind.TK_DROP_AND_GOTO:
-            self.edges.push(ForeignPairEdge { from: bb, to: d1, guard: -1, succeeded: true })
+            edges.push(ForeignPairEdge { from: bb, to: d1, guard: -1, succeeded: true })
         else if kind == TermKind.TK_SWITCH_INT:
             var guard: i32 = -1
             var is_eq = true
             var direct_disc = false
-            let cond = self.key_of(pairs_operand_place(body, d0))
-            if cond >= 0 and self.cond_guard[cond] >= 0:
-                guard = self.cond_guard[cond]
-                is_eq = self.cond_is_eq[cond] != 0
+            let cond = key_of(pairs_operand_place(body, d0))
+            if cond >= 0 and cond_guard[cond] >= 0:
+                guard = cond_guard[cond]
+                is_eq = cond_is_eq[cond] != 0
             else if cond >= 0:
-                let raw_g = if self.guard_alias[cond] >= 0: self.guard_alias[cond] else: cond
-                if raw_g >= 0 and self.guard_ok[raw_g] >= 0:
+                let raw_g = if guard_alias[cond] >= 0: guard_alias[cond] else: cond
+                if raw_g >= 0 and guard_ok[raw_g] >= 0:
                     guard = raw_g
                     direct_disc = true
             if d1 >= 0 and d1 < body.switch_table_starts.len():
                 let start = body.switch_table_starts[d1]
                 let count = body.switch_table_counts[d1]
                 if direct_disc:
-                    let ok_val = self.guard_ok[guard]
-                    let err_val = self.guard_err[guard]
+                    let ok_val = guard_ok[guard]
+                    let err_val = guard_err[guard]
                     var ok_in_table = false
                     var err_in_table = false
                     for i in 0..count:
                         let value = body.switch_table_vals[(start + i)]
                         if value == ok_val: ok_in_table = true
                         if err_val >= 0 and value == err_val: err_in_table = true
-                        self.edges.push(ForeignPairEdge { from: bb, to: body.switch_table_targets[(start + i)], guard, succeeded: value == ok_val })
+                        edges.push(ForeignPairEdge { from: bb, to: body.switch_table_targets[(start + i)], guard, succeeded: value == ok_val })
                     if ok_in_table:
-                        self.edges.push(ForeignPairEdge { from: bb, to: d2, guard, succeeded: false })
+                        edges.push(ForeignPairEdge { from: bb, to: d2, guard, succeeded: false })
                     else if err_val >= 0 and err_in_table:
-                        self.edges.push(ForeignPairEdge { from: bb, to: d2, guard, succeeded: true })
+                        edges.push(ForeignPairEdge { from: bb, to: d2, guard, succeeded: true })
                     else:
-                        self.edges.push(ForeignPairEdge { from: bb, to: d2, guard: -1, succeeded: true })
+                        edges.push(ForeignPairEdge { from: bb, to: d2, guard: -1, succeeded: true })
                 else:
                     for i in 0..count:
                         let value = body.switch_table_vals[(start + i)]
                         let succeeded = if guard < 0: true else: (value != 0) == is_eq
-                        self.edges.push(ForeignPairEdge { from: bb, to: body.switch_table_targets[(start + i)], guard, succeeded })
+                        edges.push(ForeignPairEdge { from: bb, to: body.switch_table_targets[(start + i)], guard, succeeded })
                     let other = pairs_switch_otherwise_value(body, d1)
                     let succeeded = if guard < 0: true else: (other != 0) == is_eq
-                    self.edges.push(ForeignPairEdge { from: bb, to: d2, guard, succeeded })
+                    edges.push(ForeignPairEdge { from: bb, to: d2, guard, succeeded })
             else:
-                self.edges.push(ForeignPairEdge { from: bb, to: d2, guard: -1, succeeded: true })
+                edges.push(ForeignPairEdge { from: bb, to: d2, guard: -1, succeeded: true })
 
     mut fn build(sema: &Sema, body: &MirBody):
         for bb in 0..body.block_count():
-            let first = self.steps.len() as i32
+            let first = steps.len() as i32
             let stmt_start = body.bb_stmt_starts[bb]
             let stmt_count = body.bb_stmt_counts[bb]
             for si in 0..stmt_count:
-                self.build_stmt(sema, body, bb, stmt_start + si)
+                build_stmt(sema, body, bb, stmt_start + si)
             let kind = body.term_kind(bb)
             if kind == TermKind.TK_CALL:
-                self.build_call(sema, body, bb)
+                build_call(sema, body, bb)
             else if kind == TermKind.TK_DROP_AND_GOTO:
-                let key = self.key_of(body.term_data0(bb))
-                if self.is_resource(key): self.destroy(sema, key, bb, -1)
-                if self.is_origin(key):
-                    self.push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Expire, bb, -1, key, -1))
-            self.starts.push(first)
-            self.counts.push((self.steps.len() - first) as i32)
-            self.build_edges(body, bb)
+                let key = key_of(body.term_data0(bb))
+                if is_resource(key): destroy(sema, key, bb, -1)
+                if is_origin(key):
+                    push(pairs_step(FOREIGN_STEP_EXPIRE, key, -1, pairs_keep()), pairs_site(PairsSiteKind.Expire, bb, -1, key, -1))
+            starts.push(first)
+            counts.push((steps.len() - first) as i32)
+            build_edges(body, bb)
 
 fn pairs_site_span(ast: &AstPool, body: &MirBody, pb: &PairsBody, site: PairsStepSite) -> (i32, i32):
     // A retained origin that dies or moves is reported at the setter that
@@ -812,10 +812,10 @@ impl PairsReport:
                 continue
             reported_starts.push(start)
             reported_kinds.push(site.kind as i32)
-            self.findings.push(pairs_describe(ast, sema, body, pb, site))
+            findings.push(pairs_describe(ast, sema, body, pb, site))
             if pairs_dump_enabled():
-                let last = self.findings.len() - 1
-                eprint(f"  finding {self.findings[last].start}..{self.findings[last].end}: {self.findings[last].message}")
+                let last = findings.len() - 1
+                eprint(f"  finding {findings[last].start}..{findings[last].end}: {findings[last].message}")
 
 fn pairs_dump_enabled() -> bool: with_getenv_str("WITH_DUMP_PAIR_FLOW").len() > 0
 
