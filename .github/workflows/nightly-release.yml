@@ -477,14 +477,16 @@ jobs:
 
       # A rehearsal (channel test) verifies and packages; it publishes
       # nothing. Its release would be a tag at the dispatched commit, and
-      # GitHub refuses the RELEASE_TOKEN a tag at a commit whose workflow
-      # files differ from main's head without the `workflow` scope: run
-      # 41402357934 lost darwin and linux-aarch64 at this step after green
-      # batteries, UATs and packages, hours after main moved.
+      # GitHub refuses a token without the `workflow` scope a tag at a commit
+      # whose workflow files differ from main's head: run 41402357934 lost
+      # darwin and linux-aarch64 at this step after main moved, and scheduled
+      # run 46819976591 (#3725/#3726/#3727) hit the same 403 because
+      # `github.token` can never hold `workflow` scope. Prefer RELEASE_TOKEN
+      # on schedule too (falling back to github.token when unset).
       - name: Publish this platform's assets (add-only)
         if: steps.release.outputs.channel != 'test'
         env:
-          GH_TOKEN: ${{ github.event_name == 'schedule' && github.token || secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_TITLE: ${{ steps.release.outputs.title }}
           RELEASE_CHANNEL: ${{ steps.release.outputs.channel }}
@@ -750,14 +752,16 @@ jobs:
 
       # A rehearsal (channel test) verifies and packages; it publishes
       # nothing. Its release would be a tag at the dispatched commit, and
-      # GitHub refuses the RELEASE_TOKEN a tag at a commit whose workflow
-      # files differ from main's head without the `workflow` scope: run
-      # 41402357934 lost darwin and linux-aarch64 at this step after green
-      # batteries, UATs and packages, hours after main moved.
+      # GitHub refuses a token without the `workflow` scope a tag at a commit
+      # whose workflow files differ from main's head: run 41402357934 lost
+      # darwin and linux-aarch64 at this step after main moved, and scheduled
+      # run 46819976591 (#3725/#3726/#3727) hit the same 403 because
+      # `github.token` can never hold `workflow` scope. Prefer RELEASE_TOKEN
+      # on schedule too (falling back to github.token when unset).
       - name: Publish this platform's assets (add-only)
         if: steps.release.outputs.channel != 'test'
         env:
-          GH_TOKEN: ${{ github.event_name == 'schedule' && github.token || secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_TITLE: ${{ steps.release.outputs.title }}
           RELEASE_CHANNEL: ${{ steps.release.outputs.channel }}
@@ -1109,14 +1113,16 @@ jobs:
 
       # A rehearsal (channel test) verifies and packages; it publishes
       # nothing. Its release would be a tag at the dispatched commit, and
-      # GitHub refuses the RELEASE_TOKEN a tag at a commit whose workflow
-      # files differ from main's head without the `workflow` scope: run
-      # 41402357934 lost darwin and linux-aarch64 at this step after green
-      # batteries, UATs and packages, hours after main moved.
+      # GitHub refuses a token without the `workflow` scope a tag at a commit
+      # whose workflow files differ from main's head: run 41402357934 lost
+      # darwin and linux-aarch64 at this step after main moved, and scheduled
+      # run 46819976591 (#3725/#3726/#3727) hit the same 403 because
+      # `github.token` can never hold `workflow` scope. Prefer RELEASE_TOKEN
+      # on schedule too (falling back to github.token when unset).
       - name: Publish this platform's assets (add-only)
         if: steps.release.outputs.channel != 'test'
         env:
-          GH_TOKEN: ${{ github.event_name == 'schedule' && github.token || secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_TITLE: ${{ steps.release.outputs.title }}
           RELEASE_CHANNEL: ${{ steps.release.outputs.channel }}
@@ -1355,14 +1361,16 @@ jobs:
 
       # A rehearsal (channel test) verifies and packages; it publishes
       # nothing. Its release would be a tag at the dispatched commit, and
-      # GitHub refuses the RELEASE_TOKEN a tag at a commit whose workflow
-      # files differ from main's head without the `workflow` scope: run
-      # 41402357934 lost darwin and linux-aarch64 at this step after green
-      # batteries, UATs and packages, hours after main moved.
+      # GitHub refuses a token without the `workflow` scope a tag at a commit
+      # whose workflow files differ from main's head: run 41402357934 lost
+      # darwin and linux-aarch64 at this step after main moved, and scheduled
+      # run 46819976591 (#3725/#3726/#3727) hit the same 403 because
+      # `github.token` can never hold `workflow` scope. Prefer RELEASE_TOKEN
+      # on schedule too (falling back to github.token when unset).
       - name: Publish this platform's assets (add-only)
         if: steps.release.outputs.channel != 'test'
         env:
-          GH_TOKEN: ${{ github.event_name == 'schedule' && github.token || secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_TITLE: ${{ steps.release.outputs.title }}
           RELEASE_CHANNEL: ${{ steps.release.outputs.channel }}
@@ -1698,14 +1706,16 @@ jobs:
 
       # A rehearsal (channel test) verifies and packages; it publishes
       # nothing. Its release would be a tag at the dispatched commit, and
-      # GitHub refuses the RELEASE_TOKEN a tag at a commit whose workflow
-      # files differ from main's head without the `workflow` scope: run
-      # 41402357934 lost darwin and linux-aarch64 at this step after green
-      # batteries, UATs and packages, hours after main moved.
+      # GitHub refuses a token without the `workflow` scope a tag at a commit
+      # whose workflow files differ from main's head: run 41402357934 lost
+      # darwin and linux-aarch64 at this step after main moved, and scheduled
+      # run 46819976591 (#3725/#3726/#3727) hit the same 403 because
+      # `github.token` can never hold `workflow` scope. Prefer RELEASE_TOKEN
+      # on schedule too (falling back to github.token when unset).
       - name: Publish this platform's assets (add-only)
         if: steps.release.outputs.channel != 'test'
         env:
-          GH_TOKEN: ${{ github.event_name == 'schedule' && github.token || secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_TITLE: ${{ steps.release.outputs.title }}
           RELEASE_CHANNEL: ${{ steps.release.outputs.channel }}
