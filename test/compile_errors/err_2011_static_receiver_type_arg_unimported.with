@@ -1,9 +1,9 @@
-//! expect-check-fail: 'Atomic' requires an explicit import (§18.1); candidates: use std.collections.Atomic | use std.sync.Atomic
+//! expect-check-fail: 'DeclKind' requires an explicit import (§18.1); candidates: use std.build.DeclKind | use std.compiler.DeclKind
 // #2011: an unimported std type named inside a static call's receiver
-// (`List[Atomic[i64]].new()`) needs its import exactly as in an annotation.
+// (`List[DeclKind].new()`) needs its import exactly as in an annotation.
 // Before, Sema accepted it and MIR lowering failed on the call ("MIR lowering
 // failed for function").
 
 fn main:
-    var xs = List[Atomic[i64]].new()
+    var xs = List[DeclKind].new()
     print(xs.len())

@@ -188,6 +188,7 @@ type ResolveState ephemeral {
     fb_ref_seen: HashMap[i64, i32, Minted],
     fb_bound_counts: HashMap[i32, i32, Minted],
     fb_bound_stack: List[i32],
+    fb_extra_defs: HashMap[i64, i32, Minted],
 }
 
 fn resolve_normalize_source_text(text: &str):
@@ -286,6 +287,7 @@ fn ResolveState.init(pool: &InternPool, diags: DiagnosticList, emit_resolve_diag
         fb_ref_seen: [:],
         fb_bound_counts: [:],
         fb_bound_stack: [],
+        fb_extra_defs: [:],
     }
 
 fn resolve_node_valid(pool: &AstPool, node: i32) -> bool:
@@ -1183,6 +1185,13 @@ impl ResolveState:
         let lines = text.split("\n")
         for i in 0..lines.len():
             let line = lines[i]
+            if line.starts_with("pub "):
+                let pub_name = embedded_std_extract_pub_decl_name(line)
+                if pub_name.len() > 0:
+                    let pub_sym = self.pool.intern(pub_name)
+                    if pub_sym > 0:
+                        self.fb_extra_defs.insert(resolve_binding_key(module_id, pub_sym), 1)
+                continue
             if not line.starts_with("use "):
                 continue
             let dotted = line.slice(4, line.len()).trim().to_owned()
@@ -2034,6 +2043,15 @@ fn resolve_selected_contains(selected: &str, name: &str) -> bool:
         i += 1
     false
 
+// §13.3 iterator/pipeline adapters & terminals: in `lhs |> stage(...)`, these
+// resolve as methods on `lhs` / `lhs.iter()` before any Tier 5 free function.
+fn resolve_is_pipeline_adapter_name(name: &str) -> bool:
+    if name == "sum" or name == "count" or name == "contains" or name == "map" or name == "filter" or name == "take" or name == "skip":
+        return true
+    if name == "fold" or name == "reduce" or name == "any" or name == "all" or name == "find" or name == "min" or name == "max" or name == "product" or name == "collect":
+        return true
+    name == "enumerate" or name == "zip" or name == "chain" or name == "flat_map" or name == "position" or name == "for_each" or name == "unzip" or name == "partition" or name == "step_by" or name == "take_while" or name == "skip_while" or name == "filter_map" or name == "zip_with" or name == "none_pred" or name == "sequence" or name == "traverse" or name == "transpose"
+
 impl ResolveState:
     mut fn run_module_worklist(start_work: i32, root_module: i32, normalized_root_text: &str, root_pool: &AstPool) -> i32:
         var work = start_work
@@ -2098,6 +2116,38 @@ impl ResolveState:
         self.fb_ref_mods.push(module_id)
         self.fb_ref_syms.push(sym)
 
+    // Bind and publish every type/fn name declared by a `contract` block
+    // (resources, handles, messages, error types, fn items, and renames) so
+    // neither this module nor its importers trigger Tier 5 std fallback for
+    // names the rendered contract supplies.
+    mut fn fb_record_contract_decls(ast_pool: &AstPool, module_id: i32, decl: i32):
+        let extra_start = ast_pool.get_data1(decl)
+        let item_count = ast_pool.get_data2(decl)
+        for ii in 0..item_count:
+            let item = resolve_extra_or_zero(ast_pool, extra_start + ii)
+            if not resolve_node_valid(ast_pool, item):
+                continue
+            let ik = ast_pool.kind(item)
+            if ik == NodeKind.NK_CONTRACT_RESOURCE or ik == NodeKind.NK_CONTRACT_MESSAGE or ik == NodeKind.NK_CONTRACT_ERROR:
+                let sym = ast_pool.get_data0(item)
+                if sym > 0:
+                    self.fb_push_bound(sym)
+                    self.fb_extra_defs.insert(resolve_binding_key(module_id, sym), 1)
+            else if ik == NodeKind.NK_CONTRACT_FN:
+                let sym = ast_pool.get_data0(item)
+                if sym > 0:
+                    self.fb_push_bound(sym)
+                    self.fb_extra_defs.insert(resolve_binding_key(module_id, sym), 1)
+                let cstart = ast_pool.get_data1(item)
+                let ccount = ast_pool.get_data2(item)
+                for ci in 0..ccount:
+                    let clause = resolve_extra_or_zero(ast_pool, cstart + ci)
+                    if resolve_node_valid(ast_pool, clause) and ast_pool.get_data0(clause) == CONTRACT_CLAUSE_RENAME:
+                        let rsym = resolve_extra_or_zero(ast_pool, ast_pool.get_data1(clause))
+                        if rsym > 0:
+                            self.fb_push_bound(rsym)
+                            self.fb_extra_defs.insert(resolve_binding_key(module_id, rsym), 1)
+
     mut fn collect_module_fallback_refs(ast_pool: &AstPool, module_id: i32):
         self.fb_bound_counts = [:]
         self.fb_bound_stack = []
@@ -2112,6 +2162,8 @@ impl ResolveState:
                 let sym = ast_pool.get_data0(decl)
                 if sym > 0 and not self.pool.resolve(sym).contains("."):
                     self.fb_push_bound(sym)
+            else if kind == NodeKind.NK_CONTRACT:
+                self.fb_record_contract_decls(ast_pool, module_id, decl as i32)
         // Bind explicit import namespaces of this module so `ns.member` does not look unbound.
         let imp_start = self.module_import_starts[module_id]
         let imp_count = self.module_import_counts[module_id]
@@ -2335,9 +2387,26 @@ impl ResolveState:
             self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
             self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data2(node))
             return
-        if kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS or kind == NodeKind.NK_PIPELINE or kind == NodeKind.NK_RANGE:
+        if kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS or kind == NodeKind.NK_RANGE:
             self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
             self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data1(node))
+            return
+        if kind == NodeKind.NK_PIPELINE:
+            self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
+            let rhs = ast_pool.get_data1(node)
+            if resolve_node_valid(ast_pool, rhs):
+                let rkind = ast_pool.kind(rhs)
+                if rkind == NodeKind.NK_IDENT and resolve_is_pipeline_adapter_name(self.pool.resolve(ast_pool.get_data0(rhs))):
+                    return
+                if rkind == NodeKind.NK_CALL:
+                    let callee = ast_pool.get_data0(rhs)
+                    if resolve_node_valid(ast_pool, callee) and ast_pool.kind(callee) == NodeKind.NK_IDENT and resolve_is_pipeline_adapter_name(self.pool.resolve(ast_pool.get_data0(callee))):
+                        let astart = ast_pool.get_data1(rhs)
+                        let acount = ast_pool.get_data2(rhs)
+                        for ai in 0..acount:
+                            self.fb_walk_expr(ast_pool, module_id, resolve_extra_or_zero(ast_pool, astart + ai))
+                        return
+                self.fb_walk_expr(ast_pool, module_id, rhs)
             return
         if kind == NodeKind.NK_FIELD_ACCESS:
             self.fb_walk_expr(ast_pool, module_id, ast_pool.get_data0(node))
@@ -2625,7 +2694,7 @@ impl ResolveState:
                     if resolve_selected_contains(imp.selected, name):
                         imported = true
                         break
-                else if mod_defs.contains(resolve_binding_key(imp.target_module, sym)):
+                else if mod_defs.contains(resolve_binding_key(imp.target_module, sym)) or self.fb_extra_defs.contains(resolve_binding_key(imp.target_module, sym)):
                     imported = true
                     break
             if imported:

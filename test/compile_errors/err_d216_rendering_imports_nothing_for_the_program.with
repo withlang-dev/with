@@ -1,7 +1,7 @@
 //! expect-check-fail: 'Atomic' requires an explicit import
 // D216 (#2425): the rendering of a `release` message names std's `Atomic`
-// for its own flag. That gives the program no name: its own use of `Atomic`
-// still needs the import.
+// for its own flag. That gives the program no name: its own `extend` header
+// naming `Atomic` still needs an explicit import (§18.2).
 use c_import("err_d216_message.h")
 
 contract msgs:
@@ -12,8 +12,10 @@ contract msgs:
         payload data size size
         release msg_free
 
+extend Atomic[i64]:
+    fn extra_load() -> i64: self.load(.SeqCst)
+
 fn main:
-    let flag: Atomic[i64] = Atomic.new(0)
     for n in Note.poll():
         match n:
-            _ => print(flag.load(.SeqCst))
+            _ => print(1)

@@ -3445,14 +3445,15 @@ impl Sema:
         let trait_name = self.pool_resolve(trait_sym)
         let is_lang_trait = self.lang_trait_syms.contains(trait_sym)
         if not is_lang_trait and self.trait_name_known(trait_sym) and self.lookup_trait_visible(trait_sym) < 0:
-            // Language/operator traits declared in std.traits (Iter, Deref, Add,
-            // IndexGet, Clone, etc.) remain impl-able bare alongside the prelude;
-            // non-prelude std traits (e.g. std.string.Parse) require an explicit
-            // import in an `impl` header (§18.2).
-            var is_std_core_trait = false
+            // Language/operator/compiler-hooked traits declared in std.traits,
+            // std.builtins (ToString), and std.string.Parse (D204 `as` trait)
+            // remain impl-able bare alongside the prelude; other non-prelude
+            // std traits require an explicit import in an `impl` header (§18.2).
+            var is_std_core_trait = trait_name == "Parse"
             var tci = self.trait_candidate_head(trait_sym)
-            while tci >= 0:
-                if sema_std_module_dotted(self.trait_candidate_paths[tci]) == "std.traits":
+            while tci >= 0 and not is_std_core_trait:
+                let tdotted = sema_std_module_dotted(self.trait_candidate_paths[tci])
+                if tdotted == "std.traits" or tdotted == "std.builtins":
                     is_std_core_trait = true
                     break
                 tci = self.trait_candidate_nexts[tci]

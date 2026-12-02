@@ -5978,7 +5978,7 @@ impl Sema:
     fn module_in_bundle_corpus(module_idx: i32) -> bool:
         self.bundle_corpus.len() > 0 and module_idx >= 0 and module_idx < self.module_paths.len() and bundle_corpus_contains(self.bundle_corpus, codegen_canonical_module_path(self.module_paths[module_idx]))
 
-    fn symbol_visible_from_current(sym: i32) -> bool:
+    fn symbol_visible_without_fallback(sym: i32) -> bool:
         let symbol_name = self.pool_resolve(sym)
         if symbol_name.starts_with("with_") or symbol_name.starts_with("rt_") or symbol_name.starts_with("wl_"):
             return true
@@ -6002,7 +6002,10 @@ impl Sema:
             if not imported_c and self.decl_visible_from_current_gated(path, is_pub, sym) != 0:
                 return true
             i = self.decl_visibility_prev[i]
-        if saw_candidate == 0:
+        saw_candidate == 0
+
+    fn symbol_visible_from_current(sym: i32) -> bool:
+        if self.symbol_visible_without_fallback(sym):
             return true
         self.std_fallback_path(sym).len() > 0
 

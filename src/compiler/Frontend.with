@@ -2894,7 +2894,11 @@ impl Zcu:
     // one global C symbol (D29).
     fn displace_colliding_c_import_fns(pool: &AstPool):
         let taken: HashMap[i32, str, Minted] = [:]
-        for pass in 0..2:
+        // §18.2 precedence:
+        //   pass 0: non-c_import user decls and non-displaceable bundle interfaces
+        //   pass 1: user c_import decls (tier 3 — beat displaceable std fns)
+        //   pass 2: displaceable std decls (tier 4/5 — yield to user & c_import)
+        for pass in 0..3:
             for di in 0..pool.decl_count():
                 let decl = pool.get_decl(di) as i32
                 let kind = pool.kind(decl)
@@ -2903,14 +2907,16 @@ impl Zcu:
                 if frontend_fn_decl_is_method(pool, self.pool, decl):
                     continue
                 let from_c_import = di < self.decl_is_c_import.len() and self.decl_is_c_import[di] != 0
-                if (pass == 0) == from_c_import:
-                    continue
                 let path = self.decl_source_path_frontend(di)
+                let displaceable_std = not from_c_import and sema_tier_path_is_std_implementation(path) and frontend_fn_decl_is_displaceable(pool, self.pool, decl)
+                let bucket = if from_c_import: 1 else if displaceable_std: 2 else: 0
+                if bucket != pass:
+                    continue
                 let owner = if from_c_import: path ++ f"/c_import{self.decl_is_c_import[di]}" else: path
                 let name = pool.get_data0(decl)
                 if not taken.contains(name):
                     taken.insert(name, frontend_owned_text(owner))
-                else if from_c_import and taken.get(name).unwrap() != owner and frontend_fn_decl_is_displaceable(pool, self.pool, decl):
+                else if (from_c_import or displaceable_std) and taken.get(name).unwrap() != owner and frontend_fn_decl_is_displaceable(pool, self.pool, decl):
                     frontend_displace_fn_decl(pool, self.pool, decl, owner)
 
     mut fn parse_interface_chunk(pool: AstPool, path: &str, chunk: &str) -> AstPool:
