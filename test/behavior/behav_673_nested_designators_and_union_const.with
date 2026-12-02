@@ -1,0 +1,109 @@
+//! expect-stdout: ok
+
+// #673: C99 chained nested member designators (`.u.short_str = "..."`,
+// `.inner.x = 1, .inner.y = 2`) and heterogeneous constant union arms in
+// global arrays/lists fold to static data and preserve exact C ABI layout.
+use pre_d_build_runner
+
+@[repr(C)]
+type EntryU = union {
+    long_str: *const u8,
+    short_str: [17]u8,
+}
+impl Copy for EntryU
+
+@[repr(C)]
+type Entry {
+    u: EntryU,
+    length: u64,
+}
+impl Copy for Entry
+
+let TABLE: List[Entry] = [
+    Entry { u: EntryU { short_str: [104, 116, 109, 108, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 4 },
+    Entry { u: EntryU { long_str: ("http://www.w3.org/1999/xhtml" as *const c_char) as *const u8 }, length: 28 },
+    Entry { u: EntryU { short_str: [115, 118, 103, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, length: 3 },
+]
+
+@[repr(C)]
+type EntryRef {
+    ptr: *const Entry,
+}
+impl Copy for EntryRef
+
+let REFS: List[EntryRef] = [
+    EntryRef { ptr: &raw const TABLE[0] },
+    EntryRef { ptr: &raw const TABLE[1] },
+    EntryRef { ptr: &raw const TABLE[2] },
+]
+
+fn main:
+    // Verify heterogeneous union arms in a static List global and nonzero-index pointers into it.
+    assert(TABLE.len() == 3)
+    assert(TABLE[0].length == 4)
+    assert(TABLE[0].u.short_str[0] == 104 as u8 and TABLE[0].u.short_str[3] == 108 as u8 and TABLE[0].u.short_str[4] == 0 as u8)
+    assert(TABLE[1].length == 28)
+    let p = TABLE[1].u.long_str
+    assert(unsafe *p == 104 as u8 and unsafe *((p as i64 + 7) as *const u8) == 119 as u8)
+    assert(TABLE[2].length == 3)
+    assert(TABLE[2].u.short_str[0] == 115 as u8 and TABLE[2].u.short_str[2] == 103 as u8)
+    assert(unsafe (*REFS[0].ptr).length == 4)
+    assert(unsafe (*REFS[1].ptr).length == 28)
+    assert(unsafe (*REFS[2].ptr).length == 3 and unsafe (*REFS[2].ptr).u.short_str[0] == 115 as u8)
+
+    // Verify C99 nested member designators migrate, check, and run cleanly.
+    let c_source = """#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    union {
+        const unsigned char *long_str;
+        unsigned char short_str[17];
+    } u;
+    size_t length;
+} HashEntry;
+
+typedef struct {
+    struct { int x; int y; } inner;
+    int z;
+} Nested;
+
+typedef struct { int x; int y; } MacroPair;
+#define MAKE_MACRO_PAIR(a, b) (MacroPair){ .x = (a), .y = (b) }
+#define LOCAL_FLOAT_SCALE 0.25
+
+static const HashEntry entries[3] = {
+    {.u.short_str = "html", .length = 4},
+    {.u.long_str = (const unsigned char *)"http://www.w3.org/1999/xhtml", .length = 28},
+    {.u.short_str = "", .length = 0},
+};
+
+static const Nested n_both = { .inner.x = 10, .inner.y = 20, .z = 30 };
+static const Nested n_part = { .inner.y = 7, .z = 5 };
+
+int check_nested(void) {
+    if (entries[0].length != 4 || entries[0].u.short_str[0] != 'h' || entries[0].u.short_str[4] != 0) return 1;
+    if (entries[1].length != 28 || entries[1].u.long_str[0] != 'h' || entries[1].u.long_str[7] != 'w') return 2;
+    if (entries[2].length != 0 || entries[2].u.short_str[0] != 0) return 3;
+    if (n_both.inner.x != 10 || n_both.inner.y != 20 || n_both.z != 30) return 4;
+    if (n_part.inner.x != 0 || n_part.inner.y != 7 || n_part.z != 5) return 5;
+    MacroPair mp = MAKE_MACRO_PAIR(11, 22);
+    if (mp.x != 11 || mp.y != 22) return 6;
+    if ((int)(8.0 * LOCAL_FLOAT_SCALE) != 2) return 7;
+    return 0;
+}
+#undef LOCAL_FLOAT_SCALE
+"""
+    let case_dir = p7_prepare_case("migrate_673_nested_desig", "migrate_673_nd")
+    p7_write(case_dir, "input.c", c_source)
+    let migrated = p7_run(case_dir, "migrate_673_nd", "migrate\0input.c\0--no-c-export\0-o\0src/nd.with\0")
+    p7_assert_success(migrated, "migrate nested member designators")
+    let main_src = """use nd
+fn main:
+    assert(check_nested() == 0)
+    print("ok")
+"""
+    p7_write(case_dir, "src/main.with", main_src)
+    let ran = p7_run(case_dir, "run_673_nd", "run\0src/main.with\0")
+    p7_assert_success(ran, "run migrated nested member designators")
+    print("ok")

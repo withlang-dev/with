@@ -1365,15 +1365,23 @@ impl Codegen:
             return false
         let extra_start = self.pool.get_data0(lit)
         let count = self.pool.get_data1(lit)
-        let elems: List[i64] = []
+        let elems = []
+        var all_match = true
         for i in 0..count:
             let elem_val = self.try_eval_const_llvm(self.pool.get_extra(extra_start + i), elem_tid as i32)
             if elem_val == 0:
                 return false
+            if wl_type_of(elem_val) != elem_llvm:
+                all_match = false
             elems.push(elem_val)
-        let data = wl_const_array(elem_llvm, list_data_i64(elems), count)
-        let elems_gv = wl_add_global(self.llmod, wl_array_type(elem_llvm, count), self.current_decl_module_link_name(self.intern.resolve(name_sym)) ++ ".elems")
+        let data = if all_match: wl_const_array(elem_llvm, list_data_i64(elems), count) else: wl_const_struct(self.context, list_data_i64(elems), count, 1)
+        let data_ty = if all_match: wl_array_type(elem_llvm, count) else: wl_type_of(data)
+        let elems_gv = wl_add_global(self.llmod, data_ty, self.current_decl_module_link_name(self.intern.resolve(name_sym)) ++ ".elems")
         wl_set_initializer(elems_gv, data)
+        if not all_match:
+            let elem_align = self.abi_align_of(elem_llvm)
+            let decl_align = self.declared_align_of(elem_llvm)
+            wl_set_alignment(elems_gv, if decl_align > elem_align: decl_align else: elem_align)
         // §9.1c: a stable binding's elements may still be written in place,
         // so the elements are writable static data even when the binding
         // cannot be rebound (is_mut == 0) — never an LLVM constant.
@@ -1419,12 +1427,17 @@ impl Codegen:
     mut fn define_module_binding_global(name_sym: i32, global_ty: i64, init: i64, is_mut: i32) -> i64:
         let name_str = self.current_decl_module_link_name(self.intern.resolve(name_sym))
         let existing = wl_get_named_global(self.llmod, name_str)
+        let init_ty = if init != 0: wl_type_of(init) else: global_ty
         let gv =
             if existing != 0:
                 existing
             else:
-                wl_add_global(self.llmod, global_ty, name_str)
+                wl_add_global(self.llmod, init_ty, name_str)
         wl_set_initializer(gv, init)
+        if existing == 0 and init_ty != global_ty:
+            let abi_align = self.abi_align_of(global_ty)
+            let decl_align = self.declared_align_of(global_ty)
+            wl_set_alignment(gv, if decl_align > abi_align: decl_align else: abi_align)
         self.finalize_module_binding_global(gv, is_mut)
         self.module_constants.insert(name_sym, gv)
         gv
@@ -1988,19 +2001,37 @@ impl Codegen:
                     let base = self.unwrap_const_expr_node(self.pool.get_data0(target))
                     let idx_node = self.pool.get_data1(target)
                     let idx_val = self.try_eval_const_int(idx_node)
-                    if not idx_val.ok or idx_val.value != 0:
+                    if not idx_val.ok or idx_val.value < 0:
                         return 0
                     if base != 0 and self.pool.kind(base) == NodeKind.NK_IDENT:
                         let base_sym = self.pool.get_data0(base)
                         self.ensure_module_constant_generated(base_sym)
-                        // D119: `&raw const table[0]` of a List laid out as
-                        // static data is its elements, never its header.
+                        // D119: `&raw const table[k]` of a List laid out as
+                        // static data addresses its elements, never its header.
                         let elems = self.module_list_elems.get(base_sym)
-                        if elems.is_some():
-                            return self.coerce_const_value_to_type(elems.unwrap() as i64, ptr_ty)
-                        let gv = self.module_constants.get(base_sym)
-                        if gv.is_some():
-                            return self.coerce_const_value_to_type(gv.unwrap() as i64, ptr_ty)
+                        let base_gv: i64 = if elems.is_some(): elems.unwrap() as i64 else:
+                            let gv = self.module_constants.get(base_sym)
+                            if gv.is_some(): gv.unwrap() as i64 else: 0
+                        if base_gv == 0:
+                            return 0
+                        if idx_val.value == 0:
+                            return self.coerce_const_value_to_type(base_gv, ptr_ty)
+                        let elem_tid = self.sema_type_of_node(target)
+                        if elem_tid <= 0:
+                            return 0
+                        var elem_resolved = self.sema.resolve_alias(elem_tid as TypeId)
+                        if self.sema.get_type_kind(elem_resolved) == TypeKind.TY_REF:
+                            elem_resolved = self.sema.resolve_alias(self.sema.get_type_d0(elem_resolved) as TypeId)
+                        let elem_llvm = self.sema_type_to_llvm(elem_resolved)
+                        if elem_llvm == 0:
+                            return 0
+                        let elem_size = self.abi_size_of(elem_llvm)
+                        if elem_size <= 0:
+                            return 0
+                        let byte_off = idx_val.value * elem_size
+                        let indices = [wl_const_int(wl_i64_type(self.context), byte_off, 1)]
+                        let gep = wl_const_in_bounds_gep2(wl_i8_type(self.context), base_gv, list_data_i64(indices), 1)
+                        return self.coerce_const_value_to_type(gep, ptr_ty)
                     return 0
 
         let ptr_zero = self.try_eval_const_int(cur)
@@ -2062,12 +2093,28 @@ impl Codegen:
                     return 0
                 let storage_ty = wl_struct_get_type_at(struct_ty, llvm_idx)
                 let field_val = self.try_eval_const_llvm(value_node, field_tid)
-                let coerced = self.coerce_const_value_to_type(field_val, storage_ty)
-                if coerced == 0:
+                if field_val == 0:
                     return 0
-                fields[llvm_idx] = coerced
-                return wl_const_named_struct(struct_ty, list_data_i64(fields), llvm_field_count)
+                let coerced = self.coerce_const_value_to_type(field_val, storage_ty)
+                if coerced != 0:
+                    fields[llvm_idx] = coerced
+                    return wl_const_named_struct(struct_ty, list_data_i64(fields), llvm_field_count)
+                // An arm whose LLVM type differs from the union's max-align
+                // carrier (e.g. `[17 x i8]` inside `{ ptr, [16 x i8] }`) folds
+                // to a packed anonymous constant struct of the union's exact
+                // ABI size: arm bytes at offset 0, trailing zero pad bytes.
+                let union_size = self.abi_size_of(struct_ty)
+                let arm_size = self.abi_size_of(wl_type_of(field_val))
+                if arm_size <= 0 or arm_size > union_size:
+                    return 0
+                let packed = [field_val]
+                var packed_count: i32 = 1
+                if union_size > arm_size:
+                    packed.push(self.build_default_value(wl_array_type(wl_i8_type(self.context), union_size - arm_size)))
+                    packed_count = packed_count + 1
+                return wl_const_struct(self.context, list_data_i64(packed), packed_count, 1)
             return wl_const_named_struct(struct_ty, list_data_i64(fields), llvm_field_count)
+        var all_match = true
         for fi in 0..source_field_count:
             let field_name = self.sema.type_extra[(te_start + fi * 3)]
             let field_tid: i32 = self.sema.type_extra[(te_start + fi * 3 + 1)]
@@ -2084,16 +2131,47 @@ impl Codegen:
                 field_val = self.try_eval_const_llvm(default_node, field_tid)
             else:
                 field_val = self.build_default_value(field_llvm_ty)
-            field_val = self.coerce_const_value_to_type(field_val, field_llvm_ty)
-            if field_val == 0:
+            let coerced = self.coerce_const_value_to_type(field_val, field_llvm_ty)
+            if coerced != 0:
+                fields[llvm_idx] = coerced
+            else if field_val != 0 and self.abi_size_of(wl_type_of(field_val)) == self.abi_size_of(field_llvm_ty):
+                fields[llvm_idx] = field_val
+                all_match = false
+            else:
                 return 0
-            fields[llvm_idx] = field_val
 
         // D72: a constant of a struct with the hidden liveness byte is live.
         let live_idx = self.liveness_byte_indices.get(struct_ty) ?? -1
         if live_idx >= 0 and live_idx < llvm_field_count:
             fields[live_idx] = wl_const_int(wl_i8_type(self.context), 1, 0)
-        wl_const_named_struct(struct_ty, list_data_i64(fields), llvm_field_count)
+        if all_match:
+            return wl_const_named_struct(struct_ty, list_data_i64(fields), llvm_field_count)
+        let dl = wl_get_module_data_layout(self.llmod)
+        if dl == 0:
+            return 0
+        let total_size = self.abi_size_of(struct_ty)
+        let packed = []
+        var packed_count: i32 = 0
+        var cursor: i64 = 0
+        for li in 0..llvm_field_count:
+            let off = wl_offset_of_element(dl, struct_ty, li)
+            if off < cursor:
+                return 0
+            if off > cursor:
+                packed.push(self.build_default_value(wl_array_type(wl_i8_type(self.context), off - cursor)))
+                packed_count = packed_count + 1
+                cursor = off
+            let fval = fields[li]
+            let fsize = self.abi_size_of(wl_type_of(fval))
+            packed.push(fval)
+            packed_count = packed_count + 1
+            cursor = cursor + fsize
+        if total_size < cursor:
+            return 0
+        if total_size > cursor:
+            packed.push(self.build_default_value(wl_array_type(wl_i8_type(self.context), total_size - cursor)))
+            packed_count = packed_count + 1
+        wl_const_struct(self.context, list_data_i64(packed), packed_count, 1)
 
     // Folds an integer expression. An arithmetic node's overflow is checked
     // at the node's own type, Sema's (D65), never at the destination's:
@@ -2277,14 +2355,19 @@ impl Codegen:
             let elem_count = self.pool.get_data1(cur)
             if elem_count != self.sema.get_type_d1(resolved):
                 return 0
-            let elems: List[i64] = []
+            let elems = []
+            var all_match = true
             for i in 0..elem_count:
                 let elem_node = self.pool.get_extra(extra_start + i)
                 let elem_val = self.try_eval_const_llvm(elem_node, elem_tid as i32)
                 if elem_val == 0:
                     return 0
+                if wl_type_of(elem_val) != elem_llvm:
+                    all_match = false
                 elems.push(elem_val)
-            return wl_const_array(elem_llvm, list_data_i64(elems), elem_count)
+            if all_match:
+                return wl_const_array(elem_llvm, list_data_i64(elems), elem_count)
+            return wl_const_struct(self.context, list_data_i64(elems), elem_count, 1)
 
         if tk == TypeKind.TY_STRUCT:
             return self.try_eval_const_struct_llvm(cur, resolved as i32)
