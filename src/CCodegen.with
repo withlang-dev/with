@@ -123,7 +123,6 @@ enum CcBuiltin: i32:
     CTZ
     BITREVERSE
     ABS
-    FMA
     LIST_SLOT
     FMT_BUF_NEW
     FMT_BUF_WRITE_STR
@@ -6125,14 +6124,6 @@ impl CCodegen:
             if operand_tid != 0 and is_void_tid(operand_tid) == false:
                 return operand_tid
             return sema.ty_i64 as i32
-        if kind == CcBuiltin.FMA:
-            let hinted = call_dest_expected_tid(body, dest_place)
-            if hinted != 0 and is_void_tid(hinted) == false:
-                return hinted
-            let dst = place_local_tid(body, dest_place)
-            if dst != 0 and is_void_tid(dst) == false:
-                return dst
-            return sema.ty_f64 as i32
         if kind == CcBuiltin.CLOSURE_CLONE:
             return place_local_tid(body, dest_place)
         if kind == CcBuiltin.FMT_TO_STR or kind == CcBuiltin.FMT_DEBUG_STR or kind == CcBuiltin.FMT_DEBUG or kind == CcBuiltin.FMT_SPEC or kind == CcBuiltin.STR_CLONE_REF:
@@ -6891,7 +6882,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.CTZ: return CcBuiltin.CTZ
     if intrinsic == MirIntrinsic.BITREVERSE: return CcBuiltin.BITREVERSE
     if intrinsic == MirIntrinsic.ABS: return CcBuiltin.ABS
-    if intrinsic == MirIntrinsic.FMA: return CcBuiltin.FMA
     // §14.7: the cancellation checks MIR places after a call that may
     // suspend (#1985) are calls of the fiber runtime's own functions.
     if intrinsic == MirIntrinsic.FIBER_IS_CANCELLED: return CcBuiltin.FIBER_IS_CANCELLED
@@ -7876,20 +7866,6 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        if kind == CcBuiltin.FMA:
-            if argc < 3:
-                fail("mul_add expects three arguments")
-                return "    abort();"
-            let fa = operand_text(body, call_arg_operand(body, args_id, 0))
-            let fb = operand_text(body, call_arg_operand(body, args_id, 1))
-            let fc = operand_text(body, call_arg_operand(body, args_id, 2))
-            var out = ""
-            if has_ret != 0:
-                let dst = place_text(body, dest_place)
-                out = out ++ "    " ++ dst ++ " = fma((" ++ fa ++ "), (" ++ fb ++ "), (" ++ fc ++ "));\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
         if kind == CcBuiltin.MATH_FN:
             // math.h is always included; emit the width-correct C call
             // (`cos` for double, `cosf` for float) from the MathBuiltins row.
@@ -7903,8 +7879,8 @@ impl CCodegen:
             if operand_tid(body, call_arg_operand(body, args_id, 0)) == sema.ty_f32 as i32:
                 mf_sym = mf_sym ++ "f"
             var mf_call = mf_sym ++ "((" ++ operand_text(body, call_arg_operand(body, args_id, 0)) ++ ")"
-            if mf_arity == 2:
-                mf_call = mf_call ++ ", (" ++ operand_text(body, call_arg_operand(body, args_id, 1)) ++ ")"
+            for mi in 1..mf_arity:
+                mf_call = mf_call ++ ", (" ++ operand_text(body, call_arg_operand(body, args_id, mi)) ++ ")"
             mf_call = mf_call ++ ")"
             var out = ""
             if has_ret != 0:

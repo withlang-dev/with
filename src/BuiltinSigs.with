@@ -28,7 +28,6 @@ fn builtin_sig_table():
     t.push(sig("array", "split_at_mut", "mid: i64"))
     t.push(sig("int", "rotate_left", "n: u32"))
     t.push(sig("int", "rotate_right", "n: u32"))
-    t.push(sig("float", "mul_add", "a: Self, b: Self"))
     t.push(sig("Sender", "send", "value: T"))
     t.push(sig("List", "with_capacity", "capacity: i64"))
     t.push(sig("List", "new_in", "allocator: A"))

@@ -10121,8 +10121,6 @@ impl Sema:
             if method_name == "bitreverse": return MirIntrinsic.BITREVERSE
             if method_name == "abs": return MirIntrinsic.ABS
         if tk == TypeKind.TY_FLOAT:
-            if method_name == "abs": return MirIntrinsic.ABS
-            if method_name == "mul_add": return MirIntrinsic.FMA
             if math_fn_lookup(method_name) >= 0: return MirIntrinsic.MATH_FN
         let type_name_sym = get_type_name(resolved)
         if type_name_sym == 0:
@@ -37138,8 +37136,6 @@ impl Sema:
             if method_name == "abs":
                 return unsigned_counterpart(recv_type)
         if tk == TypeKind.TY_FLOAT:
-            if method_name == "abs" or method_name == "mul_add":
-                return recv_type
             // `x.cos()`: every MathBuiltins row is a width-generic float method
             // whose result is the receiver's own float type.
             if math_fn_lookup(method_name) >= 0:
@@ -37242,15 +37238,12 @@ impl Sema:
         // type so a mixed-type call like u32.min(i32) is rejected by normal
         // argument checking rather than silently accepted (#511).
         let recv_tk = get_type_kind(resolved)
-        if recv_tk == TypeKind.TY_INT or recv_tk == TypeKind.TY_FLOAT:
-            if pool_resolve(field) == "mul_add" and (arg_index == 0 or arg_index == 1):
+        if recv_tk == TypeKind.TY_FLOAT and arg_index >= 0:
+            // A multi-operand math builtin as a method (`x.pow(y)`, `x.fma(a, b)`):
+            // every explicit argument shares the receiver's float type.
+            let math_id = math_fn_lookup(pool_resolve(field))
+            if math_id >= 0 and arg_index + 1 < math_fn_arity(math_id):
                 return resolved as i32
-            // A two-operand math builtin as a method (`x.pow(y)`): the one
-            // explicit argument shares the receiver's float type.
-            if recv_tk == TypeKind.TY_FLOAT and arg_index == 0:
-                let math_id = math_fn_lookup(pool_resolve(field))
-                if math_id >= 0 and math_fn_arity(math_id) == 2:
-                    return resolved as i32
         var owner_sym: i32 = 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             owner_sym = get_generic_inst_base(resolved as i32)
@@ -40303,8 +40296,10 @@ impl Sema:
             if arg_count != math_arity:
                 if math_arity == 1:
                     emit_error(pool_resolve(fn_sym) ++ "() expects one argument", node)
-                else:
+                else if math_arity == 2:
                     emit_error(pool_resolve(fn_sym) ++ "() expects two arguments", node)
+                else:
+                    emit_error(pool_resolve(fn_sym) ++ f"() expects {math_arity} arguments", node)
                 return 0
             // The call's float type is the float operand's width; with no
             // float operand it is f64. An integer operand converts to it, as

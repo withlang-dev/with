@@ -241,6 +241,17 @@ impl MinMax for f64:
     fn max(other: f64) -> f64:
         if *self != *self: other else if other != other: *self else if other > *self: other else: *self
 
+// Float `abs` and `mul_add` declared in the library (#3483); their bodies call
+// the width-generic MathBuiltins `fabs` / `fma` (`llvm.fabs` / `llvm.fma` in
+// LLVM, `fabsf`/`fabs` and `fmaf`/`fma` in C).
+impl f32:
+    pub fn abs() -> f32: fabs(*self)
+    pub fn mul_add(a: f32, b: f32) -> f32: fma(*self, a, b)
+
+impl f64:
+    pub fn abs() -> f64: fabs(*self)
+    pub fn mul_add(a: f64, b: f64) -> f64: fma(*self, a, b)
+
 // Core trait impls for primitive types
 
 impl Eq for i32: fn eq(other: &i32): *self == *other

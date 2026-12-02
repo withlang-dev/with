@@ -12273,8 +12273,8 @@ impl Codegen:
                 mf_fn_name = mf_fn_name ++ "f"
             let mf_args: List[i64] = []
             mf_args.push(mf_a)
-            if mf_arity == 2:
-                mf_args.push(mir_intrinsic_arg(body, args_id, 1))
+            for mi in 1..mf_arity:
+                mf_args.push(mir_intrinsic_arg(body, args_id, mi))
             let mf_pts: List[i64] = []
             for _ in 0..mf_arity: mf_pts.push(mf_ty)
             let mf_fnt = wl_function_type(mf_ty, list_data_i64(mf_pts), mf_arity, 0)
@@ -12291,73 +12291,20 @@ impl Codegen:
             result = wl_build_call(builder, mf_fnt, mf_func, list_data_i64(mf_args), mf_arity)
 
         else if intrinsic == MirIntrinsic.ABS:
+            // Integer abs (float abs is declared in std.traits via `fabs`, #3483).
+            // For unsigned operands abs is the identity (§17.6a); for signed: negate
+            // + select on sign.
             let abs_val = mir_intrinsic_arg(body, args_id, 0)
             let abs_ty = wl_type_of(abs_val)
-            let abs_tk = wl_get_type_kind(abs_ty)
-            let abs_is_float = abs_tk == wl_float_type_kind() or abs_tk == wl_double_type_kind()
-            if abs_is_float:
-                let abs_fn_name = if abs_tk == wl_float_type_kind(): "llvm.fabs.f32" else: "llvm.fabs.f64"
-                let abs_sym = intern.intern(abs_fn_name)
-                let abs_fv = fn_values.get(abs_sym)
-                let abs_ft = fn_fn_types.get(abs_sym)
-                if abs_fv.is_some() and abs_ft.is_some():
-                    let abs_args: List[i64] = []
-                    abs_args.push(abs_val)
-                    result = wl_build_call(builder, abs_ft.unwrap() as i64, abs_fv.unwrap() as i64, list_data_i64(abs_args), 1)
-                else:
-                    let abs_pts: List[i64] = []
-                    abs_pts.push(abs_ty)
-                    let abs_fnt = wl_function_type(abs_ty, list_data_i64(abs_pts), 1, 0)
-                    let abs_func = wl_add_function(llmod, abs_fn_name, abs_fnt)
-                    fn_values.insert(abs_sym, abs_func)
-                    fn_fn_types.insert(abs_sym, abs_fnt)
-                    let abs_args: List[i64] = []
-                    abs_args.push(abs_val)
-                    result = wl_build_call(builder, abs_fnt, abs_func, list_data_i64(abs_args), 1)
+            let abs_start = body.call_arg_starts[args_id]
+            let abs_op0 = body.call_arg_operands[abs_start]
+            if mir_operand_is_unsigned(body, abs_op0):
+                result = abs_val
             else:
-                // Integer abs. For unsigned operands abs is the identity (§17.6a);
-                // negating would produce a wrong value (#511). For signed: negate
-                // + select on sign.
-                let abs_start = body.call_arg_starts[args_id]
-                let abs_op0 = body.call_arg_operands[abs_start]
-                if mir_operand_is_unsigned(body, abs_op0):
-                    result = abs_val
-                else:
-                    let abs_zero = wl_const_int(abs_ty, 0, 0)
-                    let abs_neg = wl_build_sub(builder, abs_zero, abs_val)
-                    let abs_is_neg = wl_build_icmp(builder, wl_int_slt(), abs_val, abs_zero)
-                    result = wl_build_select(builder, abs_is_neg, abs_neg, abs_val)
-
-        else if intrinsic == MirIntrinsic.FMA:
-            let fma_a = mir_intrinsic_arg(body, args_id, 0)
-            let fma_b = mir_intrinsic_arg(body, args_id, 1)
-            let fma_c = mir_intrinsic_arg(body, args_id, 2)
-            let fma_ty = wl_type_of(fma_a)
-            let fma_tk = wl_get_type_kind(fma_ty)
-            let fma_fn_name = if fma_tk == wl_float_type_kind(): "llvm.fma.f32" else: "llvm.fma.f64"
-            let fma_sym = intern.intern(fma_fn_name)
-            let fma_fv = fn_values.get(fma_sym)
-            let fma_ft = fn_fn_types.get(fma_sym)
-            if fma_fv.is_some() and fma_ft.is_some():
-                let fma_args: List[i64] = []
-                fma_args.push(fma_a)
-                fma_args.push(fma_b)
-                fma_args.push(fma_c)
-                result = wl_build_call(builder, fma_ft.unwrap() as i64, fma_fv.unwrap() as i64, list_data_i64(fma_args), 3)
-            else:
-                let fma_pts: List[i64] = []
-                fma_pts.push(fma_ty)
-                fma_pts.push(fma_ty)
-                fma_pts.push(fma_ty)
-                let fma_fnt = wl_function_type(fma_ty, list_data_i64(fma_pts), 3, 0)
-                let fma_func = wl_add_function(llmod, fma_fn_name, fma_fnt)
-                fn_values.insert(fma_sym, fma_func)
-                fn_fn_types.insert(fma_sym, fma_fnt)
-                let fma_args: List[i64] = []
-                fma_args.push(fma_a)
-                fma_args.push(fma_b)
-                fma_args.push(fma_c)
-                result = wl_build_call(builder, fma_fnt, fma_func, list_data_i64(fma_args), 3)
+                let abs_zero = wl_const_int(abs_ty, 0, 0)
+                let abs_neg = wl_build_sub(builder, abs_zero, abs_val)
+                let abs_is_neg = wl_build_icmp(builder, wl_int_slt(), abs_val, abs_zero)
+                result = wl_build_select(builder, abs_is_neg, abs_neg, abs_val)
 
         else:
             return false

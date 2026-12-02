@@ -1,0 +1,68 @@
+//! expect-stdout: ok
+
+// #3483: float `abs`/`mul_add`, collection `len32`/`len64`/`ulen32`/`is_empty`,
+// and channel endpoint `close` are declared in std with real bodies and work as
+// both method calls and first-class method values (§9.3a).
+use std.channel
+
+fn main:
+    // f32 and f64 abs / mul_add
+    let a32: f32 = -3.5
+    let b32: f32 = 2.0
+    let c32: f32 = 1.25
+    assert(a32.abs() == 3.5)
+    assert((-0.0 as f32).abs() == 0.0)
+    assert(b32.mul_add(a32, c32) == -5.75)
+
+    let a64: f64 = -4.25
+    let b64: f64 = 3.0
+    let c64: f64 = 0.75
+    assert(a64.abs() == 4.25)
+    assert((-0.0).abs() == 0.0)
+    assert(b64.mul_add(a64, c64) == -12.0)
+
+    // Method values on f32 / f64
+    let fabs32 = f32.abs
+    let fabs64 = f64.abs
+    let fma32 = f32.mul_add
+    let fma64 = f64.mul_add
+    assert(fabs32(&a32) == 3.5)
+    assert(fabs64(&a64) == 4.25)
+    assert(fma32(&b32, a32, c32) == -5.75)
+    assert(fma64(&b64, a64, c64) == -12.0)
+
+    // Collection len32 / len64 / ulen32 / is_empty (calls + method values)
+    let xs: List[i32] = [10, 20, 30]
+    let l32 = List[i32].len32
+    let l64 = List[i32].len64
+    let ul32 = List[i32].ulen32
+    assert(xs.len32() == 3 and l32(&xs) == 3)
+    assert(xs.len64() == 3 and l64(&xs) == 3)
+    assert(xs.ulen32() == 3 and ul32(&xs) == 3)
+
+    let m: HashMap[str, i32] = ["a": 1, "b": 2]
+    let m32 = HashMap[str, i32].len32
+    let me = HashMap[str, i32].is_empty
+    assert(m.len32() == 2 and m32(&m) == 2)
+    assert(m.len64() == 2 and m.ulen32() == 2)
+    assert(not m.is_empty() and not me(&m))
+
+    var s: HashSet[i32] = HashSet.new()
+    assert(s.is_empty() and s.len32() == 0 and s.len64() == 0 and s.ulen32() == 0)
+    s.insert(7)
+    let s32 = HashSet[i32].len32
+    let se = HashSet[i32].is_empty
+    assert(s.len32() == 1 and s32(&s) == 1)
+    assert(not s.is_empty() and not se(&s))
+
+    // Sender.close / Receiver.close (calls + method values)
+    let (tx, rx) = chan[i32](2)
+    tx.send(99)
+    let close_tx = Sender[i32].close
+    close_tx(&tx)
+    assert(rx.recv().unwrap() == 99)
+    assert(rx.recv().is_none())
+    let close_rx = Receiver[i32].close
+    close_rx(&rx)
+
+    print("ok")
