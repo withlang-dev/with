@@ -39943,8 +39943,8 @@ impl Sema:
         let resolved_tk = get_type_kind(recv_type)
         let primitive_len_ret = collection_len_method_return_type(pool_resolve(field))
         if resolved_tk == TypeKind.TY_STR:
-            if primitive_len_ret != 0:
-                return primitive_len_ret
+            if field == syms.len:
+                return ty_isize as i32
             let str_builtin_ret = builtin_intrinsic_method_return_type(recv_type as i32, type_name_sym, field)
             if str_builtin_ret != 0:
                 return str_builtin_ret

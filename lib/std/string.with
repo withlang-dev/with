@@ -210,6 +210,24 @@ impl str:
     pub comptime fn as_view() -> StrView:
         self
 
+    /// Whether the text has no bytes.
+    pub comptime fn is_empty() -> bool: self.len() == 0
+
+    /// The byte length as a signed 32-bit integer, panicking if it does not fit.
+    pub fn len32() -> i32:
+        let n: i64 = self.len()
+        if n < 0 or n > 2147483647: panic("collection length does not fit in len32()")
+        n as i32
+
+    /// The byte length as a signed 64-bit integer.
+    pub comptime fn len64() -> i64: self.len()
+
+    /// The byte length as an unsigned 32-bit integer, panicking if it does not fit.
+    pub fn ulen32() -> u32:
+        let n: i64 = self.len()
+        if n < 0 or n > 4294967295: panic("collection length does not fit in ulen32()")
+        n as u32
+
     /// Whether `needle` occurs in the text. Bytes are compared. Declared
     /// here, as D110 asks of every built-in method (#3483).
     pub comptime fn contains(needle: &str) -> bool: with_str_contains_ref(self, needle) != 0

@@ -11204,11 +11204,6 @@ impl Codegen:
                 with_eprint(f"[mir-str-len] recv_ty_kind={wl_get_type_kind(wl_type_of(recv))}")
             result = wl_build_extract_value(builder, recv, 1)
 
-        else if intrinsic == MirIntrinsic.STR_LEN32 or intrinsic == MirIntrinsic.STR_LEN64 or intrinsic == MirIntrinsic.STR_ULEN32:
-            let recv = mir_intrinsic_recv_str_value(body, args_id)
-            let raw_len = wl_build_extract_value(builder, recv, 1)
-            result = mir_convert_len_method_result(raw_len, intrinsic)
-
         else if intrinsic == MirIntrinsic.STR_CONTAINS_CHAR:
             let recv = mir_intrinsic_recv_str_value(body, args_id)
             let ch = mir_intrinsic_arg(body, args_id, 1)
