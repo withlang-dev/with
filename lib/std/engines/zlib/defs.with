@@ -1,6 +1,6 @@
 // std.engines.zlib.defs — shared definitions for migrated PCRE2
 use std.option
-use std.collections
+use std.collections.List
 use rt.rt_core
 
 pub fn is_alpha(__with_c: i32) -> bool {
@@ -51,23 +51,6 @@ pub extern fn ispunct(c: i32) -> i32
 pub extern fn iscntrl(c: i32) -> i32
 pub extern fn tolower(c: i32) -> i32
 pub extern fn toupper(c: i32) -> i32
-pub extern fn sqrt(x: f64) -> f64
-pub extern fn pow(base: f64, exp: f64) -> f64
-pub extern fn floor(x: f64) -> f64
-pub extern fn ceil(x: f64) -> f64
-pub extern fn round(x: f64) -> f64
-pub extern fn sin(x: f64) -> f64
-pub extern fn cos(x: f64) -> f64
-pub extern fn tan(x: f64) -> f64
-pub extern fn log(x: f64) -> f64
-pub extern fn log10(x: f64) -> f64
-pub extern fn exp(x: f64) -> f64
-pub extern fn fabs(x: f64) -> f64
-pub extern fn fmod(x: f64, y: f64) -> f64
-pub extern fn asin(x: f64) -> f64
-pub extern fn acos(x: f64) -> f64
-pub extern fn atan(x: f64) -> f64
-pub extern fn atan2(y: f64, x: f64) -> f64
 
 pub type c_void = opaque
 pub extern fn abort() -> Never
@@ -75,6 +58,18 @@ pub fn __ci_unreachable() -> Never: abort()
 
 // data model: LP64 (arm64-apple-macosx11.0)
 pub const C_DATA_MODEL: str = "LP64 (arm64-apple-macosx11.0)"
+pub unsafe fn __with_migrate_malloc(__with_n: u64) -> *mut c_void {
+    with_alloc(__with_n as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_calloc(__with_n: u64, __with_size: u64) -> *mut c_void {
+    with_alloc_zeroed(__with_n as i64, __with_size as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_realloc(__with_p: *mut c_void, __with_n: u64) -> *mut c_void {
+    with_realloc(__with_p as *mut u8, 0, __with_n as i64) as *mut c_void
+}
+pub unsafe fn __with_migrate_free(__with_p: *mut c_void) {
+    with_free(__with_p as *mut u8)
+}
 pub unsafe fn __with_builtin_add_overflow_i8(__with_a: i8, __with_b: i8, __with_out: *mut i8) -> bool {
     let __with_result = __with_a +% __with_b
     unsafe { (*__with_out = __with_result) }
@@ -281,7 +276,7 @@ pub type internal_state { pub strm: *mut z_stream_s = null, pub status: i32 = 0,
 impl Copy for internal_state
 
 @[repr(C)]
-pub type z_stream_s { pub next_in: *mut u8 = null, pub avail_in: u32 = 0, pub total_in: u64 = 0, pub next_out: *mut u8 = null, pub avail_out: u32 = 0, pub total_out: u64 = 0, pub msg: *mut c_char = null, pub state: *mut internal_state = null, pub zalloc: Option[unsafe extern "C" fn(*mut c_void, u32, u32) -> *mut c_void] = null, pub zfree: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> Unit] = null, pub opaque_: *mut c_void = null, pub data_type: i32 = 0, pub adler: u64 = 0, pub reserved: u64 = 0 }
+pub type z_stream_s { pub next_in: *const u8 = null, pub avail_in: u32 = 0, pub total_in: u64 = 0, pub next_out: *mut u8 = null, pub avail_out: u32 = 0, pub total_out: u64 = 0, pub msg: *const c_char = null, pub state: *mut internal_state = null, pub zalloc: Option[unsafe extern "C" fn(*mut c_void, u32, u32) -> *mut c_void] = null, pub zfree: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> Unit] = null, pub opaque: *mut c_void = null, pub data_type: i32 = 0, pub adler: u64 = 0, pub reserved: u64 = 0 }
 impl Copy for z_stream_s
 
 pub type z_stream = z_stream_s
@@ -296,7 +291,7 @@ pub type gz_header = gz_header_s
 
 pub type gz_headerp = *mut gz_header_s
 
-pub type in_func = unsafe extern "C" fn(*mut c_void, *mut *mut u8) -> u32
+pub type in_func = unsafe extern "C" fn(*mut c_void, *mut *const u8) -> u32
 
 pub type out_func = unsafe extern "C" fn(*mut c_void, *mut u8, u32) -> i32
 
@@ -367,7 +362,7 @@ pub let MIN_MATCH: i32 = 3
 pub let MAX_MATCH: i32 = 258
 pub let PRESET_DICT: i32 = 0x20
 pub let OS_CODE: i32 = 19
-pub fn zmemzero[T](dest: T, len: T) -> i64 {
+pub fn zmemzero(dest: *mut c_void, len: u64) -> *mut c_void {
     with_memset(dest as *mut u8, 0, len as i64)
 }
 pub fn Assert(cond: i32, msg: i32) {
@@ -481,7 +476,7 @@ pub fn MIN[T](a: T, b: T) -> T {
     (if (a > b): b else: a)
 }
 @[repr(C)]
-pub type gz_state { pub x: gzFile_s, pub mode: i32 = 0, pub fd: i32 = 0, pub path: *mut c_char = null, pub size: u32 = 0, pub want: u32 = 0, pub in_: *mut u8 = null, pub out: *mut u8 = null, pub direct: i32 = 0, pub junk: i32 = 0, pub how: i32 = 0, pub again: i32 = 0, pub start: i64 = 0, pub eof: i32 = 0, pub past: i32 = 0, pub level: i32 = 0, pub strategy: i32 = 0, pub reset: i32 = 0, pub skip: i64 = 0, pub err: i32 = 0, pub msg: *mut c_char = null, pub strm: z_stream_s }
+pub type gz_state { pub x: gzFile_s, pub mode: i32 = 0, pub fd: i32 = 0, pub path: *mut c_char = null, pub size: u32 = 0, pub want: u32 = 0, pub in: *mut u8 = null, pub out: *mut u8 = null, pub direct: i32 = 0, pub junk: i32 = 0, pub how: i32 = 0, pub again: i32 = 0, pub start: i64 = 0, pub eof: i32 = 0, pub past: i32 = 0, pub level: i32 = 0, pub strategy: i32 = 0, pub reset: i32 = 0, pub skip: i64 = 0, pub err: i32 = 0, pub msg: *mut c_char = null, pub strm: z_stream_s }
 impl Copy for gz_state
 
 pub type gz_statep = *mut gz_state
@@ -540,7 +535,7 @@ pub let BAD: i32 = 16209
 pub let MEM: i32 = 16210
 pub let SYNC: i32 = 16211
 @[repr(C)]
-pub type inflate_state { pub strm: *mut z_stream_s = null, pub mode: i32 = 0, pub last: i32 = 0, pub wrap: i32 = 0, pub havedict: i32 = 0, pub flags: i32 = 0, pub dmax: u32 = 0, pub check_: u64 = 0, pub total: u64 = 0, pub head: *mut gz_header_s = null, pub wbits: u32 = 0, pub wsize: u32 = 0, pub whave: u32 = 0, pub wnext: u32 = 0, pub window: *mut u8 = null, pub hold: u64 = 0, pub bits: u32 = 0, pub length: u32 = 0, pub offset: u32 = 0, pub extra: u32 = 0, pub lencode: *const code = null, pub distcode: *const code = null, pub lenbits: u32 = 0, pub distbits: u32 = 0, pub ncode: u32 = 0, pub nlen: u32 = 0, pub ndist: u32 = 0, pub have: u32 = 0, pub next: *mut code = null, pub lens: [u16; 320] = [0 as u16; 320], pub work: [u16; 288] = [0 as u16; 288], pub codes: [code; 1444], pub sane: i32 = 0, pub back: i32 = 0, pub was: u32 = 0 }
+pub type inflate_state { pub strm: *mut z_stream_s = null, pub mode: i32 = 0, pub last: i32 = 0, pub wrap: i32 = 0, pub havedict: i32 = 0, pub flags: i32 = 0, pub dmax: u32 = 0, pub check: u64 = 0, pub total: u64 = 0, pub head: *mut gz_header_s = null, pub wbits: u32 = 0, pub wsize: u32 = 0, pub whave: u32 = 0, pub wnext: u32 = 0, pub window: *mut u8 = null, pub hold: u64 = 0, pub bits: u32 = 0, pub length: u32 = 0, pub offset: u32 = 0, pub extra: u32 = 0, pub lencode: *const code = null, pub distcode: *const code = null, pub lenbits: u32 = 0, pub distbits: u32 = 0, pub ncode: u32 = 0, pub nlen: u32 = 0, pub ndist: u32 = 0, pub have: u32 = 0, pub next: *mut code = null, pub lens: [u16; 320] = [0 as u16; 320], pub work: [u16; 288] = [0 as u16; 288], pub codes: [code; 1444], pub sane: i32 = 0, pub back: i32 = 0, pub was: u32 = 0 }
 impl Copy for inflate_state
 
 pub let ENOUGH_LENS: i32 = 852
@@ -582,7 +577,7 @@ pub type tell_file_func = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i64
 pub type seek_file_func = unsafe extern "C" fn(*mut c_void, *mut c_void, u64, i32) -> i64
 
 @[repr(C)]
-pub type zlib_filefunc_def_s { pub zopen_file: Option[unsafe extern "C" fn(*mut c_void, *const c_char, i32) -> *mut c_void] = null, pub zread_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, u64) -> u64] = null, pub zwrite_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, u64) -> u64] = null, pub ztell_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i64] = null, pub zseek_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, u64, i32) -> i64] = null, pub zclose_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32] = null, pub zerror_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32] = null, pub opaque_: *mut c_void = null }
+pub type zlib_filefunc_def_s { pub zopen_file: Option[unsafe extern "C" fn(*mut c_void, *const c_char, i32) -> *mut c_void] = null, pub zread_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, u64) -> u64] = null, pub zwrite_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, u64) -> u64] = null, pub ztell_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i64] = null, pub zseek_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, u64, i32) -> i64] = null, pub zclose_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32] = null, pub zerror_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32] = null, pub opaque: *mut c_void = null }
 impl Copy for zlib_filefunc_def_s
 
 pub type zlib_filefunc_def = zlib_filefunc_def_s
@@ -594,7 +589,7 @@ pub type seek64_file_func = unsafe extern "C" fn(*mut c_void, *mut c_void, u64, 
 pub type open64_file_func = unsafe extern "C" fn(*mut c_void, *const c_void, i32) -> *mut c_void
 
 @[repr(C)]
-pub type zlib_filefunc64_def_s { pub zopen64_file: Option[unsafe extern "C" fn(*mut c_void, *const c_void, i32) -> *mut c_void] = null, pub zread_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, u64) -> u64] = null, pub zwrite_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, u64) -> u64] = null, pub ztell64_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64] = null, pub zseek64_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, u64, i32) -> i64] = null, pub zclose_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32] = null, pub zerror_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32] = null, pub opaque_: *mut c_void = null }
+pub type zlib_filefunc64_def_s { pub zopen64_file: Option[unsafe extern "C" fn(*mut c_void, *const c_void, i32) -> *mut c_void] = null, pub zread_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, u64) -> u64] = null, pub zwrite_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, u64) -> u64] = null, pub ztell64_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64] = null, pub zseek64_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void, u64, i32) -> i64] = null, pub zclose_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32] = null, pub zerror_file: Option[unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32] = null, pub opaque: *mut c_void = null }
 impl Copy for zlib_filefunc64_def_s
 
 pub type zlib_filefunc64_def = zlib_filefunc64_def_s
@@ -618,15 +613,6 @@ pub let ZLIB_FILEFUNC_MODE_WRITE: i32 = 2
 pub let ZLIB_FILEFUNC_MODE_READWRITEFILTER: i32 = 3
 pub let ZLIB_FILEFUNC_MODE_EXISTING: i32 = 4
 pub let ZLIB_FILEFUNC_MODE_CREATE: i32 = 8
-pub fn ZOPEN64[T](filefunc: T, filename: T, mode: T) -> T {
-    unsafe { call_zopen64(&filefunc, filename, mode) }
-}
-pub fn ZTELL64[T](filefunc: T, filestream: T) -> T {
-    unsafe { call_ztell64(&filefunc, filestream) }
-}
-pub fn ZSEEK64[T](filefunc: T, filestream: T, pos: T, mode: T) -> T {
-    unsafe { call_zseek64(&filefunc, filestream, pos, mode) }
-}
 pub type unzFile = *mut c_void
 
 @[repr(C)]
@@ -715,7 +701,7 @@ pub let unz_copyright: List[c_char] = [32, 117, 110, 122, 105, 112, 32, 49, 46, 
 
 pub let UNZ_BUFSIZE: i32 = 16384
 pub let UNZ_MAXFILENAMEINZIP: i32 = 256
-pub fn ALLOC[T](size: T) -> *mut c_void {
+pub fn ALLOC(size: u64) -> *mut c_void {
     (with_alloc((size) as i64) as *mut c_void)
 }
 pub let SIZECENTRALDIRITEM: i32 = 0x2e
@@ -723,4 +709,91 @@ pub let SIZEZIPLOCALHEADER: i32 = 0x1e
 pub let CASESENSITIVITYDEFAULTVALUE: i32 = 2
 pub let BUFREADCOMMENT: i32 = 0x400
 pub let CENTRALDIRINVALID: u64 = ((0 as u64) -% 1)
-pub let z_errmsg: List[*mut c_char] = [("need dictionary" as *mut c_char), ("stream end" as *mut c_char), ("" as *mut c_char), ("file error" as *mut c_char), ("stream error" as *mut c_char), ("data error" as *mut c_char), ("insufficient memory" as *mut c_char), ("buffer error" as *mut c_char), ("incompatible version" as *mut c_char), ("" as *mut c_char)]
+pub type zipFile = *mut c_void
+
+@[repr(C)]
+pub type tm_zip_s { pub tm_sec: i32 = 0, pub tm_min: i32 = 0, pub tm_hour: i32 = 0, pub tm_mday: i32 = 0, pub tm_mon: i32 = 0, pub tm_year: i32 = 0 }
+impl Copy for tm_zip_s
+
+pub type tm_zip = tm_zip_s
+
+@[repr(C)]
+pub type zip_fileinfo { pub tmz_date: tm_zip_s, pub dosDate: u64 = 0, pub internal_fa: u64 = 0, pub external_fa: u64 = 0 }
+impl Copy for zip_fileinfo
+
+pub type zipcharpc = *const c_char
+
+@[repr(C)]
+pub type linkedlist_datablock_internal_s { pub next_datablock: *mut linkedlist_datablock_internal_s = null, pub avail_in_this_block: u64 = 0, pub filled_in_this_block: u64 = 0, pub unused: u64 = 0, pub data: [u8; 4080] = [0 as u8; 4080] }
+impl Copy for linkedlist_datablock_internal_s
+
+pub type linkedlist_datablock_internal = linkedlist_datablock_internal_s
+
+@[repr(C)]
+pub type linkedlist_data_s { pub first_block: *mut linkedlist_datablock_internal_s = null, pub last_block: *mut linkedlist_datablock_internal_s = null }
+impl Copy for linkedlist_data_s
+
+pub type linkedlist_data = linkedlist_data_s
+
+pub type set_key_t = *mut c_char
+
+@[repr(C)]
+pub type set_rand_t { pub state: u64 = 0, pub inc: u64 = 0 }
+impl Copy for set_rand_t
+
+pub type set_node_t = set_node_s
+
+@[repr(C)]
+pub type set_node_s { pub key: *mut c_char = null, pub size: i16 = 0, pub fill: i16 = 0, pub right: *mut *mut set_node_s = null }
+impl Copy for set_node_s
+
+@[repr(C)]
+pub type set_s { pub head: *mut set_node_s = null, pub path: *mut set_node_s = null, pub node: *mut set_node_s = null, pub depth: i16 = 0, pub ran: u64 = 0, pub gen: set_rand_t, pub env: c_jmp_buf }
+impl Copy for set_s
+
+pub type set_t = set_s
+
+@[repr(C)]
+pub type block_t { pub next: *mut u8 = null, pub left: u64 = 0, pub node: *mut linkedlist_datablock_internal_s = null }
+impl Copy for block_t
+
+@[repr(C)]
+pub type curfile64_info { pub stream: z_stream_s, pub stream_initialised: i32 = 0, pub pos_in_buffered_data: u32 = 0, pub pos_local_header: u64 = 0, pub central_header: *mut c_char = null, pub size_centralExtra: u64 = 0, pub size_centralheader: u64 = 0, pub size_centralExtraFree: u64 = 0, pub flag: u64 = 0, pub method: i32 = 0, pub raw: i32 = 0, pub buffered_data: [u8; 65536] = [0 as u8; 65536], pub dosDate: u64 = 0, pub crc32: u64 = 0, pub encrypt: i32 = 0, pub zip64: i32 = 0, pub pos_zip64extrainfo: u64 = 0, pub totalCompressedData: u64 = 0, pub totalUncompressedData: u64 = 0, pub keys: [u64; 3] = [0 as u64; 3], pub pcrc_32_tab: *const u32 = null, pub crypt_header_size: u32 = 0 }
+impl Copy for curfile64_info
+
+@[repr(C)]
+pub type zip64_internal { pub z_filefunc: zlib_filefunc64_32_def_s, pub filestream: *mut c_void = null, pub central_dir: linkedlist_data_s, pub in_opened_file_inzip: i32 = 0, pub ci: curfile64_info, pub begin_pos: u64 = 0, pub add_position_when_writing_offset: u64 = 0, pub number_entry: u64 = 0, pub globalcomment: *mut c_char = null, pub set: set_s, pub block: block_t }
+impl Copy for zip64_internal
+
+pub let zip_copyright: List[c_char] = [32, 122, 105, 112, 32, 49, 46, 48, 49, 32, 67, 111, 112, 121, 114, 105, 103, 104, 116, 32, 49, 57, 57, 56, 45, 50, 48, 48, 52, 32, 71, 105, 108, 108, 101, 115, 32, 86, 111, 108, 108, 97, 110, 116, 32, 45, 32, 104, 116, 116, 112, 115, 58, 47, 47, 119, 119, 119, 46, 119, 105, 110, 105, 109, 97, 103, 101, 46, 99, 111, 109, 47, 122, 76, 105, 98, 68, 108, 108, 47, 109, 105, 110, 105, 122, 105, 112, 46, 104, 116, 109, 108, 0]
+
+pub let ZIP_OK: i32 = 0
+pub let ZIP_EOF: i32 = 0
+pub let ZIP_ERRNO: i32 = -1
+pub let ZIP_PARAMERROR: i32 = -102
+pub let ZIP_BADZIPFILE: i32 = -103
+pub let ZIP_INTERNALERROR: i32 = -104
+pub let APPEND_STATUS_CREATE: i32 = 0
+pub let APPEND_STATUS_CREATEAFTER: i32 = 1
+pub let APPEND_STATUS_ADDINZIP: i32 = 2
+pub let VERSIONMADEBY: i32 = 0x0
+pub let Z_BUFSIZE: i32 = 65536
+pub let Z_MAXFILENAMEINZIP: i32 = 256
+pub fn MAKEULONG64[T](a: T, b: T) -> u64 {
+    (((a as u64) | (((b as u64) as u64) << 32)) as u64)
+}
+pub let SIZEDATA_INDATABLOCK: i32 = 4080
+pub let LOCALHEADERMAGIC: i32 = 0x04034b50
+pub let CENTRALHEADERMAGIC: i32 = 0x02014b50
+pub let ENDHEADERMAGIC: i32 = 0x06054b50
+pub let ZIP64ENDHEADERMAGIC: i32 = 0x6064b50
+pub let ZIP64ENDLOCHEADERMAGIC: i32 = 0x7064b50
+pub let FLAG_LOCALHEADER_OFFSET: i32 = 0x06
+pub let CRC_LOCALHEADER_OFFSET: i32 = 0x0e
+pub let SIZECENTRALHEADER: i32 = 0x2e
+pub fn set_cmp(a: *const c_char, b: *const c_char) -> i32 {
+    strcmp(a, b)
+}
+pub let RAND_HEAD_LEN: i32 = 12
+pub let ZCR_SEED2: u64 = 3141592654
+pub let z_errmsg: List[*const c_char] = [(("need dictionary" as *mut c_char) as *const c_char), (("stream end" as *mut c_char) as *const c_char), (("" as *mut c_char) as *const c_char), (("file error" as *mut c_char) as *const c_char), (("stream error" as *mut c_char) as *const c_char), (("data error" as *mut c_char) as *const c_char), (("insufficient memory" as *mut c_char) as *const c_char), (("buffer error" as *mut c_char) as *const c_char), (("incompatible version" as *mut c_char) as *const c_char), (("" as *mut c_char) as *const c_char)]

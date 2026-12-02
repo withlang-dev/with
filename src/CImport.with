@@ -1410,6 +1410,7 @@ fn ci_type_decl_name_exists(session: i64, name: &str): ci_decl_name_has(session,
 fn ci_translated_builtin_type_name(name: &str) -> bool:
     if name == "c_void": return true
     if name == "c_va_list": return true
+    if name == "c_jmp_buf": return true
     if name == "c_char": return true
     if name == "c_short": return true
     if name == "c_ushort": return true
@@ -3730,6 +3731,7 @@ fn ci_map_builtin_typedef(name: &str) -> str:
     // never the migration host's canonical spelling, so a corpus migrated
     // on macOS runs its variadic definitions on Linux too.
     if name == "va_list" or name == "__builtin_va_list" or name == "__gnuc_va_list": return "c_va_list"
+    if name == "jmp_buf": return "c_jmp_buf"
     ""
 
 fn ci_normalize_translated_type_name(name: &str) -> str:
@@ -4747,7 +4749,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                             inferred_ret = forwarded_ret
                         let r = ci_render_generated_fn_body(fn_kw ++ safe_name ++ type_params ++ "(" ++ param_decl ++ ")" ++ ci_ret_suffix(inferred_ret), "    " ++ translated)
                         with_cimport_mark_name_emitted(name)
-                        if not ci_migrate_shared_decl_add("fn", safe_name, r):
+                        if ci_migrate_text_names_unit_own(type_session, r) or not ci_migrate_shared_decl_add("fn", safe_name, r):
                             output = output ++ r ++ "\n"
                         known_macro_returns = known_macro_returns ++ safe_name ++ "=" ++ inferred_ret ++ "|"
                     else:
@@ -7854,6 +7856,10 @@ impl CiExprPool:
             let else_id = self.get_d2(value_id) as CiExprId
             if self.kind(then_id) == CiExprKind.CIE_INT_LIT and self.kind(else_id) == CiExprKind.CIE_INT_LIT and self.get_string(self.get_d0(then_id)) == "1" and self.get_string(self.get_d0(else_id)) == "0":
                 return self.get_d0(value_id) as CiExprId
+        // A C string literal in boolean context (`assert("msg" && cond)`) has
+        // a non-null static address, so it is always true.
+        if self.kind(value_id) == CiExprKind.CIE_STRING_LIT:
+            return self.bool_lit(1, 0)
         if with_ci_type_is_pointer(session, cursor):
             let null_e = self.null_ptr(0)
             let folded = self.fold_nonnull_fn_null_compare(session, types, value_id, null_e, false, true)
@@ -10875,6 +10881,8 @@ fn ci_cursor_is_array_type(session: i64, cursor: i32) -> bool:
     // va_list is a pointer (`&args[0] as *mut __va_list_tag` indexed an
     // opaque type, c-migrator-basic-tests' build-vacopy on linux-x86_64, #2582).
     if cimport_type_is_va_list_at(session, ty, false):
+        return false
+    if with_ci_type_translated(session, ty) == "c_jmp_buf":
         return false
     ci_type_kind_is_array(with_ci_type_kind(session, with_ci_type_canonical(session, ty)))
 
@@ -14864,6 +14872,54 @@ impl CiStmtPool:
                 return CiValueExprIR {
                     setup_stmt: setup,
                     value_expr: exprs.add(CiExprKind.CIE_CALL, exprs.ident(exprs.add_string("fence"), 0) as i32, fence_args, 1, 0),
+                }
+            // #1217: C99 setjmp/longjmp lower to std.libc's `setjmp`/`longjmp`
+            // taking `*mut c_jmp_buf`. Because C's `jmp_buf` is an array
+            // typedef, Clang decays `set->env` / `g_env` with an ImplicitCast;
+            // peel it and take `&raw mut` of the `c_jmp_buf` storage.
+            if callee_text == "setjmp" or callee_text == "_setjmp" or callee_text == "__intrinsic_setjmp" or callee_text == "__intrinsic_setjmpex" or callee_text == "longjmp" or callee_text == "_longjmp":
+                let is_longjmp = callee_text == "longjmp" or callee_text == "_longjmp"
+                let canonical_sj = if is_longjmp: "longjmp" else: "setjmp"
+                let needed_args = if is_longjmp: 2 else: 1
+                if nc - first_arg < needed_args:
+                    return ci_value_ir_invalid()
+                let env_cursor = with_ci_child(session, cursor, first_arg)
+                let env_peeled = ci_peel_transparent(session, env_cursor)
+                let env_ty = with_ci_type_translated(session, with_ci_cursor_type(session, env_peeled))
+                let env_ir = self.lower_value_expr_ir(session, if env_ty == "c_jmp_buf": env_peeled else: env_cursor, exprs, types, scope)
+                if not ci_value_ir_valid(env_ir):
+                    return ci_value_ir_invalid()
+                setup = self.merge_ir(setup, env_ir.setup_stmt)
+                var env_arg = env_ir.value_expr
+                if env_ty == "c_jmp_buf":
+                    env_arg = exprs.add(CiExprKind.CIE_ADDR_OF, env_arg as i32, 1, 0, 0)
+                else:
+                    let ptr_jmp_ty = types.type_from_translated_text("*mut c_jmp_buf")
+                    if ptr_jmp_ty != 0:
+                        env_arg = exprs.coerce_value_expr_for_target(session, ptr_jmp_ty, env_cursor, env_arg, types)
+                        if env_arg == 0:
+                            return ci_value_ir_invalid()
+                var val_arg: CiExprId = 0
+                if is_longjmp:
+                    let val_cursor = with_ci_child(session, cursor, first_arg + 1)
+                    let val_ir = self.lower_value_expr_ir(session, val_cursor, exprs, types, scope)
+                    if not ci_value_ir_valid(val_ir):
+                        return ci_value_ir_invalid()
+                    setup = self.merge_ir(setup, val_ir.setup_stmt)
+                    let c_int_ty = types.type_from_translated_text("c_int")
+                    val_arg = if c_int_ty != 0: exprs.coerce_value_expr_for_target(session, c_int_ty, val_cursor, val_ir.value_expr, types) else: val_ir.value_expr
+                    if val_arg == 0:
+                        return ci_value_ir_invalid()
+                let sj_args_start = exprs.extra_len()
+                exprs.add_extra(env_arg as i32)
+                if is_longjmp:
+                    exprs.add_extra(val_arg as i32)
+                let sj_ref_cursor = if nc > 0: with_ci_child(session, cursor, 0) else: cursor
+                if not ci_note_filtered_system_symbol_ref_at(session, sj_ref_cursor, canonical_sj, CI_LIBC_KIND_FN):
+                    return ci_value_ir_invalid()
+                return CiValueExprIR {
+                    setup_stmt: setup,
+                    value_expr: exprs.add(CiExprKind.CIE_CALL, exprs.ident(exprs.add_string(canonical_sj), 0) as i32, sj_args_start, needed_args, 0),
                 }
             var ai = first_arg
             while ai < nc:
@@ -22094,12 +22150,11 @@ fn ci_body_assigns_to(session: i64, cursor: i32, name: &str) -> bool:
         i = i + 1
     false
 
-// §13.5b: setjmp/longjmp are unsupported for migration. Recognize a call
-// whose callee resolves to a member of the setjmp/longjmp family. The
-// macro forms (`setjmp`, `sigsetjmp`) expand to the underscore/builtin
-// spellings after preprocessing, so all of them are matched.
+// #1217: plain setjmp/longjmp are supported (c_jmp_buf + returns_twice);
+// sigsetjmp/siglongjmp and GCC's __builtin_setjmp/__builtin_longjmp remain
+// refused loudly.
 fn ci_is_setjmp_longjmp_name(name: &str):
-    name == "setjmp" or name == "_setjmp" or name == "sigsetjmp" or name == "__sigsetjmp" or name == "longjmp" or name == "_longjmp" or name == "siglongjmp" or name == "__builtin_setjmp" or name == "__builtin_longjmp"
+    name == "sigsetjmp" or name == "__sigsetjmp" or name == "siglongjmp" or name == "__builtin_setjmp" or name == "__builtin_longjmp"
 
 // Find the first setjmp/longjmp-family call cursor in a subtree, or -1.
 fn ci_find_setjmp_longjmp_call(session: i64, cursor: i32) -> i32:
@@ -24185,6 +24240,8 @@ fn ci_libc_portable_callee(name: &str) -> str:
     // FP_* values, which is what the C text compares it with.
     if name == "__fpclassify" or name == "__fpclassifyd" or name == "__fpclassifyl": return "fpclassify"
     if name == "__fpclassifyf": return "fpclassifyf"
+    if name == "_setjmp" or name == "__intrinsic_setjmp" or name == "__intrinsic_setjmpex": return "setjmp"
+    if name == "_longjmp": return "longjmp"
     if name == "__error" or name == "__errno_location" or name == "_errno": return "errno_ptr"
     if name == "_fileno": return "fileno"
     if name == "_isatty": return "isatty"
@@ -24258,7 +24315,7 @@ fn ci_libc_symbol_kind_mask(name: &str) -> i32:
     if ci_is_libm_fn(name) or ci_is_libc_math_fn(name) or ci_float_class_fn(name).len() > 0: return CI_LIBC_KIND_FN
     // `fpclassify` and the spellings it expands to (ci_libc_portable_callee).
     if name == "fpclassify" or name == "fpclassifyf" or name == "__fpclassify" or name == "__fpclassifyd" or name == "__fpclassifyf" or name == "__fpclassifyl": return CI_LIBC_KIND_FN
-    if name == "abort" or name == "exit" or name == "clock" or name == "time" or name == "isatty": return CI_LIBC_KIND_FN
+    if name == "abort" or name == "exit" or name == "setjmp" or name == "longjmp" or name == "clock" or name == "time" or name == "isatty": return CI_LIBC_KIND_FN
     if name == "__assert_rtn" or name == "__assert_fail" or name == "_assert": return CI_LIBC_KIND_FN
     if name == "mkstemp" or name == "realpath": return CI_LIBC_KIND_FN
     if name == "open" or name == "read" or name == "write" or name == "close": return CI_LIBC_KIND_FN

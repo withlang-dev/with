@@ -14,7 +14,7 @@ use std.engines.zlib.crc32
 use std.engines.zlib.inftrees
 use std.engines.zlib.trees
 use std.option
-use std.collections
+use std.collections.List
 
 // contract: unproved:0:NULL is an accepted argument
 pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 {
@@ -544,7 +544,7 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
                 ((*__local_s).pending = (*__local_s).pending_buf_size)
 
-                loop {
+                do {
                     var __ci_expr_logic_44: i32 = 0
 
                     if (*(*__local_s).gzhead).hcrc {
@@ -556,10 +556,7 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
                     }
 
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
                 ((*__local_s).gzindex = ((*__local_s).gzindex +% __local_copy_))
 
@@ -582,7 +579,7 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
             ((*__local_s).pending = ((*__local_s).pending +% __local_left))
 
-            loop {
+            do {
                 var __ci_expr_logic_45: i32 = 0
 
                 if (*(*__local_s).gzhead).hcrc {
@@ -594,10 +591,7 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
                 }
 
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
             ((*__local_s).gzindex = ((0 as u64)))
 
@@ -613,9 +607,9 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
             var __local_val: i32
 
-            loop {
+            do {
                 if ((*__local_s).pending == (*__local_s).pending_buf_size) {
-                    loop {
+                    do {
                         var __ci_expr_logic_46: i32 = 0
 
                         if (*(*__local_s).gzhead).hcrc {
@@ -627,10 +621,7 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
                         }
 
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
                     flush_pending(__param_strm)
 
@@ -661,12 +652,9 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
 
 
-                if not ((__local_val != 0)) {
-                    break
-                }
-            }
+            } while (__local_val != 0)
 
-            loop {
+            do {
                 var __ci_expr_logic_49: i32 = 0
 
                 if (*(*__local_s).gzhead).hcrc {
@@ -678,10 +666,7 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
                 }
 
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
             ((*__local_s).gzindex = ((0 as u64)))
 
@@ -697,9 +682,9 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
             var __local_val_1: i32
 
-            loop {
+            do {
                 if ((*__local_s).pending == (*__local_s).pending_buf_size) {
-                    loop {
+                    do {
                         var __ci_expr_logic_50: i32 = 0
 
                         if (*(*__local_s).gzhead).hcrc {
@@ -711,10 +696,7 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
                         }
 
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
                     flush_pending(__param_strm)
 
@@ -745,12 +727,9 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
 
 
 
-                if not ((__local_val_1 != 0)) {
-                    break
-                }
-            }
+            } while (__local_val_1 != 0)
 
-            loop {
+            do {
                 var __ci_expr_logic_53: i32 = 0
 
                 if (*(*__local_s).gzhead).hcrc {
@@ -762,10 +741,7 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
                 }
 
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
         }
 
@@ -892,17 +868,14 @@ pub unsafe fn deflate(__param_strm: *mut z_stream_s, __param_flush: i32) -> i32 
                     _tr_stored_block(__local_s, null, (0 as u64), (0 as i32))
 
                     if (__param_flush == 3) {
-                        loop {
+                        do {
                             (((*__local_s).head[(((*__local_s).hash_size as u32) -% (1 as u32))]) = ((0 as u16)))
 
                             with_memset((((*__local_s).head as *mut c_void) as *mut u8), (0 as i32), (((((((*__local_s).hash_size as u32) -% (1 as u32)) as u64) *% (sizeof[u16]() as u64)) as u64) as i64))
 
                             ((*__local_s).slid = ((0 as i32)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
                         if ((*__local_s).lookahead == 0) {
                             ((*__local_s).strstart = ((0 as u32)))
@@ -1041,30 +1014,30 @@ pub unsafe fn deflateEnd(__param_strm: *mut z_stream_s) -> i32 {
     (__local_status = (*(*__param_strm).state).status)
 
     if ((*(*__param_strm).state).pending_buf != null) {
-        (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*(*__param_strm).state).pending_buf as *mut c_void))
+        (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*(*__param_strm).state).pending_buf as *mut c_void))
     }
 
 
 
     if ((*(*__param_strm).state).head != null) {
-        (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*(*__param_strm).state).head as *mut c_void))
+        (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*(*__param_strm).state).head as *mut c_void))
     }
 
 
 
     if ((*(*__param_strm).state).prev != null) {
-        (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*(*__param_strm).state).prev as *mut c_void))
+        (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*(*__param_strm).state).prev as *mut c_void))
     }
 
 
 
     if ((*(*__param_strm).state).window != null) {
-        (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*(*__param_strm).state).window as *mut c_void))
+        (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*(*__param_strm).state).window as *mut c_void))
     }
 
 
 
-    (*__param_strm).zfree.unwrap()((*__param_strm).opaque_, ((*__param_strm).state as *mut c_void))
+    (*__param_strm).zfree.unwrap()((*__param_strm).opaque, ((*__param_strm).state as *mut c_void))
 
     ((*__param_strm).state = null)
 
@@ -1087,7 +1060,7 @@ pub unsafe fn deflateSetDictionary(__param_strm: *mut z_stream_s, __param_dictio
 
     var __local_avail: u32
 
-    var __local_next: *mut u8
+    var __local_next: *const u8
 
     var __ci_expr_logic_0: i32
 
@@ -1142,17 +1115,14 @@ pub unsafe fn deflateSetDictionary(__param_strm: *mut z_stream_s, __param_dictio
 
     if (__local_dictLength >= (*__local_s).w_size) {
         if (__local_wrap == 0) {
-            loop {
+            do {
                 (((*__local_s).head[(((*__local_s).hash_size as u32) -% (1 as u32))]) = ((0 as u16)))
 
                 with_memset((((*__local_s).head as *mut c_void) as *mut u8), (0 as i32), (((((((*__local_s).hash_size as u32) -% (1 as u32)) as u64) *% (sizeof[u16]() as u64)) as u64) as i64))
 
                 ((*__local_s).slid = ((0 as i32)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
             ((*__local_s).strstart = ((0 as u32)))
 
@@ -1174,7 +1144,7 @@ pub unsafe fn deflateSetDictionary(__param_strm: *mut z_stream_s, __param_dictio
 
     ((*__param_strm).avail_in = __local_dictLength)
 
-    ((*__param_strm).next_in = ((__local_dictionary as *mut u8)))
+    ((*__param_strm).next_in = __local_dictionary)
 
     fill_window(__local_s)
 
@@ -1183,7 +1153,7 @@ pub unsafe fn deflateSetDictionary(__param_strm: *mut z_stream_s, __param_dictio
 
         (__local_n = (((((*__local_s).lookahead as u32) -% (2 as u32)) as u32)))
 
-        loop {
+        do {
             ((*__local_s).ins_h = (((((((((*__local_s).ins_h as u32) << ((*__local_s).hash_shift as u32)) as u32) ^ ((((*__local_s).window[((((__local_str as u32) +% (3 as u32)) as u32) -% (1 as u32))]) as i32) as u32)) as u32) & ((*__local_s).hash_mask as u32)) as u32)))
 
             (((*__local_s).prev[((__local_str as u32) & ((*__local_s).w_mask as u32))]) = ((((*__local_s).head[(*__local_s).ins_h]) as u16)))
@@ -1192,10 +1162,9 @@ pub unsafe fn deflateSetDictionary(__param_strm: *mut z_stream_s, __param_dictio
 
             (__local_str = (__local_str +% 1))
 
+        } while {
             (__local_n = (__local_n -% 1))
-            if not (__local_n) {
-                break
-            }
+            __local_n
         }
 
         ((*__local_s).strstart = __local_str)
@@ -1292,7 +1261,7 @@ pub unsafe fn deflateCopy(__param_dest: *mut z_stream_s, __param_source: *mut z_
 
     with_memcpy(((__param_dest as *mut c_void) as *mut u8), ((__param_source as *const c_void) as *const u8), ((sizeof[z_stream_s]() as u64) as i64))
 
-    (__local_ds = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque_, (1 as u32), (5968 as u32)) as *mut internal_state)))
+    (__local_ds = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque, (1 as u32), (5968 as u32)) as *mut internal_state)))
 
     if (__local_ds == 0) {
         return -4
@@ -1306,13 +1275,13 @@ pub unsafe fn deflateCopy(__param_dest: *mut z_stream_s, __param_source: *mut z_
 
     ((*__local_ds).strm = __param_dest)
 
-    ((*__local_ds).window = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque_, (*__local_ds).w_size, (2 as u32)) as *mut u8)))
+    ((*__local_ds).window = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque, (*__local_ds).w_size, (2 as u32)) as *mut u8)))
 
-    ((*__local_ds).prev = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque_, (*__local_ds).w_size, (2 as u32)) as *mut u16)))
+    ((*__local_ds).prev = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque, (*__local_ds).w_size, (2 as u32)) as *mut u16)))
 
-    ((*__local_ds).head = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque_, (*__local_ds).hash_size, (2 as u32)) as *mut u16)))
+    ((*__local_ds).head = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque, (*__local_ds).hash_size, (2 as u32)) as *mut u16)))
 
-    ((*__local_ds).pending_buf = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque_, (*__local_ds).lit_bufsize, (4 as u32)) as *mut u8)))
+    ((*__local_ds).pending_buf = (((*__param_dest).zalloc.unwrap()((*__param_dest).opaque, (*__local_ds).lit_bufsize, (4 as u32)) as *mut u8)))
 
     var __ci_expr_logic_3: i32
 
@@ -1498,17 +1467,14 @@ pub unsafe fn deflateParams(__param_strm: *mut z_stream_s, __param_level: i32, _
             if ((*__local_s).matches == 1) {
                 slide_hash(__local_s)
             } else {
-                loop {
+                do {
                     (((*__local_s).head[(((*__local_s).hash_size as u32) -% (1 as u32))]) = ((0 as u16)))
 
                     with_memset((((*__local_s).head as *mut c_void) as *mut u8), (0 as i32), (((((((*__local_s).hash_size as u32) -% (1 as u32)) as u64) *% (sizeof[u16]() as u64)) as u64) as i64))
 
                     ((*__local_s).slid = ((0 as i32)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
             }
 
             ((*__local_s).matches = ((0 as u32)))
@@ -1619,32 +1585,30 @@ pub unsafe fn deflateBound_z(__param_strm: *mut z_stream_s, __param_sourceLen: u
                     (__local_str = (*(*__local_s).gzhead).name)
 
                     if (__local_str != 0) {
-                        loop {
+                        do {
                             (__local_wraplen = (__local_wraplen +% 1))
 
+                        } while {
                             var __ci_expr_old_0: *mut u8 = __local_str
 
                             (__local_str = __local_str + 1)
 
-                            if not ((*__ci_expr_old_0)) {
-                                break
-                            }
+                            (*__ci_expr_old_0)
                         }
                     }
 
                     (__local_str = (*(*__local_s).gzhead).comment)
 
                     if (__local_str != 0) {
-                        loop {
+                        do {
                             (__local_wraplen = (__local_wraplen +% 1))
 
+                        } while {
                             var __ci_expr_old_1: *mut u8 = __local_str
 
                             (__local_str = __local_str + 1)
 
-                            if not ((*__ci_expr_old_1)) {
-                                break
-                            }
+                            (*__ci_expr_old_1)
                         }
                     }
 
@@ -1776,7 +1740,7 @@ pub unsafe fn deflatePrime(__param_strm: *mut z_stream_s, __param_bits: i32, __p
     }
 
 
-    loop {
+    do {
         (__local_put = (((16 - (*__local_s).bi_valid) as i32)))
 
         if (__local_put > __local_bits) {
@@ -1793,10 +1757,7 @@ pub unsafe fn deflatePrime(__param_strm: *mut z_stream_s, __param_bits: i32, __p
 
         (__local_bits = __local_bits - __local_put)
 
-        if not (__local_bits) {
-            break
-        }
-    }
+    } while __local_bits
 
     return 0
 
@@ -1829,6 +1790,7 @@ pub unsafe fn deflateInit_(__param_strm: *mut z_stream_s, __param_level: i32, __
 
 }
 
+var __static_deflateInit2__my_version: [c_char; 6] = [49, 46, 51, 46, 50, 0]
 // contract: unproved:0:NULL is an accepted argument,unproved:6:read only
 pub unsafe fn deflateInit2_(__param_strm: *mut z_stream_s, __param_level: i32, __param_method: i32, __param_windowBits: i32, __param_memLevel: i32, __param_strategy: i32, __param_version: *const c_char, __param_stream_size: i32) -> i32 {
     var __local_level = __param_level
@@ -1837,7 +1799,6 @@ pub unsafe fn deflateInit2_(__param_strm: *mut z_stream_s, __param_level: i32, _
 
     var __local_wrap: i32 = ((1 as i32))
 
-    var __local_my_version: List[c_char] = [49, 46, 51, 46, 50, 0]
 
     var __ci_expr_logic_1: i32
 
@@ -1870,7 +1831,7 @@ pub unsafe fn deflateInit2_(__param_strm: *mut z_stream_s, __param_level: i32, _
     if ((*__param_strm).zalloc == ((0 as unsafe extern "C" fn(*mut c_void, u32, u32) -> *mut c_void))) {
         ((*__param_strm).zalloc = Some(zcalloc))
 
-        ((*__param_strm).opaque_ = null)
+        ((*__param_strm).opaque = null)
 
     }
 
@@ -1989,7 +1950,7 @@ pub unsafe fn deflateInit2_(__param_strm: *mut z_stream_s, __param_level: i32, _
         (__local_windowBits = ((9 as i32)))
     }
 
-    (__local_s = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque_, (1 as u32), (5968 as u32)) as *mut internal_state)))
+    (__local_s = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque, (1 as u32), (5968 as u32)) as *mut internal_state)))
 
     if (__local_s == 0) {
         return -4
@@ -2021,17 +1982,17 @@ pub unsafe fn deflateInit2_(__param_strm: *mut z_stream_s, __param_level: i32, _
 
     ((*__local_s).hash_shift = (((((((((*__local_s).hash_bits as u32) +% (3 as u32)) as u32) -% (1 as u32)) as u32) / (3 as u32)) as u32)))
 
-    ((*__local_s).window = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque_, (*__local_s).w_size, (2 as u32)) as *mut u8)))
+    ((*__local_s).window = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque, (*__local_s).w_size, (2 as u32)) as *mut u8)))
 
-    ((*__local_s).prev = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque_, (*__local_s).w_size, (2 as u32)) as *mut u16)))
+    ((*__local_s).prev = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque, (*__local_s).w_size, (2 as u32)) as *mut u16)))
 
-    ((*__local_s).head = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque_, (*__local_s).hash_size, (2 as u32)) as *mut u16)))
+    ((*__local_s).head = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque, (*__local_s).hash_size, (2 as u32)) as *mut u16)))
 
     ((*__local_s).high_water = ((0 as u64)))
 
     ((*__local_s).lit_bufsize = ((((1 as i32) << ((__param_memLevel + 6) as u32)) as u32)))
 
-    ((*__local_s).pending_buf = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque_, (*__local_s).lit_bufsize, (4 as u32)) as *mut u8)))
+    ((*__local_s).pending_buf = (((*__param_strm).zalloc.unwrap()((*__param_strm).opaque, (*__local_s).lit_bufsize, (4 as u32)) as *mut u8)))
 
     ((*__local_s).pending_buf_size = (((((*__local_s).lit_bufsize as u64) *% (4 as u64)) as u64)))
 
@@ -2157,7 +2118,7 @@ unsafe fn deflate_stored(__param_s: *mut internal_state, __param_flush: i32) -> 
 
     var __local_used: u32 = (*(*__param_s).strm).avail_in
 
-    loop {
+    do {
         (__local_len = ((65535 as u32)))
 
         (__local_have = (((((((*__param_s).bi_valid as u32) +% (42 as u32)) as u32) >> (3 as u32)) as u32)))
@@ -2271,10 +2232,7 @@ unsafe fn deflate_stored(__param_s: *mut internal_state, __param_flush: i32) -> 
 
         }
 
-        if not ((__local_last == 0)) {
-            break
-        }
-    }
+    } while (__local_last == 0)
 
     (__local_used = (__local_used -% (*(*__param_s).strm).avail_in))
 
@@ -2582,7 +2540,7 @@ unsafe fn deflate_fast(__param_s: *mut internal_state, __param_flush: i32) -> i3
             if __ci_expr_logic_5 {
                 ((*__param_s).match_length = ((*__param_s).match_length -% 1))
 
-                loop {
+                do {
                     ((*__param_s).strstart = ((*__param_s).strstart +% 1))
 
                     ((*__param_s).ins_h = (((((((((*__param_s).ins_h as u32) << ((*__param_s).hash_shift as u32)) as u32) ^ ((((*__param_s).window[(((*__param_s).strstart as u32) +% (2 as u32))]) as i32) as u32)) as u32) & ((*__param_s).hash_mask as u32)) as u32)))
@@ -2594,10 +2552,9 @@ unsafe fn deflate_fast(__param_s: *mut internal_state, __param_flush: i32) -> i3
                     (((*__param_s).head[(*__param_s).ins_h]) = (((*__param_s).strstart as u16)))
 
 
+                } while {
                     ((*__param_s).match_length = ((*__param_s).match_length -% 1))
-                    if not (((*__param_s).match_length != 0)) {
-                        break
-                    }
+                    ((*__param_s).match_length != 0)
                 }
 
                 ((*__param_s).strstart = ((*__param_s).strstart +% 1))
@@ -2856,7 +2813,7 @@ unsafe fn deflate_slow(__param_s: *mut internal_state, __param_flush: i32) -> i3
 
             ((*__param_s).prev_length = ((*__param_s).prev_length -% 2))
 
-            loop {
+            do {
                 ((*__param_s).strstart = ((*__param_s).strstart +% 1))
 
                 if ((*__param_s).strstart <= __local_max_insert) {
@@ -2872,10 +2829,9 @@ unsafe fn deflate_slow(__param_s: *mut internal_state, __param_flush: i32) -> i3
                 }
 
 
+            } while {
                 ((*__param_s).prev_length = ((*__param_s).prev_length -% 1))
-                if not (((*__param_s).prev_length != 0)) {
-                    break
-                }
+                ((*__param_s).prev_length != 0)
             }
 
             ((*__param_s).match_available = ((0 as i32)))
@@ -3113,8 +3069,9 @@ unsafe fn deflate_rle(__param_s: *mut internal_state, __param_flush: i32) -> i32
             if __ci_expr_logic_3 {
                 (__local_strend = ((*__param_s).window + ((*__param_s).strstart as usize)) + ((258 as isize) as usize))
 
-                loop {
+                do {
                     0
+                } while {
                     var __ci_expr_logic_11: i32 = 0
 
                     var __ci_expr_logic_10: i32 = 0
@@ -3186,9 +3143,7 @@ unsafe fn deflate_rle(__param_s: *mut internal_state, __param_flush: i32) -> i32
                         (__ci_expr_logic_11 = (if __local_scan < __local_strend: 1 else: 0))
                     }
 
-                    if not (__ci_expr_logic_11) {
-                        break
-                    }
+                    __ci_expr_logic_11
                 }
 
                 ((*__param_s).match_length = ((((258 as u32) -% (((((__local_strend as usize) -% (__local_scan as usize)) as i64) / (sizeof[u8]() as i64)) as u32)) as u32)))
@@ -3476,7 +3431,7 @@ unsafe fn slide_hash(__param_s: *mut internal_state) {
 
     (__local_p = (((&raw const ((*__param_s).head[__local_n]) as *const u16) as *mut u16)))
 
-    loop {
+    do {
         (__local_p = __local_p - 1)
 
         (__local_m = (((*__local_p) as u32)))
@@ -3484,17 +3439,16 @@ unsafe fn slide_hash(__param_s: *mut internal_state) {
 
         ((*__local_p) = (((if __local_m >= __local_wsize: (((__local_m as u32) -% (__local_wsize as u32)) as u32) else: (0 as u32)) as u16)))
 
+    } while {
         (__local_n = (__local_n -% 1))
-        if not (__local_n) {
-            break
-        }
+        __local_n
     }
 
     (__local_n = __local_wsize)
 
     (__local_p = (((&raw const ((*__param_s).prev[__local_n]) as *const u16) as *mut u16)))
 
-    loop {
+    do {
         (__local_p = __local_p - 1)
 
         (__local_m = (((*__local_p) as u32)))
@@ -3502,17 +3456,16 @@ unsafe fn slide_hash(__param_s: *mut internal_state) {
 
         ((*__local_p) = (((if __local_m >= __local_wsize: (((__local_m as u32) -% (__local_wsize as u32)) as u32) else: (0 as u32)) as u16)))
 
+    } while {
         (__local_n = (__local_n -% 1))
-        if not (__local_n) {
-            break
-        }
+        __local_n
     }
 
     ((*__param_s).slid = ((1 as i32)))
 
 }
 
-// contract: receiver-mut:z_stream_s,stored-unknown:1 — stores an argument; ownership not modeled
+// contract: receiver-mut:z_stream_s,unproved:1:read only
 unsafe fn read_buf(__param_strm: *mut z_stream_s, __param_buf: *mut u8, __param_size: u32) -> u32 {
     var __local_len: u32 = (*__param_strm).avail_in
 
@@ -3546,7 +3499,7 @@ unsafe fn read_buf(__param_strm: *mut z_stream_s, __param_buf: *mut u8, __param_
 
 }
 
-unsafe fn fill_window(__param_s: *mut internal_state) {
+unsafe fn fill_window(__param_s: *mut internal_state) -> Unit {
     var __local_n: u32
 
     var __local_more: u32
@@ -3554,7 +3507,7 @@ unsafe fn fill_window(__param_s: *mut internal_state) {
     var __local_wsize: u32 = (*__param_s).w_size
 
 
-    loop {
+    do {
         (__local_more = (((((((*__param_s).window_size as u64) -% ((*__param_s).lookahead as u64)) as u64) -% ((*__param_s).strstart as u64)) as u32)))
 
         if ((sizeof[i32]() as usize) <= 2) {
@@ -3637,15 +3590,14 @@ unsafe fn fill_window(__param_s: *mut internal_state) {
 
         }
 
+    } while {
         var __ci_expr_logic_0: i32 = 0
 
         if ((*__param_s).lookahead < 262) {
             (__ci_expr_logic_0 = (if (*(*__param_s).strm).avail_in != 0: 1 else: 0))
         }
 
-        if not (__ci_expr_logic_0) {
-            break
-        }
+        __ci_expr_logic_0
     }
 
     if ((*__param_s).high_water < (*__param_s).window_size) {
@@ -3782,17 +3734,14 @@ unsafe fn deflateStateCheck(__param_strm: *mut z_stream_s) -> i32 {
 unsafe fn lm_init(__param_s: *mut internal_state) {
     ((*__param_s).window_size = ((((2 as u64) *% ((*__param_s).w_size as u64)) as u64)))
 
-    loop {
+    do {
         (((*__param_s).head[(((*__param_s).hash_size as u32) -% (1 as u32))]) = ((0 as u16)))
 
         with_memset((((*__param_s).head as *mut c_void) as *mut u8), (0 as i32), (((((((*__param_s).hash_size as u32) -% (1 as u32)) as u64) *% (sizeof[u16]() as u64)) as u64) as i64))
 
         ((*__param_s).slid = ((0 as i32)))
 
-        if not (false) {
-            break
-        }
-    }
+    } while false
 
     ((*__param_s).max_lazy_match = ((configuration_table[(*__param_s).level].max_lazy as u32)))
 
@@ -3911,7 +3860,7 @@ unsafe fn longest_match(__param_s: *mut internal_state, __param_cur_match: u32) 
     }
 
 
-    loop {
+    do {
 
         (__local_match_ = (*__param_s).window + (__local_cur_match as usize))
 
@@ -3943,22 +3892,7 @@ unsafe fn longest_match(__param_s: *mut internal_state, __param_cur_match: u32) 
         }
 
         if __ci_expr_logic_3 {
-            var __ci_expr_logic_0: i32 = 0
-
-            (__local_cur_match = (((__local_prev[((__local_cur_match as u32) & (__local_wmask as u32))]) as u32)))
-
-            if (__local_cur_match > __local_limit) {
-                (__local_chain_length = (__local_chain_length -% 1))
-
-                (__ci_expr_logic_0 = (if __local_chain_length != 0: 1 else: 0))
-
-            }
-
-            if __ci_expr_logic_0 {
-                continue
-            }
-            break
-
+            continue
         }
 
 
@@ -3968,8 +3902,9 @@ unsafe fn longest_match(__param_s: *mut internal_state, __param_cur_match: u32) 
 
 
 
-        loop {
+        do {
             0
+        } while {
             var __ci_expr_logic_11: i32 = 0
 
             var __ci_expr_logic_10: i32 = 0
@@ -4057,9 +3992,7 @@ unsafe fn longest_match(__param_s: *mut internal_state, __param_cur_match: u32) 
                 (__ci_expr_logic_11 = (if __local_scan < __local_strend: 1 else: 0))
             }
 
-            if not (__ci_expr_logic_11) {
-                break
-            }
+            __ci_expr_logic_11
         }
 
 
@@ -4082,6 +4015,7 @@ unsafe fn longest_match(__param_s: *mut internal_state, __param_cur_match: u32) 
 
         }
 
+    } while {
         var __ci_expr_logic_0: i32 = 0
 
         (__local_cur_match = (((__local_prev[((__local_cur_match as u32) & (__local_wmask as u32))]) as u32)))
@@ -4093,9 +4027,7 @@ unsafe fn longest_match(__param_s: *mut internal_state, __param_cur_match: u32) 
 
         }
 
-        if not (__ci_expr_logic_0) {
-            break
-        }
+        __ci_expr_logic_0
     }
 
     if (((__local_best_len as u32)) <= (*__param_s).lookahead) {

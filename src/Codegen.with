@@ -3411,6 +3411,17 @@ impl Codegen:
             fields.push(wl_i64_type(self.context))
         wl_struct_type(self.context, list_data_i64(fields), fields.len() as i32, 0)
 
+    // #1217: C's jmp_buf LLVM type matching TypeLayout's exact per-target size
+    // and alignment (`[N x i128]` for 16-byte aligned Windows, `[N x i64]` elsewhere).
+    fn c_jmp_buf_llvm_type() -> i64:
+        let align = type_layout_c_jmp_buf_align()
+        let size = type_layout_c_jmp_buf_size()
+        if align == 16:
+            return wl_array_type(wl_i128_type(self.context), size / 16)
+        if align == 4:
+            return wl_array_type(wl_i32_type(self.context), size / 4)
+        wl_array_type(wl_i64_type(self.context), size / 8)
+
     // ── D75 (§16.2b.5): C variadic definitions ─────────────────────────
     // `var ap = va_start()` is llvm.va_start on the binding's storage, the
     // binding's scope end llvm.va_end on it; `ap.arg[T]()` is expanded here
@@ -4134,6 +4145,8 @@ impl Codegen:
             return wl_void_type(self.context)
         if tk == TypeKind.TY_VA_LIST:
             return self.c_va_list_llvm_type()
+        if tk == TypeKind.TY_JMP_BUF:
+            return self.c_jmp_buf_llvm_type()
         // §4.3d: `<N x T>`; a mask is `<N x iW>`.
         if tk == TypeKind.TY_VECTOR:
             let lane_ty = self.sema_type_to_llvm(self.sema.get_type_d0(resolved_tid))

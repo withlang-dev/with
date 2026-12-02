@@ -1,0 +1,40 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #1217: ZipWriter releases its minizip handle, skipset, and buffers cleanly on
+// both explicit `finish()` and early drop without `finish()`.
+use std.collections
+use std.fs
+use std.process
+use std.zip
+
+fn write_and_finish(path: &str):
+    var w = ZipWriter.create(path).unwrap()
+    w.add_dir("a").unwrap()
+    w.add_text("a/one.txt", "first payload\n").unwrap()
+    assert(w.contains("a/one.txt").unwrap())
+    assert(not w.contains("a/two.txt").unwrap())
+    w.finish().unwrap()
+
+fn write_and_drop(path: &str):
+    var w = ZipWriter.create(path).unwrap()
+    w.add_text("b/two.txt", "dropped without finish\n").unwrap()
+    assert(w.contains("b/two.txt").unwrap())
+
+fn main:
+    let dir = "out/tmp/da_1217_zip_" ++ f"{pid()}"
+    assert(mkdir_p(dir) == 0)
+    let p1 = dir ++ "/one.zip"
+    let p2 = dir ++ "/two.zip"
+    write_and_finish(p1)
+    write_and_drop(p2)
+    let a1 = ZipArchive.open(p1).unwrap()
+    let b1 = a1.read("a/one.txt").unwrap()
+    assert(b1.len() == 14)
+    let a2 = ZipArchive.open(p2).unwrap()
+    let b2 = a2.read("b/two.txt").unwrap()
+    assert(b2.len() == 23)
+    assert(remove_file(p1) == 0)
+    assert(remove_file(p2) == 0)
+    assert(remove_dir(dir) == 0)
+    print("ok")

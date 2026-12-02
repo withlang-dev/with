@@ -12,15 +12,15 @@ use std.engines.zlib.gzread
 use std.engines.zlib.gzclose
 use std.engines.zlib.adler32
 use std.engines.zlib.inftrees
-use std.collections
+use std.collections.List
 
-// contract: stored-unknown:1 — stores an argument; ownership not modeled
+// contract: unproved:1:read only
 pub unsafe fn crc32(__param_crc: u64, __param_buf: *const u8, __param_len: u32) -> u64 {
     return crc32_z(__param_crc, __param_buf, (__param_len as u64))
 
 }
 
-// contract: stored-unknown:1 — stores an argument; ownership not modeled
+// contract: unproved:1:read only
 pub unsafe fn crc32_z(__param_crc: u64, __param_buf: *const u8, __param_len: u64) -> u64 {
     var __local_crc = __param_crc
     var __local_buf = __param_buf

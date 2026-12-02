@@ -840,6 +840,14 @@ fn wl_add_fn_attr(ctx: i64, fn_val: i64, attr_name: &str):
             // LLVMAttributeIndex -1 = function index (0xFFFFFFFF as u32)
             LLVMAddAttributeAtIndex(fn_val as *mut u8, 4294967295 as u32, attr)
 
+fn wl_add_call_attr(ctx: i64, call_val: i64, attr_name: &str):
+    unsafe:
+        let name = to_cstr(attr_name)
+        let kind = LLVMGetEnumAttributeKindForName(name, c_strlen(name) as u64)
+        if kind != 0:
+            let attr = LLVMCreateEnumAttribute(ctx as *mut u8, kind, 0)
+            LLVMAddCallSiteAttribute(call_val as *mut u8, 4294967295 as u32, attr)
+
 fn wl_add_param_attr(ctx: i64, fn_val: i64, param_idx: i32, attr_name: &str):
     unsafe:
         let name = to_cstr(attr_name)

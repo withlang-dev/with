@@ -2,6 +2,6 @@
 # produced these modules (a hash of the migrator's sources), a hash of the
 # modules (the integrity check compares it) and the trigger that justified
 # the promotion (the pin moved, a migrator-pin bump, a ruling).
-migrated_by d3116973412123580f542e7c1a0dd53b402317c53719b01e5c6fd53507b15680
-modules 3f6c9ed4cacaf32686560804001971494e22c75371dba050f2b3b77bfb329996
-promoted_for ruling:D228
+migrated_by 48ffb9a4ebdf8d1b58561cdae74708cb195ab11119920796afad13a14a7a1d28
+modules e1ed32e1c6000d9d31ad03ff5b15f803688eca8425ea99f08f7fa74147887a52
+promoted_for migrator-pin:#1217

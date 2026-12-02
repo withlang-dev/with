@@ -1902,6 +1902,12 @@ type Sema {
     // VA_ARG and ends each started list with its binding scope.
     va_start_calls: HashMap[i32, i32, Minted],
     va_arg_calls: HashMap[i32, i32, Minted],
+    // #1217: a `setjmp` (1) or `longjmp` (2) extern call node, lowered by
+    // MirLower to MirIntrinsic.C_SETJMP / C_LONGJMP.
+    setjmp_calls: HashMap[i32, i32, Minted],
+    cur_fn_setjmp_node: i32,
+    cur_fn_owned_local_node: i32,
+    cur_fn_owned_local_sym: i32,
     // The initializer a `let`/`var` binding is checking, so `va_start()`
     // knows it names a variable (the only place a list starts).
     va_start_binding_value: i32,
@@ -2932,6 +2938,7 @@ type Sema {
     ty_usize: TypeId,
     ty_isize: TypeId,
     ty_c_va_list: TypeId,
+    ty_c_jmp_buf: TypeId,
     ty_const_i8_ptr: TypeId,
     ty_c_char: TypeId,
     ty_field_info: TypeId,
@@ -4407,6 +4414,10 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         vector_conversions: sema_new_map_i32_i32(),
         va_start_calls: sema_new_map_i32_i32(),
         va_arg_calls: sema_new_map_i32_i32(),
+        setjmp_calls: sema_new_map_i32_i32(),
+        cur_fn_setjmp_node: 0,
+        cur_fn_owned_local_node: 0,
+        cur_fn_owned_local_sym: 0,
         va_start_binding_value: 0,
         iter_next_sigs: sema_new_map_i32_i32(),
         iter_next_mono_syms: sema_new_map_i32_i32(),
@@ -4880,7 +4891,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         ty_f32: 0, ty_f64: 0, ty_bool: 0, ty_void: 0,
         ty_never: 0, ty_str: 0, ty_str_view: 0,
         ty_cstr: 0, ty_cstr_view: 0,
-        ty_usize: 0, ty_isize: 0, ty_c_va_list: 0, ty_const_i8_ptr: 0, ty_c_char: 0,
+        ty_usize: 0, ty_isize: 0, ty_c_va_list: 0, ty_c_jmp_buf: 0, ty_const_i8_ptr: 0, ty_c_char: 0,
         ty_field_info: 0, ty_variant_info: 0,
         decl_source_paths: sema_new_list_str(),
         package_keys: HashMap[str, str].new(),
@@ -5078,6 +5089,7 @@ fn Sema.init(pool: &InternPool, diags: DiagnosticList, ast: &AstPool):
     s.ty_usize = s.add_type(TypeKind.TY_INT, size_bits, 0, 1)
     s.ty_isize = s.add_type(TypeKind.TY_INT, size_bits, 1, 1)
     s.ty_c_va_list = s.add_type(TypeKind.TY_VA_LIST, 0, 0, 0)
+    s.ty_c_jmp_buf = s.add_type(TypeKind.TY_JMP_BUF, 0, 0, 0)
     // §16.1 / D155: the C aliases are the target's, owned here from the
     // target spec and ambient like `c_void` and `c_va_list`: `char` is
     // unsigned on AArch64 Linux and on wasm, `long` is 32 bits on Windows
@@ -5162,6 +5174,7 @@ fn Sema.init(pool: &InternPool, diags: DiagnosticList, ast: &AstPool):
     s.register_prim("usize", s.ty_usize)
     s.register_prim("isize", s.ty_isize)
     s.register_prim("c_va_list", s.ty_c_va_list)
+    s.register_prim("c_jmp_buf", s.ty_c_jmp_buf)
     s.init_builtin_reflection_types()
     s.register_vector_aliases()
     s.discard_sym = s.pool_intern("_")
@@ -7429,7 +7442,7 @@ impl Sema:
         let b0 = self.get_type_d0(br as TypeId)
         let a1 = self.get_type_d1(ar as TypeId)
         let b1 = self.get_type_d1(br as TypeId)
-        if kind == TypeKind.TY_BOOL or kind == TypeKind.TY_VOID or kind == TypeKind.TY_STR or kind == TypeKind.TY_NEVER or kind == TypeKind.TY_VA_LIST:
+        if kind == TypeKind.TY_BOOL or kind == TypeKind.TY_VOID or kind == TypeKind.TY_STR or kind == TypeKind.TY_NEVER or kind == TypeKind.TY_VA_LIST or kind == TypeKind.TY_JMP_BUF:
             return true
         // An integer's width and signedness; a float's width.
         if kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT:
@@ -12897,9 +12910,8 @@ impl Sema:
             return 0
         if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF or tk == TypeKind.TY_EXTERN_FN or tk == TypeKind.TY_GENERIC_FN:
             return 1
-        // c_va_list is C's va_list: opaque bytes a migrated body hands on
-        // (gzprintf passes it to gzvprintf, then va_ends it) — Copy, as in C.
-        if tk == TypeKind.TY_VA_LIST:
+        // c_va_list and c_jmp_buf are opaque C buffers (Copy, zero-valid).
+        if tk == TypeKind.TY_VA_LIST or tk == TypeKind.TY_JMP_BUF:
             return 1
         // §4.3d: Vector and Mask are Copy.
         if tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK:

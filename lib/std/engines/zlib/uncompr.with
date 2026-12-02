@@ -12,7 +12,7 @@ use std.engines.zlib.gzclose
 use std.engines.zlib.adler32
 use std.engines.zlib.crc32
 
-// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2 — stores an argument; ownership not modeled
+// contract: stored-unknown:0,stored-unknown:1,unproved:2:read only — stores an argument; ownership not modeled
 pub unsafe fn uncompress(__param_dest: *mut u8, __param_destLen: *mut u64, __param_source: *const u8, __param_sourceLen: u64) -> i32 {
     var __local_used: u64 = __param_sourceLen
 
@@ -20,7 +20,7 @@ pub unsafe fn uncompress(__param_dest: *mut u8, __param_destLen: *mut u64, __par
 
 }
 
-// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2 — stores an argument; ownership not modeled
+// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only — stores an argument; ownership not modeled
 pub unsafe fn uncompress_z(__param_dest: *mut u8, __param_destLen: *mut u64, __param_source: *const u8, __param_sourceLen: u64) -> i32 {
     var __local_used: u64 = __param_sourceLen
 
@@ -28,7 +28,7 @@ pub unsafe fn uncompress_z(__param_dest: *mut u8, __param_destLen: *mut u64, __p
 
 }
 
-// contract: stored-unknown:0,unproved:1:out-parameter read before the write,stored-unknown:2,unproved:3:out-parameter read before the write — stores an argument; ownership not modeled
+// contract: stored-unknown:0,stored-unknown:1,unproved:2:read only,stored-unknown:3 — stores an argument; ownership not modeled
 pub unsafe fn uncompress2(__param_dest: *mut u8, __param_destLen: *mut u64, __param_source: *const u8, __param_sourceLen: *mut u64) -> i32 {
     var __local_ret: i32
 
@@ -47,7 +47,7 @@ pub unsafe fn uncompress2(__param_dest: *mut u8, __param_destLen: *mut u64, __pa
 
 }
 
-// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2,unproved:3:out-parameter written conditionally — stores an argument; ownership not modeled
+// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:read only,unproved:3:out-parameter written conditionally — stores an argument; ownership not modeled
 pub unsafe fn uncompress2_z(__param_dest: *mut u8, __param_destLen: *mut u64, __param_source: *const u8, __param_sourceLen: *mut u64) -> i32 {
     var __local_dest = __param_dest
     var __local_stream: z_stream_s
@@ -119,7 +119,7 @@ pub unsafe fn uncompress2_z(__param_dest: *mut u8, __param_destLen: *mut u64, __
     }
 
 
-    (__local_stream.next_in = ((__param_source as *mut u8)))
+    (__local_stream.next_in = __param_source)
 
     (__local_stream.avail_in = ((0 as u32)))
 
@@ -127,7 +127,7 @@ pub unsafe fn uncompress2_z(__param_dest: *mut u8, __param_destLen: *mut u64, __
 
     (__local_stream.zfree = null)
 
-    (__local_stream.opaque_ = null)
+    (__local_stream.opaque = null)
 
     (__local_err = ((inflateInit_((&raw mut __local_stream as *mut z_stream_s), c"1.3.2".ptr, (sizeof[z_stream_s]() as i32)) as i32)))
 
@@ -139,7 +139,7 @@ pub unsafe fn uncompress2_z(__param_dest: *mut u8, __param_destLen: *mut u64, __
 
     (__local_stream.avail_out = ((0 as u32)))
 
-    loop {
+    do {
         if ((*(&raw const __local_stream as *const z_stream_s)).avail_out == 0) {
             (__local_stream.avail_out = (((if __local_left > ((4294967295 as u64)): (4294967295 as u32) else: (__local_left as u32)) as u32)))
 
@@ -156,10 +156,7 @@ pub unsafe fn uncompress2_z(__param_dest: *mut u8, __param_destLen: *mut u64, __
 
         (__local_err = ((inflate((&raw mut __local_stream as *mut z_stream_s), (0 as i32)) as i32)))
 
-        if not ((__local_err == 0)) {
-            break
-        }
-    }
+    } while (__local_err == 0)
 
     (__local_len = (__local_len +% (*(&raw const __local_stream as *const z_stream_s)).avail_in))
 

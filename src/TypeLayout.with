@@ -26,6 +26,25 @@ fn type_layout_c_va_list_size() -> i64:
     if kind == C_VA_LIST_AAPCS64: return 32
     target_spec_ptr_bytes()
 
+// #1217: C's jmp_buf has the target's own size and alignment, never the
+// migrating host's. One layout query Sema and Codegen share.
+fn type_layout_c_jmp_buf_align() -> i64:
+    let os = target_spec_os()
+    if os == "Macos": return 4
+    if os == "Windows" and target_spec_arch() == "x86_64": return 16
+    8
+
+fn type_layout_c_jmp_buf_size() -> i64:
+    let os = target_spec_os()
+    let arch = target_spec_arch()
+    if os == "Macos":
+        return if arch == "x86_64": 148 else: 192
+    if os == "Linux":
+        return if arch == "aarch64": 312 else: 200
+    if os == "Windows":
+        return if arch == "aarch64": 192 else: 256
+    64
+
 fn type_layout_align_up(offset: i64, align: i64) -> i64:
     if align <= 1:
         return offset
@@ -540,6 +559,8 @@ impl Sema:
             return target_spec_ptr_bytes()
         if tk == TypeKind.TY_VA_LIST:
             return if type_layout_c_va_list_kind() == C_VA_LIST_POINTER: target_spec_ptr_bytes() else: 8
+        if tk == TypeKind.TY_JMP_BUF:
+            return type_layout_c_jmp_buf_align()
         if tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK:
             return type_layout_vector_align(self.type_layout_vector_size_of(resolved as i32))
         if tk == TypeKind.TY_ARRAY:
@@ -599,6 +620,8 @@ impl Sema:
             return target_spec_ptr_bytes()
         if tk == TypeKind.TY_VA_LIST:
             return type_layout_c_va_list_size()
+        if tk == TypeKind.TY_JMP_BUF:
+            return type_layout_c_jmp_buf_size()
         if tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK:
             return self.type_layout_vector_size_of(resolved as i32)
         if tk == TypeKind.TY_ARRAY:

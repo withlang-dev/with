@@ -1,0 +1,15 @@
+//! expect-check-fail: cannot call 'setjmp' in a function holding owned value
+
+// #1217: longjmp skips With drops, so a function holding an owned non-Copy
+// binding may not call setjmp.
+use std.libc.setjmp
+
+unsafe fn bad_frame() -> i32:
+    let owned = [1, 2, 3]
+    var env = c_jmp_buf.zeroed()
+    if setjmp(&raw mut env) != 0:
+        return -1
+    owned.len() as i32
+
+fn main:
+    let _ = unsafe { bad_frame() }

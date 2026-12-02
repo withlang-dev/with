@@ -12,9 +12,13 @@ use std.engines.zlib.gzread
 use std.engines.zlib.gzclose
 use std.engines.zlib.adler32
 use std.engines.zlib.crc32
-use std.collections
+use std.collections.List
 
-// contract: unproved:1:read only,unproved:3:out-parameter written conditionally,unproved:4:out-parameter read before the write,unproved:5:out-parameter a return before the write
+var __static_inflate_table_lbase: [u16; 31] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258, 0, 0]
+var __static_inflate_table_lext: [u16; 31] = [16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 16, 199, 75]
+var __static_inflate_table_dbase: [u16; 32] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 0, 0]
+var __static_inflate_table_dext: [u16; 32] = [16, 16, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 64, 64]
+// contract: unproved:1:read only,unproved:3:out-parameter written conditionally,stored-unknown:4,unproved:5:out-parameter a return before the write — stores an argument; ownership not modeled
 pub unsafe fn inflate_table(__param_type_: i32, __param_lens: *mut u16, __param_codes: u32, __param_table: *mut *mut code, __param_bits: *mut u32, __param_work: *mut u16) -> i32 {
     var __local_len: u32
 
@@ -59,13 +63,9 @@ pub unsafe fn inflate_table(__param_type_: i32, __param_lens: *mut u16, __param_
 
     var __local_offs: List[u16] = [0; 16]
 
-    var __local_lbase: List[u16] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258, 0, 0]
 
-    var __local_lext: List[u16] = [16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 16, 199, 75]
 
-    var __local_dbase: List[u16] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 0, 0]
 
-    var __local_dext: List[u16] = [16, 16, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 64, 64]
 
     (__local_len = ((0 as u32)))
 
@@ -222,17 +222,17 @@ pub unsafe fn inflate_table(__param_type_: i32, __param_lens: *mut u16, __param_
                 (__local_match_ = ((20 as u32)))
             },
             1 => {
-                (__local_base = (&__local_lbase[0] as *const u16))
+                (__local_base = (&__static_inflate_table_lbase[0] as *const u16))
 
-                (__local_extra = (&__local_lext[0] as *const u16))
+                (__local_extra = (&__static_inflate_table_lext[0] as *const u16))
 
                 (__local_match_ = ((257 as u32)))
 
             },
             2 => {
-                (__local_base = (&__local_dbase[0] as *const u16))
+                (__local_base = (&__static_inflate_table_dbase[0] as *const u16))
 
-                (__local_extra = (&__local_dext[0] as *const u16))
+                (__local_extra = (&__static_inflate_table_dext[0] as *const u16))
 
             },
         }
@@ -313,15 +313,12 @@ pub unsafe fn inflate_table(__param_type_: i32, __param_lens: *mut u16, __param_
 
         (__local_min = __local_fill)
 
-        loop {
+        do {
             (__local_fill = (__local_fill -% __local_incr))
 
             ((__local_next[((((__local_huff as u32) >> (__local_drop as u32)) as u32) +% (__local_fill as u32))]) = __local_here)
 
-            if not ((__local_fill != 0)) {
-                break
-            }
-        }
+        } while (__local_fill != 0)
 
         (__local_incr = ((((1 as u32) << (((__local_len as u32) -% (1 as u32)) as u32)) as u32)))
 

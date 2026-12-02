@@ -12753,6 +12753,38 @@ impl MirBuilder:
         self.register_stmt_temp(value_local, arg_ty)
         self.body.new_operand(OperandKind.OK_COPY, value_place)
 
+    // #1217: `setjmp(env)` and `longjmp(env, val)` lower to C_SETJMP and
+    // C_LONGJMP so Codegen emits the target's direct entry point in this
+    // stack frame with LLVM's `returns_twice` / `noreturn` attributes.
+    mut fn lower_setjmp_call(node: i32, sj_kind: i32) -> i32:
+        let args_start = self.ast.get_data1(node)
+        let env_expr = self.ast.get_extra(args_start)
+        let env_op = self.lower_expr(env_expr)
+        let args = [env_op]
+        if sj_kind == 2:
+            let val_expr = self.ast.get_extra(args_start + 1)
+            let val_op = self.lower_expr(val_expr)
+            args.push(val_op)
+        let call_id = self.body.new_call_args(args)
+        self.body.set_call_intrinsic(call_id, if sj_kind == 1: MirIntrinsic.C_SETJMP else: MirIntrinsic.C_LONGJMP)
+        self.body.set_call_ast_node(call_id, node)
+        let unit = self.unit_operand()
+        if sj_kind == 2:
+            let dead_bb = self.new_block()
+            let void_place = self.place_for_local(self.new_temp(self.sema.ty_void as i32))
+            self.terminate(TermKind.TK_CALL, unit, call_id, void_place, dead_bb)
+            self.switch_to(dead_bb)
+            self.terminate(TermKind.TK_UNREACHABLE, 0, 0, 0, 0)
+            let next_bb = self.new_block()
+            self.switch_to(next_bb)
+            return self.unit_operand()
+        let res_local = self.new_temp(self.sema.ty_i32 as i32)
+        let res_place = self.place_for_local(res_local)
+        let after_bb = self.new_block()
+        self.terminate(TermKind.TK_CALL, unit, call_id, res_place, after_bb)
+        self.switch_to(after_bb)
+        self.body.new_operand(OperandKind.OK_COPY, res_place)
+
     mut fn lower_call(fn_expr: i32, arg_exprs_start: i32, arg_exprs_count: i32, ret_type_id: i32, node: i32) -> i32:
         var fn_op = self.lower_callable_expr(fn_expr, node)
         var sig_idx = self.call_sig_for_expr(fn_expr, node)
@@ -17941,6 +17973,9 @@ impl MirBuilder:
                 with_eprint("error: internal: va_start() reached expression lowering outside its binding")
                 self.mark_unsupported()
                 return self.unit_operand()
+            let sj_kind = self.sema.setjmp_calls.get(node) ?? 0
+            if sj_kind != 0:
+                return self.lower_setjmp_call(node, sj_kind)
             // #3332 (D65): `T.name()`, `T.size()`, `T.align()` and
             // `nameof[T]()` are constants of the type Sema checked the call
             // with in this body, a specialization's own instance included.

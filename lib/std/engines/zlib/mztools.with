@@ -15,7 +15,7 @@ use std.engines.zlib.crc32
 use std.engines.zlib.ioapi
 use std.engines.zlib.unzip
 use std.libc
-use std.collections
+use std.collections.List
 
 // contract: unproved:0:read only,unproved:1:read only,stored-unknown:2,unproved:3:out-parameter read before the write,unproved:4:out-parameter read before the write — stores an argument; ownership not modeled
 pub unsafe fn unzRepair(__param_file: *const c_char, __param_fileOut: *const c_char, __param_fileOutTmp: *const c_char, __param_nRecovered: *mut u64, __param_bytesRecovered: *mut u64) -> i32 {
@@ -206,547 +206,322 @@ pub unsafe fn unzRepair(__param_file: *const c_char, __param_fileOut: *const c_c
 
                 var __local_comsize: i32 = ((strlen((__local_comment as *const c_char)) as i32))
 
-                loop {
-                    loop {
-                        loop {
+                do {
+                    do {
+                        do {
                             ((*(&__local_central[0] as *mut u8)) = ((((((33639248 as i32) & (65535 as i32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*((&__local_central[0] as *mut u8) + ((1 as isize) as usize))) = ((((((((33639248 as i32) & (65535 as i32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
-                        loop {
+                    do {
+                        do {
                             ((*((&__local_central[0] as *mut u8) + ((2 as isize) as usize))) = ((((((33639248 as i32) >> (16 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*(((&__local_central[0] as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((33639248 as i32) >> (16 as u32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((4 as isize) as usize)) as *mut u8)) = ((((__local_version as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((4 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_version as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((6 as isize) as usize)) as *mut u8)) = ((((__local_version as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((6 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_version as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((8 as isize) as usize)) as *mut u8)) = ((((__local_gpflag as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((8 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_gpflag as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((10 as isize) as usize)) as *mut u8)) = ((((__local_method as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((10 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_method as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((12 as isize) as usize)) as *mut u8)) = ((((__local_filetime as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((12 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_filetime as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((14 as isize) as usize)) as *mut u8)) = ((((__local_filedate as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((14 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_filedate as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
-                        loop {
+                do {
+                    do {
+                        do {
                             ((*(((&__local_central[0] as *mut c_char) + ((16 as isize) as usize)) as *mut u8)) = ((((((__local_crc as u32) & (65535 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((16 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((((__local_crc as u32) & (65535 as u32)) as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
-                        loop {
+                    do {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((16 as isize) as usize)) as *mut u8) + ((2 as isize) as usize))) = ((((((__local_crc as u32) >> (16 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*(((((&__local_central[0] as *mut c_char) + ((16 as isize) as usize)) as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((__local_crc as u32) >> (16 as u32)) as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
-                        loop {
+                do {
+                    do {
+                        do {
                             ((*(((&__local_central[0] as *mut c_char) + ((20 as isize) as usize)) as *mut u8)) = ((((((__local_cpsize as u32) & (65535 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((20 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((((__local_cpsize as u32) & (65535 as u32)) as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
-                        loop {
+                    do {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((20 as isize) as usize)) as *mut u8) + ((2 as isize) as usize))) = ((((((__local_cpsize as u32) >> (16 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*(((((&__local_central[0] as *mut c_char) + ((20 as isize) as usize)) as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((__local_cpsize as u32) >> (16 as u32)) as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
-                        loop {
+                do {
+                    do {
+                        do {
                             ((*(((&__local_central[0] as *mut c_char) + ((24 as isize) as usize)) as *mut u8)) = ((((((__local_uncpsize as u32) & (65535 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((24 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((((__local_uncpsize as u32) & (65535 as u32)) as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
-                        loop {
+                    do {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((24 as isize) as usize)) as *mut u8) + ((2 as isize) as usize))) = ((((((__local_uncpsize as u32) >> (16 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*(((((&__local_central[0] as *mut c_char) + ((24 as isize) as usize)) as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((__local_uncpsize as u32) >> (16 as u32)) as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((28 as isize) as usize)) as *mut u8)) = ((((__local_fnsize as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((28 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_fnsize as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((30 as isize) as usize)) as *mut u8)) = ((((__local_extsize as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((30 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_extsize as u32) >> (8 as u32)) as u32) & (255 as u32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((32 as isize) as usize)) as *mut u8)) = ((((__local_comsize as i32) & (255 as i32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((32 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_comsize as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((34 as isize) as usize)) as *mut u8)) = ((((0 as i32) & (255 as i32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((34 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((0 as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
+                do {
+                    do {
                         ((*(((&__local_central[0] as *mut c_char) + ((36 as isize) as usize)) as *mut u8)) = ((((0 as i32) & (255 as i32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
+                    do {
                         ((*((((&__local_central[0] as *mut c_char) + ((36 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((0 as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
-                        loop {
+                do {
+                    do {
+                        do {
                             ((*(((&__local_central[0] as *mut c_char) + ((38 as isize) as usize)) as *mut u8)) = ((((((0 as i32) & (65535 as i32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((38 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((((0 as i32) & (65535 as i32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
-                        loop {
+                    do {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((38 as isize) as usize)) as *mut u8) + ((2 as isize) as usize))) = ((((((0 as i32) >> (16 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*(((((&__local_central[0] as *mut c_char) + ((38 as isize) as usize)) as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((0 as i32) >> (16 as u32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
-                    loop {
-                        loop {
+                do {
+                    do {
+                        do {
                             ((*(((&__local_central[0] as *mut c_char) + ((42 as isize) as usize)) as *mut u8)) = ((((((__local_currentOffset as i32) & (65535 as i32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((42 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((((__local_currentOffset as i32) & (65535 as i32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    loop {
-                        loop {
+                    do {
+                        do {
                             ((*((((&__local_central[0] as *mut c_char) + ((42 as isize) as usize)) as *mut u8) + ((2 as isize) as usize))) = ((((((__local_currentOffset as i32) >> (16 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        loop {
+                        do {
                             ((*(((((&__local_central[0] as *mut c_char) + ((42 as isize) as usize)) as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((__local_currentOffset as i32) >> (16 as u32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                            if not (false) {
-                                break
-                            }
-                        }
+                        } while false
 
-                        if not (false) {
-                            break
-                        }
-                    }
+                    } while false
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
                 if (fwrite((&__local_central[0] as *mut c_char), (1 as u64), (46 as u64), __local_fpOutCD) == 46) {
                     (__local_offsetCD = __local_offsetCD + 46)
@@ -825,265 +600,157 @@ pub unsafe fn unzRepair(__param_file: *const c_char, __param_fileOut: *const c_c
 
         }
 
-        loop {
-            loop {
-                loop {
+        do {
+            do {
+                do {
                     ((*(&__local_end[0] as *mut u8)) = ((((((101010256 as i32) & (65535 as i32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
+                do {
                     ((*((&__local_end[0] as *mut u8) + ((1 as isize) as usize))) = ((((((((101010256 as i32) & (65535 as i32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            loop {
-                loop {
+            do {
+                do {
                     ((*((&__local_end[0] as *mut u8) + ((2 as isize) as usize))) = ((((((101010256 as i32) >> (16 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
+                do {
                     ((*(((&__local_end[0] as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((101010256 as i32) >> (16 as u32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
-        loop {
-            loop {
+        do {
+            do {
                 ((*(((&__local_end[0] as *mut c_char) + ((4 as isize) as usize)) as *mut u8)) = ((((0 as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            loop {
+            do {
                 ((*((((&__local_end[0] as *mut c_char) + ((4 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((0 as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
-        loop {
-            loop {
+        do {
+            do {
                 ((*(((&__local_end[0] as *mut c_char) + ((6 as isize) as usize)) as *mut u8)) = ((((0 as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            loop {
+            do {
                 ((*((((&__local_end[0] as *mut c_char) + ((6 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((0 as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
-        loop {
-            loop {
+        do {
+            do {
                 ((*(((&__local_end[0] as *mut c_char) + ((8 as isize) as usize)) as *mut u8)) = ((((__local_entriesZip as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            loop {
+            do {
                 ((*((((&__local_end[0] as *mut c_char) + ((8 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_entriesZip as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
-        loop {
-            loop {
+        do {
+            do {
                 ((*(((&__local_end[0] as *mut c_char) + ((10 as isize) as usize)) as *mut u8)) = ((((__local_entriesZip as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            loop {
+            do {
                 ((*((((&__local_end[0] as *mut c_char) + ((10 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_entriesZip as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
-        loop {
-            loop {
-                loop {
+        do {
+            do {
+                do {
                     ((*(((&__local_end[0] as *mut c_char) + ((12 as isize) as usize)) as *mut u8)) = ((((((__local_offsetCD as i32) & (65535 as i32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
+                do {
                     ((*((((&__local_end[0] as *mut c_char) + ((12 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((((__local_offsetCD as i32) & (65535 as i32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            loop {
-                loop {
+            do {
+                do {
                     ((*((((&__local_end[0] as *mut c_char) + ((12 as isize) as usize)) as *mut u8) + ((2 as isize) as usize))) = ((((((__local_offsetCD as i32) >> (16 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
+                do {
                     ((*(((((&__local_end[0] as *mut c_char) + ((12 as isize) as usize)) as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((__local_offsetCD as i32) >> (16 as u32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
-        loop {
-            loop {
-                loop {
+        do {
+            do {
+                do {
                     ((*(((&__local_end[0] as *mut c_char) + ((16 as isize) as usize)) as *mut u8)) = ((((((__local_offset as i32) & (65535 as i32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
+                do {
                     ((*((((&__local_end[0] as *mut c_char) + ((16 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((((__local_offset as i32) & (65535 as i32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            loop {
-                loop {
+            do {
+                do {
                     ((*((((&__local_end[0] as *mut c_char) + ((16 as isize) as usize)) as *mut u8) + ((2 as isize) as usize))) = ((((((__local_offset as i32) >> (16 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                loop {
+                do {
                     ((*(((((&__local_end[0] as *mut c_char) + ((16 as isize) as usize)) as *mut u8) + ((2 as isize) as usize)) + ((1 as isize) as usize))) = ((((((((__local_offset as i32) >> (16 as u32)) as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                    if not (false) {
-                        break
-                    }
-                }
+                } while false
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
-        loop {
-            loop {
+        do {
+            do {
                 ((*(((&__local_end[0] as *mut c_char) + ((20 as isize) as usize)) as *mut u8)) = ((((__local_comsize_1 as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            loop {
+            do {
                 ((*((((&__local_end[0] as *mut c_char) + ((20 as isize) as usize)) as *mut u8) + ((1 as isize) as usize))) = ((((((__local_comsize_1 as i32) >> (8 as u32)) as i32) & (255 as i32)) as u8)))
 
-                if not (false) {
-                    break
-                }
-            }
+            } while false
 
-            if not (false) {
-                break
-            }
-        }
+        } while false
 
         if (fwrite((&__local_end[0] as *mut c_char), (1 as u64), (22 as u64), __local_fpOutCD) == 22) {
             if (__local_comsize_1 > 0) {

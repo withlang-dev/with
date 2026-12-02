@@ -14,7 +14,7 @@ use std.engines.zlib.adler32
 use std.engines.zlib.crc32
 use std.engines.zlib.ioapi
 use std.libc
-use std.collections
+use std.collections.List
 
 // contract: unproved:0:read only,unproved:1:read only
 pub unsafe fn unzStringFileNameCompare(__param_fileName1: *const c_char, __param_fileName2: *const c_char, __param_iCaseSensitivity: i32) -> i32 {
@@ -91,7 +91,7 @@ pub unsafe fn unzClose(__param_file: *mut c_void) -> i32 {
         unzCloseCurrentFile(__param_file)
     }
 
-    (*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zclose_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*__local_s).filestream)
+    (*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zclose_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*__local_s).filestream)
 
     with_free(((__local_s as *mut c_void) as *mut u8))
 
@@ -133,7 +133,7 @@ pub unsafe fn unzGetGlobalInfo64(__param_file: *mut c_void, __param_pglobal_info
 
 }
 
-// contract: stored-unknown:0,stored-unknown:1 — stores an argument; ownership not modeled
+// contract: unproved:0:read only,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn unzGetGlobalComment(__param_file: *mut c_void, __param_szComment: *mut c_char, __param_uSizeBuf: u64) -> i32 {
     var __local_s: *mut unz64_s
 
@@ -158,7 +158,7 @@ pub unsafe fn unzGetGlobalComment(__param_file: *mut c_void, __param_szComment: 
     if (__local_uReadThis > 0) {
         ((*__param_szComment) = ((0 as c_char)))
 
-        if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*__local_s).filestream, (__param_szComment as *mut c_void), __local_uReadThis) != __local_uReadThis) {
+        if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*__local_s).filestream, (__param_szComment as *mut c_void), __local_uReadThis) != __local_uReadThis) {
             return -1
         }
 
@@ -179,7 +179,7 @@ pub unsafe fn unzGetGlobalComment(__param_file: *mut c_void, __param_szComment: 
 
 }
 
-// contract: stored-unknown:0 — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally
 pub unsafe fn unzGoToFirstFile(__param_file: *mut c_void) -> i32 {
     var __local_err: i32 = ((0 as i32))
 
@@ -203,7 +203,7 @@ pub unsafe fn unzGoToFirstFile(__param_file: *mut c_void) -> i32 {
 
 }
 
-// contract: stored-unknown:0 — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally
 pub unsafe fn unzGoToNextFile(__param_file: *mut c_void) -> i32 {
     var __local_s: *mut unz64_s
 
@@ -237,7 +237,7 @@ pub unsafe fn unzGoToNextFile(__param_file: *mut c_void) -> i32 {
 
 }
 
-// contract: stored-unknown:0,unproved:1:read only — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally,unproved:1:read only
 pub unsafe fn unzLocateFile(__param_file: *mut c_void, __param_szFileName: *const c_char, __param_iCaseSensitivity: i32) -> i32 {
     var __local_s: *mut unz64_s
 
@@ -320,7 +320,7 @@ pub unsafe fn unzGetFilePos(__param_file: *mut c_void, __param_file_pos: *mut un
 
 }
 
-// contract: stored-unknown:0,unproved:1:read only — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter a return before the write,unproved:1:read only
 pub unsafe fn unzGoToFilePos(__param_file: *mut c_void, __param_file_pos: *mut unz_file_pos_s) -> i32 {
     var __local_file_pos64: unz64_file_pos_s
 
@@ -367,7 +367,7 @@ pub unsafe fn unzGetFilePos64(__param_file: *mut c_void, __param_file_pos: *mut 
 
 }
 
-// contract: stored-unknown:0,unproved:1:read only — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally,unproved:1:read only
 pub unsafe fn unzGoToFilePos64(__param_file: *mut c_void, __param_file_pos: *const unz64_file_pos_s) -> i32 {
     var __local_s: *mut unz64_s
 
@@ -400,13 +400,13 @@ pub unsafe fn unzGoToFilePos64(__param_file: *mut c_void, __param_file_pos: *con
 
 }
 
-// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,stored-unknown:2,stored-unknown:4,stored-unknown:6 — stores an argument; ownership not modeled
+// contract: unproved:0:read only,unproved:1:out-parameter written conditionally,stored-unknown:2,stored-unknown:4,stored-unknown:6 — stores an argument; ownership not modeled
 pub unsafe fn unzGetCurrentFileInfo64(__param_file: *mut c_void, __param_pfile_info: *mut unz_file_info64_s, __param_szFileName: *mut c_char, __param_fileNameBufferSize: u64, __param_extraField: *mut c_void, __param_extraFieldBufferSize: u64, __param_szComment: *mut c_char, __param_commentBufferSize: u64) -> i32 {
     return unz64local_GetCurrentFileInfoInternal(__param_file, __param_pfile_info, (null as *mut unz_file_info64_internal_s), __param_szFileName, __param_fileNameBufferSize, __param_extraField, __param_extraFieldBufferSize, __param_szComment, __param_commentBufferSize)
 
 }
 
-// contract: stored-unknown:0,unproved:1:out-parameter read before the write,stored-unknown:2,stored-unknown:4,stored-unknown:6 — stores an argument; ownership not modeled
+// contract: unproved:0:read only,unproved:1:out-parameter read before the write,stored-unknown:2,stored-unknown:4,stored-unknown:6 — stores an argument; ownership not modeled
 pub unsafe fn unzGetCurrentFileInfo(__param_file: *mut c_void, __param_pfile_info: *mut unz_file_info_s, __param_szFileName: *mut c_char, __param_fileNameBufferSize: u64, __param_extraField: *mut c_void, __param_extraFieldBufferSize: u64, __param_szComment: *mut c_char, __param_commentBufferSize: u64) -> i32 {
     var __local_err: i32
 
@@ -480,25 +480,25 @@ pub unsafe fn unzGetCurrentFileZStreamPos64(__param_file: *mut c_void) -> u64 {
 
 }
 
-// contract: stored-unknown:0 — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally
 pub unsafe fn unzOpenCurrentFile(__param_file: *mut c_void) -> i32 {
     return unzOpenCurrentFile3(__param_file, (null as *mut i32), (null as *mut i32), (0 as i32), (null as *const c_char))
 
 }
 
-// contract: stored-unknown:0,unproved:1:read only — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally,unproved:1:read only
 pub unsafe fn unzOpenCurrentFilePassword(__param_file: *mut c_void, __param_password: *const c_char) -> i32 {
     return unzOpenCurrentFile3(__param_file, (null as *mut i32), (null as *mut i32), (0 as i32), __param_password)
 
 }
 
-// contract: stored-unknown:0,unproved:1:out-parameter written conditionally,unproved:2:out-parameter written conditionally — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally,unproved:1:out-parameter written conditionally,unproved:2:out-parameter written conditionally
 pub unsafe fn unzOpenCurrentFile2(__param_file: *mut c_void, __param_method: *mut i32, __param_level: *mut i32, __param_raw: i32) -> i32 {
     return unzOpenCurrentFile3(__param_file, __param_method, __param_level, __param_raw, (null as *const c_char))
 
 }
 
-// contract: stored-unknown:0,unproved:1:out-parameter a return before the write,unproved:2:out-parameter a return before the write,unproved:4:read only — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally,unproved:1:out-parameter a return before the write,unproved:2:out-parameter a return before the write,unproved:4:read only
 pub unsafe fn unzOpenCurrentFile3(__param_file: *mut c_void, __param_method: *mut i32, __param_level: *mut i32, __param_raw: i32, __param_password: *const c_char) -> i32 {
     var __local_err: i32 = ((0 as i32))
 
@@ -637,7 +637,7 @@ pub unsafe fn unzOpenCurrentFile3(__param_file: *mut c_void, __param_method: *mu
 
             ((*__local_pfile_in_zip_read_info).stream.zfree = null)
 
-            ((*__local_pfile_in_zip_read_info).stream.opaque_ = null)
+            ((*__local_pfile_in_zip_read_info).stream.opaque = null)
 
             ((*__local_pfile_in_zip_read_info).stream.next_in = null)
 
@@ -684,7 +684,7 @@ pub unsafe fn unzOpenCurrentFile3(__param_file: *mut c_void, __param_method: *mu
             return -104
         }
 
-        if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*__local_s).filestream, (&__local_source[0] as *mut c_char), (12 as u64)) < 12) {
+        if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*__local_s).filestream, (&__local_source[0] as *mut c_char), (12 as u64)) < 12) {
             return -104
         }
 
@@ -841,7 +841,7 @@ pub unsafe fn unzReadCurrentFile(__param_file: *mut c_void, __param_buf: *mut c_
                 return -1
             }
 
-            if ((*(&raw const (*__local_pfile_in_zip_read_info).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_pfile_in_zip_read_info).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*__local_pfile_in_zip_read_info).filestream, ((*__local_pfile_in_zip_read_info).read_buffer as *mut c_void), (__local_uReadThis as u64)) != __local_uReadThis) {
+            if ((*(&raw const (*__local_pfile_in_zip_read_info).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_pfile_in_zip_read_info).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*__local_pfile_in_zip_read_info).filestream, ((*__local_pfile_in_zip_read_info).read_buffer as *mut c_void), (__local_uReadThis as u64)) != __local_uReadThis) {
                 return -1
             }
 
@@ -867,7 +867,7 @@ pub unsafe fn unzReadCurrentFile(__param_file: *mut c_void, __param_buf: *mut c_
 
             ((*__local_pfile_in_zip_read_info).rest_read_compressed = ((*__local_pfile_in_zip_read_info).rest_read_compressed -% __local_uReadThis))
 
-            ((*__local_pfile_in_zip_read_info).stream.next_in = (((*__local_pfile_in_zip_read_info).read_buffer as *mut u8)))
+            ((*__local_pfile_in_zip_read_info).stream.next_in = ((((*__local_pfile_in_zip_read_info).read_buffer as *mut u8) as *const u8)))
 
             ((*__local_pfile_in_zip_read_info).stream.avail_in = __local_uReadThis)
 
@@ -1112,7 +1112,7 @@ pub unsafe fn unzGetLocalExtrafield(__param_file: *mut c_void, __param_buf: *mut
         return -1
     }
 
-    if ((*(&raw const (*__local_pfile_in_zip_read_info).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_pfile_in_zip_read_info).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*__local_pfile_in_zip_read_info).filestream, __param_buf, (__local_read_now as u64)) != __local_read_now) {
+    if ((*(&raw const (*__local_pfile_in_zip_read_info).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_pfile_in_zip_read_info).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*__local_pfile_in_zip_read_info).filestream, __param_buf, (__local_read_now as u64)) != __local_read_now) {
         return -1
     }
 
@@ -1165,7 +1165,7 @@ pub unsafe fn unzGetOffset(__param_file: *mut c_void) -> u64 {
 
 }
 
-// contract: stored-unknown:0 — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally
 pub unsafe fn unzSetOffset64(__param_file: *mut c_void, __param_pos: u64) -> i32 {
     var __local_s: *mut unz64_s
 
@@ -1189,7 +1189,7 @@ pub unsafe fn unzSetOffset64(__param_file: *mut c_void, __param_pos: u64) -> i32
 
 }
 
-// contract: stored-unknown:0 — stores an argument; ownership not modeled
+// contract: unproved:0:out-parameter written conditionally
 pub unsafe fn unzSetOffset(__param_file: *mut c_void, __param_pos: u64) -> i32 {
     return unzSetOffset64(__param_file, __param_pos)
 
@@ -1245,7 +1245,7 @@ unsafe fn init_keys(__param_passwd: *const c_char, __param_pkeys: *mut u64, __pa
 unsafe fn unz64local_getShort(__param_pzlib_filefunc_def: *const zlib_filefunc64_32_def_s, __param_filestream: *mut c_void, __param_pX: *mut u64) -> i32 {
     var __local_c: List[u8] = [0; 2]
 
-    var __local_err: i32 = (((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream, (&__local_c[0] as *mut u8), (2 as u64)) as i32))
+    var __local_err: i32 = (((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream, (&__local_c[0] as *mut u8), (2 as u64)) as i32))
 
     if (__local_err == 2) {
         ((*__param_pX) = (((((__local_c[0] as i32) as u64) | (((__local_c[1] as u64) << (8 as u32)) as u64)) as u64)))
@@ -1255,7 +1255,7 @@ unsafe fn unz64local_getShort(__param_pzlib_filefunc_def: *const zlib_filefunc64
     }
     ((*__param_pX) = ((0 as u64)))
 
-    if (*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zerror_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream) {
+    if (*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zerror_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream) {
         return -1
     }
     return 0
@@ -1267,7 +1267,7 @@ unsafe fn unz64local_getShort(__param_pzlib_filefunc_def: *const zlib_filefunc64
 unsafe fn unz64local_getLong(__param_pzlib_filefunc_def: *const zlib_filefunc64_32_def_s, __param_filestream: *mut c_void, __param_pX: *mut u64) -> i32 {
     var __local_c: List[u8] = [0; 4]
 
-    var __local_err: i32 = (((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream, (&__local_c[0] as *mut u8), (4 as u64)) as i32))
+    var __local_err: i32 = (((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream, (&__local_c[0] as *mut u8), (4 as u64)) as i32))
 
     if (__local_err == 4) {
         ((*__param_pX) = (((((((((__local_c[0] as i32) as u64) | (((__local_c[1] as u64) << (8 as u32)) as u64)) as u64) | (((__local_c[2] as u64) << (16 as u32)) as u64)) as u64) | (((__local_c[3] as u64) << (24 as u32)) as u64)) as u64)))
@@ -1277,7 +1277,7 @@ unsafe fn unz64local_getLong(__param_pzlib_filefunc_def: *const zlib_filefunc64_
     }
     ((*__param_pX) = ((0 as u64)))
 
-    if (*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zerror_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream) {
+    if (*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zerror_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream) {
         return -1
     }
     return 0
@@ -1289,7 +1289,7 @@ unsafe fn unz64local_getLong(__param_pzlib_filefunc_def: *const zlib_filefunc64_
 unsafe fn unz64local_getLong64(__param_pzlib_filefunc_def: *const zlib_filefunc64_32_def_s, __param_filestream: *mut c_void, __param_pX: *mut u64) -> i32 {
     var __local_c: List[u8] = [0; 8]
 
-    var __local_err: i32 = (((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream, (&__local_c[0] as *mut u8), (8 as u64)) as i32))
+    var __local_err: i32 = (((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream, (&__local_c[0] as *mut u8), (8 as u64)) as i32))
 
     if (__local_err == 8) {
         ((*__param_pX) = (((((((((((((((((__local_c[0] as i32) as u64) | (((__local_c[1] as u64) << (8 as u32)) as u64)) as u64) | (((__local_c[2] as u64) << (16 as u32)) as u64)) as u64) | (((__local_c[3] as u64) << (24 as u32)) as u64)) as u64) | (((__local_c[4] as u64) << (32 as u32)) as u64)) as u64) | (((__local_c[5] as u64) << (40 as u32)) as u64)) as u64) | (((__local_c[6] as u64) << (48 as u32)) as u64)) as u64) | (((__local_c[7] as u64) << (56 as u32)) as u64)) as u64)))
@@ -1299,7 +1299,7 @@ unsafe fn unz64local_getLong64(__param_pzlib_filefunc_def: *const zlib_filefunc6
     }
     ((*__param_pX) = ((0 as u64)))
 
-    if (*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zerror_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream) {
+    if (*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zerror_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream) {
         return -1
     }
     return 0
@@ -1417,7 +1417,7 @@ unsafe fn unz64local_SearchCentralDir(__param_pzlib_filefunc_def: *const zlib_fi
             break
         }
 
-        if ((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream, (__local_buf as *mut c_void), __local_uReadSize) != __local_uReadSize) {
+        if ((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream, (__local_buf as *mut c_void), __local_uReadSize) != __local_uReadSize) {
             break
         }
 
@@ -1527,7 +1527,7 @@ unsafe fn unz64local_SearchCentralDir64(__param_pzlib_filefunc_def: *const zlib_
             break
         }
 
-        if ((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream, (__local_buf as *mut c_void), __local_uReadSize) != __local_uReadSize) {
+        if ((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__param_pzlib_filefunc_def).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream, (__local_buf as *mut c_void), __local_uReadSize) != __local_uReadSize) {
             break
         }
 
@@ -1830,7 +1830,7 @@ unsafe fn unzOpenInternal(__param_path: *const c_void, __param_pzlib_filefunc64_
 
 
     if (__local_err != 0) {
-        (*(&raw const __local_us.z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zclose_file.unwrap()((*(&raw const __local_us.z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*(&raw const __local_us as *const unz64_s)).filestream)
+        (*(&raw const __local_us.z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zclose_file.unwrap()((*(&raw const __local_us.z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*(&raw const __local_us as *const unz64_s)).filestream)
 
         return null
 
@@ -1877,7 +1877,7 @@ unsafe fn unz64local_DosDateToTmuDate(__param_ulDosDate: u64, __param_ptm: *mut 
 
 }
 
-// contract: stored-unknown:0,unproved:1:out-parameter a return before the write,unproved:2:out-parameter a return before the write,stored-unknown:3,stored-unknown:5,stored-unknown:7 — stores an argument; ownership not modeled
+// contract: unproved:0:read only,unproved:1:out-parameter a return before the write,unproved:2:out-parameter a return before the write,stored-unknown:3,stored-unknown:5,stored-unknown:7 — stores an argument; ownership not modeled
 unsafe fn unz64local_GetCurrentFileInfoInternal(__param_file: *mut c_void, __param_pfile_info: *mut unz_file_info64_s, __param_pfile_info_internal: *mut unz_file_info64_internal_s, __param_szFileName: *mut c_char, __param_fileNameBufferSize: u64, __param_extraField: *mut c_void, __param_extraFieldBufferSize: u64, __param_szComment: *mut c_char, __param_commentBufferSize: u64) -> i32 {
     var __local_s: *mut unz64_s
 
@@ -2009,7 +2009,7 @@ unsafe fn unz64local_GetCurrentFileInfoInternal(__param_file: *mut c_void, __par
         }
 
         if __ci_expr_logic_1 {
-            if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*__local_s).filestream, (__param_szFileName as *mut c_void), __local_uSizeRead) != __local_uSizeRead) {
+            if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*__local_s).filestream, (__param_szFileName as *mut c_void), __local_uSizeRead) != __local_uSizeRead) {
                 (__local_err = ((-1 as i32)))
             }
         }
@@ -2051,7 +2051,7 @@ unsafe fn unz64local_GetCurrentFileInfoInternal(__param_file: *mut c_void, __par
         }
 
         if __ci_expr_logic_3 {
-            if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*__local_s).filestream, __param_extraField, __local_uSizeRead_1) != __local_uSizeRead_1) {
+            if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*__local_s).filestream, __param_extraField, __local_uSizeRead_1) != __local_uSizeRead_1) {
                 (__local_err = ((-1 as i32)))
             }
         }
@@ -2174,7 +2174,7 @@ unsafe fn unz64local_GetCurrentFileInfoInternal(__param_file: *mut c_void, __par
         }
 
         if __ci_expr_logic_6 {
-            if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (*__local_s).filestream, (__param_szComment as *mut c_void), __local_uSizeRead_2) != __local_uSizeRead_2) {
+            if ((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).zread_file.unwrap()((*(&raw const (*__local_s).z_filefunc.zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (*__local_s).filestream, (__param_szComment as *mut c_void), __local_uSizeRead_2) != __local_uSizeRead_2) {
                 (__local_err = ((-1 as i32)))
             }
         }

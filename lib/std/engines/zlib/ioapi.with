@@ -18,9 +18,9 @@ use std.option
 // contract: unproved:0:returns a pointer the receiver's view cannot carry,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn call_zopen64(__param_pfilefunc: *const zlib_filefunc64_32_def_s, __param_filename: *const c_void, __param_mode: i32) -> *mut c_void {
     if ((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).zopen64_file != null) {
-        return (((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).zopen64_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filename, __param_mode) as *mut c_void))
+        return (((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).zopen64_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filename, __param_mode) as *mut c_void))
     }
-    return (((*__param_pfilefunc).zopen32_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, (__param_filename as *const c_char), __param_mode) as *mut c_void))
+    return (((*__param_pfilefunc).zopen32_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, (__param_filename as *const c_char), __param_mode) as *mut c_void))
 
 
 }
@@ -28,14 +28,14 @@ pub unsafe fn call_zopen64(__param_pfilefunc: *const zlib_filefunc64_32_def_s, _
 // contract: receiver:zlib_filefunc64_32_def_s,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn call_zseek64(__param_pfilefunc: *const zlib_filefunc64_32_def_s, __param_filestream: *mut c_void, __param_offset: u64, __param_origin: i32) -> i64 {
     if ((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).zseek64_file != null) {
-        return (*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).zseek64_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream, __param_offset, __param_origin)
+        return (*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).zseek64_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream, __param_offset, __param_origin)
     }
     var __local_offsetTruncated: u64 = __param_offset
 
     if (__local_offsetTruncated != __param_offset) {
         return ((-1 as i64))
     }
-    return (*__param_pfilefunc).zseek32_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream, __local_offsetTruncated, __param_origin)
+    return (*__param_pfilefunc).zseek32_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream, __local_offsetTruncated, __param_origin)
 
 
 }
@@ -43,9 +43,9 @@ pub unsafe fn call_zseek64(__param_pfilefunc: *const zlib_filefunc64_32_def_s, _
 // contract: receiver:zlib_filefunc64_32_def_s,stored-unknown:1 — stores an argument; ownership not modeled
 pub unsafe fn call_ztell64(__param_pfilefunc: *const zlib_filefunc64_32_def_s, __param_filestream: *mut c_void) -> u64 {
     if ((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).zseek64_file != null) {
-        return (*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).ztell64_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream)
+        return (*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).ztell64_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream)
     }
-    var __local_tell_uLong: u64 = (((*__param_pfilefunc).ztell32_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque_, __param_filestream) as u64))
+    var __local_tell_uLong: u64 = (((*__param_pfilefunc).ztell32_file.unwrap()((*(&raw const (*__param_pfilefunc).zfile_func64 as *const zlib_filefunc64_def_s)).opaque, __param_filestream) as u64))
 
     if (__local_tell_uLong == 4294967295) {
         return ((-1 as u64))
@@ -73,7 +73,7 @@ pub unsafe fn fill_zlib_filefunc64_32_def_from_filefunc32(__param_p_filefunc64_3
 
     ((*__param_p_filefunc64_32).zfile_func64.zerror_file = (*__param_p_filefunc32).zerror_file)
 
-    ((*__param_p_filefunc64_32).zfile_func64.opaque_ = (*__param_p_filefunc32).opaque_)
+    ((*__param_p_filefunc64_32).zfile_func64.opaque = (*__param_p_filefunc32).opaque)
 
     ((*__param_p_filefunc64_32).zseek32_file = (*__param_p_filefunc32).zseek_file)
 
@@ -82,7 +82,7 @@ pub unsafe fn fill_zlib_filefunc64_32_def_from_filefunc32(__param_p_filefunc64_3
 }
 
 // contract: unproved:0:read only,unproved:1:read only
-unsafe fn fopen_file_func(__param_opaque_: *mut c_void, __param_filename: *const c_char, __param_mode: i32) -> *mut c_void {
+unsafe fn fopen_file_func(__param_opaque: *mut c_void, __param_filename: *const c_char, __param_mode: i32) -> *mut c_void {
     var __local_file: *mut c_void = null
 
     var __local_mode_fopen: *const c_char = ((null as *const c_char))
@@ -116,7 +116,7 @@ unsafe fn fopen_file_func(__param_opaque_: *mut c_void, __param_filename: *const
 }
 
 // contract: unproved:0:read only,unproved:1:read only
-unsafe fn fopen64_file_func(__param_opaque_: *mut c_void, __param_filename: *const c_void, __param_mode: i32) -> *mut c_void {
+unsafe fn fopen64_file_func(__param_opaque: *mut c_void, __param_filename: *const c_void, __param_mode: i32) -> *mut c_void {
     var __local_file: *mut c_void = null
 
     var __local_mode_fopen: *const c_char = ((null as *const c_char))
@@ -150,7 +150,7 @@ unsafe fn fopen64_file_func(__param_opaque_: *mut c_void, __param_filename: *con
 }
 
 // contract: unproved:0:read only,unproved:1:read only,unproved:2:read only
-unsafe fn fread_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_void, __param_buf: *mut c_void, __param_size: u64) -> u64 {
+unsafe fn fread_file_func(__param_opaque: *mut c_void, __param_stream: *mut c_void, __param_buf: *mut c_void, __param_size: u64) -> u64 {
     var __local_ret: u64
 
 
@@ -161,7 +161,7 @@ unsafe fn fread_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_v
 }
 
 // contract: unproved:0:read only,unproved:1:read only,unproved:2:read only
-unsafe fn fwrite_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_void, __param_buf: *const c_void, __param_size: u64) -> u64 {
+unsafe fn fwrite_file_func(__param_opaque: *mut c_void, __param_stream: *mut c_void, __param_buf: *const c_void, __param_size: u64) -> u64 {
     var __local_ret: u64
 
 
@@ -172,7 +172,7 @@ unsafe fn fwrite_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_
 }
 
 // contract: unproved:0:read only,unproved:1:read only
-unsafe fn ftell_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_void) -> i64 {
+unsafe fn ftell_file_func(__param_opaque: *mut c_void, __param_stream: *mut c_void) -> i64 {
     var __local_ret: i64
 
 
@@ -183,7 +183,7 @@ unsafe fn ftell_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_v
 }
 
 // contract: unproved:0:read only,unproved:1:read only
-unsafe fn ftell64_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_void) -> u64 {
+unsafe fn ftell64_file_func(__param_opaque: *mut c_void, __param_stream: *mut c_void) -> u64 {
     var __local_ret: u64
 
 
@@ -194,7 +194,7 @@ unsafe fn ftell64_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c
 }
 
 // contract: unproved:0:read only,unproved:1:read only
-unsafe fn fseek_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_void, __param_offset: u64, __param_origin: i32) -> i64 {
+unsafe fn fseek_file_func(__param_opaque: *mut c_void, __param_stream: *mut c_void, __param_offset: u64, __param_origin: i32) -> i64 {
     var __local_fseek_origin: i32 = ((0 as i32))
 
     var __local_ret: i64
@@ -231,7 +231,7 @@ unsafe fn fseek_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_v
 }
 
 // contract: unproved:0:read only,unproved:1:read only
-unsafe fn fseek64_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_void, __param_offset: u64, __param_origin: i32) -> i64 {
+unsafe fn fseek64_file_func(__param_opaque: *mut c_void, __param_stream: *mut c_void, __param_offset: u64, __param_origin: i32) -> i64 {
     var __local_fseek_origin: i32 = ((0 as i32))
 
     var __local_ret: i64
@@ -268,7 +268,7 @@ unsafe fn fseek64_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c
 }
 
 // contract: unproved:0:read only,unproved:1:read only
-unsafe fn fclose_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_void) -> i32 {
+unsafe fn fclose_file_func(__param_opaque: *mut c_void, __param_stream: *mut c_void) -> i32 {
     var __local_ret: i32
 
 
@@ -279,7 +279,7 @@ unsafe fn fclose_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_
 }
 
 // contract: unproved:0:read only,unproved:1:read only
-unsafe fn ferror_file_func(__param_opaque_: *mut c_void, __param_stream: *mut c_void) -> i32 {
+unsafe fn ferror_file_func(__param_opaque: *mut c_void, __param_stream: *mut c_void) -> i32 {
     var __local_ret: i32
 
 
@@ -306,7 +306,7 @@ impl zlib_filefunc64_def_s {
 
         ((unsafe *__param_pzlib_filefunc_def).zerror_file = Some(ferror_file_func))
 
-        ((unsafe *__param_pzlib_filefunc_def).opaque_ = null)
+        ((unsafe *__param_pzlib_filefunc_def).opaque = null)
 
     }
 
@@ -329,8 +329,18 @@ impl zlib_filefunc_def_s {
 
         ((unsafe *__param_pzlib_filefunc_def).zerror_file = Some(ferror_file_func))
 
-        ((unsafe *__param_pzlib_filefunc_def).opaque_ = null)
+        ((unsafe *__param_pzlib_filefunc_def).opaque = null)
 
     }
 
+}
+
+fn ZOPEN64[T](filefunc: T, filename: T, mode: T) -> T {
+    unsafe { call_zopen64(&filefunc, filename, mode) }
+}
+fn ZTELL64[T](filefunc: T, filestream: T) -> T {
+    unsafe { call_ztell64(&filefunc, filestream) }
+}
+fn ZSEEK64[T](filefunc: T, filestream: T, pos: T, mode: T) -> T {
+    unsafe { call_zseek64(&filefunc, filestream, pos, mode) }
 }

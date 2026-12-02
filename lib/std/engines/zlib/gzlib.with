@@ -180,7 +180,7 @@ pub unsafe fn gzerror(__param_file: *mut gzFile_s, __param_errnum: *mut i32) -> 
 }
 
 // contract: unproved:0:NULL is an accepted argument
-pub unsafe fn gzclearerr(__param_file: *mut gzFile_s) {
+pub unsafe fn gzclearerr(__param_file: *mut gzFile_s) -> Unit {
     var __local_state: *mut gz_state
 
     if (__param_file == null) {
@@ -526,7 +526,7 @@ pub fn gz_intmax() -> u32 {
 
 }
 
-unsafe fn gz_reset(__param_state: *mut gz_state) {
+unsafe fn gz_reset(__param_state: *mut gz_state) -> Unit {
     ((*__param_state).x.have = ((0 as u32)))
 
     if ((*__param_state).mode == 7247) {

@@ -1,0 +1,91 @@
+//! expect-stdout: ok
+
+use std.collections
+use std.fs
+use std.process
+use std.string
+use std.zip
+
+// #1217: std.zip writer (`ZipWriter`) over migrated minizip (`zip.c` + `skipset.h`)
+// writes directories, stored empty files, deflated text/binary files, Unix modes,
+// exercises `zipAlreadyThere` (`setjmp` + `skipset`), appends entries, and reads
+// everything back byte-for-byte via `ZipArchive` and `extract`.
+fn bytes_to_str(bytes: &List[u8]) -> str:
+    let sb = StringBuilder.new()
+    for i in 0..bytes.len(): sb.push_byte(bytes[i])
+    sb.to_str()
+
+fn main:
+    let dir = "out/tmp/behav_1217_zip_" ++ f"{pid()}"
+    assert(mkdir_p(dir) == 0)
+    let archive_path = dir ++ "/out.zip"
+
+    let sb = StringBuilder.new()
+    for i in 0..300:
+        sb.push_str(f"entry line {i}: the quick brown fox jumps over the lazy dog\n")
+    let big = sb.to_str()
+
+    var binary: List[u8] = []
+    for i in 0..256: binary.push(i as u8)
+    let empty: List[u8] = []
+
+    var w = ZipWriter.create(archive_path).unwrap()
+    w.add_dir("top").unwrap()
+    w.add_dir("top/sub/").unwrap()
+    w.add_text("top/hello.txt", "hello writer\n").unwrap()
+    w.add_text("top/sub/big.txt", big).unwrap()
+    w.add_bytes("top/empty.bin", &empty).unwrap()
+    w.add_bytes("top/all_bytes.bin", &binary).unwrap()
+    w.add_text_with_mode("top/run.sh", "#!/bin/sh\necho ok\n", 0o755).unwrap()
+    assert(w.contains("top/hello.txt").unwrap())
+    assert(w.contains("top/sub/big.txt").unwrap())
+    assert(not w.contains("top/nope.txt").unwrap())
+    match w.add_bytes("", &empty):
+        Ok(_) => assert(false)
+        Err(_) => ()
+    match w.add_bytes("bad/dir/", &empty):
+        Ok(_) => assert(false)
+        Err(_) => ()
+    w.finish().unwrap()
+
+    // Append an entry to the finished archive and verify skipset detects old entries.
+    var w2 = ZipWriter.append(archive_path).unwrap()
+    assert(w2.contains("top/hello.txt").unwrap())
+    assert(not w2.contains("top/later.txt").unwrap())
+    w2.add_text("top/later.txt", "appended later\n").unwrap()
+    w2.finish().unwrap()
+
+    // Read back and verify every entry, mode, and payload byte-for-byte.
+    let arch = ZipArchive.open(archive_path).unwrap()
+    let entries = arch.entries().unwrap()
+    assert(entries.len() == 8)
+    var saw_dir = false
+    var saw_exec = false
+    var saw_regular = false
+    for e in entries:
+        if e.name == "top/":
+            assert(e.is_dir)
+            saw_dir = true
+        if e.name == "top/run.sh":
+            assert(e.mode == 0o755)
+            saw_exec = true
+        if e.name == "top/hello.txt":
+            assert(e.mode == 0o644)
+            saw_regular = true
+    assert(saw_dir and saw_exec and saw_regular)
+
+    assert(bytes_to_str(&arch.read("top/hello.txt").unwrap()) == "hello writer\n")
+    assert(bytes_to_str(&arch.read("top/sub/big.txt").unwrap()) == big)
+    assert(arch.read("top/empty.bin").unwrap().len() == 0)
+    let got_bin = arch.read("top/all_bytes.bin").unwrap()
+    assert(got_bin.len() == 256)
+    for i in 0..256: assert(got_bin[i] == i as u8)
+    assert(bytes_to_str(&arch.read("top/later.txt").unwrap()) == "appended later\n")
+
+    let dest = dir ++ "/extracted"
+    assert(extract(archive_path, dest).unwrap() == 6)
+    assert(read_file(dest ++ "/top/hello.txt").unwrap() == "hello writer\n")
+    assert(read_file(dest ++ "/top/sub/big.txt").unwrap() == big)
+    assert(read_file(dest ++ "/top/later.txt").unwrap() == "appended later\n")
+    assert(remove_tree(dir) == 0)
+    print("ok")

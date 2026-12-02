@@ -88,7 +88,7 @@ pub unsafe fn adler32_z(__param_adler: u64, __param_buf: *const u8, __param_len:
 
         (__local_n = ((347 as u32)))
 
-        loop {
+        do {
             (__local_adler = (__local_adler +% ((__local_buf[0]) as u64)))
 
             (__local_sum2 = (__local_sum2 +% __local_adler))
@@ -202,10 +202,9 @@ pub unsafe fn adler32_z(__param_adler: u64, __param_buf: *const u8, __param_len:
 
             (__local_buf = __local_buf + ((16 as isize) as usize))
 
+        } while {
             (__local_n = (__local_n -% 1))
-            if not (__local_n) {
-                break
-            }
+            __local_n
         }
 
         (__local_adler = __local_adler % 65521)

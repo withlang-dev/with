@@ -1,5 +1,5 @@
-// lib/std/engines/zlib/bundle.w — the zlib .wo bundle root (docs/spec/toolchain/wo_bundles.md).
-// Written by build/corpora.w (zlib-migrate) from the migrated module list:
+// The zlib .wo bundle root, written by promotion (zlib-migrate)
+// from the migrated module list:
 // one `use` per corpus module; the harness (example, minigzip) is excluded.
 use std.engines.zlib.adler32
 use std.engines.zlib.compress
@@ -19,4 +19,5 @@ use std.engines.zlib.mztools
 use std.engines.zlib.trees
 use std.engines.zlib.uncompr
 use std.engines.zlib.unzip
+use std.engines.zlib.zip
 use std.engines.zlib.zutil

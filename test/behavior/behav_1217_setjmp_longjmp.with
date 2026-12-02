@@ -1,0 +1,88 @@
+//! expect-stdout: ok
+
+// #1217: per-target `c_jmp_buf`, `std.libc.{setjmp, longjmp}` with LLVM
+// `returns_twice` / `noreturn` attributes, and C migration of `setjmp`/`longjmp`.
+use std.libc.{setjmp, longjmp}
+use pre_d_build_runner
+
+@[repr(C)]
+type JmpState {
+    env: c_jmp_buf,
+    code: i32,
+}
+impl Copy for JmpState
+
+unsafe fn helper_bail(st: *mut JmpState, code: i32):
+    (*st).code = code
+    longjmp(&raw mut (*st).env, code)
+
+unsafe fn deep_call(st: *mut JmpState, depth: i32, trigger: bool, code: i32):
+    if depth <= 0:
+        if trigger:
+            helper_bail(st, code)
+    else:
+        deep_call(st, depth - 1, trigger, code)
+
+unsafe fn run_setjmp_case(trigger: bool, code: i32) -> i32:
+    var st = JmpState.zeroed()
+    let landed = setjmp(&raw mut st.env)
+    if landed != 0:
+        return landed * 100 + st.code
+    deep_call(&raw mut st, 4, trigger, code)
+    7
+
+fn main:
+    assert(sizeof[c_jmp_buf]() >= 64)
+    assert(alignof[c_jmp_buf]() >= 4)
+
+    // Direct With calls at -O1 (returns_twice keeps landing pad sound).
+    assert(unsafe { run_setjmp_case(false, 42) } == 7)
+    let r1 = unsafe { run_setjmp_case(true, 42) }
+    assert(r1 == 4242)
+    // C99 7.13.2.1: longjmp(env, 0) causes setjmp to return 1.
+    let r2 = unsafe { run_setjmp_case(true, 0) }
+    assert(r2 == 100)
+
+    // Migrated C code using jmp_buf, setjmp(s->env), and longjmp(s->env, code).
+    let c_source = """#include <assert.h>
+#include <setjmp.h>
+
+typedef struct {
+    jmp_buf env;
+    int value;
+} Frame;
+
+static void jump_out(Frame *f, int code) {
+    assert("non-null frame" && f != 0);
+    f->value = code + 10;
+    longjmp(f->env, code);
+}
+
+int run_migrated_setjmp(int trigger, int code) {
+    Frame f;
+    f.value = 0;
+    int r = setjmp(f.env);
+    if (r != 0) {
+        return r * 100 + f.value;
+    }
+    if (trigger) {
+        jump_out(&f, code);
+    }
+    return 7;
+}
+"""
+    let case_dir = p7_prepare_case("migrate_1217_setjmp", "migrate_1217_sj")
+    p7_write(case_dir, "input.c", c_source)
+    let migrated = p7_run(case_dir, "migrate_1217_sj", "migrate\0input.c\0--no-c-export\0-o\0src/sj.with\0")
+    p7_assert_success(migrated, "migrate setjmp/longjmp")
+    let main_src = """use sj
+fn main:
+    assert(run_migrated_setjmp(0, 5) == 7)
+    assert(run_migrated_setjmp(1, 5) == 515)
+    assert(run_migrated_setjmp(1, 0) == 110)
+    print("ok")
+"""
+    p7_write(case_dir, "src/main.with", main_src)
+    let ran = p7_run(case_dir, "run_1217_sj", "run\0src/main.with\0")
+    p7_assert_success(ran, "run migrated setjmp/longjmp")
+    print("ok")

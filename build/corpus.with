@@ -151,6 +151,7 @@ pub fn corpus_dirname(path: &str) -> str:
     if cut < 0: "" else: path.slice(0, cut)
 
 pub fn corpus_basename(path: &str) -> str:
+    if path.len() == 0: return ""
     let parts = path.split("/")
     parts[parts.len() - 1].clone()
 

@@ -166,6 +166,8 @@ enum CcBuiltin: i32:
     VA_START
     VA_ARG
     VA_END
+    C_SETJMP
+    C_LONGJMP
     FIBER_IS_CANCELLED
     FIBER_WAIT_CANCELLED
     FIBER_SET_CANCELLED_RETURN
@@ -2232,6 +2234,8 @@ impl CCodegen:
             return "bool"
         if tk == TypeKind.TY_VA_LIST:
             return "va_list"
+        if tk == TypeKind.TY_JMP_BUF:
+            return "with_jmp_buf"
         // §4.3d: the C emitter has no vector lowering yet; say so rather
         // than emit a type that is not the program's.
         if tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK:
@@ -5967,7 +5971,7 @@ impl CCodegen:
             return self.place_tid_no_infer(body, dest_place)
         // D75: the list binding, the argument's Sema-chosen type, the
         // end's i32 status temp — each destination is typed by MirLower.
-        if kind == CcBuiltin.VA_START or kind == CcBuiltin.VA_ARG or kind == CcBuiltin.VA_END:
+        if kind == CcBuiltin.VA_START or kind == CcBuiltin.VA_ARG or kind == CcBuiltin.VA_END or kind == CcBuiltin.C_SETJMP or kind == CcBuiltin.C_LONGJMP:
             return self.place_tid_no_infer(body, dest_place)
         if kind == CcBuiltin.LIST_SLOT:
             let hinted = self.call_dest_expected_tid(body, dest_place)
@@ -6824,6 +6828,8 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.VA_START: return CcBuiltin.VA_START
     if intrinsic == MirIntrinsic.VA_ARG: return CcBuiltin.VA_ARG
     if intrinsic == MirIntrinsic.VA_END: return CcBuiltin.VA_END
+    if intrinsic == MirIntrinsic.C_SETJMP: return CcBuiltin.C_SETJMP
+    if intrinsic == MirIntrinsic.C_LONGJMP: return CcBuiltin.C_LONGJMP
     if intrinsic == MirIntrinsic.LIST_NEW: return CcBuiltin.LIST_NEW
     if intrinsic == MirIntrinsic.LIST_PUSH: return CcBuiltin.LIST_PUSH
     if intrinsic == MirIntrinsic.LIST_CONCAT: return CcBuiltin.LIST_CONCAT
@@ -8378,6 +8384,13 @@ impl CCodegen:
         let has_ret = (self.is_void_tid(ret_tid) == false) as i32
         if kind == CcBuiltin.VA_START or kind == CcBuiltin.VA_ARG or kind == CcBuiltin.VA_END:
             return self.emit_c_variadic_call_term(body, kind, args_id, dest_place, next_bb)
+        if kind == CcBuiltin.C_SETJMP:
+            let env = self.operand_text(body, self.call_arg_operand(body, args_id, 0))
+            return "    " ++ self.place_text(body, dest_place) ++ " = setjmp((" ++ env ++ ")->buf);\n    goto bb" ++ i64_to_string(next_bb as i64) ++ ";"
+        if kind == CcBuiltin.C_LONGJMP:
+            let env = self.operand_text(body, self.call_arg_operand(body, args_id, 0))
+            let val = self.operand_text(body, self.call_arg_operand(body, args_id, 1))
+            return "    longjmp((" ++ env ++ ")->buf, (int)(" ++ val ++ "));"
 
         // LLVM-only-by-design intrinsic families (#301). The C backend exists only to
         // self-bootstrap the compiler (see with-bootstrap-runbook.md, "Scope of the C

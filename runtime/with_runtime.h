@@ -7,6 +7,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <setjmp.h>
+
+typedef struct {
+    jmp_buf buf;
+} with_jmp_buf;
 
 // ── String type ────────────────────────────────────────────────────
 // Same layout as in helpers.c.
