@@ -1,0 +1,3 @@
+scenario: expect image missing tilde
+
+expect image: frame.png

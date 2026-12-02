@@ -1,0 +1,72 @@
+//! expect-stdout: ok
+
+// #3013: `with uat` `expect image:` comparison (exact match, custom `within N%`,
+// tolerance failure, dimension mismatch, missing reference, `--record-images`,
+// and parse errors).
+use pre_d_build_runner
+use std.fs
+use std.png
+
+fn make_solid(w: u32, h: u32, r: u8, g: u8, b: u8) -> Image:
+    let px: List[u8] = []
+    for _ in 0..(w as i64 * h as i64):
+        px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(255)
+    Image { width: w, height: h, rgba: px }
+
+fn main:
+    let case_dir = p7_prepare_case("uat_3013_expect_image", "uat_img")
+    assert(mkdir_p(p7_join(case_dir, "uat/fixtures")) == 0)
+
+    write_rgba(p7_join(case_dir, "uat/fixtures/ref.png"), &make_solid(4, 4, 100, 150, 200)).unwrap()
+    write_rgba(p7_join(case_dir, "uat/fixtures/near.png"), &make_solid(4, 4, 108, 158, 208)).unwrap()
+    write_rgba(p7_join(case_dir, "uat/fixtures/diff.png"), &make_solid(4, 4, 240, 10, 20)).unwrap()
+    write_rgba(p7_join(case_dir, "uat/fixtures/small.png"), &make_solid(2, 2, 100, 150, 200)).unwrap()
+
+    // 1. Exact match + explicit tolerance pass.
+    p7_write(case_dir, "uat/pass_case.uat",
+        "scenario: matching images pass\n\nnew directory\nwrite a.png from ref.png\nexpect image: a.png ~ ref.png\nwrite b.png from near.png\nexpect image: b.png ~ fixtures/ref.png within 5%\n")
+    let r_pass = p7_run(case_dir, "pass_case", "uat\0pass_case\0")
+    p7_assert_success(r_pass, "pass_case")
+    assert(r_pass.stdout.contains("pass  (5 steps"))
+
+    // 2. Exceeding default 2% fails with measured percentage.
+    p7_write(case_dir, "uat/diff_case.uat",
+        "scenario: differing images fail\n\nnew directory\nwrite a.png from diff.png\nexpect image: a.png ~ ref.png\n")
+    let r_diff = p7_run(case_dir, "diff_case", "uat\0diff_case\0")
+    assert(r_diff.rc != 0)
+    assert(r_diff.stdout.contains("differs from ref.png by 45.10% (limit 2%)"))
+
+    // 3. Dimension mismatch fails clearly.
+    p7_write(case_dir, "uat/size_case.uat",
+        "scenario: mismatched dimensions fail\n\nnew directory\nwrite a.png from small.png\nexpect image: a.png ~ ref.png\n")
+    let r_size = p7_run(case_dir, "size_case", "uat\0size_case\0")
+    assert(r_size.rc != 0)
+    assert(r_size.stdout.contains("image a.png is 2x2, expected 4x4 (ref.png)"))
+
+    // 4. Missing reference fails with hint, then `--record-images` records it, then normal run passes.
+    p7_write(case_dir, "uat/rec_case.uat",
+        "scenario: record reference image\n\nnew directory\nwrite out.png from ref.png\nexpect image: out.png ~ recorded_ref.png within 0%\n")
+    let r_missing = p7_run(case_dir, "rec_missing", "uat\0rec_case\0")
+    assert(r_missing.rc != 0)
+    assert(r_missing.stdout.contains("no reference image recorded_ref.png"))
+    assert(r_missing.stdout.contains("--record-images rec_case"))
+
+    let r_record = p7_run(case_dir, "rec_write", "uat\0--record-images\0rec_case\0")
+    p7_assert_success(r_record, "record-images")
+    assert(file_exists(p7_join(case_dir, "uat/fixtures/recorded_ref.png")))
+
+    let r_after = p7_run(case_dir, "rec_after", "uat\0rec_case\0")
+    p7_assert_success(r_after, "after record-images")
+    assert(r_after.stdout.contains("pass  (3 steps"))
+
+    // 5. Parse error for malformed tolerance.
+    p7_write(case_dir, "uat/bad_tol.uat",
+        "scenario: bad tolerance\n\nexpect image: a.png ~ ref.png within 150%\n")
+    let r_bad = p7_run(case_dir, "bad_tol", "uat\0bad_tol\0")
+    assert(r_bad.rc != 0)
+    assert(r_bad.stdout.contains("uat/bad_tol.uat:3:"))
+
+    print("ok")

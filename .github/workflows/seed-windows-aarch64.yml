@@ -49,9 +49,9 @@ jobs:
       LLVM_VER: "22.1.6"
       # Native x86_64 host bootstrap seed (matches selfhost-linux CI).
       WITH_SEED_REPO: withlang-dev/with
-      WITH_SEED_VERSION: nightly-20261122-45071765995-1-8a5befa0e423
+      WITH_SEED_VERSION: nightly-20261202-46809208684-1-2eebc0002979
       WITH_SEED_ASSET: with-linux-x86_64
-      WITH_SEED_SHA256: b35792d0196d11b69f487c9c20c95aa2d1c1c64c333957545bd240961f838245
+      WITH_SEED_SHA256: b84add36c379019321a5ff1ca46e0ef0b33c5a02625120280b157a83067b35cc
       # Native x86_64 host LLVM SDK (drives the host bootstrap link). The
       # canonical sdk.lock pin, as selfhost-linux CI fetches it: the v0.15.1
       # .tar.zst SDK predates the sysroot-carrying layout and has no

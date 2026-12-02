@@ -1,8 +1,11 @@
 uat: bad_header .................................. FAIL  uat/bad_header.uat:2: a scenario starts with 'scenario: <title>'
+uat: bad_image ................................... FAIL  uat/bad_image.uat:3: 'expect image:' is 'expect image: <path> ~ <fixture> [within N%]'
 uat: bad_verb .................................... FAIL  uat/bad_verb.uat:3: not a step: 'frobnicate: now' (the verbs are in uat/README.md)
 uat: fail_exit ................................... applies here
+uat: fail_image .................................. applies here
 uat: fail_stdout ................................. applies here
 uat: human ....................................... applies here
+uat: image_pass .................................. applies here
 uat: skip_env .................................... skip (requires env UAT_TESTS_NO_SUCH_VARIABLE: unset)  requires: env UAT_TESTS_NO_SUCH_VARIABLE
 uat: skip_platform ............................... skip (platforms: unknown platform value 'plan9' (expected windows|linux|darwin, aarch64|x86_64, or an os-arch pair))  platforms: plan9
 uat: stdin ....................................... applies here

@@ -8,8 +8,15 @@
 #
 # `<asset>.version=` pins one platform to another release while it cannot
 # bootstrap the newest seed; say which issue, and remove it when fixed.
-version=nightly-20261122-45071765995-1-8a5befa0e423
-with-darwin-aarch64=220709e701dac0d551aa03f8517a23d925ea55a2aba346e1580f392a7afa7c5c
+version=nightly-20261202-46809208684-1-2eebc0002979
+with-darwin-aarch64=f28fed464b52fcf93c7c18dba7cd964b75aff91055c957559ee979eea2d1519c
+# The four gating platforms are cut from main 2eebc0002 (2026-12-02) by the
+# nightly release workflow (run 46809208684), each on its own runner to a
+# stage2 == stage3 fixpoint with the battery and release UAT green. The first
+# seeds carrying §29.11 (keywords as struct fields), `libspng` + `std.png`
+# (#3655, needed by #3013 `with uat` `expect image:`), D260/D262 bare member
+# calls inside impl blocks (#3687, needed by #727), and `#3115` source builds
+# on Linux/ARM64. The seeds before them:
 # The four gating platforms are cut from main 26eb17e89 (2026-11-18) by the
 # release workflow (run 44393110516), each on its own runner to a
 # stage2 == stage3 fixpoint with the battery and the release UAT green. The
@@ -124,10 +131,10 @@ with-darwin-aarch64=220709e701dac0d551aa03f8517a23d925ea55a2aba346e1580f392a7afa
 # The linux and windows legs of nightly-20261023-local-1 wait for their
 # hosts (eric-5090 and win10 were unreachable on 2026-10-23); these four stay
 # on local-3 until the legs are cut (issue below).
-with-linux-x86_64=b35792d0196d11b69f487c9c20c95aa2d1c1c64c333957545bd240961f838245
+with-linux-x86_64=b84add36c379019321a5ff1ca46e0ef0b33c5a02625120280b157a83067b35cc
 # linux-aarch64: the D155 builtins make c_char the target's u8 there; the lane
 # pool in the 7.7 GiB container needs WITH_BUILD_JOBS=3 (#2603).
-with-linux-aarch64=fe3c7b29ed0c077dbebf7071112423809407aef8152c941fe22666d8cf376b4a
+with-linux-aarch64=12e658cb8e95a105a0f7781b5d7eeb50e6199e964ea5957041dd6763416aa4fe
 # windows-x86_64 is win-self-contained bd6e00d1 (#1915, D81): the first seed
 # that carries its own linker (lld), dlltool, C runtime, clang resource
 # directory and cmake/ninja, so a fresh Windows checkout runs :seed, :deps
@@ -139,6 +146,6 @@ with-linux-aarch64=fe3c7b29ed0c077dbebf7071112423809407aef8152c941fe22666d8cf376
 # against the windows-gnu SDK, an intermediate seed the native
 # windows-aarch64 lane bootstraps and verifies (before it: run 39288117180
 # from main 35afb3a7a).
-with-windows-x86_64.exe=3f4f4c783bab8a7cdeb5c0083a075a114c943a2accea7a1988903687db551c41
+with-windows-x86_64.exe=f7266564e4b5ca1859ca4c4d1dd4af022e8ff1f70c566992397254e26a5ec1a5
 with-windows-aarch64.exe.version=seed-windows-aarch64
 with-windows-aarch64.exe=d748d4efb9ed01e113d90fd582fc05d153335cfb86f4bd3255e428063957621c

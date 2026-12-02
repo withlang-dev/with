@@ -1,0 +1,5 @@
+scenario: expect image fails when pixels differ past tolerance
+
+new directory
+write frame.png from diff_4x4.png
+expect image: frame.png ~ ref_4x4.png
