@@ -14510,49 +14510,43 @@ impl MirBuilder:
         if not is_static:
             let recv_ty = expr_type(self_expr)
             recv_type_for_args = autoderef_result_type_for_method(recv_ty, method_sym)
-            if intrinsic == MirIntrinsic.FIBER_IS_DONE or intrinsic == MirIntrinsic.FIBER_WAS_CANCELLED_RETURN:
-                let recv_autoderef_op = lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
-                let recv_place = materialize_operand(recv_autoderef_op, recv_type_for_args, ast.get_start(self_expr))
-                let fid_place = body.new_field_place(recv_place, 0, sema.ty_i32 as i32)
-                call_args.push(body.new_operand(OperandKind.OK_COPY, fid_place))
-            else:
-                let recv_resolved = if recv_ty != 0: sema.resolve_alias(recv_ty as TypeId) else: 0
-                let recv_kind = sema.get_type_kind(recv_resolved)
-                let raw_pointer_option_receiver = recv_kind == TypeKind.TY_PTR and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT or intrinsic == MirIntrinsic.OPT_IS_SOME or intrinsic == MirIntrinsic.OPT_IS_NONE or intrinsic == MirIntrinsic.OPT_FILTER)
-                let borrowed_payload_eliminator = recv_kind == TypeKind.TY_REF and sema.get_type_d1(recv_resolved) == 0 and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT)
-                var recv_op: i32 = 0
-                let recv_owner = sema.method_owner_symbol_for_type(recv_type_for_args)
-                if has_contextual_copy_adjustment(self_expr) != 0:
-                    recv_op = lower_contextual_copy_adjustment(self_expr)
-                else if borrowed_payload_eliminator:
-                    // D22 exact-payload elimination observes a borrowed carrier
-                    // in place. Keep the &Option/&Result operand; codegen extracts
-                    // a payload address instead of moving the carrier value.
-                    recv_op = lower_expr(self_expr)
-                else if recv_owner != 0 and sema.builtin_method_requires_move_receiver(recv_owner, method_sym):
-                    let recv_place = lower_expr_place(self_expr)
-                    // A Copy receiver is copied in, not moved: the source keeps
-                    // its value and the method takes the copy. With drop glue
-                    // (D111: an Option[str]) the copy takes its own hold; plain
-                    // bits take none. Marked `move`, a Copy field of a global
-                    // (`table[i].f.unwrap()` on a table of C function pointers,
-                    // zlib's configuration_table) was a move out of a global,
-                    // which D52 forbids and validate-all refused.
-                    if sema.is_copy_frozen(recv_type_for_args as TypeId) != 0:
-                        recv_op = body.new_operand(OperandKind.OK_COPY, recv_place)
-                        if not copy_is_bits(recv_type_for_args): body.set_operand_hold(recv_op, MIR_HOLD_RETAIN)
-                    else:
-                        recv_op = body.new_operand(OperandKind.OK_MOVE, recv_place)
-                else if raw_pointer_option_receiver:
-                    recv_op = lower_expr(self_expr)
+            let recv_resolved = if recv_ty != 0: sema.resolve_alias(recv_ty as TypeId) else: 0
+            let recv_kind = sema.get_type_kind(recv_resolved)
+            let raw_pointer_option_receiver = recv_kind == TypeKind.TY_PTR and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT or intrinsic == MirIntrinsic.OPT_IS_SOME or intrinsic == MirIntrinsic.OPT_IS_NONE or intrinsic == MirIntrinsic.OPT_FILTER)
+            let borrowed_payload_eliminator = recv_kind == TypeKind.TY_REF and sema.get_type_d1(recv_resolved) == 0 and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT)
+            var recv_op: i32 = 0
+            let recv_owner = sema.method_owner_symbol_for_type(recv_type_for_args)
+            if has_contextual_copy_adjustment(self_expr) != 0:
+                recv_op = lower_contextual_copy_adjustment(self_expr)
+            else if borrowed_payload_eliminator:
+                // D22 exact-payload elimination observes a borrowed carrier
+                // in place. Keep the &Option/&Result operand; codegen extracts
+                // a payload address instead of moving the carrier value.
+                recv_op = lower_expr(self_expr)
+            else if recv_owner != 0 and sema.builtin_method_requires_move_receiver(recv_owner, method_sym):
+                let recv_place = lower_expr_place(self_expr)
+                // A Copy receiver is copied in, not moved: the source keeps
+                // its value and the method takes the copy. With drop glue
+                // (D111: an Option[str]) the copy takes its own hold; plain
+                // bits take none. Marked `move`, a Copy field of a global
+                // (`table[i].f.unwrap()` on a table of C function pointers,
+                // zlib's configuration_table) was a move out of a global,
+                // which D52 forbids and validate-all refused.
+                if sema.is_copy_frozen(recv_type_for_args as TypeId) != 0:
+                    recv_op = body.new_operand(OperandKind.OK_COPY, recv_place)
+                    if not copy_is_bits(recv_type_for_args): body.set_operand_hold(recv_op, MIR_HOLD_RETAIN)
                 else:
-                    recv_op = lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
-                let channel_endpoint_method = intrinsic == MirIntrinsic.CHAN_SEND or intrinsic == MirIntrinsic.CHAN_RECV
-                // A builtin reads its receiver in place (D110): only a move
-                // receiver transfers, so a copied one takes no hold.
-                if intrinsic != MirIntrinsic.FIBER_CANCEL and not channel_endpoint_method and body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
-                    consume_moved_operand(recv_op)
-                call_args.push(recv_op)
+                    recv_op = body.new_operand(OperandKind.OK_MOVE, recv_place)
+            else if raw_pointer_option_receiver:
+                recv_op = lower_expr(self_expr)
+            else:
+                recv_op = lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
+            let channel_endpoint_method = intrinsic == MirIntrinsic.CHAN_SEND or intrinsic == MirIntrinsic.CHAN_RECV
+            // A builtin reads its receiver in place (D110): only a move
+            // receiver transfers, so a copied one takes no hold.
+            if intrinsic != MirIntrinsic.FIBER_CANCEL and not channel_endpoint_method and body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
+                consume_moved_operand(recv_op)
+            call_args.push(recv_op)
         let sig_row = sema.builtin_call_sig(node)
         for i in 0..arg_count:
             call_args.push(lower_builtin_arg(sig_row, recv_type_for_args, method_sym, ast.get_extra(arg_start + i), i))

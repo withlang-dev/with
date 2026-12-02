@@ -12677,24 +12677,6 @@ impl Codegen:
             let wcft2 = wl_global_get_value_type(wc_fn)
             result = wl_build_call(builder, wcft2, wc_fn, 0, 0)
 
-        else if intrinsic == MirIntrinsic.FIBER_IS_DONE:
-            let done_fid = mir_intrinsic_arg(body, args_id, 0)
-            var done_fn = wl_get_named_function(llmod, "with_runtime_fiber_is_completed")
-            if done_fn == 0:
-                let done_params: List[i64] = []
-                done_params.push(wl_i32_type(context))
-                let done_ft = wl_function_type(wl_i32_type(context), list_data_i64(done_params), 1, 0)
-                done_fn = wl_add_function(llmod, "with_runtime_fiber_is_completed", done_ft)
-            let done_ft2 = wl_global_get_value_type(done_fn)
-            let done_args: List[i64] = []
-            done_args.push(done_fid)
-            let done_raw = wl_build_call(builder, done_ft2, done_fn, list_data_i64(done_args), 1)
-            let done_dest = mir_intrinsic_dest_sema_type(body, dest_place)
-            result = if done_dest == sema.ty_bool as i32:
-                wl_build_icmp(builder, wl_int_ne(), done_raw, wl_const_int(wl_i32_type(context), 0, 0))
-            else:
-                done_raw
-
         else if intrinsic == MirIntrinsic.FIBER_WAS_CANCELLED_RETURN:
             let wcr_fid = mir_intrinsic_arg(body, args_id, 0)
             var wcr_fn = wl_get_named_function(llmod, "with_fiber_was_cancelled_return")

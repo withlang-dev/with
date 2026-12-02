@@ -10139,8 +10139,6 @@ impl Sema:
             return MirIntrinsic.NONE
         if type_name == "Task" or type_name == "ScopedTask":
             if method_name == "cancel": return MirIntrinsic.FIBER_CANCEL
-            if method_name == "is_done": return MirIntrinsic.FIBER_IS_DONE
-            if method_name == "was_cancelled": return MirIntrinsic.FIBER_WAS_CANCELLED_RETURN
             return MirIntrinsic.NONE
         if type_name == "List":
             if method_name == "new": return MirIntrinsic.LIST_NEW
@@ -39103,7 +39101,7 @@ impl Sema:
             validate_atomic_ordering(field, extra_start, arg_count, node)
 
         // Task/ScopedTask surface methods (spec §14.7/§14.11.1).
-        if field == syms.cancel or field == syms.join_cleanup or field == syms.is_done or field == syms.was_cancelled:
+        if field == syms.cancel or field == syms.join_cleanup:
             if expr_is_awaitable_task_value(expr) == false:
                 return 0
             if mc_resolved_arg_count != 0:
@@ -39115,9 +39113,7 @@ impl Sema:
             // handle. Lowering moves the binding into the cleanup await.
             if field == syms.join_cleanup and ast.kind(expr) == NodeKind.NK_IDENT and type_is_task(obj_type as i32) != 0:
                 mark_moved_if_consumed(expr)
-            if field == syms.cancel or field == syms.join_cleanup:
-                return ty_void as i32
-            return ty_bool as i32
+            return ty_void as i32
 
         if field == syms.track:
             if ast.kind(expr) != NodeKind.NK_IDENT or is_active_async_scope_symbol(ast.get_data0(expr)) == false:
