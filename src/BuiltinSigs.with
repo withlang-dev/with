@@ -59,7 +59,6 @@ fn builtin_sig_table():
     t.push(sig("HashSet", "slot_live", "index: i64"))
     t.push(sig("HashSet", "slot_key", "index: i64"))
     t.push(sig("Option", "expect", "msg: &str"))
-    t.push(sig("Option", "filter", "pred: fn(&T) -> bool"))
     t.push(sig("Result", "expect", "msg: &str"))
     t.push(sig("Atomic", "load", "order: Ordering"))
     t.push(sig("Atomic", "store", "value: T, order: Ordering"))

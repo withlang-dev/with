@@ -62,3 +62,19 @@ impl[T, E] Result[T, E]:
         match move self:
             Ok(v) => Ok(v)
             Err(e) => Err(ContextError { message: f(), source: e })
+
+    /// Call `f(&v)` if `Ok(v)` and return `self` unchanged.
+    pub move fn inspect(f: fn(&T) -> Unit) -> Result[T, E]:
+        match move self:
+            Ok(v) =>
+                f(v)
+                Ok(v)
+            Err(e) => Err(e)
+
+    /// Call `f(&e)` if `Err(e)` and return `self` unchanged.
+    pub move fn inspect_err(f: fn(&E) -> Unit) -> Result[T, E]:
+        match move self:
+            Ok(v) => Ok(v)
+            Err(e) =>
+                f(e)
+                Err(e)

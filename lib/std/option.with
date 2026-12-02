@@ -36,3 +36,25 @@ impl[T: Clone] Clone for Option[T]:
         match self:
             Some(value) => Some(value.clone())
             None => None
+
+impl[T] Option[T]:
+    /// Keep `Some(v)` if `pred(&v)` is true, otherwise return `None`.
+    pub move fn filter(pred: fn(&T) -> bool) -> Option[T]:
+        match move self:
+            Some(v) =>
+                if pred(v): Some(v) else: None
+            None => None
+
+    /// Call `f(&v)` if `Some(v)` and return `self` unchanged.
+    pub move fn inspect(f: fn(&T) -> Unit) -> Option[T]:
+        match move self:
+            Some(v) =>
+                f(v)
+                Some(v)
+            None => None
+
+    /// Return `self` if `Some`, otherwise call `f()` and return its result.
+    pub move fn or_else(f: fn() -> Option[T]) -> Option[T]:
+        match move self:
+            Some(v) => Some(v)
+            None => f()

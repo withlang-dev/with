@@ -314,9 +314,6 @@ enum MethodLowering: i32:
     ExplicitDrop
     OptMap
     OptAndThen
-    OptOrElse
-    OptFilter
-    OptInspect
     OptCopied
     OptCloned
     OptZip
@@ -327,8 +324,6 @@ enum MethodLowering: i32:
     ResMapErr
     ResAndThen
     ResOrElse
-    ResInspect
-    ResInspectErr
     ResTranspose
     TaskJoinCleanup
     ListSequence
