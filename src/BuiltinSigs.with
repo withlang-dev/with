@@ -12,10 +12,10 @@
 //   MirLower  lowers an observed argument as a probe, a taken one as a move.
 //   codegen   drops only what the method stores; a probe is the caller's.
 //
-// Owners are type names, plus `str`, `array` (arrays and slices), `int`,
-// `float` and `Iter` (ListIter and every iterator adapter); the float math
-// methods are MathBuiltins' and take every operand. A builtin method called
-// with arguments must resolve to a row; MirLower refuses one that did not.
+// Owners are type names, plus `array` (arrays and slices), `int` and `float`;
+// the float math methods are MathBuiltins' and take every operand. A builtin
+// method called with arguments must resolve to a row; MirLower refuses one that
+// did not.
 
 type BuiltinSigRow { owner: str, method: str, params: str }
 
@@ -41,29 +41,6 @@ fn builtin_sig_table():
     t.push(sig("List", "split_at", "mid: i64"))
     t.push(sig("List", "split_at_mut", "mid: i64"))
     t.push(sig("List", "contains", "value: &T"))
-    t.push(sig("Iter", "map", "f: fn(T) -> U"))
-    t.push(sig("Iter", "filter", "pred: fn(&T) -> bool"))
-    t.push(sig("Iter", "filter_map", "f: fn(T) -> Option[U]"))
-    t.push(sig("Iter", "take", "n: i64"))
-    t.push(sig("Iter", "skip", "n: i64"))
-    t.push(sig("Iter", "take_while", "pred: fn(&T) -> bool"))
-    t.push(sig("Iter", "skip_while", "pred: fn(&T) -> bool"))
-    t.push(sig("Iter", "zip", "other: J"))
-    t.push(sig("Iter", "chain", "other: J"))
-    t.push(sig("Iter", "zip_with", "other: J, f: fn(T, U) -> R"))
-    t.push(sig("Iter", "step_by", "n: i64"))
-    t.push(sig("Iter", "flat_map", "f: fn(T) -> J"))
-    t.push(sig("Iter", "fold", "init: A, f: fn(A, T) -> A"))
-    t.push(sig("Iter", "reduce", "f: fn(T, T) -> T"))
-    t.push(sig("Iter", "min_by", "f: fn(&T, &T) -> Ordering"))
-    t.push(sig("Iter", "max_by", "f: fn(&T, &T) -> Ordering"))
-    t.push(sig("Iter", "find", "pred: fn(&T) -> bool"))
-    t.push(sig("Iter", "position", "pred: fn(&T) -> bool"))
-    t.push(sig("Iter", "any", "pred: fn(&T) -> bool"))
-    t.push(sig("Iter", "all", "pred: fn(&T) -> bool"))
-    t.push(sig("Iter", "none", "pred: fn(&T) -> bool"))
-    t.push(sig("Iter", "for_each", "f: fn(T)"))
-    t.push(sig("Iter", "partition", "pred: fn(&T) -> bool"))
     t.push(sig("HashMap", "insert", "key: K, value: V"))
     t.push(sig("HashMap", "get", "key: &K"))
     t.push(sig("HashMap", "contains", "key: &K"))
