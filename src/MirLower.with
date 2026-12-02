@@ -15285,7 +15285,7 @@ impl MirBuilder:
     // D120 (§2.3): the List, HashMap and HashSet intrinsics that write
     // their receiver.
     fn list_intrinsic_mutates(kind: MirIntrinsic) -> bool:
-        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_CLEAR or kind == MirIntrinsic.LIST_POP or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_INCREMENT or kind == MirIntrinsic.MAP_DECREMENT or kind == MirIntrinsic.MAP_UPDATE or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
+        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_INCREMENT or kind == MirIntrinsic.MAP_DECREMENT or kind == MirIntrinsic.MAP_UPDATE or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
 
     // D120 (§2.3): whether a place holds a collection of values whose
     // buffer may be shared: a List (stage 1), a HashMap or HashSet (stage
@@ -18953,7 +18953,7 @@ type LoweredFunction {
 // §4.3c (D119): the List intrinsics that read a list or write an element in
 // place. A literal they alone touch keeps its elements where they were built.
 fn stack_literal_reads(kind: MirIntrinsic):
-    kind == MirIntrinsic.LIST_GET or kind == MirIntrinsic.LIST_LEN or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_CLEAR or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_CONTAINS or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RANGE or kind == MirIntrinsic.LIST_GET_REF
+    kind == MirIntrinsic.LIST_GET or kind == MirIntrinsic.LIST_LEN or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_CONTAINS or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RANGE or kind == MirIntrinsic.LIST_GET_REF
 
 // The local holding what `local` was moved into, through every move.
 fn stack_literal_final(fwd: &List[i32], local: i32):
@@ -19620,7 +19620,7 @@ fn mir_mark_stack_literals(sema: &Sema, body: MirBody) -> MirBody:
             // A write of an element in place, or the buffer's raw address
             // handed out (`as_mut_ptr()` for a C call): the frame keeps the
             // elements; a constant table cannot.
-            if kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_CLEAR or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT: written[local] = 1
+            if kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT: written[local] = 1
             if dest > 0 and dest < local_count and sema.get_type_kind(sema.resolve_alias(out.local_type_ids[dest] as TypeId)) == TypeKind.TY_PTR: written[local] = 1
             if local != direct:
                 continue

@@ -1749,7 +1749,7 @@ fn analysis_body_grown_fields(body: &MirBody, sema: &Sema, fields: &HashMap[i32,
         if field < 0 or not fields.contains(field) or grown.contains(field): continue
         let intrinsic = body.call_intrinsic(args_id)
         if intrinsic == MirIntrinsic.LIST_PUSH or intrinsic == MirIntrinsic.LIST_SET or intrinsic == MirIntrinsic.LIST_REMOVE or
-                intrinsic == MirIntrinsic.LIST_CLEAR or intrinsic == MirIntrinsic.LIST_POP or intrinsic == MirIntrinsic.MAP_INSERT or
+                intrinsic == MirIntrinsic.MAP_INSERT or
                 intrinsic == MirIntrinsic.MAP_REMOVE or intrinsic == MirIntrinsic.MAP_CLEAR:
             grown.push(field)
             continue

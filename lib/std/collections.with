@@ -46,7 +46,39 @@ impl[T] List[T]:
     pub fn ulen32() -> u32: checked_ulen32(len)
 
     /// Whether the list has no elements.
-    pub fn is_empty() -> bool: self.len == 0
+    pub comptime fn is_empty() -> bool: len == 0
+
+    /// Remove and return the last element, or `None` if the list is empty.
+    pub comptime mut fn pop() -> Option[T]:
+        if len <= 0:
+            return None
+        let last = len - 1
+        let es = sizeof[T]()
+        let slot = with_vec_get_ptr_es((&raw mut self) as *mut u8, last, es) as *mut T
+        let item: T = unsafe { *slot }
+        with_vec_remove_es((&raw mut self) as *mut u8, last, es)
+        Some(item)
+
+    /// Remove and return the element at `index`, shifting later elements down.
+    pub comptime mut fn remove(index: i64) -> T:
+        let es = sizeof[T]()
+        let slot = with_vec_get_ptr_es((&raw mut self) as *mut u8, index, es) as *mut T
+        let item: T = unsafe { *slot }
+        with_vec_remove_es((&raw mut self) as *mut u8, index, es)
+        item
+
+    /// Remove every element, dropping each in order and keeping capacity.
+    pub comptime mut fn clear():
+        let n = len
+        if n > 0:
+            let base = ptr as i64
+            let es = sizeof[T]()
+            var i: i64 = 0
+            while i < n:
+                let slot = (base + i * es) as *mut T
+                let _old: T = unsafe { *slot }
+                i += 1
+        with_vec_clear((&raw mut self) as *mut u8)
 
     /// §9.7: a small remainder keeps the whole original buffer alive;
     /// `shrink_to_fit` releases the prefix and the spare capacity.

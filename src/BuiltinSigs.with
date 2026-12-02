@@ -33,7 +33,6 @@ fn builtin_sig_table():
     t.push(sig("List", "new_in", "allocator: A"))
     t.push(sig("List", "push", "value: T"))
     t.push(sig("List", "get", "index: i32"))
-    t.push(sig("List", "remove", "index: i32"))
     t.push(sig("List", "slot", "index: i32"))
     t.push(sig("List", "get_disjoint", "a: i32, b: i32"))
     t.push(sig("List", "range", "r: Range[i32]"))

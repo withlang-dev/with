@@ -8590,7 +8590,12 @@ impl Sema:
         in_concrete_generic_body = in_concrete_generic_body + 1
         let saved_specialization_sym = current_specialization_sym
         current_specialization_sym = mono_sym
+        // Same rule as #665: a generic callee's body is judged by its own
+        // `comptime` declaration, not by whether its caller is `comptime fn`.
+        let caller_comptime = in_comptime_fn
+        in_comptime_fn = 0
         check_fn_body_with_sig(fn_node, sig_idx)
+        in_comptime_fn = caller_comptime
         current_specialization_sym = saved_specialization_sym
         in_concrete_generic_body = saved_concrete_generic_body
         register_concrete_specialization(fn_node, mono_sym, sig_idx, tp_syms, tp_sema_tys, param_concrete_tys)
@@ -10147,9 +10152,6 @@ impl Sema:
             if method_name == "push": return MirIntrinsic.LIST_PUSH
             if method_name == "get": return MirIntrinsic.LIST_GET
             if method_name == "len": return MirIntrinsic.LIST_LEN
-            if method_name == "remove": return MirIntrinsic.LIST_REMOVE
-            if method_name == "clear": return MirIntrinsic.LIST_CLEAR
-            if method_name == "pop": return MirIntrinsic.LIST_POP
             if method_name == "slot": return MirIntrinsic.LIST_SLOT
             if method_name == "get_disjoint": return MirIntrinsic.LIST_GET_DISJOINT
             if method_name == "range": return MirIntrinsic.LIST_RANGE
@@ -19257,8 +19259,11 @@ fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     // and their bodies, which call the runtime, are what runs at run time.
     if not (sema_path_is_std_module(path, "string") or sema_path_is_std_module(path, "collections")): return false
     let dot = name.rfind(".")
-    let method = if dot >= 0: name.slice(dot + 1, name.len()) else: name
-    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len"]:
+    var method = if dot >= 0: name.slice(dot + 1, name.len()) else: name
+    let recv_sep = method.find("__receiver__")
+    if recv_sep >= 0:
+        method = method.slice(0, recv_sep)
+    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len", "pop", "clear", "remove"]:
         if method == answered: return true
     false
 
@@ -37052,10 +37057,8 @@ impl Sema:
         if owner_sym == syms.list:
             if field == syms.new or method_name == "with_capacity" or method_name == "new_in":
                 return recv_type
-            if field == syms.push or field == syms.clear:
+            if field == syms.push:
                 return ty_void as i32
-            if field == syms.pop and tk == TypeKind.TY_GENERIC_INST:
-                return ensure_option_type_for(get_generic_inst_arg(resolved as i32, 0))
         if owner_sym == syms.hashmap:
             if field == syms.new:
                 return recv_type
@@ -38121,7 +38124,7 @@ impl Sema:
         if type_name_sym == syms.list:
             if field == syms.split_at_mut:
                 return ReceiverMode.Mut
-            if field == syms.push or field == syms.remove or field == syms.clear or field == syms.pop:
+            if field == syms.push:
                 return ReceiverMode.Mut
             // D172 (1): a slot is the handle an element is written through
             // (`slot.set(v)`), so making one is the write. Read as a plain
@@ -39643,8 +39646,8 @@ impl Sema:
                         check_builtin_method_call_arg(mc_call_name, 0, key_ty, a0_ty, ast.get_extra(extra_start))
                     if val_ty != 0 and a1_ty != 0:
                         check_builtin_method_call_arg(mc_call_name, 1, val_ty, a1_ty, ast.get_extra(extra_start + 1))
-            else if type_name_sym == syms.list and (field == syms.get or field == syms.remove):
-                // List.get(index) / List.remove(index) — arg[0] must be integer-ish
+            else if type_name_sym == syms.list and field == syms.get:
+                // List.get(index) — arg[0] must be integer-ish
                 if arg_count >= 1:
                     let a0_ty = arg_types[0]
                     if a0_ty != 0:
@@ -39715,8 +39718,6 @@ impl Sema:
             if type_name_sym == syms.list:
                 if field == syms.push:
                     return ty_void as i32
-                if field == syms.clear:
-                    return ty_void as i32
                 if field == syms.get:
                     // D71 (§ Element access): a positional collection has no
                     // `get`; `xs[i]` is the one spelling. The call still types
@@ -39724,10 +39725,6 @@ impl Sema:
                     emit_error("List has no 'get': element access is spelled 'xs[i]' (§ Element access, D71)", node)
                     record_builtin_receiver_view_origins(node, expr)
                     return ensure_exact_type(TypeKind.TY_REF, get_generic_inst_arg(recv_type, 0), 0, 0) as i32
-                if field == syms.remove:
-                    return get_generic_inst_arg(recv_type, 0)
-                if field == syms.pop:
-                    return ensure_option_type_for(get_generic_inst_arg(recv_type, 0))
                 if field == syms.len:
                     return ty_isize as i32
                 if field == syms.contains:
