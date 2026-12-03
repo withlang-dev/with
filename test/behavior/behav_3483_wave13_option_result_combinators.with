@@ -1,0 +1,85 @@
+//! expect-stdout: opt_at=14,none,none
+//! expect-stdout: res_map=20,err:bad
+//! expect-stdout: res_map_err=ok:7,err:4
+//! expect-stdout: res_at=ok:18,err:nope,err:bad
+//! expect-stdout: res_oe=ok:5,ok:99,err:3
+
+// #3483 Wave 13: Option.and_then and Result.{map, map_err, and_then, or_else}
+// declared in lib/std/option.with and lib/std/result.with.
+
+fn double_opt(x: i32) -> Option[i32]:
+    if x > 0: Some(x * 2) else: None
+
+fn check_pos(x: i32) -> Result[i32, str]:
+    if x > 0: Ok(x * 3) else: Err("nope")
+
+fn recover_len(e: str) -> Result[i32, isize]:
+    if e == "fix": Ok(99) else: Err(e.len())
+
+fn main:
+    // Option.and_then (named fn, closure, implicit `it`)
+    let o1: Option[i32] = Some(7)
+    let o2: Option[i32] = Some(-2)
+    let o3: Option[i32] = None
+    let r_o1 = match o1.and_then(double_opt):
+        Some(v) => f"{v}"
+        None => "none"
+    let r_o2 = match o2.and_then(if it > 0: Some(it) else: None):
+        Some(v) => f"{v}"
+        None => "none"
+    let r_o3 = match o3.and_then(double_opt):
+        Some(v) => f"{v}"
+        None => "none"
+    print(f"opt_at={r_o1},{r_o2},{r_o3}")
+
+    // Result.map
+    let rm1: Result[i32, str] = Ok(10)
+    let rm2: Result[i32, str] = Err("bad")
+    let rm1_s = match rm1.map(it * 2):
+        Ok(v) => f"{v}"
+        Err(e) => f"err:{e}"
+    let rm2_s = match rm2.map((x) => x * 2):
+        Ok(v) => f"{v}"
+        Err(e) => f"err:{e}"
+    print(f"res_map={rm1_s},{rm2_s}")
+
+    // Result.map_err
+    let rme1: Result[i32, str] = Ok(7)
+    let rme2: Result[i32, str] = Err("four")
+    let rme1_s = match rme1.map_err((e) => e.len()):
+        Ok(v) => f"ok:{v}"
+        Err(n) => f"err:{n}"
+    let rme2_s = match rme2.map_err((e) => e.len()):
+        Ok(v) => f"ok:{v}"
+        Err(n) => f"err:{n}"
+    print(f"res_map_err={rme1_s},{rme2_s}")
+
+    // Result.and_then
+    let ra1: Result[i32, str] = Ok(6)
+    let ra2: Result[i32, str] = Ok(-1)
+    let ra3: Result[i32, str] = Err("bad")
+    let ra1_s = match ra1.and_then(check_pos):
+        Ok(v) => f"ok:{v}"
+        Err(e) => f"err:{e}"
+    let ra2_s = match ra2.and_then((x) => check_pos(x)):
+        Ok(v) => f"ok:{v}"
+        Err(e) => f"err:{e}"
+    let ra3_s = match ra3.and_then(check_pos):
+        Ok(v) => f"ok:{v}"
+        Err(e) => f"err:{e}"
+    print(f"res_at={ra1_s},{ra2_s},{ra3_s}")
+
+    // Result.or_else
+    let ro1: Result[i32, str] = Ok(5)
+    let ro2: Result[i32, str] = Err("fix")
+    let ro3: Result[i32, str] = Err("err")
+    let ro1_s = match ro1.or_else(recover_len):
+        Ok(v) => f"ok:{v}"
+        Err(n) => f"err:{n}"
+    let ro2_s = match ro2.or_else((e) => recover_len(e)):
+        Ok(v) => f"ok:{v}"
+        Err(n) => f"err:{n}"
+    let ro3_s = match ro3.or_else(recover_len):
+        Ok(v) => f"ok:{v}"
+        Err(n) => f"err:{n}"
+    print(f"res_oe={ro1_s},{ro2_s},{ro3_s}")

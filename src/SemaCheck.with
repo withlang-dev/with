@@ -19479,7 +19479,7 @@ impl Sema:
             for i in 0..expr_view_dep_count(node):
                 out = push_unique_i32(out, expr_view_dep_at(node, i))
             return out
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND:
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG:
             out = collect_expr_view_deps(ast.get_data0(node), out)
             return out
         // §9.1 / D60: an assignment's value is its stored value, which a tail
@@ -19642,7 +19642,7 @@ impl Sema:
             if binding_mask != 0:
                 return binding_mask
             return expr_view_origin_mask(node)
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND:
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG:
             return compute_expr_view_origin_mask(ast.get_data0(node))
         // §9.1 / D60: the stored value and the place a tail reads it back from.
         if kind == NodeKind.NK_ASSIGN:
@@ -19756,7 +19756,7 @@ impl Sema:
             if binding_view_origin_mask(sym) != 0:
                 return binding_view_storage_mask(sym)
             return expr_view_storage_mask(node)
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND:
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG:
             return compute_expr_storage_origin_mask(ast.get_data0(node))
         if kind == NodeKind.NK_ASSIGN:
             return compute_expr_storage_origin_mask(ast.get_data0(node)) | compute_expr_storage_origin_mask(ast.get_data1(node))
@@ -29068,11 +29068,11 @@ impl Sema:
                 return true
         if owner_sym == syms.option:
             let option_method_name = pool_resolve(field)
-            if field == syms.unwrap or field == syms.is_some or field == syms.is_none or field == syms.map or field == syms.transpose or option_method_name == "and_then" or option_method_name == "unwrap_or":
+            if field == syms.unwrap or field == syms.is_some or field == syms.is_none or field == syms.map or field == syms.transpose or option_method_name == "unwrap_or":
                 return true
         if owner_sym == syms.result:
             let result_method_name = pool_resolve(field)
-            if field == syms.unwrap or field == syms.is_ok or field == syms.is_err or field == syms.map or field == syms.transpose or result_method_name == "map_err" or result_method_name == "unwrap_or":
+            if field == syms.unwrap or field == syms.is_ok or field == syms.is_err or field == syms.transpose or result_method_name == "unwrap_or":
                 return true
         if owner_sym == syms.fixed_string:
             let fixed_method_name = pool_resolve(field)
@@ -35607,7 +35607,9 @@ impl Sema:
                     if sc_kind == 2:
                         sc_mut_args.push(gen_method_arg)
                     if sc_kind == 0:
-                        emit_argument_type_mismatch(safe_symbol_text(method_fn_sym), method_fn_sym, ai3, pi3, expected_ty, actual_ty, gen_method_arg)
+                        let gm_raw_name = safe_symbol_text(method_fn_sym)
+                        let gm_call_name = if owner_sym != 0 and not gm_raw_name.contains("."): pool_resolve(owner_sym) ++ "." ++ gm_raw_name else: gm_raw_name
+                        emit_argument_type_mismatch(gm_call_name, method_fn_sym, ai3, pi3, expected_ty, actual_ty, gen_method_arg)
                 else:
                     note_call_arg_coercion(expected_ty, actual_ty, gen_method_arg, node)
                     // Stage 9 (§16.2b.10): a facade callback method's
@@ -36462,19 +36464,6 @@ impl Sema:
                 emit_error("Option.map() expects a function argument", node)
                 return 0
             return ensure_option_type_for(mapped_ty)
-        if method_name == "and_then":
-            if arg_count != 1:
-                emit_error("Option.and_then() expects exactly one argument", node)
-                return 0
-            let chained_ty = fn_return_type(arg_types[0])
-            if chained_ty == 0:
-                emit_error("Option.and_then() expects a function argument", node)
-                return 0
-            let chained_resolved = resolve_alias(chained_ty as TypeId)
-            if get_type_kind(chained_resolved) != TypeKind.TY_GENERIC_INST or get_type_d0(chained_resolved) != syms.option:
-                emit_error("Option.and_then() function must return Option", node)
-                return 0
-            return chained_ty
         if method_name == "unwrap_or_else":
             if arg_count != 1:
                 emit_error("Option.unwrap_or_else() expects exactly one argument", node)
@@ -36559,45 +36548,20 @@ impl Sema:
                 return 0
             let inner_ty = get_generic_inst_arg(ok_resolved as i32, 0)
             return ensure_option_type_for(ensure_result_type_for(inner_ty, err_ty))
-        if method_name != "map" and method_name != "map_err" and method_name != "and_then" and method_name != "or_else" and method_name != "unwrap_or_else":
+        if method_name != "unwrap_or_else":
             return 0
         if arg_count != 1:
             emit_error("Result." ++ method_name ++ "() expects exactly one argument", node)
             return 0
         let ok_ty = get_generic_inst_arg(recv_type, 0)
-        let err_ty = get_generic_inst_arg(recv_type, 1)
         let mapped_ty = fn_return_type(arg_types[0])
         if mapped_ty == 0:
             emit_error("Result." ++ method_name ++ "() expects a function argument", node)
             return 0
-        if method_name == "map":
-            return ensure_result_type_for(mapped_ty, err_ty)
-        if method_name == "map_err":
-            return ensure_result_type_for(ok_ty, mapped_ty)
-        if method_name == "and_then":
-            let chained_resolved = resolve_alias(mapped_ty as TypeId)
-            if get_type_kind(chained_resolved) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(chained_resolved as i32) != syms.result:
-                emit_error("Result.and_then() function must return Result", node)
-                return 0
-            let chained_err_ty = get_generic_inst_arg(chained_resolved as i32, 1)
-            if types_compatible(err_ty as TypeId, chained_err_ty as TypeId) == false:
-                emit_argument_type_mismatch("Result.and_then", 0, 0, 0, err_ty, chained_err_ty, node)
-            return mapped_ty
-        if method_name == "or_else":
-            let recovered_resolved = resolve_alias(mapped_ty as TypeId)
-            if get_type_kind(recovered_resolved) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(recovered_resolved as i32) != syms.result:
-                emit_error("Result.or_else() function must return Result", node)
-                return 0
-            let recovered_ok_ty = get_generic_inst_arg(recovered_resolved as i32, 0)
-            if types_compatible(ok_ty as TypeId, recovered_ok_ty as TypeId) == false:
-                emit_argument_type_mismatch("Result.or_else", 0, 0, 0, ok_ty, recovered_ok_ty, node)
-            return mapped_ty
-        if method_name == "unwrap_or_else":
-            let join_expected = default_join_demand(if has_expected_type != 0: expected_expr_type as i32 else: 0, ok_ty)
-            let joined = resolve_contextual_default_join(join_expected, recv_node, ok_ty, 0, lazy_default_origin_node(default_node), mapped_ty, D22_JOIN_ROLE_LAZY_RESULT, node, "Result.unwrap_or_else")
-            complete_lazy_fallback_result(default_node, callable_fn_type(arg_types[0] as TypeId), joined)
-            return joined
-        0
+        let join_expected = default_join_demand(if has_expected_type != 0: expected_expr_type as i32 else: 0, ok_ty)
+        let joined = resolve_contextual_default_join(join_expected, recv_node, ok_ty, 0, lazy_default_origin_node(default_node), mapped_ty, D22_JOIN_ROLE_LAZY_RESULT, node, "Result.unwrap_or_else")
+        complete_lazy_fallback_result(default_node, callable_fn_type(arg_types[0] as TypeId), joined)
+        joined
 
     fn collection_len_method_return_type(method_name: &str) -> i32:
         // D114 (§18.6): len() is `isize`, the target's size width, signed
@@ -37218,7 +37182,7 @@ impl Sema:
         if owner_sym == syms.option:
             if field == syms.expect and arg_index == 0:
                 return ty_str as i32
-            if (field == syms.map or method_name == "and_then") and arg_index == 0:
+            if field == syms.map and arg_index == 0:
                 let option_elem = get_generic_inst_arg(resolved as i32, 0)
                 let params: List[i32] = []
                 params.push(option_elem)
@@ -37234,18 +37198,11 @@ impl Sema:
         if owner_sym == syms.result:
             if field == syms.expect and arg_index == 0:
                 return ty_str as i32
-            if (field == syms.map or method_name == "map_err") and arg_index == 0:
-                let result_arg = if field == syms.map: get_generic_inst_arg(resolved as i32, 0) else: get_generic_inst_arg(resolved as i32, 1)
-                let result_params: List[i32] = []
-                result_params.push(result_arg)
-                return ensure_fn_type(result_params, 1, 0 as TypeId) as i32
-            if (method_name == "and_then" or method_name == "or_else" or method_name == "unwrap_or_else") and arg_index == 0:
-                let result_ok = get_generic_inst_arg(resolved as i32, 0)
+            if method_name == "unwrap_or_else" and arg_index == 0:
                 let result_err = get_generic_inst_arg(resolved as i32, 1)
                 let result_params2: List[i32] = []
-                result_params2.push(if method_name == "or_else" or method_name == "unwrap_or_else": result_err else: result_ok)
-                let result_ret = 0
-                return ensure_fn_type(result_params2, 1, result_ret as TypeId) as i32
+                result_params2.push(result_err)
+                return ensure_fn_type(result_params2, 1, 0 as TypeId) as i32
         if (owner_sym == syms.option or owner_sym == syms.result) and method_name == "unwrap_or" and arg_index == 0:
             // The direct fallback is likewise a join input. Giving it the
             // payload as an expected type would make behavior order-dependent.
@@ -38024,10 +37981,10 @@ impl Sema:
                 return ReceiverMode.Mut
         let method_name = pool_resolve(field)
         if type_name_sym == syms.option:
-            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "and_then" or method_name == "zip" or method_name == "unzip" or method_name == "flatten" or method_name == "transpose":
+            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "zip" or method_name == "unzip" or method_name == "flatten" or method_name == "transpose":
                 return ReceiverMode.Move
         if type_name_sym == syms.result:
-            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "map_err" or method_name == "and_then" or method_name == "or_else" or method_name == "transpose":
+            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "transpose":
                 return ReceiverMode.Move
         ReceiverMode.Read
 
@@ -38464,17 +38421,11 @@ impl Sema:
         let is_result = base != 0 and base == syms.result
         if is_option:
             if name == "map": return MethodLowering.OptMap
-            if name == "and_then": return MethodLowering.OptAndThen
             if name == "copied": return MethodLowering.OptCopied
             if name == "cloned": return MethodLowering.OptCloned
             if name == "zip": return MethodLowering.OptZip
             if name == "unzip": return MethodLowering.OptUnzip
             if name == "flatten": return MethodLowering.OptFlatten
-        if is_result:
-            if name == "map": return MethodLowering.ResMap
-            if name == "map_err": return MethodLowering.ResMapErr
-            if name == "and_then": return MethodLowering.ResAndThen
-            if name == "or_else": return MethodLowering.ResOrElse
         if name == "join_cleanup" and type_is_task(recv) != 0:
             return MethodLowering.TaskJoinCleanup
         if name == "transpose":

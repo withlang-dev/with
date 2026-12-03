@@ -14125,7 +14125,7 @@ impl MirBuilder:
         if lowering == MethodLowering.ExplicitDrop:
             return lower_drop_glue_and_consume(self_expr, "explicit.drop", node)
 
-        if lowering == MethodLowering.OptMap or lowering == MethodLowering.OptAndThen or lowering == MethodLowering.OptCopied or lowering == MethodLowering.OptCloned:
+        if lowering == MethodLowering.OptMap or lowering == MethodLowering.OptCopied or lowering == MethodLowering.OptCloned:
             return lower_option_combinator_method(self_expr, lowering, arg_start, arg_count, node)
 
         if lowering == MethodLowering.OptZip:
@@ -14136,9 +14136,6 @@ impl MirBuilder:
 
         if lowering == MethodLowering.OptFlatten:
             return lower_option_flatten_method(self_expr, arg_count, node)
-
-        if lowering == MethodLowering.ResMap or lowering == MethodLowering.ResMapErr or lowering == MethodLowering.ResAndThen or lowering == MethodLowering.ResOrElse:
-            return lower_result_combinator_method(self_expr, lowering, arg_start, arg_count, node)
 
         if lowering == MethodLowering.TaskJoinCleanup:
             return lower_task_join_cleanup_call(self_expr, method_sym, node)
@@ -15943,121 +15940,22 @@ impl MirBuilder:
         let some_idx = enum_variant_index_for_type(value_ty, sema.syms.some)
         let downcast_place = body.new_downcast_place(value_place, some_idx)
         let payload_place = body.new_field_place(downcast_place, 0, payload_ty)
-        if lowering == MethodLowering.OptAndThen:
+        var payload_op: i32 = 0
+        if lowering == MethodLowering.OptMap:
             let call_args: List[i32] = []
             call_args.push(operand_for_place(payload_place, payload_ty))
-            let mapped_op = lower_call_with_operand_args(mapper_op, call_args, result_ty, node)
-            assign_operand_to_place(result_place, mapped_op, span)
+            let mapped_ty = generic_inst_arg_type(result_ty, sema.syms.option, 0)
+            payload_op = lower_call_with_operand_args(mapper_op, call_args, mapped_ty, node)
         else:
-            var payload_op: i32 = 0
-            if lowering == MethodLowering.OptMap:
-                let call_args2: List[i32] = []
-                call_args2.push(operand_for_place(payload_place, payload_ty))
-                let mapped_ty = generic_inst_arg_type(result_ty, sema.syms.option, 0)
-                payload_op = lower_call_with_operand_args(mapper_op, call_args2, mapped_ty, node)
-            else if explicit_owner:
-                let owned_payload_ty = generic_inst_arg_type(result_ty, sema.syms.option, 0)
-                let pointee_place = new_deref_place(payload_place)
-                if lowering == MethodLowering.OptCopied:
-                    payload_op = body.new_operand(OperandKind.OK_COPY, pointee_place)
-                else:
-                    payload_op = clone_or_copy_place(pointee_place, owned_payload_ty, node)
+            let owned_payload_ty = generic_inst_arg_type(result_ty, sema.syms.option, 0)
+            let pointee_place = new_deref_place(payload_place)
+            payload_op = if lowering == MethodLowering.OptCopied:
+                body.new_operand(OperandKind.OK_COPY, pointee_place)
             else:
-                payload_op = operand_for_place(payload_place, payload_ty)
-            let some_fields: List[i32] = []
-            some_fields.push(payload_op)
-            assign_enum_variant_to_place(result_place, result_ty, sema.syms.some, some_fields, span)
-        terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-
-        switch_to(join_bb)
-        operand_for_place(result_place, result_ty)
-
-    mut fn lower_result_combinator_method(self_expr: i32, lowering: MethodLowering, arg_start: i32, arg_count: i32, node: i32) -> i32:
-        if arg_count != 1:
-            mark_unsupported()
-            return unit_operand()
-
-        let span = ast.get_start(node)
-        var value_ty = expr_type(self_expr)
-        if value_ty == 0 or value_ty == sema.ty_void:
-            value_ty = type_receiver_type(self_expr)
-        let source_ok_ty = generic_inst_arg_type(value_ty, sema.syms.result, 0)
-        let source_err_ty = generic_inst_arg_type(value_ty, sema.syms.result, 1)
-        let result_ty = expr_type(node)
-        let result_ok_ty = generic_inst_arg_type(result_ty, sema.syms.result, 0)
-        let result_err_ty = generic_inst_arg_type(result_ty, sema.syms.result, 1)
-        if source_ok_ty == 0 or source_err_ty == 0 or result_ok_ty == 0 or result_err_ty == 0:
-            mark_unsupported()
-            return unit_operand()
-
-        let value_place = lower_owned_receiver_place(self_expr, value_ty)
-        var mapper_op = lower_expr(ast.get_extra(arg_start))
-        mapper_op = mapper_callee_operand(mapper_op)
-
-        let ok_bb = new_block()
-        let err_bb = new_block()
-        let join_bb = new_block()
-        let result_local = new_temp(result_ty)
-        let result_place = place_for_local(result_local)
-
-        let disc = lower_enum_discriminant(value_place)
-        let vals: List[i64] = []
-        vals.push(enum_variant_discriminant_for_type(value_ty, sema.syms.ok))
-        let targets: List[i32] = []
-        targets.push(ok_bb as i32)
-        let table = body.new_switch_table(vals, targets)
-        terminate(TermKind.TK_SWITCH_INT, disc, table, err_bb, 0)
-
-        switch_to(ok_bb)
-        let ok_idx = enum_variant_index_for_type(value_ty, sema.syms.ok)
-        let ok_downcast = body.new_downcast_place(value_place, ok_idx)
-        let ok_payload_place = body.new_field_place(ok_downcast, 0, source_ok_ty)
-        let ok_fields: List[i32] = []
-        if lowering == MethodLowering.ResMap:
-            let ok_call_args: List[i32] = []
-            ok_call_args.push(operand_for_place(ok_payload_place, source_ok_ty))
-            ok_fields.push(lower_call_with_operand_args(mapper_op, ok_call_args, result_ok_ty, node))
-        else if lowering == MethodLowering.ResAndThen:
-            let ok_call_args2: List[i32] = []
-            ok_call_args2.push(operand_for_place(ok_payload_place, source_ok_ty))
-            let chained_op = lower_call_with_operand_args(mapper_op, ok_call_args2, result_ty, node)
-            assign_operand_to_place(result_place, chained_op, span)
-            terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-            switch_to(err_bb)
-            let err_idx2 = enum_variant_index_for_type(value_ty, sema.syms.err)
-            let err_downcast2 = body.new_downcast_place(value_place, err_idx2)
-            let err_payload_place2 = body.new_field_place(err_downcast2, 0, source_err_ty)
-            let err_fields2: List[i32] = []
-            err_fields2.push(operand_for_place(err_payload_place2, source_err_ty))
-            assign_enum_variant_to_place(result_place, result_ty, sema.syms.err, err_fields2, span)
-            terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-            switch_to(join_bb)
-            return operand_for_place(result_place, result_ty)
-        else:
-            ok_fields.push(operand_for_place(ok_payload_place, source_ok_ty))
-        assign_enum_variant_to_place(result_place, result_ty, sema.syms.ok, ok_fields, span)
-        terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-
-        switch_to(err_bb)
-        let err_idx = enum_variant_index_for_type(value_ty, sema.syms.err)
-        let err_downcast = body.new_downcast_place(value_place, err_idx)
-        let err_payload_place = body.new_field_place(err_downcast, 0, source_err_ty)
-        let err_fields: List[i32] = []
-        if lowering == MethodLowering.ResMapErr:
-            let err_call_args: List[i32] = []
-            err_call_args.push(operand_for_place(err_payload_place, source_err_ty))
-            err_fields.push(lower_call_with_operand_args(mapper_op, err_call_args, result_err_ty, node))
-        else if lowering == MethodLowering.ResOrElse:
-            let err_call_args2: List[i32] = []
-            err_call_args2.push(operand_for_place(err_payload_place, source_err_ty))
-            let recovered_op = lower_call_with_operand_args(mapper_op, err_call_args2, result_ty, node)
-            assign_operand_to_place(result_place, recovered_op, span)
-            terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-            switch_to(join_bb)
-            return operand_for_place(result_place, result_ty)
-        else:
-            err_fields.push(operand_for_place(err_payload_place, source_err_ty))
-        assign_enum_variant_to_place(result_place, result_ty, sema.syms.err, err_fields, span)
+                clone_or_copy_place(pointee_place, owned_payload_ty, node)
+        let some_fields: List[i32] = []
+        some_fields.push(payload_op)
+        assign_enum_variant_to_place(result_place, result_ty, sema.syms.some, some_fields, span)
         terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
 
         switch_to(join_bb)

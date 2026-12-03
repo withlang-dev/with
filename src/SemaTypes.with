@@ -311,17 +311,12 @@ enum MethodLowering: i32:
     PtrAsOption
     ExplicitDrop
     OptMap
-    OptAndThen
     OptCopied
     OptCloned
     OptZip
     OptUnzip
     OptFlatten
     OptTranspose
-    ResMap
-    ResMapErr
-    ResAndThen
-    ResOrElse
     ResTranspose
     TaskJoinCleanup
     ListSequence
