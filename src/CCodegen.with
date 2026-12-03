@@ -94,19 +94,16 @@ enum CcBuiltin: i32:
     LIST_RESTORE_FRONT
     STR_LEN
     STR_CONTAINS_CHAR
-    STR_FIND
     MAP_CLEAR
     OPT_IS_NONE
     MAP_INCREMENT
     MAP_DECREMENT
     MAP_UPDATE
     MAP_SLOT_WALK
-    LIST_CONTAINS
     ARR_LEN
     GENERIC_CALL
     DYN_VTABLE_CMP
     DYN_DOWNCAST
-    OPT_FILTER
     ROTATE_LEFT
     ROTATE_RIGHT
     LIST_WITH_CAPACITY
@@ -173,7 +170,6 @@ fn cc_builtin_uses_list_receiver(kind: CcBuiltin) -> bool:
     if kind == CcBuiltin.LIST_EXTEND: return true
     if kind == CcBuiltin.LIST_TAKE_FRONT: return true
     if kind == CcBuiltin.LIST_RESTORE_FRONT: return true
-    if kind == CcBuiltin.LIST_CONTAINS: return true
     if kind == CcBuiltin.LIST_SLOT: return true
     if kind == CcBuiltin.LIST_GET_DISJOINT: return true
     false
@@ -183,7 +179,6 @@ fn cc_builtin_uses_option_receiver(kind: CcBuiltin) -> bool:
     if kind == CcBuiltin.OPT_IS_NONE: return true
     if kind == CcBuiltin.OPT_UNWRAP: return true
     if kind == CcBuiltin.OPT_EXPECT: return true
-    if kind == CcBuiltin.OPT_FILTER: return true
     false
 
 enum CcCalleeHint: i32:
@@ -5968,8 +5963,6 @@ impl CCodegen:
             return sema.ty_i64 as i32
         if kind == CcBuiltin.LIST_LEN:
             return sema.ty_usize as i32
-        if kind == CcBuiltin.LIST_CONTAINS:
-            return sema.ty_bool as i32
         if kind == CcBuiltin.LIST_WITH_CAPACITY or kind == CcBuiltin.LIST_NEW_IN:
             return CC_PSEUDO_TID_LIST
         if kind == CcBuiltin.MAP_NEW:
@@ -6059,8 +6052,6 @@ impl CCodegen:
             return sema.ty_i32 as i32
         if kind == CcBuiltin.STR_LEN:
             return sema.ty_usize as i32
-        if kind == CcBuiltin.STR_FIND:
-            return sema.ty_i64 as i32
         if kind == CcBuiltin.ARR_LEN:
             return sema.ty_usize as i32
         if kind == CcBuiltin.ARR_LEN32:
@@ -6796,14 +6787,12 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.ATOMIC_FENCE: return CcBuiltin.ATOMIC_FENCE
     if intrinsic == MirIntrinsic.STR_LEN: return CcBuiltin.STR_LEN
     if intrinsic == MirIntrinsic.STR_CONTAINS_CHAR: return CcBuiltin.STR_CONTAINS_CHAR
-    if intrinsic == MirIntrinsic.STR_FIND: return CcBuiltin.STR_FIND
     if intrinsic == MirIntrinsic.MAP_CLEAR: return CcBuiltin.MAP_CLEAR
     if intrinsic == MirIntrinsic.OPT_IS_NONE: return CcBuiltin.OPT_IS_NONE
     if intrinsic == MirIntrinsic.MAP_INCREMENT: return CcBuiltin.MAP_INCREMENT
     if intrinsic == MirIntrinsic.MAP_DECREMENT: return CcBuiltin.MAP_DECREMENT
     if intrinsic == MirIntrinsic.MAP_UPDATE: return CcBuiltin.MAP_UPDATE
     if intrinsic == MirIntrinsic.MAP_CAPACITY or intrinsic == MirIntrinsic.MAP_SLOT_OCCUPIED or intrinsic == MirIntrinsic.MAP_KEY_AT or intrinsic == MirIntrinsic.MAP_VALUE_AT or intrinsic == MirIntrinsic.MAP_TAKE_AT: return CcBuiltin.MAP_SLOT_WALK
-    if intrinsic == MirIntrinsic.LIST_CONTAINS: return CcBuiltin.LIST_CONTAINS
     if intrinsic == MirIntrinsic.ARR_LEN: return CcBuiltin.ARR_LEN
     if intrinsic == MirIntrinsic.ARR_LEN32: return CcBuiltin.ARR_LEN32
     if intrinsic == MirIntrinsic.ARR_LEN64: return CcBuiltin.ARR_LEN64
@@ -6812,7 +6801,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.DYN_VTABLE_CMP: return CcBuiltin.DYN_VTABLE_CMP
     if intrinsic == MirIntrinsic.DYN_DOWNCAST: return CcBuiltin.DYN_DOWNCAST
     if intrinsic == MirIntrinsic.DYN_CALL: return CcBuiltin.DYN_CALL
-    if intrinsic == MirIntrinsic.OPT_FILTER: return CcBuiltin.OPT_FILTER
     if intrinsic == MirIntrinsic.ROTATE_LEFT: return CcBuiltin.ROTATE_LEFT
     if intrinsic == MirIntrinsic.ROTATE_RIGHT: return CcBuiltin.ROTATE_RIGHT
     if intrinsic == MirIntrinsic.LIST_WITH_CAPACITY: return CcBuiltin.LIST_WITH_CAPACITY
@@ -7454,21 +7442,6 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        if kind == CcBuiltin.STR_FIND:
-            if argc < 2:
-                fail("str.find expects two arguments")
-                return "    abort();"
-            let recv = operand_text(body, call_arg_operand(body, args_id, 0))
-            let needle = operand_text(body, call_arg_operand(body, args_id, 1))
-            var out = ""
-            if has_ret != 0:
-                out = out ++ "    " ++ place_text(body, dest_place) ++ " = with_str_index_of_ref(" ++ recv ++ ", " ++ needle ++ ");\n"
-            else:
-                out = out ++ "    (void)with_str_index_of_ref(" ++ recv ++ ", " ++ needle ++ ");\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-
         ""
 
     mut fn emit_builtin_option_string_call_term(body: &MirBody, kind: CcBuiltin, args_id: i32, dest_place: i32, next_bb: i32, argc: i32, ret_tid: i32, has_ret: i32) -> str:
@@ -7602,41 +7575,6 @@ impl CCodegen:
                 out = out ++ "    " ++ place_text(body, dest_place) ++ " = " ++ test_text ++ ";\n"
             else:
                 out = out ++ "    (void)" ++ test_text ++ ";\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-
-        if kind == CcBuiltin.LIST_CONTAINS:
-            if argc < 2:
-                fail("vec.contains expects two arguments")
-                return "    abort();"
-            let recv_ptr = list_recv_ptr_text(body, args_id)
-            let elem_operand = call_arg_operand(body, args_id, 1)
-            let elem_text = operand_text(body, elem_operand)
-            var elem_tid = operand_tid(body, elem_operand)
-            if elem_tid == 0 or is_void_tid(elem_tid):
-                elem_tid = sema.ty_i64 as i32
-            // Each element is compared by its type's `==` (§11.7): a str by
-            // its text, an aggregate part by part. By its bytes, a str
-            // compared pointers, so `["--emit-c"].contains(arg)` was false
-            // for an `arg` spelled the same.
-            let list_elem = list_element_tid(recv_value_tid(body, args_id))
-            let cmp_tid = if list_elem > 0: list_elem else: elem_tid
-            let cmp_c = c_type(cmp_tid, 0)
-            let needle_tid = operand_sema_tid(body, elem_operand)
-            let needle_c = c_type(if needle_tid > 0: needle_tid else: elem_tid, 0)
-            let needle_is_ref = needle_tid > 0 and sema.get_type_kind(sema.resolve_alias(needle_tid as TypeId)) == TypeKind.TY_REF and not sema.type_layout_is_str_view(sema.resolve_alias(needle_tid as TypeId) as i32)
-            let needle_lv = if needle_is_ref: "(*__with_needle)" else: "__with_needle"
-            let equal = key_eq_text("__with_cur", needle_lv, cmp_tid)
-            let dst = place_text(body, dest_place)
-            var out = "    " ++ cc_lbrace() ++ " int64_t __with_found = 0; int64_t __with_ci; int64_t __with_cn = with_vec_len(" ++ recv_ptr ++ "); " ++ needle_c ++ " __with_needle = " ++ elem_text ++ ";"
-            out = out ++ " for (__with_ci = 0; __with_ci < __with_cn; __with_ci++) " ++ cc_lbrace()
-            out = out ++ " " ++ cmp_c ++ " __with_cur; memcpy(&__with_cur, with_vec_get_ptr_es(" ++ recv_ptr ++ ", __with_ci, sizeof(" ++ cmp_c ++ ")), sizeof(" ++ cmp_c ++ "));"
-            out = out ++ " if (" ++ equal ++ ") " ++ cc_lbrace() ++ " __with_found = 1; break; " ++ cc_rbrace()
-            out = out ++ " " ++ cc_rbrace()
-            if has_ret != 0:
-                out = out ++ " " ++ dst ++ " = __with_found;"
-            out = out ++ " " ++ cc_rbrace() ++ "\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 
@@ -8030,10 +7968,6 @@ impl CCodegen:
 
         if kind == CcBuiltin.DYN_DOWNCAST:
             fail("emit-c does not support dynamic trait downcast")
-            return "\n"
-
-        if kind == CcBuiltin.OPT_FILTER:
-            fail("emit-c does not support opt.filter (requires closure support)")
             return "\n"
 
         ""

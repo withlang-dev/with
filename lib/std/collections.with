@@ -48,6 +48,15 @@ impl[T] List[T]:
     /// Whether the list has no elements.
     pub comptime fn is_empty() -> bool: len == 0
 
+    /// Whether any element equals `value`.
+    pub comptime fn contains(value: &T) -> bool:
+        var i: i64 = 0
+        while i < len:
+            if self[i] == value:
+                return true
+            i += 1
+        false
+
     /// Remove and return the last element, or `None` if the list is empty.
     pub comptime mut fn pop() -> Option[T]:
         if len <= 0:

@@ -10106,9 +10106,6 @@ impl Sema:
         if tk == TypeKind.TY_STR:
             let str_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.STR_LEN, method_name)
             if str_len_intrinsic != MirIntrinsic.NONE: return str_len_intrinsic
-            // `find` is std.string's `find(needle, from = 0)` (#2377, D129);
-            // STR_FIND serves only the pinned seed's lowering of the
-            // compiler's own calls and retires with the next seed bump.
             return MirIntrinsic.NONE
         if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE:
             let arr_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.ARR_LEN, method_name)
@@ -10158,7 +10155,6 @@ impl Sema:
             if method_name == "split_at": return MirIntrinsic.SPLIT_AT
             if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
             if method_name == "iter_place": return MirIntrinsic.LIST_ITER_PLACE
-            if method_name == "contains": return MirIntrinsic.LIST_CONTAINS
             return MirIntrinsic.NONE
         if type_name == "FixedString" or type_name.starts_with("FixedString__"):
             if method_name == "new": return MirIntrinsic.FIXED_STRING_NEW
@@ -10201,7 +10197,6 @@ impl Sema:
             if method_name == "is_none": return MirIntrinsic.OPT_IS_NONE
             if method_name == "unwrap": return MirIntrinsic.OPT_UNWRAP
             if method_name == "expect": return MirIntrinsic.OPT_EXPECT
-            if method_name == "filter": return MirIntrinsic.OPT_FILTER
             return MirIntrinsic.NONE
         if type_name == "Result":
             if method_name == "is_ok": return MirIntrinsic.OPT_IS_SOME
@@ -13885,7 +13880,7 @@ impl Sema:
     // receiver field name collides with, "" when none is found here.
     mut fn receiver_field_other_qualified(sym: i32) -> str:
         let name = with_str_clone_ref(pool_resolve(sym))
-        if is_intrinsic_fn_sym(sym) or generic_builtin_syms().contains(&sym):
+        if is_intrinsic_fn_sym(sym) or generic_builtin_syms().contains(sym):
             return f"builtins.{name}"
         var i = if decl_visibility_index.contains(sym): decl_visibility_index.get(sym).unwrap() else: -1
         while i >= 0:
@@ -15985,16 +15980,25 @@ impl Sema:
         if sig_get_param_count(sig_idx) != 2:
             emit_error("Contains.contains used by `in` must take exactly one value parameter", node)
             return false
-        let recv_expected = sig_param_type(sig_idx, 0)
+        let saved_subst_syms = sema_clone_i32_list(generic_subst_param_syms)
+        let saved_subst_tys = sema_clone_i32_list(generic_subst_type_ids)
+        let has_subst = get_type_kind(resolve_alias(recv_type as TypeId)) == TypeKind.TY_GENERIC_INST and setup_generic_inst_substitution(recv_type, owner_sym) != 0
+        let subst_count = if has_subst: generic_subst_param_syms.len() else: 0
+        let raw_recv_expected = sig_param_type(sig_idx, 0)
+        let recv_expected = if has_subst and raw_recv_expected > 0: substitute_current(raw_recv_expected, subst_count) else: raw_recv_expected
+        let raw_value_expected = sig_param_type(sig_idx, 1)
+        let value_expected = if has_subst and raw_value_expected > 0: substitute_current(raw_value_expected, subst_count) else: raw_value_expected
+        let raw_ret = sig_return_type(sig_idx)
+        let ret = if has_subst and raw_ret > 0: substitute_current(raw_ret, subst_count) else: raw_ret
+        generic_subst_param_syms = saved_subst_syms
+        generic_subst_type_ids = saved_subst_tys
         if recv_expected != 0 and call_arg_type_compatible(recv_expected, rhs_ty) == 0:
             emit_argument_type_mismatch(method_name, fn_sym, 0, 0, recv_expected, rhs_ty, node)
             return false
-        let value_expected = sig_param_type(sig_idx, 1)
         if value_expected != 0: value_ty = retype_literal_call_arg(lhs_node, value_expected, value_ty)
         if value_expected != 0 and call_arg_type_compatible(value_expected, value_ty) == 0:
             emit_argument_type_mismatch(method_name, fn_sym, 0, 1, value_expected, value_ty, lhs_node)
             return false
-        let ret = sig_return_type(sig_idx)
         if types_compatible(ty_bool as i32, ret) == false:
             emit_error("Contains.contains used by `in` must return bool", node)
             return false
@@ -18238,7 +18242,7 @@ impl Sema:
             let args: List[i32] = []
             args.push(elem)
             let candidate = ensure_generic_inst_type(base, args, 1) as i32
-            if builtin_method_intrinsic(candidate, method_name) != MirIntrinsic.NONE:
+            if builtin_method_intrinsic(candidate, method_name) != MirIntrinsic.NONE or lookup_method_sig(base, field) >= 0 or lookup_generic_method_fn(base, field) != 0:
                 found = candidate
                 count = count + 1
         if count != 1:
@@ -29026,11 +29030,7 @@ impl Sema:
         // instance method lookup should use the same method table path as ordinary
         // methods and this stdlib-specific list should disappear.
         if owner_sym == syms.list:
-            if field == syms.push or field == syms.clear:
-                return true
-            if field == syms.get or field == syms.pop or field == syms.remove:
-                return true
-            if is_collection_len_method(field) or field == syms.contains or field == syms.join:
+            if field == syms.push or field == syms.get or field == syms.join:
                 return true
             if field == syms.iter or field == syms.slot or field == syms.get_disjoint:
                 return true
@@ -29068,11 +29068,11 @@ impl Sema:
                 return true
         if owner_sym == syms.option:
             let option_method_name = pool_resolve(field)
-            if field == syms.unwrap or field == syms.is_some or field == syms.is_none or field == syms.filter or field == syms.map or field == syms.transpose or option_method_name == "and_then" or option_method_name == "unwrap_or":
+            if field == syms.unwrap or field == syms.is_some or field == syms.is_none or field == syms.map or field == syms.transpose or option_method_name == "and_then" or option_method_name == "unwrap_or":
                 return true
         if owner_sym == syms.result:
             let result_method_name = pool_resolve(field)
-            if field == syms.unwrap or field == syms.is_ok or field == syms.is_err or field == syms.map or field == syms.transpose or result_method_name == "map_err" or result_method_name == "unwrap_or" or result_method_name == "context" or result_method_name == "with_context":
+            if field == syms.unwrap or field == syms.is_ok or field == syms.is_err or field == syms.map or field == syms.transpose or result_method_name == "map_err" or result_method_name == "unwrap_or":
                 return true
         if owner_sym == syms.fixed_string:
             let fixed_method_name = pool_resolve(field)
@@ -30160,7 +30160,7 @@ impl Sema:
             if sema_path_is_std_builtins(displaced_fn_paths[i]):
                 return bind_qualified_module_member(node, with_str_clone_ref(displaced_fn_paths[i]), member, "builtins")
             i = displaced_fn_prev[i]
-        if is_intrinsic_fn_sym(member) or generic_builtin_syms().contains(&member):
+        if is_intrinsic_fn_sym(member) or generic_builtin_syms().contains(member):
             ast.bind_namespace_ident(node as NodeId, member, 0)
             builtins_intrinsic_nodes.insert(node, 1)
             return 1
@@ -31475,7 +31475,7 @@ impl Sema:
             // reaches it.
             if ast.kind(callee) == NodeKind.NK_GROUPED and ast.receiver_field_access_owner(ast.get_data0(callee)) != 0:
                 let field_sym = ast.get_data1(ast.get_data0(callee))
-                if is_intrinsic_fn_sym(field_sym) or generic_builtin_syms().contains(&field_sym) or get_visible_sig(field_sym) >= 0 or generic_fn_node_for_symbol(field_sym) != 0:
+                if is_intrinsic_fn_sym(field_sym) or generic_builtin_syms().contains(field_sym) or get_visible_sig(field_sym) >= 0 or generic_fn_node_for_symbol(field_sym) != 0:
                     let field_name = with_str_clone_ref(pool_resolve(field_sym))
                     emit_error_with_help(f"`{field_name}` here is the field `self.{field_name}`, which is not callable (§9.5)", callee, f"for the prelude function write `builtins.{field_name}(...)`")
                     return 0
@@ -36379,14 +36379,6 @@ impl Sema:
         args.push(err_ty)
         find_generic_inst_type(syms.result, args, 2) as i32
 
-    mut fn ensure_context_error_type_for(source_err_ty: i32) -> i32:
-        let found = find_generic_inst(syms.context_error, source_err_ty)
-        if found != 0:
-            return found
-        let args: List[i32] = []
-        args.push(source_err_ty)
-        ensure_generic_inst_type(syms.context_error, args, 1) as i32
-
     fn fn_return_type(fn_ty: i32) -> i32:
         let resolved = resolve_alias(fn_ty as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_FN:
@@ -36447,11 +36439,6 @@ impl Sema:
     // spelled as an owned `T` is not that callback: types_compatible alone
     // accepted it (`&P` vs `P`) and codegen then met a pointer where the
     // closure expected a `P` (#1379).
-    mut fn observer_param_accepts(ref_ty: i32, param: i32) -> bool:
-        if get_type_kind(resolve_alias(param as TypeId)) != TypeKind.TY_REF:
-            return false
-        types_compatible(ref_ty as TypeId, param as TypeId)
-
     mut fn option_combinator_return_type(recv_type: i32, recv_node: i32, method_name: &str, arg_types: &List[i32], arg_count: i32, default_node: i32, node: i32) -> i32:
         let elem_ty = get_generic_inst_arg(recv_type, 0)
         if method_name == "transpose":
@@ -36488,25 +36475,6 @@ impl Sema:
                 emit_error("Option.and_then() function must return Option", node)
                 return 0
             return chained_ty
-        if method_name == "or_else":
-            if arg_count != 1:
-                emit_error("Option.or_else() expects exactly one argument", node)
-                return 0
-            let fn_ty = callable_fn_type(arg_types[0] as TypeId)
-            if fn_ty == 0:
-                emit_error("Option.or_else() expects a function argument", node)
-                return 0
-            if get_type_d1(fn_ty) != 0:
-                emit_error("Option.or_else() expects a zero-argument function", node)
-                return 0
-            let fallback_ty = get_type_d2(fn_ty)
-            let fallback_resolved = resolve_alias(fallback_ty as TypeId)
-            if get_type_kind(fallback_resolved) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(fallback_resolved as i32) != syms.option:
-                emit_error("Option.or_else() function must return Option", node)
-                return 0
-            if types_compatible(recv_type as TypeId, fallback_ty as TypeId) == false:
-                emit_argument_type_mismatch("Option.or_else", 0, 0, 0, recv_type, fallback_ty, node)
-            return recv_type
         if method_name == "unwrap_or_else":
             if arg_count != 1:
                 emit_error("Option.unwrap_or_else() expects exactly one argument", node)
@@ -36576,22 +36544,6 @@ impl Sema:
                 else:
                     record_clone_contract(owned_elem_ty, node)
             return ensure_option_type_for(owned_elem_ty)
-        if method_name == "inspect":
-            if arg_count != 1:
-                emit_error("Option.inspect() expects exactly one argument", node)
-                return 0
-            let inspect_fn = callable_fn_type(arg_types[0] as TypeId)
-            if inspect_fn == 0:
-                emit_error("Option.inspect() expects a function argument", node)
-                return 0
-            if get_type_d1(inspect_fn) != 1:
-                emit_error("Option.inspect() expects a one-argument function", node)
-                return 0
-            let elem_ref_ty = ensure_exact_type(TypeKind.TY_REF, elem_ty, 0, 0) as i32
-            let inspect_param = fn_type_param_type(inspect_fn, 0)
-            if inspect_param != 0 and observer_param_accepts(elem_ref_ty, inspect_param) == false:
-                emit_argument_type_mismatch("Option.inspect", 0, 0, 0, elem_ref_ty, inspect_param, node)
-            return recv_type
         0
 
     mut fn result_combinator_return_type(recv_type: i32, recv_node: i32, method_name: &str, arg_types: &List[i32], arg_count: i32, default_node: i32, node: i32) -> i32:
@@ -36607,40 +36559,13 @@ impl Sema:
                 return 0
             let inner_ty = get_generic_inst_arg(ok_resolved as i32, 0)
             return ensure_option_type_for(ensure_result_type_for(inner_ty, err_ty))
-        if method_name == "ok":
-            if arg_count != 0:
-                emit_error("Result.ok() expects no arguments", node)
-                return 0
-            return ensure_option_type_for(get_generic_inst_arg(recv_type, 0))
-        if method_name == "err":
-            if arg_count != 0:
-                emit_error("Result.err() expects no arguments", node)
-                return 0
-            return ensure_option_type_for(get_generic_inst_arg(recv_type, 1))
-        if method_name != "map" and method_name != "map_err" and method_name != "context" and method_name != "with_context" and method_name != "and_then" and method_name != "or_else" and method_name != "unwrap_or_else" and method_name != "inspect" and method_name != "inspect_err":
+        if method_name != "map" and method_name != "map_err" and method_name != "and_then" and method_name != "or_else" and method_name != "unwrap_or_else":
             return 0
         if arg_count != 1:
             emit_error("Result." ++ method_name ++ "() expects exactly one argument", node)
             return 0
         let ok_ty = get_generic_inst_arg(recv_type, 0)
         let err_ty = get_generic_inst_arg(recv_type, 1)
-        if method_name == "context":
-            let msg_ty = arg_types[0]
-            let msg_node = if has_resolved_call_args(node): get_resolved_call_arg(node, 0) else: ast.get_extra(ast.get_data1(node))
-            check_builtin_method_call_arg("Result.context", 0, ty_str as i32, msg_ty, msg_node)
-            return ensure_result_type_for(ok_ty, ensure_context_error_type_for(err_ty))
-        if method_name == "with_context":
-            let fn_ty = callable_fn_type(arg_types[0] as TypeId)
-            if fn_ty == 0:
-                emit_error("Result.with_context() expects a function argument", node)
-                return 0
-            if get_type_d1(fn_ty) != 0:
-                emit_error("Result.with_context() expects a zero-argument function", node)
-                return 0
-            let msg_ty2 = get_type_d2(fn_ty)
-            if msg_ty2 != 0 and builtin_arg_type_compatible(ty_str as i32, msg_ty2) == false:
-                emit_argument_type_mismatch("Result.with_context", 0, 0, 0, ty_str as i32, msg_ty2, node)
-            return ensure_result_type_for(ok_ty, ensure_context_error_type_for(err_ty))
         let mapped_ty = fn_return_type(arg_types[0])
         if mapped_ty == 0:
             emit_error("Result." ++ method_name ++ "() expects a function argument", node)
@@ -36672,26 +36597,6 @@ impl Sema:
             let joined = resolve_contextual_default_join(join_expected, recv_node, ok_ty, 0, lazy_default_origin_node(default_node), mapped_ty, D22_JOIN_ROLE_LAZY_RESULT, node, "Result.unwrap_or_else")
             complete_lazy_fallback_result(default_node, callable_fn_type(arg_types[0] as TypeId), joined)
             return joined
-        if method_name == "inspect":
-            let inspect_fn = callable_fn_type(arg_types[0] as TypeId)
-            let ok_ref_ty = ensure_exact_type(TypeKind.TY_REF, ok_ty, 0, 0) as i32
-            if get_type_d1(inspect_fn) != 1:
-                emit_error("Result.inspect() expects a one-argument function", node)
-            else:
-                let inspect_param = fn_type_param_type(inspect_fn, 0)
-                if inspect_param != 0 and observer_param_accepts(ok_ref_ty, inspect_param) == false:
-                    emit_argument_type_mismatch("Result.inspect", 0, 0, 0, ok_ref_ty, inspect_param, node)
-            return recv_type
-        if method_name == "inspect_err":
-            let inspect_err_fn = callable_fn_type(arg_types[0] as TypeId)
-            let err_ref_ty = ensure_exact_type(TypeKind.TY_REF, err_ty, 0, 0) as i32
-            if get_type_d1(inspect_err_fn) != 1:
-                emit_error("Result.inspect_err() expects a one-argument function", node)
-            else:
-                let inspect_err_param = fn_type_param_type(inspect_err_fn, 0)
-                if inspect_err_param != 0 and observer_param_accepts(err_ref_ty, inspect_err_param) == false:
-                    emit_argument_type_mismatch("Result.inspect_err", 0, 0, 0, err_ref_ty, inspect_err_param, node)
-            return recv_type
         0
 
     fn collection_len_method_return_type(method_name: &str) -> i32:
@@ -37089,8 +36994,6 @@ impl Sema:
             if field == syms.unwrap or method_name == "unwrap_or":
                 if tk == TypeKind.TY_GENERIC_INST:
                     return get_generic_inst_arg(resolved as i32, 0)
-            if field == syms.filter:
-                return recv_type
         if owner_sym == syms.result:
             if field == syms.is_ok or field == syms.is_err:
                 return ty_bool as i32
@@ -37259,7 +37162,7 @@ impl Sema:
         let owner_name = pool_resolve(owner_sym)
         let method_name = pool_resolve(field)
         if owner_sym == syms.list:
-            if (field == syms.push or field == syms.contains) and arg_index == 0:
+            if field == syms.push and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 0)
             // `map`/`traverse` closure parameters are the element type; push `fn(elem) -> _`
             // as the expected arg type so the closure param is typed from the List's
@@ -37320,29 +37223,14 @@ impl Sema:
                 let params: List[i32] = []
                 params.push(option_elem)
                 return ensure_fn_type(params, 1, 0 as TypeId) as i32
-            if (method_name == "or_else" or method_name == "unwrap_or_else") and arg_index == 0:
-                let option_elem3 = get_generic_inst_arg(resolved as i32, 0)
+            if method_name == "unwrap_or_else" and arg_index == 0:
                 let params3: List[i32] = []
                 // unwrap_or_else's fallback result is a join input, not a value
                 // required to equal the payload. Preserve its inferred return;
                 // the shared D22 resolver decides the result after checking it.
-                let ret3 = if method_name == "or_else": ensure_option_type_for(option_elem3) else: 0
-                return ensure_fn_type(params3, 0, ret3 as TypeId) as i32
+                return ensure_fn_type(params3, 0, 0 as TypeId) as i32
             if method_name == "zip" and arg_index == 0:
                 return 0
-            // §10.5: the filter predicate observes the payload (`fn(&T) ->
-            // bool`); the payload moves once, into the kept `Some` (#1379).
-            if field == syms.filter and arg_index == 0:
-                let option_elem2 = get_generic_inst_arg(resolved as i32, 0)
-                let params2: List[i32] = []
-                params2.push(ensure_exact_type(TypeKind.TY_REF, option_elem2, 0, 0) as i32)
-                return ensure_fn_type(params2, 1, ty_bool) as i32
-            if method_name == "inspect" and arg_index == 0:
-                let option_elem4 = get_generic_inst_arg(resolved as i32, 0)
-                let option_elem_ref = ensure_exact_type(TypeKind.TY_REF, option_elem4, 0, 0) as i32
-                let params4: List[i32] = []
-                params4.push(option_elem_ref)
-                return ensure_fn_type(params4, 1, ty_void) as i32
         if owner_sym == syms.result:
             if field == syms.expect and arg_index == 0:
                 return ty_str as i32
@@ -37358,19 +37246,6 @@ impl Sema:
                 result_params2.push(if method_name == "or_else" or method_name == "unwrap_or_else": result_err else: result_ok)
                 let result_ret = 0
                 return ensure_fn_type(result_params2, 1, result_ret as TypeId) as i32
-            if (method_name == "inspect" or method_name == "inspect_err") and arg_index == 0:
-                let result_ok2 = get_generic_inst_arg(resolved as i32, 0)
-                let result_err2 = get_generic_inst_arg(resolved as i32, 1)
-                let inspect_payload = if method_name == "inspect_err": result_err2 else: result_ok2
-                let inspect_ref = ensure_exact_type(TypeKind.TY_REF, inspect_payload, 0, 0) as i32
-                let inspect_params: List[i32] = []
-                inspect_params.push(inspect_ref)
-                return ensure_fn_type(inspect_params, 1, ty_void) as i32
-            if method_name == "context" and arg_index == 0:
-                return ty_str as i32
-            if method_name == "with_context" and arg_index == 0:
-                let context_params: List[i32] = []
-                return ensure_fn_type(context_params, 0, ty_str) as i32
         if (owner_sym == syms.option or owner_sym == syms.result) and method_name == "unwrap_or" and arg_index == 0:
             // The direct fallback is likewise a join input. Giving it the
             // payload as an expected type would make behavior order-dependent.
@@ -38149,10 +38024,10 @@ impl Sema:
                 return ReceiverMode.Mut
         let method_name = pool_resolve(field)
         if type_name_sym == syms.option:
-            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "and_then" or method_name == "or_else" or method_name == "filter" or method_name == "zip" or method_name == "unzip" or method_name == "flatten" or method_name == "inspect" or method_name == "transpose":
+            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "and_then" or method_name == "zip" or method_name == "unzip" or method_name == "flatten" or method_name == "transpose":
                 return ReceiverMode.Move
         if type_name_sym == syms.result:
-            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "map_err" or method_name == "and_then" or method_name == "or_else" or method_name == "ok" or method_name == "err" or method_name == "inspect" or method_name == "inspect_err" or method_name == "transpose" or method_name == "context" or method_name == "with_context":
+            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "map_err" or method_name == "and_then" or method_name == "or_else" or method_name == "transpose":
                 return ReceiverMode.Move
         ReceiverMode.Read
 
@@ -38490,11 +38365,6 @@ impl Sema:
                 if base == syms.hashmap or base == syms.hashset:
                     check_map_key(get_generic_inst_arg(map_ty, 0), node)
                     note_structural_equality(get_generic_inst_arg(map_ty, 0), node)
-        // `v.contains(x)` and `x in v` compare each element with `x` (#2137).
-        if intrinsic == MirIntrinsic.LIST_CONTAINS and recv > 0:
-            let list_ty = auto_deref_ref_ptr_type(resolve_alias(recv as TypeId)) as i32
-            if get_type_kind(list_ty as TypeId) == TypeKind.TY_GENERIC_INST and get_generic_inst_arg_count(list_ty) == 1:
-                note_structural_equality(get_generic_inst_arg(list_ty, 0), node)
         if lowering == MethodLowering.IsEmptyViaLen:
             intrinsic = builtin_method_intrinsic(recv, "len")
         // A builtin constructor on a written type (`List[str].new()`, the
@@ -38595,9 +38465,6 @@ impl Sema:
         if is_option:
             if name == "map": return MethodLowering.OptMap
             if name == "and_then": return MethodLowering.OptAndThen
-            if name == "or_else": return MethodLowering.OptOrElse
-            if name == "filter": return MethodLowering.OptFilter
-            if name == "inspect": return MethodLowering.OptInspect
             if name == "copied": return MethodLowering.OptCopied
             if name == "cloned": return MethodLowering.OptCloned
             if name == "zip": return MethodLowering.OptZip
@@ -38606,14 +38473,8 @@ impl Sema:
         if is_result:
             if name == "map": return MethodLowering.ResMap
             if name == "map_err": return MethodLowering.ResMapErr
-            if name == "context": return MethodLowering.ResContext
-            if name == "with_context": return MethodLowering.ResWithContext
             if name == "and_then": return MethodLowering.ResAndThen
             if name == "or_else": return MethodLowering.ResOrElse
-            if name == "inspect": return MethodLowering.ResInspect
-            if name == "inspect_err": return MethodLowering.ResInspectErr
-            if name == "ok": return MethodLowering.ResOk
-            if name == "err": return MethodLowering.ResErr
         if name == "join_cleanup" and type_is_task(recv) != 0:
             return MethodLowering.TaskJoinCleanup
         if name == "transpose":
@@ -39676,15 +39537,6 @@ impl Sema:
                     let range_arg_ty = arg_types[0]
                     if range_arg_ty != 0 and get_type_kind(resolve_alias(range_arg_ty as TypeId)) != TypeKind.TY_RANGE:
                         emit_error("range() expects a range argument, `v.range(start..end)`, found " ++ type_name(range_arg_ty), ast.get_extra(extra_start))
-            else if type_name_sym == syms.list and field == syms.contains:
-                // D22: List.contains(value: &T) observes — arg[0] is &T; an
-                // owned argument auto-refs at the call site.
-                if arg_count >= 1:
-                    let elem_ty = get_generic_inst_arg(recv_type, 0)
-                    let a0_ty = arg_types[0]
-                    if elem_ty != 0 and a0_ty != 0:
-                        let elem_ref_ty = ensure_exact_type(TypeKind.TY_REF, elem_ty, 0, 0) as i32
-                        check_builtin_method_call_arg(mc_call_name, 0, elem_ref_ty, a0_ty, ast.get_extra(extra_start))
             else if type_name_sym == syms.hashmap and (field == syms.get or field == syms.contains or field == syms.remove or mc_method_name_raw == "increment" or mc_method_name_raw == "decrement"):
                 // D110: the key in its declared mode (BuiltinSigs): a `&K` probe;
                 // an owned argument auto-refs at the call site.
@@ -39731,8 +39583,6 @@ impl Sema:
                     return ensure_exact_type(TypeKind.TY_REF, get_generic_inst_arg(recv_type, 0), 0, 0) as i32
                 if field == syms.len:
                     return ty_isize as i32
-                if field == syms.contains:
-                    return ty_bool as i32
                 if field == syms.slot:
                     let slot_elem_ty = get_generic_inst_arg(recv_type, 0)
                     let slot_tid = find_generic_inst(syms.listslot, slot_elem_ty)
@@ -39860,26 +39710,6 @@ impl Sema:
                     return resolve_contextual_default_join(option_join_expected, expr, option_payload, option_default_node, option_default_node, option_default_ty, D22_JOIN_ROLE_EXPR, node, "Option.unwrap_or")
                 if field == syms.is_some or field == syms.is_none:
                     return ty_bool as i32
-                if field == syms.filter:
-                    if mc_resolved_arg_count != 1:
-                        emit_error("Option.filter() expects exactly one argument", node)
-                        return 0
-                    // §10.5 `(fn(&T) -> bool)`: an explicitly typed owned
-                    // parameter would claim a payload the predicate only sees.
-                    let filter_fn = callable_fn_type(arg_types[0] as TypeId)
-                    if filter_fn == 0:
-                        emit_error("Option.filter() expects a function argument", node)
-                        return 0
-                    if get_type_d1(filter_fn) != 1:
-                        emit_error("Option.filter() expects a one-argument function", node)
-                        return 0
-                    let filter_ref_ty = ensure_exact_type(TypeKind.TY_REF, get_generic_inst_arg(recv_type, 0), 0, 0) as i32
-                    let filter_param = fn_type_param_type(filter_fn, 0)
-                    if filter_param != 0 and observer_param_accepts(filter_ref_ty, filter_param) == false:
-                        emit_argument_type_mismatch("Option.filter", 0, 0, 0, filter_ref_ty, filter_param, node)
-                        return 0
-                    record_transparent_view_origins(node, expr)
-                    return recv_type as i32
             if type_name_sym == syms.result:
                 if field == syms.unwrap:
                     if mc_resolved_arg_count != 0:

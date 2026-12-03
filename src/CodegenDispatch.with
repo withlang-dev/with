@@ -11152,17 +11152,6 @@ impl Codegen:
             let raw = call_internal_runtime_fn("with_str_contains_char_ref", param_types, args, 2, i32_ty)
             result = wl_build_icmp(builder, wl_int_ne(), raw, wl_const_int(i32_ty, 0, 0))
 
-        else if intrinsic == MirIntrinsic.STR_FIND:
-            let recv = mir_intrinsic_recv_str_value(body, args_id)
-            let needle = mir_intrinsic_arg_str_value(body, args_id, 1)
-            let param_types: List[i64] = []
-            param_types.push(str_llvm_type())
-            param_types.push(str_llvm_type())
-            let args: List[i64] = []
-            args.push(str_view_arg(recv))
-            args.push(str_view_arg(needle))
-            result = call_internal_runtime_fn("with_str_index_of_ref", param_types, args, 2, i64_ty)
-
         else if intrinsic == MirIntrinsic.LIST_SLOT:
             // List.slot(index) — create ListSlot[T] from List
             // ListSlot = { data_ptr: i64, index: i64 }
@@ -12242,22 +12231,6 @@ impl Codegen:
         mir_finish_intrinsic_call(body, dest_place, next_bb, result)
         true
 
-    mut fn mir_emit_ext_iter_intrinsic_call(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
-        let i64_ty = wl_i64_type(context)
-        let ptr_ty = wl_ptr_type(context)
-        let arg_start = body.call_arg_starts[args_id]
-        var result: i64 = 0
-        if intrinsic == MirIntrinsic.OPT_FILTER:
-            result = mir_emit_opt_filter(body, args_id)
-
-        else if intrinsic == MirIntrinsic.LIST_CONTAINS:
-            result = mir_emit_list_contains(body, args_id)
-
-        else:
-            return false
-        mir_finish_intrinsic_call(body, dest_place, next_bb, result)
-        true
-
     mut fn mir_emit_ext_format_intrinsic_call(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
         let i64_ty = wl_i64_type(context)
         let arg_start = body.call_arg_starts[args_id]
@@ -12645,8 +12618,6 @@ impl Codegen:
             return true
         if mir_emit_ext_numeric_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
             return true
-        if mir_emit_ext_iter_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
-            return true
         if mir_emit_ext_format_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
             return true
         if mir_emit_ext_channel_scope_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
@@ -12835,83 +12806,6 @@ impl Codegen:
             wl_position_at_end(builder, saved_bb)
         clone_fn
 
-    mut fn mir_emit_opt_filter(body: &MirBody, args_id: i32) -> i64:
-        let ptr_ty = wl_ptr_type(context)
-        let i1_ty = wl_i1_type(context)
-        let recv = mir_intrinsic_arg(body, args_id, 0)
-        let obj_ty = wl_type_of(recv)
-        let recv_tk = wl_get_type_kind(obj_ty)
-        if recv_tk != wl_struct_type_kind() and recv_tk != wl_pointer_type_kind():
-            return recv
-        // The payload type is Sema's (the Option's body does not name it,
-        // #1958); a nullable Option's payload is the pointer itself.
-        var payload_ty: i64 = 0
-        if recv_tk == wl_pointer_type_kind():
-            payload_ty = obj_ty
-        else:
-            let arg_start_of = body.call_arg_starts[args_id]
-            let recv_op_id = body.call_arg_operands[arg_start_of]
-            let recv_sema = mir_operand_sema_type(body, recv_op_id)
-            payload_ty = mir_builtin_variant_payload_llvm_type(recv_sema, mir_success_variant_index(recv_sema))
-            if payload_ty == 0:
-                sema_phase_bug(f"BUG: Option.filter receiver type {recv_sema} has no payload type")
-        let elem_ty = payload_ty
-        let is_some = if recv_tk == wl_pointer_type_kind():
-            wl_build_icmp(builder, wl_int_ne(), recv, wl_const_null(obj_ty))
-        else:
-            option_tag_is_some(option_tag_value(recv))
-        let fn_val = mir_intrinsic_arg(body, args_id, 1)
-        let cty = wl_type_of(fn_val)
-        var fn_ptr = fn_val
-        var ctx_ptr: i64 = 0
-        var is_fat = 0
-        if wl_get_type_kind(cty) == wl_struct_type_kind() and wl_count_struct_elem_types(cty) == 2:
-            fn_ptr = wl_build_extract_value(builder, fn_val, 0)
-            ctx_ptr = wl_build_extract_value(builder, fn_val, 1)
-            is_fat = 1
-        var fn_ty: i64 = 0
-        if is_fat != 0:
-            let fp: List[i64] = []
-            fp.push(ptr_ty)
-            fp.push(closure_abi_param_ty(elem_ty))
-            fn_ty = wl_function_type(i1_ty, list_data_i64(fp), 2, 0)
-        else:
-            fn_ty = wl_global_get_value_type(fn_ptr)
-        let filt_then = wl_append_bb(context, current_function, "of.some")
-        let filt_else = wl_append_bb(context, current_function, "of.none")
-        let filt_check = wl_append_bb(context, current_function, "of.check")
-        let filt_merge = wl_append_bb(context, current_function, "of.merge")
-        wl_build_cond_br(builder, is_some, filt_then, filt_else)
-        wl_position_at_end(builder, filt_then)
-        let payload = option_payload_value(recv, elem_ty)
-        let filt_args: List[i64] = []
-        if is_fat != 0:
-            filt_args.push(ctx_ptr)
-        filt_args.push(closure_abi_arg(elem_ty, payload))
-        let filt_arg_count = if is_fat != 0: 2 else: 1
-        let pred_result = wl_build_call(builder, fn_ty, fn_ptr, list_data_i64(filt_args), filt_arg_count)
-        var filt_bool = pred_result
-        if wl_type_of(pred_result) != wl_i1_type(context):
-            filt_bool = wl_build_icmp(builder, wl_int_ne(), pred_result, wl_const_int(wl_type_of(pred_result), 0, 0))
-        wl_build_cond_br(builder, filt_bool, filt_check, filt_else)
-        wl_position_at_end(builder, filt_check)
-        wl_build_br(builder, filt_merge)
-        let check_end = wl_get_insert_block(builder)
-        wl_position_at_end(builder, filt_else)
-        let filt_none = if recv_tk == wl_pointer_type_kind(): wl_const_null(obj_ty) else: build_option_none(obj_ty)
-        wl_build_br(builder, filt_merge)
-        let else_end = wl_get_insert_block(builder)
-        wl_position_at_end(builder, filt_merge)
-        let filt_phi = wl_build_phi(builder, obj_ty)
-        let phi_vals: List[i64] = []
-        let phi_bbs: List[i64] = []
-        phi_vals.push(recv)
-        phi_bbs.push(check_end)
-        phi_vals.push(filt_none)
-        phi_bbs.push(else_end)
-        wl_add_incoming(filt_phi, list_data_i64(phi_vals), list_data_i64(phi_bbs), 2)
-        filt_phi
-
     fn mir_generic_base_name(sema_ty: i32) -> str:
         if sema_ty <= 0:
             return ""
@@ -13000,64 +12894,6 @@ impl Codegen:
         else:
             fn_ty = wl_global_get_value_type(fn_ptr)
         wl_build_call(builder, fn_ty, fn_ptr, list_data_i64(call_args), arg_count + is_fat)
-
-    mut fn mir_emit_list_contains(body: &MirBody, args_id: i32) -> i64:
-        let i64_ty = wl_i64_type(context)
-        let i1_ty = wl_i1_type(context)
-        let ptr_ty = wl_ptr_type(context)
-        let recv = mir_intrinsic_recv_list_value(body, args_id)
-        let needle_raw = mir_intrinsic_arg(body, args_id, 1)
-        let arg_start = body.call_arg_starts[args_id]
-        let recv_op = body.call_arg_operands[arg_start]
-        var elem_ty = mir_list_elem_type(body, recv_op)
-        if elem_ty == 0:
-            elem_ty = wl_type_of(needle_raw)
-        if elem_ty == 0:
-            elem_ty = i64_ty
-        let needle = mir_intrinsic_value_as(body, args_id, 1, needle_raw, elem_ty)
-        let len = wl_build_extract_value(builder, recv, 1)
-        let sa = create_entry_alloca(wl_type_of(recv))
-        wl_build_store(builder, recv, sa)
-        let ctr = create_entry_alloca(i64_ty)
-        wl_build_store(builder, wl_const_int(i64_ty, 0, 0), ctr)
-        let found = create_entry_alloca(i1_ty)
-        wl_build_store(builder, wl_const_int(i1_ty, 0, 0), found)
-        let cb = wl_append_bb(context, current_function, "vc.c")
-        let bb = wl_append_bb(context, current_function, "vc.b")
-        let ib = wl_append_bb(context, current_function, "vc.i")
-        let fb = wl_append_bb(context, current_function, "vc.f")
-        let eb = wl_append_bb(context, current_function, "vc.e")
-        wl_build_br(builder, cb)
-        wl_position_at_end(builder, cb)
-        let cv = wl_build_load(builder, i64_ty, ctr)
-        wl_build_cond_br(builder, wl_build_icmp(builder, wl_int_slt(), cv, len), bb, eb)
-        wl_position_at_end(builder, bb)
-        let gf = ensure_list_runtime_fn("with_vec_get_ptr_es", ptr_ty, 3)
-        let gt = get_list_fn_type("with_vec_get_ptr_es", ptr_ty, 3)
-        let ga: List[i64] = []
-        ga.push(sa)
-        ga.push(wl_build_load(builder, i64_ty, ctr))
-        ga.push(wl_const_int(i64_ty, abi_size_of(elem_ty), 0))
-        let ep = wl_build_call(builder, gt, gf, list_data_i64(ga), 3)
-        // #2137: an element equals the needle as its With type says.
-        let elem_sema = mir_list_elem_sema_type_from_sema_type(mir_operand_sema_type(body, recv_op))
-        var eq: i64 = 0
-        if elem_sema > 0 and wl_type_of(needle) == elem_ty:
-            let needle_slot = create_entry_alloca(elem_ty)
-            wl_build_store(builder, needle, needle_slot)
-            eq = mir_emit_eq_ptrs(ep, needle_slot, elem_ty, elem_sema)
-        else:
-            eq = compare_value_eq(wl_build_load(builder, elem_ty, ep), needle, elem_ty, BinaryOp.OP_EQ)
-        wl_build_cond_br(builder, eq, fb, ib)
-        wl_position_at_end(builder, fb)
-        wl_build_store(builder, wl_const_int(i1_ty, 1, 0), found)
-        wl_build_br(builder, eb)
-        wl_position_at_end(builder, ib)
-        wl_build_store(builder, wl_build_add(builder, wl_build_load(builder, i64_ty, ctr), wl_const_int(i64_ty, 1, 0)), ctr)
-        wl_build_br(builder, cb)
-        wl_position_at_end(builder, eb)
-        wl_build_load(builder, i1_ty, found)
-
 
     mut fn mir_emit_async_scope_track_call(body: &MirBody, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
         let gc_mir_start2 = body.call_arg_starts[args_id]

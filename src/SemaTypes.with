@@ -143,18 +143,15 @@ enum MirIntrinsic: i32:
     OPT_EXPECT
     STR_LEN
     STR_CONTAINS_CHAR
-    STR_FIND
     MAP_CLEAR
     OPT_IS_NONE
     MAP_INCREMENT
     MAP_DECREMENT
     MAP_UPDATE
-    LIST_CONTAINS
     ARR_LEN
     GENERIC_CALL
     DYN_VTABLE_CMP
     DYN_DOWNCAST
-    OPT_FILTER
     ROTATE_LEFT
     ROTATE_RIGHT
     LIST_WITH_CAPACITY
@@ -315,9 +312,6 @@ enum MethodLowering: i32:
     ExplicitDrop
     OptMap
     OptAndThen
-    OptOrElse
-    OptFilter
-    OptInspect
     OptCopied
     OptCloned
     OptZip
@@ -326,14 +320,8 @@ enum MethodLowering: i32:
     OptTranspose
     ResMap
     ResMapErr
-    ResContext
-    ResWithContext
     ResAndThen
     ResOrElse
-    ResInspect
-    ResInspectErr
-    ResOk
-    ResErr
     ResTranspose
     TaskJoinCleanup
     ListSequence

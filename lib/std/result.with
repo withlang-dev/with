@@ -37,3 +37,44 @@ impl[T: Clone, E: Clone] Clone for Result[T, E]:
         match self:
             Ok(value) => Ok(value.clone())
             Err(failure) => Err(failure.clone())
+
+impl[T, E] Result[T, E]:
+    /// Convert `Ok(v)` to `Some(v)` and `Err(_)` to `None`, discarding the error.
+    pub move fn ok() -> Option[T]:
+        match move self:
+            Ok(v) => Some(v)
+            Err(_) => None
+
+    /// Convert `Err(e)` to `Some(e)` and `Ok(_)` to `None`, discarding the value.
+    pub move fn err() -> Option[E]:
+        match move self:
+            Ok(_) => None
+            Err(e) => Some(e)
+
+    /// Wrap an `Err` payload with a context message.
+    pub move fn context(msg: str) -> Result[T, ContextError[E]]:
+        match move self:
+            Ok(v) => Ok(v)
+            Err(e) => Err(ContextError { message: msg, source: e })
+
+    /// Lazily wrap an `Err` payload with a context message produced by `f`.
+    pub move fn with_context(f: fn() -> str) -> Result[T, ContextError[E]]:
+        match move self:
+            Ok(v) => Ok(v)
+            Err(e) => Err(ContextError { message: f(), source: e })
+
+    /// Call `f(&v)` if `Ok(v)` and return `self` unchanged.
+    pub move fn inspect(f: fn(&T) -> Unit) -> Result[T, E]:
+        match move self:
+            Ok(v) =>
+                f(v)
+                Ok(v)
+            Err(e) => Err(e)
+
+    /// Call `f(&e)` if `Err(e)` and return `self` unchanged.
+    pub move fn inspect_err(f: fn(&E) -> Unit) -> Result[T, E]:
+        match move self:
+            Ok(v) => Ok(v)
+            Err(e) =>
+                f(e)
+                Err(e)

@@ -1303,7 +1303,7 @@ impl Parser:
             return ""
         let name = current_text().slice(1, current_text().len())
         let known = parser_target_variants(field)
-        if not known.contains(&name):
+        if not known.contains(name):
             emit_error(f"`{parser_target_enum(field)}` has no variant `.{name}`; it has {parser_target_variant_list(field)}")
         advance()
         name
@@ -1373,7 +1373,7 @@ impl Parser:
                 while true:
                     let variant = parse_target_variant(field)
                     if variant.len() > 0:
-                        if named.contains(&variant): emit_error(f"`.{variant}` has an arm already")
+                        if named.contains(variant): emit_error(f"`.{variant}` has an arm already")
                         named.push(variant)
                     if variant == active: matches = true
                     if peek() != TokenKind.TK_PIPE: break

@@ -1,0 +1,65 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #3483 Wave 12 debug_alloc drop-once verification for Result.{ok, err,
+// context, with_context, inspect, inspect_err}, Option.{filter, inspect,
+// or_else}, and List.contains with owned heap payloads.
+
+type Boxed {
+    name: str,
+    items: List[str],
+}
+
+fn mk(tag: &str) -> Boxed:
+    let items = [tag ++ ":1", tag ++ ":2"]
+    Boxed { name: tag ++ ":name", items }
+
+fn main:
+    // Result.ok / Result.err drop the discarded variant exactly once.
+    let r1: Result[Boxed, Boxed] = Ok(mk("r1"))
+    let _ = r1.ok()
+    let r2: Result[Boxed, Boxed] = Err(mk("r2"))
+    let _ = r2.ok()
+    let r3: Result[Boxed, Boxed] = Ok(mk("r3"))
+    let _ = r3.err()
+    let r4: Result[Boxed, Boxed] = Err(mk("r4"))
+    let _ = r4.err()
+
+    // Result.context / with_context drop unused owned message on Ok and own it on Err.
+    let c1: Result[Boxed, Boxed] = Ok(mk("c1"))
+    let _ = c1.context("unused" ++ " ctx")
+    let c2: Result[Boxed, Boxed] = Err(mk("c2"))
+    let _ = c2.context("used" ++ " ctx")
+    let c3: Result[Boxed, Boxed] = Ok(mk("c3"))
+    let _ = c3.with_context(() => "lazy" ++ " unused")
+    let c4: Result[Boxed, Boxed] = Err(mk("c4"))
+    let _ = c4.with_context(() => "lazy" ++ " used")
+
+    // Option.filter / inspect / or_else with owned Boxed payloads.
+    let o1: Option[Boxed] = Some(mk("o1"))
+    let _ = o1.filter((b) => b.items.len() == 2)
+    let o2: Option[Boxed] = Some(mk("o2"))
+    let _ = o2.filter((b) => b.items.len() == 99)
+    let o3: Option[Boxed] = None
+    let _ = o3.filter((b) => b.items.len() == 2)
+    let o4: Option[Boxed] = Some(mk("o4"))
+    let _ = o4.inspect((b) => { let _ = b.name.len() })
+    let o5: Option[Boxed] = Some(mk("o5"))
+    let _ = o5.or_else(() => Some(mk("unused_fb")))
+    let o6: Option[Boxed] = None
+    let _ = o6.or_else(() => Some(mk("used_fb")))
+
+    // Result.inspect / inspect_err with owned Boxed payloads.
+    let ri1: Result[Boxed, Boxed] = Ok(mk("ri1"))
+    let _ = ri1.inspect((b) => { let _ = b.name.len() }).inspect_err((e) => { let _ = e.name.len() })
+    let ri2: Result[Boxed, Boxed] = Err(mk("ri2"))
+    let _ = ri2.inspect((b) => { let _ = b.name.len() }).inspect_err((e) => { let _ = e.name.len() })
+
+    // List.contains and `in` observe owned probe without moving or double-dropping.
+    let xs = [mk("a"), mk("b")]
+    let probe = mk("b")
+    assert(xs.contains(probe))
+    assert(probe in xs)
+    assert(probe.name.len() > 0)
+
+    print("ok")
