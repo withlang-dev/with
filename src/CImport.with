@@ -14877,8 +14877,8 @@ impl CiStmtPool:
             // taking `*mut c_jmp_buf`. Because C's `jmp_buf` is an array
             // typedef, Clang decays `set->env` / `g_env` with an ImplicitCast;
             // peel it and take `&raw mut` of the `c_jmp_buf` storage.
-            if callee_text == "setjmp" or callee_text == "_setjmp" or callee_text == "__intrinsic_setjmp" or callee_text == "__intrinsic_setjmpex" or callee_text == "longjmp" or callee_text == "_longjmp":
-                let is_longjmp = callee_text == "longjmp" or callee_text == "_longjmp"
+            if callee_text == "setjmp" or callee_text == "_setjmp" or callee_text == "_setjmpex" or callee_text == "__intrinsic_setjmp" or callee_text == "__intrinsic_setjmpex" or callee_text == "__mingw_setjmp" or callee_text == "longjmp" or callee_text == "_longjmp" or callee_text == "_longjmpex" or callee_text == "__mingw_longjmp":
+                let is_longjmp = callee_text == "longjmp" or callee_text == "_longjmp" or callee_text == "_longjmpex" or callee_text == "__mingw_longjmp"
                 let canonical_sj = if is_longjmp: "longjmp" else: "setjmp"
                 let needed_args = if is_longjmp: 2 else: 1
                 if nc - first_arg < needed_args:
@@ -24240,8 +24240,8 @@ fn ci_libc_portable_callee(name: &str) -> str:
     // FP_* values, which is what the C text compares it with.
     if name == "__fpclassify" or name == "__fpclassifyd" or name == "__fpclassifyl": return "fpclassify"
     if name == "__fpclassifyf": return "fpclassifyf"
-    if name == "_setjmp" or name == "__intrinsic_setjmp" or name == "__intrinsic_setjmpex": return "setjmp"
-    if name == "_longjmp": return "longjmp"
+    if name == "_setjmp" or name == "_setjmpex" or name == "__intrinsic_setjmp" or name == "__intrinsic_setjmpex" or name == "__mingw_setjmp": return "setjmp"
+    if name == "_longjmp" or name == "_longjmpex" or name == "__mingw_longjmp": return "longjmp"
     if name == "__error" or name == "__errno_location" or name == "_errno": return "errno_ptr"
     if name == "_fileno": return "fileno"
     if name == "_isatty": return "isatty"
@@ -24315,7 +24315,7 @@ fn ci_libc_symbol_kind_mask(name: &str) -> i32:
     if ci_is_libm_fn(name) or ci_is_libc_math_fn(name) or ci_float_class_fn(name).len() > 0: return CI_LIBC_KIND_FN
     // `fpclassify` and the spellings it expands to (ci_libc_portable_callee).
     if name == "fpclassify" or name == "fpclassifyf" or name == "__fpclassify" or name == "__fpclassifyd" or name == "__fpclassifyf" or name == "__fpclassifyl": return CI_LIBC_KIND_FN
-    if name == "abort" or name == "exit" or name == "setjmp" or name == "longjmp" or name == "clock" or name == "time" or name == "isatty": return CI_LIBC_KIND_FN
+    if name == "abort" or name == "exit" or name == "setjmp" or name == "_setjmp" or name == "_setjmpex" or name == "__intrinsic_setjmp" or name == "__intrinsic_setjmpex" or name == "__mingw_setjmp" or name == "longjmp" or name == "_longjmp" or name == "_longjmpex" or name == "__mingw_longjmp" or name == "clock" or name == "time" or name == "isatty": return CI_LIBC_KIND_FN
     if name == "__assert_rtn" or name == "__assert_fail" or name == "_assert": return CI_LIBC_KIND_FN
     if name == "mkstemp" or name == "realpath": return CI_LIBC_KIND_FN
     if name == "open" or name == "read" or name == "write" or name == "close": return CI_LIBC_KIND_FN
