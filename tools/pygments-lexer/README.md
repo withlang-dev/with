@@ -1,17 +1,64 @@
 # Pygments Lexer for With
 
-This package provides a Pygments lexer for the With programming language.
+This package provides a [Pygments](https://pygments.org/) lexer for the [With programming language](https://github.com/withlang-dev/with).
+
+It enables syntax highlighting for With code in any Pygments-compatible tool, including:
+- **Sphinx** and **MkDocs** documentation sites
+- **Jupyter** notebook exports (via `nbconvert`)
+- **GitHub** code rendering (once registered upstream)
+- Terminal viewers like `pygmentize`
 
 ## Features
-- Syntax highlighting for keywords, types, strings, f-strings, regex, and comments.
-- ReDoS-resistant regular expressions for secure, linear-time tokenization.
+
+- **Keywords**: all current With keywords (`fn`, `let`, `copy`, `opaque`, `union`, `ephemeral`, `module`, `global`, `dyn`, `contract`, `convention`, `resource`, `domain`, `c_import`, `no_suspend`, etc.)
+- **Types**: primitives (`i8`..`i128`, `u8`..`u128`, `f32`, `f64`, `bool`, `str`) and standard library types (`List`, `HashMap`, `BTreeMap`, `Option`, `Result`, `Channel`, `Self`, `Unit`, `Never`, `CStr`, etc.)
+- **Strings**: regular, f-strings with interpolation (`f"..."`), raw strings (`r"..."`, `r#"..."#`), and triple-quoted multiline strings (`"""..."""`)
+- **Characters & bytes**: `'a'`, `b'x'` with escape sequences
+- **Regex literals**: `/pattern/flags` with character classes
+- **Numbers**: integers, floats, hex (`0xFF`), binary (`0b1010`), octal (`0o77`)
+- **Security**: ReDoS-resistant regular expressions for secure, linear-time tokenization
 
 ## Installation
+
 ```bash
 pip install .
 ```
 
+Or in editable mode for development:
+
+```bash
+pip install -e .
+```
+
 ## Usage
+
+### Command line
+
 ```bash
 pygmentize -l with sample.with
 ```
+
+### In Python
+
+```python
+from pygments import highlight
+from pygments.lexers import get_lexer_by_name
+from pygments.formatters import TerminalFormatter
+
+code = 'fn main():
+    let x: i32 = 42'
+lexer = get_lexer_by_name("with")
+print(highlight(code, lexer, TerminalFormatter()))
+```
+
+## Testing
+
+The lexer includes a comprehensive test suite covering correctness, ReDoS resistance, Unicode handling, and malformed input:
+
+```bash
+python3 -m unittest discover -v
+```
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
