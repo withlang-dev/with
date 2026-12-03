@@ -14,3 +14,6 @@ dependencies = [
 
 [project.entry-points."pygments.lexers"]
 with = "with_lexer:WithLexer"
+
+[tool.setuptools]
+py-modules = ["with_lexer"]
