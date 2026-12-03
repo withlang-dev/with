@@ -14538,7 +14538,7 @@ impl MirBuilder:
             let channel_endpoint_method = intrinsic == MirIntrinsic.CHAN_SEND or intrinsic == MirIntrinsic.CHAN_RECV
             // A builtin reads its receiver in place (D110): only a move
             // receiver transfers, so a copied one takes no hold.
-            if intrinsic != MirIntrinsic.FIBER_CANCEL and not channel_endpoint_method and body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
+            if not channel_endpoint_method and body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
                 consume_moved_operand(recv_op)
             call_args.push(recv_op)
         let sig_row = sema.builtin_call_sig(node)
