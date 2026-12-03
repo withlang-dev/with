@@ -1743,15 +1743,6 @@ impl Sema:
         let expected = if builtin_row_observed(builtin_call_sig(call_node), arg_index) == 1: ensure_exact_type(TypeKind.TY_REF, key_ty, 0, 0) as i32 else: key_ty
         check_builtin_method_call_arg(call_name, arg_index, expected, actual, arg_node)
 
-    // D110: increment/decrement/update observe their key and take their own
-    // copy of it only when they insert it, so the key must be a value they can
-    // copy: no destructor, or `str`.
-    mut fn check_inserted_key_copy(call_name: &str, recv_type: i32, node: i32):
-        let key_ty = get_generic_inst_arg(recv_type, 0)
-        if key_ty == 0 or get_type_kind(resolve_alias(key_ty as TypeId)) == TypeKind.TY_STR or type_needs_drop(key_ty) == 0:
-            return
-        emit_error(f"{call_name} copies its key when it inserts it, and `{type_name(key_ty)}` is not a value it can copy; use `entry(key)`", node)
-
     // #1159 / §2.3: reading a value by value out of a container slot (`get`,
     // `or_insert`) duplicates the stored element while the container retains
     // ownership, so the element type must be `Copy`.
@@ -10169,9 +10160,6 @@ impl Sema:
             if method_name == "len": return MirIntrinsic.MAP_LEN
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             if method_name == "clear": return MirIntrinsic.MAP_CLEAR
-            if method_name == "increment": return MirIntrinsic.MAP_INCREMENT
-            if method_name == "decrement": return MirIntrinsic.MAP_DECREMENT
-            if method_name == "update": return MirIntrinsic.MAP_UPDATE
             let map_slot_intrinsic = mir_map_slot_intrinsic(method_name)
             if map_slot_intrinsic != MirIntrinsic.NONE: return map_slot_intrinsic
             if method_name == "entry": return MirIntrinsic.MAP_ENTRY
@@ -10192,13 +10180,10 @@ impl Sema:
             if set_slot_intrinsic != MirIntrinsic.NONE and set_slot_intrinsic != MirIntrinsic.MAP_VALUE_AT and set_slot_intrinsic != MirIntrinsic.MAP_TAKE_AT: return set_slot_intrinsic
             return MirIntrinsic.NONE
         if type_name == "Option":
-            if method_name == "is_some": return MirIntrinsic.OPT_IS_SOME
-            if method_name == "is_none": return MirIntrinsic.OPT_IS_NONE
             if method_name == "unwrap": return MirIntrinsic.OPT_UNWRAP
             if method_name == "expect": return MirIntrinsic.OPT_EXPECT
             return MirIntrinsic.NONE
         if type_name == "Result":
-            if method_name == "is_ok": return MirIntrinsic.OPT_IS_SOME
             if method_name == "unwrap": return MirIntrinsic.OPT_UNWRAP
             if method_name == "expect": return MirIntrinsic.OPT_EXPECT
             return MirIntrinsic.NONE
@@ -29046,9 +29031,6 @@ impl Sema:
                 return true
             if mir_map_slot_intrinsic(pool_resolve(field)) != MirIntrinsic.NONE:
                 return true
-            let method_name = pool_resolve(field)
-            if method_name == "increment" or method_name == "decrement" or method_name == "update":
-                return true
         if owner_sym == syms.hashmapentry:
             if field == syms.or_insert or field == syms.get:
                 return true
@@ -36934,8 +36916,6 @@ impl Sema:
         if owner_sym == syms.hashmap:
             if field == syms.new:
                 return recv_type
-            if method_name == "increment" or method_name == "decrement" or method_name == "update":
-                return ty_void as i32
             if tk == TypeKind.TY_GENERIC_INST:
                 let value_ty = get_generic_inst_arg(resolved as i32, 1)
                 if field == syms.get:
@@ -37142,18 +37122,10 @@ impl Sema:
             if (field == syms.insert or field == syms.contains or field == syms.remove) and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 0)
         if owner_sym == syms.hashmap:
-            if (field == syms.insert or field == syms.get or field == syms.contains or field == syms.remove or method_name == "increment" or method_name == "decrement" or method_name == "update") and arg_index == 0:
+            if (field == syms.insert or field == syms.get or field == syms.contains or field == syms.remove) and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 0)
             if field == syms.insert and arg_index == 1:
                 return get_generic_inst_arg(resolved as i32, 1)
-            if method_name == "update":
-                let update_value_ty = get_generic_inst_arg(resolved as i32, 1)
-                if arg_index == 1:
-                    return update_value_ty
-                if arg_index == 2:
-                    let update_params: List[i32] = []
-                    update_params.push(update_value_ty)
-                    return ensure_fn_type(update_params, 1, update_value_ty as TypeId) as i32
         // #669: storing methods (mirror method_arg_stores_value) must publish the
         // stored element type, or a contextual enum arg (`entry.set(Some(x))`)
         // never learns its enum and codegen has no aggregate destination.
@@ -37971,9 +37943,6 @@ impl Sema:
             if field == syms.insert or field == syms.remove or field == syms.clear:
                 return ReceiverMode.Mut
             if pool_resolve(field) == "slot_take":
-                return ReceiverMode.Mut
-            let method_name = pool_resolve(field)
-            if method_name == "increment" or method_name == "decrement" or method_name == "update":
                 return ReceiverMode.Mut
         if type_name_sym == syms.hashset:
             if field == syms.insert or field == syms.remove or field == syms.clear:
@@ -39487,32 +39456,11 @@ impl Sema:
                     let range_arg_ty = arg_types[0]
                     if range_arg_ty != 0 and get_type_kind(resolve_alias(range_arg_ty as TypeId)) != TypeKind.TY_RANGE:
                         emit_error("range() expects a range argument, `v.range(start..end)`, found " ++ type_name(range_arg_ty), ast.get_extra(extra_start))
-            else if type_name_sym == syms.hashmap and (field == syms.get or field == syms.contains or field == syms.remove or mc_method_name_raw == "increment" or mc_method_name_raw == "decrement"):
+            else if type_name_sym == syms.hashmap and (field == syms.get or field == syms.contains or field == syms.remove):
                 // D110: the key in its declared mode (BuiltinSigs): a `&K` probe;
                 // an owned argument auto-refs at the call site.
                 if arg_count >= 1:
                     check_builtin_key_arg(mc_call_name, recv_type, node, 0, arg_types[0], ast.get_extra(extra_start))
-                if mc_method_name_raw == "increment" or mc_method_name_raw == "decrement":
-                    check_inserted_key_copy(mc_call_name, recv_type, node)
-            else if type_name_sym == syms.hashmap and mc_method_name_raw == "update":
-                // HashMap.update(key: &K, default: V, f: fn(V) -> V)
-                if arg_count >= 1:
-                    check_builtin_key_arg(mc_call_name, recv_type, node, 0, arg_types[0], ast.get_extra(extra_start))
-                check_inserted_key_copy(mc_call_name, recv_type, node)
-                if arg_count >= 2:
-                    let update_val_ty = get_generic_inst_arg(recv_type, 1)
-                    let update_a1_ty = arg_types[1]
-                    if update_val_ty != 0 and update_a1_ty != 0:
-                        check_builtin_method_call_arg(mc_call_name, 1, update_val_ty, update_a1_ty, ast.get_extra(extra_start + 1))
-                if arg_count >= 3:
-                    let update_val_ty2 = get_generic_inst_arg(recv_type, 1)
-                    let updater_ty = resolve_alias(arg_types[2] as TypeId)
-                    if get_type_kind(updater_ty) != TypeKind.TY_FN:
-                        emit_error("HashMap.update() expects a function as its third argument", ast.get_extra(extra_start + 2))
-                    else:
-                        let updater_ret_ty = get_type_d2(updater_ty)
-                        if update_val_ty2 != 0 and updater_ret_ty != 0 and builtin_arg_type_compatible(update_val_ty2, updater_ret_ty) == false:
-                            emit_argument_type_mismatch(mc_call_name, 0, 2, 2, update_val_ty2, updater_ret_ty, ast.get_extra(extra_start + 2))
             else if type_name_sym == syms.hashset and (field == syms.insert or field == syms.contains or field == syms.remove):
                 // D110: insert(value: T) stores it; contains/remove(value: &T) observe.
                 if arg_count >= 1:
@@ -39575,8 +39523,6 @@ impl Sema:
                     return list_traverse_return_type(recv_type, arg_types, mc_resolved_arg_count, node)
             if type_name_sym == syms.hashmap:
                 if field == syms.insert or field == syms.clear:
-                    return ty_void as i32
-                if mc_method_name_raw == "increment" or mc_method_name_raw == "decrement" or mc_method_name_raw == "update":
                     return ty_void as i32
                 if field == syms.get:
                     // D22 seeds map lookup from the receiver only. TODO(D22):

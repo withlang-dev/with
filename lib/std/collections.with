@@ -1095,6 +1095,50 @@ impl[K, V] Iter[&V] for MapValues[K, V]:
         self.at = slot + 1
         Some(self.source.value_at(slot))
 
+fn hm_step_val[V](cur: Option[V], delta: i64) -> V:
+    let base: i64 = match cur:
+        Some(v) =>
+            comptime if V.name() == "i64": v
+            else if V.name() == "i32": v as i64
+            else if V.name() == "i16": v as i64
+            else if V.name() == "i8": v as i64
+            else if V.name() == "isize": v as i64
+            else if V.name() == "u64": v as i64
+            else if V.name() == "u32": v as i64
+            else if V.name() == "u16": v as i64
+            else if V.name() == "u8": v as i64
+            else if V.name() == "usize": v as i64
+            else: 0
+        None => 0
+    let n = base + delta
+    comptime if V.name() == "i64": n
+    else if V.name() == "i32": n as i32
+    else if V.name() == "i16": n as i16
+    else if V.name() == "i8": n as i8
+    else if V.name() == "isize": n as isize
+    else if V.name() == "u64": n as u64
+    else if V.name() == "u32": n as u32
+    else if V.name() == "u16": n as u16
+    else if V.name() == "u8": n as u8
+    else if V.name() == "usize": n as usize
+    else: panic("HashMap.increment/decrement require an integer value type")
+
+impl[K: Copy, V] HashMap[K, V]:
+    /// Update the value for `key` by applying `f` to the existing value or `default` if absent.
+    pub mut fn update(key: &K, default: V, f: fn(V) -> V):
+        let cur = match self.remove(key):
+            Some(v) => v
+            None => default
+        self.insert(*key, f(cur))
+
+    /// Increment the integer count at `key` by 1, inserting 1 if absent.
+    pub mut fn increment(key: &K):
+        self.insert(*key, hm_step_val(self.remove(key), 1))
+
+    /// Decrement the integer count at `key` by 1, inserting -1 if absent.
+    pub mut fn decrement(key: &K):
+        self.insert(*key, hm_step_val(self.remove(key), -1))
+
 impl[K, V] HashMap[K, V]:
     pub fn len32() -> i32: checked_len32(self.len())
     pub fn len64() -> i64: self.len()

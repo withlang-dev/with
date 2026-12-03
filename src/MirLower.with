@@ -3449,17 +3449,15 @@ impl MirBuilder:
         result_place
 
     mut fn lower_option_is_some_place(opt_place: i32, opt_ty: i32) -> i32:
-        let fn_op = const_operand(ConstKind.CK_FN, sema.pool_lookup_symbol("is_some"), sema.ty_void)
-        let args: List[i32] = []
-        args.push(body.new_operand(OperandKind.OK_COPY, opt_place))
-        let args_id = body.new_call_args(args)
-        body.set_call_intrinsic(args_id, MirIntrinsic.OPT_IS_SOME)
-        let result_local = new_temp(sema.ty_bool)
-        let result_place = place_for_local(result_local)
-        let next_bb = new_block()
-        terminate(TermKind.TK_CALL, fn_op, args_id, result_place, next_bb)
-        switch_to(next_bb)
-        body.new_operand(OperandKind.OK_COPY, result_place)
+        let disc = lower_enum_discriminant(opt_place)
+        let disc_ty = enum_discriminant_type(opt_place)
+        let some_disc = enum_variant_discriminant_for_type(opt_ty, sema.syms.some)
+        let expected = int_const_operand(some_disc, disc_ty)
+        let cmp_rv = body.new_rvalue(RvalueKind.RK_BIN_OP, BinaryOp.OP_EQ, disc, expected)
+        let cmp_tmp = new_temp(sema.ty_bool as i32)
+        let cmp_place = place_for_local(cmp_tmp)
+        body.push_stmt(cur_bb, StmtKind.Assign, cmp_place, cmp_rv, 0)
+        body.new_operand(OperandKind.OK_COPY, cmp_place)
 
     mut fn lower_option_unwrap_place(opt_place: i32, opt_ty: i32, result_ty: i32) -> i32:
         let fn_op = const_operand(ConstKind.CK_FN, sema.pool_lookup_symbol("unwrap"), sema.ty_void)
@@ -14508,7 +14506,7 @@ impl MirBuilder:
             recv_type_for_args = autoderef_result_type_for_method(recv_ty, method_sym)
             let recv_resolved = if recv_ty != 0: sema.resolve_alias(recv_ty as TypeId) else: 0
             let recv_kind = sema.get_type_kind(recv_resolved)
-            let raw_pointer_option_receiver = recv_kind == TypeKind.TY_PTR and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT or intrinsic == MirIntrinsic.OPT_IS_SOME or intrinsic == MirIntrinsic.OPT_IS_NONE)
+            let raw_pointer_option_receiver = recv_kind == TypeKind.TY_PTR and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT)
             let borrowed_payload_eliminator = recv_kind == TypeKind.TY_REF and sema.get_type_d1(recv_resolved) == 0 and (intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT)
             var recv_op: i32 = 0
             let recv_owner = sema.method_owner_symbol_for_type(recv_type_for_args)
@@ -15259,7 +15257,7 @@ impl MirBuilder:
     // D120 (§2.3): the List, HashMap and HashSet intrinsics that write
     // their receiver.
     fn list_intrinsic_mutates(kind: MirIntrinsic) -> bool:
-        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_INCREMENT or kind == MirIntrinsic.MAP_DECREMENT or kind == MirIntrinsic.MAP_UPDATE or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
+        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
 
     // D120 (§2.3): whether a place holds a collection of values whose
     // buffer may be shared: a List (stage 1), a HashMap or HashSet (stage

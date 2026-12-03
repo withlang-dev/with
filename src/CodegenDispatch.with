@@ -10976,18 +10976,7 @@ impl Codegen:
         let void_ty = wl_void_type(context)
         let arg_start = body.call_arg_starts[args_id]
         var result: i64 = 0
-        if intrinsic == MirIntrinsic.OPT_IS_SOME:
-            let recv = mir_intrinsic_arg(body, args_id, 0)
-            let recv_tk = wl_get_type_kind(wl_type_of(recv))
-            if recv_tk == wl_struct_type_kind():
-                result = option_tag_is_some(option_tag_value(recv))
-            else if recv_tk == wl_pointer_type_kind():
-                result = wl_build_icmp(builder, wl_int_ne(), recv, wl_const_null(wl_type_of(recv)))
-            else:
-                // Non-struct Option (e.g., raw value) — treat as always Some
-                result = wl_const_int(wl_i1_type(context), 1, 0)
-
-        else if intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT:
+        if intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT:
             let recv_op = body.call_arg_operands[arg_start]
             let recv_sema = mir_operand_sema_type(body, recv_op)
             let recv_resolved = if recv_sema > 0: mir_resolve_alias_at(recv_sema) else: 0
@@ -11904,125 +11893,6 @@ impl Codegen:
         mir_finish_intrinsic_call(body, dest_place, next_bb, result)
         true
 
-    mut fn mir_emit_ext_string_map_intrinsic_call(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
-        let i64_ty = wl_i64_type(context)
-        let arg_start = body.call_arg_starts[args_id]
-        var result: i64 = 0
-        if intrinsic == MirIntrinsic.OPT_IS_NONE:
-            let recv = mir_intrinsic_arg(body, args_id, 0)
-            let tk = wl_get_type_kind(wl_type_of(recv))
-            if tk == wl_struct_type_kind():
-                let disc = option_tag_value(recv)
-                result = wl_build_icmp(builder, wl_int_eq(), disc, wl_const_int(wl_type_of(disc), option_tag(false), 0))
-            else if tk == wl_pointer_type_kind():
-                result = wl_build_icmp(builder, wl_int_eq(), recv, wl_const_null(wl_type_of(recv)))
-            else:
-                result = wl_const_int(wl_i1_type(context), 0, 0)
-
-        else if intrinsic == MirIntrinsic.MAP_INCREMENT or intrinsic == MirIntrinsic.MAP_DECREMENT:
-            let r7 = mir_intrinsic_arg(body, args_id, 0)
-            let mp7 = mir_extract_map_ptr(r7)
-            let kt7 = mir_hashmap_key_type(body, body.call_arg_operands[arg_start])
-            let k7 = mir_intrinsic_arg_as(body, args_id, 1, kt7)
-            let ka7 = create_entry_alloca(wl_type_of(k7))
-            wl_build_store(builder, k7, ka7)
-            let is7 = wl_const_int(i64_ty, (is_str_type(wl_type_of(k7))) as i32, 0)
-            let f7 = ensure_hm_fn(if intrinsic == MirIntrinsic.MAP_INCREMENT: "with_hashmap_increment" else: "with_hashmap_decrement", wl_void_type(context))
-            let p7: List[i64] = []
-            p7.push(wl_ptr_type(context))
-            p7.push(wl_ptr_type(context))
-            p7.push(i64_ty)
-            let ft7 = wl_function_type(wl_void_type(context), list_data_i64(p7), 3, 0)
-            let a7: List[i64] = []
-            a7.push(mp7)
-            a7.push(ka7)
-            a7.push(is7)
-            wl_build_call(builder, ft7, f7, list_data_i64(a7), 3)
-            result = 0
-
-        else if intrinsic == MirIntrinsic.MAP_UPDATE:
-            let upd_recv_op = body.call_arg_operands[arg_start]
-            let upd_map_ptr = mir_intrinsic_map_handle(body, args_id)
-            let upd_key_raw = mir_intrinsic_arg(body, args_id, 1)
-            var upd_key_ty = mir_hashmap_key_type(body, upd_recv_op)
-            if upd_key_ty == 0:
-                upd_key_ty = wl_type_of(upd_key_raw)
-            let upd_key = mir_intrinsic_value_as(body, args_id, 1, upd_key_raw, upd_key_ty)
-            let upd_key_alloca = create_entry_alloca(upd_key_ty)
-            wl_build_store(builder, upd_key, upd_key_alloca)
-            let upd_default_raw = mir_intrinsic_arg(body, args_id, 2)
-            var upd_val_ty = mir_hashmap_value_type(body, upd_recv_op)
-            if upd_val_ty == 0:
-                upd_val_ty = wl_type_of(upd_default_raw)
-            let upd_default = mir_intrinsic_value_as(body, args_id, 2, upd_default_raw, upd_val_ty)
-            let upd_val_alloca = create_entry_alloca(upd_val_ty)
-            let upd_is_str = wl_const_int(i64_ty, (is_str_type(upd_key_ty)) as i32, 0)
-            let upd_get_fn = ensure_hm_fn("with_hashmap_get", wl_i32_type(context))
-            let upd_hm_params: List[i64] = []
-            upd_hm_params.push(wl_ptr_type(context))
-            upd_hm_params.push(wl_ptr_type(context))
-            upd_hm_params.push(wl_ptr_type(context))
-            upd_hm_params.push(i64_ty)
-            let upd_get_ty = wl_function_type(wl_i32_type(context), list_data_i64(upd_hm_params), 4, 0)
-            let upd_get_args: List[i64] = []
-            upd_get_args.push(upd_map_ptr)
-            upd_get_args.push(upd_key_alloca)
-            upd_get_args.push(upd_val_alloca)
-            upd_get_args.push(upd_is_str)
-            let upd_found = wl_build_call(builder, upd_get_ty, upd_get_fn, list_data_i64(upd_get_args), 4)
-            let upd_missing = wl_build_icmp(builder, wl_int_eq(), upd_found, wl_const_int(wl_i32_type(context), 0, 0))
-            let upd_default_bb = wl_append_bb(context, current_function, "map.update.default")
-            let upd_call_bb = wl_append_bb(context, current_function, "map.update.call")
-            wl_build_cond_br(builder, upd_missing, upd_default_bb, upd_call_bb)
-            wl_position_at_end(builder, upd_default_bb)
-            wl_build_store(builder, upd_default, upd_val_alloca)
-            wl_build_br(builder, upd_call_bb)
-            wl_position_at_end(builder, upd_call_bb)
-            let upd_fn_val = mir_intrinsic_arg(body, args_id, 3)
-            let upd_fn_ty_raw = wl_type_of(upd_fn_val)
-            var upd_fn_ptr = upd_fn_val
-            var upd_ctx_ptr: i64 = 0
-            var upd_is_fat = 0
-            if wl_get_type_kind(upd_fn_ty_raw) == wl_struct_type_kind() and wl_count_struct_elem_types(upd_fn_ty_raw) == 2:
-                upd_fn_ptr = wl_build_extract_value(builder, upd_fn_val, 0)
-                upd_ctx_ptr = wl_build_extract_value(builder, upd_fn_val, 1)
-                upd_is_fat = 1
-            var upd_call_ty: i64 = 0
-            if upd_is_fat != 0:
-                let upd_call_params: List[i64] = []
-                upd_call_params.push(wl_ptr_type(context))
-                upd_call_params.push(upd_val_ty)
-                upd_call_ty = wl_function_type(upd_val_ty, list_data_i64(upd_call_params), 2, 0)
-            else:
-                upd_call_ty = wl_global_get_value_type(upd_fn_ptr)
-            if upd_call_ty == 0:
-                let upd_fallback_params: List[i64] = []
-                upd_fallback_params.push(upd_val_ty)
-                upd_call_ty = wl_function_type(upd_val_ty, list_data_i64(upd_fallback_params), 1, 0)
-            let upd_current = wl_build_load(builder, upd_val_ty, upd_val_alloca)
-            let upd_call_args: List[i64] = []
-            if upd_is_fat != 0:
-                upd_call_args.push(upd_ctx_ptr)
-            upd_call_args.push(upd_current)
-            let upd_updated_raw = wl_build_call(builder, upd_call_ty, upd_fn_ptr, list_data_i64(upd_call_args), upd_call_args.len())
-            let upd_updated = if wl_type_of(upd_updated_raw) != upd_val_ty: coerce_value_to_type(upd_updated_raw, upd_val_ty) else: upd_updated_raw
-            wl_build_store(builder, upd_updated, upd_val_alloca)
-            // D110: update observes its key; an absent key goes in as the map's copy.
-            let upd_insert_fn = ensure_hm_fn("with_hashmap_put_copy_key", wl_void_type(context))
-            let upd_insert_ty = wl_function_type(wl_void_type(context), list_data_i64(upd_hm_params), 4, 0)
-            let upd_insert_args: List[i64] = []
-            upd_insert_args.push(upd_map_ptr)
-            upd_insert_args.push(upd_key_alloca)
-            upd_insert_args.push(upd_val_alloca)
-            upd_insert_args.push(upd_is_str)
-            wl_build_call(builder, upd_insert_ty, upd_insert_fn, list_data_i64(upd_insert_args), 4)
-            result = 0
-
-        else:
-            return false
-        mir_finish_intrinsic_call(body, dest_place, next_bb, result)
-        true
-
     mut fn mir_emit_ext_numeric_intrinsic_call(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
         let i64_ty = wl_i64_type(context)
         var result: i64 = 0
@@ -12616,8 +12486,6 @@ impl Codegen:
         true
 
     mut fn mir_emit_intrinsic_call_ext(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
-        if mir_emit_ext_string_map_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
-            return true
         if mir_emit_ext_numeric_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
             return true
         if mir_emit_ext_format_intrinsic_call(body, intrinsic, args_id, dest_place, next_bb):
