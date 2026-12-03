@@ -1,0 +1,13 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: collect[List]()
+// D266: an iterator created over a local `xs` inside a branch cannot escape
+// that scope and outlive `xs`.
+
+fn main:
+    let ys = if true:
+        let xs = [1, 2, 3]
+        xs.map(it * 2)
+    else:
+        let xs2 = [4, 5, 6]
+        xs2.map(it * 2)
+    let _ = ys.count()

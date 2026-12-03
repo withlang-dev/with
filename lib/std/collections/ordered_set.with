@@ -102,8 +102,8 @@ impl[T] Drop for OrderedSet[T]:
 
 pub type OrderedSetIter[T] ephemeral { cursor: stc_slot_sset_iter }
 
-impl[T] OrderedSetIter[T]:
-    pub mut fn next() -> Option[&T]:
+impl[T] Iter[&T] for OrderedSetIter[T]:
+    mut fn next() -> Option[&T]:
         if self.cursor.ref as i64 == 0: return None
         let slot = unsafe { *self.cursor.ref } as *const StcSlot[T]
         self.cursor.next()

@@ -1,7 +1,9 @@
-//! expect-error: unknown method 'map' for type 'List[str]'
-//! expect-error: a pipeline iterates it — `xs |> map(…)`
-// #2772 (§13.5, D142): a List's adapters are its iterator's. The eager
-// List.map this used to reach freed every str element twice.
+//! expect-error: unknown method 'len' for type 'Mapped[&str, str, ListIter[str]]': it is a lazy iterator, not a List (§13.5)
+//! expect-error: collect[List]()
+// #2772 (§13.5, D142, D168, amended by D266): under D266, `ys.map(...)` is
+// `ys.iter().map(...)` — a lazy iterator view of `ys`, not an eager `List`.
+// Treating the result as a `List` via `.len()` fails with the iterator
+// diagnostic pointing to `.count()` or `.collect[List]()`.
 fn main:
     let ys = "a1 b2".split(" ")
     let xs = ys.map(it.to_owned())

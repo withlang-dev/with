@@ -285,6 +285,18 @@ stay views, since those have identity. A range is a sequence too: `(0..n)
 |> map(it * 2)` iterates it through its `iter()` (§4.7); `for i in 0..n`
 is the counter loop it always was.
 
+**A method call iterates a sequence (D266).** When a method call names no
+method of a sequence and names an applicable method of the iterator its
+canonical observing `.iter()` returns, the call iterates, as `for` and `|>`
+do. The result is the iterator method's result: nothing is implicitly
+collected. A call that names one of the sequence's own methods never falls
+back to the iterator. Consuming and mutable traversal of the underlying
+sequence remain explicit. All ownership, ephemerality and escape rules are
+those of the spelled iterator call.
+
+`xs.map(f)` is `xs.iter().map(f)`, and `List` still has no eager `map`,
+`filter` or `fold`.
+
 For a keyed map, `for (k, v) in map:` is `for (k, v) in map.iter():`, so
 `k: &K` and `v: &V`. `for (k, v) in map.into_iter():` consumes the map and
 binds `k: K`, `v: V`.

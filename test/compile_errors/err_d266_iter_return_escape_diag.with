@@ -1,0 +1,11 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: collect[List]()
+// D266: returning an ephemeral lazy iterator over a local sequence explains
+// that it is an iterator and shows `collect[List]()`.
+
+fn make_lazy:
+    let xs = [1, 2, 3]
+    xs.map(it * 2)
+
+fn main:
+    let _ = make_lazy()

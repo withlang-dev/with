@@ -103,8 +103,8 @@ impl[T] Drop for Queue[T]:
 
 pub type QueueIter[T] ephemeral { words: stc_word_queue_iter, slots: stc_slot_queue_iter }
 
-impl[T] QueueIter[T]:
-    pub mut fn next() -> Option[&T]:
+impl[T] Iter[&T] for QueueIter[T]:
+    mut fn next() -> Option[&T]:
         comptime if stc_is_word[T]():
             if self.words.ref as i64 == 0: return None
             let place = self.words.ref as *const T

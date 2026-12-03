@@ -1,0 +1,10 @@
+# Granted overlaps between a sequence type's own methods (public or private)
+# and its iterator's methods/adapters (D266, §13.5).
+#
+# Format: Type<TAB>method<TAB>why
+#
+# Adding a method to a sequence type whose name is also an adapter of its
+# iterator changes the meaning of `seq.name(...)` for existing callers (the
+# sequence's own method always wins and never falls back). Every overlap must
+# either be removed/renamed or explicitly granted here with a rationale.
+BitSet	count	O(n/64) popcount returning i64, matching Iter.count() -> i64 exactly as a faster way to the same answer (D266)

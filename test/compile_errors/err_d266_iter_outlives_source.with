@@ -1,0 +1,15 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin
+// D266 (§13.5, D142): views of resources collected via method-call iteration
+// remain ephemeral and cannot escape their local sequence.
+
+type Res { n: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn leak() -> List[&Res]:
+    let xs = [Res { n: 1 }, Res { n: 2 }]
+    xs.filter(it.n > 0).collect[List]()
+
+fn main:
+    let vs = leak()
+    print(f"{vs.len()}")

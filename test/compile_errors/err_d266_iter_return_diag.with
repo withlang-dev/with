@@ -1,0 +1,12 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: collect[List]()
+// D266: returning a lazy iterator produced by `xs.map(f)` from a function
+// returning `List[T]` explains that it is an iterator and shows
+// `collect[List]()`.
+
+fn doubled(xs: &List[i32]) -> List[i32]:
+    xs.map(it * 2)
+
+fn main:
+    let xs = [1, 2, 3]
+    let _ = doubled(&xs)

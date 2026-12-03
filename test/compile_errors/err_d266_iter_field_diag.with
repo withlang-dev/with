@@ -1,0 +1,11 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: collect[List]()
+// D266: storing a lazy iterator produced by `xs.map(f)` in a `List[T]` struct
+// field explains that it is an iterator and shows `collect[List]()`.
+
+type Holder { items: List[i32] }
+
+fn main:
+    let xs = [1, 2, 3]
+    let ys = xs.map(it * 2)
+    let _ = Holder { items: ys }

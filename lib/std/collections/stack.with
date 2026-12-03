@@ -100,8 +100,8 @@ impl[T] Drop for Stack[T]:
 
 pub type StackIter[T] ephemeral { stack: i64, index: isize, len: isize }
 
-impl[T] StackIter[T]:
-    pub mut fn next() -> Option[&T]:
+impl[T] Iter[&T] for StackIter[T]:
+    mut fn next() -> Option[&T]:
         if self.index >= self.len: return None
         let owner = self.stack as *const Stack[T]
         let place = unsafe { (*owner).place(self.index) }

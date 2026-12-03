@@ -99,8 +99,8 @@ impl[T] Drop for SortedList[T]:
 /// `Some(&T)` in ascending order, then `None`.
 pub type SortedListIter[T] ephemeral { array: i64, index: isize, len: isize }
 
-impl[T] SortedListIter[T]:
-    pub mut fn next() -> Option[&T]:
+impl[T] Iter[&T] for SortedListIter[T]:
+    mut fn next() -> Option[&T]:
         if self.index >= self.len: return None
         let slot = unsafe { sortedarray_get(self.array as *mut _SortedArray, self.index as c_uint) } as *const Slot[T]
         self.index = self.index + 1

@@ -1,0 +1,131 @@
+//! expect-stdout: map_eq 2 4 6
+//! expect-stdout: filter_eq 2 4
+//! expect-stdout: fold_eq 15 15
+//! expect-stdout: enum_eq 0:a 1:b
+//! expect-stdout: chain_list 10 20 30
+//! expect-stdout: seqs slice=12 range=20 map=2 set=2 bitset=2 2 [10, 30]
+//! expect-stdout: hash_index b=20
+//! expect-stdout: user_seq 10 20 30 custom=60
+//! expect-stdout: resource_views 2 30
+//! expect-stdout: side_effect calls=1 sum=12
+
+// D266 (§13.5): implicit iteration applies to a method call on a sequence,
+// as it does to `for` and `|>`.
+
+use std.collections.HashMap
+use std.collections.HashSet
+use std.collections.bit_set.BitSet
+use std.collections.hash_index.HashIndex
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+pub type Three { a: i32, b: i32, c: i32 }
+pub type ThreeIter { vals: Three, idx: i32 }
+
+impl Three:
+    pub fn iter() -> ThreeIter: ThreeIter { vals: Three { a: self.a, b: self.b, c: self.c }, idx: 0 }
+
+impl Iter[i32] for ThreeIter:
+    mut fn next() -> Option[i32]:
+        let i = self.idx
+        self.idx = i + 1
+        if i == 0: Some(self.vals.a)
+        else if i == 1: Some(self.vals.b)
+        else if i == 2: Some(self.vals.c)
+        else: None
+
+impl ThreeIter:
+    // User-defined method on an iterator: must be reachable via D266 without
+    // any hardcoded adapter list in Sema.
+    pub move fn sum_all() -> i32:
+        var me = self
+        var total = 0
+        while true:
+            match me.next():
+                Some(v) => total += v
+                None => break
+        total
+
+var SIDE_CALLS: i32 = 0
+
+fn make_nums() -> List[i32]:
+    SIDE_CALLS += 1
+    [1, 2, 3]
+
+fn main:
+    // Parity with |> for map, filter, fold, enumerate, collect[C]()
+    let xs = [1, 2, 3]
+    let m1 = xs.map(it * 2).collect[List]()
+    let m2 = xs |> map(it * 2) |> collect[List]()
+    assert(m1.len() == m2.len() and m1[0] == m2[0] and m1[1] == m2[1] and m1[2] == m2[2])
+    let c1 = xs.collect[List]()
+    assert(c1.len() == 3 and c1[0] == 1 and c1[2] == 3)
+    print(f"map_eq {m1[0]} {m1[1]} {m1[2]}")
+
+    let ys = [1, 2, 3, 4]
+    let f1 = ys.filter(it % 2 == 0).collect[List]()
+    let f2 = ys |> filter(it % 2 == 0) |> collect[List]()
+    assert(f1.len() == f2.len() and f1[0] == f2[0] and f1[1] == f2[1])
+    print(f"filter_eq {f1[0]} {f1[1]}")
+
+    let zs = [1, 2, 3, 4, 5]
+    let fd1 = zs.fold(0, (acc, x) => acc + x)
+    let fd2 = zs |> fold(0, (acc, x) => acc + x)
+    assert(fd1 == fd2)
+    print(f"fold_eq {fd1} {fd2}")
+
+    let words = ["a", "b"]
+    var epairs: List[str] = []
+    for (i, w) in words.enumerate():
+        epairs.push(f"{i}:{w}")
+    print(f"enum_eq {epairs[0]} {epairs[1]}")
+
+    // Chain where a step returns a List and continues iterating via D266
+    let unsorted = [3, 1, 2]
+    let chained = unsorted.sorted().map(it * 10).collect[List]()
+    let chained2 = unsorted.iter().sorted().take(2).collect[List]()
+    assert(chained2.len() == 2 and chained2[0] == 1 and chained2[1] == 2)
+    print(f"chain_list {chained[0]} {chained[1]} {chained[2]}")
+
+    // Other qualifying sequence types: slice, range, HashMap, HashSet, BitSet
+    let sl: []i32 = xs[0..3]
+    let sl_sum = sl.map(it * 2).sum()
+    let r_sum = (1..5).map(it * 2).sum()
+    let hm: HashMap[str, i32] = ["a": 1, "b": 2]
+    let hm_cnt = hm.count()
+    var hs: HashSet[i32] = HashSet.new()
+    hs.insert(1)
+    hs.insert(2)
+    hs.insert(3)
+    let hs_cnt = hs.filter(it > 1).count()
+    var bs = BitSet.new(8)
+    bs.set(1)
+    bs.set(3)
+    let bs_c1: i64 = bs.count()
+    let bs_c2: i64 = bs.iter().count()
+    let bs_scaled = bs.map(it * 10).collect[List]()
+    print(f"seqs slice={sl_sum} range={r_sum} map={hm_cnt} set={hs_cnt} bitset={bs_c1} {bs_c2} [{bs_scaled[0]}, {bs_scaled[1]}]")
+
+    // HashIndex: private find renamed to find_slot so Iter.find is reachable
+    var hi: HashIndex[str, i32] = HashIndex.new()
+    let _ = hi.insert("a", 10)
+    let _ = hi.insert("b", 20)
+    let found = hi.find(it.key() == "b")
+    print(f"hash_index b={found.unwrap().value()}")
+
+    // User-defined sequence + user-defined iterator method
+    let t = Three { a: 10, b: 20, c: 30 }
+    let tv = t.map(it).collect[List]()
+    let tsum = t.sum_all()
+    print(f"user_seq {tv[0]} {tv[1]} {tv[2]} custom={tsum}")
+
+    // Views of resources stay views (D142 preserved)
+    let rs = [Res { id: 10 }, Res { id: 20 }, Res { id: 30 }]
+    let big = rs.filter(it.id >= 20).collect[List]()
+    print(f"resource_views {big.len()} {big[1].id}")
+
+    // Receiver with side effect runs once
+    let s = make_nums().map(it * 2).sum()
+    print(f"side_effect calls={SIDE_CALLS} sum={s}")

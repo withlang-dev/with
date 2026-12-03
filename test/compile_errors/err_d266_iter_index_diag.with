@@ -1,0 +1,9 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: collect[List]()
+// D266: indexing a lazy iterator produced by `xs.map(f)` explains that it is
+// an iterator and shows `collect[List]()`.
+
+fn main:
+    let xs = [1, 2, 3]
+    let ys = xs.map(it * 2)
+    let _ = ys[0]

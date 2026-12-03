@@ -1,0 +1,24 @@
+//! expect-check-fail: method 'Bag.count' expects 1 argument(s), found 0
+// D266 (§13.5): a call that names one of the sequence's own methods and fails
+// to check reports the own-method error and NEVER falls back to the iterator
+// (even when the iterator has a method of the same name with matching arity).
+
+pub type Bag { n: i32 }
+pub type BagIter { left: i32 }
+
+impl Bag:
+    pub fn iter() -> BagIter: BagIter { left: self.n }
+    // Own method taking 1 argument, colliding intentionally with Iter.count()
+    // (0 args) to prove a failed own-method call never falls back.
+    pub fn count(scale: i32) -> i32: self.n * scale
+
+impl Iter[i32] for BagIter:
+    mut fn next() -> Option[i32]:
+        if self.left <= 0: None
+        else:
+            self.left -= 1
+            Some(self.left)
+
+fn main:
+    let b = Bag { n: 3 }
+    let _ = b.count()
