@@ -688,6 +688,12 @@ so pipeline stage resolution tries the value's own applicable method first, then
 the iterator's applicable method, and then the ordinary free-function form
 `f(x, a)` (and `x.f(a)` resolves through the same first two steps).
 
+When ordinary pipeline resolution cannot apply a free function because the piped
+value does not satisfy its first parameter's iterator constraint, resolution is
+attempted with the value's canonical observing iterator. The resulting call must
+satisfy all ordinary type, ownership and applicability requirements. Ambiguity
+is an error.
+
 A generic method is applicable at a stage only when the stage can
 instantiate it: every type parameter is determined by the piped value,
 the stage's arguments, explicit type arguments, or the demand on the
