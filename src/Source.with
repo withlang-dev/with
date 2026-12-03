@@ -3,12 +3,14 @@
 // Root `Source` now follows the foundation implementation shape.
 
 use rt.rt_core
+use Span
+use compiler.foundation.Ids.FileId
 
 type Source {
     path: str,
     text: str,
     line_offsets: List[i32],
-    file_id: i32,
+    file_id: FileId,
 }
 
 type SourceLocation {
@@ -19,7 +21,7 @@ type SourceLocation {
 // Keep historical alias name for callers/tests.
 type Location = SourceLocation
 
-fn Source.from_string(path: &str, text: &str, file_id: i32) -> Source:
+fn Source.from_string(path: &str, text: &str, file_id: FileId) -> Source:
     Source {
         path: with_str_clone_ref(path),
         text: with_str_clone_ref(text),
@@ -27,7 +29,7 @@ fn Source.from_string(path: &str, text: &str, file_id: i32) -> Source:
         file_id,
     }
 
-fn Source.from_file(path: &str, file_id: i32):
+fn Source.from_file(path: &str, file_id: FileId):
     let text = with_fs_read_file(path)
     Source.from_string(path, text, file_id)
 

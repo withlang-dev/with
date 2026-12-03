@@ -1,0 +1,38 @@
+//! expect-stdout: ok
+// #666 stage 1: compiler.foundation.Ids.FileId is the one enforced-distinct
+// file id across Span, Source, Lexer, Token, Parser, and AstPool.
+use compiler.foundation.Ids
+use Span
+use Source
+use Lexer
+use Parser
+use InternPool
+use Diagnostic
+
+fn main:
+    let fid = file_id_from_raw(7)
+    assert(file_id_is_valid(fid))
+    assert(file_id_raw(fid) == 7)
+    assert(not file_id_is_valid(file_id_invalid()))
+
+    let span = Span { file: fid, start: 0, end: 5 }
+    assert(span.is_valid())
+    assert(span.file == fid)
+
+    let text = "fn answer() -> i32:\n    42\n"
+    let src = Source.from_string("demo.with", text, fid)
+    assert(src.file_id == fid)
+
+    let lexer = Lexer.init(text, fid)
+    let tokens = lexer.tokenize()
+    let tok_span = tokens.get_span(0, fid)
+    assert(tok_span.file == fid)
+
+    let intern = InternPool.init()
+    let diags = DiagnosticList.init()
+    var parser = Parser.init(tokens, text, fid, intern, diags)
+    let pool = parser.parse_module()
+    assert(pool.decl_count() > 0)
+    assert(pool.file(pool.get_decl(0)) == fid)
+
+    print("ok")

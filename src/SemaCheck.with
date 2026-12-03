@@ -12,6 +12,7 @@ use ComptimeEval
 use ComptimeValue
 use CapabilityRegistry
 use Span
+use compiler.foundation.Ids.FileId
 use Diagnostic
 use InternPool
 use TypeLayout
@@ -1781,7 +1782,7 @@ impl Sema:
         if get_type_kind(act) != TypeKind.TY_STR: return false
         let decl = fn_decl_nodes.get(callee_sym) ?? 0
         if decl == 0: return false
-        source_text_name_of(ast.file(decl as NodeId) as i32).starts_with("<facade ")
+        source_text_name_of(ast.file(decl as NodeId)).starts_with("<facade ")
 
     // #604 stage 1: a List/array argument coerces to a []T / []mut T parameter.
     // Returns 0 when the coercion does not apply (caller emits the ordinary
@@ -3109,7 +3110,7 @@ impl Sema:
             let call_file: i32 = untyped_callee_calls[ci + 3]
             if sig_return_type(call_sig) != ty_void as i32:
                 let callee = with_str_clone_ref(pool_resolve(untyped_callee_calls[ci + 2]))
-                local_file_id = call_file
+                local_file_id = FileId(call_file)
                 emit_error("the return type of '" ++ callee ++ "' was not known here: it comes from a body declared after this function's, and this function has no return type either; write either function's return type, or declare '" ++ callee ++ "' first", call_node)
             ci = ci + 4
         local_file_id = saved_file_id
@@ -4149,7 +4150,7 @@ impl Sema:
         let saved_file_id = local_file_id
         var ci = 0
         while ci + 2 < declared_from_checks.len():
-            local_file_id = declared_from_checks[ci + 2]
+            local_file_id = FileId(declared_from_checks[ci + 2])
             check_declared_view_origins(declared_from_checks[ci], declared_from_checks[ci + 1])
             ci = ci + 3
         local_file_id = saved_file_id
@@ -4312,7 +4313,7 @@ impl Sema:
                 let k: i32 = init_index.get(rsym) ?? -1
                 if k < 0 or k <= si as i32 or not seen.contains(rbody): continue
                 let gname = with_str_clone_ref(pool_resolve(rsym))
-                let file: i32 = script_capture_records[ri * 4 + 3]
+                let file = FileId(script_capture_records[ri * 4 + 3])
                 let diag = Diagnostic.err("`" ++ gname ++ "` is read before its statement has run: a script's top-level binding is assigned where it stands (§29.15, D184)", Span { file, start: ast.get_start(rnode), end: ast.get_end(rnode) })
                 diag.add_note("the statement that assigns it comes later in the file: move the read after it, or the binding before the statement that reaches this read")
                 diags.emit(diag)
@@ -4352,7 +4353,7 @@ impl Sema:
             return
         let helper_name = pool_resolve(decl_call_name(helper_sym))
         let view_name = pool_resolve(view_sym)
-        let diag = Diagnostic.err("script helper `" ++ helper_name ++ "` captures ephemeral binding `" ++ view_name ++ "` and is non-escaping: it cannot be spawned, stored, returned, or used as a value (§29.15, D184)", Span { file, start: ast.get_start(node), end: ast.get_end(node) })
+        let diag = Diagnostic.err("script helper `" ++ helper_name ++ "` captures ephemeral binding `" ++ view_name ++ "` and is non-escaping: it cannot be spawned, stored, returned, or used as a value (§29.15, D184)", Span { file: FileId(file), start: ast.get_start(node), end: ast.get_end(node) })
         diags.emit(diag)
 
     mut fn check_script_nonescaping_helpers():
@@ -4580,7 +4581,7 @@ impl Sema:
         names = names ++ "`" ++ name_of_k ++ "`"
         let ri = reads[first]
         let node: i32 = global_read_records[ri * GLOBAL_READ_STRIDE + 2]
-        let file: i32 = global_read_records[ri * GLOBAL_READ_STRIDE + 3]
+        let file = FileId(global_read_records[ri * GLOBAL_READ_STRIDE + 3])
         // A cycle of one is the self-read check_top_level_let_before_use
         // reports when the reading body is checked inside the initializer.
         let message = if path.len() - first == 1: "the initializer of global `" ++ name_of_k ++ "` reads its own value, through what it calls (§9.1c, D175)"
@@ -5369,7 +5370,8 @@ impl Sema:
             chain = chain ++ runs ++ global_effect_body_name(body)
             step = via.get(body) ?? -1
         let write = -1 - step
-        let call_span = Span { file, start: ast.get_start(call_node), end: ast.get_end(call_node) }
+        let call_file = FileId(file)
+        let call_span = Span { file: call_file, start: ast.get_start(call_node), end: ast.get_end(call_node) }
         let site_kind: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 6]
         let subject: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 7]
         let subject_name = if subject != 0: "`" ++ with_str_clone_ref(pool_resolve(subject)) ++ "`" else: "the place"
@@ -5382,21 +5384,21 @@ impl Sema:
         let diag = Diagnostic.err(site ++ " mutates global `" ++ name ++ "` while " ++ what, call_span)
         if view_node != 0:
             let view_label = if view_sym != 0: "`" ++ with_str_clone_ref(pool_resolve(view_sym)) ++ "` views a value stored in `" ++ name ++ "`" else if site_kind == GLOBAL_SITE_CALL: "this argument views `" ++ name ++ "` for the whole call" else: "this value views `" ++ name ++ "` and outlives the drop"
-            diag.add_label(Span { file, start: ast.get_start(view_node), end: ast.get_end(view_node) }, view_label)
+            diag.add_label(Span { file: call_file, start: ast.get_start(view_node), end: ast.get_end(view_node) }, view_label)
         diag.add_label(call_span, (if site_kind == GLOBAL_SITE_CALL: "this call mutates `" else: "this drop mutates `") ++ name ++ "`: " ++ chain ++ ", which writes it")
         if binding >= 0:
             let bind_call: i32 = global_call_bindings[binding * GLOBAL_BINDING_STRIDE + 3]
             let bind_node: i32 = global_calls[bind_call * GLOBAL_CALL_STRIDE + 1]
-            let bind_file: i32 = global_calls[bind_call * GLOBAL_CALL_STRIDE + 2]
+            let bind_file = FileId(global_calls[bind_call * GLOBAL_CALL_STRIDE + 2])
             diag.add_label(Span { file: bind_file, start: ast.get_start(bind_node), end: ast.get_end(bind_node) }, "the callable is passed here")
         if write >= 0 and write < global_write_records.len() / GLOBAL_WRITE_STRIDE:
             let write_node: i32 = global_write_records[write * GLOBAL_WRITE_STRIDE + 2]
-            let write_file: i32 = global_write_records[write * GLOBAL_WRITE_STRIDE + 3]
+            let write_file = FileId(global_write_records[write * GLOBAL_WRITE_STRIDE + 3])
             let write_kind: i32 = global_write_records[write * GLOBAL_WRITE_STRIDE + 4]
             let write_label = if write_kind == GLOBAL_WRITE_BUNDLE: "a bundle function, declared here: its declared write contract names `" ++ name ++ "` (§21.1 rule 1, D39)" else: "`" ++ name ++ "` is written here"
             diag.add_label(Span { file: write_file, start: ast.get_start(write_node), end: ast.get_end(write_node) }, write_label)
         if last_use != 0:
-            diag.add_label(Span { file, start: ast.get_start(last_use), end: ast.get_end(last_use) }, if site_kind == GLOBAL_SITE_CALL: "view is used here after the call" else: "view is used here after the drop")
+            diag.add_label(Span { file: call_file, start: ast.get_start(last_use), end: ast.get_end(last_use) }, if site_kind == GLOBAL_SITE_CALL: "view is used here after the call" else: "view is used here after the drop")
         if (flags & 2) != 0:
             diag.add_note("the generator `" ++ with_str_clone_ref(pool_resolve(view_sym)) ++ "` is still running while the loop body runs (§13.4); collect the changes and apply them after the loop")
         else if (flags & 1) != 0:
@@ -8883,7 +8885,7 @@ impl Sema:
         while ci + 4 < count:
             if alloc_callee_calls[ci + 3] != 0 and (fn_may_alloc.get(alloc_callee_calls[ci + 1]) ?? 0) != 0:
                 current_fn_symbol = alloc_callee_calls[ci]
-                local_file_id = alloc_callee_calls[ci + 4]
+                local_file_id = FileId(alloc_callee_calls[ci + 4])
                 current_no_alloc_depth = 1
                 note_allocation_site(alloc_callee_calls[ci + 2], AllocConstructKind.CALLEE, false, 0)
             ci = ci + 5
@@ -14316,7 +14318,7 @@ impl Sema:
     // Whether `decl` sits in an inline `:` body: on its own line, the text
     // before it ends in the header's `:` (`if c: let f = 3`).
     fn in_inline_body(decl: i32) -> bool:
-        let text = source_text_view_for_file_id(ast.file(decl as NodeId) as i32)
+        let text = source_text_view_for_file_id(ast.file(decl as NodeId))
         var i = ast.get_start(decl) - 1
         while i >= 0 and (text[i] == ' ' or text[i] == '\t'): i -= 1
         i >= 0 and text[i] == ':'
@@ -20599,7 +20601,7 @@ impl Sema:
             if not preserves: return facade
         0
 
-    mut fn validate_domain_writer_calls(tasks: bool, tasks_node: i32, tasks_file: i32, tasks_reason: &str):
+    mut fn validate_domain_writer_calls(tasks: bool, tasks_node: i32, tasks_file: FileId, tasks_reason: &str):
         // #3239: with tasks in the program, the state is still on one thread
         // when everything that reaches it runs only on `main`'s path.
         let calls = domain_writer_calls
@@ -24285,7 +24287,7 @@ impl Sema:
     // quotes this, not the resolved type (`*mut c_long`, not the target's
     // `*mut i64`).
     fn source_spelling(node: i32) -> str:
-        let text = source_text_view_for_file_id(ast.file(node as NodeId) as i32)
+        let text = source_text_view_for_file_id(ast.file(node as NodeId))
         text.slice(ast.get_start(node), ast.get_end(node))
 
     mut fn check_map_literal(node: i32) -> i32:
@@ -27609,7 +27611,7 @@ impl Sema:
             let callee_name = call_once_callee_name(callee_sym)
             // Judged after every body: the diagnostic names the closure's own
             // file, not the one checked last.
-            local_file_id = ast.file(closure_node as NodeId) as i32
+            local_file_id = ast.file(closure_node as NodeId)
             // A callee that stores the closure only in its ephemeral result
             // (`iter_map` builds a `Mapped` over a `ListIter`, a view of this
             // frame) keeps it in the frame: the result cannot outlive the
@@ -27714,7 +27716,7 @@ impl Sema:
                     let param_name = with_str_clone_ref(pool_resolve(ast.get_data0(arg_node)))
                     let callee_name = call_once_callee_name(callee_sym)
                     let saved_file_id = local_file_id
-                    local_file_id = ast.file(arg_node as NodeId) as i32
+                    local_file_id = ast.file(arg_node as NodeId)
                     emit_error("`" ++ param_name ++ "` is declared `once`, but `" ++ callee_name ++ "` may invoke its parameter more than once (§12.4)", arg_node)
                     local_file_id = saved_file_id
 
@@ -33975,7 +33977,7 @@ impl Sema:
         let saved_file_id = local_file_id
         let saved_module_path = with_str_clone_ref(current_module_path)
         let saved_module_has_ci = current_module_has_ci
-        local_file_id = ast.file(node as NodeId) as i32
+        local_file_id = ast.file(node as NodeId)
         current_module_path = with_str_clone_ref(owner)
         if scoping_active != 0:
             let path_sym = pool_lookup_symbol(owner)
@@ -33994,7 +33996,7 @@ impl Sema:
         let file = ast.file(node as NodeId) as i32
         if module_path_by_file.len() == 0:
             for di in 0..decl_source_file_ids.len():
-                let fid: i32 = decl_source_file_ids[di]
+                let fid: i32 = decl_source_file_ids[di] as i32
                 if di < decl_source_paths.len() and not module_path_by_file.contains(fid):
                     module_path_by_file.insert(fid, sema_owned_text(decl_source_paths[di]))
         let found = module_path_by_file.get(file)

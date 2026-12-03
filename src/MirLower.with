@@ -3,6 +3,8 @@
 // This pass builds explicit control-flow MIR from the semantic result.
 
 use Ast
+use Span
+use compiler.foundation.Ids.FileId
 use InternPool
 use Mir
 use Sema
@@ -17370,7 +17372,7 @@ impl MirBuilder:
             // §15.5 (D204): a cast of text is the conversion's call.
             if sema.text_cast_fns.contains(node):
                 let i32_ty = sema.ty_i32 as i32
-                let at = sema.source_location_for_file_id(sema.text_cast_file_ids.get(node).unwrap(), ast.get_start(node))
+                let at = sema.source_location_for_file_id(FileId(sema.text_cast_file_ids.get(node).unwrap()), ast.get_start(node))
                 let args: List[i32] = [lower_expr(ast.get_data0(node)), lower_str_lit_as(sema.text_cast_names.get(node).unwrap(), 0), lower_str_lit_as(sema.text_cast_files.get(node).unwrap(), 0), int_const_operand((at.line + 1), i32_ty), int_const_operand((at.col + 1), i32_ty)]
                 return lower_resolved_call_with_operand_args_contract(sema.text_cast_fns.get(node).unwrap(), args, cast_tid, node, sema.resolved_call_sigs.get(node).unwrap(), sema.resolved_call_mono_syms.get(node).unwrap())
             return lower_cast(ast.get_data0(node), cast_tid, node)

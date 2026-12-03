@@ -2,6 +2,8 @@ use Codegen
 use FnAbi
 use compiler.CodegenUnitsPolicy
 use Ast
+use Span
+use compiler.foundation.Ids.FileId
 use Mir
 use Sema
 use InternPool
@@ -14615,10 +14617,10 @@ impl Codegen:
     // fallback was a constant `ret 0`/`null` or a bare `unreachable`, and
     // the program compiled.
     mut fn mir_emit_failed(what: &str, fn_name: &str, loc_node: i32, span: i32):
-        let file_id = if loc_node > 0: pool.file(loc_node) as i32 else: 0
+        let file_id = if loc_node > 0: pool.file(loc_node) else: FileId(0)
         let offset = if span > 0: span else: if loc_node > 0: pool.get_start(loc_node) else: 0
         let loc = sema.source_location_for_file_id(file_id, offset)
-        with_eprint(f"error: BUG: codegen could not emit {what} of '{fn_name}' at {debug_source_path(file_id)}:{loc.line + 1}:{loc.col + 1} (#2006: post-Sema MIR must lower)\n")
+        with_eprint(f"error: BUG: codegen could not emit {what} of '{fn_name}' at {debug_source_path(file_id as i32)}:{loc.line + 1}:{loc.col + 1} (#2006: post-Sema MIR must lower)\n")
         had_error = 1
         let bb = wl_get_insert_block(builder)
         if bb != 0 and wl_get_bb_terminator(bb) == 0:

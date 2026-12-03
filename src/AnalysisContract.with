@@ -22,6 +22,8 @@
 
 use AnalysisTypes
 use Ast
+use Span
+use compiler.foundation.Ids.FileId
 use InternPool
 use Sema
 use SemaContract
@@ -47,7 +49,7 @@ type ContractSite {
 // The toolchain's own contract (LibcContract.with) is a synthetic file owned by
 // the module that imported libc: its lines are its own text's, so its place
 // is its own name, never the owning module's path.
-fn contract_toolchain_file(sema: &Sema, file_id: i32) -> str:
+fn contract_toolchain_file(sema: &Sema, file_id: FileId) -> str:
     let name = sema.source_name_for_file_id(file_id)
     if name.starts_with("<toolchain facade "): name else: ""
 

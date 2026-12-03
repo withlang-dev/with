@@ -3,6 +3,7 @@
 use Sema
 use Ast
 use Span
+use compiler.foundation.Ids.FileId
 use Diagnostic
 use InternPool
 use render
@@ -278,23 +279,24 @@ impl Sema:
 
     // The 1-based line a node starts on, in its own source.
     fn node_line(node: i32) -> i32:
-        let text = source_text_view_for_file_id(ast.file(node as NodeId) as i32)
+        let text = source_text_view_for_file_id(ast.file(node as NodeId))
         let start = ast.get_start(node)
         var line: i32 = 1
         for i in 0..start:
             if i < text.len() and text[i] == '\n': line += 1
         line
 
-    fn cached_line_of(mut line_tables: HashMap[i32, List[i32], Minted], file_id: i32, start: i32) -> i32:
-        if not line_tables.contains(file_id):
+    fn cached_line_of(mut line_tables: HashMap[i32, List[i32], Minted], file_id: FileId, start: i32) -> i32:
+        let raw_fid = file_id as i32
+        if not line_tables.contains(raw_fid):
             let text = source_text_view_for_file_id(file_id)
             let newlines = []
             var bi = 0
             while bi < text.len():
                 if text[bi] == '\n': newlines.push(bi as i32)
                 bi = bi + 1
-            line_tables.insert(file_id, newlines)
-        let table = line_tables.get(file_id).unwrap()
+            line_tables.insert(raw_fid, newlines)
+        let table = line_tables.get(raw_fid).unwrap()
         var lo: isize = 0
         var hi = table.len()
         while lo < hi:
@@ -309,7 +311,7 @@ impl Sema:
         let paths: HashMap[i32, str, Minted] = [:]
         var di = 0
         while di < decl_source_file_ids.len():
-            let file_id = decl_source_file_ids[di]
+            let file_id = decl_source_file_ids[di] as i32
             if not paths.contains(file_id) and di < decl_source_paths.len():
                 paths.insert(file_id, decl_source_paths[di])
             di = di + 1
@@ -317,8 +319,8 @@ impl Sema:
         var out = StringBuilder.new()
         for (node, pattern) in ceremony_sites:
             let name = if pattern == 1: "str-clone" else if pattern == 2: "ref-at-ref-param" else if pattern == 4: "plain-bits-field-copy-annotation" else if pattern == 5: "str-view-copy-annotation" else if pattern == 6: "self-member" else: "some-at-option-demand"
-            let file_id = ast.file(node as NodeId) as i32
-            let path = paths.get(file_id) ?? &""
+            let file_id = ast.file(node as NodeId)
+            let path = paths.get(file_id as i32) ?? &""
             let start = ast.get_start(node)
             out.push_str(f"{name}\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(node)}\n")
         // #2857: a function declared to return an integer whose every result
@@ -331,8 +333,8 @@ impl Sema:
             if ret == 0 or get_type_kind(resolve_alias(ret as TypeId)) != TypeKind.TY_INT: continue
             let decl = receiver_decl_node_for_sig(sig)
             if decl == 0: continue
-            let file_id = ast.file(decl as NodeId) as i32
-            let path = paths.get(file_id) ?? &""
+            let file_id = ast.file(decl as NodeId)
+            let path = paths.get(file_id as i32) ?? &""
             let start = ast.get_start(decl)
             out.push_str(f"i32-predicate\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(decl)}\n")
         // `move` of a str binding (D111: passing a str copies, so the spelling
@@ -342,8 +344,8 @@ impl Sema:
             if ast.kind(n) != NodeKind.NK_MOVE_ARG or ast.kind(ast.get_data0(n)) != NodeKind.NK_IDENT: continue
             let ty = recorded_expr_type_or_zero(n)
             if ty == 0 or get_type_kind(resolve_alias(ty as TypeId)) != TypeKind.TY_STR: continue
-            let file_id = ast.file(n as NodeId) as i32
-            let path = paths.get(file_id) ?? &""
+            let file_id = ast.file(n as NodeId)
+            let path = paths.get(file_id as i32) ?? &""
             let start = ast.get_start(n)
             out.push_str(f"str-move\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(n)}\n")
         out.to_str()
@@ -351,7 +353,7 @@ impl Sema:
     fn diagnostic_node_span(node: i32) -> Span:
         // A deferred judgment can run after another module's body. Each
         // parser node owns its source identity, independent of that context.
-        Span { file: ast.file(node as NodeId) as i32, start: ast.get_start(node), end: ast.get_end(node) }
+        Span { file: ast.file(node as NodeId), start: ast.get_start(node), end: ast.get_end(node) }
 
     mut fn emit_error(msg: &str, node: i32, origin_file: &str = __FILE__, origin_line: u32 = __LINE__, origin_fn: &str = __FN__):
         if suppress_errors != 0:
@@ -585,7 +587,7 @@ impl Sema:
     fn contextual_copy_adjustments_outside_std() -> isize:
         let paths: HashMap[i32, str, Minted] = [:]
         for di in 0..decl_source_file_ids.len():
-            let file_id = decl_source_file_ids[di]
+            let file_id = decl_source_file_ids[di] as i32
             if not paths.contains(file_id) and di < decl_source_paths.len():
                 paths.insert(file_id, decl_source_paths[di])
         var n = 0

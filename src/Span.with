@@ -2,7 +2,7 @@
 //
 // Root `Span` now follows the foundation implementation shape.
 
-type FileId = i32
+use compiler.foundation.Ids.FileId
 
 type Span {
     file: FileId,
@@ -13,7 +13,7 @@ impl Copy for Span
 
 fn span_zero -> Span:
     Span {
-        file: 0,
+        file: FileId(0),
         start: 0,
         end: 0,
     }
@@ -26,7 +26,7 @@ impl Span:
         end - start
 
     fn is_valid() -> bool:
-        file >= 0 and start >= 0 and end >= start
+        (file as i32) >= 0 and start >= 0 and end >= start
 
     fn merge(other: &Span) -> Span:
         Span {

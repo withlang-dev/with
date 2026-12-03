@@ -6,6 +6,7 @@
 
 use Token
 use Span
+use compiler.foundation.Ids.FileId
 use rt.rt_core
 
 
@@ -73,7 +74,7 @@ enum CharCode: i32:
 type Lexer {
     source: str,
     pos: i32,
-    file_id: i32,
+    file_id: FileId,
     token_start: i32,
     emit_comments: i32,
     last_sig_tag: i32,
@@ -94,7 +95,7 @@ fn lexer_shebang_len(source: &str) -> i32:
     while end < source.len() and source[end] != '\n': end += 1
     end as i32
 
-fn Lexer.init(source: &str, file_id: i32) -> Lexer:
+fn Lexer.init(source: &str, file_id: FileId) -> Lexer:
     Lexer { source: with_str_clone_ref(source), pos: lexer_shebang_len(source), file_id, token_start: 0, emit_comments: 0, last_sig_tag: -1, line_start: 1, bracket_depth: 0 }
 
 // §29.11 (D235): ten words are keywords only where their construct can

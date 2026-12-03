@@ -9,6 +9,7 @@
 use Ast
 use InternPool
 use Span
+use compiler.foundation.Ids.FileId
 use Mir
 use MirLower
 use Sema
@@ -1481,7 +1482,7 @@ impl Codegen:
     // Line (1-based) and column (1-based) of a byte offset in the current
     // function's own file.
     fn debug_line_col(byte_offset: i32) -> (i32, i32):
-        let loc = sema.source_location_for_file_id(di_fn_file_id, byte_offset)
+        let loc = sema.source_location_for_file_id(FileId(di_fn_file_id), byte_offset)
         (loc.line + 1, loc.col + 1)
 
     fn debug_finalize_module():

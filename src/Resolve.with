@@ -10,6 +10,7 @@ use Parser
 use InternPool
 use Diagnostic
 use Span
+use compiler.foundation.Ids.FileId
 use compiler.EmbeddedStdlib
 use compiler.EmbeddedRuntime
 use compiler.EmbeddedBundles
@@ -58,7 +59,7 @@ enum ScopeKind: i32:
 // Module metadata used by --dump-resolved.
 type ResolvedModule {
     module_id: i32,
-    file_id: i32,
+    file_id: FileId,
     path: str,
     import_start: i32,
     import_count: i32,
@@ -161,7 +162,7 @@ type ResolveState ephemeral {
 
     module_paths: List[str],
     module_dirs: List[str],
-    module_file_ids: List[i32],
+    module_file_ids: List[FileId],
     module_decl_counts: List[i32],
     module_import_starts: List[i32],
     module_import_counts: List[i32],
@@ -205,7 +206,7 @@ fn resolve_normalize_source_text(text: &str):
         i = i + 1
     out.to_str()
 
-fn resolve_from_root_pool(root_path: &str, root_text: &str, root_file_id: i32, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool):
+fn resolve_from_root_pool(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool):
     resolve_from_root_pool_with_prefix(root_path, root_text, root_file_id, root_pool, pool, diags, emit_resolve_diags, 0, 1, "", false)
 
 // `first_file_id` is the caller's next unused file id: imported modules are
@@ -216,7 +217,7 @@ fn resolve_from_root_pool(root_path: &str, root_text: &str, root_file_id: i32, r
 // `import_root` ("" for the entry's own directory) is where a `use` that the
 // importing module's directory does not answer resolves: a compiler hook
 // runner is generated into the temp dir but imports the project's modules.
-fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_file_id: i32, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool) -> ResolveArtifacts:
+fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool) -> ResolveArtifacts:
     var state = ResolveState.init(pool, diags, emit_resolve_diags)
     state.root_prefix_skip = root_prefix_skip
     state.next_file_id = first_file_id
@@ -305,7 +306,7 @@ fn resolve_binding_key(scope_id: i32, symbol: i32) -> i64:
     (scope_id as i64) * 4294967296 + (symbol as i64)
 
 impl ResolveState:
-    mut fn reserve_module(path: &str, source_dir: &str, file_id_hint: i32) -> i32:
+    mut fn reserve_module(path: &str, source_dir: &str, file_id_hint: FileId) -> i32:
         let canon = resolve_normalize_path(path)
         // Identity is keyed on the fully-canonical form so different spellings of
         // the same file (root vs import-resolved, ./-prefixed, absolute) collapse
@@ -321,10 +322,10 @@ impl ResolveState:
 
         module_paths.push(resolve_owned_text(canon))
         module_dirs.push(resolve_owned_text(source_dir))
-        if file_id_hint >= 0:
+        if (file_id_hint as i32) >= 0:
             module_file_ids.push(file_id_hint)
         else:
-            module_file_ids.push(next_file_id)
+            module_file_ids.push(FileId(next_file_id))
             next_file_id = next_file_id + 1
         module_decl_counts.push(0)
         module_import_starts.push(0)
@@ -401,7 +402,7 @@ impl ResolveState:
                                 selected: "",
                                 namespace: resolve_owned_text(member),
                                 module_text: resolve_owned_text(member_dotted),
-                                target_module: reserve_module(member_paths[si], resolve_dirname(member_paths[si]), -1),
+                                target_module: reserve_module(member_paths[si], resolve_dirname(member_paths[si]), FileId(-1)),
                                 span_start: start,
                                 span_end: end,
                             })
@@ -410,7 +411,7 @@ impl ResolveState:
 
                 var target_module: i32 = -1
                 if resolved_path.len() > 0:
-                    target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
+                    target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), FileId(-1))
                 else:
                     emit_import_decl_error(module_id, start, end, import_not_found_message(dotted))
                 var selected = ""
@@ -448,7 +449,7 @@ impl ResolveState:
                 let resolved_path = resolve_use_file_dotted(module_id, "std.box")
                 var target_module: i32 = -1
                 if resolved_path.len() > 0:
-                    target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
+                    target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), FileId(-1))
                 else:
                     emit_import_decl_error(module_id, start, end, import_not_found_message("std.box"))
                 result.imports.push(ResolvedImport {
@@ -511,7 +512,7 @@ impl ResolveState:
                             selected: "",
                             namespace: resolve_owned_text(package),
                             module_text: resolve_owned_text(facade_dotted),
-                            target_module: reserve_module(facade_path, resolve_dirname(facade_path), -1),
+                            target_module: reserve_module(facade_path, resolve_dirname(facade_path), FileId(-1)),
                             span_start: start,
                             span_end: end,
                         })
@@ -1198,7 +1199,7 @@ impl ResolveState:
             let resolved_path = resolve_use_file_dotted(module_id, dotted)
             var target_module: i32 = -1
             if resolved_path.len() > 0:
-                target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), -1)
+                target_module = reserve_module(resolved_path, resolve_dirname(resolved_path), FileId(-1))
             else:
                 emit_import_decl_error(module_id, 0, 0, import_not_found_message(dotted))
             result.imports.push(ResolvedImport {
@@ -1919,7 +1920,7 @@ fn print_resolved(result: &ResolveResult, pool: &InternPool, root_path: &str):
 
     for mi in 0..result.modules.len():
         let m = result.modules[mi]
-        with_write(f"module[{m.module_id}] file={m.file_id} path={m.path} imports={m.import_count} decls={m.decl_count}\n")
+        with_write(f"module[{m.module_id}] file={m.file_id as i32} path={m.path} imports={m.import_count} decls={m.decl_count}\n")
 
         for ii in 0..m.import_count:
             let imp = result.imports[(m.import_start + ii)]
@@ -1957,7 +1958,7 @@ fn dump_resolved(result: &ResolveResult, pool: &InternPool, root_path: &str):
 
     for mi in 0..result.modules.len():
         let m = result.modules[mi]
-        out = out ++ f"module[{m.module_id}] file={m.file_id} path={m.path} imports={m.import_count} decls={m.decl_count}\n"
+        out = out ++ f"module[{m.module_id}] file={m.file_id as i32} path={m.path} imports={m.import_count} decls={m.decl_count}\n"
 
         for ii in 0..m.import_count:
             let imp = result.imports[(m.import_start + ii)]
@@ -2704,5 +2705,5 @@ impl ResolveState:
                 continue
             let fpath = embedded_std_fallback_module_path(unique_mod)
             if fpath.len() > 0 and not module_map.contains(fpath):
-                reserve_module(fpath, resolve_dirname(fpath), -1)
+                reserve_module(fpath, resolve_dirname(fpath), FileId(-1))
                 result.fallback_modules.push(resolve_owned_text(fpath))

@@ -6,6 +6,8 @@
 
 use Mir
 use Ast
+use Span
+use compiler.foundation.Ids.FileId
 use InternPool
 use Sema
 use render
@@ -8661,7 +8663,7 @@ impl CCodegen:
         let span = body.stmt_spans[stmt_id]
         if span <= 0:
             return ""
-        let line = sema.source_location_for_file_id(line_file_id, span).line + 1
+        let line = sema.source_location_for_file_id(FileId(line_file_id), span).line + 1
         if line == last_line_directive:
             return ""
         last_line_directive = line
@@ -8679,7 +8681,7 @@ impl CCodegen:
         line_file_id = sema.ast.file(fn_node) as i32
         line_file_path = source_path
         for si in 0..sema.source_text_file_ids.len():
-            if sema.source_text_file_ids[si] == line_file_id:
+            if sema.source_text_file_ids[si] == FileId(line_file_id):
                 line_file_path = sema.source_text_names[si]
 
     mut fn emit_stmt_line(body: &MirBody, stmt_id: i32) -> str:
@@ -10454,7 +10456,7 @@ impl CCodegen:
 
     // "path:line" of an AST node, for a diagnostic that names a construct.
     fn node_site_text(node: i32) -> str:
-        let file_id = sema.ast.file(node as NodeId) as i32
+        let file_id = sema.ast.file(node as NodeId)
         var path = source_path
         for si in 0..sema.source_text_file_ids.len():
             if sema.source_text_file_ids[si] == file_id:
