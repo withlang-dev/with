@@ -1,0 +1,70 @@
+//! expect-stdout: rev_list 3 2 1 orig=1 2 3
+//! expect-stdout: rev_seqs iter=30,20,10 range=3,2,1 arr=9,8,7
+//! expect-stdout: sorted_rev 5 4 3 2 1 orig=3 1 5 2 4
+//! expect-stdout: shuffled_det ok orig=1 2 3 4 5 6
+//! expect-stdout: reuse sorted_rev=true shuffled=true cow_untouched=true
+
+// Part C (017-pipeline-stages.md): `reversed` and `shuffled` sequence stages,
+// repeatable seeded shuffling via `std.random.seed`, and temporary buffer
+// reuse in `sorted` / `reversed` / `shuffled`.
+
+use std.random
+
+var LAST_TEMP_PTR: i64 = 0
+
+fn make_unsorted() -> List[i32]:
+    let xs = [3, 1, 5, 2, 4]
+    LAST_TEMP_PTR = xs.as_ptr() as i64
+    xs
+
+fn clone_cow(xs: &List[i32]) -> List[i32]:
+    *xs
+
+fn main:
+    // Observed named List is never mutated by `reversed`.
+    let xs = [1, 2, 3]
+    let rev = xs |> reversed
+    print(f"rev_list {rev[0]} {rev[1]} {rev[2]} orig={xs[0]} {xs[1]} {xs[2]}")
+
+    // `reversed` works on iterators, ranges, and fixed arrays.
+    let it_rev = [10, 20, 30].iter() |> reversed
+    let rng_rev = (1..=3) |> reversed
+    let arr: [i32; 3] = [7, 8, 9]
+    let arr_rev = arr |> reversed
+    print(f"rev_seqs iter={it_rev[0]},{it_rev[1]},{it_rev[2]} range={rng_rev[0]},{rng_rev[1]},{rng_rev[2]} arr={arr_rev[0]},{arr_rev[1]},{arr_rev[2]}")
+
+    // `sorted |> reversed` over a named List leaves the original untouched.
+    let raw = [3, 1, 5, 2, 4]
+    let desc = raw |> sorted |> reversed
+    print(f"sorted_rev {desc[0]} {desc[1]} {desc[2]} {desc[3]} {desc[4]} orig={raw[0]} {raw[1]} {raw[2]} {raw[3]} {raw[4]}")
+
+    // `shuffled` draws from std.random; `std.random.seed` makes it repeatable.
+    let deck = [1, 2, 3, 4, 5, 6]
+    std.random.seed(42)
+    let sh1 = deck |> shuffled
+    std.random.seed(42)
+    let sh2 = deck |> shuffled
+    assert(sh1.len() == 6 and sh2.len() == 6)
+    for i in 0..6:
+        assert(sh1[i] == sh2[i])
+    // Multiset preserved.
+    let check_sorted = sh1 |> sorted
+    for i in 0..6:
+        assert(check_sorted[i] == deck[i])
+    print(f"shuffled_det ok orig={deck[0]} {deck[1]} {deck[2]} {deck[3]} {deck[4]} {deck[5]}")
+
+    // Requirement (item 7): uniquely owned temporary List reuses its buffer
+    // in place across `sorted |> reversed` and `shuffled` with zero extra copy.
+    let reused = make_unsorted() |> sorted |> reversed
+    let reused_ok = (reused.as_ptr() as i64) == LAST_TEMP_PTR and reused[0] == 5 and reused[4] == 1
+
+    std.random.seed(99)
+    let sh_temp = make_unsorted() |> shuffled
+    let sh_reused_ok = (sh_temp.as_ptr() as i64) == LAST_TEMP_PTR and sh_temp.len() == 5
+
+    // Shared CoW temporary must detach rather than mutating the original owner.
+    let shared_orig = [3, 1, 2]
+    let cow_sorted = clone_cow(&shared_orig) |> sorted
+    let cow_ok = cow_sorted[0] == 1 and cow_sorted[2] == 3 and shared_orig[0] == 3 and shared_orig[2] == 2
+
+    print(f"reuse sorted_rev={reused_ok} shuffled={sh_reused_ok} cow_untouched={cow_ok}")

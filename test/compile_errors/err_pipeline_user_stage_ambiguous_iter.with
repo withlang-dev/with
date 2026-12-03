@@ -1,0 +1,32 @@
+//! expect-check-fail: ambiguous trait method 'iter'
+// Part A (item 3): a sequence type with two competing trait `.iter()` methods
+// has no unambiguous canonical observing iterator; Step 4 reports ambiguity.
+
+type IterA { n: i32 }
+impl Iter[i32] for IterA:
+    mut fn next() -> Option[i32]: None
+
+type IterB { n: i32 }
+impl Iter[i32] for IterB:
+    mut fn next() -> Option[i32]: None
+
+trait SeqA:
+    fn iter(self: &Self) -> IterA
+
+trait SeqB:
+    fn iter(self: &Self) -> IterB
+
+type Dual { v: i32 }
+
+impl SeqA for Dual:
+    fn iter() -> IterA: IterA { n: self.v }
+
+impl SeqB for Dual:
+    fn iter() -> IterB: IterB { n: self.v }
+
+fn tally[T, I: Iter[T]](xs: I) -> i64:
+    xs.count()
+
+fn main:
+    let d = Dual { v: 1 }
+    let _ = d |> tally

@@ -2121,7 +2121,7 @@ pub fn run_seq_overlap_check_action(ctx: ActionCtx) -> i32:
     // 1. Collect all stdlib iterator adapters (`pub fn iter_<name>` in std's
     // iterator modules, matching Sema.std_iter_adapter_fn).
     var adapters = []
-    for afile in ["lib/std/traits.with", "lib/std/collections.with", "lib/std/algorithms.with", "lib/std/string.with"]:
+    for afile in ["lib/std/traits.with", "lib/std/collections.with", "lib/std/algorithms.with", "lib/std/string.with", "lib/std/random.with"]:
         if not fs.exists(afile): continue
         for line in fs.read_text(afile).split("\n"):
             if not line.starts_with("pub fn iter_"): continue

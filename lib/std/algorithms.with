@@ -263,3 +263,29 @@ pub fn iter_sorted_by_views[T, I: Iter[&T]](iter: I, cmp: fn(&T, &T) -> i32) -> 
             Some(x) => out.push(x)
     out.sort_by(cmp)
     out
+
+/// `it.reversed()`: the elements as a List, in reverse order.
+pub fn iter_reversed[T, I: Iter[T]](iter: I) -> List[T]:
+    let out = iter_collect(iter)
+    out.reverse()
+    out
+
+pub fn iter_reversed_views[T, I: Iter[&T]](iter: I) -> List[T]:
+    let out = iter_collect_views(iter)
+    out.reverse()
+    out
+
+// Part C (017-pipeline-stages.md): consume a uniquely owned temporary `List[T]`
+// and reorder its buffer in place with zero extra element-buffer copy
+// (D120 detaches automatically if the CoW buffer is shared).
+pub fn list_sorted_owned[T: Ord](xs: List[T]) -> List[T]:
+    xs.sort()
+    xs
+
+pub fn list_sorted_by_owned[T](xs: List[T], cmp: fn(&T, &T) -> i32) -> List[T]:
+    xs.sort_by(cmp)
+    xs
+
+pub fn list_reversed_owned[T](xs: List[T]) -> List[T]:
+    xs.reverse()
+    xs
