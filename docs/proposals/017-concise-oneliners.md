@@ -32,7 +32,7 @@ counts, `jq`): `-e`, with the input available as `lines`, `text` or `json`.
 with -e 'lines.count()' app.log                # wc -l
 with -e 'lines.sorted()' names.txt             # sort
 with -e 'lines.take(10)' app.log               # head
-with -e 'lines.counts().sorted().reversed()'   # sort | uniq -c | sort -rn
+with -e 'lines |> counts |> sorted |> reversed'   # sort | uniq -c | sort -rn
 with -e 'json["user"]["name"]' me.json         # jq -r .user.name
 ```
 
@@ -421,7 +421,7 @@ It works with `-n` and with `-p`, and requires file operands.
 does not run it.
 
 ```
-with --expand -e 'lines.counts().sorted().reversed()' app.log
+with --expand -e 'lines |> counts |> sorted |> reversed' app.log
 with --expand -n 'if /error/: nr' app.log > tool.with
 ```
 
@@ -482,7 +482,7 @@ as spelled in the standard library where it already exists.
 | `grep -v debug` | `with -n '!/debug/'` |
 | `grep -i error` | `with -n '/error/i'` |
 | `grep -n error` | `with -n 'if /error/: f"{nr}:{line}"'` |
-| `grep -c error` | `with -e 'lines.grep(/error/).count()'` † |
+| `grep -c error` | `with -e 'lines |> grep(/error/) |> count'` † |
 | `grep -o '[0-9]+'` | `with -n 'line.matches(/[0-9]+/)'` † |
 | `grep -H error *.log` | `with -n 'if /error/: f"{filename}:{line}"' *.log` |
 | `sed -n '5,10p'` | `with -n 'nr >= 5 and nr <= 10'` |
@@ -523,20 +523,20 @@ as spelled in the standard library where it already exists.
 | POSIX | With |
 |---|---|
 | `wc -l` | `with -e 'lines.count()'` |
-| `wc -w` | `with -e 'lines.map(it.fields().len()).sum()'` |
+| `wc -w` | `with -e 'lines |> map(it.fields().len()) |> sum'` |
 | `wc -c` | `with -e 'text.len()'` |
 | `head` / `head -n 3` | `with -e 'lines.take(10)'` / `lines.take(3)` |
 | `tail` / `tail -n 3` | `with -e 'lines.tail(10)'` / `lines.tail(3)` † |
 | `tail -1` | `with -n 'last'` |
 | `tac` | `with -e 'lines.reversed()'` † |
 | `sort` | `with -e 'lines.sorted()'` † |
-| `sort -r` | `with -e 'lines.sorted().reversed()'` |
+| `sort -r` | `with -e 'lines |> sorted |> reversed'` |
 | `sort -n` | `with -e 'lines.sorted_by(it.float())'` † |
-| `sort -u` | `with -e 'lines.sorted().dedup()'` † |
+| `sort -u` | `with -e 'lines |> sorted |> dedup'` † |
 | `sort -k2,2` | `with -e 'lines.sorted_by(it.fields()[1])'` |
 | `uniq` | `with -e 'lines.dedup()'` |
-| `sort \| uniq -c` | `with -e 'lines.counts().sorted()'` † (count, tab, value) |
-| `sort \| uniq -c \| sort -rn` | `with -e 'lines.counts().sorted().reversed()'` |
+| `sort \| uniq -c` | `with -e 'lines |> counts |> sorted'` † (count, tab, value) |
+| `sort \| uniq -c \| sort -rn` | `with -e 'lines |> counts |> sorted |> reversed'` |
 | `shuf` | `with -e 'lines.shuffled()'` † |
 | `paste -sd,` | `with -e 'lines.join(",")'` |
 | `seq 1 10` | `with -e '1..=10'` |
@@ -545,10 +545,10 @@ as spelled in the standard library where it already exists.
 
 | POSIX | With |
 |---|---|
-| `awk '{s+=$2} END{print s}'` | `with -e 'lines.map(it.fields()[1].int()).sum()'` |
-| `awk '{s+=$1} END{print s/NR}'` | `with -e 'lines.map(it.float()).mean()'` † |
-| `sort -n \| tail -1` | `with -e 'lines.map(it.int()).max()'` |
-| `awk '{print length}' \| sort -n \| tail -1` | `with -e 'lines.map(it.len()).max()'` |
+| `awk '{s+=$2} END{print s}'` | `with -e 'lines |> map(it.fields()[1].int()) |> sum'` |
+| `awk '{s+=$1} END{print s/NR}'` | `with -e 'lines |> map(it.float()) |> mean'` † |
+| `sort -n \| tail -1` | `with -e 'lines |> map(it.int()) |> max'` |
+| `awk '{print length}' \| sort -n \| tail -1` | `with -e 'lines |> map(it.len()) |> max'` |
 | `awk '{a[$1]+=$2} END{for(k in a) print k, a[k]}'` | `with -e 'var a = Map.new()' -n 'a.increment(fields[0], fields[1].int())' -e 'a'` † |
 
 **JSON**
@@ -666,7 +666,7 @@ is printed.
 Before this lands, every one-liner in the specification, the documentation,
 the agents' guide and the tests is run under the new rules, and each whose
 output changes is listed. If the list is empty, nothing more is needed. If
-it is not, the choice is between rewriting tcheck hose one-liners and adding a
+it is not, the choice is between rewriting those one-liners and adding a
 switch that turns implicit output off. A switch is permanent, so it is added
 only on that evidence.
 
