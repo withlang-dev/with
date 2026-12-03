@@ -1,0 +1,64 @@
+//! expect-stdout: pipe_and_method 2 4 6
+//! expect-stdout: filter_fold 6 6
+//! expect-stdout: explicit_iter 10 20 30
+//! expect-stdout: ref_array 12 12
+//! expect-stdout: zip_arr 11 22 33
+//! expect-stdout: resource_views 2 30
+//! expect-stdout: side_effect calls=1 sum=12
+
+// #3738 (D142, D266, §13.5): fixed arrays `[T; N]` iterate implicitly under
+// `|>`, method calls, and `zip`/`chain`, and support spelled `.iter()`.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+var ARRAY_CALLS: i32 = 0
+
+fn make_arr() -> [i32; 3]:
+    ARRAY_CALLS += 1
+    [1, 2, 3]
+
+fn sum_ref(r: &[i32; 3]) -> i32:
+    r.map(it * 2).sum()
+
+fn main:
+    let arr: [i32; 3] = [1, 2, 3]
+    let m1 = arr.map(it * 2).collect[List]()
+    let m2 = arr |> map(it * 2) |> collect[List]()
+    assert(m1.len() == 3 and m1[0] == m2[0] and m1[1] == m2[1] and m1[2] == m2[2])
+    print(f"pipe_and_method {m1[0]} {m1[1]} {m1[2]}")
+
+    let arr4: [i32; 4] = [1, 2, 3, 4]
+    let ff1 = arr4.filter(it % 2 == 0).fold(0, (a, x) => a + x)
+    let ff2 = arr4 |> filter(it % 2 == 0) |> fold(0, (a, x) => a + x)
+    assert(ff1 == 6 and ff2 == 6)
+    print(f"filter_fold {ff1} {ff2}")
+
+    let explicit = arr.iter().map(it * 10).collect[List]()
+    print(f"explicit_iter {explicit[0]} {explicit[1]} {explicit[2]}")
+
+    let r = &arr
+    let rs1 = sum_ref(r)
+    let rs2 = r.iter().map(it * 2).sum()
+    assert(rs1 == 12 and rs2 == 12)
+    print(f"ref_array {rs1} {rs2}")
+
+    let base = [10, 20, 30]
+    let zipped = base.zip(arr).map(p => p.0 + p.1).collect[List]()
+    print(f"zip_arr {zipped[0]} {zipped[1]} {zipped[2]}")
+
+    // Non-Copy resources in a fixed array: observing iteration stays views
+    // and leaves the array intact.
+    let rs: [Res; 3] = [Res { id: 10 }, Res { id: 20 }, Res { id: 0 }]
+    let kept = rs.filter(it.id > 0).collect[List]()
+    let kept_sum = kept[0].id + kept[1].id
+    // Explicit `.iter()` on a non-Copy fixed array also observes, never moves.
+    let total_ids = rs.iter().map(it.id).sum()
+    assert(total_ids == 30)
+    print(f"resource_views {kept.len()} {kept_sum}")
+
+    // Temporary fixed-array receiver runs once and lives through the statement.
+    let se_sum = make_arr().map(it * 2).sum()
+    assert(ARRAY_CALLS == 1 and se_sum == 12)
+    print(f"side_effect calls={ARRAY_CALLS} sum={se_sum}")
