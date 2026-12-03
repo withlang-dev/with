@@ -32,6 +32,7 @@ class WithLexer(RegexLexer):
         ],
 
         'comments': [
+            (r'///.*$', Comment.Special),  # Added /// doc comments
             (r'//!.*$', Comment.Special),
             (r'//.*$', Comment.Single),
         ],
@@ -41,16 +42,18 @@ class WithLexer(RegexLexer):
         ],
 
         'keywords': [
-            (r'\b(fn|let|var|type|use|if|else|match|for|while|return|break|'
-             r'continue|and|or|not|in|as|mut|pub|impl|trait|extend|defer|'
-             r'with|comptime|const|async|await|extern|unsafe|gen|yield|'
-             r'spawn|error|select|scope|move|where|enum|loop)\b', Keyword),
-            (r'\b(true|false|None|Some|Ok|Err)\b', Keyword.Constant),
+            (r'\b(fn|let|var|type|use|if|else|match|for|in|while|loop|return|break|'
+             r'continue|and|or|not|as|mut|pub|impl|trait|extend|defer|with|comptime|'
+             r'const|async|await|extern|unsafe|gen|yield|spawn|error|select|scope|'
+             r'move|where|enum|copy|opaque|union|ephemeral|module|global|dyn|contract|'
+             r'convention|resource|domain|c_import|no_suspend|errdefer|asm|goto|do)\b', Keyword),
+            (r'\b(true|false|None|Some|Ok|Err|null)\b', Keyword.Constant),
         ],
 
         'types': [
-            (r'\b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|str|usize|isize|'
-             r'List|HashMap|HashSet|Option|Result|Box|Arc)\b', Name.Builtin),
+            (r'\b(i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64|bool|str|usize|isize|'
+             r'Unit|Never|CStr|Self|Option|Result|List|HashMap|HashSet|BTreeMap|BTreeSet|'
+             r'Box|Rc|Arc|Mutex|Atomic|Task|Channel|Sender|Receiver)\b', Name.Builtin),
         ],
 
         'literals': [
@@ -58,21 +61,43 @@ class WithLexer(RegexLexer):
         ],
 
         'strings': [
+            include('triple_string'),
+            include('raw_string'),
             include('fstring'),
             (r'"', String, 'string'),
+            include('char_literal'),
+            include('byte_literal'),
         ],
+
+        'triple_string': [
+            (r'"""', String, 'triple-string-body'),
+        ],
+        'triple-string-body': [
+            (r'"""', String, '#pop'),
+            (r'\\.', String.Escape),
+            (r'[^"\\]+', String),
+        ],
+
+        'raw_string': [
+            (r'r###"', String, 'raw-string-body-3'),
+            (r'r##"', String, 'raw-string-body-2'),
+            (r'r#"', String, 'raw-string-body-1'),
+            (r'r"', String, 'raw-string-body-0'),
+        ],
+        'raw-string-body-3': [(r'"###', String, '#pop'), (r'[^"]+', String)],
+        'raw-string-body-2': [(r'"##', String, '#pop'), (r'[^"]+', String)],
+        'raw-string-body-1': [(r'"#', String, '#pop'), (r'[^"]+', String)],
+        'raw-string-body-0': [(r'"', String, '#pop'), (r'[^"]+', String)],
 
         'fstring': [
             (r'f"', String.Interpol, 'fstring-body'),
         ],
-
         'fstring-body': [
             (r'"', String.Interpol, '#pop'),
             (r'\{', String.Interpol, 'fstring-interp'),
             (r'[^"{\\]+', String.Interpol),
             (r'\\.', String.Escape),
         ],
-
         'fstring-interp': [
             (r'\}', String.Interpol, '#pop'),
             include('root'),
@@ -84,17 +109,23 @@ class WithLexer(RegexLexer):
             (r'[^"\\]+', String),
         ],
 
+        'char_literal': [
+            (r"'(?:[^'\\\n]|\\.)*'", String.Char),
+        ],
+
+        'byte_literal': [
+            (r"b'(?:[^'\\\n]|\\.)*'", String.Char),
+        ],
+
         'regex': [
             (r'/(?=[^/\s])', Literal.String.Regex, 'regex-body'),
         ],
-
         'regex-body': [
             (r'/[gimsux]*', Literal.String.Regex, '#pop'),
             (r'\\.', Literal.String.Escape),
             (r'\[', Literal.String.Regex, 'regex-class'),
             (r'[^/\\[]+', Literal.String.Regex),
         ],
-
         'regex-class': [
             (r'\]', Literal.String.Regex, '#pop'),
             (r'\\.', Literal.String.Escape),
@@ -110,7 +141,7 @@ class WithLexer(RegexLexer):
         ],
 
         'operators': [
-            (r'=>|->|::|&&|\|\||==|!=|<=|>=|<<|>>|\.\.=?', Operator),
+            (r'=>|->|::|&&|\|\||==|!=|<=|>=|<<|>>|\.\.=?|=\~|!\~', Operator),
             (r'[+\-*/%&|^~<>=!]=?', Operator),
             (r'\?', Operator),
         ],
