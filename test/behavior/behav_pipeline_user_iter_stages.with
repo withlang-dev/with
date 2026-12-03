@@ -1,0 +1,108 @@
+//! expect-stdout: seqs list=3 set=2 slice=3 arr=3 range=5 iter=3 drop_iter=2
+//! expect-stdout: args gt=2 pred=2
+//! expect-stdout: side_effect calls=1 n=3
+//! expect-stdout: privilege user=3 std_count=3
+//! expect-stdout: direct_list 300
+
+// Part A (017-pipeline-stages.md, §9.6 Step 4): implicit iteration for
+// user-written free functions whose first parameter has an `Iter` constraint.
+
+use std.collections.HashSet
+
+var DROP_ITER_DROPS: i32 = 0
+
+type CountdownIter { rem: i32 }
+impl Drop for CountdownIter:
+    move fn drop():
+        DROP_ITER_DROPS += 1
+
+impl Iter[i32] for CountdownIter:
+    mut fn next() -> Option[i32]:
+        if self.rem <= 0: return None
+        self.rem -= 1
+        Some(self.rem)
+
+type CountdownSeq { n: i32 }
+impl CountdownSeq:
+    fn iter() -> CountdownIter: CountdownIter { rem: self.n }
+
+// User-defined sequence stages taking `I: Iter[T]`.
+fn tally[T, I: Iter[T]](xs: I) -> i64:
+    xs.count()
+
+fn count_gt[I: Iter[&i32]](xs: I, lo: i32) -> i64:
+    var i = xs
+    var n: i64 = 0
+    while true:
+        match i.next():
+            None => break
+            Some(v) =>
+                if *v > lo: n += 1
+    n
+
+fn count_if[T, I: Iter[T]](xs: I, pred: fn(T) -> bool) -> i64:
+    var i = xs
+    var n: i64 = 0
+    while true:
+        match i.next():
+            None => break
+            Some(v) =>
+                if pred(v): n += 1
+    n
+
+// Item 8: user-defined `count` beside std's step-2 `iter_count`.
+fn count[T, I: Iter[T]](xs: I) -> i64:
+    let _ = xs.count()
+    999
+
+// Item 9: a free function accepting `&List[i32]` directly keeps receiving the
+// List directly — Step 4 never fires when Step 3 already applies.
+fn takes_list(xs: &List[i32]) -> i64:
+    xs.len() as i64 * 100
+
+var SE_CALLS: i32 = 0
+fn make_se_list() -> List[i32]:
+    SE_CALLS += 1
+    [10, 20, 30]
+
+fn sum_slice(s: []i32) -> i64:
+    s |> tally
+
+fn main:
+    let xs = [1, 2, 3]
+    let mut_set = HashSet.new()
+    mut_set.insert(10)
+    mut_set.insert(20)
+    let arr: [i32; 3] = [4, 5, 6]
+    let ds = CountdownSeq { n: 2 }
+
+    let c_list = xs |> tally
+    let c_set = mut_set |> tally
+    let c_slice = sum_slice(xs)
+    let c_arr = arr |> tally
+    let c_range = (0..5) |> tally
+    let c_iter = xs.iter() |> tally
+    let c_drop = ds |> tally
+    // DropIter was moved into `tally` and dropped once (never double-dropped).
+    assert(DROP_ITER_DROPS == 1)
+    print(f"seqs list={c_list} set={c_set} slice={c_slice} arr={c_arr} range={c_range} iter={c_iter} drop_iter={c_drop}")
+
+    let gt = xs |> count_gt(1)
+    let pr = xs |> count_if(x => *x >= 2)
+    print(f"args gt={gt} pred={pr}")
+
+    let se_n = make_se_list() |> tally
+    assert(SE_CALLS == 1)
+    print(f"side_effect calls={SE_CALLS} n={se_n}")
+
+    // Item 8 (Phase 1 library-privilege characterization): `tally` matches
+    // std `count` in behavior, while a user's own `count` still loses to
+    // std's step-2 `iter_count` until Phase 2 deletes `std_iter_adapter_fn`.
+    let std_c = xs |> count
+    assert(std_c == 3 and c_list == std_c)
+    print(f"privilege user={c_list} std_count={std_c}")
+
+    // Item 9: no accidental coercion when direct free function applies.
+    let direct = xs |> takes_list
+    assert(direct == 300)
+    print(f"direct_list {direct}")

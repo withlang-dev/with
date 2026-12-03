@@ -1,0 +1,12 @@
+//! expect-check-fail: ephemeral
+// Part A: returning an iterator produced via Step 4 over a local sequence
+// enforces the exact same ephemerality/escape rules as spelled `xs.iter() |> f`.
+
+fn passthrough[T, I: Iter[T]](xs: I) -> I: xs
+
+fn bad:
+    let xs = [1, 2, 3]
+    xs |> passthrough
+
+fn main:
+    let _ = bad()

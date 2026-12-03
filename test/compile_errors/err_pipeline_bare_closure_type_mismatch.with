@@ -1,0 +1,7 @@
+//! expect-check-fail: wrong argument type
+// Part B2: a bare closure in pipeline stage position uses ordinary callable
+// argument checking and rejects an incompatible piped value.
+
+fn main:
+    let dbl = (x: i32) => x * 2
+    let _ = "hi" |> dbl

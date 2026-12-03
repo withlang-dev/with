@@ -1,0 +1,42 @@
+//! expect-stdout: collect_list 2 4 6
+//! expect-stdout: collect_set 3
+//! expect-stdout: closures 42 15 16 84 105
+
+// Part B (017-pipeline-stages.md): bare bracketed `|> collect[C]` without `()`
+// and bare local closure / callable values in pipeline stage position.
+
+use std.collections.HashSet
+
+fn dbl(x: i32) -> i32: x * 1000
+
+fn apply_pipe(x: i32, f: fn(i32) -> i32) -> i32:
+    x |> f
+
+fn main:
+    let xs = [1, 2, 3]
+    let doubled = xs |> map(it * 2) |> collect[List]
+    assert(doubled.len() == 3)
+    print(f"collect_list {doubled[0]} {doubled[1]} {doubled[2]}")
+
+    let uniq = [1, 2, 2, 3] |> collect[HashSet]
+    print(f"collect_set {uniq.len()}")
+
+    // Local closure binding shadows top-level `fn dbl` and invokes as callable.
+    let dbl = (x: i32) => x * 2
+    let r1 = 21 |> dbl
+
+    // Capturing closure in bare pipeline stage position.
+    let k = 10
+    let add_k = (x: i32) => x + k
+    let r2 = 5 |> add_k
+
+    // Chained bare closures.
+    let r3 = 3 |> dbl |> add_k
+
+    // Function-typed parameter used as bare pipeline stage.
+    let r4 = apply_pipe(42, dbl)
+
+    // Bare closure literal in pipeline stage position.
+    let r5 = 100 |> (x: i32) => x + 5
+
+    print(f"closures {r1} {r2} {r3} {r4} {r5}")

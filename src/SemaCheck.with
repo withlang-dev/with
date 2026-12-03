@@ -22241,6 +22241,9 @@ impl Sema:
         let iter_sym = pool_lookup_symbol("iter")
         if iter_sym <= 0:
             return 0
+        if ambiguous_trait_method_head(owner_sym, iter_sym) != 0 and selected_trait_idx_for_method(owner_sym, iter_sym) < 0 and lookup_trait_method_fn(owner_sym, -1, iter_sym) == 0:
+            emit_ambiguous_trait_method_error(owner_sym, iter_sym, iterable)
+            return 0
         var iter_fn = lookup_method_fn(owner_sym, iter_sym)
         var iter_sig = lookup_method_sig(owner_sym, iter_sym)
         var iter_mono: i32 = 0
@@ -28492,7 +28495,7 @@ impl Sema:
         if fn_node == 0:
             return 0
         let fn_path = fn_symbol_source_path(fn_sym)
-        if not (fn_path.ends_with("std/traits.with") or fn_path.ends_with("std/collections.with") or fn_path.ends_with("std/algorithms.with") or fn_path.ends_with("std/string.with")):
+        if not (fn_path.ends_with("std/traits.with") or fn_path.ends_with("std/collections.with") or fn_path.ends_with("std/algorithms.with") or fn_path.ends_with("std/string.with") or fn_path.ends_with("std/random.with")):
             return 0
         let meta = ast.find_fn_meta(fn_node)
         if meta < 0 or ast.fn_meta_param_count(meta) < 1:
@@ -28568,7 +28571,7 @@ impl Sema:
                 let pv_resolved = resolve_alias(pv_elem as TypeId)
                 if get_type_kind(pv_resolved) == TypeKind.TY_REF and get_type_d1(pv_resolved) == 0:
                     fn_name = fn_name ++ "_views"
-        let values_from_views = field == syms.collect or name_text == "sum" or name_text == "product" or name_text == "min" or name_text == "max" or name_text == "min_by" or name_text == "max_by" or name_text == "reduce" or name_text == "partition" or name_text == "unzip" or name_text == "chunks" or name_text == "windows" or name_text == "dedup" or name_text == "unique" or name_text == "intersperse" or name_text == "sorted" or name_text == "sorted_by" or name_text == "group_by"
+        let values_from_views = field == syms.collect or name_text == "sum" or name_text == "product" or name_text == "min" or name_text == "max" or name_text == "min_by" or name_text == "max_by" or name_text == "reduce" or name_text == "partition" or name_text == "unzip" or name_text == "chunks" or name_text == "windows" or name_text == "dedup" or name_text == "unique" or name_text == "intersperse" or name_text == "sorted" or name_text == "sorted_by" or name_text == "reversed" or name_text == "shuffled" or name_text == "group_by"
         // §13.3 (#2943): `filter_map` over views of a Copy element hands
         // `f` the value (iter_filter_map_views), so `Some(x)` is a value,
         // never a view that outlives the step; `flatten` dispatches by its
@@ -28715,6 +28718,93 @@ impl Sema:
         typed_expr_types.insert(node, ret)
         ret
 
+    // Part C (017-pipeline-stages.md): when `sorted`, `sorted_by`, `reversed`,
+    // or `shuffled` receives a uniquely owned temporary `List[T]` (not a named
+    // or projected place), consume the temporary by value and reorder its
+    // buffer in place with zero extra element-buffer copy.
+    mut fn owned_temp_list_stage_fn(expr: i32, recv_type: i32, method_sym: i32) -> str:
+        if expr <= 0 or recv_type == 0 or method_sym == 0:
+            return ""
+        let res = resolve_alias(recv_type as TypeId)
+        if get_type_kind(res) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(res as i32) != syms.list:
+            return ""
+        var inner = expr
+        while inner > 0 and ast.kind(inner) == NodeKind.NK_GROUPED:
+            inner = ast.get_data0(inner)
+        if unpack_place_kind(classify_place(inner)) != PlaceKind.PK_NotPlace:
+            return ""
+        let name = pool_resolve(method_sym)
+        var target = ""
+        if name == "sorted": target = "list_sorted_owned"
+        else if name == "sorted_by": target = "list_sorted_by_owned"
+        else if name == "reversed": target = "list_reversed_owned"
+        else if name == "shuffled": target = "list_shuffled_owned"
+        else: return ""
+        let sym = pool_lookup_symbol(target)
+        if sym <= 0 or generic_fn_node_for_symbol(sym) == 0:
+            return ""
+        target
+
+    mut fn check_owned_temp_list_stage(node: i32, expr: i32, recv_type: i32, fn_name: &str, extra_start: i32, arg_count: i32) -> i32:
+        let fn_sym = pool_lookup_symbol(fn_name)
+        var arg_types = [recv_type]
+        let arg_nodes = [expr]
+        let deferred = []
+        for ai in 0..arg_count:
+            let arg_node = ast.get_extra(extra_start + ai)
+            arg_nodes.push(arg_node)
+            if arg_waits_for_fn_demand(arg_node):
+                deferred.push(ai + 1)
+                arg_types.push(0)
+            else:
+                arg_types.push(check_expr_value_context(arg_node) as i32)
+        let fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
+        if fn_node == 0:
+            return 0
+        if deferred.len() > 0:
+            arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, deferred, arg_types, arg_nodes, node)
+        resolved_generic_call_nodes.insert(node, fn_node)
+        let ret = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, arg_count + 1, node)
+        if ret == 0:
+            return 0
+        for ai in 1..arg_nodes.len():
+            if arg_nodes[ai] > 0:
+                mark_moved_if_consumed(arg_nodes[ai])
+        note_call_resolution(node, fn_sym)
+        receiver_arg_call_nodes.insert(node, 1)
+        typed_expr_types.insert(node, ret)
+        ret
+
+    // §9.6 Step 4 (D267): returns the `Iter` trait symbol when `fn_node`'s
+    // first parameter is a type parameter constrained by `Iter`, else 0.
+    fn generic_fn_first_param_iter_bound_sym(fn_node: i32) -> i32:
+        let meta = ast.find_fn_meta(fn_node)
+        if meta < 0 or ast.fn_meta_param_count(meta) < 1 or ast.fn_meta_tp_count(meta) < 1:
+            return 0
+        var p0_node = ast.fn_param_type(ast.fn_meta_param_start(meta), 0)
+        if p0_node != 0 and ast.kind(p0_node) == NodeKind.NK_TYPE_REF:
+            p0_node = ast.get_data0(p0_node)
+        if p0_node == 0:
+            return 0
+        let pk = ast.kind(p0_node)
+        if pk != NodeKind.NK_TYPE_NAMED and pk != NodeKind.NK_IDENT:
+            return 0
+        let p0_sym = ast.get_data0(p0_node)
+        let tp_start = ast.fn_meta_tp_start(meta)
+        let tp_count = ast.fn_meta_tp_count(meta)
+        var pos = tp_start
+        for _ in 0..tp_count:
+            let tp_name = ast.get_extra(pos)
+            let bound_count = ast.get_extra(pos + 1)
+            if tp_name == p0_sym:
+                for bi in 0..bound_count:
+                    let trait_sym = ast.get_extra(pos + 2 + bi)
+                    if pool_resolve(trait_sym) == "Iter":
+                        return trait_sym
+                return 0
+            pos = pos + 2 + bound_count
+        0
+
     mut fn check_generic_pipeline_call(node: i32, lhs: i32, lhs_ty: i32, rhs: i32) -> i32:
         var callee = rhs
         var args_start = -1
@@ -28759,6 +28849,19 @@ impl Sema:
         let fn_node = select_generic_fn_node(fn_sym, arg_types, args_count + 1, node)
         if fn_node == 0:
             return 0
+        // §9.6 Step 4 (D267): when ordinary pipeline resolution cannot apply
+        // this free function because the piped value does not satisfy its
+        // first parameter's iterator constraint, attempt resolution with the
+        // value's canonical observing iterator.
+        let iter_bound_sym = generic_fn_first_param_iter_bound_sym(fn_node)
+        if iter_bound_sym != 0 and lhs_ty != 0 and type_implements_trait(lhs_ty, iter_bound_sym) == false:
+            let err_before = diags.count()
+            let implicit_it = resolve_implicit_iter_for_mode(node, lhs, lhs_ty, true)
+            if diags.count() > err_before:
+                return 0
+            if implicit_it != 0 and type_implements_trait(implicit_it, iter_bound_sym):
+                pipeline_implicit_iter.insert(node, implicit_it)
+                arg_types[0] = implicit_it
         if deferred.len() > 0:
             arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, deferred, arg_types, arg_nodes, node)
         resolved_generic_call_nodes.insert(node, fn_node)
@@ -28767,9 +28870,13 @@ impl Sema:
         let ret = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, args_count + 1, node)
         // #1741: `g |> stage(a)` is `stage(g, a)`, so its arguments move as
         // the direct call's do (check_call, #737): a by-value parameter
-        // consumes, a declared `&T` parameter borrows.
+        // consumes, a declared `&T` parameter borrows. When §9.6 Step 4
+        // inserted `.iter()`, `lhs` is observed; only the temporary iterator
+        // is consumed.
         let pm_meta = ast.find_fn_meta(fn_node)
         for ai in 0..arg_nodes.len():
+            if ai == 0 and pipeline_implicit_iter.contains(node):
+                continue
             if pm_meta >= 0 and ai < ast.fn_meta_param_count(pm_meta):
                 let pm_ptype = ast.fn_param_type(ast.fn_meta_param_start(pm_meta), ai)
                 if pm_ptype != 0 and ast.kind(pm_ptype) == NodeKind.NK_TYPE_REF:
@@ -28837,6 +28944,8 @@ impl Sema:
         let kind = ast.kind(rhs)
         if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_GENERIC:
             return ast.get_data0(rhs)
+        if kind == NodeKind.NK_INDEX and ast.kind(ast.get_data0(rhs)) == NodeKind.NK_IDENT:
+            return ast.get_data0(ast.get_data0(rhs))
         if kind != NodeKind.NK_CALL:
             return 0
         let callee = ast.get_data0(rhs)
@@ -28953,6 +29062,19 @@ impl Sema:
         // shared rule `for` and method calls use.
         if rhs != 0 and lhs_ty != 0:
             let pipe_method = pipeline_stage_method_sym(rhs)
+            // Part C (017-pipeline-stages.md): uniquely owned temporary `List[T]`
+            // piped into `sorted`/`sorted_by`/`reversed`/`shuffled` reuses its
+            // buffer in place without allocating an extra copy. Route through
+            // `check_method_call_parts` so `record_method_lowering` records the
+            // lowering contract for MIR.
+            let owned_temp_fn = owned_temp_list_stage_fn(lhs, lhs_ty as i32, pipe_method)
+            if owned_temp_fn.len() > 0:
+                let ot_start = if ast.kind(rhs) == NodeKind.NK_CALL: ast.get_data1(rhs) else: -1
+                let ot_count = if ast.kind(rhs) == NodeKind.NK_CALL: ast.get_data2(rhs) else: 0
+                let ot_ret = check_method_call_parts(lhs, pipe_method, ot_start, ot_count, node, lhs_ty as i32)
+                if ot_ret != 0:
+                    return finish_pipeline_method(node, lhs_ty as i32, pipe_method, ot_ret)
+                return 0
             let implicit = try_implicit_iter_for_method(node, lhs, lhs_ty as i32, pipe_method, false)
             if implicit != 0:
                 lhs_ty = implicit as TypeId
@@ -29014,7 +29136,14 @@ impl Sema:
                     let method3 = ast.get_data0(rhs_indexed_base)
                     if method3 != 0 and pipeline_method_exists(lhs_ty as i32, method3):
                         var ret4: i32 = 0
-                        if method3 == syms.collect:
+                        if method3 == syms.collect and user_iter_adapter_fn(lhs_ty as i32, method3) != 0:
+                            let target_sym3 = collect_bracket_target_sym(rhs)
+                            if check_user_collect_target(target_sym3, lhs_ty as i32, rhs) == false:
+                                return 0
+                            user_collect_target = target_sym3
+                            ret4 = check_method_call_parts(lhs, method3, -1, 0, node, lhs_ty as i32)
+                            user_collect_target = 0
+                        else if method3 == syms.collect:
                             ret4 = 0
                         else:
                             ret4 = check_method_call_parts(lhs, method3, -1, 0, node, lhs_ty as i32)
@@ -29031,12 +29160,20 @@ impl Sema:
         // D65 (§12): a function the stage names is the call's callee, not a
         // callable value (`text |> escape_lexeme`).
         fn_callable_values.remove(rhs)
-        // #2024: a bare stage `x |> f` is the call `f(x)`: the callee's
-        // defaults fill the parameters after the piped one. The filled list
-        // is stated on the pipeline node (MirLower.with lower_pipeline).
+        // #2024: a bare stage `x |> f` is the call `f(x)`: check `x` against
+        // param 0 and let defaults fill the parameters after the piped one.
         if rhs_ty != 0 and ast.kind(rhs) == NodeKind.NK_IDENT and fn_value_ident_sigs.contains(rhs):
             let stage_sig: i32 = fn_value_ident_sigs.get(rhs).unwrap()
             let stage_sym = ast.get_data0(rhs)
+            if sig_get_param_count(stage_sig) > 0 and lhs_ty != 0:
+                let p0_ty = sig_param_type(stage_sig, 0) as i32
+                if p0_ty != 0 and call_arg_type_compatible(p0_ty, lhs_ty as i32) == 0:
+                    let slice_k = note_slice_coerce_call_arg(p0_ty, lhs_ty as i32, lhs, lhs, node, stage_sym)
+                    if slice_k == 0:
+                        emit_argument_type_mismatch(safe_symbol_text(stage_sym), stage_sym, 0, 0, p0_ty, lhs_ty as i32, lhs)
+                        return 0
+                else if p0_ty != 0:
+                    note_call_arg_coercion(p0_ty, lhs_ty as i32, lhs, node)
             let filled = resolve_named_call_args(node, stage_sig, stage_sym, 1, 0, 0)
             if has_resolved_call_args(node):
                 for ai in 0..filled:
@@ -29048,6 +29185,41 @@ impl Sema:
                 let ret_ty = get_type_d2(resolved)
                 typed_expr_types.insert(node, ret_ty)
                 return ret_ty
+        // Part B2: bare callable value in stage position (`21 |> dbl`,
+        // `x |> (y: i32) => y + 1`). Uses ordinary callable resolution and
+        // `check_callable_value_call`, never a second pipeline-specific path.
+        if rhs != 0 and ast.kind(rhs) != NodeKind.NK_CALL and rhs_ty != 0:
+            let bare_callable_tid = callable_any_fn_type(rhs_ty)
+            if bare_callable_tid != 0:
+                var bare_closure_node: i32 = 0
+                var bare_call_name = ""
+                if ast.kind(rhs) == NodeKind.NK_IDENT:
+                    let bsym = ast.get_data0(rhs)
+                    bare_call_name = with_str_clone_ref(pool_resolve(bsym))
+                    if binding_closure_nodes.contains(bsym):
+                        bare_closure_node = binding_closure_nodes.get(bsym).unwrap()
+                    let b_inv = (fn_param_invocations.get(bsym) ?? 0) + (if loop_depth > 0: 2 else: 1)
+                    fn_param_invocations.insert(bsym, b_inv)
+                    if b_inv > 1 and not fn_param_many_nodes.contains(bsym):
+                        fn_param_many_nodes.insert(bsym, node)
+                else if ast.kind(rhs) == NodeKind.NK_CLOSURE:
+                    bare_closure_node = rhs
+                call_callable_types.insert(node, bare_callable_tid)
+                if fn_type_is_unsafe(bare_callable_tid):
+                    require_unsafe_operation("call to unsafe function pointer requires unsafe context", node)
+                note_call_callee(node, CallCalleeKind.Callable)
+                let bare_arg_types = [lhs_ty as i32]
+                return check_callable_value_call(bare_call_name, bare_callable_tid, bare_closure_node, node, -1, 1, 0, false, bare_arg_types, rhs, lhs)
+            if ast.kind(rhs) == NodeKind.NK_IDENT:
+                let nc_sym = ast.get_data0(rhs)
+                let nc_local = scope_lookup(nc_sym)
+                if nc_local >= 0 and scope_binding_is_local(nc_sym):
+                    let nc_name = with_str_clone_ref(pool_resolve(nc_sym))
+                    let nc_at = Span { file: local_file_id, start: ast.get_start(rhs), end: ast.get_end(rhs) }
+                    let nc_diag = Diagnostic.err(f"'{nc_name}' is not callable", nc_at)
+                    nc_diag.add_label(nc_at, f"'{nc_name}' resolves to a local binding of type {type_name(nc_local)}")
+                    diags.emit(nc_diag)
+                    return 0
         rhs_ty as i32
 
     mut fn pipeline_method_has_mut_receiver(node: i32, recv_type: i32, method: i32) -> bool:
@@ -30009,7 +30181,7 @@ impl Sema:
         store_unit_elided_call_arg(call_node)
         true
 
-    mut fn check_callable_value_call(call_name: &str, fn_tid: i32, closure_node: i32, node: i32, extra_start: i32, arg_count: i32, param_offset: i32, has_resolved: bool, arg_types: &List[i32]) -> i32:
+    mut fn check_callable_value_call(call_name: &str, fn_tid: i32, closure_node: i32, node: i32, extra_start: i32, arg_count: i32, param_offset: i32, has_resolved: bool, arg_types: &List[i32], callee_expr_override: i32 = 0, arg0_node_override: i32 = 0) -> i32:
         if closure_node > 0:
             emit_no_await_guard_may_suspend_expr(node, closure_node)
             check_indirect_may_suspend_context(node, closure_node)
@@ -30030,19 +30202,18 @@ impl Sema:
                 break
             let expected_ty = fn_type_param_type(fn_tid, param_i)
             let arg_ty = arg_types[ai]
+            let cur_arg_node = if ai == 0 and arg0_node_override > 0: arg0_node_override else if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(extra_start + ai)
             if expected_ty != 0 and arg_ty != 0:
                 let exp_resolved = resolve_alias(expected_ty)
                 if type_is_dyn_object(exp_resolved) == 0:
-                    let err_arg_node = if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(extra_start + ai)
                     if call_arg_type_compatible(expected_ty, arg_ty) == 0:
-                        emit_argument_type_mismatch(call_name, 0, ai, param_i, expected_ty, arg_ty, if err_arg_node > 0: err_arg_node else: node)
+                        emit_argument_type_mismatch(call_name, 0, ai, param_i, expected_ty, arg_ty, if cur_arg_node > 0: cur_arg_node else: node)
                     else:
-                        note_call_arg_coercion(expected_ty, arg_ty, err_arg_node, node)
-            let eph_arg_node = if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(extra_start + ai)
+                        note_call_arg_coercion(expected_ty, arg_ty, cur_arg_node, node)
             // D218 (§3.8a): a `mut` parameter of the function value's type
             // takes a mutable place, as in a direct call.
-            if fn_type_param_is_mut(fn_tid, param_i): check_mut_place_arg(eph_arg_node, node, -1, param_i)
-            check_ephemeral_task_arg_escape(eph_arg_node, expected_ty, 0, 0, param_i)
+            if fn_type_param_is_mut(fn_tid, param_i): check_mut_place_arg(cur_arg_node, node, -1, param_i)
+            check_ephemeral_task_arg_escape(cur_arg_node, expected_ty, 0, 0, param_i)
 
         // #1819: a call of a closure binding runs that closure's body, and a
         // call of a callable parameter whatever closure a caller binds to it
@@ -30052,9 +30223,9 @@ impl Sema:
         let global_args: List[i32] = []
         let global_by_place: List[bool] = []
         for gai in 0..arg_count:
-            global_args.push(if has_resolved: get_resolved_call_arg(node, gai) else: ast.get_extra(extra_start + gai))
+            global_args.push(if gai == 0 and arg0_node_override > 0: arg0_node_override else if has_resolved: get_resolved_call_arg(node, gai) else: ast.get_extra(extra_start + gai))
             global_by_place.push(type_takes_place(fn_type_param_type(fn_tid, gai + param_offset)))
-        let callee_expr = ast.get_data0(node)
+        let callee_expr = if callee_expr_override > 0: callee_expr_override else: ast.get_data0(node)
         var called_body = if closure_node > 0: -2 - closure_node
             else if ast.kind(callee_expr) == NodeKind.NK_IDENT: callable_param_body(ast.get_data0(callee_expr))
             else: -1
@@ -38741,6 +38912,12 @@ impl Sema:
         if static_type_sym != 0 and is_pending_generic_collection_base(static_type_sym) and (field == syms.new or (static_type_sym == syms.list and (early_method_name == "with_capacity" or early_method_name == "new_in"))):
             note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
         obj_type = adjust_static_receiver_type(expr, obj_type as i32)
+        // Part C (017-pipeline-stages.md): uniquely owned temporary `List[T]`
+        // reuses its buffer in place for `sorted`/`sorted_by`/`reversed`/`shuffled`.
+        if not pipeline_implicit_iter.contains(node):
+            let mc_owned_fn = owned_temp_list_stage_fn(expr, obj_type as i32, field)
+            if mc_owned_fn.len() > 0:
+                return check_owned_temp_list_stage(node, expr, obj_type as i32, mc_owned_fn, extra_start, arg_count)
         // §13.3 (#1746): an adapter on any Iter[T] implementor is std.traits'
         // free fn of that name over the trait, the receiver first — decided
         // before the arguments are checked, so a closure meets its parameter.

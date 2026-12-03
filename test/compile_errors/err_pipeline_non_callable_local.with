@@ -1,0 +1,7 @@
+//! expect-check-fail: not callable
+// Part B2: a bare non-callable local binding in pipeline stage position is
+// refused with the ordinary callable diagnostic.
+
+fn main:
+    let n = 5
+    let _ = 21 |> n

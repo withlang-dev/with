@@ -1,0 +1,10 @@
+//! expect-check-fail: wrong argument type
+// Part A (item 2): Step 4 is attempted only when the piped value fails a first
+// parameter's iterator constraint. A non-iterator type mismatch must never
+// retry with `.iter()`.
+
+fn needs_i32(x: i32) -> i32: x + 1
+
+fn main:
+    let xs = [1, 2, 3]
+    let _ = xs |> needs_i32

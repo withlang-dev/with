@@ -13019,9 +13019,10 @@ impl MirBuilder:
     // stage's call (#2024).
     mut fn lower_call_with_arg_nodes_recv(fn_op: i32, callee_sym: i32, recv_op: i32, arg_node_list: &List[i32], ret_type_id: i32, node: i32, args_node: i32 = 0, deferred_recv: i32 = 0, deferred_method: i32 = 0) -> i32:
         let resolved_node = if args_node != 0: args_node else: node
-        var sig_idx = call_sig_for_sym(callee_sym)
+        let callable_tid = sema.call_callable_types.get(node).copied() ?? 0
+        var sig_idx = if callable_tid != 0: -1 else: call_sig_for_sym(callee_sym)
         let recorded_sig = sema.resolved_call_sigs.get(node).copied()
-        if recorded_sig.is_some():
+        if callable_tid == 0 and recorded_sig.is_some():
             sig_idx = recorded_sig.unwrap()
         var actual_ret_type_id = ret_type_id
         if (actual_ret_type_id == 0 or actual_ret_type_id == sema.ty_void as i32) and sig_idx >= 0:
@@ -13042,9 +13043,9 @@ impl MirBuilder:
             if arg_node < 0:
                 args.push(lower_implicit_fill(0 - arg_node, sig_idx, (i + arg_pos) as i32))
             else if i >= default_offset and sema.resolved_call_arg_is_default(resolved_node, (i - default_offset) as i32):
-                args.push(lower_default_call_arg(arg_node, resolved_node, sig_idx, 0, (i + arg_pos) as i32))
+                args.push(lower_default_call_arg(arg_node, resolved_node, sig_idx, callable_tid, (i + arg_pos) as i32))
             else:
-                args.push(lower_call_arg(arg_node, sig_idx, 0, (i + arg_pos) as i32, callee_sym))
+                args.push(lower_call_arg(arg_node, sig_idx, callable_tid, (i + arg_pos) as i32, if callable_tid != 0: 0 else: callee_sym))
         // D172 (§3.2a): a `mut` receiver without an index projection is
         // resolved after the arguments: an argument that replaces a field's
         // contents or frees an owning pointer's pointee has run by then.
@@ -16802,15 +16803,22 @@ impl MirBuilder:
         // `collect[List]()`: Sema resolved the stage to the generic function
         // the bracketed callee names (check_generic_pipeline_call).
         let stage_expr = if fn_expr != 0 and ast.kind(fn_expr) == NodeKind.NK_INDEX and sema.comp_resolved.contains(node): ast.get_data0(fn_expr) else: fn_expr
-        var fn_op = lower_expr(stage_expr)
+        let is_callable_stage = sema.call_callable_types.contains(node)
+        var fn_op =
+            if is_callable_stage and stage_expr != 0 and ast.kind(stage_expr) == NodeKind.NK_IDENT:
+                body.new_operand(OperandKind.OK_COPY, lower_expr_place(stage_expr))
+            else:
+                lower_expr(stage_expr)
+        if is_callable_stage and fn_op >= 0 and body.operand_kinds[fn_op] == OperandKind.OK_MOVE:
+            fn_op = body.new_operand(OperandKind.OK_COPY, body.operand_d0[fn_op])
         var callee_sym =
-            if stage_expr != 0 and ast.kind(stage_expr) == NodeKind.NK_IDENT:
+            if not is_callable_stage and stage_expr != 0 and ast.kind(stage_expr) == NodeKind.NK_IDENT:
                 ast.get_data0(stage_expr)
             else:
                 0
         // D65 phase 5 (#2043): the stage call is the call Sema resolved —
         // its function (lower_call's rule) and its value conversion.
-        let resolved = resolved_function_callee(call_node, stage_expr)
+        let resolved = if is_callable_stage: 0 else: resolved_function_callee(call_node, stage_expr)
         if resolved != 0:
             let resolved_sig = call_sig_for_sym(resolved)
             fn_op = const_operand(ConstKind.CK_FN, resolved, if resolved_sig >= 0: sema.sig_return_type(resolved_sig) else: sema.ty_void as i32)
@@ -17287,7 +17295,8 @@ impl MirBuilder:
             return lower_join_field_view(node)
 
         if node == pipeline_receiver_override_node and pipeline_receiver_override_place >= 0:
-            return body.new_operand(OperandKind.OK_COPY, pipeline_receiver_override_place)
+            let ov_kind = if node == pipeline_iter_source_node and sema.is_copy_frozen(place_local_type(pipeline_receiver_override_place)) == 0: OperandKind.OK_MOVE else: OperandKind.OK_COPY
+            return body.new_operand(ov_kind, pipeline_receiver_override_place)
 
         if sema.comprehension_failure_rewraps.contains(node):
             return lower_comprehension_failure(node)
