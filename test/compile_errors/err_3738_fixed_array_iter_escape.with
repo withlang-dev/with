@@ -1,0 +1,11 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: collect[List]()
+// #3738 (D266): returning a lazy iterator over a local fixed array fails with
+// the iterator escape diagnostic and suggests `collect[List]()`.
+
+fn make_lazy:
+    let a: [i32; 3] = [1, 2, 3]
+    a.map(it * 2)
+
+fn main:
+    let _ = make_lazy()

@@ -1,0 +1,10 @@
+//! expect-check-fail: temporary
+// #3738 (D266): binding a lazy iterator over a temporary fixed array is
+// rejected because the temporary dies at the end of the statement.
+
+fn make_arr() -> [i32; 3]:
+    [1, 2, 3]
+
+fn main:
+    let lazy = make_arr().map(it * 2)
+    let _ = lazy.sum()

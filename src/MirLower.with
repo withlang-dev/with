@@ -13341,6 +13341,21 @@ impl MirBuilder:
             body.push_stmt(cur_bb, StmtKind.Assign, sc_slice_place, sc_rv, ast.get_start(arg_node))
             expected_type = saved_expected
             return body.new_operand(OperandKind.OK_COPY, sc_slice_place)
+        // #3738: spelled `arr.iter()` / `(&arr).iter()` lowers receiver_arg
+        // directly to `slice_iter(s: []T)` without going through
+        // slice_coerce_args; slice the fixed-array place here.
+        if expected_ty != 0 and sema.get_type_kind(sema.resolve_alias(expected_ty as TypeId)) == TypeKind.TY_SLICE:
+            let arg_ty = expr_type(arg_node)
+            var arg_res = if arg_ty != 0: sema.resolve_alias(arg_ty as TypeId) else: 0
+            if arg_res != 0 and sema.get_type_kind(arg_res) == TypeKind.TY_REF:
+                arg_res = sema.resolve_alias(sema.get_type_d0(arg_res) as TypeId)
+            if arg_res != 0 and sema.get_type_kind(arg_res) == TypeKind.TY_ARRAY:
+                var arr_place = lower_expr_place(arg_node)
+                let place_ty = place_local_type(arr_place)
+                if place_ty != 0 and sema.get_type_kind(sema.resolve_alias(place_ty as TypeId)) == TypeKind.TY_REF:
+                    arr_place = new_deref_place(arr_place)
+                expected_type = saved_expected
+                return lower_array_place_to_slice(arr_place, arg_res as i32, expected_ty, ast.get_start(arg_node))
         let lowered = lower_expr(arg_node)
         expected_type = saved_expected
         // #D5/P1: a PLAIN argument to a share-place (value_ref_abi / IndirectPlace)
@@ -13755,6 +13770,16 @@ impl MirBuilder:
     // expression is already `&Box[L]`, so judging it found no autoref and
     // passed the Box value where `as_ref` takes `&Box` — the callee read the
     // list node itself as the box, and recursion returned the head or crashed.
+    // #3738: slice a fixed-array place `[T; N]` into `[]T` (used for both
+    // implicit and spelled `.iter()` via `slice_iter`).
+    mut fn lower_array_place_to_slice(place: i32, arr_ty: i32, slice_ty: i32, span: i32) -> i32:
+        let arr_len = sema.get_type_d1(sema.resolve_alias(arr_ty as TypeId))
+        let slice_rv = body.new_rvalue(RvalueKind.RK_SLICE, place, int_const_operand(0, sema.ty_i64), int_const_operand(arr_len, sema.ty_i64))
+        let slice_tmp = new_temp(slice_ty)
+        let slice_place = place_for_local(slice_tmp)
+        body.push_stmt(cur_bb, StmtKind.Assign, slice_place, slice_rv, span)
+        body.new_operand(OperandKind.OK_COPY, slice_place)
+
     mut fn lower_generic_receiver_arg(recv_node: i32, method_sym: i32, sig_idx: i32, mut_recv: bool = false) -> i32:
         let raw_op = lower_receiver_with_method_autoderef_for_method(recv_node, method_sym)
         if mut_recv and raw_op >= 0 and body.operand_kinds[raw_op] != OperandKind.OK_CONSTANT:
@@ -13766,6 +13791,11 @@ impl MirBuilder:
         let place: i32 = body.operand_d0[raw_op]
         let expected = sema.sig_param_type(sig_idx, 0)
         let reached = place_local_type(place)
+        if expected != 0 and reached != 0:
+            let exp_res = sema.resolve_alias(expected as TypeId)
+            let reach_res = sema.resolve_alias(reached as TypeId)
+            if sema.get_type_kind(exp_res) == TypeKind.TY_SLICE and sema.get_type_kind(reach_res) == TypeKind.TY_ARRAY:
+                return lower_array_place_to_slice(place, reach_res as i32, expected, ast.get_start(recv_node))
         if expected == 0 or reached == 0 or sema.can_auto_ref_arg_frozen(expected, reached) == false:
             return raw_op
         operand_for_place_arg(place, reached, expected, ast.get_start(recv_node))

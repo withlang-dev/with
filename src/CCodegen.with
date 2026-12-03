@@ -9890,7 +9890,7 @@ impl CCodegen:
             return true
         // Runtime entry points with_runtime.h declares (in the runtime's
         // own signatures, rt_core.with): a second, emitted extern conflicted.
-        if name == "with_arg_at" or name == "with_vec_get_ptr_es" or name == "with_vec_remove_es" or name == "with_vec_clear":
+        if name == "with_arg_at" or name == "with_vec_new" or name == "with_vec_new_out" or name == "with_vec_new_with_capacity_out" or name == "with_vec_append_bytes" or name == "with_vec_push_es" or name == "with_vec_get_ptr_es" or name == "with_vec_remove_es" or name == "with_vec_extend_bits_es" or name == "with_vec_extend_str" or name == "with_vec_take_into_es" or name == "with_vec_take_front_es" or name == "with_vec_restore_front_es" or name == "with_vec_shrink_to_fit_es" or name == "with_vec_free_buffer_at" or name == "with_vec_len" or name == "with_vec_retain" or name == "with_vec_release_last" or name == "with_vec_is_unique" or name == "with_vec_make_unique_bits" or name == "with_vec_clear" or name == "with_vec_push_i32" or name == "with_vec_get_i32" or name == "with_vec_push_i64" or name == "with_vec_get_i64" or name == "with_vec_push_str" or name == "with_vec_get_str" or name == "with_vec_push_bool" or name == "with_vec_get_bool" or name == "with_vec_set_i32" or name == "with_vec_set_i64" or name == "with_vec_str_join" or name == "with_vec_pop_i32":
             return true
         if name == "mkstemp" or name == "strtod" or name == "realpath" or name == "getenv":
             return true

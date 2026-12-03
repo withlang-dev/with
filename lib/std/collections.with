@@ -976,6 +976,7 @@ impl[T] Iter[&T] for SliceIter[T]:
         self.idx += 1
         &self.data[i]
 
+@[iter_of_self]
 pub fn slice_iter[T](s: []T) -> SliceIter[T]: SliceIter { data: s, idx: 0 }
 
 /// A range's `iter()` (#2544, §4.7, §13.5): counts from `start` up to `end`

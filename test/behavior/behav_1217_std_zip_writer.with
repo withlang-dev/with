@@ -81,6 +81,8 @@ fn main:
     assert(got_bin.len() == 256)
     for i in 0..256: assert(got_bin[i] == i as u8)
     assert(bytes_to_str(&arch.read("top/later.txt").unwrap()) == "appended later\n")
+    // Close the archive before removing the temp directory (Windows cannot unlink open files).
+    drop(arch)
 
     let dest = dir ++ "/extracted"
     assert(extract(archive_path, dest).unwrap() == 6)

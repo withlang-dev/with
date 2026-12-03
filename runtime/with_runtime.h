@@ -77,11 +77,11 @@ typedef struct {
 with_vec with_vec_new(int64_t elem_size);
 void with_str_split_vec_ref(uint8_t *out, with_str s, with_str delim);
 void with_vec_new_out(uint8_t *out, int64_t elem_size);
-void with_vec_new_with_capacity_out(with_vec *out, int64_t elem_size, int64_t cap);
-void with_vec_append_bytes(uint8_t *v, with_str s);
+void with_vec_new_with_capacity_out(void *out, int64_t elem_size, int64_t cap);
+void with_vec_append_bytes(void *v, with_str s);
 // D115 Amendment 1 step 1: sized helpers; the element size is static at
 // every call. D116: `++` and `++=`.
-void with_vec_push_es(with_vec *v, const void *elem, int64_t elem_size);
+void with_vec_push_es(void *v, const void *elem, int64_t elem_size);
 void *with_vec_get_ptr_es(const void *v, int64_t index, int64_t elem_size);
 void with_vec_remove_es(void *v, int64_t index, int64_t elem_size);
 void with_vec_extend_bits_es(uint8_t *v, const uint8_t *src, int64_t n, int64_t elem_size);
@@ -91,26 +91,26 @@ void with_vec_take_front_es(uint8_t *v, int64_t elem_size);
 void with_vec_restore_front_es(uint8_t *v, const uint8_t *elem, int64_t elem_size);
 void with_vec_shrink_to_fit_es(uint8_t *v, int64_t elem_size);
 void with_vec_free_buffer_at(void *p, int64_t cap, int64_t elem_size, int64_t start);
-int64_t with_vec_len(const with_vec *v);
+int64_t with_vec_len(const void *v);
 // D120: a List of values shares its buffer under a count (rt_core.with).
-void with_vec_retain(const with_vec *v, int64_t elem_size);
-int64_t with_vec_release_last(with_vec *v, int64_t elem_size);
-int64_t with_vec_is_unique(with_vec *v, int64_t elem_size);
-int64_t with_vec_make_unique_bits(with_vec *v, int64_t elem_size);
+void with_vec_retain(const void *v, int64_t elem_size);
+int64_t with_vec_release_last(void *v, int64_t elem_size);
+int64_t with_vec_is_unique(void *v, int64_t elem_size);
+int64_t with_vec_make_unique_bits(void *v, int64_t elem_size);
 void with_vec_clear(void *v);
 
 // Type-specific push/get helpers (avoid pointer-to-temp issues)
-void with_vec_push_i32(with_vec *v, int32_t val);
-int32_t with_vec_get_i32(with_vec *v, int64_t index);
-void with_vec_push_i64(with_vec *v, int64_t val);
-int64_t with_vec_get_i64(with_vec *v, int64_t index);
-void with_vec_push_str(uint8_t *v, with_str val);
-with_str with_vec_get_str(with_vec *v, int64_t index);
-void with_vec_push_bool(with_vec *v, bool val);
-int32_t with_vec_get_bool(with_vec *v, int64_t index);
-void with_vec_set_i32(with_vec *v, int64_t index, int32_t val);
-void with_vec_set_i64(with_vec *v, int64_t index, int64_t val);
-with_str with_vec_str_join(uint8_t *v, with_str sep);
+void with_vec_push_i32(void *v, int32_t val);
+int32_t with_vec_get_i32(void *v, int64_t index);
+void with_vec_push_i64(void *v, int64_t val);
+int64_t with_vec_get_i64(void *v, int64_t index);
+void with_vec_push_str(void *v, with_str val);
+with_str with_vec_get_str(void *v, int64_t index);
+void with_vec_push_bool(void *v, bool val);
+int32_t with_vec_get_bool(void *v, int64_t index);
+void with_vec_set_i32(void *v, int64_t index, int32_t val);
+void with_vec_set_i64(void *v, int64_t index, int64_t val);
+with_str with_vec_str_join(void *v, with_str sep);
 void *with_slotmap_new(int64_t elem_size);
 void with_slotmap_insert_out(void *map, const void *val, void *out_handle);
 void *with_slotmap_get_ptr(void *map, uint32_t index, uint32_t generation);
@@ -143,7 +143,7 @@ typedef struct {
     with_str value;
 } with_option_str;
 
-with_option_i32 with_vec_pop_i32(with_vec *v);
+with_option_i32 with_vec_pop_i32(void *v);
 
 // ── HashMap (from helpers.c — re-declared for convenience) ─────────
 

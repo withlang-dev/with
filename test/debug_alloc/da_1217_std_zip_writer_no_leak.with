@@ -34,6 +34,9 @@ fn main:
     let a2 = ZipArchive.open(p2).unwrap()
     let b2 = a2.read("b/two.txt").unwrap()
     assert(b2.len() == 23)
+    // Close archives before unlinking (Windows refuses to delete open files).
+    drop(a1)
+    drop(a2)
     assert(remove_file(p1) == 0)
     assert(remove_file(p2) == 0)
     assert(remove_dir(dir) == 0)

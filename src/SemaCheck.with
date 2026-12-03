@@ -18087,15 +18087,16 @@ impl Sema:
                     let recv_ty: i32 = recv_ty_opt.unwrap()
                     let recv_tk = get_type_kind(resolve_alias(recv_ty as TypeId))
                     if recv_tk != TypeKind.TY_REF and recv_tk != TypeKind.TY_PTR and recv_tk != TypeKind.TY_SLICE:
+                        var ios = false
+                        if comp_resolved.contains(node):
+                            ios = fn_symbol_is_iter_of_self(comp_resolved.get(node).unwrap())
+                        if not ios and resolved_generic_call_nodes.contains(node):
+                            ios = ast.is_iter_of_self_fn_node(resolved_generic_call_nodes.get(node).unwrap())
                         let owner_sym = method_owner_symbol_for_type(recv_ty)
-                        if owner_sym != 0:
-                            var ios = false
-                            if comp_resolved.contains(node):
-                                ios = fn_symbol_is_iter_of_self(comp_resolved.get(node).unwrap())
-                            if not ios:
-                                ios = method_is_iter_of_self_fn(owner_sym, method)
-                            if ios != 0:
-                                return true
+                        if not ios and owner_sym != 0:
+                            ios = method_is_iter_of_self_fn(owner_sym, method)
+                        if ios != 0:
+                            return true
             if expr_borrows_owned_temp_iter(recv) != 0:
                 return true
         let call_extra = ast.get_data1(node)
@@ -22220,6 +22221,12 @@ impl Sema:
         // generic function over the slice (no `impl` names a slice type).
         if get_type_kind(resolved as TypeId) == TypeKind.TY_SLICE:
             return demand_free_fn_implicit_iter("slice_iter", resolved, iterable, key_node)
+        // #3738 (D142, D266, §13.5): a fixed array `[T; N]` is a sequence; its
+        // canonical observing iterator is std's slice_iter over `[]T` (`for`
+        // keeps its index loop).
+        if get_type_kind(resolved as TypeId) == TypeKind.TY_ARRAY:
+            let slice_ty = ensure_exact_type(TypeKind.TY_SLICE, get_type_d0(resolved as TypeId), 0, 0) as i32
+            return demand_free_fn_implicit_iter("slice_iter", slice_ty, iterable, key_node)
         // #2544 (§4.7, §13.5): a range is a sequence; its iterator is std's
         // range_iter over the bounds (`for` keeps its counter loop).
         if get_type_kind(resolved as TypeId) == TypeKind.TY_RANGE:
@@ -28464,6 +28471,13 @@ impl Sema:
             resolved = resolve_alias(get_type_d0(resolved) as TypeId)
         get_type_kind(resolved) == TypeKind.TY_SLICE
 
+    fn receiver_is_array(recv_type: i32) -> bool:
+        if recv_type == 0: return false
+        var resolved = resolve_alias(recv_type as TypeId)
+        if get_type_kind(resolved) == TypeKind.TY_REF:
+            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
+        get_type_kind(resolved) == TypeKind.TY_ARRAY
+
     // D65 / D266 (§13.3): look up an iterator adapter `pub fn iter_<name>`
     // directly from std's iterator modules instead of keeping a hardcoded
     // allowlist of adapter names in Sema. Internal dispatch twins (`_views`,
@@ -28489,9 +28503,9 @@ impl Sema:
         if recv_type == 0 or method == 0:
             return 0
         let name = with_str_clone_ref(pool_resolve(method))
-        // D142 (§13.1): a slice's `iter()` is std's slice_iter (no `impl`
-        // names a slice type).
-        if name == "iter" and receiver_is_slice(recv_type):
+        // D142 / #3738 (§13.1): a slice's or fixed array's `iter()` is std's
+        // slice_iter (no `impl` names a slice or fixed-array type).
+        if name == "iter" and (receiver_is_slice(recv_type) or receiver_is_array(recv_type)):
             return generic_fn_node_for_symbol(pool_lookup_symbol("slice_iter"))
         // #2544 (§4.7): a range's `iter()` is std's range_iter.
         if name == "iter" and receiver_is_range(recv_type):
@@ -28527,7 +28541,7 @@ impl Sema:
         // non-Copy value has no implicit copy to store; say so here
         // instead of inside std's push.
         var fn_name: str =
-            if receiver_is_slice(recv_type) and pool_resolve(field) == "iter": "slice_iter"
+            if (receiver_is_slice(recv_type) or receiver_is_array(recv_type)) and pool_resolve(field) == "iter": "slice_iter"
             else if receiver_is_range(recv_type) and pool_resolve(field) == "iter":
                 if refuse_unsteppable_range(recv_type, node): return 0
                 range_iter_fn_name(recv_type)
@@ -28628,7 +28642,13 @@ impl Sema:
         var arg_types: List[i32] = []
         let arg_nodes: List[i32] = []
         let deferred: List[i32] = []
-        arg_types.push(recv_type)
+        var first_arg_ty = recv_type
+        if fn_name == "slice_iter" and receiver_is_array(recv_type):
+            var arr_res = resolve_alias(recv_type as TypeId)
+            if get_type_kind(arr_res) == TypeKind.TY_REF:
+                arr_res = resolve_alias(get_type_d0(arr_res) as TypeId)
+            first_arg_ty = ensure_exact_type(TypeKind.TY_SLICE, get_type_d0(arr_res), 0, 0) as i32
+        arg_types.push(first_arg_ty)
         arg_nodes.push(expr)
         for ai in 0..arg_count:
             let arg_node = ast.get_extra(extra_start + ai)
@@ -28676,13 +28696,15 @@ impl Sema:
         if ret == 0:
             return 0
         // Every adapter takes its iterator by value: the receiver is consumed.
-        // An iterable the stage iterates (D142, D186, D266) is observed by its
-        // `.iter()`; only the temporary iterator it produces is consumed.
-        if not pipeline_implicit_iter.contains(node):
+        // An iterable the stage iterates (D142, D186, D266) or a spelled
+        // `.iter()` on a slice/fixed array (`slice_iter`, #3738) is observed;
+        // only the temporary iterator it produces is consumed.
+        let observing_recv = pipeline_implicit_iter.contains(node) or fn_name == "slice_iter"
+        if not observing_recv:
             note_place_effect(expr, EFF_CONSUME)
         var ai = 0
         for arg_node in arg_nodes:
-            let skip_recv = ai == 0 and pipeline_implicit_iter.contains(node)
+            let skip_recv = ai == 0 and observing_recv
             ai += 1
             if skip_recv:
                 continue
