@@ -5,19 +5,20 @@ diagnostics, go-to-definition, hover, and format-on-save.
 
 ## VSCode
 
-Install the extension from `with-vscode/`:
+The VS Code extension lives in [withlang-dev/with-vscode](https://github.com/withlang-dev/with-vscode):
 
 ```sh
+git clone https://github.com/withlang-dev/with-vscode.git
 cd with-vscode
 npm install
-npx tsc -p ./
+npm run compile
 ```
 
 Then open VSCode, run **Extensions: Install from VSIX** (or press F1), or
 symlink the extension directory:
 
 ```sh
-ln -s "$(pwd)/with-vscode" ~/.vscode/extensions/with-lang
+ln -s "$(pwd)" ~/.vscode/extensions/with-lang
 ```
 
 Restart VSCode. Files with `.with` extension get syntax highlighting and LSP
