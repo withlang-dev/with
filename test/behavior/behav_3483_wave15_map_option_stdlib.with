@@ -1,0 +1,118 @@
+//! expect-stdout: map_len 0 2 1 0 minted 2
+//! expect-stdout: set_len 0 2 1 0 minted 2
+//! expect-stdout: inc_dec 2 -1 10 3 255
+//! expect-stdout: cow_inc snap=1 live=2
+//! expect-stdout: update 11 21 3
+//! expect-stdout: cow_upd snap=2 live=3
+//! expect-stdout: opt_map 14 none 6 30
+//! expect-stdout: regex true false
+//! expect-stdout: preds true false true false
+
+// #3483 Wave 15: HashMap.{increment, decrement, update} declared in std
+// (COW-safe and drop-safe over remove + insert), plus inline discriminant
+// lowering for Option/Result predicates and regex match checks.
+
+use std.collections.HashMap
+use std.collections.HashSet
+use std.collections.Minted
+
+fn double(x: i32) -> i32: x * 2
+
+fn main:
+    // HashMap.len on default and Minted maps
+    var m: HashMap[str, i32] = HashMap.new()
+    let l0 = m.len()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    let l2 = m.len()
+    let _ = m.remove("a")
+    let l1 = m.len()
+    m.clear()
+    let lc = m.len()
+    var mm: HashMap[i32, str, Minted] = [:]
+    mm.insert(1, "x")
+    mm.insert(2, "y")
+    print(f"map_len {l0} {l2} {l1} {lc} minted {mm.len()}")
+
+    // HashSet.len on default and Minted sets
+    var s: HashSet[str] = HashSet.new()
+    let s0 = s.len()
+    s.insert("p")
+    s.insert("q")
+    let s2 = s.len()
+    let _ = s.remove("p")
+    let s1 = s.len()
+    s.clear()
+    let sc = s.len()
+    var ms: HashSet[i32, Minted] = HashSet.new()
+    ms.insert(10)
+    ms.insert(20)
+    print(f"set_len {s0} {s2} {s1} {sc} minted {ms.len()}")
+
+    // HashMap.increment / decrement across integer widths + dynamic str keys
+    let dyn_k = f"k{1}"
+    var c32: HashMap[str, i32] = HashMap.new()
+    c32.increment(dyn_k)
+    c32.increment(dyn_k)
+    c32.decrement("neg")
+    var c64: HashMap[i64, i64] = HashMap.new()
+    c64.insert(7, 9)
+    c64.increment(7)
+    var cu32: HashMap[str, u32] = HashMap.new()
+    cu32.increment("u")
+    cu32.increment("u")
+    cu32.increment("u")
+    var cu8: HashMap[str, u8] = HashMap.new()
+    cu8.insert("b", 254)
+    cu8.increment("b")
+    assert(dyn_k == "k1")
+    print(f"inc_dec {c32.get(dyn_k) ?? 0} {c32.get("neg") ?? 0} {c64.get(7) ?? 0} {cu32.get("u") ?? 0} {cu8.get("b") ?? 0}")
+
+    // COW safety on HashMap.increment
+    var shared: HashMap[str, i64] = ["x": 1]
+    let snap = shared
+    shared.increment("x")
+    print(f"cow_inc snap={snap.get("x") ?? 0} live={shared.get("x") ?? 0}")
+
+    // HashMap.update with absent key, present key, captured closure, and non-Copy V
+    let step = 10
+    var umap: HashMap[str, i32] = HashMap.new()
+    umap.update("v", 1, (n) => n + step)
+    let u1 = umap.get("v") ?? 0
+    umap.update("v", 999, (n) => n + step)
+    let u2 = umap.get("v") ?? 0
+
+    var buckets: HashMap[str, List[str]] = HashMap.new()
+    buckets.update("g", ["a"], (xs) => {
+        var out = xs
+        out.push("b")
+        out
+    })
+    let bsnap = buckets
+    buckets.update("g", ["unused"], (xs) => {
+        var out = xs
+        out.push("c")
+        out
+    })
+    print(f"update {u1} {u2} {buckets.get("g").unwrap().len()}")
+    print(f"cow_upd snap={bsnap.get("g").unwrap().len()} live={buckets.get("g").unwrap().len()}")
+
+    // Option.map: named fn, None, capturing closure, view payload
+    let o1: Option[i32] = Some(7)
+    let o2: Option[i32] = None
+    let base = 4
+    let o3: Option[i32] = Some(2)
+    let nums: HashMap[str, i32] = ["k": 15]
+    let mapped_view = nums.get("k").map((v) => *v * 2)
+    let none_text = if o2.map(double).is_none(): "none" else: "some"
+    print(f"opt_map {o1.map(double).unwrap()} {none_text} {o3.map((n) => n + base).unwrap()} {mapped_view.unwrap()}")
+
+    // Regex match exercises lower_option_is_some_place
+    let hit = "hello123" =~ /[0-9]+/
+    let miss = "hello" =~ /[0-9]+/
+    print(f"regex {hit} {miss}")
+
+    // Option/Result predicates
+    let ok_r: Result[i32, str] = Ok(1)
+    let err_r: Result[i32, str] = Err("e")
+    print(f"preds {Some(1).is_some()} {Some(1).is_none()} {ok_r.is_ok()} {err_r.is_ok()}")

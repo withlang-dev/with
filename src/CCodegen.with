@@ -87,7 +87,6 @@ enum CcBuiltin: i32:
     MAP_CONTAINS
     MAP_LEN
     MAP_REMOVE
-    OPT_IS_SOME
     OPT_UNWRAP
     OPT_EXPECT
     LIST_CONCAT
@@ -97,10 +96,6 @@ enum CcBuiltin: i32:
     STR_LEN
     STR_CONTAINS_CHAR
     MAP_CLEAR
-    OPT_IS_NONE
-    MAP_INCREMENT
-    MAP_DECREMENT
-    MAP_UPDATE
     MAP_SLOT_WALK
     ARR_LEN
     GENERIC_CALL
@@ -177,8 +172,6 @@ fn cc_builtin_uses_list_receiver(kind: CcBuiltin) -> bool:
     false
 
 fn cc_builtin_uses_option_receiver(kind: CcBuiltin) -> bool:
-    if kind == CcBuiltin.OPT_IS_SOME: return true
-    if kind == CcBuiltin.OPT_IS_NONE: return true
     if kind == CcBuiltin.OPT_UNWRAP: return true
     if kind == CcBuiltin.OPT_EXPECT: return true
     false
@@ -5868,10 +5861,6 @@ impl CCodegen:
             if recv_kind_is_map:
                 return CcBuiltin.MAP_INSERT
             return CcBuiltin.NONE
-        if method == "is_some":
-            if recv_kind_is_opt:
-                return CcBuiltin.OPT_IS_SOME
-            return CcBuiltin.NONE
         if method == "unwrap":
             if recv_kind_is_opt:
                 return CcBuiltin.OPT_UNWRAP
@@ -6017,10 +6006,6 @@ impl CCodegen:
                 if dst != 0 and is_void_tid(dst) == false:
                     return dst
                 return sema.ty_i64 as i32
-            return sema.ty_bool as i32
-        if kind == CcBuiltin.OPT_IS_SOME:
-            return sema.ty_bool as i32
-        if kind == CcBuiltin.OPT_IS_NONE:
             return sema.ty_bool as i32
         if kind == CcBuiltin.OPT_UNWRAP or kind == CcBuiltin.OPT_EXPECT:
             let hinted = call_dest_expected_tid(body, dest_place)
@@ -6352,15 +6337,13 @@ impl CCodegen:
                     if kind == CcBuiltin.MAP_NEW or kind == CcBuiltin.MAP_INSERT or kind == CcBuiltin.MAP_GET or kind == CcBuiltin.MAP_CONTAINS or kind == CcBuiltin.MAP_LEN or kind == CcBuiltin.MAP_REMOVE:
                         if recv_hint == 0:
                             recv_hint = sema.ty_i64 as i32
-                    if kind == CcBuiltin.OPT_IS_SOME or kind == CcBuiltin.OPT_UNWRAP or kind == CcBuiltin.OPT_EXPECT:
+                    if kind == CcBuiltin.OPT_UNWRAP or kind == CcBuiltin.OPT_EXPECT:
                         if recv_hint == 0:
                             recv_hint = sema.ty_i64 as i32
                 if place_is_direct_local(body, dest_place, local_id):
                     // Map get/contains/len return int64_t, not the receiver type
                     let call_kind = call_builtin_kind(body, callee_operand, args_id, dest_place)
-                    if call_kind == CcBuiltin.MAP_GET or call_kind == CcBuiltin.MAP_CONTAINS or call_kind == CcBuiltin.MAP_LEN or call_kind == CcBuiltin.OPT_IS_SOME:
-                        if call_kind == CcBuiltin.OPT_IS_SOME:
-                            return sema.ty_bool as i32
+                    if call_kind == CcBuiltin.MAP_GET or call_kind == CcBuiltin.MAP_CONTAINS or call_kind == CcBuiltin.MAP_LEN:
                         if call_kind == CcBuiltin.MAP_GET:
                             let rt = call_return_tid(body, bb, callee_operand, args_id, dest_place)
                             if rt != 0 and is_void_tid(rt) == false:
@@ -6771,7 +6754,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.MAP_LEN: return CcBuiltin.MAP_LEN
     if intrinsic == MirIntrinsic.MAP_REMOVE: return CcBuiltin.MAP_REMOVE
     if intrinsic == MirIntrinsic.COLLECTION_LITERAL or intrinsic == MirIntrinsic.MAP_LITERAL: return CcBuiltin.GENERIC_CALL
-    if intrinsic == MirIntrinsic.OPT_IS_SOME: return CcBuiltin.OPT_IS_SOME
     if intrinsic == MirIntrinsic.OPT_UNWRAP: return CcBuiltin.OPT_UNWRAP
     if intrinsic == MirIntrinsic.OPT_EXPECT: return CcBuiltin.OPT_EXPECT
     if intrinsic == MirIntrinsic.ATOMIC_LOAD: return CcBuiltin.ATOMIC_LOAD
@@ -6790,10 +6772,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.STR_LEN: return CcBuiltin.STR_LEN
     if intrinsic == MirIntrinsic.STR_CONTAINS_CHAR: return CcBuiltin.STR_CONTAINS_CHAR
     if intrinsic == MirIntrinsic.MAP_CLEAR: return CcBuiltin.MAP_CLEAR
-    if intrinsic == MirIntrinsic.OPT_IS_NONE: return CcBuiltin.OPT_IS_NONE
-    if intrinsic == MirIntrinsic.MAP_INCREMENT: return CcBuiltin.MAP_INCREMENT
-    if intrinsic == MirIntrinsic.MAP_DECREMENT: return CcBuiltin.MAP_DECREMENT
-    if intrinsic == MirIntrinsic.MAP_UPDATE: return CcBuiltin.MAP_UPDATE
     if intrinsic == MirIntrinsic.MAP_CAPACITY or intrinsic == MirIntrinsic.MAP_SLOT_OCCUPIED or intrinsic == MirIntrinsic.MAP_KEY_AT or intrinsic == MirIntrinsic.MAP_VALUE_AT or intrinsic == MirIntrinsic.MAP_TAKE_AT: return CcBuiltin.MAP_SLOT_WALK
     if intrinsic == MirIntrinsic.ARR_LEN: return CcBuiltin.ARR_LEN
     if intrinsic == MirIntrinsic.ARR_LEN32: return CcBuiltin.ARR_LEN32
@@ -7177,29 +7155,6 @@ impl CCodegen:
         ""
 
     mut fn emit_builtin_option_call_term(body: &MirBody, kind: CcBuiltin, args_id: i32, dest_place: i32, next_bb: i32, argc: i32, ret_tid: i32, has_ret: i32) -> str:
-        if kind == CcBuiltin.OPT_IS_SOME:
-            if argc < 1:
-                fail("Option.is_some expects one argument")
-                return "    abort();"
-            let opt_operand = call_arg_operand(body, args_id, 0)
-            let opt_text = operand_text(body, opt_operand)
-            let opt_tid = operand_tid(body, opt_operand)
-            var test_text = "((" ++ opt_text ++ ") != 0)"
-            if type_is_payload_enum(opt_tid):
-                let some_variant = payload_enum_single_payload_variant(opt_tid)
-                if some_variant < 0:
-                    fail("Option.is_some expects an enum with one payload-bearing variant")
-                    return "    abort();"
-                let tag = sema.type_reflection_variant_discriminant(opt_tid, some_variant)
-                test_text = "(" ++ enum_tag_text(opt_tid, opt_text) ++ " == " ++ f"{tag}" ++ ")"
-            var out = ""
-            if has_ret != 0:
-                out = out ++ "    " ++ place_text(body, dest_place) ++ " = " ++ test_text ++ ";\n"
-            else:
-                out = out ++ "    (void)" ++ test_text ++ ";\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
         if kind == CcBuiltin.OPT_UNWRAP or kind == CcBuiltin.OPT_EXPECT:
             let is_expect = kind == CcBuiltin.OPT_EXPECT
             let expected_argc = if is_expect: 3 else: 2
@@ -7533,52 +7488,8 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        if kind == CcBuiltin.MAP_INCREMENT or kind == CcBuiltin.MAP_DECREMENT:
-            if argc < 2:
-                fail("map increment/decrement expects two arguments")
-                return "    abort();"
-            let recv = map_recv_text(body, args_id)
-            let key_operand = call_arg_operand(body, args_id, 1)
-            let key_text = operand_text(body, key_operand)
-            let key_tid = map_call_key_tid(body, args_id, key_operand)
-            let key_ty = c_type(key_tid, 0)
-            let is_str_key = if sema.get_type_kind(sema.resolve_alias(key_tid as TypeId)) == TypeKind.TY_STR: "1" else: "0"
-            let fn_name = if kind == CcBuiltin.MAP_INCREMENT: "with_hashmap_increment" else: "with_hashmap_decrement"
-            var out = "    " ++ cc_lbrace() ++ " " ++ key_ty ++ " __with_k = " ++ key_text ++ "; " ++ fn_name ++ "((void*)(intptr_t)(" ++ recv ++ "), &__with_k, " ++ is_str_key ++ "); " ++ cc_rbrace() ++ "\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
         if kind == CcBuiltin.MAP_SLOT_WALK:
             return map_slot_walk_term(body, args_id, dest_place, next_bb, argc, has_ret)
-
-        if kind == CcBuiltin.MAP_UPDATE:
-            fail("emit-c: HashMap.update requires closure lowering")
-            var out = "    abort();\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if kind == CcBuiltin.OPT_IS_NONE:
-            if argc < 1:
-                fail("Option.is_none expects one argument")
-                return "    abort();"
-            let opt_operand = call_arg_operand(body, args_id, 0)
-            let opt_text = operand_text(body, opt_operand)
-            let opt_tid = operand_tid(body, opt_operand)
-            var test_text = "((" ++ opt_text ++ ") == 0)"
-            if type_is_payload_enum(opt_tid):
-                let some_variant = payload_enum_single_payload_variant(opt_tid)
-                if some_variant < 0:
-                    fail("Option.is_none expects an enum with one payload-bearing variant")
-                    return "    abort();"
-                let tag = sema.type_reflection_variant_discriminant(opt_tid, some_variant)
-                test_text = "(" ++ enum_tag_text(opt_tid, opt_text) ++ " != " ++ f"{tag}" ++ ")"
-            var out = ""
-            if has_ret != 0:
-                out = out ++ "    " ++ place_text(body, dest_place) ++ " = " ++ test_text ++ ";\n"
-            else:
-                out = out ++ "    (void)" ++ test_text ++ ";\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
 
         if cc_builtin_is_arr_len(kind):
             if argc < 1:

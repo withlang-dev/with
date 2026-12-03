@@ -1,0 +1,62 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #3483 Wave 15 debug_alloc drop-once verification for HashMap.{increment,
+// decrement, update} (including dynamic str keys, non-Copy List[str] values,
+// and COW shared copies) and Option.map with owned heap payloads.
+
+use std.collections.HashMap
+
+type Boxed {
+    name: str,
+    items: List[str],
+}
+
+fn mk(tag: &str) -> Boxed:
+    let items = [tag ++ ":1", tag ++ ":2"]
+    Boxed { name: tag ++ ":name", items }
+
+fn main:
+    // Dynamic str keys with increment/decrement/update stay live and leak nothing
+    let k1 = f"key_{1}"
+    let k2 = f"key_{2}"
+    var counts: HashMap[str, i64] = HashMap.new()
+    counts.increment(k1)
+    counts.increment(k1)
+    counts.decrement(k1)
+    counts.decrement(k2)
+    counts.update(k1, 10, (n) => n + 5)
+    counts.update(k2, 10, (n) => n + 5)
+    assert(k1 == "key_1")
+    assert(k2 == "key_2")
+    assert((counts.get(k1) ?? 0) == 6)
+    assert((counts.get(k2) ?? 0) == 4)
+
+    // Non-Copy V (List[str]) in HashMap.update — both absent and present paths
+    // plus a COW shared snapshot
+    var groups: HashMap[str, List[str]] = HashMap.new()
+    groups.update(k1, [f"init_{1}"], (xs) => {
+        var out = xs
+        out.push(f"step_{1}")
+        out
+    })
+    let snap = groups
+    groups.update(k1, [f"unused_{1}", f"unused_{2}"], (xs) => {
+        var out = xs
+        out.push(f"step_{2}")
+        out
+    })
+    assert(snap.get(k1).unwrap().len() == 2)
+    assert(groups.get(k1).unwrap().len() == 3)
+
+    // Option.map with owned heap payloads: keep, transform, discard, None
+    let o1: Option[Boxed] = Some(mk("o1"))
+    let _ = o1.map((b) => b)
+    let o2: Option[Boxed] = Some(mk("o2"))
+    let _ = o2.map((b) => b.name ++ "!")
+    let o3: Option[Boxed] = Some(mk("o3"))
+    let _ = o3.map((_b) => mk("o3_fresh"))
+    let o4: Option[Boxed] = None
+    let _ = o4.map((b) => b.name ++ "!")
+
+    print("ok")
