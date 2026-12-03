@@ -3,7 +3,8 @@
 // Compiler state uses explicit ID domains even when the runtime
 // representation is i32 in bootstrap stages.
 
-pub type FileId = i32
+type FileId = distinct i32
+impl Copy for FileId
 pub type ModuleId = i32
 pub type DefId = i32
 pub type ItemId = i32
@@ -12,7 +13,7 @@ pub type ValueId = i32
 pub type Symbol = i32
 pub type ArenaId = i32
 
-fn file_id_invalid -> FileId: -1
+fn file_id_invalid -> FileId: FileId(-1)
 fn module_id_invalid -> ModuleId: -1
 fn def_id_invalid -> DefId: -1
 fn item_id_invalid -> ItemId: -1
@@ -21,7 +22,7 @@ fn value_id_invalid -> ValueId: -1
 fn symbol_invalid -> Symbol: -1
 fn arena_id_invalid -> ArenaId: -1
 
-fn file_id_from_raw(raw: i32): raw
+fn file_id_from_raw(raw: i32) -> FileId: FileId(raw)
 fn module_id_from_raw(raw: i32): raw
 fn def_id_from_raw(raw: i32): raw
 fn item_id_from_raw(raw: i32): raw
@@ -30,7 +31,7 @@ fn value_id_from_raw(raw: i32): raw
 fn symbol_from_raw(raw: i32): raw
 fn arena_id_from_raw(raw: i32): raw
 
-fn file_id_raw(id: FileId): id
+fn file_id_raw(id: FileId) -> i32: id as i32
 fn module_id_raw(id: ModuleId): id
 fn def_id_raw(id: DefId): id
 fn item_id_raw(id: ItemId): id
@@ -39,7 +40,7 @@ fn value_id_raw(id: ValueId): id
 fn symbol_raw(id: Symbol): id
 fn arena_id_raw(id: ArenaId): id
 
-fn file_id_is_valid(id: FileId) -> bool: id >= 0
+fn file_id_is_valid(id: FileId) -> bool: (id as i32) >= 0
 fn module_id_is_valid(id: ModuleId) -> bool: id >= 0
 fn def_id_is_valid(id: DefId) -> bool: id >= 0
 fn item_id_is_valid(id: ItemId) -> bool: id >= 0

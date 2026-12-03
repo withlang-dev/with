@@ -5,6 +5,7 @@
 // identifier text are recovered from the source via the span.
 
 use Span
+use compiler.foundation.Ids.FileId
 
 // All token kinds produced by the lexer.
 enum TokenKind: i32:
@@ -401,7 +402,7 @@ impl TokenList:
         ends[index]
 
     // Convenience: construct a Span for token at index with a given file_id.
-    fn get_span(index: i32, file_id: i32) -> Span:
+    fn get_span(index: i32, file_id: FileId) -> Span:
         Span {
             file: file_id,
             start: starts[index],

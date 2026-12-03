@@ -10,6 +10,7 @@ use SemaContract
 use ComptimeTransform
 use Resolve
 use Span
+use compiler.foundation.Ids.FileId
 use compiler.Compilation.Config
 use rt.rt_core
 use Diagnostic
@@ -402,7 +403,7 @@ impl Zcu:
         var out = pool
         let ordered: List[i32] = []
         let ordered_paths = frontend_new_list_str()
-        let ordered_file_ids: List[i32] = []
+        let ordered_file_ids: List[FileId] = []
         let ordered_ci: List[i32] = []
         let complex_importers = frontend_new_list_str()
         let base_count = out.decl_count()
@@ -587,7 +588,7 @@ impl Zcu:
             // c_import error and warning). Its decls keep the importer's
             // module path — ownership is the importer's — but carry this file
             // id, so span reasoning never crosses the two coordinate spaces.
-            let ci_file_id = next_file_id
+            let ci_file_id = FileId(next_file_id)
             next_file_id = next_file_id + 1
             add_source_text_mapping(ci_file_id, "<c_import " ++ header_spec ++ ">", synthetic)
             // WITH_DUMP_C_IMPORT=1: the header's translation, as the parser
@@ -681,7 +682,7 @@ impl Zcu:
                 let key = ((out.get_data0(ordered[oi]) as i64) << 32) | ((self.pool.intern(ordered_paths[oi]) as i64) & 4294967295)
                 concrete_ci_types.insert(key, 1)
         let kept_paths = frontend_new_list_str()
-        let kept_file_ids: List[i32] = []
+        let kept_file_ids: List[FileId] = []
         let kept_ci: List[i32] = []
         while out.decl_count() > 0:
             out.state.decls.pop()
@@ -712,7 +713,7 @@ impl Zcu:
         let import_start: i32 = last_resolved.imports.len()
         last_resolved.modules.push(ResolvedModule {
             module_id: mid,
-            file_id: 0,
+            file_id: FileId(0),
             path: frontend_owned_text(path),
             import_start: import_start,
             import_count: 0,
@@ -859,7 +860,7 @@ impl Zcu:
     // of decl `owner`, like a `<c_import …>` translation.
     mut fn splice_facade_text_frontend(pool: AstPool, text: &str, file_name: &str, owner: i32) -> AstPool:
         var out = pool
-        let file_id = next_file_id
+        let file_id = FileId(next_file_id)
         next_file_id = next_file_id + 1
         add_source_text_mapping(file_id, file_name, text)
         let before = out.decl_count()
@@ -2180,7 +2181,7 @@ impl Zcu:
             runtime_eprint("error: compiler produced an empty module for '" ++ path ++ "'")
         pool
 
-    mut fn compile_source_frontend(text: &str, name: &str, file_id: i32) -> AstPool:
+    mut fn compile_source_frontend(text: &str, name: &str, file_id: FileId) -> AstPool:
         compile_source_frontend_mode(text, name, file_id, 0)
 
     // The Sema that checks the final pool, configured from this frontend.
@@ -2189,9 +2190,9 @@ impl Zcu:
         sema.source_text = with_str_clone_ref(text)
         sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
         sema.package_keys = package_key_map()
-        sema.decl_source_file_ids = sema_clone_i32_list(decl_source_file_ids)
+        sema.decl_source_file_ids = sema_clone_file_id_list(decl_source_file_ids)
         sema.decl_is_c_import = sema_clone_i32_list(decl_is_c_import)
-        sema.source_text_file_ids = sema_clone_i32_list(source_text_file_ids)
+        sema.source_text_file_ids = sema_clone_file_id_list(source_text_file_ids)
         sema.source_text_names = sema_clone_str_list(source_text_names)
         sema.source_texts = sema_clone_str_list(source_texts)
         sema.ci_omitted_symbols = sema_clone_str_str_hashmap(self.c_import_omitted_symbols)
@@ -2211,7 +2212,7 @@ impl Zcu:
         sema.init_module_graph(last_resolved)
         sema
 
-    mut fn compile_source_frontend_mode(text: &str, name: &str, file_id: i32, implicit_main_mode: i32) -> AstPool:
+    mut fn compile_source_frontend_mode(text: &str, name: &str, file_id: FileId, implicit_main_mode: i32) -> AstPool:
         let do_profile = runtime_getenv("WITH_PROFILE").len() > 0
         if zcu_debug_init_enabled():
             runtime_eprint("[frontend] compile_source:parse")
@@ -2235,9 +2236,9 @@ impl Zcu:
         if prelude_mode != PRELUDE_NONE():
             let prelude_module = if prelude_mode == PRELUDE_CORE(): "std.prelude_core" else if prelude_mode == PRELUDE_ALLOC(): "std.prelude_alloc" else: "std.prelude"
             let synthetic = "use " ++ prelude_module ++ "\n"
-            let plexer = Lexer.init(synthetic, 0)
+            let plexer = Lexer.init(synthetic, FileId(0))
             let ptokens = plexer.tokenize()
-            var pparser = Parser.init(ptokens, synthetic, 0, self.pool, move self.diagnostics)
+            var pparser = Parser.init(ptokens, synthetic, FileId(0), self.pool, move self.diagnostics)
             pool = pparser.parse_module()
             diagnostics = move pparser.diags
             seed_decl_source_paths(pool, name, file_id)
@@ -2273,7 +2274,7 @@ impl Zcu:
         for extra_i in 0..extra_source_names.len():
             let extra_name = with_str_clone_ref(extra_source_names[extra_i])
             let extra_text = frontend_normalize_source_text(extra_source_texts[extra_i])
-            let extra_file_id = next_file_id
+            let extra_file_id = FileId(next_file_id)
             next_file_id = next_file_id + 1
             add_source_text_mapping(extra_file_id, extra_name, extra_text)
             let before = pool.decl_count()
@@ -2312,7 +2313,7 @@ impl Zcu:
         // #930: the resolver numbered imported modules from next_file_id;
         // advance past them so no later registration reuses one of their ids.
         for mi in 0..last_resolved.modules.len():
-            let mod_file_id = last_resolved.modules[mi].file_id
+            let mod_file_id = last_resolved.modules[mi].file_id as i32
             if mod_file_id >= next_file_id:
                 next_file_id = mod_file_id + 1
         capture_last_link_lib_names()
@@ -2394,9 +2395,9 @@ impl Zcu:
             pre_sema.source_text = with_str_clone_ref(text)
             pre_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
             pre_sema.package_keys = package_key_map()
-            pre_sema.decl_source_file_ids = sema_clone_i32_list(decl_source_file_ids)
+            pre_sema.decl_source_file_ids = sema_clone_file_id_list(decl_source_file_ids)
             pre_sema.decl_is_c_import = sema_clone_i32_list(decl_is_c_import)
-            pre_sema.source_text_file_ids = sema_clone_i32_list(source_text_file_ids)
+            pre_sema.source_text_file_ids = sema_clone_file_id_list(source_text_file_ids)
             pre_sema.source_text_names = sema_clone_str_list(source_text_names)
             pre_sema.source_texts = sema_clone_str_list(source_texts)
             // PR#713: clone — the same map is handed to pre_sema AND sema below;
@@ -2437,9 +2438,9 @@ impl Zcu:
                 runtime_eprint(f"[profile] frontend.comptime.transform  {transform_ns / 1000000}.{(transform_ns % 1000000) / 1000} ms")
             diagnostics = move pre_sema.diags
             decl_source_paths = sema_clone_str_list(pre_sema.decl_source_paths)
-            decl_source_file_ids = sema_clone_i32_list(pre_sema.decl_source_file_ids)
+            decl_source_file_ids = sema_clone_file_id_list(pre_sema.decl_source_file_ids)
             decl_is_c_import = sema_clone_i32_list(pre_sema.decl_is_c_import)
-            source_text_file_ids = sema_clone_i32_list(pre_sema.source_text_file_ids)
+            source_text_file_ids = sema_clone_file_id_list(pre_sema.source_text_file_ids)
             source_text_names = sema_clone_str_list(pre_sema.source_text_names)
             source_texts = sema_clone_str_list(pre_sema.source_texts)
             self.c_import_omitted_symbols = sema_clone_str_str_hashmap(pre_sema.ci_omitted_symbols)
@@ -2463,7 +2464,7 @@ impl Zcu:
         // on the final pool (the comptime transform may replace it).
         // A c_import's translation and a rendered `c facade` are the
         // compiler's own text: the rule is for modules people write.
-        let generated_files: List[i32] = []
+        let generated_files: List[FileId] = []
         for si in 0..source_text_names.len():
             let text_name = source_text_names[si]
             if text_name.starts_with("<c_import ") or text_name.starts_with("<facade ") or text_name.starts_with("<toolchain facade "):
@@ -2729,7 +2730,7 @@ impl Zcu:
                 decls.push(out.get_decl(di) as i32)
             let ordered: List[i32] = []
             let ordered_paths = frontend_new_list_str()
-            let ordered_file_ids: List[i32] = []
+            let ordered_file_ids: List[FileId] = []
             let ordered_ci: List[i32] = []
             for oi in 0..total:
                 let di = order[oi]
@@ -2929,7 +2930,7 @@ impl Zcu:
 
     mut fn parse_interface_chunk(pool: AstPool, path: &str, chunk: &str) -> AstPool:
         var out = pool
-        let chunk_file_id = next_file_id
+        let chunk_file_id = FileId(next_file_id)
         next_file_id = next_file_id + 1
         let lexer = Lexer.init(chunk, chunk_file_id)
         let tokens = lexer.tokenize()
@@ -3014,7 +3015,7 @@ impl Zcu:
 
         let ordered: List[i32] = []
         let ordered_paths = frontend_new_list_str()
-        let ordered_file_ids: List[i32] = []
+        let ordered_file_ids: List[FileId] = []
         let ordered_c_import: List[i32] = []
         for i in 0..out.decl_count():
             let decl = out.get_decl(i)
@@ -3049,15 +3050,15 @@ impl Zcu:
                 add_imported_path(root_src_path)
         var prelude_ordered: List[i32] = []
         var prelude_paths = frontend_new_list_str()
-        var prelude_file_ids: List[i32] = []
+        var prelude_file_ids: List[FileId] = []
         var prelude_c_import: List[i32] = []
         var user_import_ordered: List[i32] = []
         var user_import_paths = frontend_new_list_str()
-        var user_import_file_ids: List[i32] = []
+        var user_import_file_ids: List[FileId] = []
         var user_import_c_import: List[i32] = []
         let root_ordered: List[i32] = []
         let root_paths = frontend_new_list_str()
-        let root_file_ids: List[i32] = []
+        let root_file_ids: List[FileId] = []
         let root_c_import: List[i32] = []
 
         // Phase 1: Expand prelude USE (position 0) and its transitive imports.
@@ -3263,7 +3264,7 @@ impl Zcu:
         while merged_pool.decl_count() > 0:
             merged_pool.state.decls.pop()
         let rebuilt_paths = frontend_new_list_str()
-        let rebuilt_file_ids: List[i32] = []
+        let rebuilt_file_ids: List[FileId] = []
         let rebuilt_c_import: List[i32] = []
         // Combine user + root fn names for prelude cross-tier shadowing.
         let higher_fn_names: List[i32] = []
@@ -3612,7 +3613,7 @@ fn DepOrderAccum.new() -> DepOrderAccum:
 type ReorderedTier {
     decls: List[i32],
     paths: List[str],
-    file_ids: List[i32],
+    file_ids: List[FileId],
     ci_flags: List[i32],
 }
 
@@ -3635,7 +3636,7 @@ impl Zcu:
                     collect_module_dependency_order_frontend(dep.path, wanted_paths, accum)
         accum.state.order.push(frontend_owned_text(path))
 
-    fn reorder_import_tier_frontend(decls: &List[i32], paths: &List[str], file_ids: &List[i32], ci_flags: &List[i32]) -> ReorderedTier:
+    fn reorder_import_tier_frontend(decls: &List[i32], paths: &List[str], file_ids: &List[FileId], ci_flags: &List[i32]) -> ReorderedTier:
         let wanted_paths: HashMap[str, i32] = [:]
         let first_seen_paths = frontend_new_list_str()
         for i in 0..paths.len():
@@ -3654,7 +3655,7 @@ impl Zcu:
         let module_order = accum.state.order
         let out_decls: List[i32] = []
         let out_paths = frontend_new_list_str()
-        let out_file_ids: List[i32] = []
+        let out_file_ids: List[FileId] = []
         let out_c_import: List[i32] = []
         for module_order_item in module_order:
             let module_path = module_order_item
@@ -3839,7 +3840,7 @@ impl Zcu:
         let read_whole = if bundle_corpus_is_tree(bundle_corpus): interface_eager and bundle_corpus_contains(bundle_corpus, canonical) else if bundle_corpus.len() > 0: bundle_corpus_contains(bundle_corpus, canonical) or bundle_corpus_contains("rt", canonical) else: interface_eager
         let on_demand = src.interface and not read_whole
         if on_demand:
-            let section_file_id = next_file_id
+            let section_file_id = FileId(next_file_id)
             next_file_id = next_file_id + 1
             add_source_text_mapping(section_file_id, path, full_text)
             // Path and text go in together, before the imports below recurse
@@ -3870,7 +3871,7 @@ impl Zcu:
         let text = full_text
 
         let before = target_pool.decl_count()
-        let file_id = next_file_id
+        let file_id = FileId(next_file_id)
         next_file_id = next_file_id + 1
         add_source_text_mapping(file_id, path, text)
 

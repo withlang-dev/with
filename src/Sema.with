@@ -10,6 +10,7 @@ use Ast
 use SemaTypes
 use BorrowCfg
 use Span
+use compiler.foundation.Ids.FileId
 use Diagnostic
 use InternPool
 use render
@@ -708,7 +709,7 @@ type FacadeCallbackMethod {
 // program reaches it.
 type RaceEvidence {
     node: i32,
-    file: i32,
+    file: FileId,
     reason: str,
     fn_sym: i32,
 }
@@ -718,7 +719,7 @@ type RaceEdge { from: i32, to: i32, node: i32 }
 type RaceAccess { sym: i32, node: i32, fn_sym: i32 }
 // D208 (§16.2b.7): a call of a writer of a process domain some function
 // returns a view of.
-type DomainWriterCall { node: i32, file: i32, fn_sym: i32, domain: i32, in_unsafe: i32 }
+type DomainWriterCall { node: i32, file: FileId, fn_sym: i32, domain: i32, in_unsafe: i32 }
 // D208: what a contract says of its library's threads (2 `runs no
 // threads`, 1 `runs threads`, 0 neither) and the domains it states
 // `preserves domain D` of at its own level, by contract name: blocks of one
@@ -766,7 +767,7 @@ type FacadeDomain {
     blocks: List[i32],   // the `c facade` block nodes declaring it (a block declares it once)
     node: i32,
     origin_sym: i32,
-    files: List[i32],
+    files: List[FileId],
     writers: List[str],  // D208: the functions `written by` names
     any_writer: bool,    // D208: `written by any`, or a domain that is not a process domain and names none: every function of the library that does not state `preserves`
 }
@@ -1486,7 +1487,7 @@ type Sema {
     shadowed_global_indices: List[i32],
     global_race_access_syms: List[i32],
     global_race_access_nodes: List[i32],
-    global_race_access_files: List[i32],
+    global_race_access_files: List[FileId],
     global_race_access_paths: List[str],
     global_race_access_kinds: List[i32],
     global_race_access_unsafe: List[i32],
@@ -1505,7 +1506,7 @@ type Sema {
     // an element, a `mut fn` call) is not a rebinding (§9.1c).
     global_rebind_sites: HashMap[i32, str, Minted],
     global_race_concurrency_node: i32,
-    global_race_concurrency_file: i32,
+    global_race_concurrency_file: FileId,
     global_race_concurrency_reason: str,
     // #2977: every concurrency evidence site with the function it was found
     // in (0: top level), and the call graph Sema resolved (from, to), so
@@ -2318,7 +2319,7 @@ type Sema {
     facade_layout_nodes: List[i32],
     facade_layout_tids: List[i32],
     facade_layout_containers: List[i32],
-    facade_layout_files: List[i32],
+    facade_layout_files: List[FileId],
     facade_layout_msgs: List[str],
     facade_convention_nodes: List[i32],
     facade_message_nodes: List[i32],                      // D216: the `message` items, verified once every import is typed
@@ -2497,7 +2498,7 @@ type Sema {
     view_fact_fns: List[i32],
     view_fact_syms: List[i32],
     view_fact_nodes: List[i32],
-    view_fact_files: List[i32],
+    view_fact_files: List[FileId],
     view_fact_events: List[i32],
     view_fact_masks: List[i32],
     view_fact_storage: List[i32],
@@ -2508,7 +2509,7 @@ type Sema {
     param_view_fact_params: List[i32],
     param_view_fact_storage: List[i32],
     param_view_fact_nodes: List[i32],
-    param_view_fact_files: List[i32],
+    param_view_fact_files: List[FileId],
     concrete_key_mono_syms: HashMap[i32, i32, Minted],
     generic_inst_cache: Memo[i64, i32],
     // D7: eager tables filled in preregister_mir_types (before freeze) so the frozen
@@ -2915,7 +2916,7 @@ type Sema {
     closure_body_depth: i32,
     expected_expr_type: TypeId,
     has_expected_type: i32,
-    local_file_id: i32,
+    local_file_id: FileId,
     collecting_types: i32,
     discard_sym: i32,
     suppress_errors: i32,
@@ -2955,10 +2956,10 @@ type Sema {
     // D100 (§18.4): module path -> package key, from the Zcu (it can probe
     // for with.toml; Sema reads no files).
     package_keys: HashMap[str, str],
-    decl_source_file_ids: List[i32],  // one file id per decl index (from Frontend)
+    decl_source_file_ids: List[FileId],  // one file id per decl index (from Frontend)
     module_path_by_file: HashMap[i32, str, Minted], // #1362: file id -> declaring module path (lazy)
     decl_is_c_import: List[i32],      // 0 unless the decl came from a c_import; then 1 + the byte offset of that `use c_import` in its module (#1221: import order)
-    source_text_file_ids: List[i32],  // imported/extra source text file ids
+    source_text_file_ids: List[FileId],  // imported/extra source text file ids
     source_text_names: List[str],     // source display names aligned with source_text_file_ids
     source_texts: List[str],          // source buffers aligned with source_text_file_ids
     source_line_offsets: List[List[i32]], // root first, then one index per source_texts entry
@@ -3470,6 +3471,12 @@ fn sema_clone_i32_list(values: &List[i32]):
         out.push(value)
     out
 
+fn sema_clone_file_id_list(values: &List[FileId]) -> List[FileId]:
+    let out = []
+    for value in values:
+        out.push(value)
+    out
+
 // Deep-clone a HashMap[str, str] so the destination owns independent backing
 // arrays and string payloads. A plain `dst = src.field` only shallow-copies the
 // map header, leaving both maps pointing at one buffer — two owners that
@@ -3502,7 +3509,7 @@ impl Sema:
         // (42 of the 51 s `mir.lower` took for a test that imports Sema).
         generic_subst_param_syms = sema_clone_i32_list(generic_subst_param_syms)
         generic_subst_type_ids = sema_clone_i32_list(generic_subst_type_ids)
-        source_text_file_ids = sema_clone_i32_list(source_text_file_ids)
+        source_text_file_ids = sema_clone_file_id_list(source_text_file_ids)
         // source_texts / source_text_names / tracked_input_paths are read-only during
         // comptime eval and are restored by the write-back in comptime_eval_finish, so
         // share them (shallow) instead of deep-cloning. Deep-cloning the full source
@@ -4221,7 +4228,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         global_race_mutation_nodes,
         global_rebind_sites: sema_new_map_i32_str(),
         global_race_concurrency_node: 0,
-        global_race_concurrency_file: 0,
+        global_race_concurrency_file: FileId(0),
         global_race_concurrency_reason: "",
         global_race_evidence: [],
         race_call_edge_first: [:],
@@ -4892,7 +4899,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         closure_body_depth: 0,
         expected_expr_type: 0,
         has_expected_type: 0,
-        local_file_id: 0,
+        local_file_id: FileId(0),
         collecting_types: 0,
         discard_sym: 0,
         suppress_errors: 0,
@@ -6448,7 +6455,7 @@ impl Sema:
     // Read-only node_module_path: walks the declaration source tables
     // without building the cache, for callers that hold &Sema.
     fn node_module_path_view(node: i32) -> str:
-        let file = ast.file(node as NodeId) as i32
+        let file = ast.file(node as NodeId)
         for di in 0..decl_source_file_ids.len():
             if decl_source_file_ids[di] == file and di < decl_source_paths.len():
                 return with_str_clone_ref(decl_source_paths[di])
@@ -7012,9 +7019,9 @@ impl Sema:
         if runtime_path_is_absolute(path) and fn_abi_file_prefix_map_names(path): return canonical
         path
 
-    fn source_location_for_file_id(file_id: i32, offset: i32) -> SemaSourceLocation:
+    fn source_location_for_file_id(file_id: FileId, offset: i32) -> SemaSourceLocation:
         var source_index = 0
-        if file_id != 0:
+        if file_id != FileId(0):
             for si in 0..source_text_file_ids.len():
                 if source_text_file_ids[si] == file_id:
                     source_index = (si + 1) as i32
@@ -7039,8 +7046,8 @@ impl Sema:
         let line = if lo > 0: lo - 1 else: 0
         SemaSourceLocation { line, col: clamped - offsets[line] }
 
-    fn source_text_view_for_file_id(file_id: i32) -> &str:
-        if file_id == 0:
+    fn source_text_view_for_file_id(file_id: FileId) -> &str:
+        if file_id == FileId(0):
             return &source_text
         for si in 0..source_text_file_ids.len():
             if source_text_file_ids[si] == file_id:
@@ -7049,12 +7056,12 @@ impl Sema:
 
     // The name a source was read under: a path, or a synthetic file's name
     // (`<toolchain facade libc>`). "" for the root file and an unknown id.
-    fn source_name_for_file_id(file_id: i32) -> str:
+    fn source_name_for_file_id(file_id: FileId) -> str:
         for si in 0..source_text_file_ids.len():
             if source_text_file_ids[si] == file_id: return with_str_clone_ref(source_text_names[si])
         ""
 
-    fn source_text_for_file_id(file_id: i32) -> str:
+    fn source_text_for_file_id(file_id: FileId) -> str:
         with_str_clone_ref(source_text_view_for_file_id(file_id))
 
     fn source_text_for_decl_node(node: i32) -> &str:
@@ -7072,7 +7079,7 @@ impl Sema:
         // renamed to whatever the user file has at the same offsets). Use the
         // checker's per-decl context, which update_decl_source_context /
         // update_fn_source_context keep current for diagnostics.
-        if local_file_id != 0:
+        if local_file_id != FileId(0):
             let text: &str = source_text_view_for_file_id(local_file_id)
             if text.len() > 0:
                 return text
@@ -11033,13 +11040,13 @@ impl Sema:
     // (a = callee sig, b = callee param). First set wins.
     mut fn record_effect_provenance_direct(sig: i32, pi: i32, bits: i32, node: i32):
         if (bits & EFF_CONSUME) != 0:
-            record_effect_provenance_bit(sig, pi, 0, 1, node, local_file_id)
+            record_effect_provenance_bit(sig, pi, 0, 1, node, local_file_id as i32)
         if (bits & EFF_ESCAPE_VALUE) != 0:
-            record_effect_provenance_bit(sig, pi, 1, 1, node, local_file_id)
+            record_effect_provenance_bit(sig, pi, 1, 1, node, local_file_id as i32)
         if (bits & EFF_WRITE) != 0:
-            record_effect_provenance_bit(sig, pi, 2, 1, node, local_file_id)
+            record_effect_provenance_bit(sig, pi, 2, 1, node, local_file_id as i32)
         if (bits & EFF_RAW_PTR_VALIDITY) != 0:
-            record_effect_provenance_bit(sig, pi, 3, 1, node, local_file_id)
+            record_effect_provenance_bit(sig, pi, 3, 1, node, local_file_id as i32)
 
     mut fn record_effect_provenance_edge(sig: i32, pi: i32, bits: i32, callee_sig: i32, callee_pi: i32):
         if (bits & EFF_CONSUME) != 0:
@@ -11668,7 +11675,7 @@ impl Sema:
         consume_call_sites.push(arg_node)
         consume_call_sites.push(callee_sig)
         consume_call_sites.push(callee_pi)
-        consume_call_sites.push(local_file_id)
+        consume_call_sites.push(local_file_id as i32)
         // move-sites: liveness inputs — the arg's uses have already been
         // sequenced, so binding_use_seq here equals this arg's use position.
         // A FIELD-shaped arg also records its first field symbol, keying

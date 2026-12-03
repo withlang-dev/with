@@ -3,6 +3,7 @@
 use Sema
 use Ast
 use Span
+use compiler.foundation.Ids.FileId
 use Diagnostic
 use InternPool
 use CapabilityRegistry
@@ -2791,10 +2792,10 @@ impl Sema:
             return with_str_clone_ref(decl_source_paths[decl_index])
         current_module_path
 
-    fn decl_source_file_id_for_index(decl_index: i32) -> i32:
+    fn decl_source_file_id_for_index(decl_index: i32) -> FileId:
         if decl_index >= 0 and decl_index < decl_source_file_ids.len():
             return decl_source_file_ids[decl_index]
-        0
+        FileId(0)
 
     mut fn extension_method_unique_symbol_at(decl_index: i32, qualified_sym: i32) -> i32:
         let qualified = with_str_clone_ref(pool_resolve(qualified_sym))
@@ -2938,14 +2939,14 @@ impl Sema:
             return with_str_clone_ref(decl_source_paths[di])
         ""
 
-    fn type_decl_source_file_id(type_sym: i32) -> i32:
+    fn type_decl_source_file_id(type_sym: i32) -> FileId:
         if type_sym == 0 or not type_decl_nodes.contains(type_sym):
-            return 0
+            return FileId(0)
         let node = type_decl_nodes.get(type_sym).unwrap()
         let di = find_decl_index(node)
         if di >= 0 and di < decl_source_file_ids.len():
             return decl_source_file_ids[di]
-        0
+        FileId(0)
 
     fn impl_decl_has_method(impl_node: i32, method_sym: i32) -> bool:
         let start = ast.get_start(impl_node)

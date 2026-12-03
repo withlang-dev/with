@@ -6,6 +6,8 @@ use AnalysisTypes
 use AnalysisContract
 use AnalysisResolution
 use Ast
+use Span
+use compiler.foundation.Ids.FileId
 use Diagnostic
 use InternPool
 use Mir
@@ -158,9 +160,9 @@ fn analysis_collect_declarations(mut report: AnalysisReport, sema: &Sema, source
             (if trait_impl: AnalysisDeclarationFlag.TraitImpl as i32 else: 0) |
             (if top_level_method: AnalysisDeclarationFlag.TopLevelMethod as i32 else: 0) |
             (if synthetic_receiver: AnalysisDeclarationFlag.SyntheticReceiver as i32 else: 0)
-        fact.source_file = source_file
+        fact.source_file = source_file as i32
         fact.name = with_str_clone_ref(sema.pool_resolve(sym))
-        fact.detail = "receiver=" ++ analysis_receiver_mode_name(mode) ++ " required=" ++ receiver_required_mode_text(fact.effects) ++ f" params={param_count} type-params={type_params} sig={sig} owner={owner} proven={receiver_proven} source-file={source_file} explicit-receiver={explicit_receiver} synthetic-receiver={synthetic_receiver} in-impl={in_impl} trait-impl={trait_impl} top-level-method={top_level_method}"
+        fact.detail = "receiver=" ++ analysis_receiver_mode_name(mode) ++ " required=" ++ receiver_required_mode_text(fact.effects) ++ f" params={param_count} type-params={type_params} sig={sig} owner={owner} proven={receiver_proven} source-file={source_file as i32} explicit-receiver={explicit_receiver} synthetic-receiver={synthetic_receiver} in-impl={in_impl} trait-impl={trait_impl} top-level-method={top_level_method}"
         fact = analysis_with_node_location(fact, sema, node, decl_path, decl_source)
         report.add(fact)
 
@@ -242,7 +244,7 @@ fn analysis_collect_method_registrations(mut report: AnalysisReport, sema: &Sema
             (if trait_impl: AnalysisMethodRegistrationFlag.TraitImpl as i32 else: 0) |
             (if extension: AnalysisMethodRegistrationFlag.Scoped as i32 else: 0) |
             (if exact: AnalysisMethodRegistrationFlag.Exact as i32 else: AnalysisMethodRegistrationFlag.Missing as i32)
-        fact.source_file = sema.decl_source_file_id_for_index(di)
+        fact.source_file = sema.decl_source_file_id_for_index(di) as i32
         fact.name = with_str_clone_ref(sema.pool_resolve(base))
         fact.detail = f"owner={sema.pool_resolve(owner)} owner-key={sema.pool_resolve(owner_key)} method={sema.pool_resolve(method)} effective={sema.pool_resolve(effective)} sig={sig} registry={registry} registry-index={registry_index} generic={generic} trait-impl={trait_impl} scoped-extension={extension} exact={exact}"
         let fact_path = analysis_decl_path(sema, di, source_path)
@@ -293,14 +295,14 @@ fn analysis_collect_trait_declarations(mut report: AnalysisReport, sema: &Sema, 
                 (if mode != ReceiverMode.None and mode != ReceiverMode.Missing: AnalysisDeclarationFlag.ReceiverProven as i32 else: 0) |
                 (if synthetic_receiver: AnalysisDeclarationFlag.SyntheticReceiver as i32 else: 0) |
                 AnalysisDeclarationFlag.TraitDeclaration as i32
-            fact.source_file = source_file
+            fact.source_file = source_file as i32
             fact.start = method_start
             fact.end = method_end
             fact.line = analysis_line_for_offset(source, method_start)
             fact.column = analysis_column_for_offset(source, method_start)
             fact.path = with_str_clone_ref(path)
             fact.name = trait_name ++ "." ++ sema.pool_resolve(method_sym)
-            fact.detail = "trait declaration receiver=" ++ analysis_receiver_mode_name(mode) ++ f" params={param_count} explicit-receiver={explicit_receiver} synthetic-receiver={synthetic_receiver} source-file={source_file}"
+            fact.detail = "trait declaration receiver=" ++ analysis_receiver_mode_name(mode) ++ f" params={param_count} explicit-receiver={explicit_receiver} synthetic-receiver={synthetic_receiver} source-file={source_file as i32}"
             report.add(fact)
             pos = pos + TRAIT_METHOD_STRIDE
 
@@ -485,7 +487,7 @@ fn analysis_node_subject(sema: &Sema, node: i32, fallback_path: &str, fallback_s
     var source = with_str_clone_ref(fallback_source)
     // The parser owns a node's source identity. A diagnostic may itself
     // have the wrong primary file; it cannot redefine the node's source.
-    let file = sema.ast.file(node as NodeId) as i32
+    let file = sema.ast.file(node as NodeId)
     let exact_source = sema.source_text_for_file_id(file)
     if exact_source.len() > 0:
         source = exact_source
@@ -840,7 +842,7 @@ fn analysis_collect_diagnostics(mut report: AnalysisReport, sema: &Sema, diagnos
         fact.id = i as i32
         fact.node = diag.origin_node
         fact.flags = diag.severity
-        fact.source_file = diag.primary.file
+        fact.source_file = diag.primary.file as i32
         fact.start = diag.primary.start
         fact.end = diag.primary.end
         fact.name = if diag.code.len() > 0: diag.code else: diag.message
@@ -860,10 +862,10 @@ fn analysis_collect_diagnostics(mut report: AnalysisReport, sema: &Sema, diagnos
             fact.column = analysis_column_for_offset(subject_source, diag.primary.start)
         fact.path = if subject.len() > 0: subject else: diag.origin_file
         let node_file = sema.ast.file(diag.origin_node as NodeId) as i32
-        fact.detail = diag.origin_fn ++ ": " ++ diag.message ++ f" subject-file={diag.primary.file} origin-node-file={node_file} emitter={diag.origin_file}:{diag.origin_line}"
+        fact.detail = diag.origin_fn ++ ": " ++ diag.message ++ f" subject-file={diag.primary.file as i32} origin-node-file={node_file} emitter={diag.origin_file}:{diag.origin_line}"
         for li in 0..diag.labels.len():
             let span = diag.labels[li].span
-            fact.detail = fact.detail ++ f" label[{li}]={span.file}:{span.start}:{span.end}"
+            fact.detail = fact.detail ++ f" label[{li}]={span.file as i32}:{span.start}:{span.end}"
         report.add(fact)
 
 fn analysis_collect_phase(mut report: AnalysisReport, sema: &Sema):
@@ -1932,7 +1934,7 @@ fn analysis_pool_view_hit(sema: &Sema, body: &MirBody, fn_name: &str, fn_path: &
 // move-sites (deep-debugging-tools.md): classify every recorded
 // plain-arg-to-owned-param site from the live Sema state. Semantic-snapshot
 // request — its primary use is partitioning an ERROR worklist.
-fn analysis_move_site_file_name(sema: &Sema, file_id: i32, root_path: &str) -> str:
+fn analysis_move_site_file_name(sema: &Sema, file_id: FileId, root_path: &str) -> str:
     let name = sema.source_name_for_file_id(file_id)
     if name.len() > 0: name else: with_str_clone_ref(root_path)
 
@@ -1958,7 +1960,7 @@ fn analysis_move_sites(sema: &Sema, source_path: &str):
         let arg_node = sema.consume_call_sites[i]
         let callee_sig = sema.consume_call_sites[(i + 1)]
         let callee_pi = sema.consume_call_sites[(i + 2)]
-        let file_id = sema.consume_call_sites[(i + 3)]
+        let file_id = FileId(sema.consume_call_sites[(i + 3)])
         let root_sym = sema.consume_call_sites[(i + 4)]
         let loop_depth = sema.consume_call_sites[(i + 7)]
         let liveness = sema.consume_call_sites[(i + 8)]
@@ -2362,8 +2364,9 @@ fn analysis_explain_effect_chain(sema: &Sema, sig: isize, pi: i32, bit_idx: i32,
         let a = effect_prov_val_a(packed)
         let b = effect_prov_val_b(packed)
         if kind == 1:
-            let text = sema.source_text_for_file_id(b)
-            let file_name = analysis_move_site_file_name(sema, b, source_path)
+            let fid = FileId(b)
+            let text = sema.source_text_for_file_id(fid)
+            let file_name = analysis_move_site_file_name(sema, fid, source_path)
             let start = if a > 0 and a < sema.ast.node_count(): sema.ast.get_start(a) else: 0
             let line = analysis_line_for_offset(text, start)
             out = out ++ f"    direct seed at {file_name}:{line} (node {a})\n"
@@ -2421,7 +2424,7 @@ fn analysis_origin_fn_matches(sema: &Sema, sym: i32, fn_name: &str):
     let name = sema.pool_resolve(sym)
     name == fn_name or name.starts_with(fn_name ++ "__sema__")
 
-fn analysis_origin_where(sema: &Sema, file: i32, node: i32, source_path: &str) -> str:
+fn analysis_origin_where(sema: &Sema, file: FileId, node: i32, source_path: &str) -> str:
     if node <= 0 or node >= sema.ast.node_count(): return "(no node)"
     let text = sema.source_text_for_file_id(file)
     f"{analysis_move_site_file_name(sema, file, source_path)}:{analysis_line_for_offset(text, sema.ast.get_start(node))}"

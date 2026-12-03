@@ -3,6 +3,7 @@ use ComptimeValue
 use Sema
 use Ast
 use Span
+use compiler.foundation.Ids.FileId
 use Source
 use Diagnostic
 use InternPool
@@ -2422,7 +2423,7 @@ impl ComptimeEvaluator:
             return cached.unwrap()
         -1
 
-    fn decl_file_id(decl_node: i32) -> i32:
+    fn decl_file_id(decl_node: i32) -> FileId:
         let decl_idx = find_decl_index(decl_node)
         if decl_idx >= 0 and decl_idx < sema.decl_source_file_ids.len():
             return sema.decl_source_file_ids[decl_idx]

@@ -1,4 +1,6 @@
 use Ast
+use Span
+use compiler.foundation.Ids.FileId
 use InternPool
 use Diagnostic
 use Resolve
@@ -64,7 +66,7 @@ type Zcu {
     prelude_prefix_decls: i32,
     prelude_prefix_non_use: i32,
     decl_source_paths: List[str],
-    decl_source_file_ids: List[i32],
+    decl_source_file_ids: List[FileId],
     decl_is_c_import: List[i32],   // 0, or 1 + the offset of the importing `use c_import` (Sema.decl_is_c_import)
     c_import_omitted_symbols: HashMap[str, str],
     c_import_cache_keys: List[str],
@@ -75,7 +77,7 @@ type Zcu {
     current_source_text: str,
     extra_source_names: List[str],
     extra_source_texts: List[str],
-    source_text_file_ids: List[i32],
+    source_text_file_ids: List[FileId],
     source_text_names: List[str],
     source_texts: List[str],
     tool_mode_entry_path: str,
@@ -277,7 +279,7 @@ impl Zcu:
             out.push(zcu_owned_text(import_conflicts[i]))
         out
 
-    mut fn seed_decl_source_paths(new_pool: &AstPool, path: &str, file_id: i32):
+    mut fn seed_decl_source_paths(new_pool: &AstPool, path: &str, file_id: FileId):
         decl_source_paths = []
         decl_source_file_ids = []
         decl_is_c_import = []
@@ -302,7 +304,7 @@ impl Zcu:
         let ids: HashMap[str, i32] = HashMap.new()
         var next_id = 0
         for (di, path) in decl_source_paths.enumerate():
-            let file_id = decl_source_file_ids[di]
+            let file_id = decl_source_file_ids[di] as i32
             if out.contains(file_id): continue
             let key = zcu_package_key(path)
             if not ids.contains(key):
@@ -311,13 +313,13 @@ impl Zcu:
             out.insert(file_id, ids.get(key).unwrap())
         out
 
-    mut fn append_decl_source_paths(count: i32, path: &str, file_id: i32) -> Unit:
+    mut fn append_decl_source_paths(count: i32, path: &str, file_id: FileId):
         for _ in 0..count:
             decl_source_paths.push(zcu_owned_text(path))
             decl_source_file_ids.push(file_id)
             decl_is_c_import.push(0)
 
-    mut fn append_c_import_decl_paths(count: i32, path: &str, file_id: i32) -> Unit:
+    mut fn append_c_import_decl_paths(count: i32, path: &str, file_id: FileId):
         for _ in 0..count:
             decl_source_paths.push(zcu_owned_text(path))
             decl_source_file_ids.push(file_id)
@@ -336,10 +338,10 @@ impl Zcu:
             return with_str_clone_ref(decl_source_paths[decl_index])
         current_source_path
 
-    fn decl_source_file_id_frontend(decl_index: i32) -> i32:
+    fn decl_source_file_id_frontend(decl_index: i32) -> FileId:
         if decl_index >= 0 and decl_index < decl_source_file_ids.len():
             return decl_source_file_ids[decl_index]
-        0
+        FileId(0)
 
     fn decl_source_dir_frontend(decl_index: i32) -> str:
         let path = decl_source_path_frontend(decl_index)
@@ -398,7 +400,7 @@ impl Zcu:
         let map_idx = cli_diag_mapping_index(diag.primary.start)
         if map_idx >= 0:
             let gen_start = cli_diag_gen_starts[map_idx]
-            let mapped = Source.from_string(cli_diag_source_names[map_idx], cli_diag_source_texts[map_idx], 0)
+            let mapped = Source.from_string(cli_diag_source_names[map_idx], cli_diag_source_texts[map_idx], FileId(0))
             diag.render_at_offset(mapped, gen_start)
             return
         // #670: labels can point into other files (e.g. E0921's concurrency
@@ -418,9 +420,9 @@ impl Zcu:
                 label_texts.push("")
         diag.render_with_label_sources(source, label_paths, label_texts)
 
-    fn source_for_file_id_frontend(file_id: i32) -> Source:
-        if file_id == 0:
-            return Source.from_string(current_source_path, current_source_text, 0)
+    fn source_for_file_id_frontend(file_id: FileId) -> Source:
+        if file_id == FileId(0):
+            return Source.from_string(current_source_path, current_source_text, FileId(0))
         // #661: consult the unconditional file registry FIRST. Gating it
         // behind the per-decl tables meant a module whose parse produced
         // zero decls was unfindable, and its errors rendered against the
@@ -438,13 +440,13 @@ impl Zcu:
                 else if embedded_rt_rel.len() > 0: embedded_rt_source(embedded_rt_rel)
                 else: runtime_read_file(path)
             return Source.from_string(path, text, file_id)
-        Source.from_string(current_source_path, current_source_text, 0)
+        Source.from_string(current_source_path, current_source_text, FileId(0))
 
     fn render_all_diagnostics_frontend():
         // One Source per file, not per diagnostic (#747; see
         // render_diag_frontend_with).
-        var cached_file = -2147483648
-        var cached_source = Source.from_string("", "", 0)
+        var cached_file = FileId(-2147483648)
+        var cached_source = Source.from_string("", "", FileId(0))
         for i in 0..diagnostics.items.len():
             let diag = &diagnostics.items[i]
             if cli_diag_mapping_index(diag.primary.start) < 0 and diag.primary.file != cached_file:
@@ -456,8 +458,8 @@ impl Zcu:
 
     fn render_warnings_frontend():
         var printed = 0
-        var cached_file = -2147483648
-        var cached_source = Source.from_string("", "", 0)
+        var cached_file = FileId(-2147483648)
+        var cached_source = Source.from_string("", "", FileId(0))
         for i in 0..diagnostics.items.len():
             let diag = &diagnostics.items[i]
             if diag.severity != DiagSeverity.Warning:
@@ -504,7 +506,7 @@ impl Zcu:
         extra_source_names = names
         extra_source_texts = texts
 
-    mut fn add_source_text_mapping(file_id: i32, name: &str, text: &str) -> Unit:
+    mut fn add_source_text_mapping(file_id: FileId, name: &str, text: &str):
         source_text_file_ids.push(file_id)
         source_text_names.push(zcu_owned_text(name))
         source_texts.push(zcu_owned_text(text))

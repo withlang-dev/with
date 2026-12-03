@@ -8,6 +8,7 @@ use Parser
 use Sema
 use SemaCheck
 use Span
+use compiler.foundation.Ids.FileId
 use SemaTypes
 use rt.rt_core
 
@@ -1610,10 +1611,10 @@ impl Sema:
             return with_str_clone_ref(decl_source_paths[di])
         ""
 
-    fn ct_decl_source_file_id(di: i32) -> i32:
+    fn ct_decl_source_file_id(di: i32) -> FileId:
         if di >= 0 and di < decl_source_file_ids.len():
             return decl_source_file_ids[di]
-        0
+        FileId(0)
 
     fn ct_decl_is_c_import(di: i32) -> i32:
         if di >= 0 and di < decl_is_c_import.len():
@@ -3403,7 +3404,7 @@ impl Sema:
 
         let ordered: List[i32] = []
         let ordered_paths = ct_new_list_str()
-        let ordered_file_ids: List[i32] = []
+        let ordered_file_ids: List[FileId] = []
         let ordered_ci: List[i32] = []
         let base_decl_count = out.decl_count()
         var generated_local_count: i32 = 0
@@ -3577,9 +3578,9 @@ impl Sema:
         // The package of each file: compile-time evaluation here asks
         // whether a call crosses a package boundary.
         transform_sema.package_keys = sema_clone_str_str_hashmap(package_keys)
-        transform_sema.decl_source_file_ids = sema_clone_i32_list(decl_source_file_ids)
+        transform_sema.decl_source_file_ids = sema_clone_file_id_list(decl_source_file_ids)
         transform_sema.decl_is_c_import = sema_clone_i32_list(decl_is_c_import)
-        transform_sema.source_text_file_ids = sema_clone_i32_list(source_text_file_ids)
+        transform_sema.source_text_file_ids = sema_clone_file_id_list(source_text_file_ids)
         transform_sema.source_text_names = sema_clone_str_list(source_text_names)
         transform_sema.source_texts = sema_clone_str_list(source_texts)
         transform_sema.overflow_mode = overflow_mode

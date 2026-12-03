@@ -6,6 +6,7 @@
 use Ast
 use Token
 use Span
+use compiler.foundation.Ids.FileId
 use Lexer
 use InternPool
 use Diagnostic
@@ -48,7 +49,7 @@ type Parser ephemeral {
     intern: &InternPool,
     diags: DiagnosticList,
     source: str,
-    file_id: i32,
+    file_id: FileId,
     // D184: the first node this parse created; the pool is shared with the
     // modules parsed before, whose fns are not this script's helpers.
     first_node_id: i32,
@@ -163,13 +164,13 @@ type InterpolatedExprParseAttempt {
     implicit_it_depth: i32,
 }
 
-fn Parser.init(tokens: TokenList, source: &str, file_id: i32, intern: &InternPool, diags: DiagnosticList):
+fn Parser.init(tokens: TokenList, source: &str, file_id: FileId, intern: &InternPool, diags: DiagnosticList):
     Parser.init_with_pool(tokens, source, file_id, intern, diags, AstPool.new())
 
 // The parser owns the node pool it fills (the caller takes it back from
 // parse_module) and borrows the caller's intern pool (#2523).
-fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: i32, intern: &InternPool, diags: DiagnosticList, pool: AstPool) -> Parser:
-    pool.set_current_file_id(AstFileId(file_id))
+fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: FileId, intern: &InternPool, diags: DiagnosticList, pool: AstPool) -> Parser:
+    pool.set_current_file_id(file_id)
     let first_node_id = pool.node_count()
     Parser {
         tokens,

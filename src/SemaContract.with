@@ -21,6 +21,7 @@ use compiler.ContractRender
 use render
 use SemaTypes
 use Span
+use compiler.foundation.Ids.FileId
 use std.string.parse
 
 impl Sema:
@@ -515,7 +516,7 @@ impl Sema:
         source_text_name_of(decl_source_file_ids[di])
 
     // The display name of a source file, "" when unknown.
-    fn source_text_name_of(file_id: i32) -> str:
+    fn source_text_name_of(file_id: FileId) -> str:
         for si in 0..source_text_file_ids.len():
             if source_text_file_ids[si] == file_id and si < source_text_names.len():
                 return with_str_clone_ref(source_text_names[si])
@@ -5917,7 +5918,7 @@ impl Sema:
 
     // The domains a function declared in `file` touches: those of its
     // library, less the ones its fn item preserves.
-    fn facade_domains_touched(file: i32, ci: i32, fn_sym: i32) -> List[i32]:
+    fn facade_domains_touched(file: FileId, ci: i32, fn_sym: i32) -> List[i32]:
         let out: List[i32] = []
         for di in 0..facade_domain_list.len():
             // D208: a domain that names its writers is preserved by every
@@ -5936,8 +5937,8 @@ impl Sema:
                 out.push(di as i32)
         out
 
-    mut fn facade_domain_note_file(facade: i32, file: i32):
-        if file == 0:
+    mut fn facade_domain_note_file(facade: i32, file: FileId):
+        if file == FileId(0):
             return
         for di in 0..facade_domain_list.len():
             var declared_by = false
@@ -5956,7 +5957,7 @@ impl Sema:
     // describes imported declarations (§16.2b.13), so an import wins over a
     // same-named With extern elsewhere (std.libc's `strerror`), whose file
     // would put the domain in the wrong library.
-    fn facade_fn_file(fn_sym: i32) -> i32:
+    fn facade_fn_file(fn_sym: i32) -> FileId:
         let want = safe_symbol_text(fn_sym)
         for di in 0..ast.decl_count():
             if di >= decl_is_c_import.len() or decl_is_c_import[di] == 0:
@@ -5967,7 +5968,7 @@ impl Sema:
                 return decl_source_file_id_for_index(di)
         let node = facade_fn_decl_node(fn_sym)
         if node == 0 or not decl_index_by_node.contains(node):
-            return 0
+            return FileId(0)
         decl_source_file_id_for_index(decl_index_by_node.get(node).unwrap())
 
     // Whether a call to `fn_sym` from the module being checked is a

@@ -7,6 +7,7 @@
 // access and avoids the need for heap-allocated pointer trees.
 
 use Span
+use compiler.foundation.Ids.FileId
 use Token
 use InternPool
 use std.collections.HashMap
@@ -23,12 +24,7 @@ fn ast_pool_phase_bug(message: &str):
 
 pub type NodeId = i32
 
-// Enforced-distinct file id: the pilot for migrating the compiler's id
-// spaces (NodeId/Symbol/TypeId) off transparent i32 aliases. A distinct id
-// cannot be mixed with another id space without an explicit cast, making
-// the #660 collision class unrepresentable where adopted.
-type AstFileId = distinct i32
-impl Copy for AstFileId
+// FileId is declared as `distinct i32` in src/compiler/foundation/Ids.with (#666 stage 1).
 
 enum NodeKind: i32:
     // Declarations
@@ -1183,13 +1179,13 @@ impl AstPool:
     // "record at the producer; ids are distinct types") — mixing it with
     // node/symbol/type ids is a compile error, which is the entire point
     // (#660 was a symbol id read as a node id).
-    fn file(idx: NodeId) -> AstFileId:
+    fn file(idx: NodeId) -> FileId:
         let i = idx as i32
         if i < 0 or i as i64 >= state.files.len():
-            return AstFileId(0)
-        AstFileId(state.files[i])
+            return FileId(0)
+        FileId(state.files[i])
 
-    fn set_current_file_id(file_id: AstFileId):
+    fn set_current_file_id(file_id: FileId):
         let st = state
         st.current_file_id = file_id as i32
 
@@ -2118,14 +2114,14 @@ impl AstPool:
     // renders (`generated_files`) are the compiler's text, not a module
     // anyone wrote: their C parameter names stand.
     // `file_packages` gives each source file its package.
-    mut fn resolve_receiver_field_names(intern: &InternPool, decl_is_c_import: &List[i32], generated_files: &List[i32], file_packages: &HashMap[i32, i32, Minted]):
+    mut fn resolve_receiver_field_names(intern: &InternPool, decl_is_c_import: &List[i32], generated_files: &List[FileId], file_packages: &HashMap[i32, i32, Minted]):
         let st = state
         if st.frozen != 0:
             ast_pool_phase_bug("BUG: receiver field-name resolution ran after AstPool.freeze")
         let self_sym = intern.intern("self")
         let generated: HashMap[i32, i32, Minted] = [:]
         for generated_file in generated_files:
-            generated.insert(generated_file, 1)
+            generated.insert(generated_file as i32, 1)
         let struct_decls: HashMap[i64, i32, Minted] = [:]
         // A type name to its one declaration, -1 when several types have it:
         // which of them a method in another file means is Sema's to say, so
