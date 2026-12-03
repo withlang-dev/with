@@ -131,8 +131,8 @@ impl[T] Drop for UnorderedSet[T]:
 
 pub type UnorderedSetIter[T] ephemeral { cursor: stc_slot_set_iter, words: stc_word_set_iter }
 
-impl[T] UnorderedSetIter[T]:
-    pub mut fn next() -> Option[&T]:
+impl[T] Iter[&T] for UnorderedSetIter[T]:
+    mut fn next() -> Option[&T]:
         comptime if stc_is_word[T]():
             if self.words.ref as i64 == 0: return None
             let place = self.words.ref as *const T

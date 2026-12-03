@@ -47,3 +47,10 @@ allowlist, closure-parameter typing and builtin signatures.
 
 **Reopens if** a program shows an eager List transform the pipeline cannot
 express with the same result.
+
+**Amended (Eric, 2026-12-03, D266):** The sentence "`xs.map(f)` is 'unknown
+method', and the diagnostic names the pipeline spelling" is withdrawn —
+`xs.map(f)` now iterates via `xs.iter().map(f)` under D266. Everything else in
+D168 stands: `List` still has no eager `map`, `filter` or `fold`, and traversal
+stays single-owner and lazy. See
+`2026-12-03-D266-a-method-call-iterates-a-sequence.md`.

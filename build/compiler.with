@@ -2022,6 +2022,240 @@ pub fn run_freeze_door_check_action(ctx: ActionCtx) -> i32:
     print("freeze-door-check: one caller")
     comp_write_ok_output(ctx)
 
+fn seq_overlap_is_ident_char(ch: i32) -> bool:
+    (ch >= 'a' as i32 and ch <= 'z' as i32) or (ch >= 'A' as i32 and ch <= 'Z' as i32) or (ch >= '0' as i32 and ch <= '9' as i32) or ch == '_' as i32
+
+fn seq_overlap_ident_prefix(s: &str) -> str:
+    var i: isize = 0
+    while i < s.len():
+        if not seq_overlap_is_ident_char(s.byte_at(i)): break
+        i = i + 1
+    if i <= 0: return ""
+    s.slice(0, i).to_owned()
+
+fn seq_overlap_impl_target(line: &str) -> str:
+    let trimmed = line.trim()
+    if not trimmed.starts_with("impl"): return ""
+    if trimmed.len() <= 4: return ""
+    let c4 = trimmed.byte_at(4)
+    if c4 != ' ' and c4 != '[': return ""
+    var rest = trimmed.slice(4, trimmed.len()).to_owned()
+    if rest.starts_with("["):
+        var depth = 0
+        var idx: isize = 0
+        while idx < rest.len():
+            let ch = rest.byte_at(idx)
+            if ch == '[': depth = depth + 1
+            else if ch == ']':
+                depth = depth - 1
+                if depth == 0:
+                    idx = idx + 1
+                    break
+            idx = idx + 1
+        rest = rest.slice(idx, rest.len()).trim().to_owned()
+    else:
+        rest = rest.trim().to_owned()
+    // Strip trailing `:` or `{` and any `where ...` clause
+    let for_pos = rest.find(" for ")
+    if for_pos >= 0:
+        rest = rest.slice(for_pos + 5, rest.len()).trim().to_owned()
+    seq_overlap_ident_prefix(rest)
+
+fn seq_overlap_method_header(trimmed: &str) -> (str, bool):
+    // Returns (method_name, is_observing_iter_fn). Covers BOTH public and
+    // private methods (D266: a private method must never hide an iterator
+    // adapter from callers outside the module).
+    var s = trimmed.to_owned()
+    var is_mut_or_move = false
+    var changed = true
+    while changed:
+        changed = false
+        if s.starts_with("pub "):
+            s = s.slice(4, s.len()).trim().to_owned()
+            changed = true
+        else if s.starts_with("unsafe "):
+            s = s.slice(7, s.len()).trim().to_owned()
+            changed = true
+        else if s.starts_with("comptime "):
+            s = s.slice(9, s.len()).trim().to_owned()
+            changed = true
+        else if s.starts_with("async "):
+            s = s.slice(6, s.len()).trim().to_owned()
+            changed = true
+        else if s.starts_with("mut "):
+            s = s.slice(4, s.len()).trim().to_owned()
+            is_mut_or_move = true
+            changed = true
+        else if s.starts_with("move "):
+            s = s.slice(5, s.len()).trim().to_owned()
+            is_mut_or_move = true
+            changed = true
+    if not s.starts_with("fn "): return ("", false)
+    let after_fn = s.slice(3, s.len()).trim().to_owned()
+    let name = seq_overlap_ident_prefix(after_fn)
+    if name.len() == 0: return ("", false)
+    let is_obs_iter = name == "iter" and not is_mut_or_move and after_fn.starts_with("iter()")
+    (name, is_obs_iter)
+
+fn seq_overlap_iter_return_type(trimmed: &str) -> str:
+    let arrow = trimmed.find("->")
+    if arrow < 0: return ""
+    let rest = trimmed.slice(arrow + 2, trimmed.len()).trim().to_owned()
+    seq_overlap_ident_prefix(rest)
+
+fn seq_overlap_list_has(items: &List[str], val: &str) -> bool:
+    for item in items:
+        if item == val: return true
+    false
+
+type SeqMethodRec { owner: str, name: str, site: str }
+type SeqIterPairRec { seq: str, it: str }
+
+// D266 (§13.5): a sequence's own method (public or private) always wins over
+// its iterator's adapter and never falls back. Adding a method to a sequence
+// whose name matches an iterator adapter can change the meaning of existing
+// code, so the gate fails unless build/seq-overlap-allowances.tsv grants it
+// and states why.
+pub fn run_seq_overlap_check_action(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    // 1. Collect all stdlib iterator adapters (`pub fn iter_<name>` in std's
+    // iterator modules, matching Sema.std_iter_adapter_fn).
+    var adapters = []
+    for afile in ["lib/std/traits.with", "lib/std/collections.with", "lib/std/algorithms.with", "lib/std/string.with"]:
+        if not fs.exists(afile): continue
+        for line in fs.read_text(afile).split("\n"):
+            if not line.starts_with("pub fn iter_"): continue
+            let rest = line.slice(12, line.len()).to_owned()
+            let name = seq_overlap_ident_prefix(rest)
+            if name.len() == 0: continue
+            if name.ends_with("_views") or name.ends_with("_into") or name.starts_with("collect_") or name.starts_with("ctor_"): continue
+            if not seq_overlap_list_has(adapters, name): adapters.push(name)
+
+    // 2. Scan lib/std/ (excluding migrated C corpora under lib/std/engines/)
+    // for every impl method (public and private) and every qualifying sequence
+    // type (one with an observing `fn iter()`, plus built-in sequences).
+    var seq_types = []
+    for builtin_seq in ["List", "HashMap", "HashSet", "Range", "RangeInclusive", "slice"]:
+        seq_types.push(builtin_seq.to_owned())
+    let seq_iters = []
+    let methods = []
+
+    for path in fs.list_files("lib/std"):
+        if not path.ends_with(".with"): continue
+        if path.starts_with("lib/std/engines/"): continue
+        var cur_impl = ""
+        var line_no = 0
+        for raw in fs.read_text(path).split("\n"):
+            line_no = line_no + 1
+            let trimmed = raw.trim()
+            if trimmed.len() == 0 or trimmed.starts_with("//"): continue
+            // Top-level declaration resets or starts cur_impl
+            if raw.byte_at(0) != ' ' and raw.byte_at(0) != '\t':
+                let target = seq_overlap_impl_target(raw)
+                if target.len() > 0:
+                    cur_impl = target
+                else:
+                    cur_impl = ""
+                    // Top-level qualified method `pub fn TypeName.method(...)`
+                    let fn_pos = trimmed.find("fn ")
+                    if fn_pos >= 0 and (fn_pos == 0 or trimmed.starts_with("pub ") or trimmed.starts_with("unsafe ") or trimmed.starts_with("comptime ")):
+                        let after = trimmed.slice(fn_pos + 3, trimmed.len()).trim().to_owned()
+                        let tname = seq_overlap_ident_prefix(after)
+                        if tname.len() > 0 and after.len() > tname.len() and after.byte_at(tname.len()) == '.':
+                            let mname = seq_overlap_ident_prefix(after.slice(tname.len() + 1, after.len()).to_owned())
+                            if mname.len() > 0:
+                                methods.push(SeqMethodRec { owner: tname, name: mname, site: f"{path}:{line_no}" })
+                continue
+            // Indented method inside an impl block (4-space indentation)
+            if cur_impl.len() > 0 and raw.starts_with("    ") and not raw.starts_with("        "):
+                let (mname, is_obs_iter) = seq_overlap_method_header(trimmed)
+                if mname.len() > 0:
+                    methods.push(SeqMethodRec { owner: compiler_owned_text(cur_impl), name: compiler_owned_text(mname), site: f"{path}:{line_no}" })
+                    if is_obs_iter:
+                        if not seq_overlap_list_has(seq_types, cur_impl): seq_types.push(compiler_owned_text(cur_impl))
+                        let ret_ty = seq_overlap_iter_return_type(trimmed)
+                        if ret_ty.len() > 0:
+                            seq_iters.push(SeqIterPairRec { seq: compiler_owned_text(cur_impl), it: ret_ty })
+
+    // 3. Also include compiler-wired builtin methods from src/BuiltinSigs.with
+    // for List, HashMap, HashSet and slice (`array`).
+    if fs.exists("src/BuiltinSigs.with"):
+        var bi = 0
+        for raw_b in fs.read_text("src/BuiltinSigs.with").split("\n"):
+            bi = bi + 1
+            let t = raw_b.trim()
+            if not t.starts_with("t.push(sig(\""): continue
+            let rest = t.slice(12, t.len()).to_owned()
+            let q1 = rest.find("\"")
+            if q1 <= 0: continue
+            var b_owner = rest.slice(0, q1).to_owned()
+            if b_owner == "array": b_owner = "slice"
+            if not seq_overlap_list_has(seq_types, b_owner): continue
+            let after_o = rest.slice(q1 + 1, rest.len()).to_owned()
+            let q2 = after_o.find("\"")
+            if q2 < 0: continue
+            let rest2 = after_o.slice(q2 + 1, after_o.len()).to_owned()
+            let q3 = rest2.find("\"")
+            if q3 <= 0: continue
+            let b_method = rest2.slice(0, q3).to_owned()
+            methods.push(SeqMethodRec { owner: b_owner, name: b_method, site: f"src/BuiltinSigs.with:{bi}" })
+
+    // 4. Load grants from build/seq-overlap-allowances.tsv
+    let allow_path = "build/seq-overlap-allowances.tsv"
+    let allow_keys = []
+    var errors = 0
+    if fs.exists(allow_path):
+        var ai = 0
+        for raw_a in fs.read_text(allow_path).split("\n"):
+            ai = ai + 1
+            let line = raw_a.trim()
+            if line.len() == 0 or line.starts_with("#"): continue
+            let cols = line.split("\t")
+            if cols.len() < 3 or cols[0].trim().len() == 0 or cols[1].trim().len() == 0 or cols[2].trim().len() == 0:
+                eprint(f"{allow_path}:{ai}: malformed allowance row (expected Type<TAB>method<TAB>why)")
+                errors = errors + 1
+                continue
+            allow_keys.push(cols[0].trim().to_owned() ++ "." ++ cols[1].trim().to_owned())
+
+    // 5. Check every own method (public or private) of every qualifying
+    // sequence type against stdlib adapters AND its own iterator's methods.
+    var checked_pairs = []
+    var used_keys = []
+    var granted_count = 0
+    for m in methods:
+        if not seq_overlap_list_has(seq_types, m.owner): continue
+        let key = m.owner ++ "." ++ m.name
+        if seq_overlap_list_has(checked_pairs, key): continue
+        var collides = seq_overlap_list_has(adapters, m.name)
+        var reason_kind = "stdlib iterator adapter"
+        if not collides:
+            // Also check inherent methods of this sequence's own iterator type.
+            for pair in seq_iters:
+                if pair.seq != m.owner: continue
+                for im in methods:
+                    if im.owner == pair.it and im.name == m.name:
+                        collides = true
+                        reason_kind = f"method of iterator `{pair.it}`"
+                        break
+                if collides: break
+        if not collides: continue
+        checked_pairs.push(compiler_owned_text(key))
+        if seq_overlap_list_has(allow_keys, key):
+            if not seq_overlap_list_has(used_keys, key): used_keys.push(compiler_owned_text(key))
+            granted_count = granted_count + 1
+        else:
+            eprint(f"{m.site}: sequence method `{key}` overlaps {reason_kind} `{m.name}` (D266: a sequence's own method — public or private — always wins and never falls back; remove/rename it, or grant it with a rationale in {allow_path})")
+            errors = errors + 1
+
+    for akey in allow_keys:
+        if not seq_overlap_list_has(used_keys, akey):
+            eprint(f"{allow_path}: stale grant `{akey}` matches no current sequence/iterator overlap; remove it")
+            errors = errors + 1
+
+    if errors > 0: return comp_fail(ctx, f"{errors} ungranted or stale sequence/iterator overlap(s) (D266)")
+    print(f"seq-overlap-check: {seq_types.len()} qualifying sequence types, {adapters.len()} iterator adapters, {granted_count} granted overlap(s), 0 ungranted")
+    comp_write_ok_output(ctx)
+
 pub fn run_check_spec_inventory_action(ctx: ActionCtx) -> i32:
     let fs = ctx.fs()
     // The specification is one file per chapter under docs/spec/, with the

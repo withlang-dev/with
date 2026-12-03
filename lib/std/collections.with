@@ -999,7 +999,6 @@ impl[T: One + Ord] Iter[T] for RangeIter[T]:
 pub fn range_iter[T](r: Range[T]) -> RangeIter[T]: RangeIter { cur: r.start, end: r.end, inclusive: false, done: false }
 pub fn range_iter_inclusive[T](r: RangeInclusive[T]) -> RangeIter[T]: RangeIter { cur: r.start, end: r.end, inclusive: true, done: false }
 
-/// Each element with its index (§13.5): `for (i, x) in xs.enumerate():`.
 impl[T] List[T]:
     // D100 (§18.3): List's fields are private to std. The buffer's address,
     // for a C call or a runtime helper; reading through it is `unsafe`.
@@ -1009,10 +1008,6 @@ impl[T] List[T]:
     // lives in the frame or in static data owns no buffer (capacity 0 in
     // the header, §4.3c): it holds exactly its elements.
     pub fn capacity() -> i64: if self.cap == 0: self.len else: self.cap
-
-    // The result type is the body's: over elements that own something
-    // `iter()` yields views (#2145), so the pairs hold `&T`.
-    fn enumerate(): iter() |> enumerate()
 
 /// Consuming iterator over List[T] (§13, D33). Obtain via `vec.into_iter()`:
 /// the List moves into the iterator and each `.next()` moves one element out.

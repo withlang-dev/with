@@ -681,8 +681,12 @@ place-preserving case for in-place mutation (D21):
 
 Stage lookup uses the piped value as a receiver when an applicable instance or
 extension method named `f` exists, so `x |> f(a)` resolves as `x.f(a)`; that
-method takes precedence over a same-named free function. If no applicable
-method exists, the stage uses the ordinary free-function form `f(x, a)`.
+method takes precedence over a same-named free function. When `x` is a sequence
+with no method named `f` and its canonical observing `.iter()` returns an
+iterator with an applicable `f`, the stage iterates `x` (§13.5, D142, D266) —
+so pipeline stage resolution tries the value's own applicable method first, then
+the iterator's applicable method, and then the ordinary free-function form
+`f(x, a)` (and `x.f(a)` resolves through the same first two steps).
 
 A generic method is applicable at a stage only when the stage can
 instantiate it: every type parameter is determined by the piped value,

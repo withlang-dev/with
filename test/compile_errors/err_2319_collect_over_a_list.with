@@ -1,7 +1,9 @@
-//! expect-error: collect[C]() gathers an iterator, and `List[isize]` is not one
-// #2319: collect[C]() over a List resolved to nothing and said nothing;
-// MIR then stopped: "BUG: user generic call lacks a concrete contract".
+//! expect-error: collect[C]() gathers an iterator, and `i32` is not one
+// #2319 (updated for D266): collect[C]() over a non-iterable resolved to
+// nothing and said nothing; MIR then stopped: "BUG: user generic call lacks a
+// concrete contract". (Under D266 a List iterates implicitly, so this tests a
+// non-sequence receiver.)
 fn main:
-    let xs = [1, 2]
-    let ys: List[isize] = xs.collect[List]()
+    let x: i32 = 1
+    let ys: List[i32] = x.collect[List]()
     print(ys.len())

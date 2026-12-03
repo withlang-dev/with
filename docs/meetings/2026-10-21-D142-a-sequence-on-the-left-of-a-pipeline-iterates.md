@@ -57,3 +57,7 @@ may outlive its origin`). §3.3's bullet "elements of heap containers" is
 the one sentence that still says otherwise; its amendment is Eric's.
 Fixtures `behav_d142_resource_views_collect.w`,
 `err_d142_resource_views_escape.w`.
+
+**Extended (Eric, 2026-12-03, D266):** Implicit iteration now applies to a
+method call on a sequence (`xs.map(f)` is `xs.iter().map(f)`), as it does to
+`for` and `|>`. See `2026-12-03-D266-a-method-call-iterates-a-sequence.md`.

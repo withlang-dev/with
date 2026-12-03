@@ -1,0 +1,7 @@
+//! expect-check-fail: `push` expects 1 argument(s), found 0
+// D266 (§13.5): a failed call to a List's own method reports an error about
+// that method and never falls back to the iterator.
+
+fn main:
+    var xs = [1, 2, 3]
+    xs.push()

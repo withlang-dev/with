@@ -8751,7 +8751,7 @@ impl MirBuilder:
         let args: List[i32] = []
         args.push(recv_op)
         let args_id = body.new_call_args(args)
-        body.set_call_ast_node(args_id, key_node)
+        body.set_call_ast_node(args_id, if key_node > 0: key_node else: iterable)
         if iter_mono != 0:
             body.set_call_intrinsic(args_id, MirIntrinsic.GENERIC_CALL)
             body.set_call_contract(args_id, iter_sig, iter_mono)
@@ -9571,16 +9571,18 @@ impl MirBuilder:
         var recorded_sig_idx: i32 = -1
         if recorded_sig.is_some(): recorded_sig_idx = recorded_sig.unwrap()
         // §13.5 (#1837): over a collection Sema resolved an implicit `.iter()`
-        // for, the clause steps the iterator that call returns.
-        let implicit_next_fn: i32 = sema.for_iter_next_fns.get(iter_expr) ?? 0
+        // for, the clause steps the iterator that call returns (keyed by
+        // comp_iter_key so a D142/D266 expression on `iter_expr` never collides).
+        let comp_iter_key = -(iter_expr * 2 + 1)
+        let implicit_next_fn: i32 = sema.for_iter_next_fns.get(comp_iter_key) ?? 0
         let callee_sym = if recorded_mono_sym != 0: recorded_mono_sym else if implicit_next_fn != 0: implicit_next_fn else: resolve_method_callee_sym(iter_expr, next_sym)
         if callee_sym == next_sym:
             mark_unsupported()
             return
 
-        let stepped_ty = sema.for_iter_types.get(iter_expr) ?? iter_ty
-        let iter_place = if sema.for_iter_sigs.contains(iter_expr):
-            lower_for_implicit_iter_call(iter_expr, iter_expr)
+        let stepped_ty = sema.for_iter_types.get(comp_iter_key) ?? iter_ty
+        let iter_place = if sema.for_iter_sigs.contains(comp_iter_key):
+            lower_for_implicit_iter_call(comp_iter_key, iter_expr)
         else:
             let iter_op = lower_expr(iter_expr)
             materialize_operand(iter_op, iter_ty, ast.get_start(iter_expr))
@@ -14048,6 +14050,26 @@ impl MirBuilder:
         lower_value_cast(op, src_ty, ptr_ty, ast.get_start(node))
 
     mut fn lower_method_call(self_expr: i32, method_sym0: i32, arg_start: i32, arg_count: i32, node: i32) -> i32:
+        // D266 (§13.5): a method call on a sequence that Sema resolved through
+        // its canonical observing `.iter()` (pipeline_implicit_iter, for_iter_*
+        // keyed by node) lowers identically to D142's pipeline implicit iter,
+        // evaluating the receiver once.
+        if sema.pipeline_implicit_iter.contains(node) and pipeline_receiver_override_node != self_expr:
+            let iter_place = lower_for_implicit_iter_call(node, self_expr)
+            let saved_override_node = pipeline_receiver_override_node
+            let saved_override_place = pipeline_receiver_override_place
+            pipeline_receiver_override_node = self_expr
+            pipeline_receiver_override_place = iter_place
+            let saved_source_node = pipeline_iter_source_node
+            let saved_source_type = pipeline_iter_source_type
+            pipeline_iter_source_node = self_expr
+            pipeline_iter_source_type = concrete_type(sema.pipeline_implicit_iter.get(node).unwrap())
+            let result = lower_method_call(self_expr, method_sym0, arg_start, arg_count, node)
+            pipeline_iter_source_node = saved_source_node
+            pipeline_iter_source_type = saved_source_type
+            pipeline_receiver_override_node = saved_override_node
+            pipeline_receiver_override_place = saved_override_place
+            return result
         // §11.8 (D95): the tuple clone Sema synthesized.
         if sema.tuple_clone_nodes.contains(node): return lower_tuple_clone(self_expr, node)
         // §16.2b.3: Sema decided this `T.zeroed()` is the all-zero C record.
@@ -17143,7 +17165,7 @@ impl MirBuilder:
         if node > 0 and node != implicit_iter_arg_active and sema.implicit_iter_args.contains(node):
             let saved_active = implicit_iter_arg_active
             implicit_iter_arg_active = node
-            let iter_place = lower_for_implicit_iter_call(node, node)
+            let iter_place = lower_for_implicit_iter_call(-(node * 2), node)
             implicit_iter_arg_active = saved_active
             return body.new_operand(OperandKind.OK_MOVE, iter_place)
         if node > 0 and sema.numeric_member_fns.contains(node): return lower_numeric_member(node, sema.numeric_member_fns.get(node).unwrap())

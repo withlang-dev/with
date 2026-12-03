@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.101
+# The With Programming Language — Specification v7.102
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -11,6 +11,8 @@ implementation is still in progress.** The D22 rules are normative now. The
 compiler, comptime evaluator, backends, standard library, diagnostics, and
 tests are NON-COMPLIANT wherever they do not yet implement them. Existing
 implementation behavior must not be treated as precedent against D22.
+
+**Changelog v7.102:** D266 (Eric, 2026-12-03; extends D142, amends D168). §13.5, §9.6: implicit iteration applies to a method call on a sequence (`xs.map(f)` is `xs.iter().map(f)`), as it does to `for` and `|>`; the result is the iterator method's result with no implicit collection, own methods never fall back, and consuming/mutable traversal remain explicit. Implemented.
 
 **Changelog v7.101:** D263 (Eric, 2026-11-29). §31, §29.11, §16.2b: the With Contract Language applies uniformly across boundaries where the developer states or redefines ownership, lifetimes, effects, threads, or state (C header imports, foreign ABIs, inline assembly, migrated corpora, and With code); block headers drop the unnecessary `c ` prefix and are spelled `contract name:`, `facts name:`, and `convention name.vN:` as contextual declaration words. Not yet implemented (compiler migration pending).
 

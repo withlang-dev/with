@@ -1,0 +1,21 @@
+//! expect-check-fail: unknown method 'map'
+// D266 (§13.5): consuming and mutable traversal remain explicit. A sequence
+// whose `.iter()` takes `mut` or `move` does not implicitly iterate on a
+// method call.
+
+pub type MutOnly { n: i32 }
+pub type MutOnlyIter { left: i32 }
+
+impl MutOnly:
+    pub mut fn iter() -> MutOnlyIter: MutOnlyIter { left: self.n }
+
+impl Iter[i32] for MutOnlyIter:
+    mut fn next() -> Option[i32]:
+        if self.left <= 0: None
+        else:
+            self.left -= 1
+            Some(self.left)
+
+fn main:
+    var m = MutOnly { n: 3 }
+    let _ = m.map(it * 2).collect[List]()

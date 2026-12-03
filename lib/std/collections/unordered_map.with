@@ -96,8 +96,8 @@ impl[K, V] Drop for UnorderedMap[K, V]:
 
 pub type UnorderedMapIter[K, V] ephemeral { cursor: stc_slot_set_iter }
 
-impl[K, V] UnorderedMapIter[K, V]:
-    pub mut fn next() -> Option[(&K, &V)]:
+impl[K, V] Iter[(&K, &V)] for UnorderedMapIter[K, V]:
+    mut fn next() -> Option[(&K, &V)]:
         if self.cursor.ref as i64 == 0: return None
         let entry = unsafe { *self.cursor.ref } as *const StcEntry[K, V]
         self.cursor.next()

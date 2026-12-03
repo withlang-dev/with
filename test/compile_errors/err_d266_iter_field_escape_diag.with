@@ -1,0 +1,15 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: collect[List]()
+// D266: storing a lazy iterator over a local sequence in a struct field and
+// returning that struct explains that it holds an iterator and shows
+// `collect[List]()`.
+
+pub type Boxed[I] { it: I }
+
+fn leak_boxed:
+    let xs = [1, 2, 3]
+    let ys = xs.map(it * 2)
+    Boxed { it: ys }
+
+fn main:
+    let _ = leak_boxed()

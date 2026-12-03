@@ -102,8 +102,8 @@ impl[K, V] Drop for OrderedMap[K, V]:
 
 pub type OrderedMapIter[K, V] ephemeral { cursor: stc_slot_sset_iter }
 
-impl[K, V] OrderedMapIter[K, V]:
-    pub mut fn next() -> Option[(&K, &V)]:
+impl[K, V] Iter[(&K, &V)] for OrderedMapIter[K, V]:
+    mut fn next() -> Option[(&K, &V)]:
         if self.cursor.ref as i64 == 0: return None
         let entry = unsafe { *self.cursor.ref } as *const StcEntry[K, V]
         self.cursor.next()

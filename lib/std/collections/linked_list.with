@@ -154,8 +154,8 @@ impl[T] Drop for LinkedList[T]:
 
 pub type LinkedListIter[T] ephemeral { words: stc_word_list_iter, slots: stc_slot_list_iter }
 
-impl[T] LinkedListIter[T]:
-    pub mut fn next() -> Option[&T]:
+impl[T] Iter[&T] for LinkedListIter[T]:
+    mut fn next() -> Option[&T]:
         comptime if stc_is_word[T]():
             if self.words.ref as i64 == 0: return None
             let place = self.words.ref as *const T
