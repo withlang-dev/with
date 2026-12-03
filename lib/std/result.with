@@ -39,6 +39,30 @@ impl[T: Clone, E: Clone] Clone for Result[T, E]:
             Err(failure) => Err(failure.clone())
 
 impl[T, E] Result[T, E]:
+    /// Transform `Ok(v)` by applying `f(v)`, leaving `Err(e)` untouched.
+    pub move fn map[U](f: fn(T) -> U) -> Result[U, E]:
+        match move self:
+            Ok(v) => Ok(f(v))
+            Err(e) => Err(e)
+
+    /// Transform `Err(e)` by applying `f(e)`, leaving `Ok(v)` untouched.
+    pub move fn map_err[F](f: fn(E) -> F) -> Result[T, F]:
+        match move self:
+            Ok(v) => Ok(v)
+            Err(e) => Err(f(e))
+
+    /// Return `f(v)` if `Ok(v)`, otherwise propagate `Err(e)`.
+    pub move fn and_then[U](f: fn(T) -> Result[U, E]) -> Result[U, E]:
+        match move self:
+            Ok(v) => f(v)
+            Err(e) => Err(e)
+
+    /// Return `Ok(v)` if `Ok(v)`, otherwise call `f(e)` to recover or remap the error.
+    pub move fn or_else[F](f: fn(E) -> Result[T, F]) -> Result[T, F]:
+        match move self:
+            Ok(v) => Ok(v)
+            Err(e) => f(e)
+
     /// Convert `Ok(v)` to `Some(v)` and `Err(_)` to `None`, discarding the error.
     pub move fn ok() -> Option[T]:
         match move self:

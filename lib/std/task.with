@@ -17,6 +17,10 @@ use rt.rt_core
 pub resource type Task[T] { fiber_id: i32, result_buf: *mut u8 }
 
 impl[T] Task[T]:
+    pub fn cancel():
+        with_fiber_cancel(fiber_id)
+        return
+
     pub fn is_done() -> bool:
         with_runtime_fiber_is_completed(fiber_id) != 0
 
@@ -29,6 +33,10 @@ impl[T] Task[T]:
 pub resource type ScopedTask[T] ephemeral { fiber_id: i32, result_buf: *mut u8 }
 
 impl[T] ScopedTask[T]:
+    pub fn cancel():
+        with_fiber_cancel(fiber_id)
+        return
+
     pub fn is_done() -> bool:
         with_runtime_fiber_is_completed(fiber_id) != 0
 

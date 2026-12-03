@@ -1,0 +1,53 @@
+//! expect-stdout: task_cancelled=true
+//! expect-stdout: scoped_cancelled=true
+//! expect-stdout: user_cancel=cancelled:42
+
+// #3483 Wave 13: Task.cancel() and ScopedTask.cancel() live in std.task, and
+// removing the hardcoded `.cancel` interceptor in SemaCheck lets ordinary user
+// types define `.cancel()` methods too.
+
+extern fn with_runtime_run_one_step()
+
+type Job {
+    id: i32,
+    state: str,
+}
+
+impl Job:
+    mut fn cancel():
+        state = f"cancelled:{id}"
+
+async fn cancel_point(): ()
+
+async fn wait_forever() -> i32:
+    var n = 0
+    while n < 1000:
+        cancel_point().await
+        n += 1
+    n
+
+fn main:
+    let t = wait_forever()
+    t.cancel()
+    var steps = 0
+    while not t.is_done() and steps < 64:
+        unsafe { with_runtime_run_one_step() }
+        steps += 1
+    let t_was = t.was_cancelled()
+    t.join_cleanup()
+    print(f"task_cancelled={t_was}")
+
+    var scoped_flag = false
+    async scope s:
+        let st = s.track(wait_forever())
+        st.cancel()
+        var ssteps = 0
+        while not st.is_done() and ssteps < 64:
+            unsafe { with_runtime_run_one_step() }
+            ssteps += 1
+        scoped_flag = st.was_cancelled()
+    print(f"scoped_cancelled={scoped_flag}")
+
+    var job = Job { id: 42, state: "running" }
+    job.cancel()
+    print(f"user_cancel={job.state}")

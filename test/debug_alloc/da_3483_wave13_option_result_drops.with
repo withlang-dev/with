@@ -1,0 +1,75 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #3483 Wave 13 debug_alloc drop-once verification for Option.and_then and
+// Result.{map, map_err, and_then, or_else} with owned heap payloads on every
+// branch (both when the closure keeps the payload and when it discards it).
+
+type Boxed {
+    name: str,
+    items: List[str],
+}
+
+fn mk(tag: &str) -> Boxed:
+    let items = [tag ++ ":1", tag ++ ":2"]
+    Boxed { name: tag ++ ":name", items }
+
+fn wrap_ok(b: Boxed) -> Result[Boxed, Boxed]:
+    Ok(b)
+
+fn wrap_err(b: Boxed) -> Result[Boxed, Boxed]:
+    Err(b)
+
+fn discard_to_ok(_b: Boxed) -> Result[Boxed, Boxed]:
+    Ok(mk("fresh_ok"))
+
+fn discard_to_err(_b: Boxed) -> Result[Boxed, Boxed]:
+    Err(mk("fresh_err"))
+
+fn main:
+    // Option.and_then: keep, discard, None
+    let o1: Option[Boxed] = Some(mk("o1"))
+    let _ = o1.and_then((b) => Some(b))
+    let o2: Option[Boxed] = Some(mk("o2"))
+    let _ = o2.and_then((_b) => Some(mk("o2_new")))
+    let o3: Option[Boxed] = Some(mk("o3"))
+    let _ = o3.and_then((_b) => {
+        let none_out: Option[Boxed] = None
+        none_out
+    })
+    let o4: Option[Boxed] = None
+    let _ = o4.and_then((b) => Some(b))
+
+    // Result.map: Ok keep, Ok discard, Err passthrough
+    let r1: Result[Boxed, Boxed] = Ok(mk("r1"))
+    let _ = r1.map((b) => b)
+    let r2: Result[Boxed, Boxed] = Ok(mk("r2"))
+    let _ = r2.map((b) => b.name ++ "!")
+    let r3: Result[Boxed, Boxed] = Err(mk("r3"))
+    let _ = r3.map((b) => b.name ++ "!")
+
+    // Result.map_err: Ok passthrough, Err keep, Err discard
+    let e1: Result[Boxed, Boxed] = Ok(mk("e1"))
+    let _ = e1.map_err((e) => e.name ++ "!")
+    let e2: Result[Boxed, Boxed] = Err(mk("e2"))
+    let _ = e2.map_err((e) => e)
+    let e3: Result[Boxed, Boxed] = Err(mk("e3"))
+    let _ = e3.map_err((e) => e.name ++ "!")
+
+    // Result.and_then: Ok keep, Ok discard->Err, Err passthrough
+    let a1: Result[Boxed, Boxed] = Ok(mk("a1"))
+    let _ = a1.and_then(wrap_ok)
+    let a2: Result[Boxed, Boxed] = Ok(mk("a2"))
+    let _ = a2.and_then(discard_to_err)
+    let a3: Result[Boxed, Boxed] = Err(mk("a3"))
+    let _ = a3.and_then(wrap_ok)
+
+    // Result.or_else: Ok passthrough, Err keep, Err discard->Ok
+    let p1: Result[Boxed, Boxed] = Ok(mk("p1"))
+    let _ = p1.or_else(wrap_err)
+    let p2: Result[Boxed, Boxed] = Err(mk("p2"))
+    let _ = p2.or_else(wrap_err)
+    let p3: Result[Boxed, Boxed] = Err(mk("p3"))
+    let _ = p3.or_else(discard_to_ok)
+
+    print("ok")

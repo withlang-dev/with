@@ -38,6 +38,12 @@ impl[T: Clone] Clone for Option[T]:
             None => None
 
 impl[T] Option[T]:
+    /// Return `f(v)` if `Some(v)`, otherwise `None`.
+    pub move fn and_then[U](f: fn(T) -> Option[U]) -> Option[U]:
+        match move self:
+            Some(v) => f(v)
+            None => None
+
     /// Keep `Some(v)` if `pred(&v)` is true, otherwise return `None`.
     pub move fn filter(pred: fn(&T) -> bool) -> Option[T]:
         match move self:

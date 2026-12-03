@@ -1,0 +1,15 @@
+//! expect-error: cannot mutate `map` while `view` is a live view into it
+
+// #3483 Wave 13: `NK_MOVE_ARG` (`match move self:` inside stdlib combinators
+// such as Option.and_then) must preserve view origins so mutating the source
+// collection while a derived view is live is rejected.
+
+use std.collections.HashMap
+
+fn main:
+    var map: HashMap[i32, i32] = HashMap.new()
+    map.insert(1, 110)
+    let carried = map.get(1).and_then(value => Some(value))
+    let view: &i32 = carried.unwrap()
+    map.clear()
+    assert(view == 110)
