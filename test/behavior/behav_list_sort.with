@@ -47,7 +47,7 @@ fn searches():
     xs.reverse()
     assert(xs == [9, 5, 3, 3, 1])
     var by: List[i32] = [4, 2, 8, 6]
-    by.sort_by((a, b) => if *a > *b: -1 else if *a < *b: 1 else: 0)
+    by.sort_with((a, b) => if *a > *b: -1 else if *a < *b: 1 else: 0)
     assert(by == [8, 6, 4, 2])
 
 fn drops():

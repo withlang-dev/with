@@ -8,9 +8,9 @@
 // references and then permuted once by bits (every element moves exactly
 // once, D27: no second live value, no drop).
 //
-// Complexity contract: O(n log n) sort (quicksort; not stable — `sort_by`
-// promises no order among equal elements), O(n log n) stable sort, O(log n)
-// binary search and bounds, O(n) reverse and shuffle.
+// Complexity contract: O(n log n) sort (quicksort; not stable — `sort`,
+// `sort_by` and `sort_with` promise no order among equal elements), O(n log n)
+// stable sort, O(log n) binary search and bounds, O(n) reverse and shuffle.
 //
 // `stable_sort` was evaluated against upstream separately (the facade map's
 // row): STC's sort is a quicksort with an insertion-sort tail and promises
@@ -53,6 +53,12 @@ fn ord_compare[T: Ord](elems: *const T) -> fn(*const u8, *const u8) -> i32:
 
 fn by_compare[T](cmp: fn(&T, &T) -> i32) -> fn(*const u8, *const u8) -> i32:
     move (a, b) => cmp(unsafe { &*(a as *const T) }, unsafe { &*(b as *const T) })
+
+fn key_compare[T, K: Ord](key: fn(&T) -> K) -> fn(*const u8, *const u8) -> i32:
+    move (a, b) =>
+        let ka = key(unsafe { &*(a as *const T) })
+        let kb = key(unsafe { &*(b as *const T) })
+        ka.cmp(&kb)
 
 /// Sorts `n` elements at `base` through `compare`: the slot references are
 /// ordered by the engine, then the elements are laid out in that order by
@@ -182,16 +188,31 @@ impl[T: Ord] List[T]:
         lo
 
 impl[T] List[T]:
-    /// Sorts by `cmp` (negative: a before b). Not stable.
-    pub mut fn sort_by(cmp: fn(&T, &T) -> i32):
+    /// Sorts ascending by the key `key` extracts from each element (`K: Ord`).
+    /// `T` itself need not implement `Ord`. Not stable. (D268)
+    pub mut fn sort_by[K: Ord](key: fn(&T) -> K):
+        let n = len()
+        if n < 2: return
+        let base = ptr as *mut T
+        unsafe { sort_through_refs(base, n, key_compare(key)) }
+
+    /// Sorts by comparator `cmp` (negative: a before b). Not stable. (D268)
+    pub mut fn sort_with(cmp: fn(&T, &T) -> i32):
         let n = len()
         if n < 2: return
         let base = ptr as *mut T
         unsafe { sort_through_refs(base, n, by_compare(cmp)) }
 
-    /// Sorts by `cmp`, keeping elements `cmp` calls equal in their input
-    /// order.
-    pub mut fn stable_sort_by(cmp: fn(&T, &T) -> i32):
+    /// Sorts ascending by the key `key` extracts from each element (`K: Ord`),
+    /// keeping elements with equal keys in their input order. (D268)
+    pub mut fn stable_sort_by[K: Ord](key: fn(&T) -> K):
+        let n = self.len()
+        if n < 2: return
+        unsafe { stable_sort_through_refs(self.ptr as *mut T, n, key_compare(key)) }
+
+    /// Sorts by comparator `cmp`, keeping elements `cmp` calls equal in their
+    /// input order. (D268)
+    pub mut fn stable_sort_with(cmp: fn(&T, &T) -> i32):
         let n = self.len()
         if n < 2: return
         unsafe { stable_sort_through_refs(self.ptr as *mut T, n, by_compare(cmp)) }
@@ -219,7 +240,7 @@ impl[T] List[T]:
 
 
 // ── §13.3 (#2943): the sorting consumers ─────────────────────────────
-// Here, beside `sort` and `sort_by`, which this module extends List with.
+// Here, beside `sort`, `sort_by` and `sort_with`, which this module extends List with.
 
 /// `it.sorted()`: the elements as a List, ascending by `Ord`.
 pub fn iter_sorted[T: Ord, I: Iter[T]](iter: I) -> List[T]:
@@ -242,26 +263,28 @@ pub fn iter_sorted_views[T: Ord, I: Iter[&T]](iter: I) -> List[T]:
     out.sort()
     out
 
-/// `it.sorted_by(cmp)`: the elements as a List, ordered by `cmp`
-/// (negative: a before b).
-pub fn iter_sorted_by[T, I: Iter[T]](iter: I, cmp: fn(&T, &T) -> i32) -> List[T]:
-    var i = iter
-    var out: List[T] = List.new()
-    while true:
-        match i.next():
-            None => break
-            Some(x) => out.push(x)
-    out.sort_by(cmp)
+/// `it.sorted_by(key)`: the elements as a List, ascending by `key` (`K: Ord`).
+/// `T` itself need not implement `Ord`. (D268)
+pub fn iter_sorted_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> List[T]:
+    let out = iter_collect(iter)
+    out.sort_by(key)
     out
 
-pub fn iter_sorted_by_views[T, I: Iter[&T]](iter: I, cmp: fn(&T, &T) -> i32) -> List[T]:
-    var i = iter
-    var out: List[T] = List.new()
-    while true:
-        match i.next():
-            None => break
-            Some(x) => out.push(x)
-    out.sort_by(cmp)
+pub fn iter_sorted_by_views[T, K: Ord, I: Iter[&T]](iter: I, key: fn(&T) -> K) -> List[T]:
+    let out = iter_collect_views(iter)
+    out.sort_by(key)
+    out
+
+/// `it.sorted_with(cmp)`: the elements as a List, ordered by comparator `cmp`
+/// (negative: a before b). (D268)
+pub fn iter_sorted_with[T, I: Iter[T]](iter: I, cmp: fn(&T, &T) -> i32) -> List[T]:
+    let out = iter_collect(iter)
+    out.sort_with(cmp)
+    out
+
+pub fn iter_sorted_with_views[T, I: Iter[&T]](iter: I, cmp: fn(&T, &T) -> i32) -> List[T]:
+    let out = iter_collect_views(iter)
+    out.sort_with(cmp)
     out
 
 /// `it.reversed()`: the elements as a List, in reverse order.
@@ -282,8 +305,12 @@ pub fn list_sorted_owned[T: Ord](xs: List[T]) -> List[T]:
     xs.sort()
     xs
 
-pub fn list_sorted_by_owned[T](xs: List[T], cmp: fn(&T, &T) -> i32) -> List[T]:
-    xs.sort_by(cmp)
+pub fn list_sorted_by_owned[T, K: Ord](xs: List[T], key: fn(&T) -> K) -> List[T]:
+    xs.sort_by(key)
+    xs
+
+pub fn list_sorted_with_owned[T](xs: List[T], cmp: fn(&T, &T) -> i32) -> List[T]:
+    xs.sort_with(cmp)
     xs
 
 pub fn list_reversed_owned[T](xs: List[T]) -> List[T]:

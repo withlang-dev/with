@@ -1,0 +1,6 @@
+//! expect-check-fail: sort_with
+// D268: passing a 2-argument comparator to `sort_by` names `sort_with`.
+
+fn main:
+    var xs = [3, 1, 2]
+    xs.sort_by((a, b) => b.cmp(a))

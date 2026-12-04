@@ -1,0 +1,8 @@
+//! expect-check-fail: min_with
+// D268: passing a 2-argument comparator to `min_by` names `min_with`.
+
+fn cmp_i32(a: &i32, b: &i32) -> i32: a.cmp(b)
+
+fn main:
+    let xs: List[i32] = [3, 1, 2]
+    let _ = xs |> min_by(cmp_i32)

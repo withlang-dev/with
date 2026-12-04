@@ -44,13 +44,14 @@ vocabulary, not exotica — and everything funnels through the same
 | `sum()` / `product()` | Arithmetic aggregation |
 | `count()` | Count elements |
 | `min()` / `max()` | Extremes |
-| `min_by(cmp)` / `max_by(cmp)` | By custom comparison |
+| `min_by(fn(&T) -> K)` / `max_by(fn(&T) -> K)` | Extremes by key (`K: Ord`; `T` need not be `Ord`, D268) |
+| `min_with(cmp)` / `max_with(cmp)` | Extremes by custom comparator `fn(&T, &T) -> i32` (D268) |
 | `find(fn(&T) -> bool)` | First match |
 | `position(fn(&T) -> bool)` | Index of first match |
 | `any(pred)` / `all(pred)` / `none(pred)` | Boolean tests |
 | `for_each(fn(T))` | Side effect per element |
 | `join(sep)` | Join as string |
-| `sorted()` / `sorted_by(cmp)` | Collect and sort |
+| `sorted()` / `sorted_by(fn(&T) -> K)` / `sorted_with(cmp)` | Collect and sort naturally, by key (`K: Ord`), or by comparator (D268) |
 | `group_by(fn(&T) -> K)` | Group into buckets |
 | `partition(fn(&T) -> bool)` | Split by predicate |
 | `unzip()` | Separate pairs |
@@ -88,7 +89,7 @@ let powers_of_2 = Iter.unfold(1, n => Some((n, n * 2)))
 
 let report = transactions.iter()
     |> filter(t => t.amount > 100.0)
-    |> sorted_by((a, b) => b.date.cmp(a.date))
+    |> sorted_with((a, b) => b.date.cmp(a.date))
     |> take(10)
     |> map(t => f"{t.date}: ${t.amount}")
     |> join("\n")

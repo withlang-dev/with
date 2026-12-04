@@ -220,7 +220,7 @@ fn sort_round(n: i32) -> Timing:
     var pairs: List[(i32, i32)] = []
     for i in 0..n: pairs.push(((i * 7919) % n, i))
     let t2 = now_ns()
-    pairs.sort_by((a, b) => if a.0 < b.0: -1 else if a.0 > b.0: 1 else: 0)
+    pairs.sort_with((a, b) => if a.0 < b.0: -1 else if a.0 > b.0: 1 else: 0)
     let t3 = now_ns()
     for i in 1..n: assert(words[i - 1] <= words[i] and pairs[i - 1].0 <= pairs[i].0)
     Timing { insert: t1 - t0, lookup: t3 - t2, remove: 0 }
@@ -234,7 +234,7 @@ fn stable_sort_round(n: i32) -> Timing:
     var pairs: List[(i32, i32)] = []
     for i in 0..n: pairs.push(((i * 7919) % n, i))
     let t2 = now_ns()
-    pairs.stable_sort_by((a, b) => if a.0 < b.0: -1 else if a.0 > b.0: 1 else: 0)
+    pairs.stable_sort_with((a, b) => if a.0 < b.0: -1 else if a.0 > b.0: 1 else: 0)
     let t3 = now_ns()
     for i in 1..n: assert(words[i - 1] <= words[i] and pairs[i - 1].0 <= pairs[i].0)
     Timing { insert: t1 - t0, lookup: t3 - t2, remove: 0 }

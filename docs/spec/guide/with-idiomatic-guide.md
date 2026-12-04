@@ -889,7 +889,7 @@ the body is complex:
 numbers |> filter(it > 0) |> map(it * 2)
 
 // ✓ use explicit params for multi-param or clarity
-pairs.sort_by((a, b) => a.score - b.score)
+pairs.sort_with((a, b) => a.score - b.score)
 ```
 
 ---

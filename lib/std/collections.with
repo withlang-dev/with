@@ -1589,10 +1589,89 @@ pub fn iter_max_views[T: Ord, I: Iter[&T]](iter: I) -> Option[T]:
                     Some(b) => if x.cmp(&b) > 0: best = Some(x)
     best
 
-/// `it.min_by(f)` / `it.max_by(f)`: by a comparison `f(a, b)` that is
+/// `it.min_by(key)` / `it.max_by(key)`: the element with the least / greatest
+/// key `key(&x)` (`K: Ord`), `None` when empty; the first of equals wins.
+/// `T` itself need not implement `Ord`. (D268)
+pub fn iter_min_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> Option[T]:
+    var i = iter
+    var best: Option[T] = None
+    var best_key: Option[K] = None
+    while true:
+        match i.next():
+            None => break
+            Some(x) =>
+                let k = key(&x)
+                match best_key:
+                    None =>
+                        best = Some(x)
+                        best_key = Some(k)
+                    Some(bk) =>
+                        if k.cmp(&bk) < 0:
+                            best = Some(x)
+                            best_key = Some(k)
+    best
+
+pub fn iter_min_by_views[T, K: Ord, I: Iter[&T]](iter: I, key: fn(&T) -> K) -> Option[T]:
+    var i = iter
+    var best: Option[T] = None
+    var best_key: Option[K] = None
+    while true:
+        match i.next():
+            None => break
+            Some(x) =>
+                let k = key(x)
+                match best_key:
+                    None =>
+                        best = Some(x)
+                        best_key = Some(k)
+                    Some(bk) =>
+                        if k.cmp(&bk) < 0:
+                            best = Some(x)
+                            best_key = Some(k)
+    best
+
+pub fn iter_max_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> Option[T]:
+    var i = iter
+    var best: Option[T] = None
+    var best_key: Option[K] = None
+    while true:
+        match i.next():
+            None => break
+            Some(x) =>
+                let k = key(&x)
+                match best_key:
+                    None =>
+                        best = Some(x)
+                        best_key = Some(k)
+                    Some(bk) =>
+                        if k.cmp(&bk) > 0:
+                            best = Some(x)
+                            best_key = Some(k)
+    best
+
+pub fn iter_max_by_views[T, K: Ord, I: Iter[&T]](iter: I, key: fn(&T) -> K) -> Option[T]:
+    var i = iter
+    var best: Option[T] = None
+    var best_key: Option[K] = None
+    while true:
+        match i.next():
+            None => break
+            Some(x) =>
+                let k = key(x)
+                match best_key:
+                    None =>
+                        best = Some(x)
+                        best_key = Some(k)
+                    Some(bk) =>
+                        if k.cmp(&bk) > 0:
+                            best = Some(x)
+                            best_key = Some(k)
+    best
+
+/// `it.min_with(f)` / `it.max_with(f)`: by a comparison `f(a, b)` that is
 /// negative, zero or positive as `a` is less than, equal to or greater
-/// than `b`; the first of equals wins.
-pub fn iter_min_by[T, I: Iter[T]](iter: I, f: fn(&T, &T) -> i32) -> Option[T]:
+/// than `b`; the first of equals wins. (D268)
+pub fn iter_min_with[T, I: Iter[T]](iter: I, f: fn(&T, &T) -> i32) -> Option[T]:
     var i = iter
     var best: Option[T] = None
     while true:
@@ -1607,7 +1686,7 @@ pub fn iter_min_by[T, I: Iter[T]](iter: I, f: fn(&T, &T) -> i32) -> Option[T]:
 // Over views of Copy values the comparator takes the values (D111: a value
 // has no identity, so it is passed by copy; `cmp(a: i32, b: i32)` is how
 // one is written).
-pub fn iter_min_by_views[T, I: Iter[&T]](iter: I, f: fn(T, T) -> i32) -> Option[T]:
+pub fn iter_min_with_views[T, I: Iter[&T]](iter: I, f: fn(T, T) -> i32) -> Option[T]:
     var i = iter
     var best: Option[T] = None
     while true:
@@ -1619,7 +1698,7 @@ pub fn iter_min_by_views[T, I: Iter[&T]](iter: I, f: fn(T, T) -> i32) -> Option[
                     Some(b) => if f(x, b) < 0: best = Some(x)
     best
 
-pub fn iter_max_by[T, I: Iter[T]](iter: I, f: fn(&T, &T) -> i32) -> Option[T]:
+pub fn iter_max_with[T, I: Iter[T]](iter: I, f: fn(&T, &T) -> i32) -> Option[T]:
     var i = iter
     var best: Option[T] = None
     while true:
@@ -1631,7 +1710,7 @@ pub fn iter_max_by[T, I: Iter[T]](iter: I, f: fn(&T, &T) -> i32) -> Option[T]:
                     Some(b) => if f(&x, &b) > 0: best = Some(x)
     best
 
-pub fn iter_max_by_views[T, I: Iter[&T]](iter: I, f: fn(T, T) -> i32) -> Option[T]:
+pub fn iter_max_with_views[T, I: Iter[&T]](iter: I, f: fn(T, T) -> i32) -> Option[T]:
     var i = iter
     var best: Option[T] = None
     while true:

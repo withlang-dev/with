@@ -2006,7 +2006,7 @@ fetchData(from: url) { result in
 let double = (x: i32) => x * 2
 let names = users.iter() |> map(u => u.name) |> collect[List]()
 let adults = users.iter() |> filter(u => u.age >= 18) |> collect[List]()
-let sorted = users.iter() |> sorted_by((a, b) => a.name.cmp(&b.name)) |> collect[List]()
+let sorted = users.iter() |> sorted_with((a, b) => a.name.cmp(&b.name)) |> collect[List]()
 
 // No trailing closure syntax — use pipeline or named functions
 let result = fetch_data(url).await

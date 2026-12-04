@@ -67,7 +67,7 @@ impl Clusters:
         if not self.kinds[at].libs.contains(lib): self.kinds[at].libs.push(lib.to_owned())
 
     mut fn sorted():
-        self.kinds.sort_by(by_count_desc)
+        self.kinds.sort_with(by_count_desc)
 
 fn by_count_desc(a: &Kind, b: &Kind) -> i32:
     if a.count != b.count: return b.count - a.count

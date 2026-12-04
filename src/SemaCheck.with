@@ -8588,6 +8588,16 @@ impl Sema:
         let caller_comptime = in_comptime_fn
         in_comptime_fn = 0
         check_fn_body_with_sig(fn_node, sig_idx)
+        // Type-check parameter default expressions under this specialization's
+        // concrete type substitutions (e.g. a closure literal default whose
+        // parameter or return type mentions a generic parameter `T`).
+        for def_pi in 0..param_count:
+            let def_node = ast.get_fn_param_default(param_start, def_pi)
+            if def_node != 0:
+                let def_expected = sig_param_type(sig_idx, def_pi)
+                let is_src_def = ast.kind(def_node) == NodeKind.NK_CALL and ast.kind(ast.get_data0(def_node)) == NodeKind.NK_IDENT and ast.get_data0(ast.get_data0(def_node)) == syms.src
+                if def_expected != 0 and not is_src_def:
+                    check_expr_with_expected(def_node, def_expected as TypeId)
         in_comptime_fn = caller_comptime
         current_specialization_sym = saved_specialization_sym
         in_concrete_generic_body = saved_concrete_generic_body
@@ -28571,7 +28581,7 @@ impl Sema:
                 let pv_resolved = resolve_alias(pv_elem as TypeId)
                 if get_type_kind(pv_resolved) == TypeKind.TY_REF and get_type_d1(pv_resolved) == 0:
                     fn_name = fn_name ++ "_views"
-        let values_from_views = field == syms.collect or name_text == "sum" or name_text == "product" or name_text == "min" or name_text == "max" or name_text == "min_by" or name_text == "max_by" or name_text == "reduce" or name_text == "partition" or name_text == "unzip" or name_text == "chunks" or name_text == "windows" or name_text == "dedup" or name_text == "unique" or name_text == "intersperse" or name_text == "sorted" or name_text == "sorted_by" or name_text == "reversed" or name_text == "shuffled" or name_text == "group_by"
+        let values_from_views = field == syms.collect or name_text == "sum" or name_text == "product" or name_text == "min" or name_text == "max" or name_text == "min_by" or name_text == "max_by" or name_text == "min_with" or name_text == "max_with" or name_text == "reduce" or name_text == "partition" or name_text == "unzip" or name_text == "chunks" or name_text == "windows" or name_text == "dedup" or name_text == "unique" or name_text == "intersperse" or name_text == "sorted" or name_text == "sorted_by" or name_text == "sorted_with" or name_text == "reversed" or name_text == "shuffled" or name_text == "group_by"
         // §13.3 (#2943): `filter_map` over views of a Copy element hands
         // `f` the value (iter_filter_map_views), so `Some(x)` is a value,
         // never a view that outlives the step; `flatten` dispatches by its
@@ -28673,6 +28683,13 @@ impl Sema:
                             implicit_iter_args.insert(arg_node, implicit)
                             arg_ty = implicit
                 arg_types.push(arg_ty)
+        // D268: `_by` takes a 1-argument key extractor; a 2-argument comparator
+        // fails loudly and names the `_with` spelling before deferred closure
+        // arity checking can emit a generic mismatch.
+        if arg_count == 1:
+            let with_sugg = by_key_with_comparator_suggestion(name_text)
+            if with_sugg.len() > 0 and emit_by_key_comparator_error(name_text, with_sugg, arg_nodes[1], arg_types[1]):
+                return 0
         var fn_sym = pool_lookup_symbol(fn_name)
         var fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
         if fn_node == 0:
@@ -28737,6 +28754,7 @@ impl Sema:
         var target = ""
         if name == "sorted": target = "list_sorted_owned"
         else if name == "sorted_by": target = "list_sorted_by_owned"
+        else if name == "sorted_with": target = "list_sorted_with_owned"
         else if name == "reversed": target = "list_reversed_owned"
         else if name == "shuffled": target = "list_shuffled_owned"
         else: return ""
@@ -28758,6 +28776,8 @@ impl Sema:
                 arg_types.push(0)
             else:
                 arg_types.push(check_expr_value_context(arg_node) as i32)
+        if fn_name == "list_sorted_by_owned" and arg_count == 1 and emit_by_key_comparator_error("sorted_by", "sorted_with", arg_nodes[1], arg_types[1]):
+            return 0
         let fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
         if fn_node == 0:
             return 0
@@ -29252,9 +29272,34 @@ impl Sema:
     fn iter_mutator_participle_suggestion(name: &str) -> str:
         if name == "sort": return "sorted"
         if name == "sort_by": return "sorted_by"
+        if name == "sort_with": return "sorted_with"
         if name == "reverse": return "reversed"
         if name == "shuffle": return "shuffled"
         ""
+
+    fn by_key_with_comparator_suggestion(name: &str) -> str:
+        if name == "sort_by": return "sort_with"
+        if name == "stable_sort_by": return "stable_sort_with"
+        if name == "sorted_by": return "sorted_with"
+        if name == "min_by": return "min_with"
+        if name == "max_by": return "max_with"
+        ""
+
+    mut fn emit_by_key_comparator_error(name: &str, with_name: &str, arg_node: i32, arg_ty: i32) -> bool:
+        var inner = arg_node
+        while inner > 0 and ast.kind(inner) == NodeKind.NK_GROUPED:
+            inner = ast.get_data0(inner)
+        var is_two_arg = false
+        if inner > 0 and ast.kind(inner) == NodeKind.NK_CLOSURE and ast.get_data2(inner) == 2:
+            is_two_arg = true
+        else if arg_ty != 0:
+            let fn_tid = callable_any_fn_type(arg_ty as TypeId)
+            if fn_tid != 0 and get_type_d1(fn_tid) == 2:
+                is_two_arg = true
+        if not is_two_arg:
+            return false
+        emit_error_with_help(f"`{name}` takes a 1-argument key extractor `fn(&T) -> K`, not a 2-argument comparator", arg_node, f"use `{with_name}` for a 2-argument comparator `fn(&T, &T) -> i32` (D268)")
+        true
 
     mut fn finish_pipeline_method(node: i32, recv_type: i32, method: i32, call_ret: i32) -> i32:
         let resolved_ret = resolve_alias(call_ret as TypeId)
@@ -39157,8 +39202,20 @@ impl Sema:
             // #1712: otherwise the declared parameter type, as for a free call.
             if mc_expected == 0:
                 mc_expected = method_sig_expected_arg_type(obj_type as i32, static_type_sym != 0 and static_receiver_type_is_known(expr), field, ai)
+            // D268: `List.sort_by` / `List.stable_sort_by` take a 1-argument key
+            // extractor; catch a 2-argument comparator loudly and name `_with`.
+            let mc_by_name = if mc_owner_sym_for_effect == syms.list and mc_resolved_arg_count == 1 and ai == 0: with_str_clone_ref(pool_resolve(field)) else: ""
+            let mc_by_with = if mc_by_name.len() > 0: by_key_with_comparator_suggestion(mc_by_name) else: ""
+            if mc_by_with.len() > 0 and emit_by_key_comparator_error(mc_by_name, mc_by_with, mc_arg_node, 0):
+                if mc_is_closure:
+                    closure_direct_arg_depth = closure_direct_arg_depth - 1
+                return 0
             let mc_arg_ty = if facade_ud_node != 0 and mc_arg_node == facade_ud_node: facade_ud_ty as TypeId
                 else: check_call_argument_expr(node, ai, mc_method_fn_for_resolution, mc_arg_node, mc_expected)
+            if mc_by_with.len() > 0 and emit_by_key_comparator_error(mc_by_name, mc_by_with, mc_arg_node, mc_arg_ty as i32):
+                if mc_is_closure:
+                    closure_direct_arg_depth = closure_direct_arg_depth - 1
+                return 0
             arg_types.push(mc_arg_ty as i32)
             if ai == facade_pair_ud_arg: facade_check_pair_userdata_arg(obj_type as i32, field, mc_arg_ty as i32, mc_arg_node)
             // Record the value read before viral view-origin propagation below:

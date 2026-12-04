@@ -265,7 +265,7 @@ fn sort_work(n: i32):
     for i in 1..n: assert(xs[i - 1] <= xs[i])
     var tags: List[(i32, i32)] = []
     for i in 0..n: tags.push((n - i, i))
-    tags.sort_by((a, b) => if a.0 < b.0: -1 else if a.0 > b.0: 1 else: 0)
+    tags.sort_with((a, b) => if a.0 < b.0: -1 else if a.0 > b.0: 1 else: 0)
     for i in 1..n: assert(tags[i - 1].0 <= tags[i].0)
     n
 
@@ -277,7 +277,7 @@ fn stable_sort_work(n: i32):
     for i in 1..n: assert(xs[i - 1] <= xs[i])
     var tags: List[(i32, i32)] = []
     for i in 0..n: tags.push(((n - i) % 16, i))
-    tags.stable_sort_by((a, b) => if a.0 < b.0: -1 else if a.0 > b.0: 1 else: 0)
+    tags.stable_sort_with((a, b) => if a.0 < b.0: -1 else if a.0 > b.0: 1 else: 0)
     for i in 1..n:
         assert(tags[i - 1].0 <= tags[i].0)
         if tags[i - 1].0 == tags[i].0: assert(tags[i - 1].1 < tags[i].1)

@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D268 — `_by` takes a key, `_with` takes a comparator (ruled; extends D267)](2026-12-04-D268-by-takes-a-key-with-takes-a-comparator.md)
 - [D267 — User-defined iterator pipeline stages (§9.6 Step 4) and sequence-stage naming (ruled; extends D142, Phase 2 #3747)](2026-12-03-D267-user-defined-pipeline-stages-and-naming.md)
 - [D266 — Implicit iteration applies to a method call, as it does to `for` and `|>` (ruled; extends D142, amends D168)](2026-12-03-D266-a-method-call-iterates-a-sequence.md)
 - [D265 — Close #676 (minicoro fiber convergence) as superseded (ruled; #676)](2026-11-30-D265-close-676-minicoro-superseded.md)

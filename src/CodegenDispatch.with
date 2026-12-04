@@ -1910,7 +1910,7 @@ impl Codegen:
                     let sema_ty = body.local_type_ids[li]
                     if sema_ty != 0:
                         local_sema_types.insert(name_sym, sema_ty)
-            let closure_result = gen_closure(closure_node, body)
+            let closure_result = gen_closure(closure_node, body, body.const_d1[const_id], body.const_d2[const_id] != 0)
             return closure_result
 
         if ck == ConstKind.CK_ASYNC_BLOCK:
@@ -1932,7 +1932,7 @@ impl Codegen:
                     let ab_sema_ty = body.local_type_ids[ab_li]
                     if ab_sema_ty != 0:
                         local_sema_types.insert(ab_name_sym, ab_sema_ty)
-            return gen_async_block(ab_node, body)
+            return gen_async_block(ab_node, body, body.const_d1[const_id])
 
         if ck == ConstKind.CK_FN:
             let fn_sym = cd
@@ -16018,7 +16018,12 @@ impl Codegen:
 
     // ── Struct literal ────────────────────────────────────────────────
 
-    fn prepared_anonymous_body(parent: &MirBody, node: i32, kind: i32) -> &MirBody:
+    fn prepared_anonymous_body(parent: &MirBody, node: i32, kind: i32, body_sym: i32 = 0) -> &MirBody:
+        if body_sym != 0:
+            let direct_idx = mir_find_body_idx(body_sym)
+            if direct_idx < 0:
+                sema_phase_bug(f"BUG: anonymous expression lacks retained MIR: node={node} sym={body_sym} parent={parent.fn_sym}")
+            return mir_body_at(direct_idx)
         for i in 0..parent.const_kinds.len():
             if parent.const_kinds[i] == kind and parent.const_d0[i] == node:
                 let body_idx = mir_find_body_idx(parent.const_d1[i])
@@ -16206,14 +16211,14 @@ impl Codegen:
                 return parent.const_d2[i] != 0
         false
 
-    mut fn gen_closure(node: i32, parent: &MirBody) -> i64:
+    mut fn gen_closure(node: i32, parent: &MirBody, body_sym: i32 = 0, in_loop: bool = false) -> i64:
         // Closure: create an anonymous function and return fat pointer {fn_ptr, ctx_ptr}
         // Calling convention: fn(ctx_ptr, params...) -> ret_ty
         // The retained MIR body is the closure's whole contract: locals
         // 1..captures are its captures (sources in anonymous_capture_sources),
         // the rest of its parameters follow. `node` is an NK_CLOSURE, or the
         // NK_FOR whose body runs as a Gen[T]'s `each` closure (D69).
-        let closure_body = prepared_anonymous_body(parent, node, ConstKind.CK_CLOSURE)
+        let closure_body = prepared_anonymous_body(parent, node, ConstKind.CK_CLOSURE, body_sym)
         let param_count = closure_body.n_params - closure_body.anonymous_capture_count
         let ptr_ty = wl_ptr_type(context)
         let i32_ty = wl_i32_type(context)
@@ -16587,7 +16592,7 @@ impl Codegen:
             // loop the site runs once per frame and keeps its entry slot. The
             // non-escaping mark cannot select this: a direct argument is
             // non-escaping by §12.3 even when the callee stores it (#1566).
-            let cap_alloca = if closure_created_in_loop(parent, node) and not owned_env:
+            let cap_alloca = if (in_loop or closure_created_in_loop(parent, node)) and not owned_env:
                 // #2042: at the environment's model alignment, as an entry slot is.
                 let loop_slot = wl_build_alloca(builder, cap_struct_type)
                 wl_set_alignment(loop_slot, declared_align_of(cap_struct_type))
@@ -17802,8 +17807,8 @@ impl Codegen:
 
     // ── Async block codegen ──────────────────────────────────────────
 
-    mut fn gen_async_block(node: i32, parent: &MirBody) -> i64:
-        let ab_body = prepared_anonymous_body(parent, node, ConstKind.CK_ASYNC_BLOCK)
+    mut fn gen_async_block(node: i32, parent: &MirBody, body_sym: i32 = 0) -> i64:
+        let ab_body = prepared_anonymous_body(parent, node, ConstKind.CK_ASYNC_BLOCK, body_sym)
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let i32_ty = wl_i32_type(ctx)

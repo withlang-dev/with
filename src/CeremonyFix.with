@@ -41,6 +41,13 @@ type CeremonyEdit {
     what: str,
 }
 
+// Natural ordering by span (start, end) so `cf_rewrite` uses `ordered.sort()`,
+// staying independent of the D268 `sort_by`/`sort_with` rename across the seed
+// boundary without requiring a seed cut.
+impl Ord for CeremonyEdit:
+    fn cmp(other: &CeremonyEdit) -> i32:
+        if start != other.start: start - other.start else: end - other.end
+
 // An initializer typed without the annotation's demand (§4.3c, D93, D22):
 // a read of a place, a string, a cast (its type is written), a call of a
 // non-generic function, and operators over those. A literal, a collection
@@ -406,7 +413,7 @@ fn cf_numbered_const_notes(sema: &Sema, pool: &AstPool, excludes: &List[str], st
 // Apply a file's edits in a single forward pass so large sweeps stay O(file_size).
 fn cf_rewrite(text: &str, edits: &List[CeremonyEdit]):
     let ordered = [e for e in edits]
-    ordered.sort_by((a, b) => if a.start != b.start: a.start - b.start else: a.end - b.end)
+    ordered.sort()
     var out = StringBuilder.with_capacity(text.len())
     var cursor: isize = 0
     for e in ordered:
