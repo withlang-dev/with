@@ -1,0 +1,38 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #3483 Wave 16: HashMap.entry + HashMapEntry.{or_insert, get, set} drop
+// discipline under the debug allocator — unused defaults, replaced non-Copy
+// values, COW copies, and heap str keys must exit with zero leaks.
+use std.collections.HashMap
+
+resource type Payload { tag: str, n: i32 }
+
+impl Drop for Payload:
+    move fn drop(): ()
+
+fn mk(prefix: &str, k: i32) -> str:
+    f"{prefix}-{k}-heap-payload"
+
+fn main:
+    var m: HashMap[str, Payload] = HashMap.new()
+    let k1 = mk("key", 1)
+    with m.entry(k1) as mut e:
+        e.set(Payload { tag: mk("first", 1), n: 1 })
+        e.set(Payload { tag: mk("second", 2), n: 2 })
+    assert(m.get(k1).unwrap().n == 2)
+
+    var counts: HashMap[str, str] = HashMap.new()
+    let k2 = mk("strkey", 2)
+    with counts.entry(k2) as mut e:
+        let a = e.or_insert(mk("init", 10))
+        assert(a == "init-10-heap-payload")
+        let b = e.or_insert(mk("unused", 20))
+        assert(b == "init-10-heap-payload")
+    let snap = counts
+    with counts.entry(k2) as mut e:
+        e.set(mk("updated", 30))
+        assert(e.get() == "updated-30-heap-payload")
+    assert(snap.get(k2).unwrap() == "init-10-heap-payload")
+    assert(counts.get(k2).unwrap() == "updated-30-heap-payload")
+    print("ok")

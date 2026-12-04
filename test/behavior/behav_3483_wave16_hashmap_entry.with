@@ -1,0 +1,48 @@
+//! expect-stdout: basic 42 42 100
+//! expect-stdout: cow snap=10 live=99
+//! expect-stdout: minted 7 8
+//! expect-stdout: noncopy set1 set2
+
+// #3483 Wave 16: HashMap.entry and HashMapEntry.{or_insert, get, set} live in
+// lib/std/collections.with — verify Copy values, COW isolation, Minted maps,
+// and non-Copy value replacement via .set().
+use std.collections.HashMap
+use std.collections.Minted
+
+resource type Boxed { label: str }
+
+impl Drop for Boxed:
+    move fn drop(): ()
+
+fn main:
+    var m: HashMap[str, i32] = HashMap.new()
+    var v1 = 0
+    var v2 = 0
+    with m.entry("a") as mut e:
+        v1 = e.or_insert(42)
+        v2 = e.or_insert(999)
+        e.set(100)
+    print(f"basic {v1} {v2} {m.get("a") ?? 0}")
+
+    var orig: HashMap[str, i32] = HashMap.new()
+    orig.insert("k", 10)
+    let snap = orig
+    with orig.entry("k") as mut e:
+        e.set(99)
+    print(f"cow snap={snap.get("k") ?? 0} live={orig.get("k") ?? 0}")
+
+    var minted: HashMap[i32, i32, Minted] = HashMap.new()
+    with minted.entry(3) as mut e:
+        let first = e.or_insert(7)
+        e.set(8)
+        let second = e.get()
+        print(f"minted {first} {second}")
+
+    var boxes: HashMap[str, Boxed] = HashMap.new()
+    with boxes.entry("item") as mut e:
+        e.set(Boxed { label: "set1" })
+    let s1 = boxes.get("item").unwrap().label
+    with boxes.entry("item") as mut e:
+        e.set(Boxed { label: "set2" })
+    let s2 = boxes.get("item").unwrap().label
+    print(f"noncopy {s1} {s2}")

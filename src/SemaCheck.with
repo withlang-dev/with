@@ -1743,14 +1743,6 @@ impl Sema:
         let expected = if builtin_row_observed(builtin_call_sig(call_node), arg_index) == 1: ensure_exact_type(TypeKind.TY_REF, key_ty, 0, 0) as i32 else: key_ty
         check_builtin_method_call_arg(call_name, arg_index, expected, actual, arg_node)
 
-    // #1159 / §2.3: reading a value by value out of a container slot (`get`,
-    // `or_insert`) duplicates the stored element while the container retains
-    // ownership, so the element type must be `Copy`.
-    mut fn check_slot_get_copy(call_name: &str, elem_ty: i32, node: i32) -> i32:
-        if elem_ty != 0 and is_copy(elem_ty as TypeId) == 0:
-            emit_error(f"cannot copy `{type_name(elem_ty)}` out of `{call_name}` because `{type_name(elem_ty)}` is not `Copy`", node)
-        elem_ty
-
     mut fn check_builtin_method_call_arg(call_name: &str, arg_index: isize, expected: i32, actual: i32, arg_node: i32) -> bool:
         if expected == 0 or actual == 0:
             return true
@@ -10172,12 +10164,6 @@ impl Sema:
             if method_name == "clear": return MirIntrinsic.MAP_CLEAR
             let map_slot_intrinsic = mir_map_slot_intrinsic(method_name)
             if map_slot_intrinsic != MirIntrinsic.NONE: return map_slot_intrinsic
-            if method_name == "entry": return MirIntrinsic.MAP_ENTRY
-            return MirIntrinsic.NONE
-        if type_name == "HashMapEntry":
-            if method_name == "or_insert": return MirIntrinsic.ENTRY_OR_INSERT
-            if method_name == "get": return MirIntrinsic.ENTRY_GET
-            if method_name == "set": return MirIntrinsic.ENTRY_SET
             return MirIntrinsic.NONE
         if type_name == "HashSet":
             if method_name == "new": return MirIntrinsic.MAP_NEW
@@ -29401,14 +29387,9 @@ impl Sema:
                 return true
             if field == syms.get or field == syms.contains or field == syms.remove:
                 return true
-            if is_collection_len_method(field) or field == syms.entry:
+            if is_collection_len_method(field):
                 return true
             if mir_map_slot_intrinsic(pool_resolve(field)) != MirIntrinsic.NONE:
-                return true
-        if owner_sym == syms.hashmapentry:
-            if field == syms.or_insert or field == syms.get:
-                return true
-            if pool_resolve(field) == "set":
                 return true
         if owner_sym == syms.hashset:
             if field == syms.insert or field == syms.clear:
@@ -37541,12 +37522,6 @@ impl Sema:
                 return get_generic_inst_arg(resolved as i32, 0)
             if field == syms.insert and arg_index == 1:
                 return get_generic_inst_arg(resolved as i32, 1)
-        // #669: storing methods (mirror method_arg_stores_value) must publish the
-        // stored element type, or a contextual enum arg (`entry.set(Some(x))`)
-        // never learns its enum and codegen has no aggregate destination.
-        if owner_sym == syms.hashmapentry:
-            if (method_name == "set" or method_name == "or_insert") and arg_index == 0:
-                return get_generic_inst_arg(resolved as i32, 1)
         if owner_sym == syms.fixed_string:
             if method_name == "push_byte" and arg_index == 0:
                 return ty_u8 as i32
@@ -39986,20 +39961,6 @@ impl Sema:
                 let map_slot_ret = map_slot_accessor_type(recv_type, mc_method_name_raw, node, expr)
                 if map_slot_ret != 0:
                     return map_slot_ret
-                if field == syms.entry:
-                    let ek = get_generic_inst_arg(recv_type, 0)
-                    let ev = get_generic_inst_arg(recv_type, 1)
-                    let entry_args: List[i32] = []
-                    entry_args.push(ek)
-                    entry_args.push(ev)
-                    return ensure_generic_inst_type(syms.hashmapentry, entry_args, 2) as i32
-            if type_name_sym == syms.hashmapentry:
-                if field == syms.or_insert:
-                    return check_slot_get_copy("HashMapEntry.or_insert", get_generic_inst_arg(recv_type, 1), node)
-                if field == syms.get:
-                    return check_slot_get_copy("HashMapEntry.get", get_generic_inst_arg(recv_type, 1), node)
-                if mc_method_name_raw == "set":
-                    return ty_void as i32
             if type_name_sym == syms.hashset:
                 if field == syms.insert or field == syms.clear:
                     return ty_void as i32

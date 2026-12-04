@@ -1,8 +1,8 @@
 //! expect-error: type 'OwnedBox' does not implement trait 'Copy' required by bound 'T: Copy'
 //! expect-error: type 'OwnedBox' does not implement trait 'Copy' required by bound 'T: Copy'
 //! expect-error: type 'OwnedBox' does not implement trait 'Copy' required by bound 'T: Copy'
-//! expect-error: cannot copy `OwnedBox` out of `HashMapEntry.or_insert` because `OwnedBox` is not `Copy`
-//! expect-error: cannot copy `OwnedBox` out of `HashMapEntry.get` because `OwnedBox` is not `Copy`
+//! expect-error: type 'OwnedBox' does not implement trait 'Copy' required by bound 'V: Copy'
+//! expect-error: type 'OwnedBox' does not implement trait 'Copy' required by bound 'V: Copy'
 
 // #1159 (D44 §2.3): slot, range, and entry `.get()` / `.or_insert()` return an
 // owned `T` without removing the element from the container, so `T` must be `Copy`.

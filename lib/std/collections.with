@@ -933,6 +933,28 @@ impl[T] ListIterPlace[T]:
 ///       e.or_insert(default)
 pub type HashMapEntry[K, V] ephemeral { map_ptr: i64, key: K }
 
+impl[K: Copy, V: Copy] HashMapEntry[K, V]:
+    /// Insert `default` if absent and return a copy of the stored value. Requires `V: Copy`.
+    pub fn or_insert(default: V) -> V:
+        let m = (&raw const self.map_ptr) as *mut HashMap[K, V]
+        unsafe:
+            if not (*m).contains(&self.key):
+                (*m).insert(self.key, default)
+            *((*m).get(&self.key).unwrap())
+
+    /// Copy out the value stored under this entry's key. Requires `V: Copy`.
+    pub fn get() -> V:
+        let m = (&raw const self.map_ptr) as *const HashMap[K, V]
+        unsafe:
+            *((*m).get(&self.key).unwrap())
+
+impl[K: Copy, V] HashMapEntry[K, V]:
+    /// Store `value` under this entry's key, dropping any previous value.
+    pub fn set(value: V):
+        let m = (&raw const self.map_ptr) as *mut HashMap[K, V]
+        unsafe:
+            (*m).insert(self.key, value)
+
 // ── Iterators ─────────────────────────────────────────────────────
 
 /// The observing iterator over a `List[T]` (§13.1, #2220 step 2): a view of
@@ -1140,6 +1162,10 @@ impl[K, V] HashMap[K, V]:
     pub fn len64() -> i64: self.len()
     pub fn ulen32() -> u32: checked_ulen32(self.len())
     pub fn is_empty() -> bool: self.len() == 0
+
+    /// Return a scoped mutable handle to the entry for `key`.
+    pub mut fn entry(key: K) -> HashMapEntry[K, V]:
+        HashMapEntry { map_ptr: unsafe { *(&raw const self as *const i64) }, key }
 
     @[iter_of_self]
     pub fn iter() -> MapIter[K, V]: MapIter { source: .Hash(self), at: 0 }
