@@ -420,8 +420,24 @@ impl Sema:
         if pointee_kind == TypeKind.TY_TRAIT_OBJ and actual_kind != TypeKind.TY_REF and actual_kind != TypeKind.TY_PTR and actual_kind != TypeKind.TY_TRAIT_OBJ:
             let impl_sym = type_symbol_for_bounds(actual_resolved as i32)
             return if impl_sym != 0 and select_trait_impl(impl_sym, get_type_d0(pointee_resolved)) != 0: true else: false
+        // A `str` value meets a `&&str` parameter (e.g. `HashMap[&str, V].get("a")`):
+        // `&str` and `str` share the `{ ptr, len }` representation, so referencing
+        // the `str` place yields a valid `&&str` pointer.
+        if pointee_kind == TypeKind.TY_REF and get_type_d1(pointee_resolved) == 0 and get_type_kind(resolve_alias(get_type_d0(pointee_resolved) as TypeId)) == TypeKind.TY_STR and actual_kind == TypeKind.TY_STR:
+            return true
         if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
-            return types_compatible(pointee, actual)
+            if types_compatible(pointee, actual):
+                return true
+            // D196: `HashMap[K, V, Minted]` / `HashSet[T, Minted]` receivers auto-ref
+            // to `&HashMap[K, V]` / `&HashSet[T]` methods on `impl[K, V] HashMap[K, V]`.
+            let base = get_type_d0(pointee_resolved)
+            if base == get_type_d0(actual_resolved) and (base == syms.hashmap or base == syms.hashset):
+                let ec = get_type_d2(pointee_resolved)
+                if get_type_d2(actual_resolved) == ec + 1:
+                    for gi_i in 0..ec:
+                        if not types_compatible(get_generic_inst_arg(pointee_resolved, gi_i), get_generic_inst_arg(actual_resolved, gi_i)):
+                            return false
+                    return true
         false
 
     fn can_auto_ref_arg_frozen(expected: i32, actual: i32) -> bool:
@@ -465,8 +481,19 @@ impl Sema:
         if pointee_kind == TypeKind.TY_TRAIT_OBJ and actual_kind != TypeKind.TY_REF and actual_kind != TypeKind.TY_PTR and actual_kind != TypeKind.TY_TRAIT_OBJ:
             let impl_sym = type_symbol_for_bounds(actual_resolved as i32)
             return if impl_sym != 0 and select_trait_impl(impl_sym, get_type_d0(pointee_resolved)) != 0: true else: false
+        if pointee_kind == TypeKind.TY_REF and get_type_d1(pointee_resolved) == 0 and get_type_kind(resolve_alias(get_type_d0(pointee_resolved) as TypeId)) == TypeKind.TY_STR and actual_kind == TypeKind.TY_STR:
+            return true
         if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
-            return types_compatible_frozen(pointee, actual)
+            if types_compatible_frozen(pointee, actual):
+                return true
+            let base = get_type_d0(pointee_resolved)
+            if base == get_type_d0(actual_resolved) and (base == syms.hashmap or base == syms.hashset):
+                let ec = get_type_d2(pointee_resolved)
+                if get_type_d2(actual_resolved) == ec + 1:
+                    for gi_i in 0..ec:
+                        if not types_compatible_frozen(get_generic_inst_arg(pointee_resolved, gi_i), get_generic_inst_arg(actual_resolved, gi_i)):
+                            return false
+                    return true
         false
 
     // D22 Stage 2: decide only whether an already-established owned target can
@@ -28667,6 +28694,18 @@ impl Sema:
                     fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
                     if fn_node == 0:
                         return 0
+        if (fn_name == "iter_group_by_views" or fn_name == "iter_group_by") and arg_types.len() >= 2:
+            let gb_f = resolve_alias(arg_types[1] as TypeId)
+            if get_type_kind(gb_f) == TypeKind.TY_FN:
+                let gb_ret = get_type_d2(gb_f)
+                let gb_ret_r = if gb_ret != 0: resolve_alias(gb_ret as TypeId) else: 0 as TypeId
+                if gb_ret != 0 and get_type_kind(gb_ret_r) == TypeKind.TY_REF and get_type_d1(gb_ret_r) == 0:
+                    let gb_key = get_type_d0(gb_ret_r)
+                    if gb_key != 0 and is_copy(gb_key as TypeId) != 0:
+                        fn_sym = pool_lookup_symbol(if fn_name == "iter_group_by_views": "iter_group_by_view_keys" else: "iter_group_by_owned_view_keys")
+                        fn_node = select_generic_fn_node(fn_sym, arg_types, arg_count + 1, node)
+                        if fn_node == 0:
+                            return 0
         resolved_generic_call_nodes.insert(node, fn_node)
         let ret = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, arg_count + 1, node)
         if ret == 0:

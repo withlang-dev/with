@@ -1230,7 +1230,7 @@ impl[K, V] HashMap[K, V]:
             let _old: V = unsafe { *vp }
             unsafe { *vp = value }
             return
-        let e = with_hashmap_insert_entry(mp, &raw const key as *const u8, &raw const value as *const u8, 0)
+        let e = with_hashmap_insert_new_entry(mp, &raw const key as *const u8, &raw const value as *const u8, 0)
         unsafe:
             *(with_hashmap_key_ptr_at(mp, e) as *mut K) = key
             *(with_hashmap_value_ptr_at(mp, e) as *mut V) = value
@@ -1238,11 +1238,12 @@ impl[K, V] HashMap[K, V]:
     /// Remove `key` from the map and return its stored value, or `None` if absent.
     pub comptime mut fn remove(key: &K) -> Option[V]:
         let mp = hashmap_raw(self)
-        let idx = with_hashmap_find_entry(mp, &raw const *key as *const u8, 0)
-        if idx < 0: return None
+        let slot = with_hashmap_find_slot(mp, &raw const *key as *const u8, 0)
+        if slot < 0: return None
+        let idx = with_hashmap_slot_entry(mp, slot)
         let _k: K = unsafe { *(with_hashmap_key_ptr_at(mp, idx) as *mut K) }
         let v: V = unsafe { *(with_hashmap_value_ptr_at(mp, idx) as *mut V) }
-        with_hashmap_take_at(mp, idx, null, null)
+        with_hashmap_remove_slot(mp, slot)
         Some(v)
 
     /// Remove every entry, dropping keys and values while keeping capacity.
@@ -1396,16 +1397,17 @@ impl[T] HashSet[T]:
         if with_hashmap_find_entry(sp, &raw const value as *const u8, 0) >= 0:
             return
         var present: u8 = 1
-        let e = with_hashmap_insert_entry(sp, &raw const value as *const u8, &raw const present as *const u8, 0)
+        let e = with_hashmap_insert_new_entry(sp, &raw const value as *const u8, &raw const present as *const u8, 0)
         unsafe { *(with_hashmap_key_ptr_at(sp, e) as *mut T) = value }
 
     /// Remove `value` from the set; returns `true` if it was present.
     pub comptime mut fn remove(value: &T) -> bool:
         let sp = hashset_raw(self)
-        let idx = with_hashmap_find_entry(sp, &raw const *value as *const u8, 0)
-        if idx < 0: return false
+        let slot = with_hashmap_find_slot(sp, &raw const *value as *const u8, 0)
+        if slot < 0: return false
+        let idx = with_hashmap_slot_entry(sp, slot)
         let _k: T = unsafe { *(with_hashmap_key_ptr_at(sp, idx) as *mut T) }
-        with_hashmap_take_at(sp, idx, null, null)
+        with_hashmap_remove_slot(sp, slot)
         true
 
     /// Remove every element, dropping each while keeping capacity.
@@ -2318,6 +2320,40 @@ pub fn iter_group_by_views[T, K: Key + Clone, I: Iter[&T]](iter: I, f: fn(&T) ->
                         grown.push(x)
                         groups.insert(k.clone(), grown)
                     None => groups.insert(k.clone(), [x])
+    groups
+
+// When `f` returns a view of a Copy key (e.g. `w => w[0..1]` returning `&str`),
+// materialize owned `K` keys so the returned map owns its keys and drops them cleanly.
+pub fn iter_group_by_view_keys[T, K: Key + Copy, I: Iter[&T]](iter: I, f: fn(&T) -> &K) -> HashMap[K, List[T]]:
+    var i = iter
+    var groups: HashMap[K, List[T]] = HashMap.new()
+    while true:
+        match i.next():
+            None => break
+            Some(x) =>
+                let k: K = *f(x)
+                match groups.remove(k):
+                    Some(bucket) =>
+                        var grown = bucket
+                        grown.push(x)
+                        groups.insert(k, grown)
+                    None => groups.insert(k, [x])
+    groups
+
+pub fn iter_group_by_owned_view_keys[T, K: Key + Copy, I: Iter[T]](iter: I, f: fn(&T) -> &K) -> HashMap[K, List[T]]:
+    var i = iter
+    var groups: HashMap[K, List[T]] = HashMap.new()
+    while true:
+        match i.next():
+            None => break
+            Some(x) =>
+                let k: K = *f(x)
+                match groups.remove(k):
+                    Some(bucket) =>
+                        var grown = bucket
+                        grown.push(x)
+                        groups.insert(k, grown)
+                    None => groups.insert(k, [x])
     groups
 
 // ── §13.3 standalone constructors ───────────────────────────────────
