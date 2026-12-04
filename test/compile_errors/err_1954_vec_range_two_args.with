@@ -1,4 +1,4 @@
-//! expect-error: range() expects exactly one range argument, `v.range(start..end)`
+//! expect-error: method 'List.range' expects 1 argument(s), found 2
 
 // #1954: `v.range(0, 1)` passed Sema with two integer arguments and the
 // VEC_RANGE lowering read a Range field off an i64, crashing the compiler

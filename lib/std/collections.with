@@ -93,6 +93,47 @@ impl[T] List[T]:
     /// `shrink_to_fit` releases the prefix and the spare capacity.
     pub mut fn shrink_to_fit(): with_vec_shrink_to_fit_es((&raw mut self) as *mut u8, sizeof[T]())
 
+    /// Scoped mutable handle to the element at `index`.
+    pub mut fn slot(index: isize) -> ListSlot[T]:
+        let idx = index as i64
+        if idx < 0 or idx >= self.len: panic("List.slot index out of bounds")
+        ListSlot { data_ptr: self.ptr as i64, index: idx }
+
+    /// Two distinct scoped mutable handles into the same list.
+    pub mut fn get_disjoint(a: isize, b: isize) -> (ListSlot[T], ListSlot[T]):
+        let ia = a as i64
+        let ib = b as i64
+        if ia < 0 or ia >= self.len or ib < 0 or ib >= self.len or ia == ib:
+            panic("List.get_disjoint requires distinct in-bounds indices")
+        (
+            ListSlot { data_ptr: self.ptr as i64, index: ia },
+            ListSlot { data_ptr: self.ptr as i64, index: ib },
+        )
+
+    /// Scoped sub-range view over `r.start..r.end`.
+    @[iter_of_self]
+    pub fn range(r: Range[isize]) -> ListRange[T]:
+        let start = r.start as i64
+        let end = r.end as i64
+        if start < 0 or end > self.len or start > end:
+            panic("List.range index out of bounds")
+        ListRange { data_ptr: self.ptr as i64, offset: start, len: end - start }
+
+    /// Split into two scoped sub-range views at `mid`.
+    @[iter_of_self]
+    pub fn split_at(mid: isize) -> (ListRange[T], ListRange[T]):
+        let idx = mid as i64
+        if idx < 0 or idx > self.len: panic("split_at index out of bounds")
+        (
+            ListRange { data_ptr: self.ptr as i64, offset: 0, len: idx },
+            ListRange { data_ptr: self.ptr as i64, offset: idx, len: self.len - idx },
+        )
+
+    /// Iterator yielding `ListSlot[T]` handles for in-place element mutation (§19.5).
+    @[iter_of_self]
+    pub mut fn iter_place() -> ListIterPlace[T]:
+        ListIterPlace { data_ptr: self.ptr as i64, len: self.len, idx: 0 }
+
     /// D117 (§9.5, §13.3): the expression forms of `[first, ..rest]`. On a
     /// place `first()` and `last()` observe (`Option[&T]`: "is there a first
     /// element?" has a normal answer of no) and `rest()` views; on an owned

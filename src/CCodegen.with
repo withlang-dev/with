@@ -115,7 +115,6 @@ enum CcBuiltin: i32:
     CTZ
     BITREVERSE
     ABS
-    LIST_SLOT
     FMT_BUF_NEW
     FMT_BUF_WRITE_STR
     FMT_BUF_WRITE_FMT
@@ -133,7 +132,6 @@ enum CcBuiltin: i32:
     ATOMIC_CAS
     ATOMIC_CAS_WEAK
     ATOMIC_FENCE
-    LIST_GET_DISJOINT
     DYN_CALL
     SLOTMAP
     MULTI_INDEX
@@ -167,8 +165,6 @@ fn cc_builtin_uses_list_receiver(kind: CcBuiltin) -> bool:
     if kind == CcBuiltin.LIST_EXTEND: return true
     if kind == CcBuiltin.LIST_TAKE_FRONT: return true
     if kind == CcBuiltin.LIST_RESTORE_FRONT: return true
-    if kind == CcBuiltin.LIST_SLOT: return true
-    if kind == CcBuiltin.LIST_GET_DISJOINT: return true
     false
 
 fn cc_builtin_uses_option_receiver(kind: CcBuiltin) -> bool:
@@ -5844,15 +5840,6 @@ impl CCodegen:
                 return CcBuiltin.ATOMIC_CAS_WEAK
             return CcBuiltin.NONE
 
-        if method == "slot":
-            if recv_kind_is_list:
-                return CcBuiltin.LIST_SLOT
-            return CcBuiltin.NONE
-        if method == "get_disjoint":
-            if recv_kind_is_list:
-                return CcBuiltin.LIST_GET_DISJOINT
-            return CcBuiltin.NONE
-
         if method == "push":
             if recv_kind_is_list:
                 return CcBuiltin.LIST_PUSH
@@ -5923,14 +5910,6 @@ impl CCodegen:
         // end's i32 status temp — each destination is typed by MirLower.
         if kind == CcBuiltin.VA_START or kind == CcBuiltin.VA_ARG or kind == CcBuiltin.VA_END or kind == CcBuiltin.C_SETJMP or kind == CcBuiltin.C_LONGJMP:
             return place_tid_no_infer(body, dest_place)
-        if kind == CcBuiltin.LIST_SLOT:
-            let hinted = call_dest_expected_tid(body, dest_place)
-            if hinted != 0 and is_void_tid(hinted) == false:
-                return hinted
-            let dst = place_local_tid(body, dest_place)
-            if dst != 0 and is_void_tid(dst) == false:
-                return dst
-            return sema.ty_i64 as i32
         if kind == CcBuiltin.LIST_PUSH:
             let dst = place_local_tid(body, dest_place)
             if dst != 0 and is_void_tid(dst):
@@ -6796,8 +6775,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.CLOSURE_CLONE: return CcBuiltin.CLOSURE_CLONE
     if intrinsic == MirIntrinsic.FMT_BUF_WRITE_FMT: return CcBuiltin.FMT_BUF_WRITE_FMT
     if intrinsic == MirIntrinsic.FMT_BUF_FINISH: return CcBuiltin.FMT_BUF_FINISH
-    if intrinsic == MirIntrinsic.LIST_SLOT: return CcBuiltin.LIST_SLOT
-    if intrinsic == MirIntrinsic.LIST_GET_DISJOINT: return CcBuiltin.LIST_GET_DISJOINT
     if intrinsic == MirIntrinsic.SLOTMAP_NEW: return CcBuiltin.SLOTMAP
     if intrinsic == MirIntrinsic.SPLIT_AT or intrinsic == MirIntrinsic.SPLIT_AT_MUT:
         return CcBuiltin.VECRANGE
@@ -6837,29 +6814,9 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        if kind == CcBuiltin.LIST_SLOT:
-            if argc < 2:
-                fail("vec.slot expects two arguments")
-                return "    abort();"
-            let recv = operand_text(body, call_arg_operand(body, args_id, 0))
-            let idx = operand_text(body, call_arg_operand(body, args_id, 1))
-            var out = ""
-            if has_ret != 0:
-                let dst = place_text(body, dest_place)
-                let slot_ty = c_type(ret_tid, 0)
-                out = out ++ "    " ++ dst ++ " = (" ++ slot_ty ++ ")" ++ cc_lbrace() ++ " .data_ptr = (int64_t)(intptr_t)((" ++ recv ++ ").ptr), .index = (int64_t)(" ++ idx ++ ") " ++ cc_rbrace() ++ ";\n"
-            else:
-                out = out ++ "    (void)0;\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        // See the LLVM-only-by-design note above (#301). get_disjoint / SlotMap /
+        // See the LLVM-only-by-design note above (#301). SlotMap /
         // ListRange (and their *_LEN32/64/ULEN32 variants, which route here) are
         // intentionally unsupported in the C backend.
-        if kind == CcBuiltin.LIST_GET_DISJOINT:
-            fail("C backend is LLVM-only for List.get_disjoint by design (#301); compile this program with the LLVM backend")
-            return "    abort();"
-
         if kind == CcBuiltin.SLOTMAP:
             fail("C backend is LLVM-only for SlotMap intrinsics by design (#301); compile this program with the LLVM backend")
             return "    abort();"

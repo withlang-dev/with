@@ -1,0 +1,42 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #3483 Wave 17: Option.zip and List.{slot, get_disjoint, range, split_at,
+// iter_place} drop discipline under the debug allocator — mismatched
+// Some/None zip operands drop the unused owned payload, and COW iter_place /
+// get_disjoint keep snapshots isolated with zero leaks.
+resource type Owned { tag: str, n: i32 }
+
+impl Drop for Owned:
+    move fn drop(): ()
+
+fn mk(prefix: &str, k: i32) -> str:
+    f"{prefix}-{k}-heap-payload"
+
+fn main:
+    let a: Option[Owned] = Some(Owned { tag: mk("left", 1), n: 1 })
+    let b: Option[Owned] = Some(Owned { tag: mk("right", 2), n: 2 })
+    let paired = a.zip(b).unwrap()
+    assert(paired.0.n == 1 and paired.1.n == 2)
+
+    let a2: Option[Owned] = Some(Owned { tag: mk("drop-left", 3), n: 3 })
+    let b2: Option[Owned] = None
+    assert(a2.zip(b2).is_none())
+
+    let a3: Option[Owned] = None
+    let b3: Option[Owned] = Some(Owned { tag: mk("drop-right", 4), n: 4 })
+    assert(a3.zip(b3).is_none())
+
+    var xs = [mk("s", 1), mk("s", 2), mk("s", 3)]
+    let snap = xs
+    with xs.get_disjoint(0, 2) as mut (s0, s2):
+        s0.set(mk("updated", 10))
+        s2.set(mk("updated", 30))
+    assert(snap[0] == "s-1-heap-payload" and snap[2] == "s-3-heap-payload")
+    assert(xs[0] == "updated-10-heap-payload" and xs[2] == "updated-30-heap-payload")
+
+    for slot in xs.iter_place():
+        slot.set(slot.get() ++ "-mut")
+    assert(xs[1] == "s-2-heap-payload-mut")
+    assert(snap[1] == "s-2-heap-payload")
+    print("ok")

@@ -1,0 +1,30 @@
+//! expect-stdout: disjoint 10 30 -> 100 300
+//! expect-stdout: split 100 20 300
+//! expect-stdout: iter_place 101 21 301
+//! expect-stdout: zip 7 9 none
+
+// #3483 Wave 17: List.{slot, get_disjoint, range, split_at, iter_place} and
+// Option.zip are library methods and now work in the C backend as well as LLVM.
+fn main:
+    var xs = [10, 20, 30]
+    with xs.get_disjoint(0, 2) as mut (a, b):
+        let va = a.get()
+        let vb = b.get()
+        a.set(va * 10)
+        b.set(vb * 10)
+        print(f"disjoint {va} {vb} -> {a.get()} {b.get()}")
+
+    let (left, right) = xs.split_at(2)
+    print(f"split {left.get(0)} {left.get(1)} {right.get(0)}")
+
+    for s in xs.iter_place():
+        s.set(s.get() + 1)
+    print(f"iter_place {xs[0]} {xs[1]} {xs[2]}")
+
+    let o1: Option[i32] = Some(7)
+    let o2: Option[i32] = Some(9)
+    let pair = o1.zip(o2).unwrap()
+    let o3: Option[i32] = Some(1)
+    let o4: Option[i32] = None
+    let tag = if o3.zip(o4).is_none(): "none" else: "some"
+    print(f"zip {pair.0} {pair.1} {tag}")
