@@ -1,4 +1,5 @@
-//! expect-error: range() expects a range argument, `v.range(start..end)`, found i32
+//! expect-error: wrong argument type in call to 'List.range'
+//! expect-error: argument 1 expects Range[isize]
 
 // #1954: one argument that is not a range is refused the same way.
 

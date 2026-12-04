@@ -1743,14 +1743,6 @@ impl Sema:
         let expected = if builtin_row_observed(builtin_call_sig(call_node), arg_index) == 1: ensure_exact_type(TypeKind.TY_REF, key_ty, 0, 0) as i32 else: key_ty
         check_builtin_method_call_arg(call_name, arg_index, expected, actual, arg_node)
 
-    // #1159 / §2.3: reading a value by value out of a container slot (`get`,
-    // `or_insert`) duplicates the stored element while the container retains
-    // ownership, so the element type must be `Copy`.
-    mut fn check_slot_get_copy(call_name: &str, elem_ty: i32, node: i32) -> i32:
-        if elem_ty != 0 and is_copy(elem_ty as TypeId) == 0:
-            emit_error(f"cannot copy `{type_name(elem_ty)}` out of `{call_name}` because `{type_name(elem_ty)}` is not `Copy`", node)
-        elem_ty
-
     mut fn check_builtin_method_call_arg(call_name: &str, arg_index: isize, expected: i32, actual: i32, arg_node: i32) -> bool:
         if expected == 0 or actual == 0:
             return true
@@ -10117,8 +10109,6 @@ impl Sema:
             if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
             return MirIntrinsic.NONE
         if tk == TypeKind.TY_INT:
-            if method_name == "rotate_left": return MirIntrinsic.ROTATE_LEFT
-            if method_name == "rotate_right": return MirIntrinsic.ROTATE_RIGHT
             if method_name == "swap_bytes": return MirIntrinsic.INT_SWAP_BYTES
             if method_name == "popcount": return MirIntrinsic.POPCOUNT
             if method_name == "clz": return MirIntrinsic.CLZ
@@ -10149,12 +10139,7 @@ impl Sema:
             if method_name == "push": return MirIntrinsic.LIST_PUSH
             if method_name == "get": return MirIntrinsic.LIST_GET
             if method_name == "len": return MirIntrinsic.LIST_LEN
-            if method_name == "slot": return MirIntrinsic.LIST_SLOT
-            if method_name == "get_disjoint": return MirIntrinsic.LIST_GET_DISJOINT
-            if method_name == "range": return MirIntrinsic.LIST_RANGE
-            if method_name == "split_at": return MirIntrinsic.SPLIT_AT
             if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
-            if method_name == "iter_place": return MirIntrinsic.LIST_ITER_PLACE
             return MirIntrinsic.NONE
         if type_name == "FixedString" or type_name.starts_with("FixedString__"):
             if method_name == "new": return MirIntrinsic.FIXED_STRING_NEW
@@ -10172,12 +10157,6 @@ impl Sema:
             if method_name == "clear": return MirIntrinsic.MAP_CLEAR
             let map_slot_intrinsic = mir_map_slot_intrinsic(method_name)
             if map_slot_intrinsic != MirIntrinsic.NONE: return map_slot_intrinsic
-            if method_name == "entry": return MirIntrinsic.MAP_ENTRY
-            return MirIntrinsic.NONE
-        if type_name == "HashMapEntry":
-            if method_name == "or_insert": return MirIntrinsic.ENTRY_OR_INSERT
-            if method_name == "get": return MirIntrinsic.ENTRY_GET
-            if method_name == "set": return MirIntrinsic.ENTRY_SET
             return MirIntrinsic.NONE
         if type_name == "HashSet":
             if method_name == "new": return MirIntrinsic.MAP_NEW
@@ -29390,9 +29369,7 @@ impl Sema:
         if owner_sym == syms.list:
             if field == syms.push or field == syms.get or field == syms.join:
                 return true
-            if field == syms.iter or field == syms.slot or field == syms.get_disjoint:
-                return true
-            if field == syms.range_method or field == syms.split_at or field == syms.split_at_mut or field == syms.iter_ref or field == syms.iter_place:
+            if field == syms.iter or field == syms.split_at_mut or field == syms.iter_ref:
                 return true
             if field == syms.sequence or field == syms.traverse:
                 return true
@@ -29401,14 +29378,9 @@ impl Sema:
                 return true
             if field == syms.get or field == syms.contains or field == syms.remove:
                 return true
-            if is_collection_len_method(field) or field == syms.entry:
+            if is_collection_len_method(field):
                 return true
             if mir_map_slot_intrinsic(pool_resolve(field)) != MirIntrinsic.NONE:
-                return true
-        if owner_sym == syms.hashmapentry:
-            if field == syms.or_insert or field == syms.get:
-                return true
-            if pool_resolve(field) == "set":
                 return true
         if owner_sym == syms.hashset:
             if field == syms.insert or field == syms.clear:
@@ -36876,19 +36848,6 @@ impl Sema:
             let joined = resolve_contextual_default_join(join_expected, recv_node, elem_ty, 0, lazy_default_origin_node(default_node), default_ty, D22_JOIN_ROLE_LAZY_RESULT, node, "Option.unwrap_or_else")
             complete_lazy_fallback_result(default_node, fn_ty2, joined)
             return joined
-        if method_name == "zip":
-            if arg_count != 1:
-                emit_error("Option.zip() expects exactly one argument", node)
-                return 0
-            let other_ty = resolve_alias(arg_types[0] as TypeId)
-            if get_type_kind(other_ty) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(other_ty as i32) != syms.option:
-                emit_error("Option.zip() expects an Option argument", node)
-                return 0
-            let other_elem_ty = get_generic_inst_arg(other_ty as i32, 0)
-            let tuple_elems: List[i32] = []
-            tuple_elems.push(elem_ty)
-            tuple_elems.push(other_elem_ty)
-            return ensure_option_type_for(ensure_tuple_type(tuple_elems, 2) as i32)
         if method_name == "unzip":
             if arg_count != 0:
                 emit_error("Option.unzip() expects no arguments", node)
@@ -37395,7 +37354,7 @@ impl Sema:
             if len_method_ret != 0:
                 return len_method_ret
         if tk == TypeKind.TY_INT:
-            if method_name == "rotate_left" or method_name == "rotate_right" or method_name == "swap_bytes" or method_name == "bitreverse":
+            if method_name == "swap_bytes" or method_name == "bitreverse":
                 return recv_type
             if method_name == "popcount" or method_name == "clz" or method_name == "ctz":
                 return ty_i32 as i32
@@ -37540,12 +37499,6 @@ impl Sema:
             if (field == syms.insert or field == syms.get or field == syms.contains or field == syms.remove) and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 0)
             if field == syms.insert and arg_index == 1:
-                return get_generic_inst_arg(resolved as i32, 1)
-        // #669: storing methods (mirror method_arg_stores_value) must publish the
-        // stored element type, or a contextual enum arg (`entry.set(Some(x))`)
-        // never learns its enum and codegen has no aggregate destination.
-        if owner_sym == syms.hashmapentry:
-            if (method_name == "set" or method_name == "or_insert") and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 1)
         if owner_sym == syms.fixed_string:
             if method_name == "push_byte" and arg_index == 0:
@@ -38334,7 +38287,7 @@ impl Sema:
     // builtin codegen path (see `if field == self.syms.iter` in check_method_call).
     fn builtin_method_is_iter_of_self(type_name_sym: i32, field: i32) -> bool:
         if type_name_sym == syms.list:
-            if field == syms.iter or field == syms.keys or field == syms.iter_place or field == syms.iter_ref or field == syms.range_method or field == syms.split_at or field == syms.split_at_mut:
+            if field == syms.iter or field == syms.keys or field == syms.iter_ref or field == syms.split_at_mut:
                 return true
         false
 
@@ -38348,12 +38301,6 @@ impl Sema:
                 return ReceiverMode.Mut
             if field == syms.push:
                 return ReceiverMode.Mut
-            // D172 (1): a slot is the handle an element is written through
-            // (`slot.set(v)`), so making one is the write. Read as a plain
-            // `fn`'s, a slot let a read-only method or a `&T` parameter
-            // overwrite an element a caller held a view of.
-            if field == syms.slot or field == syms.iter_place or field == syms.get_disjoint:
-                return ReceiverMode.Mut
         if type_name_sym == syms.hashmap:
             if field == syms.insert or field == syms.remove or field == syms.clear:
                 return ReceiverMode.Mut
@@ -38364,7 +38311,7 @@ impl Sema:
                 return ReceiverMode.Mut
         let method_name = pool_resolve(field)
         if type_name_sym == syms.option:
-            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "zip" or method_name == "unzip" or method_name == "flatten" or method_name == "transpose":
+            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "unzip" or method_name == "flatten" or method_name == "transpose":
                 return ReceiverMode.Move
         if type_name_sym == syms.result:
             if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "transpose":
@@ -38806,7 +38753,6 @@ impl Sema:
             if name == "map": return MethodLowering.OptMap
             if name == "copied": return MethodLowering.OptCopied
             if name == "cloned": return MethodLowering.OptCloned
-            if name == "zip": return MethodLowering.OptZip
             if name == "unzip": return MethodLowering.OptUnzip
             if name == "flatten": return MethodLowering.OptFlatten
         if name == "join_cleanup" and type_is_task(recv) != 0:
@@ -39883,7 +39829,7 @@ impl Sema:
                     if a0_ty != 0:
                         let index_ty = ty_i64 as i32
                         check_builtin_method_call_arg(mc_call_name, 0, index_ty, a0_ty, ast.get_extra(extra_start))
-            else if type_name_sym == syms.list and (field == syms.split_at or field == syms.split_at_mut):
+            else if type_name_sym == syms.list and field == syms.split_at_mut:
                 if arg_count != 1:
                     emit_error(mc_method_name_raw ++ "() expects exactly one index argument", node)
                 else:
@@ -39891,17 +39837,6 @@ impl Sema:
                     if split_arg_ty != 0:
                         let split_index_ty = ty_i64 as i32
                         check_builtin_method_call_arg(mc_call_name, 0, split_index_ty, split_arg_ty, ast.get_extra(extra_start))
-            else if type_name_sym == syms.list and field == syms.range_method:
-                // List.range(r: Range): the one argument is a range. Two
-                // integers passed Sema and the VEC_RANGE lowering read a
-                // Range field off an i64, crashing the compiler at build
-                // (#1954).
-                if arg_count != 1:
-                    emit_error("range() expects exactly one range argument, `v.range(start..end)`", node)
-                else:
-                    let range_arg_ty = arg_types[0]
-                    if range_arg_ty != 0 and get_type_kind(resolve_alias(range_arg_ty as TypeId)) != TypeKind.TY_RANGE:
-                        emit_error("range() expects a range argument, `v.range(start..end)`, found " ++ type_name(range_arg_ty), ast.get_extra(extra_start))
             else if type_name_sym == syms.hashmap and (field == syms.get or field == syms.contains or field == syms.remove):
                 // D110: the key in its declared mode (BuiltinSigs): a `&K` probe;
                 // an owned argument auto-refs at the call site.
@@ -39927,42 +39862,10 @@ impl Sema:
                     return ensure_exact_type(TypeKind.TY_REF, get_generic_inst_arg(recv_type, 0), 0, 0) as i32
                 if field == syms.len:
                     return ty_isize as i32
-                if field == syms.slot:
-                    let slot_elem_ty = get_generic_inst_arg(recv_type, 0)
-                    let slot_tid = find_generic_inst(syms.listslot, slot_elem_ty)
-                    if slot_tid != 0:
-                        return slot_tid
-                    let slot_args: List[i32] = []
-                    slot_args.push(slot_elem_ty)
-                    return ensure_generic_inst_type(syms.listslot, slot_args, 1) as i32
-                if field == syms.get_disjoint:
-                    let gd_elem_ty = get_generic_inst_arg(recv_type, 0)
-                    var gd_slot_tid = find_generic_inst(syms.listslot, gd_elem_ty)
-                    if gd_slot_tid == 0:
-                        let gd_args: List[i32] = []
-                        gd_args.push(gd_elem_ty)
-                        gd_slot_tid = ensure_generic_inst_type(syms.listslot, gd_args, 1) as i32
-                    let gd_elems: List[i32] = []
-                    gd_elems.push(gd_slot_tid)
-                    gd_elems.push(gd_slot_tid)
-                    return ensure_tuple_type(gd_elems, 2) as i32
-                if field == syms.range_method:
-                    let vr_elem_ty = get_generic_inst_arg(recv_type, 0)
-                    return ensure_listrange_type_for(vr_elem_ty)
-                if field == syms.split_at:
-                    return ensure_listrange_pair_type_for(get_generic_inst_arg(recv_type, 0))
                 if field == syms.split_at_mut:
                     split_at_mut_call_nodes.insert(node, node)
                     record_builtin_receiver_view_origins(node, expr)
                     return ensure_mut_slice_pair_type_for(get_generic_inst_arg(recv_type, 0))
-                if field == syms.iter_place:
-                    let ip_elem_ty = get_generic_inst_arg(recv_type, 0)
-                    let ip_tid = find_generic_inst(syms.listiterplace, ip_elem_ty)
-                    if ip_tid != 0:
-                        return ip_tid
-                    let ip_args: List[i32] = []
-                    ip_args.push(ip_elem_ty)
-                    return ensure_generic_inst_type(syms.listiterplace, ip_args, 1) as i32
                 if field == syms.sequence:
                     return list_sequence_return_type(recv_type, mc_resolved_arg_count, node)
                 if field == syms.traverse:
@@ -39986,20 +39889,6 @@ impl Sema:
                 let map_slot_ret = map_slot_accessor_type(recv_type, mc_method_name_raw, node, expr)
                 if map_slot_ret != 0:
                     return map_slot_ret
-                if field == syms.entry:
-                    let ek = get_generic_inst_arg(recv_type, 0)
-                    let ev = get_generic_inst_arg(recv_type, 1)
-                    let entry_args: List[i32] = []
-                    entry_args.push(ek)
-                    entry_args.push(ev)
-                    return ensure_generic_inst_type(syms.hashmapentry, entry_args, 2) as i32
-            if type_name_sym == syms.hashmapentry:
-                if field == syms.or_insert:
-                    return check_slot_get_copy("HashMapEntry.or_insert", get_generic_inst_arg(recv_type, 1), node)
-                if field == syms.get:
-                    return check_slot_get_copy("HashMapEntry.get", get_generic_inst_arg(recv_type, 1), node)
-                if mc_method_name_raw == "set":
-                    return ty_void as i32
             if type_name_sym == syms.hashset:
                 if field == syms.insert or field == syms.clear:
                     return ty_void as i32
@@ -43571,14 +43460,6 @@ impl Sema:
                     rx_args.push(rx_elem)
                     ensure_generic_inst_type(syms.option, rx_args, 1)
                 return rx_elem
-            if base_name == "ListIterPlace" and get_generic_inst_arg_count(resolved as i32) > 0:
-                let vip_elem = get_generic_inst_arg(resolved as i32, 0)
-                var vip_slot = find_generic_inst(syms.listslot, vip_elem)
-                if vip_slot == 0:
-                    let vip_args: List[i32] = []
-                    vip_args.push(vip_elem)
-                    vip_slot = ensure_generic_inst_type(syms.listslot, vip_args, 1) as i32
-                return vip_slot
         // Generic Iter[T] protocol: look up next() method on the type,
         // extract T from its Option[T] return type. For a generic-inst
         // iterable the stored sig returns Option[<param>] — substitute the

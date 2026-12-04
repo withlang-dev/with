@@ -64,3 +64,12 @@ impl[T] Option[T]:
         match move self:
             Some(v) => Some(v)
             None => f()
+
+    /// Combine `Some(a)` and `Some(b)` into `Some((a, b))`, otherwise `None`.
+    pub move fn zip[U](other: Option[U]) -> Option[(T, U)]:
+        match move self:
+            Some(a) =>
+                match move other:
+                    Some(b) => Some((a, b))
+                    None => None
+            None => None

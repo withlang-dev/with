@@ -8607,13 +8607,10 @@ impl MirBuilder:
                         return lower_for_receiver(for_node, pat_or_sym, iter_expr, body_expr)
 
         // Handle for x in vec.iter() — redirect to lower_for_vec with the List receiver.
-        // Handle for slot in vec.iter_place() — redirect to lower_for_iter_place.
         if ast.kind(iter_expr) == NodeKind.NK_CALL:
             let call_callee = ast.get_data0(iter_expr)
             if ast.kind(call_callee) == NodeKind.NK_FIELD_ACCESS:
                 let recv = ast.get_data0(call_callee)
-                // Which iterator the call makes is Sema's record for it (#2043).
-                let iter_intrinsic = sema.method_intrinsic_in_body(body.instance_sym, iter_expr)
                 // `for x in xs.iter()` over a List is the implicit form's
                 // counter loop (§13), Sema's for_list_iter_recvs record
                 // (#2220 step 2: `ListIter` itself is std's view iterator).
@@ -8626,8 +8623,6 @@ impl MirBuilder:
                         if sema.type_needs_drop_frozen(it_elem) != 0 or sema.get_type_kind(sema.resolve_alias(elem_ty as TypeId)) == TypeKind.TY_REF:
                             return lower_for_iter_ref(for_node, pat_or_sym, recv, body_expr)
                         return lower_for_list(for_node, pat_or_sym, recv, body_expr)
-                if iter_intrinsic == MirIntrinsic.LIST_ITER_PLACE and sema.std_generic_of(expr_type(recv)) == StdGeneric.List:
-                    return lower_for_iter_place(for_node, pat_or_sym, recv, body_expr)
 
         // Generic iterator protocol: resolve next() on the iterator type.
         // #912: for a generic iterator, check_for recorded the concrete
@@ -10318,81 +10313,6 @@ impl MirBuilder:
         body.push_stmt(cur_bb, StmtKind.Assign, counter_place, add_rv, ast.get_start(iter_expr))
         terminate(TermKind.TK_GOTO, header_bb, 0, 0, 0)
 
-        pop_control_target()
-        switch_to(exit_bb)
-        unit_operand()
-
-    mut fn lower_for_iter_place(for_node: i32, pat_or_sym: i32, list_expr: i32, body_expr: i32) -> i32:
-        let slot_ty = loop_element_type(for_node)
-        // The slots write the list where it is (Sema requires a writable
-        // place, D172). Lowered as a value, the list was a retained copy
-        // (D120): the loop made the copy unique and every `slot.set`
-        // landed in it, so the list itself never changed.
-        let list_place = lower_expr_place(list_expr)
-        let len_local = new_temp(sema.ty_i64)
-        let len_place = place_for_local(len_local)
-        let len_args: List[i32] = []
-        len_args.push(body.new_operand(OperandKind.OK_COPY, list_place))
-        let len_args_id = body.new_call_args(len_args)
-        body.set_call_intrinsic(len_args_id, MirIntrinsic.LIST_LEN)
-        let len_after_bb = new_block()
-        let len_unit = unit_operand()
-        terminate(TermKind.TK_CALL, len_unit, len_args_id, len_place, len_after_bb)
-        switch_to(len_after_bb)
-        let counter_local = new_temp(sema.ty_i64)
-        let counter_place = place_for_local(counter_local)
-        let zero_op = int_const_operand(0, sema.ty_i64)
-        let zero_rv = body.new_rvalue(RvalueKind.RK_USE, zero_op, 0, 0)
-        body.push_stmt(cur_bb, StmtKind.Assign, counter_place, zero_rv, ast.get_start(list_expr))
-        let header_bb = new_block()
-        let body_bb = new_block()
-        let inc_bb = new_block()
-        let exit_bb = new_block()
-        terminate(TermKind.TK_GOTO, header_bb, 0, 0, 0)
-        push_control_target(for_label(for_node), ControlTargetKind.CT_LOOP, inc_bb, exit_bb, -1)
-        switch_to(header_bb)
-        let counter_op = body.new_operand(OperandKind.OK_COPY, counter_place)
-        let len_op = body.new_operand(OperandKind.OK_COPY, len_place)
-        let cmp_rv = body.new_rvalue(RvalueKind.RK_BIN_OP, BinaryOp.OP_LT, counter_op, len_op)
-        let cmp_local = new_temp(sema.ty_bool)
-        let cmp_place = place_for_local(cmp_local)
-        body.push_stmt(cur_bb, StmtKind.Assign, cmp_place, cmp_rv, ast.get_start(list_expr))
-        let cmp_read = body.new_operand(OperandKind.OK_COPY, cmp_place)
-        let vals: List[i64] = []
-        vals.push(1)
-        let targets: List[i32] = []
-        targets.push(body_bb as i32)
-        let table = body.new_switch_table(vals, targets)
-        terminate(TermKind.TK_SWITCH_INT, cmp_read, table, exit_bb, 0)
-        switch_to(body_bb)
-        make_unique_before_mutation(list_place)
-        let slot_local = new_temp(slot_ty)
-        let slot_place = place_for_local(slot_local)
-        let slot_args: List[i32] = []
-        slot_args.push(body.new_operand(OperandKind.OK_COPY, list_place))
-        slot_args.push(body.new_operand(OperandKind.OK_COPY, counter_place))
-        let slot_args_id = body.new_call_args(slot_args)
-        body.set_call_intrinsic(slot_args_id, MirIntrinsic.LIST_SLOT)
-        let slot_after_bb = new_block()
-        let slot_unit = unit_operand()
-        terminate(TermKind.TK_CALL, slot_unit, slot_args_id, slot_place, slot_after_bb)
-        switch_to(slot_after_bb)
-        bind_for_element_or_skip(for_node, pat_or_sym, slot_place, slot_ty, body_expr, inc_bb, false)
-        // #771 (the #729 loop shape): stmt temps created INSIDE the body must
-        // drop inside the body, not at the loop exit — the zero-iteration path
-        // reaches the exit without initializing them (freed stack garbage).
-        let loop_body_temp_frame = push_stmt_temp_frame()
-        let body_scoped = enter_body_scope(body_expr)
-        lower_expr_discard(body_expr)
-        leave_body_scope(body_scoped)
-        finish_stmt_temp_frame(loop_body_temp_frame)
-        terminate(TermKind.TK_GOTO, inc_bb, 0, 0, 0)
-        switch_to(inc_bb)
-        let cur_op2 = body.new_operand(OperandKind.OK_COPY, counter_place)
-        let one_op = int_const_operand(1, sema.ty_i64)
-        let add_rv = body.new_rvalue(RvalueKind.RK_BIN_OP, BinaryOp.OP_ADD, cur_op2, one_op)
-        body.push_stmt(cur_bb, StmtKind.Assign, counter_place, add_rv, ast.get_start(list_expr))
-        terminate(TermKind.TK_GOTO, header_bb, 0, 0, 0)
         pop_control_target()
         switch_to(exit_bb)
         unit_operand()
@@ -14181,9 +14101,6 @@ impl MirBuilder:
         if lowering == MethodLowering.OptMap or lowering == MethodLowering.OptCopied or lowering == MethodLowering.OptCloned:
             return lower_option_combinator_method(self_expr, lowering, arg_start, arg_count, node)
 
-        if lowering == MethodLowering.OptZip:
-            return lower_option_zip_method(self_expr, arg_start, arg_count, node)
-
         if lowering == MethodLowering.OptUnzip:
             return lower_option_unzip_method(self_expr, arg_count, node)
 
@@ -15310,7 +15227,7 @@ impl MirBuilder:
     // D120 (§2.3): the List, HashMap and HashSet intrinsics that write
     // their receiver.
     fn list_intrinsic_mutates(kind: MirIntrinsic) -> bool:
-        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_ENTRY or kind == MirIntrinsic.MAP_TAKE_AT
+        kind == MirIntrinsic.LIST_PUSH or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_REMOVE or kind == MirIntrinsic.LIST_EXTEND or kind == MirIntrinsic.LIST_RESTORE_FRONT or kind == MirIntrinsic.LIST_TAKE_FRONT or kind == MirIntrinsic.SPLIT_AT_MUT or kind == MirIntrinsic.MAP_INSERT or kind == MirIntrinsic.MAP_REMOVE or kind == MirIntrinsic.MAP_CLEAR or kind == MirIntrinsic.MAP_TAKE_AT
 
     // D120 (§2.3): whether a place holds a collection of values whose
     // buffer may be shared: a List (stage 1), a HashMap or HashSet (stage
@@ -15650,72 +15567,6 @@ impl MirBuilder:
         // the result owns.
         switch_to(join_bb)
         retire_decomposed_carrier(value_place)
-        operand_for_place(result_place, result_ty)
-
-    mut fn lower_option_zip_method(self_expr: i32, arg_start: i32, arg_count: i32, node: i32) -> i32:
-        if arg_count != 1:
-            mark_unsupported()
-            return unit_operand()
-        let span = ast.get_start(node)
-        var left_ty = expr_type(self_expr)
-        if left_ty == 0 or left_ty == sema.ty_void:
-            left_ty = type_receiver_type(self_expr)
-        let right_ty = expr_type(ast.get_extra(arg_start))
-        let left_elem_ty = generic_inst_arg_type(left_ty, sema.syms.option, 0)
-        let right_elem_ty = generic_inst_arg_type(right_ty, sema.syms.option, 0)
-        let result_ty = expr_type(node)
-        let tuple_ty = generic_inst_arg_type(result_ty, sema.syms.option, 0)
-        if left_ty == 0 or right_ty == 0 or left_elem_ty == 0 or right_elem_ty == 0 or result_ty == 0 or tuple_ty == 0:
-            mark_unsupported()
-            return unit_operand()
-        let left_place = lower_owned_receiver_place(self_expr, left_ty)
-        let right_place = lower_owned_receiver_place(ast.get_extra(arg_start), right_ty)
-        let result_local = new_temp(result_ty)
-        let result_place = place_for_local(result_local)
-        let left_some_bb = new_block()
-        let none_bb = new_block()
-        let right_some_bb = new_block()
-        let join_bb = new_block()
-
-        let left_disc = lower_enum_discriminant(left_place)
-        let left_vals: List[i64] = []
-        left_vals.push(enum_variant_discriminant_for_type(left_ty, sema.syms.some))
-        let left_targets: List[i32] = []
-        left_targets.push(left_some_bb as i32)
-        let left_table = body.new_switch_table(left_vals, left_targets)
-        terminate(TermKind.TK_SWITCH_INT, left_disc, left_table, none_bb, 0)
-
-        switch_to(left_some_bb)
-        let right_disc = lower_enum_discriminant(right_place)
-        let right_vals: List[i64] = []
-        right_vals.push(enum_variant_discriminant_for_type(right_ty, sema.syms.some))
-        let right_targets: List[i32] = []
-        right_targets.push(right_some_bb as i32)
-        let right_table = body.new_switch_table(right_vals, right_targets)
-        terminate(TermKind.TK_SWITCH_INT, right_disc, right_table, none_bb, 0)
-
-        switch_to(none_bb)
-        let none_fields: List[i32] = []
-        assign_enum_variant_to_place(result_place, result_ty, sema.syms.none, none_fields, span)
-        terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-
-        switch_to(right_some_bb)
-        let left_idx = enum_variant_index_for_type(left_ty, sema.syms.some)
-        let left_downcast = body.new_downcast_place(left_place, left_idx)
-        let left_payload_place = body.new_field_place(left_downcast, 0, left_elem_ty)
-        let right_idx = enum_variant_index_for_type(right_ty, sema.syms.some)
-        let right_downcast = body.new_downcast_place(right_place, right_idx)
-        let right_payload_place = body.new_field_place(right_downcast, 0, right_elem_ty)
-        let tuple_fields: List[i32] = []
-        tuple_fields.push(operand_for_place(left_payload_place, left_elem_ty))
-        tuple_fields.push(operand_for_place(right_payload_place, right_elem_ty))
-        let tuple_op = tuple_operand_from_fields(tuple_fields, tuple_ty, span)
-        let some_fields: List[i32] = []
-        some_fields.push(tuple_op)
-        assign_enum_variant_to_place(result_place, result_ty, sema.syms.some, some_fields, span)
-        terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
-
-        switch_to(join_bb)
         operand_for_place(result_place, result_ty)
 
     mut fn lower_option_unzip_method(self_expr: i32, arg_count: i32, node: i32) -> i32:
@@ -18754,7 +18605,7 @@ type LoweredFunction {
 // §4.3c (D119): the List intrinsics that read a list or write an element in
 // place. A literal they alone touch keeps its elements where they were built.
 fn stack_literal_reads(kind: MirIntrinsic):
-    kind == MirIntrinsic.LIST_GET or kind == MirIntrinsic.LIST_LEN or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_GET_DISJOINT or kind == MirIntrinsic.LIST_RANGE or kind == MirIntrinsic.LIST_GET_REF
+    kind == MirIntrinsic.LIST_GET or kind == MirIntrinsic.LIST_LEN or kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_GET_REF
 
 // The local holding what `local` was moved into, through every move.
 fn stack_literal_final(fwd: &List[i32], local: i32):
@@ -19421,7 +19272,7 @@ fn mir_mark_stack_literals(sema: &Sema, body: MirBody) -> MirBody:
             // A write of an element in place, or the buffer's raw address
             // handed out (`as_mut_ptr()` for a C call): the frame keeps the
             // elements; a constant table cannot.
-            if kind == MirIntrinsic.LIST_SET or kind == MirIntrinsic.LIST_SLOT or kind == MirIntrinsic.LIST_ITER_PLACE or kind == MirIntrinsic.LIST_GET_DISJOINT: written[local] = 1
+            if kind == MirIntrinsic.LIST_SET: written[local] = 1
             if dest > 0 and dest < local_count and sema.get_type_kind(sema.resolve_alias(out.local_type_ids[dest] as TypeId)) == TypeKind.TY_PTR: written[local] = 1
             if local != direct:
                 continue

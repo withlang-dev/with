@@ -23,8 +23,10 @@ var g_ci_realpath_cache_paths: List[str] = []
 var g_ci_realpath_cache_values: List[str] = []
 var g_cimport_last_error: str = ""
 var g_cimport_warnings: str = ""
-var g_cimport_untranslated_macros: str = ""
+var g_cimport_untranslated_macros_sb: StringBuilder = StringBuilder.new()
+var g_cimport_untranslated_macro_set: HashMap[str, bool] = [:]
 var g_cimport_omitted_symbol_names: List[str] = []
+var g_cimport_omitted_symbol_set: HashMap[str, bool] = [:]
 var g_cimport_omitted_symbol_reasons: List[str] = []
 // §16.2: each omission also records a source location (when libclang gives
 // one) and a directional category: "raw-modelable" (ABI-expressible, usable
@@ -32,7 +34,7 @@ var g_cimport_omitted_symbol_reasons: List[str] = []
 var g_cimport_omitted_symbol_locations: List[str] = []
 var g_cimport_omitted_symbol_categories: List[str] = []
 var g_cimport_included_files: str = ""
-var g_cimport_raw_function_names: str = ""
+var g_cimport_raw_function_set: HashMap[str, bool] = [:]
 // #1831: `|name|` for each declaration without a prototype this
 // translation emits; the manifest lines below carry it to the Frontend.
 var g_cimport_unprototyped_names: str = ""
@@ -49,8 +51,8 @@ var g_cimport_no_methods_types: List[str] = []
 // this compilation defined, and the ones the current translation defines. A
 // later header's constant of the same name is its own value, not a
 // duplicate declaration.
-var g_ci_prior_macro_consts: str = "|"
-var g_ci_current_macro_consts: str = "|"
+var g_ci_prior_macro_consts: HashMap[str, bool] = [:]
+var g_ci_current_macro_consts: HashMap[str, bool] = [:]
 
 // D109 (#2131): the `offsetof[T](f)` spelling of object macro `name` when
 // its value is an offsetof (`#define HEAPFRAME_ALIGNMENT offsetof(
@@ -81,14 +83,15 @@ fn ci_source_names_offsetof_macro(session: i64, src: &str) -> bool:
 // A compilation's first c_import starts with no earlier constants
 // (Zcu.expand_c_imports_frontend, beside with_cimport_reset_names).
 fn ci_reset_macro_consts():
-    g_ci_prior_macro_consts = "|"
-    g_ci_current_macro_consts = "|"
-    g_cimport_raw_function_names = ""
+    g_ci_prior_macro_consts = [:]
+    g_ci_current_macro_consts = [:]
+    g_cimport_raw_function_set = [:]
 
 // A macro constant this translation defines (#1753).
 fn ci_mark_macro_const_emitted(name: &str):
     with_cimport_mark_name_emitted(name)
-    g_ci_current_macro_consts = g_ci_current_macro_consts ++ name ++ "|"
+    if not g_ci_current_macro_consts.contains(name):
+        g_ci_current_macro_consts.insert(name.to_owned(), true)
 
 fn ci_migrate_set_unsafe_function_body_context(enabled: bool) -> Unit:
     g_ci_migrate_in_unsafe_function_body = enabled
@@ -364,8 +367,11 @@ fn ci_c_model_pointer_bytes() -> i64:
     if t.starts_with("wasm32") or t.starts_with("i386") or t.starts_with("i686") or t.starts_with("arm-") or t.starts_with("armv7") or t.starts_with("thumb"): return 4
     8
 
+var g_ci_c_model_sysroot: str = ""
+
 fn ci_set_c_model(triple: &str, sysroot: &str):
     g_ci_c_model_triple = triple
+    g_ci_c_model_sysroot = sysroot
     with_cimport_set_c_model(triple, sysroot)
 
 fn ci_add_windows_system_includes():
@@ -426,14 +432,16 @@ fn ci_warn(message: &str):
 fn c_import_warnings(): g_cimport_warnings ++ ""
 
 fn c_import_untranslated_macros_clear():
-    g_cimport_untranslated_macros = ""
+    g_cimport_untranslated_macros_sb = StringBuilder.new()
+    g_cimport_untranslated_macro_set = [:]
     return
 
 fn c_import_untranslated_macros():
-    g_cimport_untranslated_macros ++ ""
+    g_cimport_untranslated_macros_sb.to_str()
 
 fn c_import_omitted_symbols_clear():
     g_cimport_omitted_symbol_names = []
+    g_cimport_omitted_symbol_set = [:]
     g_cimport_omitted_symbol_reasons = []
     g_cimport_omitted_symbol_locations = []
     g_cimport_omitted_symbol_categories = []
@@ -527,25 +535,28 @@ fn ci_record_raw_function_name(name: &str):
     if name.len() == 0:
         return
     let safe = ci_escape_reserved(name)
-    let needle = "|" ++ safe ++ "|"
-    if ci_str_contains(g_cimport_raw_function_names, needle):
-        return
-    g_cimport_raw_function_names = g_cimport_raw_function_names ++ needle
+    if not g_cimport_raw_function_set.contains(safe):
+        g_cimport_raw_function_set.insert(safe, true)
+
+fn ci_is_ident_byte(c: u8) -> bool:
+    (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_'
 
 fn ci_translation_calls_raw_function(translated: &str) -> bool:
-    var pos = 0
-    let total = g_cimport_raw_function_names.len()
-    while pos < total:
-        while pos < total and g_cimport_raw_function_names[pos] == 124:
-            pos = pos + 1
-        let name_start = pos
-        while pos < total and g_cimport_raw_function_names[pos] != 124:
-            pos = pos + 1
-        if pos > name_start:
-            let name = g_cimport_raw_function_names.slice(name_start, pos)
-            if ci_str_contains(translated, name ++ "("):
-                return true
-        pos = pos + 1
+    if g_cimport_raw_function_set.len() == 0:
+        return false
+    let n = translated.len()
+    var i: isize = 0
+    while i < n:
+        if translated[i] == 40:  // '('
+            var end = i
+            var start = end
+            while start > 0 and ci_is_ident_byte(translated[start - 1]):
+                start -= 1
+            if start < end:
+                let ident = translated.slice(start, end)
+                if g_cimport_raw_function_set.contains(ident):
+                    return true
+        i += 1
     false
 
 fn ci_direct_call_name(translated: &str) -> str:
@@ -789,10 +800,11 @@ fn ci_take_rule_sites():
 fn ci_record_omitted_symbol_cat(name: &str, location: &str, category: &str, reason: &str):
     if name.len() == 0:
         return
-    for g_cimport_omitted_symbol_name in g_cimport_omitted_symbol_names:
-        if g_cimport_omitted_symbol_name == name:
-            return
-    g_cimport_omitted_symbol_names.push(with_str_clone_ref(name))
+    if g_cimport_omitted_symbol_set.contains(name):
+        return
+    let owned = with_str_clone_ref(name)
+    g_cimport_omitted_symbol_set.insert(owned, true)
+    g_cimport_omitted_symbol_names.push(owned)
     g_cimport_omitted_symbol_reasons.push(with_str_clone_ref(reason))
     g_cimport_omitted_symbol_locations.push(with_str_clone_ref(location))
     g_cimport_omitted_symbol_categories.push(with_str_clone_ref(category))
@@ -880,10 +892,13 @@ fn ci_untranslated_fn_macro_reason(body: &str) -> str:
 fn ci_record_untranslated_macro_reason(name: &str, reason: &str):
     if name.len() == 0:
         return
-    let needle = "|" ++ name ++ "|"
-    if ci_str_contains(g_cimport_untranslated_macros, needle):
+    if g_cimport_untranslated_macro_set.contains(name):
         return
-    g_cimport_untranslated_macros = g_cimport_untranslated_macros ++ needle
+    let owned = name.to_owned()
+    g_cimport_untranslated_macro_set.insert(owned, true)
+    g_cimport_untranslated_macros_sb.push_str("|")
+    g_cimport_untranslated_macros_sb.push_str(owned)
+    g_cimport_untranslated_macros_sb.push_str("|")
     ci_record_omitted_symbol(name, reason)
     return
 
@@ -999,8 +1014,10 @@ fn ci_resolve_cross_target_sysroot() -> str:
 fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bool = false) -> str:
     c_import_last_error_clear()
     g_cimport_warnings = ""
-    g_ci_prior_macro_consts = g_ci_prior_macro_consts ++ g_ci_current_macro_consts.slice(1, g_ci_current_macro_consts.len())
-    g_ci_current_macro_consts = "|"
+    for (k, _) in g_ci_current_macro_consts:
+        if not g_ci_prior_macro_consts.contains(k):
+            g_ci_prior_macro_consts.insert(k.to_owned(), true)
+    g_ci_current_macro_consts = [:]
     c_import_untranslated_macros_clear()
     c_import_omitted_symbols_clear()
     c_import_included_files_clear()
@@ -4778,7 +4795,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
         // earlier, and each stays reachable through its namespace).
         // A macro the header redefines is one constant of this import.
         let macro_key = "|" ++ name ++ "|"
-        if ci_str_contains(g_ci_current_macro_consts, macro_key) or (with_cimport_is_name_emitted(name) != 0 and not ci_str_contains(g_ci_prior_macro_consts, macro_key)):
+        if g_ci_current_macro_consts.contains(name) or (with_cimport_is_name_emitted(name) != 0 and not g_ci_prior_macro_consts.contains(name)):
             continue
 
         // Strip __extension__ wrapper (glibc)
@@ -20588,18 +20605,20 @@ fn ci_whole_value_uses(session: i64, cursor: i32) -> List[str]:
 
 // Every name read under `cursor` that is not the callee of a call: for a
 // function's name, a use of its address (`&br_md5_init` in a vtable's
-// initializer, `set_prf(cc, &br_tls12_sha256_prf)`).
-fn ci_value_reads(session: i64, cursor: i32) -> List[str]:
-    let reads = []
+// initializer, `set_prf(cc, &br_tls12_sha256_prf)`). Writes directly into `out`
+// without allocating per-AST-node lists (#3692).
+fn ci_collect_value_reads(session: i64, cursor: i32, mut out: HashMap[str, bool]):
     let kind = with_ci_cursor_kind(session, cursor)
     if kind == CXK_DECL_REF:
-        reads.push(with_ci_cursor_spelling(session, cursor))
-        return reads
-    for i in 0..with_ci_num_children(session, cursor):
+        let sp = with_ci_cursor_spelling(session, cursor)
+        if sp.len() > 0 and not out.contains(sp):
+            out.insert(sp.to_owned(), true)
+        return
+    let n = with_ci_num_children(session, cursor)
+    for i in 0..n:
         let child = with_ci_child(session, cursor, i)
         if i == 0 and kind == CXK_CALL_EXPR and with_ci_cursor_kind(session, ci_peel_transparent(session, child)) == CXK_DECL_REF: continue
-        for inner in ci_value_reads(session, child): reads.push(inner)
-    reads
+        ci_collect_value_reads(session, child, out)
 
 // The body's locals that live in its frame: not `static`, not a block-scope
 // `extern` declaration of a global.

@@ -147,6 +147,7 @@ impl CiProject:
     mut fn fd_draw_fnptr_verdicts():
         if fnptr_verdicts_drawn: return
         fnptr_verdicts_drawn = true
+        finalize_fnptr_evidence()
         let seen: HashMap[str, i32] = [:]
         // Every writer of a field, in order, without repeats; `?` for a
         // write that names no function.

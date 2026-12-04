@@ -3165,12 +3165,15 @@ fn conan_run_tool_in(argv: &str, cwd: &str, timeout_ms: i32) -> i32:
         runtime_eprint(runtime_read_file(stderr_path))
     rc
 
-// `<dir>/cc`: runs `<self> cc ...` after appending to `log` one line: the
+// `<dir>/cc`: runs `<self> cc ...` after recording one line into a per-PID file
+// under `<log>.d/` (no concurrent write interleaving under `make -j8`): the
 // working directory, a tab, and each argument followed by the byte 1 (an
 // argument may hold spaces and quotes: `-DOPENSSLDIR="/usr/local/ssl"`).
 fn conan_write_recording_cc(dir: &str, self_exe: &str, log: &str) -> str:
+    let log_dir = log ++ ".d"
+    let _mk = runtime_mkdir_p(log_dir)
     let path = dir ++ "/cc"
-    let _w = runtime_write_file(path, "#!/bin/sh\n{ printf '%s\\t' \"$PWD\"; printf '%s\\001' \"$@\"; printf '\\n'; } >> \"" ++ log ++ "\"\nexec \"" ++ self_exe.replace("\\", "/") ++ "\" cc \"$@\"\n")
+    let _w = runtime_write_file(path, "#!/bin/sh\n{ printf '%s\\t' \"$PWD\"; printf '%s\\001' \"$@\"; printf '\\n'; } >> \"" ++ log_dir ++ "/$$.log\"\nexec \"" ++ self_exe.replace("\\", "/") ++ "\" cc \"$@\"\n")
     let _x = with_fs_chmod(path, 0o755)
     path
 
@@ -3182,16 +3185,35 @@ fn conan_shell_quote(word: &str) -> str:
         if not ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.' or c == '/' or c == '=' or c == '+' or c == ':' or c == ',' or c == '@' or c == '%'): plain = false
     if plain: word.to_owned() else: "'" ++ word.replace("'", "'\\''") ++ "'"
 
+type ConanLoggedEntry {
+    key: str,
+    json: str,
+}
+
+impl Ord for ConanLoggedEntry:
+    fn cmp(other: &ConanLoggedEntry) -> i32: key.cmp(other.key)
+
 // The compile database of a make build, from the launcher's log: one entry
 // per compile (`-c`) of a C file that is still there (configure's own
-// conftest.c probes are not).
+// conftest.c probes are not). Entries are sorted by source path so parallel
+// `make -j` runs produce a deterministic compile_commands.json.
 fn conan_write_logged_compile_commands(log: &str, build_dir: &str) -> bool:
     let q = "\x22"
-    var entries = ""
-    for line in runtime_read_file(log).split("\n"):
+    var raw_lines = []
+    let log_dir = log ++ ".d"
+    if with_fs_is_dir(log_dir) != 0:
+        for path in with_fs_list_files(log_dir).split("\n"):
+            if path.len() == 0 or not path.ends_with(".log"): continue
+            for line in runtime_read_file(path).split("\n"):
+                if line.len() > 0: raw_lines.push(line)
+    if runtime_file_exists(log) != 0:
+        for line in runtime_read_file(log).split("\n"):
+            if line.len() > 0: raw_lines.push(line)
+    var keyed = []
+    let windows = runtime_sysinfo_os() == "Windows"
+    for line in raw_lines:
         let tab = line.find("\t")
         if tab <= 0: continue
-        let windows = runtime_sysinfo_os() == "Windows"
         let directory = if windows: conan_msys_path(line.slice(0, tab)) else: line.slice(0, tab).to_owned()
         let words = []
         var command = ""
@@ -3208,10 +3230,19 @@ fn conan_write_logged_compile_commands(log: &str, build_dir: &str) -> bool:
             if word.ends_with(".c") and not word.starts_with("-"): file = word.to_owned()
             if word == "-o" and wi + 1 < words.len(): output = words[wi + 1].to_owned()
         if file.len() == 0 or file.contains("conftest"): continue
-        if runtime_file_exists(conan_corpus_absolute(directory, file)) == 0: continue
-        if entries.len() > 0: entries = entries ++ ",\n"
-        entries = entries ++ "  {\n    " ++ q ++ "directory" ++ q ++ ": " ++ q ++ conan_json_escape(directory) ++ q ++ ",\n    " ++ q ++ "command" ++ q ++ ": " ++ q ++ conan_json_escape("cc " ++ command) ++ q ++ ",\n    " ++ q ++ "file" ++ q ++ ": " ++ q ++ conan_json_escape(file) ++ q ++ ",\n    " ++ q ++ "output" ++ q ++ ": " ++ q ++ conan_json_escape(output) ++ q ++ "\n  }"
-    entries.len() > 0 and runtime_write_file(build_dir ++ "/compile_commands.json", "[\n" ++ entries ++ "\n]\n") == 0
+        let abs_file = conan_corpus_absolute(directory, file)
+        if runtime_file_exists(abs_file) == 0: continue
+        let entry = "  {\n    " ++ q ++ "directory" ++ q ++ ": " ++ q ++ conan_json_escape(directory) ++ q ++ ",\n    " ++ q ++ "command" ++ q ++ ": " ++ q ++ conan_json_escape("cc " ++ command) ++ q ++ ",\n    " ++ q ++ "file" ++ q ++ ": " ++ q ++ conan_json_escape(file) ++ q ++ ",\n    " ++ q ++ "output" ++ q ++ ": " ++ q ++ conan_json_escape(output) ++ q ++ "\n  }"
+        keyed.push(ConanLoggedEntry { key: abs_file ++ "\0" ++ output, json: entry })
+    if keyed.len() == 0: return false
+    keyed.sort()
+    var sb = StringBuilder.with_capacity(keyed.len() * 256)
+    sb.push_str("[\n")
+    for (ei, item) in keyed.enumerate():
+        if ei > 0: sb.push_str(",\n")
+        sb.push_str(item.json)
+    sb.push_str("\n]\n")
+    runtime_write_file(build_dir ++ "/compile_commands.json", sb.to_str()) == 0
 
 // ── The recipe's shell on Windows ────────────────────────────────────
 //
@@ -3450,7 +3481,9 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
         problem = "configure could not configure " ++ what ++ " (the end of its output is above; " ++ build_dir ++ "/config.log has the rest when WITH_KEEP_BUILD is set)"
     if problem.len() == 0:
         runtime_eprint("  building...")
-        let build = conan_posix_step(sh, build_dir, [make_in_step, "-j8"], windows)
+        let cores = with_system_info().cpu_cores
+        let make_jobs = if cores < 2: 2 else: if cores > 16: 16 else: cores
+        let build = conan_posix_step(sh, build_dir, [make_in_step, f"-j{make_jobs}"], windows)
         let install = conan_posix_step(sh, build_dir, [make_in_step, if openssl_style: "install_sw" else: "install"], windows)
         if conan_run_tool_in(build, build_dir, 3600000) != 0 or conan_run_tool_in(install, build_dir, 600000) != 0:
             problem = what ++ " did not build (make's output is above)"

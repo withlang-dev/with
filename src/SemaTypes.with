@@ -147,8 +147,6 @@ enum MirIntrinsic: i32:
     GENERIC_CALL
     DYN_VTABLE_CMP
     DYN_DOWNCAST
-    ROTATE_LEFT
-    ROTATE_RIGHT
     LIST_WITH_CAPACITY
     LIST_NEW_IN
     FMT_TO_STR
@@ -200,14 +198,6 @@ enum MirIntrinsic: i32:
     FMT_BUF_WRITE_STR
     FMT_BUF_WRITE_FMT
     FMT_BUF_FINISH
-    LIST_SLOT
-    LIST_ITER_PLACE
-    MAP_ENTRY
-    ENTRY_OR_INSERT
-    ENTRY_GET
-    ENTRY_SET
-    LIST_GET_DISJOINT
-    LIST_RANGE
     SPLIT_AT
     SPLIT_AT_MUT
     LIST_GET_REF
@@ -308,7 +298,6 @@ enum MethodLowering: i32:
     OptMap
     OptCopied
     OptCloned
-    OptZip
     OptUnzip
     OptFlatten
     OptTranspose

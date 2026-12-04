@@ -1,4 +1,4 @@
-//! expect-error: Option.zip() expects an Option argument
+//! expect-error: cannot infer generic method type parameter 'U'
 
 fn main:
     let x: Option[i32] = Some(1)
