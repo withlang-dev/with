@@ -1,5 +1,5 @@
 //! expect-error: method 'u32.rotate_left' expects 1 argument(s), found 2
-//! expect-error: `push` expects 1 argument(s), found 2
+//! expect-error: method 'List.push' expects 1 argument(s), found 2
 
 // #2358: a builtin or library method called with more arguments than declared
 // is a diagnostic at the call, not an ICE in MIR lowering.

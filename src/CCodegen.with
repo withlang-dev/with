@@ -4299,9 +4299,9 @@ impl CCodegen:
         let recv = operand_text(body, recv_operand)
         let recv_tid = sema.resolve_alias(operand_tid(body, recv_operand))
         let recv_tk = sema.get_type_kind(recv_tid)
-        if recv_tk == TypeKind.TY_PTR or recv_tk == TypeKind.TY_REF:
-            return "(" ++ recv ++ ")"
-        "&(" ++ recv ++ ")"
+        let atomic_tid = if recv_tk == TypeKind.TY_PTR or recv_tk == TypeKind.TY_REF: sema.resolve_alias(sema.get_type_d0(recv_tid)) else: recv_tid
+        let ptr_text = if recv_tk == TypeKind.TY_PTR or recv_tk == TypeKind.TY_REF: "(" ++ recv ++ ")" else: "&(" ++ recv ++ ")"
+        "((" ++ c_type(atomic_tid as i32, 0) ++ "*)" ++ ptr_text ++ ")"
 
     mut fn atomic_recv_value_tid(body: &MirBody, args_id: i32) -> i32:
         let recv_operand = call_arg_operand(body, args_id, 0)

@@ -1,4 +1,4 @@
-//! expect-error: `store` expects at least 1 argument(s), found 0
+//! expect-error: method 'Atomic.store' expects 1-2 argument(s), found 0
 
 // #2358 with §14.17.1 (#1861): an Atomic method's trailing Ordering may be
 // omitted, but its value argument may not — MirLower materializes only the
