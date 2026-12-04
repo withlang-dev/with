@@ -4560,6 +4560,26 @@ impl Sema:
             return MirIntrinsic.FIXED_STRING_NEW
         MirIntrinsic.NONE
 
+    // Which Option/Result unwrap/expect intrinsic a specialized stdlib method
+    // (`Option.{unwrap, expect}`, `Result.{unwrap, expect}`) lowers to (#3483).
+    // Used when the method is instantiated as a D223 function value so its body
+    // preserves D61 `:?` error formatting and nullable-pointer Option ABI.
+    fn option_result_unwrap_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
+        if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.Move or sig_get_param_count(sig_idx) == 0:
+            return MirIntrinsic.NONE
+        let recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) != TypeKind.TY_GENERIC_INST:
+            return MirIntrinsic.NONE
+        let base_sym = get_type_d0(recv_ty as TypeId)
+        if base_sym != syms.option and base_sym != syms.result:
+            return MirIntrinsic.NONE
+        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node))
+        let dot = raw_name.rfind(".")
+        let name = if dot >= 0: raw_name.slice(dot + 1, raw_name.len()) else: raw_name
+        if name == "unwrap": return MirIntrinsic.OPT_UNWRAP
+        if name == "expect": return MirIntrinsic.OPT_EXPECT
+        MirIntrinsic.NONE
+
     // Determine expected argument type for an Atomic method call.
     fn atomic_method_expected_arg_type(order_type: i32, method_sym: i32, arg_index: i32) -> i32:
         if order_type == 0: return 0

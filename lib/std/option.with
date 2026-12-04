@@ -8,6 +8,7 @@
 // through `use std.option` alone.
 
 use std.traits
+use rt.panic_runtime
 
 /// A value that may or may not be present.
 /// `Some(value)` contains a value, `None` represents absence.
@@ -38,6 +39,36 @@ impl[T: Clone] Clone for Option[T]:
             None => None
 
 impl[T] Option[T]:
+    /// Return the `Some` payload, or panic if `None`.
+    pub comptime move fn unwrap() -> T:
+        match move self:
+            Some(v) => v
+            None => with_panic_ref("called unwrap on None", "", 0)
+
+    /// Return the `Some` payload, or panic with `msg` if `None`.
+    pub comptime move fn expect(msg: &str) -> T:
+        match move self:
+            Some(v) => v
+            None => with_panic_ref(msg, "", 0)
+
+    /// Return the `Some` payload, or `default` if `None`.
+    pub move fn unwrap_or(default: T) -> T:
+        match move self:
+            Some(v) => v
+            None => default
+
+    /// Return the `Some` payload, or compute a fallback via `f()` if `None`.
+    pub move fn unwrap_or_else(f: fn() -> T) -> T:
+        match move self:
+            Some(v) => v
+            None => f()
+
+    /// Transform `Some(v)` by applying `f(v)`, leaving `None` untouched.
+    pub move fn map[U](f: fn(T) -> U) -> Option[U]:
+        match move self:
+            Some(v) => Some(f(v))
+            None => None
+
     /// Return `f(v)` if `Some(v)`, otherwise `None`.
     pub move fn and_then[U](f: fn(T) -> Option[U]) -> Option[U]:
         match move self:
@@ -72,4 +103,18 @@ impl[T] Option[T]:
                 match move other:
                     Some(b) => Some((a, b))
                     None => None
+            None => None
+
+impl[A, B] Option[(A, B)]:
+    /// Split `Some((a, b))` into `(Some(a), Some(b))`, or `None` into `(None, None)`.
+    pub move fn unzip() -> (Option[A], Option[B]):
+        match move self:
+            Some((a, b)) => (Some(a), Some(b))
+            None => (None, None)
+
+impl[T] Option[Option[T]]:
+    /// Flatten `Option[Option[T]]` into `Option[T]`.
+    pub move fn flatten() -> Option[T]:
+        match move self:
+            Some(inner) => inner
             None => None

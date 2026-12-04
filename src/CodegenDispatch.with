@@ -10682,7 +10682,7 @@ impl Codegen:
                     wl_position_at_end(builder, borrowed_ok_bb)
                     if wl_count_struct_elem_types(carrier_ty) > 1:
                         let payload_storage = wl_build_struct_gep(builder, carrier_ty, recv, 1)
-                        if payload_resolved > 0 and mir_type_kind_at(payload_resolved) == TypeKind.TY_REF:
+                        if payload_resolved > 0 and (mir_type_kind_at(payload_resolved) == TypeKind.TY_REF or mir_type_kind_at(payload_resolved) == TypeKind.TY_STR):
                             let payload_ty = mir_sema_type_to_llvm(payload_sema)
                             result = wl_build_load(builder, payload_ty, wl_build_bitcast(builder, payload_storage, wl_ptr_type(context)))
                         else:

@@ -26,8 +26,6 @@ fn builtin_sig_table():
     // str.contains, starts_with and ends_with are declared in std (#3483).
     t.push(sig("array", "split_at", "mid: i64"))
     t.push(sig("array", "split_at_mut", "mid: i64"))
-    t.push(sig("Option", "expect", "msg: &str"))
-    t.push(sig("Result", "expect", "msg: &str"))
     t
 
 // The byte range of parameter `index`'s declared type in `params`, as

@@ -6925,7 +6925,7 @@ impl CCodegen:
                     if borrowed_carrier:
                         let payload_tid = sema.type_reflection_variant_payload_type_frozen(carrier_tid, payload_variant, 0)
                         let payload_resolved = sema.resolve_alias(payload_tid as TypeId)
-                        if sema.get_type_kind(payload_resolved) == TypeKind.TY_REF:
+                        if sema.get_type_kind(payload_resolved) == TypeKind.TY_REF or sema.get_type_kind(payload_resolved) == TypeKind.TY_STR:
                             out = out ++ "    " ++ dst ++ " = " ++ payload_text ++ ";\n"
                         else:
                             out = out ++ "    " ++ dst ++ " = &(" ++ payload_text ++ ");\n"

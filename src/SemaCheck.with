@@ -2033,7 +2033,7 @@ impl Sema:
                     let owner = method_owner_symbol_for_type(owner_ty as i32)
                     if owner != 0:
                         offset = 1
-                        if (method_has_mut_self_flag(owner, method) or builtin_method_requires_mutable_receiver(owner, method)) and places_overlap(recv, target):
+                        if method_has_mut_self_flag(owner, method) and places_overlap(recv, target):
                             return node
                 let in_recv = mutating_call_on_place(recv, target)
                 if in_recv > 0:
@@ -10111,7 +10111,8 @@ impl Sema:
             else if arg_count < required:
                 emit_error(if required < total: f"`{name}` expects at least {required} argument(s), found {arg_count}" else: f"`{name}` expects {total} argument(s), found {arg_count}", node)
             return
-        if arg_count > 0 and builtin_method_intrinsic(recv_type, name) != MirIntrinsic.NONE:
+        let bi = builtin_method_intrinsic(recv_type, name)
+        if arg_count > 0 and bi != MirIntrinsic.NONE and bi != MirIntrinsic.OPT_EXPECT:
             emit_error(f"`{name}` takes no arguments, found {arg_count}", node)
 
     fn builtin_method_intrinsic(recv_type: i32, method_name: &str) -> MirIntrinsic:
@@ -19206,16 +19207,16 @@ impl Sema:
 // states `comptime fn`; this is the one list of them.
 fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     if (name == "with_sysinfo_os" or name == "with_sysinfo_arch") and sema_path_is_runtime_implementation(path): return true
-    // The methods of `str`, `StringBuilder` and `List` the evaluator runs
-    // itself: std.string and std.collections declare them `comptime fn`,
-    // and their bodies, which call the runtime, are what runs at run time.
-    if not (sema_path_is_std_module(path, "string") or sema_path_is_std_module(path, "collections")): return false
+    // The methods of `str`, `StringBuilder`, `List`, `Option` and `Result` the
+    // evaluator runs itself: std declares them `comptime fn`, and their bodies,
+    // which call the runtime, are what runs at run time.
+    if not (sema_path_is_std_module(path, "string") or sema_path_is_std_module(path, "collections") or sema_path_is_std_module(path, "option") or sema_path_is_std_module(path, "result")): return false
     let dot = name.rfind(".")
     var method = if dot >= 0: name.slice(dot + 1, name.len()) else: name
     let recv_sep = method.find("__receiver__")
     if recv_sep >= 0:
         method = method.slice(0, recv_sep)
-    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push"]:
+    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push", "unwrap", "expect"]:
         if method == answered: return true
     false
 
@@ -22821,7 +22822,7 @@ impl Sema:
             observes = is_copy(payload as TypeId) != 0
             if not observes:
                 if owner_sym != 0 and builtin_intrinsic_method_return_type(recv_resolved, owner_sym, member) != 0:
-                    observes = builtin_method_requires_move_receiver(owner_sym, member) == false
+                    observes = method_has_move_self_flag(owner_sym, member) == 0
                 else:
                     let sig_idx = if owner_sym != 0: lookup_method_sig(owner_sym, member) else: -1
                     if sig_idx >= 0 and sig_get_param_count(sig_idx) > 0:
@@ -29217,8 +29218,6 @@ impl Sema:
         let owner = method_owner_symbol_for_type(resolved_recv as i32)
         if owner == 0:
             return false
-        if builtin_method_requires_mutable_receiver(owner, method):
-            return true
         method_has_mut_self_flag(owner, method)
 
     fn iter_mutator_participle_suggestion(name: &str) -> str:
@@ -36032,6 +36031,9 @@ impl Sema:
             record_generator_call_ref_origins(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
         if is_static != 0 and (owner_sym == syms.list or owner_sym == syms.hashmap or owner_sym == syms.hashset or owner_sym == syms.slotmap) and (method_fn_text == "new" or method_fn_text.ends_with(".new") or method_fn_text == "with_capacity" or method_fn_text.ends_with(".with_capacity")):
             note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
+        if owner_sym == syms.result and (method_fn_text == "unwrap" or method_fn_text.ends_with(".unwrap") or method_fn_text == "expect" or method_fn_text.ends_with(".expect")):
+            if get_type_kind(resolve_alias(concrete_owner as TypeId)) == TypeKind.TY_GENERIC_INST and get_generic_inst_arg_count(concrete_owner) >= 2:
+                register_unwrap_err_formatter(get_generic_inst_arg(concrete_owner, 1), node)
         if ret_ty != 0:
             let ret_r = resolve_alias(ret_ty as TypeId)
             if get_type_kind(ret_r) == TypeKind.TY_TUPLE and get_type_d1(ret_r) == 2:
@@ -38250,26 +38252,6 @@ impl Sema:
                 return true
         false
 
-    // Builtin methods have no declared signature node, so their receiver mode
-    // must still come from one Sema-owned contract. D21 makes this distinction
-    // ownership-critical: Mut retains the caller's place, while Move consumes
-    // it. Keep predicates and independently-cloning operations read-only.
-    fn builtin_method_receiver_mode(type_name_sym: i32, field: i32) -> ReceiverMode:
-        let method_name = pool_resolve(field)
-        if type_name_sym == syms.option:
-            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "unzip" or method_name == "flatten" or method_name == "transpose":
-                return ReceiverMode.Move
-        if type_name_sym == syms.result:
-            if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "transpose":
-                return ReceiverMode.Move
-        ReceiverMode.Read
-
-    fn builtin_method_requires_mutable_receiver(type_name_sym: i32, field: i32) -> bool:
-        if builtin_method_receiver_mode(type_name_sym, field) == ReceiverMode.Mut: true else: false
-
-    fn builtin_method_requires_move_receiver(type_name_sym: i32, field: i32) -> bool:
-        if builtin_method_receiver_mode(type_name_sym, field) == ReceiverMode.Move: true else: false
-
     // D22 §5.1: exact-payload eliminators are transparent when reached through
     // a shared carrier view. They inspect the carrier in place and return the
     // payload view; the owned Option/Result spelling remains a consuming call.
@@ -38574,7 +38556,7 @@ impl Sema:
                     // parent) was a view into the temporary Option.
                     let recv_resolved = resolve_alias(intrinsic_recv as TypeId)
                     let by_value = get_type_kind(recv_resolved) != TypeKind.TY_REF and get_type_kind(resolve_alias(ret as TypeId)) != TypeKind.TY_REF
-                    if by_value and builtin_method_requires_move_receiver(method_owner_symbol_for_type(recv_resolved as i32), field): record_transparent_view_origins(node, expr)
+                    if by_value and method_has_move_self_flag(method_owner_symbol_for_type(recv_resolved as i32), field) != 0: record_transparent_view_origins(node, expr)
                     else: record_builtin_receiver_view_origins(node, expr)
         let constructed = record_method_lowering(expr, field, arg_count, node, ret, known_recv_ty)
         if constructed != 0: constructed else: ret
@@ -39188,7 +39170,7 @@ impl Sema:
             let home = pool_resolve(facade_parented_ctor_methods.get(mc_sig_idx_for_effect).unwrap())
             let made = type_name(obj_type as i32)
             emit_error_with_help(f"`{made}.{pool_resolve(field)}` is a producer that receives a resource, so it is that resource's method (D214)", node, f"write `parent.{home}(…)` with the remaining arguments; to keep it a constructor of `{made}`, state `of {made}` on its fn item in the contract")
-        if mc_param_offset_for_resolution != 0 and mc_owner_sym_for_effect != 0 and (method_has_mut_self_flag(mc_owner_sym_for_effect, field) or builtin_method_requires_mutable_receiver(mc_owner_sym_for_effect, field)):
+        if mc_param_offset_for_resolution != 0 and mc_owner_sym_for_effect != 0 and method_has_mut_self_flag(mc_owner_sym_for_effect, field):
             refuse_captures_overlapping(expr, extra_start, mc_resolved_arg_count, mc_has_resolved_args, node)
         if mc_sig_idx_for_effect >= 0:
             for ai in 0..mc_resolved_arg_count:
@@ -39334,66 +39316,11 @@ impl Sema:
         let type_name_sym = method_owner_symbol_for_type(recv_type as i32)
         if type_name_sym != 0:
             let borrowed_payload_eliminator = builtin_borrowed_payload_eliminator(obj_type as i32, type_name_sym, field)
-            if builtin_method_requires_move_receiver(type_name_sym, field) and borrowed_payload_eliminator == 0 and is_shared_ref_like_receiver(obj_type as i32):
+            if method_has_move_self_flag(type_name_sym, field) != 0 and borrowed_payload_eliminator == 0 and is_shared_ref_like_receiver(obj_type as i32):
                 emit_error("consuming method requires an owned receiver", node)
                 return 0
-            if builtin_method_requires_mutable_receiver(type_name_sym, field):
-                // D27: `xs[i]` denotes the element place, so a mutating method on
-                // it mutates the element where it is. The element reads as a view
-                // (`&List[T]` for `rows[i]`), which is not a read-only receiver
-                // when the vector it indexes is a place the program may mutate.
-                var element_place = false
-                var indexed = expr
-                if ast.kind(indexed) == NodeKind.NK_GROUPED: indexed = ast.get_data0(indexed)
-                if ast.kind(indexed) == NodeKind.NK_INDEX:
-                    let packed = classify_place(indexed)
-                    element_place = unpack_place_kind(packed) != PlaceKind.PK_NotPlace and unpack_place_mut(packed) != PlaceMut.PM_ReadOnly and place_base_is_read_only_ref(indexed) == 0
-                if is_shared_ref_like_receiver(obj_type as i32) and not element_place:
-                    // A `&T` parameter is named with the `mut` parameter it
-                    // could be, as a user `mut fn` call through one is.
-                    let through_param = read_only_mutation_message(expr, node)
-                    if through_param.len() > 0: emit_error(through_param, node) else: emit_builtin_mutable_receiver_error(type_name_sym, field, node)
-                    return 0
-                // D27 (§2.3): projections through a shared view type bare, so
-                // the ref-ness only shows at the chain root — same walk as the
-                // user mut-method path.
-                if place_base_is_read_only_ref(expr) != 0:
-                    // A `&T` parameter is named with the `mut` parameter it
-                    // could be, as a user `mut fn` call through one is.
-                    let through_view = read_only_mutation_message(expr, node)
-                    if through_view.len() > 0: emit_error(through_view, node) else: emit_builtin_mutable_receiver_error(type_name_sym, field, node)
-                    return 0
-                // D172 (1), §9: a binding-rooted chain is read-only by its root
-                // (a plain `fn`'s receiver borrows immutably), which only
-                // classify_place knows: place_base_is_read_only_ref stops at
-                // an identifier root. The user `mut fn` path asks it; this one
-                // did not, so `fn grow(): self.xs.push(i)` grew the list while
-                // a caller held a view into it. The write is recorded before
-                // the refusal, so the receiver requirement names the `mut fn`.
-                if not element_place:
-                    let builtin_recv = classify_place(expr)
-                    if unpack_place_kind(builtin_recv) != PlaceKind.PK_NotPlace and unpack_place_mut(builtin_recv) == PlaceMut.PM_ReadOnly:
-                        note_place_effect(expr, EFF_WRITE)
-                        let message = read_only_mutation_message(expr, node)
-                        if message.len() > 0: emit_error(message, node) else: emit_builtin_mutable_receiver_error(type_name_sym, field, node)
-                        return 0
-                var deref_expr = expr
-                if ast.kind(deref_expr) == NodeKind.NK_GROUPED:
-                    deref_expr = ast.get_data0(deref_expr)
-                if ast.kind(deref_expr) == NodeKind.NK_UNARY and ast.get_data0(deref_expr) == UnaryOp.UOP_DEREF:
-                    let deref_ty = resolve_alias(check_expr(ast.get_data1(deref_expr)) as TypeId)
-                    let deref_tk = get_type_kind(deref_ty)
-                    if (deref_tk == TypeKind.TY_PTR or deref_tk == TypeKind.TY_REF) and get_type_d1(deref_ty) == 0:
-                        emit_builtin_mutable_receiver_error(type_name_sym, field, node)
-                        return 0
-                // mut.md Rev 8 §15.17 — mutating method on a view-bound
-                // for-loop variable (e.g., `for u in xs.iter(): u.push(1)`).
-                reject_mutation_through_view_binding(place_root_sym(expr), node)
-                check_mutation_against_views(expr, node)
             // mut.md Rev 8 §5.1 — user-defined methods declared with
-            // `mut self: Self` require a mutable place receiver. Warnings during
-            // P7..P11; promoted to errors at P12 lockdown. Builtins are already
-            // handled above via the hardcoded list.
+            // `mut self: Self` require a mutable place receiver.
             if method_has_mut_self_flag(type_name_sym, field):
                 // D178: the receiver's write is the callee's footprint under
                 // the receiver's path; the callee is named for the edge.
@@ -39437,7 +39364,7 @@ impl Sema:
                         // is a mutable place we'd be mutating.
                         check_call_mutation_against_views(expr, node, footprint_callee_sig, 0)
                     reject_mutation_through_view_binding(place_root_sym(expr), node)
-            else if method_has_move_self_flag(type_name_sym, field) != 0 or (builtin_method_requires_move_receiver(type_name_sym, field) and borrowed_payload_eliminator == 0):
+            else if method_has_move_self_flag(type_name_sym, field) != 0 and borrowed_payload_eliminator == 0:
                 // mutability.md — move self receiver: the call consumes the
                 // receiver binding. Copy receivers satisfy the same contract by
                 // copying, so the caller remains live (mutability.md §7).
@@ -39446,7 +39373,7 @@ impl Sema:
                 if not pipeline_implicit_iter.contains(node) and is_copy(obj_type) == 0:
                     note_place_effect(expr, EFF_CONSUME)
                     mark_moved_if_consumed(expr)
-            let is_mut_recv_call = not pipeline_implicit_iter.contains(node) and (method_has_mut_self_flag(type_name_sym, field) or builtin_method_requires_mutable_receiver(type_name_sym, field))
+            let is_mut_recv_call = not pipeline_implicit_iter.contains(node) and method_has_mut_self_flag(type_name_sym, field)
             if is_mut_recv_call:
                 // D178: a user method's write is its footprint under the
                 // receiver's path (an edge); a builtin's is the path itself.
@@ -39547,7 +39474,9 @@ impl Sema:
         // static predicate and is not unified here.)
         let call_param_offset = (not (is_static_receiver != 0)) as i32
         let call_effect_recv = if is_static_receiver != 0: 0 else: expr
-        if type_name_sym != 0:
+        let mc_direct_field_name = pool_resolve(field)
+        let is_carrier_direct_combinator = is_static_receiver == 0 and get_type_kind(recv_type) == TypeKind.TY_GENERIC_INST and ((type_name_sym == syms.option and (field == syms.unwrap or field == syms.expect or mc_direct_field_name == "unwrap_or" or mc_direct_field_name == "unwrap_or_else" or mc_direct_field_name == "map" or mc_direct_field_name == "unzip" or mc_direct_field_name == "flatten" or mc_direct_field_name == "transpose")) or (type_name_sym == syms.result and (field == syms.unwrap or field == syms.expect or mc_direct_field_name == "unwrap_or" or mc_direct_field_name == "unwrap_or_else" or mc_direct_field_name == "transpose")))
+        if type_name_sym != 0 and not is_carrier_direct_combinator:
             var generic_method_fn = lookup_generic_method_fn(type_name_sym, field)
             // §11.6 (#3048): a method of `impl[T: Bound] Trait for T` is the
             // receiver's when the receiver satisfies the bound.
@@ -42469,8 +42398,6 @@ impl Sema:
                                 recv_inner = resolve_alias(get_type_d0(recv_inner) as TypeId)
                             let owner_sym = method_owner_symbol_for_type(recv_inner as i32)
                             if owner_sym != 0:
-                                if builtin_method_requires_mutable_receiver(owner_sym, method_sym):
-                                    return 1
                                 if method_has_mut_self_flag(owner_sym, method_sym):
                                     return 1
             if expr_mutates_place(callee, sym) != 0:
@@ -42563,7 +42490,7 @@ impl Sema:
                             inner_resolved = resolve_alias(get_type_d0(inner_resolved) as TypeId)
                         let owner = method_owner_symbol_for_type(inner_resolved as i32)
                         if owner != 0:
-                            if method_has_mut_self_flag(owner, method) or builtin_method_requires_mutable_receiver(owner, method):
+                            if method_has_mut_self_flag(owner, method):
                                 return 1
             let ea = ast.get_data1(node)
             let ac = ast.get_data2(node)
@@ -44688,7 +44615,7 @@ impl Sema:
         // The arguments a call must write (a trailing one that may be
         // omitted is omitted); a method with no row takes none.
         let arg_count = if row < 0 or builtin_sig_required[row] < 0: 0 else: builtin_sig_required[row]
-        let mode = if builtin_method_is_constructor(field): ReceiverMode.None else: builtin_method_receiver_mode(owner_sym, field)
+        let mode = if builtin_method_is_constructor(field): ReceiverMode.None else: ReceiverMode.Read
         let has_receiver = mode != ReceiverMode.None
         let like = node as NodeId
         let arg_types = []
