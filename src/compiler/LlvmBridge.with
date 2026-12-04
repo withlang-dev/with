@@ -10,6 +10,7 @@
 use rt.rt_core
 use rt.platform
 use std.libc.abort
+use std.collections.{Order, Atomic}
 extern fn rt_sysinfo_os() -> str
 extern fn rt_sysinfo_arch() -> str
 
@@ -431,23 +432,6 @@ extern fn LLVMGetBasicBlockParent(bb: *mut u8) -> *mut u8
 extern fn LLVMGetInlineAsm(fn_ty: *mut u8, asm_str: *const u8, asm_len: u64, constraints: *const u8, constraints_len: u64, has_side_effects: i32, is_align_stack: i32, dialect: i32, can_throw: i32) -> *mut u8
 
 // ── String helper ───────────────────────────────────────────────
-pub enum Order: i32:
-    Relaxed = 0
-    Acquire = 1
-    Release = 2
-    AcqRel = 3
-    SeqCst = 4
-
-pub type Atomic[T] {
-    val: T,
-}
-
-impl[T] Atomic[T]:
-    pub fn store(value: T, order: Order = .SeqCst):
-        return
-    pub fn swap(value: T, order: Order = .SeqCst) -> T:
-        value
-
 let CSTR_THREAD_SLOTS: i32 = 64
 
 var cstr_slot_lock: Atomic[i32]

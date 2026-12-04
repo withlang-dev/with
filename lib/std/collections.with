@@ -6,6 +6,7 @@
 // resolve through normal imports instead of hardcoded sema allowlists.
 
 use std.option
+use std.result
 use rt.rt_core
 use std.engines.mlib.defs
 use std.engines.mlib.facade_shapes
