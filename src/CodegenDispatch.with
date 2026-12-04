@@ -10519,55 +10519,6 @@ impl Codegen:
             mir_emit_owned_map_insert(fn_val, fn_ty, args, key_sema, value_sema, wl_type_of(key), value_llvm)
             result = 0
 
-        else if intrinsic == MirIntrinsic.MAP_GET:
-            let recv_op = body.call_arg_operands[arg_start]
-            let map_ptr = mir_intrinsic_map_handle(body, args_id)
-            let key_raw = mir_intrinsic_arg(body, args_id, 1)
-            let key_ty = mir_hashmap_key_type(body, recv_op)
-            let key = mir_intrinsic_value_as(body, args_id, 1, key_raw, key_ty)
-            let key_alloca = create_entry_alloca(wl_type_of(key))
-            wl_build_store(builder, key, key_alloca)
-            let is_str_val = wl_const_int(i64_ty, (is_str_type(wl_type_of(key))) as i32, 0)
-            let fn_val = ensure_hm_fn("with_hashmap_get_ptr", ptr_ty)
-            let get_params: List[i64] = []
-            get_params.push(ptr_ty)
-            get_params.push(ptr_ty)
-            get_params.push(i64_ty)
-            let fn_ty = wl_function_type(ptr_ty, list_data_i64(get_params), 3, 0)
-            let get_args: List[i64] = []
-            get_args.push(map_ptr)
-            get_args.push(key_alloca)
-            get_args.push(is_str_val)
-            let value_ptr = wl_build_call(builder, fn_ty, fn_val, list_data_i64(get_args), 3)
-            // D22: Option[&V] uses the same nullable-pointer niche representation
-            // as SlotMap.get: null is None, and a live value address is Some(&V)
-            // (a `&str` view's Option is tagged, #1810). Any contextual Copy
-            // must already be explicit in MIR; codegen never chooses lookup
-            // ownership from V or the destination type.
-            result = mir_option_ref_from_slot_ptr(value_ptr, mir_intrinsic_dest_sema_type(body, dest_place))
-
-        else if intrinsic == MirIntrinsic.MAP_CONTAINS:
-            let recv_op = body.call_arg_operands[arg_start]
-            let map_ptr = mir_intrinsic_map_handle(body, args_id)
-            let key_raw = mir_intrinsic_arg(body, args_id, 1)
-            let key_ty = mir_hashmap_key_type(body, recv_op)
-            let key = mir_intrinsic_value_as(body, args_id, 1, key_raw, key_ty)
-            let key_alloca = create_entry_alloca(wl_type_of(key))
-            wl_build_store(builder, key, key_alloca)
-            let is_str_val = wl_const_int(i64_ty, (is_str_type(wl_type_of(key))) as i32, 0)
-            let fn_val = ensure_hm_fn("with_hashmap_contains", wl_i32_type(context))
-            let params: List[i64] = []
-            params.push(ptr_ty)
-            params.push(ptr_ty)
-            params.push(i64_ty)
-            let fn_ty = wl_function_type(wl_i32_type(context), list_data_i64(params), 3, 0)
-            let args: List[i64] = []
-            args.push(map_ptr)
-            args.push(key_alloca)
-            args.push(is_str_val)
-            let raw = wl_build_call(builder, fn_ty, fn_val, list_data_i64(args), 3)
-            result = wl_build_icmp(builder, wl_int_ne(), raw, wl_const_int(wl_i32_type(context), 0, 0))
-
         else if intrinsic == MirIntrinsic.MAP_CAPACITY:
             let map_ptr = mir_intrinsic_map_handle(body, args_id)
             let fn_val = ensure_hm_fn("with_hashmap_capacity", i64_ty)

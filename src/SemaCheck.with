@@ -10150,14 +10150,11 @@ impl Sema:
         if type_name == "HashMap":
             if method_name == "new": return MirIntrinsic.MAP_NEW
             if method_name == "insert": return MirIntrinsic.MAP_INSERT
-            if method_name == "get": return MirIntrinsic.MAP_GET
-            if method_name == "contains": return MirIntrinsic.MAP_CONTAINS
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             return MirIntrinsic.NONE
         if type_name == "HashSet":
             if method_name == "new": return MirIntrinsic.MAP_NEW
             if method_name == "insert": return MirIntrinsic.MAP_INSERT
-            if method_name == "contains": return MirIntrinsic.MAP_CONTAINS
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             return MirIntrinsic.NONE
         if type_name == "Option":
@@ -16559,7 +16556,8 @@ impl Sema:
             if get_type_kind(resolve_alias(rhs)) == TypeKind.TY_NEVER:
                 restore_scope_states(dq_entry_states)
                 restore_moved_field_state(dq_entry_mf)
-            let dj = resolve_contextual_default_join(join_expected, lhs_node, unwrapped, rhs_node, rhs_node, rhs as i32, D22_JOIN_ROLE_EXPR, node, "`??`")
+            let join_anchor = if borrow_pointee_join_node == node: 0 else: join_expected
+            let dj = resolve_contextual_default_join(join_anchor, lhs_node, unwrapped, rhs_node, rhs_node, rhs as i32, D22_JOIN_ROLE_EXPR, node, "`??`")
             // Record the sidecar (per-arm recording, same gap as the async
             // block): without it MirLower's fallback types the ?? node as
             // the CARRIER (Option), and a Never fallback arm then assigns
@@ -19256,7 +19254,7 @@ fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     let recv_sep = method.find("__receiver__")
     if recv_sep >= 0:
         method = method.slice(0, recv_sep)
-    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len", "pop", "clear", "remove"]:
+    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert"]:
         if method == answered: return true
     false
 
@@ -29437,8 +29435,12 @@ impl Sema:
             return ty_void as i32
         var expected_tuple = 0
         var expected_elem_start = 0
+        var expected_was_ref = false
         if has_expected_type != 0 and expected_expr_type != 0:
-            let expected = resolve_alias(expected_expr_type)
+            var expected = resolve_alias(expected_expr_type)
+            if get_type_kind(expected) == TypeKind.TY_REF and get_type_d1(expected) == 0 and get_type_d0(expected) != 0:
+                expected = resolve_alias(get_type_d0(expected) as TypeId)
+                expected_was_ref = true
             if get_type_kind(expected) == TypeKind.TY_TUPLE and get_type_d1(expected) == elem_count:
                 expected_tuple = expected as i32
                 expected_elem_start = get_type_d0(expected)
@@ -29459,7 +29461,7 @@ impl Sema:
                 // #1281: `(s.r, 1)` / `(make().1, 1)` — a field element is an
                 // implicit field move (§2.2, D32), the same as a struct field.
                 mark_moved_if_consumed(elem)
-        let result = if expected_tuple != 0:
+        let result = if expected_tuple != 0 and not expected_was_ref:
             expected_expr_type
         else:
             ensure_tuple_type(tuple_elems, elem_count)
@@ -37258,8 +37260,6 @@ impl Sema:
                 return recv_type
             if tk == TypeKind.TY_GENERIC_INST:
                 let value_ty = get_generic_inst_arg(resolved as i32, 1)
-                if field == syms.get:
-                    return ensure_option_ref_type_for(value_ty)
                 if field == syms.remove:
                     return ensure_option_type_for(value_ty)
         if owner_sym == syms.hashset:
@@ -37459,10 +37459,10 @@ impl Sema:
                     map_params.push(map_elem)
                     return ensure_fn_type(map_params, 1, 0 as TypeId) as i32
         if owner_sym == syms.hashset:
-            if (field == syms.insert or field == syms.contains or field == syms.remove) and arg_index == 0:
+            if (field == syms.insert or field == syms.remove) and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 0)
         if owner_sym == syms.hashmap:
-            if (field == syms.insert or field == syms.get or field == syms.contains or field == syms.remove) and arg_index == 0:
+            if (field == syms.insert or field == syms.remove) and arg_index == 0:
                 return get_generic_inst_arg(resolved as i32, 0)
             if field == syms.insert and arg_index == 1:
                 return get_generic_inst_arg(resolved as i32, 1)
@@ -37538,7 +37538,8 @@ impl Sema:
         if arg_node <= 0 or expected_ty == 0:
             return false
         let k = ast.kind(arg_node)
-        if k != NodeKind.NK_IF_EXPR and k != NodeKind.NK_MATCH:
+        let is_default_join = k == NodeKind.NK_BINARY and ast.get_data0(arg_node) == BinaryOp.OP_DEFAULT
+        if k != NodeKind.NK_IF_EXPR and k != NodeKind.NK_MATCH and not is_default_join:
             return false
         let r = resolve_alias(expected_ty as TypeId)
         get_type_kind(r) == TypeKind.TY_REF and get_type_d1(r) == 0 and get_type_d0(r) != 0
@@ -38609,7 +38610,7 @@ impl Sema:
         let lowering = method_lowering_kind(raw_recv, recv, expr, field, arg_count, intrinsic)
         // A map or set hashes and compares its key (#2180) on creation and
         // key-probing operations; len, clear and slot-walk traversals do neither.
-        let map_uses_key = intrinsic == MirIntrinsic.MAP_NEW or intrinsic == MirIntrinsic.MAP_INSERT or intrinsic == MirIntrinsic.MAP_GET or intrinsic == MirIntrinsic.MAP_CONTAINS or intrinsic == MirIntrinsic.MAP_REMOVE
+        let map_uses_key = intrinsic == MirIntrinsic.MAP_NEW or field == syms.insert or field == syms.get or field == syms.contains or field == syms.remove
         if recv > 0 and map_uses_key:
             let map_ty = auto_deref_ref_ptr_type(resolve_alias(recv as TypeId)) as i32
             if get_type_kind(map_ty as TypeId) == TypeKind.TY_GENERIC_INST and get_generic_inst_arg_count(map_ty) >= 1:
@@ -39803,13 +39804,13 @@ impl Sema:
                     if split_arg_ty != 0:
                         let split_index_ty = ty_i64 as i32
                         check_builtin_method_call_arg(mc_call_name, 0, split_index_ty, split_arg_ty, ast.get_extra(extra_start))
-            else if type_name_sym == syms.hashmap and (field == syms.get or field == syms.contains or field == syms.remove):
+            else if type_name_sym == syms.hashmap and field == syms.remove:
                 // D110: the key in its declared mode (BuiltinSigs): a `&K` probe;
                 // an owned argument auto-refs at the call site.
                 if arg_count >= 1:
                     check_builtin_key_arg(mc_call_name, recv_type, node, 0, arg_types[0], ast.get_extra(extra_start))
-            else if type_name_sym == syms.hashset and (field == syms.insert or field == syms.contains or field == syms.remove):
-                // D110: insert(value: T) stores it; contains/remove(value: &T) observe.
+            else if type_name_sym == syms.hashset and (field == syms.insert or field == syms.remove):
+                // D110: insert(value: T) stores it; remove(value: &T) observes.
                 if arg_count >= 1:
                     check_builtin_key_arg(mc_call_name, recv_type, node, 0, arg_types[0], ast.get_extra(extra_start))
             // Return types for builtin generic methods
@@ -39839,21 +39840,12 @@ impl Sema:
             if type_name_sym == syms.hashmap:
                 if field == syms.insert:
                     return ty_void as i32
-                if field == syms.get:
-                    // D22 seeds map lookup from the receiver only. TODO(D22):
-                    // preserve this origin through every transparent carrier,
-                    // pattern, `?`, `??`, and eliminator instead of merely
-                    // recording it at the producer.
-                    record_builtin_receiver_view_origins(node, expr)
-                    return ensure_option_ref_type_for(get_generic_inst_arg(recv_type, 1))
-                if field == syms.contains:
-                    return ty_bool as i32
                 if field == syms.remove:
                     return ensure_option_type_for(get_generic_inst_arg(recv_type, 1))
             if type_name_sym == syms.hashset:
                 if field == syms.insert:
                     return ty_void as i32
-                if field == syms.contains or field == syms.remove:
+                if field == syms.remove:
                     return ty_bool as i32
             if type_name_sym == syms.option:
                 // TODO(D22): Option/Result payload projection is transparent to
@@ -40052,12 +40044,6 @@ impl Sema:
         if builtin_ret != 0:
             if type_name_sym == syms.list and pool_resolve(field) == "new_in":
                 check_list_new_in_call(node, arg_types, extra_start, mc_resolved_arg_count)
-            // TODO(D22): producer seeding below is insufficient on its own.
-            // Builtin eliminators must transfer semantic origin sets exactly as
-            // their non-builtin equivalents; no intrinsic may become an origin
-            // erasure boundary.
-            if field == syms.get and type_name_sym == syms.hashmap:
-                record_builtin_receiver_view_origins(node, expr)
             typed_expr_types.insert(node, builtin_ret)
             return builtin_ret
 

@@ -5436,6 +5436,8 @@ pub fn with_hashmap_insert(map: *mut u8, key: *const u8, val: *const u8, is_str_
 // D22 lookup primitive: a nullable pointer observes map-owned value storage.
 // The compiler wraps it as Option[&V]; this function never transfers ownership.
 pub fn with_hashmap_get_ptr(map: *mut u8, key: *const u8, is_str_key: i64) -> *mut u8:
+    if map as i64 == 0:
+        return 0 as *mut u8
     // key type already stored in struct
     let m = map as i64
     let slot = hm_find_slot(m, key)
@@ -5459,6 +5461,8 @@ pub fn with_hashmap_contains(map: *mut u8, key: *const u8, is_str_key: i64) -> i
 // Removes `key`'s entry: its value's bytes go to `val_out`, its slot becomes
 // a removed one and its entry dead, the others keep their order.
 pub fn with_hashmap_remove(map: *mut u8, key: *const u8, val_out: *mut u8, is_str_key: i64) -> i32:
+    if map as i64 == 0:
+        return 0
     // key type already stored in struct
     let m = map as i64
     let slot = hm_find_slot(m, key)
@@ -5477,6 +5481,8 @@ pub fn with_hashmap_remove(map: *mut u8, key: *const u8, val_out: *mut u8, is_st
 // leaked. The stored key's bytes are transported into `key_out`, leaving
 // `key_out` the key's sole owner.
 pub fn with_hashmap_remove_entry(map: *mut u8, key: *const u8, key_out: *mut u8, val_out: *mut u8) -> i32:
+    if map as i64 == 0:
+        return 0
     let m = map as i64
     let slot = hm_find_slot(m, key)
     if slot < 0: return 0

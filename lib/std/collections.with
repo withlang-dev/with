@@ -1211,6 +1211,16 @@ impl[K, V] HashMap[K, V]:
     pub fn ulen32() -> u32: checked_ulen32(self.len())
     pub fn is_empty() -> bool: self.len() == 0
 
+    /// Whether `key` is present in the map.
+    pub comptime fn contains(key: &K) -> bool:
+        with_hashmap_contains(hashmap_raw(self), &raw const *key as *const u8, 0) != 0
+
+    /// Observe the value stored under `key`, if present (D22).
+    pub comptime fn get(key: &K) -> Option[&V] from self:
+        let slot = with_hashmap_get_ptr(hashmap_raw(self), &raw const *key as *const u8, 0)
+        if slot == null: return None
+        Some(unsafe { &*(slot as *const V) })
+
     /// Remove every entry, dropping keys and values while keeping capacity.
     pub comptime mut fn clear():
         let mp = hashmap_raw(self)
@@ -1351,6 +1361,10 @@ impl[T] HashSet[T]:
     pub fn len64() -> i64: self.len()
     pub fn ulen32() -> u32: checked_ulen32(self.len())
     pub fn is_empty() -> bool: self.len() == 0
+
+    /// Whether `value` is present in the set.
+    pub comptime fn contains(value: &T) -> bool:
+        with_hashmap_contains(hashset_raw(self), &raw const *value as *const u8, 0) != 0
 
     /// Remove every element, dropping each while keeping capacity.
     pub comptime mut fn clear():
