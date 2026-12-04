@@ -5,4 +5,4 @@
 
 fn main:
     let xs = [3, 1, 2]
-    let _ = xs |> filter(it > 0) |> sort_by((a, b) => b.cmp(a))
+    let _ = xs |> filter(it > 0) |> sort_by(it * -1)

@@ -1,7 +1,7 @@
 //! expect-stdout: ok
 
 // A parameter's effects are complete after the effect fixpoint, and a body
-// checked again after it keeps them. `List.sort_by` passes its comparison to
+// checked again after it keeps them. `List.sort_with` passes its comparison to
 // `by_compare`, where it escapes into the returned closure; MIR lowering
 // checks each concrete specialization again, and that second check wrote the
 // body's direct effects over the completed ones. `analyze audit:all` then
@@ -14,7 +14,7 @@ fn program_text -> str:
     "type Entry { start: i32, name: str }\n" ++
         "fn main:\n" ++
         "    var entries = [Entry { start: 3, name: \"c\" }, Entry { start: 9, name: \"z\" }, Entry { start: 5, name: \"m\" }]\n" ++
-        "    entries.sort_by((a, b) => b.start - a.start)\n" ++
+        "    entries.sort_with((a, b) => b.start - a.start)\n" ++
         "    for e in entries: print(e.name)\n"
 
 fn main:

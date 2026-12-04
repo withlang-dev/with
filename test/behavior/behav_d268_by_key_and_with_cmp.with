@@ -1,0 +1,91 @@
+//! expect-stdout: sort_by=a:1,b:2,c:3
+//! expect-stdout: sorted_by=a:1,b:2,c:3
+//! expect-stdout: sorted_by_temp=a:1,b:2,c:3
+//! expect-stdout: stable_sort_by=a:1,b:1,c:1,d:2,e:2
+//! expect-stdout: min_max_by=a:1,c:3
+//! expect-stdout: owned_iter=a:1,b:2,c:3|a:1,c:3|c:3,b:2,a:1|a:1,c:3
+//! expect-stdout: with_cmp=3,2,1|a:1,b:1,c:1,d:2,e:2|3,2,1|3,2,1|1,3
+
+// D268: `_by` takes a 1-argument key extractor `fn(&T) -> K` (K: Ord, T need
+// not be Ord); `_with` takes a 2-argument comparator `fn(&T, &T) -> i32`.
+
+type Item {
+    label: str,
+    rank: i32,
+}
+
+fn fmt_items(xs: &List[Item]) -> str:
+    var out = ""
+    for i in 0..xs.len():
+        if i > 0: out = out ++ ","
+        out = out ++ f"{xs[i].label}:{xs[i].rank}"
+    out
+
+fn fmt_ints(xs: &List[i32]) -> str:
+    var out = ""
+    for i in 0..xs.len():
+        if i > 0: out = out ++ ","
+        out = out ++ f"{xs[i]}"
+    out
+
+fn main:
+    // 1. sort_by on a non-Ord struct
+    var items = [Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }]
+    items.sort_by(it.rank)
+    print("sort_by=" ++ fmt_items(&items))
+
+    // 2. sorted_by on a named place and on a uniquely owned temporary (non-Ord struct)
+    let src = [Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }]
+    let s1 = src |> sorted_by(it.rank)
+    print("sorted_by=" ++ fmt_items(&s1))
+
+    let s2 = [Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }] |> sorted_by(it.rank)
+    print("sorted_by_temp=" ++ fmt_items(&s2))
+
+    // 3. stable_sort_by preserves input order among equal keys
+    var st = [
+        Item { label: "d", rank: 2 },
+        Item { label: "a", rank: 1 },
+        Item { label: "e", rank: 2 },
+        Item { label: "b", rank: 1 },
+        Item { label: "c", rank: 1 },
+    ]
+    st.stable_sort_by(it.rank)
+    print("stable_sort_by=" ++ fmt_items(&st))
+
+    // 4. min_by and max_by with a key on a non-Ord struct
+    let mn = src |> min_by(it.rank)
+    let mx = src |> max_by(it.rank)
+    let mn_item = mn.unwrap()
+    let mx_item = mx.unwrap()
+    print(f"min_max_by={mn_item.label}:{mn_item.rank},{mx_item.label}:{mx_item.rank}")
+
+    // 5. Value-yielding iterators (into_iter): iter_sorted_by, iter_min_by, iter_max_by,
+    //    iter_sorted_with, iter_min_with, iter_max_with
+    let oi_s = [Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }].into_iter() |> sorted_by(it.rank)
+    let oi_mn = ([Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }].into_iter() |> min_by(it.rank)).unwrap()
+    let oi_mx = ([Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }].into_iter() |> max_by(it.rank)).unwrap()
+    let oi_sw = [Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }].into_iter() |> sorted_with((a, b) => b.rank.cmp(&a.rank))
+    let oi_mw = ([Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }].into_iter() |> min_with((a, b) => a.rank.cmp(&b.rank))).unwrap()
+    let oi_xw = ([Item { label: "c", rank: 3 }, Item { label: "a", rank: 1 }, Item { label: "b", rank: 2 }].into_iter() |> max_with((a, b) => a.rank.cmp(&b.rank))).unwrap()
+    print("owned_iter=" ++ fmt_items(&oi_s) ++ f"|{oi_mn.label}:{oi_mn.rank},{oi_mx.label}:{oi_mx.rank}|" ++ fmt_items(&oi_sw) ++ f"|{oi_mw.label}:{oi_mw.rank},{oi_xw.label}:{oi_xw.rank}")
+
+    // 6. All _with comparator forms preserve the old comparator behavior
+    var nums: List[i32] = [1, 3, 2]
+    nums.sort_with((a, b) => b.cmp(a))
+
+    var st_w = [
+        Item { label: "d", rank: 2 },
+        Item { label: "a", rank: 1 },
+        Item { label: "e", rank: 2 },
+        Item { label: "b", rank: 1 },
+        Item { label: "c", rank: 1 },
+    ]
+    st_w.stable_sort_with((a, b) => a.rank.cmp(&b.rank))
+
+    let nums_orig: List[i32] = [1, 3, 2]
+    let sw = nums_orig |> sorted_with((a, b) => b.cmp(a))
+    let sw_tmp: List[i32] = [1, 3, 2] |> sorted_with((a, b) => b.cmp(a))
+    let mw = (nums_orig.iter() |> min_with((a, b) => a.cmp(b))).unwrap()
+    let xw = (nums_orig.iter() |> max_with((a, b) => a.cmp(b))).unwrap()
+    print("with_cmp=" ++ fmt_ints(&nums) ++ "|" ++ fmt_items(&st_w) ++ "|" ++ fmt_ints(&sw) ++ "|" ++ fmt_ints(&sw_tmp) ++ f"|{mw},{xw}")

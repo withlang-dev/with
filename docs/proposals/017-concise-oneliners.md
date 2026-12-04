@@ -564,9 +564,9 @@ as spelled in the standard library where it already exists.
 | `tac` | `with -e 'lines.reversed()'` |
 | `sort` | `with -e 'lines.sorted()'` |
 | `sort -r` | `with -e 'lines |> sorted |> reversed'` |
-| `sort -n` | `with -e 'lines.sorted_by(it.float())'` † |
+| `sort -n` | `with -e 'lines |> sorted_by(it.float())'` |
 | `sort -u` | `with -e 'lines |> sorted |> dedup'` |
-| `sort -k2,2` | `with -e 'lines.sorted_by(it.fields()[1])'` † |
+| `sort -k2,2` | `with -e 'lines |> sorted_by(it.fields()[1])'` |
 | `uniq` | `with -e 'lines.dedup()'` |
 | `sort \| uniq -c` | `with -e 'lines |> counts |> sorted'` † (count, tab, value) |
 | `sort \| uniq -c \| sort -rn` | `with -e 'lines |> counts |> sorted |> reversed'` |
@@ -640,7 +640,7 @@ iterates.
 | **A scoped output sink**: `with output_to(file): …` | Everything With prints inside the scope, in called functions too, goes to the sink. The previous sink is restored when the scope ends, on a panic as well. Scopes nest, and one task's scope does not redirect another's. C output and raw descriptor writes are untouched. Useful for tests, reports and capturing a function's output; `-i` is one user of it. |
 | **`increment(key, by)`** on a map, `by` defaulting to 1 | A grouped sum. The one-argument call keeps working. |
 | **`run(command, args)`** | `args` is a sequence of `str`, one argument each. The command is executed directly, with no shell. It returns `Unit` on success and fails otherwise. A stream argument is collected and the command runs once; past the system's limit that is an error naming the limit, never silent batching. No variadic form. |
-| **Sequence stages to add** | `grep(regex)`, `mean`, `tail(n)`, `counts` (`(count, value)` pairs, first-seen order), key-extracting `sorted_by` (today's `sorted_by` takes a two-argument comparator `fn(&T, &T) -> i32`), and `join(sep)` on a stream as well as a list. These exist today and are used as they are: `count`, `sum`, `min`, `max`, `take`, `skip`, `dedup`, `unique`, `sorted`, `reversed`, `shuffled`. The lazy ones must not read more input than they need. |
+| **Sequence stages to add** | `grep(regex)`, `mean`, `tail(n)`, `counts` (`(count, value)` pairs, first-seen order), and `join(sep)` on a stream as well as a list. These exist today and are used as they are: `count`, `sum`, `min`, `max`, `take`, `skip`, `dedup`, `unique`, `sorted`, `sorted_by` (D268), `reversed`, `shuffled`. The lazy ones must not read more input than they need. |
 | **`str`** | `int()`, `float()`: parse, panicking on text that is not a number. `matches(regex)`, `reversed()`. |
 | **`walk(path)`** | Every path under a directory, lazily. |
 | **The one-liner prelude module** (§6) | Exports `run`, `walk` and whatever else the table uses without a receiver. |
