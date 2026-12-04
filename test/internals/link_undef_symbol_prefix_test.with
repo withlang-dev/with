@@ -1,0 +1,39 @@
+//! expect-stdout: ok
+use compiler.Link
+
+// #921: undefined-symbol predicates match C / @[c_export] symbol names at line
+// start (after optional Mach-O `_` or COFF `__imp_`), never substrings inside
+// With's `__with_mod_<hash>__<name>` mangling.
+
+fn main:
+    // Module-mangled names carrying clang_/wl_/LLVM/fopen substrings must NOT
+    // trigger the LLVM bridge or libc runtime selection.
+    let mangled =
+        "___with_mod_3892045567993608383__comp_clang_main_built_archive\n" ++
+        "__with_mod_123__my_wl_helper\n" ++
+        "___with_mod_456__parse_LLVM_version\n" ++
+        "__with_mod_789__my_fopen_wrapper\n" ++
+        "_with_print\n"
+    assert(not link_stage_undefined_symbols_need_llvm_bridge(mangled))
+    assert(link_stage_should_use_rt_core_from_undef(mangled))
+    assert(link_stage_undefined_symbols_need_fiber_runtime(mangled) == 0)
+
+    // Real bridge symbols match across Mach-O (`_`), ELF (bare), and COFF (`__imp_`).
+    assert(link_stage_undefined_symbols_need_llvm_bridge("_wl_module_create\n"))
+    assert(link_stage_undefined_symbols_need_llvm_bridge("wl_module_create\n"))
+    assert(link_stage_undefined_symbols_need_llvm_bridge("_LLVMCreateModule\n"))
+    assert(link_stage_undefined_symbols_need_llvm_bridge("__imp_LLVMCreateModule\n"))
+    assert(link_stage_undefined_symbols_need_llvm_bridge("_clang_createIndex\n"))
+    assert(link_stage_undefined_symbols_need_llvm_bridge("clang_createIndex\n"))
+
+    // Exact libc symbols still switch off rt_core, while prefixed names do not.
+    assert(not link_stage_should_use_rt_core_from_undef("_with_print\n_fopen\n"))
+    assert(not link_stage_should_use_rt_core_from_undef("with_print\nfopen\n"))
+    assert(link_stage_should_use_rt_core_from_undef("with_print\nfopen_wrapper\n"))
+
+    // Fiber runtime prefix matching.
+    assert(link_stage_undefined_symbols_need_fiber_runtime("_with_fiber_spawn\n") == 1)
+    assert(link_stage_undefined_symbols_need_fiber_runtime("with_channel_send\n") == 1)
+    assert(link_stage_undefined_symbols_need_fiber_runtime("___with_mod_1__test_with_fiber_name\n") == 0)
+
+    print("ok")
