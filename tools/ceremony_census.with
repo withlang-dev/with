@@ -179,7 +179,7 @@ impl Census:
                 if word(i + 1) == "len" and i + 4 < n and tokens.get_tag(i + 4) == TokenKind.TK_KW_AS: self.bump(f"len-cast\t{area}")
             else if tag == TokenKind.TK_KW_LET and i + 2 < n and word(i + 1) == "_" and tokens.get_tag(i + 2) == TokenKind.TK_EQ:
                 self.bump(f"let-underscore\t{area}")
-            else if tag == TokenKind.TK_KW_MOVE and i + 1 < n and tokens.get_tag(i + 1) == TokenKind.TK_IDENT and word(i + 1) != "self":
+            else if tag == TokenKind.TK_KW_MOVE and not (i > 0 and tokens.get_tag(i - 1) == TokenKind.TK_KW_MATCH) and i + 1 < n and tokens.get_tag(i + 1) == TokenKind.TK_IDENT and word(i + 1) != "self":
                 self.bump(f"move-arg\t{area}")
             else if tag == TokenKind.TK_KW_COPY and i + 1 < n and tokens.get_tag(i + 1) == TokenKind.TK_IDENT:
                 self.bump(f"copy-arg\t{area}")

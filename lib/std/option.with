@@ -69,7 +69,7 @@ impl[T] Option[T]:
     pub move fn zip[U](other: Option[U]) -> Option[(T, U)]:
         match move self:
             Some(a) =>
-                match other:
+                match move other:
                     Some(b) => Some((a, b))
                     None => None
             None => None

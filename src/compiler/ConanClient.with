@@ -3191,7 +3191,7 @@ type ConanLoggedEntry {
 }
 
 impl Ord for ConanLoggedEntry:
-    fn cmp(other: &ConanLoggedEntry) -> i32: key.cmp(&other.key)
+    fn cmp(other: &ConanLoggedEntry) -> i32: key.cmp(other.key)
 
 // The compile database of a make build, from the launcher's log: one entry
 // per compile (`-c`) of a C file that is still there (configure's own

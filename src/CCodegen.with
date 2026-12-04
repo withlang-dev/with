@@ -2543,7 +2543,7 @@ impl CCodegen:
         let kind = sema.get_type_kind(resolved as TypeId)
         if option_is_nullable_pointer(resolved):
             return false
-        kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_TUPLE or type_is_payload_enum(resolved) or generic_inst_is_declared_struct(resolved)
+        kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_TUPLE or type_is_payload_enum(resolved) or generic_inst_is_declared_struct(resolved) or generic_inst_needs_struct_def(resolved)
 
     // A field of a generic instance: a declared struct's own field, or a
     // field the backend synthesizes for a modeled container (List's ptr/len).

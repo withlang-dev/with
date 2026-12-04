@@ -2588,10 +2588,10 @@ impl CiProject:
                     symbols[cur_sym].assigned_globals.push(g)
         Ok(())
 
-fn migrate_run_facade_scan_shard(argc: i32) -> i32:
+fn migrate_run_facade_scan_shard(argc: i32) -> bool:
     if argc < 6:
         eprint("error: __facade-scan-shard expects <spec> <start> <end> <out>")
-        return 1
+        return false
     let spec_path = with_arg_at(2)
     let start_idx = ci_shard_parse_i32(with_arg_at(3))
     let end_idx = ci_shard_parse_i32(with_arg_at(4))
@@ -2599,7 +2599,7 @@ fn migrate_run_facade_scan_shard(argc: i32) -> i32:
     let spec_text = with_fs_read_file(spec_path)
     if spec_text.len() == 0:
         eprint("error: __facade-scan-shard could not read " ++ spec_path)
-        return 1
+        return false
     migrate_reset_options()
     var tolerate_unread = false
     let files = []
@@ -2631,12 +2631,12 @@ fn migrate_run_facade_scan_shard(argc: i32) -> i32:
     for idx in lo..hi:
         let path = files[idx]
         if project.migrate_scan_file(path) != 0:
-            if not tolerate_unread: return 1
+            if not tolerate_unread: return false
             project.unread.push(path ++ ": " ++ project.scan_problem)
     if project.write_facade_shard(out_path) != 0:
         eprint("error: __facade-scan-shard could not write " ++ out_path)
-        return 1
-    0
+        return false
+    true
 
 fn ci_facade_scan_units_parallel(mut project: CiProject, files: &List[str], tolerate_unread: bool, workers: i32) -> Result[Unit, str]:
     let self_exe = with_self_exe()
@@ -3282,10 +3282,10 @@ impl CiImportDirIndex:
         if declares.len() == 0: no_declares_cache.insert(header.to_owned(), "")
         ""
 
-fn migrate_run_facade_check_headers(argc: i32) -> i32:
+fn migrate_run_facade_check_headers(argc: i32) -> bool:
     if argc < 6:
         eprint("error: __facade-check-headers expects <spec> <start> <end> <out>")
-        return 1
+        return false
     let spec_path = with_arg_at(2)
     let start_idx = ci_shard_parse_i32(with_arg_at(3))
     let end_idx = ci_shard_parse_i32(with_arg_at(4))
@@ -3293,7 +3293,7 @@ fn migrate_run_facade_check_headers(argc: i32) -> i32:
     let spec_text = with_fs_read_file(spec_path)
     if spec_text.len() == 0:
         eprint("error: __facade-check-headers could not read " ++ spec_path)
-        return 1
+        return false
     let import_dirs = []
     let import_defines = []
     let rels = []
@@ -3332,8 +3332,8 @@ fn migrate_run_facade_check_headers(argc: i32) -> i32:
             sb.push_str("EMIT\t" ++ ci_shard_esc(fname) ++ "\n")
     if with_fs_write_file(out_path, sb.to_str()) != 0:
         eprint("error: __facade-check-headers could not write " ++ out_path)
-        return 1
-    0
+        return false
+    true
 
 fn ci_facade_check_headers_parallel(unique_rels: &List[str], candidate_fns: &List[str], import_dirs: &List[str], import_defines: &List[str], workers: i32, mut header_alone: HashMap[str, bool], mut header_umbrella: HashMap[str, str], mut emitted_names: HashMap[str, bool], mut dependent_headers: str) -> bool:
     let self_exe = with_self_exe()
