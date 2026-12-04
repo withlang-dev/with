@@ -3265,17 +3265,18 @@ fn run_deep_debug_tool_tests_action(ctx: ActionCtx) -> i32:
     // interning and `reads_only` crosses only non-growing calls.
     let pool_view_input = build_project_join(out_dir, "pool-view-input.with")
     let pool_view_source =
+        "use compiler.foundation.Ids.Symbol\n" ++
         "use InternPool\n\n" ++
-        "fn dangling(pool: &InternPool, sym: i32) -> str:\n" ++
+        "fn dangling(pool: &InternPool, sym: Symbol) -> str:\n" ++
         "    let name: &str = pool.resolve(sym)\n" ++
         "    pool.intern(\"fresh\")\n" ++
         "    name ++ \"!\"\n\n" ++
-        "fn safe(pool: &InternPool, sym: i32) -> str:\n" ++
+        "fn safe(pool: &InternPool, sym: Symbol) -> str:\n" ++
         "    let name: &str = pool.resolve(sym)\n" ++
         "    let owned = name ++ \"!\"\n" ++
         "    pool.intern(\"fresh\")\n" ++
         "    owned\n\n" ++
-        "fn reads_only(pool: &InternPool, sym: i32) -> i32:\n" ++
+        "fn reads_only(pool: &InternPool, sym: Symbol) -> i32:\n" ++
         "    let name: &str = pool.resolve(sym)\n" ++
         "    let n = pool.symbol_count()\n" ++
         "    name.len() as i32 + n\n\n" ++

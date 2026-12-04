@@ -8,12 +8,12 @@ impl Copy for FileId
 pub type ModuleId = i32
 pub type DefId = i32
 pub type ItemId = i32
-pub type TypeId = distinct i32
+type TypeId = distinct i32
 impl Copy for TypeId
 pub type ValueId = i32
-pub type Symbol = distinct i32
+type Symbol = distinct i32
 impl Copy for Symbol
-pub type NodeId = distinct i32
+type NodeId = distinct i32
 impl Copy for NodeId
 pub type ArenaId = i32
 
