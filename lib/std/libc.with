@@ -12,6 +12,7 @@
 
 use std.builtins.eprint
 use std.os.Target
+use std.traits
 use rt.rt_core
 
 

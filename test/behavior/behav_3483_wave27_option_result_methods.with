@@ -1,0 +1,75 @@
+//! expect-stdout: ok
+// #3483 Wave 27: Option/Result methods declared in std, BuiltinSigs Option/Result
+// rows and builtin_method_receiver_mode deleted, D22 borrowed-payload elimination,
+// observed expect(msg: &str), and D223 method values.
+
+fn main:
+    // Direct calls: Option
+    let msg = "must be present".to_owned()
+    let o1: Option[i32] = Some(10)
+    assert(o1.unwrap() == 10)
+    let o2: Option[i32] = Some(20)
+    assert(o2.expect(msg) == 20)
+    // msg was observed (&str), still live
+    assert(msg.len() == 15)
+
+    let o3: Option[i32] = None
+    assert(o3.unwrap_or(99) == 99)
+    let o4: Option[i32] = None
+    assert(o4.unwrap_or_else(() => 77) == 77)
+    let o5: Option[i32] = Some(5)
+    assert(o5.map((n) => n * 3).unwrap() == 15)
+
+    let pair_opt: Option[(i32, i32)] = Some((1, 2))
+    let (oa, ob) = pair_opt.unzip()
+    assert(oa.unwrap() == 1 and ob.unwrap() == 2)
+
+    let nested: Option[Option[i32]] = Some(Some(42))
+    assert(nested.flatten().unwrap() == 42)
+
+    let opt_res: Option[Result[i32, str]] = Some(Ok(7))
+    assert(opt_res.transpose().unwrap().unwrap() == 7)
+
+    // Direct calls: Result
+    let r1: Result[i32, str] = Ok(30)
+    assert(r1.unwrap() == 30)
+    let r2: Result[i32, str] = Ok(40)
+    assert(r2.expect(msg) == 40)
+    assert(msg.len() == 15)
+
+    let r3: Result[i32, str] = Err("bad")
+    assert(r3.unwrap_or(88) == 88)
+    let r4: Result[i32, str] = Err("abc")
+    assert(r4.unwrap_or_else((e) => e.len() as i32) == 3)
+
+    let res_opt: Result[Option[i32], str] = Ok(Some(9))
+    assert(res_opt.transpose().unwrap().unwrap() == 9)
+
+    // D22 §5.1 transparent borrowed-payload elimination (&Option / &Result)
+    let opts: List[Option[str]] = [Some("hi".to_owned())]
+    let ov: &str = opts[0].unwrap()
+    assert(ov == "hi")
+    let oe: &str = opts[0].expect(msg)
+    assert(oe == "hi")
+
+    let ress: List[Result[str, i32]] = [Ok("ok".to_owned())]
+    let rv: &str = ress[0].unwrap()
+    assert(rv == "ok")
+    let re: &str = ress[0].expect(msg)
+    assert(re == "ok")
+
+    // D223 method values (ordinary stdlib generic methods, no freeze-door adapter)
+    let f_ou = Option[i32].unwrap
+    let f_oe = Option[i32].expect
+    let f_our = Option[i32].unwrap_or
+    let f_ru = Result[i32, str].unwrap
+    let f_re = Result[i32, str].expect
+    let f_rur = Result[i32, str].unwrap_or
+    assert(f_ou(Some(1)) == 1)
+    assert(f_oe(Some(2), msg) == 2)
+    assert(f_our(None, 3) == 3)
+    assert(f_ru(Ok(4)) == 4)
+    assert(f_re(Ok(5), msg) == 5)
+    assert(f_rur(Err("e"), 6) == 6)
+
+    print("ok")

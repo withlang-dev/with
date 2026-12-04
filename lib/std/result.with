@@ -12,6 +12,7 @@
 /// `.map(fn)` / `.map_err(fn)` to transform.
 use std.traits
 use std.option
+use rt.panic_runtime
 pub enum Result[T, E] { Ok(T) | Err(E) }
 
 /// Error type returned by compiler-generated `@[derive(Builder)]`
@@ -39,6 +40,30 @@ impl[T: Clone, E: Clone] Clone for Result[T, E]:
             Err(failure) => Err(failure.clone())
 
 impl[T, E] Result[T, E]:
+    /// Return the `Ok` payload, or panic with the `Err` value if `Err`.
+    pub comptime move fn unwrap() -> T:
+        match move self:
+            Ok(v) => v
+            Err(_) => with_panic_ref("called unwrap on Err", "", 0)
+
+    /// Return the `Ok` payload, or panic with `msg` and the `Err` value if `Err`.
+    pub comptime move fn expect(msg: &str) -> T:
+        match move self:
+            Ok(v) => v
+            Err(_) => with_panic_ref(msg, "", 0)
+
+    /// Return the `Ok` payload, or `default` if `Err`.
+    pub move fn unwrap_or(default: T) -> T:
+        match move self:
+            Ok(v) => v
+            Err(_) => default
+
+    /// Return the `Ok` payload, or compute a fallback from the error via `f(e)`.
+    pub move fn unwrap_or_else(f: fn(E) -> T) -> T:
+        match move self:
+            Ok(v) => v
+            Err(e) => f(e)
+
     /// Transform `Ok(v)` by applying `f(v)`, leaving `Err(e)` untouched.
     pub move fn map[U](f: fn(T) -> U) -> Result[U, E]:
         match move self:
@@ -102,3 +127,19 @@ impl[T, E] Result[T, E]:
             Err(e) =>
                 f(e)
                 Err(e)
+
+impl[T, E] Option[Result[T, E]]:
+    /// Transpose an `Option` of a `Result` into a `Result` of an `Option`.
+    pub move fn transpose() -> Result[Option[T], E]:
+        match move self:
+            Some(Ok(v)) => Ok(Some(v))
+            Some(Err(e)) => Err(e)
+            None => Ok(None)
+
+impl[T, E] Result[Option[T], E]:
+    /// Transpose a `Result` of an `Option` into an `Option` of a `Result`.
+    pub move fn transpose() -> Option[Result[T, E]]:
+        match move self:
+            Ok(Some(v)) => Some(Ok(v))
+            Ok(None) => None
+            Err(e) => Some(Err(e))

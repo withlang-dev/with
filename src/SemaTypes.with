@@ -153,7 +153,6 @@ enum MirIntrinsic: i32:
     CLZ
     CTZ
     BITREVERSE
-    ABS
     ASM
     MULTI_INDEX
     MULTI_INDEX_SET

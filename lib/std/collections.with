@@ -29,6 +29,20 @@ pub type List[T]  {
 }
 
 
+type RawSliceMutLayout[T] { ptr: *mut T, len: i64 }
+
+/// Construct an empty list.
+pub comptime fn List.new[T]() -> List[T]:
+    List { ptr: 0 as *const T, len: 0, cap: 0, start: 0 }
+
+/// Construct an empty list with space reserved for at least `capacity` elements.
+pub comptime fn List.with_capacity[T](capacity: i64) -> List[T]:
+    List { ptr: 0 as *const T, len: 0, cap: 0, start: 0 }
+
+/// Construct an empty list backed by `allocator` (§8.3).
+pub fn List.new_in[T, A](allocator: A) -> List[T]:
+    List { ptr: 0 as *const T, len: 0, cap: 0, start: 0 }
+
 fn checked_len32(n: i64) -> i32:
     if n < 0 or n > 2147483647: panic("collection length does not fit in len32()")
     n as i32
@@ -142,6 +156,17 @@ impl[T] List[T]:
             ListRange { data_ptr: ptr as i64, offset: 0, len: idx },
             ListRange { data_ptr: ptr as i64, offset: idx, len: len - idx },
         )
+
+    /// Split the list into two disjoint mutable slices at `mid` (§4.8a).
+    @[iter_of_self]
+    pub mut fn split_at_mut(mid: i64) -> ([]mut T, []mut T) from self:
+        if mid < 0 or mid > len: panic("split_at_mut index out of bounds")
+        let es = sizeof[T]()
+        let raw_left = RawSliceMutLayout { ptr: ptr as *mut T, len: mid }
+        let raw_right = RawSliceMutLayout { ptr: (ptr as i64 + mid * es) as *mut T, len: len - mid }
+        let left: []mut T = unsafe { *((&raw const raw_left) as *const []mut T) }
+        let right: []mut T = unsafe { *((&raw const raw_right) as *const []mut T) }
+        (left, right)
 
     /// Iterator yielding `ListSlot[T]` handles for in-place element mutation (§19.5).
     @[iter_of_self]
@@ -797,6 +822,10 @@ pub type SlotMap[T] {
     ptr: *const i8,
 }
 
+/// Construct an empty slot map.
+pub fn SlotMap.new[T]() -> SlotMap[T]:
+    SlotMap { ptr: with_slotmap_new(sizeof[T]()) as *const i8 }
+
 // Declared here, as D110 asks of every built-in method (#3483).
 impl[T] SlotMap[T]:
     /// Whether `h` still names a live value: a removed slot's handle does not.
@@ -1106,6 +1135,24 @@ impl[T] Iter[&T] for SliceIter[T]:
 @[iter_of_self]
 pub fn slice_iter[T](s: []T) -> SliceIter[T]: SliceIter { data: s, idx: 0 }
 
+/// Split a slice into two disjoint read-only ranges at `mid` (§4.8a).
+pub fn slice_split_at[T](s: []T, mid: i64) -> (ListRange[T], ListRange[T]):
+    let len = s.len64()
+    if mid < 0 or mid > len: panic("split_at index out of bounds")
+    let ptr = s.as_ptr() as i64
+    let es = size_of[T]() as i64
+    (ListRange { data: ptr, len: mid }, ListRange { data: ptr + mid * es, len: len - mid })
+
+/// Split a mutable slice into two disjoint mutable slices at `mid` (§4.8a).
+pub fn slice_split_at_mut[T](s: []mut T, mid: i64) -> ([]mut T, []mut T) from s:
+    let len = s.len64()
+    if mid < 0 or mid > len: panic("split_at_mut index out of bounds")
+    let ptr = s.as_mut_ptr() as i64
+    let es = size_of[T]() as i64
+    let raw_left = RawSliceMutLayout { ptr: ptr as *mut T, len: mid }
+    let raw_right = RawSliceMutLayout { ptr: (ptr + mid * es) as *mut T, len: len - mid }
+    unsafe { (*( (&raw_left as *const RawSliceMutLayout[T]) as *const []mut T ), *( (&raw_right as *const RawSliceMutLayout[T]) as *const []mut T )) }
+
 /// A range's `iter()` (#2544, §4.7, §13.5): counts from `start` up to `end`
 /// (through it for `..=`); `next()` yields the values. The compiler
 /// resolves `r.iter()`, and a range on the left of `|>`, here; `for` keeps
@@ -1261,6 +1308,14 @@ impl[K: Copy, V] HashMap[K, V]:
     /// Decrement the integer count at `key` by 1, inserting -1 if absent.
     pub mut fn decrement(key: &K):
         insert(*key, hm_step_val(remove(key), -1))
+
+/// Construct an empty hash map.
+pub comptime fn HashMap.new[K, V]() -> Self:
+    HashMap { ptr: 0 as *const i8 }
+
+/// Construct an empty hash set.
+pub comptime fn HashSet.new[T]() -> Self:
+    HashSet { ptr: 0 as *const i8 }
 
 fn hashmap_raw[K, V](m: &HashMap[K, V]) -> *mut u8:
     unsafe { *(&raw const *m as *const *mut u8) }

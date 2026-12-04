@@ -1,4 +1,4 @@
-//! expect-error: `len` takes no arguments, found 1
+//! expect-error: method 'str.len' expects 0 argument(s), found 1
 
 // #2358: a zero-argument builtin given an argument is a diagnostic at the
 // call, not an ICE in MIR lowering (no BuiltinSigs row exists for it).

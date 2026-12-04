@@ -10682,7 +10682,7 @@ impl Codegen:
                     wl_position_at_end(builder, borrowed_ok_bb)
                     if wl_count_struct_elem_types(carrier_ty) > 1:
                         let payload_storage = wl_build_struct_gep(builder, carrier_ty, recv, 1)
-                        if payload_resolved > 0 and mir_type_kind_at(payload_resolved) == TypeKind.TY_REF:
+                        if payload_resolved > 0 and (mir_type_kind_at(payload_resolved) == TypeKind.TY_REF or mir_type_kind_at(payload_resolved) == TypeKind.TY_STR):
                             let payload_ty = mir_sema_type_to_llvm(payload_sema)
                             result = wl_build_load(builder, payload_ty, wl_build_bitcast(builder, payload_storage, wl_ptr_type(context)))
                         else:
@@ -11574,22 +11574,6 @@ impl Codegen:
                 mf_func = 0
             if mf_func == 0: mf_func = wl_add_function(llmod, mf_fn_name, mf_fnt)
             result = wl_build_call(builder, mf_fnt, mf_func, list_data_i64(mf_args), mf_arity)
-
-        else if intrinsic == MirIntrinsic.ABS:
-            // Integer abs (float abs is declared in std.traits via `fabs`, #3483).
-            // For unsigned operands abs is the identity (§17.6a); for signed: negate
-            // + select on sign.
-            let abs_val = mir_intrinsic_arg(body, args_id, 0)
-            let abs_ty = wl_type_of(abs_val)
-            let abs_start = body.call_arg_starts[args_id]
-            let abs_op0 = body.call_arg_operands[abs_start]
-            if mir_operand_is_unsigned(body, abs_op0):
-                result = abs_val
-            else:
-                let abs_zero = wl_const_int(abs_ty, 0, 0)
-                let abs_neg = wl_build_sub(builder, abs_zero, abs_val)
-                let abs_is_neg = wl_build_icmp(builder, wl_int_slt(), abs_val, abs_zero)
-                result = wl_build_select(builder, abs_is_neg, abs_neg, abs_val)
 
         else:
             return false

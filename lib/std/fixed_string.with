@@ -9,6 +9,10 @@ pub type FixedString[Storage] {
 
 impl[Storage] Copy for FixedString[Storage]
 
+/// Construct an empty FixedString.
+pub fn FixedString.new[Storage]() -> Self:
+    unsafe { *(0 as *const Self) }
+
 // The methods are declared here, as D110 asks of every built-in method
 // (#3483). `Storage` is the byte array `[u8; N]` Sema gives `FixedString[N]`.
 impl[Storage] FixedString[Storage]:

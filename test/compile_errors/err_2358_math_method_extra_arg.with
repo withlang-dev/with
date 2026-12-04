@@ -1,4 +1,4 @@
-//! expect-error: `sqrt` expects 0 argument(s), found 1
+//! expect-error: method 'f64.sqrt' expects 0 argument(s), found 1
 
 // #2358: the free form `sqrt(x, y)` was already refused ("sqrt() expects
 // one argument"); the method form silently ignored the extra operand. The

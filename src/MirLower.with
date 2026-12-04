@@ -3573,7 +3573,7 @@ impl MirBuilder:
     mut fn lower_fmt_to_str(operand: i32, node: i32) -> i32:
         // Emit MirIntrinsic.FMT_TO_STR call to format a non-str value to str.
         let fn_op = const_operand(ConstKind.CK_FN, pool.intern("fmt_to_str"), sema.ty_str)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(operand)
         let args_id = body.new_call_args(call_args)
         let result_local = new_temp(sema.ty_str)
@@ -3606,7 +3606,7 @@ impl MirBuilder:
     mut fn lower_fmt_debug_str(operand: i32, node: i32) -> i32:
         // Emit MirIntrinsic.FMT_DEBUG_STR call to wrap a str value in quotes.
         let fn_op = const_operand(ConstKind.CK_FN, pool.intern("fmt_debug_str"), sema.ty_str)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(operand)
         let args_id = body.new_call_args(call_args)
         let result_local = new_temp(sema.ty_str)
@@ -3626,7 +3626,7 @@ impl MirBuilder:
         // Codegen dispatches based on type: str→quoted, struct→fields, etc.
         let fn_op = const_operand(ConstKind.CK_FN, pool.intern("fmt_debug"), sema.ty_str)
         let type_const = const_operand(ConstKind.CK_INT, sema_ty, sema.ty_i32)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(operand)
         call_args.push(type_const)
         let args_id = body.new_call_args(call_args)
@@ -4032,7 +4032,7 @@ impl MirBuilder:
         let width_const = const_operand(ConstKind.CK_INT, width, sema.ty_i32)
         let prec_const = const_operand(ConstKind.CK_INT, precision, sema.ty_i32)
         let type_const = const_operand(ConstKind.CK_INT, sema_ty, sema.ty_i32)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(operand)
         call_args.push(flags_const)
         call_args.push(width_const)
@@ -4173,7 +4173,7 @@ impl MirBuilder:
 
     mut fn lower_fstring_buf_new(node: i32) -> i32:
         let fn_op = const_operand(ConstKind.CK_FN, pool.intern("fmt_buf_new"), sema.ty_i32)
-        let call_args: List[i32] = []
+        let call_args = []
         let args_id = body.new_call_args(call_args)
         // Result is a pointer (use i32 as placeholder sema type, codegen knows it's ptr)
         let result_local = new_temp(sema.ty_i32)
@@ -4186,7 +4186,7 @@ impl MirBuilder:
 
     mut fn lower_fstring_buf_write_str(buf_op: i32, str_op: i32, node: i32):
         let fn_op = const_operand(ConstKind.CK_FN, pool.intern("fmt_buf_write_str"), sema.ty_void)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(buf_op)
         call_args.push(str_op)
         let args_id = body.new_call_args(call_args)
@@ -4199,7 +4199,7 @@ impl MirBuilder:
 
     mut fn lower_fstring_buf_write_str_ref(buf_op: i32, str_ref_op: i32, node: i32):
         let fn_op = const_operand(ConstKind.CK_FN, pool.intern("fmt_buf_write_str_ref"), sema.ty_void)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(buf_op)
         call_args.push(str_ref_op)
         let args_id = body.new_call_args(call_args)
@@ -4212,7 +4212,7 @@ impl MirBuilder:
 
     mut fn lower_str_clone_ref(str_ref_op: i32, node: i32) -> i32:
         let fn_op = const_operand(ConstKind.CK_FN, pool.intern("str_clone_ref"), sema.ty_str)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(str_ref_op)
         let args_id = body.new_call_args(call_args)
         let result_local = new_temp(sema.ty_str)
@@ -4233,7 +4233,7 @@ impl MirBuilder:
         let width_const = const_operand(ConstKind.CK_INT, width, sema.ty_i32)
         let prec_const = const_operand(ConstKind.CK_INT, precision, sema.ty_i32)
         let type_const = const_operand(ConstKind.CK_INT, sema_ty, sema.ty_i32)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(buf_op)
         call_args.push(val_op)
         call_args.push(flags_const)
@@ -4250,7 +4250,7 @@ impl MirBuilder:
 
     mut fn lower_fstring_buf_finish(buf_op: i32, node: i32) -> i32:
         let fn_op = const_operand(ConstKind.CK_FN, pool.intern("fmt_buf_finish"), sema.ty_str)
-        let call_args: List[i32] = []
+        let call_args = []
         call_args.push(buf_op)
         let args_id = body.new_call_args(call_args)
         let result_local = new_temp(sema.ty_str)
@@ -5398,7 +5398,7 @@ impl MirBuilder:
 
     mut fn lower_str_contains_char(op: i32, lhs_expr: i32, rhs_expr: i32, node: i32) -> i32:
         let fn_op = const_operand(ConstKind.CK_FN, 0, sema.ty_void)
-        let call_args: List[i32] = []
+        let call_args = []
         let recv_op = lower_receiver_with_method_autoderef(rhs_expr)
         call_args.push(borrowed_receiver_operand(recv_op))
         call_args.push(lower_expr(lhs_expr))
@@ -14417,20 +14417,6 @@ impl MirBuilder:
         let place = lower_expr_place(arg_node)
         body.new_operand(OperandKind.OK_COPY, place)
 
-    // D110: one builtin argument in the mode its declared signature states
-    // (BuiltinSigs): a `&T` parameter is a probe the runtime reads and the
-    // caller keeps (#747: a moved str key read empty after the first lookup);
-    // a plain one moves in. `sig_row` is the row Sema resolved the call to.
-    mut fn lower_builtin_arg(sig_row: i32, recv_type: i32, method_sym: i32, arg_node: i32, i: i32) -> i32:
-        let observed = sema.builtin_row_observed(sig_row, i)
-        if observed < 0:
-            sema_phase_bug(f"BUG: builtin method `{sema.pool_resolve(method_sym)}` argument {i} reached MIR with no declared signature (Sema resolves the BuiltinSigs row when it checks the call, D110)")
-        if observed == 1:
-            return lower_observer_probe_arg(arg_node)
-        let arg_op = lower_method_arg_with_expected(recv_type, method_sym, arg_node, i)
-        consume_moved_operand(arg_op)
-        arg_op
-
     // `recv.is_empty()` as `recv.len() == 0`, through the receiver's own len
     // intrinsic, so both backends lower it the way they lower `len()`.
     mut fn lower_is_empty_via_len(len_intrinsic: MirIntrinsic, self_expr: i32, method_sym: i32, node: i32) -> i32:
@@ -14453,7 +14439,7 @@ impl MirBuilder:
         // Build argument operands. For static calls (List.new, HashMap.new),
         // the receiver is a type ident — skip it. For instance methods, include it.
         let is_static = intrinsic == MirIntrinsic.LIST_NEW or intrinsic == MirIntrinsic.FIXED_STRING_NEW or intrinsic == MirIntrinsic.LIST_WITH_CAPACITY or intrinsic == MirIntrinsic.LIST_NEW_IN or intrinsic == MirIntrinsic.MAP_NEW or intrinsic == MirIntrinsic.SLOTMAP_NEW
-        let call_args: List[i32] = []
+        let call_args = []
         var recv_type_for_args: i32 = 0
         if not is_static:
             let recv_ty = expr_type(self_expr)
@@ -14471,7 +14457,7 @@ impl MirBuilder:
                 // in place. Keep the &Option/&Result operand; codegen extracts
                 // a payload address instead of moving the carrier value.
                 recv_op = lower_expr(self_expr)
-            else if recv_owner != 0 and sema.builtin_method_requires_move_receiver(recv_owner, method_sym):
+            else if recv_owner != 0 and sema.method_has_move_self_flag(recv_owner, method_sym) != 0:
                 let recv_place = lower_expr_place(self_expr)
                 // A Copy receiver is copied in, not moved: the source keeps
                 // its value and the method takes the copy. With drop glue
@@ -14495,9 +14481,14 @@ impl MirBuilder:
             if not channel_endpoint_method and body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
                 consume_moved_operand(recv_op)
             call_args.push(recv_op)
-        let sig_row = sema.builtin_call_sig(node)
         for i in 0..arg_count:
-            call_args.push(lower_builtin_arg(sig_row, recv_type_for_args, method_sym, ast.get_extra(arg_start + i), i))
+            let arg_node = ast.get_extra(arg_start + i)
+            if intrinsic == MirIntrinsic.OPT_EXPECT:
+                call_args.push(lower_observer_probe_arg(arg_node))
+            else:
+                let arg_op = lower_method_arg_with_expected(recv_type_for_args, method_sym, arg_node, i)
+                consume_moved_operand(arg_op)
+                call_args.push(arg_op)
         if intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT:
             call_args.push(source_location_operand(node))
 
@@ -15713,7 +15704,7 @@ impl MirBuilder:
             // (extract_stepped_option_payload), so nothing is left to drop at
             // the loop's exit — a scheduled temp written once per iteration is
             // Maybe-initialized on the zero-iteration path.
-            let call_args: List[i32] = []
+            let call_args = []
             call_args.push(operand_for_place(recv_elem_place, recv_elem_ty))
             let wrapper_frame = push_stmt_temp_frame()
             let wrapper_op = lower_call_with_operand_args(mapper_op, call_args, wrapper_ty, node)
@@ -15817,7 +15808,7 @@ impl MirBuilder:
         let payload_place = body.new_field_place(downcast_place, 0, payload_ty)
         var payload_op: i32 = 0
         if lowering == MethodLowering.OptMap:
-            let call_args: List[i32] = []
+            let call_args = []
             call_args.push(operand_for_place(payload_place, payload_ty))
             let mapped_ty = generic_inst_arg_type(result_ty, sema.syms.option, 0)
             payload_op = lower_call_with_operand_args(mapper_op, call_args, mapped_ty, node)
@@ -15978,7 +15969,7 @@ impl MirBuilder:
         switch_to(failure_bb)
         let uoe_scrut_local = retire_decomposed_carrier(value_place)
         let uoe_arm = begin_lazy_arm()
-        let call_args: List[i32] = []
+        let call_args = []
         if is_result_type(value_ty):
             let err_ty = generic_inst_arg_type(value_ty, sema.syms.result, 1)
             if err_ty == 0:
@@ -16362,7 +16353,7 @@ impl MirBuilder:
 
     mut fn lower_intrinsic_call_with_receiver_operand(intrinsic: MirIntrinsic, recv_op: i32, recv_type: i32, method_sym: i32, arg_start: i32, arg_count: i32, ret_type: i32, node: i32) -> i32:
         let fn_op = const_operand(ConstKind.CK_FN, method_sym, sema.ty_void)
-        let call_args: List[i32] = []
+        let call_args = []
         // D120: a writing intrinsic on a value List makes it unique first.
         if list_intrinsic_mutates(intrinsic) and body.operand_kinds[recv_op] != OperandKind.OK_CONSTANT:
             make_unique_before_mutation(body.operand_d0[recv_op])
@@ -16370,9 +16361,16 @@ impl MirBuilder:
         if body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
             consume_moved_operand(recv_op)
         call_args.push(recv_op)
-        let sig_row = sema.builtin_call_sig(node)
         for ai in 0..arg_count:
-            call_args.push(lower_builtin_arg(sig_row, recv_type, method_sym, ast.get_extra(arg_start + ai), ai))
+            let arg_node = ast.get_extra(arg_start + ai)
+            if intrinsic == MirIntrinsic.OPT_EXPECT:
+                call_args.push(lower_observer_probe_arg(arg_node))
+            else:
+                let arg_op = lower_method_arg_with_expected(recv_type, method_sym, arg_node, ai)
+                consume_moved_operand(arg_op)
+                call_args.push(arg_op)
+        if intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT:
+            call_args.push(source_location_operand(node))
 
         let args_id = body.new_call_args(call_args)
         body.set_call_ast_node(args_id, node)
@@ -16909,7 +16907,7 @@ impl MirBuilder:
         if sema.is_copy_frozen(payload_ty) != 0:
             return true
         let owner = sema.method_owner_symbol_for_type(payload_ty)
-        owner != 0 and sema.builtin_method_requires_move_receiver(owner, member_sym) == false
+        owner != 0 and sema.method_has_move_self_flag(owner, member_sym) == 0
 
     mut fn lower_optional_chain(node: i32) -> i32:
         let base_expr = ast.get_data0(node)
@@ -17060,8 +17058,6 @@ impl MirBuilder:
             implicit_iter_arg_active = saved_active
             return body.new_operand(OperandKind.OK_MOVE, iter_place)
         if node > 0 and sema.numeric_member_fns.contains(node): return lower_numeric_member(node, sema.numeric_member_fns.get(node).unwrap())
-        // D223: a built-in method named as a value is the closure Sema wrote.
-        if node > 0 and sema.method_value_closures.contains(node): return lower_expr(sema.method_value_closures.get(node).unwrap())
         // D223: `Type.method` as a value is the method's function constant.
         if node > 0 and sema.method_value_fns.contains(node): return fn_const_operand(sema.method_value_fns.get(node).unwrap(), sema.typed_expr_types.get(node) ?? 0, node)
         var op = lower_expr_node(node)
@@ -19356,9 +19352,67 @@ fn mir_mark_stack_literals(sema: &Sema, body: MirBody) -> MirBody:
 // parameter (a leak), ran no defer at return and wrapped no implicit Ok.
 type FnLowerShape { flags: i32, body: i32, has_params: bool, param_start: i32, param_count: i32, drop_body: bool, pattern_node: i32, start: i32, end: i32 }
 
+fn lower_unary_intrinsic_method_body(builder_in: MirBuilder, intrinsic: MirIntrinsic, sig_idx: i32) -> LoweredFunction:
+    var builder = builder_in
+    builder.body.local_type_ids[0] = builder.sema.sig_return_type(sig_idx)
+    let p_ty = builder.sema.sig_param_type(sig_idx, 0)
+    let p_name = builder.pool.intern("__prim_self")
+    builder.body.new_local(p_ty, 0, p_name, 1)
+    builder.body.n_params = 1
+    let self_place = builder.place_for_local(1)
+    let p_resolved = builder.sema.resolve_alias(p_ty as TypeId)
+    let arg_place = if builder.sema.get_type_kind(p_resolved) == TypeKind.TY_REF:
+        builder.new_deref_place(self_place)
+    else:
+        self_place
+    let fn_op = builder.const_operand(ConstKind.CK_FN, builder.body.fn_sym, builder.sema.ty_void as i32)
+    let ret_place = builder.place_for_local(0)
+    let call_args = [builder.body.new_operand(OperandKind.OK_COPY, arg_place)]
+    let args_id = builder.body.new_call_args(call_args)
+    builder.body.set_call_intrinsic(args_id, intrinsic)
+    let done_bb = builder.new_block()
+    builder.terminate(TermKind.TK_CALL, fn_op, args_id, ret_place, done_bb as i32)
+    builder.switch_to(done_bb)
+    builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+    LoweredFunction { body: builder.body, anonymous_bodies: [] }
+
+fn lower_float_math_method_body(builder_in: MirBuilder, math_id: i32, sig_idx: i32) -> LoweredFunction:
+    var builder = builder_in
+    let param_count = builder.sema.sig_get_param_count(sig_idx)
+    builder.body.local_type_ids[0] = builder.sema.sig_return_type(sig_idx)
+    let call_args = []
+    for pi in 0..param_count:
+        let p_ty = builder.sema.sig_param_type(sig_idx, pi)
+        let p_name = builder.pool.intern(f"__math_p{pi}")
+        builder.body.new_local(p_ty, 0, p_name, 1)
+        let p_place = builder.place_for_local(pi + 1)
+        let p_resolved = builder.sema.resolve_alias(p_ty as TypeId)
+        let arg_place = if pi == 0 and builder.sema.get_type_kind(p_resolved) == TypeKind.TY_REF:
+            builder.new_deref_place(p_place)
+        else:
+            p_place
+        call_args.push(builder.body.new_operand(OperandKind.OK_COPY, arg_place))
+    builder.body.n_params = param_count
+    let fn_op = builder.const_operand(ConstKind.CK_FN, builder.body.fn_sym, builder.sema.ty_void as i32)
+    let ret_place = builder.place_for_local(0)
+    let args_id = builder.body.new_call_args(call_args)
+    builder.body.set_call_intrinsic(args_id, MirIntrinsic.MATH_FN)
+    builder.body.set_call_math_fn_id(args_id, math_id)
+    let done_bb = builder.new_block()
+    builder.terminate(TermKind.TK_CALL, fn_op, args_id, ret_place, done_bb as i32)
+    builder.switch_to(done_bb)
+    builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+    LoweredFunction { body: builder.body, anonymous_bodies: [] }
+
 fn lower_fn_with_sig(builder: MirBuilder, fn_node: i32, sig_idx: i32):
     if builder.ast.fn_decl_body_is_interface(fn_node):
         sema_phase_bug("BUG: interface body reached MIR lowering (D39: lower_module skips interface declarations)")
+    let prim_intrinsic = builder.sema.primitive_unary_method_intrinsic(fn_node, sig_idx)
+    if prim_intrinsic != MirIntrinsic.NONE:
+        return lower_unary_intrinsic_method_body(builder, prim_intrinsic, sig_idx)
+    let float_math_id = builder.sema.primitive_float_math_method_id(fn_node, sig_idx)
+    if float_math_id >= 0:
+        return lower_float_math_method_body(builder, float_math_id, sig_idx)
     let meta = builder.ast.find_fn_meta(fn_node)
     let shape = FnLowerShape {
         flags: builder.ast.get_data2(fn_node),
@@ -20107,6 +20161,56 @@ fn lower_channel_endpoint_method_body(builder_in: MirBuilder, intrinsic: MirIntr
     builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
     LoweredFunction { body: builder.body, anonymous_bodies: [] }
 
+fn lower_static_constructor_method_body(builder_in: MirBuilder, intrinsic: MirIntrinsic, sig_idx: i32, sema: &Sema, pool: &InternPool) -> LoweredFunction:
+    var builder = builder_in
+    let param_count = sema.sig_get_param_count(sig_idx)
+    builder.body.local_type_ids[0] = sema.sig_return_type(sig_idx)
+    let call_args = []
+    for pi in 0..param_count:
+        let p_ty = sema.sig_param_type(sig_idx, pi)
+        let p_name = pool.intern(f"__ctor_p{pi}")
+        builder.body.new_local(p_ty, 0, p_name, 1)
+        let p_place = builder.place_for_local(pi + 1)
+        let op_kind = if sema.is_copy_frozen(p_ty) != 0: OperandKind.OK_COPY else: OperandKind.OK_MOVE
+        call_args.push(builder.body.new_operand(op_kind, p_place))
+    builder.body.n_params = param_count
+    let fn_op = builder.const_operand(ConstKind.CK_FN, builder.body.fn_sym, sema.ty_void as i32)
+    let ret_place = builder.place_for_local(0)
+    let args_id = builder.body.new_call_args(call_args)
+    builder.body.set_call_intrinsic(args_id, intrinsic)
+    let done_bb = builder.new_block()
+    builder.terminate(TermKind.TK_CALL, fn_op, args_id, ret_place, done_bb as i32)
+    builder.switch_to(done_bb)
+    builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+    LoweredFunction { body: builder.body, anonymous_bodies: [] }
+
+fn lower_opt_unwrap_expect_method_body(builder_in: MirBuilder, intrinsic: MirIntrinsic, sig_idx: i32, fn_node: i32, sema: &Sema, pool: &InternPool) -> LoweredFunction:
+    var builder = builder_in
+    let param_count = sema.sig_get_param_count(sig_idx)
+    builder.body.local_type_ids[0] = sema.sig_return_type(sig_idx)
+    let call_args = []
+    for pi in 0..param_count:
+        let p_ty = sema.sig_param_type(sig_idx, pi)
+        let p_name = pool.intern(f"__opt_p{pi}")
+        builder.body.new_local(p_ty, 0, p_name, 1)
+        let p_place = builder.place_for_local(pi + 1)
+        if pi == 1 and intrinsic == MirIntrinsic.OPT_EXPECT and sema.get_type_kind(sema.resolve_alias(p_ty as TypeId)) == TypeKind.TY_REF:
+            call_args.push(builder.body.new_operand(OperandKind.OK_COPY, builder.new_deref_place(p_place)))
+        else:
+            let op_kind = if sema.is_copy_frozen(p_ty) != 0: OperandKind.OK_COPY else: OperandKind.OK_MOVE
+            call_args.push(builder.body.new_operand(op_kind, p_place))
+    call_args.push(builder.source_location_operand(fn_node))
+    builder.body.n_params = param_count
+    let fn_op = builder.const_operand(ConstKind.CK_FN, builder.body.fn_sym, sema.ty_void as i32)
+    let ret_place = builder.place_for_local(0)
+    let args_id = builder.body.new_call_args(call_args)
+    builder.body.set_call_intrinsic(args_id, intrinsic)
+    let done_bb = builder.new_block()
+    builder.terminate(TermKind.TK_CALL, fn_op, args_id, ret_place, done_bb as i32)
+    builder.switch_to(done_bb)
+    builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+    LoweredFunction { body: builder.body, anonymous_bodies: [] }
+
 fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPool, specialization: i32) -> ConcreteSpecializationLowerResult:
     let fn_node: i32 = sema.concrete_specialization_nodes[specialization]
     let mono_sym: i32 = sema.concrete_specialization_syms[specialization]
@@ -20161,10 +20265,16 @@ fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPo
         sema.update_decl_source_context(decl_index)
     let atomic_intrinsic = sema.atomic_method_intrinsic(fn_node, sig_idx)
     let chan_intrinsic = if atomic_intrinsic == MirIntrinsic.NONE: sema.channel_endpoint_method_intrinsic(fn_node, sig_idx) else: MirIntrinsic.NONE
+    let ctor_intrinsic = if atomic_intrinsic == MirIntrinsic.NONE and chan_intrinsic == MirIntrinsic.NONE: sema.static_constructor_method_intrinsic(fn_node, sig_idx) else: MirIntrinsic.NONE
+    let opt_unwrap_intrinsic = if atomic_intrinsic == MirIntrinsic.NONE and chan_intrinsic == MirIntrinsic.NONE and ctor_intrinsic == MirIntrinsic.NONE: sema.option_result_unwrap_method_intrinsic(fn_node, sig_idx) else: MirIntrinsic.NONE
     let lowered = if atomic_intrinsic != MirIntrinsic.NONE:
         lower_atomic_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), atomic_intrinsic, sig_idx, sema, pool)
     else if chan_intrinsic != MirIntrinsic.NONE:
         lower_channel_endpoint_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), chan_intrinsic, sig_idx, sema, pool)
+    else if ctor_intrinsic != MirIntrinsic.NONE:
+        lower_static_constructor_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), ctor_intrinsic, sig_idx, sema, pool)
+    else if opt_unwrap_intrinsic != MirIntrinsic.NONE:
+        lower_opt_unwrap_expect_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), opt_unwrap_intrinsic, sig_idx, fn_node, sema, pool)
     else if (ast_pool.get_data2(fn_node) / FnFlags.GEN) % 2 == 1:
         lower_generator_functions(sema, ast_pool, pool, fn_node, mono_sym, mono_sym, sig_idx, mono_sym)
     else:

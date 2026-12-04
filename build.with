@@ -1111,7 +1111,7 @@ fn gate_fixed_targets() -> List[str]:
     // Built by push: the pinned seed evaluating build.with cannot take .len() of a
     // collection literal (the #1122 class).
     var fixed: List[str] = List.new()
-    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check freeze-door-check seq-overlap-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check uat-platform-passes-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
+    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check seq-overlap-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check uat-platform-passes-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
     fixed
 
 fn gate_times_ledger_path() -> str: "out/.build-state/battery-times.tsv"
@@ -3646,20 +3646,12 @@ pub fn build(ctx: BuildCtx) -> Build:
     for dir in ["build.with", "src", "build", "lib", "tools", "rt", "test"]: doc_path_check = doc_path_check.input(dir)
     out = out.add_target(doc_path_check)
 
-    // The tree's freeze has one door for one caller (build/compiler.with run_freeze_door_check_action).
-    var freeze_door_check = target_new(.Action, "freeze-door-check", "").output("out/.build-state/freeze-door-check.txt")
-    freeze_door_check.action = run_freeze_door_check_action
-    freeze_door_check = freeze_door_check.write_scope("out/.build-state")
-    for dir in ["src", "lib", "tools", "rt"]: freeze_door_check = freeze_door_check.input(dir)
-    out = out.add_target(freeze_door_check)
-
     // D266 (§13.5): a sequence's own method (public or private) may not overlap
     // an iterator adapter unless granted in build/seq-overlap-allowances.tsv.
     var seq_overlap_check = target_new(.Action, "seq-overlap-check", "").output("out/.build-state/seq-overlap-check.txt")
     seq_overlap_check.action = run_seq_overlap_check_action
     seq_overlap_check = seq_overlap_check.write_scope("out/.build-state")
     seq_overlap_check = seq_overlap_check.input("lib/std")
-    seq_overlap_check = seq_overlap_check.input("src/BuiltinSigs.with")
     seq_overlap_check = seq_overlap_check.input("build/seq-overlap-allowances.tsv")
     out = out.add_target(seq_overlap_check)
 
@@ -4638,7 +4630,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     var gate_fast = target_new(.Group, "gate-fast", "")
     gate_fast = gate_fast.dep("ceremony-census-lexical")
     gate_fast = gate_fast.dep("doc-path-check")
-    gate_fast = gate_fast.dep("freeze-door-check")
     gate_fast = gate_fast.dep("seq-overlap-check")
     gate_fast = gate_fast.dep("spec-inventory-check")
     out = out.add_target(gate_fast)

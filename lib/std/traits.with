@@ -12,6 +12,10 @@
 use std.option
 use std.builtins
 
+impl str:
+    /// The byte length of the text.
+    pub comptime fn len() -> isize: 0
+
 /// Equality comparison (§11.7): `eq` backs `==` and `!=`; a type may
 /// override `!=` with `ne`. Both operands are observed.
 
@@ -241,21 +245,94 @@ impl MinMax for f64:
     fn max(other: f64) -> f64:
         if *self != *self: other else if other != other: *self else if other > *self: other else: *self
 
-// Float `abs` and `mul_add` declared in the library (#3483); their bodies call
-// the width-generic MathBuiltins `fabs` / `fma` (`llvm.fabs` / `llvm.fma` in
-// LLVM, `fabsf`/`fabs` and `fmaf`/`fma` in C).
+// Float math methods declared in the library (#3483); each lowers directly
+// to MirIntrinsic.MATH_FN (`llvm.*` or libm in LLVM, C `math.h` in `--emit-c`)
+// so user functions or globals named `log`, `exp`, `round`, `tan`, etc. never
+// shadow a float method.
 impl f32:
-    pub fn abs() -> f32: fabs(*self)
-    pub fn mul_add(a: f32, b: f32) -> f32: fma(*self, a, b)
+    pub fn abs() -> f32: 0.0f32
+    pub fn mul_add(a: f32, b: f32) -> f32: 0.0f32
+    pub fn sqrt() -> f32: 0.0f32
+    pub fn sin() -> f32: 0.0f32
+    pub fn cos() -> f32: 0.0f32
+    pub fn exp() -> f32: 0.0f32
+    pub fn exp2() -> f32: 0.0f32
+    pub fn log() -> f32: 0.0f32
+    pub fn log2() -> f32: 0.0f32
+    pub fn log10() -> f32: 0.0f32
+    pub fn floor() -> f32: 0.0f32
+    pub fn ceil() -> f32: 0.0f32
+    pub fn trunc() -> f32: 0.0f32
+    pub fn round() -> f32: 0.0f32
+    pub fn rint() -> f32: 0.0f32
+    pub fn nearbyint() -> f32: 0.0f32
+    pub fn fabs() -> f32: 0.0f32
+    pub fn pow(y: f32) -> f32: 0.0f32
+    pub fn copysign(y: f32) -> f32: 0.0f32
+    pub fn tan() -> f32: 0.0f32
+    pub fn asin() -> f32: 0.0f32
+    pub fn acos() -> f32: 0.0f32
+    pub fn atan() -> f32: 0.0f32
+    pub fn sinh() -> f32: 0.0f32
+    pub fn cosh() -> f32: 0.0f32
+    pub fn tanh() -> f32: 0.0f32
+    pub fn cbrt() -> f32: 0.0f32
+    pub fn expm1() -> f32: 0.0f32
+    pub fn log1p() -> f32: 0.0f32
+    pub fn erf() -> f32: 0.0f32
+    pub fn erfc() -> f32: 0.0f32
+    pub fn tgamma() -> f32: 0.0f32
+    pub fn lgamma() -> f32: 0.0f32
+    pub fn atan2(x: f32) -> f32: 0.0f32
+    pub fn fmod(y: f32) -> f32: 0.0f32
+    pub fn hypot(y: f32) -> f32: 0.0f32
+    pub fn fma(a: f32, b: f32) -> f32: 0.0f32
 
 impl f64:
-    pub fn abs() -> f64: fabs(*self)
-    pub fn mul_add(a: f64, b: f64) -> f64: fma(*self, a, b)
+    pub fn abs() -> f64: 0.0
+    pub fn mul_add(a: f64, b: f64) -> f64: 0.0
+    pub fn sqrt() -> f64: 0.0
+    pub fn sin() -> f64: 0.0
+    pub fn cos() -> f64: 0.0
+    pub fn exp() -> f64: 0.0
+    pub fn exp2() -> f64: 0.0
+    pub fn log() -> f64: 0.0
+    pub fn log2() -> f64: 0.0
+    pub fn log10() -> f64: 0.0
+    pub fn floor() -> f64: 0.0
+    pub fn ceil() -> f64: 0.0
+    pub fn trunc() -> f64: 0.0
+    pub fn round() -> f64: 0.0
+    pub fn rint() -> f64: 0.0
+    pub fn nearbyint() -> f64: 0.0
+    pub fn fabs() -> f64: 0.0
+    pub fn pow(y: f64) -> f64: 0.0
+    pub fn copysign(y: f64) -> f64: 0.0
+    pub fn tan() -> f64: 0.0
+    pub fn asin() -> f64: 0.0
+    pub fn acos() -> f64: 0.0
+    pub fn atan() -> f64: 0.0
+    pub fn sinh() -> f64: 0.0
+    pub fn cosh() -> f64: 0.0
+    pub fn tanh() -> f64: 0.0
+    pub fn cbrt() -> f64: 0.0
+    pub fn expm1() -> f64: 0.0
+    pub fn log1p() -> f64: 0.0
+    pub fn erf() -> f64: 0.0
+    pub fn erfc() -> f64: 0.0
+    pub fn tgamma() -> f64: 0.0
+    pub fn lgamma() -> f64: 0.0
+    pub fn atan2(x: f64) -> f64: 0.0
+    pub fn fmod(y: f64) -> f64: 0.0
+    pub fn hypot(y: f64) -> f64: 0.0
+    pub fn fma(a: f64, b: f64) -> f64: 0.0
 
-// Integer `rotate_left` and `rotate_right` declared in the library (#3483).
-// The count is taken modulo the width W (so negative counts rotate the other
-// way, matching LLVM `fshl`/`fshr` and comptime rotation), and both shift
-// counts stay strictly in `0..W` to avoid UB/poison at `n == 0`.
+// Integer bit and magnitude methods declared in the library (#3483).
+// `rotate_left`/`rotate_right` take the count modulo width W with shift counts
+// in `0..W`; `abs` returns the unsigned counterpart (§17.6a) so MIN never
+// overflows; `swap_bytes`/`popcount`/`clz`/`ctz`/`bitreverse` lower to
+// hardware bit intrinsics for <= 64-bit widths and compose from u64 halves
+// for 128-bit widths.
 impl u8:
     pub fn rotate_left(n: isize) -> u8:
         let s = (n & 7) as u32
@@ -265,6 +342,12 @@ impl u8:
         let s = (n & 7) as u32
         let r = (8 - s) & 7
         (*self >> s) | (*self << r)
+    pub comptime fn abs() -> u8: *self
+    pub comptime fn swap_bytes() -> u8: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> u8: *self
 
 impl u16:
     pub fn rotate_left(n: isize) -> u16:
@@ -275,6 +358,12 @@ impl u16:
         let s = (n & 15) as u32
         let r = (16 - s) & 15
         (*self >> s) | (*self << r)
+    pub comptime fn abs() -> u16: *self
+    pub comptime fn swap_bytes() -> u16: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> u16: *self
 
 impl u32:
     pub fn rotate_left(n: isize) -> u32:
@@ -285,6 +374,12 @@ impl u32:
         let s = (n & 31) as u32
         let r = (32 - s) & 31
         (*self >> s) | (*self << r)
+    pub comptime fn abs() -> u32: *self
+    pub comptime fn swap_bytes() -> u32: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> u32: *self
 
 impl u64:
     pub fn rotate_left(n: isize) -> u64:
@@ -295,6 +390,12 @@ impl u64:
         let s = (n & 63) as u32
         let r = (64 - s) & 63
         (*self >> s) | (*self << r)
+    pub comptime fn abs() -> u64: *self
+    pub comptime fn swap_bytes() -> u64: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> u64: *self
 
 impl u128:
     pub fn rotate_left(n: isize) -> u128:
@@ -305,6 +406,23 @@ impl u128:
         let s = (n & 127) as u32
         let r = (128 - s) & 127
         (*self >> s) | (*self << r)
+    pub comptime fn abs() -> u128: *self
+    pub comptime fn swap_bytes() -> u128:
+        let lo = (*self as u64).swap_bytes() as u128
+        let hi = ((*self >> 64) as u64).swap_bytes() as u128
+        (lo << 64) | hi
+    pub comptime fn popcount() -> i32:
+        (*self as u64).popcount() + ((*self >> 64) as u64).popcount()
+    pub comptime fn clz() -> i32:
+        let hi = (*self >> 64) as u64
+        if hi != 0: hi.clz() else: 64 + (*self as u64).clz()
+    pub comptime fn ctz() -> i32:
+        let lo = *self as u64
+        if lo != 0: lo.ctz() else: 64 + ((*self >> 64) as u64).ctz()
+    pub comptime fn bitreverse() -> u128:
+        let lo = (*self as u64).bitreverse() as u128
+        let hi = ((*self >> 64) as u64).bitreverse() as u128
+        (lo << 64) | hi
 
 impl usize:
     pub fn rotate_left(n: isize) -> usize:
@@ -319,30 +437,72 @@ impl usize:
         let s = (n & (m as isize)) as u32
         let r = (w - s) & m
         (*self >> s) | (*self << r)
+    pub comptime fn abs() -> usize: *self
+    pub comptime fn swap_bytes() -> usize: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> usize: *self
 
 impl i8:
     pub fn rotate_left(n: isize) -> i8: (*self as u8).rotate_left(n) as i8
     pub fn rotate_right(n: isize) -> i8: (*self as u8).rotate_right(n) as i8
+    pub comptime fn abs() -> u8: if *self < 0: (0 as u8) -% (*self as u8) else: *self as u8
+    pub comptime fn swap_bytes() -> i8: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> i8: *self
 
 impl i16:
     pub fn rotate_left(n: isize) -> i16: (*self as u16).rotate_left(n) as i16
     pub fn rotate_right(n: isize) -> i16: (*self as u16).rotate_right(n) as i16
+    pub comptime fn abs() -> u16: if *self < 0: (0 as u16) -% (*self as u16) else: *self as u16
+    pub comptime fn swap_bytes() -> i16: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> i16: *self
 
 impl i32:
     pub fn rotate_left(n: isize) -> i32: (*self as u32).rotate_left(n) as i32
     pub fn rotate_right(n: isize) -> i32: (*self as u32).rotate_right(n) as i32
+    pub comptime fn abs() -> u32: if *self < 0: (0 as u32) -% (*self as u32) else: *self as u32
+    pub comptime fn swap_bytes() -> i32: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> i32: *self
 
 impl i64:
     pub fn rotate_left(n: isize) -> i64: (*self as u64).rotate_left(n) as i64
     pub fn rotate_right(n: isize) -> i64: (*self as u64).rotate_right(n) as i64
+    pub comptime fn abs() -> u64: if *self < 0: (0 as u64) -% (*self as u64) else: *self as u64
+    pub comptime fn swap_bytes() -> i64: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> i64: *self
 
 impl i128:
     pub fn rotate_left(n: isize) -> i128: (*self as u128).rotate_left(n) as i128
     pub fn rotate_right(n: isize) -> i128: (*self as u128).rotate_right(n) as i128
+    pub comptime fn abs() -> u128: if *self < 0: (0 as u128) -% (*self as u128) else: *self as u128
+    pub comptime fn swap_bytes() -> i128: (*self as u128).swap_bytes() as i128
+    pub comptime fn popcount() -> i32: (*self as u128).popcount()
+    pub comptime fn clz() -> i32: (*self as u128).clz()
+    pub comptime fn ctz() -> i32: (*self as u128).ctz()
+    pub comptime fn bitreverse() -> i128: (*self as u128).bitreverse() as i128
 
 impl isize:
     pub fn rotate_left(n: isize) -> isize: (*self as usize).rotate_left(n) as isize
     pub fn rotate_right(n: isize) -> isize: (*self as usize).rotate_right(n) as isize
+    pub comptime fn abs() -> usize: if *self < 0: (0 as usize) -% (*self as usize) else: *self as usize
+    pub comptime fn swap_bytes() -> isize: *self
+    pub comptime fn popcount() -> i32: 0
+    pub comptime fn clz() -> i32: 0
+    pub comptime fn ctz() -> i32: 0
+    pub comptime fn bitreverse() -> isize: *self
 
 // Core trait impls for primitive types
 
