@@ -4537,6 +4537,29 @@ impl Sema:
         if name == "bitreverse": return MirIntrinsic.BITREVERSE
         MirIntrinsic.NONE
 
+    // Which static collection constructor intrinsic a generic stdlib factory
+    // (`List.with_capacity`, `List.new_in`, `HashMap.new`, `HashSet.new`,
+    // `FixedString.new`) lowers to (#3483, D65). Sema owns the name
+    // classification; MirLower reads it.
+    fn static_constructor_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
+        if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.None:
+            return MirIntrinsic.NONE
+        let ret_ty = resolve_alias(sig_return_type(sig_idx) as TypeId) as i32
+        if get_type_kind(ret_ty as TypeId) != TypeKind.TY_GENERIC_INST:
+            return MirIntrinsic.NONE
+        let owner = pool_resolve_symbol(get_type_d0(ret_ty as TypeId))
+        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node))
+        let dot = raw_name.rfind(".")
+        let name = if dot >= 0: raw_name.slice(dot + 1, raw_name.len()) else: raw_name
+        if owner == "List":
+            if name == "with_capacity": return MirIntrinsic.LIST_WITH_CAPACITY
+            if name == "new_in": return MirIntrinsic.LIST_NEW_IN
+        if (owner == "HashMap" or owner == "HashSet") and name == "new":
+            return MirIntrinsic.MAP_NEW
+        if owner == "FixedString" and name == "new":
+            return MirIntrinsic.FIXED_STRING_NEW
+        MirIntrinsic.NONE
+
     // Determine expected argument type for an Atomic method call.
     fn atomic_method_expected_arg_type(order_type: i32, method_sym: i32, arg_index: i32) -> i32:
         if order_type == 0: return 0

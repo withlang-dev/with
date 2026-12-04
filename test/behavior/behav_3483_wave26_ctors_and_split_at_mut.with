@@ -1,0 +1,87 @@
+//! expect-stdout: ok
+// #3483 Wave 26: List.{new, with_capacity, new_in, split_at_mut}, HashMap.new
+// (default and Minted), HashSet.new, SlotMap.new, FixedString.new — declared
+// in std, pending-generic joins (if/??/unwrap_or_else), and D223 method values.
+
+use std.fixed_string
+use std.hash
+use std.alloc
+
+fn main:
+    // Pending generic constructors settled by binding, push, if-join, ??, and unwrap_or_else
+    var a = List.new()
+    a.push(10i32)
+    a.push(20i32)
+    assert(a.len() == 2)
+
+    var b = List.with_capacity(8)
+    b.push(30i32)
+    assert(b.len() == 1 and b[0] == 30)
+
+    let cond = false
+    let joined = if cond: a else: List.new()
+    assert(joined.len() == 0)
+
+    let opt: Option[List[i32]] = None
+    let from_coal = opt ?? List.new()
+    assert(from_coal.len() == 0)
+
+    let from_lazy = opt.unwrap_or_else(() => List.new())
+    assert(from_lazy.len() == 0)
+
+    // List.new_in with Arena
+    let arena = arena_new(4096)
+    var c: List[i32] = List.new_in(&arena)
+    c.push(1)
+    c.push(2)
+    c.push(3)
+    assert(c.len() == 3 and c[2] == 3)
+
+    // List.split_at_mut
+    var xs: List[i32] = [1, 2, 3, 4, 5]
+    let (left, right) = xs.split_at_mut(2)
+    left[0] = 10
+    right[0] = 30
+    assert(xs[0] == 10 and xs[1] == 2 and xs[2] == 30 and xs[4] == 5)
+
+    // HashMap.new (default and Minted) and HashSet.new
+    var m = HashMap.new()
+    m.insert("k", 7i32)
+    assert(m.get("k").unwrap() == 7)
+
+    var mm: HashMap[i32, i32, Minted] = HashMap.new()
+    mm.insert(1, 9)
+    assert(mm.get(1).unwrap() == 9)
+
+    var hs = HashSet.new()
+    let _ = hs.insert(42i32)
+    assert(hs.contains(42))
+
+    // SlotMap.new
+    var sm: SlotMap[i32] = SlotMap.new()
+    let h = sm.insert(99)
+    assert(sm.get(h).unwrap() == 99)
+
+    // FixedString.new
+    var fs: FixedString[16] = FixedString.new()
+    assert(fs.len() == 0)
+
+    // D223 method values on static constructors
+    let mk_list: fn() -> List[i32] = List[i32].new
+    let mk_cap: fn(i64) -> List[i32] = List[i32].with_capacity
+    let mk_map: fn() -> HashMap[str, i32] = HashMap[str, i32].new
+    let mk_set: fn() -> HashSet[i32] = HashSet[i32].new
+    let mk_sm: fn() -> SlotMap[i32] = SlotMap[i32].new
+    var v1 = mk_list()
+    v1.push(5)
+    var v2 = mk_cap(4)
+    v2.push(6)
+    var v3 = mk_map()
+    v3.insert("x", 1)
+    var v4 = mk_set()
+    let _ = v4.insert(2)
+    var v5 = mk_sm()
+    let h5 = v5.insert(3)
+    assert(v1[0] == 5 and v2[0] == 6 and v3.get("x").unwrap() == 1 and v4.contains(2) and v5.get(h5).unwrap() == 3)
+
+    print("ok")

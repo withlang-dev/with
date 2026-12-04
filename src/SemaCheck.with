@@ -1336,9 +1336,11 @@ impl Sema:
             else if arm_roles[ai] == D22_JOIN_ROLE_EXPR and arm_nodes[ai] > 0 and type_is_generic_base_of(resolved_arm_types[ai], final_type):
                 // #1393: a constructor with no expected type (`List.new()`)
                 // is the bare generic `List`; the join settled it. Record the
-                // settled type on the arm itself, so lowering it does not
-                // depend on the surrounding expectation (`&o.unwrap_or(
-                // List.new())`, `o.unwrap_or(List.new()).len()`).
+                // settled type on the arm itself and specialize its generic
+                // constructor call so lowering it does not depend on the
+                // surrounding expectation (`&o.unwrap_or(List.new())`,
+                // `o.unwrap_or(List.new()).len()`, `if c: xs else: List.new()`).
+                settle_pending_generic_value_from_expected(arm_nodes[ai], resolved_arm_types[ai], final_type)
                 typed_expr_types.insert(arm_nodes[ai], final_type)
                 resolved_arm_types[ai] = final_type
 
@@ -1536,6 +1538,9 @@ impl Sema:
         let completed = ensure_fn_type(params, param_count, joined as TypeId) as i32
         if completed != 0:
             typed_expr_types.insert(default_node, completed)
+        let body = ast.get_data0(default_node)
+        if body > 0:
+            settle_pending_generic_value_from_expected(body, get_type_d2(fn_ty), joined)
 
     fn lazy_default_origin_node(node: i32) -> i32:
         if node > 0 and ast.kind(node) == NodeKind.NK_CLOSURE:
@@ -10127,24 +10132,6 @@ impl Sema:
         var type_name = pool_resolve_symbol(type_name_sym)
         if type_name.len() == 0:
             type_name = pool_resolve(type_name_sym)
-        if type_name == "List":
-            if method_name == "new": return MirIntrinsic.LIST_NEW
-            if method_name == "with_capacity": return MirIntrinsic.LIST_WITH_CAPACITY
-            if method_name == "new_in": return MirIntrinsic.LIST_NEW_IN
-            if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
-            return MirIntrinsic.NONE
-        if type_name == "FixedString" or type_name.starts_with("FixedString__"):
-            if method_name == "new": return MirIntrinsic.FIXED_STRING_NEW
-            return MirIntrinsic.NONE
-        if type_name == "SlotMap":
-            if method_name == "new": return MirIntrinsic.SLOTMAP_NEW
-            return MirIntrinsic.NONE
-        if type_name == "HashMap":
-            if method_name == "new": return MirIntrinsic.MAP_NEW
-            return MirIntrinsic.NONE
-        if type_name == "HashSet":
-            if method_name == "new": return MirIntrinsic.MAP_NEW
-            return MirIntrinsic.NONE
         if type_name == "Option":
             if method_name == "unwrap": return MirIntrinsic.OPT_UNWRAP
             if method_name == "expect": return MirIntrinsic.OPT_EXPECT
@@ -20633,14 +20620,17 @@ impl Sema:
                 if sema_param_origin_mask_contains(param_origin_mask, origin_pi) == false:
                     continue
                 // A by-value parameter is no origin — unless its type is
-                // ephemeral: the value holds views, and the result that
-                // views the parameter views what the argument did (#1737).
+                // ephemeral (the value holds views, and the result that views
+                // the parameter views what the argument did, #1737) or the
+                // parameter is passed in place (`fn`/`mut fn` receiver or `mut`
+                // parameter: its signature stores `Self`/`T`, not `&T`).
+                let is_recv = has_receiver and origin_pi == 0
+                let is_in_place_param = (is_recv and sig_receiver_mode(sig_idx) != ReceiverMode.Move) or sig_param_is_mut(sig_idx, origin_pi)
                 let origin_param_ty = sig_param_type(sig_idx, origin_pi)
-                if param_type_is_by_value(origin_param_ty) and type_is_ephemeral_value(origin_param_ty) == false:
+                if not is_in_place_param and param_type_is_by_value(origin_param_ty) and type_is_ephemeral_value(origin_param_ty) == false:
                     continue
                 let origin_arg = if origin_pi < args.len(): args[origin_pi] else: 0
                 if origin_arg > 0:
-                    let is_recv = has_receiver and origin_pi == 0
                     // Whether the callee's result points into this
                     // parameter's own storage, or only into what the
                     // parameter views (the signature's through mask, from
@@ -35870,26 +35860,46 @@ impl Sema:
                 if eg_arg > 0:
                     check_ephemeral_task_arg_escape(eg_arg, 0, 0, method_fn_sym, egi)
 
+        let method_fn_text = pool_resolve(method_fn_sym)
+        let is_list_new_in = is_static != 0 and owner_sym == syms.list and (method_fn_text == "new_in" or method_fn_text.ends_with(".new_in"))
+        let is_pending_ctor = is_static != 0 and is_pending_generic_collection_base(owner_sym) and get_type_kind(owner_resolved) == TypeKind.TY_STRUCT and (method_fn_text == "new" or method_fn_text.ends_with(".new") or (owner_sym == syms.list and (method_fn_text == "with_capacity" or method_fn_text.ends_with(".with_capacity") or is_list_new_in)))
+        if is_list_new_in and arg_count >= 0:
+            check_list_new_in_call(node, arg_types, extra_start, arg_count)
+
+        var any_unbound = false
         var pos = owner_tp_start
         for ti in 0..owner_tp_count:
             let tp_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
             if lookup_generic_subst(tp_name) == 0:
-                emit_error("cannot infer generic method type parameter '" ++ pool_resolve(tp_name) ++ "'", node)
-                generic_subst_param_syms = saved_generic_method_subst_syms
-                generic_subst_type_ids = saved_generic_method_subst_tys
-                return 0
+                if is_pending_ctor:
+                    any_unbound = true
+                else:
+                    emit_error("cannot infer generic method type parameter '" ++ pool_resolve(tp_name) ++ "'", node)
+                    generic_subst_param_syms = saved_generic_method_subst_syms
+                    generic_subst_type_ids = saved_generic_method_subst_tys
+                    return 0
             pos = pos + 2 + bound_count
         var fn_pos = fn_tp_start
         for fti in 0..fn_tp_count:
             let tp_name2 = ast.get_extra(fn_pos)
             let bound_count2 = ast.get_extra(fn_pos + 1)
             if lookup_generic_subst(tp_name2) == 0:
-                emit_error("cannot infer generic method type parameter '" ++ pool_resolve(tp_name2) ++ "'", node)
-                generic_subst_param_syms = saved_generic_method_subst_syms
-                generic_subst_type_ids = saved_generic_method_subst_tys
-                return 0
+                if is_pending_ctor:
+                    any_unbound = true
+                else:
+                    emit_error("cannot infer generic method type parameter '" ++ pool_resolve(tp_name2) ++ "'", node)
+                    generic_subst_param_syms = saved_generic_method_subst_syms
+                    generic_subst_type_ids = saved_generic_method_subst_tys
+                    return 0
             fn_pos = fn_pos + 2 + bound_count2
+        if any_unbound:
+            if arg_count >= 0:
+                check_call_arity(node, method_fn_sym, param_count, false, arg_count, 0, with_str_clone_ref(pool_resolve(method_fn_sym)), "function")
+            note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
+            generic_subst_param_syms = saved_generic_method_subst_syms
+            generic_subst_type_ids = saved_generic_method_subst_tys
+            return owner_type
         // §15.5 (D203): `text.parse(base: N)` reads integer text; floating-
         // point text is decimal and takes no base.
         if ast.kind(node) == NodeKind.NK_CALL and ast.get_data2(node) == 1 and fn_tp_count == 1 and pool_resolve(method_fn_sym).ends_with("str.parse"):
@@ -35899,10 +35909,18 @@ impl Sema:
                 generic_subst_param_syms = saved_generic_method_subst_syms
                 generic_subst_type_ids = saved_generic_method_subst_tys
                 return 0
-        let concrete_owner = if owner_tp_count > 0:
+        var concrete_owner = if owner_tp_count > 0:
             owner_inst_from_current_subst(owner_sym, owner_tp_start, owner_tp_count)
         else:
             if owner_type != 0: owner_type else: lookup_named_type_visible(owner_sym)
+        // D196: preserve optional extra hasher tag (`Minted`) on HashMap/HashSet constructors.
+        if is_static != 0 and (owner_sym == syms.hashmap or owner_sym == syms.hashset):
+            if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(owner_resolved as i32) == owner_sym and get_generic_inst_arg_count(owner_resolved as i32) > owner_tp_count:
+                concrete_owner = owner_resolved as i32
+            else if has_expected_type != 0 and expected_expr_type != 0:
+                let exp_r = resolve_alias(expected_expr_type)
+                if get_type_kind(exp_r) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(exp_r as i32) == owner_sym and get_generic_inst_arg_count(exp_r as i32) > owner_tp_count:
+                    concrete_owner = exp_r as i32
         if concrete_owner == 0:
             generic_subst_param_syms = saved_generic_method_subst_syms
             generic_subst_type_ids = saved_generic_method_subst_tys
@@ -36012,7 +36030,16 @@ impl Sema:
             note_pulled_next_view_origins(node, receiver, method_fn_sym, ret_ty)
             note_sig_call_global_effects(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
             record_generator_call_ref_origins(node, concrete_sig, recv_param_offset, receiver, extra_start, arg_count, has_resolved_call_args(node))
+        if is_static != 0 and (owner_sym == syms.list or owner_sym == syms.hashmap or owner_sym == syms.hashset or owner_sym == syms.slotmap) and (method_fn_text == "new" or method_fn_text.ends_with(".new") or method_fn_text == "with_capacity" or method_fn_text.ends_with(".with_capacity")):
+            note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
         if ret_ty != 0:
+            let ret_r = resolve_alias(ret_ty as TypeId)
+            if get_type_kind(ret_r) == TypeKind.TY_TUPLE and get_type_d1(ret_r) == 2:
+                let te_s = get_type_d0(ret_r)
+                let e0 = resolve_alias(type_extra[te_s] as TypeId)
+                let e1 = resolve_alias(type_extra[te_s + 1] as TypeId)
+                if get_type_kind(e0) == TypeKind.TY_SLICE and get_type_d1(e0) != 0 and get_type_kind(e1) == TypeKind.TY_SLICE and get_type_d1(e1) != 0:
+                    split_at_mut_call_nodes.insert(node, node)
             typed_expr_types.insert(node, ret_ty)
         generic_subst_param_syms = saved_generic_method_subst_syms
         generic_subst_type_ids = saved_generic_method_subst_tys
@@ -36268,6 +36295,8 @@ impl Sema:
             return 0
         if ast.kind(value) == NodeKind.NK_GROUPED:
             return pending_generic_constructor_base(ast.get_data0(value), val_type)
+        if ast.kind(value) == NodeKind.NK_BLOCK and ast.get_data2(value) != 0:
+            return pending_generic_constructor_base(ast.get_data2(value), val_type)
         if ast.kind(value) == NodeKind.NK_IDENT:
             let src_sym = ast.get_data0(value)
             // A payloadless variant of a generic enum written with nothing to
@@ -36323,6 +36352,8 @@ impl Sema:
             return 0
         if ast.kind(value) == NodeKind.NK_GROUPED:
             return pending_generic_constructor_call_node(ast.get_data0(value))
+        if ast.kind(value) == NodeKind.NK_BLOCK and ast.get_data2(value) != 0:
+            return pending_generic_constructor_call_node(ast.get_data2(value))
         if ast.kind(value) == NodeKind.NK_IDENT:
             let src_sym = ast.get_data0(value)
             if pending_generic_binding_call.contains(src_sym):
@@ -36362,6 +36393,33 @@ impl Sema:
             return 0
         resolved as i32
 
+    // When a pending generic collection constructor (`var xs = List.new()`,
+    // `List.with_capacity(n)`, `List.new_in(a)`, `HashMap.new()`, `HashSet.new()`)
+    // settles to its concrete type, specialize its declared generic constructor
+    // so `resolved_call_sigs` / `resolved_call_mono_syms` name the concrete fn.
+    mut fn settle_pending_generic_constructor_call(call_node: i32, concrete_type: i32):
+        if call_node <= 0 or concrete_type == 0 or ast.kind(call_node) != NodeKind.NK_CALL:
+            return
+        let callee = ast.get_data0(call_node)
+        if callee <= 0 or ast.kind(callee) != NodeKind.NK_FIELD_ACCESS:
+            return
+        let field = ast.get_data1(callee)
+        let recv = ast.get_data0(callee)
+        let base_sym = static_receiver_base_sym(recv)
+        if base_sym == 0:
+            return
+        let gfn = lookup_generic_method_fn(base_sym, field)
+        if gfn == 0:
+            return
+        let extra_start = ast.get_data1(call_node)
+        let arg_count = ast.get_data2(call_node)
+        let arg_types = []
+        for ai in 0..arg_count:
+            let an = ast.get_extra(extra_start + ai)
+            let cached = typed_expr_types.get(an)
+            arg_types.push(if cached.is_some(): cached.unwrap() else: check_expr(an) as i32)
+        check_generic_method_call(base_sym, concrete_type, gfn, 1, recv, arg_types, extra_start, arg_count, call_node)
+
     mut fn settle_pending_generic_value_from_expected(value: i32, val_type: i32, expected: i32) -> i32:
         let base_sym = pending_generic_constructor_base(value, val_type)
         let concrete = pending_generic_expected_type_for_base(expected, base_sym)
@@ -36373,6 +36431,11 @@ impl Sema:
             if settled != 0:
                 typed_expr_types.insert(value, settled)
             return settled
+        if kind == NodeKind.NK_BLOCK and ast.get_data2(value) != 0:
+            let settled = settle_pending_generic_value_from_expected(ast.get_data2(value), val_type, expected)
+            if settled != 0:
+                typed_expr_types.insert(value, settled)
+            return settled
         // A bare variant of a generic enum takes the type its place gives it.
         if kind == NodeKind.NK_IDENT and variant_lookup.contains(ast.get_data0(value)) and not pending_generic_binding_base.contains(ast.get_data0(value)):
             typed_expr_types.insert(value, concrete)
@@ -36381,6 +36444,7 @@ impl Sema:
             return settle_pending_generic_binding(ast.get_data0(value), concrete, value)
         let call_node = pending_generic_constructor_call_node(value)
         if call_node != 0:
+            settle_pending_generic_constructor_call(call_node, concrete)
             typed_expr_types.insert(call_node, concrete)
         typed_expr_types.insert(value, concrete)
         concrete
@@ -36418,6 +36482,7 @@ impl Sema:
             pending_generic_binding_call.remove(other_sym)
             pending_generic_binding_decl.remove(other_sym)
         if call_node != 0:
+            settle_pending_generic_constructor_call(call_node, concrete as i32)
             typed_expr_types.insert(call_node, concrete as i32)
         if expr_node != 0:
             typed_expr_types.insert(expr_node, concrete as i32)
@@ -37248,21 +37313,6 @@ impl Sema:
         let method_name = pool_resolve(field)
         let len_method_ret = collection_len_method_return_type(method_name)
 
-        if owner_sym == syms.list:
-            if field == syms.new or method_name == "with_capacity" or method_name == "new_in":
-                return recv_type
-        if owner_sym == syms.hashmap:
-            if field == syms.new:
-                return recv_type
-        if owner_sym == syms.hashset:
-            if field == syms.new:
-                return recv_type
-        if owner_sym == syms.fixed_string:
-            if field == syms.new:
-                return recv_type
-        if owner_sym == syms.slotmap:
-            if field == syms.new:
-                return recv_type
         if owner_sym == syms.option:
             if field == syms.is_some or field == syms.is_none:
                 return ty_bool as i32
@@ -38205,9 +38255,6 @@ impl Sema:
     // ownership-critical: Mut retains the caller's place, while Move consumes
     // it. Keep predicates and independently-cloning operations read-only.
     fn builtin_method_receiver_mode(type_name_sym: i32, field: i32) -> ReceiverMode:
-        if type_name_sym == syms.list:
-            if field == syms.split_at_mut:
-                return ReceiverMode.Mut
         let method_name = pool_resolve(field)
         if type_name_sym == syms.option:
             if method_name == "unwrap" or method_name == "expect" or method_name == "unwrap_or" or method_name == "unwrap_or_else" or method_name == "map" or method_name == "unzip" or method_name == "flatten" or method_name == "transpose":
@@ -39685,18 +39732,8 @@ impl Sema:
         if get_type_kind(recv_type) == TypeKind.TY_GENERIC_INST:
             let mc_call_name = pool_resolve(type_name_sym) ++ "." ++ pool_resolve(field)
             let mc_method_name_raw = pool_resolve(field)
-            if type_name_sym == syms.fixed_string and field == syms.new:
-                if arg_count != 0:
-                    emit_error("FixedString.new() expects no arguments", node)
-                return recv_type as i32
-            if (type_name_sym == syms.list or type_name_sym == syms.hashmap or type_name_sym == syms.hashset or type_name_sym == syms.btreemap or type_name_sym == syms.btreeset or type_name_sym == syms.slotmap or pool_resolve(type_name_sym) == "Atomic") and field == syms.new:
+            if (type_name_sym == syms.btreemap or type_name_sym == syms.btreeset or pool_resolve(type_name_sym) == "Atomic") and field == syms.new:
                 note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
-                return recv_type as i32
-            if type_name_sym == syms.list and mc_method_name_raw == "with_capacity":
-                note_allocation_site(node, AllocConstructKind.LIST_NEW, false, 0)
-                return recv_type as i32
-            if type_name_sym == syms.list and mc_method_name_raw == "new_in":
-                check_list_new_in_call(node, arg_types, extra_start, arg_count)
                 return recv_type as i32
             if type_name_sym == syms.list and field == syms.get:
                 // List.get(index) — arg[0] must be integer-ish
@@ -39705,18 +39742,7 @@ impl Sema:
                     if a0_ty != 0:
                         let index_ty = ty_i64 as i32
                         check_builtin_method_call_arg(mc_call_name, 0, index_ty, a0_ty, ast.get_extra(extra_start))
-            else if type_name_sym == syms.list and field == syms.split_at_mut:
-                if arg_count != 1:
-                    emit_error(mc_method_name_raw ++ "() expects exactly one index argument", node)
-                else:
-                    let split_arg_ty = arg_types[0]
-                    if split_arg_ty != 0:
-                        let split_index_ty = ty_i64 as i32
-                        check_builtin_method_call_arg(mc_call_name, 0, split_index_ty, split_arg_ty, ast.get_extra(extra_start))
             // Return types for builtin generic methods
-            if type_name_sym == syms.fixed_string:
-                if field == syms.new:
-                    return recv_type as i32
             if type_name_sym == syms.list:
                 if field == syms.get:
                     // D71 (§ Element access): a positional collection has no
@@ -39725,10 +39751,6 @@ impl Sema:
                     emit_error("List has no 'get': element access is spelled 'xs[i]' (§ Element access, D71)", node)
                     record_builtin_receiver_view_origins(node, expr)
                     return ensure_exact_type(TypeKind.TY_REF, get_generic_inst_arg(recv_type, 0), 0, 0) as i32
-                if field == syms.split_at_mut:
-                    split_at_mut_call_nodes.insert(node, node)
-                    record_builtin_receiver_view_origins(node, expr)
-                    return ensure_mut_slice_pair_type_for(get_generic_inst_arg(recv_type, 0))
                 if field == syms.sequence:
                     return list_sequence_return_type(recv_type, mc_resolved_arg_count, node)
                 if field == syms.traverse:
@@ -44733,7 +44755,16 @@ impl Sema:
                 return builtin_method_as_value(node, owner_ty, owner_sym, field)
             check_method_visible(generic_fn, node)
             let method_name = f"{type_name(owner_ty)}.{pool_resolve(field)}"
-            if ast.fn_meta_tp_count(meta) > 0:
+            let td_owner = owner_decl_node_for_type(owner_sym, owner_ty)
+            let own_tp_start = if td_owner != 0: type_decl_tp_start(td_owner) else: 0
+            let own_tp_count = if td_owner != 0: type_decl_tp_count(td_owner) else: 0
+            var has_extra_fn_tp = false
+            var mv_pos = ast.fn_meta_tp_start(meta)
+            for _ in 0..ast.fn_meta_tp_count(meta):
+                if not type_param_exists(own_tp_start, own_tp_count, ast.get_extra(mv_pos)):
+                    has_extra_fn_tp = true
+                mv_pos = mv_pos + 2 + ast.get_extra(mv_pos + 1)
+            if has_extra_fn_tp:
                 emit_error_with_help(f"`{method_name}` has type parameters of its own, so it names no one function (§9.3a)", node, "write the closure, which fixes them by its use: `(x) => x." ++ pool_resolve(field) ++ "(…)`")
                 return -1
             if get_type_kind(resolve_alias(owner_ty as TypeId)) != TypeKind.TY_GENERIC_INST:
