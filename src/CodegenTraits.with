@@ -1762,7 +1762,7 @@ impl Codegen:
             return true
         if intrinsic == MirIntrinsic.MAP_CAPACITY or intrinsic == MirIntrinsic.MAP_SLOT_OCCUPIED or intrinsic == MirIntrinsic.MAP_KEY_AT or intrinsic == MirIntrinsic.MAP_VALUE_AT:
             return true
-        if intrinsic == MirIntrinsic.MAP_NEW or intrinsic == MirIntrinsic.MAP_INSERT or intrinsic == MirIntrinsic.MAP_REMOVE:
+        if intrinsic == MirIntrinsic.MAP_NEW or intrinsic == MirIntrinsic.MAP_INSERT:
             return true
         if intrinsic == MirIntrinsic.SLOTMAP_NEW:
             return true

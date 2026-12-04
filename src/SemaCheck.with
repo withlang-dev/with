@@ -1734,15 +1734,6 @@ impl Sema:
         auto_ref_payload_args.insert(arg_node, 1)
         true
 
-    // D110: a hash collection's key argument against its declared parameter
-    // (BuiltinSigs): `&K` when the method observes it, `K` when it stores it.
-    mut fn check_builtin_key_arg(call_name: &str, recv_type: i32, call_node: i32, arg_index: i32, actual: i32, arg_node: i32) -> bool:
-        let key_ty = get_generic_inst_arg(recv_type, 0)
-        if key_ty == 0 or actual == 0:
-            return true
-        let expected = if builtin_row_observed(builtin_call_sig(call_node), arg_index) == 1: ensure_exact_type(TypeKind.TY_REF, key_ty, 0, 0) as i32 else: key_ty
-        check_builtin_method_call_arg(call_name, arg_index, expected, actual, arg_node)
-
     mut fn check_builtin_method_call_arg(call_name: &str, arg_index: isize, expected: i32, actual: i32, arg_node: i32) -> bool:
         if expected == 0 or actual == 0:
             return true
@@ -10149,13 +10140,9 @@ impl Sema:
             return MirIntrinsic.NONE
         if type_name == "HashMap":
             if method_name == "new": return MirIntrinsic.MAP_NEW
-            if method_name == "insert": return MirIntrinsic.MAP_INSERT
-            if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             return MirIntrinsic.NONE
         if type_name == "HashSet":
             if method_name == "new": return MirIntrinsic.MAP_NEW
-            if method_name == "insert": return MirIntrinsic.MAP_INSERT
-            if method_name == "remove": return MirIntrinsic.MAP_REMOVE
             return MirIntrinsic.NONE
         if type_name == "Option":
             if method_name == "unwrap": return MirIntrinsic.OPT_UNWRAP
@@ -37258,10 +37245,6 @@ impl Sema:
         if owner_sym == syms.hashmap:
             if field == syms.new:
                 return recv_type
-            if tk == TypeKind.TY_GENERIC_INST:
-                let value_ty = get_generic_inst_arg(resolved as i32, 1)
-                if field == syms.remove:
-                    return ensure_option_type_for(value_ty)
         if owner_sym == syms.hashset:
             if field == syms.new:
                 return recv_type
@@ -37458,14 +37441,6 @@ impl Sema:
                     let map_params: List[i32] = []
                     map_params.push(map_elem)
                     return ensure_fn_type(map_params, 1, 0 as TypeId) as i32
-        if owner_sym == syms.hashset:
-            if (field == syms.insert or field == syms.remove) and arg_index == 0:
-                return get_generic_inst_arg(resolved as i32, 0)
-        if owner_sym == syms.hashmap:
-            if (field == syms.insert or field == syms.remove) and arg_index == 0:
-                return get_generic_inst_arg(resolved as i32, 0)
-            if field == syms.insert and arg_index == 1:
-                return get_generic_inst_arg(resolved as i32, 1)
         if owner_sym == syms.fixed_string:
             if method_name == "push_byte" and arg_index == 0:
                 return ty_u8 as i32
@@ -38267,12 +38242,6 @@ impl Sema:
             if field == syms.split_at_mut:
                 return ReceiverMode.Mut
             if field == syms.push:
-                return ReceiverMode.Mut
-        if type_name_sym == syms.hashmap:
-            if field == syms.insert or field == syms.remove:
-                return ReceiverMode.Mut
-        if type_name_sym == syms.hashset:
-            if field == syms.insert or field == syms.remove:
                 return ReceiverMode.Mut
         let method_name = pool_resolve(field)
         if type_name_sym == syms.option:
@@ -39456,7 +39425,7 @@ impl Sema:
                         emit_error("mutating method requires a place receiver (§15.3)", node)
                     else if recv_mut_state == PlaceMut.PM_ReadOnly or recv_via_ro_ref != 0:
                         let message = read_only_mutation_message(expr, node)
-                        emit_error(if message.len() > 0: message else: "cannot call mutating method through a read-only place (§15.2)", node)
+                        emit_error(if message.len() > 0: message else: "method '" ++ pool_resolve(type_name_sym) ++ "." ++ pool_resolve(field) ++ "' requires a mutable receiver: cannot call through a read-only place (§15.2)", node)
                     else:
                         // §15.6 — only check view-liveness when the receiver actually
                         // is a mutable place we'd be mutating.
@@ -39771,24 +39740,12 @@ impl Sema:
                 check_list_new_in_call(node, arg_types, extra_start, arg_count)
                 return recv_type as i32
             if field == syms.push:
-                // List.push(value: T) / HashSet.insert(value: T) — arg[0] must be T
+                // List.push(value: T) — arg[0] must be T
                 if arg_count >= 1:
                     let elem_ty = get_generic_inst_arg(recv_type, 0)
                     let a0_ty = arg_types[0]
                     if elem_ty != 0 and a0_ty != 0:
                         check_builtin_method_call_arg(mc_call_name, 0, elem_ty, a0_ty, ast.get_extra(extra_start))
-            else if field == syms.insert:
-                // HashMap.insert(key: K, value: V) — arg[0] must be K, arg[1] must be V
-                let gi_argc = get_generic_inst_arg_count(recv_type)
-                if gi_argc >= 2 and arg_count >= 2:
-                    let key_ty = get_generic_inst_arg(recv_type, 0)
-                    let val_ty = get_generic_inst_arg(recv_type, 1)
-                    let a0_ty = arg_types[0]
-                    let a1_ty = arg_types[1]
-                    if key_ty != 0 and a0_ty != 0:
-                        check_builtin_method_call_arg(mc_call_name, 0, key_ty, a0_ty, ast.get_extra(extra_start))
-                    if val_ty != 0 and a1_ty != 0:
-                        check_builtin_method_call_arg(mc_call_name, 1, val_ty, a1_ty, ast.get_extra(extra_start + 1))
             else if type_name_sym == syms.list and field == syms.get:
                 // List.get(index) — arg[0] must be integer-ish
                 if arg_count >= 1:
@@ -39804,15 +39761,6 @@ impl Sema:
                     if split_arg_ty != 0:
                         let split_index_ty = ty_i64 as i32
                         check_builtin_method_call_arg(mc_call_name, 0, split_index_ty, split_arg_ty, ast.get_extra(extra_start))
-            else if type_name_sym == syms.hashmap and field == syms.remove:
-                // D110: the key in its declared mode (BuiltinSigs): a `&K` probe;
-                // an owned argument auto-refs at the call site.
-                if arg_count >= 1:
-                    check_builtin_key_arg(mc_call_name, recv_type, node, 0, arg_types[0], ast.get_extra(extra_start))
-            else if type_name_sym == syms.hashset and (field == syms.insert or field == syms.remove):
-                // D110: insert(value: T) stores it; remove(value: &T) observes.
-                if arg_count >= 1:
-                    check_builtin_key_arg(mc_call_name, recv_type, node, 0, arg_types[0], ast.get_extra(extra_start))
             // Return types for builtin generic methods
             if type_name_sym == syms.fixed_string:
                 if field == syms.new:
@@ -39837,16 +39785,6 @@ impl Sema:
                     return list_sequence_return_type(recv_type, mc_resolved_arg_count, node)
                 if field == syms.traverse:
                     return list_traverse_return_type(recv_type, arg_types, mc_resolved_arg_count, node)
-            if type_name_sym == syms.hashmap:
-                if field == syms.insert:
-                    return ty_void as i32
-                if field == syms.remove:
-                    return ensure_option_type_for(get_generic_inst_arg(recv_type, 1))
-            if type_name_sym == syms.hashset:
-                if field == syms.insert:
-                    return ty_void as i32
-                if field == syms.remove:
-                    return ty_bool as i32
             if type_name_sym == syms.option:
                 // TODO(D22): Option/Result payload projection is transparent to
                 // view origins. These return-type branches currently recover the
@@ -40848,7 +40786,7 @@ impl Sema:
         text_cast_fns.insert(node, fn_sym)
         text_cast_names.insert(node, pool_intern(type_name(cast_tid)))
         text_cast_files.insert(node, pool_intern(source_path_text()))
-        text_cast_file_ids.insert(node, local_file_id)
+        text_cast_file_ids.insert(node, local_file_id as i32)
         typed_expr_types.insert(node, cast_tid)
         cast_tid as TypeId
 

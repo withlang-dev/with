@@ -83,7 +83,6 @@ enum CcBuiltin: i32:
     MAP_MAKE_UNIQUE
     MAP_NEW
     MAP_INSERT
-    MAP_REMOVE
     OPT_UNWRAP
     OPT_EXPECT
     LIST_CONCAT
@@ -5817,11 +5816,6 @@ impl CCodegen:
                 return CcBuiltin.LIST_LEN
             return CcBuiltin.NONE
 
-        if method == "remove":
-            if recv_kind_is_map:
-                return CcBuiltin.MAP_REMOVE
-            return CcBuiltin.NONE
-
         CcBuiltin.NONE
 
     mut fn call_builtin_ret_tid(body: &MirBody, callee_operand: i32, args_id: i32, dest_place: i32) -> i32:
@@ -5876,17 +5870,6 @@ impl CCodegen:
             return sema.ty_i64 as i32
         if kind == CcBuiltin.MAP_INSERT:
             return sema.ty_void as i32
-        if kind == CcBuiltin.MAP_REMOVE:
-            let owner = call_first_arg_owner_text(body, args_id)
-            if owner == "HashMap":
-                let hinted = call_dest_expected_tid(body, dest_place)
-                if hinted != 0 and is_void_tid(hinted) == false:
-                    return hinted
-                let dst = place_local_tid(body, dest_place)
-                if dst != 0 and is_void_tid(dst) == false:
-                    return dst
-                return sema.ty_i64 as i32
-            return sema.ty_bool as i32
         if kind == CcBuiltin.OPT_UNWRAP or kind == CcBuiltin.OPT_EXPECT:
             let hinted = call_dest_expected_tid(body, dest_place)
             if hinted != 0 and is_void_tid(hinted) == false:
@@ -6214,7 +6197,7 @@ impl CCodegen:
                     if kind == CcBuiltin.LIST_NEW or kind == CcBuiltin.LIST_PUSH or kind == CcBuiltin.LIST_GET or kind == CcBuiltin.LIST_LEN or kind == CcBuiltin.LIST_REMOVE:
                         if recv_hint == 0:
                             recv_hint = CC_PSEUDO_TID_LIST
-                    if kind == CcBuiltin.MAP_NEW or kind == CcBuiltin.MAP_INSERT or kind == CcBuiltin.MAP_REMOVE:
+                    if kind == CcBuiltin.MAP_NEW or kind == CcBuiltin.MAP_INSERT:
                         if recv_hint == 0:
                             recv_hint = sema.ty_i64 as i32
                     if kind == CcBuiltin.OPT_UNWRAP or kind == CcBuiltin.OPT_EXPECT:
@@ -6621,7 +6604,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.MAP_MAKE_UNIQUE: return CcBuiltin.MAP_MAKE_UNIQUE
     if intrinsic == MirIntrinsic.MAP_NEW: return CcBuiltin.MAP_NEW
     if intrinsic == MirIntrinsic.MAP_INSERT: return CcBuiltin.MAP_INSERT
-    if intrinsic == MirIntrinsic.MAP_REMOVE: return CcBuiltin.MAP_REMOVE
     if intrinsic == MirIntrinsic.COLLECTION_LITERAL or intrinsic == MirIntrinsic.MAP_LITERAL: return CcBuiltin.GENERIC_CALL
     if intrinsic == MirIntrinsic.OPT_UNWRAP: return CcBuiltin.OPT_UNWRAP
     if intrinsic == MirIntrinsic.OPT_EXPECT: return CcBuiltin.OPT_EXPECT
@@ -6885,52 +6867,6 @@ impl CCodegen:
             // receivers and silently accepted handles LLVM would crash on.
             var out = "    " ++ cc_lbrace() ++ " " ++ key_ty ++ " __with_k = " ++ key_text ++ "; " ++ val_ty ++ " __with_v = " ++ val_text ++ ";"
             out = out ++ owned_map_insert_text("(void*)(intptr_t)(" ++ recv ++ ")", is_str_key, key_tid, hashmap_value_tid(map_tid)) ++ " " ++ cc_rbrace() ++ "\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if kind == CcBuiltin.MAP_REMOVE:
-            if argc < 2:
-                fail("map.remove expects two arguments")
-                return "    abort();"
-            let recv = map_recv_text(body, args_id)
-            let owner = call_first_arg_owner_text(body, args_id)
-            let recv_is_hashmap = owner == "HashMap"
-            let key_operand = call_arg_operand(body, args_id, 1)
-            let key_text = operand_text(body, key_operand)
-            let key_tid = map_call_key_tid(body, args_id, key_operand)
-            let key_ty = c_type(key_tid, 0)
-            let is_str_key = if sema.get_type_kind(sema.resolve_alias(key_tid as TypeId)) == TypeKind.TY_STR: "1" else: "0"
-            var out = f"    {cc_lbrace()} {key_ty} __with_k = {key_text}; "
-            // #1189: removal transfers the stored key out too; one that owns
-            // memory is dropped here (the probe is the caller's, D110).
-            let stored_key = hashmap_key_tid(recv_value_tid(body, args_id))
-            let key_glue = glue_needed(stored_key)
-            var key_drop = ""
-            if key_glue:
-                out = out ++ c_type(stored_key, 0) ++ " __with_sk = " ++ zero_value_text(stored_key) ++ "; "
-                key_drop = " " ++ drop_call_text("__with_sk", stored_key, true)
-            let remove_call = if key_glue: "with_hashmap_remove_entry((void*)(intptr_t)(" ++ recv ++ "), &__with_k, &__with_sk, " else: "with_hashmap_remove((void*)(intptr_t)(" ++ recv ++ "), &__with_k, "
-            let remove_tail = if key_glue: ")" else: ", " ++ is_str_key ++ ")"
-            if recv_is_hashmap:
-                let dst = place_text(body, dest_place)
-                if type_is_payload_enum(ret_tid) == false:
-                    fail("HashMap.remove Option result requires a payload enum")
-                    return "    abort();"
-                let some_variant = payload_enum_single_payload_variant(ret_tid)
-                let none_variant = payload_enum_single_unit_variant(ret_tid)
-                if some_variant < 0 or none_variant < 0:
-                    fail("HashMap.remove Option result requires one payload variant and one unit variant")
-                    return "    abort();"
-                let payload_tid = sema.type_reflection_variant_payload_type_frozen(ret_tid, some_variant, 0)
-                let payload_c = c_type(payload_tid, 0)
-                out = out ++ payload_c ++ " __with_v = " ++ zero_value_text(payload_tid) ++ ";"
-                out = out ++ " if ((" ++ recv ++ ") != 0 && " ++ remove_call ++ "&__with_v" ++ remove_tail ++ " != 0) "
-                out = out ++ cc_lbrace() ++ " " ++ dst ++ " = " ++ payload_enum_literal(ret_tid, some_variant, "__with_v") ++ "; " ++ cc_rbrace()
-                out = out ++ " else " ++ cc_lbrace() ++ " " ++ dst ++ " = " ++ payload_enum_literal(ret_tid, none_variant, "") ++ "; " ++ cc_rbrace() ++ key_drop ++ " " ++ cc_rbrace() ++ "\n"
-            else:
-                if has_ret != 0:
-                    out = out ++ place_text(body, dest_place) ++ " = "
-                out = out ++ "(((" ++ recv ++ ") != 0) && (" ++ remove_call ++ "(void*)0" ++ remove_tail ++ " != 0));" ++ key_drop ++ " " ++ cc_rbrace() ++ "\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 
