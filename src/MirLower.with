@@ -16438,7 +16438,7 @@ impl MirBuilder:
     // method's spelling).
     fn generic_call_uses_codegen_dispatch(node: i32, has_recorded_sig: bool, recv_ty: i32) -> bool:
         if recv_ty != 0:
-            if sema.type_is_task(recv_ty) != 0 or sema.type_is_scoped_task(recv_ty) or sema.type_is_scoped_join_handle(recv_ty) or type_is_channel_endpoint(recv_ty):
+            if sema.type_is_task(recv_ty) != 0 or sema.type_is_scoped_task(recv_ty) or sema.type_is_scoped_join_handle(recv_ty):
                 return true
         if has_recorded_sig:
             return false
@@ -20082,6 +20082,31 @@ fn lower_atomic_method_body(builder_in: MirBuilder, intrinsic: MirIntrinsic, sig
         emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 4, 0, false, order_tid, ret_place)
     LoweredFunction { body: builder.body, anonymous_bodies: [] }
 
+fn lower_channel_endpoint_method_body(builder_in: MirBuilder, intrinsic: MirIntrinsic, sig_idx: i32, sema: &Sema, pool: &InternPool) -> LoweredFunction:
+    var builder = builder_in
+    let param_count = sema.sig_get_param_count(sig_idx)
+    builder.body.local_type_ids[0] = sema.sig_return_type(sig_idx)
+    for pi in 0..param_count:
+        let p_ty = sema.sig_param_type(sig_idx, pi)
+        let p_name = pool.intern(f"__chan_p{pi}")
+        builder.body.new_local(p_ty, 0, p_name, 1)
+    builder.body.n_params = param_count
+    let fn_op = builder.const_operand(ConstKind.CK_FN, builder.body.fn_sym, sema.ty_void as i32)
+    let ret_place = builder.place_for_local(0)
+    let self_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(1))
+    let call_args = if intrinsic == MirIntrinsic.CHAN_SEND:
+        [self_op, builder.body.new_operand(OperandKind.OK_MOVE, builder.place_for_local(2))]
+    else:
+        [self_op]
+    let args_id = builder.body.new_call_args(call_args)
+    builder.body.set_call_intrinsic(args_id, intrinsic)
+    let done_bb = builder.new_block()
+    builder.terminate(TermKind.TK_CALL, fn_op, args_id, ret_place, done_bb as i32)
+    builder.switch_to(done_bb)
+    builder.emit_wait_cancel_check()
+    builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+    LoweredFunction { body: builder.body, anonymous_bodies: [] }
+
 fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPool, specialization: i32) -> ConcreteSpecializationLowerResult:
     let fn_node: i32 = sema.concrete_specialization_nodes[specialization]
     let mono_sym: i32 = sema.concrete_specialization_syms[specialization]
@@ -20135,8 +20160,11 @@ fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPo
     if decl_index >= 0:
         sema.update_decl_source_context(decl_index)
     let atomic_intrinsic = sema.atomic_method_intrinsic(fn_node, sig_idx)
+    let chan_intrinsic = if atomic_intrinsic == MirIntrinsic.NONE: sema.channel_endpoint_method_intrinsic(fn_node, sig_idx) else: MirIntrinsic.NONE
     let lowered = if atomic_intrinsic != MirIntrinsic.NONE:
         lower_atomic_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), atomic_intrinsic, sig_idx, sema, pool)
+    else if chan_intrinsic != MirIntrinsic.NONE:
+        lower_channel_endpoint_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), chan_intrinsic, sig_idx, sema, pool)
     else if (ast_pool.get_data2(fn_node) / FnFlags.GEN) % 2 == 1:
         lower_generator_functions(sema, ast_pool, pool, fn_node, mono_sym, mono_sym, sig_idx, mono_sym)
     else:

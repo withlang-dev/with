@@ -6662,8 +6662,6 @@ impl Sema:
         syms.join_cleanup = pool_intern("join_cleanup")
         // The compiler declares these methods itself (SemaCheck.with types them by
         // owner and name), so their may-suspend fact is declared here too (#3052).
-        builtin_suspending_methods.insert(sema_pair_key(pool_intern("Sender"), syms.send), 1)
-        builtin_suspending_methods.insert(sema_pair_key(pool_intern("Receiver"), syms.recv), 1)
         builtin_suspending_methods.insert(sema_pair_key(syms.task, syms.join_cleanup), 1)
         builtin_suspending_methods.insert(sema_pair_key(syms.scoped_task, syms.join_cleanup), 1)
         syms.is_done = pool_intern("is_done")

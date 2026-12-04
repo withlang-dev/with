@@ -27,9 +27,19 @@ impl[T] Sender[T]:
     pub fn close():
         with_channel_close(handle)
 
+    /// Send `value` into the channel, parking the current fiber if bounded and full.
+    @[suspends]
+    pub fn send(value: T):
+        return
+
 impl[T] Receiver[T]:
     pub fn close():
         with_channel_close(handle)
+
+    /// Receive the next value from the channel, or `None` once closed and drained.
+    @[suspends]
+    pub fn recv() -> Option[T]:
+        None
 
 // §14.15: Sender[T] is Clone and never Copy. A shared producer is spelled
 // `tx.clone()`; every clone holds the channel open, and the channel closes

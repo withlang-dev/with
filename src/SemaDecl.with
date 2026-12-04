@@ -4492,6 +4492,24 @@ impl Sema:
         if name == "compare_exchange_weak": return MirIntrinsic.ATOMIC_CAS_WEAK
         MirIntrinsic.NONE
 
+    // Which channel intrinsic `Sender[T].send` / `Receiver[T].recv` lowers to
+    // (#3483, D65). Sema owns the name classification; MirLower reads it.
+    fn channel_endpoint_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
+        if sig_idx < 0 or sig_get_param_count(sig_idx) < 1:
+            return MirIntrinsic.NONE
+        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
+            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) != TypeKind.TY_GENERIC_INST:
+            return MirIntrinsic.NONE
+        let owner = pool_resolve_symbol(get_type_d0(recv_ty as TypeId))
+        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node))
+        if owner == "Sender" and (raw_name == "send" or raw_name == "Sender.send"):
+            return MirIntrinsic.CHAN_SEND
+        if owner == "Receiver" and (raw_name == "recv" or raw_name == "Receiver.recv"):
+            return MirIntrinsic.CHAN_RECV
+        MirIntrinsic.NONE
+
     // Determine expected argument type for an Atomic method call.
     fn atomic_method_expected_arg_type(order_type: i32, method_sym: i32, arg_index: i32) -> i32:
         if order_type == 0: return 0

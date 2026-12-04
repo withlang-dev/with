@@ -11732,8 +11732,8 @@ impl Codegen:
             let send_want = mir_recv_elem_llvm_type(body, args_id, "Sender.send")
             let send_val = mir_intrinsic_arg_as(body, args_id, 1, send_want)
             let send_val_ty = wl_type_of(send_val)
-            // Extract handle (field 0) from Sender struct
-            let send_handle = wl_build_extract_value(builder, send_recv, 0)
+            // Extract handle (field 0) from Sender struct (or load through ref-ABI pointer)
+            let send_handle = if wl_get_type_kind(wl_type_of(send_recv)) == wl_pointer_type_kind(): wl_build_load(builder, i64_ty, send_recv) else: wl_build_extract_value(builder, send_recv, 0)
             // Alloca for the value
             let send_slot = create_entry_alloca(send_val_ty)
             wl_build_store(builder, send_val, send_slot)
@@ -11805,8 +11805,8 @@ impl Codegen:
             // directly into the Option's payload field and reports closed+drained
             // via its status return; the tag is a branchless select on the status.
             let recv_self = mir_intrinsic_arg(body, args_id, 0)
-            // Extract handle from Receiver struct
-            let recv_handle = wl_build_extract_value(builder, recv_self, 0)
+            // Extract handle from Receiver struct (or load through ref-ABI pointer)
+            let recv_handle = if wl_get_type_kind(wl_type_of(recv_self)) == wl_pointer_type_kind(): wl_build_load(builder, i64_ty, recv_self) else: wl_build_extract_value(builder, recv_self, 0)
             // Dest is the Option[T] instantiation recorded by sema.
             var recv_opt_ty = wl_i32_type(context)
             var recv_opt_sema: i32 = 0

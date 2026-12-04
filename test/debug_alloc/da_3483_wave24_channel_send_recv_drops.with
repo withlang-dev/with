@@ -1,0 +1,66 @@
+//! expect-debug-alloc: leak count=0
+// #3483 Wave 24: std Sender[T].send and Receiver[T].recv declared in std.channel
+// with @[suspends] must transfer owned Drop resources and heap strings with exact
+// drop counts, drop unreceived items on close, work across fibers, and resolve as
+// ordinary method values without freeze-door adapters.
+
+use std.channel
+use std.sync
+
+global g_drops: Atomic[i32] = Atomic.new(0)
+
+resource type Parcel {
+    id: i32,
+    note: str,
+}
+
+impl Drop for Parcel:
+    move fn drop():
+        g_drops.fetch_add(1, .SeqCst)
+
+async fn producer(tx: Sender[Parcel]):
+    for i in 0..4:
+        tx.send(Parcel { id: i, note: f"parcel-{i}-payload" })
+    tx.close()
+
+async fn consumer(rx: Receiver[Parcel]) -> i32:
+    var sum = 0
+    while true:
+        match rx.recv():
+            Some(p) => sum = sum + p.id
+            None => break
+    sum
+
+fn main:
+    // 1. Owned Drop resource across fibers
+    g_drops.store(0, .SeqCst)
+    let (tx, rx) = chan[Parcel](2)
+    let p = producer(tx)
+    let c = consumer(rx)
+    let total = c.await
+    p.await
+    assert(total == 6)
+    assert(g_drops.load(.SeqCst) == 4)
+
+    // 2. Unreceived owned items dropped on channel close
+    g_drops.store(0, .SeqCst)
+    if true:
+        let (tx2, rx2) = chan[Parcel](4)
+        tx2.send(Parcel { id: 10, note: f"unrecv-10-payload" })
+        tx2.send(Parcel { id: 20, note: f"unrecv-20-payload" })
+        let first = rx2.recv().unwrap()
+        assert(first.id == 10 and g_drops.load(.SeqCst) == 0)
+        drop(first)
+        assert(g_drops.load(.SeqCst) == 1)
+    assert(g_drops.load(.SeqCst) == 2)
+
+    // 3. Ordinary method values (D223 without freeze-door adapters)
+    let (tx3, rx3) = chan[i32](4)
+    let send_fn = Sender[i32].send
+    let recv_fn = Receiver[i32].recv
+    send_fn(tx3, 41)
+    send_fn(tx3, 1)
+    tx3.close()
+    assert(recv_fn(rx3).unwrap() == 41)
+    assert(recv_fn(rx3).unwrap() == 1)
+    assert(recv_fn(rx3).is_none())

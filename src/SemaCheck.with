@@ -9251,6 +9251,10 @@ impl Sema:
                 let kind = ast.kind(node)
                 if suspend_fact_nodes.contains(node):
                     continue
+                if kind == NodeKind.NK_FN_DECL and (ast.get_data2(node) / FnFlags.SUSPENDS) % 2 == 1:
+                    suspend_fact_nodes.insert(node, 1)
+                    changed = true
+                    continue
                 let body = if kind == NodeKind.NK_FN_DECL and not ast.fn_decl_body_is_interface(node): ast.get_data1(node) else if kind == NodeKind.NK_CLOSURE: ast.get_data0(node) else: 0
                 if body != 0 and expr_may_suspend(body) != 0:
                     suspend_fact_nodes.insert(node, 1)
@@ -10141,15 +10145,6 @@ impl Sema:
         var type_name = pool_resolve_symbol(type_name_sym)
         if type_name.len() == 0:
             type_name = pool_resolve(type_name_sym)
-        // Channel endpoints are classified here, not by name in codegen, so
-        // the MIR call carries its intrinsic: the suspension checker sees the
-        // park, and the lowering adds the §14.7 cancellation point (#1293).
-        if type_name == "Sender":
-            if method_name == "send": return MirIntrinsic.CHAN_SEND
-            return MirIntrinsic.NONE
-        if type_name == "Receiver":
-            if method_name == "recv": return MirIntrinsic.CHAN_RECV
-            return MirIntrinsic.NONE
         if type_name == "List":
             if method_name == "new": return MirIntrinsic.LIST_NEW
             if method_name == "with_capacity": return MirIntrinsic.LIST_WITH_CAPACITY
@@ -37294,23 +37289,6 @@ impl Sema:
         if pool_resolve(owner_sym) == "Atomic":
             if field == syms.new:
                 return recv_type
-        if pool_resolve(owner_sym) == "Sender":
-            if method_name == "send":
-                return ty_void as i32
-        if pool_resolve(owner_sym) == "Receiver":
-            if method_name == "recv":
-                // D10 (decisions.md): recv() -> Option[T]; None means the
-                // channel is closed AND drained (buffered messages are
-                // delivered first). Swift's spelling of Rust's semantics.
-                if tk == TypeKind.TY_GENERIC_INST:
-                    let recv_elem = get_generic_inst_arg(resolved as i32, 0)
-                    let recv_existing = find_generic_inst(syms.option, recv_elem)
-                    if recv_existing != 0:
-                        return recv_existing
-                    let recv_args: List[i32] = []
-                    recv_args.push(recv_elem)
-                    return ensure_generic_inst_type(syms.option, recv_args, 1) as i32
-                return ty_i32 as i32
 
         if tk == TypeKind.TY_STR:
             if len_method_ret != 0:
@@ -37460,8 +37438,6 @@ impl Sema:
                 return ty_u8 as i32
             if (method_name == "push_str" or method_name == "equals") and arg_index == 0:
                 return ty_str_view as i32
-        if owner_name == "Sender" and method_name == "send" and arg_index == 0:
-            return get_generic_inst_arg(resolved as i32, 0)
         if owner_sym == syms.option:
             if field == syms.expect and arg_index == 0:
                 return ty_str as i32
@@ -37750,7 +37726,9 @@ impl Sema:
         let dotted = pool_lookup_symbol(pool_resolve(owner_sym) ++ "." ++ pool_resolve(field))
         if dotted != 0 and suspending_fns.contains(dotted): return true
         let method_fn = lookup_method_fn(owner_sym, field)
-        method_fn != 0 and suspending_fns.contains(method_fn)
+        if method_fn != 0 and suspending_fns.contains(method_fn): return true
+        let generic_method_fn = lookup_generic_method_fn(owner_sym, field)
+        generic_method_fn != 0 and suspending_fns.contains(generic_method_fn)
 
     fn guard_source_root_sym(source: i32) -> i32:
         if source == 0:
@@ -38834,9 +38812,6 @@ impl Sema:
         let method = pool_resolve(field)
         if type_is_std_box_inst(recv_r) and method == "into_inner":
             return CallBuiltin.BoxIntoInner
-        let owner = pool_resolve(get_type_d0(recv_r as TypeId))
-        if owner == "Sender" and method == "send": return CallBuiltin.EndpointSend
-        if owner == "Receiver" and method == "recv": return CallBuiltin.EndpointRecv
         CallBuiltin.None
 
     mut fn check_method_call_parts_inner(expr: i32, field: i32, extra_start: i32, arg_count: i32, node: i32, known_recv_ty: i32) -> i32:
@@ -39162,11 +39137,8 @@ impl Sema:
                     note_view_store(expr, mc_arg_node, mc_arg_ty as i32, mc_expected as i32, node, "this call")
             let mc_sender_elem_ty = sender_send_element_type(obj_type as i32, field, ai)
             if mc_sender_elem_ty != 0:
-                if mc_arg_ty as i32 != 0 and types_compatible(mc_sender_elem_ty, mc_arg_ty as i32) == false and arithmetic_result_type(mc_sender_elem_ty, mc_arg_ty as i32) == 0:
-                    emit_argument_type_mismatch("Sender.send", 0, ai, ai, mc_sender_elem_ty, mc_arg_ty as i32, mc_arg_node)
                 if type_is_send(mc_sender_elem_ty) == false or type_is_send(mc_arg_ty as i32) == false or expr_is_ephemeral_value(mc_arg_node) or expr_is_ephemeral_task(mc_arg_node) or expr_creates_non_send_task(mc_arg_node):
                     emit_task_sendability_error(mc_arg_node, "channel send requires Send value")
-                mark_moved_if_consumed(mc_arg_node)
             if mc_is_closure:
                 closure_direct_arg_depth = closure_direct_arg_depth - 1
                 apply_closure_capture_consumes(mc_arg_node, node)
