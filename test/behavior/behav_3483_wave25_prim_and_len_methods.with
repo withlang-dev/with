@@ -1,0 +1,78 @@
+//! expect-stdout: ok
+// #3483 Wave 25: int bit/abs methods, float MathBuiltins methods, str.len, and
+// List.len declared in std — runtime, comptime, u128/i128, and D223 method values.
+
+comptime fn ct_check() -> i64:
+    let a = (0x1234u16).swap_bytes() as i64
+    let b = (0x0Fu32).popcount() as i64
+    let c = (1u32).clz() as i64
+    let d = (8u32).ctz() as i64
+    let e = (-128i8).abs() as i64
+    let f = "hello".len() as i64
+    var xs: List[i32] = List.new()
+    xs.push(1)
+    xs.push(2)
+    a + b + c + d + e + f + xs.len() as i64
+
+fn main:
+    // Comptime evaluation
+    let ct = comptime ct_check()
+    assert(ct == 0x3412 + 4 + 31 + 3 + 128 + 5 + 2)
+
+    // Integer abs (returns unsigned counterpart, MIN never overflows)
+    assert((-128i8).abs() == 128u8)
+    assert((-32768i16).abs() == 32768u16)
+    assert((-42i32).abs() == 42u32)
+    assert((42u32).abs() == 42u32)
+    assert((-999i64).abs() == 999u64)
+    assert((-7isize).abs() == 7usize)
+    assert((-1i128).abs() == 1u128)
+
+    // Integer bit intrinsics (<=64-bit hardware + 128-bit pure With)
+    assert((0x1234u16).swap_bytes() == 0x3412u16)
+    assert((0xFFu8).popcount() == 8)
+    assert((0x8000000000000000u64).clz() == 0)
+    assert((0x8000000000000000u64).ctz() == 63)
+    assert((1u64).bitreverse() == 0x8000000000000000u64)
+    let big: u128 = ((1 as u128) << 127) | (3 as u128)
+    assert(big.popcount() == 3)
+    assert(big.clz() == 0)
+    assert(big.ctz() == 0)
+    assert(((1 as u128) << 64).clz() == 63)
+    assert(((1 as u128) << 64).ctz() == 64)
+    assert((1 as u128).bitreverse() == ((1 as u128) << 127))
+    assert((0x0102u128).swap_bytes() == ((0x0201u64 as u128) << 112))
+
+    // Float math methods (f32 and f64)
+    assert((9.0f64).sqrt() == 3.0)
+    assert((2.0f64).pow(10.0) == 1024.0)
+    assert((9.0f32).sqrt() == 3.0f32)
+    assert((2.0f32).pow(3.0f32) == 8.0f32)
+    assert((-3.5f64).fabs() == 3.5)
+    assert((3.7f64).floor() == 3.0)
+    assert((3.2f64).ceil() == 4.0)
+
+    // str.len and List.len
+    let s = "abcdef"
+    assert(s.len() == 6)
+    var xs: List[i32] = [10, 20, 30]
+    assert(xs.len() == 3)
+
+    // D223 method values — all resolve directly to real stdlib functions
+    let f_abs: fn(&i32) -> u32 = i32.abs
+    let f_pop: fn(&u64) -> i32 = u64.popcount
+    let f_sqrt: fn(&f64) -> f64 = f64.sqrt
+    let f_pow: fn(&f64, f64) -> f64 = f64.pow
+    let f_slen: fn(&str) -> isize = str.len
+    let f_llen: fn(&List[i32]) -> isize = List[i32].len
+    let neg: i32 = -55
+    let bits: u64 = 0xF0F0u64
+    let nine: f64 = 9.0
+    let two: f64 = 2.0
+    assert(f_abs(&neg) == 55u32)
+    assert(f_pop(&bits) == 8)
+    assert(f_sqrt(&nine) == 3.0)
+    assert(f_pow(&two, 8.0) == 256.0)
+    assert(f_slen(&s) == 6)
+    assert(f_llen(&xs) == 3)
+    print("ok")

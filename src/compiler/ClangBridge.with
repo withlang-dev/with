@@ -19,12 +19,13 @@ fn bridge_contains(s: &str, needle: &str) -> bool: with_str_contains_ref(s, need
 fn bridge_replace(s: &str, from: &str, to: &str): with_str_replace_ref(s, from, to)
 fn bridge_byte_at(s: &str, index: i64): with_str_byte_at_ref(s, index)
 fn bridge_slice(s: &str, start: i64, end: i64): with_str_slice_ref(s, start, end)
+fn bridge_len(s: &str) -> isize: with_str_len(s) as isize
 // Where the piece of `s` that starts at `start` ends: at the next `sep`
 // byte, or at the end of the text. The pieces of a text are walked with
 // this, since a list of them is a library type.
 fn bridge_piece_end(s: &str, sep: i32, start: i64):
     var end = start
-    while end < s.len() and with_str_byte_at_ref(s, end) != sep: end += 1
+    while end < bridge_len(s) and with_str_byte_at_ref(s, end) != sep: end += 1
     end
 
 // ── libSystem extern fns ────────────────────────────────────────
@@ -563,12 +564,12 @@ unsafe fn c_strchr(s: *const u8, c: u8) -> *const u8:
 
 // Allocate and copy a with_str to a null-terminated C string
 unsafe fn str_to_cstr(s: &str) -> *mut u8:
-    let out = with_alloc(s.len() + 1)
+    let out = with_alloc(bridge_len(s) + 1)
     if out as i64 == 0: return 0 as *mut u8
-    if s.len() > 0:
+    if bridge_len(s) > 0:
         let sp = *(s as *const str as *const *const u8)
-        with_memcpy(out, sp, s.len())
-    *((out as i64 + s.len()) as *mut u8) = 0
+        with_memcpy(out, sp, bridge_len(s))
+    *((out as i64 + bridge_len(s)) as *mut u8) = 0
     out
 
 unsafe fn make_str(p: *const u8) -> str:
@@ -807,11 +808,11 @@ unsafe fn copy_first_line_to_buf(text: &str, dst: *mut u8, cap: i64) -> i32:
     if cap <= 0:
         return 0
     let data = str_data_ptr(text)
-    if data as i64 == 0 or text.len() == 0:
+    if data as i64 == 0 or bridge_len(text) == 0:
         *dst = 0
         return 0
     var i: i64 = 0
-    while i < text.len() and i < cap - 1:
+    while i < bridge_len(text) and i < cap - 1:
         let ch = *((data as i64 + i) as *const u8)
         if ch == 10 or ch == 13:
             break
@@ -851,7 +852,7 @@ unsafe fn get_sdk_path() -> *const u8:
     if sdk_path_resolved == 0:
         sdk_path_resolved = 1
         let resolved = resolve_target_sdk_path()
-        if resolved.len() > 0:
+        if bridge_len(resolved) > 0:
             let _copied = copy_first_line_to_buf(resolved, &raw mut sdk_path_buf as *mut [1024]u8 as *mut u8, 1024)
     if sdk_path_buf[0] != 0:
         return &sdk_path_buf as *const [1024]u8 as *const u8
@@ -883,7 +884,7 @@ unsafe fn get_clang_resource_dir() -> *const u8:
         // /usr/local/llvm: the seed is self-contained and never trusts a
         // system LLVM (see AGENTS.md → Self-Contained Toolchain).
         let explicit = with_getenv_str("WITH_CLANG_RESOURCE_DIR")
-        if explicit.len() > 0:
+        if bridge_len(explicit) > 0:
             let _copied = copy_first_line_to_buf(explicit, &raw mut resource_dir_buf as *mut [1024]u8 as *mut u8, 1024)
     if resource_dir_buf[0] != 0:
         return &resource_dir_buf as *const [1024]u8 as *const u8
@@ -1034,7 +1035,7 @@ unsafe fn type_is_unaligned_qualified(ty: CXType):
     clang_disposeString(spelling)
     var found = false
     var word_at: i64 = 0
-    while words.len() > 0 and word_at <= words.len():
+    while bridge_len(words) > 0 and word_at <= bridge_len(words):
         let word_end = bridge_piece_end(words, 32, word_at)
         let word = bridge_slice(words, word_at, word_end)
         word_at = word_end + 1
@@ -1372,12 +1373,12 @@ unsafe fn translate_vector_type(s: *mut CImportSession, canonical: CXType) -> *m
     let elem = clang_getCanonicalType(clang_getElementType(canonical))
     let bytes = clang_Type_getSizeOf(elem)
     let lane = c_vector_lane_name(elem.kind, bytes)
-    if lane.len() == 0 or n < 1:
+    if bridge_len(lane) == 0 or n < 1:
         return session_strdup(s, "__UNSUPPORTED:vector of a lane type With has no vector of (§4.3d: integer or float lanes of 8 to 64 bits)\0" as *const u8)
     let total = n * bytes * 8
     let text = if total == 128 or total == 256 or total == 512: f"{lane}x{n}" else: f"Vector[{lane}, {n}]"
     let buf: [64]u8 = [0 as u8; 64]
-    for i in 0..text.len():
+    for i in 0..bridge_len(text):
         buf[i] = text[i]
     session_strdup(s, &buf as *const [64]u8 as *const u8)
 
@@ -1406,14 +1407,14 @@ unsafe fn translate_storage_type_recursive(s: *mut CImportSession, ty: CXType, d
     translate_type_recursive_mode(s, ty, depth, is_last_struct_field, 1)
 
 unsafe fn cimport_path_to_cstr(path: &str) -> *mut u8:
-    let buf = with_alloc(path.len() + 1)
+    let buf = with_alloc(bridge_len(path) + 1)
     if buf as i64 == 0:
         return 0 as *mut u8
     var i = 0
-    while i as i64 < path.len():
+    while i as i64 < bridge_len(path):
         *((buf as i64 + i as i64) as *mut u8) = path[i]
         i = i + 1
-    *((buf as i64 + path.len() as i64) as *mut u8) = 0
+    *((buf as i64 + bridge_len(path) as i64) as *mut u8) = 0
     buf
 
 unsafe fn cimport_type_is_const_storage(ty: CXType) -> i32:
@@ -1502,7 +1503,7 @@ unsafe fn cimport_linkage_is_c(s: *mut CImportSession, cursor: CXCursor):
         clang_disposeTokens((*s).tu, tokens, count)
         if language == "\"C\"": return true
         if language == "\"C++\"": return false
-        if language.len() > 0 or not seen_extern or end == size: break
+        if bridge_len(language) > 0 or not seen_extern or end == size: break
         width *= 2
     if (*s).err_msg as i64 == 0:
         (*s).err_msg = c_strdup("unsupported C++ language linkage spelling\0" as *const u8)
@@ -2226,9 +2227,9 @@ fn with_cimport_available() -> i32:
 
 fn with_cimport_is_name_emitted(name: &str) -> bool:
     unsafe:
-        if name.len() <= 0: return false
+        if bridge_len(name) <= 0: return false
         let buf: [512]u8 = [0 as u8; 512]
-        let len = if name.len() < 511: name.len() else: 511
+        let len = if bridge_len(name) < 511: bridge_len(name) else: 511
         if len > 0:
             let sp = *(name as *const str as *const *const u8)
             with_memcpy(&raw mut buf as *mut [512]u8 as *mut u8, sp, len)
@@ -2237,9 +2238,9 @@ fn with_cimport_is_name_emitted(name: &str) -> bool:
 
 fn with_cimport_mark_name_emitted(name: &str) -> i32:
     unsafe:
-        if name.len() <= 0: return 0
+        if bridge_len(name) <= 0: return 0
         let buf: [512]u8 = [0 as u8; 512]
-        let len = if name.len() < 511: name.len() else: 511
+        let len = if bridge_len(name) < 511: bridge_len(name) else: 511
         if len > 0:
             let sp = *(name as *const str as *const *const u8)
             with_memcpy(&raw mut buf as *mut [512]u8 as *mut u8, sp, len)
@@ -2265,7 +2266,7 @@ fn with_cimport_reset_names() -> i32:
 // so a later header must be allowed to emit it. Reinsert the following
 // cluster after removing its slot so colliding names remain reachable.
 fn cimport_forget_emitted_name(name: &str):
-    if name.len() == 0 or g_emitted_count == 0: return
+    if bridge_len(name) == 0 or g_emitted_count == 0: return
     unsafe:
         let c_name = str_to_cstr(name)
         let slot = emitted_name_slot(g_emitted_names, g_emitted_cap, c_name)
@@ -2286,7 +2287,7 @@ fn cimport_forget_emitted_name(name: &str):
 
 fn with_cimport_add_include_path(path: &str) -> i32:
     unsafe:
-        if path.len() <= 0: return 0
+        if bridge_len(path) <= 0: return 0
         // The final argv count is an int in libclang. Otherwise retain every
         // path, including duplicate dependency roots, in the supplied order.
         if g_cimport_include_error or g_cimport_include_count >= 1073741818:
@@ -2304,13 +2305,13 @@ fn with_cimport_add_include_path(path: &str) -> i32:
                 with_free(g_cimport_include_paths as *mut u8)
             g_cimport_include_paths = paths
             g_cimport_include_capacity = capacity
-        let buf = with_alloc(path.len() + 1)
+        let buf = with_alloc(bridge_len(path) + 1)
         if buf as i64 == 0:
             g_cimport_include_error = true
             return 0
         let sp = *(path as *const str as *const *const u8)
-        with_memcpy(buf, sp, path.len())
-        *((buf as i64 + path.len()) as *mut u8) = 0
+        with_memcpy(buf, sp, bridge_len(path))
+        *((buf as i64 + bridge_len(path)) as *mut u8) = 0
         g_cimport_include_paths[g_cimport_include_count] = buf
         g_cimport_include_count = g_cimport_include_count + 1
         0
@@ -2320,7 +2321,7 @@ fn with_cimport_add_include_path(path: &str) -> i32:
 // directory). Cleared with the include paths.
 fn with_cimport_add_clang_arg(arg: &str) -> i32:
     unsafe:
-        if arg.len() <= 0: return 0
+        if bridge_len(arg) <= 0: return 0
         if g_cimport_include_error or g_cimport_extra_arg_count >= 1073741818:
             g_cimport_include_error = true
             return 0
@@ -2336,13 +2337,13 @@ fn with_cimport_add_clang_arg(arg: &str) -> i32:
                 with_free(g_cimport_extra_args as *mut u8)
             g_cimport_extra_args = args
             g_cimport_extra_arg_capacity = capacity
-        let buf = with_alloc(arg.len() + 1)
+        let buf = with_alloc(bridge_len(arg) + 1)
         if buf as i64 == 0:
             g_cimport_include_error = true
             return 0
         let sp = *(arg as *const str as *const *const u8)
-        with_memcpy(buf, sp, arg.len())
-        *((buf as i64 + arg.len()) as *mut u8) = 0
+        with_memcpy(buf, sp, bridge_len(arg))
+        *((buf as i64 + bridge_len(arg)) as *mut u8) = 0
         g_cimport_extra_args[g_cimport_extra_arg_count] = buf
         g_cimport_extra_arg_count = g_cimport_extra_arg_count + 1
         0
@@ -2373,7 +2374,7 @@ fn with_cimport_clear_include_paths() -> i32:
 
 fn with_cimport_add_windows_incdir(var_name: &str) -> i32:
     let dir = with_getenv_str(var_name)
-    if dir.len() > 0:
+    if bridge_len(dir) > 0:
         with_cimport_add_include_path(dir)
     0
 
@@ -2399,16 +2400,16 @@ fn with_cimport_set_windows_target(triple: &str, sysroot: &str):
     unsafe:
         g_cimport_target_buf[0] = 0
         g_cimport_sysroot_arg_buf[0] = 0
-        if triple.len() == 0 or triple.len() >= 127:
+        if bridge_len(triple) == 0 or bridge_len(triple) >= 127:
             return
-        with_memcpy(&raw mut g_cimport_target_buf as *mut [128]u8 as *mut u8, *(triple as *const str as *const *const u8), triple.len())
-        g_cimport_target_buf[triple.len()] = 0
+        with_memcpy(&raw mut g_cimport_target_buf as *mut [128]u8 as *mut u8, *(triple as *const str as *const *const u8), bridge_len(triple))
+        g_cimport_target_buf[bridge_len(triple)] = 0
         let prefix = "--sysroot="
-        if sysroot.len() == 0 or sysroot.len() + prefix.len() >= 1099:
+        if bridge_len(sysroot) == 0 or bridge_len(sysroot) + bridge_len(prefix) >= 1099:
             return
-        with_memcpy(&raw mut g_cimport_sysroot_arg_buf as *mut [1100]u8 as *mut u8, *(prefix as *const str as *const *const u8), prefix.len())
-        with_memcpy((&raw mut g_cimport_sysroot_arg_buf as *mut [1100]u8 as i64 + prefix.len()) as *mut u8, *(sysroot as *const str as *const *const u8), sysroot.len())
-        g_cimport_sysroot_arg_buf[prefix.len() + sysroot.len()] = 0
+        with_memcpy(&raw mut g_cimport_sysroot_arg_buf as *mut [1100]u8 as *mut u8, *(prefix as *const str as *const *const u8), bridge_len(prefix))
+        with_memcpy((&raw mut g_cimport_sysroot_arg_buf as *mut [1100]u8 as i64 + bridge_len(prefix)) as *mut u8, *(sysroot as *const str as *const *const u8), bridge_len(sysroot))
+        g_cimport_sysroot_arg_buf[bridge_len(prefix) + bridge_len(sysroot)] = 0
 
 // 1 when this c_import targets Windows and the SDK carries no libc — the
 // hint a header-parse failure adds.
@@ -2430,10 +2431,10 @@ fn with_cimport_set_c_model(triple: &str, sysroot: &str):
     unsafe { g_cimport_model_isysroot_buf[0] = 0 }
     with_cimport_set_windows_target(triple, sysroot)
     unsafe:
-        if g_cimport_target_buf[0] == 0 or sysroot.len() == 0 or sysroot.len() >= 1099:
+        if g_cimport_target_buf[0] == 0 or bridge_len(sysroot) == 0 or bridge_len(sysroot) >= 1099:
             return
-        with_memcpy(&raw mut g_cimport_model_isysroot_buf as *mut [1100]u8 as *mut u8, *(sysroot as *const str as *const *const u8), sysroot.len())
-        g_cimport_model_isysroot_buf[sysroot.len()] = 0
+        with_memcpy(&raw mut g_cimport_model_isysroot_buf as *mut [1100]u8 as *mut u8, *(sysroot as *const str as *const *const u8), bridge_len(sysroot))
+        g_cimport_model_isysroot_buf[bridge_len(sysroot)] = 0
 
 // 1 when this parse names its C model.
 fn cimport_has_c_model() -> bool:
@@ -2477,10 +2478,10 @@ fn with_cimport_add_windows_system_includes() -> i32:
 fn with_cimport_set_resource_dir(path: &str) -> Unit:
     unsafe:
         resource_dir_resolved = 1
-        if path.len() <= 0:
+        if bridge_len(path) <= 0:
             resource_dir_buf[0] = 0
             return
-        let len = if path.len() < 1023: path.len() else: 1023
+        let len = if bridge_len(path) < 1023: bridge_len(path) else: 1023
         let sp = *(path as *const str as *const *const u8)
         with_memcpy(&raw mut resource_dir_buf as *mut [1024]u8 as *mut u8, sp, len)
         resource_dir_buf[len] = 0
@@ -2629,7 +2630,7 @@ fn with_cimport_parse(header_code: &str, cxx: bool = false) -> i64:
             return s as i64
 
         let src_ptr = *(header_code as *const str as *const *const u8)
-        rt_write(fd, src_ptr, header_code.len())
+        rt_write(fd, src_ptr, bridge_len(header_code))
         rt_write(fd, "\n\0" as *const u8, 1)
         rt_close(fd)
         (*s).tmp_path = c_strdup(&template_path as *const [4096]u8 as *const u8)
@@ -2749,7 +2750,7 @@ unsafe fn collect_inclusion(included_file: *mut u8, inclusion_stack: *mut u8, in
     if included_file as i64 == 0:
         return
     let path = clang_path_to_with(clang_getFileName(included_file))
-    if path.len() == 0:
+    if bridge_len(path) == 0:
         return
     // The synthetic main file is a throwaway temp; it is not a dependency.
     if bridge_starts_with(path, "/tmp/with_cimport_") or bridge_starts_with(path, "/private/tmp/with_cimport_"):
@@ -3098,7 +3099,7 @@ fn with_cimport_fn_attributes(session: i64, idx: i32) -> str:
                 else if text == ")":
                     depth = depth - 1
                     if depth > 1: out = out ++ text
-                    if depth == 0 and out.len() > 0 and not bridge_ends_with(out, ";"): out = out ++ ";"
+                    if depth == 0 and bridge_len(out) > 0 and not bridge_ends_with(out, ";"): out = out ++ ";"
                 else if text == ",":
                     out = out ++ (if depth == 2: ";" else: ",")
                 else: out = out ++ text
@@ -3113,11 +3114,11 @@ fn with_cimport_fn_attributes(session: i64, idx: i32) -> str:
         g_attr_children_out = ""
         clang_visitChildren(cursor, collect_attr_child as *const u8, s as *mut u8)
         var entry_at: i64 = 0
-        while g_attr_children_out.len() > 0 and entry_at <= g_attr_children_out.len():
+        while bridge_len(g_attr_children_out) > 0 and entry_at <= bridge_len(g_attr_children_out):
             let entry_end = bridge_piece_end(g_attr_children_out, 59, entry_at)
             let entry = bridge_slice(g_attr_children_out, entry_at, entry_end)
             entry_at = entry_end + 1
-            if entry.len() > 0 and not bridge_contains(";" ++ out, ";" ++ entry ++ ";"): out = out ++ entry ++ ";"
+            if bridge_len(entry) > 0 and not bridge_contains(";" ++ out, ";" ++ entry ++ ";"): out = out ++ entry ++ ";"
         g_attr_children_out = ""
         out
 
@@ -3141,7 +3142,7 @@ unsafe fn collect_attr_child(cursor: CXCursor, parent: CXCursor, data: *mut u8) 
     if kind < CXCursor_FirstAttr or kind >= CXCursor_FirstPreprocessing: return CXChildVisit_Continue
     let s = data as *mut CImportSession
     let text = cimport_spelled_text(s, clang_Cursor_getTranslationUnit(cursor), clang_getCursorExtent(cursor))
-    if text.len() > 0: g_attr_children_out = g_attr_children_out ++ text ++ ";"
+    if bridge_len(text) > 0: g_attr_children_out = g_attr_children_out ++ text ++ ";"
     CXChildVisit_Continue
 
 // The tokens of `range` at its spelling (inside the macro definition that
@@ -3602,7 +3603,7 @@ fn with_cimport_var_storage_type_translated(session: i64, idx: i32) -> str:
 fn with_ci_cursor_in_file(session: i64, cursor_idx: i32, path: &str) -> i32:
     unsafe:
         let s = session as *mut CImportSession
-        if s as i64 == 0 or cursor_idx < 0 or cursor_idx >= (*s).cursor_count or path.len() == 0:
+        if s as i64 == 0 or cursor_idx < 0 or cursor_idx >= (*s).cursor_count or bridge_len(path) == 0:
             return 0
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         let loc = clang_getCursorLocation(cursor)
@@ -3890,14 +3891,14 @@ fn macro_source_is_define_line(source: &str) -> bool:
     // Recognize it so the raw source line — which preserves token adjacency,
     // unlike libclang's space-inserting spelling reconstruction — is used.
     var i = 0
-    while i < source.len() and (source[i] == 32 or source[i] == 9):
+    while i < bridge_len(source) and (source[i] == 32 or source[i] == 9):
         i = i + 1
-    if i >= source.len() or bridge_byte_at(source, i) != 35:
+    if i >= bridge_len(source) or bridge_byte_at(source, i) != 35:
         return false
     i = i + 1
-    while i < source.len() and (bridge_byte_at(source, i) == 32 or bridge_byte_at(source, i) == 9):
+    while i < bridge_len(source) and (bridge_byte_at(source, i) == 32 or bridge_byte_at(source, i) == 9):
         i = i + 1
-    i + 6 <= source.len() and bridge_slice(source, i, (i + 6)) == "define"
+    i + 6 <= bridge_len(source) and bridge_slice(source, i, (i + 6)) == "define"
 
 unsafe fn macro_session_add_from_define_line(ms: *mut MacroSession, line_ptr: *const u8, loc_ptr: *const u8, origin_flags: i32):
     if line_ptr as i64 == 0:
@@ -4002,7 +4003,7 @@ unsafe fn collect_macro_def(cursor: CXCursor, parent: CXCursor, data: *mut u8) -
         source = cursor_source_text_from_cursor(s, cursor)
     if not macro_source_is_define_line(source):
         let token_text = cursor_token_text_from_cursor(s, cursor)
-        if token_text.len() > 0:
+        if bridge_len(token_text) > 0:
             source = "#define " ++ token_text
     let source_ptr = str_to_cstr(source)
     let loc_ptr = str_to_cstr(loc)
@@ -4029,7 +4030,7 @@ unsafe fn cimport_collect_macros_from_libclang(ms: *mut MacroSession, header_cod
         with_cimport_dispose(s as i64)
         return 0
     let src_ptr = *(header_code as *const str as *const *const u8)
-    rt_write(fd, src_ptr, header_code.len())
+    rt_write(fd, src_ptr, bridge_len(header_code))
     rt_write(fd, "\n\0" as *const u8, 1)
     rt_close(fd)
     (*s).tmp_path = c_strdup(&template_path as *const [4096]u8 as *const u8)
@@ -4062,7 +4063,7 @@ fn with_cimport_parse_macros(header_code: &str, cxx: bool = false) -> i64:
 
 fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str, cxx: bool = false) -> str:
     unsafe:
-        if macro_names.len() == 0:
+        if bridge_len(macro_names) == 0:
             return ""
 
         let size = sizeof[CImportSession]()
@@ -4081,27 +4082,27 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
             return ""
 
         let src_ptr = *(header_code as *const str as *const *const u8)
-        rt_write(fd, src_ptr, header_code.len())
+        rt_write(fd, src_ptr, bridge_len(header_code))
         rt_write(fd, "\n\0" as *const u8, 1)
 
         var pos: i32 = 0
-        while pos < macro_names.len():
-            while pos < macro_names.len() and macro_names[pos] == 124:
+        while pos < bridge_len(macro_names):
+            while pos < bridge_len(macro_names) and macro_names[pos] == 124:
                 pos = pos + 1
             let start = pos
-            while pos < macro_names.len() and macro_names[pos] != 124:
+            while pos < bridge_len(macro_names) and macro_names[pos] != 124:
                 pos = pos + 1
             if pos > start:
                 // `NAME()` names a function-like macro: it has no type to
                 // probe, only the question every macro is asked below.
                 let piece = bridge_slice(macro_names, start, pos)
-                let typed = piece.len() < 2 or piece[piece.len() - 1] != ')' or piece[piece.len() - 2] != '('
-                let name = if typed: piece else: bridge_slice(piece, 0, piece.len() - 2)
+                let typed = bridge_len(piece) < 2 or piece[bridge_len(piece) - 1] != ')' or piece[bridge_len(piece) - 2] != '('
+                let name = if typed: piece else: bridge_slice(piece, 0, bridge_len(piece) - 2)
                 // A macro its file `#undef`s is not defined where the file
                 // ends: the declaration below exists only for such a name.
                 let probe_line = (if typed: "__typeof__(" ++ name ++ ") __with_macro_probe_" ++ name ++ ";\n" else: "") ++ "#ifndef " ++ name ++ "\nchar __with_macro_undef_" ++ name ++ ";\n#endif\n"
                 let probe_ptr = *(&probe_line as *const *const u8)
-                rt_write(fd, probe_ptr, probe_line.len())
+                rt_write(fd, probe_ptr, bridge_len(probe_line))
         rt_close(fd)
         (*s).tmp_path = c_strdup(&template_path as *const [4096]u8 as *const u8)
 
@@ -4125,14 +4126,14 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
             // but its recovery type is not evidence of a usable C expression.
             if clang_getCursorKind(cursor) == CXCursor_VarDecl and clang_isInvalidDeclaration(cursor) == 0:
                 let spelling = clang_str_to_with(s, clang_getCursorSpelling(cursor))
-                if spelling.len() > undef_prefix.len() and bridge_slice(spelling, 0, undef_prefix.len()) == undef_prefix:
-                    result = result ++ "|" ++ bridge_slice(spelling, undef_prefix.len(), spelling.len()) ++ "=#undef|"
-                if spelling.len() > prefix.len() and bridge_slice(spelling, 0, prefix.len()) == prefix:
-                    let macro_name = bridge_slice(spelling, prefix.len(), spelling.len())
+                if bridge_len(spelling) > bridge_len(undef_prefix) and bridge_slice(spelling, 0, bridge_len(undef_prefix)) == undef_prefix:
+                    result = result ++ "|" ++ bridge_slice(spelling, bridge_len(undef_prefix), bridge_len(spelling)) ++ "=#undef|"
+                if bridge_len(spelling) > bridge_len(prefix) and bridge_slice(spelling, 0, bridge_len(prefix)) == prefix:
+                    let macro_name = bridge_slice(spelling, bridge_len(prefix), bridge_len(spelling))
                     let translated = translate_type_recursive(s, clang_getCursorType(cursor), 0, 0)
                     if translated as i64 != 0 and c_strncmp(translated as *const u8, "__UNSUPPORTED:\0" as *const u8, 14) != 0:
                         let macro_ty = session_make_str(s, translated as *const u8)
-                        if macro_ty.len() > 0:
+                        if bridge_len(macro_ty) > 0:
                             result = result ++ "|" ++ macro_name ++ "=" ++ macro_ty ++ "|"
             i = i + 1
 
@@ -4147,7 +4148,7 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
 // with_cimport_macro_probe_errors says which probes they belong to.
 fn with_cimport_parse_macro_probe(header_code: &str, macro_names: &str, cxx: bool = false) -> i64:
     unsafe:
-        if macro_names.len() == 0:
+        if bridge_len(macro_names) == 0:
             return 0
         // A probe session can reuse a freed session address (#744).
         g_cimport_parse_counter = g_cimport_parse_counter + 1
@@ -4168,17 +4169,17 @@ fn with_cimport_parse_macro_probe(header_code: &str, macro_names: &str, cxx: boo
             return 0
 
         let src_ptr = *(header_code as *const str as *const *const u8)
-        rt_write(fd, src_ptr, header_code.len())
+        rt_write(fd, src_ptr, bridge_len(header_code))
         rt_write(fd, "\n\0" as *const u8, 1)
         var name_at: i64 = 0
-        while macro_names.len() > 0 and name_at <= macro_names.len():
+        while bridge_len(macro_names) > 0 and name_at <= bridge_len(macro_names):
             let name_end = bridge_piece_end(macro_names, 124, name_at)
             let name = bridge_slice(macro_names, name_at, name_end)
             name_at = name_end + 1
-            if name.len() == 0: continue
+            if bridge_len(name) == 0: continue
             let probe_line = "__typeof__(" ++ name ++ ") __with_macro_probe_" ++ name ++ " = " ++ name ++ ";\n"
             let probe_ptr = *(&probe_line as *const *const u8)
-            rt_write(fd, probe_ptr, probe_line.len())
+            rt_write(fd, probe_ptr, bridge_len(probe_line))
         rt_close(fd)
         (*s).tmp_path = c_strdup(&template_path as *const [4096]u8 as *const u8)
 
@@ -4196,7 +4197,7 @@ fn with_cimport_parse_macro_probe(header_code: &str, macro_names: &str, cxx: boo
 // The probe file is the header, a newline, then one probe per line.
 fn with_cimport_macro_probe_first_line(header_code: &str):
     var lines: i32 = 2
-    for i in 0..header_code.len():
+    for i in 0..bridge_len(header_code):
         if header_code[i] == '\n': lines = lines + 1
     lines
 
@@ -5380,9 +5381,9 @@ fn with_ci_cursor_system_macro(session: i64, cursor_idx: i32) -> str:
         if p >= end or contents[p] != '#' as u8: return ""
         p = define_skip_blank(contents, p + 1, end)
         let keyword = "define"
-        for ki in 0..keyword.len():
+        for ki in 0..bridge_len(keyword):
             if p + ki >= end or contents[p + ki] != keyword[ki] as u8: return ""
-        p = define_skip_blank(contents, p + keyword.len(), end)
+        p = define_skip_blank(contents, p + bridge_len(keyword), end)
         let name_start = p
         while p < end and define_ident_byte(contents[p]): p += 1
         if p == name_start or (p < end and contents[p] == '(' as u8): return ""
@@ -5909,10 +5910,10 @@ fn with_ci_member_field_name(session: i64, cursor_idx: i32) -> str:
             if counter.found == 0:
                 break
             let seg = f"anon_{counter.ordinal}"
-            path = if path.len() > 0: seg ++ "." ++ path else: seg
+            path = if bridge_len(path) > 0: seg ++ "." ++ path else: seg
             member = outer
         let field = with_ci_cursor_spelling(session, cursor_idx)
-        if path.len() == 0 or field.len() == 0:
+        if bridge_len(path) == 0 or bridge_len(field) == 0:
             return field
         path ++ "." ++ field
 

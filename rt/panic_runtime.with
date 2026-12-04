@@ -14,8 +14,11 @@ extern fn rt_backtrace_print()
 pub fn str_data(s: &str) -> *const u8:
     unsafe *(s as *const str as *const *const u8)
 
+type RtRawStr { ptr: *const u8, len: i64 }
+fn rt_str_len(s: &str) -> i64: unsafe (*(s as *const str as *const RtRawStr)).len
+
 fn panic_render(msg: &str, file: &str, line: i32) -> str:
-    if file.len() > 0:
+    if rt_str_len(file) > 0:
         if line > 0:
             return "panic at " ++ file ++ ":" ++ with_i64_to_str(line as i64) ++ ": " ++ msg
         return "panic at " ++ file ++ ": " ++ msg
@@ -27,7 +30,7 @@ pub fn with_panic(msg: str, file: str, line: i32) -> Never:
 pub fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never:
     let rendered = panic_render(msg, file, line)
     if with_fiber_in_fiber() != 0:
-        with_fiber_panic_capture(str_data(rendered), rendered.len() as i32)
+        with_fiber_panic_capture(str_data(rendered), rt_str_len(rendered) as i32)
         rt_libc_exit(134)
     with_ewrite(rendered)
     with_ewrite("\n")

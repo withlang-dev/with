@@ -2,6 +2,9 @@
 
 use std.builtins.c_void
 
+type RtRawStr { ptr: *const u8, len: i64 }
+fn rt_str_len(s: &str) -> i64: unsafe (*(s as *const str as *const RtRawStr)).len
+
 extern fn GetLastError() -> i32
 extern fn FormatMessageW(flags: u32, source: *const u8, message_id: u32, language_id: u32, buffer: *mut u16, size: u32, args: *mut u8) -> u32
 extern fn GetStdHandle(kind: i32) -> i64
@@ -419,7 +422,7 @@ fn win_str_data(s: &str) -> *const u8:
     unsafe *(s as *const str as *const *const u8)
 
 fn win_str_to_utf16_buf(src: &str, dst: *mut u16, cap: i64) -> i32:
-    win_utf8_to_utf16(win_str_data(src), src.len(), dst, cap)
+    win_utf8_to_utf16(win_str_data(src), rt_str_len(src), dst, cap)
 
 // The code point at unit `i` of NUL-terminated UTF-16: a valid surrogate pair
 // is one code point past U+FFFF, and an unpaired surrogate reads as U+FFFD.
@@ -1257,7 +1260,7 @@ fn win_empty_str() -> str:
 // The listed spelling of a child: `parent`, a "/" unless it already ends in
 // a separator, and the name as UTF-8.
 fn win_list_child_text(parent: &str, name: *const u16) -> str:
-    let n = parent.len()
+    let n = rt_str_len(parent)
     let name_text = win_utf16_to_str(name)
     if n > 0 and (parent[n - 1] == 47 or parent[n - 1] == 92):
         return parent ++ name_text
@@ -1272,7 +1275,7 @@ fn win_list_child_text(parent: &str, name: *const u16) -> str:
 // old `out ++ line` per entry copied the whole listing again for each,
 // quadratic in the files listed (see darwin_aarch64.with).
 fn win_list_push(acc: *mut i64, text: &str):
-    let n = text.len()
+    let n = rt_str_len(text)
     var buf = unsafe *(acc as *const *mut u8)
     let len = unsafe *((acc as i64 + 8) as *const i64)
     var cap = unsafe *((acc as i64 + 16) as *const i64)
@@ -1664,13 +1667,13 @@ fn win_realpath(path: *const c_char, resolved_path: *mut c_char) -> *mut c_char:
 // from the text always fit: no value is cut short (Windows allows 32767
 // units in one variable; the fixed buffer here stopped at 8191).
 fn win_setenv(name: &str, value: &str) -> i32:
-    let wname = with_alloc((name.len() + 1) * 2)
-    let wvalue = with_alloc((value.len() + 1) * 2)
-    var rc = win_str_to_utf16_buf(name, wname as *mut u16, name.len() + 1)
+    let wname = with_alloc((rt_str_len(name) + 1) * 2)
+    let wvalue = with_alloc((rt_str_len(value) + 1) * 2)
+    var rc = win_str_to_utf16_buf(name, wname as *mut u16, rt_str_len(name) + 1)
     if rc == 0:
-        rc = win_str_to_utf16_buf(value, wvalue as *mut u16, value.len() + 1)
+        rc = win_str_to_utf16_buf(value, wvalue as *mut u16, rt_str_len(value) + 1)
     if rc == 0:
-        let value_ptr = if value.len() == 0: 0 as *const u16 else: wvalue as *const u16
+        let value_ptr = if rt_str_len(value) == 0: 0 as *const u16 else: wvalue as *const u16
         if SetEnvironmentVariableW(wname as *const u16, value_ptr) == 0:
             rc = win_neg_error()
     with_free(wname)
@@ -1884,7 +1887,7 @@ fn win_open_redirect(path: &str, write_mode: bool, handle: *mut i64) -> i32:
     unsafe *handle = CreateFileW(&wpath as *const [4096]u16 as *const u16, access, FILE_SHARE_ALL, &raw mut sec as *mut [24]u8 as *mut u8, creation, FILE_ATTRIBUTE_NORMAL, 0)
     if unsafe *handle == INVALID_HANDLE_VALUE:
         rt_write(2, c"error: could not open a command's redirect file '".ptr as *const u8, 49)
-        rt_write(2, win_str_data(path), path.len())
+        rt_write(2, win_str_data(path), rt_str_len(path))
         rt_write(2, c"'\n".ptr as *const u8, 2)
         return -2
     0
@@ -1930,7 +1933,7 @@ fn win_spawn_argv(args: &str, stdout_path: &str, stderr_path: &str, stdin_path: 
     let cmd = with_alloc(32768 * 2)
     if cmd as i64 == 0:
         return -WIN_ENOMEM
-    let cmd_rc = win_build_command_line(data, args.len(), cmd as *mut u16, 32768)
+    let cmd_rc = win_build_command_line(data, rt_str_len(args), cmd as *mut u16, 32768)
     // Windows' own limit on a command line; past it the spawn fails, and
     // says why (#1916) instead of returning -1 alone.
     if cmd_rc == -1:
@@ -1945,9 +1948,9 @@ fn win_spawn_argv(args: &str, stdout_path: &str, stderr_path: &str, stdin_path: 
     var stdin_h = GetStdHandle(STD_INPUT_HANDLE)
     var stdout_h = GetStdHandle(STD_OUTPUT_HANDLE)
     var stderr_h = GetStdHandle(STD_ERROR_HANDLE)
-    let has_stdin = stdin_path.len() > 0
-    let has_stdout = stdout_path.len() > 0
-    let has_stderr = stderr_path.len() > 0
+    let has_stdin = rt_str_len(stdin_path) > 0
+    let has_stdout = rt_str_len(stdout_path) > 0
+    let has_stderr = rt_str_len(stderr_path) > 0
     var rc = 0
     var opened_in = false
     var opened_out = false
@@ -1966,7 +1969,7 @@ fn win_spawn_argv(args: &str, stdout_path: &str, stderr_path: &str, stdin_path: 
         inherit = 1
     var cwdw: [4096]u16 = [0; 4096]
     var cwdp = 0 as *const u16
-    if rc == 0 and cwd.len() > 0:
+    if rc == 0 and rt_str_len(cwd) > 0:
         rc = win_str_to_utf16_buf(cwd, &raw mut cwdw as *mut [4096]u16 as *mut u16, 4096)
         cwdp = &cwdw as *const [4096]u16 as *const u16
     if rc != 0:
@@ -1990,7 +1993,7 @@ fn win_spawn_argv(args: &str, stdout_path: &str, stderr_path: &str, stdin_path: 
     // in the parent for the inherited block, restored after the spawn.
     var old_pwd = ""
     var pwd_set = false
-    if cwd.len() > 0:
+    if rt_str_len(cwd) > 0:
         let prev = rt_getenv(c"PWD".ptr)
         if prev as i64 != 0:
             old_pwd = with_str_from_cstr(prev)
@@ -2008,7 +2011,7 @@ fn win_spawn_argv(args: &str, stdout_path: &str, stderr_path: &str, stdin_path: 
     // nothing it spawns escapes the job (POSIX: setpgid in the forked child
     // before exec).
     var appw: [4096]u16 = [0; 4096]
-    let appp = win_extensionless_app_path(data, args.len(), &raw mut appw as *mut [4096]u16 as *mut u16, 4096)
+    let appp = win_extensionless_app_path(data, rt_str_len(args), &raw mut appw as *mut [4096]u16 as *mut u16, 4096)
     let ok = CreateProcessW(appp, cmd as *mut u16, 0 as *mut u8, 0 as *mut u8, inherit, CREATE_SUSPENDED, 0 as *mut u8, cwdp, &raw mut startup as *mut [104]u8 as *mut u8, &raw mut proc_info as *mut [24]u8 as *mut u8)
     if pwd_set:
         let _restore = win_setenv("PWD", old_pwd)
@@ -2059,12 +2062,12 @@ pub fn rt_compat_interrupt_requested() -> i32:
 
 pub fn rt_compat_exec_binary(path: &str) -> i32:
     // A path too long for the blob is refused, not cut short.
-    if path.len() > 4095:
+    if rt_str_len(path) > 4095:
         return -WIN_ENAMETOOLONG
     var blob: [4096]u8 = [0; 4096]
     let data = win_str_data(path)
     var i: i64 = 0
-    while i < path.len():
+    while i < rt_str_len(path):
         unsafe *((((&raw mut blob) as *mut [4096]u8 as i64) + i) as *mut u8) = unsafe *((data as i64 + i) as *const u8)
         i = i + 1
     unsafe *((((&raw mut blob) as *mut [4096]u8 as i64) + i) as *mut u8) = 0
@@ -2190,10 +2193,10 @@ fn rt_net_empty_str() -> str:
     with_str_from_bytes("" as *const u8, 0)
 
 fn rt_net_copy_str_to_c_buf(s: &str, out: *mut u8, cap: i64) -> i32:
-    if s.len() + 1 > cap:
+    if rt_str_len(s) + 1 > cap:
         return -1
     var i: i64 = 0
-    while i < s.len():
+    while i < rt_str_len(s):
         unsafe *((out as i64 + i) as *mut u8) = s[i] as u8
         i = i + 1
     unsafe *((out as i64 + i) as *mut u8) = 0
@@ -2231,7 +2234,7 @@ fn rt_net_fill_sockaddr_ipv4(host: &str, port: i32, sa: *mut u8) -> i32:
     var cur: i32 = 0
     var have_digit = false
     var i: i64 = 0
-    while i < host.len():
+    while i < rt_str_len(host):
         let c = host[i] as i32
         if c >= 48 and c <= 57:
             cur = cur * 10 + (c - 48)
@@ -2396,7 +2399,7 @@ pub fn with_net_sock_port(sock: i32) -> i32:
 
 pub fn with_net_send(sock: i32, data: &str) -> i64:
     let ptr = rt_net_str_data(data)
-    let total = data.len()
+    let total = rt_str_len(data)
     var written: i64 = 0
     while written < total:
         let chunk = total - written

@@ -2972,6 +2972,14 @@ impl ComptimeEvaluator:
             let result_type3 = node_type_or(node, recv_type)
             return comptime_control_value(checked_int_value(result_type3, comptime_bit_result(reversed, width, is_unsigned)))
 
+        if method == "abs":
+            if arg_count != 0:
+                return fail(node, "abs() takes no arguments")
+            let abs_ty = node_type_or(node, sema.unsigned_counterpart(recv_type))
+            let abs_raw = if is_unsigned or recv_value.data0 >= 0: recv_value.data0 else: 0 -% recv_value.data0
+            let abs_val = comptime_bit_result(abs_raw, width, true)
+            return comptime_control_value(checked_int_value(abs_ty, abs_val))
+
         fail(node, "integer method '" ++ method ++ "' is not comptime-evaluable yet")
 
     mut fn static_type_expr(node: i32) -> i32:
@@ -7147,10 +7155,24 @@ impl ComptimeEvaluator:
         concat_comptime_string_parts(node, parts)
 
     mut fn eval_unary(node: i32) -> ComptimeControl:
+        let op = ast.get_data0(node)
+        // #943: check negated signed integer literals (`-128i8`, `-2147483648i32`)
+        // BEFORE evaluating the positive operand alone, which would overflow the
+        // signed type (`128i8` is out of range for `i8`).
+        if op == UnaryOp.UOP_NEGATE:
+            let pre_ty = node_type_or(node, 0)
+            if pre_ty != 0 and sema.get_type_kind(sema.resolve_alias(pre_ty as TypeId)) == TypeKind.TY_INT:
+                let pre_width = comptime_int_width(pre_ty)
+                if pre_width <= 64 and not comptime_int_is_unsigned(pre_ty):
+                    let pre_expr = ast.int_literal_exact_expr(node)
+                    if pre_expr.ok != 0 and pre_expr.overflow == 0:
+                        let pre_words = ast.int_literal_expr_bits(node, pre_width, 1)
+                        if pre_words.ok == 0 or pre_words.overflow != 0:
+                            return fail(node, "integer overflow in comptime")
+                        return comptime_control_value(checked_int_value(pre_ty, int_truncate_to_width(pre_words.lo, pre_width, false)))
         var inner = eval_expr(ast.get_data1(node))
         if inner.kind != ComptimeControlKind.CTL_VALUE:
             return inner
-        let op = ast.get_data0(node)
         let result_ty = node_type_or(node, inner.value.type_id)
         if op == UnaryOp.UOP_NEGATE and inner.value.kind == ComptimeValueKind.CV_FLOAT:
             return comptime_control_value(comptime_value_float(result_ty, 0.0 - inner.value.real, ""))

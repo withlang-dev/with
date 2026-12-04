@@ -107,7 +107,6 @@ enum CcBuiltin: i32:
     CLZ
     CTZ
     BITREVERSE
-    ABS
     FMT_BUF_NEW
     FMT_BUF_WRITE_STR
     FMT_BUF_WRITE_FMT
@@ -5918,7 +5917,7 @@ impl CCodegen:
             if dst != 0 and is_void_tid(dst) == false:
                 return dst
             return sema.ty_i32 as i32
-        if kind == CcBuiltin.ABS or kind == CcBuiltin.MATH_FN:
+        if kind == CcBuiltin.MATH_FN:
             let hinted = call_dest_expected_tid(body, dest_place)
             if hinted != 0 and is_void_tid(hinted) == false:
                 return hinted
@@ -6654,7 +6653,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.CLZ: return CcBuiltin.CLZ
     if intrinsic == MirIntrinsic.CTZ: return CcBuiltin.CTZ
     if intrinsic == MirIntrinsic.BITREVERSE: return CcBuiltin.BITREVERSE
-    if intrinsic == MirIntrinsic.ABS: return CcBuiltin.ABS
     // §14.7: the cancellation checks MIR places after a call that may
     // suspend (#1985) are calls of the fiber runtime's own functions.
     if intrinsic == MirIntrinsic.FIBER_IS_CANCELLED: return CcBuiltin.FIBER_IS_CANCELLED
@@ -7272,18 +7270,6 @@ impl CCodegen:
                 out = out ++ "    " ++ place_text(body, dest_place) ++ " = (" ++ c_type(ret_tid, 0) ++ ")(" ++ bit_intrinsic_text(kind, operand_tid(body, operand), val) ++ ");\n"
             else:
                 out = out ++ "    (void)0;\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if kind == CcBuiltin.ABS:
-            if argc < 1:
-                fail("abs expects one argument")
-                return "    abort();"
-            let abv = operand_text(body, call_arg_operand(body, args_id, 0))
-            var out = ""
-            if has_ret != 0:
-                let dst = place_text(body, dest_place)
-                out = out ++ "    " ++ dst ++ " = (" ++ abv ++ ") < 0 ? -(" ++ abv ++ ") : (" ++ abv ++ ");\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 

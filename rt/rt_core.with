@@ -522,7 +522,8 @@ type RawStr:
 fn str_data(s: &str) -> *const u8:
     unsafe *(s as *const str as *const *const u8)
 
-fn str_length(s: &str): s.len()
+fn str_length(s: &str) -> i64:
+    unsafe (*(s as *const str as *const RawStr)).len
 
 fn make_str(ptr: *const u8, len: i64) -> str:
     let raw = RawStr { ptr: ptr, len: len }
@@ -1426,7 +1427,7 @@ fn dbg_filter_mode() -> i32:
 // The debug allocator's own writes to stderr: a str (a literal is one, {ptr,
 // len}, immortal, no count traffic), or raw bytes where only a pointer and
 // a length exist (an origin tag, a payload).
-fn dbg_puts(s: &str): dbg_put_bytes(str_data(s), s.len())
+fn dbg_puts(s: &str): dbg_put_bytes(str_data(s), str_length(s))
 
 fn dbg_put_bytes(s: *const u8, n: i64) -> Unit:
     rt_write(2, s, n)
@@ -2674,13 +2675,13 @@ pub fn with_runtime_set_argv(argc: i32, argv: *const *const u8):
 
 pub fn with_print_str(s: &str):
     let p = str_data(s)
-    let n = s.len()
+    let n = str_length(s)
     if p as i64 != 0 and n > 0:
         write_all(1, p, n)
 
 pub fn with_println_str(s: &str):
     let p = str_data(s)
-    let n = s.len()
+    let n = str_length(s)
     if p as i64 != 0 and n > 0:
         write_all(1, p, n)
     write_all(1, "\n" as *const u8, 1)
@@ -2708,13 +2709,13 @@ pub fn with_write(s: &str):
 
 pub fn with_ewrite(s: &str):
     let p = str_data(s)
-    let n = s.len()
+    let n = str_length(s)
     if p as i64 != 0 and n > 0:
         write_all(2, p, n)
 
 pub fn with_eprint(s: &str):
     let p = str_data(s)
-    let n = s.len()
+    let n = str_length(s)
     if p as i64 != 0 and n > 0:
         write_all(2, p, n)
     write_all(2, "\n" as *const u8, 1)
@@ -2993,7 +2994,7 @@ pub fn with_fmt_buf_new() -> *mut u8:
 // text params borrow (CCodegen COut.write). Codegen keeps emitting the
 // consuming form for format strings; this one is source wiring only.
 pub fn with_fmt_buf_write_str_ref(b: *mut u8, s: &str) -> Unit:
-    let slen = s.len()
+    let slen = str_length(s)
     if slen > 0:
         fb_append(b, str_data(s), slen)
 
@@ -3370,8 +3371,8 @@ pub fn with_str_concat_n_move_first(parts: *const str, count: i64) -> str:
     result
 
 pub fn with_str_eq_ref(a: &str, b: &str) -> i32:
-    let al = a.len()
-    let bl = b.len()
+    let al = str_length(a)
+    let bl = str_length(b)
     if al != bl:
         return 0
     if al == 0:
@@ -3383,8 +3384,8 @@ pub fn with_str_eq_ref(a: &str, b: &str) -> i32:
     if rt_memcmp(ap, bp, al) == 0: 1 else: 0
 
 pub fn with_str_cmp_ref(a: &str, b: &str) -> i32:
-    let al = a.len()
-    let bl = b.len()
+    let al = str_length(a)
+    let bl = str_length(b)
     let n = if al < bl: al else: bl
     let ap = unsafe *(a as *const str as *const *const u8)
     let bp = unsafe *(b as *const str as *const *const u8)
@@ -3403,7 +3404,7 @@ pub fn with_str_cmp_ref(a: &str, b: &str) -> i32:
 // ABI from with_str_clone, not an overload. Reads the header through the
 // reference directly; str_data/str_length take consuming str.
 pub fn with_str_clone_ref(s: &str) -> str:
-    let slen = s.len()
+    let slen = str_length(s)
     if slen == 0:
         return ""
     // &s is the reference slot; slot -> header -> data. (The seed-era
@@ -3416,7 +3417,7 @@ pub fn with_str_clone_ref(s: &str) -> str:
     make_str(out as *const u8, slen)
 
 pub fn with_str_len(s: &str) -> i64:
-    s.len()
+    str_length(s)
 
 fn str_byte_at_ref(s: &str, idx: i64) -> i32:
     let slen = str_length(s)
@@ -3442,7 +3443,7 @@ pub fn with_str_byte_at_ref(s: &str, idx: i64) -> i32:
 // params borrow). Codegen keeps emitting the consuming form; this one is
 // std-wiring only.
 pub fn with_str_slice_ref(s: &str, start_arg: i64, end_arg: i64) -> str:
-    let slen = s.len()
+    let slen = str_length(s)
     var start = start_arg
     var end = end_arg
     if start < 0: start = 0
@@ -3677,7 +3678,7 @@ pub fn str_from_byte(b: i32) -> str:
     make_str(buf as *const u8, 1)
 
 pub fn with_parse_i64_ref(s: &str) -> i64:
-    let slen = s.len()
+    let slen = str_length(s)
     if slen == 0: return 0
     let sp = unsafe *(s as *const str as *const *const u8)
     var result: i64 = 0
@@ -4629,7 +4630,7 @@ pub fn with_str_own_view(s: &str) -> str:
     if p as i64 != 0 and rt_payload_start_is_owned(p) != 0:
         let before = unsafe { (*str_holders(p)).fetch_add(1, .AcqRel) }
         dbg_trap_count_check(p as i64, false, before)
-        return make_str(p, s.len())
+        return make_str(p, str_length(s))
     with_str_clone_ref(s)
 
 // Whether `p` names a buffer this str alone holds, so it may be written in
@@ -4989,7 +4990,7 @@ pub fn with_hasher_write(state: *mut u8, data: *const u8, len: i64):
 /// Feeds a str: its length, then its bytes, so ("ab", "c") and ("a", "bc")
 /// differ.
 pub fn with_hasher_write_str(state: *mut u8, s: &str):
-    var len = s.len() as i64
+    var len = str_length(s) as i64
     with_hasher_write(state, (&raw mut len) as *mut i64 as *const u8, 8)
     with_hasher_write(state, unsafe *(s as *const str as *const *const u8), len)
 
@@ -5856,7 +5857,7 @@ fn fs_mkdir_p_c(cpath: *const c_char, slen: i64):
 
 pub fn with_fs_mkdir_p(path: &str) -> i32:
     let cpath = str_to_cstr(path)
-    let rc = fs_mkdir_p_c(cpath, path.len())
+    let rc = fs_mkdir_p_c(cpath, str_length(path))
     cstr_free(cpath)
     rc
 
@@ -6092,7 +6093,7 @@ fn with_lines_data_out(out: *mut u8, sp: *const u8, sl: i64) -> Unit:
         with_vec_push_str(out, line)
 
 pub fn with_lines_out_ref(out: *mut u8, s: &str) -> Unit:
-    with_lines_data_out(out, unsafe *(s as *const str as *const *const u8), s.len())
+    with_lines_data_out(out, unsafe *(s as *const str as *const *const u8), str_length(s))
 
 pub fn with_str_join(parts: *mut u8, sep: &str) -> str:
     let plen = list_get_len(parts)

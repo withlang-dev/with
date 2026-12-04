@@ -10058,8 +10058,6 @@ impl Sema:
         if named == 0:
             return -1
         let owner = builtin_sig_owner_alias.get(named) ?? &named
-        if tk == TypeKind.TY_FLOAT and math_fn_lookup(pool_resolve(method)) >= 0:
-            return builtin_sig_index.get((owner, 0)) ?? &-1
         match builtin_sig_index.get((owner, method)):
             Some(row) => row
             None => -1
@@ -10098,12 +10096,6 @@ impl Sema:
     // check counts the receiver instead).
     mut fn check_builtin_call_arity(node: i32, row: i32, recv_type: i32, field: i32, arg_count: i32):
         let name = pool_resolve(field)
-        let math_id = math_fn_lookup(name)
-        if math_id >= 0 and get_type_kind(auto_deref_ref_ptr_type(resolve_alias(recv_type as TypeId))) == TypeKind.TY_FLOAT:
-            let wants = math_fn_arity(math_id) - 1
-            if arg_count != wants:
-                emit_error(f"`{name}` expects {wants} argument(s), found {arg_count}", node)
-            return
         if row >= 0:
             let required: i32 = builtin_sig_required[row]
             if required < 0:
@@ -10123,25 +10115,12 @@ impl Sema:
         let resolved = auto_deref_ref_ptr_type(recv_type as TypeId)
         // Check primitive types first (no type_name_sym for TypeKind.TY_STR, TypeKind.TY_INT, etc.)
         let tk = get_type_kind(resolved)
-        if tk == TypeKind.TY_STR:
-            let str_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.STR_LEN, method_name)
-            if str_len_intrinsic != MirIntrinsic.NONE: return str_len_intrinsic
-            return MirIntrinsic.NONE
         if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE:
             let arr_len_intrinsic = mir_len_method_intrinsic(MirIntrinsic.ARR_LEN, method_name)
             if arr_len_intrinsic != MirIntrinsic.NONE: return arr_len_intrinsic
             if method_name == "split_at": return MirIntrinsic.SPLIT_AT
             if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
             return MirIntrinsic.NONE
-        if tk == TypeKind.TY_INT:
-            if method_name == "swap_bytes": return MirIntrinsic.INT_SWAP_BYTES
-            if method_name == "popcount": return MirIntrinsic.POPCOUNT
-            if method_name == "clz": return MirIntrinsic.CLZ
-            if method_name == "ctz": return MirIntrinsic.CTZ
-            if method_name == "bitreverse": return MirIntrinsic.BITREVERSE
-            if method_name == "abs": return MirIntrinsic.ABS
-        if tk == TypeKind.TY_FLOAT:
-            if math_fn_lookup(method_name) >= 0: return MirIntrinsic.MATH_FN
         let type_name_sym = get_type_name(resolved)
         if type_name_sym == 0:
             return MirIntrinsic.NONE
@@ -10152,8 +10131,6 @@ impl Sema:
             if method_name == "new": return MirIntrinsic.LIST_NEW
             if method_name == "with_capacity": return MirIntrinsic.LIST_WITH_CAPACITY
             if method_name == "new_in": return MirIntrinsic.LIST_NEW_IN
-            if method_name == "get": return MirIntrinsic.LIST_GET
-            if method_name == "len": return MirIntrinsic.LIST_LEN
             if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
             return MirIntrinsic.NONE
         if type_name == "FixedString" or type_name.starts_with("FixedString__"):
@@ -23444,7 +23421,10 @@ impl Sema:
         // code (its liveness flag, the views of its parents, what it keeps
         // for C): outside it the only one a program names is `.repr`.
         // D223 (§9.3a): `x.method` without a call is not a value.
-        if field_base != 0 and struct_field_type(field_base as i32, field) == 0 and enum_has_variant(field_base as i32, field) == 0:
+        // Built-in `.len` fields on `str`, arrays, and slices still resolve as
+        // fields even though `len()` is also a declared method.
+        let is_builtin_len_field = field == syms.len and (get_type_kind(field_base) == TypeKind.TY_STR or get_type_kind(field_base) == TypeKind.TY_ARRAY or get_type_kind(field_base) == TypeKind.TY_SLICE)
+        if field_base != 0 and not is_builtin_len_field and struct_field_type(field_base as i32, field) == 0 and enum_has_variant(field_base as i32, field) == 0:
             let bound_owner = method_owner_symbol_for_type(field_base as i32)
             if bound_owner != 0 and (lookup_method_fn(bound_owner, field) != 0 or lookup_generic_method_fn(bound_owner, field) != 0):
                 let recv_text = render_expr(ast, pool, expr as NodeId, 0)
@@ -37299,24 +37279,9 @@ impl Sema:
             if field == syms.new:
                 return recv_type
 
-        if tk == TypeKind.TY_STR:
-            if len_method_ret != 0:
-                return len_method_ret
         if tk == TypeKind.TY_ARRAY:
             if len_method_ret != 0:
                 return len_method_ret
-        if tk == TypeKind.TY_INT:
-            if method_name == "swap_bytes" or method_name == "bitreverse":
-                return recv_type
-            if method_name == "popcount" or method_name == "clz" or method_name == "ctz":
-                return ty_i32 as i32
-            if method_name == "abs":
-                return unsigned_counterpart(recv_type)
-        if tk == TypeKind.TY_FLOAT:
-            // `x.cos()`: every MathBuiltins row is a width-generic float method
-            // whose result is the receiver's own float type.
-            if math_fn_lookup(method_name) >= 0:
-                return recv_type
 
         0
 
@@ -37410,17 +37375,6 @@ impl Sema:
         if recv_type == 0:
             return 0
         let resolved = auto_deref_ref_ptr_type(resolve_alias(recv_type as TypeId))
-        // Numeric builtins require same-typed operands (§17.6a: "Both operands must
-        // be the same type"). Publish the receiver type as the expected argument
-        // type so a mixed-type call like u32.min(i32) is rejected by normal
-        // argument checking rather than silently accepted (#511).
-        let recv_tk = get_type_kind(resolved)
-        if recv_tk == TypeKind.TY_FLOAT and arg_index >= 0:
-            // A multi-operand math builtin as a method (`x.pow(y)`, `x.fma(a, b)`):
-            // every explicit argument shares the receiver's float type.
-            let math_id = math_fn_lookup(pool_resolve(field))
-            if math_id >= 0 and arg_index + 1 < math_fn_arity(math_id):
-                return resolved as i32
         var owner_sym: i32 = 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             owner_sym = get_generic_inst_base(resolved as i32)
@@ -39771,8 +39725,6 @@ impl Sema:
                     emit_error("List has no 'get': element access is spelled 'xs[i]' (§ Element access, D71)", node)
                     record_builtin_receiver_view_origins(node, expr)
                     return ensure_exact_type(TypeKind.TY_REF, get_generic_inst_arg(recv_type, 0), 0, 0) as i32
-                if field == syms.len:
-                    return ty_isize as i32
                 if field == syms.split_at_mut:
                     split_at_mut_call_nodes.insert(node, node)
                     record_builtin_receiver_view_origins(node, expr)
@@ -39885,12 +39837,6 @@ impl Sema:
         // Return types for primitive type methods
         let resolved_tk = get_type_kind(recv_type)
         let primitive_len_ret = collection_len_method_return_type(pool_resolve(field))
-        if resolved_tk == TypeKind.TY_STR:
-            if field == syms.len:
-                return ty_isize as i32
-            let str_builtin_ret = builtin_intrinsic_method_return_type(recv_type as i32, type_name_sym, field)
-            if str_builtin_ret != 0:
-                return str_builtin_ret
         // A slice's data pointer, named as List's is (#3130). Making the
         // pointer is safe; reading through it is `unsafe`.
         if resolved_tk == TypeKind.TY_SLICE and mc_resolved_arg_count == 0 and (pool_resolve(field) == "as_ptr" or pool_resolve(field) == "as_mut_ptr"):
@@ -44719,10 +44665,7 @@ impl Sema:
         let row = builtin_sig_row_for(owner_ty, field)
         // The arguments a call must write (a trailing one that may be
         // omitted is omitted); a method with no row takes none.
-        // A float math method's receiver is its first operand.
-        let math_id = math_fn_lookup(pool_resolve(field))
-        let is_math = math_id >= 0 and get_type_kind(resolve_alias(owner_ty as TypeId)) == TypeKind.TY_FLOAT
-        let arg_count = if is_math: math_fn_arity(math_id) - 1 else if row < 0 or builtin_sig_required[row] < 0: 0 else: builtin_sig_required[row]
+        let arg_count = if row < 0 or builtin_sig_required[row] < 0: 0 else: builtin_sig_required[row]
         let mode = if builtin_method_is_constructor(field): ReceiverMode.None else: builtin_method_receiver_mode(owner_sym, field)
         let has_receiver = mode != ReceiverMode.None
         let like = node as NodeId

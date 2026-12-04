@@ -4510,6 +4510,33 @@ impl Sema:
             return MirIntrinsic.CHAN_RECV
         MirIntrinsic.NONE
 
+    // Which unary hardware/representation intrinsic a primitive stdlib method
+    // (`str.len`, `{u,i}{8,16,32,64,size}.{swap_bytes,popcount,clz,ctz,bitreverse}`)
+    // lowers to (#3483, D65). Sema owns the name classification; MirLower reads it.
+    fn primitive_unary_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
+        if sig_idx < 0 or sig_get_param_count(sig_idx) != 1:
+            return MirIntrinsic.NONE
+        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
+            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        let tk = get_type_kind(recv_ty as TypeId)
+        if tk != TypeKind.TY_STR and tk != TypeKind.TY_INT:
+            return MirIntrinsic.NONE
+        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node))
+        let dot = raw_name.rfind(".")
+        let name = if dot >= 0: raw_name.slice(dot + 1, raw_name.len()) else: raw_name
+        if tk == TypeKind.TY_STR:
+            return if name == "len": MirIntrinsic.STR_LEN else: MirIntrinsic.NONE
+        // u128 / i128 run their pure-With bodies in std.traits.
+        if get_type_d0(recv_ty as TypeId) == 128:
+            return MirIntrinsic.NONE
+        if name == "swap_bytes": return MirIntrinsic.INT_SWAP_BYTES
+        if name == "popcount": return MirIntrinsic.POPCOUNT
+        if name == "clz": return MirIntrinsic.CLZ
+        if name == "ctz": return MirIntrinsic.CTZ
+        if name == "bitreverse": return MirIntrinsic.BITREVERSE
+        MirIntrinsic.NONE
+
     // Determine expected argument type for an Atomic method call.
     fn atomic_method_expected_arg_type(order_type: i32, method_sym: i32, arg_index: i32) -> i32:
         if order_type == 0: return 0
