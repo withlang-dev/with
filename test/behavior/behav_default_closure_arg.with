@@ -1,0 +1,58 @@
+//! expect-stdout: concrete=10,6,10,15
+//! expect-stdout: untyped=15,15,20
+//! expect-stdout: nested=11,11,5
+//! expect-stdout: helper=10,10
+//! expect-stdout: generic=10,10,42,hi
+
+// Bug fix: a closure literal used as a default parameter value must lower
+// cleanly when omitted at multiple call sites in the same function (direct
+// calls, pipelines, untyped closures, nested closures, and generic functions)
+// without colliding on anonymous body symbols (`body index map mismatch`).
+
+fn apply(x: i32, f: fn(i32) -> i32 = (n: i32) => n * 2) -> i32:
+    f(x)
+
+fn apply_untyped(x: i32, f: fn(i32) -> i32 = n => n + 10) -> i32:
+    f(x)
+
+fn apply_nested(x: i32, f: fn(i32) -> i32 = (n: i32) => {
+    let g = (k: i32) => k + 1
+    g(n * 2)
+}) -> i32:
+    f(x)
+
+fn call_in_helper(x: i32) -> i32:
+    apply(x)
+
+fn apply_generic[T](x: T, f: fn(T) -> T = (v: T) => v) -> T:
+    f(x)
+
+fn apply_generic_fixed[T](x: T, n: i32, f: fn(i32) -> i32 = (k: i32) => k * 2) -> (T, i32):
+    (x, f(n))
+
+fn main:
+    let c1 = apply(5)
+    let c2 = apply(5, n => n + 1)
+    let c3 = 5 |> apply
+    let c4 = 5 |> apply(n => n + 10)
+    print(f"concrete={c1},{c2},{c3},{c4}")
+
+    let u1 = apply_untyped(5)
+    let u2 = 5 |> apply_untyped
+    let u3 = apply_untyped(5, n => n + 15)
+    print(f"untyped={u1},{u2},{u3}")
+
+    let n1 = apply_nested(5)
+    let n2 = 5 |> apply_nested
+    let n3 = apply_nested(5, k => k)
+    print(f"nested={n1},{n2},{n3}")
+
+    let h1 = call_in_helper(5)
+    let h2 = apply(5)
+    print(f"helper={h1},{h2}")
+
+    let (_, g1) = apply_generic_fixed("a", 5)
+    let (_, g2) = apply_generic_fixed(true, 5)
+    let g3 = apply_generic(42)
+    let g4 = apply_generic("hi")
+    print(f"generic={g1},{g2},{g3},{g4}")

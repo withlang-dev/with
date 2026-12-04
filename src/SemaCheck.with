@@ -8588,6 +8588,16 @@ impl Sema:
         let caller_comptime = in_comptime_fn
         in_comptime_fn = 0
         check_fn_body_with_sig(fn_node, sig_idx)
+        // Type-check parameter default expressions under this specialization's
+        // concrete type substitutions (e.g. a closure literal default whose
+        // parameter or return type mentions a generic parameter `T`).
+        for def_pi in 0..param_count:
+            let def_node = ast.get_fn_param_default(param_start, def_pi)
+            if def_node != 0:
+                let def_expected = sig_param_type(sig_idx, def_pi)
+                let is_src_def = ast.kind(def_node) == NodeKind.NK_CALL and ast.kind(ast.get_data0(def_node)) == NodeKind.NK_IDENT and ast.get_data0(ast.get_data0(def_node)) == syms.src
+                if def_expected != 0 and not is_src_def:
+                    check_expr_with_expected(def_node, def_expected as TypeId)
         in_comptime_fn = caller_comptime
         current_specialization_sym = saved_specialization_sym
         in_concrete_generic_body = saved_concrete_generic_body

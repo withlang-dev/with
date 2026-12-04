@@ -8929,7 +8929,7 @@ impl MirBuilder:
             capture_syms.push(sym)
             capture_sources.push(source)
         let body_local = gen_body_local
-        let child = MirBuilder.init(sema, ast, pool, pool.intern(f"$genloop${body.fn_sym}${key_node}"))
+        let child = MirBuilder.init(sema, ast, pool, fresh_anonymous_body_sym("$genloop$", key_node))
         child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
         child.body.anonymous_type = sema.gen_for_body_types.get(key_node).unwrap()
@@ -16886,6 +16886,28 @@ impl MirBuilder:
         let deref = body.new_deref_place(capture_place, source.value_ty)
         bind_alias_place(sym, deref, source.value_ty)
 
+    mut fn fresh_anonymous_body_sym(prefix: &str, node: i32) -> i32:
+        let base_sym = pool.intern(f"{prefix}{body.fn_sym}${node}")
+        var clash = false
+        for ab in anonymous_bodies:
+            if ab.fn_sym == base_sym:
+                clash = true
+                break
+        if not clash:
+            return base_sym
+        var seq: i32 = 1
+        while true:
+            let cand = pool.intern(f"{prefix}{body.fn_sym}${node}${seq}")
+            var used = false
+            for ab in anonymous_bodies:
+                if ab.fn_sym == cand:
+                    used = true
+                    break
+            if not used:
+                return cand
+            seq += 1
+        base_sym
+
     mut fn prepare_anonymous_body(node: i32, ty: i32, is_async: bool) -> i32:
         prepare_anonymous_body_of(node, ast.get_data0(node), ty, is_async)
 
@@ -16893,7 +16915,7 @@ impl MirBuilder:
     // for a select await arm spawned as a fiber (§14.10, #2956), the arm's
     // expression itself, keyed by that node.
     mut fn prepare_anonymous_body_of(node: i32, body_node: i32, ty: i32, is_async: bool) -> i32:
-        let body_sym = pool.intern(f"$anonymous${body.fn_sym}${node}")
+        let body_sym = fresh_anonymous_body_sym("$anonymous$", node)
         let captures: List[i32] = []
         // §14.6 (#3044): an `async:` block's captures are Sema's summary, in
         // its order (codegen indexes the consumed-capture fact by it). A body
@@ -17020,7 +17042,10 @@ impl MirBuilder:
         body.new_operand(OperandKind.OK_COPY, ab_place)
 
     mut fn lower_closure(_captured_start: i32, _captured_count: i32, _params_start: i32, _params_count: i32, node: i32) -> i32:
-        let ty = expr_type(node)
+        var ty = expr_type(node)
+        if expected_type != 0 and sema.get_type_kind(sema.resolve_alias(expected_type as TypeId)) == TypeKind.TY_FN:
+            if ty == 0 or not sema.types_identical(ty, expected_type):
+                ty = expected_type
         if ty == 0:
             return unit_operand()
         // Lower now, while the enclosing specialization's AST type sidecars
