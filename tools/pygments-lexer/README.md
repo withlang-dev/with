@@ -16,18 +16,26 @@ It enables syntax highlighting for With code in any Pygments-compatible tool, in
 - **Characters & bytes**: `'a'`, `b'x'` with escape sequences
 - **Regex literals**: `/pattern/flags` with character classes
 - **Numbers**: integers, floats, hex (`0xFF`), binary (`0b1010`), octal (`0o77`)
-- **Security**: ReDoS-resistant regular expressions for secure, linear-time tokenization
+- **Performance and robustness**: Includes tests for pathological
+  inputs, long tokens, malformed strings, and potential ReDoS issues.
 
-## Installation
+## Installation instructions
 
-```bash
-pip install .
+
+### Linux / macOS:
+
+```shell
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
 ```
 
-Or in editable mode for development:
+### Windows (CMD):
 
-```bash
-pip install -e .
+```shell
+py -m venv .venv
+.venv\Scripts\activate.bat
+python -m pip install .
 ```
 
 ## Usage
@@ -35,7 +43,7 @@ pip install -e .
 ### Command line
 
 ```bash
-pygmentize -l with sample.with
+pygmentize -l with samples/sample.with
 ```
 
 ### Python API
@@ -56,10 +64,10 @@ print(highlight(code, lexer, TerminalFormatter()))
 The lexer includes a comprehensive test suite covering correctness, ReDoS resistance, Unicode handling, and malformed input:
 
 ```bash
-python3 -m unittest discover -v
+python -m unittest discover -s tests/
 ```
 
-## Integration with v0.17.0
+## Integration
 
 This lexer provides syntax highlighting for:
 
