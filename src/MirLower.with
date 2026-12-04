@@ -17043,9 +17043,17 @@ impl MirBuilder:
 
     mut fn lower_closure(_captured_start: i32, _captured_count: i32, _params_start: i32, _params_count: i32, node: i32) -> i32:
         var ty = expr_type(node)
-        if expected_type != 0 and sema.get_type_kind(sema.resolve_alias(expected_type as TypeId)) == TypeKind.TY_FN:
-            if ty == 0 or not sema.types_identical(ty, expected_type):
-                ty = expected_type
+        if expected_type != 0:
+            let exp_res = sema.resolve_alias(expected_type as TypeId)
+            if sema.get_type_kind(exp_res) == TypeKind.TY_FN and sema.get_type_d2(exp_res) != 0:
+                var exp_concrete = true
+                let exp_pcount = sema.get_type_d1(exp_res)
+                for epi in 0..exp_pcount:
+                    if sema.fn_type_param_type(exp_res, epi) == 0:
+                        exp_concrete = false
+                        break
+                if exp_concrete and (ty == 0 or not sema.types_identical(ty, expected_type)):
+                    ty = expected_type
         if ty == 0:
             return unit_operand()
         // Lower now, while the enclosing specialization's AST type sidecars
