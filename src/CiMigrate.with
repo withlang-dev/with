@@ -8,6 +8,9 @@
 // goto elimination, etc.) remain in CImport.with and are called from here.
 
 use compiler.ClangBridge.ci_escape_reserved
+use compiler.ClangDriver.migrate_parse_c_as_c_import
+use compiler.Runtime.with_self_exe
+use compiler.Runtime.runtime_temp_dir
 use CiIR
 use CiPrint
 use CImport
@@ -19,6 +22,7 @@ use Lexer
 use Token
 use Parser
 use std.string.StringBuilder
+use rt.compat_runtime
 use rt.rt_core
 
 
@@ -1179,6 +1183,9 @@ impl CiProject:
         if not ci_migrate_location_is_header(location): return -1
         let stem = ci_migrate_location_stem(location)
         if stem.len() == 0: return -1
+        match module_stem_index.get(stem):
+            Some(idx) => return *idx
+            None => {}
         for i in 0..module_paths.len():
             if ci_migrate_path_stem(ci_migrate_path_basename(module_paths[i])) == stem: return i as i32
         -1
@@ -1186,7 +1193,11 @@ impl CiProject:
     // Every unit of the migration is a module before any file is scanned,
     // so a header's owner resolves whatever the scan order.
     mut fn register_modules(files: &List[str]):
-        for path in files: ensure_module(path)
+        for path in files:
+            let id = ensure_module(path)
+            let stem = ci_migrate_path_stem(ci_migrate_path_basename(path))
+            if stem.len() > 0 and not module_stem_index.contains(stem):
+                module_stem_index.insert(stem, id)
 
     // A unit the scan cannot use: the reason is said, kept for a report that
     // names unread units (D121 step 5), and the session released.
@@ -1215,34 +1226,36 @@ impl CiProject:
         var i: i32 = 0
         while i < count:
             let decl_kind = with_cimport_decl_kind(session, i)
-            // D159 step 2: a function whose address a unit takes stays a function.
-            if decl_kind == CK_VAR or decl_kind == CK_FUNCTION:
-                let value_cursor = with_cimport_decl_cursor(session, i)
-                if value_cursor >= 0:
-                    for read in ci_value_reads(session, value_cursor): value_reads.insert(read, true)
             // D159 step 2: the corpus's own records, for the methods.
             if decl_kind == CK_STRUCT or decl_kind == CK_UNION or decl_kind == CK_TYPEDEF:
                 let rname = with_cimport_decl_name(session, i)
-                let rcursor = with_cimport_decl_cursor(session, i)
-                let rloc = if rcursor >= 0: with_ci_cursor_location(session, rcursor) else: ""
-                // A typedef that renames a record is an alias, not a record:
-                // its `impl` would attach to no type.
-                let underlying = if decl_kind == CK_TYPEDEF: ci_trim(with_cimport_typedef_underlying_translated(session, i)) else: ""
-                let alias = underlying.len() > 0 and ci_is_c_ident(underlying) and underlying != rname
-                if rname.len() > 0 and not alias and not ci_symbol_is_system(rname, rloc):
-                    records.insert(ci_escape_reserved(rname), true)
-                // A record with a bitfield in it imports opaque (§16.9): no
-                // clause, stated or proven, can name it as a value record.
-                let rcanonical = if rcursor >= 0: with_ci_type_canonical(session, with_ci_cursor_type(session, rcursor)) else: -1
-                let imports_opaque = rname.len() > 0 and rcanonical >= 0 and with_ci_type_kind(session, rcanonical) == CXT_Record and ci_record_holds_bitfield(session, with_ci_type_declaration(session, rcanonical), 0)
-                if imports_opaque: opaque_records.insert(ci_escape_reserved(rname), true)
-                // D198 (§16.2b.5): where a record is complete and flat; a value record
-                // must be complete in a header the package installs.
-                if rname.len() > 0 and rloc.len() > 0 and not imports_opaque and ci_decl_is_complete_record(session, i, decl_kind, rcursor): complete_records.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
-                else if rname.len() > 0 and ci_decl_is_defined_record(session, i, decl_kind, rcursor):
-                    pointer_records.insert(ci_escape_reserved(rname), true)
-                    if rloc.len() > 0: pointer_record_files.insert(ci_escape_reserved(rname), ci_migrate_location_file(rloc))
-                    pointer_record_fields.insert(ci_escape_reserved(rname), ci_decl_record_field_names(session, rcursor))
+                if rname.len() > 0:
+                    let escaped_rname = ci_escape_reserved(rname)
+                    let already_classified = opaque_records.contains(escaped_rname) or complete_records.contains(escaped_rname) or pointer_records.contains(escaped_rname)
+                    let already_record = records.contains(escaped_rname)
+                    if not already_classified or not already_record:
+                        let rcursor = with_cimport_decl_cursor(session, i)
+                        let rloc = if rcursor >= 0: with_ci_cursor_location(session, rcursor) else: ""
+                        // A typedef that renames a record is an alias, not a record:
+                        // its `impl` would attach to no type.
+                        if not already_record and not ci_symbol_is_system(rname, rloc):
+                            let underlying = if decl_kind == CK_TYPEDEF: ci_trim(with_cimport_typedef_underlying_translated(session, i)) else: ""
+                            let alias = underlying.len() > 0 and ci_is_c_ident(underlying) and underlying != rname
+                            if not alias:
+                                records.insert(escaped_rname, true)
+                        if not already_classified:
+                            // A record with a bitfield in it imports opaque (§16.9): no
+                            // clause, stated or proven, can name it as a value record.
+                            let rcanonical = if rcursor >= 0: with_ci_type_canonical(session, with_ci_cursor_type(session, rcursor)) else: -1
+                            let imports_opaque = rcanonical >= 0 and with_ci_type_kind(session, rcanonical) == CXT_Record and ci_record_holds_bitfield(session, with_ci_type_declaration(session, rcanonical), 0)
+                            if imports_opaque: opaque_records.insert(escaped_rname, true)
+                            // D198 (§16.2b.5): where a record is complete and flat; a value record
+                            // must be complete in a header the package installs.
+                            if rloc.len() > 0 and not imports_opaque and ci_decl_is_complete_record(session, i, decl_kind, rcursor): complete_records.insert(escaped_rname, ci_migrate_location_file(rloc))
+                            else if ci_decl_is_defined_record(session, i, decl_kind, rcursor):
+                                pointer_records.insert(escaped_rname, true)
+                                if rloc.len() > 0: pointer_record_files.insert(escaped_rname, ci_migrate_location_file(rloc))
+                                pointer_record_fields.insert(escaped_rname, ci_decl_record_field_names(session, rcursor))
             if decl_kind == CK_VAR:
                 let name = with_cimport_decl_name(session, i)
                 let cursor = with_cimport_decl_cursor(session, i)
@@ -1253,16 +1266,20 @@ impl CiProject:
                 // D121: a global initialized to an allocator or to `free`
                 // is one (libxml2's `xmlFreeFunc xmlFree = free`).
                 if cursor >= 0:
+                    let init_cur = with_ci_var_initializer(session, cursor)
+                    if init_cur >= 0:
+                        // D159 step 2: a function whose address a unit takes stays a function.
+                        ci_collect_value_reads(session, init_cur, value_reads)
+                        // D198: an initializer that fills a table of functions.
+                        append_fnptr_evidence(ci_fnptr_field_evidence(session, init_cur))
                     let alias = ci_var_initializer_alias(session, cursor)
                     if ci_own_is_libc_allocator(alias) and not alloc_aliases.contains(name): alloc_aliases.push(name)
                     if ci_own_is_libc_free(alias) and not free_aliases.contains(name): free_aliases.push(name)
-                    // D198: an initializer that fills a table of functions.
-                    fnptr_evidence = fnptr_evidence ++ ci_fnptr_field_evidence(session, with_ci_var_initializer(session, cursor))
                 if with_cimport_var_storage_class(session, i) == CX_SC_STATIC:
                     i = i + 1
                     continue
                 let symbol_id = ensure_symbol(CiProjectSymbolKind.CIPS_VAR, name)
-                symbols[symbol_id].add_consumer(module_id)
+                if not facade_mode: symbols[symbol_id].add_consumer(module_id)
 
                 let owner_kind = ci_migrate_var_definition_kind(session, i)
                 if cursor < 0 or owner_kind == CI_VAR_DECL_ONLY:
@@ -1305,13 +1322,16 @@ impl CiProject:
                     symbols[symbol_id].owner_definition_kind = owner_kind
                     symbols[symbol_id].resolved_ty_text = ci_ir_owned_text(owner_type)
                     symbols[symbol_id].resolved_ty = migrate_var_type_id(session, i, owner_type)
-            else if with_cimport_decl_kind(session, i) == CK_FUNCTION:
+            else if decl_kind == CK_FUNCTION:
                 let name = with_cimport_decl_name(session, i)
                 let cursor = with_cimport_decl_cursor(session, i)
                 let loc = if cursor >= 0: with_ci_cursor_location(session, cursor) else: ""
                 if name.len() == 0 or ci_symbol_is_system(name, loc):
                     i = i + 1
                     continue
+                let is_def = cursor >= 0 and with_ci_cursor_is_definition(session, cursor) != 0
+                // D159 step 2: a function whose address a unit takes stays a function.
+                if is_def: ci_collect_value_reads(session, cursor, value_reads)
                 // #2972/#2980: `main` is an entry point per unit, never a
                 // project symbol: a package's examples each carry one beside
                 // the library's (libcurl's docs/examples), and two `main`s
@@ -1324,8 +1344,8 @@ impl CiProject:
                     // was rendered non-null and its NULL test folded, #2230
                     // smoke). The table is name-keyed: a second static of the
                     // same name in another unit keeps the first's evidence.
-                    let header_inline_definition = with_cimport_fn_is_inline(session, i) != 0 and cursor >= 0 and with_ci_cursor_is_definition(session, cursor) != 0 and ci_migrate_location_is_header(loc)
-                    if cursor >= 0 and with_ci_cursor_is_definition(session, cursor) != 0:
+                    let header_inline_definition = with_cimport_fn_is_inline(session, i) != 0 and is_def and ci_migrate_location_is_header(loc)
+                    if is_def:
                         record_call_evidence(session, cursor, name, i)
                         let static_symbol = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
                         // A unit's own static keeps its raw signature; a
@@ -1352,7 +1372,7 @@ impl CiProject:
                     // The owner publishes it (`pub`), so it may be a method.
                     if header_owner >= 0:
                         let symbol_id = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
-                        symbols[symbol_id].add_consumer(module_id)
+                        if not facade_mode: symbols[symbol_id].add_consumer(module_id)
                         symbols[symbol_id].owner_module = header_owner
                         symbols[symbol_id].owner_rank = 1
                         symbols[symbol_id].owner_definition_kind = 1
@@ -1363,12 +1383,12 @@ impl CiProject:
                     i = i + 1
                     continue
                 let symbol_id = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
-                symbols[symbol_id].add_consumer(module_id)
+                if not facade_mode: symbols[symbol_id].add_consumer(module_id)
                 // D121 step 3: the attributes any declaration carries, once.
                 let attrs = with_cimport_fn_attributes(session, i)
                 if attrs.len() > 0 and not symbols[symbol_id].attrs.contains(attrs):
                     symbols[symbol_id].attrs = symbols[symbol_id].attrs ++ attrs
-                if cursor < 0 or with_ci_cursor_is_definition(session, cursor) == 0:
+                if not is_def:
                     // D121: a prototype makes the function API a facade may
                     // describe; a definition alone is internal. The
                     // declaration's signature is kept for a function no unit
@@ -1384,7 +1404,7 @@ impl CiProject:
                         if not name.starts_with("_"): symbols[symbol_id].header_declared = 1
                         // D121 step 5: the header this prototype is in.
                         if symbols[symbol_id].header_file.len() == 0 and ci_migrate_location_is_header(loc): symbols[symbol_id].header_file = ci_migrate_location_file(loc)
-                        if symbols[symbol_id].has_definition == 0: record_fn_signature(session, i, symbol_id)
+                        if symbols[symbol_id].has_definition == 0 and symbols[symbol_id].has_signature == 0: record_fn_signature(session, i, symbol_id)
                     i = i + 1
                     continue
                 let existing_path = owner_module_path(symbol_id)
@@ -1933,6 +1953,7 @@ impl CiProject:
     mut fn record_fn_signature(session: i64, decl_idx: i32, symbol_id: i32):
         let count = with_cimport_fn_param_count(session, decl_idx)
         symbols[symbol_id].grow_params(count)
+        symbols[symbol_id].has_signature = 1
         symbols[symbol_id].ret_ty = ci_ir_owned_text(signature_type(with_cimport_fn_return_type_translated(session, decl_idx), with_cimport_fn_return_type_written(session, decl_idx)))
         symbols[symbol_id].variadic = with_cimport_fn_is_variadic(session, decl_idx)
         for pi in 0..count:
@@ -1956,13 +1977,14 @@ impl CiProject:
             names.push(ci_escape_reserved(with_cimport_fn_param_name(session, decl_idx, pi)))
         symbols[symbol_id].grow_params(count)
         symbols[symbol_id].has_definition = 1
+        symbols[symbol_id].has_signature = 1
         // D121: the signature's types and the body's ownership records.
         symbols[symbol_id].ret_ty = ci_ir_owned_text(signature_type(with_cimport_fn_return_type_translated(session, decl_idx), with_cimport_fn_return_type_written(session, decl_idx)))
         symbols[symbol_id].variadic = with_cimport_fn_is_variadic(session, decl_idx)
         // D198: with how the body uses each pointer parameter's record (`vw`/`vr`/`va`/`vx`).
         // D198: its writes of function-pointer fields and the records it lets escape.
         let field_evidence = ci_fnptr_field_evidence(session, cursor)
-        fnptr_evidence = fnptr_evidence ++ field_evidence
+        append_fnptr_evidence(field_evidence)
         // D213: the variadic lines, with the names a body reads turned into
         // its own parameter indexes (`p<k>`, or `?`).
         for line in ci_va_store_evidence(session, cursor, names).split("\n"):
@@ -2277,6 +2299,443 @@ fn migrate_c_facade(input_arg: &str, facade_name: &str, exclude_basenames: &str,
     with_flush_stdout()
     0
 
+// ── #3692: parallel C-unit shard scanning for `ci_facade_project` ──────────
+// Large C packages (e.g., OpenSSL with >1,000 units) spend most of `with get`
+// parsing C units sequentially. Each shard worker scans a contiguous slice of
+// `files` in an isolated `with __facade-scan-shard` process (no libclang or
+// global-state contention), writes a line-oriented shard file, and the parent
+// merges finished shards strictly in file-index order for byte-for-byte
+// identical contracts.
+
+fn ci_shard_esc(s: &str) -> str:
+    var out = StringBuilder.with_capacity(s.len())
+    for c in s.bytes():
+        if c == 92: out.push_str("\\\\")
+        else if c == 9: out.push_str("\\t")
+        else if c == 10: out.push_str("\\n")
+        else if c == 13: out.push_str("\\r")
+        else: out.push_byte(c)
+    out.to_str()
+
+fn ci_shard_unesc(s: &str) -> str:
+    if not s.contains("\\"): return s.to_owned()
+    var out = StringBuilder.with_capacity(s.len())
+    var i: isize = 0
+    while i < s.len():
+        let c = s[i]
+        if c == 92 and i + 1 < s.len():
+            let n = s[i + 1]
+            if n == 110: out.push_byte(10)
+            else if n == 116: out.push_byte(9)
+            else if n == 114: out.push_byte(13)
+            else if n == 92: out.push_byte(92)
+            else:
+                out.push_byte(92)
+                out.push_byte(n)
+            i += 2
+        else:
+            out.push_byte(c)
+            i += 1
+    out.to_str()
+
+fn ci_shard_parse_i32(s: &str) -> i32:
+    if s.len() == 0: return 0
+    var neg = false
+    var i: isize = 0
+    if s[0] == 45:
+        neg = true
+        i = 1
+    var acc: i32 = 0
+    while i < s.len():
+        let c = s[i]
+        if c >= 48 and c <= 57:
+            acc = acc * 10 + (c - 48) as i32
+        i += 1
+    if neg: -acc else: acc
+
+fn ci_facade_worker_count(file_count: isize) -> i32:
+    if file_count < 16: return 1
+    let env_jobs = with_getenv_str("WITH_FACADE_JOBS")
+    if env_jobs.len() > 0:
+        let asked = ci_shard_parse_i32(env_jobs)
+        if asked <= 1: return 1
+        return if asked > 32: 32 else: asked
+    let info = with_system_info()
+    let cores = info.cpu_cores
+    if cores <= 1: return 1
+    var width = if cores > 16: 16 else: cores
+    // Bound by host memory (~512 MiB per Clang shard worker).
+    if info.memory_total > 0:
+        let by_mem = info.memory_total / (512 * 1024 * 1024)
+        let cap = if by_mem < 1: 1 else: if by_mem > 16: 16 else: by_mem as i32
+        if cap < width: width = cap
+    width
+
+impl CiProject:
+    mut fn write_facade_shard(out_path: &str) -> i32:
+        finalize_fnptr_evidence()
+        var sb = StringBuilder.with_capacity(65536)
+        for (k, _) in value_reads:
+            sb.push_str("VR\t" ++ ci_shard_esc(k) ++ "\n")
+        for (k, _) in records:
+            sb.push_str("RC\t" ++ ci_shard_esc(k) ++ "\n")
+        for (k, _) in opaque_records:
+            sb.push_str("OR\t" ++ ci_shard_esc(k) ++ "\n")
+        for (k, v) in complete_records:
+            sb.push_str("CR\t" ++ ci_shard_esc(k) ++ "\t" ++ ci_shard_esc(v) ++ "\n")
+        for (k, _) in pointer_records:
+            sb.push_str("PR\t" ++ ci_shard_esc(k) ++ "\n")
+        for (k, v) in pointer_record_files:
+            sb.push_str("PF\t" ++ ci_shard_esc(k) ++ "\t" ++ ci_shard_esc(v) ++ "\n")
+        for (k, v) in pointer_record_fields:
+            sb.push_str("PL\t" ++ ci_shard_esc(k) ++ "\t" ++ ci_shard_esc(v) ++ "\n")
+        for a in alloc_aliases:
+            sb.push_str("AA\t" ++ ci_shard_esc(a) ++ "\n")
+        for a in free_aliases:
+            sb.push_str("FA\t" ++ ci_shard_esc(a) ++ "\n")
+        for v in void_typedefs:
+            sb.push_str("VT\t" ++ ci_shard_esc(v) ++ "\n")
+        if fnptr_evidence.len() > 0:
+            sb.push_str("FE\t" ++ ci_shard_esc(fnptr_evidence) ++ "\n")
+        for line in va_evidence:
+            sb.push_str("VA\t" ++ ci_shard_esc(line) ++ "\n")
+        for line in pointee_evidence:
+            sb.push_str("PE\t" ++ ci_shard_esc(line) ++ "\n")
+        for (si, sname_raw) in static_names.enumerate():
+            let sname = ci_shard_esc(sname_raw)
+            for target in static_assigns[si]:
+                sb.push_str("SA\t" ++ sname ++ "\t" ++ ci_shard_esc(target) ++ "\n")
+            for target in static_callees[si]:
+                sb.push_str("SC\t" ++ sname ++ "\t" ++ ci_shard_esc(target) ++ "\n")
+        for line in unread:
+            sb.push_str("UR\t" ++ ci_shard_esc(line) ++ "\n")
+        for sym in symbols:
+            sb.push_str(f"SYM\t{sym.kind}\t" ++ ci_shard_esc(sym.name) ++ f"\t{sym.owner_module}\t{sym.owner_rank}\t{sym.owner_definition_kind}\t" ++ ci_shard_esc(sym.definition_location) ++ "\t" ++ ci_shard_esc(sym.resolved_ty_text) ++ "\t" ++ ci_shard_esc(sym.header_definers) ++ f"\t{sym.has_definition}\t{sym.has_signature}\t{sym.unanalyzable}\t" ++ ci_shard_esc(sym.ret_ty) ++ f"\t{sym.variadic}\t{sym.header_declared}\t" ++ ci_shard_esc(sym.header_file) ++ f"\t{sym.static_definition}\t" ++ ci_shard_esc(sym.attrs) ++ "\t" ++ ci_shard_esc(sym.own_evidence) ++ "\t" ++ ci_shard_esc(sym.contract_evidence) ++ "\n")
+            for (pi, pty) in sym.param_ty.enumerate():
+                sb.push_str(f"SP\t{pi}\t" ++ ci_shard_esc(pty) ++ f"\t{sym.param_fn_ptr[pi]}\t{sym.param_tested[pi]}\t{sym.param_aborting[pi]}\t{sym.param_called_only[pi]}\t" ++ ci_shard_esc(sym.param_null_caller[pi]) ++ "\t" ++ ci_shard_esc(sym.param_sinks[pi]) ++ "\n")
+            for callee in sym.callees:
+                sb.push_str("SCALL\t" ++ ci_shard_esc(callee) ++ "\n")
+            for g in sym.assigned_globals:
+                sb.push_str("SASSIGN\t" ++ ci_shard_esc(g) ++ "\n")
+        with_fs_write_file(out_path, sb.to_str())
+
+    mut fn merge_facade_shard(shard_path: &str, tolerate_unread: bool, mut failed_modules: HashMap[i32, bool]) -> Result[Unit, str]:
+        let text = with_fs_read_file(shard_path)
+        var cur_sym: i32 = -1
+        var cur_take_def = false
+        var cur_take_sig = false
+        for line in text.split("\n"):
+            if line.len() == 0: continue
+            let f = line.split("\t")
+            let tag = f[0]
+            if tag == "VR" and f.len() >= 2:
+                let k = ci_shard_unesc(f[1])
+                if not value_reads.contains(k): value_reads.insert(k, true)
+            else if tag == "RC" and f.len() >= 2:
+                let k = ci_shard_unesc(f[1])
+                if not records.contains(k): records.insert(k, true)
+            else if tag == "OR" and f.len() >= 2:
+                let k = ci_shard_unesc(f[1])
+                if not opaque_records.contains(k): opaque_records.insert(k, true)
+            else if tag == "CR" and f.len() >= 3:
+                complete_records.insert(ci_shard_unesc(f[1]), ci_shard_unesc(f[2]))
+            else if tag == "PR" and f.len() >= 2:
+                let k = ci_shard_unesc(f[1])
+                if not pointer_records.contains(k): pointer_records.insert(k, true)
+            else if tag == "PF" and f.len() >= 3:
+                pointer_record_files.insert(ci_shard_unesc(f[1]), ci_shard_unesc(f[2]))
+            else if tag == "PL" and f.len() >= 3:
+                pointer_record_fields.insert(ci_shard_unesc(f[1]), ci_shard_unesc(f[2]))
+            else if tag == "AA" and f.len() >= 2:
+                let a = ci_shard_unesc(f[1])
+                if not alloc_aliases.contains(a): alloc_aliases.push(a)
+            else if tag == "FA" and f.len() >= 2:
+                let a = ci_shard_unesc(f[1])
+                if not free_aliases.contains(a): free_aliases.push(a)
+            else if tag == "VT" and f.len() >= 2:
+                let v = ci_shard_unesc(f[1])
+                if not void_typedefs.contains(v): void_typedefs.push(v)
+            else if tag == "FE" and f.len() >= 2:
+                append_fnptr_evidence(ci_shard_unesc(f[1]))
+            else if tag == "VA" and f.len() >= 2:
+                va_evidence.push(ci_shard_unesc(f[1]))
+            else if tag == "PE" and f.len() >= 2:
+                pointee_evidence.push(ci_shard_unesc(f[1]))
+            else if tag == "SA" and f.len() >= 3:
+                note_static_evidence(ci_shard_unesc(f[1]), true, ci_shard_unesc(f[2]))
+            else if tag == "SC" and f.len() >= 3:
+                note_static_evidence(ci_shard_unesc(f[1]), false, ci_shard_unesc(f[2]))
+            else if tag == "UR" and f.len() >= 2:
+                unread.push(ci_shard_unesc(f[1]))
+            else if tag == "SYM" and f.len() >= 20:
+                let kind = ci_shard_parse_i32(f[1])
+                let name = ci_shard_unesc(f[2])
+                let s_owner_module = ci_shard_parse_i32(f[3])
+                let s_owner_rank = ci_shard_parse_i32(f[4])
+                let s_owner_def_kind = ci_shard_parse_i32(f[5])
+                let s_def_loc = ci_shard_unesc(f[6])
+                let s_resolved_ty_text = ci_shard_unesc(f[7])
+                let s_header_definers = ci_shard_unesc(f[8])
+                let s_has_def = ci_shard_parse_i32(f[9])
+                let s_has_sig = ci_shard_parse_i32(f[10])
+                let s_unanalyzable = ci_shard_parse_i32(f[11])
+                let s_ret_ty = ci_shard_unesc(f[12])
+                let s_variadic = ci_shard_parse_i32(f[13])
+                let s_header_declared = ci_shard_parse_i32(f[14])
+                let s_header_file = ci_shard_unesc(f[15])
+                let s_static_def = ci_shard_parse_i32(f[16])
+                let s_attrs = ci_shard_unesc(f[17])
+                let s_own_ev = ci_shard_unesc(f[18])
+                let s_contract_ev = ci_shard_unesc(f[19])
+                let sid = ensure_symbol(kind, name)
+                cur_sym = sid
+                cur_take_def = false
+                cur_take_sig = false
+                if s_header_declared != 0: symbols[sid].header_declared = 1
+                if symbols[sid].header_file.len() == 0 and s_header_file.len() > 0:
+                    symbols[sid].header_file = s_header_file
+                if s_static_def != 0: symbols[sid].static_definition = 1
+                if s_attrs.len() > 0 and not symbols[sid].attrs.contains(s_attrs):
+                    symbols[sid].attrs = symbols[sid].attrs ++ s_attrs
+                if s_header_definers.len() > 0:
+                    for part in s_header_definers.split("|"):
+                        if part.len() > 0: symbols[sid].add_header_definer(ci_shard_parse_i32(part))
+                if s_owner_module >= 0:
+                    if symbols[sid].owner_module < 0:
+                        symbols[sid].owner_module = s_owner_module
+                        symbols[sid].owner_rank = s_owner_rank
+                        symbols[sid].owner_definition_kind = s_owner_def_kind
+                        symbols[sid].definition_location = s_def_loc
+                        symbols[sid].resolved_ty_text = s_resolved_ty_text
+                    else if kind == CiProjectSymbolKind.CIPS_FN:
+                        let existing_path = owner_module_path(sid)
+                        let s_path = if s_owner_module >= 0 and s_owner_module < module_paths.len(): with_str_clone_ref(module_paths[s_owner_module]) else: ""
+                        if existing_path != s_path:
+                            if not (s_def_loc.len() > 0 and symbols[sid].definition_location == s_def_loc):
+                                if not failed_modules.contains(s_owner_module):
+                                    failed_modules.insert(s_owner_module, true)
+                                    let msg = "duplicate function definition for " ++ name ++ " in " ++ existing_path ++ " (" ++ symbols[sid].definition_location ++ ") and " ++ s_path ++ " (" ++ s_def_loc ++ ")"
+                                    eprint("migrate: " ++ msg)
+                                    if not tolerate_unread: return Err("")
+                                    unread.push(s_path ++ ": " ++ msg)
+                    else if kind == CiProjectSymbolKind.CIPS_VAR:
+                        let existing_path = owner_module_path(sid)
+                        let s_path = if s_owner_module >= 0 and s_owner_module < module_paths.len(): with_str_clone_ref(module_paths[s_owner_module]) else: ""
+                        if not (existing_path != s_path and s_def_loc.len() > 0 and symbols[sid].definition_location == s_def_loc):
+                            if symbols[sid].owner_rank == s_owner_rank:
+                                if symbols[sid].owner_definition_kind == CI_VAR_FULL_DEF and s_owner_def_kind == CI_VAR_FULL_DEF and existing_path != s_path:
+                                    if not failed_modules.contains(s_owner_module):
+                                        failed_modules.insert(s_owner_module, true)
+                                        let msg = "duplicate full global definition for " ++ name ++ " in " ++ existing_path ++ " and " ++ s_path
+                                        eprint("migrate: " ++ msg)
+                                        if not tolerate_unread: return Err("")
+                                        unread.push(s_path ++ ": " ++ msg)
+                                else if symbols[sid].resolved_ty_text.len() > 0 and s_resolved_ty_text.len() > 0 and symbols[sid].resolved_ty_text != s_resolved_ty_text:
+                                    if not failed_modules.contains(s_owner_module):
+                                        failed_modules.insert(s_owner_module, true)
+                                        let msg = "conflicting global owner type for " ++ name ++ " in " ++ existing_path ++ " and " ++ s_path
+                                        eprint("migrate: " ++ msg)
+                                        if not tolerate_unread: return Err("")
+                                        unread.push(s_path ++ ": " ++ msg)
+                            if s_owner_rank > symbols[sid].owner_rank or (s_owner_rank == symbols[sid].owner_rank and ci_str_compare(s_path, existing_path) < 0):
+                                symbols[sid].owner_module = s_owner_module
+                                symbols[sid].owner_rank = s_owner_rank
+                                symbols[sid].owner_definition_kind = s_owner_def_kind
+                                symbols[sid].resolved_ty_text = s_resolved_ty_text
+                if symbols[sid].has_definition == 0 and s_has_def != 0:
+                    cur_take_def = true
+                    symbols[sid].has_definition = 1
+                    symbols[sid].has_signature = 1
+                    symbols[sid].unanalyzable = s_unanalyzable
+                    symbols[sid].ret_ty = s_ret_ty
+                    symbols[sid].variadic = s_variadic
+                    symbols[sid].own_evidence = s_own_ev
+                    symbols[sid].contract_evidence = s_contract_ev
+                else if symbols[sid].has_definition == 0 and symbols[sid].has_signature == 0 and s_has_sig != 0:
+                    cur_take_sig = true
+                    symbols[sid].has_signature = 1
+                    symbols[sid].ret_ty = s_ret_ty
+                    symbols[sid].variadic = s_variadic
+            else if tag == "SP" and f.len() >= 9 and cur_sym >= 0:
+                let pi = ci_shard_parse_i32(f[1])
+                symbols[cur_sym].grow_params(pi + 1)
+                let pty = ci_shard_unesc(f[2])
+                let fn_ptr = ci_shard_parse_i32(f[3])
+                let tested = ci_shard_parse_i32(f[4])
+                let aborting = ci_shard_parse_i32(f[5])
+                let called_only = ci_shard_parse_i32(f[6])
+                let null_caller = ci_shard_unesc(f[7])
+                let sinks = ci_shard_unesc(f[8])
+                if cur_take_def:
+                    symbols[cur_sym].param_ty[pi] = pty
+                    symbols[cur_sym].param_fn_ptr[pi] = fn_ptr
+                    symbols[cur_sym].param_tested[pi] = tested
+                    symbols[cur_sym].param_aborting[pi] = aborting
+                    symbols[cur_sym].param_called_only[pi] = called_only
+                    symbols[cur_sym].param_sinks[pi] = sinks
+                else if cur_take_sig:
+                    symbols[cur_sym].param_ty[pi] = pty
+                    symbols[cur_sym].param_fn_ptr[pi] = fn_ptr
+                if symbols[cur_sym].param_null_caller[pi].len() == 0 and null_caller.len() > 0:
+                    symbols[cur_sym].param_null_caller[pi] = null_caller
+            else if tag == "SCALL" and f.len() >= 2 and cur_sym >= 0 and cur_take_def:
+                let callee = ci_shard_unesc(f[1])
+                if not symbols[cur_sym].callees.contains(callee):
+                    symbols[cur_sym].callees.push(callee)
+            else if tag == "SASSIGN" and f.len() >= 2 and cur_sym >= 0 and cur_take_def:
+                let g = ci_shard_unesc(f[1])
+                if not symbols[cur_sym].assigned_globals.contains(g):
+                    symbols[cur_sym].assigned_globals.push(g)
+        Ok(())
+
+fn migrate_run_facade_scan_shard(argc: i32) -> i32:
+    if argc < 6:
+        eprint("error: __facade-scan-shard expects <spec> <start> <end> <out>")
+        return 1
+    let spec_path = with_arg_at(2)
+    let start_idx = ci_shard_parse_i32(with_arg_at(3))
+    let end_idx = ci_shard_parse_i32(with_arg_at(4))
+    let out_path = with_arg_at(5)
+    let spec_text = with_fs_read_file(spec_path)
+    if spec_text.len() == 0:
+        eprint("error: __facade-scan-shard could not read " ++ spec_path)
+        return 1
+    migrate_reset_options()
+    var tolerate_unread = false
+    let files = []
+    var c_target = ""
+    var c_sysroot = ""
+    for line in spec_text.split("\n"):
+        if line.len() == 0: continue
+        let f = line.split("\t")
+        let tag = f[0]
+        if tag == "DIR" and f.len() >= 2: g_migrate_directory_input_dir = ci_shard_unesc(f[1])
+        else if tag == "NOBODIES" and f.len() >= 2: g_migrate_facade_without_bodies = ci_shard_parse_i32(f[1])
+        else if tag == "INC" and f.len() >= 2: migrate_add_include_path(ci_shard_unesc(f[1]))
+        else if tag == "DEF" and f.len() >= 2: g_migrate_defines = ci_shard_unesc(f[1])
+        else if tag == "FI" and f.len() >= 2: g_migrate_forced_includes.push(ci_shard_unesc(f[1]))
+        else if tag == "MPM" and f.len() >= 2: g_migrate_macro_prefix_maps.push(ci_shard_unesc(f[1]))
+        else if tag == "MODEL" and f.len() >= 3:
+            c_target = ci_shard_unesc(f[1])
+            c_sysroot = ci_shard_unesc(f[2])
+        else if tag == "TOL" and f.len() >= 2: tolerate_unread = ci_shard_parse_i32(f[1]) != 0
+        else if tag == "FILE" and f.len() >= 2: files.push(ci_shard_unesc(f[1]))
+    migrate_parse_c_as_c_import()
+    if c_target.len() > 0 and c_sysroot.len() > 0:
+        ci_set_c_model(c_target, c_sysroot)
+    let project = CiProject.new()
+    project.facade_mode = true
+    project.register_modules(files)
+    let lo: isize = if start_idx < 0: 0 else: start_idx
+    let hi: isize = if end_idx > files.len(): files.len() else: end_idx
+    for idx in lo..hi:
+        let path = files[idx]
+        if project.migrate_scan_file(path) != 0:
+            if not tolerate_unread: return 1
+            project.unread.push(path ++ ": " ++ project.scan_problem)
+    if project.write_facade_shard(out_path) != 0:
+        eprint("error: __facade-scan-shard could not write " ++ out_path)
+        return 1
+    0
+
+fn ci_facade_scan_units_parallel(mut project: CiProject, files: &List[str], tolerate_unread: bool, workers: i32) -> Result[Unit, str]:
+    let self_exe = with_self_exe()
+    if self_exe.len() == 0:
+        return Err("parallel facade scan could not locate compiler executable")
+    let tmp_base = runtime_temp_dir()
+    let base_dir = if tmp_base.len() > 0: tmp_base else: "/tmp"
+    let shard_dir = base_dir ++ f"/with-facade-shards-{with_getpid()}-{with_clock_nanos()}"
+    if with_fs_mkdir_p(shard_dir) != 0:
+        return Err("parallel facade scan could not create " ++ shard_dir)
+    var spec = StringBuilder.with_capacity(4096)
+    spec.push_str("DIR\t" ++ ci_shard_esc(g_migrate_directory_input_dir) ++ "\n")
+    spec.push_str(f"NOBODIES\t{g_migrate_facade_without_bodies}\n")
+    spec.push_str("DEF\t" ++ ci_shard_esc(g_migrate_defines) ++ "\n")
+    for p in g_migrate_include_paths:
+        spec.push_str("INC\t" ++ ci_shard_esc(p) ++ "\n")
+    for p in g_migrate_forced_includes:
+        spec.push_str("FI\t" ++ ci_shard_esc(p) ++ "\n")
+    for p in g_migrate_macro_prefix_maps:
+        spec.push_str("MPM\t" ++ ci_shard_esc(p) ++ "\n")
+    if g_ci_c_model_triple.len() > 0 and g_ci_c_model_sysroot.len() > 0:
+        spec.push_str("MODEL\t" ++ ci_shard_esc(g_ci_c_model_triple) ++ "\t" ++ ci_shard_esc(g_ci_c_model_sysroot) ++ "\n")
+    spec.push_str(f"TOL\t{tolerate_unread as i32}\n")
+    for fpath in files:
+        spec.push_str("FILE\t" ++ ci_shard_esc(fpath) ++ "\n")
+    let spec_path = shard_dir ++ "/spec.txt"
+    if with_fs_write_file(spec_path, spec.to_str()) != 0:
+        with_fs_remove_tree(shard_dir)
+        return Err("parallel facade scan could not write " ++ spec_path)
+    // Partition into contiguous chunks (up to 4x workers) so heavy units balance
+    // dynamically across workers while merging strictly in chunk order.
+    let n = files.len()
+    var num_chunks: isize = workers * 4
+    if num_chunks > n: num_chunks = n
+    if num_chunks < 1: num_chunks = 1
+    let chunk_starts = []
+    let chunk_ends = []
+    let chunk_outs = []
+    let chunk_errs = []
+    var cursor: isize = 0
+    for ci in 0..num_chunks:
+        let rem_files = n - cursor
+        let rem_chunks = num_chunks - ci
+        let sz = (rem_files + rem_chunks - 1) / rem_chunks
+        chunk_starts.push(cursor)
+        chunk_ends.push(cursor + sz)
+        chunk_outs.push(shard_dir ++ f"/shard_{ci}.txt")
+        chunk_errs.push(shard_dir ++ f"/shard_{ci}.err")
+        cursor += sz
+    let active_pids = []
+    let active_chunks = []
+    var next_chunk: isize = 0
+    var failed_rc: i32 = 0
+    var failed_err = ""
+    while next_chunk < num_chunks or active_pids.len() > 0:
+        while failed_rc == 0 and next_chunk < num_chunks and active_pids.len() < workers:
+            let ci = next_chunk
+            next_chunk += 1
+            let argv = self_exe ++ "\0__facade-scan-shard\0" ++ spec_path ++ "\0" ++ f"{chunk_starts[ci]}\0{chunk_ends[ci]}\0" ++ chunk_outs[ci]
+            let pid = with_exec_argv_capture_spawn(argv, shard_dir ++ f"/shard_{ci}.out", chunk_errs[ci])
+            if pid <= 0:
+                failed_rc = 1
+                failed_err = "failed to spawn facade scan worker"
+                break
+            active_pids.push(pid)
+            active_chunks.push(ci)
+        var reaped = false
+        var ai: isize = 0
+        while ai < active_pids.len():
+            let st = with_exec_try_wait(active_pids[ai])
+            if st != -2:
+                let ci = active_chunks[ai]
+                if st != 0 and failed_rc == 0:
+                    failed_rc = st
+                    failed_err = with_fs_read_file(chunk_errs[ci])
+                active_pids.remove(ai)
+                active_chunks.remove(ai)
+                reaped = true
+            else:
+                ai += 1
+        if not reaped and active_pids.len() > 0:
+            with_usleep(5000)
+    if failed_rc != 0:
+        if failed_err.len() > 0: eprint(failed_err.trim())
+        with_fs_remove_tree(shard_dir)
+        return Err(if not tolerate_unread: "" else: f"parallel facade scan worker exited with status {failed_rc}")
+    // Replay stderr notes (if any) and merge shards strictly in file order.
+    var failed_modules: HashMap[i32, bool] = [:]
+    for ci in 0..num_chunks:
+        let err_text = with_fs_read_file(chunk_errs[ci])
+        if err_text.len() > 0: eprint(err_text.trim())
+        match project.merge_facade_shard(chunk_outs[ci], tolerate_unread, failed_modules):
+            Ok(_) => {}
+            Err(msg) =>
+                with_fs_remove_tree(shard_dir)
+                return Err(msg)
+    with_fs_remove_tree(shard_dir)
+    Ok(())
+
 // The facade engine over an explicit corpus: every unit scanned, then the
 // package's GObject-introspection facts (CiGir.with, D121 step 3) and the
 // registry's facts file (CiFacts.with, step 4) joined to the symbols by C
@@ -2286,12 +2745,21 @@ fn migrate_c_facade(input_arg: &str, facade_name: &str, exclude_basenames: &str,
 // skipped: a function only that unit defines stays raw and the report says
 // why. An empty Err was already said on stderr.
 fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str], facts_path: &str, tolerate_unread: bool) -> Result[CiProject, str]:
-    let project = CiProject.new()
+    let timing = with_getenv_str("WITH_FACADE_TIMING").len() > 0
+    let t0 = if timing: with_clock_nanos() else: 0
+    var project = CiProject.new()
+    project.facade_mode = true
     project.register_modules(files)
-    for path in files:
-        if project.migrate_scan_file(path) != 0:
-            if not tolerate_unread: return Err("")
-            project.unread.push(path ++ ": " ++ project.scan_problem)
+    let workers = ci_facade_worker_count(files.len())
+    if workers > 1:
+        ci_facade_scan_units_parallel(project, files, tolerate_unread, workers)?
+    else:
+        for path in files:
+            if project.migrate_scan_file(path) != 0:
+                if not tolerate_unread: return Err("")
+                project.unread.push(path ++ ": " ++ project.scan_problem)
+    project.finalize_fnptr_evidence()
+    let t1 = if timing: with_clock_nanos() else: 0
     if gir_files.len() > 0:
         let gir = gir_read_files(gir_files)?
         for si in 0..project.symbols.len():
@@ -2432,7 +2900,11 @@ fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str]
         for name in project.registry_value_fns:
             if not unapplied.fns.contains(name): still.push(name.to_owned())
         project.registry_value_fns = still
+    let t2 = if timing: with_clock_nanos() else: 0
     project.resolve_ownership()
+    if timing:
+        let t3 = with_clock_nanos()
+        eprint(f"  [facade-timing] {facade_name}: units={files.len()} workers={workers} scan={(t1 - t0) / 1000000}ms registry={(t2 - t1) / 1000000}ms ownership={(t3 - t2) / 1000000}ms")
     Ok(project)
 
 // §16.2b.5: a value-record clause names a pointer to one complete record. A
@@ -2719,6 +3191,236 @@ fn ci_facade_import_spelling(header: &str, import_dirs: &List[str], declares: &s
         if h_count == 1 and with_fs_read_file(h_path).contains(declares): return h_rel
     ""
 
+// Pre-indexed view of `import_dirs` for `migrate_c_facade_for_package` (#3692):
+// lists each import dir once and caches file contents and resolved header
+// spellings across all symbols instead of recursively walking `import_dirs`
+// for every uninstalled symbol.
+type CiImportDirIndex {
+    by_basename: HashMap[str, List[(str, str)]],
+    file_cache: HashMap[str, str],
+    no_declares_cache: HashMap[str, str],
+}
+
+fn ci_import_dir_index_build(import_dirs: &List[str]) -> CiImportDirIndex:
+    let by_base: HashMap[str, List[(str, str)]] = [:]
+    for dir in import_dirs:
+        for path in with_fs_list_files(dir).split("\n"):
+            if path.len() <= dir.len() + 1 or not path.starts_with(dir): continue
+            let base = ci_migrate_path_basename(path)
+            let rel = path.slice(dir.len() + 1, path.len())
+            match by_base.remove(base):
+                Some(existing) =>
+                    var grown = existing
+                    grown.push((rel.to_owned(), path.to_owned()))
+                    by_base.insert(base.to_owned(), grown)
+                None => by_base.insert(base.to_owned(), [(rel.to_owned(), path.to_owned())])
+    CiImportDirIndex { by_basename: by_base, file_cache: [:], no_declares_cache: [:] }
+
+impl CiImportDirIndex:
+    mut fn read_cached(path: &str) -> str:
+        match file_cache.get(path):
+            Some(cached) => return with_str_clone_ref(cached)
+            None => {}
+        let text = with_fs_read_file(path)
+        file_cache.insert(path.to_owned(), text)
+        text
+
+    mut fn spelling(header: &str, import_dirs: &List[str], declares: &str = "") -> str:
+        if declares.len() == 0:
+            match no_declares_cache.get(header):
+                Some(cached) => return with_str_clone_ref(cached)
+                None => {}
+        let parts = header.split("/")
+        for k in 1..parts.len() + 1:
+            var rel = ""
+            for pi in parts.len() - k..parts.len():
+                rel = if rel.len() == 0: parts[pi] else: rel ++ "/" ++ parts[pi]
+            if rel.starts_with("."): continue
+            for dir in import_dirs:
+                if with_fs_file_exists(dir ++ "/" ++ rel) != 0:
+                    if declares.len() == 0: no_declares_cache.insert(header.to_owned(), rel.to_owned())
+                    return rel
+        let base = ci_migrate_path_basename(header)
+        var same_name = ""
+        var same_path = ""
+        var same_name_count = 0
+        var source_text = ""
+        var source_read = false
+        match by_basename.get(base):
+            Some(entries) =>
+                for pair in entries:
+                    let rel = pair.0
+                    let path = pair.1
+                    if not source_read:
+                        source_text = read_cached(header)
+                        source_read = true
+                    if source_text.len() > 0 and read_cached(path) == source_text:
+                        if declares.len() == 0: no_declares_cache.insert(header.to_owned(), rel.to_owned())
+                        return rel.to_owned()
+                    if same_name_count == 0 or same_name != rel: same_name_count = same_name_count + 1
+                    same_name = rel.to_owned()
+                    same_path = path.to_owned()
+            None => {}
+        if same_name_count == 1 and (declares.len() == 0 or read_cached(same_path).contains(declares)):
+            if declares.len() == 0: no_declares_cache.insert(header.to_owned(), same_name.to_owned())
+            return same_name
+        if same_name_count == 0 and declares.len() > 0 and base.ends_with(".c"):
+            let stem_h = base.slice(0, base.len() - 2) ++ ".h"
+            var h_rel = ""
+            var h_path = ""
+            var h_count = 0
+            match by_basename.get(stem_h):
+                Some(entries) =>
+                    for pair in entries:
+                        let rel = pair.0
+                        let path = pair.1
+                        if h_count == 0 or h_rel != rel: h_count = h_count + 1
+                        h_rel = rel.to_owned()
+                        h_path = path.to_owned()
+                None => {}
+            if h_count == 1 and read_cached(h_path).contains(declares): return h_rel
+        if declares.len() == 0: no_declares_cache.insert(header.to_owned(), "")
+        ""
+
+fn migrate_run_facade_check_headers(argc: i32) -> i32:
+    if argc < 6:
+        eprint("error: __facade-check-headers expects <spec> <start> <end> <out>")
+        return 1
+    let spec_path = with_arg_at(2)
+    let start_idx = ci_shard_parse_i32(with_arg_at(3))
+    let end_idx = ci_shard_parse_i32(with_arg_at(4))
+    let out_path = with_arg_at(5)
+    let spec_text = with_fs_read_file(spec_path)
+    if spec_text.len() == 0:
+        eprint("error: __facade-check-headers could not read " ++ spec_path)
+        return 1
+    let import_dirs = []
+    let import_defines = []
+    let rels = []
+    let fns = []
+    var c_target = ""
+    var c_sysroot = ""
+    for line in spec_text.split("\n"):
+        if line.len() == 0: continue
+        let f = line.split("\t")
+        let tag = f[0]
+        if tag == "IDIR" and f.len() >= 2: import_dirs.push(ci_shard_unesc(f[1]))
+        else if tag == "IDEF" and f.len() >= 2: import_defines.push(ci_shard_unesc(f[1]))
+        else if tag == "MODEL" and f.len() >= 3:
+            c_target = ci_shard_unesc(f[1])
+            c_sysroot = ci_shard_unesc(f[2])
+        else if tag == "REL" and f.len() >= 2: rels.push(ci_shard_unesc(f[1]))
+        else if tag == "FN" and f.len() >= 2: fns.push(ci_shard_unesc(f[1]))
+    migrate_parse_c_as_c_import()
+    if c_target.len() > 0 and c_sysroot.len() > 0:
+        ci_set_c_model(c_target, c_sysroot)
+    ci_set_include_paths(import_dirs)
+    with_cimport_reset_names()
+    ci_reset_macro_consts()
+    var sb = StringBuilder.with_capacity(8192)
+    let lo: isize = if start_idx < 0: 0 else: start_idx
+    let hi: isize = if end_idx > rels.len(): rels.len() else: end_idx
+    for idx in lo..hi:
+        let rel = rels[idx]
+        let translated = process_c_import_with_defines(rel, import_defines)
+        let why = c_import_last_error()
+        let imports = translated.len() > 0 or why.len() == 0
+        let umbrella = if imports: "" else: ci_facade_umbrella_of(rel, import_dirs, import_defines)
+        sb.push_str("HDR\t" ++ ci_shard_esc(rel) ++ f"\t{imports as i32}\t" ++ ci_shard_esc(umbrella) ++ "\t" ++ ci_shard_esc(why) ++ "\n")
+    for fname in fns:
+        if with_cimport_is_name_emitted(fname) != 0:
+            sb.push_str("EMIT\t" ++ ci_shard_esc(fname) ++ "\n")
+    if with_fs_write_file(out_path, sb.to_str()) != 0:
+        eprint("error: __facade-check-headers could not write " ++ out_path)
+        return 1
+    0
+
+fn ci_facade_check_headers_parallel(unique_rels: &List[str], candidate_fns: &List[str], import_dirs: &List[str], import_defines: &List[str], workers: i32, mut header_alone: HashMap[str, bool], mut header_umbrella: HashMap[str, str], mut emitted_names: HashMap[str, bool], mut dependent_headers: str) -> bool:
+    let self_exe = with_self_exe()
+    if self_exe.len() == 0: return false
+    let tmp_base = runtime_temp_dir()
+    let base_dir = if tmp_base.len() > 0: tmp_base else: "/tmp"
+    let shard_dir = base_dir ++ f"/with-facade-hdrs-{with_getpid()}-{with_clock_nanos()}"
+    if with_fs_mkdir_p(shard_dir) != 0: return false
+    var spec = StringBuilder.with_capacity(16384)
+    for d in import_dirs: spec.push_str("IDIR\t" ++ ci_shard_esc(d) ++ "\n")
+    for d in import_defines: spec.push_str("IDEF\t" ++ ci_shard_esc(d) ++ "\n")
+    if g_ci_c_model_triple.len() > 0 and g_ci_c_model_sysroot.len() > 0:
+        spec.push_str("MODEL\t" ++ ci_shard_esc(g_ci_c_model_triple) ++ "\t" ++ ci_shard_esc(g_ci_c_model_sysroot) ++ "\n")
+    for rel in unique_rels: spec.push_str("REL\t" ++ ci_shard_esc(rel) ++ "\n")
+    for fname in candidate_fns: spec.push_str("FN\t" ++ ci_shard_esc(fname) ++ "\n")
+    let spec_path = shard_dir ++ "/spec.txt"
+    if with_fs_write_file(spec_path, spec.to_str()) != 0:
+        with_fs_remove_tree(shard_dir)
+        return false
+    let n = unique_rels.len()
+    var num_chunks: isize = workers * 2
+    if num_chunks > n: num_chunks = n
+    if num_chunks < 1: num_chunks = 1
+    let chunk_starts = []
+    let chunk_ends = []
+    let chunk_outs = []
+    let chunk_errs = []
+    var cursor: isize = 0
+    for ci in 0..num_chunks:
+        let rem_h = n - cursor
+        let rem_c = num_chunks - ci
+        let sz = (rem_h + rem_c - 1) / rem_c
+        chunk_starts.push(cursor)
+        chunk_ends.push(cursor + sz)
+        chunk_outs.push(shard_dir ++ f"/hdr_{ci}.txt")
+        chunk_errs.push(shard_dir ++ f"/hdr_{ci}.err")
+        cursor += sz
+    let active_pids = []
+    let active_chunks = []
+    var next_chunk: isize = 0
+    var failed = false
+    while next_chunk < num_chunks or active_pids.len() > 0:
+        while not failed and next_chunk < num_chunks and active_pids.len() < workers:
+            let ci = next_chunk
+            next_chunk += 1
+            let argv = self_exe ++ "\0__facade-check-headers\0" ++ spec_path ++ "\0" ++ f"{chunk_starts[ci]}\0{chunk_ends[ci]}\0" ++ chunk_outs[ci]
+            let pid = with_exec_argv_capture_spawn(argv, shard_dir ++ f"/hdr_{ci}.out", chunk_errs[ci])
+            if pid <= 0:
+                failed = true
+                break
+            active_pids.push(pid)
+            active_chunks.push(ci)
+        var reaped = false
+        var ai: isize = 0
+        while ai < active_pids.len():
+            let st = with_exec_try_wait(active_pids[ai])
+            if st != -2:
+                if st != 0: failed = true
+                active_pids.remove(ai)
+                active_chunks.remove(ai)
+                reaped = true
+            else:
+                ai += 1
+        if not reaped and active_pids.len() > 0:
+            with_usleep(5000)
+    if failed:
+        with_fs_remove_tree(shard_dir)
+        return false
+    for ci in 0..num_chunks:
+        for line in with_fs_read_file(chunk_outs[ci]).split("\n"):
+            if line.len() == 0: continue
+            let f = line.split("\t")
+            if f[0] == "HDR" and f.len() >= 5:
+                let rel = ci_shard_unesc(f[1])
+                let alone = ci_shard_parse_i32(f[2]) != 0
+                let umbrella = ci_shard_unesc(f[3])
+                let why = ci_shard_unesc(f[4])
+                header_alone.insert(rel.to_owned(), alone)
+                header_umbrella.insert(rel.to_owned(), umbrella.to_owned())
+                if not alone and umbrella.len() == 0:
+                    dependent_headers = dependent_headers ++ (if dependent_headers.len() > 0: "; " else: "") ++ rel ++ " (" ++ why ++ ")"
+            else if f[0] == "EMIT" and f.len() >= 2:
+                let fname = ci_shard_unesc(f[1])
+                if not emitted_names.contains(fname): emitted_names.insert(fname, true)
+    with_fs_remove_tree(shard_dir)
+    true
+
 // D121 step 5: the facade and the report of a fetched package, written by
 // `with get` (compiler.ConanClient). The corpus is the units the package's
 // own build compiles, with that build's include paths and defines (its
@@ -2730,6 +3432,8 @@ fn ci_facade_import_spelling(header: &str, import_dirs: &List[str], declares: &s
 // names the package's link library. Returns the report's summary, or ""
 // when nothing could be written (the reason is on stderr).
 fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], defines: &List[str], source_dir: &str, facade_name: &str, version: &str, facts_path: &str, import_dirs: &List[str], import_defines: &List[str], link_lib: &str, facade_path: &str, report_path: &str) -> str:
+    let timing = with_getenv_str("WITH_FACADE_TIMING").len() > 0
+    let tp0 = if timing: with_clock_nanos() else: 0
     migrate_reset_options()
     for path in include_paths: migrate_add_include_path(path)
     for define in defines: migrate_add_define(define)
@@ -2746,6 +3450,7 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
             if message.starts_with("contradicted: "): return message
             if message.len() > 0: eprint("with get: facade of " ++ facade_name ++ ": " ++ message)
             return ""
+    let tp1 = if timing: with_clock_nanos() else: 0
     // A prototype in a header the package does not install cannot be
     // imported, so its function is no facade item.
     var uninstalled = ""
@@ -2755,34 +3460,45 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
     ci_set_include_paths(import_dirs)
     with_cimport_reset_names()
     ci_reset_macro_consts()
-    let header_alone: HashMap[str, bool] = [:]
-    let header_umbrella: HashMap[str, str] = [:]
+    var import_index = ci_import_dir_index_build(import_dirs)
+    var header_alone: HashMap[str, bool] = [:]
+    var header_umbrella: HashMap[str, str] = [:]
+    var emitted_names: HashMap[str, bool] = [:]
     var dependent_headers = ""
     var dependent_count = 0
-    for si in 0..project.symbols.len():
-        if project.symbols[si].kind != CiProjectSymbolKind.CIPS_FN or project.symbols[si].header_declared == 0: continue
+    // Resolve each header-declared symbol's header spelling once so unique
+    // installed headers can be checked in parallel across workers (#3692).
+    let sym_rels = []
+    let unique_rels = []
+    let seen_rels: HashMap[str, bool] = [:]
+    let candidate_fns = []
+    for (si, sym) in project.symbols.enumerate():
+        if sym.kind != CiProjectSymbolKind.CIPS_FN or sym.header_declared == 0:
+            sym_rels.push("")
+            continue
         // A prototype written in a source file (qoaplay.c's forward
         // declarations, or an amalgamation like sqlite3.c that embeds its
         // public header inline) leaves `header_file` empty; fall back to the
         // owning `.c` unit so `<stem>.h` in `import_dirs` is checked via clang.
-        let src_header = if project.symbols[si].header_file.len() > 0: with_str_clone_ref(project.symbols[si].header_file) else: project.owner_module_path(si as i32)
-        let rel = if src_header.len() == 0: "" else: ci_facade_import_spelling(src_header, import_dirs, project.symbols[si].name)
+        let src_header = if sym.header_file.len() > 0: with_str_clone_ref(sym.header_file) else: project.owner_module_path(si as i32)
+        let rel = if src_header.len() == 0: "" else: import_index.spelling(src_header, import_dirs, sym.name)
+        sym_rels.push(rel)
         if rel.len() > 0:
-            // The facade imports each header by itself, so a header that
-            // does not compile alone (raylib's rcamera.h uses raylib.h's
-            // types without including it) cannot be imported either.
-            if not header_alone.contains(rel):
-                // The translation's text says nothing: the translator emits
-                // each declaration once per process, so a header already
-                // translated (a second package, a second draft) comes back
-                // empty. The error is the verdict.
+            candidate_fns.push(with_str_clone_ref(sym.name))
+            if not seen_rels.contains(rel):
+                seen_rels.insert(rel.to_owned(), true)
+                unique_rels.push(rel.to_owned())
+    let hdr_workers = ci_facade_worker_count(unique_rels.len() * 2)
+    let parallel_headers = unique_rels.len() >= 8 and hdr_workers > 1 and ci_facade_check_headers_parallel(unique_rels, candidate_fns, import_dirs, import_defines, hdr_workers, header_alone, header_umbrella, emitted_names, dependent_headers)
+    for si in 0..project.symbols.len():
+        if project.symbols[si].kind != CiProjectSymbolKind.CIPS_FN or project.symbols[si].header_declared == 0: continue
+        let rel = sym_rels[si]
+        if rel.len() > 0:
+            if not parallel_headers and not header_alone.contains(rel):
                 let translated = process_c_import_with_defines(rel, import_defines)
                 let why = c_import_last_error()
                 let imports = translated.len() > 0 or why.len() == 0
                 header_alone.insert(rel.to_owned(), imports)
-                // Such a header is still imported through the header that
-                // includes it (liblzma's lzma/base.h through lzma.h): the
-                // function is presented, and the facade imports the umbrella.
                 let umbrella = if imports: "" else: ci_facade_umbrella_of(rel, import_dirs, import_defines)
                 header_umbrella.insert(rel.to_owned(), umbrella)
                 if not imports and umbrella.len() == 0: dependent_headers = dependent_headers ++ (if dependent_headers.len() > 0: "; " else: "") ++ rel ++ " (" ++ why ++ ")"
@@ -2797,7 +3513,8 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
             // A prototype behind a build-only `#ifdef` (or omitted by c_import
             // under the package's import defines) is not declared when a
             // program imports the header, so the contract cannot name it.
-            if with_cimport_is_name_emitted(project.symbols[si].name) == 0:
+            let was_emitted = if parallel_headers: emitted_names.contains(project.symbols[si].name) else: with_cimport_is_name_emitted(project.symbols[si].name) != 0
+            if not was_emitted:
                 project.symbols[si].header_declared = 0
                 uninstalled_count = uninstalled_count + 1
                 if uninstalled_count <= 12: uninstalled = uninstalled ++ (if uninstalled.len() > 0: ", " else: "") ++ project.symbols[si].name
@@ -2812,20 +3529,24 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
     let file_installed: HashMap[str, bool] = [:]
     let installed = []
     for (record, file) in project.complete_records:
-        if not file_installed.contains(file): file_installed.insert(file.to_owned(), ci_facade_import_spelling(file, import_dirs).len() > 0)
+        if not file_installed.contains(file): file_installed.insert(file.to_owned(), import_index.spelling(file, import_dirs).len() > 0)
         if file_installed.get(file).copied() ?? false: installed.push(record.to_owned())
     for record in installed: project.installed_records.insert(record, true)
     let installed_pointer = []
     for (record, file) in project.pointer_record_files:
-        if not file_installed.contains(file): file_installed.insert(file.to_owned(), ci_facade_import_spelling(file, import_dirs).len() > 0)
+        if not file_installed.contains(file): file_installed.insert(file.to_owned(), import_index.spelling(file, import_dirs).len() > 0)
         if file_installed.get(file).copied() ?? false: installed_pointer.push(record.to_owned())
     for record in installed_pointer: project.installed_pointer_records.insert(record, true)
+    let tp2 = if timing: with_clock_nanos() else: 0
     let draft = project.facade_draft(facade_name)
     var spellings: List[str] = []
     for si in project.presented:
         if project.symbols[si].header_file.len() == 0: continue
-        let rel = ci_facade_import_spelling(project.symbols[si].header_file, import_dirs)
+        let rel = import_index.spelling(project.symbols[si].header_file, import_dirs)
         if rel.len() > 0 and not spellings.contains(rel): spellings = ci_migrate_sorted_insert(spellings, rel)
+    if timing:
+        let tp3 = with_clock_nanos()
+        eprint(f"  [facade-timing] {facade_name} package: project={(tp1 - tp0) / 1000000}ms headers={(tp2 - tp1) / 1000000}ms ({header_alone.len()} headers) draft={(tp3 - tp2) / 1000000}ms total={(tp3 - tp0) / 1000000}ms")
 
     let contract_ident = facade_name.replace("-", "_")
     var text = "// Contract of " ++ facade_name ++ " " ++ version ++ ", written by `with get` from the package's evidence (§31, D121);\n// the report beside it says how each function is presented and why. A project's own\n// `contract " ++ contract_ident ++ ":` block overrides any item here (§31.7).\n"

@@ -1,4 +1,5 @@
 use std.collections.HashMap
+use std.string.StringBuilder
 use rt.rt_core
 use std.libc.abort
 // CiIR — IR for the C-to-With migrator (`with migrate`).
@@ -922,6 +923,7 @@ type CiProjectSymbol {
     resolved_ty: CiTypeId,
     resolved_ty_text: str,
     consumers: str,
+    last_consumer: i32,
     // The modules that define this `static inline` header function by
     // including its header, when no unit owns the header: a sole definer
     // publishes it (resolve_header_definers).
@@ -949,6 +951,7 @@ type CiProjectSymbol {
     param_nullable: List[i32],
     param_reason: List[str],
     has_definition: i32,
+    has_signature: i32,
     unanalyzable: i32,
     // D121 (§16.2b.15), CIPS_FN only: the ownership evidence the body
     // gives and the proofs the fixed point draws. `ret_ty` and
@@ -1055,6 +1058,7 @@ fn CiProjectSymbol.new(name: &str, kind: i32) -> CiProjectSymbol:
         resolved_ty: 0 as CiTypeId,
         resolved_ty_text: "",
         consumers: "",
+        last_consumer: -1,
         header_definers: "",
         owner_rank: -1,
         owner_definition_kind: 0,
@@ -1067,6 +1071,7 @@ fn CiProjectSymbol.new(name: &str, kind: i32) -> CiProjectSymbol:
         param_nullable: [],
         param_reason: [],
         has_definition: 0,
+        has_signature: 0,
         unanalyzable: 0,
         ret_ty: "",
         param_ty: [],
@@ -1131,7 +1136,11 @@ impl CiProjectSymbol:
         header_definers = header_definers ++ "|" ++ i64_to_string(module_id) ++ "|"
 
     mut fn add_consumer(module_id: i32):
-        if module_id < 0:
+        if module_id < 0 or module_id == last_consumer:
+            return
+        if module_id > last_consumer:
+            last_consumer = module_id
+            consumers = consumers ++ "|" ++ i64_to_string(module_id) ++ "|"
             return
         if ci_pipe_i32_contains(consumers, module_id):
             return
@@ -1166,6 +1175,9 @@ fn ci_project_symbol_key(kind: i32, name: &str) -> str:
 
 type CiProject {
     module_paths: List[str],
+    module_index: HashMap[str, i32],
+    module_stem_index: HashMap[str, i32],
+    facade_mode: bool,
     symbols: List[CiProjectSymbol],
     types: CiTypePool,
     // key (ci_project_symbol_key) → index into `symbols`: the lookup every
@@ -1201,6 +1213,7 @@ type CiProject {
     // ci_fnptr_field_evidence), one line each, and the verdict per
     // `Record.field` drawn from them once (fd_fnptr_field_verdict).
     fnptr_evidence: str,
+    fnptr_evidence_parts: List[str],
     // §16.2b.8 `reads`: `function\tpw|pu\tRecord.field\twhy\tloc` for what
     // each body does through a record's pointer field.
     pointee_evidence: List[str],
@@ -1276,6 +1289,9 @@ type CiProject {
 fn CiProject.new -> CiProject:
     CiProject {
         module_paths: [],
+        module_index: [:],
+        module_stem_index: [:],
+        facade_mode: false,
         symbols: [],
         types: CiTypePool.new(),
         symbol_index: [:],
@@ -1293,6 +1309,7 @@ fn CiProject.new -> CiProject:
         registry_value_record_names: [],
         void_typedefs: [],
         fnptr_evidence: "",
+        fnptr_evidence_parts: [],
         pointee_evidence: [],
         facts_not_applied: "",
         platform_reads: [],
@@ -1323,14 +1340,32 @@ fn CiProject.new -> CiProject:
     }
 
 impl CiProject:
+    mut fn append_fnptr_evidence(chunk: &str):
+        if chunk.len() > 0:
+            fnptr_evidence_parts.push(chunk.to_owned())
+
+    mut fn finalize_fnptr_evidence():
+        if fnptr_evidence_parts.len() == 0:
+            return
+        var total: isize = fnptr_evidence.len()
+        for part in fnptr_evidence_parts:
+            total += part.len()
+        var sb = StringBuilder.with_capacity(total)
+        if fnptr_evidence.len() > 0:
+            sb.push_str(fnptr_evidence)
+        for part in fnptr_evidence_parts:
+            sb.push_str(part)
+        fnptr_evidence = sb.to_str()
+        fnptr_evidence_parts = []
+
     mut fn ensure_module(path: &str) -> i32:
-        var i: i32 = 0
-        while i < module_paths.len():
-            if module_paths[i] == path:
-                return i
-            i = i + 1
+        match module_index.get(path):
+            Some(existing) => return *existing
+            None => {}
         let id = module_paths.len() as i32
-        module_paths.push(ci_ir_owned_text(path))
+        let owned = ci_ir_owned_text(path)
+        module_paths.push(owned)
+        module_index.insert(owned, id)
         id
 
     mut fn note_static_evidence(name: str, assigns: bool, what: str):
