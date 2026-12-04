@@ -4,6 +4,7 @@ use compiler.CodegenUnitsPolicy
 use Ast
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use Mir
 use Sema
 use InternPool
@@ -460,11 +461,11 @@ impl Codegen:
         let key: i64 = resolved * 2 + ((closure) as i32)
         let cached = fn_abi_callables.get(key)
         if cached.is_some(): return cached.unwrap()
-        let kind = sema.get_type_kind(resolved)
+        let kind = sema.get_type_kind(resolved as TypeId)
         let convention = if kind == TypeKind.TY_EXTERN_FN: FN_ABI_C else if closure: FN_ABI_CLOSURE else: FN_ABI_WITH
-        let start = sema.get_type_d0(resolved)
-        let count = sema.get_type_d1(resolved)
-        let ret_id = sema.get_type_d2(resolved)
+        let start = sema.get_type_d0(resolved as TypeId)
+        let count = sema.get_type_d1(resolved as TypeId)
+        let ret_id = sema.get_type_d2(resolved as TypeId)
         if kind == TypeKind.TY_EXTERN_FN and sema.type_uses_c_va_list_place(ret_id) != 0:
             with_eprint("error: callable return type 'c_va_list' is not C-ABI-expressible on this target")
             had_error = 1
@@ -481,7 +482,7 @@ impl Codegen:
             let source_ty = mir_sema_type_to_llvm(tid)
             let llvm_ty = mir_storage_type_for_value(source_ty)
             sources.push(llvm_ty)
-            let reference = sema.get_type_kind(sema.resolve_alias(tid)) == TypeKind.TY_REF
+            let reference = sema.get_type_kind(sema.resolve_alias(tid as TypeId)) == TypeKind.TY_REF
             places.push(sema.callable_param_uses_value_ref_abi(resolved, pi) | (if reference: 2 else: 0))
         // #1832: a C variadic function pointer keeps the variadic convention.
         let variadic = (kind == TypeKind.TY_EXTERN_FN and sema.fn_type_is_variadic(resolved)) as i32
@@ -1384,10 +1385,10 @@ impl Codegen:
                     var deref_tk = mir_type_kind_at(deref_resolved)
                     if deref_tk == 0 and deref_resolved >= mir_type_kinds_len() as i32 and deref_resolved > 0:
                         deref_resolved = sema.resolve_alias(deref_resolved as TypeId) as i32
-                        deref_tk = sema.get_type_kind(deref_resolved)
+                        deref_tk = sema.get_type_kind(deref_resolved as TypeId)
                     if deref_tk == TypeKind.TY_PTR or deref_tk == TypeKind.TY_REF:
                         let pointee_sema = if deref_resolved >= mir_type_kinds_len() as i32:
-                            sema.get_type_d0(deref_resolved)
+                            sema.get_type_d0(deref_resolved as TypeId)
                         else:
                             mir_type_d0_at(deref_resolved)
                         if pointee_sema > 0:
@@ -1611,10 +1612,10 @@ impl Codegen:
                     var deref_tk = mir_type_kind_at(deref_resolved)
                     if deref_tk == 0 and deref_resolved >= mir_type_kinds_len() as i32 and deref_resolved > 0:
                         deref_resolved = sema.resolve_alias(deref_resolved as TypeId) as i32
-                        deref_tk = sema.get_type_kind(deref_resolved)
+                        deref_tk = sema.get_type_kind(deref_resolved as TypeId)
                     if deref_tk == TypeKind.TY_PTR or deref_tk == TypeKind.TY_REF:
                         let pointee_sema = if deref_resolved >= mir_type_kinds_len() as i32:
-                            sema.get_type_d0(deref_resolved)
+                            sema.get_type_d0(deref_resolved as TypeId)
                         else:
                             mir_type_d0_at(deref_resolved)
                         if pointee_sema > 0:
@@ -3965,7 +3966,7 @@ impl Codegen:
         let tk = mir_type_kind_at(resolved)
         if tk != 0:
             return tk
-        sema.get_type_kind(resolved)
+        sema.get_type_kind(resolved as TypeId)
 
     fn mir_struct_field_sema_type(struct_sema_ty: i32, field_idx: i32) -> i32:
         if struct_sema_ty <= 0 or field_idx < 0:
@@ -3982,9 +3983,9 @@ impl Codegen:
             let base_sym = mir_type_d0_at(resolved)
             if base_sym > 0 and sema.named_types.contains(base_sym):
                 let base_tid = sema.named_types.get(base_sym).unwrap()
-                if sema.get_type_kind(base_tid) == TypeKind.TY_STRUCT:
-                    let field_start = sema.get_type_d1(base_tid)
-                    let field_count = sema.get_type_d2(base_tid)
+                if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_STRUCT:
+                    let field_start = sema.get_type_d1(base_tid as TypeId)
+                    let field_count = sema.get_type_d2(base_tid as TypeId)
                     if field_idx < field_count:
                         return sema.type_extra[(field_start + field_idx * 3 + 1)]
         0
@@ -4000,8 +4001,8 @@ impl Codegen:
             let base_sym = mir_type_d0_at(resolved)
             if base_sym > 0 and sema.named_types.contains(base_sym):
                 let base_tid = sema.named_types.get(base_sym).unwrap()
-                if sema.get_type_kind(base_tid) == TypeKind.TY_ENUM:
-                    return sema.get_type_d2(base_tid)
+                if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
+                    return sema.get_type_d2(base_tid as TypeId)
         0
 
     fn mir_enum_variant_name(enum_sema_ty: i32, variant_idx: i32) -> str:
@@ -4024,9 +4025,9 @@ impl Codegen:
             let base_sym = mir_type_d0_at(resolved)
             if base_sym > 0 and sema.named_types.contains(base_sym):
                 let base_tid = sema.named_types.get(base_sym).unwrap()
-                if sema.get_type_kind(base_tid) == TypeKind.TY_ENUM:
-                    let te_start = sema.get_type_d1(base_tid)
-                    let variant_count = sema.get_type_d2(base_tid)
+                if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
+                    let te_start = sema.get_type_d1(base_tid as TypeId)
+                    let variant_count = sema.get_type_d2(base_tid as TypeId)
                     var pos = te_start
                     for vi in 0..variant_count:
                         let variant_name = sema.type_extra[pos]
@@ -4055,9 +4056,9 @@ impl Codegen:
             let base_sym = mir_type_d0_at(resolved)
             if base_sym > 0 and sema.named_types.contains(base_sym):
                 let base_tid = sema.named_types.get(base_sym).unwrap()
-                if sema.get_type_kind(base_tid) == TypeKind.TY_ENUM:
-                    let te_start = sema.get_type_d1(base_tid)
-                    let variant_count = sema.get_type_d2(base_tid)
+                if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
+                    let te_start = sema.get_type_d1(base_tid as TypeId)
+                    let variant_count = sema.get_type_d2(base_tid as TypeId)
                     var pos = te_start
                     for vi in 0..variant_count:
                         let payload_count = sema.type_extra[(pos + 1)]
@@ -4255,7 +4256,7 @@ impl Codegen:
         if tk == TypeKind.TY_REF:
             // Formatting observes references recursively; a remaining &T is
             // never a C string merely because LLVM represents it as a pointer.
-            let inner = if resolved < mir_type_d0_len() as i32: mir_type_d0_at(resolved) else: sema.get_type_d0(resolved) as i32
+            let inner = if resolved < mir_type_d0_len() as i32: mir_type_d0_at(resolved) else: sema.get_type_d0(resolved as TypeId) as i32
             let pointee = mir_display_resolved_type(inner)
             if pointee <= 0:
                 sema_phase_bug(f"BUG: no pointee type for formatted reference {resolved}")
@@ -4306,7 +4307,7 @@ impl Codegen:
         let resolved = mir_display_resolved_type(sema_ty)
         let tk = mir_display_type_kind(resolved)
         if tk == TypeKind.TY_REF:
-            let pointee = mir_display_resolved_type(if resolved < mir_type_d0_len() as i32: mir_type_d0_at(resolved) else: sema.get_type_d0(resolved) as i32)
+            let pointee = mir_display_resolved_type(if resolved < mir_type_d0_len() as i32: mir_type_d0_at(resolved) else: sema.get_type_d0(resolved as TypeId) as i32)
             if mir_display_type_kind(pointee) == TypeKind.TY_VOID:
                 return gen_string_literal_raw("()")
             // A `&str` view is the str's own `{ptr, len}` (#1810).
@@ -4337,7 +4338,7 @@ impl Codegen:
     mut fn gen_unwrap_err_message(prefix: i64, err_val: i64, err_sema: i32, str_ty: i64) -> i64:
         var resolved = sema.resolve_alias(err_sema as TypeId) as i32
         while sema.get_type_kind(resolved as TypeId) == TypeKind.TY_REF:
-            resolved = sema.resolve_alias(sema.get_type_d0(resolved as TypeId)) as i32
+            resolved = sema.resolve_alias((sema.get_type_d0(resolved as TypeId)) as TypeId) as i32
         if not sema.debug_fmt_is_inline(sema.get_type_kind(resolved as TypeId)) and not sema.debug_fmt_index.contains(resolved):
             return prefix
         let err_dbg = gen_debug_format(err_val, err_sema, str_ty)
@@ -5221,7 +5222,7 @@ impl Codegen:
                     let src_resolved = mir_resolve_alias_at(d2)
                     src_tk = mir_type_kind_at(src_resolved)
                     if src_tk == 0 and src_resolved >= mir_type_kinds_len() as i32 and src_resolved > 0:
-                        src_tk = sema.get_type_kind(sema.resolve_alias(src_resolved as TypeId) as i32)
+                        src_tk = sema.get_type_kind(sema.resolve_alias(src_resolved as TypeId) as TypeId)
                 if src_tk == TypeKind.TY_STR:
                     // #747: a cast to `*const str`/`*mut str` is address-
                     // preserving. Sema auto-derefs a &str source, so the
@@ -5236,13 +5237,13 @@ impl Codegen:
                         var tgt_pointee = mir_type_d0_at(tgt_resolved)
                         if tgt_tk == 0 and tgt_resolved >= mir_type_kinds_len() as i32 and tgt_resolved > 0:
                             let tgt_sema = sema.resolve_alias(tgt_resolved as TypeId) as i32
-                            tgt_tk = sema.get_type_kind(tgt_sema)
-                            tgt_pointee = sema.get_type_d0(tgt_sema)
+                            tgt_tk = sema.get_type_kind(tgt_sema as TypeId)
+                            tgt_pointee = sema.get_type_d0(tgt_sema as TypeId)
                         if tgt_tk == TypeKind.TY_PTR and tgt_pointee > 0:
                             let pointee_resolved = mir_resolve_alias_at(tgt_pointee)
                             tgt_pointee_tk = mir_type_kind_at(pointee_resolved)
                             if tgt_pointee_tk == 0 and pointee_resolved >= mir_type_kinds_len() as i32 and pointee_resolved > 0:
-                                tgt_pointee_tk = sema.get_type_kind(sema.resolve_alias(pointee_resolved as TypeId) as i32)
+                                tgt_pointee_tk = sema.get_type_kind(sema.resolve_alias(pointee_resolved as TypeId) as TypeId)
                     if tgt_pointee_tk == TypeKind.TY_STR:
                         let str_place_ptr = mir_try_place_ptr_for_ref(body, d0)
                         if str_place_ptr != 0:
@@ -8115,12 +8116,12 @@ impl Codegen:
         if sema_ty <= 0:
             return false
         let resolved = sema.resolve_alias(sema_ty as TypeId) as i32
-        let tk = sema.get_type_kind(resolved)
+        let tk = sema.get_type_kind(resolved as TypeId)
         if tk == TypeKind.TY_STR:
             return true
         if tk == TypeKind.TY_REF:
-            let inner = sema.resolve_alias(sema.get_type_d0(resolved) as TypeId) as i32
-            if sema.get_type_kind(inner) == TypeKind.TY_STR:
+            let inner = sema.resolve_alias(sema.get_type_d0(resolved as TypeId) as TypeId) as i32
+            if sema.get_type_kind(inner as TypeId) == TypeKind.TY_STR:
                 return true
         false
 
@@ -8227,11 +8228,11 @@ impl Codegen:
             var tk = mir_type_kind_at(resolved)
             if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
                 resolved = sema.resolve_alias(resolved as TypeId) as i32
-                tk = sema.get_type_kind(resolved)
+                tk = sema.get_type_kind(resolved as TypeId)
             if tk != TypeKind.TY_REF and tk != TypeKind.TY_PTR:
                 return resolved
             current = if resolved >= mir_type_kinds_len() as i32:
-                sema.get_type_d0(resolved)
+                sema.get_type_d0(resolved as TypeId)
             else:
                 mir_type_d0_at(resolved)
         current
@@ -8347,7 +8348,7 @@ impl Codegen:
             return 0
         let resolved = mir_unwrap_ref_like_sema_type(recv_sema)
         if resolved >= mir_type_kinds_len() as i32:
-            return if sema.get_type_kind(resolved) == TypeKind.TY_GENERIC_INST: sema.get_generic_inst_arg(resolved, 0) else: 0
+            return if sema.get_type_kind(resolved as TypeId) == TypeKind.TY_GENERIC_INST: sema.get_generic_inst_arg(resolved, 0) else: 0
         if mir_type_kind_at(resolved) != TypeKind.TY_GENERIC_INST or mir_type_d2_at(resolved) == 0:
             return 0
         mir_type_extra_at(mir_type_d1_at(resolved))
@@ -8584,19 +8585,19 @@ impl Codegen:
         let resolved = mir_resolve_alias_at(sema_ty)
         var tk = mir_type_kind_at(resolved)
         if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
-            tk = sema.get_type_kind(sema.resolve_alias(resolved))
+            tk = sema.get_type_kind(sema.resolve_alias(resolved as TypeId))
         tk
 
     fn mir_type_d0_from_snapshot(sema_ty: i32) -> i32:
         let resolved = mir_resolve_alias_at(sema_ty)
         if resolved >= mir_type_kinds_len() as i32:
-            return sema.get_type_d0(resolved)
+            return sema.get_type_d0(resolved as TypeId)
         mir_type_d0_at(resolved)
 
     fn mir_type_d1_from_snapshot(sema_ty: i32) -> i32:
         let resolved = mir_resolve_alias_at(sema_ty)
         if resolved >= mir_type_kinds_len() as i32:
-            return sema.get_type_d1(resolved)
+            return sema.get_type_d1(resolved as TypeId)
         mir_type_d1_at(resolved)
 
     fn mir_index_len_value(sema_ty: i32, llvm_ty: i64, ptr: i64) -> i64:
@@ -8912,10 +8913,10 @@ impl Codegen:
             if not sema.named_types.contains(base_sym):
                 return 0
             let base_tid = sema.named_types.get(base_sym).unwrap()
-            if sema.get_type_kind(base_tid) != TypeKind.TY_ENUM:
+            if sema.get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
                 return 0
-            let te_start = sema.get_type_d1(base_tid)
-            let variant_count = sema.get_type_d2(base_tid)
+            let te_start = sema.get_type_d1(base_tid as TypeId)
+            let variant_count = sema.get_type_d2(base_tid as TypeId)
             var pos = te_start
             for vi in 0..variant_count:
                 let variant_name = sema.type_extra[pos]
@@ -9080,7 +9081,7 @@ impl Codegen:
         let snapshot_len = mir_type_kinds_len() as i32
         let tk = mir_type_kind_at(resolved)
         if tk == 0 and resolved >= snapshot_len and resolved > 0:
-            let live_resolved = sema.resolve_alias(resolved)
+            let live_resolved = sema.resolve_alias(resolved as TypeId)
             let live_tk = sema.get_type_kind(live_resolved)
             if live_tk == TypeKind.TY_STRUCT or live_tk == TypeKind.TY_ENUM:
                 let live_name_sym = sema.get_type_d0(live_resolved)
@@ -9095,7 +9096,7 @@ impl Codegen:
                 if live_base_sym == 0 or generic_type_decl_node(live_base_sym) == 0:
                     return 0
                 sema_type_to_llvm(live_resolved)
-                let live_enum_sym = generic_enum_inst_syms.get(live_resolved)
+                let live_enum_sym = generic_enum_inst_syms.get(live_resolved as i32)
                 if live_enum_sym.is_some():
                     return live_enum_sym.unwrap()
                 var live_mangled = with_str_clone_ref(intern.resolve(live_base_sym))
@@ -9177,15 +9178,15 @@ impl Codegen:
         var tk = mir_type_kind_at(resolved)
         var live_resolved = resolved
         if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
-            live_resolved = sema.resolve_alias(resolved)
-            tk = sema.get_type_kind(live_resolved)
+            live_resolved = sema.resolve_alias(resolved as TypeId) as i32
+            tk = sema.get_type_kind(live_resolved as TypeId)
         if tk != TypeKind.TY_GENERIC_INST:
             return 0
 
         let raw_base = if resolved > 0 and resolved < mir_type_kinds_len() as i32:
             mir_type_d0_at(resolved)
         else:
-            sema.get_type_d0(live_resolved)
+            sema.get_type_d0(live_resolved as TypeId)
         let base_sym = sema_sym_to_codegen_sym(raw_base)
         if base_sym == 0:
             return 0
@@ -12179,7 +12180,7 @@ impl Codegen:
             if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_GENERIC_INST:
                 raw_sym = mir_type_d0_at(resolved)
             else if tk == 0 and resolved >= snapshot_len:
-                let live_resolved = sema.resolve_alias(resolved)
+                let live_resolved = sema.resolve_alias(resolved as TypeId)
                 let live_tk = sema.get_type_kind(live_resolved)
                 if live_tk == TypeKind.TY_STRUCT or live_tk == TypeKind.TY_GENERIC_INST:
                     raw_sym = sema.get_type_d0(live_resolved)
@@ -13633,8 +13634,8 @@ impl Codegen:
                 expected_sema_ty = sema.sig_param_type(sema_sig_idx, param_offset)
             else:
                 let callable_type = sema.callable_type_resolved(callee_sema_ty)
-                if callable_type != 0 and ai < sema.get_type_d1(callable_type):
-                    expected_sema_ty = sema.type_extra[sema.get_type_d0(callable_type) + ai]
+                if callable_type != 0 and ai < sema.get_type_d1(callable_type as TypeId):
+                    expected_sema_ty = sema.type_extra[sema.get_type_d0(callable_type as TypeId) + ai]
 
             // Resolve dyn-trait param early: the win64 indirect-aggregate spill
             // paths below must build the fat pointer, not pass the concrete's
@@ -15187,7 +15188,7 @@ impl Codegen:
         let bind_sema_tys: List[i32] = []
 
         if call_sema_ty > 0:
-            let call_resolved = sema.resolve_alias(call_sema_ty)
+            let call_resolved = sema.resolve_alias(call_sema_ty as TypeId)
             if sema.get_type_kind(call_resolved) == TypeKind.TY_GENERIC_INST:
                 let call_base = sema_sym_to_codegen_sym(sema.get_type_d0(call_resolved))
                 if call_base == owner_sym:
@@ -15276,7 +15277,7 @@ impl Codegen:
                 let g_extra = pool.get_data1(p_type_node)
                 let g_count = pool.get_data2(p_type_node)
                 let arg_sema_tid = sema_type_of_node(arg_node)
-                if arg_sema_tid > 0 and sema.get_type_kind(arg_sema_tid) == TypeKind.TY_GENERIC_INST:
+                if arg_sema_tid > 0 and sema.get_type_kind(arg_sema_tid as TypeId) == TypeKind.TY_GENERIC_INST:
                     for gi in 0..g_count:
                         let inner_node = pool.get_extra(g_extra + gi)
                         let inner_kind = pool.kind(inner_node)
@@ -15337,7 +15338,7 @@ impl Codegen:
     fn sema_generic_inst_owner_mangle(sema_ty: i32) -> str:
         if sema_ty <= 0:
             return ""
-        let resolved = sema.resolve_alias(sema_ty)
+        let resolved = sema.resolve_alias(sema_ty as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return ""
         let base_sym = sema.get_type_d0(resolved)
@@ -15699,7 +15700,7 @@ impl Codegen:
         let param_count = closure_body.n_params - closure_body.anonymous_capture_count
         let ptr_ty = wl_ptr_type(context)
         let i32_ty = wl_i32_type(context)
-        let closure_kind = sema.get_type_kind(sema.resolve_alias(closure_body.anonymous_type))
+        let closure_kind = sema.get_type_kind(sema.resolve_alias(closure_body.anonymous_type as TypeId))
         if closure_kind != TypeKind.TY_FN and closure_kind != TypeKind.TY_EXTERN_FN:
             sema_phase_bug(f"BUG: retained closure has non-callable type: node={node}")
         let is_extern_closure = closure_kind == TypeKind.TY_EXTERN_FN
@@ -15966,7 +15967,7 @@ impl Codegen:
                             let cl_sem_llvm_ty = sema_type_to_llvm(cl_sem_ty)
                             if cl_sem_llvm_ty != 0:
                                 mir_indirect_value_local_types.insert(cl_m_local_id, cl_sem_llvm_ty)
-                                let cl_resolved_ty = sema.resolve_alias(cl_sem_ty)
+                                let cl_resolved_ty = sema.resolve_alias(cl_sem_ty as TypeId)
                                 let cl_kind = sema.get_type_kind(cl_resolved_ty)
                                 if cl_kind == TypeKind.TY_REF or cl_kind == TypeKind.TY_PTR:
                                     mir_ref_capture_local_types.insert(cl_m_local_id, cl_sem_llvm_ty)
@@ -16290,7 +16291,7 @@ impl Codegen:
             with_eprint(f"error: async declaration {intern.resolve(name_sym)} has no finalized FnAbi signature")
             had_error = 1
             return
-        let ret_ty = sema_type_to_llvm(sema.unwrap_task_type(sema.sig_return_type(sig_idx)))
+        let ret_ty = sema_type_to_llvm(sema.unwrap_task_type(sema.sig_return_type(sig_idx) as TypeId))
         async_fn_ret_types.insert(name_sym, ret_ty)
         let cc_name = fn_callconv_name(meta)
 

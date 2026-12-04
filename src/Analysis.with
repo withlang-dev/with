@@ -8,6 +8,7 @@ use AnalysisResolution
 use Ast
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use Diagnostic
 use InternPool
 use Mir

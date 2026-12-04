@@ -24,6 +24,7 @@ use AnalysisTypes
 use Ast
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use InternPool
 use Sema
 use SemaContract

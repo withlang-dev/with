@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 use Sema
 use Ast
 use TargetSpec
@@ -108,7 +109,7 @@ impl Sema:
         TypeDeclKind.Struct
 
     fn type_layout_generic_struct_field_count(tid: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return 0
         // The instance's own declaration (#1745, #1647): never the flat
@@ -122,7 +123,7 @@ impl Sema:
         ast.get_extra(ast.get_data1(decl))
 
     mut fn type_layout_generic_struct_field_type(tid: i32, field_index: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return 0
         let base_sym = get_type_d0(resolved)
@@ -139,7 +140,7 @@ impl Sema:
         if setup_generic_inst_substitution(resolved as i32, base_sym) == 0:
             if named_types.contains(base_sym):
                 let base_tid = named_types.get(base_sym).unwrap()
-                let te_start = get_type_d1(base_tid)
+                let te_start = get_type_d1(base_tid as TypeId)
                 field_tid = type_extra[(te_start + field_index * 3 + 1)]
         else:
             let tp_start = type_decl_tp_start(decl)
@@ -178,7 +179,7 @@ impl Sema:
         type_layout_capped(tid, type_layout_align_of(field_tid))
 
     mut fn type_layout_struct_field_align(tid: i32, field_index: i32) -> i64:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_GENERIC_INST:
             return type_layout_generic_struct_field_align(resolved as i32, field_index)
@@ -198,7 +199,7 @@ impl Sema:
         type_layout_capped(resolved as i32, natural)
 
     mut fn type_layout_struct_field_offset(tid: i32, field_index: i32) -> i64:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_GENERIC_INST:
             var offset: i64 = 0
@@ -225,7 +226,7 @@ impl Sema:
         type_layout_align_up(offset, type_layout_struct_field_align(resolved as i32, field_index))
 
     fn type_layout_struct_field_offset_frozen(tid: i32, field_index: i32) -> i64:
-        let key = sema_pair_key(resolve_alias(tid) as i32, field_index)
+        let key = sema_pair_key(resolve_alias(tid as TypeId) as i32, field_index)
         if layout_field_offset_cache.contains(key):
             return layout_field_offset_cache.get(key).unwrap()
         sema_phase_bug("BUG: type_layout_struct_field_offset_frozen miss — field layout not preregistered")
@@ -262,7 +263,7 @@ impl Sema:
     // one rule: type_layout_size_of's tuple end and codegen's tuple body
     // both read it.
     mut fn type_layout_tuple_elem_offset(tid: i32, elem_index: i32) -> i64:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_TUPLE:
             return 0
         let te_start = get_type_d0(resolved)
@@ -275,13 +276,13 @@ impl Sema:
     // The frozen twin, from the preregistered offsets (the struct field
     // offset table, keyed the same way).
     fn type_layout_tuple_elem_offset_frozen(tid: i32, elem_index: i32) -> i64:
-        let key = sema_pair_key(resolve_alias(tid) as i32, elem_index)
+        let key = sema_pair_key(resolve_alias(tid as TypeId) as i32, elem_index)
         if layout_field_offset_cache.contains(key):
             return layout_field_offset_cache.get(key).unwrap()
         sema_phase_bug("BUG: type_layout_tuple_elem_offset_frozen miss — tuple layout not preregistered")
 
     mut fn type_layout_struct_align_of(tid: i32) -> i64:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_GENERIC_INST:
             let field_count = type_layout_generic_struct_field_count(resolved as i32)
@@ -308,7 +309,7 @@ impl Sema:
         max_align
 
     mut fn type_layout_struct_size_of(tid: i32) -> i64:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_GENERIC_INST:
             let base_sym = get_type_d0(resolved)
@@ -382,7 +383,7 @@ impl Sema:
     // instance measures its substituted payloads; (0, 1) for a payload-less
     // enum or a type that is not an enum.
     mut fn type_layout_enum_payload_area(tid: i32) -> SizeAlign:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         var base_tid = resolved as i32
         var generic = false
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
@@ -391,10 +392,10 @@ impl Sema:
                 return SizeAlign { size: 0, align: 1 }
             base_tid = named_types.get(base_sym).unwrap()
             generic = true
-        if get_type_kind(base_tid) != TypeKind.TY_ENUM:
+        if get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
             return SizeAlign { size: 0, align: 1 }
-        let te_start = get_type_d1(base_tid)
-        let variant_count = get_type_d2(base_tid)
+        let te_start = get_type_d1(base_tid as TypeId)
+        let variant_count = get_type_d2(base_tid as TypeId)
         var max_payload_size: i64 = 0
         var max_payload_align: i64 = 1
         var pos = te_start
@@ -421,7 +422,7 @@ impl Sema:
 
     // The tag of an enum: its declared `repr` integer, else 4 bytes (§2).
     mut fn type_layout_enum_tag(tid: i32) -> SizeAlign:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         var base_tid = resolved as i32
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let base_sym = get_generic_inst_base(resolved as i32)
@@ -442,20 +443,20 @@ impl Sema:
         type_layout_enum_shape(tag.size, tag.align, payload.size, payload.align)
 
     mut fn type_layout_enum_align_of(tid: i32) -> i64:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let base_sym = get_generic_inst_base(resolved as i32)
-            if not named_types.contains(base_sym) or get_type_kind(named_types.get(base_sym).unwrap()) != TypeKind.TY_ENUM:
+            if not named_types.contains(base_sym) or get_type_kind((*named_types.get(base_sym).unwrap()) as TypeId) != TypeKind.TY_ENUM:
                 return 4
         else if get_type_kind(resolved) != TypeKind.TY_ENUM:
             return 1
         type_layout_enum_layout(resolved as i32).align
 
     mut fn type_layout_enum_size_of(tid: i32) -> i64:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let base_sym = get_generic_inst_base(resolved as i32)
-            if not named_types.contains(base_sym) or get_type_kind(named_types.get(base_sym).unwrap()) != TypeKind.TY_ENUM:
+            if not named_types.contains(base_sym) or get_type_kind((*named_types.get(base_sym).unwrap()) as TypeId) != TypeKind.TY_ENUM:
                 return 0
         else if get_type_kind(resolved) != TypeKind.TY_ENUM:
             return 0
@@ -468,13 +469,13 @@ impl Sema:
     fn type_layout_is_dyn_fat_ptr(tid: i32) -> bool:
         if tid <= 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_TRAIT_OBJ:
             return true
         if tk != TypeKind.TY_PTR and tk != TypeKind.TY_REF:
             return false
-        get_type_kind(resolve_alias(get_type_d0(resolved))) == TypeKind.TY_TRAIT_OBJ
+        get_type_kind(resolve_alias(get_type_d0(resolved) as TypeId)) == TypeKind.TY_TRAIT_OBJ
 
     // A value that is exactly one non-null address: a thin raw pointer or
     // reference (not a `&str` view, not a fat `dyn` pointer), an `extern fn`
@@ -483,7 +484,7 @@ impl Sema:
     fn type_layout_is_single_address(tid: i32) -> bool:
         if tid <= 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_EXTERN_FN:
             return true
@@ -501,7 +502,7 @@ impl Sema:
     fn type_layout_option_is_nullable(tid: i32) -> bool:
         if tid <= 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return false
         if get_generic_inst_base(resolved as i32) != syms.option or get_generic_inst_arg_count(resolved as i32) != 1:
@@ -518,7 +519,7 @@ impl Sema:
     fn type_layout_is_str_view(tid: i32) -> bool:
         if tid <= 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_REF or get_type_d1(resolved) != 0:
             return false
         type_layout_repr_is_str(get_type_d0(resolved))
@@ -528,7 +529,7 @@ impl Sema:
     fn type_layout_repr_is_str(tid: i32) -> bool:
         if tid <= 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STR:
             return true
@@ -539,7 +540,7 @@ impl Sema:
     mut fn type_layout_align_of(tid: i32) -> i64:
         if tid == 0:
             return 1
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if type_layout_is_str_view(resolved as i32):
             return 8
@@ -600,7 +601,7 @@ impl Sema:
     mut fn type_layout_size_of(tid: i32) -> i64:
         if tid == 0:
             return 0
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_INT:
             return type_layout_int_bytes(get_type_d0(resolved))

@@ -13,6 +13,7 @@ use ComptimeValue
 use CapabilityRegistry
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use Diagnostic
 use InternPool
 use TypeLayout
@@ -315,34 +316,34 @@ impl Sema:
     mut fn builtin_arg_type_compatible(expected: i32, actual: i32) -> bool:
         if expected == 0 or actual == 0:
             return true
-        if types_compatible(expected, actual):
+        if types_compatible(expected as TypeId, actual as TypeId):
             return true
         if float_where_int_demanded(expected, actual):
             return false
-        if arithmetic_result_type(expected, actual) != 0:
+        if arithmetic_result_type(expected as TypeId, actual as TypeId) != 0:
             return true
         let actual_unwrapped = unwrap_builtin_arg_distinct(actual)
         if actual_unwrapped != actual:
-            if types_compatible(expected, actual_unwrapped):
+            if types_compatible(expected as TypeId, actual_unwrapped as TypeId):
                 return true
-            if arithmetic_result_type(expected, actual_unwrapped) != 0:
+            if arithmetic_result_type(expected as TypeId, actual_unwrapped as TypeId) != 0:
                 return true
         false
 
     mut fn builtin_arg_type_compatible_frozen(expected: i32, actual: i32) -> bool:
         if expected == 0 or actual == 0:
             return true
-        if types_compatible_frozen(expected, actual):
+        if types_compatible_frozen(expected as TypeId, actual as TypeId):
             return true
         if float_where_int_demanded(expected, actual):
             return false
-        if arithmetic_result_type(expected, actual) != 0:
+        if arithmetic_result_type(expected as TypeId, actual as TypeId) != 0:
             return true
         let actual_unwrapped = unwrap_builtin_arg_distinct(actual)
         if actual_unwrapped != actual:
-            if types_compatible_frozen(expected, actual_unwrapped):
+            if types_compatible_frozen(expected as TypeId, actual_unwrapped as TypeId):
                 return true
-            if arithmetic_result_type(expected, actual_unwrapped) != 0:
+            if arithmetic_result_type(expected as TypeId, actual_unwrapped as TypeId) != 0:
                 return true
         false
 
@@ -352,11 +353,11 @@ impl Sema:
         if sema_ty <= 0:
             return false
         let resolved = resolve_alias(sema_ty as TypeId) as i32
-        if get_type_kind(resolved) != TypeKind.TY_PTR:
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_PTR:
             return false
-        if get_type_d1(resolved) != 0:
+        if get_type_d1(resolved as TypeId) != 0:
             return false
-        let pointee = resolve_alias(get_type_d0(resolved) as TypeId) as i32
+        let pointee = resolve_alias(get_type_d0(resolved as TypeId) as TypeId) as i32
         if pointee == ty_c_char as i32:
             return true
         false
@@ -425,7 +426,7 @@ impl Sema:
         if pointee_kind == TypeKind.TY_REF and get_type_d1(pointee_resolved) == 0 and get_type_kind(resolve_alias(get_type_d0(pointee_resolved) as TypeId)) == TypeKind.TY_STR and actual_kind == TypeKind.TY_STR:
             return true
         if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
-            if types_compatible(pointee, actual):
+            if types_compatible(pointee as TypeId, actual as TypeId):
                 return true
             // D196: `HashMap[K, V, Minted]` / `HashSet[T, Minted]` receivers auto-ref
             // to `&HashMap[K, V]` / `&HashSet[T]` methods on `impl[K, V] HashMap[K, V]`.
@@ -434,7 +435,7 @@ impl Sema:
                 let ec = get_type_d2(pointee_resolved)
                 if get_type_d2(actual_resolved) == ec + 1:
                     for gi_i in 0..ec:
-                        if not types_compatible(get_generic_inst_arg(pointee_resolved, gi_i), get_generic_inst_arg(actual_resolved, gi_i)):
+                        if not types_compatible((get_generic_inst_arg(pointee_resolved, gi_i)) as TypeId, (get_generic_inst_arg(actual_resolved, gi_i)) as TypeId):
                             return false
                     return true
         false
@@ -483,14 +484,14 @@ impl Sema:
         if pointee_kind == TypeKind.TY_REF and get_type_d1(pointee_resolved) == 0 and get_type_kind(resolve_alias(get_type_d0(pointee_resolved) as TypeId)) == TypeKind.TY_STR and actual_kind == TypeKind.TY_STR:
             return true
         if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
-            if types_compatible_frozen(pointee, actual):
+            if types_compatible_frozen(pointee as TypeId, actual as TypeId):
                 return true
             let base = get_type_d0(pointee_resolved)
             if base == get_type_d0(actual_resolved) and (base == syms.hashmap or base == syms.hashset):
                 let ec = get_type_d2(pointee_resolved)
                 if get_type_d2(actual_resolved) == ec + 1:
                     for gi_i in 0..ec:
-                        if not types_compatible_frozen(get_generic_inst_arg(pointee_resolved, gi_i), get_generic_inst_arg(actual_resolved, gi_i)):
+                        if not types_compatible_frozen((get_generic_inst_arg(pointee_resolved, gi_i)) as TypeId, (get_generic_inst_arg(actual_resolved, gi_i)) as TypeId):
                             return false
                     return true
         false
@@ -752,16 +753,16 @@ impl Sema:
     // are. 0 when the type has no C argument form.
     fn c_default_promoted_type(tid: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId) as i32
-        let kind = get_type_kind(resolved)
+        let kind = get_type_kind(resolved as TypeId)
         if kind == TypeKind.TY_BOOL:
             return ty_i32 as i32
         if kind == TypeKind.TY_INT:
-            return if get_type_d0(resolved) < 32: ty_i32 as i32 else: resolved
+            return if get_type_d0(resolved as TypeId) < 32: ty_i32 as i32 else: resolved
         if kind == TypeKind.TY_ENUM:
             let repr = enum_repr_type(resolved)
             return if repr != 0: c_default_promoted_type(repr) else: 0
         if kind == TypeKind.TY_FLOAT:
-            let bits = get_type_d0(resolved)
+            let bits = get_type_d0(resolved as TypeId)
             return if bits == 32: ty_f64 as i32 else if bits == 64: resolved else: 0
         if kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF or kind == TypeKind.TY_EXTERN_FN:
             return resolved
@@ -1455,7 +1456,7 @@ impl Sema:
                 // #2313: a demand poisoned by a reported user error (`<error>`)
                 // settles the join at its default on a re-check; that is a
                 // cascade of the reported error, not a conflicting decision.
-                if get_type_kind(resolve_alias(expected)) == TypeKind.TY_ERR or get_type_kind(resolve_alias(prior.expected_type)) == TypeKind.TY_ERR:
+                if get_type_kind(resolve_alias(expected as TypeId)) == TypeKind.TY_ERR or get_type_kind(resolve_alias(prior.expected_type as TypeId)) == TypeKind.TY_ERR:
                     return 0
                 emit_error(f"internal error: conflicting contextual join decisions for one expression (sig {current_fn_sig_idx}: first expected {type_name(prior.expected_type)} [{prior.expected_type}] final {type_name(prior.final_type)} [{prior.final_type}], now expected {type_name(expected)} [{expected}] final {type_name(final_type)} [{final_type}])", report_node)
                 return 0
@@ -1528,9 +1529,9 @@ impl Sema:
     mut fn complete_lazy_fallback_result(default_node: i32, fn_ty: i32, joined: i32):
         if default_node <= 0 or ast.kind(default_node) != NodeKind.NK_CLOSURE:
             return
-        if type_is_generic_base_of(get_type_d2(fn_ty), joined) == false:
+        if type_is_generic_base_of(get_type_d2(fn_ty as TypeId), joined) == false:
             return
-        let param_count = get_type_d1(fn_ty)
+        let param_count = get_type_d1(fn_ty as TypeId)
         let params: List[i32] = []
         for pi in 0..param_count:
             params.push(fn_type_param_type(fn_ty, pi))
@@ -1539,7 +1540,7 @@ impl Sema:
             typed_expr_types.insert(default_node, completed)
         let body = ast.get_data0(default_node)
         if body > 0:
-            settle_pending_generic_value_from_expected(body, get_type_d2(fn_ty), joined)
+            settle_pending_generic_value_from_expected(body, get_type_d2(fn_ty as TypeId), joined)
 
     fn lazy_default_origin_node(node: i32) -> i32:
         if node > 0 and ast.kind(node) == NodeKind.NK_CLOSURE:
@@ -1682,7 +1683,7 @@ impl Sema:
             let object = ast.get_data0(node)
             if not typed_expr_types.contains(object): return false
             var record = resolve_alias(typed_expr_types.get(object).unwrap() as TypeId)
-            if get_type_kind(record) == TypeKind.TY_PTR or get_type_kind(record) == TypeKind.TY_REF: record = resolve_alias(get_type_d0(record as i32) as TypeId)
+            if get_type_kind(record) == TypeKind.TY_PTR or get_type_kind(record) == TypeKind.TY_REF: record = resolve_alias(get_type_d0(record as TypeId) as TypeId)
             return get_type_kind(record) == TypeKind.TY_STRUCT and ci_syms.contains(pool_lookup_symbol(type_name(record as i32)))
         false
 
@@ -3628,7 +3629,7 @@ impl Sema:
         if tid <= 0:
             return false
         let resolved = resolve_alias(tid as TypeId)
-        let name_sym = get_type_name(resolved as i32)
+        let name_sym = get_type_name(resolved as TypeId)
         if name_sym == 0:
             return false
         let name = pool_resolve(name_sym)
@@ -5529,7 +5530,7 @@ impl Sema:
     fn param_type_is_by_value(tid: i32) -> bool:
         if tid <= 0:
             return false
-        let tk = get_type_kind(resolve_alias(tid))
+        let tk = get_type_kind(resolve_alias(tid as TypeId))
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR or tk == TypeKind.TY_SLICE:
             return false
         true
@@ -5648,7 +5649,7 @@ impl Sema:
             if target_node != 0:
                 let target_tid = resolve_type_expr(target_node)
                 if target_tid != 0:
-                    impl_type_tid = target_tid
+                    impl_type_tid = target_tid as i32
             let ret_node: i32 = trait_method_ret_nodes[mt_idx]
             // §11.7 (D96): a key projection returns the type its body gives.
             let ret_tid = if trait_sym == std_key_trait(): 0 else: resolve_trait_default_method_type(ret_node, impl_type_sym, impl_type_tid, trait_sym, impl_node)
@@ -5916,9 +5917,9 @@ impl Sema:
         else if body_expected_ret != 0 and body_ty != 0 and body_ty != ty_void and body_expected_ret != ty_void:
             let explicit_tail_results_ok = check_body_explicit_value_results(body, 1, body_expected_ret as i32, "return type mismatch")
             // Check tail expression type against body's expected return type
-            let compat = if body_materializes_copy != 0: true else: types_compatible(body_expected_ret as i32, body_ty as i32)
+            let compat = if body_materializes_copy != 0: true else: types_compatible(body_expected_ret as TypeId, body_ty as TypeId)
             if explicit_tail_results_ok != 0 and compat == 0:
-                let arith = arithmetic_result_type(body_expected_ret as i32, body_ty as i32)
+                let arith = arithmetic_result_type(body_expected_ret as TypeId, body_ty as TypeId)
                 if arith == 0:
                     // Implicit Ok wrapping: if body_expected_ret is Result[T, E] and body_ty is compatible with T
                     var ok_wrapped = false
@@ -5927,7 +5928,7 @@ impl Sema:
                         let base_sym = get_generic_inst_base(ret_resolved)
                         if base_sym == syms.result and get_generic_inst_arg_count(ret_resolved) == 2:
                             let ok_type = get_generic_inst_arg(ret_resolved, 0)
-                            if types_compatible(ok_type, body_ty) or arithmetic_result_type(ok_type, body_ty) != 0:
+                            if types_compatible(ok_type as TypeId, body_ty) or arithmetic_result_type(ok_type as TypeId, body_ty) != 0:
                                 ok_wrapped = true
                             else:
                                 // D111 / D22 §6.2: a Copy view (`&str`) meets the owned
@@ -6670,7 +6671,7 @@ impl Sema:
                 if sig_idx >= 0:
                     let p_tid = sig_param_type(sig_idx, pi)
                     if p_tid > 0:
-                        let p_tk = get_type_kind(resolve_alias(p_tid))
+                        let p_tk = get_type_kind(resolve_alias(p_tid as TypeId))
                         if p_tk == TypeKind.TY_REF:
                             if pi == 0 and (eff & EFF_WRITE) != 0 and sig_receiver_mode(sig_idx) == ReceiverMode.Read:
                                 receiver_write_demand_sigs.insert(sig_idx, 1)
@@ -7572,7 +7573,7 @@ impl Sema:
         if existing == 0 or existing == ty_never:
             label_break_value_types[frame_idx] = actual
             return
-        if types_compatible(existing, actual):
+        if types_compatible(existing as TypeId, actual as TypeId):
             label_break_value_types[frame_idx] = preferred_compatible_type(existing as TypeId, actual as TypeId) as i32
             return
         let arith = arithmetic_result_type(existing as TypeId, actual as TypeId)
@@ -7633,7 +7634,7 @@ impl Sema:
         if tid == 0:
             return allow_void
         let r = resolve_alias(tid as TypeId) as i32
-        let k = get_type_kind(r)
+        let k = get_type_kind(r as TypeId)
         if k == TypeKind.TY_INT or k == TypeKind.TY_FLOAT or k == TypeKind.TY_BOOL:
             return 1
         if k == TypeKind.TY_VA_LIST:
@@ -7762,7 +7763,7 @@ impl Sema:
         if tid == 0:
             return "void"
         let r = resolve_alias(tid as TypeId) as i32
-        let k = get_type_kind(r)
+        let k = get_type_kind(r as TypeId)
         if k == TypeKind.TY_VA_LIST: return "va_list"
         if k == TypeKind.TY_JMP_BUF: return "jmp_buf"
         if k == TypeKind.TY_VOID:
@@ -7770,13 +7771,13 @@ impl Sema:
         if k == TypeKind.TY_BOOL:
             return "bool"
         if k == TypeKind.TY_FLOAT:
-            if get_type_d0(r) == 32:
+            if get_type_d0(r as TypeId) == 32:
                 return "float"
             return "double"
         if k == TypeKind.TY_INT:
-            let w = get_type_d0(r)
-            let signed = get_type_d1(r)
-            if get_type_d2(r) == 1:
+            let w = get_type_d0(r as TypeId)
+            let signed = get_type_d1(r as TypeId)
+            if get_type_d2(r as TypeId) == 1:
                 if signed != 0: return "ptrdiff_t"
                 return "size_t"
             if w == 8: return if signed != 0: "int8_t" else: "uint8_t"
@@ -7786,12 +7787,12 @@ impl Sema:
             if signed != 0: return "intptr_t"
             return "uintptr_t"
         if k == TypeKind.TY_PTR:
-            let pointee = get_type_d0(r)
+            let pointee = get_type_d0(r as TypeId)
             let pr = resolve_alias(pointee as TypeId) as i32
             var inner = cheader_type_to_c(pointee)
-            if get_type_kind(pr) == TypeKind.TY_VOID or type_name(pr) == "c_void":
+            if get_type_kind(pr as TypeId) == TypeKind.TY_VOID or type_name(pr) == "c_void":
                 inner = "void"
-            if get_type_d1(r) != 0:
+            if get_type_d1(r as TypeId) != 0:
                 return inner ++ "*"
             return "const " ++ inner ++ "*"
         if k == TypeKind.TY_STRUCT or k == TypeKind.TY_ENUM:
@@ -7802,9 +7803,9 @@ impl Sema:
     // `ret (*name)(args)`.
     fn cheader_decl_with_name(tid: i32, name: &str) -> str:
         let r = resolve_alias(tid as TypeId) as i32
-        let k = get_type_kind(r)
+        let k = get_type_kind(r as TypeId)
         if k == TypeKind.TY_EXTERN_FN or k == TypeKind.TY_FN:
-            let pc = get_type_d1(r)
+            let pc = get_type_d1(r as TypeId)
             var args = ""
             if pc == 0:
                 args = "void"
@@ -7813,7 +7814,7 @@ impl Sema:
                     if pi > 0:
                         args = args ++ ", "
                     args = args ++ cheader_type_to_c(fn_type_param_type(r, pi))
-            return cheader_type_to_c(get_type_d2(r)) ++ " (*" ++ name ++ ")(" ++ args ++ ")"
+            return cheader_type_to_c(get_type_d2(r as TypeId)) ++ " (*" ++ name ++ ")(" ++ args ++ ")"
         cheader_type_to_c(tid) ++ " " ++ name
 
     // The exported C symbol name for a @[c_export] fn (after the "c_export:"
@@ -7841,9 +7842,9 @@ impl Sema:
         if tid == 0:
             return 0
         var r = resolve_alias(tid as TypeId) as i32
-        if get_type_kind(r) == TypeKind.TY_PTR:
-            r = resolve_alias(get_type_d0(r) as TypeId) as i32
-        let k = get_type_kind(r)
+        if get_type_kind(r as TypeId) == TypeKind.TY_PTR:
+            r = resolve_alias(get_type_d0(r as TypeId) as TypeId) as i32
+        let k = get_type_kind(r as TypeId)
         if (k == TypeKind.TY_STRUCT or k == TypeKind.TY_ENUM) and repr_c_types.contains(r):
             return r
         0
@@ -7888,8 +7889,8 @@ impl Sema:
         if tid == 0 or cheader_list_has(ordered, tid):
             return ordered
         var result = ordered
-        let te = get_type_d1(tid)
-        let fc = get_type_d2(tid)
+        let te = get_type_d1(tid as TypeId)
+        let fc = get_type_d2(tid as TypeId)
         for fi in 0..fc:
             let ftid = type_extra[(te + fi * 3 + 1)]
             result = cheader_collect_struct(cheader_struct_ref(ftid), result)
@@ -7899,8 +7900,8 @@ impl Sema:
 
     fn cheader_struct_def(tid: i32) -> str:
         var out = "typedef struct {\n"
-        let te = get_type_d1(tid)
-        let fc = get_type_d2(tid)
+        let te = get_type_d1(tid as TypeId)
+        let fc = get_type_d2(tid as TypeId)
         for fi in 0..fc:
             let fname = pool_resolve(type_extra[(te + fi * 3)])
             let ftid = type_extra[(te + fi * 3 + 1)]
@@ -8514,13 +8515,13 @@ impl Sema:
         let ps = sig_params.len() as i32
         for pi in 0..param_count:
             let p_type_node = ast.fn_param_type(param_start, pi)
-            var p_tid = if p_type_node != 0: resolve_parameter_type_expr(p_type_node) else: 0
+            var p_tid: i32 = if p_type_node != 0: resolve_parameter_type_expr(p_type_node) as i32 else: 0
             if p_type_node != 0 and ast.kind(p_type_node) == NodeKind.NK_TYPE_TRAIT_OBJ and ast.get_data1(p_type_node) == TYPE_TRAIT_OBJECT_IMPL:
                 if pi < param_concrete_tys.len():
                     let concrete_param_ty = param_concrete_tys[pi]
                     if concrete_param_ty != 0:
-                        p_tid = concrete_param_ty as TypeId
-            sig_params.push(p_tid as i32)
+                        p_tid = concrete_param_ty
+            sig_params.push(p_tid)
 
         let declared_ret_tid = if ret_type_node != 0: resolve_type_expr(ret_type_node) else: ty_void
         // D69 (§13.4): each specialization of a generic gen fn has its own
@@ -8982,12 +8983,12 @@ impl Sema:
             emit_error("guarded with protocol method '" ++ pool_resolve(method_sym) ++ "' has the wrong parameter count", node)
             return 0
         let actual_ret = sig_return_type(sig_idx)
-        if types_compatible(expected_ret, actual_ret) == false:
+        if types_compatible(expected_ret as TypeId, actual_ret as TypeId) == false:
             emit_error("guarded with protocol method '" ++ pool_resolve(method_sym) ++ "' has the wrong return type", node)
             return 0
         if expected_payload_param != 0:
             let actual_payload = sig_param_type(sig_idx, 1)
-            if types_compatible(expected_payload_param, actual_payload) == false:
+            if types_compatible(expected_payload_param as TypeId, actual_payload as TypeId) == false:
                 emit_error("guarded with protocol method '" ++ pool_resolve(method_sym) ++ "' has the wrong payload parameter type", node)
                 return 0
         fn_sym
@@ -9514,7 +9515,7 @@ impl Sema:
 
     fn type_is_with_callable(tid: i32) -> bool:
         let callable = callable_any_fn_type(tid as TypeId)
-        callable != 0 and get_type_kind(callable) == TypeKind.TY_FN
+        callable != 0 and get_type_kind(callable as TypeId) == TypeKind.TY_FN
 
     fn type_carries_callable(tid: i32) -> bool: type_is_with_callable(tid)
 
@@ -10480,7 +10481,7 @@ impl Sema:
     fn param_is_by_reference(tid: i32) -> bool:
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
             return true
@@ -11122,7 +11123,7 @@ impl Sema:
         // #1368: an aggregate's elements do not convert on return either.
         if value_aggregate_repr_differs(expected, actual):
             return false
-        if types_compatible(expected, actual):
+        if types_compatible(expected as TypeId, actual as TypeId):
             return true
         if arithmetic_result_type(expected as TypeId, actual as TypeId) != 0:
             return true
@@ -11133,7 +11134,7 @@ impl Sema:
                 let ok_type = get_generic_inst_arg(expected_resolved as i32, 0)
                 if value_aggregate_repr_differs(ok_type, actual):
                     return false
-                if types_compatible(ok_type, actual):
+                if types_compatible(ok_type as TypeId, actual as TypeId):
                     return true
                 if arithmetic_result_type(ok_type as TypeId, actual as TypeId) != 0:
                     return true
@@ -12573,10 +12574,10 @@ impl Sema:
             let mo_lhs_res = resolve_alias(lhs_ty)
             if get_type_kind(mo_lhs_res) == TypeKind.TY_REF:
                 mo_lhs_obs = get_type_d0(mo_lhs_res)
-            if mo_lhs_obs != 0 and types_compatible(ty_str as i32, mo_lhs_obs) == false:
+            if mo_lhs_obs != 0 and types_compatible(ty_str as TypeId, mo_lhs_obs as TypeId) == false:
                 emit_error("left side of regex match must be str-compatible", lhs)
             let regex_ty = lookup_named_type_ambient(syms.regex)
-            if regex_ty != 0 and rhs_ty != 0 and types_compatible(regex_ty, rhs_ty as i32) == false:
+            if regex_ty != 0 and rhs_ty != 0 and types_compatible(regex_ty as TypeId, rhs_ty as TypeId) == false:
                 emit_error("right side of regex match must be Regex", rhs)
             typed_expr_types.insert(node, ty_bool as i32)
             return ty_bool
@@ -13139,7 +13140,7 @@ impl Sema:
                     var elem_ty: i32 = 0
                     if typed_expr_types.contains(elem_node):
                         elem_ty = typed_expr_types.get(elem_node).unwrap()
-                    unwrapped_elems.push(unwrap_task_type(elem_ty) as i32)
+                    unwrapped_elems.push(unwrap_task_type(elem_ty as TypeId) as i32)
                 let te_start = type_extra.len() as i32
                 for ei in 0..elem_count:
                     type_extra.push(unwrapped_elems[ei])
@@ -13212,7 +13213,7 @@ impl Sema:
             else:
                 check_expr(inner_node)
             if current_gen_yield_type != 0 and inner != 0:
-                let compat = types_compatible(current_gen_yield_type as i32, inner as i32)
+                let compat = types_compatible(current_gen_yield_type as TypeId, inner as TypeId)
                 let arith = if compat == 0: arithmetic_result_type(current_gen_yield_type, inner) else: 1 as TypeId
                 if compat == 0 and arith == 0 and has_contextual_copy_adjustment(inner_node) == 0:
                     emit_error("yield type mismatch", node)
@@ -13452,7 +13453,7 @@ impl Sema:
                     let chain_ty = check_match_expr(carrier_alt)
                     if chain_ty != 0:
                         typed_expr_types.insert(node, chain_ty)
-                    return chain_ty
+                    return chain_ty as TypeId
             if carrier_alt != 0 and clause_count > 0 and not untyped_list_literal_iterable(ast.get_extra(comp_start + 1)):
                 let first_iterable = ast.get_extra(comp_start + 1)
                 let saved_loop_iterable = loop_iterable_node
@@ -13466,7 +13467,7 @@ impl Sema:
                     let comprehension_ty = check_match_expr(carrier_alt)
                     if comprehension_ty != 0:
                         typed_expr_types.insert(node, comprehension_ty)
-                    return comprehension_ty
+                    return comprehension_ty as TypeId
 
             var target_ty: i32 = 0
             var result_expected: i32 = 0
@@ -13507,7 +13508,7 @@ impl Sema:
                 register_literal_clause_binding(binding, ast.comprehension_binding_is_pattern(node, binding), iterable)
                 if filter != 0:
                     let filter_ty = check_expr(filter)
-                    if filter_ty != 0 and types_compatible(ty_bool as i32, filter_ty as i32) == false:
+                    if filter_ty != 0 and types_compatible(ty_bool as TypeId, filter_ty as TypeId) == false:
                         emit_error("comprehension filter must be bool", filter)
             var result_elem = if result_expected != 0: check_expr_with_owned_demand(expr, result_expected as TypeId) else: check_expr(expr)
             // A collection stores its element, so the element is an owned
@@ -13584,7 +13585,7 @@ impl Sema:
                 register_literal_clause_binding(binding2, ast.comprehension_binding_is_pattern(node, binding2), iterable2)
                 if filter2 != 0:
                     let filter_ty2 = check_expr(filter2)
-                    if filter_ty2 != 0 and types_compatible(ty_bool as i32, filter_ty2 as i32) == false:
+                    if filter_ty2 != 0 and types_compatible(ty_bool as TypeId, filter_ty2 as TypeId) == false:
                         emit_error("comprehension filter must be bool", filter2)
             let key_ty = if key_expected != 0: check_expr_with_owned_demand(key_expr, key_expected as TypeId) else: check_expr(key_expr)
             let val_ty = if val_expected != 0: check_expr_with_owned_demand(val_expr, val_expected as TypeId) else: check_expr(val_expr)
@@ -14503,8 +14504,8 @@ impl Sema:
         let alternate = (flags >> 19) & 1
         let zero_pad = (flags >> 20) & 1
         // Resolve expression type kind
-        let resolved = if expr_ty != 0: resolve_alias(expr_ty) else: 0
-        let tk = if resolved != 0: get_type_kind(resolved) else: 0
+        let resolved = if expr_ty != 0: resolve_alias(expr_ty as TypeId) else: 0
+        let tk = if resolved != 0: get_type_kind(resolved as TypeId) else: 0
         let is_int = tk == TypeKind.TY_INT
         let is_float = tk == TypeKind.TY_FLOAT
         let is_str = tk == TypeKind.TY_STR
@@ -14594,7 +14595,7 @@ impl Sema:
         for component in components:
             var payload = resolve_alias(component as TypeId) as i32
             while get_type_kind(payload as TypeId) == TypeKind.TY_REF:
-                payload = resolve_alias(get_type_d0(payload as TypeId)) as i32
+                payload = resolve_alias((get_type_d0(payload as TypeId)) as TypeId) as i32
             let kind = get_type_kind(payload as TypeId)
             if kind == TypeKind.TY_ERR or kind == TypeKind.TY_VOID or debug_fmt_is_inline(kind):
                 continue
@@ -15117,20 +15118,20 @@ impl Sema:
                     if type_param_in_impl_list(tp_start, tp_count, pattern_sym) or impl_target_bare_type_param(impl_node, pattern_sym):
                         let existing = subst_list_lookup(subst_names, subst_types, pattern_sym)
                         if existing != 0:
-                            if types_compatible(existing, actual_arg) == false:
+                            if types_compatible(existing as TypeId, actual_arg as TypeId) == false:
                                 return sema_impl_target_no_match()
                         else:
                             subst_names.push(pattern_sym)
                             subst_types.push(actual_arg)
                         continue
                 let pattern_ty = resolve_type_node_with_subst(pattern_arg, carrier_ty, subst_names, subst_types)
-                if pattern_ty == 0 or types_compatible(pattern_ty, actual_arg) == false:
+                if pattern_ty == 0 or types_compatible(pattern_ty as TypeId, actual_arg as TypeId) == false:
                     return sema_impl_target_no_match()
             if blanket_impl_type_bounds_satisfied(impl_node, subst_names, subst_types) == false:
                 return sema_impl_target_no_match()
             return SemaImplTargetMatch { 1, subst_names, subst_types }
         let target_ty = resolve_type_node_with_subst(target_node, carrier_ty, subst_names, subst_types)
-        if target_ty != 0 and types_compatible(target_ty, carrier_ty):
+        if target_ty != 0 and types_compatible(target_ty as TypeId, carrier_ty as TypeId):
             return SemaImplTargetMatch { 1, subst_names, subst_types }
         sema_impl_target_no_match()
 
@@ -15171,20 +15172,20 @@ impl Sema:
                     if type_param_in_impl_list(tp_start, tp_count, pattern_sym) or impl_target_bare_type_param(impl_node, pattern_sym):
                         let existing = subst_list_lookup(subst_names, subst_types, pattern_sym)
                         if existing != 0:
-                            if types_compatible_frozen(existing, actual_arg) == false:
+                            if types_compatible_frozen(existing as TypeId, actual_arg as TypeId) == false:
                                 return sema_impl_target_no_match()
                         else:
                             subst_names.push(pattern_sym)
                             subst_types.push(actual_arg)
                         continue
                 let pattern_ty = resolve_type_node_with_subst_frozen(pattern_arg, carrier_ty, subst_names, subst_types)
-                if pattern_ty == 0 or types_compatible_frozen(pattern_ty, actual_arg) == false:
+                if pattern_ty == 0 or types_compatible_frozen(pattern_ty as TypeId, actual_arg as TypeId) == false:
                     return sema_impl_target_no_match()
             if blanket_impl_type_bounds_satisfied_frozen(impl_node, subst_names, subst_types) == false:
                 return sema_impl_target_no_match()
             return SemaImplTargetMatch { 1, subst_names, subst_types }
         let target_ty = resolve_type_node_with_subst_frozen(target_node, carrier_ty, subst_names, subst_types)
-        if target_ty != 0 and types_compatible_frozen(target_ty, carrier_ty):
+        if target_ty != 0 and types_compatible_frozen(target_ty as TypeId, carrier_ty as TypeId):
             return SemaImplTargetMatch { 1, subst_names, subst_types }
         sema_impl_target_no_match()
 
@@ -15301,7 +15302,7 @@ impl Sema:
                 emit_error("Deref.deref must return a reference", node)
                 return sema_deref_info_none()
             let pointee = get_type_d0(result_resolved)
-            if target_ty != 0 and types_compatible(target_ty, pointee) == false:
+            if target_ty != 0 and types_compatible(target_ty as TypeId, pointee as TypeId) == false:
                 emit_error("Deref.deref return reference must match Deref target type", node)
                 return sema_deref_info_none()
             let concrete_target = if target_ty != 0: target_ty else: pointee
@@ -15344,7 +15345,7 @@ impl Sema:
             if get_type_kind(result_resolved) != TypeKind.TY_REF:
                 sema_phase_bug("BUG: frozen Deref.deref return type is not a reference")
             let pointee = get_type_d0(result_resolved)
-            if target_ty != 0 and types_compatible_frozen(target_ty, pointee) == false:
+            if target_ty != 0 and types_compatible_frozen(target_ty as TypeId, pointee as TypeId) == false:
                 sema_phase_bug("BUG: frozen Deref.deref return type does not match target")
             let concrete_target = if target_ty != 0: target_ty else: pointee
             let concrete_result_ref = if target_ty != 0: find_exact_type(TypeKind.TY_REF, target_ty, 0, 0) as i32 else: result_resolved as i32
@@ -15651,13 +15652,13 @@ impl Sema:
         var ret = sig_return_type(selected.sig)
         if derived != 0:
             let primitive_ret = if method_name == "ne": ty_bool as i32 else: ty_i32 as i32
-            if types_compatible(primitive_ret, ret) == false:
+            if types_compatible(primitive_ret as TypeId, ret as TypeId) == false:
                 emit_error("comparison primitive '" ++ primitive_name ++ "' must return " ++ type_name(primitive_ret), node)
                 return 0
             operator_method_derived.insert(node, op)
             ret = ty_bool as i32
         else if op == BinaryOp.OP_EQ or op == BinaryOp.OP_NEQ or op == BinaryOp.OP_LT or op == BinaryOp.OP_GT or op == BinaryOp.OP_LTE or op == BinaryOp.OP_GTE:
-            if types_compatible(ty_bool as i32, ret) == false:
+            if types_compatible(ty_bool as TypeId, ret as TypeId) == false:
                 emit_error("comparison operator method must return bool", node)
                 return 0
         operator_method_calls.insert(node, selected.fn_sym)
@@ -15841,7 +15842,7 @@ impl Sema:
         if value_expected != 0 and call_arg_type_compatible(value_expected, value_ty) == 0:
             emit_argument_type_mismatch(method_name, fn_sym, 0, 1, value_expected, value_ty, lhs_node)
             return false
-        if types_compatible(ty_bool as i32, ret) == false:
+        if types_compatible(ty_bool as TypeId, ret as TypeId) == false:
             emit_error("Contains.contains used by `in` must return bool", node)
             return false
         true
@@ -15869,7 +15870,7 @@ impl Sema:
         let ret = check_method_call_parts(rhs_node, contains_sym, arg_idx, 1, node, rhs_ty)
         if ret == 0:
             return 0
-        if types_compatible(ty_bool as i32, ret) == false:
+        if types_compatible(ty_bool as TypeId, ret as TypeId) == false:
             emit_error("Contains.contains used by `in` must return bool", node)
             return 0
         typed_expr_types.insert(node, ty_bool as i32)
@@ -16617,7 +16618,7 @@ impl Sema:
                     let in_resolved = resolve_alias(in_value as TypeId)
                     if get_type_kind(in_resolved) != TypeKind.TY_REF or get_type_d1(in_resolved) != 0: break
                     in_value = get_type_d0(in_resolved)
-            if in_value != lhs as i32 and is_copy(in_value) != 0 and record_contextual_copy_adjustment(lhs_node, in_value, lhs as i32) != 0:
+            if in_value != lhs as i32 and is_copy(in_value as TypeId) != 0 and record_contextual_copy_adjustment(lhs_node, in_value, lhs as i32) != 0:
                 return check_membership_operator(node, lhs_node, rhs_node, in_value, rhs as i32)
             return check_membership_operator(node, lhs_node, rhs_node, lhs as i32, rhs as i32)
 
@@ -16822,7 +16823,7 @@ impl Sema:
                 emit_error("shift count must be an integer", node)
                 return 0
             if get_type_d1(rhs_resolved) != 0:
-                checked_narrowings.insert(rhs_node, ty_u32)
+                checked_narrowings.insert(rhs_node, ty_u32 as i32)
             // `x as u32` written for the old rule: the count converts without it.
             var count_node = rhs_node
             while count_node != 0 and ast.kind(count_node) == NodeKind.NK_GROUPED: count_node = ast.get_data0(count_node)
@@ -17298,7 +17299,7 @@ impl Sema:
                 if return_try.ok == 0:
                     emit_error("? on '" ++ type_name(operand as i32) ++ "' requires the enclosing function to return a Try-compatible type, found '" ++ type_name(current_return_type as i32) ++ "'", node)
                     return 0
-                if types_compatible(return_try.break_ty, try_info.break_ty) == false:
+                if types_compatible(return_try.break_ty as TypeId, try_info.break_ty as TypeId) == false:
                     emit_error("? cannot propagate break type '" ++ type_name(try_info.break_ty) ++ "' through enclosing return type '" ++ type_name(current_return_type as i32) ++ "'", node)
                     return 0
                 let branch_owner = method_owner_symbol_for_type(resolve_alias(try_info.carrier_ty as TypeId) as i32)
@@ -17961,7 +17962,7 @@ impl Sema:
     mut fn check_binding_annotation(node: i32, value: i32, ann_type: TypeId, val_type: TypeId):
         if val_type == 0 or int_narrowing_requires_cast(ann_type, val_type):
             return
-        if types_compatible(ann_type as i32, val_type as i32) == false and has_contextual_copy_adjustment(value) == 0:
+        if types_compatible(ann_type as TypeId, val_type as TypeId) == false and has_contextual_copy_adjustment(value) == 0:
             // D93: a typed place demands its collection of a literal's binding.
             note_literal_demand(value, ann_type as i32, node)
             let vector_help = vector_scalar_binding_help(ann_type as i32, val_type as i32)
@@ -18001,17 +18002,17 @@ impl Sema:
             if count != get_type_d1(ar):
                 return 0
             for i in 0..count:
-                if aggregate_repr_differs(type_extra[get_type_d0(er) + i], type_extra[get_type_d0(ar) + i], depth + 1) != 0:
+                if aggregate_repr_differs((*(type_extra[get_type_d0(er) + i])) as TypeId, (*(type_extra[get_type_d0(ar) + i])) as TypeId, depth + 1) != 0:
                     return 1
             return 0
         if ek == TypeKind.TY_ARRAY and ak == TypeKind.TY_ARRAY:
-            return aggregate_repr_differs(get_type_d0(er), get_type_d0(ar), depth + 1)
+            return aggregate_repr_differs(get_type_d0(er) as TypeId, get_type_d0(ar) as TypeId, depth + 1)
         if ek == TypeKind.TY_GENERIC_INST and ak == TypeKind.TY_GENERIC_INST and get_type_d0(er) == get_type_d0(ar):
             let argc = get_type_d2(er)
             if argc != get_type_d2(ar):
                 return 0
             for i in 0..argc:
-                if aggregate_repr_differs(get_generic_inst_arg(er, i), get_generic_inst_arg(ar, i), depth + 1) != 0:
+                if aggregate_repr_differs((get_generic_inst_arg(er, i)) as TypeId, (get_generic_inst_arg(ar, i)) as TypeId, depth + 1) != 0:
                     return 1
         0
 
@@ -20216,7 +20217,7 @@ impl Sema:
     // std.task's `Pulled[T]`, by the instance's recorded declaration.
     fn type_is_std_pulled_inst(tid: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId) as i32
-        if get_type_kind(resolved as TypeId) != TypeKind.TY_GENERIC_INST or pool_resolve(get_type_d0(resolved)) != "Pulled":
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_GENERIC_INST or pool_resolve(get_type_d0(resolved as TypeId)) != "Pulled":
             return 0
         let template = resolve_alias(generic_inst_template_tid(resolved) as TypeId) as i32
         if type_tid_is_std.contains(template): type_tid_is_std.get(template).unwrap() else: 0
@@ -20897,7 +20898,7 @@ impl Sema:
                 else if arg_kind != NodeKind.NK_COPY_ARG:
                     let param_ty = sig_param_type(sig_idx, param_i)
                     if param_ty != 0:
-                        let param_kind = get_type_kind(resolve_alias(param_ty))
+                        let param_kind = get_type_kind(resolve_alias(param_ty as TypeId))
                         if param_kind != TypeKind.TY_REF and param_kind != TypeKind.TY_PTR:
                             if is_copy(param_ty as TypeId) == 0 and slice_coerce_args.contains(arg_node) == 0:
                                 let root = place_root_sym(arg_node)
@@ -21019,7 +21020,7 @@ impl Sema:
             if current_return_type != 0 and val_type != 0:
                 // #1368: see value_aggregate_repr_differs.
                 let repr_differs = value_aggregate_repr_differs(current_return_type as i32, val_type as i32)
-                let compat = if repr_differs: false else: if has_contextual_copy_adjustment(value) != 0: true else: types_compatible(current_return_type as i32, val_type as i32)
+                let compat = if repr_differs: false else: if has_contextual_copy_adjustment(value) != 0: true else: types_compatible(current_return_type as TypeId, val_type as TypeId)
                 let arith = if compat == 0: arithmetic_result_type(current_return_type, val_type) else: 1 as TypeId
                 if compat == 0:
                     if arith == 0:
@@ -21158,7 +21159,7 @@ impl Sema:
 
             if base_ty != 0:
                 let base_resolved = resolve_alias(base_ty)
-                let base_name = get_type_name(base_resolved as i32)
+                let base_name = get_type_name(base_resolved as TypeId)
                 if base_name != 0:
                     let mis_sym = pool_intern("multi_index_set")
                     let mis_sig = lookup_method_sig(base_name, mis_sym)
@@ -21347,7 +21348,7 @@ impl Sema:
                     emit_error("cannot assign an owned value to a reference-typed binding; annotate the binding's declared type to take an owned copy (e.g. `var x: T = ...`)", node)
             if value_aggregate_repr_differs(target_type as i32, value_type as i32):
                 emit_aggregate_assignment_mismatch(target_type as i32, value_type as i32, node)
-            else if types_compatible(target_type as i32, value_type as i32) == false and has_contextual_copy_adjustment(value) == 0:
+            else if types_compatible(target_type as TypeId, value_type as TypeId) == false and has_contextual_copy_adjustment(value) == 0:
                 if arithmetic_result_type(target_type, value_type) == 0:
                     // D93, as at a projected place above.
                     note_literal_demand(value, target_type as i32, node)
@@ -21603,7 +21604,7 @@ impl Sema:
                 emit_error("the `for x in opt: yield e` expression form is retired; write `[e for x in opt]` (§13.6a, D185)", node)
             for_carrier_matches.insert(node, carrier_match)
             prechecked_match_subject = iterable
-            prechecked_match_subject_type = iter_type
+            prechecked_match_subject_type = iter_type as i32
             let comprehension_ty = check_match_expr(carrier_match)
             if comprehension_ty != 0:
                 typed_expr_types.insert(node, comprehension_ty)
@@ -21829,7 +21830,7 @@ impl Sema:
     fn is_keyed_collection_type(tid: i32) -> bool:
         var resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_REF:
-            resolved = resolve_alias(get_type_d0(resolved))
+            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST: return false
         let base = get_generic_inst_base(resolved as i32)
         base == syms.hashmap or base == syms.hashset or base == syms.btreemap
@@ -22424,7 +22425,7 @@ impl Sema:
     fn struct_field_info_by_index(struct_type: i32, index: i32) -> i64:
         if struct_type == 0:
             return 0
-        let resolved = resolve_alias(struct_type)
+        let resolved = resolve_alias(struct_type as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
             let te_start = get_type_d1(resolved)
@@ -22445,7 +22446,7 @@ impl Sema:
             return direct
         if struct_type == 0:
             return 0
-        let resolved = resolve_alias(struct_type)
+        let resolved = resolve_alias(struct_type as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let f_name = type_reflection_field_name(resolved as i32, index)
             if f_name != 0:
@@ -22748,7 +22749,7 @@ impl Sema:
     // the underscore an imported C field takes when its name is a With word
     // (libyaml's `parser.error` is `error_`). "" when none is close.
     fn suggest_field_name(struct_type: i32, target: &str) -> str:
-        let resolved = resolve_alias(struct_type)
+        let resolved = resolve_alias(struct_type as TypeId)
         if target.len() == 0 or get_type_kind(resolved) != TypeKind.TY_STRUCT: return ""
         let te_start = get_type_d1(resolved)
         let max_dist: i32 = if target.len() <= 3: 1 else: 2
@@ -22767,7 +22768,7 @@ impl Sema:
         if struct_type == 0:
             return 0
 
-        let resolved = resolve_alias(struct_type)
+        let resolved = resolve_alias(struct_type as TypeId)
         let tk = get_type_kind(resolved)
 
         if tk == TypeKind.TY_STRUCT:
@@ -22815,7 +22816,7 @@ impl Sema:
                         let gi_struct_tid = lookup_named_type_visible(gi_base_sym)
                         if gi_struct_tid != 0:
                             let canonical_field2 = canonical_symbol_by_text(field)
-                            let gi_te_start = get_type_d1(gi_struct_tid)
+                            let gi_te_start = get_type_d1(gi_struct_tid as TypeId)
                             for gi_fi in 0..fc:
                                 let gi_f_name = type_extra[(gi_te_start + gi_fi * 3)]
                                 if gi_f_name == field or canonical_symbol_by_text(gi_f_name) == canonical_field2:
@@ -22835,7 +22836,7 @@ impl Sema:
         if struct_type == 0:
             return 0
 
-        let resolved = resolve_alias(struct_type)
+        let resolved = resolve_alias(struct_type as TypeId)
         let tk = get_type_kind(resolved)
 
         if tk == TypeKind.TY_STRUCT:
@@ -23472,11 +23473,11 @@ impl Sema:
     mut fn check_list_literal_elem(elem_ty: i32, elem_node: i32, arg_index: i32):
         if elem_node == 0:
             return
-        let actual_ty = check_expr_with_owned_demand(elem_node, elem_ty)
+        let actual_ty = check_expr_with_owned_demand(elem_node, elem_ty as TypeId)
         check_ephemeral_task_storage(elem_node, "generic container")
         if elem_ty != 0 and actual_ty != 0:
-            if types_compatible(elem_ty, actual_ty) == false and has_contextual_copy_adjustment(elem_node) == 0:
-                if arithmetic_result_type(elem_ty, actual_ty) == 0:
+            if types_compatible(elem_ty as TypeId, actual_ty) == false and has_contextual_copy_adjustment(elem_node) == 0:
+                if arithmetic_result_type(elem_ty as TypeId, actual_ty) == 0:
                     emit_argument_type_mismatch("List.literal", 0, arg_index, arg_index, elem_ty, actual_ty, elem_node)
 
     mut fn check_runtime_index_operand(index_node: i32) -> i32:
@@ -23491,10 +23492,10 @@ impl Sema:
         let index_pointee = shared_copy_pointee(index_unwrapped)
         if index_pointee != 0:
             let pointee_numeric = numeric_operand_type(index_pointee)
-            if get_type_kind(pointee_numeric) == TypeKind.TY_INT:
+            if get_type_kind(pointee_numeric as TypeId) == TypeKind.TY_INT:
                 record_contextual_copy_adjustment(index_node, index_pointee, index_ty as i32)
                 numeric_index_ty = pointee_numeric
-        if get_type_kind(numeric_index_ty) != TypeKind.TY_INT:
+        if get_type_kind(numeric_index_ty as TypeId) != TypeKind.TY_INT:
             emit_error(f"index expression must be an integer; this one is `{type_name(index_ty as i32)}`", index_node)
         return index_ty as i32
 
@@ -23531,7 +23532,7 @@ impl Sema:
             // Indexing auto-dereferences through every view: a pattern binds a
             // view payload through a view of its enum as `&&List[T]`.
             while container_tk == TypeKind.TY_REF:
-                container_tid = resolve_alias(get_type_d0(container_tid))
+                container_tid = resolve_alias(get_type_d0(container_tid) as TypeId)
                 container_tk = get_type_kind(container_tid)
             if container_tk == TypeKind.TY_PTR:
                 check_runtime_index_operand(index)
@@ -23734,7 +23735,7 @@ impl Sema:
         if base_ty == 0:
             return 0
         let base_resolved = resolve_alias(base_ty)
-        let base_name = get_type_name(base_resolved as i32)
+        let base_name = get_type_name(base_resolved as TypeId)
         if base_name != 0:
             let mi_sym = pool_intern("multi_index")
             let mi_sig = lookup_method_sig(base_name, mi_sym)
@@ -23856,7 +23857,7 @@ impl Sema:
         let start = ast.get_data1(node)
         let end = ast.get_data2(node)
         let exp_slice_res = if has_expected_type != 0 and expected_expr_type != 0: resolve_alias(expected_expr_type) else: 0
-        let want_mut_slice = exp_slice_res != 0 and get_type_kind(exp_slice_res) == TypeKind.TY_SLICE and get_type_d1(exp_slice_res) != 0
+        let want_mut_slice = exp_slice_res != 0 and get_type_kind(exp_slice_res as TypeId) == TypeKind.TY_SLICE and get_type_d1(exp_slice_res as TypeId) != 0
         let arr_type = check_expr(expr)
         // A bound is an owned demand for its integer (D22 §6.2), as in
         // check_range: an element view `let at = cuts[i]` used as `s[at..]`
@@ -24160,7 +24161,7 @@ impl Sema:
                 let ev_resolved = resolve_alias(elem_value as TypeId)
                 if get_type_kind(ev_resolved) != TypeKind.TY_REF or get_type_d1(ev_resolved) != 0: break
                 elem_value = get_type_d0(ev_resolved)
-            if elem_value != elem_type and is_copy(elem_value) != 0:
+            if elem_value != elem_type and is_copy(elem_value as TypeId) != 0:
                 var all_adjusted = true
                 for ei in 0..elem_nodes.len():
                     if record_contextual_copy_adjustment(elem_nodes[ei], elem_value, elem_types[ei]) == 0:
@@ -24170,7 +24171,7 @@ impl Sema:
         // #2348: the demanded element and the elements' own type must agree;
         // a literal typed as the demanded collection regardless held a str
         // where `List[i32]` was declared.
-        if expected_elem != 0 and elem_type != 0 and types_compatible(expected_elem, elem_type) == false and arithmetic_result_type(expected_elem, elem_type) == 0:
+        if expected_elem != 0 and elem_type != 0 and types_compatible(expected_elem as TypeId, elem_type as TypeId) == false and arithmetic_result_type(expected_elem as TypeId, elem_type as TypeId) == 0:
             emit_error(f"sequence literal element is `{type_name(elem_type)}` where `{type_name(expected_elem)}` is demanded (§4.3c)", node)
         // A fill builds an array or a List (§4.3a); a set of N copies of one
         // value is one element, never what was written.
@@ -24346,7 +24347,7 @@ impl Sema:
                 let d_ty = check_expr_with_owned_demand(f_default, f_ty)
                 if d_ty == 0:
                     continue
-                if types_compatible(f_ty as i32, d_ty as i32) == false and arithmetic_result_type(f_ty, d_ty) == 0 and has_contextual_copy_adjustment(f_default) == 0:
+                if types_compatible(f_ty as TypeId, d_ty as TypeId) == false and arithmetic_result_type(f_ty, d_ty) == 0 and has_contextual_copy_adjustment(f_default) == 0:
                     emit_error("field default type mismatch for '" ++ pool_resolve(f_name) ++ "'", f_default)
 
     // #1739: a generic struct literal with no expected instance checks its
@@ -24585,7 +24586,7 @@ impl Sema:
                     // initializer — a bare value for a union-typed field is not
                     // a construction form. Codegen has no member to write, so
                     // accepting it silently stored the wrong value (#886).
-                    if field_expected != 0 and val_ty != 0 and type_is_union(field_expected) and types_compatible(field_expected, val_ty as i32) == false and has_contextual_copy_adjustment(f_value) == 0:
+                    if field_expected != 0 and val_ty != 0 and type_is_union(field_expected) and types_compatible(field_expected as TypeId, val_ty as TypeId) == false and has_contextual_copy_adjustment(f_value) == 0:
                         let u_resolved = resolve_alias(field_expected as TypeId)
                         let u_member = if get_type_d2(u_resolved) > 0: with_str_clone_ref(pool_resolve(type_extra[get_type_d1(u_resolved)])) else: "member"
                         emit_error("a union-typed field requires an explicit member initializer; use `" ++ type_name(field_expected) ++ " { " ++ u_member ++ ": ... }` (§16.4)", f_value)
@@ -24611,7 +24612,7 @@ impl Sema:
                         if not f_int_to_ptr and
                            type_is_union(field_expected) == 0 and
                            type_is_dyn_object(field_expected_resolved) == 0 and
-                           (f_repr_differs or (types_compatible(field_expected, val_ty as i32) == false and
+                           (f_repr_differs or (types_compatible(field_expected as TypeId, val_ty as TypeId) == false and
                            has_contextual_copy_adjustment(f_value) == 0)):
                             if not note_int_local_arg_demand(f_value, field_expected, val_ty as i32):
                                 let f_label = if f_name != 0: "'" ++ pool_resolve(f_name) ++ "'" else: f"#{fi}"
@@ -24920,11 +24921,11 @@ impl Sema:
                 join_expr_types.push(arm_type as i32)
                 join_roles.push(D22_JOIN_ROLE_EXPR)
             else if result_type == 0:
-                result_type = arm_type
+                result_type = arm_type as TypeId
             else if result_type == ty_never and arm_type != 0:
-                result_type = arm_type
-            else if arm_type != 0 and types_compatible(result_type, arm_type):
-                result_type = preferred_compatible_type(result_type, arm_type)
+                result_type = arm_type as TypeId
+            else if arm_type != 0 and types_compatible(result_type, arm_type as TypeId):
+                result_type = preferred_compatible_type(result_type, arm_type as TypeId)
             else if arm_type != 0 and arm_type != ty_never:
                 // #1180: statement arms that do not join have no value. Keeping
                 // the first arm's type made MirLower store a Unit arm into it.
@@ -24960,7 +24961,7 @@ impl Sema:
             require_exhaustive = 1
         else:
             // Must-use types require exhaustive match even in statement position
-            let type_sym = get_type_d0(resolve_alias(subject_type))
+            let type_sym = get_type_d0(resolve_alias(subject_type as TypeId))
             if type_sym != 0 and must_use_types.contains(type_sym):
                 require_exhaustive = 1
         let warn_partial_statement_match = (require_exhaustive == 0 and lint_partial_statement_match != 0) as i32
@@ -24987,7 +24988,7 @@ impl Sema:
             return 2
         0
 
-    fn result_err_type(tid: i32): get_generic_inst_arg(resolve_alias(tid) as i32, 1)
+    fn result_err_type(tid: i32): get_generic_inst_arg(resolve_alias(tid as TypeId) as i32, 1)
 
     // §13.6a: a clause match of one for-comprehension. The outermost (the
     // root) registers the chain below it with its carrier family and, for
@@ -25009,7 +25010,7 @@ impl Sema:
             emit_error("for-comprehension clauses must use the same carrier family", node)
             return
         let root_err = comprehension_root_err_types.get(root) ?? 0
-        if carrier == 2 and types_compatible(root_err, result_err_type(subject_type)) == false:
+        if carrier == 2 and types_compatible(root_err as TypeId, result_err_type(subject_type) as TypeId) == false:
             emit_error(f"for-comprehension clauses must share one Err type: `{type_name(root_err)}` and `{type_name(result_err_type(subject_type))}` (§13.6a)", node)
 
     // The inner clause matches and the yield wrap of the comprehension whose
@@ -25052,13 +25053,13 @@ impl Sema:
         if option_result_carrier_family(result_type) != clause_carrier:
             emit_error(f"this for-comprehension clause is `{type_name(clause_type)}` and the comprehension is `{type_name(result_type)}`: its failure re-wraps only in the same carrier family (§13.6a)", node)
             return
-        if clause_carrier == 2 and types_compatible(result_err_type(result_type), result_err_type(clause_type)) == false:
+        if clause_carrier == 2 and types_compatible(result_err_type(result_type) as TypeId, result_err_type(clause_type) as TypeId) == false:
             emit_error(f"this for-comprehension clause fails with `{type_name(result_err_type(clause_type))}` and the comprehension is `{type_name(result_type)}` (§13.6a)", node)
             return
         // An `Ok` the clause's pattern does not match reaches the failure arm
         // with no Err to carry — the reason Result comprehensions take no guard.
         let clause_pattern = ast.get_extra(ast.get_data1(ast.get_data0(ast.get_extra(ast.get_data1(node)))))
-        if clause_carrier == 2 and pattern_is_refutable_for(clause_pattern, get_generic_inst_arg(resolve_alias(clause_type) as i32, 0)):
+        if clause_carrier == 2 and pattern_is_refutable_for(clause_pattern, get_generic_inst_arg(resolve_alias(clause_type as TypeId) as i32, 0)):
             emit_error("a Result for-comprehension clause binds with a refutable pattern: an `Ok` it does not match has no Err value (§13.6a); bind the payload and `match` it in the yield", node)
             return
         typed_expr_types.insert(value, result_type)
@@ -25074,16 +25075,16 @@ impl Sema:
         var value_expected: i32 = 0
         if has_expected_type != 0 and option_result_carrier_family(expected_expr_type) == carrier:
             value_expected = get_generic_inst_arg(resolve_alias(expected_expr_type) as i32, 0)
-        let value_ty = if value_expected != 0: check_expr_with_expected(value, value_expected) else: check_expr_value_context(value)
+        let value_ty = if value_expected != 0: check_expr_with_expected(value, value_expected as TypeId) else: check_expr_value_context(value)
         mark_moved_if_consumed(value)
         let args: List[i32] = []
-        args.push(value_ty)
+        args.push(value_ty as i32)
         if carrier == 2:
             args.push(comprehension_root_err_types.get(root) ?? 0)
         let wrapped = if carrier == 1: ensure_generic_inst_type(syms.option, args, 1) else: ensure_generic_inst_type(syms.result, args, 2)
         note_call_resolution(node, if carrier == 1: syms.some else: syms.ok)
-        typed_expr_types.insert(node, wrapped)
-        wrapped
+        typed_expr_types.insert(node, wrapped as i32)
+        wrapped as i32
 
     fn comprehension_carrier_of(node: i32): comprehension_root_carriers.get(comprehension_chain_roots.get(node) ?? 0) ?? 0
 
@@ -25117,7 +25118,7 @@ impl Sema:
     // it), and code written before the contract named the case goes quiet
     // when it does. Found in the arm's own text, as whole words.
     mut fn warn_message_other_compares(enum_resolved: i32, extra_start: i32, arm_count: i32):
-        let sum = pool_resolve(get_type_d0(enum_resolved))
+        let sum = pool_resolve(get_type_d0(enum_resolved as TypeId))
         if not facade_message_sums.contains(sum): return
         let other = pool_lookup_symbol("Other")
         if other == 0: return
@@ -25159,7 +25160,7 @@ impl Sema:
         // compilation stops: MirLower gives its last arm no failure path.
         if require_exhaustive != 0:
             exhaustive_matches.insert(node, 1)
-        let resolved = resolve_alias(subject_type)
+        let resolved = resolve_alias(subject_type as TypeId)
         var tk = get_type_kind(resolved)
         var enum_resolved = resolved
         if tk == TypeKind.TY_GENERIC_INST:
@@ -25189,7 +25190,7 @@ impl Sema:
         // adds; it does not cover a case a later contract names, which would
         // break every match that listed the cases. So the match keeps a `_`.
         if tk == TypeKind.TY_ENUM and facade_message_sums.len() > 0:
-            let sum = pool_resolve(get_type_d0(enum_resolved as i32))
+            let sum = pool_resolve(get_type_d0(enum_resolved as TypeId))
             if facade_message_sums.contains(sum):
                 emit_error_with_help(f"match on message '{sum}' has no `_` arm: a message's cases are open, a later contract may name more (D216)", node, "add a `_` arm")
                 return
@@ -25282,8 +25283,8 @@ impl Sema:
 
     // The top-level variant check; 0 when a missing variant was reported.
     mut fn check_match_enum_variants(node: i32, enum_resolved: i32, extra_start: i32, arm_count: i32, require_exhaustive: i32) -> bool:
-        let te_start = get_type_d1(enum_resolved)
-        let variant_count = get_type_d2(enum_resolved)
+        let te_start = get_type_d1(enum_resolved as TypeId)
+        let variant_count = get_type_d2(enum_resolved as TypeId)
         // Collect all variant name syms
         var pos = te_start
         for vi in 0..variant_count:
@@ -25948,9 +25949,9 @@ impl Sema:
     // types are `arg_types`; 0 when the payloads do not fix every parameter.
     mut fn infer_generic_enum_variant_type_of(enum_ty: i32, variant_sym: i32, arg_types: &List[i32], arg_count: i32) -> i32:
         let enum_tid = resolve_alias(enum_ty as TypeId) as i32
-        if get_type_kind(enum_tid) != TypeKind.TY_ENUM:
+        if get_type_kind(enum_tid as TypeId) != TypeKind.TY_ENUM:
             return 0
-        let base_sym = get_type_d0(enum_tid)
+        let base_sym = get_type_d0(enum_tid as TypeId)
         if base_sym == 0:
             return 0
         // The enum's own declaration, by identity (#750), not bare name.
@@ -26059,7 +26060,7 @@ impl Sema:
         result
 
     fn resolve_generic_enum_payload_frozen(gi_tid: i32, base_sym: i32, variant_name: i32, expected_count: i32) -> List[i32]:
-        let resolved = resolve_alias(gi_tid)
+        let resolved = resolve_alias(gi_tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(resolved as i32) != base_sym:
             sema_phase_bug("BUG: resolve_generic_enum_payload_frozen received the wrong generic instance")
         let result = enum_variant_payload_types_frozen(resolved as i32, variant_name)
@@ -26086,7 +26087,7 @@ impl Sema:
         if inner == 0 or ast.kind(inner) != NodeKind.NK_TUPLE:
             return 0
         let await_ty = if typed_expr_types.contains(await_node): typed_expr_types.get(await_node).unwrap() else: check_expr(await_node) as i32
-        let resolved = resolve_alias(await_ty)
+        let resolved = resolve_alias(await_ty as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_TUPLE:
             emit_error("tuple await? requires Task[Result[...]] elements", question_node)
             return 0
@@ -26349,7 +26350,7 @@ impl Sema:
     mut fn enum_variant_payload_types(enum_tid: i32, variant_name: i32) -> List[i32]:
         let result: List[i32] = []
         let bare_variant_name = unqualified_enum_variant_sym(variant_name)
-        let resolved = resolve_alias(enum_tid)
+        let resolved = resolve_alias(enum_tid as TypeId)
         let kind = get_type_kind(resolved)
         if kind == TypeKind.TY_ENUM:
             let te_start = get_type_d1(resolved)
@@ -26369,10 +26370,10 @@ impl Sema:
             let base_tid = generic_inst_template_tid(resolved)
             if base_tid == 0:
                 return result
-            if get_type_kind(base_tid) != TypeKind.TY_ENUM:
+            if get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
                 return result
-            let te_start = get_type_d1(base_tid)
-            let variant_count = get_type_d2(base_tid)
+            let te_start = get_type_d1(base_tid as TypeId)
+            let variant_count = get_type_d2(base_tid as TypeId)
             var pos = te_start
             for vi in 0..variant_count:
                 let name_sym = type_extra[pos]
@@ -26390,7 +26391,7 @@ impl Sema:
     fn enum_variant_payload_types_frozen(enum_tid: i32, variant_name: i32) -> List[i32]:
         let result: List[i32] = []
         let bare_variant_name = unqualified_enum_variant_sym(variant_name)
-        let resolved = resolve_alias(enum_tid)
+        let resolved = resolve_alias(enum_tid as TypeId)
         let kind = get_type_kind(resolved)
         if kind == TypeKind.TY_ENUM:
             let te_start = get_type_d1(resolved)
@@ -26481,7 +26482,7 @@ impl Sema:
     fn enum_variant_decl_type(enum_tid: i32) -> i32:
         if enum_tid == 0:
             return 0
-        let resolved = resolve_alias(enum_tid)
+        let resolved = resolve_alias(enum_tid as TypeId)
         let kind = get_type_kind(resolved)
         if kind == TypeKind.TY_ENUM:
             return resolved as i32
@@ -26496,8 +26497,8 @@ impl Sema:
         if enum_decl == 0:
             return 0
         let method_name = pool_resolve(method_sym)
-        let te_start = get_type_d1(enum_decl)
-        let variant_count = get_type_d2(enum_decl)
+        let te_start = get_type_d1(enum_decl as TypeId)
+        let variant_count = get_type_d2(enum_decl as TypeId)
         var pos = te_start
         for _ in 0..variant_count:
             let variant_sym = type_extra[pos]
@@ -26537,8 +26538,8 @@ impl Sema:
         if enum_decl == 0 or variant_sym == 0:
             return -1
         let bare_variant_sym = unqualified_enum_variant_sym(variant_sym)
-        let te_start = get_type_d1(enum_decl)
-        let variant_count = get_type_d2(enum_decl)
+        let te_start = get_type_d1(enum_decl as TypeId)
+        let variant_count = get_type_d2(enum_decl as TypeId)
         var pos = te_start
         for vi in 0..variant_count:
             let cur_sym = type_extra[pos]
@@ -26606,8 +26607,8 @@ impl Sema:
         if get_type_kind(resolved as TypeId) != TypeKind.TY_ENUM or disc_has_payload.contains(resolved): return 0
         let enum_decl = enum_variant_decl_type(resolved)
         if enum_decl == 0: return 0
-        var pos = get_type_d1(enum_decl)
-        for vi in 0..get_type_d2(enum_decl):
+        var pos = get_type_d1(enum_decl as TypeId)
+        for vi in 0..get_type_d2(enum_decl as TypeId):
             if enum_variant_discriminant_at(enum_decl, vi) == disc: return type_extra[pos]
             pos = pos + 2 + type_extra[(pos + 1)]
         0
@@ -26622,10 +26623,10 @@ impl Sema:
 
     fn enum_variant_discriminant_at(enum_decl: i32, index: i32) -> i64:
         let start = disc_value_starts.get(enum_decl)
-        if start.is_some() and index >= 0 and index < get_type_d2(enum_decl):
+        if start.is_some() and index >= 0 and index < get_type_d2(enum_decl as TypeId):
             return disc_value_list[start.unwrap() + index]
-        if sema_permute_tags_enabled() and index >= 0 and index < get_type_d2(enum_decl):
-            return (get_type_d2(enum_decl) - 1 - index)
+        if sema_permute_tags_enabled() and index >= 0 and index < get_type_d2(enum_decl as TypeId):
+            return (get_type_d2(enum_decl as TypeId) - 1 - index)
         index
 
     mut fn enum_accessor_return_type(enum_tid: i32, variant_sym: i32, accessor_kind: i32) -> i32:
@@ -27015,7 +27016,7 @@ impl Sema:
             let pr_subj_res = resolve_alias(subject_type as TypeId)
             if get_type_kind(pr_subj_res) == TypeKind.TY_REF:
                 pr_subj_obs = get_type_d0(pr_subj_res)
-            if pr_subj_obs != 0 and types_compatible(ty_str as i32, pr_subj_obs) == false:
+            if pr_subj_obs != 0 and types_compatible(ty_str as TypeId, pr_subj_obs as TypeId) == false:
                 emit_error("regex pattern requires a str-compatible match subject", node)
             let regex_ty = lookup_named_type_ambient(syms.regex)
             if regex_ty != 0:
@@ -27101,7 +27102,7 @@ impl Sema:
             var payload_start = 0
             var payload_count: i32 = 0
             var found_variant = 0
-            let resolved = resolve_alias(pattern_enum_ty)
+            let resolved = resolve_alias(pattern_enum_ty as TypeId)
             let resolved_kind = get_type_kind(resolved)
             if resolved_kind == TypeKind.TY_ENUM:
                 let te_start = get_type_d1(resolved)
@@ -27120,9 +27121,9 @@ impl Sema:
                 let gi_base = get_generic_inst_base(resolved)
                 let base_tid = lookup_named_type_visible(gi_base)
                 if base_tid != 0:
-                    if get_type_kind(base_tid) == TypeKind.TY_ENUM:
-                        let te_start = get_type_d1(base_tid)
-                        let variant_count = get_type_d2(base_tid)
+                    if get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
+                        let te_start = get_type_d1(base_tid as TypeId)
+                        let variant_count = get_type_d2(base_tid as TypeId)
                         var pos = te_start
                         for vi in 0..variant_count:
                             let name_sym = type_extra[pos]
@@ -27302,7 +27303,7 @@ impl Sema:
                 else:
                     elem_type = ensure_exact_type(TypeKind.TY_REF, seq_elem, 0, 0) as i32
                     rest_type = ensure_exact_type(TypeKind.TY_SLICE, seq_elem, 0, 0) as i32
-            else if subject_type != 0 and get_type_kind(resolve_alias(subject_type)) != TypeKind.TY_ERR:
+            else if subject_type != 0 and get_type_kind(resolve_alias(subject_type as TypeId)) != TypeKind.TY_ERR:
                 emit_error("a slice pattern requires an array, slice or List subject, found '" ++ type_name(subject_type) ++ "'", node)
             for hi in 0..head_count:
                 let h_sym = ast.get_extra(s_extra + 1 + hi)
@@ -27727,8 +27728,8 @@ impl Sema:
             let arg = ast.implicit_it_parent(inner)
             if arg == 0: return 0
             let demand = it_arg_demands.get(arg) ?? 0
-            let demand_fn = if demand != 0: callable_any_fn_type(demand) else: 0
-            let takes_one = demand_fn != 0 and get_type_d1(demand_fn) == 1
+            let demand_fn = if demand != 0: callable_any_fn_type(demand as TypeId) else: 0
+            let takes_one = demand_fn != 0 and get_type_d1(demand_fn as TypeId) == 1
             if ast.kind(arg) == NodeKind.NK_CLOSURE:
                 return if is_implicit_it_closure(arg) and takes_one: arg else: 0
             if takes_one: return arg
@@ -27840,7 +27841,7 @@ impl Sema:
         var expected_fn_tid: i32 = 0
         if has_expected_type != 0 and expected_expr_type != 0:
             expected_fn_tid = callable_any_fn_type(expected_expr_type)
-        let expected_extern_fn = expected_fn_tid != 0 and get_type_kind(expected_fn_tid) == TypeKind.TY_EXTERN_FN
+        let expected_extern_fn = expected_fn_tid != 0 and get_type_kind(expected_fn_tid as TypeId) == TypeKind.TY_EXTERN_FN
 
         // `it` arity validation: if this is an implicit `it` closure (param_count==1,
         // param name is "__it") and the expected type is a fn with != 1 params, error.
@@ -27848,7 +27849,7 @@ impl Sema:
             let p_sym = ast.get_extra(extra_start)
             let p_name = pool_resolve(p_sym)
             if p_name == "__it":
-                let expected_params = get_type_d1(expected_fn_tid)
+                let expected_params = get_type_d1(expected_fn_tid as TypeId)
                 if expected_params != 1:
                     emit_error_code(f"`it` used in context expecting {expected_params} parameter(s)", node, "E0952")
 
@@ -27884,7 +27885,7 @@ impl Sema:
                 let explicit_ty = resolve_type_expr(p_type_node)
                 if explicit_ty != 0:
                     p_ty = explicit_ty as i32
-            else if expected_fn_tid != 0 and pi < get_type_d1(expected_fn_tid):
+            else if expected_fn_tid != 0 and pi < get_type_d1(expected_fn_tid as TypeId):
                 let expected_param_ty = fn_type_param_type(expected_fn_tid, pi)
                 if expected_param_ty != 0:
                     p_ty = expected_param_ty
@@ -27905,7 +27906,7 @@ impl Sema:
             // literal typed is: isize until a demand narrows it. A use that
             // needs another kind of value is refused with the annotation it
             // needs; `i32` was a default that chose a meaning.
-            if p_type_node == 0 and p_ty == ty_i32 as i32 and (expected_fn_tid == 0 or pi >= get_type_d1(expected_fn_tid)) and not (partial_sig >= 0 and ast.kind(body) == NodeKind.NK_CALL):
+            if p_type_node == 0 and p_ty == ty_i32 as i32 and (expected_fn_tid == 0 or pi >= get_type_d1(expected_fn_tid as TypeId)) and not (partial_sig >= 0 and ast.kind(body) == NodeKind.NK_CALL):
                 let key = -(node * 64 + pi + 1)
                 p_ty = if int_local_decisions.contains(key): ((int_local_decisions.get(key).unwrap() / 4294967296) as i32) else: ty_isize as i32
                 inferred_param_syms.push(p_sym)
@@ -27929,7 +27930,7 @@ impl Sema:
         push_label_boundary()
         var expected_ret_ty: i32 = 0
         if expected_fn_tid != 0:
-            expected_ret_ty = get_type_d2(expected_fn_tid)
+            expected_ret_ty = get_type_d2(expected_fn_tid as TypeId)
         // §12 (#1508): a closure's `-> T` is checked like a declared return
         // type — the body must produce T — and T is the closure's result.
         // A context that expects a closure returning another type is a
@@ -28035,14 +28036,14 @@ impl Sema:
                     emit_error("missing return", body)
                 else if type_has_default_value(expected_ret_ty) == 0:
                     emit_error("closure return type mismatch", body)
-            else if check_body_explicit_value_results(body, 1, expected_ret_ty, "closure return type mismatch") != 0 and types_compatible(expected_ret_ty, body_ty as i32) == false and arithmetic_result_type(expected_ret_ty, body_ty) == 0 and closure_body_materializes_copy == 0:
+            else if check_body_explicit_value_results(body, 1, expected_ret_ty, "closure return type mismatch") != 0 and types_compatible(expected_ret_ty as TypeId, body_ty as TypeId) == false and arithmetic_result_type(expected_ret_ty as TypeId, body_ty) == 0 and closure_body_materializes_copy == 0:
                 var closure_ok_wrapped = false
                 let closure_ret_resolved = resolve_alias(expected_ret_ty as TypeId)
                 if get_type_kind(closure_ret_resolved) == TypeKind.TY_GENERIC_INST:
                     let closure_base_sym = get_generic_inst_base(closure_ret_resolved as i32)
                     if closure_base_sym == syms.result and get_generic_inst_arg_count(closure_ret_resolved as i32) == 2:
                         let closure_ok_type = get_generic_inst_arg(closure_ret_resolved as i32, 0)
-                        if types_compatible(closure_ok_type, body_ty) or arithmetic_result_type(closure_ok_type, body_ty) != 0:
+                        if types_compatible(closure_ok_type as TypeId, body_ty) or arithmetic_result_type(closure_ok_type as TypeId, body_ty) != 0:
                             closure_ok_wrapped = true
                 // §4.10: a tail of any other type than Unit is the body's
                 // value — a mismatched one is an error even when the body
@@ -28434,15 +28435,15 @@ impl Sema:
             let el_is_view = el != 0 and get_type_kind(el_resolved) == TypeKind.TY_REF and get_type_d1(el_resolved) == 0
             let pointee = if el_is_view: get_type_d0(el_resolved) else: 0
             if name_text == "filter_map":
-                if el_is_view and pointee != 0 and get_type_kind(resolve_alias(pointee)) != TypeKind.TY_REF and is_copy(pointee) != 0:
+                if el_is_view and pointee != 0 and get_type_kind(resolve_alias(pointee as TypeId)) != TypeKind.TY_REF and is_copy(pointee as TypeId) != 0:
                     fn_name = "iter_filter_map_views"
             else if el != 0:
                 let iter_sym = pool_lookup_symbol("Iter")
                 let into_sym = pool_lookup_symbol("IntoIter")
-                let pointee_resolved = if pointee != 0: resolve_alias(pointee) else: 0 as TypeId
+                let pointee_resolved = if pointee != 0: resolve_alias(pointee as TypeId) else: 0 as TypeId
                 if el_is_view and pointee != 0 and get_type_kind(pointee_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(pointee_resolved as i32) == syms.list:
                     let inner = get_generic_inst_arg(pointee_resolved as i32, 0)
-                    if is_copy(inner) == 0:
+                    if is_copy(inner as TypeId) == 0:
                         emit_error(f"`flatten` over views of `{type_name(pointee)}` cannot copy their `{type_name(inner)}` elements out (D22 §6.2 copies a Copy view): spell the copy, `map(it.clone())`", node)
                         return 0
                     fn_name = "iter_flatten_views"
@@ -28466,7 +28467,7 @@ impl Sema:
                     let second = resolve_alias(type_extra[(pair_start + 1)] as TypeId)
                     if get_type_kind(first) != TypeKind.TY_REF and get_type_kind(second) == TypeKind.TY_REF and get_type_d1(second) == 0:
                         let second_pointee = get_type_d0(second)
-                        if second_pointee != 0 and get_type_kind(resolve_alias(second_pointee)) != TypeKind.TY_REF and is_copy(second_pointee) != 0:
+                        if second_pointee != 0 and get_type_kind(resolve_alias(second_pointee as TypeId)) != TypeKind.TY_REF and is_copy(second_pointee as TypeId) != 0:
                             fn_name = "iter_collect_pair_views"
                 // `unzip` over `(&A, &B)` pairs (a zip of view iterators)
                 // builds Lists of the values, std's iter_unzip_views.
@@ -28477,20 +28478,20 @@ impl Sema:
                     if get_type_kind(uz_first) == TypeKind.TY_REF and get_type_d1(uz_first) == 0 and get_type_kind(uz_second) == TypeKind.TY_REF and get_type_d1(uz_second) == 0:
                         let uz_a = get_type_d0(uz_first)
                         let uz_b = get_type_d0(uz_second)
-                        if is_copy(uz_a) != 0 and is_copy(uz_b) != 0:
+                        if is_copy(uz_a as TypeId) != 0 and is_copy(uz_b as TypeId) != 0:
                             fn_name = "iter_unzip_views"
                 if get_type_kind(cv_resolved) == TypeKind.TY_REF and get_type_d1(cv_resolved) == 0:
                     let cv_pointee = get_type_d0(cv_resolved)
-                    if cv_pointee != 0 and get_type_kind(resolve_alias(cv_pointee)) != TypeKind.TY_REF:
+                    if cv_pointee != 0 and get_type_kind(resolve_alias(cv_pointee as TypeId)) != TypeKind.TY_REF:
                         // D142: views of resources stay views; `collect`
                         // builds the `List[&T]` (plain iter_collect with T =
                         // &T, §22.1 rule 7). The value-building terminals
                         // have no view to hand back.
                         let collects_views = field == syms.collect and user_collect_target == syms.list
-                        if is_copy(cv_pointee) == 0 and not collects_views:
+                        if is_copy(cv_pointee as TypeId) == 0 and not collects_views:
                             emit_error(f"`{name_text}` over views of `{type_name(cv_pointee)}` cannot copy them out (D22 §6.2 copies a Copy view): spell the copy, `map(it.clone())`", node)
                             return 0
-                        if is_copy(cv_pointee) != 0:
+                        if is_copy(cv_pointee as TypeId) != 0:
                             fn_name = fn_name ++ "_views"
         var arg_types: List[i32] = []
         let arg_nodes: List[i32] = []
@@ -29144,7 +29145,7 @@ impl Sema:
             is_two_arg = true
         else if arg_ty != 0:
             let fn_tid = callable_any_fn_type(arg_ty as TypeId)
-            if fn_tid != 0 and get_type_d1(fn_tid) == 2:
+            if fn_tid != 0 and get_type_d1(fn_tid as TypeId) == 2:
                 is_two_arg = true
         if not is_two_arg:
             return false
@@ -29171,7 +29172,7 @@ impl Sema:
             if recv_type != 0:
                 let method = pool_resolve(field)
                 if method == "is_copy":
-                    return is_copy(recv_type)
+                    return is_copy(recv_type as TypeId)
         if ast.kind(node) == NodeKind.NK_CALL:
             let callee = ast.get_data0(node)
             if callee != 0 and ast.kind(callee) == NodeKind.NK_FIELD_ACCESS:
@@ -29186,7 +29187,7 @@ impl Sema:
                         if arg_count != 0:
                             emit_error("type.is_copy() takes no arguments", node)
                             return -1
-                        return is_copy(recv_type)
+                        return is_copy(recv_type as TypeId)
                     if method == "implements":
                         if arg_count != 1:
                             emit_error("type.implements() expects exactly one trait argument", node)
@@ -30092,7 +30093,7 @@ impl Sema:
         if closure_node > 0:
             emit_no_await_guard_may_suspend_expr(node, closure_node)
             check_indirect_may_suspend_context(node, closure_node)
-        let expected = get_type_d1(fn_tid)
+        let expected = get_type_d1(fn_tid as TypeId)
         let actual = arg_count + param_offset
         // #1832: a variadic pointer takes its fixed arguments and any more.
         let variadic = fn_type_is_variadic(fn_tid)
@@ -30111,7 +30112,7 @@ impl Sema:
             let arg_ty = arg_types[ai]
             let cur_arg_node = if ai == 0 and arg0_node_override > 0: arg0_node_override else if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(extra_start + ai)
             if expected_ty != 0 and arg_ty != 0:
-                let exp_resolved = resolve_alias(expected_ty)
+                let exp_resolved = resolve_alias(expected_ty as TypeId)
                 if type_is_dyn_object(exp_resolved) == 0:
                     if call_arg_type_compatible(expected_ty, arg_ty) == 0:
                         emit_argument_type_mismatch(call_name, 0, ai, param_i, expected_ty, arg_ty, if cur_arg_node > 0: cur_arg_node else: node)
@@ -30149,7 +30150,7 @@ impl Sema:
         // view iterator. A literal closure keeps its exact capture summary
         // below; this is the value case.
         if closure_node == 0:
-            let cv_ret = get_type_d2(fn_tid)
+            let cv_ret = get_type_d2(fn_tid as TypeId)
             if cv_ret > 0 and (get_type_kind(resolve_alias(cv_ret as TypeId)) == TypeKind.TY_REF or type_is_ephemeral_value(cv_ret)):
                 var cv_mask = compute_expr_view_origin_mask(callee_expr)
                 // The callable's result views what its captures view (their
@@ -30209,11 +30210,11 @@ impl Sema:
                             if cap_tk == TypeKind.TY_REF:
                                 closure_view_deps = push_unique_i32(closure_view_deps, cap_sym)
             apply_closure_capture_consumes(closure_node, node)
-            let ret_tk = get_type_kind(resolve_alias(get_type_d2(fn_tid) as TypeId))
+            let ret_tk = get_type_kind(resolve_alias(get_type_d2(fn_tid as TypeId) as TypeId))
             if ret_tk == TypeKind.TY_REF:
                 set_expr_view_deps(node, closure_view_mask, closure_view_deps)
 
-        let ret = get_type_d2(fn_tid)
+        let ret = get_type_d2(fn_tid as TypeId)
         typed_expr_types.insert(node, ret)
         ret
 
@@ -30592,7 +30593,7 @@ impl Sema:
         let trait_idx = lookup_trait_named(trait_sym)
         if trait_idx < 0:
             return -1
-        let demand = if has_expected_type != 0 and current_value_expr_root == node: expected_expr_type else: 0
+        let demand: i32 = if has_expected_type != 0 and current_value_expr_root == node: expected_expr_type as i32 else: 0
         let call_name = f"{pool_resolve(trait_sym)}.{pool_resolve(method_sym)}"
         let method_index = trait_method_index(trait_idx, method_sym)
         // §13.3's `Iter.empty()` and friends are std's constructors
@@ -30833,7 +30834,7 @@ impl Sema:
                     arg_types_for_callable.push(arg_ty as i32)
                     callable_arg_nodes.push(arg_node)
                 if fn_type_is_variadic(callable_tid):
-                    record_c_promoted_args(node, 0, callable_arg_nodes, arg_types_for_callable, callable_passed_types, get_type_d1(callable_tid))
+                    record_c_promoted_args(node, 0, callable_arg_nodes, arg_types_for_callable, callable_passed_types, get_type_d1(callable_tid as TypeId))
                 for cai2 in 0..arg_count:
                     mark_moved_if_consumed(ast.get_extra(extra_start + cai2))
                 return check_callable_value_call("", callable_tid, 0, node, extra_start, arg_count, 0, false, arg_types_for_callable)
@@ -31102,7 +31103,7 @@ impl Sema:
                                 var si = implicit_binding_types.len() - 1
                                 while si >= 0:
                                     let bind_ty: i32 = implicit_binding_types[si]
-                                    if types_compatible(expected_ty, bind_ty):
+                                    if types_compatible(expected_ty as TypeId, bind_ty as TypeId):
                                         let bind_sym = implicit_binding_syms[si]
                                         resolved_map.insert(pi, 0 - bind_sym)
                                         break
@@ -31252,7 +31253,7 @@ impl Sema:
             // has no param type to drive materialization, so demand it here — else
             // MIR passes the view's address and the callee reads a pointer.
             let variadic_slot = if sig_idx >= 0: sig_is_variadic(sig_idx) != 0 and (ai + param_offset) >= sig_get_param_count(sig_idx)
-                else: callable_value_tid != 0 and fn_type_is_variadic(callable_value_tid) and (ai + param_offset) >= get_type_d1(callable_value_tid)
+                else: callable_value_tid != 0 and fn_type_is_variadic(callable_value_tid) and (ai + param_offset) >= get_type_d1(callable_value_tid as TypeId)
             if expected_ty == 0 and variadic_slot:
                 let passed_ty = materialize_variadic_value_arg(arg_node, arg_ty as i32)
                 if passed_ty != arg_ty as i32:
@@ -31306,7 +31307,7 @@ impl Sema:
             record_c_promoted_args(node, fn_sym, checked_arg_nodes, arg_types, variadic_passed_types, sig_get_param_count(sig_idx) - param_offset)
         else if sig_idx < 0 and callable_value_tid != 0 and fn_type_is_variadic(callable_value_tid):
             // #1832: a call through a C variadic function pointer.
-            record_c_promoted_args(node, 0, checked_arg_nodes, arg_types, variadic_passed_types, get_type_d1(callable_value_tid) - param_offset)
+            record_c_promoted_args(node, 0, checked_arg_nodes, arg_types, variadic_passed_types, get_type_d1(callable_value_tid as TypeId) - param_offset)
         // Drop iter-of-self borrows in reverse insertion order so indices stay valid.
         var ibi = iter_borrow_idxs.len() - 1
         while ibi >= 0:
@@ -31492,7 +31493,7 @@ impl Sema:
                     record_effect_edge(sig_idx, param_i, mp_arg)
                     continue
                 if expected_ty != 0 and arg_ty != 0:
-                    let exp_resolved = resolve_alias(expected_ty)
+                    let exp_resolved = resolve_alias(expected_ty as TypeId)
                     if type_is_dyn_object(exp_resolved) == 0:
                         let err_arg_node = if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(resolved_extra_start + ai)
                         if call_arg_type_compatible(expected_ty, arg_ty) == 0:
@@ -31535,7 +31536,7 @@ impl Sema:
                         mark_moved_if_consumed(eff_arg_nd)
                 else if eff_arg_kind != NodeKind.NK_COPY_ARG:
                     if expected_ty != 0 and arg_ty != 0 and eff_arg_nd > 0:
-                        let consume_pk = get_type_kind(resolve_alias(expected_ty))
+                        let consume_pk = get_type_kind(resolve_alias(expected_ty as TypeId))
                         if consume_pk != TypeKind.TY_REF and consume_pk != TypeKind.TY_PTR:
                             // Extern/C params are bit-copied and do NOT own by default
                             // (no transfer). But an extern param with a DECLARED
@@ -31645,8 +31646,8 @@ impl Sema:
                         reject_implicit_numeric_narrowing(payload_arg_node, expected_ty, arg_ty)
                     let payload_materializes_copy = record_contextual_copy_adjustment(payload_arg_node, expected_ty, arg_ty)
                     // #1368: an aggregate payload's elements do not convert.
-                    if value_aggregate_repr_differs(expected_ty, arg_ty) or (types_compatible(expected_ty, arg_ty) == false and payload_materializes_copy == 0):
-                        if value_aggregate_repr_differs(expected_ty, arg_ty) or arithmetic_result_type(expected_ty, arg_ty) == 0:
+                    if value_aggregate_repr_differs(expected_ty, arg_ty) or (types_compatible(expected_ty as TypeId, arg_ty as TypeId) == false and payload_materializes_copy == 0):
+                        if value_aggregate_repr_differs(expected_ty, arg_ty) or arithmetic_result_type(expected_ty as TypeId, arg_ty as TypeId) == 0:
                             let variant_name2 = with_str_clone_ref(pool_resolve(fn_sym))
                             emit_argument_type_mismatch(variant_name2, fn_sym, ai, ai, expected_ty, arg_ty, if payload_arg_node > 0: payload_arg_node else: node)
             let resolved_variant_sym = qualified_enum_variant_sym(final_variant_ty as i32, fn_sym)
@@ -31668,8 +31669,8 @@ impl Sema:
             let dt_arg_ty = arg_types[0]
             let dt_arg_node = if has_resolved: get_resolved_call_arg(node, 0) else: ast.get_extra(resolved_extra_start)
             let dt_materializes_copy = record_contextual_copy_adjustment(dt_arg_node, dt_inner, dt_arg_ty)
-            if types_compatible(dt_inner, dt_arg_ty) == false and dt_materializes_copy == 0:
-                if arithmetic_result_type(dt_inner, dt_arg_ty) == 0:
+            if types_compatible(dt_inner as TypeId, dt_arg_ty as TypeId) == false and dt_materializes_copy == 0:
+                if arithmetic_result_type(dt_inner as TypeId, dt_arg_ty as TypeId) == 0:
                     let dt_name = with_str_clone_ref(pool_resolve(fn_sym))
                     emit_argument_type_mismatch(dt_name, fn_sym, 0, 0, dt_inner, dt_arg_ty, dt_arg_node)
             typed_expr_types.insert(node, dt_tid)
@@ -32882,7 +32883,7 @@ impl Sema:
         out
 
     fn enum_has_variant(enum_tid: i32, variant_sym: i32) -> i32:
-        let resolved = resolve_alias(enum_tid)
+        let resolved = resolve_alias(enum_tid as TypeId)
         let resolved_kind = get_type_kind(resolved)
         let bare_variant_sym = unqualified_enum_variant_sym(variant_sym)
         if resolved_kind == TypeKind.TY_GENERIC_INST:
@@ -32906,7 +32907,7 @@ impl Sema:
     // The first variant of enum `enum_tid` that carries a payload, or 0 when
     // every variant is a unit variant (§4.4a from_int, #1497).
     mut fn enum_first_payload_variant(enum_tid: i32) -> i32:
-        let resolved = resolve_alias(enum_tid)
+        let resolved = resolve_alias(enum_tid as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let base_tid = generic_inst_template_tid(resolved)
             return if base_tid != 0: enum_first_payload_variant(base_tid) else: 0
@@ -32923,7 +32924,7 @@ impl Sema:
     fn enum_pattern_owner_sym(type_id: i32) -> i32:
         if type_id == 0:
             return 0
-        let resolved = resolve_alias(type_id)
+        let resolved = resolve_alias(type_id as TypeId)
         let resolved_kind = get_type_kind(resolved)
         if resolved_kind == TypeKind.TY_ENUM:
             return get_type_d0(resolved)
@@ -32931,21 +32932,21 @@ impl Sema:
             let base_sym = get_generic_inst_base(resolved)
             let base_tid = generic_inst_template_tid(resolved)
             if base_tid != 0:
-                if get_type_kind(resolve_alias(base_tid)) == TypeKind.TY_ENUM:
+                if get_type_kind(resolve_alias(base_tid as TypeId)) == TypeKind.TY_ENUM:
                     return base_sym
         0
 
     fn enum_pattern_type(type_id: i32) -> i32:
         if type_id == 0:
             return 0
-        let resolved = resolve_alias(type_id)
+        let resolved = resolve_alias(type_id as TypeId)
         let resolved_kind = get_type_kind(resolved)
         if resolved_kind == TypeKind.TY_ENUM:
             return resolved as i32
         if resolved_kind == TypeKind.TY_GENERIC_INST:
             let base_tid = generic_inst_template_tid(resolved)
             if base_tid != 0:
-                if get_type_kind(resolve_alias(base_tid)) == TypeKind.TY_ENUM:
+                if get_type_kind(resolve_alias(base_tid as TypeId)) == TypeKind.TY_ENUM:
                     return resolved as i32
         0
 
@@ -32955,7 +32956,7 @@ impl Sema:
         let repr_ty = enum_repr_type(enum_tid)
         if repr_ty == 0:
             return false
-        if resolve_alias(subject_type) == resolve_alias(repr_ty):
+        if resolve_alias(subject_type as TypeId) == resolve_alias(repr_ty as TypeId):
             return true
         false
 
@@ -33053,7 +33054,7 @@ impl Sema:
             let param_is_box = ast.kind(p_type_node) == NodeKind.NK_TYPE_GENERIC
             let arg_box_payload = std_box_payload_type(arg_ty)
             let arg_object = if param_is_box: arg_box_payload else: ref_pointee_type(arg_ty)
-            if arg_object != 0 and get_type_kind(resolve_alias(arg_object)) == TypeKind.TY_TRAIT_OBJ:
+            if arg_object != 0 and get_type_kind(resolve_alias(arg_object as TypeId)) == TypeKind.TY_TRAIT_OBJ:
                 if dyn_trait_symbol_for_type(arg_object) == trait_sym:
                     continue
             let impl_ty = if param_is_box and arg_box_payload != 0: arg_box_payload else: arg_ty
@@ -33130,7 +33131,7 @@ impl Sema:
             for ai in 0..trait_arg_count:
                 let expected = resolve_generic_return_type_node(ast.get_extra(trait_arg_start + ai), tp_start, tp_count)
                 let actual = resolve_impl_trait_arg_for_source(decl, arg_tid, ast.get_extra(impl_arg_start + ai), target_match.subst_names, target_match.subst_types)
-                if expected == 0 or actual == 0 or (types_compatible(expected, actual) == false and arithmetic_result_type(expected, actual) == 0):
+                if expected == 0 or actual == 0 or (types_compatible(expected as TypeId, actual as TypeId) == false and arithmetic_result_type(expected as TypeId, actual as TypeId) == 0):
                     matches = 0
                     break
             if matches != 0:
@@ -33145,7 +33146,7 @@ impl Sema:
         let expected = resolve_generic_return_type_node(type_node, tp_start, tp_count)
         if expected == 0:
             return false
-        if types_compatible(expected, arg_tid) or arithmetic_result_type(expected, arg_tid) != 0: true else: false
+        if types_compatible(expected as TypeId, arg_tid as TypeId) or arithmetic_result_type(expected as TypeId, arg_tid as TypeId) != 0: true else: false
 
     mut fn generic_bound_set_accepts(tp_start: i32, tp_count: i32) -> bool:
         var pos = tp_start
@@ -33287,7 +33288,7 @@ impl Sema:
             var actual_ty: i32 = arg_types[ai]
             if expected_ty == 0 or actual_ty == 0:
                 continue
-            if type_is_dyn_object(resolve_alias(expected_ty)) != 0:
+            if type_is_dyn_object(resolve_alias(expected_ty as TypeId)) != 0:
                 continue
             let arg_node = if ai < arg_nodes.len(): arg_nodes[ai] else: call_node
             actual_ty = retype_literal_call_arg(arg_node, expected_ty, actual_ty)
@@ -33776,16 +33777,16 @@ impl Sema:
                 break
             exact_i = exact_i - 1
         if existing != 0:
-            if types_compatible(existing, tid) == false:
+            if types_compatible(existing as TypeId, tid as TypeId) == false:
                 // D22/D111: a parameter already bound to a Copy `X` (a
                 // `BTreeMap[str, V]` receiver's K) is an owned demand; a `&X`
                 // argument meets it with a copy.
                 let tid_r = resolve_alias(tid as TypeId)
                 if get_type_kind(tid_r) == TypeKind.TY_REF and get_type_d1(tid_r) == 0 and is_copy(existing as TypeId) != 0:
                     let inner = get_type_d0(tid_r)
-                    if types_identical(inner, existing) or arithmetic_result_type(existing, inner) != 0:
+                    if types_identical(inner, existing) or arithmetic_result_type(existing as TypeId, inner as TypeId) != 0:
                         return
-                if arithmetic_result_type(existing, tid) == 0:
+                if arithmetic_result_type(existing as TypeId, tid as TypeId) == 0:
                     let tp_name = with_str_clone_ref(pool_resolve(param_sym))
                     let a = type_name(existing)
                     let b = type_name(tid)
@@ -33966,14 +33967,14 @@ impl Sema:
             let sym = ast.get_data0(type_node)
             if type_param_exists(tp_start, tp_count, sym):
                 let existing = lookup_generic_subst(sym)
-                if existing != 0 and not types_compatible(existing, arg_tid) and arg_node > 0 and note_int_local_arg_demand(arg_node, existing, arg_tid):
+                if existing != 0 and not types_compatible(existing as TypeId, arg_tid as TypeId) and arg_node > 0 and note_int_local_arg_demand(arg_node, existing, arg_tid):
                     return
                 put_generic_subst(sym, arg_tid, err_node)
             return
 
         if kind == NodeKind.NK_TYPE_REF:
             let inner_node = ast.get_data0(type_node)
-            let resolved = resolve_alias(arg_tid)
+            let resolved = resolve_alias(arg_tid as TypeId)
             if get_type_kind(resolved) == TypeKind.TY_REF:
                 bind_type_params_from_type_expr(inner_node, get_type_d0(resolved), tp_start, tp_count, err_node, 0)
             else:
@@ -33985,14 +33986,14 @@ impl Sema:
 
         if kind == NodeKind.NK_TYPE_PTR:
             let inner_node = ast.get_data0(type_node)
-            let resolved = resolve_alias(arg_tid)
+            let resolved = resolve_alias(arg_tid as TypeId)
             if get_type_kind(resolved) == TypeKind.TY_PTR:
                 bind_type_params_from_type_expr(inner_node, get_type_d0(resolved), tp_start, tp_count, err_node, 0)
             return
 
         if kind == NodeKind.NK_TYPE_ARRAY:
             let inner_node = ast.get_data0(type_node)
-            let resolved = resolve_alias(arg_tid)
+            let resolved = resolve_alias(arg_tid as TypeId)
             // #2379: a bracket literal argument (a List under no demand,
             // D113) binds the element from its elements' type and a generic
             // length from its count; the call then checks it under `[T; N]`.
@@ -34031,7 +34032,7 @@ impl Sema:
 
         if kind == NodeKind.NK_TYPE_SLICE:
             let inner_node = ast.get_data0(type_node)
-            let resolved = resolve_alias(arg_tid)
+            let resolved = resolve_alias(arg_tid as TypeId)
             if get_type_kind(resolved) == TypeKind.TY_SLICE:
                 bind_type_params_from_type_expr(inner_node, get_type_d0(resolved), tp_start, tp_count, err_node, 0)
                 return
@@ -34046,7 +34047,7 @@ impl Sema:
         // A callable parameter `fn(A) -> R` binds from the argument's callable
         // type: a closure literal's parameters and its inferred result.
         if kind == NodeKind.NK_TYPE_FN:
-            let resolved = resolve_alias(arg_tid)
+            let resolved = resolve_alias(arg_tid as TypeId)
             if get_type_kind(resolved) != TypeKind.TY_FN:
                 return
             let fn_param_start = ast.get_data0(type_node)
@@ -34061,7 +34062,7 @@ impl Sema:
         if kind == NodeKind.NK_TYPE_TUPLE:
             let inner_start = ast.get_data0(type_node)
             let inner_count = ast.get_data1(type_node)
-            let resolved = resolve_alias(arg_tid)
+            let resolved = resolve_alias(arg_tid as TypeId)
             if get_type_kind(resolved) != TypeKind.TY_TUPLE:
                 return
             let te_start = get_type_d0(resolved)
@@ -34075,7 +34076,7 @@ impl Sema:
 
         if kind == NodeKind.NK_TYPE_GENERIC:
             let base_sym = ast.get_data0(type_node)
-            let resolved = resolve_alias(arg_tid)
+            let resolved = resolve_alias(arg_tid as TypeId)
             // §4.3d: `Vector[T, N]` binds T from the argument's lane type
             // and a generic N from its lane count.
             if is_vector_symbol(base_sym) and ast.get_data2(type_node) == 2:
@@ -34538,7 +34539,7 @@ impl Sema:
                     if type_param_in_impl_list(tp_start, tp_count, pattern_sym):
                         let existing = subst_list_lookup(subst_names, subst_types, pattern_sym)
                         if existing != 0:
-                            if types_compatible(existing, actual_arg) == false:
+                            if types_compatible(existing as TypeId, actual_arg as TypeId) == false:
                                 matches = 0
                                 break
                         else:
@@ -34546,7 +34547,7 @@ impl Sema:
                             subst_types.push(actual_arg)
                         continue
                 let concrete_pattern = resolve_type_expr(pattern_arg) as i32
-                if concrete_pattern == 0 or types_compatible(concrete_pattern, actual_arg) == false:
+                if concrete_pattern == 0 or types_compatible(concrete_pattern as TypeId, actual_arg as TypeId) == false:
                     matches = 0
                     break
             if matches == 0:
@@ -34573,7 +34574,7 @@ impl Sema:
     mut fn type_implements_trait(tid: i32, trait_sym: i32) -> bool:
         if tid == 0 or trait_sym == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if trait_sym == syms.copy_trait:
             return is_copy(resolved) != 0
         // Every Copy value has a valid Clone operation: cloning it is the
@@ -34626,7 +34627,7 @@ impl Sema:
     fn type_implements_trait_frozen(tid: i32, trait_sym: i32) -> bool:
         if tid == 0 or trait_sym == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if trait_sym == syms.copy_trait:
             return is_copy_frozen(resolved) != 0
         if trait_sym == syms.clone_trait and is_copy_frozen(resolved) != 0:
@@ -34654,7 +34655,7 @@ impl Sema:
         select_trait_impl(type_sym, trait_sym) != 0
 
     mut fn type_struct_fields_satisfy_thread_trait(struct_tid: i32, trait_sym: i32) -> bool:
-        let resolved = resolve_alias(struct_tid)
+        let resolved = resolve_alias(struct_tid as TypeId)
         let te_start = get_type_d1(resolved)
         let field_count = get_type_d2(resolved)
         for fi in 0..field_count:
@@ -34664,7 +34665,7 @@ impl Sema:
         true
 
     mut fn type_enum_payloads_satisfy_thread_trait(enum_tid: i32, trait_sym: i32) -> bool:
-        let resolved = resolve_alias(enum_tid)
+        let resolved = resolve_alias(enum_tid as TypeId)
         let variant_count = get_type_d2(resolved)
         var pos = get_type_d1(resolved)
         for vi in 0..variant_count:
@@ -34677,7 +34678,7 @@ impl Sema:
         true
 
     mut fn type_generic_inst_decl_satisfies_thread_trait(tid: i32, trait_sym: i32) -> bool:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         // The instance's own template declaration, by identity (#750).
         let decl = generic_inst_decl_node(resolved as i32)
         if decl == 0:
@@ -34689,7 +34690,7 @@ impl Sema:
         // 0 for one spelled by a type parameter (`x: T`), and substituting
         // 0 made every generic struct with such a field neither Send nor
         // Sync, whatever its arguments.
-        let tk = get_type_kind(resolve_alias(base_tid))
+        let tk = get_type_kind(resolve_alias(base_tid as TypeId))
         if tk == TypeKind.TY_STRUCT:
             for fi in 0..type_reflection_field_count(resolved as i32):
                 if type_satisfies_thread_trait(type_reflection_field_type(resolved as i32, fi), trait_sym) == false:
@@ -34704,7 +34705,7 @@ impl Sema:
         false
 
     mut fn type_generic_inst_satisfies_thread_trait(tid: i32, trait_sym: i32) -> bool:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let base = get_generic_inst_base(resolved as i32)
         let base_name = pool_resolve_symbol(base)
         // §19.1: the marker's contents change through a shared view with no
@@ -34758,7 +34759,7 @@ impl Sema:
     mut fn type_satisfies_thread_trait(tid: i32, trait_sym: i32) -> bool:
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_ERR or tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_VOID or tk == TypeKind.TY_NEVER or tk == TypeKind.TY_STR:
             return true
@@ -34874,7 +34875,7 @@ impl Sema:
         0
 
     fn type_symbol_for_bounds(tid: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST:
             return get_type_d0(resolved)
@@ -34922,7 +34923,7 @@ impl Sema:
     // declared in more than one file keys by its declaration's identity
     // symbol (#1457), the same one its methods were registered under.
     fn method_owner_symbol_for_type(tid: i32) -> i32:
-        var resolved = resolve_alias(tid)
+        var resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             return get_generic_inst_base(resolved as i32)
         let named = get_type_name(resolved)
@@ -35599,7 +35600,7 @@ impl Sema:
             if by_view and get_type_kind(resolve_alias(sig_param_type(sig_idx, pi) as TypeId)) != TypeKind.TY_REF: by_view = false
         // A key projection returns a key of the type its body gives.
         let want = if method == "cmp": ty_i32 as i32 else if method == "key": sig_return_type(sig_idx) else: ty_bool as i32
-        if not by_view or types_compatible(want, sig_return_type(sig_idx)) == false:
+        if not by_view or types_compatible(want as TypeId, sig_return_type(sig_idx) as TypeId) == false:
             let what = if method == "cmp": "`<` orders" else if method == "key": "`==` and a map compare" else: "`==` compares"
             let shape = if method == "cmp": "fn cmp(other: &Self) -> i32" else if method == "key": "fn key()" else: "fn eq(other: &Self) -> bool"
             emit_error_with_help(f"{what} a `{type_name(resolved)}` inside this value by `{type_name(resolved)}.{method}`, which does not have the shape the trait declares (§11.7)", node, f"declare it `{shape}`")
@@ -35634,7 +35635,7 @@ impl Sema:
             return
         let impl_node: i32 = method_impl_nodes.get(deref_fn).unwrap()
         let resolved = resolve_alias(source_ty as TypeId) as i32
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_GENERIC_INST:
             return
         let target = impl_target_match(impl_node, resolved)
         if target.ok == 0:
@@ -36038,11 +36039,11 @@ impl Sema:
         let resolved = resolve_alias(val_type as TypeId) as i32
         var base = 0
         var td_node: i32 = 0
-        if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
+        if get_type_kind(resolved as TypeId) == TypeKind.TY_GENERIC_INST:
             base = get_generic_inst_base(resolved)
             td_node = generic_inst_decl_node(resolved)
-        else if get_type_kind(resolved) == TypeKind.TY_ENUM:
-            base = get_type_d0(resolved)
+        else if get_type_kind(resolved as TypeId) == TypeKind.TY_ENUM:
+            base = get_type_d0(resolved as TypeId)
             if type_decl_nodes_by_tid.contains(resolved):
                 td_node = type_decl_nodes_by_tid.get(resolved).unwrap()
         if base == 0:
@@ -36617,7 +36618,7 @@ impl Sema:
                 result = ensure_exact_type(TypeKind.TY_SLICE, elem_ty, 0, 0) as i32
                 record_builtin_receiver_view_origins(node, expr)
         else if owned:
-            if kind == TypeKind.TY_SLICE and is_copy(elem_ty) == 0:
+            if kind == TypeKind.TY_SLICE and is_copy(elem_ty as TypeId) == 0:
                 emit_error(f"`{name}()` on an owned slice copies the element out; `{type_name(elem_ty)}` is not Copy — observe it through a place, or move from the collection that owns it", node)
                 return 0
             result = ensure_option_type_for(elem_ty)
@@ -36691,7 +36692,7 @@ impl Sema:
         let fn_ty = callable_fn_type(callable_ty as TypeId)
         if fn_ty == 0:
             return 0
-        get_type_d2(fn_ty)
+        get_type_d2(fn_ty as TypeId)
 
     mut fn list_sequence_return_type(recv_type: i32, arg_count: i32, node: i32) -> i32:
         if arg_count != 0:
@@ -36772,10 +36773,10 @@ impl Sema:
             if fn_ty2 == 0:
                 emit_error("Option.unwrap_or_else() expects a function argument", node)
                 return 0
-            if get_type_d1(fn_ty2) != 0:
+            if get_type_d1(fn_ty2 as TypeId) != 0:
                 emit_error("Option.unwrap_or_else() expects a zero-argument function", node)
                 return 0
-            let default_ty = get_type_d2(fn_ty2)
+            let default_ty = get_type_d2(fn_ty2 as TypeId)
             let join_expected = default_join_demand(if has_expected_type != 0: expected_expr_type as i32 else: 0, elem_ty)
             let joined = resolve_contextual_default_join(join_expected, recv_node, elem_ty, 0, lazy_default_origin_node(default_node), default_ty, D22_JOIN_ROLE_LAZY_RESULT, node, "Option.unwrap_or_else")
             complete_lazy_fallback_result(default_node, fn_ty2, joined)
@@ -36992,7 +36993,7 @@ impl Sema:
                 let elem_resolved = resolve_alias(iter_elem_ty as TypeId)
                 if get_type_kind(elem_resolved) == TypeKind.TY_REF and get_type_d1(elem_resolved) == 0:
                     let pointee = get_type_d0(elem_resolved)
-                    if pointee != 0 and get_type_kind(resolve_alias(pointee)) != TypeKind.TY_REF and is_copy(pointee) != 0:
+                    if pointee != 0 and get_type_kind(resolve_alias(pointee as TypeId)) != TypeKind.TY_REF and is_copy(pointee as TypeId) != 0:
                         collect_copy_elements.insert(node, pointee)
                         return ensure_list_type_for(pointee)
                 return ensure_list_type_for(iter_elem_ty)
@@ -37745,7 +37746,7 @@ impl Sema:
     fn dyn_trait_symbol_for_type(tid: i32) -> i32:
         if tid == 0:
             return 0
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_TRAIT_OBJ:
             return get_type_d0(resolved)
@@ -37761,13 +37762,13 @@ impl Sema:
     fn std_box_payload_type(tid: i32) -> i32:
         if tid == 0 or type_is_std_box_inst(tid) == false:
             return 0
-        get_generic_inst_arg(resolve_alias(tid) as i32, 0)
+        get_generic_inst_arg(resolve_alias(tid as TypeId) as i32, 0)
 
     // The pointee of a `&T` or `*T`, else 0.
     fn ref_pointee_type(tid: i32) -> i32:
         if tid == 0:
             return 0
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk != TypeKind.TY_REF and tk != TypeKind.TY_PTR:
             return 0
@@ -37776,7 +37777,7 @@ impl Sema:
     fn type_is_box_dyn_trait(tid: i32) -> bool:
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return false
         let base = get_generic_inst_base(resolved as i32)
@@ -38062,7 +38063,7 @@ impl Sema:
         ty_void as i32
 
     fn dyn_arg_concrete_type_symbol(tid: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
             return type_symbol_for_bounds(get_type_d0(resolved))
@@ -38270,7 +38271,7 @@ impl Sema:
             var si = implicit_binding_types.len() - 1
             while si >= 0:
                 let bind_ty: i32 = implicit_binding_types[si]
-                if types_compatible(expected_ty, bind_ty):
+                if types_compatible(expected_ty as TypeId, bind_ty as TypeId):
                     resolved_map.insert(pi, 0 - implicit_binding_syms[si])
                     break
                 si -= 1
@@ -38339,7 +38340,7 @@ impl Sema:
             var found = 0
             while si >= 0:
                 let bind_ty: i32 = implicit_binding_types[si]
-                if types_compatible(expected_ty, bind_ty):
+                if types_compatible(expected_ty as TypeId, bind_ty as TypeId):
                     let bind_sym = implicit_binding_syms[si]
                     resolved_map.insert(pi, 0 - bind_sym)
                     filled = 1
@@ -39123,7 +39124,7 @@ impl Sema:
             if worker_fn_ty == 0:
                 emit_error("spawn() requires a fn() -> i32 worker", node)
             else:
-                if get_type_d1(worker_fn_ty) != 0 or get_type_d2(worker_fn_ty) != ty_i32:
+                if get_type_d1(worker_fn_ty as TypeId) != 0 or get_type_d2(worker_fn_ty as TypeId) != ty_i32:
                     emit_error("spawn() requires a fn() -> i32 worker", node)
             if named_types.contains(syms.scoped_join_handle):
                 call_builtins.insert(node, CallBuiltin.ScopeSpawn as i32)
@@ -39311,8 +39312,8 @@ impl Sema:
                         reject_implicit_numeric_narrowing(static_payload_arg_node, expected_ty, arg_ty)
                     let static_payload_materializes_copy = record_contextual_copy_adjustment(static_payload_arg_node, expected_ty, arg_ty)
                     // #1368: an aggregate payload's elements do not convert.
-                    if value_aggregate_repr_differs(expected_ty, arg_ty) or (types_compatible(expected_ty, arg_ty) == false and static_payload_materializes_copy == 0):
-                        if value_aggregate_repr_differs(expected_ty, arg_ty) or arithmetic_result_type(expected_ty, arg_ty) == 0:
+                    if value_aggregate_repr_differs(expected_ty, arg_ty) or (types_compatible(expected_ty as TypeId, arg_ty as TypeId) == false and static_payload_materializes_copy == 0):
+                        if value_aggregate_repr_differs(expected_ty, arg_ty) or arithmetic_result_type(expected_ty as TypeId, arg_ty as TypeId) == 0:
                             let owner_name = type_name(obj_type)
                             let variant_name = with_str_clone_ref(pool_resolve(field))
                             emit_argument_type_mismatch(owner_name ++ "." ++ variant_name, field, ai, ai, expected_ty, arg_ty, if static_payload_arg_node > 0: static_payload_arg_node else: node)
@@ -39475,7 +39476,7 @@ impl Sema:
                         let mc_act_ty = arg_types[mc_pai]
                         mc_sc_all_args.push(if mc_has_resolved_args: get_resolved_call_arg(node, mc_pai) else: ast.get_extra(extra_start + mc_pai))
                         if mc_exp_ty != 0 and mc_act_ty != 0:
-                            if type_is_dyn_object(resolve_alias(mc_exp_ty)) == 0:
+                            if type_is_dyn_object(resolve_alias(mc_exp_ty as TypeId)) == 0:
                                 let mc_perr_arg = if mc_has_resolved_args: get_resolved_call_arg(node, mc_pai) else: ast.get_extra(extra_start + mc_pai)
                                 let mc_compat = call_arg_type_compatible(mc_exp_ty, mc_act_ty)
                                 if mc_compat == 0:
@@ -39509,7 +39510,7 @@ impl Sema:
                             let exp_ty = substitute_current(mc_stored_ty, mc_subst_count)
                             let arg_ty = arg_types[mc_ai]
                             if exp_ty != 0 and arg_ty != 0:
-                                let exp_r = resolve_alias(exp_ty)
+                                let exp_r = resolve_alias(exp_ty as TypeId)
                                 if type_is_dyn_object(exp_r) == 0:
                                     let mc_err_arg = if mc_has_resolved_args: get_resolved_call_arg(node, mc_ai) else: ast.get_extra(extra_start + mc_ai)
                                     if call_arg_type_compatible(exp_ty, arg_ty) == 0:
@@ -39936,7 +39937,7 @@ impl Sema:
             if arg_count == 1:
                 let cap_ty = arg_types[0]
                 if cap_ty != 0:
-                    let cap_kind = get_type_kind(resolve_alias(cap_ty))
+                    let cap_kind = get_type_kind(resolve_alias(cap_ty as TypeId))
                     if cap_kind != TypeKind.TY_INT:
                         emit_error("Channel() capacity must be an integer", ast.get_extra(args_start))
                         return 0
@@ -39947,7 +39948,7 @@ impl Sema:
                 return 0
             let ch_ty = arg_types[0]
             if ch_ty != 0:
-                let ch_kind = get_type_kind(resolve_alias(ch_ty))
+                let ch_kind = get_type_kind(resolve_alias(ch_ty as TypeId))
                 if ch_kind != TypeKind.TY_INT:
                     emit_error("send() expects channel handle as integer value", ast.get_extra(args_start))
                     return 0
@@ -39957,7 +39958,7 @@ impl Sema:
                 emit_task_sendability_error(payload_node, "channel send requires Send value")
                 return 0
             if payload_ty != 0:
-                let payload_kind = get_type_kind(resolve_alias(payload_ty))
+                let payload_kind = get_type_kind(resolve_alias(payload_ty as TypeId))
                 if payload_kind != TypeKind.TY_INT:
                     emit_error("send() currently supports integer payloads", payload_node)
                     return 0
@@ -39968,7 +39969,7 @@ impl Sema:
                 return 0
             let ch_ty = arg_types[0]
             if ch_ty != 0:
-                let ch_kind = get_type_kind(resolve_alias(ch_ty))
+                let ch_kind = get_type_kind(resolve_alias(ch_ty as TypeId))
                 if ch_kind != TypeKind.TY_INT:
                     emit_error("recv() expects channel handle as integer value", ast.get_extra(args_start))
                     return 0
@@ -39979,7 +39980,7 @@ impl Sema:
                 return 0
             let ch_ty = arg_types[0]
             if ch_ty != 0:
-                let ch_kind = get_type_kind(resolve_alias(ch_ty))
+                let ch_kind = get_type_kind(resolve_alias(ch_ty as TypeId))
                 if ch_kind != TypeKind.TY_INT:
                     emit_error("close() expects channel handle as integer value", ast.get_extra(args_start))
                     return 0
@@ -39998,7 +39999,7 @@ impl Sema:
                 emit_error("embed_file() takes exactly one string argument", node)
                 return ty_str as i32
             let path_ty = arg_types[0]
-            if path_ty != 0 and types_compatible(ty_str as i32, path_ty) == false:
+            if path_ty != 0 and types_compatible(ty_str as TypeId, path_ty as TypeId) == false:
                 emit_error("embed_file() argument must be str-compatible", ast.get_extra(args_start))
                 return ty_str as i32
             let path_node = ast.get_extra(args_start)
@@ -40037,7 +40038,7 @@ impl Sema:
                 let arg_ty = arg_types[ai]
                 if arg_ty == 0:
                     return 0
-                let arg_resolved = resolve_alias(arg_ty)
+                let arg_resolved = resolve_alias(arg_ty as TypeId)
                 let arg_kind = get_type_kind(arg_resolved)
                 if arg_kind == TypeKind.TY_FLOAT:
                     if target != 0 and arg_resolved != target:
@@ -40176,7 +40177,7 @@ impl Sema:
         false
 
     fn type_reflection_field_count(tid: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
             return get_type_d2(resolved)
@@ -40216,7 +40217,7 @@ impl Sema:
         only
 
     fn type_reflection_field_name(tid: i32, field_index: isize) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
             let te_start = get_type_d1(resolved)
@@ -40245,7 +40246,7 @@ impl Sema:
         for _ in 0..8:
             let kind = get_type_kind(cur as TypeId)
             if kind != TypeKind.TY_REF and kind != TypeKind.TY_PTR: break
-            cur = resolve_alias(get_type_d0(cur as TypeId)) as i32
+            cur = resolve_alias((get_type_d0(cur as TypeId)) as TypeId) as i32
         if cur <= 0 or field == 0: return -1
         let count = type_reflection_field_count(cur)
         let text = pool_resolve_symbol(field)
@@ -40381,7 +40382,7 @@ impl Sema:
             field_access_owners.insert(key, owner)
 
     mut fn type_reflection_field_type(tid: i32, field_index: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
             let te_start = get_type_d1(resolved)
@@ -40422,7 +40423,7 @@ impl Sema:
         -1
 
     fn type_reflection_field_type_frozen(tid: i32, field_index: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
             let te_start = get_type_d1(resolved)
@@ -40446,7 +40447,7 @@ impl Sema:
         0
 
     fn type_reflection_variant_base(tid: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_ENUM:
             return resolved as i32
@@ -40459,7 +40460,7 @@ impl Sema:
         0
 
     fn type_reflection_variant_position(base_tid: i32, variant_index: i32) -> i32:
-        let resolved = resolve_alias(base_tid)
+        let resolved = resolve_alias(base_tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_ENUM:
             return -1
         let te_start = get_type_d1(resolved)
@@ -40478,7 +40479,7 @@ impl Sema:
         let base_tid = type_reflection_variant_base(tid)
         if base_tid == 0:
             return 0
-        get_type_d2(base_tid)
+        get_type_d2(base_tid as TypeId)
 
     fn type_reflection_variant_name(tid: i32, variant_index: i32) -> i32:
         let base_tid = type_reflection_variant_base(tid)
@@ -40514,7 +40515,7 @@ impl Sema:
         let payload_count: i32 = type_extra[(pos + 1)]
         if payload_index < 0 or payload_index >= payload_count:
             return 0
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let base_sym = get_generic_inst_base(resolved as i32)
             let name_sym: i32 = type_extra[pos]
@@ -40535,7 +40536,7 @@ impl Sema:
         let payload_count = type_extra[(pos + 1)]
         if payload_index < 0 or payload_index >= payload_count:
             return 0
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let name_sym = type_extra[pos]
             let payloads = enum_variant_payload_types_frozen(resolved as i32, name_sym)
@@ -40635,7 +40636,7 @@ impl Sema:
             if arg_count != 0:
                 emit_error("type.fields() takes no arguments", node)
                 return -1
-            let resolved = resolve_alias(obj_type)
+            let resolved = resolve_alias(obj_type as TypeId)
             let tk = get_type_kind(resolved)
             if tk != TypeKind.TY_STRUCT and tk != TypeKind.TY_GENERIC_INST:
                 emit_error("type.fields() requires a struct type", node)
@@ -43013,7 +43014,7 @@ impl Sema:
     fn type_contains_mut_slice(tid: i32) -> bool:
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_SLICE:
             return get_type_d1(resolved) != 0
@@ -43036,7 +43037,7 @@ impl Sema:
     fn type_is_ephemeral_value(tid: i32) -> bool:
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_SLICE:
             return true
@@ -44747,7 +44748,7 @@ impl Sema:
         let resolved = resolve_alias(tid)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            return get_type_name(get_type_d0(resolved))
+            return get_type_name(get_type_d0(resolved) as TypeId)
         if tk == TypeKind.TY_STRUCT:
             return get_type_d0(resolved)
         if tk == TypeKind.TY_ENUM:
@@ -44757,7 +44758,7 @@ impl Sema:
         0
 
     fn enum_repr_type(tid: i32) -> i32:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_ENUM:
             return 0
         let opt = disc_repr_types.get(resolved as i32)

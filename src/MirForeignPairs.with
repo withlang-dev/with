@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 // D66 retained variadic pairs (#1652, spec §16.2b.9 "Pairs configured across
 // calls", "Retained borrows"): where a resource's callback pair is proven
 // compatible.

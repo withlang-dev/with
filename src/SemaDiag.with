@@ -4,6 +4,7 @@ use Sema
 use Ast
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use Diagnostic
 use InternPool
 use render
@@ -104,7 +105,7 @@ impl Sema:
         // c_import auto-coercion: allow bool → integer at ABI boundary
         let arg_resolved = resolve_alias(arg_ty as TypeId)
         let arg_k = get_type_kind(arg_resolved)
-        let par_k = get_type_kind(resolve_alias(param_ty))
+        let par_k = get_type_kind(resolve_alias(param_ty as TypeId))
         if arg_k == TypeKind.TY_BOOL and par_k == TypeKind.TY_INT:
             return true
         // str → C string (§16.3c, D47): a `str` is lent to a c_imported
@@ -1561,7 +1562,7 @@ impl Sema:
     // ── Type name formatting ─────────────────────────────────────────
 
     fn type_name(tid: i32) -> str:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_ERR:
             return "<error>"

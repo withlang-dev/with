@@ -9,6 +9,7 @@ use Sema
 use SemaCheck
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use SemaTypes
 use rt.rt_core
 
@@ -368,7 +369,7 @@ fn ct_fresh_sym(intern: &InternPool, prefix: &str, seed: i32):
 
 impl Sema:
     fn ct_build_type_expr(mut pool: AstPool, intern: &InternPool, type_id: i32, node: i32) -> i32:
-        let resolved = resolve_alias(type_id)
+        let resolved = resolve_alias(type_id as TypeId)
         let start = pool.get_start(node)
         let end = pool.get_end(node)
         let tk = get_type_kind(resolved)
@@ -637,7 +638,7 @@ impl Sema:
             )
             return pool.add_node(NodeKind.NK_RANGE, pool.get_start(node), pool.get_end(node), start_node as i32, end_node as i32, value.extra_start) as i32
         if value.kind == ComptimeValueKind.CV_STRUCT:
-            let resolved = resolve_alias(value.type_id)
+            let resolved = resolve_alias(value.type_id as TypeId)
             if get_type_kind(resolved) != TypeKind.TY_STRUCT:
                 return 0
             let name_sym = intern.intern(pool_resolve(get_type_d0(resolved)))
@@ -1832,7 +1833,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 
@@ -2072,7 +2073,7 @@ impl Sema:
             let enum_tid = lookup_named_type_visible(out.get_data0(decl))
             if enum_tid == 0:
                 return false
-            let enum_resolved = resolve_alias(enum_tid)
+            let enum_resolved = resolve_alias(enum_tid as TypeId)
             if get_type_kind(enum_resolved) != TypeKind.TY_ENUM:
                 return false
             var pos = get_type_d1(enum_resolved)
@@ -2090,7 +2091,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return false
         let te_start = get_type_d1(resolved)
@@ -2260,7 +2261,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return false
         let te_start = get_type_d1(resolved)
@@ -2300,7 +2301,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_ENUM:
             return false
         let tp_start = ct_type_decl_tp_start(out, decl)
@@ -2434,7 +2435,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 
@@ -2503,7 +2504,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 
@@ -2576,7 +2577,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 
@@ -2730,7 +2731,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != (if is_enum: TypeKind.TY_ENUM else: TypeKind.TY_STRUCT):
             return generated
 
@@ -2789,7 +2790,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_ENUM:
             return generated
 
@@ -2897,7 +2898,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != (if is_enum: TypeKind.TY_ENUM else: TypeKind.TY_STRUCT):
             return generated
 
@@ -2984,7 +2985,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 
@@ -3227,7 +3228,7 @@ impl Sema:
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
             return generated
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 

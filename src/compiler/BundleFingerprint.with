@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 // D39 bundle interfaces (wo_bundles.md, decisions.md D39): the
 // exported-declaration fingerprint.
 //

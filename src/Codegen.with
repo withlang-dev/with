@@ -10,6 +10,7 @@ use Ast
 use InternPool
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use Mir
 use MirLower
 use Sema
@@ -1681,15 +1682,15 @@ impl Codegen:
         di_ty
 
     mut fn debug_create_di_type(sema_tid: i32) -> i64:
-        let kind = sema.get_type_kind(sema_tid)
+        let kind = sema.get_type_kind(sema_tid as TypeId)
         if kind == 3:
             // TypeKind.TY_BOOL
             return wl_di_create_basic_type(di_builder, "bool", 8, wl_dwarf_ate_boolean())
         if kind == 1:
             // TypeKind.TY_INT: d0 = width, d1 = signed, d2 = ptr_width flag
-            let width = sema.get_type_d0(sema_tid)
-            let is_signed = sema.get_type_d1(sema_tid)
-            let is_ptr_width = sema.get_type_d2(sema_tid)
+            let width = sema.get_type_d0(sema_tid as TypeId)
+            let is_signed = sema.get_type_d1(sema_tid as TypeId)
+            let is_ptr_width = sema.get_type_d2(sema_tid as TypeId)
             if is_ptr_width == 1:
                 let name = if is_signed == 1: "isize" else: "usize"
                 let encoding = if is_signed == 1: wl_dwarf_ate_signed() else: wl_dwarf_ate_unsigned()
@@ -1700,7 +1701,7 @@ impl Codegen:
                 return wl_di_create_basic_type(di_builder, f"u{width}", width as u64, wl_dwarf_ate_unsigned())
         if kind == 2:
             // TypeKind.TY_FLOAT: d0 = width
-            let width = sema.get_type_d0(sema_tid)
+            let width = sema.get_type_d0(sema_tid as TypeId)
             return wl_di_create_basic_type(di_builder, f"f{width}", width as u64, wl_dwarf_ate_float())
         if kind == 5:
             // TypeKind.TY_STR: { ptr, len }, so a debugger shows the bytes.
@@ -1715,7 +1716,7 @@ impl Codegen:
             return wl_di_create_unspecified_type(di_builder, "void")
         if kind == 13 or kind == 14:
             // TypeKind.TY_PTR / TypeKind.TY_REF: d0 = pointee tid
-            let pointee_tid = sema.get_type_d0(sema_tid)
+            let pointee_tid = sema.get_type_d0(sema_tid as TypeId)
             let pointee_di = debug_get_di_type(pointee_tid)
             // A `&str` view is the str's own `{ptr, len}` (#1810): a debugger
             // shows its bytes as it shows a str's.
@@ -1724,7 +1725,7 @@ impl Codegen:
             return wl_di_create_pointer_type(di_builder, pointee_di, 64)
         if kind == 6 or kind == 7:
             // TypeKind.TY_STRUCT / TypeKind.TY_ENUM: d0 = name sym
-            let name_sym = sema.get_type_d0(sema_tid)
+            let name_sym = sema.get_type_d0(sema_tid as TypeId)
             let name = intern.resolve(name_sym)
             return wl_di_create_unspecified_type(di_builder, name)
         wl_di_create_unspecified_type(di_builder, "unknown")
@@ -3171,7 +3172,7 @@ impl Codegen:
             // level-argument resolution, as for an NK_INDEX below, does.
             var sema_tid = sema.resolve_type_expr_frozen(type_node)
             if sema_tid <= 0:
-                sema_tid = sema.resolve_type_level_arg_expr_frozen(type_node)
+                sema_tid = sema.resolve_type_level_arg_expr_frozen(type_node) as TypeId
             if sema_tid > 0:
                 let sema_ty = sema_type_to_llvm(sema_tid)
                 if sema_ty != 0:
@@ -3275,7 +3276,7 @@ impl Codegen:
                 // A Unit element is a zero-size member (#1994), not the
                 // `i32` carrier a Unit value is materialized as.
                 let et_sema = type_expr_to_sema_type(et_node)
-                if et_sema > 0 and sema.get_type_kind(sema.resolve_alias(et_sema)) == TypeKind.TY_VOID:
+                if et_sema > 0 and sema.get_type_kind(sema.resolve_alias(et_sema as TypeId)) == TypeKind.TY_VOID:
                     elem_types.push(wl_void_type(context))
                 else:
                     elem_types.push(resolve_type(et_node))
@@ -3874,7 +3875,7 @@ impl Codegen:
     mut fn sema_generic_arg_llvm(sema_tid: i32, arg_idx: i32) -> i64:
         if sema_tid <= 0:
             return 0
-        if sema.get_type_kind(sema_tid) != TypeKind.TY_GENERIC_INST:
+        if sema.get_type_kind(sema_tid as TypeId) != TypeKind.TY_GENERIC_INST:
             return 0
         let ac = sema.get_generic_inst_arg_count(sema_tid)
         if arg_idx >= ac:
@@ -3897,8 +3898,8 @@ impl Codegen:
         tuple_type_from_elems(fields)
 
     mut fn get_or_create_generic_enum_type(sema_tid: i32) -> i64:
-        let resolved = sema.resolve_alias(sema_tid)
-        if resolved <= 0 or sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
+        let resolved = sema.resolve_alias(sema_tid as TypeId) as i32
+        if resolved <= 0 or sema.get_type_kind(resolved as TypeId) != TypeKind.TY_GENERIC_INST:
             return 0
         let cached = generic_enum_inst_types.get(resolved)
         if cached.is_some():
@@ -3907,7 +3908,7 @@ impl Codegen:
         if base_sym == 0 or not sema.named_types.contains(base_sym):
             return 0
         let base_tid: i32 = sema.named_types.get(base_sym).unwrap()
-        if sema.get_type_kind(base_tid) != TypeKind.TY_ENUM:
+        if sema.get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
             return 0
         let cg_base_sym = sema_sym_to_codegen_sym(base_sym)
         if cg_base_sym == 0:
@@ -3947,8 +3948,8 @@ impl Codegen:
             mono_struct_tp_starts.insert(mono_sym, tp_flat_start)
             mono_struct_tp_counts.insert(mono_sym, tp_count)
 
-        let te_start = sema.get_type_d1(base_tid)
-        let variant_count = sema.get_type_d2(base_tid)
+        let te_start = sema.get_type_d1(base_tid as TypeId)
+        let variant_count = sema.get_type_d2(base_tid as TypeId)
         // Reserve the variant range before resolving a payload: resolving one
         // can define another enum or instantiate another generic enum, and
         // each pushes its own range (#1430).
@@ -4022,7 +4023,7 @@ impl Codegen:
     mut fn sema_type_to_llvm(tid: i32) -> i64:
         if tid <= 0:
             return 0
-        let resolved_tid = sema.resolve_alias(tid)
+        let resolved_tid = sema.resolve_alias(tid as TypeId)
         let tk = sema.get_type_kind(resolved_tid)
         if tk == TypeKind.TY_GENERIC_INST:
             let base_sym = sema.get_type_d0(resolved_tid)
@@ -4035,7 +4036,7 @@ impl Codegen:
                 return wl_struct_type(context, list_data_i64(ch_fields), 1, 0)
             if sema.type_symbol_is_std_box(base_sym) and arg_count == 1:
                 let elem_tid = sema.get_generic_inst_arg(resolved_tid, 0)
-                let elem_resolved = sema.resolve_alias(elem_tid)
+                let elem_resolved = sema.resolve_alias(elem_tid as TypeId)
                 if sema.get_type_kind(elem_resolved) == TypeKind.TY_TRAIT_OBJ:
                     return get_dyn_fat_ptr_type()
                 return wl_ptr_type(context)
@@ -4107,7 +4108,7 @@ impl Codegen:
                 return wl_struct_type(context, list_data_i64(vip_fields), 3, 0)
             if base_sym != 0 and sema.named_types.contains(base_sym):
                 let base_tid: i32 = sema.named_types.get(base_sym).unwrap()
-                if sema.get_type_kind(base_tid) == TypeKind.TY_ENUM:
+                if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
                     return get_or_create_generic_enum_type(resolved_tid)
             // User-defined generic structs: Sema's instance (#1647).
             if cg_base_sym != 0 and generic_structs.contains(cg_base_sym):
@@ -4210,7 +4211,7 @@ impl Codegen:
             return get_dyn_fat_ptr_type()
         if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
             let pointee_tid = sema.get_type_d0(resolved_tid)
-            let pointee_resolved = sema.resolve_alias(pointee_tid)
+            let pointee_resolved = sema.resolve_alias(pointee_tid as TypeId)
             if sema.get_type_kind(pointee_resolved) == TypeKind.TY_TRAIT_OBJ:
                 return get_dyn_fat_ptr_type()
             // #1810: a `&str` view is `{ptr, len}` by value (TypeLayout).
@@ -4607,22 +4608,22 @@ impl Codegen:
     fn codegen_get_type_kind(tid: i32) -> i32:
         if tid >= 0 and tid < mir_type_kinds_len() as i32:
             return mir_type_kind_at(tid)
-        sema.get_type_kind(tid)
+        sema.get_type_kind(tid as TypeId)
 
     fn codegen_get_type_d0(tid: i32) -> i32:
         if tid >= 0 and tid < mir_type_d0_len() as i32:
             return mir_type_d0_at(tid)
-        sema.get_type_d0(tid)
+        sema.get_type_d0(tid as TypeId)
 
     fn codegen_get_type_d1(tid: i32) -> i32:
         if tid >= 0 and tid < mir_type_d1_len() as i32:
             return mir_type_d1_at(tid)
-        sema.get_type_d1(tid)
+        sema.get_type_d1(tid as TypeId)
 
     fn codegen_get_type_d2(tid: i32) -> i32:
         if tid >= 0 and tid < mir_type_d2_len() as i32:
             return mir_type_d2_at(tid)
-        sema.get_type_d2(tid)
+        sema.get_type_d2(tid as TypeId)
 
     fn codegen_get_type_extra(idx: i32) -> i32:
         if idx >= 0 and idx < mir_type_extra_len() as i32:
@@ -5254,7 +5255,7 @@ impl Codegen:
             return
         let offsets: List[i64] = []
         var at = ""
-        for i in 0..sema.get_type_d1(sema_tid):
+        for i in 0..sema.get_type_d1(sema_tid as TypeId):
             let off = sema.type_layout_tuple_elem_offset_frozen(sema_tid, i)
             offsets.push(off)
             at = if i == 0: f"{off}" else: at ++ f", {off}"
@@ -6034,7 +6035,7 @@ impl Codegen:
         let ty = sema.sig_param_type(sig_idx, pi)
         if ty <= 0:
             return false
-        let resolved = sema.resolve_alias(ty)
+        let resolved = sema.resolve_alias(ty as TypeId)
         sema.get_type_kind(resolved) == TypeKind.TY_REF and not sema.type_layout_is_str_view(resolved as i32)
 
     mut fn sig_abi_param_flags(sig_idx: i32, pi: i32) -> i32:
@@ -7469,7 +7470,7 @@ impl Codegen:
     // AST field types under codegen's LLVM type bindings and mapped LLVM
     // types back to Sema types (llvm_type_to_sema_type).
     mut fn get_or_create_generic_struct_type(sema_tid: i32) -> i64:
-        let resolved = sema.resolve_alias(sema_tid) as i32
+        let resolved = sema.resolve_alias(sema_tid as TypeId) as i32
         if resolved <= 0 or sema.get_type_kind(resolved as TypeId) != TypeKind.TY_GENERIC_INST:
             return 0
         let cached = generic_struct_inst_types.get(resolved)
@@ -7605,7 +7606,7 @@ impl Codegen:
         let param_count = sema.sig_get_param_count(sig_idx)
         let signature_ret_sema = sema.sig_return_type(sig_idx)
         let is_async = sema.task_fns.contains(sema_sym)
-        let ret_sema = if is_async: sema.unwrap_task_type(signature_ret_sema) as i32 else: signature_ret_sema
+        let ret_sema = if is_async: sema.unwrap_task_type(signature_ret_sema as TypeId) as i32 else: signature_ret_sema
         if is_async and ret_sema == signature_ret_sema:
             with_eprint(f"error: async concrete specialization for {label} has no Task result contract")
             had_error = 1

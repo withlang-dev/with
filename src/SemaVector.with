@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 // SemaVector — §4.3d SIMD vector types (D78, #1874): the facts Sema owns
 // about `Vector[T, N]` and `Mask[N, W]`.
 //

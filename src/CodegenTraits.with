@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 use Codegen
 use FnAbi
 use compiler.CodegenUnitsPolicy
@@ -1309,7 +1310,7 @@ impl Codegen:
         0
 
     mut fn emit_list_new_global(name_sym: i32, list_tid: i32, is_mut: i32) -> bool:
-        let resolved = sema.resolve_alias(list_tid)
+        let resolved = sema.resolve_alias(list_tid as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return false
         let base_sym = sema.get_type_d0(resolved)
@@ -2491,7 +2492,7 @@ impl Codegen:
                 let ann_ty = sema.resolve_type_expr_frozen(ann_node)
                 if ann_ty != 0:
                     binding_ty = ann_ty as i32
-        let resolved_binding_ty = if binding_ty != 0: sema.resolve_alias(binding_ty) else: 0
+        let resolved_binding_ty: i32 = if binding_ty != 0: sema.resolve_alias(binding_ty as TypeId) as i32 else: 0
         // D39: interface-provided storage — declare the external (module-
         // prefixed) global; the bundle's object defines it and owns its drop.
         if pool.let_decl_is_interface_provided(let_node):
@@ -2523,9 +2524,9 @@ impl Codegen:
             if ct_inner != 0:
                 value_node = ct_inner
 
-        let inferred_value_ty =
+        let inferred_value_ty: i32 =
             if sema.typed_expr_types.contains(value_node):
-                sema.resolve_alias(sema.typed_expr_types.get(value_node).unwrap() as TypeId)
+                sema.resolve_alias(sema.typed_expr_types.get(value_node).unwrap() as TypeId) as i32
             else:
                 0
         var const_binding_ty = if resolved_binding_ty != 0: resolved_binding_ty else: inferred_value_ty
@@ -2536,15 +2537,15 @@ impl Codegen:
             let lit_name = if lit_sym != 0: with_str_clone_ref(intern.resolve(lit_sym)) else: ""
             let sema_lit_sym = if lit_name.len() > 0: sema.pool_lookup_symbol(lit_name) else: 0
             if sema_lit_sym != 0 and sema.named_types.contains(sema_lit_sym):
-                const_binding_ty = sema.resolve_alias(sema.named_types.get(sema_lit_sym).unwrap() as TypeId)
+                const_binding_ty = sema.resolve_alias(sema.named_types.get(sema_lit_sym).unwrap() as TypeId) as i32
 
         if pool.kind(value_node) == NodeKind.NK_NULL_LIT:
             var null_ty = resolved_binding_ty
             if null_ty == 0 and sema.typed_expr_types.contains(value_node):
                 let inferred_null_ty = sema.typed_expr_types.get(value_node).unwrap()
                 if inferred_null_ty != 0:
-                    null_ty = sema.resolve_alias(inferred_null_ty)
-            let null_tk = if null_ty != 0: sema.get_type_kind(null_ty) else: 0
+                    null_ty = sema.resolve_alias(inferred_null_ty as TypeId) as i32
+            let null_tk = if null_ty != 0: sema.get_type_kind(null_ty as TypeId) else: 0
             if null_tk == TypeKind.TY_PTR or null_tk == TypeKind.TY_REF:
                 let global_ty = sema_type_to_llvm(null_ty)
                 if global_ty != 0:
@@ -2553,7 +2554,7 @@ impl Codegen:
         // §4.3d: a vector global is its constant vector when Sema's splat or
         // construction folds, else storage the main wrapper initializes —
         // never the scalar a literal initializer names.
-        if const_binding_ty != 0 and (sema.get_type_kind(const_binding_ty) == TypeKind.TY_VECTOR or sema.get_type_kind(const_binding_ty) == TypeKind.TY_MASK):
+        if const_binding_ty != 0 and (sema.get_type_kind(const_binding_ty as TypeId) == TypeKind.TY_VECTOR or sema.get_type_kind(const_binding_ty as TypeId) == TypeKind.TY_MASK):
             let vector_init = try_eval_const_llvm(value_node, const_binding_ty as i32)
             if vector_init != 0:
                 let vector_global_ty = sema_type_to_llvm(const_binding_ty)
@@ -2568,7 +2569,7 @@ impl Codegen:
         if eval.ok:
             let val = eval.value
             if resolved_binding_ty != 0:
-                let binding_kind = sema.get_type_kind(resolved_binding_ty)
+                let binding_kind = sema.get_type_kind(resolved_binding_ty as TypeId)
                 if binding_kind == TypeKind.TY_PTR or binding_kind == TypeKind.TY_REF:
                     let global_ty = sema_type_to_llvm(resolved_binding_ty)
                     if global_ty != 0 and val == 0:
@@ -2583,7 +2584,7 @@ impl Codegen:
                 if pointer_ty != 0 and wl_get_type_kind(pointer_ty) == wl_pointer_type_kind():
                     record_module_binding_global(name_sym, pointer_ty, const_int_address(val, pointer_ty), is_mut)
                     return
-            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty) == TypeKind.TY_FLOAT:
+            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty as TypeId) == TypeKind.TY_FLOAT:
                 let global_ty = sema_type_to_llvm(resolved_binding_ty)
                 record_module_binding_global(name_sym, global_ty, wl_const_real(global_ty, val as f64), is_mut)
                 return
@@ -2592,7 +2593,7 @@ impl Codegen:
                 const_int_vals.push(val)
             // Respect the sema-resolved binding type when available.
             var global_ty = if val < -2147483648 or val > 2147483647: wl_i64_type(context) else: wl_i32_type(context)
-            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty) == TypeKind.TY_INT:
+            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty as TypeId) == TypeKind.TY_INT:
                 let inferred_llvm = sema_type_to_llvm(resolved_binding_ty)
                 if inferred_llvm != 0:
                     global_ty = inferred_llvm
@@ -2600,7 +2601,7 @@ impl Codegen:
             return
 
         if const_binding_ty != 0:
-            let binding_kind = sema.get_type_kind(const_binding_ty)
+            let binding_kind = sema.get_type_kind(const_binding_ty as TypeId)
             if binding_kind == TypeKind.TY_INT or binding_kind == TypeKind.TY_BOOL or binding_kind == TypeKind.TY_FLOAT or binding_kind == TypeKind.TY_STRUCT or binding_kind == TypeKind.TY_ARRAY or binding_kind == TypeKind.TY_PTR or binding_kind == TypeKind.TY_REF:
                 let init = try_eval_const_llvm(value_node, const_binding_ty as i32)
                 if init != 0:
@@ -2608,8 +2609,8 @@ impl Codegen:
                     if global_ty != 0:
                         // An exactly-folded 64-bit integer (SIZE_MAX, say) is a
                         // known constant for the initializers that read it.
-                        if binding_kind == TypeKind.TY_INT and is_mut == 0 and sema.get_type_d0(const_binding_ty) <= 64:
-                            let words = pool.int_literal_expr_bits(value_node, sema.get_type_d0(const_binding_ty), sema.get_type_d1(const_binding_ty))
+                        if binding_kind == TypeKind.TY_INT and is_mut == 0 and sema.get_type_d0(const_binding_ty as TypeId) <= 64:
+                            let words = pool.int_literal_expr_bits(value_node, sema.get_type_d0(const_binding_ty as TypeId), sema.get_type_d1(const_binding_ty as TypeId))
                             if words.ok != 0 and words.overflow == 0:
                                 const_int_syms.push(name_sym)
                                 const_int_vals.push(words.lo as i64)
@@ -2677,7 +2678,7 @@ impl Codegen:
             if float_negate:
                 value_text = "-" ++ value_text
             var global_ty = wl_f64_type(context)
-            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty) == TypeKind.TY_FLOAT:
+            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty as TypeId) == TypeKind.TY_FLOAT:
                 let inferred_llvm = sema_type_to_llvm(resolved_binding_ty)
                 if inferred_llvm != 0:
                     global_ty = inferred_llvm

@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 // D39 bundle interfaces (wo_bundles.md, decisions.md D39): the `.wi`
 // emitter and the exported-declaration model the fingerprint hashes.
 //
@@ -347,7 +348,7 @@ impl BundleEmitter:
     // every named type bare (visibility in the .wi section follows the same
     // `use` lines the source had), never a placeholder.
     mut fn spell(sema: &Sema, tid: i32) -> str:
-        let resolved = sema.resolve_alias(tid)
+        let resolved = sema.resolve_alias(tid as TypeId)
         let tk = sema.get_type_kind(resolved)
         if tk == TypeKind.TY_INT:
             let bits = sema.get_type_d0(resolved)
@@ -764,7 +765,7 @@ impl BundleEmitter:
             // A declared `@[effect]` pin is the parameter's contract (D30
             // step 2): the interface prints it and the row carries it.
             let pinned = bx_effect_pin_bits_of(ast, node, name_sym)
-            let declared_eff = if pinned >= 0: pinned else: sema.declared_param_effect(pi, ptid, receiver_mode, sema.is_copy_frozen(ptid))
+            let declared_eff = if pinned >= 0: pinned else: sema.declared_param_effect(pi, ptid, receiver_mode, sema.is_copy_frozen(ptid as TypeId))
             // #3401: a package's interface records what was inferred. A body
             // that stores or returns its parameter gives it an effect the
             // declaration does not state, and a caller reads it (§12.4: a
@@ -772,7 +773,7 @@ impl BundleEmitter:
             // it is printed as the pin a person would write.
             // Only a callable parameter has a reader of it: a value handed
             // over by value is the callee's whatever it does with it.
-            let escapes_unstated = tree and pinned < 0 and sema.get_type_kind(sema.resolve_alias(ptid)) == TypeKind.TY_FN and (declared_eff & EFF_ESCAPE_VALUE) == 0 and (sema.sig_param_effect(sig, pi) & (EFF_ESCAPE_VALUE | EFF_STORE_IN_RECEIVER)) != 0 and not ast.fn_decl_body_is_interface(node)
+            let escapes_unstated = tree and pinned < 0 and sema.get_type_kind(sema.resolve_alias(ptid as TypeId)) == TypeKind.TY_FN and (declared_eff & EFF_ESCAPE_VALUE) == 0 and (sema.sig_param_effect(sig, pi) & (EFF_ESCAPE_VALUE | EFF_STORE_IN_RECEIVER)) != 0 and not ast.fn_decl_body_is_interface(node)
             let eff = if escapes_unstated: declared_eff | EFF_ESCAPE_VALUE else: declared_eff
             if escapes_unstated:
                 let names = sema_effect_bits_text(eff)
@@ -801,7 +802,7 @@ impl BundleEmitter:
             // #3401: a package's interface records what was inferred: a
             // callable parameter its body invokes at most once is printed
             // `once`, as a person would declare it.
-            let once = fn_param_is_once(pflags) or (tree and not ast.fn_decl_body_is_interface(node) and sema.get_type_kind(sema.resolve_alias(ptid)) == TypeKind.TY_FN and sema.sig_param_invoke_many_at(sig, pi) == 0)
+            let once = fn_param_is_once(pflags) or (tree and not ast.fn_decl_body_is_interface(node) and sema.get_type_kind(sema.resolve_alias(ptid as TypeId)) == TypeKind.TY_FN and sema.sig_param_invoke_many_at(sig, pi) == 0)
             // A tree bundle prints a default as the source wrote it.
             let default_text = if pdefault != 0: " = " ++ render_expr(sema.ast, sema.pool, pdefault as NodeId, 0) else: ""
             // A `mut` parameter (D172, §3.8a) is the caller's place: its
@@ -950,7 +951,7 @@ impl BundleEmitter:
             return
         // A raw pointer carries no With ownership by declaration (D39);
         // whatever the body does through it is not a declaration mistake.
-        if sema.get_type_kind(sema.resolve_alias(sema.sig_param_type(sig, pi))) == TypeKind.TY_PTR:
+        if sema.get_type_kind(sema.resolve_alias(sema.sig_param_type(sig, pi) as TypeId)) == TypeKind.TY_PTR:
             return
         // The D39 case: a plain `T` declares a consume, but the body only
         // reads it — it should have said `&T`. An unused parameter or a body
@@ -1267,7 +1268,7 @@ impl BundleEmitter:
             refuse("has no type id")
             return
         let tid: i32 = sema.type_decl_tids.get(node).unwrap()
-        let resolved = sema.resolve_alias(tid)
+        let resolved = sema.resolve_alias(tid as TypeId)
         if sub_kind != TypeDeclKind.Alias and sema.has_drop_method(name_sym) != 0 and not tree:
             refuse("has a drop method; a .wi carries no Drop impl and nobody drops bundle storage (Level 0)")
             return
@@ -1352,7 +1353,7 @@ impl BundleEmitter:
         else if sub_kind == TypeDeclKind.Alias:
             kind_row = "alias"
             has_layout = false
-            let target = spell(sema, sema.get_type_d0(tid))
+            let target = spell(sema, sema.get_type_d0(tid as TypeId))
             if failed:
                 return
             decl = pub_text ++ "type " ++ name ++ " = " ++ target
@@ -1416,10 +1417,10 @@ impl BundleEmitter:
         // A tree bundle prints `impl Copy` where the source declares it: a
         // record that is a value by its fields (D120) is one to the importer
         // by the same fields, and an `impl Copy` over a List field is refused.
-        if sub_kind != TypeDeclKind.Alias and sub_kind != TypeDeclKind.Distinct and sema.is_copy_frozen(tid) != 0 and (not tree or bx_type_declares_copy(sema, node, name_sym)):
+        if sub_kind != TypeDeclKind.Alias and sub_kind != TypeDeclKind.Distinct and sema.is_copy_frozen(tid as TypeId) != 0 and (not tree or bx_type_declares_copy(sema, node, name_sym)):
             copy_line = "impl Copy for " ++ name ++ "\n"
             copy_row = "1"
-        if sub_kind == TypeDeclKind.Distinct and sema.is_copy_frozen(tid) != 0:
+        if sub_kind == TypeDeclKind.Distinct and sema.is_copy_frozen(tid as TypeId) != 0:
             copy_row = "1"
         var layout_row = "-\t-"
         if has_layout:
@@ -1679,7 +1680,7 @@ fn bundle_symbol_contract(sema: &Sema, name: &str) -> str:
             out = out ++ ", "
         var eff = if meta >= 0: bx_effect_pin_bits_of(ast, node, ast.fn_param_name(param_start, pi)) else: -1
         if eff < 0:
-            eff = sema.declared_param_effect(pi, ptid, receiver_mode, sema.is_copy_frozen(ptid))
+            eff = sema.declared_param_effect(pi, ptid, receiver_mode, sema.is_copy_frozen(ptid as TypeId))
         out = out ++ spelling ++ f":{eff}"
     if sema.sig_is_variadic(sig) != 0:
         out = out ++ (if count > 0: ", ..." else: "...")

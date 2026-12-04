@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 // AnalysisResolution — D65 phase 1 (#1647): `audit:resolution`, in
 // `audit:all`. Every MIR call must agree with Sema's resolution of the call
 // it lowers: Sema decides what a call invokes (a signature, a generic
@@ -112,7 +113,7 @@ fn resolution_sema_answer(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, b
             let argc = body.call_arg_counts[call_id]
             let resolved = sema.has_resolved_call_args(node)
             let count = if resolved: sema.get_resolved_call_arg_count(node) else: sema.ast.get_data2(node)
-            var first_callable: i32 = 0
+            var first_callable: TypeId = 0
             for ai in 0..count:
                 let arg = if resolved: sema.get_resolved_call_arg(node, ai) else: sema.ast.get_extra(sema.ast.get_data1(node) + ai)
                 if arg <= 0 or arg >= sema.ast.node_count(): continue
@@ -336,7 +337,7 @@ fn resolution_peeled(sema: &Sema, tid: i32) -> i32:
     for _ in 0..8:
         let kind = sema.get_type_kind(cur as TypeId)
         if kind != TypeKind.TY_REF and kind != TypeKind.TY_PTR: return cur
-        cur = sema.resolve_alias(sema.get_type_d0(cur as TypeId)) as i32
+        cur = sema.resolve_alias(sema.get_type_d0(cur as TypeId) as TypeId) as i32
     cur
 
 // Sema's type of a field access's base after its recorded autoderef steps.

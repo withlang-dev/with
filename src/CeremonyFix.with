@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 // `with fix-ceremony` — remove ceremony the compiler can prove unnecessary
 // (#3061; CLAUDE.md "Ceremony is a design defect"). The census counts; this
 // rewrites. Every rewrite rests on a fact Sema recorded while it checked the

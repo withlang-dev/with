@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 // Semantic-analysis adapters and named MIR diagnostics.
 // The data model and ownership validator live in MirCore without Sema/LLVM.
 use MirCore
@@ -147,7 +148,7 @@ impl MirModule:
         // D111: a Copy element with drop glue (a str) needs a copy per slot too.
         for filled_item in filled:
             let ty = filled_item
-            if ty > 0 and not sema_non_copy_fill_types.contains(ty) and (sema.is_copy_frozen(ty) == 0 or sema.type_needs_drop_frozen(ty) != 0):
+            if ty > 0 and not sema_non_copy_fill_types.contains(ty) and (sema.is_copy_frozen(ty as TypeId) == 0 or sema.type_needs_drop_frozen(ty) != 0):
                 sema_non_copy_fill_types.insert(ty, 1)
         // #2108: every local typed as a generic declaration itself.
         // Judged by the type's own declaration (#750), not by its name:
@@ -169,7 +170,7 @@ impl MirModule:
 fn MirBody.init(fn_sym: i32, sema: &Sema):
     let body = MirBody.init_for_fn(fn_sym)
     if sema.ty_void != 0:
-        body.local_type_ids[0] = sema.ty_void
+        body.local_type_ids[0] = sema.ty_void as i32
     body
 
 

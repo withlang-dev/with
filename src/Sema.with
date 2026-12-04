@@ -11,6 +11,7 @@ use SemaTypes
 use BorrowCfg
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use Diagnostic
 use InternPool
 use render
@@ -5112,8 +5113,8 @@ fn Sema.init(pool: &InternPool, diags: DiagnosticList, ast: &AstPool):
             // §16.1 (D207): a type of its own on every target, one byte
             // with the target's `char` signedness; d2 = 2 marks it.
 
-            tid = s.add_type(TypeKind.TY_INT, 8, (fixed == "i8") as i32, 2)
-            s.ty_c_char = tid
+            tid = s.add_type(TypeKind.TY_INT, 8, (fixed == "i8") as i32, 2) as i32
+            s.ty_c_char = tid as TypeId
         s.register_prim(alias, tid)
     // A C string literal's bytes are `c_char`s (D155): `c"…".ptr` is
     // `*const c_char` on every target.
@@ -7291,33 +7292,33 @@ impl Sema:
         var current = tid as i32
         while current != 0:
             let resolved = resolve_alias(current as TypeId) as i32
-            let tk = get_type_kind(resolved)
+            let tk = get_type_kind(resolved as TypeId)
             if tk == TypeKind.TY_FN:
                 return resolved
             if tk != TypeKind.TY_PTR and tk != TypeKind.TY_REF:
                 return 0
-            current = get_type_d0(resolved)
+            current = get_type_d0(resolved as TypeId)
         0
 
     fn callable_any_fn_type(tid: TypeId) -> i32:
         var current = tid as i32
         while current != 0:
             let resolved = resolve_alias(current as TypeId) as i32
-            let tk = get_type_kind(resolved)
+            let tk = get_type_kind(resolved as TypeId)
             if tk == TypeKind.TY_FN or tk == TypeKind.TY_EXTERN_FN:
                 return resolved
             if tk != TypeKind.TY_PTR and tk != TypeKind.TY_REF:
                 return 0
-            current = get_type_d0(resolved)
+            current = get_type_d0(resolved as TypeId)
         0
 
     fn fn_type_param_type(fn_tid: i32, param_i: isize) -> i32:
         if fn_tid == 0 or param_i < 0:
             return 0
-        let param_count = get_type_d1(fn_tid)
+        let param_count = get_type_d1(fn_tid as TypeId)
         if param_i >= param_count:
             return 0
-        let te_start = get_type_d0(fn_tid)
+        let te_start = get_type_d0(fn_tid as TypeId)
         type_extra[(te_start + param_i)]
 
     fn callable_fn_param_type(tid: TypeId, param_i: i32) -> i32:
@@ -7331,27 +7332,27 @@ impl Sema:
     // has this type as a value (#1829).
     mut fn unsafe_callable_type(tid: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId) as i32
-        let kind = get_type_kind(resolved)
+        let kind = get_type_kind(resolved as TypeId)
         if (kind != TypeKind.TY_FN and kind != TypeKind.TY_EXTERN_FN) or fn_type_is_unsafe(resolved):
             return resolved
-        let param_count = get_type_d1(resolved)
-        let start = get_type_d0(resolved)
+        let param_count = get_type_d1(resolved as TypeId)
+        let start = get_type_d0(resolved as TypeId)
         let params: List[i32] = []
         for pi in 0..param_count:
             params.push(type_extra[(start + pi)])
-        ensure_callable_type(kind, params, param_count, get_type_d2(resolved) as TypeId, CALLABLE_UNSAFE | (callable_type_flags(resolved) & ~3)) as i32
+        ensure_callable_type(kind, params, param_count, get_type_d2(resolved as TypeId) as TypeId, CALLABLE_UNSAFE | (callable_type_flags(resolved) & ~3)) as i32
 
     // D218 (§3.8a): the type of a function whose parameters `mask` names are
     // `mut`: `fn(mut T) -> R`. The other identity bits are kept.
     mut fn moded_callable_type(tid: i32, mask: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId) as i32
-        if mask == 0 or get_type_kind(resolved) != TypeKind.TY_FN: return resolved
-        let param_count = get_type_d1(resolved)
-        let start = get_type_d0(resolved)
+        if mask == 0 or get_type_kind(resolved as TypeId) != TypeKind.TY_FN: return resolved
+        let param_count = get_type_d1(resolved as TypeId)
+        let start = get_type_d0(resolved as TypeId)
         let params = []
         for pi in 0..param_count:
             params.push(type_extra[(start + pi)])
-        ensure_callable_type(TypeKind.TY_FN, params, param_count, get_type_d2(resolved) as TypeId, (callable_type_flags(resolved) & 3) | (mask << CALLABLE_MUT_SHIFT)) as i32
+        ensure_callable_type(TypeKind.TY_FN, params, param_count, get_type_d2(resolved as TypeId) as TypeId, (callable_type_flags(resolved) & 3) | (mask << CALLABLE_MUT_SHIFT)) as i32
 
     // Which of a signature's parameters are `mut`, as a function type's mask.
     fn sig_mut_param_mask(sig: i32) -> i32:
@@ -7364,12 +7365,12 @@ impl Sema:
     // signature: its fixed parameters, then `...`.
     mut fn variadic_callable_type(tid: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId) as i32
-        let param_count = get_type_d1(resolved)
-        let start = get_type_d0(resolved)
+        let param_count = get_type_d1(resolved as TypeId)
+        let start = get_type_d0(resolved as TypeId)
         let params: List[i32] = []
         for pi in 0..param_count:
             params.push(type_extra[(start + pi)])
-        ensure_callable_type(TypeKind.TY_EXTERN_FN, params, param_count, get_type_d2(resolved) as TypeId, CALLABLE_UNSAFE | CALLABLE_VARIADIC) as i32
+        ensure_callable_type(TypeKind.TY_EXTERN_FN, params, param_count, get_type_d2(resolved as TypeId) as TypeId, CALLABLE_UNSAFE | CALLABLE_VARIADIC) as i32
 
     // §16.11: a safe callable type cannot accept an unsafe callable value; safe→
     // unsafe widening and same-unsafe-ness are allowed.
@@ -7391,34 +7392,34 @@ impl Sema:
         // place, the other takes its argument.
         if (callable_type_flags(resolve_alias(expected as TypeId) as i32) >> CALLABLE_MUT_SHIFT) != (callable_type_flags(resolve_alias(actual as TypeId) as i32) >> CALLABLE_MUT_SHIFT):
             return false
-        let param_count = get_type_d1(expected)
-        if param_count != get_type_d1(actual):
+        let param_count = get_type_d1(expected as TypeId)
+        if param_count != get_type_d1(actual as TypeId):
             return false
-        let exp_start = get_type_d0(expected)
-        let act_start = get_type_d0(actual)
+        let exp_start = get_type_d0(expected as TypeId)
+        let act_start = get_type_d0(actual as TypeId)
         for pi in 0..param_count:
             let exp_param = type_extra[(exp_start + pi)]
             let act_param = type_extra[(act_start + pi)]
             if exp_param != 0 and act_param != 0 and not types_identical(exp_param, act_param):
                 return false
-        let exp_ret = get_type_d2(expected)
-        let act_ret = get_type_d2(actual)
+        let exp_ret = get_type_d2(expected as TypeId)
+        let act_ret = get_type_d2(actual as TypeId)
         if exp_ret != 0 and act_ret != 0 and not types_identical(exp_ret, act_ret):
             return false
         true
 
     mut fn fn_types_compatible(expected: i32, actual: i32) -> bool:
-        if get_type_d1(expected) != get_type_d1(actual) or fn_type_is_variadic(expected) != fn_type_is_variadic(actual):
+        if get_type_d1(expected as TypeId) != get_type_d1(actual as TypeId) or fn_type_is_variadic(expected) != fn_type_is_variadic(actual):
             return false
-        let param_count = get_type_d1(expected)
-        let exp_start = get_type_d0(expected)
-        let act_start = get_type_d0(actual)
+        let param_count = get_type_d1(expected as TypeId)
+        let exp_start = get_type_d0(expected as TypeId)
+        let act_start = get_type_d0(actual as TypeId)
         for pi in 0..param_count:
             let exp_param: i32 = type_extra[(exp_start + pi)]
             let act_param: i32 = type_extra[(act_start + pi)]
-            if types_compatible(exp_param, act_param) == false:
+            if types_compatible(exp_param as TypeId, act_param as TypeId) == false:
                 return false
-        types_compatible(get_type_d2(expected), get_type_d2(actual))
+        types_compatible(get_type_d2(expected as TypeId) as TypeId, get_type_d2(actual as TypeId) as TypeId)
 
     // Whether `a` and `b` are the same type. types_compatible is an
     // assignability test — every integer accepts every integer, every fn
@@ -8049,7 +8050,7 @@ impl Sema:
     fn get_generic_inst_base(tid: i32) -> i32:
         if get_type_kind(tid as TypeId) != TypeKind.TY_GENERIC_INST:
             return 0
-        get_type_d0(tid)
+        get_type_d0(tid as TypeId)
 
     // The template declaration's tid of a generic instance (#751, #1745):
     // the one recorded when the instance was resolved, else the symbol's
@@ -8065,7 +8066,7 @@ impl Sema:
         // template. Name visibility from wherever the question is asked (a
         // user module's `type PullCore { .. }` beside std.task's private
         // `PullCore[G]`) must not pick a non-generic namesake.
-        let base_sym = get_type_d0(resolved)
+        let base_sym = get_type_d0(resolved as TypeId)
         var generic_only: i32 = 0
         var i = named_type_candidate_head(base_sym)
         while i >= 0:
@@ -8120,12 +8121,12 @@ impl Sema:
     fn get_generic_inst_arg_count(tid: i32) -> i32:
         if get_type_kind(tid as TypeId) != TypeKind.TY_GENERIC_INST:
             return 0
-        get_type_d2(tid)
+        get_type_d2(tid as TypeId)
 
     fn get_generic_inst_arg(tid: i32, index: isize) -> i32:
         if get_type_kind(tid as TypeId) != TypeKind.TY_GENERIC_INST:
             return 0
-        let extra_start = get_type_d1(tid)
+        let extra_start = get_type_d1(tid as TypeId)
         type_extra[(extra_start + index)]
 
     fn numeric_operand_type(tid: i32) -> i32:
@@ -8138,9 +8139,9 @@ impl Sema:
 
     fn is_unsigned_int_type(tid: i32) -> bool:
         let resolved = numeric_operand_type(tid)
-        if get_type_kind(resolved) != TypeKind.TY_INT:
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_INT:
             return false
-        get_type_d1(resolved) == 0
+        get_type_d1(resolved as TypeId) == 0
 
     // An integer or float type itself. A `repr` enum is numeric to an
     // operator (numeric_operand_type) but is not a number an untyped literal
@@ -8152,7 +8153,7 @@ impl Sema:
 
     fn is_numeric_type(tid: i32) -> bool:
         let resolved = numeric_operand_type(tid)
-        let kind = get_type_kind(resolved)
+        let kind = get_type_kind(resolved as TypeId)
         kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT
 
     // A `str` value, or a view of one (`&str`).
@@ -8191,7 +8192,7 @@ impl Sema:
         LiteralSuffix.None
 
     fn int_literal_fits_type(node: i32, tid: i32) -> bool:
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let kind = get_type_kind(resolved)
         if kind == TypeKind.TY_FLOAT:
             return true
@@ -8265,9 +8266,9 @@ impl Sema:
 
     fn int_literal_bit_pattern_fits_type(node: i32, tid: i32) -> bool:
         let resolved = numeric_operand_type(tid)
-        if get_type_kind(resolved) != TypeKind.TY_INT:
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_INT:
             return false
-        let bits = get_type_d0(resolved)
+        let bits = get_type_d0(resolved as TypeId)
         let expr = ast.int_literal_exact_expr(node)
         if expr.ok == 0 or expr.overflow != 0:
             return false
@@ -8363,7 +8364,7 @@ impl Sema:
     fn is_option_pointer_type(tid: i32) -> bool:
         if tid <= 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return false
         if get_type_d0(resolved) != syms.option:
@@ -8371,7 +8372,7 @@ impl Sema:
         if get_type_d2(resolved) <= 0:
             return false
         let payload = get_generic_inst_arg(resolved, 0)
-        let payload_resolved = resolve_alias(payload)
+        let payload_resolved = resolve_alias(payload as TypeId)
         let payload_kind = get_type_kind(payload_resolved)
         if payload_kind == TypeKind.TY_PTR or payload_kind == TypeKind.TY_EXTERN_FN:
             return true
@@ -8380,7 +8381,7 @@ impl Sema:
     fn option_pointer_payload_type(tid: i32) -> i32:
         if is_option_pointer_type(tid) == false:
             return 0
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         get_generic_inst_arg(resolved, 0)
 
     fn null_literal_target_type(tid: TypeId) -> TypeId:
@@ -8595,7 +8596,7 @@ impl Sema:
     fn is_opaque_value_type(tid: i32) -> bool:
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return false
         let decl = type_decl_nodes_by_tid.get(resolved as i32) ?? (if get_type_d0(resolved) != 0: type_decl_nodes.get(get_type_d0(resolved)) ?? 0 else: 0)
@@ -8613,25 +8614,25 @@ impl Sema:
     // Only C's array-decay mode aliases the caller's storage. The indirect
     // struct mode keeps value semantics and codegen supplies its copy.
     fn callable_type_resolved(tid: i32) -> i32:
-        var resolved = resolve_alias(tid)
+        var resolved = resolve_alias(tid as TypeId)
         var kind = get_type_kind(resolved)
         if kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF:
-            resolved = resolve_alias(get_type_d0(resolved))
+            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
             kind = get_type_kind(resolved)
-        if kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN: resolved else: 0
+        if kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN: resolved as i32 else: 0
 
     fn type_uses_c_va_list_place(tid: i32) -> i32:
         (type_is_c_va_list(tid) and fn_abi_c_va_list_uses_caller_place(target_spec_os(), target_spec_arch())) as i32
 
     fn callable_param_uses_value_ref_abi(tid: i32, pi: i32) -> i32:
         let resolved = callable_type_resolved(tid)
-        if resolved == 0 or pi < 0 or pi >= get_type_d1(resolved): return 0
+        if resolved == 0 or pi < 0 or pi >= get_type_d1(resolved as TypeId): return 0
         // D218 (§3.8a): a `mut` parameter is the caller's place, through a
         // function value as in a direct call. The callee and its thunk
         // already take it so; the call through the value passed a value
         // (#3453's segfault).
         if fn_type_param_is_mut(resolved, pi): return 1
-        type_uses_c_va_list_place(type_extra[get_type_d0(resolved) + pi])
+        type_uses_c_va_list_place(type_extra[get_type_d0(resolved as TypeId) + pi])
 
     fn sig_param_is_c_va_list_by_place(sig_idx: isize, pi: i32) -> i32:
         type_uses_c_va_list_place(sig_param_type(sig_idx, pi))
@@ -8654,7 +8655,7 @@ impl Sema:
     // four-byte place, and a `&u32` as `&i32` rereads the bits with the other
     // sign. The numeric pointees of two references must have one layout.
     fn ref_numeric_pointees_differ(exp_r: i32, act_r: i32) -> bool:
-        if numeric_types_differ(get_type_d0(exp_r), get_type_d0(act_r)): true else: false
+        if numeric_types_differ(get_type_d0(exp_r as TypeId), get_type_d0(act_r as TypeId)): true else: false
 
     // Two numeric types of different layouts (width, sign, int beside float).
     // A non-numeric type on either side is not this question.
@@ -8692,19 +8693,19 @@ impl Sema:
         enum_repr_type(actual) != 0 and get_type_kind(resolve_alias(pointee as TypeId)) == TypeKind.TY_INT
 
     mut fn pointer_pointees_compatible(exp_r: i32, act_r: i32) -> bool:
-        let exp_mut = get_type_d1(exp_r)
-        let act_mut = get_type_d1(act_r)
+        let exp_mut = get_type_d1(exp_r as TypeId)
+        let act_mut = get_type_d1(act_r as TypeId)
         if exp_mut != 0 and act_mut == 0:
             return false
-        let exp_pointee = get_type_d0(exp_r)
+        let exp_pointee = get_type_d0(exp_r as TypeId)
         if is_c_void_like_type(exp_pointee):
             return true
         // D155 (§16.1): a pointer to one integer type is not a pointer to
         // another; equal width with the other signedness is a different
         // meaning, spelled `p as *const c_char`.
-        if numeric_types_differ(exp_pointee, get_type_d0(act_r)):
+        if numeric_types_differ(exp_pointee, get_type_d0(act_r as TypeId)):
             return false
-        types_compatible(exp_pointee, get_type_d0(act_r))
+        types_compatible(exp_pointee as TypeId, get_type_d0(act_r as TypeId) as TypeId)
 
     // ── Scope management ─────────────────────────────────────────────
 
@@ -10353,7 +10354,7 @@ impl Sema:
             return false
         if tk == TypeKind.TY_GENERIC_INST:
             let base_sym = get_generic_inst_base(resolved as i32)
-            if named_types.contains(base_sym) and get_type_kind(resolve_alias(named_types.get(base_sym).unwrap())) == TypeKind.TY_STRUCT:
+            if named_types.contains(base_sym) and get_type_kind(resolve_alias((*named_types.get(base_sym).unwrap()) as TypeId)) == TypeKind.TY_STRUCT:
                 return struct_zero_is_sentinel(base_sym)
             return false
         if tk == TypeKind.TY_STRUCT:
@@ -11396,7 +11397,7 @@ impl Sema:
         // still carry a pointee-validity contract, including &*T.
         let caller_ty = sig_param_type(caller_sig, caller_pi)
         if caller_ty > 0:
-            let caller_kind = get_type_kind(resolve_alias(caller_ty))
+            let caller_kind = get_type_kind(resolve_alias(caller_ty as TypeId))
             if caller_kind == TypeKind.TY_REF or caller_kind == TypeKind.TY_PTR:
                 trans = trans & EFF_RAW_PTR_VALIDITY
         if type_is_raw_pointer_value(caller_ty) == false:
@@ -11590,7 +11591,7 @@ impl Sema:
                     continue
                 let caller_tid = sig_param_type(caller_sig, caller_pi)
                 if caller_tid > 0:
-                    let caller_kind = get_type_kind(resolve_alias(caller_tid))
+                    let caller_kind = get_type_kind(resolve_alias(caller_tid as TypeId))
                     if caller_kind == TypeKind.TY_REF or caller_kind == TypeKind.TY_PTR:
                         continue
                 root_owned[caller_at] = 1
@@ -12327,7 +12328,7 @@ impl Sema:
         if exp_k == TypeKind.TY_INT and act_k == TypeKind.TY_ENUM:
             let act_repr = enum_repr_type(act_r)
             if act_repr != 0:
-                return types_compatible_fast(expected, act_repr)
+                return types_compatible_fast(expected, act_repr as TypeId)
         if exp_k == TypeKind.TY_FLOAT and act_k == TypeKind.TY_FLOAT:
             return true
         if exp_k == TypeKind.TY_FLOAT and act_k == TypeKind.TY_INT:
@@ -12363,7 +12364,7 @@ impl Sema:
         if is_option_pointer_type(exp_r) and (act_k == TypeKind.TY_PTR or act_k == TypeKind.TY_REF or act_k == TypeKind.TY_FN or act_k == TypeKind.TY_EXTERN_FN):
             let opt_payload = option_pointer_payload_type(exp_r)
             if opt_payload != 0:
-                return types_compatible_fast(opt_payload, actual)
+                return types_compatible_fast(opt_payload as TypeId, actual)
         if exp_k == TypeKind.TY_STRUCT and act_k == TypeKind.TY_STRUCT:
             return if get_type_d0(exp_r) == get_type_d0(act_r): true else: false
         if exp_k == TypeKind.TY_ENUM and act_k == TypeKind.TY_ENUM:
@@ -12379,7 +12380,7 @@ impl Sema:
         if exp_k == TypeKind.TY_RANGE and act_k == TypeKind.TY_RANGE:
             if get_type_d1(exp_r) != get_type_d1(act_r) or numeric_types_differ(get_type_d0(exp_r), get_type_d0(act_r)):
                 return false
-            return types_compatible_fast(get_type_d0(exp_r), get_type_d0(act_r))
+            return types_compatible_fast(get_type_d0(exp_r) as TypeId, get_type_d0(act_r) as TypeId)
         // TypeKind.TY_GENERIC_INST: compatible if same base and all args compatible
         if exp_k == TypeKind.TY_GENERIC_INST and act_k == TypeKind.TY_GENERIC_INST:
             if get_type_d0(exp_r) == get_type_d0(act_r):
@@ -12397,7 +12398,7 @@ impl Sema:
                         let gi_exp_arg = get_generic_inst_arg(exp_r, gi_i)
                         let gi_act_arg = get_generic_inst_arg(act_r, gi_i)
                         if gi_exp_arg != ty_void and gi_act_arg != ty_void:
-                            if numeric_types_differ(gi_exp_arg, gi_act_arg) or types_compatible_fast(gi_exp_arg, gi_act_arg) == false:
+                            if numeric_types_differ(gi_exp_arg, gi_act_arg) or types_compatible_fast(gi_exp_arg as TypeId, gi_act_arg as TypeId) == false:
                                 gi_all_match = false
                     return gi_all_match
             return false
@@ -12415,7 +12416,7 @@ impl Sema:
         if is_option_pointer_type(exp_r) and (act_k == TypeKind.TY_PTR or act_k == TypeKind.TY_REF or act_k == TypeKind.TY_FN or act_k == TypeKind.TY_EXTERN_FN):
             let opt_payload = option_pointer_payload_type(exp_r)
             if opt_payload != 0:
-                return types_compatible(opt_payload, actual)
+                return types_compatible(opt_payload as TypeId, actual)
 
         // Structural compatibility for non-interned compound types.
         if exp_k == TypeKind.TY_PTR and act_k == TypeKind.TY_PTR:
@@ -12444,11 +12445,11 @@ impl Sema:
             // element (§4.2.6 converts values, never a view's elements).
             if ref_numeric_pointees_differ(exp_r, act_r):
                 return false
-            return types_compatible(get_type_d0(exp_r), get_type_d0(act_r))
+            return types_compatible(get_type_d0(exp_r) as TypeId, get_type_d0(act_r) as TypeId)
         if exp_k == TypeKind.TY_ARRAY and act_k == TypeKind.TY_ARRAY:
             if get_type_d1(exp_r) != get_type_d1(act_r):
                 return false
-            return types_compatible(get_type_d0(exp_r), get_type_d0(act_r))
+            return types_compatible(get_type_d0(exp_r) as TypeId, get_type_d0(act_r) as TypeId)
         if exp_k == TypeKind.TY_TUPLE and act_k == TypeKind.TY_TUPLE:
             let exp_count = get_type_d1(exp_r)
             let act_count = get_type_d1(act_r)
@@ -12459,7 +12460,7 @@ impl Sema:
             for ei in 0..exp_count:
                 let exp_elem: i32 = type_extra[(exp_start + ei)]
                 let act_elem: i32 = type_extra[(act_start + ei)]
-                if types_compatible(exp_elem, act_elem) == false:
+                if types_compatible(exp_elem as TypeId, act_elem as TypeId) == false:
                     return false
             return true
 
@@ -12485,7 +12486,7 @@ impl Sema:
                         if numeric_types_differ(get_generic_inst_arg(exp_r, gi_i), get_generic_inst_arg(act_r, gi_i)):
                             gi_all_ok = 0
                             break
-                        if types_compatible(get_generic_inst_arg(exp_r, gi_i), get_generic_inst_arg(act_r, gi_i)) == false:
+                        if types_compatible((get_generic_inst_arg(exp_r, gi_i)) as TypeId, (get_generic_inst_arg(act_r, gi_i)) as TypeId) == false:
                             gi_all_ok = 0
                             break
                     if gi_all_ok != 0:
@@ -12498,7 +12499,7 @@ impl Sema:
                 let auto_pointee = get_type_d0(exp_r)
                 if auto_ref_narrows(auto_pointee, act_r as i32):
                     return false
-                if types_compatible(get_type_d0(exp_r), act_r):
+                if types_compatible(get_type_d0(exp_r) as TypeId, act_r):
                     return true
         false
 
@@ -12525,7 +12526,7 @@ impl Sema:
         // Type__Arg.method functions; specialize the trait methods now so
         // codegen can build the vtable.
         let act_p_res = resolve_alias(act_pointee as TypeId) as i32
-        if get_type_kind(act_p_res) == TypeKind.TY_GENERIC_INST:
+        if get_type_kind(act_p_res as TypeId) == TypeKind.TY_GENERIC_INST:
             register_dyn_impl_specializations(act_p_res, dyn_trait_sym)
         true
 
@@ -12564,29 +12565,29 @@ impl Sema:
         type_implements_trait_frozen(act_pointee, get_type_d0(exp_pointee))
 
     fn fn_types_compatible_frozen(expected: i32, actual: i32) -> bool:
-        if get_type_d1(expected) != get_type_d1(actual) or fn_type_is_variadic(expected) != fn_type_is_variadic(actual):
+        if get_type_d1(expected as TypeId) != get_type_d1(actual as TypeId) or fn_type_is_variadic(expected) != fn_type_is_variadic(actual):
             return false
-        let param_count = get_type_d1(expected)
-        let exp_start = get_type_d0(expected)
-        let act_start = get_type_d0(actual)
+        let param_count = get_type_d1(expected as TypeId)
+        let exp_start = get_type_d0(expected as TypeId)
+        let act_start = get_type_d0(actual as TypeId)
         for pi in 0..param_count:
             let exp_param = type_extra[(exp_start + pi)]
             let act_param = type_extra[(act_start + pi)]
-            if types_compatible_frozen(exp_param, act_param) == false:
+            if types_compatible_frozen(exp_param as TypeId, act_param as TypeId) == false:
                 return false
-        types_compatible_frozen(get_type_d2(expected), get_type_d2(actual))
+        types_compatible_frozen(get_type_d2(expected as TypeId) as TypeId, get_type_d2(actual as TypeId) as TypeId)
 
     fn pointer_pointees_compatible_frozen(exp_r: i32, act_r: i32) -> bool:
-        let exp_mut = get_type_d1(exp_r)
-        let act_mut = get_type_d1(act_r)
+        let exp_mut = get_type_d1(exp_r as TypeId)
+        let act_mut = get_type_d1(act_r as TypeId)
         if exp_mut != 0 and act_mut == 0:
             return false
-        let exp_pointee = get_type_d0(exp_r)
+        let exp_pointee = get_type_d0(exp_r as TypeId)
         if is_c_void_like_type(exp_pointee):
             return true
-        if numeric_types_differ(exp_pointee, get_type_d0(act_r)):
+        if numeric_types_differ(exp_pointee, get_type_d0(act_r as TypeId)):
             return false
-        types_compatible_frozen(exp_pointee, get_type_d0(act_r))
+        types_compatible_frozen(exp_pointee as TypeId, get_type_d0(act_r as TypeId) as TypeId)
 
     fn types_compatible_fast_frozen(expected: TypeId, actual: TypeId) -> bool:
         if expected == actual:
@@ -12615,7 +12616,7 @@ impl Sema:
         if exp_k == TypeKind.TY_INT and act_k == TypeKind.TY_ENUM:
             let act_repr = enum_repr_type(act_r)
             if act_repr != 0:
-                return types_compatible_fast_frozen(expected, act_repr)
+                return types_compatible_fast_frozen(expected, act_repr as TypeId)
         if exp_k == TypeKind.TY_FLOAT and act_k == TypeKind.TY_FLOAT:
             return true
         if exp_k == TypeKind.TY_FLOAT and act_k == TypeKind.TY_INT:
@@ -12649,7 +12650,7 @@ impl Sema:
         if is_option_pointer_type(exp_r) and (act_k == TypeKind.TY_PTR or act_k == TypeKind.TY_REF or act_k == TypeKind.TY_FN or act_k == TypeKind.TY_EXTERN_FN):
             let opt_payload = option_pointer_payload_type(exp_r)
             if opt_payload != 0:
-                return types_compatible_fast_frozen(opt_payload, actual)
+                return types_compatible_fast_frozen(opt_payload as TypeId, actual)
         if exp_k == TypeKind.TY_STRUCT and act_k == TypeKind.TY_STRUCT:
             return if get_type_d0(exp_r) == get_type_d0(act_r): true else: false
         if exp_k == TypeKind.TY_ENUM and act_k == TypeKind.TY_ENUM:
@@ -12663,7 +12664,7 @@ impl Sema:
         if exp_k == TypeKind.TY_RANGE and act_k == TypeKind.TY_RANGE:
             if get_type_d1(exp_r) != get_type_d1(act_r):
                 return false
-            return types_compatible_fast_frozen(get_type_d0(exp_r), get_type_d0(act_r))
+            return types_compatible_fast_frozen(get_type_d0(exp_r) as TypeId, get_type_d0(act_r) as TypeId)
         if exp_k == TypeKind.TY_GENERIC_INST and act_k == TypeKind.TY_GENERIC_INST:
             if get_type_d0(exp_r) == get_type_d0(act_r):
                 let gi_ac = get_type_d2(exp_r)
@@ -12680,7 +12681,7 @@ impl Sema:
                         let gi_exp_arg = get_generic_inst_arg(exp_r, gi_i)
                         let gi_act_arg = get_generic_inst_arg(act_r, gi_i)
                         if gi_exp_arg != ty_void and gi_act_arg != ty_void:
-                            if types_compatible_fast_frozen(gi_exp_arg, gi_act_arg) == false:
+                            if types_compatible_fast_frozen(gi_exp_arg as TypeId, gi_act_arg as TypeId) == false:
                                 gi_all_match = false
                     return gi_all_match
             return false
@@ -12698,7 +12699,7 @@ impl Sema:
         if is_option_pointer_type(exp_r) and (act_k == TypeKind.TY_PTR or act_k == TypeKind.TY_REF or act_k == TypeKind.TY_FN or act_k == TypeKind.TY_EXTERN_FN):
             let opt_payload = option_pointer_payload_type(exp_r)
             if opt_payload != 0:
-                return types_compatible_frozen(opt_payload, actual)
+                return types_compatible_frozen(opt_payload as TypeId, actual)
 
         if exp_k == TypeKind.TY_PTR and act_k == TypeKind.TY_PTR:
             return pointer_pointees_compatible_frozen(exp_r, act_r)
@@ -12728,11 +12729,11 @@ impl Sema:
         if exp_k == TypeKind.TY_SLICE and act_k == TypeKind.TY_SLICE:
             if get_type_d1(exp_r) != 0 and get_type_d1(act_r) == 0:
                 return false
-            return types_compatible_frozen(get_type_d0(exp_r), get_type_d0(act_r))
+            return types_compatible_frozen(get_type_d0(exp_r) as TypeId, get_type_d0(act_r) as TypeId)
         if exp_k == TypeKind.TY_ARRAY and act_k == TypeKind.TY_ARRAY:
             if get_type_d1(exp_r) != get_type_d1(act_r):
                 return false
-            return types_compatible_frozen(get_type_d0(exp_r), get_type_d0(act_r))
+            return types_compatible_frozen(get_type_d0(exp_r) as TypeId, get_type_d0(act_r) as TypeId)
         if exp_k == TypeKind.TY_TUPLE and act_k == TypeKind.TY_TUPLE:
             let exp_count = get_type_d1(exp_r)
             let act_count = get_type_d1(act_r)
@@ -12743,7 +12744,7 @@ impl Sema:
             for ei in 0..exp_count:
                 let exp_elem = type_extra[(exp_start + ei)]
                 let act_elem = type_extra[(act_start + ei)]
-                if types_compatible_frozen(exp_elem, act_elem) == false:
+                if types_compatible_frozen(exp_elem as TypeId, act_elem as TypeId) == false:
                     return false
             return true
 
@@ -12761,7 +12762,7 @@ impl Sema:
                                 return true
                     var gi_all_ok = 1
                     for gi_i in 0..gi_ec:
-                        if types_compatible_frozen(get_generic_inst_arg(exp_r, gi_i), get_generic_inst_arg(act_r, gi_i)) == false:
+                        if types_compatible_frozen((get_generic_inst_arg(exp_r, gi_i)) as TypeId, (get_generic_inst_arg(act_r, gi_i)) as TypeId) == false:
                             gi_all_ok = 0
                             break
                     if gi_all_ok != 0:
@@ -12770,7 +12771,7 @@ impl Sema:
             if get_type_d1(exp_r) == 0:
                 if auto_ref_narrows(get_type_d0(exp_r), act_r as i32):
                     return false
-                if types_compatible_frozen(get_type_d0(exp_r), act_r):
+                if types_compatible_frozen(get_type_d0(exp_r) as TypeId, act_r):
                     return true
         false
 
@@ -12963,16 +12964,16 @@ impl Sema:
 
             var out: i32 = 1
             if tk == TypeKind.TY_ARRAY:
-                out = is_copy(get_type_d0(resolved))
+                out = is_copy(get_type_d0(resolved) as TypeId)
             else if tk == TypeKind.TY_TUPLE:
                 let tuple_te_start = get_type_d0(resolved)
                 let tuple_elem_count = get_type_d1(resolved)
                 for ei in 0..tuple_elem_count:
-                    if is_copy(type_extra[(tuple_te_start + ei)]) == 0:
+                    if is_copy((*(type_extra[(tuple_te_start + ei)])) as TypeId) == 0:
                         out = 0
                         break
             else: // TypeKind.TY_RANGE
-                out = is_copy(get_type_d0(resolved))
+                out = is_copy(get_type_d0(resolved) as TypeId)
 
             copy_visit_stack.remove(resolved as i32)
             return out

@@ -9,6 +9,7 @@
 // keeps a handle stores a clone, and one owner per compilation holds the
 // original. Nothing leaks: the last handle out frees the block.
 
+use compiler.foundation.Ids.TypeId
 use compiler.foundation.Types
 use compiler.foundation.Values
 use std.collections.HashMap
@@ -27,7 +28,6 @@ fn intern_debug_init(msg: &str):
     with_eprint("[intern-init] " ++ msg)
 
 type Symbol = i32
-pub type TypeId = i32
 type ValueId = i32
 
 // ── String arena ──────────────────────────────────────────────────

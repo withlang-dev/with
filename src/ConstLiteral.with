@@ -8,6 +8,7 @@
 // never becomes a runtime init — which a bundle object refuses (#2219) and
 // an emitted C program never released at exit.
 use Ast
+use compiler.foundation.Ids.TypeId
 use Sema
 use SemaTypes
 
@@ -64,7 +65,7 @@ fn const_literal_root_sym(pool: &AstPool, node: i32) -> i32:
 fn struct_field_index(sema: &Sema, node: i32, field_name: i32) -> i32:
     let ty: i32 = sema.typed_expr_types.get(node) ?? 0
     if ty <= 0: return -1
-    let resolved = sema.resolve_alias(ty)
+    let resolved = sema.resolve_alias(ty as TypeId)
     if sema.get_type_kind(resolved) != TypeKind.TY_STRUCT: return -1
     let te_start = sema.get_type_d1(resolved)
     for fi in 0..sema.get_type_d2(resolved):

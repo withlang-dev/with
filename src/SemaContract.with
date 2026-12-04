@@ -22,6 +22,7 @@ use render
 use SemaTypes
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use std.string.parse
 
 impl Sema:
@@ -237,7 +238,7 @@ impl Sema:
                     let dn = pool_resolve(drop_fn)
                     let n = sig_get_param_count(dsig)
                     let shown = facade_param_display(drop_fn, dsig, pi)
-                    emit_error_with_help(f"resource '{rname}': 'drop {dn}' takes {n} parameters, and Drop has only the representation to pass: {shown} is neither fixed nor discarded (§16.2b.3, §31)", node, f"under 'fn {dn}' write " ++ (if get_type_kind(resolve_alias(sig_param_type(dsig, pi) as TypeId)) != TypeKind.TY_PTR: f"'param {pi} fixed <literal>'" else if get_type_d1(resolve_alias(sig_param_type(dsig, pi) as TypeId) as i32) != 0: f"'param {pi} discarded' for an out-pointer or 'param {pi} fixed null'" else: f"'param {pi} fixed null'") ++ f", or write 'destroys {dn}' and name another function as 'drop'")
+                    emit_error_with_help(f"resource '{rname}': 'drop {dn}' takes {n} parameters, and Drop has only the representation to pass: {shown} is neither fixed nor discarded (§16.2b.3, §31)", node, f"under 'fn {dn}' write " ++ (if get_type_kind(resolve_alias(sig_param_type(dsig, pi) as TypeId)) != TypeKind.TY_PTR: f"'param {pi} fixed <literal>'" else if get_type_d1(resolve_alias(sig_param_type(dsig, pi) as TypeId) as TypeId) != 0: f"'param {pi} discarded' for an out-pointer or 'param {pi} fixed null'" else: f"'param {pi} fixed null'") ++ f", or write 'destroys {dn}' and name another function as 'drop'")
                     return false
             if not verify_facade_destroyer(ri, drop_fn):
                 return false
@@ -355,7 +356,7 @@ impl Sema:
             if void_ret:
                 shapes = shapes ++ (if shapes.len() > 0: ", " else: "") ++ f"'{pn}' returns nothing"
                 continue
-            if get_type_kind(numeric_operand_type(ret)) != TypeKind.TY_INT:
+            if get_type_kind(numeric_operand_type(ret) as TypeId) != TypeKind.TY_INT:
                 let rt = type_name(ret)
                 emit_error_with_help(f"resource '{rname}': 'ok {cn}' compares an integer status, but producer '{pn}' returns {rt} (§16.2b.4)", node, "delete 'ok': a producer that returns the pointer reports failure as NULL")
                 return false
@@ -711,7 +712,7 @@ impl Sema:
             let cn = facade_ok_text(ri)
             emit_error_with_help(f"resource '{rname}': 'ok {cn}' names a status but 'init {iname}' returns nothing to compare it with (§16.2b.4)", node, "delete 'ok'")
             return false
-        if states_ok and get_type_kind(resolve_alias(sig_return_type(isig) as TypeId)) != TypeKind.TY_VOID and get_type_kind(numeric_operand_type(sig_return_type(isig))) != TypeKind.TY_INT:
+        if states_ok and get_type_kind(resolve_alias(sig_return_type(isig) as TypeId)) != TypeKind.TY_VOID and get_type_kind(numeric_operand_type(sig_return_type(isig)) as TypeId) != TypeKind.TY_INT:
             let cn = facade_ok_text(ri)
             let rt = type_name(sig_return_type(isig))
             emit_error_with_help(f"resource '{rname}': 'ok {cn}' compares an integer status, but 'init {iname}' returns {rt} (§16.2b.4)", node, "delete 'ok': it compares the integer an initializer returns")
@@ -1663,7 +1664,7 @@ impl Sema:
     // diagnostic. A C function pointer's parameters have no names the
     // import keeps, so only the index form resolves.
     mut fn facade_resolve_callback_param(ref_node: i32, fname: &str, cb_shown: &str, callable: i32, what: &str) -> i32:
-        let count = get_type_d1(callable)
+        let count = get_type_d1(callable as TypeId)
         let idx = facade_ref_index_only(ref_node)
         if idx < 0:
             emit_error_with_help(f"fn '{fname}': '{what} param …' names a parameter of the callback {cb_shown}, whose parameters C does not name; refer to it by position, counted from zero ('{what} param 2') (§16.2b.9)", ref_node, f"write '{what} param N', with N the callback parameter's position counted from zero")
@@ -1705,8 +1706,8 @@ impl Sema:
         if a == n:
             emit_error_with_help(f"fn '{fname}': argv and argc name the same parameter {a} of the callback {cb_shown}; the vector and its count are two (§16.2b.9)", clause, "name the 'T **' parameter after 'argv' and the integer count after 'argc'")
             return c
-        let argv_tid = resolve_alias(type_extra[get_type_d0(callable) + a] as TypeId)
-        let argc_tid = resolve_alias(type_extra[get_type_d0(callable) + n] as TypeId)
+        let argv_tid = resolve_alias(type_extra[get_type_d0(callable as TypeId) + a] as TypeId)
+        let argc_tid = resolve_alias(type_extra[get_type_d0(callable as TypeId) + n] as TypeId)
         let argv_tn = type_name(argv_tid as i32)
         let elem = if get_type_kind(argv_tid) == TypeKind.TY_PTR: resolve_alias(get_type_d0(argv_tid) as TypeId) as i32 else: 0
         if elem == 0 or get_type_kind(elem as TypeId) != TypeKind.TY_PTR:
@@ -2161,7 +2162,7 @@ impl Sema:
                 let shown = facade_param_display(fn_sym, sig, p)
                 emit_error_with_help(f"fn '{fname}': 'nv_slice param {p}' names {shown}, which is not a pointer to a name-value struct with name/value/namelen/valuelen/flags fields (D256)", clause, "name the `const nghttp2_nv *` header array parameter")
                 return c
-            if get_type_kind(numeric_operand_type(sig_param_type(sig, l))) != TypeKind.TY_INT:
+            if get_type_kind((numeric_operand_type(sig_param_type(sig, l))) as TypeId) != TypeKind.TY_INT:
                 let shown = facade_param_display(fn_sym, sig, l)
                 emit_error_with_help(f"fn '{fname}': 'nv_slice ... len param {l}' names {shown}, which is not an integer (D256)", clause, "name the header array length parameter")
                 return c
@@ -2231,8 +2232,8 @@ impl Sema:
             if pi < 0: return c
             let shown = facade_param_display(fn_sym, sig, pi)
             let pt = resolve_alias(sig_param_type(sig, pi) as TypeId)
-            let pointee = if get_type_kind(pt) == TypeKind.TY_PTR: get_type_kind(resolve_alias(numeric_operand_type(get_type_d0(pt as i32)) as TypeId)) else: TypeKind.TY_VOID
-            if get_type_kind(pt) != TypeKind.TY_PTR or get_type_d1(pt as i32) == 0 or (pointee != TypeKind.TY_INT and pointee != TypeKind.TY_FLOAT and pointee != TypeKind.TY_BOOL and pointee != TypeKind.TY_PTR):
+            let pointee = if get_type_kind(pt) == TypeKind.TY_PTR: get_type_kind(resolve_alias(numeric_operand_type(get_type_d0(pt as TypeId)) as TypeId)) else: TypeKind.TY_VOID
+            if get_type_kind(pt) != TypeKind.TY_PTR or get_type_d1(pt as TypeId) == 0 or (pointee != TypeKind.TY_INT and pointee != TypeKind.TY_FLOAT and pointee != TypeKind.TY_BOOL and pointee != TypeKind.TY_PTR):
                 emit_error_with_help(f"fn '{fname}': 'param {pi} discarded' names {shown}, which is not a pointer C writes a number, a flag or a pointer through (§16.2b.11)", clause, "discard an out-pointer to a scalar; a value the function reads is 'fixed', and a record it fills is 'fills'")
                 return c
             if c.fixed_params.contains(pi) or c.discarded_params.contains(pi) or facade_param_receives(fn_sym, pi).len() > 0:
@@ -2343,7 +2344,7 @@ impl Sema:
             let c_record = if get_type_kind(ptype) == TypeKind.TY_PTR: resolve_alias(get_type_d0(ptype) as TypeId) as i32 else: 0
             let has_as = ast.get_data2(clause) >= 3
             let record = if has_as: resolve_alias(resolve_type_expr(ast.get_extra(ops + 2))) as i32 else: c_record
-            let rk = if record != 0: get_type_kind(numeric_operand_type(record)) else: TypeKind.TY_VOID
+            let rk = if record != 0: get_type_kind(numeric_operand_type(record) as TypeId) else: TypeKind.TY_VOID
             let is_flat_scalar = not has_as and (rk == TypeKind.TY_INT or rk == TypeKind.TY_FLOAT or rk == TypeKind.TY_BOOL)
             let is_complete_record = record != 0 and get_type_kind(record as TypeId) == TypeKind.TY_STRUCT and not is_opaque_value_type(record)
             if (has_as and (get_type_kind(ptype) != TypeKind.TY_PTR or c_record == 0 or get_type_kind(c_record as TypeId) != TypeKind.TY_STRUCT)) or (not is_complete_record and not is_flat_scalar):
@@ -2353,7 +2354,7 @@ impl Sema:
                 let lpi = facade_resolve_param(ast.get_extra(ops + 3), fn_sym, sig)
                 if lpi < 0: return c
                 let lpt = resolve_alias(sig_param_type(sig, lpi) as TypeId)
-                if get_type_kind(lpt) != TypeKind.TY_PTR or get_type_d1(lpt) == 0 or get_type_kind(numeric_operand_type(get_type_d0(lpt))) != TypeKind.TY_INT:
+                if get_type_kind(lpt) != TypeKind.TY_PTR or get_type_d1(lpt) == 0 or get_type_kind(numeric_operand_type(get_type_d0(lpt)) as TypeId) != TypeKind.TY_INT:
                     let lshown = facade_param_display(fn_sym, sig, lpi)
                     emit_error_with_help(f"fn '{fname}': 'len param {lpi}' names {lshown}, which is not a mutable pointer to an integer (D255)", clause, "name the mutable integer inout-length parameter after 'len'")
                     return c
@@ -2459,7 +2460,7 @@ impl Sema:
                     emit_error_with_help(f"fn '{fname}': 'buffer {kind_text} param {p}' names {shown}, which is not a mutable pointer to a byte pointer ('unsigned char **' / 'char **') (§16.2b.8)", clause, "name the 'T **' output/row-array buffer parameter")
                     return c
                 if is_out_ret:
-                    if get_type_kind(numeric_operand_type(sig_return_type(sig))) != TypeKind.TY_INT:
+                    if get_type_kind(numeric_operand_type(sig_return_type(sig)) as TypeId) != TypeKind.TY_INT:
                         emit_error_with_help(f"fn '{fname}': 'buffer out param {p} len return' requires an integer return type carrying the byte length (D256)", clause, "use 'buffer out param P len param L freed by F' when the length is written to an out parameter")
                         return c
                 if is_out_alloc:
@@ -2494,7 +2495,7 @@ impl Sema:
                 let min_fn = ast.get_extra(ops + 4)
                 let msig = facade_fn_sig(min_fn, clause)
                 if msig < 0: return c
-                if sig_get_param_count(msig) != 1 or get_type_kind(numeric_operand_type(sig_return_type(msig))) != TypeKind.TY_INT:
+                if sig_get_param_count(msig) != 1 or get_type_kind(numeric_operand_type(sig_return_type(msig)) as TypeId) != TypeKind.TY_INT:
                     let mname = pool_resolve(min_fn)
                     emit_error_with_help(f"fn '{fname}': 'min {mname}(...)' must name a 1-parameter C function returning an integer size (§16.2b.8)", clause, "name the C size-query function after 'min'")
                     return c
@@ -2503,7 +2504,7 @@ impl Sema:
                 let h = facade_resolve_param(ast.get_extra(ops + 6), fn_sym, sig)
                 let f = facade_resolve_param(ast.get_extra(ops + 7), fn_sym, sig)
                 if w < 0 or h < 0 or f < 0: return c
-                if get_type_kind(numeric_operand_type(sig_param_type(sig, l))) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_param_type(sig, w))) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_param_type(sig, h))) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_param_type(sig, f))) != TypeKind.TY_INT:
+                if get_type_kind((numeric_operand_type(sig_param_type(sig, l))) as TypeId) != TypeKind.TY_INT or get_type_kind((numeric_operand_type(sig_param_type(sig, w))) as TypeId) != TypeKind.TY_INT or get_type_kind((numeric_operand_type(sig_param_type(sig, h))) as TypeId) != TypeKind.TY_INT or get_type_kind((numeric_operand_type(sig_param_type(sig, f))) as TypeId) != TypeKind.TY_INT:
                     emit_error_with_help(f"fn '{fname}': stride/width/height/format parameters of a strided buffer must all be integers (§16.2b.8)", clause, "name integer parameters for stride, width, height, and pixel format")
                     return c
             else if is_rows:
@@ -2513,7 +2514,7 @@ impl Sema:
                 let hsig = facade_fn_sig(h_fn, clause)
                 let rbsig = facade_fn_sig(rb_fn, clause)
                 if hsig < 0 or rbsig < 0: return c
-                if sig_get_param_count(hsig) != 2 or sig_get_param_count(rbsig) != 2 or get_type_kind(numeric_operand_type(sig_return_type(hsig))) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_return_type(rbsig))) != TypeKind.TY_INT:
+                if sig_get_param_count(hsig) != 2 or sig_get_param_count(rbsig) != 2 or get_type_kind(numeric_operand_type(sig_return_type(hsig)) as TypeId) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_return_type(rbsig)) as TypeId) != TypeKind.TY_INT:
                     emit_error_with_help(f"fn '{fname}': rows height/rowbytes functions must be 2-parameter C functions returning integers (§16.2b.8)", clause, "name the 2-parameter height and rowbytes query functions")
                     return c
                 if not facade_resource_index.contains(info_res):
@@ -2527,12 +2528,12 @@ impl Sema:
                     return c
                 let ltype = resolve_alias(sig_param_type(sig, l) as TypeId)
                 if not is_ptr_len:
-                    if get_type_kind(numeric_operand_type(ltype as i32)) != TypeKind.TY_INT:
+                    if get_type_kind((numeric_operand_type(ltype as i32)) as TypeId) != TypeKind.TY_INT:
                         let shown = facade_param_display(fn_sym, sig, l)
                         let label = if is_capacity: "capacity" else: "len"
                         emit_error_with_help(f"fn '{fname}': '{label} param {l}' names {shown}, which is not an integer; the count parameter carries the byte count C reads (§16.2b.8)", clause, f"name the integer parameter after '{label}'; when C reads the capacity through a pointer and writes the length back, write 'capacity param {l} inout'")
                         return c
-                else if get_type_kind(ltype) != TypeKind.TY_PTR or get_type_d1(ltype) == 0 or get_type_kind(numeric_operand_type(get_type_d0(ltype))) != TypeKind.TY_INT:
+                else if get_type_kind(ltype) != TypeKind.TY_PTR or get_type_d1(ltype) == 0 or get_type_kind(numeric_operand_type(get_type_d0(ltype)) as TypeId) != TypeKind.TY_INT:
                     let shown = facade_param_display(fn_sym, sig, l)
                     let spell = if is_inout: f"capacity param {l} inout" else if is_out_alloc: f"out len param {l}" else if mode == 4: f"capacity param {l} updates" else: f"len param {l} updates"
                     emit_error_with_help(f"fn '{fname}': '{spell}' names {shown}, which is not a pointer to an integer; C reads the count through it and writes the updated count back (§16.2b.8)", clause, f"when the count is passed by value, write 'capacity param {l}' or 'len param {l}'")
@@ -2579,7 +2580,7 @@ impl Sema:
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed' binds a boolean to {shown}, which is not a bool (§16.2b.11)", clause, f"fix an integer with its literal ('param {pi} fixed 1'), a pointer with 'null'")
                     return c
             else if is_int:
-                if get_type_kind(numeric_operand_type(ptype as i32)) != TypeKind.TY_INT:
+                if get_type_kind((numeric_operand_type(ptype as i32)) as TypeId) != TypeKind.TY_INT:
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed' binds an integer to {shown}, which is not an integer (§16.2b.11)", clause, f"fix a pointer with 'null' ('param {pi} fixed null'), a bool with 'true' or 'false'")
                     return c
                 let negative = lk == NodeKind.NK_UNARY or ast.int_lit_value(lit) < 0
@@ -2603,7 +2604,7 @@ impl Sema:
                 if ck == NodeKind.NK_STRING_LIT and not facade_type_is_c_text(ptype as i32):
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed {cname}' binds text to {shown}, which is not a C string (§16.2b.11)", clause, "fix the parameter with a constant of its own type")
                     return c
-                if ck == NodeKind.NK_INT_LIT and (get_type_kind(numeric_operand_type(ptype as i32)) != TypeKind.TY_INT or not int_literal_fits_type(cvalue, numeric_operand_type(ptype as i32))):
+                if ck == NodeKind.NK_INT_LIT and (get_type_kind((numeric_operand_type(ptype as i32)) as TypeId) != TypeKind.TY_INT or not int_literal_fits_type(cvalue, numeric_operand_type(ptype as i32))):
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed {cname}' binds an integer to {shown}, which does not hold it (§16.2b.11)", clause, "fix the parameter with a constant of its own type")
                     return c
             else if lk == NodeKind.NK_GROUPED:
@@ -2668,7 +2669,7 @@ impl Sema:
             if p < 0:
                 return c
             let ptype = resolve_alias(sig_param_type(sig, p) as TypeId)
-            if get_type_kind(numeric_operand_type(ptype as i32)) != TypeKind.TY_INT:
+            if get_type_kind((numeric_operand_type(ptype as i32)) as TypeId) != TypeKind.TY_INT:
                 let shown = facade_param_display(fn_sym, sig, p)
                 emit_error_with_help(f"fn '{fname}': 'selected by param {p}' names {shown}, which is not an integer or enum; the selector is the parameter whose compile-time value picks the case (§16.2b.5)", clause, "after 'selected by' name the integer or enum parameter the header's option constants are passed in")
                 return c
@@ -2693,7 +2694,7 @@ impl Sema:
                 // as C's `int` (`CURLoption option: c_int`), so the two are
                 // compared as integers, never as one exact type.
                 let ctid = facade_const_decl_type(cdecl)
-                if ctid != 0 and get_type_kind(numeric_operand_type(resolve_alias(ctid as TypeId) as i32)) != TypeKind.TY_INT:
+                if ctid != 0 and get_type_kind((numeric_operand_type(resolve_alias(ctid as TypeId) as i32)) as TypeId) != TypeKind.TY_INT:
                     let shown = facade_param_display(fn_sym, sig, p)
                     let ctn = type_name(ctid)
                     emit_error_with_help(f"fn '{fname}': 'case {sn}' is a {ctn}, not an integer value of the selector {shown} (§16.2b.5, §16.2b.13)", case_node, "a case selector is one of the selector parameter's own integer or enum constants")
@@ -2726,7 +2727,7 @@ impl Sema:
                     // D235 (§16.2b.5): `T` obeys the rule for `fills` on a fixed
                     // parameter: an integer, a float, or a record whose
                     // all-zero bytes are a value.
-                    let fk = get_type_kind(numeric_operand_type(rt as i32))
+                    let fk = get_type_kind((numeric_operand_type(rt as i32)) as TypeId)
                     let culprit = if fk == TypeKind.TY_INT or fk == TypeKind.TY_FLOAT: "" else if type_is_c_record(rt as i32): zero_invalid_part(rt as i32, "") else: "it"
                     if culprit.len() > 0:
                         let tn = source_spelling(ast.get_extra(cops + 1))
@@ -2734,7 +2735,7 @@ impl Sema:
                         return c
                     ckind = .Fills
                 else if rt == ty_str: ckind = .Str
-                else if get_type_kind(numeric_operand_type(rt as i32)) == TypeKind.TY_INT: ckind = .Scalar
+                else if get_type_kind((numeric_operand_type(rt as i32)) as TypeId) == TypeKind.TY_INT: ckind = .Scalar
                 let Some(case_kind) = ckind else:
                     let tn = source_spelling(ast.get_extra(cops + 1))
                     let hint = if get_type_kind(rt) == TypeKind.TY_PTR: "; a pointer the callee keeps states its retention ('&CString retains by param N', D194), and a callback its userdata pairing ('callback param N as T userdata param CONST retains by param N')" else: ""
@@ -2806,7 +2807,7 @@ impl Sema:
                     emit_error_with_help(f"fn '{fname}': 'ok {ln}' names no imported integer constant; a status is compared with a compile-time constant the header declares (§16.2b.4)", clause, "after 'ok' write the status constant as the header names it: 'ok CURLE_OK'")
                     return c
             let ret = sig_return_type(sig)
-            if ret == 0 or get_type_kind(numeric_operand_type(ret)) != TypeKind.TY_INT:
+            if ret == 0 or get_type_kind(numeric_operand_type(ret) as TypeId) != TypeKind.TY_INT:
                 let rt: str = if ret == 0: "nothing" else: type_name(ret)
                 emit_error_with_help(f"fn '{fname}': 'ok {cn}' compares an integer status, but the function returns {rt} (§16.2b.4)", clause, "delete 'ok': it applies to a function that returns an integer status")
                 return c
@@ -3019,11 +3020,11 @@ impl Sema:
         facade_same_type(get_type_d0(ra), get_type_d0(rb))
 
     fn facade_void_ptr_accepts(p0: i32, repr: i32) -> bool:
-        if get_type_kind(p0) != TypeKind.TY_PTR or is_c_void_like_type(get_type_d0(p0)) == false:
+        if get_type_kind(p0 as TypeId) != TypeKind.TY_PTR or is_c_void_like_type(get_type_d0(p0 as TypeId)) == false:
             return false
-        if get_type_kind(repr) != TypeKind.TY_PTR:
+        if get_type_kind(repr as TypeId) != TypeKind.TY_PTR:
             return false
-        let pointee = resolve_alias(get_type_d0(repr) as TypeId)
+        let pointee = resolve_alias(get_type_d0(repr as TypeId) as TypeId)
         let k = get_type_kind(pointee)
         k != TypeKind.TY_FN and k != TypeKind.TY_EXTERN_FN
 
@@ -3034,9 +3035,9 @@ impl Sema:
     // parameter `pi` first, under the destroyer rule (facade_accepts_repr).
     fn facade_callable_accepts(sig: i32, by: i32, pi: i32) -> bool:
         let callable = callable_type_resolved(sig_param_type(sig, by))
-        if get_type_d1(callable) == 0:
+        if get_type_d1(callable as TypeId) == 0:
             return false
-        let p0 = resolve_alias(type_extra[get_type_d0(callable)] as TypeId)
+        let p0 = resolve_alias(type_extra[get_type_d0(callable as TypeId)] as TypeId)
         let consumed = resolve_alias(sig_param_type(sig, pi) as TypeId)
         p0 == consumed or facade_void_ptr_accepts(p0, consumed)
 
@@ -3056,16 +3057,16 @@ impl Sema:
         if facade_callable_userdata_slot_count(sig, pi) != 1:
             return -1
         let callable = callable_type_resolved(sig_param_type(sig, pi))
-        for k in 0..get_type_d1(callable):
-            if facade_type_is_void_ptr(type_extra[get_type_d0(callable) + k]):
+        for k in 0..get_type_d1(callable as TypeId):
+            if facade_type_is_void_ptr(type_extra[get_type_d0(callable as TypeId) + k]):
                 return k
         -1
 
     fn facade_callable_userdata_slot_count(sig: i32, pi: i32) -> i32:
         let callable = callable_type_resolved(sig_param_type(sig, pi))
         var n: i32 = 0
-        for k in 0..get_type_d1(callable):
-            if facade_type_is_void_ptr(type_extra[get_type_d0(callable) + k]):
+        for k in 0..get_type_d1(callable as TypeId):
+            if facade_type_is_void_ptr(type_extra[get_type_d0(callable as TypeId) + k]):
                 n = n + 1
         n
 
@@ -3120,12 +3121,12 @@ impl Sema:
                 emit_error_with_help("a variadic callback names the variadic argument position, not a fixed parameter (§16.2b.5)", node, "after 'callback param' write the variadic position, the function's parameter count: 'callback param 2 as T userdata param CONST retains by param 0'")
                 return result
             let callable = callable_type_resolved(tid)
-            if callable == 0 or get_type_kind(callable) != TypeKind.TY_EXTERN_FN:
+            if callable == 0 or get_type_kind(callable as TypeId) != TypeKind.TY_EXTERN_FN:
                 emit_error_with_help("a variadic callback's explicit 'as' type must be a C function pointer (§16.2b.5)", node, "after 'as' name the header's function-pointer typedef for this callback")
                 return result
             var slots = 0
-            for pi in 0..get_type_d1(callable):
-                if facade_type_is_void_ptr(type_extra[get_type_d0(callable) + pi]):
+            for pi in 0..get_type_d1(callable as TypeId):
+                if facade_type_is_void_ptr(type_extra[get_type_d0(callable as TypeId) + pi]):
                     slots = slots + 1
                     result.callback_userdata = pi
             if slots != 1:
@@ -3141,7 +3142,7 @@ impl Sema:
                 emit_error_with_help("a variadic callback's userdata selector names no imported integer constant (§16.2b.5)", node, "after 'userdata param' write the option constant as the header names it (CURLOPT_WRITEDATA)")
                 return result
             let paired_tid = facade_const_decl_type(paired_decl)
-            if paired_tid == 0 or get_type_kind(numeric_operand_type(resolve_alias(paired_tid))) != TypeKind.TY_INT:
+            if paired_tid == 0 or get_type_kind(numeric_operand_type(resolve_alias(paired_tid as TypeId)) as TypeId) != TypeKind.TY_INT:
                 emit_error_with_help("a variadic callback's userdata selector must be an imported integer constant (§16.2b.5)", node, "after 'userdata param' write an integer option constant of the selector's type")
                 return result
             result.callback_type = callable
@@ -3158,7 +3159,7 @@ impl Sema:
             // length the case sets through a second option (`&[u8]`,
             // `&str` with `length param CONST as T`). A `str` by value is
             // a call-scoped C string: refused, with its fix.
-            let resolved = resolve_alias(tid)
+            let resolved = resolve_alias(tid as TypeId)
             let length_ref = ast.get_extra(ops + 5)
             if resolved == ty_str:
                 emit_error_with_help("a retained pointer case keeps the caller's storage past the call, and a 'str' is copied to a C string that dies at the return (§16.2b.5, §16.3c)", node, "state '&CString' (an owned C string the caller binds to a local that outlives the retention: 'let body = s.to_cstring()?'), '&CStr', or '&[u8]' / '&str' with 'length param CONST as T' when C reads the bytes to a length")
@@ -3194,7 +3195,7 @@ impl Sema:
                     return result
                 let length_tid = resolve_type_expr(ast.get_extra(ops + 6)) as i32
                 if length_tid == 0: return result
-                if get_type_kind(numeric_operand_type(resolve_alias(length_tid as TypeId) as i32)) != TypeKind.TY_INT:
+                if get_type_kind((numeric_operand_type(resolve_alias(length_tid as TypeId) as i32)) as TypeId) != TypeKind.TY_INT:
                     emit_error_with_help("a retained case's length option takes an integer C type ('c_long', 'curl_off_t') (§16.2b.5)", node, "after the length option write its C integer type: 'length param CONST as curl_off_t'")
                     return result
                 result.length_selector = length_sym
@@ -4277,7 +4278,7 @@ impl Sema:
         let filled = facade_resolve_param(ast.get_extra(from_ops + 1), producer, sig)
         if filled < 0: return
         let filled_ty = resolve_alias(sig_param_type(sig, filled) as TypeId)
-        let fills_record = get_type_kind(filled_ty) == TypeKind.TY_PTR and get_type_d1(filled_ty as i32) != 0 and resolve_alias(get_type_d0(filled_ty as i32) as TypeId) as i32 == record
+        let fills_record = get_type_kind(filled_ty) == TypeKind.TY_PTR and get_type_d1(filled_ty as TypeId) != 0 and resolve_alias(get_type_d0(filled_ty as TypeId) as TypeId) as i32 == record
         if not fills_record:
             emit_error_with_help(f"message '{mname}': 'from {pname}(out param {filled})' names {facade_param_display(producer, sig, filled)}, which is not a writable pointer to {type_name(record)} (D216)", from_line, "name the parameter the call fills with the message")
         if resolve_alias(sig_return_type(sig) as TypeId) != ty_bool:
@@ -4399,10 +4400,10 @@ impl Sema:
             return
         let rname = pool_resolve(facade_resources[hosts[0]].name)
         let first = resolve_alias(sig_param_type(sig, 0) as TypeId)
-        if get_type_kind(first) != TypeKind.TY_PTR or get_type_d1(first as i32) == 0:
+        if get_type_kind(first) != TypeKind.TY_PTR or get_type_d1(first as TypeId) == 0:
             emit_error_with_help(f"fn '{fname}': 'buffer field' stores the slice in {rname}'s record before the call, and {facade_param_display(fn_sym, sig, 0)} is not a pointer the wrapper may write through (§16.2b.8)", node, "leave the function raw: an operation that takes the record by a const pointer does not read a buffer the caller sets for the call")
             return
-        let record = resolve_alias(get_type_d0(first as i32) as TypeId)
+        let record = resolve_alias(get_type_d0(first as TypeId) as TypeId)
         var k = 0
         for pointer in foreign_contracts[ci].field_buffer_ptrs:
             let count = foreign_contracts[ci].field_buffer_counts[k]
@@ -4416,15 +4417,15 @@ impl Sema:
                 emit_error_with_help(f"fn '{fname}': 'buffer field {pn} remaining field {cn}' names '{missing}', which is no field of the record {rname} wraps (§16.2b.8)", node, "name the pointer field and the count field as the header declares them")
                 continue
             let pr = resolve_alias(pt as TypeId)
-            let pointee = if get_type_kind(pr) == TypeKind.TY_PTR: resolve_alias(get_type_d0(pr as i32) as TypeId) else: pr
-            if get_type_kind(pr) != TypeKind.TY_PTR or get_type_kind(pointee) != TypeKind.TY_INT or get_type_d0(pointee as i32) != 8:
+            let pointee = if get_type_kind(pr) == TypeKind.TY_PTR: resolve_alias(get_type_d0(pr as TypeId) as TypeId) else: pr
+            if get_type_kind(pr) != TypeKind.TY_PTR or get_type_kind(pointee) != TypeKind.TY_INT or get_type_d0(pointee as TypeId) != 8:
                 emit_error_with_help(f"fn '{fname}': 'buffer field {pn}' names a field of type {type_name(pt)}, not a pointer to bytes (§16.2b.8)", node, "after 'buffer field' name the field that points at the bytes; its count follows 'remaining field'")
                 continue
             if get_type_kind(resolve_alias(numeric_operand_type(ct) as TypeId)) != TypeKind.TY_INT:
                 emit_error_with_help(f"fn '{fname}': 'remaining field {cn}' names a field of type {type_name(ct)}, not an integer count (§16.2b.8)", node, "after 'remaining field' name the integer field that holds how many bytes are left")
             // The header already says it: `reads` is for a pointer the
             // header leaves writable.
-            if foreign_contracts[ci].field_buffer_reads[k - 1] and get_type_d1(pr as i32) == 0:
+            if foreign_contracts[ci].field_buffer_reads[k - 1] and get_type_d1(pr as TypeId) == 0:
                 emit_error_with_help(f"fn '{fname}': 'buffer field {pn} … reads' states what the header already declares: {pn} points at const bytes (§16.2b.8)", node, "remove 'reads'")
 
     fn facade_contract_presented(ci: i32) -> bool:
@@ -6529,8 +6530,8 @@ impl Sema:
     fn facade_callable_handle_slots(sig: i32, pi: i32, h: i32) -> i32:
         let callable = callable_type_resolved(sig_param_type(sig, pi))
         var n: i32 = 0
-        for k in 0..get_type_d1(callable):
-            if facade_same_type(type_extra[get_type_d0(callable) + k], facade_resources[h].repr_tid): n = n + 1
+        for k in 0..get_type_d1(callable as TypeId):
+            if facade_same_type(type_extra[get_type_d0(callable as TypeId) + k], facade_resources[h].repr_tid): n = n + 1
         n
 
     // D76 (§16.2b.9): the wrapper the compiler generates reaches the
@@ -7073,8 +7074,8 @@ impl Sema:
         else:
             let callable = callable_type_resolved(last as i32)
             let ud = foreign_contracts[ci].variadic_slots[slot].callback_userdata
-            if callable != 0 and ud >= 0 and ud < get_type_d1(callable):
-                let pt = resolve_alias(type_extra[get_type_d0(callable) + ud] as TypeId)
+            if callable != 0 and ud >= 0 and ud < get_type_d1(callable as TypeId):
+                let pt = resolve_alias(type_extra[get_type_d0(callable as TypeId) + ud] as TypeId)
                 if get_type_kind(pt) == TypeKind.TY_REF: u_tid = resolve_alias(get_type_d0(pt) as TypeId) as i32
         if u_tid == 0:
             return
@@ -7114,9 +7115,9 @@ impl Sema:
             return
         let callable = callable_type_resolved(arg_types[arg_count - 1])
         let ud = foreign_contracts[ci].variadic_slots[slot].callback_userdata
-        if callable == 0 or ud < 0 or ud >= get_type_d1(callable):
+        if callable == 0 or ud < 0 or ud >= get_type_d1(callable as TypeId):
             return
-        let pt = resolve_alias(type_extra[get_type_d0(callable) + ud] as TypeId)
+        let pt = resolve_alias(type_extra[get_type_d0(callable as TypeId) + ud] as TypeId)
         if get_type_kind(pt) != TypeKind.TY_REF:
             return
         let u = resolve_alias(get_type_d0(pt) as TypeId) as i32
@@ -7345,8 +7346,8 @@ impl Sema:
         let callable = if rendered != 0: callable_type_resolved(rendered) else: 0
         if callable == 0:
             return 0
-        for pi in 0..get_type_d1(callable):
-            let rp = resolve_alias(type_extra[get_type_d0(callable) + pi] as TypeId)
+        for pi in 0..get_type_d1(callable as TypeId):
+            let rp = resolve_alias(type_extra[get_type_d0(callable as TypeId) + pi] as TypeId)
             if get_type_kind(rp) != TypeKind.TY_REF or resolve_alias(get_type_d0(rp) as TypeId) != resolve_alias(marker as TypeId) or pi >= sig_get_param_count(cb_sig):
                 continue
             let p = resolve_alias(sig_param_type(cb_sig, pi) as TypeId)

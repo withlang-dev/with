@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.TypeId
 // MirVector — MIR lowering of §4.3d SIMD vectors (D78, #1874).
 //
 // Sema decided every vector fact (Sema.vector_ops, vector_swizzles,

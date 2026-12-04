@@ -4,6 +4,7 @@ use Sema
 use Ast
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use Source
 use Diagnostic
 use InternPool
@@ -2141,7 +2142,7 @@ impl ComptimeEvaluator:
                     return comptime_control_value(comptime_value_int(ret_type, adapted))
             if signal.value.kind == ComptimeValueKind.CV_LIST or signal.value.kind == ComptimeValueKind.CV_MAP:
                 let ret_resolved_coll = sema.resolve_alias(ret_type as TypeId)
-                if sema.get_type_kind(ret_resolved_coll) == TypeKind.TY_GENERIC_INST and (signal.value.type_id == 0 or sema.get_type_kind(sema.resolve_alias(signal.value.type_id)) != TypeKind.TY_GENERIC_INST):
+                if sema.get_type_kind(ret_resolved_coll) == TypeKind.TY_GENERIC_INST and (signal.value.type_id == 0 or sema.get_type_kind(sema.resolve_alias(signal.value.type_id as TypeId)) != TypeKind.TY_GENERIC_INST):
                     let owned_coll = signal
                     owned_coll.kind = ComptimeControlKind.CTL_VALUE
                     owned_coll.value.type_id = ret_type
@@ -3342,7 +3343,7 @@ impl ComptimeEvaluator:
     mut fn eval_static_collection_new(result_type: i32, node: i32, arg_count: i32) -> ComptimeControl:
         if arg_count != 0:
             return fail(node, "collection.new() takes no arguments in comptime")
-        let resolved = sema.resolve_alias(result_type)
+        let resolved = sema.resolve_alias(result_type as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             // #2220: the fold runs before Sema, so the use-site demand (D93)
             // is not yet known here; the binding's annotation is.
@@ -3577,7 +3578,7 @@ impl ComptimeEvaluator:
         // has none, and from the receiver's for an empty array.
         var elem_tid = if count > 0: extra_value_at(slot).type_id else: 0
         if elem_tid == 0:
-            var recv_resolved = sema.resolve_alias(recv_value.type_id)
+            var recv_resolved = sema.resolve_alias(recv_value.type_id as TypeId)
             if sema.get_type_kind(recv_resolved) == TypeKind.TY_REF:
                 recv_resolved = sema.resolve_alias(sema.get_type_d0(recv_resolved) as TypeId)
             let kind = sema.get_type_kind(recv_resolved)
@@ -3709,7 +3710,7 @@ impl ComptimeEvaluator:
         let typed = node_type_or(node, 0)
         if typed != 0:
             return typed
-        let recv_resolved = sema.resolve_alias(recv_value.type_id)
+        let recv_resolved = sema.resolve_alias(recv_value.type_id as TypeId)
         if sema.get_type_kind(recv_resolved) != TypeKind.TY_GENERIC_INST:
             return 0
         if sema.get_generic_inst_arg_count(recv_resolved as i32) < 1:
@@ -3724,7 +3725,7 @@ impl ComptimeEvaluator:
         let typed = node_type_or(node, 0)
         if typed != 0:
             return typed
-        let recv_resolved = sema.resolve_alias(recv_value.type_id)
+        let recv_resolved = sema.resolve_alias(recv_value.type_id as TypeId)
         if sema.get_type_kind(recv_resolved) != TypeKind.TY_GENERIC_INST:
             return 0
         if sema.get_generic_inst_arg_count(recv_resolved as i32) < 2:
@@ -3735,7 +3736,7 @@ impl ComptimeEvaluator:
         sema.ensure_option_type_for(val_tid)
 
     fn is_option_enum_value(value: &ComptimeValue) -> bool:
-        let resolved = sema.resolve_alias(value.type_id)
+        let resolved = sema.resolve_alias(value.type_id as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return false
         sema.get_generic_inst_base(resolved as i32) == sema.syms.option
@@ -4189,7 +4190,7 @@ impl ComptimeEvaluator:
 
     mut fn eval_static_type_method_call(recv_type: i32, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         let method = pool.resolve(field)
-        let resolved_recv = sema.resolve_alias(recv_type)
+        let resolved_recv = sema.resolve_alias(recv_type as TypeId)
         if sema.enum_has_variant(resolved_recv as i32, field) != 0:
             let variant_sym = sema.qualified_enum_variant_sym(resolved_recv as i32, field)
             return eval_variant_constructor_call(variant_sym, extra_start, arg_count, node)
@@ -4208,7 +4209,7 @@ impl ComptimeEvaluator:
         if method == "is_copy":
             if arg_count != 0:
                 return fail(node, "type.is_copy() takes no arguments")
-            return comptime_control_value(comptime_value_bool(sema.is_copy(recv_type) != 0))
+            return comptime_control_value(comptime_value_bool(sema.is_copy(recv_type as TypeId) != 0))
         if method == "implements":
             if arg_count != 1:
                 return fail(node, "type.implements() expects exactly one trait argument")
@@ -4225,7 +4226,7 @@ impl ComptimeEvaluator:
         if method == "fields":
             if arg_count != 0:
                 return fail(node, "type.fields() takes no arguments")
-            let resolved = sema.resolve_alias(recv_type)
+            let resolved = sema.resolve_alias(recv_type as TypeId)
             let tk = sema.get_type_kind(resolved)
             if tk != TypeKind.TY_STRUCT and tk != TypeKind.TY_GENERIC_INST:
                 return fail(node, "type.fields() requires a struct type")
@@ -7004,7 +7005,7 @@ impl ComptimeEvaluator:
         if type_id == 0:
             return fail(node, "comptime struct literal is missing type information")
 
-        let resolved = sema.resolve_alias(type_id)
+        let resolved = sema.resolve_alias(type_id as TypeId)
         let tk = sema.get_type_kind(resolved)
         if tk != TypeKind.TY_STRUCT and tk != TypeKind.TY_GENERIC_INST:
             return fail(node, "comptime struct literal requires a struct type")
@@ -8443,11 +8444,11 @@ impl ComptimeEvaluator:
                     // #2220: before Sema has typed the node, the generic base
                     // is all the receiver gives; the demanded type (a let
                     // annotation) names the instance, as Sema would (Law 2).
-                    if result_type != 0 and sema.get_type_kind(sema.resolve_alias(result_type)) != TypeKind.TY_GENERIC_INST:
-                        let recv_name = sema.type_name(sema.resolve_alias(result_type))
+                    if result_type != 0 and sema.get_type_kind(sema.resolve_alias(result_type as TypeId)) != TypeKind.TY_GENERIC_INST:
+                        let recv_name = sema.type_name(sema.resolve_alias(result_type as TypeId) as i32)
                         let base = if comptime_type_name_has_base(recv_name, "List"): "List" else if comptime_type_name_has_base(recv_name, "HashMap"): "HashMap" else: ""
                         let demanded = expected_type()
-                        if base.len() > 0 and demanded != 0 and sema.get_type_kind(sema.resolve_alias(demanded)) == TypeKind.TY_GENERIC_INST and comptime_type_name_has_base(sema.type_name(sema.resolve_alias(demanded)), base):
+                        if base.len() > 0 and demanded != 0 and sema.get_type_kind(sema.resolve_alias(demanded as TypeId)) == TypeKind.TY_GENERIC_INST and comptime_type_name_has_base(sema.type_name(sema.resolve_alias(demanded as TypeId) as i32), base):
                             result_type = demanded
                             type_source = "demand"
                         else if base.len() > 0 and body_fn_nodes.len() > 0 and not sema.typed_expr_types.contains(node):
@@ -8461,7 +8462,7 @@ impl ComptimeEvaluator:
                     if with_getenv_str("WITH_TRACE_COMPTIME").len() > 0:
                         with_eprint(f"[ct] static_new node={node} recv='{sema.type_name(recv_type)}' result='{sema.type_name(result_type)}' from={type_source}")
                     if result_type != 0:
-                        let resolved_result = sema.resolve_alias(result_type)
+                        let resolved_result = sema.resolve_alias(result_type as TypeId)
                         let result_name = sema.type_name(resolved_result)
                         if comptime_type_name_has_base(result_name, "List") or comptime_type_name_has_base(result_name, "HashMap"):
                             return eval_static_collection_new(result_type, node, arg_count)
@@ -9447,7 +9448,7 @@ impl Sema:
                 return
         // The annotation is an owned demand like a local one's (#1803).
         if ann_type != 0 and val_type != 0 and has_contextual_copy_adjustment(type_value) == 0 and not reject_implicit_numeric_narrowing(type_value, ann_type as i32, val_type as i32):
-            if types_compatible(ann_type as i32, val_type as i32) == false:
+            if types_compatible(ann_type, val_type) == false:
                 if arithmetic_result_type(ann_type, val_type) == 0:
                     emit_error("type mismatch in binding", decl)
         let final_type = if ann_type != 0: ann_type else: val_type

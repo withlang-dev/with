@@ -4,6 +4,7 @@ use Sema
 use Ast
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use Diagnostic
 use InternPool
 use CapabilityRegistry
@@ -780,7 +781,7 @@ impl Sema:
         if resolved != 0:
             if is_opaque_value_type(resolved):
                 emit_error(opaque_message, type_node)
-            type_extra[slot] = resolved
+            type_extra[slot] = resolved as i32
 
     mut fn resolve_deferred_non_generic_type_decl(decl: i32):
         let name = ast.get_data0(decl)
@@ -792,7 +793,7 @@ impl Sema:
         let packed_kind = ast.get_data2(decl)
         let sub_kind = type_decl_sub_kind(packed_kind)
         let is_ephemeral = type_decl_is_ephemeral(packed_kind)
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
 
         if sub_kind == TypeDeclKind.Struct or sub_kind == TypeDeclKind.Union:
             if get_type_kind(resolved) != TypeKind.TY_STRUCT:
@@ -878,12 +879,12 @@ impl Sema:
             return
 
         if sub_kind == TypeDeclKind.Alias:
-            if get_type_d0(tid) != 0 and type_has_unresolved_parts(get_type_d0(tid)) == 0:
+            if get_type_d0(tid as TypeId) != 0 and type_has_unresolved_parts(get_type_d0(tid as TypeId)) == 0:
                 return
             let aliased_node = ast.get_extra(extra_start)
             let target_tid = resolve_type_expr(aliased_node)
             if target_tid != 0:
-                type_d0[tid] = target_tid
+                type_d0[tid] = target_tid as i32
             return
 
         if sub_kind == TypeDeclKind.Distinct:
@@ -3069,7 +3070,7 @@ impl Sema:
         if target_node != 0:
             let target_tid = resolve_type_expr(target_node)
             if target_tid != 0:
-                impl_type_tid = target_tid
+                impl_type_tid = target_tid as i32
         resolve_trait_default_method_type(type_node, impl_type_sym, impl_type_tid, contract.trait_sym, contract.impl_node)
 
     mut fn resolve_trait_default_method_type(type_node: i32, impl_type_sym: i32, impl_type_tid: i32, trait_sym: i32, impl_node: i32) -> i32:
@@ -3549,14 +3550,14 @@ impl Sema:
                         return
             let type_tid = lookup_named_type_visible(type_name)
             if type_tid > 0:
-                let tk = get_type_kind(resolve_alias(type_tid))
+                let tk = get_type_kind(resolve_alias(type_tid as TypeId))
                 if tk == TypeKind.TY_STRUCT:
-                    let resolved = resolve_alias(type_tid)
+                    let resolved = resolve_alias(type_tid as TypeId)
                     let te_start = get_type_d1(resolved)
                     let field_count = get_type_d2(resolved)
                     for fi in 0..field_count:
                         let ft: i32 = type_extra[(te_start + fi * 3 + 1)]
-                        if is_copy(ft) == 0:
+                        if is_copy(ft as TypeId) == 0:
                             let field_name: i32 = type_extra[(te_start + fi * 3)]
                             emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Copy: field '" ++ pool_resolve(field_name) ++ "' is not Copy", node)
                             return
@@ -3783,7 +3784,7 @@ impl Sema:
     fn type_is_dyn_object(tid: i32) -> i32:
         if tid == 0:
             return 0
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_TRAIT_OBJ:
             return 1
@@ -4181,7 +4182,7 @@ impl Sema:
             let tid = lookup_named_type_visible(type_name)
             if tid == 0:
                 continue
-            let resolved = resolve_alias(tid)
+            let resolved = resolve_alias(tid as TypeId)
             if get_type_kind(resolved) != TypeKind.TY_STRUCT:
                 continue
 
@@ -4190,7 +4191,7 @@ impl Sema:
             var has_noncopy_field = 0
             for fi in 0..field_count:
                 let field_tid: i32 = type_extra[(te_start + fi * 3 + 1)]
-                if field_tid == 0 or is_copy(field_tid) == 0:
+                if field_tid == 0 or is_copy(field_tid as TypeId) == 0:
                     has_noncopy_field = 1
                     break
             if has_noncopy_field != 0:
@@ -4221,7 +4222,7 @@ impl Sema:
         let tid = resolve_type_expr(type_node)
         if tid == 0:
             return false
-        let resolved = resolve_alias(tid)
+        let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return false
         let type_sym = get_type_d0(resolved)
@@ -4378,7 +4379,7 @@ impl Sema:
     fn primitive_type_by_sym(sym: i32) -> i32:
         let named_tid = lookup_named_type_visible(sym)
         if named_tid != 0:
-            let named_resolved = resolve_alias(named_tid)
+            let named_resolved = resolve_alias(named_tid as TypeId)
             let named_kind = get_type_kind(named_resolved)
             if named_kind == TypeKind.TY_INT or named_kind == TypeKind.TY_FLOAT or named_kind == TypeKind.TY_BOOL or named_kind == TypeKind.TY_VOID or named_kind == TypeKind.TY_STR or named_kind == TypeKind.TY_NEVER:
                 return named_tid
@@ -4455,7 +4456,7 @@ impl Sema:
     fn resolve_atomic_order_type(obj_type: i32) -> i32:
         if obj_type == 0: return 0
         let resolved = resolve_alias(obj_type as TypeId)
-        let name_sym = get_type_name(resolved as i32)
+        let name_sym = get_type_name(resolved)
         if name_sym == 0: return 0
         let name = pool_resolve_symbol(name_sym)
         if name == "Atomic":
