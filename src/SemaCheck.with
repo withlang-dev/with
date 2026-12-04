@@ -6350,9 +6350,11 @@ impl Sema:
         // its operations do not belong to the caller's lexical unsafe block.
         // The callee's own unsafe declaration/block establishes its context.
         let saved_body_unsafe = in_unsafe
+        let saved_body_defer = in_defer
         let saved_unsafe_scope_used = move self.unsafe_scope_used
         let saved_unsafe_scope_nodes = move self.unsafe_scope_nodes
         in_unsafe = 0
+        in_defer = 0
         unsafe_scope_used = []
         unsafe_scope_nodes = []
         current_fn_may_alloc = 0
@@ -6810,6 +6812,7 @@ impl Sema:
         // D184: the captures sit below the function scope; they leave after it.
         remove_script_captures(injected_captures)
         in_unsafe = saved_body_unsafe
+        in_defer = saved_body_defer
         unsafe_scope_used = saved_unsafe_scope_used
         unsafe_scope_nodes = saved_unsafe_scope_nodes
         if body_self_tid != 0:
@@ -21010,13 +21013,6 @@ impl Sema:
                     continue
             if arg_node > 0:
                 propagate_call_param_effect(sig_param_effect(sig_idx, param_i), arg_node)
-                // The callee stores a view of this argument into its
-                // receiver: the receiver's storage now views what the
-                // argument views (D65: the callee's summary decides).
-                if param_i > 0 and store_target > 0 and (sig_param_effect(sig_idx, param_i) & EFF_STORE_IN_RECEIVER) != 0:
-                    let stored_ty = typed_expr_types.get(arg_node) ?? 0
-                    check_ephemeral_task_storage(arg_node, "generic container")
-                    note_view_store(store_target, arg_node, stored_ty, sig_param_type(sig_idx, param_i), call_node, "this call")
                 // #D5/P0: record caller-param → callee-param edge (method path).
                 record_effect_edge(sig_idx, param_i, arg_node)
                 // §3.8: the selected parameter type decides ownership: &T
@@ -21046,6 +21042,16 @@ impl Sema:
                                     // #1281: `s.m(make().1)` — the element of a
                                     // temporary is an implicit field move (§2.2).
                                     mark_moved_if_consumed(arg_node)
+                // The callee stores a view of this argument into its
+                // receiver: the receiver's storage now views what the
+                // argument views (D65: the callee's summary decides).
+                // Record after consuming the argument so moving a callable
+                // parameter `f` into `w.push(f)` does not trip a false
+                // "'f' is moved while 'w' still views it" error.
+                if param_i > 0 and store_target > 0 and (sig_param_effect(sig_idx, param_i) & EFF_STORE_IN_RECEIVER) != 0:
+                    let stored_ty = typed_expr_types.get(arg_node) ?? 0
+                    check_ephemeral_task_storage(arg_node, "generic container")
+                    note_view_store(store_target, arg_node, stored_ty, sig_param_type(sig_idx, param_i), call_node, "this call")
         if mut_args.len() > 0:
             check_call_activation(mut_args, 0, all_args, call_node)
 
@@ -34091,6 +34097,9 @@ impl Sema:
         if kind == NodeKind.NK_TYPE_NAMED:
             let sym = ast.get_data0(type_node)
             if type_param_exists(tp_start, tp_count, sym):
+                let existing = lookup_generic_subst(sym)
+                if existing != 0 and not types_compatible(existing, arg_tid) and arg_node > 0 and note_int_local_arg_demand(arg_node, existing, arg_tid):
+                    return
                 put_generic_subst(sym, arg_tid, err_node)
             return
 
@@ -37575,6 +37584,23 @@ impl Sema:
                 root = current_fn_param_syms[0]
         if root == 0 or scope_has(root) == false:
             return
+        // A method storing a Task[T] parameter into `self` (e.g.
+        // `List[Task[i32]].push(value)`) records EFF_STORE_IN_RECEIVER so
+        // callers catch ephemeral Task storage into generic containers.
+        if closure_body_depth == 0 and current_fn_sig_idx >= 0 and param_index_for_sym(root) == 0 and value_ty > 0:
+            let vr = resolve_alias(value_ty as TypeId)
+            if get_type_kind(vr) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(vr as i32) == syms.task:
+                let store_recv_mode = sig_receiver_mode(current_fn_sig_idx)
+                if store_recv_mode == ReceiverMode.Read or store_recv_mode == ReceiverMode.Mut:
+                    var v_node = value
+                    while v_node > 0 and (ast.kind(v_node) == NodeKind.NK_GROUPED or ast.kind(v_node) == NodeKind.NK_MOVE_ARG):
+                        v_node = ast.get_data0(v_node)
+                    if v_node > 0 and ast.kind(v_node) == NodeKind.NK_IDENT:
+                        let val_sym = ast.get_data0(v_node)
+                        if val_sym != 0 and val_sym != root and param_index_for_sym(val_sym) > 0:
+                            effect_note_origin_node = node
+                            note_param_effect(val_sym, EFF_STORE_IN_RECEIVER)
+                            effect_note_origin_node = 0
         let value_carries = value_ty <= 0 or type_can_carry_view(value_ty) or expr_is_ephemeral_task(value) or expr_is_ephemeral_value(value)
         if not value_carries and not type_can_carry_view(slot_ty):
             return
@@ -42815,6 +42841,30 @@ impl Sema:
             return pack_place(PlaceKind.PK_DerefConstPtr, PlaceMut.PM_ReadOnly)
         pack_place(PlaceKind.PK_NotPlace, PlaceMut.PM_NoMut)
 
+    // #64: an owned `Option[T]` / `Result[T, E]` `.unwrap()` / `.expect(...)`
+    // yields an owned payload whose fields can be mutated on a materialized
+    // place (`opt.unwrap().tags.push(1)`). Borrowed payloads (`Option[&T]`)
+    // are caught earlier by `place_base_is_read_only_ref`.
+    mut fn is_owned_unwrap_call(node: i32) -> bool:
+        var n = node
+        while n > 0 and ast.kind(n) == NodeKind.NK_GROUPED:
+            n = ast.get_data0(n)
+        if n <= 0 or ast.kind(n) != NodeKind.NK_CALL:
+            return false
+        let callee = ast.get_data0(n)
+        if callee <= 0 or ast.kind(callee) != NodeKind.NK_FIELD_ACCESS:
+            return false
+        let method = ast.get_data1(callee)
+        if method != syms.unwrap and pool_resolve(method) != "expect":
+            return false
+        let recv = ast.get_data0(callee)
+        let cached = typed_expr_types.get(recv)
+        let recv_ty = if cached.is_some(): cached.unwrap() else: check_expr(recv) as i32
+        if recv_ty <= 0:
+            return false
+        let r = resolve_alias(recv_ty as TypeId)
+        get_type_kind(r) == TypeKind.TY_GENERIC_INST and (get_generic_inst_base(r as i32) == syms.option or get_generic_inst_base(r as i32) == syms.result)
+
     mut fn classify_place(node: i32) -> i64:
         if node == 0:
             return pack_place(PlaceKind.PK_NotPlace, PlaceMut.PM_NoMut)
@@ -42843,10 +42893,13 @@ impl Sema:
         if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS:
             let fa_base = ast.get_data0(node)
             let base_packed = classify_place(fa_base)
-            if unpack_place_kind(base_packed) == PlaceKind.PK_NotPlace:
-                return pack_place(PlaceKind.PK_NotPlace, PlaceMut.PM_NoMut)
             if place_base_is_read_only_ref(fa_base) != 0:
-                return pack_place(unpack_place_kind(base_packed), PlaceMut.PM_ReadOnly)
+                let pk = if unpack_place_kind(base_packed) != PlaceKind.PK_NotPlace: unpack_place_kind(base_packed) else: PlaceKind.PK_DerefRef
+                return pack_place(pk, PlaceMut.PM_ReadOnly)
+            if unpack_place_kind(base_packed) == PlaceKind.PK_NotPlace:
+                if is_owned_unwrap_call(fa_base):
+                    return pack_place(PlaceKind.PK_CompilerTemp, PlaceMut.PM_Mutable)
+                return pack_place(PlaceKind.PK_NotPlace, PlaceMut.PM_NoMut)
             return base_packed
         // Parenthesized: classify inner.
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND:

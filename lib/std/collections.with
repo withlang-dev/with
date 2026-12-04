@@ -61,6 +61,9 @@ impl[T] List[T]:
     /// Append `value` to the end of the list.
     pub comptime mut fn push(value: T):
         let es = sizeof[T]()
+        if es == 0:
+            len = len + 1
+            return
         if len >= cap:
             with_vec_grow_es((&raw mut self) as *mut u8, es)
         let idx = len

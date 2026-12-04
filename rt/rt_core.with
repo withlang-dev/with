@@ -4200,6 +4200,11 @@ pub fn with_vec_new_in_arena(out: *mut u8, elem_size: i64, alloc_ptr: *mut u8, k
 // Growing an offset List reallocates: the live elements move to the front
 // of the new buffer and the prefix is released with the old one.
 fn list_grow_es(v: *mut u8, es: i64):
+    if es <= 0:
+        let old_cap = list_get_cap(v)
+        let new_cap = if old_cap < 8: 8 as i64 else: old_cap * 2
+        list_set_cap(v, new_cap)
+        return
     let st = list_get_start(v)
     if st < 0:
         let old_cell = (0 - st) as *mut u8
