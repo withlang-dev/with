@@ -1,0 +1,60 @@
+//! expect-stdout: ok
+// #3483 Wave 23: Atomic[T] methods declared in std.collections work as ordinary
+// generic methods: default Order = .SeqCst, runtime Order values, method values
+// (D223 without freeze-door adapters), and byte-sized Atomic[bool] operations.
+
+use std.sync
+
+fn load_with_order(a: &Atomic[i32], ord: Order) -> i32:
+    a.load(ord)
+
+fn store_with_order(a: &Atomic[i32], v: i32, ord: Order):
+    a.store(v, ord)
+
+fn cas_with_orders(a: &Atomic[i32], cur: i32, nxt: i32, suc: Order, fail: Order) -> Result[i32, i32]:
+    a.compare_exchange(cur, nxt, suc, fail)
+
+fn main:
+    let a: Atomic[i32] = Atomic.new(10)
+
+    // Default ordering (.SeqCst)
+    assert(a.load() == 10)
+    a.store(20)
+    assert(a.swap(25) == 20)
+    assert(a.fetch_add(5) == 25)
+    assert(a.load() == 30)
+    match a.compare_exchange(30, 40):
+        Ok(old) => assert(old == 30)
+        Err(_) => assert(false)
+    assert(a.load() == 40)
+
+    // Runtime Order values
+    store_with_order(&a, 50, .Release)
+    assert(load_with_order(&a, .Acquire) == 50)
+    match cas_with_orders(&a, 50, 60, .AcqRel, .Acquire):
+        Ok(old) => assert(old == 50)
+        Err(_) => assert(false)
+    match cas_with_orders(&a, 99, 70, .SeqCst, .Relaxed):
+        Ok(_) => assert(false)
+        Err(actual) => assert(actual == 60)
+
+    // Method values (ordinary generic methods, no freeze-door adapter)
+    let load_fn = Atomic[i32].load
+    let add_fn = Atomic[i32].fetch_add
+    assert(load_fn(a, .Acquire) == 60)
+    assert(add_fn(a, 7, .AcqRel) == 60)
+    assert(a.load(.SeqCst) == 67)
+
+    // Atomic[bool]: byte-sized atomic load, store, swap, compare_exchange
+    let flag = Atomic.new(false)
+    assert(flag.load(.Acquire) == false)
+    flag.store(true, .Release)
+    assert(flag.load(.Acquire) == true)
+    assert(flag.swap(false, .AcqRel) == true)
+    assert(flag.load() == false)
+    match flag.compare_exchange(false, true, .SeqCst, .Relaxed):
+        Ok(old) => assert(old == false)
+        Err(_) => assert(false)
+    assert(flag.load() == true)
+
+    print("ok")

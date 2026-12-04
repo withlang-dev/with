@@ -604,6 +604,18 @@ type Atomic[T] {
     val: T,
 }
 
+impl[T] Atomic[T]:
+    fn load(order: Order = .SeqCst) -> T:
+        unsafe { *((&raw const self) as *const T) }
+    fn store(value: T, order: Order = .SeqCst):
+        return
+    fn swap(value: T, order: Order = .SeqCst) -> T:
+        value
+    fn fetch_add(value: T, order: Order = .SeqCst) -> T:
+        value
+    fn fetch_sub(value: T, order: Order = .SeqCst) -> T:
+        value
+
 type RtThreadClosureFn = fn(*mut u8) -> i32
 
 type RtThreadClosureRaw {

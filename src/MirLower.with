@@ -71,22 +71,6 @@ const GEN_LOOP_ERR_RETURN: i32 = 2
 const GEN_LOOP_CANCEL: i32 = 3
 const GEN_LOOP_LABEL_BASE: i32 = 4
 
-// §14.17.1: the ordering an Atomic method uses when the call omits it —
-// `Order.SeqCst` (lib/std/sync.with), the value codegen's AtomicOrdering.SEQ_CST
-// names. MirLower materializes the omitted argument (#1861).
-const ATOMIC_ORDER_SEQ_CST: i64 = 4
-
-// The argument count (receiver excluded) of an Atomic method intrinsic, the
-// ordering(s) included: load(order), store/swap/fetch_*(value, order),
-// compare_exchange[_weak](expected, new, success, failure); 0 for any other
-// intrinsic. Codegen reads each argument by this position.
-fn mir_atomic_intrinsic_arg_count(intrinsic: MirIntrinsic) -> i32:
-    if intrinsic == MirIntrinsic.ATOMIC_LOAD: return 1
-    if intrinsic == MirIntrinsic.ATOMIC_STORE or intrinsic == MirIntrinsic.ATOMIC_SWAP: return 2
-    if intrinsic == MirIntrinsic.ATOMIC_FETCH_ADD or intrinsic == MirIntrinsic.ATOMIC_FETCH_SUB or intrinsic == MirIntrinsic.ATOMIC_FETCH_AND or intrinsic == MirIntrinsic.ATOMIC_FETCH_OR or intrinsic == MirIntrinsic.ATOMIC_FETCH_XOR or intrinsic == MirIntrinsic.ATOMIC_FETCH_MIN or intrinsic == MirIntrinsic.ATOMIC_FETCH_MAX: return 2
-    if intrinsic == MirIntrinsic.ATOMIC_CAS or intrinsic == MirIntrinsic.ATOMIC_CAS_WEAK: return 4
-    0
-
 // How a gen-loop closure's exit to a label outside it continues in the
 // owning frame (MirBuilder.gen_loop_exit_kinds).
 const GEN_EXIT_BREAK: i32 = 0
@@ -14516,19 +14500,6 @@ impl MirBuilder:
             call_args.push(lower_builtin_arg(sig_row, recv_type_for_args, method_sym, ast.get_extra(arg_start + i), i))
         if intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT:
             call_args.push(source_location_operand(node))
-        // §14.17.1 (#1861): an Atomic method's omitted ordering is SeqCst.
-        // Both backends read the ordering by position from the flat operand
-        // table, so an absent operand read the NEXT call's first operand (an
-        // f-string's literal text as the ordering: "wrong argument type
-        // actual=i32 expected=ptr") or ran off the table's end (a global
-        // initializer: "index out of bounds"). The omitted argument is
-        // materialized here, once, as this call's own operand.
-        let atomic_arg_count = mir_atomic_intrinsic_arg_count(intrinsic)
-        if atomic_arg_count > 0:
-            let order_tid = sema.resolve_atomic_order_type(recv_type_for_args)
-            let order_const_tid = if order_tid != 0: order_tid else: sema.ty_i32 as i32
-            while call_args.len() < 1 + atomic_arg_count:
-                call_args.push(int_const_operand(ATOMIC_ORDER_SEQ_CST, order_const_tid))
 
         let args_id = body.new_call_args(call_args)
         // D65: the intrinsic materializes this call node (a static
@@ -16469,8 +16440,6 @@ impl MirBuilder:
         if recv_ty != 0:
             if sema.type_is_task(recv_ty) != 0 or sema.type_is_scoped_task(recv_ty) or sema.type_is_scoped_join_handle(recv_ty) or type_is_channel_endpoint(recv_ty):
                 return true
-            if sema.std_generic_of(recv_ty) == StdGeneric.Atomic:
-                return true
         if has_recorded_sig:
             return false
         let builtin = sema.call_builtin(node)
@@ -17869,6 +17838,7 @@ impl MirBuilder:
                 for ifn_ai in 0..ast.get_data2(node):
                     ifn_args.push(lower_expr(ast.get_extra(ifn_as + ifn_ai)))
                 let ifn_args_id = body.new_call_args(ifn_args)
+                body.set_call_ast_node(ifn_args_id, node)
                 body.set_call_intrinsic(ifn_args_id, MirIntrinsic.ATOMIC_FENCE)
                 let ifn_callee = unit_operand()
                 let ifn_result = new_temp(sema.ty_void as i32)
@@ -19988,6 +19958,130 @@ type MirLowerResult {
     mir_module: MirModule,
 }
 
+fn emit_atomic_intrinsic_arm(mut builder: MirBuilder, intrinsic: MirIntrinsic, fn_op: i32, base_args: List[i32], order_a: i64, order_b: i64, has_order_b: bool, order_tid: i32, ret_place: i32):
+    var call_args = base_args
+    call_args.push(builder.int_const_operand(order_a, order_tid))
+    if has_order_b:
+        call_args.push(builder.int_const_operand(order_b, order_tid))
+    let args_id = builder.body.new_call_args(call_args)
+    builder.body.set_call_intrinsic(args_id, intrinsic)
+    let done_bb = builder.new_block()
+    builder.terminate(TermKind.TK_CALL, fn_op, args_id, ret_place, done_bb as i32)
+    builder.switch_to(done_bb)
+    builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+
+fn lower_atomic_method_body(builder_in: MirBuilder, intrinsic: MirIntrinsic, sig_idx: i32, sema: &Sema, pool: &InternPool) -> LoweredFunction:
+    var builder = builder_in
+    let param_count = sema.sig_get_param_count(sig_idx)
+    builder.body.local_type_ids[0] = sema.sig_return_type(sig_idx)
+    for pi in 0..param_count:
+        let p_ty = sema.sig_param_type(sig_idx, pi)
+        let p_name = pool.intern(f"__atomic_p{pi}")
+        builder.body.new_local(p_ty, 0, p_name, 1)
+    builder.body.n_params = param_count
+    let fn_op = builder.const_operand(ConstKind.CK_FN, builder.body.fn_sym, sema.ty_void as i32)
+    let ret_place = builder.place_for_local(0)
+    let self_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(1))
+    let order_tid = sema.ty_i32 as i32
+    if intrinsic == MirIntrinsic.ATOMIC_LOAD:
+        let ord_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(2))
+        let bb0 = builder.new_block()
+        let bb1 = builder.new_block()
+        let bb4 = builder.new_block()
+        let table = builder.body.new_switch_table([0 as i64, 1 as i64], [bb0 as i32, bb1 as i32])
+        builder.terminate(TermKind.TK_SWITCH_INT, ord_op, table, bb4 as i32, 0)
+        let base_args = [self_op]
+        builder.switch_to(bb0)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 0, 0, false, order_tid, ret_place)
+        builder.switch_to(bb1)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 1, 0, false, order_tid, ret_place)
+        builder.switch_to(bb4)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 4, 0, false, order_tid, ret_place)
+    else if intrinsic == MirIntrinsic.ATOMIC_STORE:
+        let val_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(2))
+        let ord_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(3))
+        let bb0 = builder.new_block()
+        let bb2 = builder.new_block()
+        let bb4 = builder.new_block()
+        let table = builder.body.new_switch_table([0 as i64, 2 as i64], [bb0 as i32, bb2 as i32])
+        builder.terminate(TermKind.TK_SWITCH_INT, ord_op, table, bb4 as i32, 0)
+        let base_args = [self_op, val_op]
+        builder.switch_to(bb0)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 0, 0, false, order_tid, ret_place)
+        builder.switch_to(bb2)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 2, 0, false, order_tid, ret_place)
+        builder.switch_to(bb4)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 4, 0, false, order_tid, ret_place)
+    else if intrinsic == MirIntrinsic.ATOMIC_CAS or intrinsic == MirIntrinsic.ATOMIC_CAS_WEAK:
+        let cur_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(2))
+        let new_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(3))
+        let suc_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(4))
+        let fail_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(5))
+        let base_args = [self_op, cur_op, new_op]
+        let s0 = builder.new_block()
+        let s1 = builder.new_block()
+        let s2 = builder.new_block()
+        let s3 = builder.new_block()
+        let s4 = builder.new_block()
+        let st = builder.body.new_switch_table([0 as i64, 1 as i64, 2 as i64, 3 as i64], [s0 as i32, s1 as i32, s2 as i32, s3 as i32])
+        builder.terminate(TermKind.TK_SWITCH_INT, suc_op, st, s4 as i32, 0)
+        builder.switch_to(s0)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 0, 0, true, order_tid, ret_place)
+        builder.switch_to(s1)
+        let s1f0 = builder.new_block()
+        let s1f1 = builder.new_block()
+        let s1t = builder.body.new_switch_table([0 as i64], [s1f0 as i32])
+        builder.terminate(TermKind.TK_SWITCH_INT, fail_op, s1t, s1f1 as i32, 0)
+        builder.switch_to(s1f0)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 1, 0, true, order_tid, ret_place)
+        builder.switch_to(s1f1)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 1, 1, true, order_tid, ret_place)
+        builder.switch_to(s2)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 2, 0, true, order_tid, ret_place)
+        builder.switch_to(s3)
+        let s3f0 = builder.new_block()
+        let s3f1 = builder.new_block()
+        let s3t = builder.body.new_switch_table([0 as i64], [s3f0 as i32])
+        builder.terminate(TermKind.TK_SWITCH_INT, fail_op, s3t, s3f1 as i32, 0)
+        builder.switch_to(s3f0)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 3, 0, true, order_tid, ret_place)
+        builder.switch_to(s3f1)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 3, 1, true, order_tid, ret_place)
+        builder.switch_to(s4)
+        let s4f0 = builder.new_block()
+        let s4f1 = builder.new_block()
+        let s4f4 = builder.new_block()
+        let s4t = builder.body.new_switch_table([0 as i64, 1 as i64], [s4f0 as i32, s4f1 as i32])
+        builder.terminate(TermKind.TK_SWITCH_INT, fail_op, s4t, s4f4 as i32, 0)
+        builder.switch_to(s4f0)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 4, 0, true, order_tid, ret_place)
+        builder.switch_to(s4f1)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 4, 1, true, order_tid, ret_place)
+        builder.switch_to(s4f4)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 4, 4, true, order_tid, ret_place)
+    else:
+        let val_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(2))
+        let ord_op = builder.body.new_operand(OperandKind.OK_COPY, builder.place_for_local(3))
+        let bb0 = builder.new_block()
+        let bb1 = builder.new_block()
+        let bb2 = builder.new_block()
+        let bb3 = builder.new_block()
+        let bb4 = builder.new_block()
+        let table = builder.body.new_switch_table([0 as i64, 1 as i64, 2 as i64, 3 as i64], [bb0 as i32, bb1 as i32, bb2 as i32, bb3 as i32])
+        builder.terminate(TermKind.TK_SWITCH_INT, ord_op, table, bb4 as i32, 0)
+        let base_args = [self_op, val_op]
+        builder.switch_to(bb0)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 0, 0, false, order_tid, ret_place)
+        builder.switch_to(bb1)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 1, 0, false, order_tid, ret_place)
+        builder.switch_to(bb2)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 2, 0, false, order_tid, ret_place)
+        builder.switch_to(bb3)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 3, 0, false, order_tid, ret_place)
+        builder.switch_to(bb4)
+        emit_atomic_intrinsic_arm(builder, intrinsic, fn_op, base_args, 4, 0, false, order_tid, ret_place)
+    LoweredFunction { body: builder.body, anonymous_bodies: [] }
+
 fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPool, specialization: i32) -> ConcreteSpecializationLowerResult:
     let fn_node: i32 = sema.concrete_specialization_nodes[specialization]
     let mono_sym: i32 = sema.concrete_specialization_syms[specialization]
@@ -20040,7 +20134,10 @@ fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPo
     let decl_index = sema.find_decl_index(fn_node)
     if decl_index >= 0:
         sema.update_decl_source_context(decl_index)
-    let lowered = if (ast_pool.get_data2(fn_node) / FnFlags.GEN) % 2 == 1:
+    let atomic_intrinsic = sema.atomic_method_intrinsic(fn_node, sig_idx)
+    let lowered = if atomic_intrinsic != MirIntrinsic.NONE:
+        lower_atomic_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), atomic_intrinsic, sig_idx, sema, pool)
+    else if (ast_pool.get_data2(fn_node) / FnFlags.GEN) % 2 == 1:
         lower_generator_functions(sema, ast_pool, pool, fn_node, mono_sym, mono_sym, sig_idx, mono_sym)
     else:
         lower_fn_with_sig(specialization_builder(sema, ast_pool, pool, mono_sym), fn_node, sig_idx)

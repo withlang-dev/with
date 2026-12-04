@@ -10178,20 +10178,6 @@ impl Sema:
             if method_name == "unwrap": return MirIntrinsic.OPT_UNWRAP
             if method_name == "expect": return MirIntrinsic.OPT_EXPECT
             return MirIntrinsic.NONE
-        if type_name == "Atomic":
-            if method_name == "load": return MirIntrinsic.ATOMIC_LOAD
-            if method_name == "store": return MirIntrinsic.ATOMIC_STORE
-            if method_name == "swap": return MirIntrinsic.ATOMIC_SWAP
-            if method_name == "fetch_add": return MirIntrinsic.ATOMIC_FETCH_ADD
-            if method_name == "fetch_sub": return MirIntrinsic.ATOMIC_FETCH_SUB
-            if method_name == "fetch_and": return MirIntrinsic.ATOMIC_FETCH_AND
-            if method_name == "fetch_or": return MirIntrinsic.ATOMIC_FETCH_OR
-            if method_name == "fetch_xor": return MirIntrinsic.ATOMIC_FETCH_XOR
-            if method_name == "fetch_min": return MirIntrinsic.ATOMIC_FETCH_MIN
-            if method_name == "fetch_max": return MirIntrinsic.ATOMIC_FETCH_MAX
-            if method_name == "compare_exchange": return MirIntrinsic.ATOMIC_CAS
-            if method_name == "compare_exchange_weak": return MirIntrinsic.ATOMIC_CAS_WEAK
-            return MirIntrinsic.NONE
         MirIntrinsic.NONE
 
 
@@ -33926,8 +33912,10 @@ impl Sema:
                 // `BTreeMap[str, V]` receiver's K) is an owned demand; a `&X`
                 // argument meets it with a copy.
                 let tid_r = resolve_alias(tid as TypeId)
-                if get_type_kind(tid_r) == TypeKind.TY_REF and get_type_d1(tid_r) == 0 and is_copy(existing as TypeId) != 0 and types_identical(get_type_d0(tid_r), existing):
-                    return
+                if get_type_kind(tid_r) == TypeKind.TY_REF and get_type_d1(tid_r) == 0 and is_copy(existing as TypeId) != 0:
+                    let inner = get_type_d0(tid_r)
+                    if types_identical(inner, existing) or arithmetic_result_type(existing, inner) != 0:
+                        return
                 if arithmetic_result_type(existing, tid) == 0:
                     let tp_name = with_str_clone_ref(pool_resolve(param_sym))
                     let a = type_name(existing)
@@ -37306,15 +37294,6 @@ impl Sema:
         if pool_resolve(owner_sym) == "Atomic":
             if field == syms.new:
                 return recv_type
-            if method_name == "store":
-                return ty_void as i32
-            if method_name == "load" or method_name == "swap" or method_name == "fetch_add" or method_name == "fetch_sub" or method_name == "fetch_and" or method_name == "fetch_or" or method_name == "fetch_xor" or method_name == "fetch_min" or method_name == "fetch_max":
-                if tk == TypeKind.TY_GENERIC_INST:
-                    return get_generic_inst_arg(resolved as i32, 0)
-            if method_name == "compare_exchange" or method_name == "compare_exchange_weak":
-                if tk == TypeKind.TY_GENERIC_INST:
-                    let atomic_payload = get_generic_inst_arg(resolved as i32, 0)
-                    return ensure_result_type_for(atomic_payload, atomic_payload)
         if pool_resolve(owner_sym) == "Sender":
             if method_name == "send":
                 return ty_void as i32
@@ -37483,17 +37462,6 @@ impl Sema:
                 return ty_str_view as i32
         if owner_name == "Sender" and method_name == "send" and arg_index == 0:
             return get_generic_inst_arg(resolved as i32, 0)
-        // #1287: Atomic[T]'s value operands (§14.17.1) are owned `T` demands:
-        // store/swap/fetch_*'s operand and compare_exchange's expected/new.
-        // Only the ordering operands were published before, so an element
-        // view (`xs[i]`, `&T` per §3.8/D27) recorded no contextual-copy
-        // adjustment and the intrinsic stored the element's address.
-        if owner_name == "Atomic" and get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-            let atomic_value_arg =
-                if method_name == "compare_exchange" or method_name == "compare_exchange_weak": arg_index == 0 or arg_index == 1
-                else: arg_index == 0 and method_name != "load" and field != syms.new
-            if atomic_value_arg:
-                return get_generic_inst_arg(resolved as i32, 0)
         if owner_sym == syms.option:
             if field == syms.expect and arg_index == 0:
                 return ty_str as i32

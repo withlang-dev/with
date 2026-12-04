@@ -897,6 +897,56 @@ pub resource type Atomic[T] {
     val: T,
 }
 
+impl[T] Atomic[T]:
+    /// Atomically load the current value.
+    pub fn load(order: Order = .SeqCst) -> T:
+        unsafe { *((&raw const self) as *const T) }
+
+    /// Atomically store `value`.
+    pub fn store(value: T, order: Order = .SeqCst):
+        return
+
+    /// Atomically replace the current value with `value`, returning the previous value.
+    pub fn swap(value: T, order: Order = .SeqCst) -> T:
+        value
+
+    /// Atomically add `value`, returning the previous value.
+    pub fn fetch_add(value: T, order: Order = .SeqCst) -> T:
+        value
+
+    /// Atomically subtract `value`, returning the previous value.
+    pub fn fetch_sub(value: T, order: Order = .SeqCst) -> T:
+        value
+
+    /// Atomically bitwise-and with `value`, returning the previous value.
+    pub fn fetch_and(value: T, order: Order = .SeqCst) -> T:
+        value
+
+    /// Atomically bitwise-or with `value`, returning the previous value.
+    pub fn fetch_or(value: T, order: Order = .SeqCst) -> T:
+        value
+
+    /// Atomically bitwise-xor with `value`, returning the previous value.
+    pub fn fetch_xor(value: T, order: Order = .SeqCst) -> T:
+        value
+
+    /// Atomically compute the minimum with `value`, returning the previous value.
+    pub fn fetch_min(value: T, order: Order = .SeqCst) -> T:
+        value
+
+    /// Atomically compute the maximum with `value`, returning the previous value.
+    pub fn fetch_max(value: T, order: Order = .SeqCst) -> T:
+        value
+
+    /// Atomically replace `current` with `new`, returning `Ok(current)` on
+    /// success or `Err(actual)` on failure.
+    pub fn compare_exchange(current: T, new: T, success: Order = .SeqCst, failure: Order = .SeqCst) -> Result[T, T]:
+        unsafe { *((&raw const self) as *const Result[T, T]) }
+
+    /// Weak variant of `compare_exchange` that may fail spuriously.
+    pub fn compare_exchange_weak(current: T, new: T, success: Order = .SeqCst, failure: Order = .SeqCst) -> Result[T, T]:
+        unsafe { *((&raw const self) as *const Result[T, T]) }
+
 // ── Scoped access ────────────────────────────────────────────────
 
 /// Scoped handle to a single List element (mut.md Rev 8 §10).

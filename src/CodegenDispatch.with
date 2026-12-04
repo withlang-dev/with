@@ -10797,7 +10797,11 @@ impl Codegen:
             let al_val_ptr = wl_build_struct_gep(builder, al_recv_ty, al_recv_ptr, 0)
             // Extract ordering constant (default to seq_cst = 4)
             let al_order = if is_const_int_value(al_order_raw): wl_const_int_sext_val(al_order_raw) as i32 else: AtomicOrdering.SEQ_CST
-            result = wl_build_atomic_load(builder, al_elem_ty, al_val_ptr, al_order)
+            if al_elem_ty == wl_i1_type(context):
+                let al_byte = wl_build_atomic_load(builder, wl_i8_type(context), al_val_ptr, al_order)
+                result = wl_build_trunc(builder, al_byte, al_elem_ty)
+            else:
+                result = wl_build_atomic_load(builder, al_elem_ty, al_val_ptr, al_order)
 
         else if intrinsic == MirIntrinsic.ATOMIC_STORE:
             // Atomic[T].store(val, order) — atomic store to field 0
@@ -10809,7 +10813,8 @@ impl Codegen:
             let as_val = mir_intrinsic_value_as(body, args_id, 1, as_val_raw, as_elem_ty)
             let as_val_ptr = wl_build_struct_gep(builder, as_recv_ty, as_recv_ptr, 0)
             let as_order = if is_const_int_value(as_order_raw): wl_const_int_sext_val(as_order_raw) as i32 else: AtomicOrdering.SEQ_CST
-            wl_build_atomic_store(builder, as_val, as_val_ptr, as_order)
+            let as_mem_val = if as_elem_ty == wl_i1_type(context): wl_build_zext(builder, as_val, wl_i8_type(context)) else: as_val
+            wl_build_atomic_store(builder, as_mem_val, as_val_ptr, as_order)
 
         else if intrinsic == MirIntrinsic.ATOMIC_SWAP or intrinsic == MirIntrinsic.ATOMIC_FETCH_ADD or intrinsic == MirIntrinsic.ATOMIC_FETCH_SUB or intrinsic == MirIntrinsic.ATOMIC_FETCH_AND or intrinsic == MirIntrinsic.ATOMIC_FETCH_OR or intrinsic == MirIntrinsic.ATOMIC_FETCH_XOR or intrinsic == MirIntrinsic.ATOMIC_FETCH_MIN or intrinsic == MirIntrinsic.ATOMIC_FETCH_MAX:
             // Atomic[T].fetch_*(val, order) — atomicrmw on field 0
@@ -10848,7 +10853,12 @@ impl Codegen:
                 else if intrinsic == MirIntrinsic.ATOMIC_FETCH_MIN: AtomicRmwOp.MIN
                 else if intrinsic == MirIntrinsic.ATOMIC_FETCH_MAX: AtomicRmwOp.MAX
                 else: AtomicRmwOp.XCHG
-            result = wl_build_atomic_rmw(builder, ar_rmw_op, ar_val_ptr, ar_val, ar_order)
+            if ar_elem_ty == wl_i1_type(context):
+                let ar_mem_val = wl_build_zext(builder, ar_val, wl_i8_type(context))
+                let ar_byte = wl_build_atomic_rmw(builder, ar_rmw_op, ar_val_ptr, ar_mem_val, ar_order)
+                result = wl_build_trunc(builder, ar_byte, ar_elem_ty)
+            else:
+                result = wl_build_atomic_rmw(builder, ar_rmw_op, ar_val_ptr, ar_val, ar_order)
 
         else if intrinsic == MirIntrinsic.ATOMIC_CAS or intrinsic == MirIntrinsic.ATOMIC_CAS_WEAK:
             // compare_exchange(expected, desired, success_order, failure_order)
@@ -10865,8 +10875,12 @@ impl Codegen:
             let cas_success_order = if is_const_int_value(cas_success_raw): wl_const_int_sext_val(cas_success_raw) as i32 else: AtomicOrdering.SEQ_CST
             let cas_failure_order = if is_const_int_value(cas_failure_raw): wl_const_int_sext_val(cas_failure_raw) as i32 else: AtomicOrdering.SEQ_CST
             let cas_is_weak = (intrinsic == MirIntrinsic.ATOMIC_CAS_WEAK) as i32
-            let cas_result = wl_build_cmpxchg(builder, cas_val_ptr, cas_expected, cas_desired, cas_success_order, cas_failure_order, cas_is_weak)
-            let cas_old = wl_extract_value(builder, cas_result, 0)
+            let cas_is_bool = cas_elem_ty == wl_i1_type(context)
+            let cas_exp_mem = if cas_is_bool: wl_build_zext(builder, cas_expected, wl_i8_type(context)) else: cas_expected
+            let cas_des_mem = if cas_is_bool: wl_build_zext(builder, cas_desired, wl_i8_type(context)) else: cas_desired
+            let cas_result = wl_build_cmpxchg(builder, cas_val_ptr, cas_exp_mem, cas_des_mem, cas_success_order, cas_failure_order, cas_is_weak)
+            let cas_old_raw = wl_extract_value(builder, cas_result, 0)
+            let cas_old = if cas_is_bool: wl_build_trunc(builder, cas_old_raw, cas_elem_ty) else: cas_old_raw
             let cas_ok = wl_extract_value(builder, cas_result, 1)
             let cas_result_ty = mir_dest_llvm_type(body, dest_place)
             if cas_result_ty != 0 and wl_get_type_kind(cas_result_ty) == wl_struct_type_kind():

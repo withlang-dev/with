@@ -388,7 +388,8 @@ fn resolution_audit_field_places(mut report: AnalysisReport, sema: &Sema, mir_mo
             // specialization its base is judged through the field's type.
             let sema_base = if inst_owner > 0: resolution_peeled(sema, inst_owner) else if body.instance_sym != 0: 0 else: resolution_peeled(sema, resolution_field_base_type(sema, sema.ast.get_data0(node)))
             let mir_base = if base >= 0 and base < body.place_sema_types.len(): resolution_peeled(sema, body.place_sema_types[base]) else: 0
-            let verdict = mir_field_place_verdict(kind, proj_field, sema.ast.get_data1(node), if mir_ty > 0: sema.resolve_alias(mir_ty as TypeId) as i32 else: 0, if sema_ty > 0: sema.resolve_alias(sema_ty as TypeId) as i32 else: 0, mir_base, sema_base)
+            let expected_field = sema.range_bound_fields.get(node) ?? sema.ast.get_data1(node)
+            let verdict = mir_field_place_verdict(kind, proj_field, expected_field, if mir_ty > 0: sema.resolve_alias(mir_ty as TypeId) as i32 else: 0, if sema_ty > 0: sema.resolve_alias(sema_ty as TypeId) as i32 else: 0, mir_base, sema_base)
             if verdict.len() > 0:
                 report.fail(f"resolution: {fn_name} at {resolution_where(sema, site, node)}: {verdict} (field `{pool.resolve(sema.ast.get_data1(node))}`, MIR {sema.type_name(mir_ty)}, Sema {sema.type_name(sema_ty)})")
             // The projection carries the declaration index Sema resolved the

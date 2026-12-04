@@ -4464,6 +4464,34 @@ impl Sema:
             return lookup_named_type_visible(order_sym)
         0
 
+    // Which hardware atomic intrinsic an `impl[T] Atomic[T]` method lowers to
+    // (#3483, D65). Sema owns the name classification; MirLower reads it.
+    fn atomic_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
+        if sig_idx < 0 or sig_get_param_count(sig_idx) < 2:
+            return MirIntrinsic.NONE
+        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
+            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) != TypeKind.TY_GENERIC_INST:
+            return MirIntrinsic.NONE
+        if pool_resolve_symbol(get_type_d0(recv_ty as TypeId)) != "Atomic":
+            return MirIntrinsic.NONE
+        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node))
+        let name = if raw_name.starts_with("Atomic."): raw_name.slice(7, raw_name.len()) else: raw_name
+        if name == "load": return MirIntrinsic.ATOMIC_LOAD
+        if name == "store": return MirIntrinsic.ATOMIC_STORE
+        if name == "swap": return MirIntrinsic.ATOMIC_SWAP
+        if name == "fetch_add": return MirIntrinsic.ATOMIC_FETCH_ADD
+        if name == "fetch_sub": return MirIntrinsic.ATOMIC_FETCH_SUB
+        if name == "fetch_and": return MirIntrinsic.ATOMIC_FETCH_AND
+        if name == "fetch_or": return MirIntrinsic.ATOMIC_FETCH_OR
+        if name == "fetch_xor": return MirIntrinsic.ATOMIC_FETCH_XOR
+        if name == "fetch_min": return MirIntrinsic.ATOMIC_FETCH_MIN
+        if name == "fetch_max": return MirIntrinsic.ATOMIC_FETCH_MAX
+        if name == "compare_exchange": return MirIntrinsic.ATOMIC_CAS
+        if name == "compare_exchange_weak": return MirIntrinsic.ATOMIC_CAS_WEAK
+        MirIntrinsic.NONE
+
     // Determine expected argument type for an Atomic method call.
     fn atomic_method_expected_arg_type(order_type: i32, method_sym: i32, arg_index: i32) -> i32:
         if order_type == 0: return 0
