@@ -1022,7 +1022,7 @@ impl MirBuilder:
         stmt_temp_starts.push(stmt_temp_locals.len() as i32)
         stmt_frame_stmt_starts.push(body.stmt_count())
         stmt_frame_bb_starts.push(body.block_count())
-        stmt_frame_cur_bbs.push(cur_bb)
+        stmt_frame_cur_bbs.push(cur_bb as i32)
         // #719: remember what was already pending so this frame flushes only the
         // resets ITS OWN statement queues. Flushing from 0 drained the enclosing
         // expression's pending resets — e.g. a struct literal that already
@@ -1864,7 +1864,7 @@ impl MirBuilder:
             return existing
         let bb = new_block()
         goto_label_syms.push(label)
-        goto_label_bbs.push(bb)
+        goto_label_bbs.push(bb as i32)
         goto_label_scope_depths.push(scope_depth)
         goto_label_drop_depths.push(0)
         goto_label_defer_depths.push(0)
@@ -10718,7 +10718,7 @@ impl MirBuilder:
         let sw_vals1: List[i64] = []
         sw_vals1.push(0)
         let sw_tgts1: List[i32] = []
-        sw_tgts1.push(check_child_bb)
+        sw_tgts1.push(check_child_bb as i32)
         let sw1 = body.new_switch_table(sw_vals1, sw_tgts1)
         let ic_op = body.new_operand(OperandKind.OK_COPY, ic_place)
         terminate(TermKind.TK_SWITCH_INT, ic_op, sw1, self_cancel_bb, 0)
@@ -10759,7 +10759,7 @@ impl MirBuilder:
         let sw_vals2: List[i64] = []
         sw_vals2.push(0)
         let sw_tgts2: List[i32] = []
-        sw_tgts2.push(normal_bb)
+        sw_tgts2.push(normal_bb as i32)
         let sw2 = body.new_switch_table(sw_vals2, sw_tgts2)
         let wcr_op = body.new_operand(OperandKind.OK_COPY, wcr_place)
         terminate(TermKind.TK_SWITCH_INT, wcr_op, sw2, unwind_bb, 0)
@@ -18497,7 +18497,7 @@ impl MirBuilder:
             let switch_vals: List[i64] = []
             for ai in 0..arm_count:
                 let arm_bb = new_block()
-                arm_bbs.push(arm_bb)
+                arm_bbs.push(arm_bb as i32)
                 switch_vals.push(ai)
             let join_bb = new_block()
             let select_expr_type = expr_type(node)

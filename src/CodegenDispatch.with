@@ -8046,6 +8046,10 @@ impl Codegen:
                 if want != 0 and wl_type_of(raw) != want:
                     let src_unsigned = mir_sema_type_is_unsigned(mir_operand_sema_type(body, operand))
                     marshaled = mir_coerce_value_to_sema_type(raw, want, param_sema, src_unsigned)
+            else if mir_dyn_trait_symbol_from_sema_type(param_sema) != 0:
+                let want = mir_sema_type_to_llvm(param_sema)
+                if want != 0 and wl_type_of(raw) != want:
+                    marshaled = mir_coerce_operand_to_dyn_trait_target(body, operand, raw, want, param_sema)
         // Every caller hands these values to coerce_call_args_for_fn_value
         // (build_call_fn_value, call_concrete_mir_function), which applies the
         // callee's FnAbi; the audit judges them as that builder's input.

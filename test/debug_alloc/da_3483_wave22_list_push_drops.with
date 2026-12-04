@@ -1,0 +1,82 @@
+//! expect-debug-alloc: leak count=0
+// #3483 Wave 22: std List.push (real body in std.collections) with Copy-with-drop-glue,
+// stack-literal growth, CoW snapshot isolation, zero-sized Unit elements, Box[dyn Trait],
+// Drop resources, and comptime List.push must drop every element once with zero leaks.
+
+use std.box.Box
+
+var g_drops: i32 = 0
+
+resource type Tag {
+    id: i32,
+    label: str,
+}
+
+impl Drop for Tag:
+    move fn drop():
+        g_drops = g_drops + 1
+
+trait Named:
+    fn tag(self: &Self) -> i32
+
+resource type Tok {
+    n: i32,
+}
+
+impl Named for Tok:
+    fn tag() -> i32:
+        self.n
+
+impl Drop for Tok:
+    move fn drop():
+        g_drops = g_drops + 1
+
+comptime fn build_const_list() -> List[i32]:
+    var xs: List[i32] = List.new()
+    xs.push(10)
+    xs.push(20)
+    xs.push(30)
+    xs
+
+fn heap_str(k: i32) -> str:
+    f"wave22-item-{k}-heap"
+
+fn main:
+    // 1. Comptime List.push
+    let cxs = comptime build_const_list()
+    assert(cxs.len() == 3 and cxs[0] == 10 and cxs[2] == 30)
+
+    // 2. Stack-literal growth + CoW snapshot isolation with heap strings
+    var words: List[str] = [heap_str(1), heap_str(2)]
+    let snap = words
+    for i in 3..25:
+        words.push(heap_str(i))
+    assert(snap.len() == 2 and snap[0] == "wave22-item-1-heap" and snap[1] == "wave22-item-2-heap")
+    assert(words.len() == 24 and words[23] == "wave22-item-24-heap")
+
+    // 3. Zero-sized Unit elements
+    var units: List[Unit] = List.new()
+    for i in 0..10:
+        units.push(())
+    assert(units.len() == 10)
+
+    // 4. Owned Drop resources
+    g_drops = 0
+    if true:
+        var tags: List[Tag] = List.new()
+        for i in 0..6:
+            tags.push(Tag { id: i, label: heap_str(i) })
+        assert(tags.len() == 6 and g_drops == 0)
+    assert(g_drops == 6)
+
+    // 5. Box[Concrete] -> Box[dyn Trait] coercion through std List.push
+    g_drops = 0
+    if true:
+        var dyn_list: List[Box[dyn Named]] = List.new()
+        dyn_list.push(Box.new(Tok { n: 7 }))
+        dyn_list.push(Box.new(Tok { n: 9 }))
+        assert(dyn_list.len() == 2)
+        assert(dyn_list[0].tag() == 7)
+        assert(dyn_list[1].tag() == 9)
+        assert(g_drops == 0)
+    assert(g_drops == 2)

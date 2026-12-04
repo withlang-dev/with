@@ -3722,7 +3722,7 @@ impl Sema:
         global_read_records.push(body)
         global_read_records.push(sym)
         global_read_records.push(node)
-        global_read_records.push(local_file_id)
+        global_read_records.push(local_file_id as i32)
 
     mut fn push_global_write_record(body: i32, sym: i32, node: i32, file: i32, kind: i32):
         global_write_records.push(body)
@@ -6764,7 +6764,7 @@ impl Sema:
         if sig_idx >= 0 and declared_from_starts.contains(node):
             declared_from_checks.push(node)
             declared_from_checks.push(sig_idx)
-            declared_from_checks.push(local_file_id)
+            declared_from_checks.push(local_file_id as i32)
         if sig_idx >= 0 and current_fn_raw_derefs != 0: sig_raw_deref_bodies.insert(sig_idx, 1)
         current_fn_raw_derefs = saved_raw_derefs
         if cur_fn_setjmp_node != 0 and cur_fn_owned_local_node != 0:
@@ -8870,7 +8870,7 @@ impl Sema:
         alloc_callee_calls.push(fn_sym)
         alloc_callee_calls.push(node)
         alloc_callee_calls.push((current_no_alloc_depth != 0) as i32)
-        alloc_callee_calls.push(local_file_id)
+        alloc_callee_calls.push(local_file_id as i32)
 
     // A function allocates when its own body does or when it calls one that
     // does: the fixpoint over the recorded calls, then an error at each call
@@ -10154,7 +10154,6 @@ impl Sema:
             if method_name == "new": return MirIntrinsic.LIST_NEW
             if method_name == "with_capacity": return MirIntrinsic.LIST_WITH_CAPACITY
             if method_name == "new_in": return MirIntrinsic.LIST_NEW_IN
-            if method_name == "push": return MirIntrinsic.LIST_PUSH
             if method_name == "get": return MirIntrinsic.LIST_GET
             if method_name == "len": return MirIntrinsic.LIST_LEN
             if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
@@ -13308,7 +13307,7 @@ impl Sema:
         if kind == NodeKind.NK_ASYNC_BLOCK:
             if ast.script_binding_count() > 0:
                 script_async_blocks.push(node)
-                script_async_blocks.push(local_file_id)
+                script_async_blocks.push(local_file_id as i32)
             record_global_concurrency_evidence(node, "async block")
             require_async_runtime(node, "async")
             note_allocation_site(node, AllocConstructKind.ASYNC_FIBER, false, 0)
@@ -14028,12 +14027,12 @@ impl Sema:
             script_capture_records.push(global_effect_body())
             script_capture_records.push(sym)
             script_capture_records.push(node)
-            script_capture_records.push(local_file_id)
+            script_capture_records.push(local_file_id as i32)
             if current_fn_sig_idx >= 0 and global_effect_body() != current_fn_sig_idx:
                 script_capture_records.push(current_fn_sig_idx)
                 script_capture_records.push(sym)
                 script_capture_records.push(node)
-                script_capture_records.push(local_file_id)
+                script_capture_records.push(local_file_id as i32)
             if type_is_ephemeral_value(tid): script_nonescaping_helpers.insert(current_fn_decl_node, 1)
             // D128 meets D184: the helper's read is a use of an integer-literal
             // binding and settles its width when main has not; a later use in
@@ -14152,7 +14151,7 @@ impl Sema:
                     fn_value_ident_sigs.insert(node, mono_sig)
                     if ast.script_binding_count() > 0:
                         script_fn_value_uses.push(node)
-                        script_fn_value_uses.push(local_file_id)
+                        script_fn_value_uses.push(local_file_id as i32)
                         script_fn_value_uses.push(0)
                     note_callable_value(mono_sig, mono_tid)
                     return mono_tid
@@ -14217,7 +14216,7 @@ impl Sema:
                     fn_value_ident_sigs.insert(node, sig_idx)
                     if ast.script_binding_count() > 0:
                         script_fn_value_uses.push(node)
-                        script_fn_value_uses.push(local_file_id)
+                        script_fn_value_uses.push(local_file_id as i32)
                         script_fn_value_uses.push(1)
                     note_callable_value(sig_idx, expected as i32)
                     return expected as i32
@@ -14228,7 +14227,7 @@ impl Sema:
             fn_value_ident_sigs.insert(node, sig_idx)
             if ast.script_binding_count() > 0:
                 script_fn_value_uses.push(node)
-                script_fn_value_uses.push(local_file_id)
+                script_fn_value_uses.push(local_file_id as i32)
                 script_fn_value_uses.push(0)
             note_callable_value(sig_idx, value_tid)
             return value_tid
@@ -19268,7 +19267,7 @@ fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     let recv_sep = method.find("__receiver__")
     if recv_sep >= 0:
         method = method.slice(0, recv_sep)
-    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert"]:
+    for answered in ["contains", "starts_with", "ends_with", "index_of", "to_upper", "to_lower", "replace", "repeat", "byte_at", "slice", "split", "to_owned", "push_str", "push_byte", "push_char", "is_empty", "to_str", "len", "pop", "clear", "remove", "get", "insert", "push"]:
         if method == answered: return true
     false
 
@@ -21035,6 +21034,7 @@ impl Sema:
                 // argument views (D65: the callee's summary decides).
                 if param_i > 0 and store_target > 0 and (sig_param_effect(sig_idx, param_i) & EFF_STORE_IN_RECEIVER) != 0:
                     let stored_ty = typed_expr_types.get(arg_node) ?? 0
+                    check_ephemeral_task_storage(arg_node, "generic container")
                     note_view_store(store_target, arg_node, stored_ty, sig_param_type(sig_idx, param_i), call_node, "this call")
                 // #D5/P0: record caller-param → callee-param edge (method path).
                 record_effect_edge(sig_idx, param_i, arg_node)
@@ -31612,7 +31612,7 @@ impl Sema:
                     untyped_callee_calls.push(node)
                     untyped_callee_calls.push(sig_idx)
                     untyped_callee_calls.push(fn_sym)
-                    untyped_callee_calls.push(local_file_id)
+                    untyped_callee_calls.push(local_file_id as i32)
             // The one arity rule (#1973); a pipeline's piped value is one of
             // the arguments the call supplies.
             let expected = sig_get_param_count(sig_idx)
@@ -37279,8 +37279,6 @@ impl Sema:
         if owner_sym == syms.list:
             if field == syms.new or method_name == "with_capacity" or method_name == "new_in":
                 return recv_type
-            if field == syms.push:
-                return ty_void as i32
         if owner_sym == syms.hashmap:
             if field == syms.new:
                 return recv_type
@@ -37467,8 +37465,6 @@ impl Sema:
         let owner_name = pool_resolve(owner_sym)
         let method_name = pool_resolve(field)
         if owner_sym == syms.list:
-            if field == syms.push and arg_index == 0:
-                return get_generic_inst_arg(resolved as i32, 0)
             // `map`/`traverse` closure parameters are the element type; push `fn(elem) -> _`
             // as the expected arg type so the closure param is typed from the List's
             // element instead of defaulting to i32 (#306). The closure return is
@@ -37626,7 +37622,13 @@ impl Sema:
     // `xs.push(*r)`) stores an independent value, whatever its expression
     // was derived from.
     mut fn note_view_store(target: i32, value: i32, value_ty: i32, slot_ty: i32, node: i32, how: &str):
-        let root = place_root_sym(target)
+        var root = place_root_sym(target)
+        // An unsafe deref store (`*ptr = value`) inside a method writes into
+        // storage reachable from `self` (e.g. `List.push`, `HashMap.insert`).
+        if root == 0 and current_fn_sig_idx >= 0 and current_fn_param_syms.len() > 0:
+            let recv_mode = sig_receiver_mode(current_fn_sig_idx)
+            if (recv_mode == ReceiverMode.Read or recv_mode == ReceiverMode.Mut) and ast.kind(target) == NodeKind.NK_UNARY and ast.get_data0(target) == UnaryOp.UOP_DEREF:
+                root = current_fn_param_syms[0]
         if root == 0 or scope_has(root) == false:
             return
         let value_carries = value_ty <= 0 or type_can_carry_view(value_ty) or expr_is_ephemeral_task(value) or expr_is_ephemeral_value(value)
@@ -38279,8 +38281,6 @@ impl Sema:
     fn builtin_method_receiver_mode(type_name_sym: i32, field: i32) -> ReceiverMode:
         if type_name_sym == syms.list:
             if field == syms.split_at_mut:
-                return ReceiverMode.Mut
-            if field == syms.push:
                 return ReceiverMode.Mut
         let method_name = pool_resolve(field)
         if type_name_sym == syms.option:
@@ -39778,14 +39778,7 @@ impl Sema:
             if type_name_sym == syms.list and mc_method_name_raw == "new_in":
                 check_list_new_in_call(node, arg_types, extra_start, arg_count)
                 return recv_type as i32
-            if field == syms.push:
-                // List.push(value: T) — arg[0] must be T
-                if arg_count >= 1:
-                    let elem_ty = get_generic_inst_arg(recv_type, 0)
-                    let a0_ty = arg_types[0]
-                    if elem_ty != 0 and a0_ty != 0:
-                        check_builtin_method_call_arg(mc_call_name, 0, elem_ty, a0_ty, ast.get_extra(extra_start))
-            else if type_name_sym == syms.list and field == syms.get:
+            if type_name_sym == syms.list and field == syms.get:
                 // List.get(index) — arg[0] must be integer-ish
                 if arg_count >= 1:
                     let a0_ty = arg_types[0]
@@ -39805,8 +39798,6 @@ impl Sema:
                 if field == syms.new:
                     return recv_type as i32
             if type_name_sym == syms.list:
-                if field == syms.push:
-                    return ty_void as i32
                 if field == syms.get:
                     // D71 (§ Element access): a positional collection has no
                     // `get`; `xs[i]` is the one spelling. The call still types

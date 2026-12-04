@@ -4312,6 +4312,9 @@ pub fn with_vec_append_bytes(v: *mut u8, s: &str) -> Unit:
     rt_memcpy(dst, str_data(s), n)
     list_set_len(v, vlen + n)
 
+pub fn with_vec_grow_es(v: *mut u8, es: i64):
+    list_grow_es(v, es)
+
 pub fn with_vec_push_es(v: *mut u8, elem: *const u8, es: i64):
     let vlen = list_get_len(v)
     let vcap = list_get_cap(v)

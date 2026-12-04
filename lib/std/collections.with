@@ -57,6 +57,16 @@ impl[T] List[T]:
             i += 1
         false
 
+    /// Append `value` to the end of the list.
+    pub comptime mut fn push(value: T):
+        let es = sizeof[T]()
+        if len >= cap:
+            with_vec_grow_es((&raw mut self) as *mut u8, es)
+        let idx = len
+        len = idx + 1
+        unsafe:
+            *((ptr as i64 + idx * es) as *mut T) = value
+
     /// Remove and return the last element, or `None` if the list is empty.
     pub comptime mut fn pop() -> Option[T]:
         if len <= 0:
