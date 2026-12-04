@@ -1950,8 +1950,6 @@ type Sema {
     variant_named_methods: HashMap[i32, i32, Minted],   // method declarations already refused for a variant's name (D223)
     facade_parented_ctor_methods: HashMap[i32, i32, Minted], // D214: a parent-received producer's constructor sig → the parent method's name
     raw_c_name_nodes: HashMap[i32, i32, Minted],        // `c.name` callee nodes: the raw C declaration (D215)
-    method_value_closures: HashMap[i32, i32, Minted],   // `Type.method` node naming a built-in method → the closure written for it
-    method_adapter_param_types: HashMap[i32, i32, Minted], // that closure's node * 64 + parameter index → the parameter's type
     // #2211: resolved name uses (node, kind, declaring module path, name) for
     // the analyzer's `reference` facts: a global read, a function taken as a
     // value, a type name — calls and methods have their own facts.
@@ -2195,18 +2193,6 @@ type Sema {
     method_owner_keys: HashMap[i32, i32, Minted],
     // #2043: each builtin call's CallBuiltin, by call node.
     call_builtins: HashMap[i32, i32, Minted],
-    // D110: the builtin methods' declared signatures (BuiltinSigs.with), loaded
-    // once: (owner sym, method sym) -> row, each row's parameter modes, the
-    // receiver type names that share an owner (the iterator adapters), and
-    // the row each checked builtin call resolved to (call node -> row).
-    builtin_sig_index: HashMap[(i32, i32), i32],
-    builtin_sig_modes: List[str],
-    // Per row, how many arguments a call must supply (BuiltinSigs'
-    // builtin_required_param_count); -1 for the synthetic float-math row,
-    // whose arity MathBuiltins declares per name (#2358).
-    builtin_sig_required: List[i32],
-    builtin_sig_owner_alias: HashMap[i32, i32, Minted],
-    builtin_call_sigs: HashMap[i32, i32, Minted],
     // D109: each `offsetof[T](field)` call's field index in T's declaration,
     // by call node (Law 3: Sema names the field; codegen reads the layout).
     offsetof_field_indices: HashMap[i32, i32, Minted],
@@ -4459,8 +4445,6 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         facade_parented_ctor_methods: sema_new_map_i32_i32(),
         raw_c_name_nodes: sema_new_map_i32_i32(),
         variant_named_methods: sema_new_map_i32_i32(),
-        method_value_closures: sema_new_map_i32_i32(),
-        method_adapter_param_types: sema_new_map_i32_i32(),
         name_use_nodes: sema_new_list_i32(),
         name_use_kinds: sema_new_list_str(),
         name_use_paths: sema_new_list_str(),
@@ -4619,11 +4603,6 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         embed_file_contents: [:],
         method_owner_keys: sema_new_map_i32_i32(),
         call_builtins: sema_new_map_i32_i32(),
-        builtin_sig_index: [:],
-        builtin_sig_modes: sema_new_list_str(),
-        builtin_sig_required: sema_new_list_i32(),
-        builtin_sig_owner_alias: sema_new_map_i32_i32(),
-        builtin_call_sigs: sema_new_map_i32_i32(),
         offsetof_field_indices: sema_new_map_i32_i32(),
         offsetof_owner_types: sema_new_map_i32_i32(),
         method_intrinsics: sema_new_map_i64_i32(),

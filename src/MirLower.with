@@ -14417,20 +14417,6 @@ impl MirBuilder:
         let place = lower_expr_place(arg_node)
         body.new_operand(OperandKind.OK_COPY, place)
 
-    // D110: one builtin argument in the mode its declared signature states
-    // (BuiltinSigs): a `&T` parameter is a probe the runtime reads and the
-    // caller keeps (#747: a moved str key read empty after the first lookup);
-    // a plain one moves in. `sig_row` is the row Sema resolved the call to.
-    mut fn lower_builtin_arg(sig_row: i32, recv_type: i32, method_sym: i32, arg_node: i32, i: i32) -> i32:
-        let observed = sema.builtin_row_observed(sig_row, i)
-        if observed < 0:
-            sema_phase_bug(f"BUG: builtin method `{sema.pool_resolve(method_sym)}` argument {i} reached MIR with no declared signature (Sema resolves the BuiltinSigs row when it checks the call, D110)")
-        if observed == 1:
-            return lower_observer_probe_arg(arg_node)
-        let arg_op = lower_method_arg_with_expected(recv_type, method_sym, arg_node, i)
-        consume_moved_operand(arg_op)
-        arg_op
-
     // `recv.is_empty()` as `recv.len() == 0`, through the receiver's own len
     // intrinsic, so both backends lower it the way they lower `len()`.
     mut fn lower_is_empty_via_len(len_intrinsic: MirIntrinsic, self_expr: i32, method_sym: i32, node: i32) -> i32:
@@ -14495,12 +14481,14 @@ impl MirBuilder:
             if not channel_endpoint_method and body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
                 consume_moved_operand(recv_op)
             call_args.push(recv_op)
-        let sig_row = sema.builtin_call_sig(node)
         for i in 0..arg_count:
+            let arg_node = ast.get_extra(arg_start + i)
             if intrinsic == MirIntrinsic.OPT_EXPECT:
-                call_args.push(lower_observer_probe_arg(ast.get_extra(arg_start + i)))
+                call_args.push(lower_observer_probe_arg(arg_node))
             else:
-                call_args.push(lower_builtin_arg(sig_row, recv_type_for_args, method_sym, ast.get_extra(arg_start + i), i))
+                let arg_op = lower_method_arg_with_expected(recv_type_for_args, method_sym, arg_node, i)
+                consume_moved_operand(arg_op)
+                call_args.push(arg_op)
         if intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT:
             call_args.push(source_location_operand(node))
 
@@ -16373,9 +16361,16 @@ impl MirBuilder:
         if body.operand_kinds[recv_op] == OperandKind.OK_MOVE:
             consume_moved_operand(recv_op)
         call_args.push(recv_op)
-        let sig_row = sema.builtin_call_sig(node)
         for ai in 0..arg_count:
-            call_args.push(lower_builtin_arg(sig_row, recv_type, method_sym, ast.get_extra(arg_start + ai), ai))
+            let arg_node = ast.get_extra(arg_start + ai)
+            if intrinsic == MirIntrinsic.OPT_EXPECT:
+                call_args.push(lower_observer_probe_arg(arg_node))
+            else:
+                let arg_op = lower_method_arg_with_expected(recv_type, method_sym, arg_node, ai)
+                consume_moved_operand(arg_op)
+                call_args.push(arg_op)
+        if intrinsic == MirIntrinsic.OPT_UNWRAP or intrinsic == MirIntrinsic.OPT_EXPECT:
+            call_args.push(source_location_operand(node))
 
         let args_id = body.new_call_args(call_args)
         body.set_call_ast_node(args_id, node)
@@ -17063,8 +17058,6 @@ impl MirBuilder:
             implicit_iter_arg_active = saved_active
             return body.new_operand(OperandKind.OK_MOVE, iter_place)
         if node > 0 and sema.numeric_member_fns.contains(node): return lower_numeric_member(node, sema.numeric_member_fns.get(node).unwrap())
-        // D223: a built-in method named as a value is the closure Sema wrote.
-        if node > 0 and sema.method_value_closures.contains(node): return lower_expr(sema.method_value_closures.get(node).unwrap())
         // D223: `Type.method` as a value is the method's function constant.
         if node > 0 and sema.method_value_fns.contains(node): return fn_const_operand(sema.method_value_fns.get(node).unwrap(), sema.typed_expr_types.get(node) ?? 0, node)
         var op = lower_expr_node(node)

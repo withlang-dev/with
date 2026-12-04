@@ -1135,6 +1135,24 @@ impl[T] Iter[&T] for SliceIter[T]:
 @[iter_of_self]
 pub fn slice_iter[T](s: []T) -> SliceIter[T]: SliceIter { data: s, idx: 0 }
 
+/// Split a slice into two disjoint read-only ranges at `mid` (§4.8a).
+pub fn slice_split_at[T](s: []T, mid: i64) -> (ListRange[T], ListRange[T]):
+    let len = s.len64()
+    if mid < 0 or mid > len: panic("split_at index out of bounds")
+    let ptr = s.as_ptr() as i64
+    let es = size_of[T]() as i64
+    (ListRange { data: ptr, len: mid }, ListRange { data: ptr + mid * es, len: len - mid })
+
+/// Split a mutable slice into two disjoint mutable slices at `mid` (§4.8a).
+pub fn slice_split_at_mut[T](s: []mut T, mid: i64) -> ([]mut T, []mut T) from s:
+    let len = s.len64()
+    if mid < 0 or mid > len: panic("split_at_mut index out of bounds")
+    let ptr = s.as_mut_ptr() as i64
+    let es = size_of[T]() as i64
+    let raw_left = RawSliceMutLayout { ptr: ptr as *mut T, len: mid }
+    let raw_right = RawSliceMutLayout { ptr: (ptr + mid * es) as *mut T, len: len - mid }
+    unsafe { (*( (&raw_left as *const RawSliceMutLayout[T]) as *const []mut T ), *( (&raw_right as *const RawSliceMutLayout[T]) as *const []mut T )) }
+
 /// A range's `iter()` (#2544, §4.7, §13.5): counts from `start` up to `end`
 /// (through it for `..=`); `next()` yields the values. The compiler
 /// resolves `r.iter()`, and a range on the left of `|>`, here; `for` keeps

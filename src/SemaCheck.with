@@ -18,7 +18,6 @@ use InternPool
 use TypeLayout
 use render
 use MathBuiltins
-use BuiltinSigs
 use std.builtins.int_to_string
 use std.regex.Regex
 use SemaTypes
@@ -10022,99 +10021,6 @@ impl Sema:
     // the answer (it types these calls by the same table); MIR and codegen
     // read it — MirLower through classify_intrinsic, codegen through the
     // per-call record (method_intrinsic_in_body).
-    // D110: load BuiltinSigs once. Each row is indexed by (owner symbol,
-    // method symbol) and its parameter modes are computed here, once. The
-    // owner aliases map a receiver to the owner its methods are declared
-    // under: the iterator adapters to `Iter`, `ScopedTask` to `Task`, and each
-    // primitive type kind (keyed by its negated TypeKind) to `str`, `array`,
-    // `int` or `float`. The float math methods (MathBuiltins) share one row
-    // that takes every operand.
-    mut fn load_builtin_sigs():
-        var row_index: i32 = 0
-        for row in builtin_sig_table():
-            builtin_sig_index.insert((pool_intern(row.owner), pool_intern(row.method)), row_index)
-            builtin_sig_modes.push(builtin_param_modes(row.params))
-            builtin_sig_required.push(builtin_required_param_count(row.params))
-            row_index = row_index + 1
-        builtin_sig_index.insert((pool_intern("float"), 0), row_index)
-        builtin_sig_modes.push("tttt")
-        builtin_sig_required.push(-1)
-        builtin_sig_owner_alias.insert(-(TypeKind.TY_ARRAY as i32), pool_intern("array"))
-        builtin_sig_owner_alias.insert(-(TypeKind.TY_SLICE as i32), pool_intern("array"))
-        builtin_sig_owner_alias.insert(-(TypeKind.TY_INT as i32), pool_intern("int"))
-        builtin_sig_owner_alias.insert(-(TypeKind.TY_FLOAT as i32), pool_intern("float"))
-
-    // D110: the BuiltinSigs row `recv.method` is declared by, or -1.
-    mut fn builtin_sig_row_for(recv_type: i32, method: i32) -> i32:
-        if recv_type == 0:
-            return -1
-        if builtin_sig_modes.len() == 0:
-            load_builtin_sigs()
-        builtin_sig_row_lookup(recv_type, method)
-
-    // The row lookup once the rows are loaded (every check loads them before
-    // its first call; a frozen read finds them loaded).
-    fn builtin_sig_row_lookup(recv_type: i32, method: i32) -> i32:
-        if recv_type == 0 or builtin_sig_modes.len() == 0:
-            return -1
-        let resolved = auto_deref_ref_ptr_type(resolve_alias(recv_type as TypeId))
-        let tk = get_type_kind(resolved)
-        let named = if tk == TypeKind.TY_STR or tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE or tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT: -(tk as i32) else: get_type_name(resolved)
-        if named == 0:
-            return -1
-        let owner = builtin_sig_owner_alias.get(named) ?? &named
-        match builtin_sig_index.get((owner, method)):
-            Some(row) => row
-            None => -1
-
-    // D110: resolve builtin call `node` to its declared signature once, when
-    // Sema checks it; MIR lowering reads the row from the node.
-    mut fn record_builtin_call_sig(node: i32, recv_type: i32, method: i32) -> i32:
-        let row = builtin_sig_row_for(recv_type, method)
-        if row >= 0:
-            builtin_call_sigs.insert(node, row)
-        row
-
-    // The row call `node` resolved to, or -1.
-    fn builtin_call_sig(node: i32) -> i32: builtin_call_sigs.get(node) ?? &-1
-
-    // D110: argument `i` of a call resolved to `row` — 1 observed (`&T`), 0
-    // taken, -1 when there is no row or no such parameter.
-    fn builtin_row_observed(row: i32, i: i32) -> i32:
-        if row < 0 or i < 0 or i >= builtin_sig_modes[row].len(): -1 else: (builtin_sig_modes[row].byte_at(i) == 'o') as i32
-
-    // D110: whether a call resolved to `row` stores argument `i`: taken as one
-    // of the receiver's type parameters.
-    fn builtin_row_stored(row: i32, i: i32) -> bool:
-        row >= 0 and i >= 0 and i < builtin_sig_modes[row].len() and builtin_sig_modes[row].byte_at(i) == 's'
-
-    // #2358: a builtin call's argument count against the signature its row
-    // declares (required..=total; the gap is an Atomic method's omittable
-    // trailing Ordering, §14.17.1). Before this check an extra argument
-    // reached MIR lowering and aborted it ("BUG: builtin method ... no
-    // declared signature"), and a missing one compiled silently — MirLower
-    // lowered whatever operands it was given, so `a.store()` stored the
-    // SeqCst constant it materializes for an omitted Ordering. A builtin
-    // with no row takes no arguments (BuiltinSigs: a builtin called with
-    // arguments must resolve to a row); a float math method's receiver is
-    // its first operand, so it takes arity-1 arguments (the free form's
-    // check counts the receiver instead).
-    mut fn check_builtin_call_arity(node: i32, row: i32, recv_type: i32, field: i32, arg_count: i32):
-        let name = pool_resolve(field)
-        if row >= 0:
-            let required: i32 = builtin_sig_required[row]
-            if required < 0:
-                return
-            let total = builtin_sig_modes[row].len()
-            if arg_count > total:
-                emit_error(if required < total: f"`{name}` expects at most {total} argument(s), found {arg_count}" else: f"`{name}` expects {total} argument(s), found {arg_count}", node)
-            else if arg_count < required:
-                emit_error(if required < total: f"`{name}` expects at least {required} argument(s), found {arg_count}" else: f"`{name}` expects {total} argument(s), found {arg_count}", node)
-            return
-        let bi = builtin_method_intrinsic(recv_type, name)
-        if arg_count > 0 and bi != MirIntrinsic.NONE and bi != MirIntrinsic.OPT_EXPECT:
-            emit_error(f"`{name}` takes no arguments, found {arg_count}", node)
-
     fn builtin_method_intrinsic(recv_type: i32, method_name: &str) -> MirIntrinsic:
         if recv_type == 0 or method_name.len() == 0:
             return MirIntrinsic.NONE
@@ -15947,8 +15853,6 @@ impl Sema:
             // `sub in text` lowers as `text.contains(sub)`.
             if rhs_ty != 0 and get_type_kind(resolve_alias(rhs_ty as TypeId)) == TypeKind.TY_STR:
                 record_method_lowering(rhs_node, syms.contains, 1, node, ty_bool as i32, rhs_ty)
-                // D110: the call it lowers as reads its modes from the row.
-                record_builtin_call_sig(node, rhs_ty, syms.contains)
             typed_expr_types.insert(node, ty_bool as i32)
             return ty_bool as i32
         let contains_sym = syms.contains
@@ -23148,7 +23052,7 @@ impl Sema:
     fn builtin_method_exists_frozen(recv_type: i32, owner_sym: i32, field: i32) -> bool:
         if let Some(known) = builtin_method_return_memo.get((recv_type, owner_sym, field)):
             return known != 0
-        builtin_method_intrinsic(recv_type, pool_resolve(field)) != MirIntrinsic.NONE or builtin_sig_row_lookup(recv_type, field) >= 0
+        builtin_method_intrinsic(recv_type, pool_resolve(field)) != MirIntrinsic.NONE
 
     // One deref-walk step. At most one (fn, ty) step is produced per call;
     // returning it beats the old share-place vec out-params (D5 superseded).
@@ -27976,12 +27880,7 @@ impl Sema:
             let p_sym = ast.get_extra(extra_start + pi * 2)
             let p_type_node = ast.get_extra(extra_start + pi * 2 + 1)
             var p_ty = ty_i32 as i32
-            let adapter_ty: i32 = method_adapter_param_types.get(node * 64 + pi) ?? 0
-            if adapter_ty != 0:
-                // D223: the closure the compiler writes for a built-in
-                // method named as a value states its parameters' types here.
-                p_ty = adapter_ty
-            else if p_type_node > 0:
+            if p_type_node > 0:
                 let explicit_ty = resolve_type_expr(p_type_node)
                 if explicit_ty != 0:
                     p_ty = explicit_ty as i32
@@ -37545,11 +37444,9 @@ impl Sema:
         // check_join_arg_at_ref_param (#1754).
         if type_is_dyn_object(resolve_alias(param_ty as TypeId) as i32) != 0: 0 else: param_ty
 
-    // D110: a builtin stores an argument its declared signature takes as one
-    // of the receiver's type parameters (BuiltinSigs); a std.sync interior
-    // store keeps its own rule (#1778).
-    fn method_arg_stores_value(sig_row: i32, recv_type: i32, field: i32, arg_index: i32) -> bool:
-        if builtin_row_stored(sig_row, arg_index) or method_arg_stores_through_shared_receiver(recv_type, field, arg_index): true else: false
+    // #1778: a std.sync interior store keeps its own rule.
+    fn method_arg_stores_value(recv_type: i32, field: i32, arg_index: i32) -> bool:
+        method_arg_stores_through_shared_receiver(recv_type, field, arg_index)
 
     // #1778: the stores std.sync makes through a `&self` receiver — interior
     // mutability (`Mutex.set`, `RwLock.write`): the value goes into the
@@ -38972,13 +38869,6 @@ impl Sema:
         // against its own signature as a C function pointer (SemaContract.with).
         let facade_pair_cb_arg = facade_pair_callback_arg(obj_type as i32, field, mc_resolved_arg_count)
         let facade_pair_ud_arg = facade_pair_userdata_arg(obj_type as i32, field, mc_resolved_arg_count)
-        // D110: the builtin's declared signature, resolved once for this call;
-        // the argument checks below and MIR lowering read the row.
-        let mc_sig_row = record_builtin_call_sig(node, obj_type as i32, field)
-        // #2358: the resolved count is what MIR lowering will lower, so a
-        // count outside the row's signature is refused here, at the call.
-        if not mc_is_static_enum_variant:
-            check_builtin_call_arity(node, mc_sig_row, obj_type as i32, field, mc_resolved_arg_count)
         for ai in 0..mc_resolved_arg_count:
             // D7: MIR reads every argument's expected type frozen, an atomic
             // ordering and a bound argument included; it is settled here.
@@ -39114,15 +39004,14 @@ impl Sema:
                     let mc_recv_tk = get_type_kind(mc_recv_num)
                     if (mc_recv_tk == TypeKind.TY_INT or mc_recv_tk == TypeKind.TY_FLOAT) and int_narrowing_requires_cast(mc_expected as TypeId, mc_arg_ty as TypeId):
                         emit_error("min/max operands must be the same type; use an explicit `as` cast", mc_arg_node)
-            if method_arg_stores_value(mc_sig_row, obj_type as i32, field, ai):
+            if method_arg_stores_value(obj_type as i32, field, ai):
                 // #1827: the container owns it now; it drops it (§2.4).
                 global_consumed_args.insert(mc_arg_node, 1)
                 check_ephemeral_task_storage(mc_arg_node, "generic container")
-                // Container stores take ownership of their element just like an
-                // owned function parameter. A builtin's signature is declared in
-                // BuiltinSigs (D110), which finalize_call_site_ownership does not
-                // read, so the move is marked here. Rvalues need no spelling;
-                // `copy` keeps the source; `move` is invalidated by check_expr itself.
+                // Interior-mutability stores through shared receivers (std.sync
+                // Mutex.set / RwLock.write) take ownership of their value. Rvalues
+                // need no spelling; `copy` keeps the source; `move` is invalidated
+                // by check_expr itself.
                 // #714 (D5 supersession, spec §3.8): "a plain call f(x) is always
                 // legal and means whatever the signature says." A store consumes;
                 // mark the binding moved — the same transition `move x` performs —
@@ -39800,6 +39689,9 @@ impl Sema:
             return slice_ptr
         if resolved_tk == TypeKind.TY_ARRAY or resolved_tk == TypeKind.TY_SLICE:
             if primitive_len_ret != 0:
+                if mc_resolved_arg_count > 0:
+                    emit_error(f"`{pool_resolve(field)}` takes no arguments, found {mc_resolved_arg_count}", node)
+                    return 0
                 return primitive_len_ret
             if field == syms.split_at or field == syms.split_at_mut:
                 if field == syms.split_at_mut:
@@ -43345,7 +43237,7 @@ impl Sema:
     // member) is not a field read — nothing moves out of a type name.
     fn d32_base_is_type_name(fa_node: i32) -> bool:
         // `Box[i32].count` as a value (D223): the base is the instance's name.
-        if method_value_fns.contains(fa_node) or method_value_closures.contains(fa_node): return true
+        if method_value_fns.contains(fa_node): return true
         var b = ast.get_data0(fa_node)
         while b != 0 and ast.kind(b) == NodeKind.NK_GROUPED:
             b = ast.get_data0(b)
@@ -43387,7 +43279,7 @@ impl Sema:
         while n != 0 and ast.kind(n) == NodeKind.NK_GROUPED:
             n = ast.get_data0(n)
         // `Type.method` as a value (D223) names a function, not a field.
-        n != 0 and ast.kind(n) == NodeKind.NK_FIELD_ACCESS and not method_value_fns.contains(n) and not method_value_closures.contains(n)
+        n != 0 and ast.kind(n) == NodeKind.NK_FIELD_ACCESS and not method_value_fns.contains(n)
 
     mut fn d32_base_is_temporary(fa_node: i32) -> bool:
         if place_root_sym(fa_node) != 0:
@@ -44599,51 +44491,6 @@ impl Sema:
             if not captures_root or closure_capture_writes(closure_node, root): continue
             if first_field == 0 or not closure_names_only_other_fields(closure_node, root, first_field):
                 emit_error_with_help(f"`{pool_resolve(root)}` is held as a `mut` place for this call, and a closure passed in the same call captures it (§3.2)", closure_node, "a callee that brackets work on its `mut` place passes it to the closure: `x.scope((s) => …)`; or read what the closure needs into a `let` before the call")
-    // D223: a method the compiler implements itself (`List[i32].len`) has no
-    // function to name, so its value is the closure a person would write,
-    // `(x, a) => x.method(a)`, written here and checked like any other: the
-    // receiver in the method's mode (builtin_method_receiver_mode), each
-    // argument at its declared type (the BuiltinSigs row). -1 after an error.
-    mut fn builtin_method_as_value(node: i32, owner_ty: i32, owner_sym: i32, field: i32) -> i32:
-        // A second check of the same expression (a D93 round) reuses the
-        // closure the first one wrote.
-        if method_value_closures.contains(node):
-            let written = check_expr(method_value_closures.get(node).unwrap())
-            if written != 0: typed_expr_types.insert(node, written)
-            return if written == 0: -1 else: written
-        let row = builtin_sig_row_for(owner_ty, field)
-        // The arguments a call must write (a trailing one that may be
-        // omitted is omitted); a method with no row takes none.
-        let arg_count = if row < 0 or builtin_sig_required[row] < 0: 0 else: builtin_sig_required[row]
-        let mode = if builtin_method_is_constructor(field): ReceiverMode.None else: ReceiverMode.Read
-        let has_receiver = mode != ReceiverMode.None
-        let like = node as NodeId
-        let arg_types = []
-        for ai in 0..arg_count:
-            let arg_ty = method_expected_arg_type(owner_ty, field, ai)
-            if arg_ty == 0:
-                emit_error_with_help(f"`{type_name(owner_ty)}.{pool_resolve(field)}` has type parameters of its own, so it names no one function (§9.3a)", node, "write the closure, which fixes them by its use: `(x) => x." ++ pool_resolve(field) ++ "(…)`")
-                return -1
-            // A parameter the row declares `&T` observes its argument.
-            let observed = builtin_row_observed(row, ai) == 1 and get_type_kind(resolve_alias(arg_ty as TypeId)) != TypeKind.TY_REF
-            arg_types.push(if observed: ensure_exact_type(TypeKind.TY_REF, arg_ty, 0, 0) as i32 else: arg_ty)
-        // The closure `(recv, a…) => recv.method(a…)`, or `(a…) =>
-        // Type.method(a…)` for a method with no receiver.
-        let recv_sym = if has_receiver: pool_intern("__method_value_receiver") else: 0
-        let arg_syms = []
-        for ai in 0..arg_count: arg_syms.push(pool_intern(f"__method_value_arg{ai}"))
-        let closure = ast.add_method_value_closure(like, recv_sym, field, arg_syms) as i32
-        if has_receiver:
-            method_adapter_param_types.insert(closure * 64, if mode == ReceiverMode.Read: ensure_exact_type(TypeKind.TY_REF, owner_ty, 0, 0) as i32 else: owner_ty)
-            if mode == ReceiverMode.Mut: ast.set_fn_type_mut_mask(closure as NodeId, 1)
-        for ai in 0..arg_count:
-            method_adapter_param_types.insert(closure * 64 + ai + (has_receiver as i32), arg_types[ai])
-        let closure_ty = check_expr(closure)
-        if closure_ty == 0: return -1
-        method_value_closures.insert(node, closure)
-        typed_expr_types.insert(node, closure_ty)
-        closure_ty
-
     // D223 (§9.3a): `Type.method` names the method as a function value. Its
     // first parameter is the receiver, in the mode the method declares:
     // `&T` for `fn`, `mut T` for `mut fn`, `T` for `move fn`; a method with
@@ -44677,9 +44524,7 @@ impl Sema:
             let generic_fn = lookup_generic_method_fn(owner_sym, field)
             let generic_node = if generic_fn != 0: generic_fn_node_for_symbol(generic_fn) else: 0
             let meta = if generic_node != 0: ast.find_fn_meta(generic_node) else: -1
-            if meta < 0:
-                if builtin_method_intrinsic(owner_ty, pool_resolve(field)) == MirIntrinsic.NONE and builtin_sig_row_lookup(owner_ty, field) < 0: return 0
-                return builtin_method_as_value(node, owner_ty, owner_sym, field)
+            if meta < 0: return 0
             check_method_visible(generic_fn, node)
             let method_name = f"{type_name(owner_ty)}.{pool_resolve(field)}"
             let td_owner = owner_decl_node_for_type(owner_sym, owner_ty)

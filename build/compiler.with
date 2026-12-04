@@ -1990,38 +1990,6 @@ pub fn run_doc_path_check_action(ctx: ActionCtx) -> i32:
     print(f"doc-path-check: {scanned} source files name no document path")
     comp_write_ok_output(ctx)
 
-// D223 (#3483): the syntax tree is frozen before Sema, and one function
-// writes to it afterwards, for one caller. A second call site, or a second
-// place that clears the freeze, fails here.
-pub fn run_freeze_door_check_action(ctx: ActionCtx) -> i32:
-    let fs = ctx.fs()
-    let calls = []
-    let writers = []
-    // The compiler's sources and what is compiled with them; this file
-    // names the door in its own text.
-    for dir in ["src", "lib", "tools", "rt"]:
-        for path in fs.list_files(dir):
-            if not path.ends_with(".with"): continue
-            var line_no = 0
-            for line in fs.read_text(path).split("\n"):
-                line_no = line_no + 1
-                if line.trim().starts_with("//"): continue
-                if line.contains(".add_method_value_closure("): calls.push(f"{path}:{line_no}")
-                if line.contains(".add_after_freeze(") and path != "src/Ast.with": writers.push(f"{path}:{line_no}")
-    var errors = 0
-    var one_caller = false
-    if calls.len() == 1: one_caller = calls[0].starts_with("src/SemaCheck.with:")
-    if not one_caller:
-        eprint("freeze-door-check: AstPool.add_method_value_closure has exactly one caller, Sema.builtin_method_as_value in src/SemaCheck.with; found:")
-        for site in calls: eprint("  " ++ site)
-        errors = errors + 1
-    for site in writers:
-        eprint(f"{site}: add_after_freeze is add_method_value_closure's own writer; nothing else adds to the tree after the freeze")
-        errors = errors + 1
-    if errors > 0: return comp_fail(ctx, "the tree's freeze has one door for one caller (D223); a new need is a brief, not a second caller")
-    print("freeze-door-check: one caller")
-    comp_write_ok_output(ctx)
-
 fn seq_overlap_is_ident_char(ch: i32) -> bool:
     (ch >= 'a' as i32 and ch <= 'z' as i32) or (ch >= 'A' as i32 and ch <= 'Z' as i32) or (ch >= '0' as i32 and ch <= '9' as i32) or ch == '_' as i32
 
@@ -2177,30 +2145,7 @@ pub fn run_seq_overlap_check_action(ctx: ActionCtx) -> i32:
                         if ret_ty.len() > 0:
                             seq_iters.push(SeqIterPairRec { seq: compiler_owned_text(cur_impl), it: ret_ty })
 
-    // 3. Also include compiler-wired builtin methods from src/BuiltinSigs.with
-    // for List, HashMap, HashSet and slice (`array`).
-    if fs.exists("src/BuiltinSigs.with"):
-        var bi = 0
-        for raw_b in fs.read_text("src/BuiltinSigs.with").split("\n"):
-            bi = bi + 1
-            let t = raw_b.trim()
-            if not t.starts_with("t.push(sig(\""): continue
-            let rest = t.slice(12, t.len()).to_owned()
-            let q1 = rest.find("\"")
-            if q1 <= 0: continue
-            var b_owner = rest.slice(0, q1).to_owned()
-            if b_owner == "array": b_owner = "slice"
-            if not seq_overlap_list_has(seq_types, b_owner): continue
-            let after_o = rest.slice(q1 + 1, rest.len()).to_owned()
-            let q2 = after_o.find("\"")
-            if q2 < 0: continue
-            let rest2 = after_o.slice(q2 + 1, after_o.len()).to_owned()
-            let q3 = rest2.find("\"")
-            if q3 <= 0: continue
-            let b_method = rest2.slice(0, q3).to_owned()
-            methods.push(SeqMethodRec { owner: b_owner, name: b_method, site: f"src/BuiltinSigs.with:{bi}" })
-
-    // 4. Load grants from build/seq-overlap-allowances.tsv
+    // 3. Load grants from build/seq-overlap-allowances.tsv
     let allow_path = "build/seq-overlap-allowances.tsv"
     let allow_keys = []
     var errors = 0
