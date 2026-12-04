@@ -19376,12 +19376,43 @@ fn lower_unary_intrinsic_method_body(builder_in: MirBuilder, intrinsic: MirIntri
     builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
     LoweredFunction { body: builder.body, anonymous_bodies: [] }
 
+fn lower_float_math_method_body(builder_in: MirBuilder, math_id: i32, sig_idx: i32) -> LoweredFunction:
+    var builder = builder_in
+    let param_count = builder.sema.sig_get_param_count(sig_idx)
+    builder.body.local_type_ids[0] = builder.sema.sig_return_type(sig_idx)
+    let call_args = []
+    for pi in 0..param_count:
+        let p_ty = builder.sema.sig_param_type(sig_idx, pi)
+        let p_name = builder.pool.intern(f"__math_p{pi}")
+        builder.body.new_local(p_ty, 0, p_name, 1)
+        let p_place = builder.place_for_local(pi + 1)
+        let p_resolved = builder.sema.resolve_alias(p_ty as TypeId)
+        let arg_place = if pi == 0 and builder.sema.get_type_kind(p_resolved) == TypeKind.TY_REF:
+            builder.new_deref_place(p_place)
+        else:
+            p_place
+        call_args.push(builder.body.new_operand(OperandKind.OK_COPY, arg_place))
+    builder.body.n_params = param_count
+    let fn_op = builder.const_operand(ConstKind.CK_FN, builder.body.fn_sym, builder.sema.ty_void as i32)
+    let ret_place = builder.place_for_local(0)
+    let args_id = builder.body.new_call_args(call_args)
+    builder.body.set_call_intrinsic(args_id, MirIntrinsic.MATH_FN)
+    builder.body.set_call_math_fn_id(args_id, math_id)
+    let done_bb = builder.new_block()
+    builder.terminate(TermKind.TK_CALL, fn_op, args_id, ret_place, done_bb as i32)
+    builder.switch_to(done_bb)
+    builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
+    LoweredFunction { body: builder.body, anonymous_bodies: [] }
+
 fn lower_fn_with_sig(builder: MirBuilder, fn_node: i32, sig_idx: i32):
     if builder.ast.fn_decl_body_is_interface(fn_node):
         sema_phase_bug("BUG: interface body reached MIR lowering (D39: lower_module skips interface declarations)")
     let prim_intrinsic = builder.sema.primitive_unary_method_intrinsic(fn_node, sig_idx)
     if prim_intrinsic != MirIntrinsic.NONE:
         return lower_unary_intrinsic_method_body(builder, prim_intrinsic, sig_idx)
+    let float_math_id = builder.sema.primitive_float_math_method_id(fn_node, sig_idx)
+    if float_math_id >= 0:
+        return lower_float_math_method_body(builder, float_math_id, sig_idx)
     let meta = builder.ast.find_fn_meta(fn_node)
     let shape = FnLowerShape {
         flags: builder.ast.get_data2(fn_node),

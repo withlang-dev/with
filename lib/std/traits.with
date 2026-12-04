@@ -245,86 +245,87 @@ impl MinMax for f64:
     fn max(other: f64) -> f64:
         if *self != *self: other else if other != other: *self else if other > *self: other else: *self
 
-// Float math methods declared in the library (#3483); each calls the
-// width-generic MathBuiltins function (`llvm.*` or libm in LLVM, C `math.h`
-// in `--emit-c`).
+// Float math methods declared in the library (#3483); each lowers directly
+// to MirIntrinsic.MATH_FN (`llvm.*` or libm in LLVM, C `math.h` in `--emit-c`)
+// so user functions or globals named `log`, `exp`, `round`, `tan`, etc. never
+// shadow a float method.
 impl f32:
-    pub fn abs() -> f32: fabs(*self)
-    pub fn mul_add(a: f32, b: f32) -> f32: fma(*self, a, b)
-    pub fn sqrt() -> f32: sqrt(*self)
-    pub fn sin() -> f32: sin(*self)
-    pub fn cos() -> f32: cos(*self)
-    pub fn exp() -> f32: exp(*self)
-    pub fn exp2() -> f32: exp2(*self)
-    pub fn log() -> f32: log(*self)
-    pub fn log2() -> f32: log2(*self)
-    pub fn log10() -> f32: log10(*self)
-    pub fn floor() -> f32: floor(*self)
-    pub fn ceil() -> f32: ceil(*self)
-    pub fn trunc() -> f32: trunc(*self)
-    pub fn round() -> f32: round(*self)
-    pub fn rint() -> f32: rint(*self)
-    pub fn nearbyint() -> f32: nearbyint(*self)
-    pub fn fabs() -> f32: fabs(*self)
-    pub fn pow(y: f32) -> f32: pow(*self, y)
-    pub fn copysign(y: f32) -> f32: copysign(*self, y)
-    pub fn tan() -> f32: tan(*self)
-    pub fn asin() -> f32: asin(*self)
-    pub fn acos() -> f32: acos(*self)
-    pub fn atan() -> f32: atan(*self)
-    pub fn sinh() -> f32: sinh(*self)
-    pub fn cosh() -> f32: cosh(*self)
-    pub fn tanh() -> f32: tanh(*self)
-    pub fn cbrt() -> f32: cbrt(*self)
-    pub fn expm1() -> f32: expm1(*self)
-    pub fn log1p() -> f32: log1p(*self)
-    pub fn erf() -> f32: erf(*self)
-    pub fn erfc() -> f32: erfc(*self)
-    pub fn tgamma() -> f32: tgamma(*self)
-    pub fn lgamma() -> f32: lgamma(*self)
-    pub fn atan2(x: f32) -> f32: atan2(*self, x)
-    pub fn fmod(y: f32) -> f32: fmod(*self, y)
-    pub fn hypot(y: f32) -> f32: hypot(*self, y)
-    pub fn fma(a: f32, b: f32) -> f32: fma(*self, a, b)
+    pub fn abs() -> f32: 0.0f32
+    pub fn mul_add(a: f32, b: f32) -> f32: 0.0f32
+    pub fn sqrt() -> f32: 0.0f32
+    pub fn sin() -> f32: 0.0f32
+    pub fn cos() -> f32: 0.0f32
+    pub fn exp() -> f32: 0.0f32
+    pub fn exp2() -> f32: 0.0f32
+    pub fn log() -> f32: 0.0f32
+    pub fn log2() -> f32: 0.0f32
+    pub fn log10() -> f32: 0.0f32
+    pub fn floor() -> f32: 0.0f32
+    pub fn ceil() -> f32: 0.0f32
+    pub fn trunc() -> f32: 0.0f32
+    pub fn round() -> f32: 0.0f32
+    pub fn rint() -> f32: 0.0f32
+    pub fn nearbyint() -> f32: 0.0f32
+    pub fn fabs() -> f32: 0.0f32
+    pub fn pow(y: f32) -> f32: 0.0f32
+    pub fn copysign(y: f32) -> f32: 0.0f32
+    pub fn tan() -> f32: 0.0f32
+    pub fn asin() -> f32: 0.0f32
+    pub fn acos() -> f32: 0.0f32
+    pub fn atan() -> f32: 0.0f32
+    pub fn sinh() -> f32: 0.0f32
+    pub fn cosh() -> f32: 0.0f32
+    pub fn tanh() -> f32: 0.0f32
+    pub fn cbrt() -> f32: 0.0f32
+    pub fn expm1() -> f32: 0.0f32
+    pub fn log1p() -> f32: 0.0f32
+    pub fn erf() -> f32: 0.0f32
+    pub fn erfc() -> f32: 0.0f32
+    pub fn tgamma() -> f32: 0.0f32
+    pub fn lgamma() -> f32: 0.0f32
+    pub fn atan2(x: f32) -> f32: 0.0f32
+    pub fn fmod(y: f32) -> f32: 0.0f32
+    pub fn hypot(y: f32) -> f32: 0.0f32
+    pub fn fma(a: f32, b: f32) -> f32: 0.0f32
 
 impl f64:
-    pub fn abs() -> f64: fabs(*self)
-    pub fn mul_add(a: f64, b: f64) -> f64: fma(*self, a, b)
-    pub fn sqrt() -> f64: sqrt(*self)
-    pub fn sin() -> f64: sin(*self)
-    pub fn cos() -> f64: cos(*self)
-    pub fn exp() -> f64: exp(*self)
-    pub fn exp2() -> f64: exp2(*self)
-    pub fn log() -> f64: log(*self)
-    pub fn log2() -> f64: log2(*self)
-    pub fn log10() -> f64: log10(*self)
-    pub fn floor() -> f64: floor(*self)
-    pub fn ceil() -> f64: ceil(*self)
-    pub fn trunc() -> f64: trunc(*self)
-    pub fn round() -> f64: round(*self)
-    pub fn rint() -> f64: rint(*self)
-    pub fn nearbyint() -> f64: nearbyint(*self)
-    pub fn fabs() -> f64: fabs(*self)
-    pub fn pow(y: f64) -> f64: pow(*self, y)
-    pub fn copysign(y: f64) -> f64: copysign(*self, y)
-    pub fn tan() -> f64: tan(*self)
-    pub fn asin() -> f64: asin(*self)
-    pub fn acos() -> f64: acos(*self)
-    pub fn atan() -> f64: atan(*self)
-    pub fn sinh() -> f64: sinh(*self)
-    pub fn cosh() -> f64: cosh(*self)
-    pub fn tanh() -> f64: tanh(*self)
-    pub fn cbrt() -> f64: cbrt(*self)
-    pub fn expm1() -> f64: expm1(*self)
-    pub fn log1p() -> f64: log1p(*self)
-    pub fn erf() -> f64: erf(*self)
-    pub fn erfc() -> f64: erfc(*self)
-    pub fn tgamma() -> f64: tgamma(*self)
-    pub fn lgamma() -> f64: lgamma(*self)
-    pub fn atan2(x: f64) -> f64: atan2(*self, x)
-    pub fn fmod(y: f64) -> f64: fmod(*self, y)
-    pub fn hypot(y: f64) -> f64: hypot(*self, y)
-    pub fn fma(a: f64, b: f64) -> f64: fma(*self, a, b)
+    pub fn abs() -> f64: 0.0
+    pub fn mul_add(a: f64, b: f64) -> f64: 0.0
+    pub fn sqrt() -> f64: 0.0
+    pub fn sin() -> f64: 0.0
+    pub fn cos() -> f64: 0.0
+    pub fn exp() -> f64: 0.0
+    pub fn exp2() -> f64: 0.0
+    pub fn log() -> f64: 0.0
+    pub fn log2() -> f64: 0.0
+    pub fn log10() -> f64: 0.0
+    pub fn floor() -> f64: 0.0
+    pub fn ceil() -> f64: 0.0
+    pub fn trunc() -> f64: 0.0
+    pub fn round() -> f64: 0.0
+    pub fn rint() -> f64: 0.0
+    pub fn nearbyint() -> f64: 0.0
+    pub fn fabs() -> f64: 0.0
+    pub fn pow(y: f64) -> f64: 0.0
+    pub fn copysign(y: f64) -> f64: 0.0
+    pub fn tan() -> f64: 0.0
+    pub fn asin() -> f64: 0.0
+    pub fn acos() -> f64: 0.0
+    pub fn atan() -> f64: 0.0
+    pub fn sinh() -> f64: 0.0
+    pub fn cosh() -> f64: 0.0
+    pub fn tanh() -> f64: 0.0
+    pub fn cbrt() -> f64: 0.0
+    pub fn expm1() -> f64: 0.0
+    pub fn log1p() -> f64: 0.0
+    pub fn erf() -> f64: 0.0
+    pub fn erfc() -> f64: 0.0
+    pub fn tgamma() -> f64: 0.0
+    pub fn lgamma() -> f64: 0.0
+    pub fn atan2(x: f64) -> f64: 0.0
+    pub fn fmod(y: f64) -> f64: 0.0
+    pub fn hypot(y: f64) -> f64: 0.0
+    pub fn fma(a: f64, b: f64) -> f64: 0.0
 
 // Integer bit and magnitude methods declared in the library (#3483).
 // `rotate_left`/`rotate_right` take the count modulo width W with shift counts

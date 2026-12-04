@@ -22892,8 +22892,8 @@ impl Sema:
                 let static_named = static_receiver_named_type(expr, static_type_sym)
                 if static_named != 0:
                     obj_type = static_named as TypeId
-        else if static_type_sym != 0 and static_receiver_type_is_known(expr) and (static_expr_kind == NodeKind.NK_INDEX or static_expr_kind == NodeKind.NK_MULTI_INDEX):
-            let static_indexed = resolve_type_level_arg_expr(expr)
+        else if static_type_sym != 0 and static_receiver_type_is_known(expr) and (static_expr_kind == NodeKind.NK_INDEX or static_expr_kind == NodeKind.NK_MULTI_INDEX or static_expr_kind == NodeKind.NK_TYPE_GENERIC):
+            let static_indexed = if static_expr_kind == NodeKind.NK_TYPE_GENERIC: resolve_type_expr(expr) as i32 else: resolve_type_level_arg_expr(expr)
             if static_indexed != 0:
                 obj_type = static_indexed as TypeId
         obj_type
@@ -39205,7 +39205,7 @@ impl Sema:
         let type_name_sym = method_owner_symbol_for_type(recv_type as i32)
         if type_name_sym != 0:
             let borrowed_payload_eliminator = builtin_borrowed_payload_eliminator(obj_type as i32, type_name_sym, field)
-            if method_has_move_self_flag(type_name_sym, field) != 0 and borrowed_payload_eliminator == 0 and is_shared_ref_like_receiver(obj_type as i32):
+            if method_has_move_self_flag(type_name_sym, field) != 0 and borrowed_payload_eliminator == 0 and is_shared_ref_like_receiver(obj_type as i32) and (is_copy(recv_type as TypeId) == 0 or type_name_sym == syms.option or type_name_sym == syms.result):
                 emit_error("consuming method requires an owned receiver", node)
                 return 0
             // mut.md Rev 8 §5.1 — user-defined methods declared with

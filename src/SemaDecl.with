@@ -14,6 +14,7 @@ use compiler.BundleInterfaces
 use TargetSpec
 use SemaTypes
 use SemaVector
+use MathBuiltins
 use rt.rt_core
 use std.collections.Minted
 
@@ -4514,7 +4515,7 @@ impl Sema:
     // (`str.len`, `{u,i}{8,16,32,64,size}.{swap_bytes,popcount,clz,ctz,bitreverse}`)
     // lowers to (#3483, D65). Sema owns the name classification; MirLower reads it.
     fn primitive_unary_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
-        if sig_idx < 0 or sig_get_param_count(sig_idx) != 1:
+        if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.Read or sig_get_param_count(sig_idx) != 1:
             return MirIntrinsic.NONE
         var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
         if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
@@ -4524,7 +4525,9 @@ impl Sema:
             return MirIntrinsic.NONE
         let raw_name = pool_resolve_symbol(ast.get_data0(fn_node))
         let dot = raw_name.rfind(".")
-        let name = if dot >= 0: raw_name.slice(dot + 1, raw_name.len()) else: raw_name
+        if dot < 0:
+            return MirIntrinsic.NONE
+        let name = raw_name.slice(dot + 1, raw_name.len())
         if tk == TypeKind.TY_STR:
             return if name == "len": MirIntrinsic.STR_LEN else: MirIntrinsic.NONE
         // u128 / i128 run their pure-With bodies in std.traits.
@@ -4536,6 +4539,26 @@ impl Sema:
         if name == "ctz": return MirIntrinsic.CTZ
         if name == "bitreverse": return MirIntrinsic.BITREVERSE
         MirIntrinsic.NONE
+
+    // Which MathBuiltins row an `impl f32` / `impl f64` math method lowers to
+    // (#3483, D65). Lowering directly to MirIntrinsic.MATH_FN prevents user
+    // functions or globals named `log`, `exp`, `round`, `tan`, etc. from
+    // shadowing the method body.
+    fn primitive_float_math_method_id(fn_node: i32, sig_idx: i32) -> i32:
+        if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.Read or sig_get_param_count(sig_idx) < 1:
+            return -1
+        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
+            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) != TypeKind.TY_FLOAT:
+            return -1
+        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node))
+        if not (raw_name.starts_with("f32.") or raw_name.starts_with("f64.")):
+            return -1
+        let dot = raw_name.rfind(".")
+        let name = raw_name.slice(dot + 1, raw_name.len())
+        let mapped = if name == "abs": "fabs" else if name == "mul_add": "fma" else: name
+        math_fn_lookup(mapped)
 
     // Which static collection constructor intrinsic a generic stdlib factory
     // (`List.with_capacity`, `List.new_in`, `HashMap.new`, `HashSet.new`,
