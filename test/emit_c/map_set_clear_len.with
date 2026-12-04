@@ -1,0 +1,34 @@
+//! expect-stdout: map 2 -> 0 -> 1
+//! expect-stdout: set 2 -> 0 -> 1
+//! expect-stdout: into 30
+
+// #3483 Wave 19: HashMap/HashSet len, clear, and slot_* traversals work in the
+// C backend through lib/std/collections.with.
+use std.collections.HashMap
+use std.collections.HashSet
+
+fn main:
+    var m: HashMap[str, i32] = HashMap.new()
+    m.insert("a", 10)
+    m.insert("b", 20)
+    let m0 = m.len()
+    m.clear()
+    let m1 = m.len()
+    m.insert("c", 30)
+    let m2 = m.len()
+    print(f"map {m0} -> {m1} -> {m2}")
+
+    var s: HashSet[i32] = HashSet.new()
+    s.insert(1)
+    s.insert(2)
+    let s0 = s.len()
+    s.clear()
+    let s1 = s.len()
+    s.insert(3)
+    let s2 = s.len()
+    print(f"set {s0} -> {s1} -> {s2}")
+
+    var total = 0
+    for (_, v) in m.into_iter():
+        total += v
+    print(f"into {total}")

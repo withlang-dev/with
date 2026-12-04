@@ -494,7 +494,7 @@ impl Sema:
             if flag != 0:
                 iface_count = iface_count + 1
                 if di < decl_source_file_ids.len():
-                    iface_files.insert(decl_source_file_ids[di], 1)
+                    iface_files.insert(decl_source_file_ids[di] as i32, 1)
         if iface_count == 0 or eager:
             return
         // A call the compiler emits on its own, which no source mentions:

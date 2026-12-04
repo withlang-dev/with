@@ -1,0 +1,48 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+// #3483 Wave 19: HashMap/HashSet len, clear, and internal slot_* accessors
+// declared in lib/std/collections.with — verify drop discipline on clear and
+// consuming traversal with non-Copy values, heap str keys, and COW snapshots.
+use std.collections.HashMap
+use std.collections.HashSet
+use std.collections.Minted
+
+resource type Entry { tag: str, id: i32 }
+
+impl Drop for Entry:
+    move fn drop(): ()
+
+fn mk(prefix: &str, n: i32) -> str:
+    f"{prefix}-{n}-heap-payload"
+
+fn main:
+    var m: HashMap[str, Entry] = HashMap.new()
+    m.insert(mk("k", 1), Entry { tag: mk("v", 1), id: 1 })
+    m.insert(mk("k", 2), Entry { tag: mk("v", 2), id: 2 })
+    assert(m.len() == 2)
+    m.clear()
+    assert(m.len() == 0 and m.is_empty())
+    m.insert(mk("k", 3), Entry { tag: mk("v", 3), id: 3 })
+    m.insert(mk("k", 4), Entry { tag: mk("v", 4), id: 4 })
+    var sum = 0
+    for (k, v) in m.into_iter():
+        assert(k.len() > 0)
+        sum += v.id
+    assert(sum == 7)
+
+    var s: HashSet[str] = HashSet.new()
+    s.insert(mk("s", 1))
+    s.insert(mk("s", 2))
+    let snap = s
+    s.clear()
+    assert(s.len() == 0 and snap.len() == 2)
+
+    var minted: HashMap[i32, i32, Minted] = HashMap.new()
+    minted.insert(10, 100)
+    minted.insert(20, 200)
+    assert(minted.len() == 2)
+    minted.clear()
+    assert(minted.len() == 0)
+
+    print("ok")

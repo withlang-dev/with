@@ -1,0 +1,49 @@
+//! expect-stdout: tuple 42 true false
+//! expect-stdout: chained 99 0
+//! expect-stdout: owned true 7
+//! expect-stdout: set true false
+//! expect-stdout: comptime 11 true
+
+use std.collections.HashMap
+use std.collections.HashSet
+
+type Item {
+    label: str,
+    count: i32,
+}
+
+comptime fn lookup_at_comptime() -> (i32, bool):
+    var m: HashMap[str, i32] = HashMap.new()
+    m.insert("k", 11)
+    let v = m.get("k") ?? 0
+    (v, m.contains("k"))
+
+fn main:
+    var pairs: HashMap[(i32, i32), i32] = HashMap.new()
+    let owner: i32 = 3
+    pairs.insert((owner, 0), 42)
+    let got_pair = pairs.get((owner, 0)) ?? -1
+    print(f"tuple {got_pair} {pairs.contains((owner, 0))} {pairs.contains((owner, 1))}")
+
+    var roots: HashMap[i32, i32] = HashMap.new()
+    var carriers: HashMap[i32, i32] = HashMap.new()
+    roots.insert(1, 10)
+    carriers.insert(10, 99)
+    let hit = carriers.get(roots.get(1) ?? 0) ?? 0
+    let miss = carriers.get(roots.get(2) ?? 0) ?? 0
+    print(f"chained {hit} {miss}")
+
+    var items: HashMap[str, Item] = HashMap.new()
+    items.insert("box", Item { label: "a" ++ "b", count: 7 })
+    let has_box = items.contains("box")
+    let cnt = match items.get("box"):
+        Some(found) => found.count
+        None => -1
+    print(f"owned {has_box} {cnt}")
+
+    var s: HashSet[str] = HashSet.new()
+    s.insert("alpha" ++ "")
+    print(f"set {s.contains("alpha")} {s.contains("beta")}")
+
+    let (cv, chas) = comptime { lookup_at_comptime() }
+    print(f"comptime {cv} {chas}")

@@ -1185,24 +1185,100 @@ fn hm_step_val[V](cur: Option[V], delta: i64) -> V:
 impl[K: Copy, V] HashMap[K, V]:
     /// Update the value for `key` by applying `f` to the existing value or `default` if absent.
     pub mut fn update(key: &K, default: V, f: fn(V) -> V):
-        let cur = match self.remove(key):
+        let cur = match remove(key):
             Some(v) => v
             None => default
-        self.insert(*key, f(cur))
+        insert(*key, f(cur))
 
     /// Increment the integer count at `key` by 1, inserting 1 if absent.
     pub mut fn increment(key: &K):
-        self.insert(*key, hm_step_val(self.remove(key), 1))
+        insert(*key, hm_step_val(remove(key), 1))
 
     /// Decrement the integer count at `key` by 1, inserting -1 if absent.
     pub mut fn decrement(key: &K):
-        self.insert(*key, hm_step_val(self.remove(key), -1))
+        insert(*key, hm_step_val(remove(key), -1))
+
+fn hashmap_raw[K, V](m: &HashMap[K, V]) -> *mut u8:
+    unsafe { *(&raw const *m as *const *mut u8) }
+
+fn hashset_raw[T](s: &HashSet[T]) -> *mut u8:
+    unsafe { *(&raw const *s as *const *mut u8) }
 
 impl[K, V] HashMap[K, V]:
+    pub comptime fn len() -> isize: with_hashmap_len(hashmap_raw(self)) as isize
     pub fn len32() -> i32: checked_len32(self.len())
     pub fn len64() -> i64: self.len()
     pub fn ulen32() -> u32: checked_ulen32(self.len())
     pub fn is_empty() -> bool: self.len() == 0
+
+    /// Whether `key` is present in the map.
+    pub comptime fn contains(key: &K) -> bool:
+        with_hashmap_contains(hashmap_raw(self), &raw const *key as *const u8, 0) != 0
+
+    /// Observe the value stored under `key`, if present (D22).
+    pub comptime fn get(key: &K) -> Option[&V] from self:
+        let slot = with_hashmap_get_ptr(hashmap_raw(self), &raw const *key as *const u8, 0)
+        if slot == null: return None
+        Some(unsafe { &*(slot as *const V) })
+
+    /// Store `value` under `key`; if `key` is already present, drop the previous value and replace it.
+    pub comptime mut fn insert(key: K, value: V):
+        let mp = hashmap_raw(self)
+        let idx = with_hashmap_find_entry(mp, &raw const key as *const u8, 0)
+        if idx >= 0:
+            let vp = with_hashmap_value_ptr_at(mp, idx) as *mut V
+            let _old: V = unsafe { *vp }
+            unsafe { *vp = value }
+            return
+        let e = with_hashmap_insert_new_entry(mp, &raw const key as *const u8, &raw const value as *const u8, 0)
+        unsafe:
+            *(with_hashmap_key_ptr_at(mp, e) as *mut K) = key
+            *(with_hashmap_value_ptr_at(mp, e) as *mut V) = value
+
+    /// Remove `key` from the map and return its stored value, or `None` if absent.
+    pub comptime mut fn remove(key: &K) -> Option[V]:
+        let mp = hashmap_raw(self)
+        let slot = with_hashmap_find_slot(mp, &raw const *key as *const u8, 0)
+        if slot < 0: return None
+        let idx = with_hashmap_slot_entry(mp, slot)
+        let _k: K = unsafe { *(with_hashmap_key_ptr_at(mp, idx) as *mut K) }
+        let v: V = unsafe { *(with_hashmap_value_ptr_at(mp, idx) as *mut V) }
+        with_hashmap_remove_slot(mp, slot)
+        Some(v)
+
+    /// Remove every entry, dropping keys and values while keeping capacity.
+    pub comptime mut fn clear():
+        let mp = hashmap_raw(self)
+        if mp == null: return
+        let n = with_hashmap_capacity(mp)
+        var i: i64 = 0
+        while i < n:
+            if with_hashmap_slot_occupied(mp, i) != 0:
+                let _k: K = unsafe { *(with_hashmap_key_ptr_at(mp, i) as *mut K) }
+                let _v: V = unsafe { *(with_hashmap_value_ptr_at(mp, i) as *mut V) }
+            i += 1
+        with_hashmap_clear(mp)
+
+    fn slot_count() -> i64: with_hashmap_capacity(hashmap_raw(self))
+    fn slot_live(index: i64) -> bool: with_hashmap_slot_occupied(hashmap_raw(self), index) != 0
+    fn slot_key(index: i64) -> &K from self:
+        let p = with_hashmap_key_ptr_at(hashmap_raw(self), index)
+        if p == null: panic("map slot holds no entry: slot_key/slot_value read a removed or out-of-range slot")
+        unsafe { &*(p as *const K) }
+    fn slot_value(index: i64) -> &V from self:
+        let p = with_hashmap_value_ptr_at(hashmap_raw(self), index)
+        if p == null: panic("map slot holds no entry: slot_key/slot_value read a removed or out-of-range slot")
+        unsafe { &*(p as *const V) }
+    mut fn slot_take(index: i64) -> (K, V):
+        let mp = hashmap_raw(self)
+        let kp = with_hashmap_key_ptr_at(mp, index)
+        let vp = with_hashmap_value_ptr_at(mp, index)
+        if kp == null or vp == null:
+            panic("map slot holds no entry: slot_take moved from a removed or out-of-range slot")
+        let k: K = unsafe { *(kp as *mut K) }
+        let v: V = unsafe { *(vp as *mut V) }
+        with_hashmap_take_at(mp, index, null, null)
+        (k, v)
 
     /// Return a scoped mutable handle to the entry for `key`.
     pub mut fn entry(key: K) -> HashMapEntry[K, V]:
@@ -1305,10 +1381,53 @@ impl[T] Iter[&T] for SetIter[T]:
         None
 
 impl[T] HashSet[T]:
+    pub comptime fn len() -> isize: with_hashmap_len(hashset_raw(self)) as isize
     pub fn len32() -> i32: checked_len32(self.len())
     pub fn len64() -> i64: self.len()
     pub fn ulen32() -> u32: checked_ulen32(self.len())
     pub fn is_empty() -> bool: self.len() == 0
+
+    /// Whether `value` is present in the set.
+    pub comptime fn contains(value: &T) -> bool:
+        with_hashmap_contains(hashset_raw(self), &raw const *value as *const u8, 0) != 0
+
+    /// Add `value` to the set. If already present, the incoming value is dropped.
+    pub comptime mut fn insert(value: T):
+        let sp = hashset_raw(self)
+        if with_hashmap_find_entry(sp, &raw const value as *const u8, 0) >= 0:
+            return
+        var present: u8 = 1
+        let e = with_hashmap_insert_new_entry(sp, &raw const value as *const u8, &raw const present as *const u8, 0)
+        unsafe { *(with_hashmap_key_ptr_at(sp, e) as *mut T) = value }
+
+    /// Remove `value` from the set; returns `true` if it was present.
+    pub comptime mut fn remove(value: &T) -> bool:
+        let sp = hashset_raw(self)
+        let slot = with_hashmap_find_slot(sp, &raw const *value as *const u8, 0)
+        if slot < 0: return false
+        let idx = with_hashmap_slot_entry(sp, slot)
+        let _k: T = unsafe { *(with_hashmap_key_ptr_at(sp, idx) as *mut T) }
+        with_hashmap_remove_slot(sp, slot)
+        true
+
+    /// Remove every element, dropping each while keeping capacity.
+    pub comptime mut fn clear():
+        let sp = hashset_raw(self)
+        if sp == null: return
+        let n = with_hashmap_capacity(sp)
+        var i: i64 = 0
+        while i < n:
+            if with_hashmap_slot_occupied(sp, i) != 0:
+                let _k: T = unsafe { *(with_hashmap_key_ptr_at(sp, i) as *mut T) }
+            i += 1
+        with_hashmap_clear(sp)
+
+    fn slot_count() -> i64: with_hashmap_capacity(hashset_raw(self))
+    fn slot_live(index: i64) -> bool: with_hashmap_slot_occupied(hashset_raw(self), index) != 0
+    fn slot_key(index: i64) -> &T from self:
+        let p = with_hashmap_key_ptr_at(hashset_raw(self), index)
+        if p == null: panic("map slot holds no entry: slot_key/slot_value read a removed or out-of-range slot")
+        unsafe { &*(p as *const T) }
 
     @[iter_of_self]
     pub fn iter() -> SetIter[T]: SetIter { set: self, at: 0 }
@@ -2201,6 +2320,40 @@ pub fn iter_group_by_views[T, K: Key + Clone, I: Iter[&T]](iter: I, f: fn(&T) ->
                         grown.push(x)
                         groups.insert(k.clone(), grown)
                     None => groups.insert(k.clone(), [x])
+    groups
+
+// When `f` returns a view of a Copy key (e.g. `w => w[0..1]` returning `&str`),
+// materialize owned `K` keys so the returned map owns its keys and drops them cleanly.
+pub fn iter_group_by_view_keys[T, K: Key + Copy, I: Iter[&T]](iter: I, f: fn(&T) -> &K) -> HashMap[K, List[T]]:
+    var i = iter
+    var groups: HashMap[K, List[T]] = HashMap.new()
+    while true:
+        match i.next():
+            None => break
+            Some(x) =>
+                let k: K = *f(x)
+                match groups.remove(k):
+                    Some(bucket) =>
+                        var grown = bucket
+                        grown.push(x)
+                        groups.insert(k, grown)
+                    None => groups.insert(k, [x])
+    groups
+
+pub fn iter_group_by_owned_view_keys[T, K: Key + Copy, I: Iter[T]](iter: I, f: fn(&T) -> &K) -> HashMap[K, List[T]]:
+    var i = iter
+    var groups: HashMap[K, List[T]] = HashMap.new()
+    while true:
+        match i.next():
+            None => break
+            Some(x) =>
+                let k: K = *f(x)
+                match groups.remove(k):
+                    Some(bucket) =>
+                        var grown = bucket
+                        grown.push(x)
+                        groups.insert(k, grown)
+                    None => groups.insert(k, [x])
     groups
 
 // ── §13.3 standalone constructors ───────────────────────────────────

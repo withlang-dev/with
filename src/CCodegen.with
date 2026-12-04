@@ -83,10 +83,6 @@ enum CcBuiltin: i32:
     MAP_MAKE_UNIQUE
     MAP_NEW
     MAP_INSERT
-    MAP_GET
-    MAP_CONTAINS
-    MAP_LEN
-    MAP_REMOVE
     OPT_UNWRAP
     OPT_EXPECT
     LIST_CONCAT
@@ -95,7 +91,6 @@ enum CcBuiltin: i32:
     LIST_RESTORE_FRONT
     STR_LEN
     STR_CONTAINS_CHAR
-    MAP_CLEAR
     MAP_SLOT_WALK
     ARR_LEN
     GENERIC_CALL
@@ -220,9 +215,6 @@ fn cc_len_result_c_type(mode: CcLenMode) -> str:
     if mode == CcLenMode.U32:
         return "uint32_t"
     "uint64_t"
-
-fn cc_builtin_is_map_len(kind: CcBuiltin):
-    kind == CcBuiltin.MAP_LEN
 
 fn cc_builtin_is_list_len(kind: CcBuiltin):
     kind == CcBuiltin.LIST_LEN
@@ -2594,49 +2586,6 @@ impl CCodegen:
         let args: List[i32] = []
         args.push(payload_tid)
         sema.find_generic_inst_type(sema.syms.option, args, 1) as i32
-
-    fn option_ref_tid_for_payload(payload_tid: i32) -> i32:
-        if payload_tid == 0 or is_void_tid(payload_tid):
-            return 0
-        let ref_tid = sema.find_exact_type(TypeKind.TY_REF, payload_tid, 0, 0) as i32
-        if ref_tid == 0:
-            return 0
-        option_tid_for_payload(ref_tid)
-
-    mut fn call_hashmap_get_option_tid(body: &MirBody, args_id: i32) -> i32:
-        let recv_operand = call_arg_operand(body, args_id, 0)
-        var value_tid = hashmap_value_tid(operand_tid(body, recv_operand))
-        if value_tid == 0:
-            value_tid = call_hashmap_value_tid_from_usage(body, args_id)
-        option_ref_tid_for_payload(value_tid)
-
-    mut fn call_hashmap_value_tid_from_usage(body: &MirBody, args_id: i32) -> i32:
-        let recv_operand = call_arg_operand(body, args_id, 0)
-        let recv_text = operand_text(body, recv_operand)
-        if recv_text.len() == 0:
-            return 0
-        var out: i32 = 0
-        for bb in 0..body.block_count():
-            if body.term_kind(bb) != TermKind.TK_CALL:
-                continue
-            let callee_operand = body.term_data0(bb)
-            let call_args_id = body.term_data1(bb)
-            let dest_place = body.term_data2(bb)
-            if call_builtin_kind(body, callee_operand, call_args_id, dest_place) != CcBuiltin.MAP_INSERT:
-                continue
-            if call_arg_count(body, call_args_id) < 3:
-                continue
-            let insert_recv = operand_text(body, call_arg_operand(body, call_args_id, 0))
-            if insert_recv != recv_text:
-                continue
-            let value_tid = operand_tid(body, call_arg_operand(body, call_args_id, 2))
-            if value_tid == 0 or is_void_tid(value_tid):
-                continue
-            if out == 0:
-                out = value_tid
-            else if strict_type_match(out, value_tid) == false:
-                return 0
-        out
 
     mut fn list_local_element_tid(body: &MirBody, local_id: i32) -> i32:
         if local_id < 0:
@@ -5856,8 +5805,6 @@ impl CCodegen:
             return CcBuiltin.NONE
 
         if method == "get":
-            if recv_kind_is_map:
-                return CcBuiltin.MAP_GET
             if recv_kind_is_list:
                 return CcBuiltin.LIST_GET
             return CcBuiltin.NONE
@@ -5865,22 +5812,8 @@ impl CCodegen:
         if method == "len":
             if first_tk == TypeKind.TY_STR:
                 return CcBuiltin.NONE
-            if recv_kind_is_map:
-                return CcBuiltin.MAP_LEN
             if recv_kind_is_list:
                 return CcBuiltin.LIST_LEN
-            return CcBuiltin.NONE
-
-        if method == "contains":
-            if first_tk == TypeKind.TY_STR:
-                return CcBuiltin.NONE
-            if recv_kind_is_map:
-                return CcBuiltin.MAP_CONTAINS
-            return CcBuiltin.NONE
-
-        if method == "remove":
-            if recv_kind_is_map:
-                return CcBuiltin.MAP_REMOVE
             return CcBuiltin.NONE
 
         CcBuiltin.NONE
@@ -5937,53 +5870,6 @@ impl CCodegen:
             return sema.ty_i64 as i32
         if kind == CcBuiltin.MAP_INSERT:
             return sema.ty_void as i32
-        if kind == CcBuiltin.MAP_GET:
-            let dst_local = place_local_id(body, dest_place)
-            if dst_local >= 0:
-                let downcast_opt_tid = local_payload_downcast_option_tid(body, dst_local)
-                if downcast_opt_tid != 0 and is_void_tid(downcast_opt_tid) == false:
-                    return downcast_opt_tid
-            let opt_tid = call_hashmap_get_option_tid(body, args_id)
-            if opt_tid != 0 and is_void_tid(opt_tid) == false:
-                return opt_tid
-            let hinted = call_dest_expected_tid(body, dest_place)
-            if hinted != 0 and is_void_tid(hinted) == false and type_is_payload_enum(hinted):
-                return hinted
-            let dst = place_local_tid(body, dest_place)
-            if dst != 0 and is_void_tid(dst) == false and type_is_payload_enum(dst):
-                return dst
-            if hinted != 0 and is_void_tid(hinted) == false and is_scalar_like_tid(hinted) == false:
-                let hinted_opt = option_tid_for_payload(hinted)
-                if hinted_opt != 0 and is_void_tid(hinted_opt) == false:
-                    return hinted_opt
-            if dst != 0 and is_void_tid(dst) == false and is_scalar_like_tid(dst) == false:
-                let dst_opt = option_tid_for_payload(dst)
-                if dst_opt != 0 and is_void_tid(dst_opt) == false:
-                    return dst_opt
-            if dst != 0 and is_void_tid(dst) == false and is_scalar_like_tid(dst):
-                return dst
-            if hinted != 0 and is_void_tid(hinted) == false and is_scalar_like_tid(hinted):
-                return hinted
-            if dst != 0 and is_void_tid(dst) == false:
-                return dst
-            if hinted != 0 and is_void_tid(hinted) == false:
-                return hinted
-            return sema.ty_i64 as i32
-        if kind == CcBuiltin.MAP_CONTAINS:
-            return sema.ty_bool as i32
-        if kind == CcBuiltin.MAP_LEN:
-            return sema.ty_usize as i32
-        if kind == CcBuiltin.MAP_REMOVE:
-            let owner = call_first_arg_owner_text(body, args_id)
-            if owner == "HashMap":
-                let hinted = call_dest_expected_tid(body, dest_place)
-                if hinted != 0 and is_void_tid(hinted) == false:
-                    return hinted
-                let dst = place_local_tid(body, dest_place)
-                if dst != 0 and is_void_tid(dst) == false:
-                    return dst
-                return sema.ty_i64 as i32
-            return sema.ty_bool as i32
         if kind == CcBuiltin.OPT_UNWRAP or kind == CcBuiltin.OPT_EXPECT:
             let hinted = call_dest_expected_tid(body, dest_place)
             if hinted != 0 and is_void_tid(hinted) == false:
@@ -6311,21 +6197,13 @@ impl CCodegen:
                     if kind == CcBuiltin.LIST_NEW or kind == CcBuiltin.LIST_PUSH or kind == CcBuiltin.LIST_GET or kind == CcBuiltin.LIST_LEN or kind == CcBuiltin.LIST_REMOVE:
                         if recv_hint == 0:
                             recv_hint = CC_PSEUDO_TID_LIST
-                    if kind == CcBuiltin.MAP_NEW or kind == CcBuiltin.MAP_INSERT or kind == CcBuiltin.MAP_GET or kind == CcBuiltin.MAP_CONTAINS or kind == CcBuiltin.MAP_LEN or kind == CcBuiltin.MAP_REMOVE:
+                    if kind == CcBuiltin.MAP_NEW or kind == CcBuiltin.MAP_INSERT:
                         if recv_hint == 0:
                             recv_hint = sema.ty_i64 as i32
                     if kind == CcBuiltin.OPT_UNWRAP or kind == CcBuiltin.OPT_EXPECT:
                         if recv_hint == 0:
                             recv_hint = sema.ty_i64 as i32
                 if place_is_direct_local(body, dest_place, local_id):
-                    // Map get/contains/len return int64_t, not the receiver type
-                    let call_kind = call_builtin_kind(body, callee_operand, args_id, dest_place)
-                    if call_kind == CcBuiltin.MAP_GET or call_kind == CcBuiltin.MAP_CONTAINS or call_kind == CcBuiltin.MAP_LEN:
-                        if call_kind == CcBuiltin.MAP_GET:
-                            let rt = call_return_tid(body, bb, callee_operand, args_id, dest_place)
-                            if rt != 0 and is_void_tid(rt) == false:
-                                return rt
-                        return sema.ty_i64 as i32
                     let rt = call_return_tid(body, bb, callee_operand, args_id, dest_place)
                     if rt != 0 and is_void_tid(rt) == false:
                         return rt
@@ -6726,10 +6604,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.MAP_MAKE_UNIQUE: return CcBuiltin.MAP_MAKE_UNIQUE
     if intrinsic == MirIntrinsic.MAP_NEW: return CcBuiltin.MAP_NEW
     if intrinsic == MirIntrinsic.MAP_INSERT: return CcBuiltin.MAP_INSERT
-    if intrinsic == MirIntrinsic.MAP_GET: return CcBuiltin.MAP_GET
-    if intrinsic == MirIntrinsic.MAP_CONTAINS: return CcBuiltin.MAP_CONTAINS
-    if intrinsic == MirIntrinsic.MAP_LEN: return CcBuiltin.MAP_LEN
-    if intrinsic == MirIntrinsic.MAP_REMOVE: return CcBuiltin.MAP_REMOVE
     if intrinsic == MirIntrinsic.COLLECTION_LITERAL or intrinsic == MirIntrinsic.MAP_LITERAL: return CcBuiltin.GENERIC_CALL
     if intrinsic == MirIntrinsic.OPT_UNWRAP: return CcBuiltin.OPT_UNWRAP
     if intrinsic == MirIntrinsic.OPT_EXPECT: return CcBuiltin.OPT_EXPECT
@@ -6748,8 +6622,7 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.ATOMIC_FENCE: return CcBuiltin.ATOMIC_FENCE
     if intrinsic == MirIntrinsic.STR_LEN: return CcBuiltin.STR_LEN
     if intrinsic == MirIntrinsic.STR_CONTAINS_CHAR: return CcBuiltin.STR_CONTAINS_CHAR
-    if intrinsic == MirIntrinsic.MAP_CLEAR: return CcBuiltin.MAP_CLEAR
-    if intrinsic == MirIntrinsic.MAP_CAPACITY or intrinsic == MirIntrinsic.MAP_SLOT_OCCUPIED or intrinsic == MirIntrinsic.MAP_KEY_AT or intrinsic == MirIntrinsic.MAP_VALUE_AT or intrinsic == MirIntrinsic.MAP_TAKE_AT: return CcBuiltin.MAP_SLOT_WALK
+    if intrinsic == MirIntrinsic.MAP_CAPACITY or intrinsic == MirIntrinsic.MAP_SLOT_OCCUPIED or intrinsic == MirIntrinsic.MAP_KEY_AT or intrinsic == MirIntrinsic.MAP_VALUE_AT: return CcBuiltin.MAP_SLOT_WALK
     if intrinsic == MirIntrinsic.ARR_LEN: return CcBuiltin.ARR_LEN
     if intrinsic == MirIntrinsic.ARR_LEN32: return CcBuiltin.ARR_LEN32
     if intrinsic == MirIntrinsic.ARR_LEN64: return CcBuiltin.ARR_LEN64
@@ -6994,114 +6867,6 @@ impl CCodegen:
             // receivers and silently accepted handles LLVM would crash on.
             var out = "    " ++ cc_lbrace() ++ " " ++ key_ty ++ " __with_k = " ++ key_text ++ "; " ++ val_ty ++ " __with_v = " ++ val_text ++ ";"
             out = out ++ owned_map_insert_text("(void*)(intptr_t)(" ++ recv ++ ")", is_str_key, key_tid, hashmap_value_tid(map_tid)) ++ " " ++ cc_rbrace() ++ "\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if kind == CcBuiltin.MAP_CONTAINS:
-            if argc < 2:
-                fail("map.contains expects two arguments")
-                return "    abort();"
-            let recv = map_recv_text(body, args_id)
-            let key_operand = call_arg_operand(body, args_id, 1)
-            let key_text = operand_text(body, key_operand)
-            let key_tid = map_call_key_tid(body, args_id, key_operand)
-            let key_ty = c_type(key_tid, 0)
-            let is_str_key = if sema.get_type_kind(sema.resolve_alias(key_tid as TypeId)) == TypeKind.TY_STR: "1" else: "0"
-            var out = "    " ++ cc_lbrace() ++ " " ++ key_ty ++ " __with_k = " ++ key_text ++ "; "
-            if has_ret != 0:
-                out = out ++ place_text(body, dest_place) ++ " = "
-            out = out ++ "(((" ++ recv ++ ") != 0) && (with_hashmap_contains((void*)(intptr_t)(" ++ recv ++ "), &__with_k, " ++ is_str_key ++ ") != 0)); " ++ cc_rbrace() ++ "\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if cc_builtin_is_map_len(kind):
-            if argc < 1:
-                fail("map.len expects one argument")
-                return "    abort();"
-            let recv = map_recv_text(body, args_id)
-            let raw = "(((" ++ recv ++ ") != 0) ? with_hashmap_len((void*)(intptr_t)(" ++ recv ++ ")) : 0)"
-            var out = emit_len_result(body, dest_place, raw, kind, has_ret)
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if kind == CcBuiltin.MAP_REMOVE:
-            if argc < 2:
-                fail("map.remove expects two arguments")
-                return "    abort();"
-            let recv = map_recv_text(body, args_id)
-            let owner = call_first_arg_owner_text(body, args_id)
-            let recv_is_hashmap = owner == "HashMap"
-            let key_operand = call_arg_operand(body, args_id, 1)
-            let key_text = operand_text(body, key_operand)
-            let key_tid = map_call_key_tid(body, args_id, key_operand)
-            let key_ty = c_type(key_tid, 0)
-            let is_str_key = if sema.get_type_kind(sema.resolve_alias(key_tid as TypeId)) == TypeKind.TY_STR: "1" else: "0"
-            var out = f"    {cc_lbrace()} {key_ty} __with_k = {key_text}; "
-            // #1189: removal transfers the stored key out too; one that owns
-            // memory is dropped here (the probe is the caller's, D110).
-            let stored_key = hashmap_key_tid(recv_value_tid(body, args_id))
-            let key_glue = glue_needed(stored_key)
-            var key_drop = ""
-            if key_glue:
-                out = out ++ c_type(stored_key, 0) ++ " __with_sk = " ++ zero_value_text(stored_key) ++ "; "
-                key_drop = " " ++ drop_call_text("__with_sk", stored_key, true)
-            let remove_call = if key_glue: "with_hashmap_remove_entry((void*)(intptr_t)(" ++ recv ++ "), &__with_k, &__with_sk, " else: "with_hashmap_remove((void*)(intptr_t)(" ++ recv ++ "), &__with_k, "
-            let remove_tail = if key_glue: ")" else: ", " ++ is_str_key ++ ")"
-            if recv_is_hashmap:
-                let dst = place_text(body, dest_place)
-                if type_is_payload_enum(ret_tid) == false:
-                    fail("HashMap.remove Option result requires a payload enum")
-                    return "    abort();"
-                let some_variant = payload_enum_single_payload_variant(ret_tid)
-                let none_variant = payload_enum_single_unit_variant(ret_tid)
-                if some_variant < 0 or none_variant < 0:
-                    fail("HashMap.remove Option result requires one payload variant and one unit variant")
-                    return "    abort();"
-                let payload_tid = sema.type_reflection_variant_payload_type_frozen(ret_tid, some_variant, 0)
-                let payload_c = c_type(payload_tid, 0)
-                out = out ++ payload_c ++ " __with_v = " ++ zero_value_text(payload_tid) ++ ";"
-                out = out ++ " if ((" ++ recv ++ ") != 0 && " ++ remove_call ++ "&__with_v" ++ remove_tail ++ " != 0) "
-                out = out ++ cc_lbrace() ++ " " ++ dst ++ " = " ++ payload_enum_literal(ret_tid, some_variant, "__with_v") ++ "; " ++ cc_rbrace()
-                out = out ++ " else " ++ cc_lbrace() ++ " " ++ dst ++ " = " ++ payload_enum_literal(ret_tid, none_variant, "") ++ "; " ++ cc_rbrace() ++ key_drop ++ " " ++ cc_rbrace() ++ "\n"
-            else:
-                if has_ret != 0:
-                    out = out ++ place_text(body, dest_place) ++ " = "
-                out = out ++ "(((" ++ recv ++ ") != 0) && (" ++ remove_call ++ "(void*)0" ++ remove_tail ++ " != 0));" ++ key_drop ++ " " ++ cc_rbrace() ++ "\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
-        if kind == CcBuiltin.MAP_GET:
-            if argc < 2:
-                fail("map.get expects two arguments")
-                return "    abort();"
-            let recv = map_recv_text(body, args_id)
-            let key_operand = call_arg_operand(body, args_id, 1)
-            let key_text = operand_text(body, key_operand)
-            let key_tid = map_call_key_tid(body, args_id, key_operand)
-            let key_ty = c_type(key_tid, 0)
-            let is_str_key = if sema.get_type_kind(sema.resolve_alias(key_tid as TypeId)) == TypeKind.TY_STR: "1" else: "0"
-            let dst = place_text(body, dest_place)
-            let dst_tid = ret_tid
-            if type_is_payload_enum(dst_tid):
-                let some_variant = payload_enum_single_payload_variant(dst_tid)
-                let none_variant = payload_enum_single_unit_variant(dst_tid)
-                if some_variant < 0 or none_variant < 0:
-                    fail("Map.get Option result requires one payload variant and one unit variant")
-                    return "    abort();"
-                let payload_tid = sema.type_reflection_variant_payload_type_frozen(dst_tid, some_variant, 0)
-                var out = "    " ++ cc_lbrace() ++ " " ++ key_ty ++ " __with_k = " ++ key_text ++ "; void* __with_p = ((" ++ recv ++ ") != 0) ? with_hashmap_get_ptr((void*)(intptr_t)(" ++ recv ++ "), &__with_k, " ++ is_str_key ++ ") : (void*)0;"
-                out = out ++ " if (__with_p != (void*)0) "
-                let payload_view = ref_from_slot_ptr_text("__with_p", payload_tid)
-                out = out ++ cc_lbrace() ++ " " ++ dst ++ " = " ++ payload_enum_literal(dst_tid, some_variant, payload_view) ++ "; " ++ cc_rbrace()
-                out = out ++ " else " ++ cc_lbrace() ++ " " ++ dst ++ " = " ++ payload_enum_literal(dst_tid, none_variant, "") ++ "; " ++ cc_rbrace()
-                out = out ++ " " ++ cc_rbrace() ++ "\n"
-                out = out ++ f"    goto bb{next_bb};"
-                return out
-            // D22: niche-lowered Option[&V] is the nullable pointer itself.
-            // Contextual Copy, when requested, must already be explicit in MIR;
-            // emit-C must not infer it from V or the destination spelling.
-            var out = "    " ++ cc_lbrace() ++ " " ++ key_ty ++ " __with_k = " ++ key_text ++ "; void* __with_p = ((" ++ recv ++ ") != 0) ? with_hashmap_get_ptr((void*)(intptr_t)(" ++ recv ++ "), &__with_k, " ++ is_str_key ++ ") : (void*)0;"
-            out = out ++ " memcpy(&(" ++ dst ++ "), &__with_p, sizeof(__with_p) < sizeof(" ++ dst ++ ") ? sizeof(__with_p) : sizeof(" ++ dst ++ ")); " ++ cc_rbrace() ++ "\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 
@@ -7391,15 +7156,6 @@ impl CCodegen:
                 fail("emit-c: a map slot access expects the map and a slot index")
                 return "    abort();"
             let slot = "(int64_t)(" ++ operand_text(body, call_arg_operand(body, args_id, 1)) ++ ")"
-            // D44: a consuming traversal moves the entry into its (K, V)
-            // destination; the runtime marks it dead without a drop.
-            if intrinsic == MirIntrinsic.MAP_TAKE_AT:
-                if has_ret == 0:
-                    fail("emit-c: a map entry is taken into a destination")
-                    return "    abort();"
-                let entry = place_text(body, dest_place)
-                // D100: a dead slot writes nothing; no uninitialized entry.
-                return "    if (!with_hashmap_take_at(" ++ map_ptr ++ ", " ++ slot ++ ", (void*)&(" ++ entry ++ ").field0, (void*)&(" ++ entry ++ ").field1)) with_panic(WITH_STR_LIT(\"map slot holds no entry: slot_take moved from a removed or out-of-range slot\"), WITH_STR_LIT(\"\"), 0);\n" ++ f"    goto bb{next_bb};"
             if intrinsic == MirIntrinsic.MAP_SLOT_OCCUPIED:
                 value = "with_hashmap_slot_occupied(" ++ map_ptr ++ ", " ++ slot ++ ")"
             else:
@@ -7428,19 +7184,6 @@ impl CCodegen:
         out ++ f"    goto bb{next_bb};"
 
     mut fn emit_builtin_list_extra_call_term(body: &MirBody, kind: CcBuiltin, args_id: i32, dest_place: i32, next_bb: i32, argc: i32, ret_tid: i32, has_ret: i32) -> str:
-        if kind == CcBuiltin.MAP_CLEAR:
-            if argc < 1:
-                fail("map.clear expects one argument")
-                return "    abort();"
-            let recv = map_recv_text(body, args_id)
-            // The table is type-erased: the live entries drop through the
-            // receiver's type before clear resets occupancy.
-            let map_tid = recv_value_tid(body, args_id)
-            let entries = map_entries_glue_text(map_tid, false)
-            var out = "    " ++ cc_lbrace() ++ " uint8_t* __h = (uint8_t*)(intptr_t)(" ++ recv ++ "); if (__h != NULL) " ++ cc_lbrace() ++ " " ++ entries ++ "with_hashmap_clear(__h); " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ "\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
         if kind == CcBuiltin.MAP_SLOT_WALK:
             return map_slot_walk_term(body, args_id, dest_place, next_bb, argc, has_ret)
 
@@ -8988,18 +8731,6 @@ impl CCodegen:
                         if ga_tid != 0:
                             acc = collect_struct_types_from_tid(acc, ga_tid)
                     continue
-                if call_intr != MirIntrinsic.MAP_GET:
-                    continue
-                let recv_operand = call_arg_operand(body, args_id, 0)
-                let recv_tid = operand_tid_no_infer(body, recv_operand)
-                let value_tid = hashmap_value_tid(recv_tid)
-                if value_tid != 0 and is_void_tid(value_tid) == false:
-                    let opt_tid = option_ref_tid_for_payload(value_tid)
-                    acc = collect_struct_types_from_tid(acc, opt_tid)
-                let dst_tid = place_local_tid(body, body.term_data2(bb))
-                if dst_tid != 0 and is_void_tid(dst_tid) == false and is_scalar_like_tid(dst_tid) == false:
-                    let dst_opt_tid = option_ref_tid_for_payload(dst_tid)
-                    acc = collect_struct_types_from_tid(acc, dst_opt_tid)
             for li in 0..body.local_type_ids.len():
                 if check_interrupted():
                     return move acc.out
@@ -9806,6 +9537,8 @@ impl CCodegen:
         // own signatures, rt_core.with): a second, emitted extern conflicted.
         if name == "with_arg_at" or name == "with_vec_new" or name == "with_vec_new_out" or name == "with_vec_new_with_capacity_out" or name == "with_vec_append_bytes" or name == "with_vec_push_es" or name == "with_vec_get_ptr_es" or name == "with_vec_remove_es" or name == "with_vec_extend_bits_es" or name == "with_vec_extend_str" or name == "with_vec_take_into_es" or name == "with_vec_take_front_es" or name == "with_vec_restore_front_es" or name == "with_vec_shrink_to_fit_es" or name == "with_vec_free_buffer_at" or name == "with_vec_len" or name == "with_vec_retain" or name == "with_vec_release_last" or name == "with_vec_is_unique" or name == "with_vec_make_unique_bits" or name == "with_vec_clear" or name == "with_vec_push_i32" or name == "with_vec_get_i32" or name == "with_vec_push_i64" or name == "with_vec_get_i64" or name == "with_vec_push_str" or name == "with_vec_get_str" or name == "with_vec_push_bool" or name == "with_vec_get_bool" or name == "with_vec_set_i32" or name == "with_vec_set_i64" or name == "with_vec_str_join" or name == "with_vec_pop_i32":
             return true
+        if name == "with_hashmap_new" or name == "with_hashmap_new_keyed" or name == "with_hashmap_new_out" or name == "with_hashmap_new_at" or name == "with_hashmap_insert" or name == "with_hashmap_get" or name == "with_hashmap_contains" or name == "with_hashmap_remove" or name == "with_hashmap_len" or name == "with_hashmap_clear" or name == "with_hashmap_free" or name == "with_hashmap_retain" or name == "with_hashmap_release_last" or name == "with_hashmap_is_unique" or name == "with_hashmap_make_unique" or name == "with_hashmap_increment" or name == "with_hashmap_decrement":
+            return true
         if name == "mkstemp" or name == "strtod" or name == "realpath" or name == "getenv":
             return true
         if name == "strlen" or name == "strcmp" or name == "strncmp" or name == "memchr":
@@ -9910,27 +9643,6 @@ impl CCodegen:
         // compiled in full at -O1. An export name or a public runtime-ABI
         // name (cc_is_public_abi_name) keeps external linkage.
         if fn_c_name_is_internal(fn_sym): "static " ++ decl else: decl
-
-    mut fn prepare_c_type_instantiations():
-        for i in 0..mir_mod.bodies.len():
-            if check_interrupted():
-                return
-            let body = mir_body_at(i)
-            for bb in 0..body.block_count():
-                if body.term_kind(bb) != TermKind.TK_CALL:
-                    continue
-                let args_id = body.term_data1(bb)
-                if body.call_intrinsic(args_id) != MirIntrinsic.MAP_GET:
-                    continue
-                let recv_operand = call_arg_operand(body, args_id, 0)
-                let recv_tid = operand_tid_no_infer(body, recv_operand)
-                let value_tid = hashmap_value_tid(recv_tid)
-                if value_tid != 0 and is_void_tid(value_tid) == false:
-                    option_ref_tid_for_payload(value_tid)
-                let dest_place = body.term_data2(bb)
-                let dst_tid = place_local_tid(body, dest_place)
-                if dst_tid != 0 and is_void_tid(dst_tid) == false and is_scalar_like_tid(dst_tid) == false:
-                    option_ref_tid_for_payload(dst_tid)
 
     mut fn local_receives_ref(body: &MirBody, local_id: i32) -> bool:
         local_ref_target_tid(body, local_id) != 0
@@ -10050,20 +9762,6 @@ impl CCodegen:
                     let op = body.rval_d0[rval_id]
                     if op != BinaryOp.OP_CONCAT:
                         return true
-            // Check terminators: if this local is the dest of a map-get call, it's int64
-            let tk = body.term_kind(bb)
-            if tk == TermKind.TK_CALL:
-                let dest_place = body.term_data2(bb)
-                if place_is_direct_local(body, dest_place, local_id):
-                    let callee_op = body.term_data0(bb)
-                    let args_id = body.term_data1(bb)
-                    let kind = call_builtin_kind(body, callee_op, args_id, dest_place)
-                    if kind == CcBuiltin.MAP_GET or kind == CcBuiltin.MAP_CONTAINS or kind == CcBuiltin.MAP_LEN:
-                        if kind == CcBuiltin.MAP_GET:
-                            let ret_tid = call_return_tid(body, bb, callee_op, args_id, dest_place)
-                            if type_is_payload_enum(ret_tid):
-                                continue
-                        return true
         false
 
     fn operand_is_int_const(body: &MirBody, operand_id: i32, value: i64) -> bool:
@@ -10078,39 +9776,6 @@ impl CCodegen:
         if ck != ConstKind.CK_INT and ck != ConstKind.CK_INT_EXACT:
             return false
         mir_const_int_value(body, const_id) == value
-
-    mut fn local_originates_from_map_get_depth(body: &MirBody, local_id: i32, depth: i32) -> bool:
-        if local_id < 0 or depth > 8:
-            return false
-        for bb in 0..body.block_count():
-            if body.term_kind(bb) == TermKind.TK_CALL:
-                let dest_place = body.term_data2(bb)
-                if place_is_direct_local(body, dest_place, local_id):
-                    let callee_op = body.term_data0(bb)
-                    let args_id = body.term_data1(bb)
-                    let intrinsic_kind = cc_builtin_from_mir_intrinsic(body.call_intrinsic(args_id))
-                    let kind = if intrinsic_kind != CcBuiltin.NONE:
-                        intrinsic_kind
-                    else:
-                        call_builtin_kind(body, callee_op, args_id, dest_place)
-                    if kind == CcBuiltin.MAP_GET:
-                        return true
-            let start = body.bb_stmt_starts[bb]
-            let count = body.bb_stmt_counts[bb]
-            for si in 0..count:
-                let stmt_id = start + si
-                if body.stmt_kinds[stmt_id] != StmtKind.Assign:
-                    continue
-                let dst_place = body.stmt_d0[stmt_id]
-                if place_is_direct_local(body, dst_place, local_id) == false:
-                    continue
-                let src_local = rvalue_direct_local_id(body, body.stmt_d1[stmt_id])
-                if src_local >= 0 and src_local != local_id and local_originates_from_map_get_depth(body, src_local, depth + 1):
-                    return true
-        false
-
-    mut fn local_originates_from_map_get(body: &MirBody, local_id: i32) -> bool:
-        local_originates_from_map_get_depth(body, local_id, 0)
 
     mut fn local_used_as_list_receiver(body: &MirBody, local_id: i32) -> bool:
         if local_id < 0:
@@ -10605,16 +10270,12 @@ impl CCodegen:
                 intrinsic_kind
             else:
                 call_builtin_kind(body, callee_operand, args_id, dest_place)
-            if call_kind == CcBuiltin.MAP_GET:
-                needs_override = 1
             if call_kind == CcBuiltin.FMT_BUF_NEW:
                 needs_override = 1
             if needs_override == 0:
                 continue
             var ret_tid: i32 = 0
-            if call_kind == CcBuiltin.MAP_GET:
-                ret_tid = call_builtin_ret_tid(body, callee_operand, args_id, dest_place)
-            else if intrinsic_kind != CcBuiltin.NONE:
+            if intrinsic_kind != CcBuiltin.NONE:
                 ret_tid = call_builtin_ret_tid(body, callee_operand, args_id, dest_place)
             else:
                 ret_tid = call_return_tid(body, bb, callee_operand, args_id, dest_place)
@@ -10915,9 +10576,6 @@ impl CCodegen:
         if had_error != 0:
             return ""
         register_closures()
-        if had_error != 0:
-            return ""
-        prepare_c_type_instantiations()
         if had_error != 0:
             return ""
         let struct_defs = emit_struct_type_defs()

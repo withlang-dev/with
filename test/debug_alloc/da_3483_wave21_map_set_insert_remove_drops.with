@@ -1,0 +1,84 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use std.collections.HashMap
+use std.collections.HashSet
+
+var DROPPED: i32 = 0
+
+type OwnedVal {
+    tag: str,
+    id: i32,
+}
+
+impl Drop for OwnedVal:
+    move fn drop():
+        DROPPED = DROPPED + 1
+
+fn exercise_map_drops():
+    var m: HashMap[str, OwnedVal] = HashMap.new()
+    m.insert("k" ++ "1", OwnedVal { tag: "v" ++ "1", id: 1 })
+    m.insert("k" ++ "2", OwnedVal { tag: "v" ++ "2", id: 2 })
+    // Duplicate key: old value drops, incoming key drops, stored key stays.
+    m.insert("k" ++ "1", OwnedVal { tag: "v" ++ "1b", id: 11 })
+    if DROPPED != 1: panic("expected 1 drop on overwrite")
+    // Remove miss: probe stays caller's, nothing dropped.
+    let miss_probe = "missing" ++ "_key"
+    match m.remove(&miss_probe):
+        Some(_) => panic("unexpected hit")
+        None => ()
+    if miss_probe != "missing_key": panic("probe corrupted")
+    // Remove hit: stored key drops, value moves out.
+    let hit_probe = "k" ++ "1"
+    match m.remove(&hit_probe):
+        Some(v) =>
+            if v.id != 11 or v.tag != "v1b": panic("bad removed value")
+        None => panic("expected hit")
+    if hit_probe != "k1": panic("hit probe corrupted")
+    if DROPPED != 2: panic("expected 2 drops after removed value dropped")
+
+fn main:
+    // HashMap.insert fresh + duplicate overwrite + remove with owned keys & Drop values.
+    exercise_map_drops()
+    if DROPPED != 3: panic("expected 3 drops after map dropped")
+
+    // Zero-sized value type (Unit).
+    var u: HashMap[str, Unit] = HashMap.new()
+    u.insert("a" ++ "", ())
+    u.insert("a" ++ "", ())
+    if u.len() != 1 or not u.contains("a"): panic("unit map insert failed")
+    match u.remove("a"):
+        Some(_) => ()
+        None => panic("unit map remove missed")
+    if u.len() != 0: panic("unit map len after remove")
+
+    // HashSet.insert fresh + duplicate + remove with owned keys.
+    var s: HashSet[str] = HashSet.new()
+    s.insert("s" ++ "1")
+    s.insert("s" ++ "1")
+    s.insert("s" ++ "2")
+    if s.len() != 2: panic("set duplicate len")
+    let sp = "s" ++ "1"
+    if not s.remove(&sp): panic("set remove hit")
+    if s.remove(&sp): panic("set remove second miss")
+    if sp != "s1" or s.len() != 1: panic("set probe or len")
+
+    // COW snapshot isolation on insert and remove.
+    var orig: HashMap[str, i32] = HashMap.new()
+    orig.insert("x", 10)
+    let snap = orig
+    orig.insert("x", 20)
+    orig.insert("y", 30)
+    let _ = orig.remove("x")
+    if (snap.get("x") ?? 0) != 10 or snap.len() != 1: panic("cow map snap mutated")
+    if orig.contains("x") or (orig.get("y") ?? 0) != 30: panic("cow map orig bad")
+
+    var sorig: HashSet[str] = HashSet.new()
+    sorig.insert("a")
+    let ssnap = sorig
+    sorig.insert("b")
+    let _ = sorig.remove("a")
+    if not ssnap.contains("a") or ssnap.contains("b"): panic("cow set snap mutated")
+    if sorig.contains("a") or not sorig.contains("b"): panic("cow set orig bad")
+
+    print("ok")
