@@ -18,11 +18,11 @@ POSIX tools come in two shapes, and a one-liner has a mode for each.
 
 ```
 with -n '/error/' app.log                      # grep error
-with -n '!/debug/i' app.log                    # grep -vi debug
+with -n 'not /debug/i' app.log                 # grep -vi debug
 with -p 's/old/new/g' notes.txt                # sed 's/old/new/g'
 with -n 'fields[1]' data.txt                   # awk '{print $2}'
 with -n -F, 'fields[0]' data.csv               # cut -d, -f1
-with -i -n '!/^#/' config.txt                  # sed -i '/^#/d'
+with -i -n 'not /^#/' config.txt               # sed -i '/^#/d'
 ```
 
 **The whole input at once** (`sort`, `uniq`, `wc`, `head`, `tail`, sums and
@@ -42,6 +42,24 @@ one piece of syntax (`s/old/new/`, as a whole body only) and no grammar
 anywhere else. Every shorthand is a rewrite into ordinary With that
 `with --expand` prints. There is no second language, no second type system
 and no interpreter.
+
+## What exists today, and what this adds
+
+Already on main, and unchanged by this proposal: `-e`, `-n` and `-p`; `line`
+and `nr`; `fnr`, `filename` (`""` for standard input) and `last`; `-e`
+fragments before and after a loop; file operands; `-i` with `-p`; `line` not
+assignable under `-n`; the regex flags, `g` among them; bare pipeline stages
+(`x |> f`).
+
+New here: implicit output and the `if` rule (§1, §2); a bare regex matching
+`line` (§3); `s///` (§4); `fields`, `-F` and `flast`, and the whole-input
+bindings `lines`, `text` and `json` (§5); the one-liner prelude (§6); `-0`
+(§8); `-i` with `-n` and the in-place rules that follow from implicit output
+(§9); `--expand`, `--expand-line` and the editor command (§10); and the
+language and library changes of §12.
+
+Wherever a later section describes something in the first list, it says
+"exists today" and states only what this proposal adds to it.
 
 ## Design rules
 
@@ -70,10 +88,11 @@ exactly: it outputs what it prints.
 |---|---|---|---|
 | `bool` | print it | print the record when true | error: `-p` prints every record; filter with `-n` |
 | `str` | print it | print it | it replaces `line`, which is printed |
-| an integer, float or `char` | print it | print it | error: `-p` wants the new line |
+| an integer or float | print it | print it | error: `-p` wants the new line |
 | a sequence of the above | each element on its own line | the same | error |
 | a tuple of the above | its parts, separated by a tab | the same | error |
 | a JSON value | a string raw, anything else as JSON text | the same | error |
+| an `Option` of any of these | as its value when there is one; nothing when there is none | the same | as its value when there is one; `line` unchanged when there is none |
 | `Unit` | nothing | nothing | print `line` |
 | anything else | nothing; the value is dropped | the same | print `line` |
 
@@ -93,23 +112,28 @@ that fits decides, in this order, and the definition is recursive:
 1. A `str` is printed as its text.
 2. A JSON value is printed raw when it is a string and as JSON text
    otherwise.
-3. A scalar (an integer, a float, a `char`, a `bool`) is printed as `print`
-   prints it.
+3. A scalar (an integer, a float, a `bool`) is printed as `print` prints it.
 4. A tuple whose parts are each one of 1 to 3 is printed as its parts
    separated by a tab.
 5. A sequence whose elements are each one of 1 to 4 is printed one element
    per line. A sequence is anything a `for` can iterate: a list, a range, a
    lazy stream, a map (whose elements are key and value pairs).
-6. Anything else has no implicit output. A sequence of sequences is not
+6. An `Option` whose value is one of 1 to 5: `Some(v)` is printed as `v`
+   is; `None` prints nothing.
+7. Anything else has no implicit output. A sequence of sequences is not
    flattened; it lands here.
 
+- **A view prints as what it views.** `&str`, `&i64` and `Option[&str]`
+  follow the rule for `str`, `i64` and `Option[str]`. The value is printed
+  through the borrow: nothing is cloned and no lifetime is extended.
+- **An `Option` is not allowed inside a tuple.** A tuple with a missing part
+  would lose a column and shift the rest. Such a tuple lands in 7; the
+  program says what absence means, for example with `??`.
 - **Filtering is the top level only.** A `bool` that is the whole value of
   an `-n` body selects the record. A `bool` anywhere else is a scalar and
-  prints as `true` or `false`: in `-e`, inside a tuple, as an element of a
-  sequence.
-- **A lazy sequence is printed as it is produced.** `lines.take(10)` reads
-  ten records, prints them and stops reading. Nothing is collected in order
-  to be printed.
+  prints as `true` or `false`.
+- **A lazy sequence is printed as it is produced.** `lines |> take(10)`
+  reads ten records, prints them and stops reading.
 - **The tab is fixed.** Output that another tool will read matters more
   than how it looks on a terminal.
 
@@ -140,7 +164,7 @@ and `-p` prints `line` unchanged.
 with -n 'if /error/: nr'
 with -n 'if fields.len() > 1: fields[1]'
 with -p 'if /^#/: line.to_upper()'
-with -n 'if seen.insert(line): line'     # each line the first time it is seen
+with -e 'var seen = HashSet.new()' -n 'if seen.insert(line): line'     # each line the first time it is seen
 ```
 
 - The condition is evaluated as written, mutations included. The action
@@ -163,13 +187,13 @@ In `-n` and `-p`, a regex literal that stands alone as a condition is
 matched against `line`:
 
 - as the whole loop body;
-- as an operand of `!`, `and` or `or`;
+- as an operand of `not`, `and` or `or`;
 - as the condition of an `if` or a `while`.
 
 ```
 with -n '/error/'                 # line =~ /error/
-with -n '!/debug/i'
-with -n '/GET/ and !/health/'
+with -n 'not /debug/i'
+with -n '/GET/ and not /health/'
 with -n 'if /(\w+)=(\d+)/: $2'    # captures as in any match
 ```
 
@@ -234,15 +258,16 @@ with -e 'text.len()'                           # wc -c
 with -e 'json["items"].map(it["name"])'        # jq -r '.items[].name'
 ```
 
-**The current record**, for `-n` and `-p`:
+**The current record**, for `-n` and `-p` (`line`, `nr`, `fnr`, `filename`
+and `last` exist today; `flast` and `fields` are added):
 
 | Binding | Meaning |
 |---|---|
-| `line: str` | the current record; assignable under `-p` only |
-| `nr: i64` | the record's number across all input, from 1 |
-| `fnr: i64` | the record's number within the current file, from 1 |
-| `filename: str` | the current file operand; `"-"` for standard input |
-| `last: bool` | whether this is the final record of all input |
+| `line: str` | the current record; assignable under `-p` only (exists today) |
+| `nr: i64` | the record's number across all input, from 1 (exists today) |
+| `fnr: i64` | the record's number within the current file, from 1 (exists today) |
+| `filename: str` | the current file operand; `""` for standard input (exists today) |
+| `last: bool` | whether this is the final record of all input (exists today) |
 | `flast: bool` | whether this is the final record of the current file |
 | `fields: List[str]` | the fields of the record as it was read |
 
@@ -252,7 +277,7 @@ with -n -F, 'fields[0]'
 with -n 'fnr == 1' *.txt                                   # first line of each file
 with -n 'last' *.log                                       # last line of all input
 with -n 'flast' *.log                                      # last line of each file
-with -i -n 'fnr > 1 and !flast' *.txt                      # drop first and last of each
+with -i -n 'fnr > 1 and not flast' *.txt                   # drop first and last of each
 with -n 'if /error/: f"{filename}:{fnr}:{line}"' *.log     # grep -Hn
 with -n 'line.json()["user"]' events.ndjson                # one JSON value per line
 ```
@@ -313,8 +338,8 @@ library can never make an existing one-liner ambiguous, and a name is added
 to the prelude deliberately.
 
 ```
-with -e 'walk(".").filter(it.ends_with(".with"))'       # find . -name '*.with'
-with -n 'run("git", "log", "-1", "--", line)'           # xargs -n1 git log -1 --
+with -e 'walk(".").filter(it.ends_with(".with"))'          # find . -name '*.with'
+with -n 'run("git", ["log", "-1", "--", line])'            # xargs -n1 git log -1 --
 ```
 
 This applies to one-liner fragments only. A source file still states its
@@ -323,11 +348,12 @@ program is ordinary With.
 
 ## 7. Before and after the loop
 
-`-e` fragments may appear before and after a loop fragment. Those before run
-once before the first record; those after run once after the last.
+`-e` fragments before and after a loop exist today: those before run once
+before the first record, and those after run once after the last. This
+proposal adds implicit output on single-expression fragments.
 
 ```
-with -e 'var by_user = Map.new()' \
+with -e 'var by_user = [:]' \
      -n 'by_user.increment(fields[0], fields[1].int())' \
      -e 'by_user' sales.txt            # awk '{a[$1]+=$2} END{for(k in a) print k, a[k]}'
 ```
@@ -344,11 +370,12 @@ with -e 'var by_user = Map.new()' \
 
 ## 8. Files and records
 
-**File operands.** Arguments after the last fragment are input files, read
-in order as one stream; with none, standard input. `--` keeps its present
-meaning and introduces the program's own arguments. Input is streamed: a
-file is never read whole unless the program asks for `text` or `json`, or
-calls something that needs every record, such as `sorted`.
+**File operands** (exists today). Arguments after the last fragment are input
+files, read in order as one stream; with none, standard input. `--` keeps its
+present meaning and introduces the program's own arguments. This proposal
+streams input rather than reading each file whole: a file is never read whole
+unless the program asks for `text` or `json`, or calls something that needs
+every record, such as `sorted`.
 
 **Records.** A record is a line without its terminator. `\n` and `\r\n` both
 end a line. A final line with no terminator is a record like any other.
@@ -368,12 +395,14 @@ Nothing is skipped or repaired silently.
 
 ```
 with -i -p 's/old/new/g' file
-with -i -n '!/^#/' config.txt
+with -i -n 'not /^#/' config.txt
 with -i.bak -p 'line .= trim()' *.txt
 ```
 
-`-i` makes each file operand's contents the output the loop produced for it.
-It works with `-n` and with `-p`, and requires file operands.
+`-i` with `-p` exists today. This proposal adds `-i` with `-n`, `-i.bak`,
+and the rules that follow from implicit output. `-i` makes each file
+operand's contents the output the loop produced for it; it works with `-n`
+and with `-p`, and requires file operands.
 
 - Output for a file goes to a temporary file in the same directory, which
   replaces the original atomically only after that file has been processed
@@ -385,11 +414,13 @@ It works with `-n` and with `-p`, and requires file operands.
   last of them takes the input record's own terminator. A file that ends
   `hello world` with no newline becomes `hello`, newline, `world`, still
   with no newline at the end.
-- With's own standard-output operations in the loop, implicit output and
-  `print` alike, write to the file. Nothing else is redirected: a raw write
-  to the file descriptor, output from C code, output from a child process,
-  and standard error all go where they always do. The process's standard
-  output is never swapped.
+- **Where the output goes.** While a file is being processed the loop runs
+  inside an output scope on that file's temporary file (§12): implicit
+  output, `print`, and `print` in any function the loop calls all go there.
+  Nothing else is redirected: a raw write to the file descriptor, output
+  from C code, output from a child process, and standard error go where they
+  always do. The process's standard output is never swapped. The expansion
+  shows this as an ordinary `with output_to(...)` block.
 - Under `-i -n`, a one-expression body whose value has no implicit output
   (the "anything else" row of §1) is a compile error. Outside `-i` that
   value is dropped and nothing is printed; here it would replace every file
@@ -407,8 +438,10 @@ It works with `-n` and with `-p`, and requires file operands.
   replaced only if the backup was made. If the replacement then fails, the
   original is still in place, the temporary file is removed, and the backup
   is left where it is and named in the message.
-- `break` ends the loop and what was output so far becomes the file.
-  `with -i -n 'if nr > 10: break else: line' f` keeps ten lines.
+- **`break`** ends the whole loop. The current file is replaced with the
+  output so far; files not yet reached are left exactly as they are; the
+  fragments after the loop run. Keeping ten lines is
+  `with -i -n 'nr <= 10' f`.
 - An error leaves the current original untouched, including an error met
   while reading ahead for `last` or `flast`. Files already replaced stay
   replaced, and the message says which were.
@@ -479,7 +512,7 @@ as spelled in the standard library where it already exists.
 | POSIX | With |
 |---|---|
 | `grep error` | `with -n '/error/'` |
-| `grep -v debug` | `with -n '!/debug/'` |
+| `grep -v debug` | `with -n 'not /debug/'` |
 | `grep -i error` | `with -n '/error/i'` |
 | `grep -n error` | `with -n 'if /error/: f"{nr}:{line}"'` |
 | `grep -c error` | `with -e 'lines |> grep(/error/) |> count'` † |
@@ -487,11 +520,11 @@ as spelled in the standard library where it already exists.
 | `grep -H error *.log` | `with -n 'if /error/: f"{filename}:{line}"' *.log` |
 | `sed -n '5,10p'` | `with -n 'nr >= 5 and nr <= 10'` |
 | `sed 1d` / `tail -n +2` | `with -n 'nr > 1'` |
-| `sed '$d'` | `with -n '!last'` |
-| `sed '/^#/d'` | `with -n '!/^#/'` |
+| `sed '$d'` | `with -n 'not last'` |
+| `sed '/^#/d'` | `with -n 'not /^#/'` |
 | `awk '$3 > 100'` | `with -n 'fields[2].int() > 100'` † |
 | `awk 'NF'` (non-blank lines) | `with -n 'fields.len() > 0'` |
-| `awk '!seen[$0]++'` | `with -e 'lines.unique()'` † |
+| `awk '!seen[$0]++'` | `with -e 'lines.unique()'` |
 
 **Changing records**
 
@@ -528,17 +561,17 @@ as spelled in the standard library where it already exists.
 | `head` / `head -n 3` | `with -e 'lines.take(10)'` / `lines.take(3)` |
 | `tail` / `tail -n 3` | `with -e 'lines.tail(10)'` / `lines.tail(3)` † |
 | `tail -1` | `with -n 'last'` |
-| `tac` | `with -e 'lines.reversed()'` † |
-| `sort` | `with -e 'lines.sorted()'` † |
+| `tac` | `with -e 'lines.reversed()'` |
+| `sort` | `with -e 'lines.sorted()'` |
 | `sort -r` | `with -e 'lines |> sorted |> reversed'` |
 | `sort -n` | `with -e 'lines.sorted_by(it.float())'` † |
-| `sort -u` | `with -e 'lines |> sorted |> dedup'` † |
-| `sort -k2,2` | `with -e 'lines.sorted_by(it.fields()[1])'` |
+| `sort -u` | `with -e 'lines |> sorted |> dedup'` |
+| `sort -k2,2` | `with -e 'lines.sorted_by(it.fields()[1])'` † |
 | `uniq` | `with -e 'lines.dedup()'` |
 | `sort \| uniq -c` | `with -e 'lines |> counts |> sorted'` † (count, tab, value) |
 | `sort \| uniq -c \| sort -rn` | `with -e 'lines |> counts |> sorted |> reversed'` |
-| `shuf` | `with -e 'lines.shuffled()'` † |
-| `paste -sd,` | `with -e 'lines.join(",")'` |
+| `shuf` | `with -e 'lines.shuffled()'` |
+| `paste -sd,` | `with -e 'lines.join(",")'` † |
 | `seq 1 10` | `with -e '1..=10'` |
 
 **Arithmetic over a column**
@@ -549,7 +582,7 @@ as spelled in the standard library where it already exists.
 | `awk '{s+=$1} END{print s/NR}'` | `with -e 'lines |> map(it.float()) |> mean'` † |
 | `sort -n \| tail -1` | `with -e 'lines |> map(it.int()) |> max'` |
 | `awk '{print length}' \| sort -n \| tail -1` | `with -e 'lines |> map(it.len()) |> max'` |
-| `awk '{a[$1]+=$2} END{for(k in a) print k, a[k]}'` | `with -e 'var a = Map.new()' -n 'a.increment(fields[0], fields[1].int())' -e 'a'` † |
+| `awk '{a[$1]+=$2} END{for(k in a) print k, a[k]}'` | `with -e 'var a = [:]' -n 'a.increment(fields[0], fields[1].int())' -e 'a'` † |
 
 **JSON**
 
@@ -565,7 +598,7 @@ as spelled in the standard library where it already exists.
 | POSIX | With |
 |---|---|
 | `xargs rm` | `with -e 'run("rm", lines)'` † |
-| `xargs -n1 echo` | `with -n 'run("echo", line)'` |
+| `xargs -n1 echo` | `with -n 'run("echo", [line])'` † |
 | `find . -name '*.txt'` | `with -e 'walk(".").filter(it.ends_with(".txt"))'` † |
 
 **Intended differences.** A row promises the same useful result, not every
@@ -583,36 +616,34 @@ these, and each is tested as stated here:
 | `shuf` | Verified by property (same records, each once), not by matching output. |
 | `grep` | `grep` exits 1 when nothing matched. A With one-liner exits 0 unless it failed. |
 | `awk '{print $2, $1}'` | A tab between the parts, not a space. |
+| `jq` | `jq` yields `null` for a missing key or a wrong kind, where With stops the program. |
 
-## 12. Library vocabulary
+## 12. What this asks of the language and the library
 
-The table needs these in the standard library. None is a one-liner feature:
-each is an ordinary method or function that any With program can call. The
-first step of this work is to check each against what exists. Where the
-library already has it under another name, the table changes, not the
-library. Where it is missing, it is added under review as a library change.
+Writing the table against With as it is today turned up places where the
+one-liner was clumsy because ordinary With was. Each is fixed where every
+program benefits. None is a one-liner feature. Each lands as its own change,
+with its own review, and the ones that change what a program may write come
+to Eric as briefs.
 
-| Where | Names | Meaning |
-|---|---|---|
-| any sequence | `count`, `sum`, `mean`, `min`, `max`, `take`, `skip`, `tail(n)`, `reversed`, `sorted`, `sorted_by(f)`, `dedup`, `unique`, `counts`, `shuffled`, `join(sep)` | `dedup` drops adjacent repeats; `unique` keeps first occurrences in order; `counts` gives `(count, value)` pairs in first-seen order |
-| a sequence of `str` | `grep(regex)` | the elements that match |
-| `str` | `int()`, `float()` | parse, panicking on text that is not a number, as an index out of range panics |
-| `str` | `matches(regex)`, `reversed()`, `json()` | every match; the characters reversed; parse as one JSON value |
-| a map | `increment(key, by)` | add `by` to the value at `key`, starting from zero |
-| JSON value | index by `str` and by integer, `len()`, `map(f)` | as a list or a map would |
-| functions | `run(command, args…)`, `walk(path)` | run a command, passing its output through and failing if it fails; every path under a directory, lazily |
+**Language.** Method-call iteration (D266, landed) and user-written pipeline
+stages (D267 / the pipeline-stages companion, landed). The table depends on
+neither: its rows are pipelines over library stages, which D142 already
+iterates.
 
-`run` with a sequence argument is defined, not left to the implementation.
-Each element is one argument, with no splitting on blanks or quotes. The
-sequence is collected and the command is run **once**. If the arguments
-exceed what the system allows for one command, that is an error naming the
-limit; nothing is batched silently, because running a command several times
-is not the same as running it once. A program that wants batches asks for
-them, with `-n 'run("rm", line)'` for one at a time. The prelude of §6
-exports `run`, `walk` and whatever else the table uses without a receiver.
+**Library.**
 
-The lazy ones matter: `take`, `skip`, `grep`, `map` and `filter` must not
-read more input than they need, or `head` on a large file is slow.
+| Change | Why |
+|---|---|
+| **`HashSet.insert` returns `bool`**, true when the element was new | `OrderedSet.insert` and `UnorderedSet.insert` already return `bool` (`BTreeSet.insert` also still returns `Unit` on `main` and should match). The inconsistency is a defect on its own, and the result is what the "first time seen" idiom needs (`if seen.insert(line): line`). Dropping it stays legal. |
+| **An owned JSON value** with `[]` by key and by position, `len()`, iteration, and `str.json()` | `json["user"]["name"]` against `.field("user").field("name")`. An owned value is also what lets `line.json()["user"]` be printed without a view into a dropped temporary. A missing key, a position out of range and a value of the wrong kind are defined failures, as an index out of range is; a tolerant form returns an `Option`. `jq`'s coercions are not copied. |
+| **A scoped output sink**: `with output_to(file): …` | Everything With prints inside the scope, in called functions too, goes to the sink. The previous sink is restored when the scope ends, on a panic as well. Scopes nest, and one task's scope does not redirect another's. C output and raw descriptor writes are untouched. Useful for tests, reports and capturing a function's output; `-i` is one user of it. |
+| **`increment(key, by)`** on a map, `by` defaulting to 1 | A grouped sum. The one-argument call keeps working. |
+| **`run(command, args)`** | `args` is a sequence of `str`, one argument each. The command is executed directly, with no shell. It returns `Unit` on success and fails otherwise. A stream argument is collected and the command runs once; past the system's limit that is an error naming the limit, never silent batching. No variadic form. |
+| **Sequence stages to add** | `grep(regex)`, `mean`, `tail(n)`, `counts` (`(count, value)` pairs, first-seen order), key-extracting `sorted_by` (today's `sorted_by` takes a two-argument comparator `fn(&T, &T) -> i32`), and `join(sep)` on a stream as well as a list. These exist today and are used as they are: `count`, `sum`, `min`, `max`, `take`, `skip`, `dedup`, `unique`, `sorted`, `reversed`, `shuffled`. The lazy ones must not read more input than they need. |
+| **`str`** | `int()`, `float()`: parse, panicking on text that is not a number. `matches(regex)`, `reversed()`. |
+| **`walk(path)`** | Every path under a directory, lazily. |
+| **The one-liner prelude module** (§6) | Exports `run`, `walk` and whatever else the table uses without a receiver. |
 
 ## 13. What is left out, and why
 
@@ -639,6 +670,10 @@ Stated so the release does not promise them:
   arrive without their terminator.
 - **`s///` inside expressions**, other delimiters, and mutation of `line`
   by a substitution under `-n`.
+- **`!` for negation.** With uses `not` everywhere.
+- **A variadic `run`.** `run(command, args)` takes a sequence of `str`; pass
+  a list literal for fixed arguments (`run("echo", [line])`).
+- **A character type (`char`).** Character literals are integers.
 - **A switch to turn implicit output off.** See Compatibility.
 
 ## 14. Compatibility
@@ -647,16 +682,16 @@ Bodies of more than one statement do not change. These one-expression
 bodies do:
 
 - an expression in `-e`, `-n` or `-p` whose value is a `bool`, a `str`, a
-  number, a `char`, or a sequence or tuple of those, and which is not an
+  number, an `Option`, or a sequence or tuple of those, and which is not an
   action (§1). Before, that value was computed and dropped;
 - a bare regex literal in a loop (§3). Before, it was a regex value that
   was dropped;
 - an `if` with no `else` whose arm has such a value (§2). Before, the whole
   `if` was `Unit`.
 
-Assigning to `line` under `-n` becomes an error (§5), if it is accepted
-today. A fragment that declares its own `lines`, `text`, `json`, `fields`,
-`last`, `flast`, `fnr` or `filename` is unaffected: its own binding wins.
+Assigning to `line` under `-n` is already an error today (§5). A fragment
+that declares its own `lines`, `text`, `json`, `fields`, `last`, `flast`,
+`fnr` or `filename` is unaffected: its own binding wins.
 
 The case that could matter is a function called for an effect the action
 rule does not see, which returns one of those types: for example something
