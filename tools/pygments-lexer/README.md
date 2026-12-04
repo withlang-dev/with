@@ -38,18 +38,18 @@ pip install -e .
 pygmentize -l with sample.with
 ```
 
-### In Python
+### Python API
 
 ```python
 from pygments import highlight
 from pygments.lexers import get_lexer_by_name
 from pygments.formatters import TerminalFormatter
 
-code = 'fn main():
-    let x: i32 = 42'
+code = 'fn main(): let x: i32 = 42'
 lexer = get_lexer_by_name("with")
 print(highlight(code, lexer, TerminalFormatter()))
 ```
+
 
 ## Testing
 
@@ -58,6 +58,14 @@ The lexer includes a comprehensive test suite covering correctness, ReDoS resist
 ```bash
 python3 -m unittest discover -v
 ```
+
+## Integration with v0.17.0
+
+This lexer provides syntax highlighting for:
+
+- **nbconvert**: HTML exports of Jupyter notebooks
+- **Static documentation**: Sphinx, MkDocs, and other Pygments-based systems
+- **GitHub**: Once upstreamed to Pygments, GitHub will render .with files with syntax highlighting
 
 ## License
 
