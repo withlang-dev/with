@@ -5515,6 +5515,8 @@ pub fn with_hashmap_value_ptr_at(map: *mut u8, index: i64) -> *mut u8:
     hm_val_at(map as i64, index)
 
 pub fn with_hashmap_clear(map: *mut u8):
+    if map as i64 == 0:
+        return
     let m = map as i64
     rt_memset(hm_live(m), 0, hm_ecap(m))
     rt_memset(hm_index(m) as *mut u8, 0xff, hm_icap(m) * 4)
@@ -5528,8 +5530,8 @@ pub fn with_hashmap_take_at(map: *mut u8, index: i64, key_out: *mut u8, val_out:
     if with_hashmap_slot_occupied(map, index) == 0: return 0
     let m = map as i64
     let slot = hm_find_slot(m, hm_key_at(m, index) as *const u8)
-    rt_memcpy(key_out, hm_key_at(m, index) as *const u8, hm_key_size(m))
-    rt_memcpy(val_out, hm_val_at(m, index) as *const u8, hm_val_size(m))
+    if key_out as i64 != 0: rt_memcpy(key_out, hm_key_at(m, index) as *const u8, hm_key_size(m))
+    if val_out as i64 != 0: rt_memcpy(val_out, hm_val_at(m, index) as *const u8, hm_val_size(m))
     if slot >= 0: hm_set_slot(m, slot, -2)
     unsafe *((hm_live(m) as i64 + index) as *mut u8) = 0
     hm_set_field(m, HM_OFF_LEN, hm_len(m) - 1)

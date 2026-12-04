@@ -10152,21 +10152,13 @@ impl Sema:
             if method_name == "insert": return MirIntrinsic.MAP_INSERT
             if method_name == "get": return MirIntrinsic.MAP_GET
             if method_name == "contains": return MirIntrinsic.MAP_CONTAINS
-            if method_name == "len": return MirIntrinsic.MAP_LEN
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
-            if method_name == "clear": return MirIntrinsic.MAP_CLEAR
-            let map_slot_intrinsic = mir_map_slot_intrinsic(method_name)
-            if map_slot_intrinsic != MirIntrinsic.NONE: return map_slot_intrinsic
             return MirIntrinsic.NONE
         if type_name == "HashSet":
             if method_name == "new": return MirIntrinsic.MAP_NEW
             if method_name == "insert": return MirIntrinsic.MAP_INSERT
             if method_name == "contains": return MirIntrinsic.MAP_CONTAINS
-            if method_name == "len": return MirIntrinsic.MAP_LEN
             if method_name == "remove": return MirIntrinsic.MAP_REMOVE
-            if method_name == "clear": return MirIntrinsic.MAP_CLEAR
-            let set_slot_intrinsic = mir_map_slot_intrinsic(method_name)
-            if set_slot_intrinsic != MirIntrinsic.NONE and set_slot_intrinsic != MirIntrinsic.MAP_VALUE_AT and set_slot_intrinsic != MirIntrinsic.MAP_TAKE_AT: return set_slot_intrinsic
             return MirIntrinsic.NONE
         if type_name == "Option":
             if method_name == "unwrap": return MirIntrinsic.OPT_UNWRAP
@@ -29374,21 +29366,14 @@ impl Sema:
             if field == syms.sequence or field == syms.traverse:
                 return true
         if owner_sym == syms.hashmap:
-            if field == syms.insert or field == syms.clear:
+            if field == syms.insert:
                 return true
             if field == syms.get or field == syms.contains or field == syms.remove:
                 return true
-            if is_collection_len_method(field):
-                return true
-            if mir_map_slot_intrinsic(pool_resolve(field)) != MirIntrinsic.NONE:
-                return true
         if owner_sym == syms.hashset:
-            if field == syms.insert or field == syms.clear:
+            if field == syms.insert:
                 return true
-            if field == syms.contains or field == syms.remove or is_collection_len_method(field):
-                return true
-            let set_slot = mir_map_slot_intrinsic(pool_resolve(field))
-            if set_slot != MirIntrinsic.NONE and set_slot != MirIntrinsic.MAP_VALUE_AT and set_slot != MirIntrinsic.MAP_TAKE_AT:
+            if field == syms.contains or field == syms.remove:
                 return true
         if owner_sym == syms.slotmap:
             if field == syms.new:
@@ -36620,25 +36605,6 @@ impl Sema:
         args.push(elem_ty)
         ensure_generic_inst_type(syms.slotmapslot, args, 1) as i32
 
-    // D44: the slot walk a map's (or set's) traversal is written over in
-    // std.collections: `slot_count()`, `slot_live(i)`, `slot_key(i) -> &K`,
-    // `slot_value(i) -> &V`, and the consuming `mut slot_take(i) -> (K, V)`. Positions run in insertion order (D96) and
-    // include removed entries, so they are no API: only the standard
-    // library calls them. A view's origin is the map. 0 when `name` is no
-    // slot accessor.
-    mut fn map_slot_accessor_type(recv_type: i32, name: &str, node: i32, expr: i32) -> i32:
-        if mir_map_slot_intrinsic(name) == MirIntrinsic.NONE: return 0
-        if current_module_is_std_implementation() == false:
-            emit_error(f"`{name}` walks a map's storage and is internal to std.collections; traverse with `iter()`, `keys()` or `values()` (§13.5)", node)
-        if name == "slot_count": return ty_i64 as i32
-        if name == "slot_live": return ty_bool as i32
-        if name == "slot_take":
-            let entry: List[i32] = [get_generic_inst_arg(recv_type, 0), get_generic_inst_arg(recv_type, 1)]
-            return ensure_tuple_type(entry, 2) as i32
-        record_builtin_receiver_view_origins(node, expr)
-        let elem = get_generic_inst_arg(recv_type, (not (name == "slot_key")) as i32)
-        ensure_exact_type(TypeKind.TY_REF, elem, 0, 0) as i32
-
     mut fn ensure_option_ref_type_for(elem_ty: i32) -> i32:
         let ref_ty = ensure_exact_type(TypeKind.TY_REF, elem_ty, 0, 0) as i32
         if ref_ty == 0:
@@ -38302,12 +38268,10 @@ impl Sema:
             if field == syms.push:
                 return ReceiverMode.Mut
         if type_name_sym == syms.hashmap:
-            if field == syms.insert or field == syms.remove or field == syms.clear:
-                return ReceiverMode.Mut
-            if pool_resolve(field) == "slot_take":
+            if field == syms.insert or field == syms.remove:
                 return ReceiverMode.Mut
         if type_name_sym == syms.hashset:
-            if field == syms.insert or field == syms.remove or field == syms.clear:
+            if field == syms.insert or field == syms.remove:
                 return ReceiverMode.Mut
         let method_name = pool_resolve(field)
         if type_name_sym == syms.option:
@@ -38643,9 +38607,10 @@ impl Sema:
         let recv = if raw_recv != 0 and raw_recv != ty_void as i32: auto_deref_method_type(raw_recv as TypeId, field, 0, 0) as i32 else: raw_recv
         var intrinsic = builtin_method_intrinsic(recv, pool_resolve(field))
         let lowering = method_lowering_kind(raw_recv, recv, expr, field, arg_count, intrinsic)
-        // A map or set hashes and compares its key (#2180); its slot walk
-        // (std.collections' traversals) does neither.
-        if recv > 0 and mir_map_slot_intrinsic(pool_resolve(field)) == MirIntrinsic.NONE:
+        // A map or set hashes and compares its key (#2180) on creation and
+        // key-probing operations; len, clear and slot-walk traversals do neither.
+        let map_uses_key = intrinsic == MirIntrinsic.MAP_NEW or intrinsic == MirIntrinsic.MAP_INSERT or intrinsic == MirIntrinsic.MAP_GET or intrinsic == MirIntrinsic.MAP_CONTAINS or intrinsic == MirIntrinsic.MAP_REMOVE
+        if recv > 0 and map_uses_key:
             let map_ty = auto_deref_ref_ptr_type(resolve_alias(recv as TypeId)) as i32
             if get_type_kind(map_ty as TypeId) == TypeKind.TY_GENERIC_INST and get_generic_inst_arg_count(map_ty) >= 1:
                 let base = canonical_symbol_by_text(get_generic_inst_base(map_ty))
@@ -39613,6 +39578,7 @@ impl Sema:
             if generic_method_fn == 0 and is_static_receiver == 0:
                 generic_method_fn = bare_blanket_method_for_type(recv_type as i32, field)
             if generic_method_fn != 0:
+                check_method_visible(generic_method_fn, node)
                 if fn_symbol_is_unsafe(generic_method_fn):
                     if require_unsafe_operation("unsafe function call requires unsafe context", node) == false:
                         return 0
@@ -39871,7 +39837,7 @@ impl Sema:
                 if field == syms.traverse:
                     return list_traverse_return_type(recv_type, arg_types, mc_resolved_arg_count, node)
             if type_name_sym == syms.hashmap:
-                if field == syms.insert or field == syms.clear:
+                if field == syms.insert:
                     return ty_void as i32
                 if field == syms.get:
                     // D22 seeds map lookup from the receiver only. TODO(D22):
@@ -39884,22 +39850,11 @@ impl Sema:
                     return ty_bool as i32
                 if field == syms.remove:
                     return ensure_option_type_for(get_generic_inst_arg(recv_type, 1))
-                if field == syms.len:
-                    return ty_isize as i32
-                let map_slot_ret = map_slot_accessor_type(recv_type, mc_method_name_raw, node, expr)
-                if map_slot_ret != 0:
-                    return map_slot_ret
             if type_name_sym == syms.hashset:
-                if field == syms.insert or field == syms.clear:
+                if field == syms.insert:
                     return ty_void as i32
                 if field == syms.contains or field == syms.remove:
                     return ty_bool as i32
-                if mc_method_name_raw != "slot_value" and mc_method_name_raw != "slot_take":
-                    let set_slot_ret = map_slot_accessor_type(recv_type, mc_method_name_raw, node, expr)
-                    if set_slot_ret != 0:
-                        return set_slot_ret
-                if field == syms.len:
-                    return ty_isize as i32
             if type_name_sym == syms.option:
                 // TODO(D22): Option/Result payload projection is transparent to
                 // view origins. These return-type branches currently recover the
@@ -44332,7 +44287,8 @@ impl Sema:
         false
 
     mut fn check_method_visible(method_fn: i32, node: i32) -> bool:
-        let decl: i32 = fn_decl_nodes.get(method_fn) ?? 0
+        var decl: i32 = fn_decl_nodes.get(method_fn) ?? 0
+        if decl == 0: decl = generic_fn_node_for_symbol(method_fn)
         if decl == 0: return true
         let impl_node: i32 = method_impl_nodes.get(method_fn) ?? 0
         if impl_node != 0 and ast.get_data2(impl_node) != 0: return true

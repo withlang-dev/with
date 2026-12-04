@@ -10568,14 +10568,6 @@ impl Codegen:
             let raw = wl_build_call(builder, fn_ty, fn_val, list_data_i64(args), 3)
             result = wl_build_icmp(builder, wl_int_ne(), raw, wl_const_int(wl_i32_type(context), 0, 0))
 
-        else if intrinsic == MirIntrinsic.MAP_LEN:
-            let map_ptr = mir_intrinsic_map_handle(body, args_id)
-            let fn_val = ensure_hm_fn("with_hashmap_len", i64_ty)
-            let fn_ty = wl_function_type(i64_ty, list_data_i64(make_ptr_list()), 1, 0)
-            let args: List[i64] = []
-            args.push(map_ptr)
-            result = wl_build_call(builder, fn_ty, fn_val, list_data_i64(args), 1)
-
         else if intrinsic == MirIntrinsic.MAP_CAPACITY:
             let map_ptr = mir_intrinsic_map_handle(body, args_id)
             let fn_val = ensure_hm_fn("with_hashmap_capacity", i64_ty)
@@ -10622,31 +10614,6 @@ impl Codegen:
                     if dest_place >= 0:
                         mir_emit_copy_glue_ptr(slot_ptr, dest_llvm, dest_sema)
                     result = wl_build_load(builder, dest_llvm, slot_ptr)
-
-        else if intrinsic == MirIntrinsic.MAP_TAKE_AT:
-            // D44: a consuming traversal moves entry `slot` into its (K, V)
-            // result; the runtime marks the entry dead without a drop.
-            let map_ptr = mir_intrinsic_map_handle(body, args_id)
-            let slot = coerce_int(mir_intrinsic_arg(body, args_id, 1), i64_ty)
-            let entry_ty = mir_dest_llvm_type(body, dest_place)
-            let entry = create_entry_alloca(entry_ty)
-            var take_fn = wl_get_named_function(llmod, "with_hashmap_take_at")
-            let take_params: List[i64] = [ptr_ty, i64_ty, ptr_ty, ptr_ty]
-            let take_ty = wl_function_type(i32_ty, list_data_i64(take_params), 4, 0)
-            if take_fn == 0:
-                take_fn = wl_add_function(llmod, "with_hashmap_take_at", take_ty)
-            let take_args: List[i64] = [map_ptr, slot, wl_build_struct_gep(builder, entry_ty, entry, 0), wl_build_struct_gep(builder, entry_ty, entry, 1)]
-            let taken = wl_build_call(builder, take_ty, take_fn, list_data_i64(take_args), 4)
-            // D100: a dead slot wrote nothing; the entry would be an owned
-            // (K, V) made of uninitialized bytes.
-            let none_taken = wl_build_icmp(builder, wl_int_eq(), taken, wl_const_int(i32_ty, 0, 0))
-            let dead_bb = wl_append_bb(context, current_function, "map.take.dead")
-            let live_bb = wl_append_bb(context, current_function, "map.take.live")
-            wl_build_cond_br(builder, none_taken, dead_bb, live_bb)
-            wl_position_at_end(builder, dead_bb)
-            emit_runtime_panic_value(gen_string_literal_raw("map slot holds no entry: slot_take moved from a removed or out-of-range slot"), gen_string_literal_raw(""))
-            wl_position_at_end(builder, live_bb)
-            result = wl_build_load(builder, entry_ty, entry)
 
         else if intrinsic == MirIntrinsic.MAP_REMOVE:
             let recv_op = body.call_arg_operands[arg_start]
@@ -10706,23 +10673,6 @@ impl Codegen:
                 if rm_key_llvm != 0:
                     mir_emit_drop_ptr_for_sema_type(stored_key_alloca, rm_key_llvm, rm_key_sema)
                 result = wl_build_icmp(builder, wl_int_ne(), raw, wl_const_int(wl_i32_type(context), 0, 0))
-
-        else if intrinsic == MirIntrinsic.MAP_CLEAR:
-            // The runtime table is type-erased and clear only resets occupancy.
-            // Walk live slots with the receiver's exact sema type first, while
-            // key/value addresses are still discoverable. Scope destruction uses
-            // this same typed walker before with_hashmap_free; clear differs only
-            // in retaining the table allocation afterward.
-            let clear_recv_op = body.call_arg_operands[arg_start]
-            let map_ptr = mir_intrinsic_map_handle(body, args_id)
-            let clear_recv_sema = mir_operand_sema_type(body, clear_recv_op)
-            let clear_collection_kind = mir_hash_collection_kind(clear_recv_sema)
-            mir_emit_hash_collection_element_drops(map_ptr, clear_recv_sema, clear_collection_kind)
-            let fn_val = ensure_hm_fn("with_hashmap_clear", void_ty)
-            let fn_ty = wl_function_type(void_ty, list_data_i64(make_ptr_list()), 1, 0)
-            let args: List[i64] = []
-            args.push(map_ptr)
-            result = wl_build_call(builder, fn_ty, fn_val, list_data_i64(args), 1)
 
         else if intrinsic == MirIntrinsic.SLOTMAP_NEW:
             var sm_elem_ty = i64_ty

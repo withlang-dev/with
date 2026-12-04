@@ -1,4 +1,4 @@
-//! expect-error: `slot_count` walks a map's storage and is internal to std.collections
+//! expect-error: method 'HashMap.slot_count' is private to its package
 // D44: a map's slot positions include removed entries and are no API; a
 // program traverses with iter(), keys() or values().
 use std.collections
