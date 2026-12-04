@@ -27689,7 +27689,7 @@ impl Sema:
             // captures any more than the ListIter can outlive its list. A
             // callee that writes a global may have stored it there instead.
             let kept_in_frame = type_is_ephemeral_value(sig_return_type(sig_idx)) and not sig_writes_global_directly(sig_idx)
-            let escapes = not kept_in_frame and (sig_param_effect(sig_idx, param_i) & (EFF_ESCAPE_VALUE | EFF_ESCAPE_VIEW)) != 0
+            let escapes = not kept_in_frame and (sig_param_effect(sig_idx, param_i) & (EFF_ESCAPE_VALUE | EFF_ESCAPE_VIEW | EFF_STORE_IN_RECEIVER)) != 0
             if escapes and ast.is_non_escaping_closure(closure_node):
                 // Direct arguments borrow captures for the call while their
                 // callee is being checked. Revoke that provisional marker and
@@ -27705,7 +27705,7 @@ impl Sema:
                     if not emitted_capability and is_tool_capability_type(cap_ty):
                         emit_error("capability-bearing closure cannot escape into runtime code", closure_node)
                         emitted_capability = true
-            if by_place_sym != 0 and not kept_in_frame and (sig_param_effect(sig_idx, param_i) & EFF_ESCAPE_VALUE) != 0:
+            if by_place_sym != 0 and not kept_in_frame and (sig_param_effect(sig_idx, param_i) & (EFF_ESCAPE_VALUE | EFF_STORE_IN_RECEIVER)) != 0:
                 let cap_name = with_str_clone_ref(pool_resolve(by_place_sym))
                 emit_error("closure argument holds `" ++ cap_name ++ "` by place — a view of this frame — and `" ++ callee_name ++ "` stores or returns its parameter (§12.4); pass an owning closure: `move () => ...`", closure_node)
                 continue
