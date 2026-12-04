@@ -92,4 +92,16 @@ and method result without ambiguity or new ceremony, or an ownership model that
 can truthfully return a receiver while the caller retains its place without
 creating two owners. Implementation inconvenience does not reopen it.
 
+**Note (2026-12-03).** Reviewed and reaffirmed (Option 1 — D21 stands as ruled).
+When D21 was written, `List` moved out of a value context, so `let ys = xs |> sort`
+moved `xs` into `ys` and left `xs` unusable. Under D120, a `List` of values is a
+Copy value, so the value context copies where it used to move and both `xs` and
+`ys` remain alive after `let ys = xs |> sort`, with `xs` sorted in place by the
+mutator stage. D267's naming rule — imperative verbs (`sort`, `sort_by`,
+`reverse`, `shuffle`) mutate in place, while participles (`sorted`, `sorted_by`,
+`reversed`, `shuffled`) return a new collection without mutating an observed
+source — tells the reader which operation was asked for. Piping an iterator or
+stream into an in-place verb is a compile error whose diagnostic points to the
+participle stage.
+
 ---

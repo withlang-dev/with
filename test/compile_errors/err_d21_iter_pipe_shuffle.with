@@ -1,0 +1,8 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: `shuffled`
+// D21 (2026-12-03 note) / D267: piping a stream or iterator into the in-place
+// verb `shuffle` suggests the non-mutating participle stage `shuffled`.
+
+fn main:
+    let xs = [1, 2, 3]
+    let _ = xs.iter() |> shuffle

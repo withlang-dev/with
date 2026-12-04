@@ -1,0 +1,8 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: `sorted`
+// D21 (2026-12-03 note) / D267: piping a stream or iterator into the in-place
+// verb `sort` suggests the non-mutating participle stage `sorted`.
+
+fn main:
+    let xs = [3, 1, 2]
+    let _ = xs |> filter(it > 1) |> sort
