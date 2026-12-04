@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.TypeId
 use Sema
 use Ast
@@ -105,7 +106,7 @@ impl Sema:
     fn type_layout_struct_sub_kind(name_sym: i32) -> i32:
         if name_sym != 0 and type_decl_nodes.contains(name_sym):
             let decl = type_decl_nodes.get(name_sym).unwrap()
-            return type_decl_sub_kind(ast.get_data2(decl))
+            return type_decl_sub_kind(ast.get_data2(decl as NodeId))
         TypeDeclKind.Struct
 
     fn type_layout_generic_struct_field_count(tid: i32) -> i32:
@@ -117,10 +118,10 @@ impl Sema:
         let decl = generic_inst_decl_node(resolved as i32)
         if decl == 0:
             return 0
-        let sub_kind = type_decl_sub_kind(ast.get_data2(decl))
+        let sub_kind = type_decl_sub_kind(ast.get_data2(decl as NodeId))
         if sub_kind != TypeDeclKind.Struct and sub_kind != TypeDeclKind.Union:
             return 0
-        ast.get_extra(ast.get_data1(decl))
+        ast.get_extra(ast.get_data1(decl as NodeId))
 
     mut fn type_layout_generic_struct_field_type(tid: i32, field_index: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId)
@@ -130,7 +131,7 @@ impl Sema:
         let decl = generic_inst_decl_node(resolved as i32)
         if decl == 0:
             return 0
-        let extra_start = ast.get_data1(decl)
+        let extra_start = ast.get_data1(decl as NodeId)
         let field_count = ast.get_extra(extra_start)
         if field_index < 0 or field_index >= field_count:
             return 0
@@ -164,7 +165,7 @@ impl Sema:
         let decl = generic_inst_decl_node(resolved)
         if decl == 0:
             return 0
-        let packed = ast.get_data2(decl)
+        let packed = ast.get_data2(decl as NodeId)
         if type_decl_is_packed(packed) != 0:
             return 1
         type_decl_pack_cap(packed)
@@ -315,7 +316,7 @@ impl Sema:
             let base_sym = get_type_d0(resolved)
             let decl = generic_inst_decl_node(resolved as i32)
             if decl != 0:
-                if type_decl_sub_kind(ast.get_data2(decl)) == TypeDeclKind.Union:
+                if type_decl_sub_kind(ast.get_data2(decl as NodeId)) == TypeDeclKind.Union:
                     var max_size: i64 = 0
                     var max_align: i64 = 1
                     for fi in 0..type_layout_generic_struct_field_count(resolved as i32):

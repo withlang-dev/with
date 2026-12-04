@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
 use Lexer
@@ -214,9 +215,9 @@ impl Zcu:
     // when a member is missing (then the base's not-found error stands).
     mut fn group_member_files_frontend(pool: &AstPool, decl: i32, dir: &str) -> List[str]:
         let out: List[str] = []
-        let ps = pool.get_data0(decl)
-        let pc = pool.get_data1(decl)
-        let sc = pool.get_data2(decl)
+        let ps = pool.get_data0(decl as NodeId)
+        let pc = pool.get_data1(decl as NodeId)
+        let sc = pool.get_data2(decl as NodeId)
         if sc <= 0 or pool.use_alias(decl as NodeId) != 0: return out
         let base = use_path_name_frontend(pool, ps, pc)
         for si in 0..sc:
@@ -257,16 +258,16 @@ impl Zcu:
     mut fn emit_missing_import_frontend(pool: &AstPool, decl: i32):
         // #932: name the module — an unnamed miss cost a debugger session
         // to bisect (a fresh clone lacks the build-generated modules).
-        let path_start = pool.get_data0(decl)
-        let path_count = pool.get_data1(decl)
+        let path_start = pool.get_data0(decl as NodeId)
+        let path_count = pool.get_data1(decl as NodeId)
         var dotted = ""
         for i in 0..path_count:
             if i > 0: dotted = dotted ++ "."
             dotted = dotted ++ self.pool.resolve((pool.get_extra(path_start + i)) as Symbol)
         let span = Span {
             file: 0,
-            start: pool.get_start(decl),
-            end: pool.get_end(decl),
+            start: pool.get_start(decl as NodeId),
+            end: pool.get_end(decl as NodeId),
         }
         diagnostics.emit(Diagnostic.err(import_not_found_message(dotted), span))
 
@@ -678,9 +679,9 @@ impl Zcu:
         let concrete_ci_types: HashMap[i64, i32, Minted] = [:]
         for oi in 0..ordered.len():
             if ordered_ci[oi] == 0 and frontend_fn_decl_is_method(out, self.pool, ordered[oi]):
-                written_methods.push(out.get_data0(ordered[oi]))
-            else if ordered_ci[oi] != 0 and out.kind(ordered[oi]) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(out.get_data2(ordered[oi])) != TypeDeclKind.Opaque:
-                let key = ((out.get_data0(ordered[oi]) as i64) << 32) | ((self.pool.intern(ordered_paths[oi]) as i64) & 4294967295)
+                written_methods.push(out.get_data0((*ordered[oi]) as NodeId))
+            else if ordered_ci[oi] != 0 and out.kind((*ordered[oi]) as NodeId) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(out.get_data2((*ordered[oi]) as NodeId)) != TypeDeclKind.Opaque:
+                let key = ((out.get_data0((*ordered[oi]) as NodeId) as i64) << 32) | ((self.pool.intern(ordered_paths[oi]) as i64) & 4294967295)
                 concrete_ci_types.insert(key, 1)
         let kept_paths = frontend_new_list_str()
         let kept_file_ids: List[FileId] = []
@@ -688,13 +689,13 @@ impl Zcu:
         while out.decl_count() > 0:
             out.state.decls.pop()
         for oi in 0..ordered.len():
-            if ordered_ci[oi] != 0 and frontend_fn_decl_is_method(out, self.pool, ordered[oi]) and frontend_list_contains_i32(written_methods, out.get_data0(ordered[oi])):
+            if ordered_ci[oi] != 0 and frontend_fn_decl_is_method(out, self.pool, ordered[oi]) and frontend_list_contains_i32(written_methods, out.get_data0((*ordered[oi]) as NodeId)):
                 continue
-            if ordered_ci[oi] != 0 and out.kind(ordered[oi]) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(out.get_data2(ordered[oi])) == TypeDeclKind.Opaque:
-                let key = ((out.get_data0(ordered[oi]) as i64) << 32) | ((self.pool.intern(ordered_paths[oi]) as i64) & 4294967295)
+            if ordered_ci[oi] != 0 and out.kind((*ordered[oi]) as NodeId) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(out.get_data2((*ordered[oi]) as NodeId)) == TypeDeclKind.Opaque:
+                let key = ((out.get_data0((*ordered[oi]) as NodeId) as i64) << 32) | ((self.pool.intern(ordered_paths[oi]) as i64) & 4294967295)
                 if concrete_ci_types.contains(key):
                     continue
-            out.add_decl(ordered[oi])
+            out.add_decl((*ordered[oi]) as NodeId)
             kept_paths.push(frontend_owned_text(ordered_paths[oi]))
             kept_file_ids.push(ordered_file_ids[oi])
             kept_ci.push(ordered_ci[oi])
@@ -1095,8 +1096,8 @@ impl Zcu:
         var key = header_spec ++ "\n#format:cimport-v20\n#links:"
         // Preserve existing C cache keys; only C++ adds a language discriminator.
         if c_import_is_cxx_frontend(pool, decl): key = key ++ "\n#lang:c++\n"
-        let link_start = pool.get_data1(decl)
-        let packed_counts = pool.get_data2(decl)
+        let link_start = pool.get_data1(decl as NodeId)
+        let packed_counts = pool.get_data2(decl as NodeId)
         let link_count = c_import_link_count(packed_counts)
         let allow_count = c_import_allow_count(packed_counts)
         for li in 0..link_count:
@@ -1416,16 +1417,16 @@ impl Zcu:
         let display_name = if name.len() > 0: with_str_clone_ref(name) else: "<unknown>"
         let span = Span {
             file: 0,
-            start: pool.get_start(decl),
-            end: pool.get_end(decl),
+            start: pool.get_start(decl as NodeId),
+            end: pool.get_end(decl as NodeId),
         }
         diagnostics.emit(Diagnostic.err("c_import: untranslated " ++ kind ++ " '" ++ display_name ++ "'; add it to allow_untranslated to acknowledge omission", span))
 
     // §16.2 selective-import record, appended to the extra array after the
     // no_methods group: [strict_flag, only_count, only_name_0, ...].
     fn c_import_select_base_frontend(pool: &AstPool, decl: i32) -> i32:
-        let link_start = pool.get_data1(decl)
-        let packed = pool.get_data2(decl)
+        let link_start = pool.get_data1(decl as NodeId)
+        let packed = pool.get_data2(decl as NodeId)
         link_start + c_import_link_count(packed) + c_import_allow_count(packed) + c_import_no_methods_count(packed)
 
     fn c_import_is_strict_frontend(pool: &AstPool, decl: i32) -> bool:
@@ -1464,7 +1465,7 @@ impl Zcu:
     // name symbol in d0). For `Type.method` names, the leading segment before the
     // dot is the type a selective import would have requested.
     fn c_import_decl_bound_name_frontend(pool: &AstPool, decl: i32) -> str:
-        with_str_clone_ref(self.pool.resolve(pool.get_data0(decl) as Symbol))
+        with_str_clone_ref(self.pool.resolve(pool.get_data0(decl as NodeId) as Symbol))
 
 // Foundational scaffolding a selective import must always keep: the unnamed
 // helper decls and the `c_*` C-primitive typedefs (c_int, c_char, …) that the
@@ -1502,7 +1503,7 @@ impl Zcu:
         false
 
     mut fn c_import_emit_selective_missing_frontend(pool: &AstPool, decl: i32, name: &str):
-        let span = Span { file: 0, start: pool.get_start(decl), end: pool.get_end(decl) }
+        let span = Span { file: 0, start: pool.get_start(decl as NodeId), end: pool.get_end(decl as NodeId) }
         var msg = "c_import: requested symbol '" ++ name ++ "' is not available"
         if self.c_import_omitted_symbols.contains(name):
             msg = msg ++ " (omitted: " ++ self.c_import_omitted_symbols.get(name).unwrap() ++ ")"
@@ -1532,7 +1533,7 @@ impl Zcu:
                             break
                     let name = if sep > 0: rest.slice(0, sep) else: rest
                     if name.len() > 0 and not c_import_decl_allows_untranslated_frontend(pool, decl, name):
-                        let span = Span { file: 0, start: pool.get_start(decl), end: pool.get_end(decl) }
+                        let span = Span { file: 0, start: pool.get_start(decl as NodeId), end: pool.get_end(decl as NodeId) }
                         diagnostics.emit(Diagnostic.err("c_import: strict import omitted '" ++ name ++ "'; add it to allow_untranslated to acknowledge omission, or drop strict", span))
             if line_end >= total:
                 break
@@ -1541,8 +1542,8 @@ impl Zcu:
     fn c_import_decl_allows_untranslated_frontend(pool: &AstPool, decl: i32, name: &str) -> bool:
         if name.len() == 0:
             return false
-        let link_start = pool.get_data1(decl)
-        let packed_counts = pool.get_data2(decl)
+        let link_start = pool.get_data1(decl as NodeId)
+        let packed_counts = pool.get_data2(decl as NodeId)
         let link_count = c_import_link_count(packed_counts)
         let allow_count = c_import_allow_count(packed_counts)
         for ai in 0..allow_count:
@@ -2742,7 +2743,7 @@ impl Zcu:
             while out.decl_count() > 0:
                 out.state.decls.pop()
             for oi in 0..total:
-                out.add_decl(ordered[oi])
+                out.add_decl((*ordered[oi]) as NodeId)
             decl_source_paths = ordered_paths
             decl_source_file_ids = ordered_file_ids
             decl_is_c_import = ordered_ci
@@ -2767,12 +2768,12 @@ impl Zcu:
         let taken: HashMap[i32, str, Minted] = [:]
         for di in 0..pool.decl_count():
             let decl = pool.get_decl(di) as i32
-            let kind = pool.kind(decl)
+            let kind = pool.kind(decl as NodeId)
             if kind != NodeKind.NK_FN_DECL and kind != NodeKind.NK_EXTERN_FN:
                 continue
             if frontend_fn_decl_is_method(pool, self.pool, decl):
                 continue
-            let name = pool.get_data0(decl)
+            let name = pool.get_data0(decl as NodeId)
             let path = decl_source_path_frontend(di)
             if di < base or not pool.fn_decl_body_is_interface(decl as NodeId):
                 if not taken.contains(name):
@@ -2816,7 +2817,7 @@ impl Zcu:
         for pass in 0..3:
             for di in 0..pool.decl_count():
                 let decl = pool.get_decl(di) as i32
-                let kind = pool.kind(decl)
+                let kind = pool.kind(decl as NodeId)
                 if kind != NodeKind.NK_LET_DECL and kind != NodeKind.NK_EXTERN_VAR:
                     continue
                 if kind == NodeKind.NK_LET_DECL and pool.let_decl_is_interface_provided(decl as NodeId):
@@ -2836,7 +2837,7 @@ impl Zcu:
                 // Each c_import is an owner of its own (#1753): two headers
                 // that define one constant are two imports (D70).
                 let owner = if from_c_import: path ++ f"/c_import{decl_is_c_import[di]}" else: path
-                let name = pool.get_data0(decl)
+                let name = pool.get_data0(decl as NodeId)
                 if not taken.contains(name):
                     taken.insert(name, frontend_owned_text(owner))
                 else if kind != NodeKind.NK_EXTERN_VAR and taken.get(name).unwrap() != owner:
@@ -2860,8 +2861,8 @@ impl Zcu:
         let extern_imports: List[bool] = []
         for di in 0..pool.decl_count():
             let decl = pool.get_decl(di) as i32
-            if pool.kind(decl) == NodeKind.NK_EXTERN_FN:
-                extern_names.push(pool.get_data0(decl))
+            if pool.kind(decl as NodeId) == NodeKind.NK_EXTERN_FN:
+                extern_names.push(pool.get_data0(decl as NodeId))
                 extern_paths.push(decl_source_path_frontend(di))
                 extern_imports.push(di < decl_is_c_import.len() and decl_is_c_import[di] != 0)
         for di in 0..pool.decl_count():
@@ -2869,7 +2870,7 @@ impl Zcu:
             if not frontend_fn_decl_is_displaceable(pool, self.pool, decl) or frontend_fn_decl_is_method(pool, self.pool, decl):
                 continue
             let from_import = di < decl_is_c_import.len() and decl_is_c_import[di] != 0
-            let name = pool.get_data0(decl)
+            let name = pool.get_data0(decl as NodeId)
             let path = decl_source_path_frontend(di)
             // D30: a c_import translation's `extern fn with_alloc` declares
             // the in-unit runtime's own symbol, not another C function; the
@@ -2911,7 +2912,7 @@ impl Zcu:
         for pass in 0..3:
             for di in 0..pool.decl_count():
                 let decl = pool.get_decl(di) as i32
-                let kind = pool.kind(decl)
+                let kind = pool.kind(decl as NodeId)
                 if kind != NodeKind.NK_FN_DECL and kind != NodeKind.NK_EXTERN_FN:
                     continue
                 if frontend_fn_decl_is_method(pool, self.pool, decl):
@@ -2923,7 +2924,7 @@ impl Zcu:
                 if bucket != pass:
                     continue
                 let owner = if from_c_import: path ++ f"/c_import{decl_is_c_import[di]}" else: path
-                let name = pool.get_data0(decl)
+                let name = pool.get_data0(decl as NodeId)
                 if not taken.contains(name):
                     taken.insert(name, frontend_owned_text(owner))
                 else if (from_c_import or displaceable_std) and taken.get(name).unwrap() != owner and frontend_fn_decl_is_displaceable(pool, self.pool, decl):
@@ -3030,7 +3031,7 @@ impl Zcu:
         while out.decl_count() > 0:
             out.state.decls.pop()
         for ordered_item in ordered:
-            out.add_decl(ordered_item)
+            out.add_decl(ordered_item as NodeId)
         decl_source_paths = ordered_paths
         decl_source_file_ids = ordered_file_ids
         decl_is_c_import = ordered_c_import
@@ -3237,28 +3238,28 @@ impl Zcu:
         let root_defined_fn_names: List[i32] = []
         for root_ordered_item in root_ordered:
             let rd = root_ordered_item
-            let rk = merged_pool.kind(rd)
+            let rk = merged_pool.kind(rd as NodeId)
             if rk == NodeKind.NK_FN_DECL or rk == NodeKind.NK_EXTERN_FN:
-                root_fn_names.push(merged_pool.get_data0(rd))
+                root_fn_names.push(merged_pool.get_data0(rd as NodeId))
             if rk == NodeKind.NK_FN_DECL:
-                root_defined_fn_names.push(merged_pool.get_data0(rd))
+                root_defined_fn_names.push(merged_pool.get_data0(rd as NodeId))
 
         let user_fn_names: List[i32] = []
         for user_import_ordered_item in user_import_ordered:
             let ud = user_import_ordered_item
-            let uk = merged_pool.kind(ud)
+            let uk = merged_pool.kind(ud as NodeId)
             if uk == NodeKind.NK_FN_DECL or uk == NodeKind.NK_EXTERN_FN:
-                user_fn_names.push(merged_pool.get_data0(ud))
+                user_fn_names.push(merged_pool.get_data0(ud as NodeId))
 
         let higher_type_names: List[i32] = []
         for root_ordered_item in root_ordered:
             let rd = root_ordered_item
-            if merged_pool.kind(rd) == NodeKind.NK_TYPE_DECL:
-                higher_type_names.push(merged_pool.get_data0(rd))
+            if merged_pool.kind(rd as NodeId) == NodeKind.NK_TYPE_DECL:
+                higher_type_names.push(merged_pool.get_data0(rd as NodeId))
         for user_import_ordered_item in user_import_ordered:
             let ud = user_import_ordered_item
-            if merged_pool.kind(ud) == NodeKind.NK_TYPE_DECL:
-                higher_type_names.push(merged_pool.get_data0(ud))
+            if merged_pool.kind(ud as NodeId) == NodeKind.NK_TYPE_DECL:
+                higher_type_names.push(merged_pool.get_data0(ud as NodeId))
 
         // Rebuild decl list: prelude → user imports → root.
         // Drop fn/extern_fn decls shadowed by a higher-priority tier.
@@ -3282,16 +3283,16 @@ impl Zcu:
         let higher_bodied_fn_names: List[i32] = []
         for oi in 0..prelude_ordered.len():
             let pd = prelude_ordered[oi]
-            if merged_pool.kind(pd) == NodeKind.NK_FN_DECL and prelude_paths[oi].starts_with("<embedded-rt>/"):
-                embedded_rt_fn_names.push(merged_pool.get_data0(pd))
+            if merged_pool.kind(pd as NodeId) == NodeKind.NK_FN_DECL and prelude_paths[oi].starts_with("<embedded-rt>/"):
+                embedded_rt_fn_names.push(merged_pool.get_data0(pd as NodeId))
         for root_ordered_item in root_ordered:
             let rd = root_ordered_item
-            if merged_pool.kind(rd) == NodeKind.NK_FN_DECL:
-                higher_bodied_fn_names.push(merged_pool.get_data0(rd))
+            if merged_pool.kind(rd as NodeId) == NodeKind.NK_FN_DECL:
+                higher_bodied_fn_names.push(merged_pool.get_data0(rd as NodeId))
         for user_import_ordered_item in user_import_ordered:
             let ud = user_import_ordered_item
-            if merged_pool.kind(ud) == NodeKind.NK_FN_DECL:
-                higher_bodied_fn_names.push(merged_pool.get_data0(ud))
+            if merged_pool.kind(ud as NodeId) == NodeKind.NK_FN_DECL:
+                higher_bodied_fn_names.push(merged_pool.get_data0(ud as NodeId))
         // D29 scaffolding (#750): NON-GENERIC user type declarations shadow
         // prelude/std types through Sema's tier-aware resolution (std
         // blindness + the §18.2 import gate + per-tier codegen symbols).
@@ -3305,7 +3306,7 @@ impl Zcu:
         // same-module duplicate is dropped (frontend_fn_tier_verdict).
         for oi in 0..prelude_ordered.len():
             let id = prelude_ordered[oi]
-            let ik = merged_pool.kind(id)
+            let ik = merged_pool.kind(id as NodeId)
             let prelude_path = prelude_paths[oi]
             if frontend_path_is_std_box_module(prelude_path) and frontend_list_contains_i32(higher_type_names, self.pool.intern("Box")):
                 continue
@@ -3322,10 +3323,10 @@ impl Zcu:
                 // (no body). The extern silently replaces the real function with an
                 // unresolved C symbol, causing a cryptic linker error later.
                 if ik == NodeKind.NK_FN_DECL:
-                    let shadowed_name = merged_pool.get_data0(id)
+                    let shadowed_name = merged_pool.get_data0(id as NodeId)
                     if frontend_name_shadowed_by_extern(root_ordered, merged_pool, shadowed_name):
                         let sname = self.pool.resolve(shadowed_name as Symbol)
-                        diagnostics.emit(Diagnostic.err(f"extern fn '{sname}' shadows prelude function '{sname}'", Span { file: 0, start: merged_pool.get_start(id), end: merged_pool.get_end(id) }))
+                        diagnostics.emit(Diagnostic.err(f"extern fn '{sname}' shadows prelude function '{sname}'", Span { file: 0, start: merged_pool.get_start(id as NodeId), end: merged_pool.get_end(id as NodeId) }))
                         continue
                 // A runtime ABI symbol (FnAbi's codegen_is_runtime_abi_symbol:
                 // `with_*`, `rt_*`, ...) is a flat name the compiler emits
@@ -3333,20 +3334,20 @@ impl Zcu:
                 // fn is displaced like any prelude fn: dropped, its module's
                 // calls bound to a program's same-named fn (`make_str`, `ptr`;
                 // D30 ruling 4).
-                if prelude_verdict == FRONTEND_FN_DROP or (rt_def and codegen_is_runtime_abi_symbol(self.pool.resolve(merged_pool.get_data0(id) as Symbol))):
+                if prelude_verdict == FRONTEND_FN_DROP or (rt_def and codegen_is_runtime_abi_symbol(self.pool.resolve(merged_pool.get_data0(id as NodeId) as Symbol))):
                     continue
                 frontend_displace_fn_decl(merged_pool, self.pool, id, prelude_path)
             if ik == NodeKind.NK_EXTERN_VAR:
                 if frontend_extern_var_shadowed_in_tier(prelude_ordered, merged_pool, self.pool, oi) or frontend_extern_var_shadowed_by_tier(user_import_ordered, merged_pool, self.pool, id) or frontend_extern_var_shadowed_by_tier(root_ordered, merged_pool, self.pool, id):
                     continue
-            merged_pool.add_decl(id)
+            merged_pool.add_decl(id as NodeId)
             rebuilt_paths.push(frontend_owned_text(prelude_path))
             rebuilt_file_ids.push(prelude_file_ids[oi])
             rebuilt_c_import.push(prelude_c_import[oi])
         for oi in 0..user_import_ordered.len():
             let id = user_import_ordered[oi]
-            let ik = merged_pool.kind(id)
-            if ik == NodeKind.NK_EXTERN_FN and frontend_list_contains_i32(embedded_rt_fn_names, merged_pool.get_data0(id)):
+            let ik = merged_pool.kind(id as NodeId)
+            if ik == NodeKind.NK_EXTERN_FN and frontend_list_contains_i32(embedded_rt_fn_names, merged_pool.get_data0(id as NodeId)):
                 continue
             let user_shadow_names = if ik == NodeKind.NK_FN_DECL and frontend_fn_decl_is_c_export(merged_pool, self.pool, id): &root_defined_fn_names else: &root_fn_names
             let user_verdict = if ik == NodeKind.NK_FN_DECL or ik == NodeKind.NK_EXTERN_FN: frontend_fn_tier_verdict(user_import_ordered, user_import_paths, merged_pool, self.pool, oi, user_shadow_names) else: FRONTEND_FN_KEEP
@@ -3354,16 +3355,16 @@ impl Zcu:
                 continue
             if user_verdict == FRONTEND_FN_DISPLACE:
                 frontend_displace_fn_decl(merged_pool, self.pool, id, user_import_paths[oi])
-            merged_pool.add_decl(id)
+            merged_pool.add_decl(id as NodeId)
             rebuilt_paths.push(frontend_owned_text(user_import_paths[oi]))
             rebuilt_file_ids.push(user_import_file_ids[oi])
             rebuilt_c_import.push(user_import_c_import[oi])
         for oi in 0..root_ordered.len():
             let id = root_ordered[oi]
-            let ik = merged_pool.kind(id)
-            if ik == NodeKind.NK_EXTERN_FN and frontend_list_contains_i32(embedded_rt_fn_names, merged_pool.get_data0(id)):
+            let ik = merged_pool.kind(id as NodeId)
+            if ik == NodeKind.NK_EXTERN_FN and frontend_list_contains_i32(embedded_rt_fn_names, merged_pool.get_data0(id as NodeId)):
                 continue
-            merged_pool.add_decl(id)
+            merged_pool.add_decl(id as NodeId)
             rebuilt_paths.push(frontend_owned_text(root_paths[oi]))
             rebuilt_file_ids.push(root_file_ids[oi])
             rebuilt_c_import.push(root_c_import[oi])
@@ -3389,7 +3390,7 @@ fn frontend_path_is_std_rc_module(path: &str) -> bool:
 fn frontend_name_shadowed_by_extern(tier: &List[i32], pool: &AstPool, name: i32) -> bool:
     for tier_item in tier:
         let d = tier_item
-        if pool.kind(d) == NodeKind.NK_EXTERN_FN and pool.get_data0(d) == name:
+        if pool.kind(d as NodeId) == NodeKind.NK_EXTERN_FN and pool.get_data0(d as NodeId) == name:
             return true
     false
 
@@ -3401,12 +3402,12 @@ fn frontend_fn_decl_rank(kind: i32) -> i32:
     0
 
 fn frontend_fn_decl_is_method(pool: &AstPool, intern: &InternPool, decl: i32) -> bool:
-    if pool.kind(decl) != NodeKind.NK_FN_DECL:
+    if pool.kind(decl as NodeId) != NodeKind.NK_FN_DECL:
         return false
-    frontend_str_contains_byte(intern.resolve(pool.get_data0(decl) as Symbol), 46)
+    frontend_str_contains_byte(intern.resolve(pool.get_data0(decl as NodeId) as Symbol), 46)
 
 fn frontend_fn_decl_is_generic(pool: &AstPool, decl: i32) -> bool:
-    if pool.kind(decl) != NodeKind.NK_FN_DECL:
+    if pool.kind(decl as NodeId) != NodeKind.NK_FN_DECL:
         return false
     let meta = pool.find_fn_meta(decl as NodeId)
     meta >= 0 and pool.fn_meta_tp_count(meta) > 0
@@ -3428,10 +3429,10 @@ const FRONTEND_FN_DISPLACE = 2
 // #1362) and a c_export fn (one exported C name) keep the drop.
 fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool, intern: &InternPool, idx: isize, higher_names: &List[i32]) -> i32:
     let current = tier[idx]
-    let current_kind = pool.kind(current)
+    let current_kind = pool.kind(current as NodeId)
     if frontend_fn_decl_is_method(pool, intern, current):
         return FRONTEND_FN_KEEP
-    let iname = pool.get_data0(current)
+    let iname = pool.get_data0(current as NodeId)
     let displaceable = frontend_fn_decl_is_displaceable(pool, intern, current)
     if frontend_list_contains_i32(higher_names, iname):
         // An extern declaration is its module's view of a C symbol
@@ -3460,21 +3461,21 @@ fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool,
             if j == idx:
                 continue
             let jd = tier[j]
-            if pool.kind(jd) == NodeKind.NK_FN_DECL and pool.get_data0(jd) == iname and (paths[idx] == paths[j] or sema_tier_path_is_std_implementation(paths[j]) == false or not frontend_fn_decl_is_displaceable(pool, intern, jd)):
+            if pool.kind(jd as NodeId) == NodeKind.NK_FN_DECL and pool.get_data0(jd as NodeId) == iname and (paths[idx] == paths[j] or sema_tier_path_is_std_implementation(paths[j]) == false or not frontend_fn_decl_is_displaceable(pool, intern, jd)):
                 return FRONTEND_FN_DROP
         return FRONTEND_FN_KEEP
     if displaceable:
         for j in 0..tier.len():
             let jd = tier[j]
-            if j != idx and pool.kind(jd) == NodeKind.NK_EXTERN_FN and pool.get_data0(jd) == iname and paths[idx] != paths[j] and sema_tier_path_is_std_implementation(paths[idx]):
+            if j != idx and pool.kind(jd as NodeId) == NodeKind.NK_EXTERN_FN and pool.get_data0(jd as NodeId) == iname and paths[idx] != paths[j] and sema_tier_path_is_std_implementation(paths[idx]):
                 return FRONTEND_FN_DISPLACE
 
     let current_rank = frontend_fn_decl_rank(current_kind)
     var j = idx + 1
     while j < tier.len():
         let jd = tier[j]
-        let jk = pool.kind(jd)
-        if (jk == NodeKind.NK_FN_DECL or jk == NodeKind.NK_EXTERN_FN) and pool.get_data0(jd) == iname:
+        let jk = pool.kind(jd as NodeId)
+        if (jk == NodeKind.NK_FN_DECL or jk == NodeKind.NK_EXTERN_FN) and pool.get_data0(jd as NodeId) == iname:
             // Same-module generic declarations are structural overload
             // candidates, not shadowing declarations. Keep each template for
             // sema to select after argument types are known.
@@ -3500,7 +3501,7 @@ fn frontend_is_runtime_abi_def(path: &str, intern: &InternPool, name: i32):
     path.starts_with("<embedded-rt>/") and codegen_is_runtime_abi_symbol(intern.resolve(name as Symbol))
 
 fn frontend_fn_decl_is_displaceable(pool: &AstPool, intern: &InternPool, decl: i32):
-    pool.kind(decl) == NodeKind.NK_FN_DECL and not pool.fn_decl_body_is_interface(decl as NodeId) and not frontend_fn_decl_is_c_export(pool, intern, decl)
+    pool.kind(decl as NodeId) == NodeKind.NK_FN_DECL and not pool.fn_decl_body_is_interface(decl as NodeId) and not frontend_fn_decl_is_c_export(pool, intern, decl)
 
 fn frontend_fn_decl_is_c_export(pool: &AstPool, intern: &InternPool, decl: i32) -> bool:
     let meta = pool.find_fn_meta(decl as NodeId)
@@ -3513,7 +3514,7 @@ fn frontend_fn_decl_is_c_export(pool: &AstPool, intern: &InternPool, decl: i32) 
 // diagnostics, and resolves each module's references
 // (Sema.record_displaced_fn, Sema.resolve_displaced_fn_ident).
 fn frontend_displace_fn_decl(pool: &AstPool, intern: &InternPool, decl: i32, path: &str):
-    let name = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
+    let name = with_str_clone_ref(intern.resolve(pool.get_data0(decl as NodeId) as Symbol))
     let canonical = codegen_canonical_module_path(path)
     let tag = StringBuilder.with_capacity(canonical.len())
     for i in 0..canonical.len():
@@ -3525,30 +3526,30 @@ fn frontend_displace_fn_decl(pool: &AstPool, intern: &InternPool, decl: i32, pat
     pool.set_data0(decl as NodeId, intern.intern(name ++ "$in$" ++ tag.to_str()))
 
 fn frontend_global_decl_mut(pool: &AstPool, decl: i32) -> i32:
-    let kind = pool.kind(decl)
+    let kind = pool.kind(decl as NodeId)
     if kind == NodeKind.NK_EXTERN_VAR:
-        return (pool.get_data2(decl) != 0) as i32
+        return (pool.get_data2(decl as NodeId) != 0) as i32
     if kind == NodeKind.NK_LET_DECL:
-        return pool.get_data2(decl) % 2
+        return pool.get_data2(decl as NodeId) % 2
     -1
 
 fn frontend_global_decl_type_text(pool: &AstPool, intern: &InternPool, decl: i32) -> str:
-    let kind = pool.kind(decl)
+    let kind = pool.kind(decl as NodeId)
     if kind == NodeKind.NK_EXTERN_VAR:
-        return render_type_expr(pool, intern, (pool.get_data1(decl)) as NodeId)
+        return render_type_expr(pool, intern, (pool.get_data1(decl as NodeId)) as NodeId)
     if kind == NodeKind.NK_LET_DECL:
-        let type_ann = top_level_let_type_ann(pool, pool.get_data2(decl))
+        let type_ann = top_level_let_type_ann(pool, pool.get_data2(decl as NodeId))
         if type_ann != 0:
             return render_type_expr(pool, intern, (type_ann) as NodeId)
     ""
 
 fn frontend_extern_var_matches_decl(pool: &AstPool, intern: &InternPool, decl: i32, other: i32) -> bool:
-    if pool.kind(decl) != NodeKind.NK_EXTERN_VAR:
+    if pool.kind(decl as NodeId) != NodeKind.NK_EXTERN_VAR:
         return false
-    let other_kind = pool.kind(other)
+    let other_kind = pool.kind(other as NodeId)
     if other_kind != NodeKind.NK_EXTERN_VAR and other_kind != NodeKind.NK_LET_DECL:
         return false
-    if pool.get_data0(other) != pool.get_data0(decl):
+    if pool.get_data0(other as NodeId) != pool.get_data0(decl as NodeId):
         return false
     if frontend_global_decl_mut(pool, other) != frontend_global_decl_mut(pool, decl):
         return false
@@ -3570,12 +3571,12 @@ fn frontend_extern_var_shadowed_in_tier(tier: &List[i32], pool: &AstPool, intern
         if j == idx:
             continue
         let jd = tier[j]
-        if pool.kind(jd) == NodeKind.NK_LET_DECL and frontend_extern_var_matches_decl(pool, intern, decl, jd):
+        if pool.kind(jd as NodeId) == NodeKind.NK_LET_DECL and frontend_extern_var_matches_decl(pool, intern, decl, jd):
             return true
     var j = idx + 1
     while j < tier.len():
         let jd = tier[j]
-        if pool.kind(jd) == NodeKind.NK_EXTERN_VAR:
+        if pool.kind(jd as NodeId) == NodeKind.NK_EXTERN_VAR:
             if frontend_extern_var_matches_decl(pool, intern, decl, jd):
                 return true
         j = j + 1
@@ -3747,13 +3748,13 @@ fn frontend_pool_has_type_decl_named(pool: &AstPool, sym: i32) -> bool:
 
 impl Zcu:
     fn use_decl_is_local_type_selector_frontend(pool: &AstPool, decl: i32) -> bool:
-        if pool.kind(decl) != NodeKind.NK_USE_DECL:
+        if pool.kind(decl as NodeId) != NodeKind.NK_USE_DECL:
             return false
-        let selector_count = pool.get_data2(decl)
+        let selector_count = pool.get_data2(decl as NodeId)
         if selector_count <= 0:
             return false
-        let path_start = pool.get_data0(decl)
-        let path_count = pool.get_data1(decl)
+        let path_start = pool.get_data0(decl as NodeId)
+        let path_count = pool.get_data1(decl as NodeId)
         if path_count != 1:
             return false
         let type_sym = pool.get_extra(path_start)

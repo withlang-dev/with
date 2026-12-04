@@ -2,6 +2,7 @@
 // semantic source of truth behind `with analyze`; standalone repository tools
 // should call this surface rather than reconstruct compiler facts from text.
 
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use AnalysisTypes
 use AnalysisContract
@@ -64,9 +65,9 @@ fn analysis_with_node_location(fact: AnalysisFact, sema: &Sema, node: i32, sourc
     located.path = with_str_clone_ref(source_path)
     if node <= 0 or node >= sema.ast.node_count():
         return located
-    let start = sema.ast.get_start(node)
+    let start = sema.ast.get_start(node as NodeId)
     located.start = start
-    located.end = sema.ast.get_end(node)
+    located.end = sema.ast.get_end(node as NodeId)
     located.line = analysis_line_for_offset(source_text, start)
     located.column = analysis_column_for_offset(source_text, start)
     located
@@ -199,7 +200,7 @@ fn analysis_collect_method_registrations(mut report: AnalysisReport, sema: &Sema
         let effective = sema.fn_decl_semantic_symbol_at(node, parsed, di)
         let sig = sema.get_sig(effective)
         let impl_node = sema.impl_node_for_method_decl(node)
-        let trait_impl = impl_node != 0 and sema.ast.get_data2(impl_node) != 0
+        let trait_impl = impl_node != 0 and sema.ast.get_data2(impl_node as NodeId) != 0
         let extension = sema.method_decl_is_extension(node) != 0
         let generic = sema.generic_fn_nodes.contains(effective)
         // The registries key a method by its owner's declaration key: the
@@ -236,7 +237,7 @@ fn analysis_collect_method_registrations(mut report: AnalysisReport, sema: &Sema
         var fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.MethodRegistration)
         fact.id = di
         fact.parent = sig
-        fact.node = node
+        fact.node = node as i32
         fact.symbol = effective
         fact.owner = owner
         fact.index = method
@@ -285,8 +286,8 @@ fn analysis_collect_trait_declarations(mut report: AnalysisReport, sema: &Sema, 
             else if mode == ReceiverMode.Move: effects = EFF_READ | EFF_CONSUME
             let fact = AnalysisFact.new(AnalysisStage.Ast, AnalysisFactKind.Declaration)
             fact.id = pos
-            fact.parent = trait_node
-            fact.node = trait_node
+            fact.parent = trait_node as i32
+            fact.node = trait_node as i32
             fact.symbol = method_sym
             fact.owner = trait_sym
             fact.index = param_count
@@ -328,8 +329,8 @@ fn analysis_collect_types(mut report: AnalysisReport, sema: &Sema):
         if fact.symbol != 0 and sema.type_decl_nodes.contains(fact.symbol):
             let decl_node: i32 = sema.type_decl_nodes.get(fact.symbol).unwrap()
             fact.node = decl_node
-            fact.start = sema.ast.get_start(decl_node)
-            fact.end = sema.ast.get_end(decl_node)
+            fact.start = sema.ast.get_start(decl_node as NodeId)
+            fact.end = sema.ast.get_end(decl_node as NodeId)
             if sema.decl_visibility_node_index.contains(decl_node):
                 let record: i32 = sema.decl_visibility_node_index.get(decl_node).unwrap()
                 fact.path = with_str_clone_ref(sema.decl_visibility_paths[record])
@@ -362,7 +363,7 @@ fn analysis_collect_types(mut report: AnalysisReport, sema: &Sema):
             report.add(field)
 
 fn analysis_closure_details(sema: &Sema, node: i32) -> str:
-    if sema.ast.kind(node) != NodeKind.NK_CLOSURE:
+    if sema.ast.kind(node as NodeId) != NodeKind.NK_CLOSURE:
         return ""
     var out = f" closure move={sema.ast.is_move_closure(node as NodeId)} non-escaping={sema.ast.is_non_escaping_closure(node as NodeId)}"
     for ci in 0..sema.closure_capture_summary_count(node):
@@ -387,11 +388,11 @@ fn analysis_collect_expressions(mut report: AnalysisReport, sema: &Sema):
         let tid = sema.typed_expr_types.get(node).unwrap()
         let fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.Expression)
         fact.id = node
-        fact.node = node
-        fact.index = sema.ast.kind(node)
+        fact.node = node as i32
+        fact.index = sema.ast.kind(node as NodeId)
         fact.type_id = tid
         fact.name = f"node:{node}"
-        fact.detail = f"node-kind={fact.index} type-name={sema.type_name(tid)} start={sema.ast.get_start(node)} end={sema.ast.get_end(node)}"
+        fact.detail = f"node-kind={fact.index} type-name={sema.type_name(tid)} start={sema.ast.get_start(node as NodeId)} end={sema.ast.get_end(node as NodeId)}"
         fact.detail = fact.detail ++ analysis_closure_details(sema, node)
         report.add(fact)
 
@@ -433,7 +434,7 @@ fn analysis_ast_node_kind_name(kind: i32) -> str:
     f"node-kind-{kind}"
 
 fn analysis_ast_child_count(sema: &Sema, node: i32) -> i32:
-    let kind = sema.ast.kind(node)
+    let kind = sema.ast.kind(node as NodeId)
     if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_TYPEOF:
         return 1
     if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS or kind == NodeKind.NK_BINARY or kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_CAST:
@@ -441,35 +442,35 @@ fn analysis_ast_child_count(sema: &Sema, node: i32) -> i32:
     if kind == NodeKind.NK_UNARY:
         return 1
     if kind == NodeKind.NK_INDEX:
-        return if sema.ast.get_data2(node) != 0: 3 else: 2
+        return if sema.ast.get_data2(node as NodeId) != 0: 3 else: 2
     if kind == NodeKind.NK_CALL:
-        return 1 + sema.ast.get_data2(node)
+        return 1 + sema.ast.get_data2(node as NodeId)
     0
 
 fn analysis_ast_child(sema: &Sema, node: i32, child_index: i32) -> i32:
-    let kind = sema.ast.kind(node)
+    let kind = sema.ast.kind(node as NodeId)
     if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_TYPEOF:
-        return sema.ast.get_data0(node)
+        return sema.ast.get_data0(node as NodeId)
     if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS or kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_CAST:
-        return if child_index == 0: sema.ast.get_data0(node) else: sema.ast.get_data1(node)
+        return if child_index == 0: sema.ast.get_data0(node as NodeId) else: sema.ast.get_data1(node as NodeId)
     if kind == NodeKind.NK_BINARY:
-        return if child_index == 0: sema.ast.get_data1(node) else: sema.ast.get_data2(node)
+        return if child_index == 0: sema.ast.get_data1(node as NodeId) else: sema.ast.get_data2(node as NodeId)
     if kind == NodeKind.NK_UNARY:
-        return sema.ast.get_data1(node)
+        return sema.ast.get_data1(node as NodeId)
     if kind == NodeKind.NK_INDEX:
-        if child_index == 0: return sema.ast.get_data0(node)
-        if child_index == 1: return sema.ast.get_data1(node)
-        return sema.ast.get_data2(node)
+        if child_index == 0: return sema.ast.get_data0(node as NodeId)
+        if child_index == 1: return sema.ast.get_data1(node as NodeId)
+        return sema.ast.get_data2(node as NodeId)
     if kind == NodeKind.NK_CALL:
         if child_index == 0:
-            return sema.ast.get_data0(node)
-        let extra = sema.ast.get_data1(node) + child_index - 1
+            return sema.ast.get_data0(node as NodeId)
+        let extra = sema.ast.get_data1(node as NodeId) + child_index - 1
         if extra >= 0 and extra < sema.ast.extra_len():
             return sema.ast.get_extra(extra)
     0
 
 fn analysis_ast_child_role(sema: &Sema, node: i32, child_index: i32) -> str:
-    let kind = sema.ast.kind(node)
+    let kind = sema.ast.kind(node as NodeId)
     if kind == NodeKind.NK_FIELD_ACCESS: return "base"
     if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS: return if child_index == 0: "base" else: "field"
     if kind == NodeKind.NK_CALL: return if child_index == 0: "callee" else: f"arg[{child_index - 1}]"
@@ -505,10 +506,10 @@ fn analysis_collect_ast_node_tree(mut report: AnalysisReport, sema: &Sema, node:
     if node <= 0 or node >= sema.ast.node_count():
         report.fail(f"AST node {node} is outside 1..{sema.ast.node_count() - 1}")
         return
-    let kind = sema.ast.kind(node)
-    let d0 = sema.ast.get_data0(node)
-    let d1 = sema.ast.get_data1(node)
-    let d2 = sema.ast.get_data2(node)
+    let kind = sema.ast.kind(node as NodeId)
+    let d0 = sema.ast.get_data0(node as NodeId)
+    let d1 = sema.ast.get_data1(node as NodeId)
+    let d2 = sema.ast.get_data2(node as NodeId)
     let typed = sema.typed_expr_types.get(node)
     let resolved = sema.comp_resolved.get(node)
     var symbol: i32 = 0
@@ -532,7 +533,7 @@ fn analysis_collect_ast_node_tree(mut report: AnalysisReport, sema: &Sema, node:
     fact.name = f"node:{node}"
     let symbol_name = if symbol != 0: with_str_clone_ref(sema.pool_resolve(symbol)) else: ""
     let type_name = if typed.is_some(): sema.type_name(typed.unwrap()) else: "<untyped>"
-    fact.detail = f"role={role} kind={analysis_ast_node_kind_name(kind)} raw=[{d0},{d1},{d2}] type={type_name} resolved={if resolved.is_some(): resolved.unwrap() else: 0} symbol={symbol_name} start={sema.ast.get_start(node)} end={sema.ast.get_end(node)}"
+    fact.detail = f"role={role} kind={analysis_ast_node_kind_name(kind)} raw=[{d0},{d1},{d2}] type={type_name} resolved={if resolved.is_some(): resolved.unwrap() else: 0} symbol={symbol_name} start={sema.ast.get_start(node as NodeId)} end={sema.ast.get_end(node as NodeId)}"
     fact.detail = fact.detail ++ analysis_closure_details(sema, node)
     fact = analysis_with_node_location(fact, sema, node, path, source)
     report.add(fact)
@@ -592,14 +593,14 @@ fn analysis_collect_signatures(mut report: AnalysisReport, sema: &Sema, source_p
             // writes it is a `mut p: T` one, rewritten at this span).
             var declared_ref = false
             if decl > 0:
-                let meta = sema.ast.find_fn_meta(decl)
+                let meta = sema.ast.find_fn_meta(decl as NodeId)
                 if meta >= 0 and pi < sema.ast.fn_meta_param_count(meta):
                     let type_node = sema.ast.fn_param_type(sema.ast.fn_meta_param_start(meta), pi)
                     if type_node > 0:
                         param.node = type_node
-                        param.start = sema.ast.get_start(type_node)
-                        param.end = sema.ast.get_end(type_node)
-                        declared_ref = sema.ast.kind(type_node) == NodeKind.NK_TYPE_REF
+                        param.start = sema.ast.get_start(type_node as NodeId)
+                        param.end = sema.ast.get_end(type_node as NodeId)
+                        declared_ref = sema.ast.kind(type_node as NodeId) == NodeKind.NK_TYPE_REF
             param.detail = analysis_param_class(sema, si, pi) ++ f" direct={sema.sig_param_direct_effect(si, pi)} final={param.effects} value-ref={param.flags} declared-ref={declared_ref}"
             report.add(param.owned_copy())
 
@@ -705,7 +706,7 @@ fn analysis_collect_global_effects(mut report: AnalysisReport, sema: &Sema, sour
         fact.index = 3
         fact.parent = sema.global_drop_impl_targets[at]
         fact.type_id = sema.global_drop_impl_targets[(at + 2)]
-        fact.symbol = sema.ast.get_data0(decl)
+        fact.symbol = sema.ast.get_data0(decl as NodeId)
         fact.name = sema.pool_resolve(fact.symbol)
         fact.detail = f"drop-target dyn={sema.type_name(fact.parent)} target-type={sema.type_name(fact.type_id)} lookup-context={sema.global_drop_impl_contexts[di]} branch=" ++ (if fact.type_id > 0: "enqueue-target" else: "skip-target")
         report.add(analysis_global_location(fact, sema, decl, source_path, source_text))
@@ -738,7 +739,7 @@ fn analysis_collect_specializations(mut report: AnalysisReport, sema: &Sema, sou
         let fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.Specialization)
         fact.id = si as i32
         fact.parent = sig
-        fact.node = node
+        fact.node = node as i32
         fact.symbol = mono
         fact.index = subst_count
         fact.path = analysis_sig_path(sema, mono, source_path)
@@ -776,7 +777,7 @@ fn analysis_collect_resolved_calls(mut report: AnalysisReport, sema: &Sema, sour
         fact.id = node
         fact.parent = sig
         fact.symbol = mono
-        fact.index = if sema.has_resolved_call_args(node): sema.get_resolved_call_arg_count(node) else: sema.ast.get_data2(node)
+        fact.index = if sema.has_resolved_call_args(node): sema.get_resolved_call_arg_count(node) else: sema.ast.get_data2(node as NodeId)
         fact.name = if mono != 0: with_str_clone_ref(sema.pool_resolve(mono)) else: "<unresolved>"
         fact.detail = f"resolved-call sig={sig} mono={mono} args={fact.index}"
         fact = analysis_with_node_location(fact, sema, node, source_path, source_text)
@@ -907,23 +908,23 @@ fn analysis_source_for_path(sema: &Sema, path: &str, fallback: &str) -> str:
     with_str_clone_ref(fallback)
 
 fn analysis_call_receiver_node(sema: &Sema, call_node: i32) -> i32:
-    if call_node <= 0 or call_node >= sema.ast.node_count() or sema.ast.kind(call_node) != NodeKind.NK_CALL: return 0
-    let callee = sema.ast.get_data0(call_node)
+    if call_node <= 0 or call_node >= sema.ast.node_count() or sema.ast.kind(call_node as NodeId) != NodeKind.NK_CALL: return 0
+    let callee = sema.ast.get_data0(call_node as NodeId)
     if callee <= 0 or callee >= sema.ast.node_count(): return 0
-    let kind = sema.ast.kind(callee)
-    if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS: return sema.ast.get_data0(callee)
+    let kind = sema.ast.kind(callee as NodeId)
+    if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS: return sema.ast.get_data0(callee as NodeId)
     0
 
 fn analysis_call_argument_node(sema: &Sema, call_node: i32, arg_index: i32, mir_count: i32) -> i32:
-    if call_node <= 0 or call_node >= sema.ast.node_count() or sema.ast.kind(call_node) != NodeKind.NK_CALL: return 0
+    if call_node <= 0 or call_node >= sema.ast.node_count() or sema.ast.kind(call_node as NodeId) != NodeKind.NK_CALL: return 0
     let resolved = sema.has_resolved_call_args(call_node)
-    let source_count = if resolved: sema.get_resolved_call_arg_count(call_node) else: sema.ast.get_data2(call_node)
+    let source_count = if resolved: sema.get_resolved_call_arg_count(call_node) else: sema.ast.get_data2(call_node as NodeId)
     let receiver_offset = (source_count + 1 == mir_count) as i32
     if receiver_offset == 1 and arg_index == 0: return analysis_call_receiver_node(sema, call_node)
     let source_index = arg_index - receiver_offset
     if source_index < 0 or source_index >= source_count: return 0
     if resolved: return sema.get_resolved_call_arg(call_node, source_index)
-    sema.ast.get_extra(sema.ast.get_data1(call_node) + source_index)
+    sema.ast.get_extra(sema.ast.get_data1(call_node as NodeId) + source_index)
 
 fn analysis_collect_mir_call(mut report: AnalysisReport, mir_mod: &MirModule, body: &MirBody, sema: &Sema, pool: &InternPool, call_id: i32, source_path: &str, source_text: &str):
     let sig = body.call_sig_index(call_id)
@@ -1241,7 +1242,7 @@ fn analysis_audit_storage(mut report: AnalysisReport, sema: &Sema):
         let method_count = sema.ast.trait_method_count(trait_node)
         trait_methods = trait_methods + method_count
         if method_start < 0 or method_count < 0 or method_start + method_count * TRAIT_METHOD_STRIDE > sema.ast.extra_len():
-            report.fail(f"trait {trait_node}: invalid method table start={method_start} count={method_count} extra={sema.ast.extra_len()}")
+            report.fail(f"trait {trait_node as i32}: invalid method table start={method_start} count={method_count} extra={sema.ast.extra_len()}")
             continue
         var previous_end = sema.ast.get_start(trait_node)
         for mi in 0..method_count:
@@ -1250,13 +1251,13 @@ fn analysis_audit_storage(mut report: AnalysisReport, sema: &Sema):
             let param_count = sema.ast.trait_method_field(trait_node, mi, TRAIT_METHOD_PARAM_COUNT)
             let source_start = sema.ast.trait_method_field(trait_node, mi, TRAIT_METHOD_SOURCE_START)
             let source_end = sema.ast.trait_method_field(trait_node, mi, TRAIT_METHOD_SOURCE_END)
-            if name == 0: report.fail(f"trait {trait_node} method {mi}: missing name symbol")
+            if name == 0: report.fail(f"trait {trait_node as i32} method {mi}: missing name symbol")
             if param_start < 0 or param_count < 0 or param_start + param_count * FN_PARAM_STRIDE > sema.ast.extra_len():
-                report.fail(f"trait {trait_node} method {mi}: invalid param range start={param_start} count={param_count}")
+                report.fail(f"trait {trait_node as i32} method {mi}: invalid param range start={param_start} count={param_count}")
             if source_start < sema.ast.get_start(trait_node) or source_end < source_start or source_end > sema.ast.get_end(trait_node):
-                report.fail(f"trait {trait_node} method {mi}: invalid source span {source_start}..{source_end}")
+                report.fail(f"trait {trait_node as i32} method {mi}: invalid source span {source_start}..{source_end}")
             if source_start < previous_end:
-                report.fail(f"trait {trait_node} method {mi}: source spans overlap or are out of order")
+                report.fail(f"trait {trait_node as i32} method {mi}: source spans overlap or are out of order")
             previous_end = source_end
     let trait_fact = AnalysisFact.new(AnalysisStage.Ast, AnalysisFactKind.Invariant)
     trait_fact.id = trait_count
@@ -1282,7 +1283,7 @@ fn analysis_audit_storage(mut report: AnalysisReport, sema: &Sema):
         let prefix = if start >= 0 and start < finish: analysis_slice(source, start, finish) else: ""
         let spelled_extend = prefix.starts_with("extend") or prefix.starts_with("pub extend")
         if marked_extend != spelled_extend:
-            report.fail(f"impl declaration {impl_node}: parser kind metadata disagrees with source prefix '{prefix}'")
+            report.fail(f"impl declaration {impl_node as i32}: parser kind metadata disagrees with source prefix '{prefix}'")
     let impl_kind_fact = AnalysisFact.new(AnalysisStage.Ast, AnalysisFactKind.Invariant)
     impl_kind_fact.id = impl_count
     impl_kind_fact.index = extend_count
@@ -1930,10 +1931,10 @@ fn analysis_move_site_file_name(sema: &Sema, file_id: FileId, root_path: &str) -
 
 fn analysis_move_site_shape(sema: &Sema, node: i32) -> str:
     var n = node
-    while n > 0 and (sema.ast.kind(n) == NodeKind.NK_GROUPED or sema.ast.kind(n) == NodeKind.NK_NO_SUSPEND):
-        n = sema.ast.get_data0(n)
+    while n > 0 and (sema.ast.kind(n as NodeId) == NodeKind.NK_GROUPED or sema.ast.kind(n as NodeId) == NodeKind.NK_NO_SUSPEND):
+        n = sema.ast.get_data0(n as NodeId)
     if n <= 0: return "other"
-    let k = sema.ast.kind(n)
+    let k = sema.ast.kind(n as NodeId)
     if k == NodeKind.NK_IDENT: return "ident"
     if k == NodeKind.NK_FIELD_ACCESS: return "field"
     "other"
@@ -1962,7 +1963,7 @@ fn analysis_move_sites(sema: &Sema, source_path: &str):
         total = total + 1
         let file_name = analysis_move_site_file_name(sema, file_id, source_path)
         let text = sema.source_text_for_file_id(file_id)
-        let start = sema.ast.get_start(arg_node)
+        let start = sema.ast.get_start(arg_node as NodeId)
         let line = analysis_line_for_offset(text, start)
         let col = analysis_column_for_offset(text, start)
         let root = if root_sym != 0: with_str_clone_ref(sema.pool_resolve(root_sym)) else: "<rvalue>"
@@ -2357,7 +2358,7 @@ fn analysis_explain_effect_chain(sema: &Sema, sig: isize, pi: i32, bit_idx: i32,
             let fid = FileId(b)
             let text = sema.source_text_for_file_id(fid)
             let file_name = analysis_move_site_file_name(sema, fid, source_path)
-            let start = if a > 0 and a < sema.ast.node_count(): sema.ast.get_start(a) else: 0
+            let start = if a > 0 and a < sema.ast.node_count(): sema.ast.get_start(a as NodeId) else: 0
             let line = analysis_line_for_offset(text, start)
             out = out ++ f"    direct seed at {file_name}:{line} (node {a})\n"
             return out
@@ -2417,7 +2418,7 @@ fn analysis_origin_fn_matches(sema: &Sema, sym: i32, fn_name: &str):
 fn analysis_origin_where(sema: &Sema, file: FileId, node: i32, source_path: &str) -> str:
     if node <= 0 or node >= sema.ast.node_count(): return "(no node)"
     let text = sema.source_text_for_file_id(file)
-    f"{analysis_move_site_file_name(sema, file, source_path)}:{analysis_line_for_offset(text, sema.ast.get_start(node))}"
+    f"{analysis_move_site_file_name(sema, file, source_path)}:{analysis_line_for_offset(text, sema.ast.get_start(node as NodeId))}"
 
 // explain:origin:<fn>[:<binding>] — the view origins Sema recorded: per
 // parameter of <fn>, whether a returned view may come from it and whether

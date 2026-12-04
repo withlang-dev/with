@@ -27,6 +27,7 @@
 // it or fills an out parameter pointing at it. Sema verifies the stated
 // clause again afterwards as it verifies any clause.
 
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
 use InternPool

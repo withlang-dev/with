@@ -4,6 +4,7 @@
 // LLVM MIR codegen currently accepts directly. When MIR contains unsupported
 // constructs, emission fails with a clear error.
 
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Mir
 use Ast
@@ -678,30 +679,30 @@ impl CCodegen:
         string_literal_node_payload_from_source(node, source_text)
 
     fn string_literal_node_payload_from_source(node: i32, src_text: &str) -> str:
-        let start = ast.get_start(node)
-        let end = ast.get_end(node)
+        let start = ast.get_start(node as NodeId)
+        let end = ast.get_end(node as NodeId)
         if start >= 0 and end > start and end <= src_text.len():
             let text = src_text.slice(start, end)
             if cc_is_string_token_text(text):
                 return cc_string_token_payload(text)
-        cc_string_literal_payload(cc_intern_resolve(intern, ast.get_data0(node)))
+        cc_string_literal_payload(cc_intern_resolve(intern, ast.get_data0(node as NodeId)))
 
     fn c_string_literal_node_payload_from_source(node: i32, src_text: &str) -> str:
         var expr = node
         while expr != 0:
-            let k = ast.kind(expr)
+            let k = ast.kind(expr as NodeId)
             if k != NodeKind.NK_COMPTIME and k != NodeKind.NK_GROUPED:
                 break
-            expr = ast.get_data0(expr)
-        if expr == 0 or ast.kind(expr) != NodeKind.NK_C_STRING_LIT:
+            expr = ast.get_data0(expr as NodeId)
+        if expr == 0 or ast.kind(expr as NodeId) != NodeKind.NK_C_STRING_LIT:
             return ""
-        let start = ast.get_start(expr)
-        let end = ast.get_end(expr)
+        let start = ast.get_start(expr as NodeId)
+        let end = ast.get_end(expr as NodeId)
         if start >= 0 and end > start and end <= src_text.len():
             let text = src_text.slice(start, end)
             if cc_is_c_string_token_text(text):
                 return cc_c_string_token_payload(text)
-        cc_string_literal_payload(cc_intern_resolve(intern, ast.get_data0(expr)))
+        cc_string_literal_payload(cc_intern_resolve(intern, ast.get_data0(expr as NodeId)))
 
 fn cc_cstr_literal_data_name(text: &str):
     f"__with_cstr_{cc_hash_name_component(with_str_hash(text) as i64)}_{text.len()}"
@@ -3347,14 +3348,14 @@ impl CCodegen:
     mut fn try_eval_const_int_cc(node: i32, depth: i32) -> Option[i64]:
         if node == 0 or depth > 32:
             return None
-        let kind = ast.kind(node)
+        let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_INT_LIT:
             let fast = ast.int_literal_fast_i64(node as NodeId)
             if fast.ok == 0:
                 return None
             return fast.value
         if kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_GROUPED:
-            return try_eval_const_int_cc(ast.get_data0(node), depth + 1)
+            return try_eval_const_int_cc(ast.get_data0(node as NodeId), depth + 1)
         if kind == NodeKind.NK_CAST:
             let dst_ty: i32 = sema.typed_expr_types.get(node) ?? 0
             if dst_ty > 0:
@@ -3362,12 +3363,12 @@ impl CCodegen:
                 let tk = sema.get_type_kind(resolved)
                 if tk != TypeKind.TY_INT and tk != TypeKind.TY_BOOL:
                     return None
-            return try_eval_const_int_cc(ast.get_data0(node), depth + 1)
+            return try_eval_const_int_cc(ast.get_data0(node as NodeId), depth + 1)
         if kind == NodeKind.NK_BOOL_LIT:
-            return ast.get_data0(node) as i64
+            return ast.get_data0(node as NodeId) as i64
         if kind == NodeKind.NK_UNARY:
-            let op = ast.get_data0(node)
-            let inner = try_eval_const_int_cc(ast.get_data1(node), depth + 1)
+            let op = ast.get_data0(node as NodeId)
+            let inner = try_eval_const_int_cc(ast.get_data1(node as NodeId), depth + 1)
             let inner_val = match inner:
                 Some(v) => v
                 None => return None
@@ -3382,11 +3383,11 @@ impl CCodegen:
                 return (inner_val == 0) as i64
             return None
         if kind == NodeKind.NK_BINARY:
-            let op = ast.get_data0(node)
-            let lv = match try_eval_const_int_cc(ast.get_data1(node), depth + 1):
+            let op = ast.get_data0(node as NodeId)
+            let lv = match try_eval_const_int_cc(ast.get_data1(node as NodeId), depth + 1):
                 Some(v) => v
                 None => return None
-            let rv = match try_eval_const_int_cc(ast.get_data2(node), depth + 1):
+            let rv = match try_eval_const_int_cc(ast.get_data2(node as NodeId), depth + 1):
                 Some(v) => v
                 None => return None
             if op == BinaryOp.OP_ADD or op == BinaryOp.OP_ADD_WRAP or op == BinaryOp.OP_ADD_SAT or op == BinaryOp.OP_SUB or op == BinaryOp.OP_SUB_WRAP or op == BinaryOp.OP_SUB_SAT or op == BinaryOp.OP_MUL or op == BinaryOp.OP_MUL_WRAP or op == BinaryOp.OP_MUL_SAT:
@@ -3473,11 +3474,11 @@ impl CCodegen:
                 continue
             var expr = ast.get_data1(decl)
             while expr != 0:
-                let k = ast.kind(expr)
+                let k = ast.kind(expr as NodeId)
                 if k != NodeKind.NK_COMPTIME and k != NodeKind.NK_GROUPED:
                     break
-                expr = ast.get_data0(expr)
-            if expr != 0 and ast.kind(expr) == NodeKind.NK_C_STRING_LIT:
+                expr = ast.get_data0(expr as NodeId)
+            if expr != 0 and ast.kind(expr as NodeId) == NodeKind.NK_C_STRING_LIT:
                 let text = c_string_literal_node_payload_from_source(expr, decl_source_text(decl))
                 texts = cc_push_unique_str(texts, text)
         for bi in 0..mir_mod.bodies.len():
@@ -3533,20 +3534,20 @@ impl CCodegen:
     mut fn global_init_text(node: i32, tid: i32, src_text: &str) -> str:
         var expr = node
         while expr != 0:
-            match ast.kind(expr):
-                NodeKind.NK_COMPTIME | NodeKind.NK_GROUPED => expr = ast.get_data0(expr)
+            match ast.kind(expr as NodeId):
+                NodeKind.NK_COMPTIME | NodeKind.NK_GROUPED => expr = ast.get_data0(expr as NodeId)
                 _ => break
         if expr == 0:
             return global_zero_text(tid)
-        match ast.kind(expr):
+        match ast.kind(expr as NodeId):
             NodeKind.NK_INT_LIT => exact_int_expr_text(expr, tid)
             NodeKind.NK_UNARY =>
                 let exact = exact_int_expr_text(expr, tid)
                 if exact.len() > 0: exact else: const_int_expr_text(expr, tid)
             NodeKind.NK_BINARY => const_int_expr_text(expr, tid)
-            NodeKind.NK_BOOL_LIT => if ast.get_data0(expr) != 0: "true" else: "false"
+            NodeKind.NK_BOOL_LIT => if ast.get_data0(expr as NodeId) != 0: "true" else: "false"
             NodeKind.NK_FLOAT_LIT =>
-                let str_idx = ast.get_data0(expr)
+                let str_idx = ast.get_data0(expr as NodeId)
                 if str_idx < 0 or str_idx >= ast.state.strings.len(): return ""
                 float_literal_c_text(ast.get_string(str_idx), tid)
             NodeKind.NK_STRING_LIT =>
@@ -3569,8 +3570,8 @@ impl CCodegen:
             NodeKind.NK_CAST =>
                 // The operand's type is recorded on the expression inside
                 // its grouping (`((XS.len() as u64) as i32)`).
-                var inner = ast.get_data0(expr)
-                while inner != 0 and (ast.kind(inner) == NodeKind.NK_GROUPED or ast.kind(inner) == NodeKind.NK_COMPTIME): inner = ast.get_data0(inner)
+                var inner = ast.get_data0(expr as NodeId)
+                while inner != 0 and (ast.kind(inner as NodeId) == NodeKind.NK_GROUPED or ast.kind(inner as NodeId) == NodeKind.NK_COMPTIME): inner = ast.get_data0(inner as NodeId)
                 let inner_tid: i32 = sema.typed_expr_types.get(inner) ?? 0
                 if inner_tid <= 0: return ""
                 let inner_text = global_init_text(inner, inner_tid, src_text)
@@ -3597,8 +3598,8 @@ impl CCodegen:
         if sema.get_type_kind(resolved) != TypeKind.TY_ARRAY:
             return ""
         let elem_tid = sema.get_type_d0(resolved)
-        let extra_start = ast.get_data0(node)
-        let count = ast.get_data1(node)
+        let extra_start = ast.get_data0(node as NodeId)
+        let count = ast.get_data1(node as NodeId)
         if count != sema.get_type_d1(resolved):
             return ""
         var out = cc_lbrace()
@@ -3621,8 +3622,8 @@ impl CCodegen:
         let count = sema.get_type_d2(resolved)
         if count == 1 and sema.distinct_type_names.contains(sema.get_type_d0(resolved)):
             return ""
-        let lit_start = ast.get_data1(node)
-        let lit_count = ast.get_data2(node)
+        let lit_start = ast.get_data1(node as NodeId)
+        let lit_count = ast.get_data2(node as NodeId)
         var out = cc_lbrace()
         for fi in 0..count:
             let field_sym: i32 = sema.type_extra[(start + fi * 3)]
@@ -7532,15 +7533,15 @@ impl CCodegen:
 
     // The spelling of a `sizeof[T]` type argument, for diagnostics.
     fn type_arg_text(type_node: i32) -> str:
-        let kind = ast.kind(type_node)
+        let kind = ast.kind(type_node as NodeId)
         if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_NAMED:
-            return cc_intern_resolve(intern, ast.get_data0(type_node))
+            return cc_intern_resolve(intern, ast.get_data0(type_node as NodeId))
         // `sizeof[PullCore[G]]` parses as an index expression, which the
         // type renderer does not spell.
         if kind == NodeKind.NK_INDEX:
-            var text = type_arg_text(ast.get_data0(type_node)) ++ "[" ++ type_arg_text(ast.get_data1(type_node))
-            if ast.get_data2(type_node) != 0:
-                text = text ++ ", " ++ type_arg_text(ast.get_data2(type_node))
+            var text = type_arg_text(ast.get_data0(type_node as NodeId)) ++ "[" ++ type_arg_text(ast.get_data1(type_node as NodeId))
+            if ast.get_data2(type_node as NodeId) != 0:
+                text = text ++ ", " ++ type_arg_text(ast.get_data2(type_node as NodeId))
             return text ++ "]"
         render_type_expr(ast, intern, type_node as NodeId)
 
@@ -7555,18 +7556,18 @@ impl CCodegen:
 
     fn generic_call_type_arg_node(body: &MirBody, args_id: i32) -> i32:
         let call_node = body.call_ast_node(args_id)
-        if call_node <= 0 or call_node >= ast.node_count() or ast.kind(call_node) != NodeKind.NK_CALL:
+        if call_node <= 0 or call_node >= ast.node_count() or ast.kind(call_node as NodeId) != NodeKind.NK_CALL:
             return 0
-        let callee = ast.get_data0(call_node)
-        let callee_kind = ast.kind(callee)
+        let callee = ast.get_data0(call_node as NodeId)
+        let callee_kind = ast.kind(callee as NodeId)
         if callee_kind == NodeKind.NK_TYPE_GENERIC:
-            let start = ast.get_data1(callee)
-            let count = ast.get_data2(callee)
+            let start = ast.get_data1(callee as NodeId)
+            let count = ast.get_data2(callee as NodeId)
             if count != 1:
                 return 0
             return ast.get_extra(start)
         if callee_kind == NodeKind.NK_INDEX:
-            return ast.get_data1(callee)
+            return ast.get_data1(callee as NodeId)
         0
 
     mut fn emit_builtin_generic_call_term(body: &MirBody, callee_operand: i32, args_id: i32, dest_place: i32, next_bb: i32) -> str:
@@ -8234,7 +8235,7 @@ impl CCodegen:
             line_file_id = -1
             line_file_path = ""
             return
-        line_file_id = sema.ast.file(fn_node) as i32
+        line_file_id = sema.ast.file(fn_node as NodeId) as i32
         line_file_path = source_path
         for si in 0..sema.source_text_file_ids.len():
             if sema.source_text_file_ids[si] == FileId(line_file_id):
@@ -9939,7 +9940,7 @@ impl CCodegen:
         for si in 0..sema.source_text_file_ids.len():
             if sema.source_text_file_ids[si] == file_id:
                 path = sema.source_text_names[si]
-        let line = sema.source_location_for_file_id(file_id, ast.get_start(node)).line + 1
+        let line = sema.source_location_for_file_id(file_id, ast.get_start(node as NodeId)).line + 1
         f"{path}:{line}"
 
     // Register every CK_CLOSURE constant of the module, in body then
@@ -10189,7 +10190,7 @@ impl CCodegen:
             return ""
         let fn_sym = body.fn_sym
         let ffi_decl = sema.fn_symbol_decl_node(fn_sym)
-        if ffi_decl > 0 and ast.is_ffi_stack_fn_node(ffi_decl):
+        if ffi_decl > 0 and ast.is_ffi_stack_fn_node(ffi_decl as NodeId):
             fail("@[ffi_stack] is not supported with --emit-c (function " ++ fn_c_name(fn_sym) ++ ")")
             return ""
         let sig_idx = body_sig_index(fn_sym)

@@ -2,6 +2,7 @@
 //
 // This mirrors Stage0's render surface, adapted to AstPool indices.
 
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
 use Token
@@ -472,12 +473,12 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let label = pool.get_data0(node)
         let stmt = pool.get_data1(node)
         if stmt != 0:
-            let sk = pool.kind(stmt)
-            if sk == NodeKind.NK_WHILE and pool.get_data2(stmt) == label:
+            let sk = pool.kind(stmt as NodeId)
+            if sk == NodeKind.NK_WHILE and pool.get_data2(stmt as NodeId) == label:
                 return render_expr(pool, intern, (stmt) as NodeId, indent)
-            if sk == NodeKind.NK_DO_WHILE and pool.get_data2(stmt) == label:
+            if sk == NodeKind.NK_DO_WHILE and pool.get_data2(stmt as NodeId) == label:
                 return render_expr(pool, intern, (stmt) as NodeId, indent)
-            if sk == NodeKind.NK_LOOP and pool.get_data1(stmt) == label:
+            if sk == NodeKind.NK_LOOP and pool.get_data1(stmt as NodeId) == label:
                 return render_expr(pool, intern, (stmt) as NodeId, indent)
             if sk == NodeKind.NK_FOR:
                 let fm = pool.find_for_meta(stmt as NodeId)
@@ -552,13 +553,13 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let value = pool.get_data1(node)
         let else_body = pool.get_data2(node)
         let out = StringBuilder.new()
-        out.push_str(prefix ++ (if pool.let_pattern_is_mut(node) != 0: "var " else: "let ") ++ render_pattern(pool, intern, pool.let_pattern(node)))
+        out.push_str(prefix ++ (if pool.let_pattern_is_mut(node) != 0: "var " else: "let ") ++ render_pattern(pool, intern, pool.let_pattern(node) as NodeId))
         let type_ann = pool.let_pattern_type_ann(node)
         if type_ann != 0:
-            out.push_str(": " ++ render_type_expr(pool, intern, type_ann))
-        out.push_str(" = " ++ render_expr(pool, intern, value, 0))
+            out.push_str(": " ++ render_type_expr(pool, intern, type_ann as NodeId))
+        out.push_str(" = " ++ render_expr(pool, intern, value as NodeId, 0))
         if else_body != 0:
-            out.push_str(" else: " ++ render_expr(pool, intern, else_body, 0))
+            out.push_str(" else: " ++ render_expr(pool, intern, else_body as NodeId, 0))
         return out.to_str()
 
     if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
@@ -844,9 +845,9 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         out.push_str(prefix ++ "match " ++ render_expr(pool, intern, (subject) as NodeId, 0) ++ ":\n")
         for ai in 0..arm_count:
             let arm = pool.get_extra(extra_start + ai)
-            let pattern = pool.get_data0(arm)
-            let body = pool.get_data1(arm)
-            let guard = pool.get_data2(arm)
+            let pattern = pool.get_data0(arm as NodeId)
+            let body = pool.get_data1(arm as NodeId)
+            let guard = pool.get_data2(arm as NodeId)
             out.push_str(make_indent(indent + 2))
             out.push_str(render_pattern(pool, intern, (pattern) as NodeId))
             if guard != 0:

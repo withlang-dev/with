@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.TypeId
 // CodegenVector — LLVM lowering of §4.3d SIMD vectors (D78, #1874).
 //
@@ -307,7 +308,7 @@ impl Codegen:
         let op = sema.vector_ops.get(node) ?? 0
         if op != VectorOp.CONSTRUCT as i32 and op != VectorOp.SPLAT as i32:
             return 0
-        let extra_start = pool.get_data1(node)
+        let extra_start = pool.get_data1(node as NodeId)
         let vals: List[i64] = []
         for i in 0..n:
             let arg = pool.get_extra(extra_start + (if op == VectorOp.SPLAT as i32: 0 else: i))

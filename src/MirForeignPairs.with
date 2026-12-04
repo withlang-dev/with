@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.TypeId
 // D66 retained variadic pairs (#1652, spec §16.2b.9 "Pairs configured across
 // calls", "Retained borrows"): where a resource's callback pair is proven
@@ -690,8 +691,8 @@ fn pairs_site_span(ast: &AstPool, body: &MirBody, pb: &PairsBody, site: PairsSte
         if body.term_kind(retained_at) == TermKind.TK_CALL:
             let node = body.call_ast_node(body.term_data1(retained_at))
             if node != 0:
-                let s = ast.get_start(node)
-                let e = ast.get_end(node)
+                let s = ast.get_start(node as NodeId)
+                let e = ast.get_end(node as NodeId)
                 if e > s: return (s, e)
     var start: i32 = 0
     if site.stmt >= 0 and site.stmt < body.stmt_spans.len():
@@ -701,8 +702,8 @@ fn pairs_site_span(ast: &AstPool, body: &MirBody, pb: &PairsBody, site: PairsSte
         if body.term_kind(site.bb) == TermKind.TK_CALL:
             let node = body.call_ast_node(body.term_data1(site.bb))
             if node != 0:
-                let s = ast.get_start(node)
-                let e = ast.get_end(node)
+                let s = ast.get_start(node as NodeId)
+                let e = ast.get_end(node as NodeId)
                 if e > s: return (s, e)
     if start < 0: start = 0
     (start, start + 1)

@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.TypeId
 // D39 bundle interfaces (wo_bundles.md, decisions.md D39): the `.wi`
 // emitter and the exported-declaration model the fingerprint hashes.
@@ -154,13 +155,13 @@ type BundleInterfaceText {
 // Whether the source declares `Copy` for this type: a derive, or an impl.
 fn bx_type_declares_copy(sema: &Sema, node: i32, name_sym: i32) -> bool:
     let ast = sema.ast
-    let type_meta = ast.find_type_meta(node)
+    let type_meta = ast.find_type_meta(node as NodeId)
     if type_meta >= 0:
         for dvi in 0..ast.type_meta_derive_count(type_meta):
             if sema.pool_resolve(ast.get_extra(ast.type_meta_derive_start(type_meta) + dvi)) == "Copy": return true
     for di in 0..ast.decl_count():
         let decl = ast.get_decl(di) as i32
-        if ast.kind(decl) == NodeKind.NK_IMPL_DECL and ast.get_data0(decl) == name_sym and sema.pool_resolve(ast.get_data2(decl)) == "Copy": return true
+        if ast.kind(decl as NodeId) == NodeKind.NK_IMPL_DECL and ast.get_data0(decl as NodeId) == name_sym and sema.pool_resolve(ast.get_data2(decl as NodeId)) == "Copy": return true
     false
 
 fn bx_new_emitter(corpus: &str, unlowered_globals: &List[str]) -> BundleEmitter:
@@ -487,40 +488,40 @@ impl BundleEmitter:
         if node == 0:
             refuse("constant has no value")
             return ""
-        let kind = ast.kind(node)
+        let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_COMPTIME:
-            return literal_text(sema, ast.get_data0(node), decoded)
+            return literal_text(sema, ast.get_data0(node as NodeId), decoded)
         if kind == NodeKind.NK_INT_LIT:
-            if ast.has_int_literal_exact(node):
-                let digits = ast.int_literal_digits(node)
-                let radix = ast.int_literal_radix(node)
+            if ast.has_int_literal_exact(node as NodeId):
+                let digits = ast.int_literal_digits(node as NodeId)
+                let radix = ast.int_literal_radix(node as NodeId)
                 let prefix = if radix == 16: "0x" else if radix == 8: "0o" else if radix == 2: "0b" else: ""
                 return prefix ++ digits
-            return f"{ast.int_lit_value(node)}"
+            return f"{ast.int_lit_value(node as NodeId)}"
         if kind == NodeKind.NK_FLOAT_LIT:
-            return with_str_clone_ref(ast.get_string(ast.get_data0(node)))
+            return with_str_clone_ref(ast.get_string(ast.get_data0(node as NodeId)))
         if kind == NodeKind.NK_BOOL_LIT:
-            return if ast.get_data0(node) != 0: "true" else: "false"
+            return if ast.get_data0(node as NodeId) != 0: "true" else: "false"
         if kind == NodeKind.NK_NULL_LIT:
             return "null"
         if kind == NodeKind.NK_STRING_LIT:
-            return string_literal_text(sema, ast.get_data0(node), decoded)
+            return string_literal_text(sema, ast.get_data0(node as NodeId), decoded)
         if kind == NodeKind.NK_C_STRING_LIT:
-            return "c" ++ string_literal_text(sema, ast.get_data0(node), decoded)
-        if kind == NodeKind.NK_UNARY and ast.get_data0(node) == UnaryOp.UOP_NEGATE:
-            let inner = literal_text(sema, ast.get_data1(node), decoded)
+            return "c" ++ string_literal_text(sema, ast.get_data0(node as NodeId), decoded)
+        if kind == NodeKind.NK_UNARY and ast.get_data0(node as NodeId) == UnaryOp.UOP_NEGATE:
+            let inner = literal_text(sema, ast.get_data1(node as NodeId), decoded)
             return if inner.len() > 0: "-" ++ inner else: ""
         if kind == NodeKind.NK_CAST:
             // `0 as c_ulong`: the target is the declared type node — a
             // declaration-level fact, printed as declared.
-            let inner = literal_text(sema, ast.get_data0(node), decoded)
+            let inner = literal_text(sema, ast.get_data0(node as NodeId), decoded)
             if failed:
                 return ""
-            let target = type_node_text(sema, ast.get_data1(node))
+            let target = type_node_text(sema, ast.get_data1(node as NodeId))
             return if failed: "" else: inner ++ " as " ++ target
         if kind == NodeKind.NK_ARRAY_LIT or kind == NodeKind.NK_TUPLE:
-            let extra_start = ast.get_data0(node)
-            let count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
             // `[value; N]` parses to N references to one node; print it back.
             var repeated = kind == NodeKind.NK_ARRAY_LIT and count > 1
             for ri in 1..count:
@@ -549,29 +550,29 @@ impl BundleEmitter:
         if node == 0:
             refuse("cast has no target type")
             return ""
-        let kind = ast.kind(node)
+        let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_TYPE_NAMED:
-            return with_str_clone_ref(sema.pool_resolve(ast.get_data0(node)))
+            return with_str_clone_ref(sema.pool_resolve(ast.get_data0(node as NodeId)))
         if kind == NodeKind.NK_TYPE_PTR:
-            let inner = type_node_text(sema, ast.get_data0(node))
-            return (if ast.get_data1(node) != 0: "*mut " else: "*const ") ++ inner
+            let inner = type_node_text(sema, ast.get_data0(node as NodeId))
+            return (if ast.get_data1(node as NodeId) != 0: "*mut " else: "*const ") ++ inner
         refuse("cast target (" ++ bx_node_kind_name(kind) ++ ") has no literal spelling")
         ""
 
     // ── Declarations ──────────────────────────────────────────────────
     fn decl_is_pub_type(sema: &Sema, node: i32) -> bool:
         let ast = sema.ast
-        let extra_start = ast.get_data1(node)
-        let sub_kind = type_decl_sub_kind(ast.get_data2(node))
+        let extra_start = ast.get_data1(node as NodeId)
+        let sub_kind = type_decl_sub_kind(ast.get_data2(node as NodeId))
         type_decl_is_pub(ast, extra_start, sub_kind)
 
     mut fn emit_let(sema: &Sema, di: i32, node: i32):
         let ast = sema.ast
-        let flags = ast.get_data2(node)
-        let resolved_name = with_str_clone_ref(sema.pool_resolve(ast.get_data0(node)))
+        let flags = ast.get_data2(node as NodeId)
+        let resolved_name = with_str_clone_ref(sema.pool_resolve(ast.get_data0(node as NodeId)))
         let displaced_at = resolved_name.index_of("$in$")
         let name = if displaced_at >= 0: resolved_name.slice(0, displaced_at) else: resolved_name
-        let is_const = ast.is_const_decl_node(node)
+        let is_const = ast.is_const_decl_node(node as NodeId)
         // A private global is printed only as a returned view's origin.
         let is_pub = (flags / 2) % 2 != 0
         // A tree bundle prints every constant: it is a folded value, and a
@@ -590,7 +591,7 @@ impl BundleEmitter:
         if failed:
             return
         if is_const:
-            let value = literal_text(sema, ast.get_data1(node), true)
+            let value = literal_text(sema, ast.get_data1(node as NodeId), true)
             if failed:
                 return
             if spelling.starts_with("u") and value.starts_with("-"):
@@ -605,7 +606,7 @@ impl BundleEmitter:
             // #2369: `let` is the fix when no body rebinds it, and only the
             // author may make it: `var` to `let` changes the declaration's
             // meaning, which the emitter never does.
-            let rebound_at = sema.global_rebind_sites.get(ast.get_data0(node))
+            let rebound_at = sema.global_rebind_sites.get(ast.get_data0(node as NodeId))
             let fix = if rebound_at.is_some(): "; it is rebound at " ++ rebound_at.unwrap() ++ ", so it cannot be a `let`" else: "; no body rebinds it, so spell it `let` (`pub let " ++ name ++ ": " ++ spelling ++ "`): writes into a `let` global stay legal (§9.1c)"
             refuse("is a mutable global of a droppable type (" ++ spelling ++ "); nobody drops bundle storage (Level 0)" ++ fix)
             return
@@ -631,7 +632,7 @@ impl BundleEmitter:
         last_fn_row = ""
         let ast = sema.ast
         let mod_path = with_str_clone_ref(decl_modules[di])
-        let parsed = ast.get_data0(node)
+        let parsed = ast.get_data0(node as NodeId)
         let fn_sym = sema.fn_decl_semantic_symbol_at(node, parsed, di)
         // A fn the merge displaced (`name$in$<module>`, #1350) is printed by
         // its own name: the identity is the merge's, the interface is the
@@ -639,7 +640,7 @@ impl BundleEmitter:
         let resolved_name = with_str_clone_ref(sema.pool_resolve(fn_sym))
         let displaced_at = resolved_name.index_of("$in$")
         let full = if displaced_at >= 0: resolved_name.slice(0, displaced_at) else: resolved_name
-        let flags = ast.get_data2(node)
+        let flags = ast.get_data2(node as NodeId)
         let is_pub = flags % 2 != 0
         context = mod_path ++ ": fn " ++ full
         failed = false
@@ -688,7 +689,7 @@ impl BundleEmitter:
         if (flags / FnFlags.ENTRY) % 2 != 0 or (flags / FnFlags.PANIC_HANDLER) % 2 != 0 or (flags / FnFlags.NO_MAIN) % 2 != 0 or (flags / FnFlags.TEST) % 2 != 0 or (flags / FnFlags.BEFORE) % 2 != 0 or (flags / FnFlags.AFTER) % 2 != 0 or (flags / FnFlags.BENCH) % 2 != 0:
             refuse("carries an entry/test/panic-handler attribute; not interface material")
             return ""
-        let meta = ast.find_fn_meta(node)
+        let meta = ast.find_fn_meta(node as NodeId)
         if meta < 0:
             refuse("has no function metadata")
             return ""
@@ -726,7 +727,7 @@ impl BundleEmitter:
         if sig < 0:
             refuse("has no finalized signature")
             return ""
-        let pattern_meta = ast.find_fn_param_pattern_meta(node)
+        let pattern_meta = ast.find_fn_param_pattern_meta(node as NodeId)
         if pattern_meta >= 0:
             let pattern_start = ast.fn_param_pattern_meta_start(pattern_meta)
             for ppi in 0..ast.fn_param_pattern_meta_count(pattern_meta):
@@ -749,7 +750,7 @@ impl BundleEmitter:
         // §21.1 rule 6 (#1903): a `from` clause states the origins, in place
         // of elision; its parameters are the ones that escape as views.
         let from_entries = sema.declared_view_origin_entries(node)
-        let has_from = ast.fn_view_origin_count(node) > 0
+        let has_from = ast.fn_view_origin_count(node as NodeId) > 0
         for pi in 0..param_count:
             let name_sym = ast.fn_param_name(param_start, pi)
             let pflags = ast.fn_param_flags(param_start, pi)
@@ -773,7 +774,7 @@ impl BundleEmitter:
             // it is printed as the pin a person would write.
             // Only a callable parameter has a reader of it: a value handed
             // over by value is the callee's whatever it does with it.
-            let escapes_unstated = tree and pinned < 0 and sema.get_type_kind(sema.resolve_alias(ptid as TypeId)) == TypeKind.TY_FN and (declared_eff & EFF_ESCAPE_VALUE) == 0 and (sema.sig_param_effect(sig, pi) & (EFF_ESCAPE_VALUE | EFF_STORE_IN_RECEIVER)) != 0 and not ast.fn_decl_body_is_interface(node)
+            let escapes_unstated = tree and pinned < 0 and sema.get_type_kind(sema.resolve_alias(ptid as TypeId)) == TypeKind.TY_FN and (declared_eff & EFF_ESCAPE_VALUE) == 0 and (sema.sig_param_effect(sig, pi) & (EFF_ESCAPE_VALUE | EFF_STORE_IN_RECEIVER)) != 0 and not ast.fn_decl_body_is_interface(node as NodeId)
             let eff = if escapes_unstated: declared_eff | EFF_ESCAPE_VALUE else: declared_eff
             if escapes_unstated:
                 let names = sema_effect_bits_text(eff)
@@ -802,7 +803,7 @@ impl BundleEmitter:
             // #3401: a package's interface records what was inferred: a
             // callable parameter its body invokes at most once is printed
             // `once`, as a person would declare it.
-            let once = fn_param_is_once(pflags) or (tree and not ast.fn_decl_body_is_interface(node) and sema.get_type_kind(sema.resolve_alias(ptid as TypeId)) == TypeKind.TY_FN and sema.sig_param_invoke_many_at(sig, pi) == 0)
+            let once = fn_param_is_once(pflags) or (tree and not ast.fn_decl_body_is_interface(node as NodeId) and sema.get_type_kind(sema.resolve_alias(ptid as TypeId)) == TypeKind.TY_FN and sema.sig_param_invoke_many_at(sig, pi) == 0)
             // A tree bundle prints a default as the source wrote it.
             let default_text = if pdefault != 0: " = " ++ render_expr(sema.ast, sema.pool, pdefault as NodeId, 0) else: ""
             // A `mut` parameter (D172, §3.8a) is the caller's place: its
@@ -832,7 +833,7 @@ impl BundleEmitter:
         if failed:
             return ""
         let written_clause = written_writes_clause(sema, node)
-        if not ast.fn_decl_body_is_interface(node):
+        if not ast.fn_decl_body_is_interface(node as NodeId):
             check_declared_global_writes(sema, sig, declared, full, written_clause.len() > 0)
             if failed:
                 return ""
@@ -851,7 +852,7 @@ impl BundleEmitter:
         // would write.
         var inferred_from = ""
         var inferred_from_row = ""
-        if not has_from and not ast.fn_decl_body_is_interface(node):
+        if not has_from and not ast.fn_decl_body_is_interface(node as NodeId):
             let derived_globals = sema.sig_derived_global_origins(sig)
             if derived_globals.len() > 0:
                 var clause = ""
@@ -947,7 +948,7 @@ impl BundleEmitter:
     // declaration is the D39 signal ("the boundary exposing that mistake is a
     // feature"). The fingerprint carries the declared effects either way.
     mut fn note_effect_disagreement(sema: &Sema, node: i32, sig: i32, pi: i32, full: &str, pname: &str, declared: i32, origin: i32):
-        if sema.ast.fn_decl_body_is_interface(node):
+        if sema.ast.fn_decl_body_is_interface(node as NodeId):
             return
         // A raw pointer carries no With ownership by declaration (D39);
         // whatever the body does through it is not a declaration mistake.
@@ -984,9 +985,9 @@ impl BundleEmitter:
     fn written_writes_clause(sema: &Sema, node: i32) -> str:
         let ast = sema.ast
         var out = ""
-        for wi in 0..ast.fn_global_write_count(node):
-            let qualifier = ast.fn_global_write_path(node, wi)
-            let name = with_str_clone_ref(sema.pool_resolve(ast.fn_global_write_name(node, wi)))
+        for wi in 0..ast.fn_global_write_count(node as NodeId):
+            let qualifier = ast.fn_global_write_path(node as NodeId, wi)
+            let name = with_str_clone_ref(sema.pool_resolve(ast.fn_global_write_name(node as NodeId, wi)))
             let entry = if qualifier != 0: sema.pool_resolve(qualifier) ++ "." ++ name else: name
             out = out ++ (if wi == 0: "writes " else: ", ") ++ entry
         out
@@ -996,9 +997,9 @@ impl BundleEmitter:
     fn written_from_clause(sema: &Sema, node: i32) -> str:
         let ast = sema.ast
         var out = ""
-        for oi in 0..ast.fn_view_origin_count(node):
-            let qualifier = ast.fn_view_origin_path(node, oi)
-            let name = with_str_clone_ref(sema.pool_resolve(ast.fn_view_origin_name(node, oi)))
+        for oi in 0..ast.fn_view_origin_count(node as NodeId):
+            let qualifier = ast.fn_view_origin_path(node as NodeId, oi)
+            let name = with_str_clone_ref(sema.pool_resolve(ast.fn_view_origin_name(node as NodeId, oi)))
             let entry = if qualifier != 0: sema.pool_resolve(qualifier) ++ "." ++ name else: name
             out = out ++ (if oi == 0: "from " else: ", ") ++ entry
         out
@@ -1074,11 +1075,11 @@ impl BundleEmitter:
     mut fn emit_extern(sema: &Sema, di: i32, node: i32):
         let ast = sema.ast
         let mod_path = with_str_clone_ref(decl_modules[di])
-        let name_sym = ast.get_data0(node)
+        let name_sym = ast.get_data0(node as NodeId)
         let name = with_str_clone_ref(sema.pool_resolve(name_sym))
         context = mod_path ++ ": extern fn " ++ name
         failed = false
-        let meta = ast.find_fn_meta(node)
+        let meta = ast.find_fn_meta(node as NodeId)
         if meta < 0:
             refuse("has no function metadata")
             return
@@ -1158,20 +1159,20 @@ impl BundleEmitter:
             let mod_path = with_str_clone_ref(decl_modules[idi])
             // A name two modules declare: each type's impls are its module's.
             if type_twin_syms.contains(type_sym) and mod_path != current_module: continue
-            let trait_sym = ast.get_data2(impl_node)
+            let trait_sym = ast.get_data2(impl_node as NodeId)
             let trait_name = if trait_sym != 0: with_str_clone_ref(sema.pool_resolve(trait_sym)) else: ""
             context = mod_path ++ ": impl " ++ (if trait_sym != 0: trait_name ++ " for " else: "") ++ type_name
             failed = false
             if trait_sym == sema.syms.copy_trait or trait_name == "Copy":
                 // Copy-ness is printed with the type (from is_copy_frozen).
                 continue
-            if ast.is_extend_impl_node(impl_node):
+            if ast.is_extend_impl_node(impl_node as NodeId):
                 refuse("is an extension block; extensions do not cross a bundle boundary")
                 continue
-            if ast.get_extra(ast.get_data1(impl_node)) > 0:
+            if ast.get_extra(ast.get_data1(impl_node as NodeId)) > 0:
                 refuse("binds associated types; no interface spelling (Level 0)")
                 continue
-            let tp_meta = ast.find_impl_type_params(impl_node)
+            let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
             if tp_meta >= 0 and ast.state.impl_type_params[(tp_meta + 2)] > 0 and tree:
                 // #3401: a generic type's methods travel with it, as source.
                 let text = source_slice(sema, impl_node) ++ "\n"
@@ -1180,7 +1181,7 @@ impl BundleEmitter:
             if tp_meta >= 0 and ast.state.impl_type_params[(tp_meta + 2)] > 0:
                 refuse("is generic; a bundle boundary is Level 0 (abi_roadmap.md)")
                 continue
-            if ast.find_impl_target_type_node(impl_node) != 0:
+            if ast.find_impl_target_type_node(impl_node as NodeId) != 0:
                 refuse("targets a generic instantiation; a bundle boundary is Level 0 (abi_roadmap.md)")
                 continue
             // methods: every fn decl Sema associated with this impl, by name
@@ -1193,7 +1194,7 @@ impl BundleEmitter:
                 if owner != impl_node:
                     continue
                 let mnode = ast.get_decl(mdi) as i32
-                method_names.push(with_str_clone_ref(sema.pool_resolve(sema.fn_decl_semantic_symbol_at(mnode, ast.get_data0(mnode), mdi))))
+                method_names.push(with_str_clone_ref(sema.pool_resolve(sema.fn_decl_semantic_symbol_at(mnode, ast.get_data0(mnode as NodeId), mdi))))
                 method_decls.push(mdi)
             let ordered = bx_sorted_strings(method_names)
             var body = ""
@@ -1233,11 +1234,11 @@ impl BundleEmitter:
     mut fn emit_type(sema: &Sema, di: i32, node: i32):
         let ast = sema.ast
         let mod_path = with_str_clone_ref(decl_modules[di])
-        let name_sym = ast.get_data0(node)
+        let name_sym = ast.get_data0(node as NodeId)
         let name = with_str_clone_ref(sema.pool_resolve(name_sym))
-        let packed = ast.get_data2(node)
+        let packed = ast.get_data2(node as NodeId)
         let sub_kind = type_decl_sub_kind(packed)
-        let extra_start = ast.get_data1(node)
+        let extra_start = ast.get_data1(node as NodeId)
         context = mod_path ++ ": type " ++ name
         failed = false
         let is_pub = decl_is_pub_type(sema, node)
@@ -1256,7 +1257,7 @@ impl BundleEmitter:
         if sema.type_decl_tp_count(node) > 0:
             refuse("is generic; a bundle boundary is Level 0 (abi_roadmap.md)")
             return
-        let type_meta = ast.find_type_meta(node)
+        let type_meta = ast.find_type_meta(node as NodeId)
         if type_meta >= 0:
             let derive_start = ast.type_meta_derive_start(type_meta)
             for dvi in 0..ast.type_meta_derive_count(type_meta):
@@ -1442,19 +1443,19 @@ impl BundleEmitter:
             let path = sema.decl_source_paths[di]
             let canonical = codegen_canonical_module_path(path)
             let decl = ast.get_decl(di) as i32
-            let kind = ast.kind(decl)
-            if kind == NodeKind.NK_TYPE_DECL and not type_decl_paths.contains(ast.get_data0(decl)):
-                type_decl_paths.insert(ast.get_data0(decl), with_str_clone_ref(canonical))
+            let kind = ast.kind(decl as NodeId)
+            if kind == NodeKind.NK_TYPE_DECL and not type_decl_paths.contains(ast.get_data0(decl as NodeId)):
+                type_decl_paths.insert(ast.get_data0(decl as NodeId), with_str_clone_ref(canonical))
             if bundle_corpus_contains(corpus, canonical):
                 decl_modules.push(with_str_clone_ref(canonical))
                 add_module(canonical, path)
-                if kind == NodeKind.NK_TYPE_DECL and tree and type_decl_index.contains(ast.get_data0(decl)):
+                if kind == NodeKind.NK_TYPE_DECL and tree and type_decl_index.contains(ast.get_data0(decl as NodeId)):
                     type_decl_twins.push(di)
-                    type_twin_syms.push(ast.get_data0(decl))
+                    type_twin_syms.push(ast.get_data0(decl as NodeId))
                 else if kind == NodeKind.NK_TYPE_DECL:
-                    type_decl_index.insert(ast.get_data0(decl), di)
+                    type_decl_index.insert(ast.get_data0(decl as NodeId), di)
                 else if kind == NodeKind.NK_IMPL_DECL:
-                    impl_type_syms.push(ast.get_data0(decl))
+                    impl_type_syms.push(ast.get_data0(decl as NodeId))
                     impl_decl_indices.push(di)
             else:
                 decl_modules.push("")
@@ -1478,9 +1479,9 @@ impl BundleEmitter:
         // clause names are interface material before any storage prints.
         for di in 0..dc:
             let decl = ast.get_decl(di) as i32
-            if decl_modules[di].len() == 0 or ast.kind(decl) != NodeKind.NK_FN_DECL:
+            if decl_modules[di].len() == 0 or ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL:
                 continue
-            let fn_flags = ast.get_data2(decl)
+            let fn_flags = ast.get_data2(decl as NodeId)
             if fn_flags % 2 == 0 and sema.impl_node_for_method_decl(decl) == 0:
                 continue
             let origin_entries = sema.declared_view_origin_entries(decl)
@@ -1490,8 +1491,8 @@ impl BundleEmitter:
         for di in 0..dc:
             let mod_path = with_str_clone_ref(decl_modules[di])
             let decl = ast.get_decl(di) as i32
-            if mod_path.len() > 0 and ast.kind(decl) == NodeKind.NK_LET_DECL:
-                corpus_global_names.insert(with_str_clone_ref(sema.pool_resolve(ast.get_data0(decl))), 1)
+            if mod_path.len() > 0 and ast.kind(decl as NodeId) == NodeKind.NK_LET_DECL:
+                corpus_global_names.insert(with_str_clone_ref(sema.pool_resolve(ast.get_data0(decl as NodeId))), 1)
                 current_module = with_str_clone_ref(mod_path)
                 emit_let(sema, di, decl)
         for di in 0..dc:
@@ -1500,9 +1501,9 @@ impl BundleEmitter:
                 continue
             current_module = with_str_clone_ref(mod_path)
             let decl = ast.get_decl(di) as i32
-            let kind = ast.kind(decl)
+            let kind = ast.kind(decl as NodeId)
             if kind == NodeKind.NK_USE_DECL:
-                if ast.get_data2(decl) > 0:
+                if ast.get_data2(decl as NodeId) > 0:
                     context = mod_path ++ ": use"
                     refuse("is a selector import (`use a.b.{x}`); no interface spelling (Level 0)")
                 continue
@@ -1518,16 +1519,16 @@ impl BundleEmitter:
                 continue
             if kind == NodeKind.NK_TYPE_DECL:
                 if decl_is_pub_type(sema, decl) or bundle_corpus_is_tree(corpus):
-                    note_named_type(ast.get_data0(decl))
+                    note_named_type(ast.get_data0(decl as NodeId))
                 continue
             if kind == NodeKind.NK_IMPL_DECL:
-                let type_sym = ast.get_data0(decl)
+                let type_sym = ast.get_data0(decl as NodeId)
                 if not type_decl_index.contains(type_sym):
                     context = mod_path ++ ": impl for " ++ sema.pool_resolve(type_sym)
                     refuse("targets a type declared outside the corpus; an orphan impl has no interface home")
                 continue
             if kind == NodeKind.NK_TRAIT_DECL:
-                context = mod_path ++ ": trait " ++ sema.pool_resolve(ast.get_data0(decl))
+                context = mod_path ++ ": trait " ++ sema.pool_resolve(ast.get_data0(decl as NodeId))
                 refuse("traits are not a bundle interface surface (Level 0)")
                 continue
             if kind == NodeKind.NK_C_IMPORT:
@@ -1666,7 +1667,7 @@ fn bundle_symbol_contract(sema: &Sema, name: &str) -> str:
     // declares nothing, and the two must spell one contract.
     let ast = sema.ast
     let node = if sema.fn_decl_nodes.contains(name_sym): sema.fn_decl_nodes.get(name_sym).unwrap() else: -1
-    let meta = if node >= 0: ast.find_fn_meta(node) else: -1
+    let meta = if node >= 0: ast.find_fn_meta(node as NodeId) else: -1
     let param_start = if meta >= 0: ast.fn_meta_param_start(meta) else: 0
     let receiver_mode = sema.sig_receiver_mode(sig)
     var out = "("

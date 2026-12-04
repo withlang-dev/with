@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.TypeId
 // AnalysisResolution — D65 phase 1 (#1647): `audit:resolution`, in
@@ -78,7 +79,7 @@ fn resolution_site(sema: &Sema, pool: &InternPool, body: &MirBody, fallback_path
 
 fn resolution_where(sema: &Sema, site: &ResolutionSite, node: i32) -> str:
     if node <= 0 or node >= sema.ast.node_count(): return site.path ++ " (no AST node)"
-    let start = sema.ast.get_start(node)
+    let start = sema.ast.get_start(node as NodeId)
     site.path ++ f":{resolution_line(site.source, start)}:{resolution_column(site.source, start)} node {node}"
 
 // Sema's answer for the call terminating `bb`, as the record the comparison
@@ -110,13 +111,13 @@ fn resolution_sema_answer(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, b
         // invokes an ARGUMENT's value and carries the combinator call as its
         // node: the callable Sema typed that argument with is the callee's
         // fact. Any other place callee has no Sema resolution and is judged.
-        if node_valid and sema.ast.kind(node) == NodeKind.NK_CALL and sema.typed_expr_types.contains(node):
+        if node_valid and sema.ast.kind(node as NodeId) == NodeKind.NK_CALL and sema.typed_expr_types.contains(node):
             let argc = body.call_arg_counts[call_id]
             let resolved = sema.has_resolved_call_args(node)
-            let count = if resolved: sema.get_resolved_call_arg_count(node) else: sema.ast.get_data2(node)
+            let count = if resolved: sema.get_resolved_call_arg_count(node) else: sema.ast.get_data2(node as NodeId)
             var first_callable: TypeId = 0
             for ai in 0..count:
-                let arg = if resolved: sema.get_resolved_call_arg(node, ai) else: sema.ast.get_extra(sema.ast.get_data1(node) + ai)
+                let arg = if resolved: sema.get_resolved_call_arg(node, ai) else: sema.ast.get_extra(sema.ast.get_data1(node as NodeId) + ai)
                 if arg <= 0 or arg >= sema.ast.node_count(): continue
                 let arg_ty = sema.typed_expr_types.get(arg)
                 if arg_ty.is_none(): continue
@@ -165,8 +166,8 @@ fn resolution_violation(mut report: AnalysisReport, sema: &Sema, site: &Resoluti
     fact.name = with_str_clone_ref(fn_name)
     fact.detail = "resolution: " ++ message
     if node > 0 and node < sema.ast.node_count():
-        fact.start = sema.ast.get_start(node)
-        fact.end = sema.ast.get_end(node)
+        fact.start = sema.ast.get_start(node as NodeId)
+        fact.end = sema.ast.get_end(node as NodeId)
         fact.line = resolution_line(site.source, fact.start)
         fact.column = resolution_column(site.source, fact.start)
     report.add(fact)
@@ -264,8 +265,8 @@ fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir
         let decl_node = decl.unwrap()
         if decl_node <= 0 or decl_node >= sema.ast.node_count(): continue
         let file = sema.ast.file(decl_node as NodeId) as i32
-        span_keys.push(resolution_span_key(file, sema.ast.get_start(decl_node)))
-        span_end_keys.push(resolution_span_key(file, sema.ast.get_end(decl_node)))
+        span_keys.push(resolution_span_key(file, sema.ast.get_start(decl_node as NodeId)))
+        span_end_keys.push(resolution_span_key(file, sema.ast.get_end(decl_node as NodeId)))
         span_bodies.push(bi)
     let order = resolution_sorted_by_key(span_keys)
     // prefix_max_end[i]: the greatest end key among order[0..=i], so the
@@ -281,7 +282,7 @@ fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir
     var drop_calls = 0
     for (node, _) in sema.resolved_call_sigs:
         if node <= 0 or node >= sema.ast.node_count(): continue
-        if sema.ast.kind(node) != NodeKind.NK_CALL: continue
+        if sema.ast.kind(node as NodeId) != NodeKind.NK_CALL: continue
         if lowered_nodes.contains(node): continue
         // MIR stated it materialized this call without a call (the index
         // loop of `for x in v.iter()`).
@@ -296,8 +297,8 @@ fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir
             drop_calls = drop_calls + 1
             continue
         let file = sema.ast.file(node as NodeId) as i32
-        let node_key = resolution_span_key(file, sema.ast.get_start(node))
-        let node_end_key = resolution_span_key(file, sema.ast.get_end(node))
+        let node_key = resolution_span_key(file, sema.ast.get_start(node as NodeId))
+        let node_end_key = resolution_span_key(file, sema.ast.get_end(node as NodeId))
         // Last span starting at or before the node.
         var lo: i32 = 0
         var hi = order.len()
@@ -324,11 +325,11 @@ fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir
     checked
 
 fn resolution_is_drop_impl_call(sema: &Sema, node: i32) -> bool:
-    if sema.ast.get_data2(node) != 0: return false
-    let callee = sema.ast.get_data0(node)
-    if callee <= 0 or callee >= sema.ast.node_count() or sema.ast.kind(callee) != NodeKind.NK_FIELD_ACCESS: return false
-    if sema.ast.get_data1(callee) != sema.syms.skip_items: return false
-    let recv_ty = sema.typed_expr_types.get(sema.ast.get_data0(callee))
+    if sema.ast.get_data2(node as NodeId) != 0: return false
+    let callee = sema.ast.get_data0(node as NodeId)
+    if callee <= 0 or callee >= sema.ast.node_count() or sema.ast.kind(callee as NodeId) != NodeKind.NK_FIELD_ACCESS: return false
+    if sema.ast.get_data1(callee as NodeId) != sema.syms.skip_items: return false
+    let recv_ty = sema.typed_expr_types.get(sema.ast.get_data0(callee as NodeId))
     recv_ty.is_some() and sema.type_has_drop_impl(recv_ty.unwrap())
 
 // D65 phase 3 (#1647): a type with its references and raw pointers peeled,
@@ -381,19 +382,19 @@ fn resolution_audit_field_places(mut report: AnalysisReport, sema: &Sema, mir_mo
             let inst_ty = sema.field_access_type_in_body(body.instance_sym, node)
             if inst_ty <= 0 and body.instance_sym != 0:
                 unrecorded = unrecorded + 1
-                report.fail(f"resolution: {fn_name} at {resolution_where(sema, site, node)}: MIR lowered a field place Sema never checked in this instance (field `{pool.resolve(sema.ast.get_data1(node) as Symbol)}`)")
+                report.fail(f"resolution: {fn_name} at {resolution_where(sema, site, node)}: MIR lowered a field place Sema never checked in this instance (field `{pool.resolve(sema.ast.get_data1(node as NodeId) as Symbol)}`)")
                 continue
             let sema_ty = if inst_ty > 0: inst_ty else: sema.typed_expr_types.get(node) ?? 0
             let mir_ty = body.place_sema_types[place]
             let inst_owner = sema.field_access_owner_in_body(body.instance_sym, node)
             // A positional owner (a tuple, a payload) records no owner: in a
             // specialization its base is judged through the field's type.
-            let sema_base = if inst_owner > 0: resolution_peeled(sema, inst_owner) else if body.instance_sym != 0: 0 else: resolution_peeled(sema, resolution_field_base_type(sema, sema.ast.get_data0(node)))
+            let sema_base = if inst_owner > 0: resolution_peeled(sema, inst_owner) else if body.instance_sym != 0: 0 else: resolution_peeled(sema, resolution_field_base_type(sema, sema.ast.get_data0(node as NodeId)))
             let mir_base = if base >= 0 and base < body.place_sema_types.len(): resolution_peeled(sema, body.place_sema_types[base]) else: 0
-            let expected_field = sema.range_bound_fields.get(node) ?? sema.ast.get_data1(node)
+            let expected_field = sema.range_bound_fields.get(node) ?? sema.ast.get_data1(node as NodeId)
             let verdict = mir_field_place_verdict(kind, proj_field, expected_field, if mir_ty > 0: sema.resolve_alias(mir_ty as TypeId) as i32 else: 0, if sema_ty > 0: sema.resolve_alias(sema_ty as TypeId) as i32 else: 0, mir_base, sema_base)
             if verdict.len() > 0:
-                report.fail(f"resolution: {fn_name} at {resolution_where(sema, site, node)}: {verdict} (field `{pool.resolve(sema.ast.get_data1(node) as Symbol)}`, MIR {sema.type_name(mir_ty)}, Sema {sema.type_name(sema_ty)})")
+                report.fail(f"resolution: {fn_name} at {resolution_where(sema, site, node)}: {verdict} (field `{pool.resolve(sema.ast.get_data1(node as NodeId) as Symbol)}`, MIR {sema.type_name(mir_ty)}, Sema {sema.type_name(sema_ty)})")
             // The projection carries the declaration index Sema resolved the
             // node to in this body's instance (#1647: not a name lookup).
             let sema_decl = sema.field_decl_index_in_body(body.instance_sym, node)
@@ -401,7 +402,7 @@ fn resolution_audit_field_places(mut report: AnalysisReport, sema: &Sema, mir_mo
                 decls = decls + 1
                 let decl_verdict = mir_field_decl_verdict(body.proj_decl_index(last), sema_decl)
                 if decl_verdict.len() > 0:
-                    report.fail(f"resolution: {fn_name} at {resolution_where(sema, site, node)}: {decl_verdict} (field `{pool.resolve(sema.ast.get_data1(node) as Symbol)}`)")
+                    report.fail(f"resolution: {fn_name} at {resolution_where(sema, site, node)}: {decl_verdict} (field `{pool.resolve(sema.ast.get_data1(node as NodeId) as Symbol)}`)")
     report.note(f"resolution-audit: field-places judged={checked} in-specialization-bodies={in_specializations} declaration-indexes={decls} unrecorded={unrecorded}")
     checked
 
@@ -424,13 +425,13 @@ fn resolution_audit_let_bindings(mut report: AnalysisReport, sema: &Sema, mir_mo
             if (sema.typed_binding_muts.get(node) ?? 0) != 0: continue
             let bind_ty = sema.typed_binding_types.get(node) ?? 0
             if bind_ty <= 0 or sema.is_copy_frozen(bind_ty as TypeId) != 0: continue
-            if sema.drop_consumed_binding_values.contains(sema.ast.get_data1(node)): continue
+            if sema.drop_consumed_binding_values.contains(sema.ast.get_data1(node as NodeId)): continue
             checked = checked + 1
             if body.let_binding_aliases[li] != 0: aliases = aliases + 1
             if (sema.view_bound_let_nodes.get(node) ?? 0) == 2: views = views + 1
             let verdict = mir_let_binding_verdict(body.let_binding_aliases[li] != 0, (sema.view_bound_let_nodes.get(node) ?? 0) == 2)
             if verdict.len() > 0:
-                report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: `{pool.resolve(sema.ast.get_data0(node) as Symbol)}`: {verdict}")
+                report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: `{pool.resolve(sema.ast.get_data0(node as NodeId) as Symbol)}`: {verdict}")
     report.note(f"resolution-audit: let-bindings judged={checked} mir-aliases={aliases} sema-place-views={views}")
     checked
 
@@ -488,7 +489,7 @@ fn resolution_audit_view_origins(mut report: AnalysisReport, sema: &Sema, mir_mo
             let node = body.let_binding_nodes[li]
             if node <= 0 or node >= sema.ast.node_count(): continue
             checked = checked + 1
-            let value = sema.ast.get_data1(node)
+            let value = sema.ast.get_data1(node as NodeId)
             let origins = sema.expr_view_dep_count(value)
             if origins > 0: with_origins = with_origins + 1
             let local = body.place_locals[place]
@@ -499,7 +500,7 @@ fn resolution_audit_view_origins(mut report: AnalysisReport, sema: &Sema, mir_mo
                 if sema.pool_resolve(sema.expr_view_dep_at(value, oi)) == root_text: in_origins = true
             let verdict = mir_view_origin_verdict(origins > 0, root_text.len() > 0 and not root_text.starts_with("$"), in_origins)
             if verdict.len() > 0:
-                report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: `{pool.resolve(sema.ast.get_data0(node) as Symbol)}`: {verdict} (MIR root `{root_text}`)")
+                report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: `{pool.resolve(sema.ast.get_data0(node as NodeId) as Symbol)}`: {verdict} (MIR root `{root_text}`)")
     report.note(f"resolution-audit: alias-lets judged={checked} with-sema-origins={with_origins}")
     checked
 
@@ -514,7 +515,7 @@ fn resolution_audit_captures(mut report: AnalysisReport, sema: &Sema, mir_mod: &
         for ci in 0..body.const_kinds.len():
             if body.const_kinds[ci] != ConstKind.CK_CLOSURE: continue
             let node = body.const_d0[ci]
-            if node <= 0 or node >= sema.ast.node_count() or sema.ast.kind(node) != NodeKind.NK_CLOSURE: continue
+            if node <= 0 or node >= sema.ast.node_count() or sema.ast.kind(node as NodeId) != NodeKind.NK_CLOSURE: continue
             let child_idx = mir_mod.find_body(body.const_d1[ci])
             if child_idx < 0: continue
             let child = &mir_mod.bodies[child_idx]
@@ -636,8 +637,8 @@ fn resolution_audit_callee_kinds(mut report: AnalysisReport, sema: &Sema, mir_mo
             let call_id = body.term_data1(bb)
             if call_id < 0 or call_id >= body.call_arg_starts.len(): continue
             let node = body.call_ast_node(call_id)
-            if node <= 0 or node >= sema.ast.node_count() or sema.ast.kind(node) != NodeKind.NK_CALL: continue
-            let callee = sema.ast.get_data0(node)
+            if node <= 0 or node >= sema.ast.node_count() or sema.ast.kind(node as NodeId) != NodeKind.NK_CALL: continue
+            let callee = sema.ast.get_data0(node as NodeId)
             // #2043: a builtin call carries Sema's record of which builtin
             // it is; codegen's builtin dispatch switches on that record.
             let any_kind = sema.call_callee_kind(node)
@@ -651,7 +652,7 @@ fn resolution_audit_callee_kinds(mut report: AnalysisReport, sema: &Sema, mir_mo
                     report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: MIR call intrinsic {mir_intrinsic as i32} disagrees with Sema's {sema_intrinsic as i32}")
             // Every method call MIR lowered was checked as one by Sema in this
             // instance, so its lowering kind is Sema's record (MethodLowering).
-            if sema.ast.kind(callee) == NodeKind.NK_FIELD_ACCESS and not sema.call_callable_types.contains(node):
+            if sema.ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS and not sema.call_callable_types.contains(node):
                 method_calls = method_calls + 1
                 if not sema.method_call_recorded_in_body(body.instance_sym, node):
                     method_calls_unrecorded = method_calls_unrecorded + 1
@@ -663,17 +664,17 @@ fn resolution_audit_callee_kinds(mut report: AnalysisReport, sema: &Sema, mir_mo
                 builtins = builtins + 1
                 if sema.call_builtin(node) == CallBuiltin.None and not sema.math_builtin_calls.contains(node) and not sema.va_start_calls.contains(node):
                     report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: builtin call carries no Sema builtin kind")
-            if sema.ast.kind(callee) != NodeKind.NK_IDENT: continue
+            if sema.ast.kind(callee as NodeId) != NodeKind.NK_IDENT: continue
             checked = checked + 1
             let kind = sema.call_callee_kind(node)
             if kind == CallCalleeKind.None:
-                report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: MIR lowered a call of `{pool.resolve(sema.ast.get_data0(callee) as Symbol)}` Sema recorded no callee kind for")
+                report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: MIR lowered a call of `{pool.resolve(sema.ast.get_data0(callee as NodeId) as Symbol)}` Sema recorded no callee kind for")
             // #2043: a builtin's arguments are its MIR operands; a call that
             // carries fewer leaves codegen reading another call's operands.
             if kind == CallCalleeKind.Intrinsic:
-                let source_argc = if sema.has_resolved_call_args(node): sema.get_resolved_call_arg_count(node) else: sema.ast.get_data2(node)
+                let source_argc = if sema.has_resolved_call_args(node): sema.get_resolved_call_arg_count(node) else: sema.ast.get_data2(node as NodeId)
                 if body.call_arg_counts[call_id] != source_argc:
-                    report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: builtin `{pool.resolve(sema.ast.get_data0(callee) as Symbol)}` lowered with {body.call_arg_counts[call_id]} MIR operands for {source_argc} arguments")
+                    report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: builtin `{pool.resolve(sema.ast.get_data0(callee as NodeId) as Symbol)}` lowered with {body.call_arg_counts[call_id]} MIR operands for {source_argc} arguments")
     report.note(f"resolution-audit: name-callee-kinds judged={checked} builtin-calls={builtins} method-builtin-calls={method_builtins} method-intrinsic-calls={method_intrinsics} method-calls={method_calls} without-lowering-record={method_calls_unrecorded}")
     checked
 
@@ -681,11 +682,11 @@ fn resolution_audit_callee_kinds(mut report: AnalysisReport, sema: &Sema, mir_mo
 // stage's call (`x |> f(a)` carries the pipeline node). 0 for anything else.
 fn resolution_source_call(sema: &Sema, node: i32) -> i32:
     if node <= 0 or node >= sema.ast.node_count(): return 0
-    let kind = sema.ast.kind(node)
+    let kind = sema.ast.kind(node as NodeId)
     if kind == NodeKind.NK_CALL: return node
     if kind == NodeKind.NK_PIPELINE:
-        let stage = sema.ast.get_data1(node)
-        if stage > 0 and sema.ast.kind(stage) == NodeKind.NK_CALL: return stage
+        let stage = sema.ast.get_data1(node as NodeId)
+        if stage > 0 and sema.ast.kind(stage as NodeId) == NodeKind.NK_CALL: return stage
     0
 
 // Whether some call in `body` hands the value in `place`'s local to
@@ -735,22 +736,22 @@ fn resolution_audit_resolved_calls(mut report: AnalysisReport, sema: &Sema, mir_
             let node = body.call_ast_node(call_id)
             let call = resolution_source_call(sema, node)
             if call == 0: continue
-            let callee = sema.ast.get_data0(call)
+            let callee = sema.ast.get_data0(call as NodeId)
             var verdict = ""
             let mir_sym = mir_call_const_fn_sym(body, body.term_data0(bb))
             if mir_sym != 0 and body.call_intrinsic(call_id) == MirIntrinsic.NONE:
                 let mir_sema_sym = resolution_sema_sym(sema, pool, mir_sym)
                 let resolved: i32 = sema.comp_resolved.get(call) ?? 0
-                if sema.ast.kind(callee) == NodeKind.NK_IDENT and sema.call_callee_kind(call) == CallCalleeKind.Function:
+                if sema.ast.kind(callee as NodeId) == NodeKind.NK_IDENT and sema.call_callee_kind(call) == CallCalleeKind.Function:
                     checked = checked + 1
-                    let spelled = resolution_sema_sym(sema, pool, sema.ast.get_data0(callee))
+                    let spelled = resolution_sema_sym(sema, pool, sema.ast.get_data0(callee as NodeId))
                     if resolved != 0 and resolved != spelled: redirected = redirected + 1
                     if sema.ci_syms.contains(resolved) or sema.ci_syms.contains(spelled): foreign = foreign + 1
                     verdict = mir_resolved_callee_verdict(mir_sema_sym, resolved, spelled)
-                else if sema.ast.kind(callee) == NodeKind.NK_FIELD_ACCESS and sema.method_call_fields.contains(call):
+                else if sema.ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS and sema.method_call_fields.contains(call):
                     checked = checked + 1
                     methods = methods + 1
-                    let spelled = resolution_sema_sym(sema, pool, sema.ast.get_data1(callee))
+                    let spelled = resolution_sema_sym(sema, pool, sema.ast.get_data1(callee as NodeId))
                     verdict = mir_resolved_callee_verdict(mir_sema_sym, resolved, spelled)
             let conv: i32 = sema.call_value_conversions.get(call) ?? 0
             if verdict.len() == 0 and conv != 0 and (mir_sym == 0 or resolution_sema_sym(sema, pool, mir_sym) != conv):
@@ -793,12 +794,12 @@ fn resolution_audit_expr_operands(mut report: AnalysisReport, sema: &Sema, mir_m
             if sema_kind == TypeKind.TY_VOID or sema_kind == TypeKind.TY_NEVER or sema_kind == TypeKind.TY_ERR: continue
             if not sema.typed_expr_types.contains(node):
                 unrecorded += 1
-                let kind = sema.ast.kind(node) as i32
+                let kind = sema.ast.kind(node as NodeId) as i32
                 unrecorded_kinds.insert(kind, (unrecorded_kinds.get(kind).copied() ?? 0) + 1)
             checked = checked + 1
             if sema_ty == mir_ty or sema.types_identical(sema_ty, mir_ty): continue
             disagree = disagree + 1
-            report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: an expression lowered to an operand of another type (MIR {sema.type_name(mir_ty)}, Sema {sema.type_name(sema_ty)}, node kind {sema.ast.kind(node) as i32})")
+            report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: an expression lowered to an operand of another type (MIR {sema.type_name(mir_ty)}, Sema {sema.type_name(sema_ty)}, node kind {sema.ast.kind(node as NodeId) as i32})")
     report.note(f"resolution-audit: expression-operands judged={checked} disagree={disagree}")
     var by_kind = ""
     for (kind, count) in unrecorded_kinds: by_kind = by_kind ++ f" kind{kind}={count}"

@@ -3,6 +3,7 @@
 // Speaks JSON-RPC 2.0 over stdio using Content-Length framing.
 // Reuses the compiler frontend for diagnostics.
 
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use Ast

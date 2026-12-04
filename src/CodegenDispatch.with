@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Codegen
 use FnAbi
@@ -29,7 +30,7 @@ use TargetSpec
 
 impl Codegen:
     mut fn fail_mir_codegen_for_function(fn_node: i32, reason: &str):
-        let fn_sym = sema.fn_decl_semantic_symbol(fn_node, pool.get_data0(fn_node))
+        let fn_sym = sema.fn_decl_semantic_symbol(fn_node, pool.get_data0(fn_node as NodeId))
         let sema_name = sema_symbol_text(fn_sym)
         let fn_name = if sema_name.len() > 0: sema_name else: function_symbol_name(fn_sym)
         let decl_index = find_decl_index(fn_node)
@@ -55,10 +56,10 @@ impl Codegen:
         gen_function_dispatch_at(fn_node, find_decl_index(fn_node))
 
     mut fn gen_function_dispatch_at(fn_node: i32, decl_index: i32):
-        let flags = pool.get_data2(fn_node)
-        let fn_sym = sema.fn_decl_semantic_symbol_at(fn_node, pool.get_data0(fn_node), decl_index)
+        let flags = pool.get_data2(fn_node as NodeId)
+        let fn_sym = sema.fn_decl_semantic_symbol_at(fn_node, pool.get_data0(fn_node as NodeId), decl_index)
         // Skip functions with fn-level type params — compiled via monomorphization
-        let meta = pool.find_fn_meta(fn_node)
+        let meta = pool.find_fn_meta(fn_node as NodeId)
         if meta >= 0 and pool.fn_meta_tp_count(meta) > 0:
             return
         // Skip generic struct methods without fn_values — compiled via monomorphization
@@ -67,7 +68,7 @@ impl Codegen:
                 return
         // D39: an interface declaration is declared only (pass 1); the
         // bundle's object defines it.
-        if pool.fn_decl_body_is_interface(fn_node):
+        if pool.fn_decl_body_is_interface(fn_node as NodeId):
             return
         // D38: a function an embedded .wo bundle provides is declared only —
         // its body is the bundle's object, selected at link time.
@@ -88,7 +89,7 @@ impl Codegen:
                     let fn_value: i64 = fv.unwrap()
                     current_function_name_sym = fn_sym
                     debug_enter_function(fn_node, fn_sym, fn_value)
-                    let fn_span = pool.get_start(fn_node)
+                    let fn_span = pool.get_start(fn_node as NodeId)
                     debug_set_location(fn_span)
                 gen_function_mir(fn_node, body)
                 debug_clear_location()
@@ -871,7 +872,7 @@ impl Codegen:
         let fn_node = sema.generic_fn_node_for_symbol(callee_sym)
         if fn_node == 0:
             return false
-        let meta = pool.find_fn_meta(fn_node)
+        let meta = pool.find_fn_meta(fn_node as NodeId)
         if meta < 0 or pool.fn_meta_param_count(meta) == 0:
             return false
         let param_start = pool.fn_meta_param_start(meta)
@@ -9381,10 +9382,10 @@ impl Codegen:
         if by_node_ty.type_sym != 0:
             return by_node_ty
 
-        if pool.kind(arg_node) == NodeKind.NK_UNARY:
-            let op = pool.get_data0(arg_node)
+        if pool.kind(arg_node as NodeId) == NodeKind.NK_UNARY:
+            let op = pool.get_data0(arg_node as NodeId)
             if op == UnaryOp.UOP_REF or op == UnaryOp.UOP_RAW_REF_CONST or op == UnaryOp.UOP_RAW_REF_MUT:
-                let inner = pool.get_data1(arg_node)
+                let inner = pool.get_data1(arg_node as NodeId)
                 let inner_ty = sema_type_of_node(inner)
                 let by_inner_ty = mir_dyn_arg_info_from_sema_type(inner_ty, 1)
                 if by_inner_ty.type_sym != 0:
@@ -9422,18 +9423,18 @@ impl Codegen:
     fn current_return_option_payload_dyn_trait() -> i32:
         if current_function_node == 0:
             return 0
-        let meta = pool.find_fn_meta(current_function_node)
+        let meta = pool.find_fn_meta(current_function_node as NodeId)
         if meta < 0:
             return 0
         let ret_node = pool.fn_meta_ret(meta)
         if ret_node == 0:
             return 0
         var payload_node = ret_node
-        if pool.kind(ret_node) == NodeKind.NK_TYPE_GENERIC:
-            let base_sym = pool.get_data0(ret_node)
-            let arg_count = pool.get_data2(ret_node)
+        if pool.kind(ret_node as NodeId) == NodeKind.NK_TYPE_GENERIC:
+            let base_sym = pool.get_data0(ret_node as NodeId)
+            let arg_count = pool.get_data2(ret_node as NodeId)
             if intern.resolve(base_sym as Symbol) == "Option" and arg_count == 1:
-                payload_node = pool.get_extra(pool.get_data1(ret_node))
+                payload_node = pool.get_extra(pool.get_data1(ret_node as NodeId))
         codegen_dyn_trait_symbol_from_type_node(payload_node)
 
     fn current_method_suffix() -> str:
@@ -9489,11 +9490,11 @@ impl Codegen:
     fn codegen_dyn_trait_symbol_from_type_node(type_node: i32) -> i32:
         if type_node == 0:
             return 0
-        let kind = pool.kind(type_node)
+        let kind = pool.kind(type_node as NodeId)
         if kind == NodeKind.NK_TYPE_TRAIT_OBJ:
-            return pool.get_data0(type_node)
+            return pool.get_data0(type_node as NodeId)
         if kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR:
-            return codegen_dyn_trait_symbol_from_type_node(pool.get_data0(type_node))
+            return codegen_dyn_trait_symbol_from_type_node(pool.get_data0(type_node as NodeId))
         0
 
     mut fn mir_emit_dyn_call_error(msg: &str, next_bb: i32) -> bool:
@@ -9666,18 +9667,18 @@ impl Codegen:
     mut fn ast_static_type_expr(node: i32) -> i32:
         if node == 0:
             return 0
-        let kind = pool.kind(node)
+        let kind = pool.kind(node as NodeId)
         if kind == NodeKind.NK_IDENT:
             let local_ty = sema_type_of_node(node)
             if local_ty != 0:
                 return local_ty
         if kind == NodeKind.NK_FIELD_ACCESS:
-            let base = pool.get_data0(node)
-            let field = pool.get_data1(node)
+            let base = pool.get_data0(node as NodeId)
+            let field = pool.get_data1(node as NodeId)
             var base_ty = ast_static_type_expr(base)
             if base_ty == 0:
                 base_ty = sema_type_of_node(base)
-            if base_ty == 0 and current_method_owner_sym != 0 and pool.kind(base) == NodeKind.NK_IDENT and pool.get_data0(base) == sym_self:
+            if base_ty == 0 and current_method_owner_sym != 0 and pool.kind(base as NodeId) == NodeKind.NK_IDENT and pool.get_data0(base as NodeId) == sym_self:
                 base_ty = mono_struct_sema_type(current_method_owner_sym)
             if base_ty != 0:
                 var resolved = sema.resolve_alias(base_ty as TypeId) as i32
@@ -9696,7 +9697,7 @@ impl Codegen:
             if typed != 0:
                 return typed
         if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_NAMED:
-            let sym = pool.get_data0(node)
+            let sym = pool.get_data0(node as NodeId)
             let prim = sema.primitive_type_by_sym(sym)
             if prim != 0:
                 return prim as i32
@@ -9706,22 +9707,22 @@ impl Codegen:
         if kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
             return sema.resolve_type_expr_frozen(node) as i32
         if kind == NodeKind.NK_INDEX:
-            let base = pool.get_data0(node)
+            let base = pool.get_data0(node as NodeId)
             let base_sym =
-                if pool.kind(base) == NodeKind.NK_IDENT or pool.kind(base) == NodeKind.NK_TYPE_NAMED:
-                    pool.get_data0(base)
+                if pool.kind(base as NodeId) == NodeKind.NK_IDENT or pool.kind(base as NodeId) == NodeKind.NK_TYPE_NAMED:
+                    pool.get_data0(base as NodeId)
                 else:
                     0
             if base_sym == 0:
                 return 0
-            let arg1 = ast_static_type_expr(pool.get_data1(node))
+            let arg1 = ast_static_type_expr(pool.get_data1(node as NodeId))
             if arg1 == 0:
                 return 0
             let args: List[i32] = []
             args.push(arg1)
             var arg_count: i32 = 1
-            if pool.get_data2(node) != 0:
-                let arg2 = ast_static_type_expr(pool.get_data2(node))
+            if pool.get_data2(node as NodeId) != 0:
+                let arg2 = ast_static_type_expr(pool.get_data2(node as NodeId))
                 if arg2 == 0:
                     return 0
                 args.push(arg2)
@@ -9766,8 +9767,8 @@ impl Codegen:
                 break
         if impl_index <= 0:
             return 0
-        let impl_start = pool.get_start(impl_node)
-        let impl_end = pool.get_end(impl_node)
+        let impl_start = pool.get_start(impl_node as NodeId)
+        let impl_end = pool.get_end(impl_node as NodeId)
         var di = impl_index
         while di > 0:
             di = di - 1
@@ -10911,9 +10912,9 @@ impl Codegen:
             // Inline assembly: read template, constraints, and operands from AST node
             let asm_node = body.call_ast_node(args_id)
             if asm_node != 0:
-                let asm_tmpl_sym = pool.get_data0(asm_node)
-                let asm_constr_sym = pool.get_data1(asm_node)
-                let asm_packed_d2 = pool.get_data2(asm_node)
+                let asm_tmpl_sym = pool.get_data0(asm_node as NodeId)
+                let asm_constr_sym = pool.get_data1(asm_node as NodeId)
+                let asm_packed_d2 = pool.get_data2(asm_node as NodeId)
                 let asm_flags = asm_packed_d2 & 0xFF
                 let asm_extra_start = asm_packed_d2 >> 8
                 // Decode string escapes (e.g. \n between instructions) — the
@@ -12313,9 +12314,9 @@ impl Codegen:
         var dyn_info = mir_dyn_arg_info_from_operand(body, operand_id, arg_val)
         if dyn_info.type_sym == 0:
             let dyn_call_node = body.call_ast_node(args_id)
-            if dyn_call_node > 0 and pool.kind(dyn_call_node) == NodeKind.NK_CALL:
-                let dyn_ast_arg_start = pool.get_data1(dyn_call_node)
-                let dyn_ast_arg_count = pool.get_data2(dyn_call_node)
+            if dyn_call_node > 0 and pool.kind(dyn_call_node as NodeId) == NodeKind.NK_CALL:
+                let dyn_ast_arg_start = pool.get_data1(dyn_call_node as NodeId)
+                let dyn_ast_arg_count = pool.get_data2(dyn_call_node as NodeId)
                 if ai < dyn_ast_arg_count:
                     let dyn_arg_node = pool.get_extra(dyn_ast_arg_start + ai)
                     dyn_info = mir_dyn_arg_info_from_ast_node(dyn_arg_node, arg_val)
@@ -12491,10 +12492,10 @@ impl Codegen:
                                 if gc_method_text_sm[gc_mn_i] == 46:
                                     gc_method_name_sm = gc_method_text_sm.slice((gc_mn_i + 1), gc_method_text_sm.len())
                                     break
-                            if gc_method_name_sm.len() == 0 and pool.kind(gc_node) == NodeKind.NK_CALL:
-                                let gc_callee_node_sm = pool.get_data0(gc_node)
-                                if pool.kind(gc_callee_node_sm) == NodeKind.NK_FIELD_ACCESS:
-                                    gc_method_name_sm = codegen_symbol_text(pool.get_data1(gc_callee_node_sm))
+                            if gc_method_name_sm.len() == 0 and pool.kind(gc_node as NodeId) == NodeKind.NK_CALL:
+                                let gc_callee_node_sm = pool.get_data0(gc_node as NodeId)
+                                if pool.kind(gc_callee_node_sm as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                                    gc_method_name_sm = codegen_symbol_text(pool.get_data1(gc_callee_node_sm as NodeId))
                             if gc_method_name_sm.len() > 0:
                                 let gc_recv_val_sm = mir_eval_operand(body, gc_recv_op_sm, 0)
                                 let gc_recv_ty_sm = wl_type_of(gc_recv_val_sm)
@@ -12503,7 +12504,7 @@ impl Codegen:
                                 // loaded box value (T*).
                                 let gc_recv_ref_sm = marshal_ref_addr(body, gc_recv_op_sm, gc_recv_val_sm)
                                 let gc_pre_args_sm = mir_eval_call_arg_range(body, args_id, 1, gc_mir_count_sm - 1, 1)
-                                let gc_call_args_start_sm = if pool.kind(gc_node) == NodeKind.NK_CALL: pool.get_data1(gc_node) else: 0
+                                let gc_call_args_start_sm = if pool.kind(gc_node as NodeId) == NodeKind.NK_CALL: pool.get_data1(gc_node as NodeId) else: 0
                                 let gc_result_sm = monomorphize_struct_method_core(gc_owner_sm, gc_method_name_sm, gc_struct_method_decl.unwrap(), gc_recv_val_sm, gc_recv_ref_sm, gc_node, gc_recv_ty_sm, gc_call_args_start_sm, gc_mir_count_sm - 1, gc_node, body.call_sig_index(args_id), body.call_mono_sym(args_id), gc_pre_args_sm)
                                 if dest_place >= 0 and gc_result_sm != 0:
                                     let gc_ret_ty_sm = wl_type_of(gc_result_sm)
@@ -12526,28 +12527,28 @@ impl Codegen:
                     gc_call_builtin == CallBuiltin.EmbedFile or gc_call_builtin == CallBuiltin.Chan or gc_call_builtin == CallBuiltin.KeyHash or
                     gc_call_builtin == CallBuiltin.OffsetOf
                 let gc_fallback_mir_count = body.call_arg_counts[args_id]
-                let gc_fallback_ast_count = if pool.kind(gc_node) == NodeKind.NK_CALL: pool.get_data2(gc_node) else: -1
+                let gc_fallback_ast_count = if pool.kind(gc_node as NodeId) == NodeKind.NK_CALL: pool.get_data2(gc_node as NodeId) else: -1
                 var gc_is_static_field_access_call = false
                 var gc_is_static_generic_struct_method_call = false
                 // Scoped spawn/join are Sema's builtin record (#2043).
                 let gc_is_sync_scope_spawn_call = gc_call_builtin == CallBuiltin.ScopeSpawn
                 let gc_is_scoped_join_call = gc_call_builtin == CallBuiltin.ScopedJoin
-                if pool.kind(gc_node) == NodeKind.NK_CALL:
-                    let gc_static_probe_callee = pool.get_data0(gc_node)
-                    if pool.kind(gc_static_probe_callee) == NodeKind.NK_FIELD_ACCESS:
+                if pool.kind(gc_node as NodeId) == NodeKind.NK_CALL:
+                    let gc_static_probe_callee = pool.get_data0(gc_node as NodeId)
+                    if pool.kind(gc_static_probe_callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
                         if gc_fallback_mir_count == gc_fallback_ast_count:
                             gc_is_static_field_access_call = true
-                        let gc_static_probe_recv = pool.get_data0(gc_static_probe_callee)
-                        let gc_static_probe_kind = pool.kind(gc_static_probe_recv)
+                        let gc_static_probe_recv = pool.get_data0(gc_static_probe_callee as NodeId)
+                        let gc_static_probe_kind = pool.kind(gc_static_probe_recv as NodeId)
                         var gc_static_probe_owner: i32 = 0
                         if gc_static_probe_kind == NodeKind.NK_TYPE_NAMED:
-                            gc_static_probe_owner = pool.get_data0(gc_static_probe_recv)
+                            gc_static_probe_owner = pool.get_data0(gc_static_probe_recv as NodeId)
                         else if gc_static_probe_kind == NodeKind.NK_TYPE_GENERIC or gc_static_probe_kind == NodeKind.NK_INDEX:
-                            let gc_static_probe_base = pool.get_data0(gc_static_probe_recv)
-                            if pool.kind(gc_static_probe_base) == NodeKind.NK_IDENT or pool.kind(gc_static_probe_base) == NodeKind.NK_TYPE_NAMED:
-                                gc_static_probe_owner = pool.get_data0(gc_static_probe_base)
+                            let gc_static_probe_base = pool.get_data0(gc_static_probe_recv as NodeId)
+                            if pool.kind(gc_static_probe_base as NodeId) == NodeKind.NK_IDENT or pool.kind(gc_static_probe_base as NodeId) == NodeKind.NK_TYPE_NAMED:
+                                gc_static_probe_owner = pool.get_data0(gc_static_probe_base as NodeId)
                         else if gc_static_probe_kind == NodeKind.NK_IDENT:
-                            let gc_static_probe_sym = pool.get_data0(gc_static_probe_recv)
+                            let gc_static_probe_sym = pool.get_data0(gc_static_probe_recv as NodeId)
                             if generic_structs.contains(gc_static_probe_sym):
                                 gc_static_probe_owner = gc_static_probe_sym
                         if gc_static_probe_owner != 0 and not generic_structs.contains(gc_static_probe_owner):
@@ -12562,12 +12563,12 @@ impl Codegen:
                     if gc_gf.is_some():
                         let gc_mir_start = body.call_arg_starts[args_id]
                         let gc_mir_count = body.call_arg_counts[args_id]
-                        let gc_as = pool.get_data1(gc_node)
+                        let gc_as = pool.get_data1(gc_node as NodeId)
                         let gc_arg_vals: List[i64] = []
                         let gc_arg_tys: List[i64] = []
                         let gc_arg_nodes: List[i32] = []
                         let gc_arg_sema_tys: List[i32] = []
-                        let gc_ast_count = pool.get_data2(gc_node)
+                        let gc_ast_count = pool.get_data2(gc_node as NodeId)
                         // #D6: hoist the owner lookup so the ref-ABI classification is
                         // queried PER PARAMETER (not just param 0) — every IndirectPlace
                         // argument marshals through the one policy, which is what lets a
@@ -12575,7 +12576,7 @@ impl Codegen:
                         var gc_ra_param_start: i32 = -1
                         var gc_ra_owner_sym: i32 = 0
                         var gc_ra_owner_ty: i32 = 0
-                        let gc_fn_meta = pool.find_fn_meta(gc_gf.unwrap())
+                        let gc_fn_meta = pool.find_fn_meta(gc_gf.unwrap() as NodeId)
                         if gc_fn_meta >= 0:
                             gc_ra_param_start = pool.fn_meta_param_start(gc_fn_meta)
                             let gc_method_text = codegen_symbol_text(gc_callee_sym)
@@ -12607,10 +12608,10 @@ impl Codegen:
                             gc_arg_vals.push(gc_val)
                             gc_arg_tys.push(wl_type_of(gc_raw_val))
                             var gc_arg_sema = mir_operand_sema_type(body, gc_op)
-                            if gc_arg_sema == 0 and gc_ai == 0 and pool.kind(gc_node) == NodeKind.NK_CALL:
-                                let gc_callee_node = pool.get_data0(gc_node)
-                                if pool.kind(gc_callee_node) == NodeKind.NK_FIELD_ACCESS:
-                                    gc_arg_sema = ast_static_type_expr(pool.get_data0(gc_callee_node))
+                            if gc_arg_sema == 0 and gc_ai == 0 and pool.kind(gc_node as NodeId) == NodeKind.NK_CALL:
+                                let gc_callee_node = pool.get_data0(gc_node as NodeId)
+                                if pool.kind(gc_callee_node as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                                    gc_arg_sema = ast_static_type_expr(pool.get_data0(gc_callee_node as NodeId))
                             gc_arg_sema_tys.push(gc_arg_sema)
                         let gc_result = monomorphize_generic_call_core(gc_callee_sym, gc_gf.unwrap(), gc_as, gc_mir_count, gc_node, gc_contract_sig, gc_contract_sym, gc_arg_vals, gc_arg_tys, gc_arg_nodes, gc_arg_sema_tys)
                         if dest_place >= 0 and gc_result != 0:
@@ -12633,9 +12634,9 @@ impl Codegen:
                 let gc_synth_mir_start = body.call_arg_starts[args_id]
                 let gc_synth_mir_count = body.call_arg_counts[args_id]
                 var gc_synth_direct_method = true
-                if pool.kind(gc_node) == NodeKind.NK_CALL:
-                    let gc_synth_callee_node = pool.get_data0(gc_node)
-                    if pool.kind(gc_synth_callee_node) == NodeKind.NK_FIELD_ACCESS:
+                if pool.kind(gc_node as NodeId) == NodeKind.NK_CALL:
+                    let gc_synth_callee_node = pool.get_data0(gc_node as NodeId)
+                    if pool.kind(gc_synth_callee_node as NodeId) == NodeKind.NK_FIELD_ACCESS:
                         gc_synth_direct_method = false
                 if not gc_is_generic_builtin and gc_synth_direct_method and gc_synth_method_decl.is_some() and gc_synth_method_decl.unwrap() > 0 and gc_synth_mir_count > 0:
                     let gc_synth_recv_op = body.call_arg_operands[gc_synth_mir_start]
@@ -12850,16 +12851,16 @@ impl Codegen:
                     if gc_builtin == CallBuiltin.Channel or gc_builtin == CallBuiltin.Send or gc_builtin == CallBuiltin.Recv or gc_builtin == CallBuiltin.Close:
                         return mir_emit_free_channel_builtin(body, gc_builtin, args_id, dest_place, next_bb)
 
-                let gc_callee_field = pool.get_data0(gc_node)
+                let gc_callee_field = pool.get_data0(gc_node as NodeId)
 
                 // Static methods on a resolved type expression inside generic code:
                 // after monomorphization, `T.deserialize(x)` may have `T` resolved
                 // to a concrete type such as `i32`. Dispatch directly to the
                 // concrete method symbol (`i32.deserialize`) instead of treating it
                 // as an unresolved generic call.
-                if pool.kind(gc_callee_field) == NodeKind.NK_FIELD_ACCESS:
-                    let gc_static_type_expr = pool.get_data0(gc_callee_field)
-                    let gc_static_method_sym = pool.get_data1(gc_callee_field)
+                if pool.kind(gc_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let gc_static_type_expr = pool.get_data0(gc_callee_field as NodeId)
+                    let gc_static_method_sym = pool.get_data1(gc_callee_field as NodeId)
                     let gc_static_recv_type = ast_static_type_expr(gc_static_type_expr)
                     if gc_static_recv_type > 0:
                         let gc_static_type_name = sema.type_name(gc_static_recv_type)
@@ -12872,7 +12873,7 @@ impl Codegen:
                             let gc_static_fn_type: i64 = gc_static_ft.unwrap()
                             let gc_static_mir_start = body.call_arg_starts[args_id]
                             let gc_static_mir_count = body.call_arg_counts[args_id]
-                            let gc_static_call_args_start = pool.get_data1(gc_node)
+                            let gc_static_call_args_start = pool.get_data1(gc_node as NodeId)
                             let gc_static_args = mir_eval_call_arg_range(body, args_id, 0, gc_static_mir_count, 0)
                             let gc_static_result = build_call_fn_value(gc_static_fn_sym, gc_static_fn_value, gc_static_fn_type, gc_static_call_args_start, 0, gc_static_args, gc_static_mir_count, "static method " ++ gc_static_type_name ++ "." ++ gc_static_method_name, gc_node)
                             if dest_place >= 0 and gc_static_result != 0:
@@ -12890,18 +12891,18 @@ impl Codegen:
 
                 // Static generic struct methods: Cell.wrap(v) needs the concrete
                 // owner instantiation before its signature can be lowered.
-                if pool.kind(gc_callee_field) == NodeKind.NK_FIELD_ACCESS:
-                    let gc_static_self = pool.get_data0(gc_callee_field)
-                    let gc_static_method_sym = pool.get_data1(gc_callee_field)
+                if pool.kind(gc_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let gc_static_self = pool.get_data0(gc_callee_field as NodeId)
+                    let gc_static_method_sym = pool.get_data1(gc_callee_field as NodeId)
                     var gc_static_owner_sym: i32 = 0
-                    let gc_static_self_kind = pool.kind(gc_static_self)
+                    let gc_static_self_kind = pool.kind(gc_static_self as NodeId)
                     if gc_static_self_kind == NodeKind.NK_IDENT or gc_static_self_kind == NodeKind.NK_TYPE_NAMED:
-                        gc_static_owner_sym = pool.get_data0(gc_static_self)
+                        gc_static_owner_sym = pool.get_data0(gc_static_self as NodeId)
                     else if gc_static_self_kind == NodeKind.NK_INDEX or gc_static_self_kind == NodeKind.NK_TYPE_GENERIC:
-                        let gc_static_base = pool.get_data0(gc_static_self)
-                        let gc_static_base_kind = pool.kind(gc_static_base)
+                        let gc_static_base = pool.get_data0(gc_static_self as NodeId)
+                        let gc_static_base_kind = pool.kind(gc_static_base as NodeId)
                         if gc_static_base_kind == NodeKind.NK_IDENT or gc_static_base_kind == NodeKind.NK_TYPE_NAMED:
-                            gc_static_owner_sym = pool.get_data0(gc_static_base)
+                            gc_static_owner_sym = pool.get_data0(gc_static_base as NodeId)
                     var gc_static_owner_lookup_sym = gc_static_owner_sym
                     if gc_static_owner_lookup_sym != 0 and not generic_structs.contains(gc_static_owner_lookup_sym):
                         let gc_static_owner_text = codegen_symbol_text(gc_static_owner_lookup_sym)
@@ -12918,7 +12919,7 @@ impl Codegen:
                         if gc_static_decl.is_some():
                             let gc_static_mir_start = body.call_arg_starts[args_id]
                             let gc_static_mir_count = body.call_arg_counts[args_id]
-                            let gc_static_call_args_start = pool.get_data1(gc_node)
+                            let gc_static_call_args_start = pool.get_data1(gc_node as NodeId)
                             let gc_static_args: List[i64] = []
                             let gc_static_arg_tys: List[i64] = []
                             let gc_static_arg_nodes: List[i32] = []
@@ -12962,9 +12963,9 @@ impl Codegen:
                                 return true
 
                 // Try method call dispatch for generic struct methods
-                if pool.kind(gc_callee_field) == NodeKind.NK_FIELD_ACCESS:
-                    let gc_self_expr_node = pool.get_data0(gc_callee_field)
-                    let gc_method_sym = pool.get_data1(gc_callee_field)
+                if pool.kind(gc_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let gc_self_expr_node = pool.get_data0(gc_callee_field as NodeId)
+                    let gc_method_sym = pool.get_data1(gc_callee_field as NodeId)
                     let gc_method_text = codegen_ast_method_symbol_text(gc_method_sym)
                     let gc_method_dispatch_sym =
                         if gc_method_text.len() > 0:
@@ -13004,7 +13005,7 @@ impl Codegen:
                             gc_recv_type_sym = ensure_generic_method_owner_sym(gc_recv_type_unwrapped)
                         if gc_recv_type_sym == 0:
                             gc_recv_type_sym = find_struct_type_by_llvm(gc_recv_ty)
-                        if current_method_owner_sym != 0 and pool.kind(gc_self_expr_node) == NodeKind.NK_IDENT:
+                        if current_method_owner_sym != 0 and pool.kind(gc_self_expr_node as NodeId) == NodeKind.NK_IDENT:
                             gc_recv_type_sym = current_method_owner_sym
                         // Generic struct method: receiver is monomorphized generic struct
                         let gc_base_opt = mono_struct_base.get(gc_recv_type_sym)
@@ -13017,7 +13018,7 @@ impl Codegen:
                             if not gc_gsm.is_some() and gc_callee_sym != 0 and gc_callee_sym != gc_fn_sym_early:
                                 gc_gsm = lookup_generic_struct_method_decl(gc_callee_sym)
                             // Build pre-evaluated args (method args only, not self)
-                            let gc_call_args_start = pool.get_data1(gc_node)
+                            let gc_call_args_start = pool.get_data1(gc_node as NodeId)
                             let gc_method_arg_count = gc_mir_count - 1
                             let gc_pre_args = mir_eval_call_arg_range(body, args_id, 1, gc_method_arg_count, 1)
                             if gc_gsm.is_some() and gc_gsm.unwrap() > 0:
@@ -13072,7 +13073,7 @@ impl Codegen:
                             if gc_direct_fv2.is_some() and gc_direct_ft2.is_some():
                                 let gc_direct_fn_value: i64 = gc_direct_fv2.unwrap()
                                 let gc_direct_fn_type: i64 = gc_direct_ft2.unwrap()
-                                let gc_direct_call_args_start = pool.get_data1(gc_node)
+                                let gc_direct_call_args_start = pool.get_data1(gc_node as NodeId)
                                 let gc_direct_method_arg_count = gc_mir_count - 1
                                 let gc_direct_args: List[i64] = []
                                 let gc_direct_is_ref = is_ref_param(gc_direct_fn_sym, 0)
@@ -13099,11 +13100,11 @@ impl Codegen:
                                 return true
 
                 // Disc enum static methods: Direction.from_int(n)
-                if pool.kind(gc_callee_field) == NodeKind.NK_FIELD_ACCESS:
-                    let gc_de_self = pool.get_data0(gc_callee_field)
-                    let gc_de_method_sym = pool.get_data1(gc_callee_field)
-                    if gc_de_method_sym == sym_from_int and pool.kind(gc_de_self) == NodeKind.NK_IDENT:
-                        let gc_de_type_sym = pool.get_data0(gc_de_self)
+                if pool.kind(gc_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let gc_de_self = pool.get_data0(gc_callee_field as NodeId)
+                    let gc_de_method_sym = pool.get_data1(gc_callee_field as NodeId)
+                    if gc_de_method_sym == sym_from_int and pool.kind(gc_de_self as NodeId) == NodeKind.NK_IDENT:
+                        let gc_de_type_sym = pool.get_data0(gc_de_self as NodeId)
                         let gc_de_opt = disc_enum_type_map.get(gc_de_type_sym)
                         if gc_de_opt.is_some():
                             let gc_de_type: i32 = gc_de_opt.unwrap()
@@ -13129,11 +13130,11 @@ impl Codegen:
                                 return true
 
                 // Disc enum variant constructor with payload: Msg.Move(10, 20)
-                if pool.kind(gc_callee_field) == NodeKind.NK_FIELD_ACCESS:
-                    let gc_vc_self = pool.get_data0(gc_callee_field)
-                    let gc_vc_variant_sym = pool.get_data1(gc_callee_field)
-                    if pool.kind(gc_vc_self) == NodeKind.NK_IDENT:
-                        let gc_vc_type_sym = pool.get_data0(gc_vc_self)
+                if pool.kind(gc_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let gc_vc_self = pool.get_data0(gc_callee_field as NodeId)
+                    let gc_vc_variant_sym = pool.get_data1(gc_callee_field as NodeId)
+                    if pool.kind(gc_vc_self as NodeId) == NodeKind.NK_IDENT:
+                        let gc_vc_type_sym = pool.get_data0(gc_vc_self as NodeId)
                         var gc_vc_is_enum = false
                         let gc_vc_de_opt = disc_enum_type_map.get(gc_vc_type_sym)
                         if gc_vc_de_opt.is_some():
@@ -13167,16 +13168,16 @@ impl Codegen:
                             return true
 
                 // Fallback: trait method call on concrete type (e.g. self.show() in blanket impl)
-                if pool.kind(gc_callee_field) == NodeKind.NK_FIELD_ACCESS:
-                    let gc_fb_method_sym = pool.get_data1(gc_callee_field)
+                if pool.kind(gc_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let gc_fb_method_sym = pool.get_data1(gc_callee_field as NodeId)
                     let gc_fb_method = codegen_ast_method_symbol_text(gc_fb_method_sym)
                     let gc_fb_mir_start = body.call_arg_starts[args_id]
                     let gc_fb_mir_count = body.call_arg_counts[args_id]
                     // Try qualified name lookups: OwnerType.method, then TraitName.method
                     var gc_fb_fn_sym: i32 = 0
-                    let gc_fb_recv = pool.get_data0(gc_callee_field)
+                    let gc_fb_recv = pool.get_data0(gc_callee_field as NodeId)
                     let gc_fb_is_direct_self =
-                        pool.kind(gc_fb_recv) == NodeKind.NK_IDENT and pool.get_data0(gc_fb_recv) == sym_self
+                        pool.kind(gc_fb_recv as NodeId) == NodeKind.NK_IDENT and pool.get_data0(gc_fb_recv as NodeId) == sym_self
                     if current_method_owner_sym != 0 and gc_fb_is_direct_self:
                         let gc_fb_owner = intern.resolve(current_method_owner_sym as Symbol)
                         let gc_fb_q1 = gc_fb_owner ++ "." ++ gc_fb_method
@@ -13197,7 +13198,7 @@ impl Codegen:
                                 let gc_fb_recv_ty = wl_type_of(gc_fb_recv_val)
                                 let gc_fb_recv_ref_ptr = marshal_ref_addr(body, gc_fb_recv_op, gc_fb_recv_val)
                                 let gc_fb_pre_args = mir_eval_call_arg_range(body, args_id, 1, gc_fb_mir_count - 1, 1)
-                                let gc_fb_call_args_start = if pool.kind(gc_node) == NodeKind.NK_CALL: pool.get_data1(gc_node) else: 0
+                                let gc_fb_call_args_start = if pool.kind(gc_node as NodeId) == NodeKind.NK_CALL: pool.get_data1(gc_node as NodeId) else: 0
                                 let gc_fb_result = monomorphize_struct_method_core(gc_fb_owner_sym, gc_fb_method, gc_fb_trait_decl, gc_fb_recv_val, gc_fb_recv_ref_ptr, gc_fb_recv, gc_fb_recv_ty, gc_fb_call_args_start, gc_fb_mir_count - 1, gc_node, body.call_sig_index(args_id), body.call_mono_sym(args_id), gc_fb_pre_args)
                                 if dest_place >= 0 and gc_fb_result != 0:
                                     let gc_fb_ret_ty = wl_type_of(gc_fb_result)
@@ -13258,10 +13259,10 @@ impl Codegen:
                 // body. The receiver may still be typed as `Self`, so owner
                 // recovery from the operand can fail even though the current
                 // method owner has the exact type-parameter bindings we need.
-                if current_method_owner_sym != 0 and pool.kind(gc_callee_field) == NodeKind.NK_FIELD_ACCESS:
-                    let gc_cur_recv = pool.get_data0(gc_callee_field)
-                    if pool.kind(gc_cur_recv) == NodeKind.NK_IDENT:
-                        let gc_cur_method_sym = pool.get_data1(gc_callee_field)
+                if current_method_owner_sym != 0 and pool.kind(gc_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let gc_cur_recv = pool.get_data0(gc_callee_field as NodeId)
+                    if pool.kind(gc_cur_recv as NodeId) == NodeKind.NK_IDENT:
+                        let gc_cur_method_sym = pool.get_data1(gc_callee_field as NodeId)
                         let gc_cur_method = codegen_ast_method_symbol_text(gc_cur_method_sym)
                         let gc_cur_name = if gc_cur_method.len() > 0: gc_cur_method else: if gc_callee_sym > 0: with_str_clone_ref(intern.resolve(gc_callee_sym as Symbol)) else: ""
                         if gc_cur_name.len() > 0:
@@ -13281,7 +13282,7 @@ impl Codegen:
                                         let gc_cur_recv_val = mir_eval_operand(body, gc_cur_recv_op, 0)
                                         let gc_cur_recv_ty = wl_type_of(gc_cur_recv_val)
                                         let gc_cur_recv_ref_ptr = marshal_ref_addr(body, gc_cur_recv_op, gc_cur_recv_val)
-                                        let gc_cur_call_args_start = pool.get_data1(gc_node)
+                                        let gc_cur_call_args_start = pool.get_data1(gc_node as NodeId)
                                         let gc_cur_method_arg_count = gc_cur_mir_count - 1
                                         let gc_cur_pre_args = mir_eval_call_arg_range(body, args_id, 1, gc_cur_method_arg_count, 1)
                                         let gc_cur_result = monomorphize_struct_method_core(current_method_owner_sym, gc_cur_name, gc_cur_decl.unwrap(), gc_cur_recv_val, gc_cur_recv_ref_ptr, gc_cur_recv, gc_cur_recv_ty, gc_cur_call_args_start, gc_cur_method_arg_count, gc_node, body.call_sig_index(args_id), body.call_mono_sym(args_id), gc_cur_pre_args)
@@ -13441,10 +13442,10 @@ impl Codegen:
                             if not enum_type_map.get(current_method_owner_sym).is_some():
                                 gc_is_blanket = true
                 if not gc_is_blanket:
-                    let fatal_callee_field = pool.get_data0(gc_node)
+                    let fatal_callee_field = pool.get_data0(gc_node as NodeId)
                     let fatal_recv =
-                        if pool.kind(fatal_callee_field) == NodeKind.NK_FIELD_ACCESS:
-                            pool.get_data0(fatal_callee_field)
+                        if pool.kind(fatal_callee_field as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                            pool.get_data0(fatal_callee_field as NodeId)
                         else:
                             0
                     var fatal_recv_ty = ast_static_type_expr(fatal_recv)
@@ -13455,19 +13456,19 @@ impl Codegen:
                         fatal_recv_ty = mir_operand_sema_type(body, fatal_recv_op)
                     if debug_method_dispatch_enabled() and fatal_recv != 0:
                         let fatal_base =
-                            if pool.kind(fatal_recv) == NodeKind.NK_FIELD_ACCESS:
-                                pool.get_data0(fatal_recv)
+                            if pool.kind(fatal_recv as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                                pool.get_data0(fatal_recv as NodeId)
                             else:
                                 0
                         let fatal_base_ty = if fatal_base != 0: ast_static_type_expr(fatal_base) else: 0
                         let fatal_base_local_ty = if fatal_base != 0: sema_type_of_node(fatal_base) else: 0
                         let fatal_field =
-                            if pool.kind(fatal_recv) == NodeKind.NK_FIELD_ACCESS:
-                                pool.get_data1(fatal_recv)
+                            if pool.kind(fatal_recv as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                                pool.get_data1(fatal_recv as NodeId)
                             else:
                                 0
                         with_eprint(f"[generic-call-unhandled] recv_ast_ty={ast_static_type_expr(fatal_recv)} recv_mir_ty={fatal_recv_ty} base_ast_ty={fatal_base_ty} base_local_ty={fatal_base_local_ty} owner={function_symbol_name(current_method_owner_sym)} field_sym={fatal_field} field_text={if fatal_field != 0: with_str_clone_ref(intern.resolve(fatal_field as Symbol)) else: \"\"}")
-                    with_eprint(f"FATAL: unhandled MirIntrinsic.GENERIC_CALL sym={gc_name} node_kind={pool.kind(gc_node)} recv_ty={fatal_recv_ty} recv_kind={if fatal_recv != 0: pool.kind(fatal_recv) else: -1} arg_count={fatal_mir_count}")
+                    with_eprint(f"FATAL: unhandled MirIntrinsic.GENERIC_CALL sym={gc_name} node_kind={pool.kind(gc_node as NodeId)} recv_ty={fatal_recv_ty} recv_kind={if fatal_recv != 0: pool.kind(fatal_recv as NodeId) else: -1} arg_count={fatal_mir_count}")
                     had_error = 1
                     return false
                 if next_bb >= 0 and next_bb < mir_bb_values.len():
@@ -13964,8 +13965,8 @@ impl Codegen:
     // fallback was a constant `ret 0`/`null` or a bare `unreachable`, and
     // the program compiled.
     mut fn mir_emit_failed(what: &str, fn_name: &str, loc_node: i32, span: i32):
-        let file_id = if loc_node > 0: pool.file(loc_node) else: FileId(0)
-        let offset = if span > 0: span else: if loc_node > 0: pool.get_start(loc_node) else: 0
+        let file_id = if loc_node > 0: pool.file(loc_node as NodeId) else: FileId(0)
+        let offset = if span > 0: span else: if loc_node > 0: pool.get_start(loc_node as NodeId) else: 0
         let loc = sema.source_location_for_file_id(file_id, offset)
         with_eprint(f"error: BUG: codegen could not emit {what} of '{fn_name}' at {debug_source_path(file_id as i32)}:{loc.line + 1}:{loc.col + 1} (#2006: post-Sema MIR must lower)\n")
         had_error = 1
@@ -14257,7 +14258,7 @@ impl Codegen:
 
         mir_bind_global_locals(body)
 
-        let meta = pool.find_fn_meta(fn_node)
+        let meta = pool.find_fn_meta(fn_node as NodeId)
         var param_start: i32 = 0
         var param_count: i32 = 0
         var has_ast_params = 0
@@ -14298,8 +14299,8 @@ impl Codegen:
             if bind_fn_abi_owned_place(body, name_sym, pi, p_name, param_val): continue
             let body_sig = sema.get_sig(name_sym)
             let sema_share = body_sig >= 0 and pi < sema.sig_get_param_count(body_sig) and sema.sig_param_uses_value_ref_abi(body_sig, pi) != 0
-            let place_param_fact = (sema_share or is_ref_param(name_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node) != NodeKind.NK_TYPE_REF)
-            if mode_decide(MODE_SITE_PARAM_PLACE_ALIAS, place_param_fact, (sema_share or is_ref_param(name_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node) != NodeKind.NK_TYPE_REF) and wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
+            let place_param_fact = (sema_share or is_ref_param(name_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF)
+            if mode_decide(MODE_SITE_PARAM_PLACE_ALIAS, place_param_fact, (sema_share or is_ref_param(name_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF) and wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
                 var value_ref_ty = mir_sema_type_to_llvm(if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0)
                 if value_ref_ty == 0 and body_sig >= 0 and pi < sema.sig_get_param_count(body_sig):
                     // #2043: Sema's signature types a parameter its MIR local does not.
@@ -14322,7 +14323,7 @@ impl Codegen:
                 wl_build_store(builder, unpacked, direct_alloca)
                 record_local(p_name, direct_alloca, param_type, 1)
                 var p_sema_ty_direct = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-                let p_direct_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node) == TYPE_TRAIT_OBJECT_IMPL
+                let p_direct_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL
                 if p_type_node != 0 and not p_direct_is_impl_trait:
                     let resolved_p_sema_direct = sema.resolve_type_expr_frozen(p_type_node)
                     if resolved_p_sema_direct != 0:
@@ -14331,15 +14332,15 @@ impl Codegen:
                 mir_local_ptrs.insert(pi + 1, direct_alloca)
                 mir_local_types.insert(pi + 1, param_type)
                 if p_type_node != 0:
-                    let pk = pool.kind(p_type_node)
+                    let pk = pool.kind(p_type_node as NodeId)
                     if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                        let pointee_node = pool.get_data0(p_type_node)
-                        if pool.kind(pointee_node) == NodeKind.NK_TYPE_NAMED:
-                            let ps = pool.get_data0(pointee_node)
+                        let pointee_node = pool.get_data0(p_type_node as NodeId)
+                        if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+                            let ps = pool.get_data0(pointee_node as NodeId)
                             if struct_type_map.get(ps).is_some():
                                 record_local_pointee_struct(p_name, ps)
                     if pk == NodeKind.NK_TYPE_NAMED:
-                        let p_sym = pool.get_data0(p_type_node)
+                        let p_sym = pool.get_data0(p_type_node as NodeId)
                         check_self_owner_recorded(method_owner_sym, p_name, p_sym)
                 record_codegen_param_binding(body, name_sym, pi, AnalysisMarshalStrategy.CalleeDirectValue, param_val, direct_alloca)
                 continue
@@ -14351,7 +14352,7 @@ impl Codegen:
                 wl_build_store(builder, loaded, byval_alloca)
                 record_local(p_name, byval_alloca, param_type, 1)
                 var p_sema_ty = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-                let p_byval_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node) == TYPE_TRAIT_OBJECT_IMPL
+                let p_byval_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL
                 if p_type_node != 0 and not p_byval_is_impl_trait:
                     let resolved_p_sema = sema.resolve_type_expr_frozen(p_type_node)
                     if resolved_p_sema != 0:
@@ -14360,20 +14361,20 @@ impl Codegen:
                 mir_local_ptrs.insert(pi + 1, byval_alloca)
                 mir_local_types.insert(pi + 1, param_type)
                 if p_type_node != 0:
-                    let pk = pool.kind(p_type_node)
+                    let pk = pool.kind(p_type_node as NodeId)
                     if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                        let pointee_node = pool.get_data0(p_type_node)
-                        if pool.kind(pointee_node) == NodeKind.NK_TYPE_NAMED:
-                            let ps = pool.get_data0(pointee_node)
+                        let pointee_node = pool.get_data0(p_type_node as NodeId)
+                        if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+                            let ps = pool.get_data0(pointee_node as NodeId)
                             if struct_type_map.get(ps).is_some():
                                 record_local_pointee_struct(p_name, ps)
                     if pk == NodeKind.NK_TYPE_NAMED:
-                        let p_sym = pool.get_data0(p_type_node)
+                        let p_sym = pool.get_data0(p_type_node as NodeId)
                         check_self_owner_recorded(method_owner_sym, p_name, p_sym)
                 record_codegen_param_binding(body, name_sym, pi, AnalysisMarshalStrategy.CalleeOwnedCopy, param_val, byval_alloca)
                 continue
             var p_sema_ty2 = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-            let p_plain_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node) == TYPE_TRAIT_OBJECT_IMPL
+            let p_plain_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL
             if p_type_node != 0 and not p_plain_is_impl_trait:
                 let resolved_p_sema2 = sema.resolve_type_expr_frozen(p_type_node)
                 if resolved_p_sema2 != 0:
@@ -14398,15 +14399,15 @@ impl Codegen:
                     mir_indirect_value_local_types.insert(pi + 1, semantic_ty)
 
             if p_type_node != 0:
-                let pk = pool.kind(p_type_node)
+                let pk = pool.kind(p_type_node as NodeId)
                 if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                    let pointee_node = pool.get_data0(p_type_node)
-                    if pool.kind(pointee_node) == NodeKind.NK_TYPE_NAMED:
-                        let ps = pool.get_data0(pointee_node)
+                    let pointee_node = pool.get_data0(p_type_node as NodeId)
+                    if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+                        let ps = pool.get_data0(pointee_node as NodeId)
                         if struct_type_map.get(ps).is_some():
                             record_local_pointee_struct(p_name, ps)
                 if pk == NodeKind.NK_TYPE_NAMED:
-                    let p_sym = pool.get_data0(p_type_node)
+                    let p_sym = pool.get_data0(p_type_node as NodeId)
                     check_self_owner_recorded(method_owner_sym, p_name, p_sym)
                     if method_owner_sym != 0 and (p_sym == sym_Self or p_sym == method_owner_sym):
                         if method_owner_sym != sym_str:
@@ -14617,7 +14618,7 @@ impl Codegen:
             if decl_node == 0: decl_node = debug_decl_node_for(mono_sym)
             if decl_node > 0:
                 debug_enter_named(decl_node, mono_sym, name_str, function)
-                debug_set_location(pool.get_start(decl_node))
+                debug_set_location(pool.get_start(decl_node as NodeId))
             else:
                 // No declaration to name its lines: no subprogram, and no
                 // location borrowed from the enclosing function.
@@ -14719,7 +14720,7 @@ impl Codegen:
         mir_scan_memory_locals(body)
         mir_bind_global_locals(body)
 
-        let meta = if fn_node > 0: pool.find_fn_meta(fn_node) else: -1
+        let meta = if fn_node > 0: pool.find_fn_meta(fn_node as NodeId) else: -1
         var param_start: i32 = 0
         var param_count: i32 = 0
         if meta >= 0:
@@ -14760,8 +14761,8 @@ impl Codegen:
             if bind_fn_abi_owned_place(body, mono_sym, pi, p_name, param_val): continue
             let body_sig = sema.get_sig(mono_sym)
             let sema_share = body_sig >= 0 and pi < sema.sig_get_param_count(body_sig) and sema.sig_param_uses_value_ref_abi(body_sig, pi) != 0
-            let place_param_fact = (sema_share or is_ref_param(mono_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node) != NodeKind.NK_TYPE_REF)
-            if mode_decide(MODE_SITE_PARAM_PLACE_ALIAS, place_param_fact, (sema_share or is_ref_param(mono_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node) != NodeKind.NK_TYPE_REF) and wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
+            let place_param_fact = (sema_share or is_ref_param(mono_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF)
+            if mode_decide(MODE_SITE_PARAM_PLACE_ALIAS, place_param_fact, (sema_share or is_ref_param(mono_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF) and wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
                 var value_ref_ty = mir_sema_type_to_llvm(if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0)
                 if value_ref_ty == 0 and body_sig >= 0 and pi < sema.sig_get_param_count(body_sig):
                     // #2043: Sema's signature types a parameter its MIR local does not.
@@ -14792,15 +14793,15 @@ impl Codegen:
                 mir_local_ptrs.insert(pi + 1, direct_alloca)
                 mir_local_types.insert(pi + 1, param_type)
                 if p_type_node != 0:
-                    let pk = pool.kind(p_type_node)
+                    let pk = pool.kind(p_type_node as NodeId)
                     if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                        let pointee_node = pool.get_data0(p_type_node)
-                        if pool.kind(pointee_node) == NodeKind.NK_TYPE_NAMED:
-                            let ps = pool.get_data0(pointee_node)
+                        let pointee_node = pool.get_data0(p_type_node as NodeId)
+                        if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+                            let ps = pool.get_data0(pointee_node as NodeId)
                             if struct_type_map.get(ps).is_some():
                                 record_local_pointee_struct(p_name, ps)
                     if pk == NodeKind.NK_TYPE_NAMED:
-                        let p_sym = pool.get_data0(p_type_node)
+                        let p_sym = pool.get_data0(p_type_node as NodeId)
                         check_self_owner_recorded(method_owner_sym, p_name, p_sym)
                 record_codegen_param_binding(body, mono_sym, pi, AnalysisMarshalStrategy.CalleeDirectValue, param_val, direct_alloca)
                 continue
@@ -14820,15 +14821,15 @@ impl Codegen:
                 mir_local_ptrs.insert(pi + 1, byval_alloca)
                 mir_local_types.insert(pi + 1, param_type)
                 if p_type_node != 0:
-                    let pk = pool.kind(p_type_node)
+                    let pk = pool.kind(p_type_node as NodeId)
                     if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                        let pointee_node = pool.get_data0(p_type_node)
-                        if pool.kind(pointee_node) == NodeKind.NK_TYPE_NAMED:
-                            let ps = pool.get_data0(pointee_node)
+                        let pointee_node = pool.get_data0(p_type_node as NodeId)
+                        if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+                            let ps = pool.get_data0(pointee_node as NodeId)
                             if struct_type_map.get(ps).is_some():
                                 record_local_pointee_struct(p_name, ps)
                     if pk == NodeKind.NK_TYPE_NAMED:
-                        let p_sym = pool.get_data0(p_type_node)
+                        let p_sym = pool.get_data0(p_type_node as NodeId)
                         check_self_owner_recorded(method_owner_sym, p_name, p_sym)
                 record_codegen_param_binding(body, mono_sym, pi, AnalysisMarshalStrategy.CalleeOwnedCopy, param_val, byval_alloca)
                 continue
@@ -14857,15 +14858,15 @@ impl Codegen:
                     mir_indirect_value_local_types.insert(pi + 1, semantic_ty)
 
             if p_type_node != 0:
-                let pk = pool.kind(p_type_node)
+                let pk = pool.kind(p_type_node as NodeId)
                 if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                    let pointee_node = pool.get_data0(p_type_node)
-                    if pool.kind(pointee_node) == NodeKind.NK_TYPE_NAMED:
-                        let ps = pool.get_data0(pointee_node)
+                    let pointee_node = pool.get_data0(p_type_node as NodeId)
+                    if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+                        let ps = pool.get_data0(pointee_node as NodeId)
                         if struct_type_map.get(ps).is_some():
                             record_local_pointee_struct(p_name, ps)
                 if pk == NodeKind.NK_TYPE_NAMED:
-                    let p_sym = pool.get_data0(p_type_node)
+                    let p_sym = pool.get_data0(p_type_node as NodeId)
                     check_self_owner_recorded(method_owner_sym, p_name, p_sym)
                     if method_owner_sym != 0 and (p_sym == sym_Self or p_sym == method_owner_sym):
                         if method_owner_sym != sym_str:
@@ -15104,9 +15105,9 @@ impl Codegen:
         -1
 
     fn fn_decl_semantic_text_at(decl: i32, decl_index: i32) -> str:
-        if decl == 0 or pool.kind(decl) != NodeKind.NK_FN_DECL:
+        if decl == 0 or pool.kind(decl as NodeId) != NodeKind.NK_FN_DECL:
             return ""
-        let parsed = pool.get_data0(decl)
+        let parsed = pool.get_data0(decl as NodeId)
         let semantic =
             if decl_index >= 0: sema.fn_decl_semantic_symbol_at(decl, parsed, decl_index)
             else: sema.fn_decl_semantic_symbol(decl, parsed)
@@ -15212,10 +15213,10 @@ impl Codegen:
                             bind_tys.push(arg_llvm)
                             bind_sema_tys.push(arg_tid)
 
-        let owner_kind = pool.kind(owner_expr_node)
+        let owner_kind = pool.kind(owner_expr_node as NodeId)
         if owner_kind == NodeKind.NK_INDEX or owner_kind == NodeKind.NK_TYPE_GENERIC:
-            let owner_args_start = pool.get_data1(owner_expr_node)
-            let owner_arg_count = pool.get_data2(owner_expr_node)
+            let owner_args_start = pool.get_data1(owner_expr_node as NodeId)
+            let owner_arg_count = pool.get_data2(owner_expr_node as NodeId)
             for ai in 0..owner_arg_count:
                 if ai >= tp_syms.len():
                     break
@@ -15235,7 +15236,7 @@ impl Codegen:
                     bind_tys.push(arg_llvm)
                     bind_sema_tys.push(arg_sema_ty)
 
-        let meta = pool.find_fn_meta(decl)
+        let meta = pool.find_fn_meta(decl as NodeId)
         let param_start = pool.fn_meta_param_start(meta)
         let param_count = pool.fn_meta_param_count(meta)
         for pi in 0..param_count:
@@ -15247,10 +15248,10 @@ impl Codegen:
 
             let arg_ty = arg_tys[pi]
             let arg_node = arg_nodes[pi]
-            let p_kind = pool.kind(p_type_node)
+            let p_kind = pool.kind(p_type_node as NodeId)
 
             if p_kind == NodeKind.NK_TYPE_NAMED or p_kind == NodeKind.NK_IDENT:
-                let p_sym = pool.get_data0(p_type_node)
+                let p_sym = pool.get_data0(p_type_node as NodeId)
                 let arg_sema = sema_type_of_node(arg_node)
                 var canonical_tp_sym: i32 = 0
                 let want_text = intern.resolve(p_sym as Symbol)
@@ -15275,16 +15276,16 @@ impl Codegen:
                 continue
 
             if p_kind == NodeKind.NK_TYPE_GENERIC:
-                let g_extra = pool.get_data1(p_type_node)
-                let g_count = pool.get_data2(p_type_node)
+                let g_extra = pool.get_data1(p_type_node as NodeId)
+                let g_count = pool.get_data2(p_type_node as NodeId)
                 let arg_sema_tid = sema_type_of_node(arg_node)
                 if arg_sema_tid > 0 and sema.get_type_kind(arg_sema_tid as TypeId) == TypeKind.TY_GENERIC_INST:
                     for gi in 0..g_count:
                         let inner_node = pool.get_extra(g_extra + gi)
-                        let inner_kind = pool.kind(inner_node)
+                        let inner_kind = pool.kind(inner_node as NodeId)
                         if inner_kind != NodeKind.NK_TYPE_NAMED and inner_kind != NodeKind.NK_IDENT:
                             continue
-                        let inner_sym = pool.get_data0(inner_node)
+                        let inner_sym = pool.get_data0(inner_node as NodeId)
                         let inner_llvm = sema_generic_arg_llvm(arg_sema_tid, gi)
                         if inner_llvm == 0:
                             continue
@@ -15414,9 +15415,9 @@ impl Codegen:
     // ── Call expression ────────────────────────────────────────────────
 
     fn get_mutable_receiver_ptr(recv_node: i32, recv_val: i64, recv_ty: i64) -> i64:
-        let rk = pool.kind(recv_node)
+        let rk = pool.kind(recv_node as NodeId)
         if rk == NodeKind.NK_IDENT:
-            let sym = pool.get_data0(recv_node)
+            let sym = pool.get_data0(recv_node as NodeId)
             let alloca = lookup_local_alloca(sym)
             if alloca != 0:
                 let local_ty = lookup_local_type(sym)
@@ -15730,7 +15731,7 @@ impl Codegen:
             // MIR's own, by place.
             let protocol = ci < closure_body.anonymous_capture_kinds.len() and closure_body.anonymous_capture_kinds[ci] == MIR_CAPTURE_PROTOCOL
             let by_place = protocol or sema.closure_capture_by_place(node, ci)
-            let by_ref = (mode_decide(MODE_SITE_CAPTURE_BY_PLACE, by_place, pool.is_move_closure(node) == false, current_function_name_sym, node)) as i32
+            let by_ref = (mode_decide(MODE_SITE_CAPTURE_BY_PLACE, by_place, pool.is_move_closure(node as NodeId) == false, current_function_name_sym, node)) as i32
             capture_ref_modes.push(by_ref)
 
         // Build capture struct type from captured variable types
@@ -15830,7 +15831,7 @@ impl Codegen:
         let saved_debug = debug_save_state()
         if di_builder != 0:
             debug_enter_named(node, closure_sym, wl_get_value_name(closure_fn), closure_fn)
-            debug_set_location(pool.get_start(node))
+            debug_set_location(pool.get_start(node as NodeId))
         let entry = wl_append_bb(context, closure_fn, "entry")
         wl_position_at_end(builder, entry)
 
@@ -15839,7 +15840,7 @@ impl Codegen:
         // {drop_fn, clone_fn, env} whose captures the body works on IN PLACE
         // (a consuming body blanks the slot it moved out of, so the cell's
         // drop fn never drops it again).
-        let owned_env = not is_extern_closure and capture_count > 0 and mode_decide(MODE_SITE_CLOSURE_OWNED_ENV, sema.closure_env_owned(node), pool.is_move_closure(node) == 1, current_function_name_sym, node)
+        let owned_env = not is_extern_closure and capture_count > 0 and mode_decide(MODE_SITE_CLOSURE_OWNED_ENV, sema.closure_env_owned(node), pool.is_move_closure(node as NodeId) == 1, current_function_name_sym, node)
         let cap_sema_types: List[i32] = []
         for ci in 0..capture_count:
             cap_sema_types.push(closure_body.local_type_ids[ci + 1])
@@ -16279,10 +16280,10 @@ impl Codegen:
         // Sema's semantic symbol, as declare_function_at_inner takes
         // (#2520): a trait impl method's signature lives under
         // Owner.Trait.method, never the raw Owner.method spelling.
-        let name_sym = sema.fn_decl_semantic_symbol_at(fn_node, pool.get_data0(fn_node), decl_index)
+        let name_sym = sema.fn_decl_semantic_symbol_at(fn_node, pool.get_data0(fn_node as NodeId), decl_index)
         if name_sym == 0: return
 
-        let meta = pool.find_fn_meta(fn_node)
+        let meta = pool.find_fn_meta(fn_node as NodeId)
         if meta < 0: return
 
         let param_start = pool.fn_meta_param_start(meta)
@@ -16330,9 +16331,9 @@ impl Codegen:
     mut fn collect_captures(node: i32):
         // Walk the AST and collect captured locals into self.async_block_captures.
         if node == 0: return
-        let kind = pool.kind(node)
+        let kind = pool.kind(node as NodeId)
         if kind == NodeKind.NK_IDENT:
-            let sym = pool.get_data0(node)
+            let sym = pool.get_data0(node as NodeId)
             if local_allocas.get(sym).is_some():
                 for ci in 0..async_block_captures.len():
                     if async_block_captures[ci] == sym:
@@ -16340,80 +16341,80 @@ impl Codegen:
                 async_block_captures.push(sym)
             return
         if kind == NodeKind.NK_BINARY:
-            collect_captures(pool.get_data1(node))
-            collect_captures(pool.get_data2(node))
+            collect_captures(pool.get_data1(node as NodeId))
+            collect_captures(pool.get_data2(node as NodeId))
             return
         if kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP:
-            collect_captures(pool.get_data0(node))
-            collect_captures(pool.get_data1(node))
+            collect_captures(pool.get_data0(node as NodeId))
+            collect_captures(pool.get_data1(node as NodeId))
             return
         if kind == NodeKind.NK_UNARY:
-            collect_captures(pool.get_data1(node))
+            collect_captures(pool.get_data1(node as NodeId))
             return
         if kind == NodeKind.NK_CALL:
-            collect_captures(pool.get_data0(node))
-            let args_start = pool.get_data1(node)
-            let arg_count = pool.get_data2(node)
+            collect_captures(pool.get_data0(node as NodeId))
+            let args_start = pool.get_data1(node as NodeId)
+            let arg_count = pool.get_data2(node as NodeId)
             for ai in 0..arg_count:
                 collect_captures(pool.get_extra(args_start + ai))
             return
         if kind == NodeKind.NK_BLOCK:
-            let extra_start = pool.get_data0(node)
-            let stmt_count = pool.get_data1(node)
+            let extra_start = pool.get_data0(node as NodeId)
+            let stmt_count = pool.get_data1(node as NodeId)
             for si in 0..stmt_count:
                 collect_captures(pool.get_extra(extra_start + si))
-            collect_captures(pool.get_data2(node))
+            collect_captures(pool.get_data2(node as NodeId))
             return
         if kind == NodeKind.NK_LABEL:
-            collect_captures(pool.get_data1(node))
+            collect_captures(pool.get_data1(node as NodeId))
             return
         if kind == NodeKind.NK_GOTO:
             return
         if kind == NodeKind.NK_IF_EXPR:
-            collect_captures(pool.get_data0(node))
-            collect_captures(pool.get_data1(node))
-            collect_captures(pool.get_data2(node))
+            collect_captures(pool.get_data0(node as NodeId))
+            collect_captures(pool.get_data1(node as NodeId))
+            collect_captures(pool.get_data2(node as NodeId))
             return
         if kind == NodeKind.NK_LET_BINDING:
-            collect_captures(pool.get_data1(node))
+            collect_captures(pool.get_data1(node as NodeId))
             return
         if kind == NodeKind.NK_RETURN:
-            collect_captures(pool.get_data0(node))
+            collect_captures(pool.get_data0(node as NodeId))
             return
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_AWAIT:
-            collect_captures(pool.get_data0(node))
+            collect_captures(pool.get_data0(node as NodeId))
             return
         if kind == NodeKind.NK_FIELD_ACCESS:
-            collect_captures(pool.get_data0(node))
+            collect_captures(pool.get_data0(node as NodeId))
             return
         if kind == NodeKind.NK_CAST:
-            collect_captures(pool.get_data0(node))
+            collect_captures(pool.get_data0(node as NodeId))
             return
         if kind == NodeKind.NK_WHILE:
-            collect_captures(pool.get_data0(node))
-            collect_captures(pool.get_data1(node))
+            collect_captures(pool.get_data0(node as NodeId))
+            collect_captures(pool.get_data1(node as NodeId))
             return
         if kind == NodeKind.NK_DO_WHILE:
-            collect_captures(pool.get_data0(node))
-            collect_captures(pool.get_data1(node))
+            collect_captures(pool.get_data0(node as NodeId))
+            collect_captures(pool.get_data1(node as NodeId))
             return
         if kind == NodeKind.NK_FOR:
-            collect_captures(pool.get_data1(node))
-            collect_captures(pool.get_data2(node))
+            collect_captures(pool.get_data1(node as NodeId))
+            collect_captures(pool.get_data2(node as NodeId))
             return
         if kind == NodeKind.NK_ASSIGN:
-            collect_captures(pool.get_data0(node))
-            collect_captures(pool.get_data1(node))
+            collect_captures(pool.get_data0(node as NodeId))
+            collect_captures(pool.get_data1(node as NodeId))
             return
         if kind == NodeKind.NK_TUPLE:
-            let extra_start = pool.get_data0(node)
-            let count = pool.get_data1(node)
+            let extra_start = pool.get_data0(node as NodeId)
+            let count = pool.get_data1(node as NodeId)
             for ti in 0..count:
                 collect_captures(pool.get_extra(extra_start + ti))
             return
         if kind == NodeKind.NK_INDEX:
-            collect_captures(pool.get_data0(node))
-            collect_captures(pool.get_data1(node))
+            collect_captures(pool.get_data0(node as NodeId))
+            collect_captures(pool.get_data1(node as NodeId))
             return
 
     fn decode_string_escapes(text: &str) -> str:
@@ -16533,7 +16534,7 @@ impl Codegen:
         cstr_global
 
     fn gen_src_intrinsic(node: i32) -> i64:
-        let span_start = pool.get_start(node)
+        let span_start = pool.get_start(node as NodeId)
         let source_path = if current_decl_source_file.len() > 0 and current_decl_source_file != "<unknown>":
             current_decl_source_file
         else:
@@ -16835,18 +16836,18 @@ impl Codegen:
 
     mut fn gen_transmute(node: i32, body: &MirBody, args_id: i32) -> i64:
         // transmute[T](value) — reinterpret bits as type T
-        let callee_node = pool.get_data0(node)
-        let callee_kind = pool.kind(callee_node)
+        let callee_node = pool.get_data0(node as NodeId)
+        let callee_kind = pool.kind(callee_node as NodeId)
         if callee_kind != NodeKind.NK_TYPE_GENERIC and callee_kind != NodeKind.NK_INDEX:
             return wl_get_undef(wl_i32_type(context))
         let tp_node = if callee_kind == NodeKind.NK_TYPE_GENERIC:
-            let tp_start = pool.get_data1(callee_node)
-            let tp_count = pool.get_data2(callee_node)
+            let tp_start = pool.get_data1(callee_node as NodeId)
+            let tp_count = pool.get_data2(callee_node as NodeId)
             if tp_count == 0:
                 return wl_get_undef(wl_i32_type(context))
             pool.get_extra(tp_start)
         else:
-            pool.get_data1(callee_node)
+            pool.get_data1(callee_node as NodeId)
         let target_ty = body_type_node_llvm(tp_node)
         if target_ty == 0:
             return wl_get_undef(wl_i32_type(context))
@@ -16938,22 +16939,22 @@ impl Codegen:
         verify_ast_type(MODE_SITE_SIZEOF_TYPE_ARG, fact, type_node, current_function_name_sym, type_node)
 
     mut fn gen_sizeof_alignof(is_size: bool, node: i32) -> i64:
-        let callee_node = pool.get_data0(node)
-        let callee_kind = pool.kind(callee_node)
+        let callee_node = pool.get_data0(node as NodeId)
+        let callee_kind = pool.kind(callee_node as NodeId)
         if callee_kind != NodeKind.NK_TYPE_GENERIC and callee_kind != NodeKind.NK_INDEX:
             with_eprint(f"error: sizeof/alignof callee is not a type application (node={node})")
             had_error = 1
             return wl_const_int(wl_i64_type(context), 0, 0)
         let tp_node = if callee_kind == NodeKind.NK_TYPE_GENERIC:
-            let tp_start = pool.get_data1(callee_node)
-            let tp_count = pool.get_data2(callee_node)
+            let tp_start = pool.get_data1(callee_node as NodeId)
+            let tp_count = pool.get_data2(callee_node as NodeId)
             if tp_count == 0:
                 with_eprint(f"error: sizeof/alignof requires a type argument (node={node})")
                 had_error = 1
                 return wl_const_int(wl_i64_type(context), 0, 0)
             pool.get_extra(tp_start)
         else:
-            pool.get_data1(callee_node)
+            pool.get_data1(callee_node as NodeId)
         // The type argument is Sema's (D65, #1983): the type it checked the
         // call with in this body — a specialization's own instance included.
         let sema_tid = sema_type_level_arg(tp_node)
@@ -16988,10 +16989,10 @@ impl Codegen:
     // and never the host's (the migrated pcre2 carried 64-bit frame offsets
     // onto wasm32).
     mut fn gen_offsetof(node: i32) -> i64:
-        let callee_node = pool.get_data0(node)
-        let callee_kind = pool.kind(callee_node)
-        let tp_node = if callee_kind == NodeKind.NK_TYPE_GENERIC: pool.get_extra(pool.get_data1(callee_node))
-            else: pool.get_data1(callee_node)
+        let callee_node = pool.get_data0(node as NodeId)
+        let callee_kind = pool.kind(callee_node as NodeId)
+        let tp_node = if callee_kind == NodeKind.NK_TYPE_GENERIC: pool.get_extra(pool.get_data1(callee_node as NodeId))
+            else: pool.get_data1(callee_node as NodeId)
         let owner = if current_body_owner_sym != 0: sema.pool_lookup_symbol(intern.resolve(current_body_owner_sym as Symbol)) else: 0
         let sema_tid = sema.offsetof_owner_in_body(owner, node, tp_node)
         let field_index = sema.offsetof_field_indices.get(node) ?? -1
@@ -17004,22 +17005,22 @@ impl Codegen:
     // ── nameof/type_name intrinsic ─────────────────────────────────────
 
     fn gen_nameof(node: i32) -> i64:
-        let callee_node = pool.get_data0(node)
-        let callee_kind = pool.kind(callee_node)
+        let callee_node = pool.get_data0(node as NodeId)
+        let callee_kind = pool.kind(callee_node as NodeId)
         if callee_kind != NodeKind.NK_TYPE_GENERIC and callee_kind != NodeKind.NK_INDEX:
             return gen_string_literal_raw("")
         let tp_node = if callee_kind == NodeKind.NK_TYPE_GENERIC:
-            let tp_start = pool.get_data1(callee_node)
-            let tp_count = pool.get_data2(callee_node)
+            let tp_start = pool.get_data1(callee_node as NodeId)
+            let tp_count = pool.get_data2(callee_node as NodeId)
             if tp_count == 0:
                 return gen_string_literal_raw("")
             pool.get_extra(tp_start)
         else:
-            pool.get_data1(callee_node)
+            pool.get_data1(callee_node as NodeId)
         // Get the type name from the AST node
         var type_name = ""
-        if pool.kind(tp_node) == NodeKind.NK_IDENT or pool.kind(tp_node) == NodeKind.NK_TYPE_NAMED:
-            type_name = with_str_clone_ref(intern.resolve(pool.get_data0(tp_node) as Symbol))
+        if pool.kind(tp_node as NodeId) == NodeKind.NK_IDENT or pool.kind(tp_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+            type_name = with_str_clone_ref(intern.resolve(pool.get_data0(tp_node as NodeId) as Symbol))
         else:
             type_name = "unknown"
         gen_string_literal_raw(type_name)

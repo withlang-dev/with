@@ -7,6 +7,7 @@
 // access and avoids the need for heap-allocated pointer trees.
 
 use compiler.foundation.Ids.Symbol
+use compiler.foundation.Ids.NodeId
 use Span
 use compiler.foundation.Ids.FileId
 use Token
@@ -23,9 +24,7 @@ fn ast_pool_phase_bug(message: &str):
 
 // ── Node kinds ───────────────────────────────────────────────────
 
-pub type NodeId = i32
-
-// FileId is declared as `distinct i32` in src/compiler/foundation/Ids.with (#666 stage 1).
+// FileId, TypeId, Symbol, and NodeId are declared as `distinct i32` in src/compiler/foundation/Ids.with (#666).
 
 enum NodeKind: i32:
     // Declarations
@@ -1159,24 +1158,24 @@ impl AstPool:
     // (D39 as amended), the body it carries; 0 when it has none.
     fn fn_decl_evaluation_body(node: NodeId) -> i32:
         var body = get_data1(node)
-        if body != 0 and kind(body) == NodeKind.NK_UNSAFE_BLOCK and get_data2(body) == UNSAFE_ORIGIN_FN_BODY: body = get_data0(body)
-        if body != 0 and kind(body) == NodeKind.NK_INTERFACE_BODY: return get_data0(body)
+        if body != 0 and kind(body as NodeId) == NodeKind.NK_UNSAFE_BLOCK and get_data2(body as NodeId) == UNSAFE_ORIGIN_FN_BODY: body = get_data0(body as NodeId)
+        if body != 0 and kind(body as NodeId) == NodeKind.NK_INTERFACE_BODY: return get_data0(body as NodeId)
         get_data1(node)
 
     fn fn_decl_body_is_interface(node: NodeId) -> bool:
         if kind(node) != NodeKind.NK_FN_DECL:
             return false
         var body = get_data1(node)
-        if body != 0 and kind(body) == NodeKind.NK_UNSAFE_BLOCK and get_data2(body) == UNSAFE_ORIGIN_FN_BODY:
-            body = get_data0(body)
-        body != 0 and kind(body) == NodeKind.NK_INTERFACE_BODY
+        if body != 0 and kind(body as NodeId) == NodeKind.NK_UNSAFE_BLOCK and get_data2(body as NodeId) == UNSAFE_ORIGIN_FN_BODY:
+            body = get_data0(body as NodeId)
+        body != 0 and kind(body as NodeId) == NodeKind.NK_INTERFACE_BODY
 
     // D39: the global's initializer slot says the bundle object supplies it.
     fn let_decl_is_interface_provided(node: NodeId) -> bool:
         if kind(node) != NodeKind.NK_LET_DECL:
             return false
         let value = get_data1(node)
-        value != 0 and kind(value) == NodeKind.NK_INTERFACE_PROVIDED
+        value != 0 and kind(value as NodeId) == NodeKind.NK_INTERFACE_PROVIDED
 
     fn literal_suffix(idx: NodeId) -> i32:
         state.literal_suffixes[(idx as i32)]
@@ -1527,7 +1526,7 @@ impl AstPool:
     fn int_literal_expr_i64(node: i32) -> ExactIntI64:
         if node == 0:
             return ExactIntI64 { ok: 0, value: 0 }
-        let kind = kind(node)
+        let kind = kind(node as NodeId)
         if kind == NodeKind.NK_INT_LIT and not has_int_literal_exact(node as NodeId):
             return ExactIntI64 { ok: 1, value: int_lit_value(node as NodeId) }
         let expr = int_literal_exact_expr(node)
@@ -1545,20 +1544,20 @@ impl AstPool:
     fn int_literal_exact_expr(node: i32) -> ExactIntExpr:
         if node == 0:
             return ExactIntExpr { ok: 0, overflow: 1, negative: 0, lo: 0, hi: 0 }
-        let kind = kind(node)
+        let kind = kind(node as NodeId)
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_CAST:
-            return int_literal_exact_expr(get_data0(node))
-        if kind == NodeKind.NK_UNARY and get_data0(node) == UnaryOp.UOP_NEGATE:
-            let inner = int_literal_exact_expr(get_data1(node))
+            return int_literal_exact_expr(get_data0(node as NodeId))
+        if kind == NodeKind.NK_UNARY and get_data0(node as NodeId) == UnaryOp.UOP_NEGATE:
+            let inner = int_literal_exact_expr(get_data1(node as NodeId))
             if inner.ok == 0 or inner.overflow != 0:
                 return inner
             return ExactIntExpr { ok: 1, overflow: 0, negative: (not (inner.negative != 0)) as i32, lo: inner.lo, hi: inner.hi }
         if kind != NodeKind.NK_INT_LIT:
             return ExactIntExpr { ok: 0, overflow: 1, negative: 0, lo: 0, hi: 0 }
-        if has_int_literal_exact(node):
-            let parsed = int_literal_exact_value(node)
+        if has_int_literal_exact(node as NodeId):
+            let parsed = int_literal_exact_value(node as NodeId)
             return ExactIntExpr { ok: parsed.ok, overflow: parsed.overflow, negative: 0, lo: parsed.lo, hi: parsed.hi }
-        let raw = int_lit_value(node)
+        let raw = int_lit_value(node as NodeId)
         if raw < 0:
             // Parser-folded negative literal: report magnitude + sign. For
             // i64.min the magnitude 2^63 is raw's own bit pattern read as an
@@ -2775,9 +2774,9 @@ impl AstPool:
     // not a loop, and only Sema knows the iterable's type. The parser records
     // the comprehension reading beside the loop; Sema adopts it for a carrier.
     mut fn add_for_carrier_alt(node: NodeId, alt: NodeId):
-        state.for_carrier_alts.push(node)
-        state.for_carrier_alts.push(alt)
-        state.for_carrier_alt_map.insert(node, alt)
+        state.for_carrier_alts.push(node as i32)
+        state.for_carrier_alts.push(alt as i32)
+        state.for_carrier_alt_map.insert(node as i32, alt as i32)
 
     fn for_carrier_alt(node: i32): state.for_carrier_alt_map.get(node) ?? 0
 
@@ -2785,25 +2784,25 @@ impl AstPool:
     // over one clause, the yield form when BODY is exactly `yield E`), built
     // over this for node's own children.
     mut fn build_for_carrier_alt(for_node: i32, binding_is_pat: bool, payload_sym: i32, fail_sym: i32) -> NodeId:
-        let start = get_start(for_node)
-        let binding = get_data0(for_node)
+        let start = get_start(for_node as NodeId)
+        let binding = get_data0(for_node as NodeId)
         let pats: List[i32] = []
         pats.push(if binding_is_pat: binding else: add_node(NodeKind.NK_PAT_IDENT, start, start, binding, 0, 0))
         let exprs: List[i32] = []
-        exprs.push(get_data1(for_node))
+        exprs.push(get_data1(for_node as NodeId))
         let kinds: List[i32] = []
         kinds.push(0)
         let fail_syms: List[i32] = []
         fail_syms.push(fail_sym)
-        let body = get_data2(for_node)
+        let body = get_data2(for_node as NodeId)
         let yielded = ast_for_body_yield_value(self, body)
-        build_comprehension_match(start, get_end(for_node), payload_sym, 0, fail_syms, pats, exprs, kinds, if yielded != 0: yielded else: body, yielded != 0)
+        build_comprehension_match(start, get_end(for_node as NodeId), payload_sym, 0, fail_syms, pats, exprs, kinds, if yielded != 0: yielded else: body, yielded != 0)
 
     // The placeholder symbols of an alternative build_for_carrier_alt made:
     // its payload pattern's variant and its failure arm's binding.
-    fn carrier_alt_payload_sym(alt: i32): get_data0(get_data0(get_extra(get_data1(alt))))
+    fn carrier_alt_payload_sym(alt: i32): get_data0(get_data0((get_extra(get_data1(alt as NodeId))) as NodeId) as NodeId)
 
-    fn carrier_alt_fail_sym(alt: i32): get_data0(get_data0(get_extra(get_data1(alt) + 1)))
+    fn carrier_alt_fail_sym(alt: i32): get_data0(get_data0((get_extra(get_data1(alt as NodeId) + 1)) as NodeId) as NodeId)
 
     // §13.6a: a for-comprehension is one nested match per clause. Clause i
     // binds `pats[i]` from `exprs[i]` (`kinds[i]` 1: an `if` guard):
@@ -2812,7 +2811,7 @@ impl AstPool:
     // `body`, wrapped in `_Payload(...)` in the yield form. Sema resolves the
     // placeholders against each clause's carrier.
     mut fn build_comprehension_match(start: i32, end: i32, payload_sym: i32, empty_sym: i32, fail_syms: &List[i32], pats: &List[i32], exprs: &List[i32], kinds: &List[i32], body: i32, has_yield: bool) -> NodeId:
-        var inner = body
+        var inner: NodeId = body as NodeId
         if has_yield:
             let some_callee = add_node(NodeKind.NK_IDENT, start, start, payload_sym, 0, 0)
             let some_extra = extra_len()
@@ -2865,11 +2864,11 @@ fn ast_pair_key(a: i32, b: i32): (a as i64) * 4294967296 + (b as i64)
 // line of its block — else 0. §13.6a: that body is the yield form.
 fn ast_for_body_yield_value(pool: &AstPool, body: i32) -> i32:
     var node = body
-    if node != 0 and pool.kind(node) == NodeKind.NK_BLOCK:
-        let count = pool.get_data1(node)
-        let tail = pool.get_data2(node)
-        node = if count == 0: tail else if count == 1 and tail == 0: pool.get_extra(pool.get_data0(node)) else: 0
-    if node != 0 and pool.kind(node) == NodeKind.NK_YIELD: pool.get_data0(node) else: 0
+    if node != 0 and pool.kind(node as NodeId) == NodeKind.NK_BLOCK:
+        let count = pool.get_data1(node as NodeId)
+        let tail = pool.get_data2(node as NodeId)
+        node = if count == 0: tail else if count == 1 and tail == 0: pool.get_extra(pool.get_data0(node as NodeId)) else: 0
+    if node != 0 and pool.kind(node as NodeId) == NodeKind.NK_YIELD: pool.get_data0(node as NodeId) else: 0
 
 fn ast_is_pattern_kind(kind: i32):
     kind == NodeKind.NK_PAT_WILDCARD or
@@ -2891,9 +2890,9 @@ fn ast_is_pattern_kind(kind: i32):
 
 impl AstPool:
     // NK_LET_ELSE's head (#1354): every pattern let carries one.
-    fn let_pattern(let_node: i32): get_data0(get_data0(let_node))
-    fn let_pattern_is_mut(let_node: i32): get_data1(get_data0(let_node)) % 2
-    fn let_pattern_type_ann(let_node: i32): get_data2(get_data0(let_node))
+    fn let_pattern(let_node: i32): get_data0((get_data0(let_node as NodeId)) as NodeId)
+    fn let_pattern_is_mut(let_node: i32): get_data1((get_data0(let_node as NodeId)) as NodeId) % 2
+    fn let_pattern_type_ann(let_node: i32): get_data2((get_data0(let_node as NodeId)) as NodeId)
 
     fn is_pattern_node(node: i32) -> bool:
         if node <= 0 or node >= node_count():
@@ -2903,8 +2902,8 @@ impl AstPool:
     // Tuple rest patterns (§9.7 `let (head, ..tail)`, #1366): the position
     // of the first `..` in an NK_PAT_TUPLE, -1 when it has none.
     fn tuple_pattern_rest_index(pat: i32) -> i32:
-        let start = get_data0(pat)
-        for i in 0..get_data1(pat):
+        let start = get_data0(pat as NodeId)
+        for i in 0..get_data1(pat as NodeId):
             let elem = get_extra(start + i)
             if elem > 0 and kind(elem as NodeId) == NodeKind.NK_PAT_REST:
                 return i
@@ -2914,7 +2913,7 @@ impl AstPool:
     // same position before the rest, counted from the end after it.
     fn tuple_pattern_subject_index(pat: i32, i: i32, subject_count: i32) -> i32:
         let rest = tuple_pattern_rest_index(pat)
-        if rest < 0 or i < rest: i else: subject_count - (get_data1(pat) - i)
+        if rest < 0 or i < rest: i else: subject_count - (get_data1(pat as NodeId) - i)
 
     // NK_FOR / comprehension binding slots hold an untagged union: a plain
     // binding stores the SYMBOL id, a pattern binding stores the pattern

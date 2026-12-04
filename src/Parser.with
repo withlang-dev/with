@@ -3,6 +3,7 @@
 // Consumes a TokenList and produces nodes in an AstPool.
 // On parse errors, emits a diagnostic and recovers to next top-level decl.
 
+use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
 use Token
@@ -3422,13 +3423,13 @@ impl Parser:
         let kind = pool.kind(value)
         if kind == NodeKind.NK_INT_LIT: return (pool.literal_suffix(value) == LiteralSuffix.None) as i32
         if kind == NodeKind.NK_FLOAT_LIT: return if pool.literal_suffix(value) == LiteralSuffix.None: 2 else: 0
-        if kind == NodeKind.NK_GROUPED: return untyped_numeric_default_kind(pool.get_data0(value))
-        if kind == NodeKind.NK_UNARY and pool.get_data0(value) == UnaryOp.UOP_NEGATE: return untyped_numeric_default_kind(pool.get_data1(value))
+        if kind == NodeKind.NK_GROUPED: return untyped_numeric_default_kind(pool.get_data0(value) as NodeId)
+        if kind == NodeKind.NK_UNARY and pool.get_data0(value) == UnaryOp.UOP_NEGATE: return untyped_numeric_default_kind(pool.get_data1(value) as NodeId)
         if kind == NodeKind.NK_BINARY:
             let op = pool.get_data0(value)
             if op != BinaryOp.OP_ADD and op != BinaryOp.OP_SUB and op != BinaryOp.OP_MUL and op != BinaryOp.OP_DIV and op != BinaryOp.OP_MOD: return 0
-            let lhs = untyped_numeric_default_kind(pool.get_data1(value))
-            let rhs = untyped_numeric_default_kind(pool.get_data2(value))
+            let lhs = untyped_numeric_default_kind(pool.get_data1(value) as NodeId)
+            let rhs = untyped_numeric_default_kind(pool.get_data2(value) as NodeId)
             if lhs == 0 or rhs == 0: return 0
             return if lhs > rhs: lhs else: rhs
         0
@@ -3444,7 +3445,7 @@ impl Parser:
             return 0 as NodeId
         var inner = value
         while pool.kind(inner) == NodeKind.NK_GROUPED or (pool.kind(inner) == NodeKind.NK_UNARY and pool.get_data0(inner) == UnaryOp.UOP_NEGATE):
-            inner = if pool.kind(inner) == NodeKind.NK_GROUPED: pool.get_data0(inner) else: pool.get_data1(inner)
+            inner = (if pool.kind(inner) == NodeKind.NK_GROUPED: pool.get_data0(inner) else: pool.get_data1(inner)) as NodeId
         let start = pool.get_start(value)
         let end = pool.get_end(value)
         let numeric = untyped_numeric_default_kind(value)
@@ -4393,14 +4394,14 @@ impl Parser:
                         // Extract shared operand (RHS of last comparison)
                         let shared = pool.get_data2(last_cmp)
                         // If shared is non-trivial, introduce a temporary
-                        let shared_kind = pool.kind(shared)
+                        let shared_kind = pool.kind(shared as NodeId)
                         var shared_ref = shared as NodeId
                         var let_node = 0 as NodeId
                         if shared_kind != NodeKind.NK_IDENT and shared_kind != NodeKind.NK_INT_LIT and shared_kind != NodeKind.NK_FLOAT_LIT and shared_kind != NodeKind.NK_BOOL_LIT:
                             let tmp_name = f"__chain_{pos}"
                             let tmp_sym = intern.intern(tmp_name)
-                            let_node = pool.add_node(NodeKind.NK_LET_BINDING, pool.get_start(shared), pool.get_end(shared), tmp_sym, shared, 0)
-                            shared_ref = pool.add_node(NodeKind.NK_IDENT, pool.get_start(shared), pool.get_end(shared), tmp_sym, 0, 0)
+                            let_node = pool.add_node(NodeKind.NK_LET_BINDING, pool.get_start(shared as NodeId), pool.get_end(shared as NodeId), tmp_sym, shared, 0)
+                            shared_ref = pool.add_node(NodeKind.NK_IDENT, pool.get_start(shared as NodeId), pool.get_end(shared as NodeId), tmp_sym, 0, 0)
                             // Update previous comparison RHS to use the tmp
                             pool.set_data2(last_cmp, shared_ref)
                         advance()
@@ -7239,12 +7240,12 @@ impl Parser:
         let param_start = pool.extra_len()
         pool.add_extra(it_sym)
         pool.add_extra(0)
-        pool.add_node(NodeKind.NK_CLOSURE, pool.get_start(expr), pool.get_end(expr), expr, param_start, 1)
+        pool.add_node(NodeKind.NK_CLOSURE, pool.get_start(expr as NodeId), pool.get_end(expr as NodeId), expr, param_start, 1)
 
     mut fn parse_assert_matches(callee: i32) -> NodeId:
         // Already consumed `(`. Parse `value , pattern )` and desugar to
         //   match value: pattern => () ; _ => assert_matches_failed()
-        let start = pool.get_start(callee)
+        let start = pool.get_start(callee as NodeId)
         let saved_sb = suppress_brace
         suppress_brace = 0
         skip_newlines()
@@ -7276,7 +7277,7 @@ impl Parser:
         // `assert_matches(value, pattern)` takes a pattern in argument position,
         // which the normal expression parser cannot represent (e.g. `Err(_)` would
         // be read as partial application). Desugar it at parse time into a match.
-        if pool.kind(callee) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee) as Symbol) == "assert_matches":
+        if pool.kind(callee as NodeId) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee as NodeId) as Symbol) == "assert_matches":
             return parse_assert_matches(callee)
         let saved_suppress_brace = suppress_brace
         suppress_brace = 0
@@ -7288,9 +7289,9 @@ impl Parser:
         var seen_named = 0
         // §29.11: `offsetof[T](field)` takes a field name, which may be a
         // reserved word (`offsetof[Ev](type)`).
-        let callee_kind = pool.kind(callee)
-        let callee_base = pool.get_data0(callee)
-        let offsetof_name = if callee_kind == NodeKind.NK_TYPE_GENERIC: intern.resolve(callee_base as Symbol) else if callee_kind == NodeKind.NK_INDEX and pool.kind(callee_base) == NodeKind.NK_IDENT: intern.resolve(pool.get_data0(callee_base) as Symbol) else: ""
+        let callee_kind = pool.kind(callee as NodeId)
+        let callee_base = pool.get_data0(callee as NodeId)
+        let offsetof_name = if callee_kind == NodeKind.NK_TYPE_GENERIC: intern.resolve(callee_base as Symbol) else if callee_kind == NodeKind.NK_INDEX and pool.kind(callee_base as NodeId) == NodeKind.NK_IDENT: intern.resolve(pool.get_data0(callee_base as NodeId) as Symbol) else: ""
         if (offsetof_name == "offsetof" or offsetof_name == "offset_of") and parser_is_keyword_tag(peek()) and pos + 1 < tokens.len() and tokens.get_tag(pos + 1) == TokenKind.TK_R_PAREN:
             let kw_start = current_start()
             let kw_end = current_end()
@@ -7349,8 +7350,8 @@ impl Parser:
         var placeholder_count = 0
         for ai in 0..arg_count:
             let arg = args[ai]
-            if pool.kind(arg) == NodeKind.NK_IDENT:
-                let sym = pool.get_data0(arg)
+            if pool.kind(arg as NodeId) == NodeKind.NK_IDENT:
+                let sym = pool.get_data0(arg as NodeId)
                 if intern.resolve(sym as Symbol) == "_":
                     placeholder_count = placeholder_count + 1
 
@@ -7358,13 +7359,13 @@ impl Parser:
         let partial_param_syms: List[i32] = []
         for ai in 0..arg_count:
             let arg = args[ai]
-            if pool.kind(arg) == NodeKind.NK_IDENT:
-                let sym = pool.get_data0(arg)
+            if pool.kind(arg as NodeId) == NodeKind.NK_IDENT:
+                let sym = pool.get_data0(arg as NodeId)
                 if intern.resolve(sym as Symbol) == "_":
                     let pname = f"__partial_arg_{pos}_{partial_param_syms.len()}"
                     let psym = intern.intern(pname) as i32
                     partial_param_syms.push(psym)
-                    let pnode = pool.add_node(NodeKind.NK_IDENT, pool.get_start(arg), pool.get_end(arg), psym, 0, 0)
+                    let pnode = pool.add_node(NodeKind.NK_IDENT, pool.get_start(arg as NodeId), pool.get_end(arg as NodeId), psym, 0, 0)
                     pool.add_extra(pnode)
                     continue
             pool.add_extra(arg as i32)
@@ -7372,7 +7373,7 @@ impl Parser:
             if not it_args.contains(args[ai]): continue
             pool.set_implicit_it_slot(args[ai], extra_start + ai)
             it_args_unparented.push(args[ai])
-        let call_node = pool.add_node(NodeKind.NK_CALL, pool.get_start(callee), prev_end(), callee, extra_start, arg_count)
+        let call_node = pool.add_node(NodeKind.NK_CALL, pool.get_start(callee as NodeId), prev_end(), callee, extra_start, arg_count)
 
         // Store named argument info if any
         if has_named != 0:
@@ -7392,14 +7393,14 @@ impl Parser:
         for pi in 0..param_count:
             pool.add_extra(partial_param_syms[pi])
             pool.add_extra(0)
-        pool.add_node(NodeKind.NK_CLOSURE, pool.get_start(callee), prev_end(), call_node, param_start, param_count)
+        pool.add_node(NodeKind.NK_CLOSURE, pool.get_start(callee as NodeId), prev_end(), call_node, param_start, param_count)
 
     mut fn parse_dot(lhs: i32) -> NodeId:
         advance()  // consume .
         // .await
         if peek() == TokenKind.TK_KW_AWAIT:
             advance()
-            return pool.add_node(NodeKind.NK_AWAIT, pool.get_start(lhs), prev_end(), lhs, 0, 0)
+            return pool.add_node(NodeKind.NK_AWAIT, pool.get_start(lhs as NodeId), prev_end(), lhs, 0, 0)
         if peek() == TokenKind.TK_L_BRACE:
             advance()
             skip_newlines()
@@ -7409,12 +7410,12 @@ impl Parser:
             skip_newlines()
             if expect(TokenKind.TK_R_BRACE) == 0:
                 return poisoned_expr()
-            return pool.add_node(NodeKind.NK_COMPUTED_FIELD_ACCESS, pool.get_start(lhs), prev_end(), lhs, field_expr, 0)
+            return pool.add_node(NodeKind.NK_COMPUTED_FIELD_ACCESS, pool.get_start(lhs as NodeId), prev_end(), lhs, field_expr, 0)
         // Tuple field .0 .1
         if peek() == TokenKind.TK_INT_LIT:
             let field = intern_current()
             advance()
-            return pool.add_node(NodeKind.NK_FIELD_ACCESS, pool.get_start(lhs), prev_end(), lhs, field, 0)
+            return pool.add_node(NodeKind.NK_FIELD_ACCESS, pool.get_start(lhs as NodeId), prev_end(), lhs, field, 0)
         let field = expect_ident_or_keyword()
         field_or_numeric_member(lhs, field, prev_end())
 
@@ -7422,10 +7423,10 @@ impl Parser:
     // the constant std.numeric states for it, `__<type>_<member>()`: the
     // numeric type names are reserved (§29.8), so the spelling has one
     // meaning.
-    mut fn field_or_numeric_member(lhs: i32, field: i32, end: i32) -> i32:
-        let start = pool.get_start(lhs)
-        if pool.kind(lhs) == NodeKind.NK_IDENT:
-            let ty = intern.resolve(pool.get_data0(lhs) as Symbol)
+    mut fn field_or_numeric_member(lhs: i32, field: i32, end: i32) -> NodeId:
+        let start = pool.get_start(lhs as NodeId)
+        if pool.kind(lhs as NodeId) == NodeKind.NK_IDENT:
+            let ty = intern.resolve(pool.get_data0(lhs as NodeId) as Symbol)
             let member = intern.resolve(field as Symbol)
             let float = ty == "f32" or ty == "f64"
             let numeric = float or parser_is_integer_type_name(ty)
@@ -7447,7 +7448,7 @@ impl Parser:
         true
 
     mut fn parse_struct_literal(lhs: i32) -> NodeId:
-        let struct_name = pool.get_data0(lhs)
+        let struct_name = pool.get_data0(lhs as NodeId)
         advance()  // consume {
         skip_newlines()
 
@@ -7468,7 +7469,7 @@ impl Parser:
                 fields.push(val as i32)
             else:
                 // Shorthand: name means name: name
-                let ident_node = pool.add_node(NodeKind.NK_IDENT, pool.get_start(lhs), prev_end(), fname, 0, 0)
+                let ident_node = pool.add_node(NodeKind.NK_IDENT, pool.get_start(lhs as NodeId), prev_end(), fname, 0, 0)
                 fields.push(fname)
                 fields.push(ident_node as i32)
             field_count = field_count + 1
@@ -7480,7 +7481,7 @@ impl Parser:
         let extra_start = pool.extra_len()
         for field in fields:
             pool.add_extra(field)
-        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs), prev_end(), struct_name, extra_start, field_count)
+        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs as NodeId), prev_end(), struct_name, extra_start, field_count)
 
     mut fn parse_positional_struct_literal(lhs: i32, struct_name: i32) -> NodeId:
         let fields: List[i32] = []
@@ -7505,10 +7506,10 @@ impl Parser:
         let extra_start = pool.extra_len()
         for field in fields:
             pool.add_extra(field)
-        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs), prev_end(), struct_name, extra_start, field_count)
+        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs as NodeId), prev_end(), struct_name, extra_start, field_count)
 
     mut fn parse_block_struct_literal(lhs: i32) -> NodeId:
-        let struct_name = pool.get_data0(lhs)
+        let struct_name = pool.get_data0(lhs as NodeId)
         advance()  // consume :
         skip_newlines()
         let block_col = column_of(source, current_start())
@@ -7530,7 +7531,7 @@ impl Parser:
                 fields.push(fname)
                 fields.push(val as i32)
             else:
-                let ident_node = pool.add_node(NodeKind.NK_IDENT, pool.get_start(lhs), prev_end(), fname, 0, 0)
+                let ident_node = pool.add_node(NodeKind.NK_IDENT, pool.get_start(lhs as NodeId), prev_end(), fname, 0, 0)
                 fields.push(fname)
                 fields.push(ident_node as i32)
             field_count = field_count + 1
@@ -7548,7 +7549,7 @@ impl Parser:
         let extra_start = pool.extra_len()
         for field in fields:
             pool.add_extra(field)
-        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs), prev_end(), struct_name, extra_start, field_count)
+        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs as NodeId), prev_end(), struct_name, extra_start, field_count)
 
     mut fn parse_index_or_slice(lhs: i32) -> NodeId:
         advance()  // consume [
@@ -7566,7 +7567,7 @@ impl Parser:
                 end_expr = parse_expr()
                 skip_newlines()
             expect(TokenKind.TK_R_BRACKET)
-            return pool.add_node(NodeKind.NK_SLICE, pool.get_start(lhs), prev_end(), lhs, 0, end_expr)
+            return pool.add_node(NodeKind.NK_SLICE, pool.get_start(lhs as NodeId), prev_end(), lhs, 0, end_expr)
 
         // A type-arg builtin like `sizeof[T]` / `alignof[T]` is parsed as `name`
         // indexed by `[T]`; the sizeof/alignof sema path resolves NK_INDEX.data1 as
@@ -7589,7 +7590,7 @@ impl Parser:
             let ty = parse_type_expr()
             skip_newlines()
             expect(TokenKind.TK_R_BRACKET)
-            return pool.add_node(NodeKind.NK_INDEX, pool.get_start(lhs), prev_end(), lhs, ty, 0 as NodeId)
+            return pool.add_node(NodeKind.NK_INDEX, pool.get_start(lhs as NodeId), prev_end(), lhs, ty, 0 as NodeId)
 
         let index = parse_index_expr()
         skip_newlines()
@@ -7599,7 +7600,7 @@ impl Parser:
         // as a range; in a subscript it is the slice.
         if pool.kind(index) == NodeKind.NK_RANGE and pool.get_data2(index) == 0 and peek() == TokenKind.TK_R_BRACKET:
             advance()
-            return pool.add_node(NodeKind.NK_SLICE, pool.get_start(lhs), prev_end(), lhs, pool.get_data0(index), pool.get_data1(index))
+            return pool.add_node(NodeKind.NK_SLICE, pool.get_start(lhs as NodeId), prev_end(), lhs, pool.get_data0(index), pool.get_data1(index))
         if peek() == TokenKind.TK_DOT_DOT:
             advance()
             skip_newlines()
@@ -7608,7 +7609,7 @@ impl Parser:
                 end_expr = parse_expr()
                 skip_newlines()
             expect(TokenKind.TK_R_BRACKET)
-            return pool.add_node(NodeKind.NK_SLICE, pool.get_start(lhs), prev_end(), lhs, index, end_expr)
+            return pool.add_node(NodeKind.NK_SLICE, pool.get_start(lhs as NodeId), prev_end(), lhs, index, end_expr)
 
         // After first expr: if followed by ':' (slice notation) then multi-index
         if peek() == TokenKind.TK_COLON:
@@ -7632,10 +7633,10 @@ impl Parser:
                 return parse_multi_index_with_first(lhs, index, 0)
             // Just two elements — existing HashMap[K,V] / two-arg subscript
             expect(TokenKind.TK_R_BRACKET)
-            return pool.add_node(NodeKind.NK_INDEX, pool.get_start(lhs), prev_end(), lhs, index, second)
+            return pool.add_node(NodeKind.NK_INDEX, pool.get_start(lhs as NodeId), prev_end(), lhs, index, second)
 
         expect(TokenKind.TK_R_BRACKET)
-        pool.add_node(NodeKind.NK_INDEX, pool.get_start(lhs), prev_end(), lhs, index, 0 as NodeId)
+        pool.add_node(NodeKind.NK_INDEX, pool.get_start(lhs as NodeId), prev_end(), lhs, index, 0 as NodeId)
 
     mut fn parse_single_index_spec() -> NodeId:
         let start = current_start()
@@ -7709,7 +7710,7 @@ impl Parser:
         let count = specs.len() as i32
         for i in 0..count:
             pool.add_extra(specs[i])
-        pool.add_node(NodeKind.NK_MULTI_INDEX, pool.get_start(base), prev_end(), base, extra_start, count)
+        pool.add_node(NodeKind.NK_MULTI_INDEX, pool.get_start(base as NodeId), prev_end(), base, extra_start, count)
 
     mut fn parse_multi_index_with_first(base: i32, first_expr: NodeId, has_colon: i32) -> NodeId:
         // First spec already partially parsed: we have first_expr, possibly followed by ':'
@@ -7753,7 +7754,7 @@ impl Parser:
         let count = specs.len() as i32
         for i in 0..count:
             pool.add_extra(specs[i])
-        pool.add_node(NodeKind.NK_MULTI_INDEX, pool.get_start(base), prev_end(), base, extra_start, count)
+        pool.add_node(NodeKind.NK_MULTI_INDEX, pool.get_start(base as NodeId), prev_end(), base, extra_start, count)
 
     // Desugar [value; N] to NodeKind.NK_ARRAY_LIT with N copies of value
     // when N is an integer literal. Any other count (§4.3a: a `const`, or an
@@ -7807,7 +7808,7 @@ impl Parser:
             pool.add_extra(arg_count)
             for ai in 0..arg_count:
                 pool.add_extra(args[ai])
-        pool.add_node(NodeKind.NK_OPTIONAL_CHAIN, pool.get_start(lhs), prev_end(), lhs, member, extra_start)
+        pool.add_node(NodeKind.NK_OPTIONAL_CHAIN, pool.get_start(lhs as NodeId), prev_end(), lhs, member, extra_start)
 
     // ── Variant shorthand ────────────────────────────────────────────
 
@@ -7926,12 +7927,12 @@ impl Parser:
         let cast_targets: List[i32] = []
         let cast_ends: List[i32] = []
         var inner = operand
-        while inner != 0 and pool.kind(inner) == NodeKind.NK_CAST:
-            cast_targets.push(pool.get_data1(inner))
-            cast_ends.push(pool.get_end(inner))
-            inner = pool.get_data0(inner)
+        while inner != 0 and pool.kind(inner as NodeId) == NodeKind.NK_CAST:
+            cast_targets.push(pool.get_data1(inner as NodeId))
+            cast_ends.push(pool.get_end(inner as NodeId))
+            inner = pool.get_data0(inner as NodeId)
 
-        var out = pool.add_node(NodeKind.NK_UNARY, start, pool.get_end(inner), op, inner, 0)
+        var out = pool.add_node(NodeKind.NK_UNARY, start, pool.get_end(inner as NodeId), op, inner, 0)
         var i = cast_targets.len() - 1
         while i >= 0:
             out = pool.add_node(NodeKind.NK_CAST, start, cast_ends[i], out, cast_targets[i], 0)
@@ -8685,7 +8686,7 @@ impl Parser:
     // comprehension; Sema, which knows the iterable's type, chooses. A range
     // literal is never a carrier, and a comprehension clause binds no index.
     mut fn add_for_carrier_alt(for_node: NodeId, binding_is_pat: bool, index_binding: i32):
-        if index_binding != 0 or pool.kind(pool.get_data1(for_node)) == NodeKind.NK_RANGE:
+        if index_binding != 0 or pool.kind(pool.get_data1(for_node) as NodeId) == NodeKind.NK_RANGE:
             return
         let alt = pool.build_for_carrier_alt(for_node, binding_is_pat, intern.intern("_Payload"), intern.intern("___fail_0"))
         pool.add_for_carrier_alt(for_node, alt)
@@ -9693,7 +9694,7 @@ impl Parser:
             pool.add_extra(stmt)
         let stmt_count = stmts.len() as i32
         let first = if stmt_count > 0: stmts[0] else: last_expr as i32
-        pool.add_node(NodeKind.NK_BLOCK, pool.get_start(first), pool.get_end(last_expr), extra_start, stmt_count, last_expr)
+        pool.add_node(NodeKind.NK_BLOCK, pool.get_start(first as NodeId), pool.get_end(last_expr), extra_start, stmt_count, last_expr)
 
     // A statement whose effect belongs to its enclosing scope: a binding
     // (`let`, `var`, `const`, a pattern `let`, `let ... else`) or a `defer` /
@@ -10195,7 +10196,7 @@ impl Parser:
             pool.add_extra(stmt)
 
         let stmt_count = stmts.len() as i32
-        let blk_node = pool.add_node(NodeKind.NK_BLOCK, pool.get_start(stmts[0]), pool.get_end(last_expr), extra_start, stmt_count, last_expr)
+        let blk_node = pool.add_node(NodeKind.NK_BLOCK, pool.get_start((*stmts[0]) as NodeId), pool.get_end(last_expr), extra_start, stmt_count, last_expr)
         blk_node
 
     mut fn parse_braced_body() -> NodeId:
@@ -10239,7 +10240,7 @@ impl Parser:
         for stmt in stmts:
             pool.add_extra(stmt)
         let stmt_count = stmts.len() as i32
-        pool.add_node(NodeKind.NK_BLOCK, pool.get_start(stmts[0]), pool.get_end(last_expr), extra_start, stmt_count, last_expr)
+        pool.add_node(NodeKind.NK_BLOCK, pool.get_start((*stmts[0]) as NodeId), pool.get_end(last_expr), extra_start, stmt_count, last_expr)
 
     // ── Type expression parsing ──────────────────────────────────────
 
@@ -10475,7 +10476,7 @@ impl Parser:
                         advance()
                     else:
                         sizes.push(0)
-                        len_exprs.push(parse_expr())
+                        len_exprs.push(parse_expr() as i32)
                     skip_newlines()
                     if peek() != TokenKind.TK_COMMA:
                         break

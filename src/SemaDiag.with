@@ -1,5 +1,6 @@
 // SemaDiag — error reporting, diagnostics, typed dump rendering, type name formatting.
 
+use compiler.foundation.Ids.NodeId
 use Sema
 use Ast
 use Span
@@ -80,7 +81,7 @@ impl Sema:
         if not fn_decl_nodes.contains(fn_sym):
             return ""
         let fn_node = fn_decl_nodes.get(fn_sym).unwrap()
-        let meta = ast.find_fn_meta(fn_node)
+        let meta = ast.find_fn_meta(fn_node as NodeId)
         if meta < 0:
             return ""
         let param_start = ast.fn_meta_param_start(meta)
@@ -93,7 +94,7 @@ impl Sema:
     fn argument_literal_default_help(arg_node: i32, expr_text: &str, expected_ty: i32, actual_ty: i32) -> str:
         if arg_node == 0 or expr_text.len() == 0:
             return ""
-        let kind = ast.kind(arg_node)
+        let kind = ast.kind(arg_node as NodeId)
         let expected_name = type_name(expected_ty)
         if kind == NodeKind.NK_INT_LIT and actual_ty == ty_i32 and expected_ty != 0 and expected_ty != actual_ty:
             return "integer literal '" ++ expr_text ++ "' defaults to i32; cast with '" ++ expr_text ++ " as " ++ expected_name ++ "'"
@@ -158,7 +159,7 @@ impl Sema:
             if want_p != have_p: return ""
             if not same_mode and differs < 0: differs = pi
         if differs < 0: return ""
-        let call = if method_value_fns.contains(arg_node) and differs == 0 and param_count == 1: f"(x) => x.{pool_resolve(ast.get_data1(arg_node))}()" else: f"(…) => {expr_text}(…)"
+        let call = if method_value_fns.contains(arg_node) and differs == 0 and param_count == 1: f"(x) => x.{pool_resolve(ast.get_data1(arg_node as NodeId))}()" else: f"(…) => {expr_text}(…)"
         f"parameter {differs + 1} is taken as {fn_param_mode_words(have, differs)} by the function and as {fn_param_mode_words(want, differs)} by the type wanted; the two modes do not convert (§3.8a). Write the closure: `{call}`"
 
     mut fn emit_argument_type_mismatch(call_name: &str, fn_sym: i32, arg_index: isize, param_i: isize, expected_ty: i32, actual_ty: i32, arg_node: i32):
@@ -170,8 +171,8 @@ impl Sema:
         if note_int_local_arg_demand(arg_node, expected_ty, actual_ty): return
         if suppress_errors != 0:
             return
-        let start = ast.get_start(arg_node)
-        let end = ast.get_end(arg_node)
+        let start = ast.get_start(arg_node as NodeId)
+        let end = ast.get_end(arg_node as NodeId)
         let primary = Span { file: local_file_id, start: start, end: end }
         let expected_name = type_name(expected_ty)
         let actual_name = type_name(actual_ty)
@@ -281,7 +282,7 @@ impl Sema:
     // The 1-based line a node starts on, in its own source.
     fn node_line(node: i32) -> i32:
         let text = source_text_view_for_file_id(ast.file(node as NodeId))
-        let start = ast.get_start(node)
+        let start = ast.get_start(node as NodeId)
         var line: i32 = 1
         for i in 0..start:
             if i < text.len() and text[i] == '\n': line += 1
@@ -322,8 +323,8 @@ impl Sema:
             let name = if pattern == 1: "str-clone" else if pattern == 2: "ref-at-ref-param" else if pattern == 4: "plain-bits-field-copy-annotation" else if pattern == 5: "str-view-copy-annotation" else if pattern == 6: "self-member" else: "some-at-option-demand"
             let file_id = ast.file(node as NodeId)
             let path = paths.get(file_id as i32) ?? &""
-            let start = ast.get_start(node)
-            out.push_str(f"{name}\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(node)}\n")
+            let start = ast.get_start(node as NodeId)
+            out.push_str(f"{name}\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(node as NodeId)}\n")
         // #2857: a function declared to return an integer whose every result
         // is the literal 0 or 1 answers yes/no in a number; its callers write
         // `!= 0`. Judged per signature once every body is checked.
@@ -336,25 +337,25 @@ impl Sema:
             if decl == 0: continue
             let file_id = ast.file(decl as NodeId)
             let path = paths.get(file_id as i32) ?? &""
-            let start = ast.get_start(decl)
-            out.push_str(f"i32-predicate\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(decl)}\n")
+            let start = ast.get_start(decl as NodeId)
+            out.push_str(f"i32-predicate\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(decl as NodeId)}\n")
         // `move` of a str binding (D111: passing a str copies, so the spelling
         // says nothing; a field `move` vacates the field, D82, and is not
         // counted). Read off the recorded types, off the checker's hot path.
         for n in 1..ast.node_count():
-            if ast.kind(n) != NodeKind.NK_MOVE_ARG or ast.kind(ast.get_data0(n)) != NodeKind.NK_IDENT: continue
+            if ast.kind(n as NodeId) != NodeKind.NK_MOVE_ARG or ast.kind((ast.get_data0(n as NodeId)) as NodeId) != NodeKind.NK_IDENT: continue
             let ty = recorded_expr_type_or_zero(n)
             if ty == 0 or get_type_kind(resolve_alias(ty as TypeId)) != TypeKind.TY_STR: continue
             let file_id = ast.file(n as NodeId)
             let path = paths.get(file_id as i32) ?? &""
-            let start = ast.get_start(n)
-            out.push_str(f"str-move\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(n)}\n")
+            let start = ast.get_start(n as NodeId)
+            out.push_str(f"str-move\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(n as NodeId)}\n")
         out.to_str()
 
     fn diagnostic_node_span(node: i32) -> Span:
         // A deferred judgment can run after another module's body. Each
         // parser node owns its source identity, independent of that context.
-        Span { file: ast.file(node as NodeId), start: ast.get_start(node), end: ast.get_end(node) }
+        Span { file: ast.file(node as NodeId), start: ast.get_start(node as NodeId), end: ast.get_end(node as NodeId) }
 
     mut fn emit_error(msg: &str, node: i32, origin_file: &str = __FILE__, origin_line: u32 = __LINE__, origin_fn: &str = __FN__):
         if suppress_errors != 0:
@@ -957,9 +958,9 @@ impl Sema:
             return ""
 
         var out = ""
-        let kind = ast.kind(node)
-        let start = ast.get_start(node)
-        let end = ast.get_end(node)
+        let kind = ast.kind(node as NodeId)
+        let start = ast.get_start(node as NodeId)
+        let end = ast.get_end(node as NodeId)
         let has_typed_expr = typed_expr_types.contains(node)
 
         if has_typed_expr:
@@ -981,67 +982,67 @@ impl Sema:
 
         if kind == NodeKind.NK_LET_BINDING:
             if typed_binding_types.contains(node):
-                let name_sym = if typed_binding_names.contains(node): typed_binding_names.get(node).unwrap() else: ast.get_data0(node)
-                let is_mut = if typed_binding_muts.contains(node): typed_binding_muts.get(node).unwrap() else: (ast.get_data2(node) % 2)
+                let name_sym = if typed_binding_names.contains(node): typed_binding_names.get(node).unwrap() else: ast.get_data0(node as NodeId)
+                let is_mut = if typed_binding_muts.contains(node): typed_binding_muts.get(node).unwrap() else: (ast.get_data2(node as NodeId) % 2)
                 out = out ++ typed_indent(indent + 1) ++ "bind " ++ safe_symbol_text(name_sym)
                 if is_mut != 0:
                     out = out ++ " (mut)"
                 out = out ++ ": " ++ type_name(typed_binding_types.get(node).unwrap()) ++ "\n"
 
         if kind == NodeKind.NK_BINARY:
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data2(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_UNARY:
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_CALL:
-            let extra_start = ast.get_data1(node)
-            let arg_count = ast.get_data2(node)
+            let extra_start = ast.get_data1(node as NodeId)
+            let arg_count = ast.get_data2(node as NodeId)
             let safe_arg_count = clamp_extra_span_count(extra_start, arg_count, 1, 64)
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             for ai in 0..safe_arg_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + ai), indent + 1)
             return out
 
         if kind == NodeKind.NK_FIELD_ACCESS:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_OPTIONAL_CHAIN:
-            let extra_start = ast.get_data2(node)
+            let extra_start = ast.get_data2(node as NodeId)
             if extra_start < 0 or extra_start >= ast.extra_len():
                 return out
             let arg_count = ast.optional_chain_arg_count(extra_start)
             let arg_start = ast.optional_chain_arg_start(extra_start)
             let safe_arg_count = clamp_extra_span_count(arg_start, arg_count, 1, 64)
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             for ai in 0..safe_arg_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(arg_start + ai), indent + 1)
             return out
 
         if kind == NodeKind.NK_INDEX:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_SLICE:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data2(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_BLOCK:
-            let extra_start = ast.get_data0(node)
-            let stmt_count = ast.get_data1(node)
-            let tail = ast.get_data2(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let stmt_count = ast.get_data1(node as NodeId)
+            let tail = ast.get_data2(node as NodeId)
             let safe_stmt_count = clamp_extra_span_count(extra_start, stmt_count, 1, 256)
             for si in 0..safe_stmt_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + si), indent + 1)
@@ -1049,104 +1050,104 @@ impl Sema:
             return out
 
         if kind == NodeKind.NK_LABEL:
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_GOTO:
             return out
 
         if kind == NodeKind.NK_IF_EXPR:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data2(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_RETURN:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_LET_BINDING:
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_LET_ELSE:
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data2(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
-            out = out ++ dump_typed_expr_tree(ast.get_data2(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_ASSIGN:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_TUPLE:
-            let extra_start = ast.get_data0(node)
-            let count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
             let safe_count = clamp_extra_span_count(extra_start, count, 1, 64)
             for i in 0..safe_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + i), indent + 1)
             return out
 
         if kind == NodeKind.NK_RANGE:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_VARIANT_SHORTHAND:
-            let extra_start = ast.get_data1(node)
-            let arg_count = ast.get_data2(node)
+            let extra_start = ast.get_data1(node as NodeId)
+            let arg_count = ast.get_data2(node as NodeId)
             let safe_arg_count = clamp_extra_span_count(extra_start, arg_count, 1, 64)
             for i in 0..safe_arg_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + i), indent + 1)
             return out
 
         if kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_COMPTIME:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_PIPELINE:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_WHILE:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_DO_WHILE:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_LOOP:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_FOR:
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data2(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_BREAK:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_ARRAY_LIT:
-            let extra_start = ast.get_data0(node)
-            let count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
             let safe_count = clamp_extra_span_count(extra_start, count, 1, 128)
             for i in 0..safe_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + i), indent + 1)
             return out
 
         if kind == NodeKind.NK_MAP_LIT:
-            let extra_start = ast.get_data0(node)
-            let count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
             let safe_count = clamp_extra_span_count(extra_start, count, 2, 128)
             for i in 0..safe_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + i * 2), indent + 1)
@@ -1154,19 +1155,19 @@ impl Sema:
             return out
 
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
-            let comp_start = ast.get_data1(node)
-            let clause_count = ast.get_data2(node)
+            let comp_start = ast.get_data1(node as NodeId)
+            let clause_count = ast.get_data2(node as NodeId)
             let safe_clause_count = clamp_extra_span_count(comp_start, clause_count, 3, 128)
             for i in 0..safe_clause_count:
                 let base = comp_start + i * 3
                 out = out ++ dump_typed_expr_tree(ast.get_extra(base + 1), indent + 1)
                 out = out ++ dump_typed_expr_tree(ast.get_extra(base + 2), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_MAP_COMPREHENSION:
-            let comp_start = ast.get_data0(node)
-            let clause_count = ast.get_data1(node)
+            let comp_start = ast.get_data0(node as NodeId)
+            let clause_count = ast.get_data1(node as NodeId)
             let safe_clause_count = clamp_extra_span_count(comp_start + 2, clause_count, 3, 128)
             for i in 0..safe_clause_count:
                 let base = comp_start + 2 + i * 3
@@ -1177,28 +1178,28 @@ impl Sema:
             return out
 
         if kind == NodeKind.NK_STRUCT_LIT:
-            let extra_start = ast.get_data1(node)
-            let field_count = ast.get_data2(node)
+            let extra_start = ast.get_data1(node as NodeId)
+            let field_count = ast.get_data2(node as NodeId)
             let safe_field_count = clamp_extra_span_count(extra_start, field_count, 2, 128)
             for i in 0..safe_field_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + i * 2 + 1), indent + 1)
             return out
 
         if kind == NodeKind.NK_MATCH:
-            let extra_start = ast.get_data1(node)
-            let arm_count = ast.get_data2(node)
+            let extra_start = ast.get_data1(node as NodeId)
+            let arm_count = ast.get_data2(node as NodeId)
             let safe_arm_count = clamp_extra_span_count(extra_start, arm_count, 1, 128)
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             for i in 0..safe_arm_count:
                 let arm = ast.get_extra(extra_start + i)
-                let guard = ast.get_data2(arm)
+                let guard = ast.get_data2(arm as NodeId)
                 if guard != 0:
                     out = out ++ dump_typed_expr_tree(guard, indent + 1)
-                out = out ++ dump_typed_expr_tree(ast.get_data1(arm), indent + 1)
+                out = out ++ dump_typed_expr_tree(ast.get_data1(arm as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_ENUM_VARIANT:
-            let extra_start = ast.get_data2(node)
+            let extra_start = ast.get_data2(node as NodeId)
             if extra_start < 0 or extra_start >= ast.extra_len():
                 return out
             let arg_count = ast.get_extra(extra_start)
@@ -1208,43 +1209,43 @@ impl Sema:
             return out
 
         if kind == NodeKind.NK_CLOSURE:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_CAST:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_TUPLE:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_WITH_IMPLICIT:
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_RECORD_UPDATE:
-            let extra_start = ast.get_data1(node)
-            let field_count = ast.get_data2(node)
-            out = out ++ dump_typed_expr_tree(ast.get_data0(node), indent + 1)
+            let extra_start = ast.get_data1(node as NodeId)
+            let field_count = ast.get_data2(node as NodeId)
+            out = out ++ dump_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             let safe_field_count = clamp_extra_span_count(extra_start, field_count, 2, 128)
             for i in 0..safe_field_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + i * 2 + 1), indent + 1)
             return out
 
         if kind == NodeKind.NK_ASYNC_SCOPE:
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_SCOPE:
-            out = out ++ dump_typed_expr_tree(ast.get_data1(node), indent + 1)
+            out = out ++ dump_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return out
 
         if kind == NodeKind.NK_SELECT_AWAIT:
-            let extra_start = ast.get_data0(node)
-            let arm_count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let arm_count = ast.get_data1(node as NodeId)
             let safe_arm_count = clamp_extra_span_count(extra_start, arm_count, 3, 32)
             for i in 0..safe_arm_count:
                 out = out ++ dump_typed_expr_tree(ast.get_extra(extra_start + i * 3 + 1), indent + 1)
@@ -1261,9 +1262,9 @@ impl Sema:
         if indent > 80:
             return
 
-        let kind = ast.kind(node)
-        let start = ast.get_start(node)
-        let end = ast.get_end(node)
+        let kind = ast.kind(node as NodeId)
+        let start = ast.get_start(node as NodeId)
+        let end = ast.get_end(node as NodeId)
         let has_typed_expr = typed_expr_types.contains(node)
 
         if has_typed_expr:
@@ -1292,8 +1293,8 @@ impl Sema:
 
         if kind == NodeKind.NK_LET_BINDING:
             if typed_binding_types.contains(node):
-                let name_sym = if typed_binding_names.contains(node): typed_binding_names.get(node).unwrap() else: ast.get_data0(node)
-                let is_mut = if typed_binding_muts.contains(node): typed_binding_muts.get(node).unwrap() else: (ast.get_data2(node) % 2)
+                let name_sym = if typed_binding_names.contains(node): typed_binding_names.get(node).unwrap() else: ast.get_data0(node as NodeId)
+                let is_mut = if typed_binding_muts.contains(node): typed_binding_muts.get(node).unwrap() else: (ast.get_data2(node as NodeId) % 2)
                 typed_write(typed_indent(indent + 1))
                 typed_write("bind ")
                 typed_write(safe_symbol_text(name_sym))
@@ -1304,59 +1305,59 @@ impl Sema:
                 typed_write("\n")
 
         if kind == NodeKind.NK_BINARY:
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data2(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_UNARY:
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_CALL:
-            let extra_start = ast.get_data1(node)
-            let arg_count = ast.get_data2(node)
+            let extra_start = ast.get_data1(node as NodeId)
+            let arg_count = ast.get_data2(node as NodeId)
             let safe_arg_count = clamp_extra_span_count(extra_start, arg_count, 1, 64)
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             for ai in 0..safe_arg_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + ai), indent + 1)
             return
 
         if kind == NodeKind.NK_FIELD_ACCESS:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_OPTIONAL_CHAIN:
-            let extra_start = ast.get_data2(node)
+            let extra_start = ast.get_data2(node as NodeId)
             if extra_start < 0 or extra_start >= ast.extra_len():
                 return
             let arg_count = ast.optional_chain_arg_count(extra_start)
             let arg_start = ast.optional_chain_arg_start(extra_start)
             let safe_arg_count = clamp_extra_span_count(arg_start, arg_count, 1, 64)
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             for ai in 0..safe_arg_count:
                 emit_typed_expr_tree(ast.get_extra(arg_start + ai), indent + 1)
             return
 
         if kind == NodeKind.NK_INDEX:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_SLICE:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data2(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_BLOCK:
-            let extra_start = ast.get_data0(node)
-            let stmt_count = ast.get_data1(node)
-            let tail = ast.get_data2(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let stmt_count = ast.get_data1(node as NodeId)
+            let tail = ast.get_data2(node as NodeId)
             let safe_stmt_count = clamp_extra_span_count(extra_start, stmt_count, 1, 256)
             for si in 0..safe_stmt_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + si), indent + 1)
@@ -1364,97 +1365,97 @@ impl Sema:
             return
 
         if kind == NodeKind.NK_IF_EXPR:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data2(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_RETURN:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_LET_BINDING:
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_LET_ELSE:
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data2(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
-            emit_typed_expr_tree(ast.get_data2(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_ASSIGN:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_TUPLE:
-            let extra_start = ast.get_data0(node)
-            let count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
             let safe_count = clamp_extra_span_count(extra_start, count, 1, 64)
             for i in 0..safe_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + i), indent + 1)
             return
 
         if kind == NodeKind.NK_RANGE:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_VARIANT_SHORTHAND:
-            let extra_start = ast.get_data1(node)
-            let arg_count = ast.get_data2(node)
+            let extra_start = ast.get_data1(node as NodeId)
+            let arg_count = ast.get_data2(node as NodeId)
             let safe_arg_count = clamp_extra_span_count(extra_start, arg_count, 1, 64)
             for i in 0..safe_arg_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + i), indent + 1)
             return
 
         if kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_COMPTIME:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_PIPELINE:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_WHILE:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_DO_WHILE:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_LOOP:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_FOR:
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data2(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data2(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_BREAK:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_ARRAY_LIT:
-            let extra_start = ast.get_data0(node)
-            let count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
             let safe_count = clamp_extra_span_count(extra_start, count, 1, 128)
             for i in 0..safe_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + i), indent + 1)
             return
 
         if kind == NodeKind.NK_MAP_LIT:
-            let extra_start = ast.get_data0(node)
-            let count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
             let safe_count = clamp_extra_span_count(extra_start, count, 2, 128)
             for i in 0..safe_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + i * 2), indent + 1)
@@ -1462,19 +1463,19 @@ impl Sema:
             return
 
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
-            let comp_start = ast.get_data1(node)
-            let clause_count = ast.get_data2(node)
+            let comp_start = ast.get_data1(node as NodeId)
+            let clause_count = ast.get_data2(node as NodeId)
             let safe_clause_count = clamp_extra_span_count(comp_start, clause_count, 3, 128)
             for i in 0..safe_clause_count:
                 let base = comp_start + i * 3
                 emit_typed_expr_tree(ast.get_extra(base + 1), indent + 1)
                 emit_typed_expr_tree(ast.get_extra(base + 2), indent + 1)
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_MAP_COMPREHENSION:
-            let comp_start = ast.get_data0(node)
-            let clause_count = ast.get_data1(node)
+            let comp_start = ast.get_data0(node as NodeId)
+            let clause_count = ast.get_data1(node as NodeId)
             let safe_clause_count = clamp_extra_span_count(comp_start + 2, clause_count, 3, 128)
             for i in 0..safe_clause_count:
                 let base = comp_start + 2 + i * 3
@@ -1485,28 +1486,28 @@ impl Sema:
             return
 
         if kind == NodeKind.NK_STRUCT_LIT:
-            let extra_start = ast.get_data1(node)
-            let field_count = ast.get_data2(node)
+            let extra_start = ast.get_data1(node as NodeId)
+            let field_count = ast.get_data2(node as NodeId)
             let safe_field_count = clamp_extra_span_count(extra_start, field_count, 2, 128)
             for i in 0..safe_field_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + i * 2 + 1), indent + 1)
             return
 
         if kind == NodeKind.NK_MATCH:
-            let extra_start = ast.get_data1(node)
-            let arm_count = ast.get_data2(node)
+            let extra_start = ast.get_data1(node as NodeId)
+            let arm_count = ast.get_data2(node as NodeId)
             let safe_arm_count = clamp_extra_span_count(extra_start, arm_count, 1, 128)
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             for i in 0..safe_arm_count:
                 let arm = ast.get_extra(extra_start + i)
-                let guard = ast.get_data2(arm)
+                let guard = ast.get_data2(arm as NodeId)
                 if guard != 0:
                     emit_typed_expr_tree(guard, indent + 1)
-                emit_typed_expr_tree(ast.get_data1(arm), indent + 1)
+                emit_typed_expr_tree(ast.get_data1(arm as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_ENUM_VARIANT:
-            let extra_start = ast.get_data2(node)
+            let extra_start = ast.get_data2(node as NodeId)
             if extra_start < 0 or extra_start >= ast.extra_len():
                 return
             let arg_count = ast.get_extra(extra_start)
@@ -1516,43 +1517,43 @@ impl Sema:
             return
 
         if kind == NodeKind.NK_CLOSURE:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_CAST:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_TUPLE:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_WITH_IMPLICIT:
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_RECORD_UPDATE:
-            let extra_start = ast.get_data1(node)
-            let field_count = ast.get_data2(node)
-            emit_typed_expr_tree(ast.get_data0(node), indent + 1)
+            let extra_start = ast.get_data1(node as NodeId)
+            let field_count = ast.get_data2(node as NodeId)
+            emit_typed_expr_tree(ast.get_data0(node as NodeId), indent + 1)
             let safe_field_count = clamp_extra_span_count(extra_start, field_count, 2, 128)
             for i in 0..safe_field_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + i * 2 + 1), indent + 1)
             return
 
         if kind == NodeKind.NK_ASYNC_SCOPE:
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_SCOPE:
-            emit_typed_expr_tree(ast.get_data1(node), indent + 1)
+            emit_typed_expr_tree(ast.get_data1(node as NodeId), indent + 1)
             return
 
         if kind == NodeKind.NK_SELECT_AWAIT:
-            let extra_start = ast.get_data0(node)
-            let arm_count = ast.get_data1(node)
+            let extra_start = ast.get_data0(node as NodeId)
+            let arm_count = ast.get_data1(node as NodeId)
             let safe_arm_count = clamp_extra_span_count(extra_start, arm_count, 3, 32)
             for i in 0..safe_arm_count:
                 emit_typed_expr_tree(ast.get_extra(extra_start + i * 3 + 1), indent + 1)

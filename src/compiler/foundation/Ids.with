@@ -13,6 +13,8 @@ impl Copy for TypeId
 pub type ValueId = i32
 pub type Symbol = distinct i32
 impl Copy for Symbol
+pub type NodeId = distinct i32
+impl Copy for NodeId
 pub type ArenaId = i32
 
 fn file_id_invalid -> FileId: FileId(-1)
@@ -22,6 +24,7 @@ fn item_id_invalid -> ItemId: -1
 fn type_id_invalid -> TypeId: TypeId(-1)
 fn value_id_invalid -> ValueId: -1
 fn symbol_invalid -> Symbol: Symbol(-1)
+fn node_id_invalid -> NodeId: NodeId(-1)
 fn arena_id_invalid -> ArenaId: -1
 
 fn file_id_from_raw(raw: i32) -> FileId: FileId(raw)
@@ -31,6 +34,7 @@ fn item_id_from_raw(raw: i32): raw
 fn type_id_from_raw(raw: i32) -> TypeId: TypeId(raw)
 fn value_id_from_raw(raw: i32): raw
 fn symbol_from_raw(raw: i32) -> Symbol: Symbol(raw)
+fn node_id_from_raw(raw: i32) -> NodeId: NodeId(raw)
 fn arena_id_from_raw(raw: i32): raw
 
 fn file_id_raw(id: FileId) -> i32: id as i32
@@ -40,6 +44,7 @@ fn item_id_raw(id: ItemId): id
 fn type_id_raw(id: TypeId) -> i32: id as i32
 fn value_id_raw(id: ValueId): id
 fn symbol_raw(id: Symbol) -> i32: id as i32
+fn node_id_raw(id: NodeId) -> i32: id as i32
 fn arena_id_raw(id: ArenaId): id
 
 fn file_id_is_valid(id: FileId) -> bool: (id as i32) >= 0
@@ -49,4 +54,5 @@ fn item_id_is_valid(id: ItemId) -> bool: id >= 0
 fn type_id_is_valid(id: TypeId) -> bool: (id as i32) >= 0
 fn value_id_is_valid(id: ValueId) -> bool: id >= 0
 fn symbol_is_valid(id: Symbol) -> bool: (id as i32) >= 0
+fn node_id_is_valid(id: NodeId) -> bool: (id as i32) >= 0
 fn arena_id_is_valid(id: ArenaId) -> bool: id >= 0
