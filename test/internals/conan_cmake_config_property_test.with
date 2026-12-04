@@ -1,0 +1,31 @@
+//! expect-stdout: ok
+use compiler.ConanRecipe
+
+// #3758/#3759: libspng/0.7.4 sets cmake_target_name via
+// `"spng::spng{}".format("" if self.options.shared else "_static")`.
+// Evaluating the static branch yields `spng::spng_static`, and any unevaluated
+// Python template expression is refused rather than written verbatim into CMake.
+
+fn main:
+    let plain = "        self.cpp_info.set_property(\"cmake_file_name\", \"SPNG\")\n"
+    assert(conan_recipe_cpp_info_property(plain, "cmake_file_name") == "SPNG")
+
+    let spng = "        self.cpp_info.set_property(\"cmake_target_name\", \"spng::spng{}\".format(\"\" if self.options.shared else \"_static\"))\n"
+    assert(conan_recipe_cpp_info_property(spng, "cmake_target_name") == "spng::spng_static")
+
+    let flipped = "        self.cpp_info.set_property('cmake_target_name', 'foo::bar{}'.format('_static' if not self.options.shared else ''))\n"
+    assert(conan_recipe_cpp_info_property(flipped, "cmake_target_name") == "foo::bar_static")
+
+    let const_fmt = "        self.cpp_info.set_property(\"cmake_target_name\", \"a::{}\".format(\"b\"))\n"
+    assert(conan_recipe_cpp_info_property(const_fmt, "cmake_target_name") == "a::b")
+
+    let unknown_fmt = "        self.cpp_info.set_property(\"cmake_target_name\", \"a::{}\".format(compute()))\n"
+    assert(conan_recipe_cpp_info_property(unknown_fmt, "cmake_target_name") == "")
+
+    let concat = "        self.cpp_info.set_property(\"cmake_target_name\", \"a::\" + suffix)\n"
+    assert(conan_recipe_cpp_info_property(concat, "cmake_target_name") == "")
+
+    let bare_braces = "        self.cpp_info.set_property(\"cmake_target_name\", \"a::{}\")\n"
+    assert(conan_recipe_cpp_info_property(bare_braces, "cmake_target_name") == "")
+
+    print("ok")

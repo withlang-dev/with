@@ -1598,6 +1598,46 @@ fn link_stage_undef_contains_symbol(undef: &str, name: &str) -> bool:
         return true
     link_stage_str_contains(undef, name)
 
+// Strip a single Mach-O leading underscore or COFF DLL-import `__imp_` prefix
+// from one symbol line so prefix/exact checks match C/`@[c_export]` names
+// without false-matching inside With's `__with_mod_<hash>__<name>` mangling
+// (e.g. `___with_mod_...__comp_clang_main_built_archive` must not match
+// libclang's `clang_` prefix, #921).
+fn link_stage_undef_strip_abi_prefix(sym: &str) -> str:
+    if sym.starts_with("__imp_"):
+        return sym.slice(6, sym.len())
+    if sym.len() > 0 and sym[0] == '_':
+        return sym.slice(1, sym.len())
+    sym.to_owned()
+
+fn link_stage_undef_has_symbol_prefix(undef: &str, prefix: &str) -> bool:
+    var start: i64 = 0
+    let n = undef.len()
+    while start < n:
+        var end = start
+        while end < n and undef[end] != '\n':
+            end = end + 1
+        if end > start:
+            let clean = link_stage_undef_strip_abi_prefix(undef.slice(start, end))
+            if clean.starts_with(prefix):
+                return true
+        start = end + 1
+    false
+
+fn link_stage_undef_has_exact_symbol(undef: &str, name: &str) -> bool:
+    var start: i64 = 0
+    let n = undef.len()
+    while start < n:
+        var end = start
+        while end < n and undef[end] != '\n':
+            end = end + 1
+        if end > start:
+            let clean = link_stage_undef_strip_abi_prefix(undef.slice(start, end))
+            if clean == name:
+                return true
+        start = end + 1
+    false
+
 // #1915: `nm -u` for a 64-bit Mach-O object, read here rather than from a
 // host `nm`: each undefined external symbol of LC_SYMTAB, one per line, as
 // nm prints them (with Mach-O's leading underscore). "<probe-failed>" when
@@ -1911,7 +1951,7 @@ fn link_stage_undefined_symbols_need_helpers_runtime(undef: &str) -> bool:
         return true
     if undef.len() == 0:
         return false
-    if link_stage_undef_contains_symbol(undef, "with_"):
+    if link_stage_undef_has_symbol_prefix(undef, "with_"):
         return true
     if link_stage_undef_contains_symbol(undef, "int_to_string"):
         return true
@@ -1926,9 +1966,9 @@ fn link_stage_undefined_symbols_need_fiber_runtime(undef: &str) -> i32:
         return 0
     if undef.len() == 0:
         return 0
-    if link_stage_undef_contains_symbol(undef, "with_channel_"):
+    if link_stage_undef_has_symbol_prefix(undef, "with_channel_"):
         return 1
-    if link_stage_undef_contains_symbol(undef, "with_fiber_"):
+    if link_stage_undef_has_symbol_prefix(undef, "with_fiber_"):
         return 1
     0
 
@@ -2500,25 +2540,25 @@ fn link_stage_should_use_rt_core_from_undef(undef: &str) -> bool:
     if link_stage_undefined_symbols_need_llvm_bridge(undef):
         return false
     // If it uses c_import symbols or libc functions directly, use libc runtime
-    if link_stage_undef_contains_symbol(undef, "fopen"):
+    if link_stage_undef_has_exact_symbol(undef, "fopen"):
         return false
-    if link_stage_undef_contains_symbol(undef, "fwrite"):
+    if link_stage_undef_has_exact_symbol(undef, "fwrite"):
         return false
-    if link_stage_undef_contains_symbol(undef, "printf"):
+    if link_stage_undef_has_exact_symbol(undef, "printf"):
         return false
-    if link_stage_undef_contains_symbol(undef, "malloc"):
+    if link_stage_undef_has_exact_symbol(undef, "malloc"):
         return false
-    if link_stage_undef_contains_symbol(undef, "fclose"):
+    if link_stage_undef_has_exact_symbol(undef, "fclose"):
         return false
     // Check if it needs with_* symbols (which we provide in rt_core)
-    if link_stage_undef_contains_symbol(undef, "with_"):
+    if link_stage_undef_has_symbol_prefix(undef, "with_"):
         return true
     false
 
 fn link_stage_undefined_symbols_need_llvm_bridge(undef: &str):
-    link_stage_undef_contains_symbol(undef, "wl_") or
-        link_stage_undef_contains_symbol(undef, "LLVM") or
-        link_stage_undef_contains_symbol(undef, "clang_")
+    link_stage_undef_has_symbol_prefix(undef, "wl_") or
+        link_stage_undef_has_symbol_prefix(undef, "LLVM") or
+        link_stage_undef_has_symbol_prefix(undef, "clang_")
 
 fn link_stage_dirname(path: &str) -> str:
     var last_slash = -1

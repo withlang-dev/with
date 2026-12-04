@@ -1267,8 +1267,14 @@ fn run_cli(full_argc: i32) -> i32:
             return 1
         return 0
     if cli_command(argc) == "__workspace-compile":
-        // D24 (#729): child entry for one process-isolated workspace compile.
-        return comptime_workspace_compile_subprocess(with_arg_at(2), with_arg_at(3))
+        // D24 (#729, #921 C2): child entry for one process-isolated workspace
+        // compile, prelink, or link step.
+        let a2 = with_arg_at(2)
+        let a3 = with_arg_at(3)
+        let a4 = if argc > 4: with_arg_at(4) else: ""
+        if not comptime_workspace_compile_subprocess_args(a2, a3, a4):
+            return 1
+        return 0
     if cli_command(argc) == "analyze":
         if source == "":
             with_eprint("error: 'analyze' requires a source file argument")
@@ -2100,12 +2106,11 @@ fn build_runner_link_root(root: &str) -> str:
     for i in 0..dirs.len():
         let dir = resolve_join(root, dirs[i])
         if with_fs_file_exists(dir ++ "/cimport_stubs.o") == 0: continue
-        // The link's own tests for a root it is named (#1899), and for the
-        // bridge the runner links: build.with reaches the compiler's modules,
-        // so the root's producer must be this generation — runtime objects
-        // that merely match the embedded ones (a seed's out/bootstrap-lib
-        // under a stage2 of the same rt/) do not carry its bridge.
-        if link_stage_named_runtime_root_is_this_generation(dir) and link_stage_runtime_root_links_bridge(dir): return dir
+        // The link's own test for a root it is named (#1899). build.with does
+        // not link the LLVM/Clang bridges, so any runtime root of this
+        // generation (including one matching this compiler's embedded runtime
+        // byte for byte) is valid for the action runner (#921).
+        if link_stage_named_runtime_root_is_this_generation(dir): return dir
     ""
 
 // A project with no runtime directory at all links its runner from the

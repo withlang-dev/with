@@ -110,3 +110,80 @@ fn conan_data_patches(data: &str, version: &str):
         if at >= 0: out.push(cr_unquote(line.slice(at + 11, line.len())))
     out
 
+/// Evaluates the single argument to `.format(<arg>)` on a recipe string when
+/// `self.options.shared` is false (static builds, `with get`'s default).
+/// Handles `"a" if self.options.shared else "b"`, `"a" if not self.options.shared else "b"`,
+/// and a plain quoted literal; returns (value, true) or ("", false).
+fn conan_recipe_eval_static_format_arg(expr: &str) -> (str, bool):
+    let trimmed = expr.trim()
+    if trimmed.len() < 2 or (trimmed[0] != '"' and trimmed[0] != '\''):
+        return ("", false)
+    let q1 = trimmed[0]
+    var e1 = 1
+    while e1 < trimmed.len() and trimmed[e1] != q1: e1 = e1 + 1
+    if e1 >= trimmed.len(): return ("", false)
+    let first = trimmed.slice(1, e1)
+    let rest = trimmed.slice(e1 + 1, trimmed.len()).trim()
+    if rest.len() == 0:
+        return (first.to_owned(), true)
+    var pick_first = false
+    var after_cond = ""
+    if rest.starts_with("if self.options.shared "):
+        pick_first = false
+        after_cond = rest.slice(23, rest.len()).trim().to_owned()
+    else if rest.starts_with("if not self.options.shared "):
+        pick_first = true
+        after_cond = rest.slice(27, rest.len()).trim().to_owned()
+    else:
+        return ("", false)
+    if not after_cond.starts_with("else"):
+        return ("", false)
+    let rhs = after_cond.slice(4, after_cond.len()).trim()
+    if rhs.len() < 2 or (rhs[0] != '"' and rhs[0] != '\''):
+        return ("", false)
+    let q2 = rhs[0]
+    var e2 = 1
+    while e2 < rhs.len() and rhs[e2] != q2: e2 = e2 + 1
+    if e2 >= rhs.len() or rhs.slice(e2 + 1, rhs.len()).trim().len() > 0:
+        return ("", false)
+    let second = rhs.slice(1, e2)
+    (if pick_first: first.to_owned() else: second.to_owned(), true)
+
+/// The value of `self.cpp_info.set_property("<property>", "<value>")` in a
+/// recipe, or "" when it sets none (a component's property is not the
+/// package's). Evaluates `"...{}".format("..." if self.options.shared else "...")`
+/// for static builds (e.g. libspng/0.7.4's `spng::spng_static`, #3758/#3759)
+/// and refuses unevaluated Python format templates instead of writing `{}` into
+/// CMake target names.
+fn conan_recipe_cpp_info_property(recipe: &str, property: &str) -> str:
+    for quote in ["\"", "'"]:
+        let needle = "self.cpp_info.set_property(" ++ quote ++ property ++ quote ++ ","
+        let at = recipe.find(needle)
+        if at < 0: continue
+        var i = at + needle.len()
+        while i < recipe.len() and (recipe[i] == ' ' or recipe[i] == '\t'): i = i + 1
+        if i >= recipe.len() or (recipe[i] != '"' and recipe[i] != '\''): return ""
+        let close = recipe[i]
+        let start = i + 1
+        var end = start
+        while end < recipe.len() and recipe[end] != close and recipe[end] != '\n': end = end + 1
+        if end >= recipe.len() or recipe[end] != close: return ""
+        let raw = recipe.slice(start, end)
+        var after = end + 1
+        while after < recipe.len() and (recipe[after] == ' ' or recipe[after] == '\t'): after = after + 1
+        if after < recipe.len() and recipe.slice(after, recipe.len()).starts_with(".format("):
+            let fstart = after + 8
+            var fend = fstart
+            while fend < recipe.len() and recipe[fend] != ')' and recipe[fend] != '\n': fend = fend + 1
+            if fend >= recipe.len() or recipe[fend] != ')': return ""
+            let (arg, ok) = conan_recipe_eval_static_format_arg(recipe.slice(fstart, fend))
+            if not ok: return ""
+            let expanded = raw.replace("{}", arg)
+            if expanded.contains("{") or expanded.contains("}"): return ""
+            return expanded
+        if after < recipe.len() and recipe[after] != ')' and recipe[after] != ',':
+            return ""
+        if raw.contains("{") or raw.contains("}"): return ""
+        return raw.to_owned()
+    ""
+
