@@ -10109,8 +10109,6 @@ impl Sema:
             if method_name == "split_at_mut": return MirIntrinsic.SPLIT_AT_MUT
             return MirIntrinsic.NONE
         if tk == TypeKind.TY_INT:
-            if method_name == "rotate_left": return MirIntrinsic.ROTATE_LEFT
-            if method_name == "rotate_right": return MirIntrinsic.ROTATE_RIGHT
             if method_name == "swap_bytes": return MirIntrinsic.INT_SWAP_BYTES
             if method_name == "popcount": return MirIntrinsic.POPCOUNT
             if method_name == "clz": return MirIntrinsic.CLZ
@@ -37356,7 +37354,7 @@ impl Sema:
             if len_method_ret != 0:
                 return len_method_ret
         if tk == TypeKind.TY_INT:
-            if method_name == "rotate_left" or method_name == "rotate_right" or method_name == "swap_bytes" or method_name == "bitreverse":
+            if method_name == "swap_bytes" or method_name == "bitreverse":
                 return recv_type
             if method_name == "popcount" or method_name == "clz" or method_name == "ctz":
                 return ty_i32 as i32

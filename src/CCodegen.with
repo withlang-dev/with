@@ -101,8 +101,6 @@ enum CcBuiltin: i32:
     GENERIC_CALL
     DYN_VTABLE_CMP
     DYN_DOWNCAST
-    ROTATE_LEFT
-    ROTATE_RIGHT
     LIST_WITH_CAPACITY
     LIST_NEW_IN
     FMT_TO_STR
@@ -6026,7 +6024,7 @@ impl CCodegen:
             return sema.ty_i64 as i32
         if kind == CcBuiltin.ARR_ULEN32:
             return sema.ty_u32 as i32
-        if kind == CcBuiltin.ROTATE_LEFT or kind == CcBuiltin.ROTATE_RIGHT or kind == CcBuiltin.INT_SWAP_BYTES or kind == CcBuiltin.POPCOUNT or kind == CcBuiltin.CLZ or kind == CcBuiltin.CTZ or kind == CcBuiltin.BITREVERSE:
+        if kind == CcBuiltin.INT_SWAP_BYTES or kind == CcBuiltin.POPCOUNT or kind == CcBuiltin.CLZ or kind == CcBuiltin.CTZ or kind == CcBuiltin.BITREVERSE:
             let hinted = call_dest_expected_tid(body, dest_place)
             if hinted != 0 and is_void_tid(hinted) == false:
                 return hinted
@@ -6760,8 +6758,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.DYN_VTABLE_CMP: return CcBuiltin.DYN_VTABLE_CMP
     if intrinsic == MirIntrinsic.DYN_DOWNCAST: return CcBuiltin.DYN_DOWNCAST
     if intrinsic == MirIntrinsic.DYN_CALL: return CcBuiltin.DYN_CALL
-    if intrinsic == MirIntrinsic.ROTATE_LEFT: return CcBuiltin.ROTATE_LEFT
-    if intrinsic == MirIntrinsic.ROTATE_RIGHT: return CcBuiltin.ROTATE_RIGHT
     if intrinsic == MirIntrinsic.LIST_WITH_CAPACITY: return CcBuiltin.LIST_WITH_CAPACITY
     if intrinsic == MirIntrinsic.LIST_NEW_IN: return CcBuiltin.LIST_NEW_IN
     if intrinsic == MirIntrinsic.FMT_TO_STR: return CcBuiltin.FMT_TO_STR
@@ -7495,27 +7491,6 @@ impl CCodegen:
 
         ""
 
-    // `dst = val.rotate_left(n)` (or right) at the value's own width W: the
-    // count is taken modulo W, a count of 0 leaves the value, and no shift
-    // is ever by W (undefined in C). The LLVM backend's llvm.fshl/fshr and
-    // comptime_rotate_bits compute the same bits (#1006). The old text was
-    // 32-bit only and shifted by 32 for a count of 0.
-    mut fn rotate_text(val_tid: i32, dst: &str, val: &str, n: &str, left: bool) -> str:
-        let resolved = sema.resolve_alias(val_tid as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_INT:
-            fail("rotate on a non-integer type " ++ sema.type_name(val_tid))
-            return "abort();"
-        let width = sema.get_type_d0(resolved)
-        let unsigned_ty = if width == 8: "uint8_t" else if width == 16: "uint16_t" else if width == 32: "uint32_t" else if width == 64: "uint64_t" else if width == 128: "unsigned __int128" else: ""
-        if unsigned_ty.len() == 0:
-            fail(f"emit-c has no rotate for {width}-bit integers")
-            return "abort();"
-        let first = if left: "<<" else: ">>"
-        let second = if left: ">>" else: "<<"
-        var out = cc_lbrace() ++ " " ++ unsigned_ty ++ " __with_v = (" ++ unsigned_ty ++ ")(" ++ val ++ "); unsigned __with_n = (unsigned)((uint64_t)(" ++ n ++ f") & {width - 1}u);"
-        out = out ++ " " ++ dst ++ " = (" ++ c_type(val_tid, 0) ++ ")(__with_n == 0 ? __with_v : (" ++ unsigned_ty ++ ")((__with_v " ++ first ++ " __with_n) | (__with_v " ++ second ++ f" ({width}u - __with_n)))); " ++ cc_rbrace()
-        out
-
     // The C expression of a bit intrinsic over `val` at the width W of
     // `val_tid`. A count of leading or trailing zeros of 0 is W (the
     // builtins are undefined there); a width under 32 is widened unsigned
@@ -7539,24 +7514,6 @@ impl CCodegen:
         if wide: f"{u} == 0 ? 64 : __builtin_ctzll({u})" else: f"{u} == 0 ? {width} : __builtin_ctz((unsigned int){u})"
 
     mut fn emit_builtin_numeric_call_term(body: &MirBody, kind: CcBuiltin, args_id: i32, dest_place: i32, next_bb: i32, argc: i32, ret_tid: i32, has_ret: i32) -> str:
-        if kind == CcBuiltin.ROTATE_LEFT or kind == CcBuiltin.ROTATE_RIGHT:
-            let left = kind == CcBuiltin.ROTATE_LEFT
-            if argc < 2:
-                fail(if left: "rotate_left expects two arguments" else: "rotate_right expects two arguments")
-                return "    abort();"
-            var out = ""
-            if has_ret != 0:
-                let val_operand = call_arg_operand(body, args_id, 0)
-                let val_tid = operand_tid(body, val_operand)
-                let dst = place_text(body, dest_place)
-                let val = operand_text(body, val_operand)
-                let n = operand_text(body, call_arg_operand(body, args_id, 1))
-                out = out ++ "    " ++ rotate_text(val_tid, dst, val, n, left) ++ "\n"
-            else:
-                out = out ++ "    (void)0;\n"
-            out = out ++ f"    goto bb{next_bb};"
-            return out
-
         // #1006: a bit intrinsic works at its operand's own width, as the
         // LLVM backend's llvm.bswap/ctpop/ctlz/cttz/bitreverse do. Each was
         // 32-bit text whatever the operand: `256i64.swap_bytes()` swapped the

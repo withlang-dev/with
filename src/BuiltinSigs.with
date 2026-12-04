@@ -26,8 +26,6 @@ fn builtin_sig_table():
     // str.contains, starts_with and ends_with are declared in std (#3483).
     t.push(sig("array", "split_at", "mid: i64"))
     t.push(sig("array", "split_at_mut", "mid: i64"))
-    t.push(sig("int", "rotate_left", "n: u32"))
-    t.push(sig("int", "rotate_right", "n: u32"))
     t.push(sig("Sender", "send", "value: T"))
     t.push(sig("List", "with_capacity", "capacity: i64"))
     t.push(sig("List", "new_in", "allocator: A"))

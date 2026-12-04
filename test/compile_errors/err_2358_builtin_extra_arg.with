@@ -1,8 +1,11 @@
-//! expect-error: `rotate_left` expects 1 argument(s), found 2
+//! expect-error: method 'u32.rotate_left' expects 1 argument(s), found 2
+//! expect-error: `push` expects 1 argument(s), found 2
 
-// #2358: a builtin method called with more arguments than its declared
-// BuiltinSigs row is a diagnostic at the call, not an ICE in MIR lowering.
+// #2358: a builtin or library method called with more arguments than declared
+// is a diagnostic at the call, not an ICE in MIR lowering.
 
 fn main:
     let n: u32 = 6
     print(n.rotate_left(1, 2))
+    var xs: List[i32] = List.new()
+    xs.push(1, 2)

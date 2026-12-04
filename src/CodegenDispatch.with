@@ -11571,22 +11571,6 @@ impl Codegen:
                 raw_len = wl_build_extract_value(builder, al_recv, 1)
             result = mir_convert_len_method_result(raw_len, intrinsic)
 
-        else if intrinsic == MirIntrinsic.ROTATE_LEFT or intrinsic == MirIntrinsic.ROTATE_RIGHT:
-            let rot_val = mir_intrinsic_arg(body, args_id, 0)
-            let rot_amt = mir_intrinsic_arg(body, args_id, 1)
-            let rot_ty = wl_type_of(rot_val)
-            // A funnel shift of x with itself is the rotate, its count taken
-            // modulo the width as comptime_rotate_bits takes it. The shift
-            // pair `(x << n) | (x >> (W - n))` shifts by W when n is 0 or W,
-            // which is poison, and a branch on it is UB.
-            let rot_overloads: List[i64] = []
-            rot_overloads.push(rot_ty)
-            let rot_args: List[i64] = []
-            rot_args.push(rot_val)
-            rot_args.push(rot_val)
-            rot_args.push(coerce_value_to_type(rot_amt, rot_ty))
-            result = cg_vector_intrinsic(if intrinsic == MirIntrinsic.ROTATE_LEFT: "llvm.fshl" else: "llvm.fshr", rot_overloads, rot_args)
-
         else if intrinsic == MirIntrinsic.INT_SWAP_BYTES:
             let sb_val = mir_intrinsic_arg(body, args_id, 0)
             let sb_ty = wl_type_of(sb_val)
