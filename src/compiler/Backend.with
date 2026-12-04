@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.Symbol
 use rt.rt_core
 use Ast
 use Sema
@@ -281,7 +282,7 @@ fn backend_dump_struct_extras(pool: &AstPool, intern: &InternPool):
         if sub_kind != TypeDeclKind.Struct:
             continue
         let name_sym = pool.get_data0(decl)
-        let name = intern.resolve(name_sym)
+        let name = intern.resolve(name_sym as Symbol)
         let es = pool.get_data1(decl)
         let fc = pool.get_extra(es)
         if fc <= 0 or fc > 100:

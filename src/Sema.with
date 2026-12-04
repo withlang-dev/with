@@ -5,6 +5,7 @@
 // reports type errors with source spans. Codegen continues to work as
 // before — Sema is purely additive validation.
 
+use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use Ast
 use SemaTypes
@@ -3074,7 +3075,7 @@ impl Sema:
         with_eprint(f"[unknown-type] {context} sym={sym} name={name} prim={prim} named={named} collecting={collecting_types} node_kind={ast.kind(node)}")
 
     fn pool_resolve_symbol(sym: i32) -> &str:
-        pool.resolve_symbol(sym)
+        pool.resolve_symbol(sym as Symbol)
 
     fn pool_resolve(sym: i32) -> &str:
         pool_resolve_symbol(sym)

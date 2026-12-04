@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.Symbol
 use Ast
 use Lexer
 use Parser
@@ -219,7 +220,7 @@ impl Zcu:
         if sc <= 0 or pool.use_alias(decl as NodeId) != 0: return out
         let base = use_path_name_frontend(pool, ps, pc)
         for si in 0..sc:
-            let member = self.pool.resolve(pool.get_extra(ps + pc + si))
+            let member = self.pool.resolve((pool.get_extra(ps + pc + si)) as Symbol)
             let path = resolve_module_path_frontend(base ++ "/" ++ member, dir)
             if path.len() == 0: return []
             out.push(path)
@@ -231,7 +232,7 @@ impl Zcu:
     mut fn import_fetched_facade_frontend(pool: AstPool, decl: i32, di: i32) -> AstPool:
         let dir = decl_source_dir_frontend(di)
         for input in resolve_fetched_package_inputs(dir): record_frontend_tracked_input(input)
-        let package = resolve_fetched_package_of_header(dir, self.pool.resolve(pool.get_data0(decl as NodeId)))
+        let package = resolve_fetched_package_of_header(dir, self.pool.resolve((pool.get_data0(decl as NodeId)) as Symbol))
         if package.len() == 0 or resolve_module_is_facade_of(decl_source_path_frontend(di), package): return pool
         let path = resolve_module_path_frontend("contracts." ++ package, dir)
         if path.len() == 0 or has_imported_path(path) or path == decl_source_path_frontend(di): return pool
@@ -261,7 +262,7 @@ impl Zcu:
         var dotted = ""
         for i in 0..path_count:
             if i > 0: dotted = dotted ++ "."
-            dotted = dotted ++ self.pool.resolve(pool.get_extra(path_start + i))
+            dotted = dotted ++ self.pool.resolve((pool.get_extra(path_start + i)) as Symbol)
         let span = Span {
             file: 0,
             start: pool.get_start(decl),
@@ -321,7 +322,7 @@ fn frontend_dump_type_decl_names(stage: &str, pool: &AstPool, intern: &InternPoo
         else if sub_kind == TypeDeclKind.Distinct:
             kind_name = "distinct"
         let name_sym = pool.get_data0(decl)
-        let name = intern.resolve(name_sym)
+        let name = intern.resolve(name_sym as Symbol)
         let msg = f"[type-names] {stage} decl={di} node={decl as i32} kind={kind_name} name_sym={name_sym} name={name}"
         runtime_eprint(msg)
 
@@ -476,7 +477,7 @@ impl Zcu:
             ordered_ci.push(0)
 
             let header_sym = out.get_data0(decl)
-            let header_spec = with_str_clone_ref(self.pool.resolve(header_sym))
+            let header_spec = with_str_clone_ref(self.pool.resolve(header_sym as Symbol))
             let decl_dir = decl_source_dir_frontend(i)
             // §18.8: the fetched package this header belongs to is the one linked.
             let noted_config = move self.project_config
@@ -525,7 +526,7 @@ impl Zcu:
                     let nm_base = nm_start + c_import_link_count(nm_packed) + c_import_allow_count(nm_packed)
                     let nm_types = frontend_new_list_str()
                     for nmi in 0..c_import_no_methods_count(nm_packed):
-                        nm_types.push(frontend_owned_text(self.pool.resolve(out.get_extra(nm_base + nmi))))
+                        nm_types.push(frontend_owned_text(self.pool.resolve((out.get_extra(nm_base + nmi)) as Symbol)))
                     // D122 (§16.2b.6): a record a facade borrows as a view is
                     // presented by the facade's `impl T` (ContractRender.with
                     // facade_render_record_view_methods); §16.2a sugar on it
@@ -944,13 +945,13 @@ impl Zcu:
             // facade leaves the name to it.
             if kind != NodeKind.NK_CONTRACT_RESOURCE and kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_DOMAIN:
                 continue
-            claimed.push(frontend_owned_text(self.pool.resolve(pool.get_data0(item as NodeId))))
+            claimed.push(frontend_owned_text(self.pool.resolve((pool.get_data0(item as NodeId)) as Symbol)))
             if kind == NodeKind.NK_CONTRACT_RESOURCE:
                 let cstart = pool.get_data1(item as NodeId)
                 for ci in 0..pool.get_data2(item as NodeId):
                     let clause = pool.get_extra(cstart + 1 + ci)
                     if pool.get_data0(clause as NodeId) == CONTRACT_CLAUSE_FROM:
-                        claimed.push(frontend_owned_text(self.pool.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))))
+                        claimed.push(frontend_owned_text(self.pool.resolve((pool.get_extra(pool.get_data1(clause as NodeId))) as Symbol)))
         claimed
 
     // D51 stage 11 (ruling §7, §59; spec §16.2b.12): each `use convention
@@ -1054,7 +1055,7 @@ impl Zcu:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_CONTRACT:
                 continue
-            let facade_name = with_str_clone_ref(self.pool.resolve(out.get_data0(decl)))
+            let facade_name = with_str_clone_ref(self.pool.resolve(out.get_data0(decl) as Symbol))
             // Ruling Amendment 3: a function presented twice has a declaration
             // per later presentation, in the pool before the block is rendered.
             // Each is the import's declaration under another name, so it
@@ -1100,16 +1101,16 @@ impl Zcu:
         let allow_count = c_import_allow_count(packed_counts)
         for li in 0..link_count:
             let lib_sym = pool.get_extra(link_start + li)
-            key = key ++ "|" ++ self.pool.resolve(lib_sym)
+            key = key ++ "|" ++ self.pool.resolve(lib_sym as Symbol)
         key = key ++ "\n#allow-untranslated:"
         for ai in 0..allow_count:
             let allow_sym = pool.get_extra(link_start + link_count + ai)
-            key = key ++ "|" ++ self.pool.resolve(allow_sym)
+            key = key ++ "|" ++ self.pool.resolve(allow_sym as Symbol)
         key = key ++ "\n#no-methods:" ++ f"{c_import_no_methods_all(packed_counts)}"
         let nm_count = c_import_no_methods_count(packed_counts)
         for ni in 0..nm_count:
             let nm_sym = pool.get_extra(link_start + link_count + allow_count + ni)
-            key = key ++ "|" ++ self.pool.resolve(nm_sym)
+            key = key ++ "|" ++ self.pool.resolve(nm_sym as Symbol)
         // D122: the record views the facades borrow take no §16.2a sugar.
         let view_types = facade_render_record_view_names(pool, self.pool, 0)
         for view_type in view_types:
@@ -1437,7 +1438,7 @@ impl Zcu:
         pool.get_extra(c_import_select_base_frontend(pool, decl) + 1)
 
     fn c_import_only_name_frontend(pool: &AstPool, decl: i32, idx: i32) -> str:
-        with_str_clone_ref(self.pool.resolve(pool.get_extra(c_import_select_base_frontend(pool, decl) + 2 + idx)))
+        with_str_clone_ref(self.pool.resolve((pool.get_extra(c_import_select_base_frontend(pool, decl) + 2 + idx)) as Symbol))
 
     // #357 ownership-annotation record: [owns_count, owns..., borrows_count,
     // borrows...] follows the selective-import record [strict, only_count, only...].
@@ -1449,7 +1450,7 @@ impl Zcu:
         pool.get_extra(c_import_ann_base_frontend(pool, decl))
 
     fn c_import_owns_entry_frontend(pool: &AstPool, decl: i32, idx: i32) -> str:
-        with_str_clone_ref(self.pool.resolve(pool.get_extra(c_import_ann_base_frontend(pool, decl) + 1 + idx)))
+        with_str_clone_ref(self.pool.resolve((pool.get_extra(c_import_ann_base_frontend(pool, decl) + 1 + idx)) as Symbol))
 
     fn c_import_borrows_count_frontend(pool: &AstPool, decl: i32) -> i32:
         let ab = c_import_ann_base_frontend(pool, decl)
@@ -1457,13 +1458,13 @@ impl Zcu:
 
     fn c_import_borrows_entry_frontend(pool: &AstPool, decl: i32, idx: i32) -> str:
         let ab = c_import_ann_base_frontend(pool, decl)
-        with_str_clone_ref(self.pool.resolve(pool.get_extra(ab + 2 + pool.get_extra(ab) + idx)))
+        with_str_clone_ref(self.pool.resolve((pool.get_extra(ab + 2 + pool.get_extra(ab) + idx)) as Symbol))
 
     // A produced declaration's bound name (fn/type/const/extern all store the
     // name symbol in d0). For `Type.method` names, the leading segment before the
     // dot is the type a selective import would have requested.
     fn c_import_decl_bound_name_frontend(pool: &AstPool, decl: i32) -> str:
-        with_str_clone_ref(self.pool.resolve(pool.get_data0(decl)))
+        with_str_clone_ref(self.pool.resolve(pool.get_data0(decl) as Symbol))
 
 // Foundational scaffolding a selective import must always keep: the unnamed
 // helper decls and the `c_*` C-primitive typedefs (c_int, c_char, …) that the
@@ -1546,7 +1547,7 @@ impl Zcu:
         let allow_count = c_import_allow_count(packed_counts)
         for ai in 0..allow_count:
             let allow_sym = pool.get_extra(link_start + link_count + ai)
-            if self.pool.resolve(allow_sym) == name:
+            if self.pool.resolve(allow_sym as Symbol) == name:
                 return true
         false
 
@@ -2647,7 +2648,7 @@ impl Zcu:
         // A call the compiler emits on its own, which no source mentions:
         // main's `?` exit (§10.2, D190). Seeded here so its interface line
         // is merged and Sema resolves the callee it names (D65).
-        iface_mentioned.insert(self.pool.intern("with_main_error_exit"), 1)
+        iface_mentioned.insert(self.pool.intern("with_main_error_exit") as i32, 1)
         let line_section: List[i32] = []
         let line_texts = frontend_new_list_str()
         let line_names = frontend_new_list_str()
@@ -2785,7 +2786,7 @@ impl Zcu:
             // name is the same symbol twice, not a collision: it stays flat,
             // and the tier verdict drops it where a higher tier declares the
             // symbol (the compiler's own modules do, until step 4).
-            if taken.get(name).unwrap() != path and not frontend_fn_decl_is_c_export(pool, self.pool, decl) and not codegen_is_runtime_abi_symbol(self.pool.resolve(name)):
+            if taken.get(name).unwrap() != path and not frontend_fn_decl_is_c_export(pool, self.pool, decl) and not codegen_is_runtime_abi_symbol(self.pool.resolve(name as Symbol)):
                 frontend_displace_fn_decl(pool, self.pool, decl, path)
 
     // #1703 (§18.2, §18.3): a module's top-level values are its own, as its
@@ -2950,13 +2951,13 @@ impl Zcu:
             return true
         if name.len() == 0:
             return false
-        let sym = pool.lookup_symbol(name)
+        let sym = pool.lookup_symbol(name) as i32
         if sym != 0 and iface_mentioned.contains(sym):
             return true
         if kind == INTERFACE_LINE_FN:
             let dot = name.find(".")
             if dot > 0:
-                let bare = pool.lookup_symbol(name.slice(dot + 1, name.len()))
+                let bare = pool.lookup_symbol(name.slice(dot + 1, name.len())) as i32
                 return bare != 0 and iface_mentioned.contains(bare)
         false
 
@@ -2981,10 +2982,10 @@ impl Zcu:
                 // So are the globals a `from` clause names (§21.1 rule 6).
                 for oi in 0..pool.fn_view_origin_count(node):
                     iface_mentioned.insert(pool.fn_view_origin_name(node, oi), 1)
-                let text = self.pool.resolve(name)
+                let text = self.pool.resolve(name as Symbol)
                 let dot = text.find(".")
                 if dot > 0:
-                    let owner = self.pool.lookup_symbol(text.slice(0, dot))
+                    let owner = self.pool.lookup_symbol(text.slice(0, dot)) as i32
                     if owner != 0:
                         iface_mentioned.insert(owner, 1)
             else if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_OPTIONAL_CHAIN:
@@ -3323,7 +3324,7 @@ impl Zcu:
                 if ik == NodeKind.NK_FN_DECL:
                     let shadowed_name = merged_pool.get_data0(id)
                     if frontend_name_shadowed_by_extern(root_ordered, merged_pool, shadowed_name):
-                        let sname = self.pool.resolve(shadowed_name)
+                        let sname = self.pool.resolve(shadowed_name as Symbol)
                         diagnostics.emit(Diagnostic.err(f"extern fn '{sname}' shadows prelude function '{sname}'", Span { file: 0, start: merged_pool.get_start(id), end: merged_pool.get_end(id) }))
                         continue
                 // A runtime ABI symbol (FnAbi's codegen_is_runtime_abi_symbol:
@@ -3332,7 +3333,7 @@ impl Zcu:
                 // fn is displaced like any prelude fn: dropped, its module's
                 // calls bound to a program's same-named fn (`make_str`, `ptr`;
                 // D30 ruling 4).
-                if prelude_verdict == FRONTEND_FN_DROP or (rt_def and codegen_is_runtime_abi_symbol(self.pool.resolve(merged_pool.get_data0(id)))):
+                if prelude_verdict == FRONTEND_FN_DROP or (rt_def and codegen_is_runtime_abi_symbol(self.pool.resolve(merged_pool.get_data0(id) as Symbol))):
                     continue
                 frontend_displace_fn_decl(merged_pool, self.pool, id, prelude_path)
             if ik == NodeKind.NK_EXTERN_VAR:
@@ -3402,7 +3403,7 @@ fn frontend_fn_decl_rank(kind: i32) -> i32:
 fn frontend_fn_decl_is_method(pool: &AstPool, intern: &InternPool, decl: i32) -> bool:
     if pool.kind(decl) != NodeKind.NK_FN_DECL:
         return false
-    frontend_str_contains_byte(intern.resolve(pool.get_data0(decl)), 46)
+    frontend_str_contains_byte(intern.resolve(pool.get_data0(decl) as Symbol), 46)
 
 fn frontend_fn_decl_is_generic(pool: &AstPool, decl: i32) -> bool:
     if pool.kind(decl) != NodeKind.NK_FN_DECL:
@@ -3487,7 +3488,7 @@ fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool,
             // module's, as two source functions are (#1350) and as the
             // on-demand merge makes them (displace_colliding_interface_fns).
             // The earlier was dropped, and its fingerprint row with it.
-            let interface_twins = current_kind == NodeKind.NK_FN_DECL and jk == NodeKind.NK_FN_DECL and pool.fn_decl_body_is_interface(current as NodeId) and pool.fn_decl_body_is_interface(jd as NodeId) and not codegen_is_runtime_abi_symbol(intern.resolve(iname))
+            let interface_twins = current_kind == NodeKind.NK_FN_DECL and jk == NodeKind.NK_FN_DECL and pool.fn_decl_body_is_interface(current as NodeId) and pool.fn_decl_body_is_interface(jd as NodeId) and not codegen_is_runtime_abi_symbol(intern.resolve(iname as Symbol))
             if other_rank >= current_rank:
                 return if (displaceable or interface_twins) and paths[idx] != paths[j]: FRONTEND_FN_DISPLACE else: FRONTEND_FN_DROP
         j = j + 1
@@ -3496,7 +3497,7 @@ fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool,
 // A definition from the in-unit runtime of a symbol the compiler calls by
 // its flat name (FnAbi.codegen_is_runtime_abi_symbol).
 fn frontend_is_runtime_abi_def(path: &str, intern: &InternPool, name: i32):
-    path.starts_with("<embedded-rt>/") and codegen_is_runtime_abi_symbol(intern.resolve(name))
+    path.starts_with("<embedded-rt>/") and codegen_is_runtime_abi_symbol(intern.resolve(name as Symbol))
 
 fn frontend_fn_decl_is_displaceable(pool: &AstPool, intern: &InternPool, decl: i32):
     pool.kind(decl) == NodeKind.NK_FN_DECL and not pool.fn_decl_body_is_interface(decl as NodeId) and not frontend_fn_decl_is_c_export(pool, intern, decl)
@@ -3504,7 +3505,7 @@ fn frontend_fn_decl_is_displaceable(pool: &AstPool, intern: &InternPool, decl: i
 fn frontend_fn_decl_is_c_export(pool: &AstPool, intern: &InternPool, decl: i32) -> bool:
     let meta = pool.find_fn_meta(decl as NodeId)
     // The tp_start slot of a non-generic fn carries its callconv.
-    meta >= 0 and pool.fn_meta_tp_count(meta) == 0 and pool.fn_meta_tp_start(meta) != 0 and intern.resolve(pool.fn_meta_tp_start(meta)).starts_with("c_export:")
+    meta >= 0 and pool.fn_meta_tp_count(meta) == 0 and pool.fn_meta_tp_start(meta) != 0 and intern.resolve(pool.fn_meta_tp_start(meta) as Symbol).starts_with("c_export:")
 
 // A displaced fn's (or, #1703, module value's) identity: its name qualified by its module's canonical
 // path (checkout-independent, D38), spelled with `$` so no source name can
@@ -3512,7 +3513,7 @@ fn frontend_fn_decl_is_c_export(pool: &AstPool, intern: &InternPool, decl: i32) 
 // diagnostics, and resolves each module's references
 // (Sema.record_displaced_fn, Sema.resolve_displaced_fn_ident).
 fn frontend_displace_fn_decl(pool: &AstPool, intern: &InternPool, decl: i32, path: &str):
-    let name = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+    let name = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
     let canonical = codegen_canonical_module_path(path)
     let tag = StringBuilder.with_capacity(canonical.len())
     for i in 0..canonical.len():
@@ -3732,7 +3733,7 @@ impl Zcu:
             if pi > 0:
                 path = path ++ "/"
             let seg = pool.get_extra(path_start + pi)
-            path = path ++ self.pool.resolve(seg)
+            path = path ++ self.pool.resolve(seg as Symbol)
         path
 
 fn frontend_pool_has_type_decl_named(pool: &AstPool, sym: i32) -> bool:

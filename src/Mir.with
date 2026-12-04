@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.TypeId
 // Semantic-analysis adapters and named MIR diagnostics.
 // The data model and ownership validator live in MirCore without Sema/LLVM.
@@ -48,20 +49,20 @@ impl MirModule:
         for si in 0..sema.sig_names.len():
             let name = sema.pool_resolve(sema.sig_names[si])
             if name.len() > 0:
-                sema_callable_syms.insert(pool.intern(name), MirCallableClass.Signature as i32)
+                sema_callable_syms.insert(pool.intern(name) as i32, MirCallableClass.Signature as i32)
         for (sym, _) in sema.generic_fn_nodes:
             if sema.generic_fn_node_for_symbol(sym) == 0: continue
-            let mir_sym = pool.intern(sema.pool_resolve(sym))
+            let mir_sym = pool.intern(sema.pool_resolve(sym)) as i32
             if not sema_callable_syms.contains(mir_sym):
                 sema_callable_syms.insert(mir_sym, MirCallableClass.Generic as i32)
         let builtins = sema.intrinsic_fn_syms()
         for builtin in builtins:
-            let mir_sym = pool.intern(sema.pool_resolve(builtin))
+            let mir_sym = pool.intern(sema.pool_resolve(builtin)) as i32
             if not sema_callable_syms.contains(mir_sym):
                 sema_callable_syms.insert(mir_sym, MirCallableClass.Intrinsic as i32)
         let generic_builtins = sema.generic_builtin_syms()
         for generic_builtin in generic_builtins:
-            let mir_sym = pool.intern(sema.pool_resolve(generic_builtin))
+            let mir_sym = pool.intern(sema.pool_resolve(generic_builtin)) as i32
             if not sema_callable_syms.contains(mir_sym):
                 sema_callable_syms.insert(mir_sym, MirCallableClass.Intrinsic as i32)
         // #1735, #1742: each name's canonical signature (the one get_sig
@@ -73,7 +74,7 @@ impl MirModule:
             let name = sema.pool_resolve(sema_sym)
             if name.len() == 0:
                 continue
-            let mir_sym = pool.intern(name)
+            let mir_sym = pool.intern(name) as i32
             if sema_sig_param_starts.contains(mir_sym):
                 continue
             if sema.get_type_kind(sema.resolve_alias(sema.sig_return_type(si) as TypeId)) == TypeKind.TY_NEVER:
@@ -199,7 +200,7 @@ fn print_mir_module(mir_mod: &MirModule, pool: &InternPool, sema: &Sema):
 fn dump_mir_body(body: &MirBody, pool: &InternPool, sema: &Sema) -> str:
     var out = ""
     let fn_name = if body.fn_sym != 0:
-        f"sym{body.fn_sym}({pool.resolve(body.fn_sym)})"
+        f"sym{body.fn_sym}({pool.resolve(body.fn_sym as Symbol)})"
     else:
         "<anon>"
     out = out ++ "fn " ++ fn_name ++ " " ++ lbrace() ++ "\n"
@@ -280,7 +281,7 @@ fn mir_stmt_text(body: &MirBody, stmt_id: i32, pool: &InternPool, sema: &Sema) -
         return f"StorageDead(_{d0});"
     if kind == StmtKind.Drop:
         if d1 != 0:
-            return "drop(" ++ mir_place_text_named(body, d0, pool, sema) ++ ") @ " ++ pool.resolve(d1) ++ ";"
+            return "drop(" ++ mir_place_text_named(body, d0, pool, sema) ++ ") @ " ++ pool.resolve(d1 as Symbol) ++ ";"
         return "drop(" ++ mir_place_text_named(body, d0, pool, sema) ++ ");"
     if kind == StmtKind.Nop:
         return "nop;"
@@ -385,7 +386,7 @@ fn mir_place_text_named(body: &MirBody, place_id: i32, pool: &InternPool, sema: 
                     if ftext.len() > 0:
                         rendered = "." ++ ftext
                 else:
-                    var ftext = pool.resolve_symbol(pd)
+                    var ftext = pool.resolve_symbol(pd as Symbol)
                     if ftext.len() == 0:
                         ftext = sema.pool_resolve_symbol(pd)
                     if ftext.len() > 0:
@@ -815,7 +816,7 @@ fn explain_mir_origin_module(mir_mod: &MirModule, pool: &InternPool, sema: &Sema
                 let info = body.get_local(li)
                 out = out ++ f" type=ty{info.type_id}"
                 if info.name_sym != 0:
-                    out = out ++ " name=" ++ pool.resolve(info.name_sym)
+                    out = out ++ " name=" ++ pool.resolve(info.name_sym as Symbol)
                 out = out ++ "\n"
                 hits = hits + 1
         for bb in 0..body.block_count():

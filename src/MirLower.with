@@ -2,6 +2,7 @@
 //
 // This pass builds explicit control-flow MIR from the semantic result.
 
+use compiler.foundation.Ids.Symbol
 use Ast
 use Span
 use compiler.foundation.Ids.FileId
@@ -2088,7 +2089,7 @@ impl MirBuilder:
         alias_types.push(ty)
 
     fn symbol_text(sym: i32) -> &str:
-        let pool_text: &str = pool.resolve_symbol(sym)
+        let pool_text: &str = pool.resolve_symbol(sym as Symbol)
         if pool_text.len() > 0:
             return pool_text
         sema.pool_resolve(sym)
@@ -2102,7 +2103,7 @@ impl MirBuilder:
     fn sema_symbol_for_ast_symbol(sym: i32) -> i32:
         if sym == 0:
             return 0
-        let text: &str = pool.resolve_symbol(sym)
+        let text: &str = pool.resolve_symbol(sym as Symbol)
         if text.len() == 0:
             return sym
         let sema_sym = sema.pool_lookup_symbol(text)
@@ -2353,7 +2354,7 @@ impl MirBuilder:
         let direct = sema.struct_field_type_frozen(resolved as i32, field_sym)
         if direct != 0:
             return direct
-        let field_text = pool.resolve_symbol(field_sym)
+        let field_text = pool.resolve_symbol(field_sym as Symbol)
         let sema_field = if field_text.len() > 0: sema.pool_lookup_symbol(field_text) else: 0
         if sema_field != 0 and sema_field != field_sym:
             return sema.struct_field_type_frozen(resolved as i32, sema_field)
@@ -2377,7 +2378,7 @@ impl MirBuilder:
         let elem_count = sema.get_type_d1(resolved)
         if field_token >= 0 and field_token < elem_count:
             return field_token
-        var field_name = pool.resolve_symbol(field_token)
+        var field_name = pool.resolve_symbol(field_token as Symbol)
         if field_name.len() == 0:
             field_name = sema.pool_resolve(field_token)
         if field_name.len() == 0:
@@ -2401,7 +2402,7 @@ impl MirBuilder:
     mut fn named_field_place(base: i32, field_sym: i32, field_ty: i32, node: i32) -> i32:
         var decl = if node > 0: sema.field_decl_index_in_body(body.instance_sym, node) else: -1
         if decl < 0:
-            let field_text = pool.resolve(field_sym)
+            let field_text = pool.resolve(field_sym as Symbol)
             let sema_field = if field_text.len() > 0: sema.pool_lookup_symbol(field_text) else: 0
             let owner = if base >= 0 and base < body.place_sema_types.len(): body.place_sema_types[base] else: 0
             decl = sema.struct_field_decl_index(owner, sema_field)
@@ -2922,7 +2923,7 @@ impl MirBuilder:
         if with_getenv_str("WITH_TRACE_VARIANT_FALLBACK").len() == 0: return
         let fn_name = sema.safe_symbol_text(body.fn_sym)
         let ty_name = if enum_ty > 0: sema.type_name(enum_ty) else: "?"
-        eprint(f"[variant-fallback] {what} of `{pool.resolve(variant_sym)}` in type {ty_name} (ty={enum_ty}) fn `{fn_name}`")
+        eprint(f"[variant-fallback] {what} of `{pool.resolve(variant_sym as Symbol)}` in type {ty_name} (ty={enum_ty}) fn `{fn_name}`")
 
     // Resolve variant sym from an AST node, checking sema's comprehension sidecar first.
     fn resolve_variant_sym(node: i32) -> i32:
@@ -3164,13 +3165,13 @@ impl MirBuilder:
         -1
 
     mut fn try_resolve_module_const_type(sym: i32) -> i32:
-        let target_name = pool.resolve_symbol(sym)
+        let target_name = pool.resolve_symbol(sym as Symbol)
         for di in 0..ast.decl_count():
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_LET_DECL:
                 continue
             let decl_sym = ast.get_data0(decl)
-            if decl_sym != sym and pool.resolve_symbol(decl_sym) != target_name:
+            if decl_sym != sym and pool.resolve_symbol(decl_sym as Symbol) != target_name:
                 continue
             if sema.typed_binding_types.contains(decl as i32):
                 return sema.typed_binding_types.get(decl as i32).unwrap() as i32
@@ -3193,13 +3194,13 @@ impl MirBuilder:
     mut fn mark_unsupported():
         if with_getenv_str("WITH_MIR_AUDIT").len() > 0:
             let node_kind = if cur_node != 0: ast.kind(cur_node) else: 0
-            let fn_name = pool.resolve(body.fn_sym)
+            let fn_name = pool.resolve(body.fn_sym as Symbol)
             var detail = ""
             if cur_node != 0:
                 detail = f" span={ast.get_start(cur_node)}..{ast.get_end(cur_node)}"
                 if node_kind == NodeKind.NK_IDENT:
                     let sym = ast.get_data0(cur_node)
-                    let name = pool.resolve(sym)
+                    let name = pool.resolve(sym as Symbol)
                     let sema_sym = sema.pool_lookup_symbol(name)
                     detail = detail ++ " ident=" ++ name
                     detail = detail ++ f" typed={if sema.typed_expr_types.contains(cur_node): sema.typed_expr_types.get(cur_node).unwrap() else: 0}"
@@ -3211,7 +3212,7 @@ impl MirBuilder:
                 else if node_kind == NodeKind.NK_FIELD_ACCESS:
                     let base = ast.get_data0(cur_node)
                     let field_sym = ast.get_data1(cur_node)
-                    let field_name = with_str_clone_ref(pool.resolve(field_sym))
+                    let field_name = with_str_clone_ref(pool.resolve(field_sym as Symbol))
                     let sema_field_sym = sema.pool_lookup_symbol(field_name)
                     let base_ty = expr_type(base)
                     let field_ty = expr_type(cur_node)
@@ -3262,7 +3263,7 @@ impl MirBuilder:
         let sym = ast.get_data0(callee)
         if sym == sema.syms.src:
             return true
-        let canonical_sym = sema.pool_lookup_symbol(pool.resolve(sym))
+        let canonical_sym = sema.pool_lookup_symbol(pool.resolve(sym as Symbol))
         if canonical_sym == sema.syms.src: true else: false
 
 impl MirBuilder:
@@ -3292,7 +3293,7 @@ impl MirBuilder:
         int_const_operand((loc.line + 1), sema.ty_u32 as i32)
 
     mut fn source_fn_operand(node: i32) -> i32:
-        lower_synthesized_str_lit(with_str_clone_ref(pool.resolve(body.fn_sym)))
+        lower_synthesized_str_lit(with_str_clone_ref(pool.resolve(body.fn_sym as Symbol)))
 
     mut fn lower_magic_ident(kind: i32, node: i32) -> i32:
         if kind == SemaMagicIdentKind.FILE:
@@ -4432,7 +4433,7 @@ impl MirBuilder:
         if sig_idx >= 0:
             var resolved_fn_sym = fn_sym
             if sema.get_sig(resolved_fn_sym) < 0:
-                let fn_name = pool.resolve_symbol(fn_sym)
+                let fn_name = pool.resolve_symbol(fn_sym as Symbol)
                 if fn_name.len() > 0:
                     let sema_fn_sym = sema.pool_lookup_symbol(fn_name)
                     if sema_fn_sym != 0 and sema.get_sig(sema_fn_sym) >= 0:
@@ -4523,8 +4524,8 @@ impl MirBuilder:
             return body.new_operand(OperandKind.OK_COPY, gv_place)
 
         if with_getenv_str("WITH_MIR_AUDIT").len() > 0:
-            let var_name = pool.resolve(sym)
-            let fn_name = pool.resolve(body.fn_sym)
+            let var_name = pool.resolve(sym as Symbol)
+            let fn_name = pool.resolve(body.fn_sym as Symbol)
             with_eprint("[mir-var-miss] sym=" ++ var_name ++ " fn=" ++ fn_name)
         mark_unsupported()
         unit_operand()
@@ -4729,13 +4730,13 @@ impl MirBuilder:
                 return -1
         var marked_count = 0
         for part in parts:
-            if mir_str_payload_is_raw_marked(pool.resolve(ast.get_data0(part))):
+            if mir_str_payload_is_raw_marked(pool.resolve(ast.get_data0(part) as Symbol)):
                 marked_count = marked_count + 1
         if marked_count != 0 and marked_count != parts.len():
             return -1
         var folded = ""
         for i in 0..parts.len():
-            let payload = pool.resolve(ast.get_data0(parts[i]))
+            let payload = pool.resolve(ast.get_data0(parts[i]) as Symbol)
             if marked_count != 0 and i > 0:
                 folded = folded ++ payload.slice(5, payload.len())
             else:
@@ -6014,14 +6015,14 @@ impl MirBuilder:
         let base = ast.get_data0(node)
         if ast.kind(base) != NodeKind.NK_IDENT:
             return false
-        let base_sym = sema.pool_lookup_symbol(pool.resolve(ast.get_data0(base)))
+        let base_sym = sema.pool_lookup_symbol(pool.resolve(ast.get_data0(base) as Symbol))
         if not sema.named_types.contains(base_sym):
             return false
         let base_ty: i32 = sema.named_types.get(base_sym).unwrap()
         let resolved = sema.resolve_alias(base_ty as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_ENUM:
             return false
-        let field_name = pool.resolve(ast.get_data1(node))
+        let field_name = pool.resolve(ast.get_data1(node) as Symbol)
         let qual_sym = sema.pool_lookup_symbol(sema.pool_resolve(base_sym) ++ "." ++ field_name)
         if sema.variant_lookup.contains(qual_sym):
             return true
@@ -6249,7 +6250,7 @@ impl MirBuilder:
         // body's instance, not a derivation from the indexed place's type.
         let elem_ty = sema.index_element_in_body(body.instance_sym, node)
         if elem_ty == 0:
-            sema_phase_bug(f"BUG: index expression has no Sema element type in this body: body={pool.resolve(body.fn_sym)} instance={body.instance_sym} node={node}")
+            sema_phase_bug(f"BUG: index expression has no Sema element type in this body: body={pool.resolve(body.fn_sym as Symbol)} instance={body.instance_sym} node={node}")
         let idx_op = lower_expr(index_expr)
         let idx_ty = if has_contextual_copy_adjustment(index_expr) != 0:
             contextual_copy_adjustment(index_expr).target_type
@@ -13029,7 +13030,7 @@ impl MirBuilder:
         let direct = sema.get_sig(sym)
         if direct >= 0:
             return direct
-        let name = pool.resolve_symbol(sym)
+        let name = pool.resolve_symbol(sym as Symbol)
         if name.len() == 0:
             return -1
         let sema_sym = sema.pool_lookup_symbol(name)
@@ -13043,7 +13044,7 @@ impl MirBuilder:
     fn generic_fn_node_for_sym(sym: i32) -> i32:
         if sym == 0:
             return 0
-        let name = pool.resolve_symbol(sym)
+        let name = pool.resolve_symbol(sym as Symbol)
         let sema_sym = if name.len() > 0: sema.pool_lookup_symbol(name) else: 0
         if sema_sym == 0 or sema.get_sig(sema_sym) >= 0:
             return 0
@@ -13711,7 +13712,7 @@ impl MirBuilder:
             return lower_contextual_copy_adjustment(recv_node)
         if method_sym == 0:
             return lower_receiver_with_method_autoderef(recv_node)
-        let sema_method_sym = sema.pool_lookup_symbol(pool.resolve_symbol(method_sym))
+        let sema_method_sym = sema.pool_lookup_symbol(pool.resolve_symbol(method_sym as Symbol))
         let lookup_method = if sema_method_sym != 0: sema_method_sym else: method_sym
         var current_ty = expr_type(recv_node)
         if current_ty == 0:
@@ -13785,13 +13786,13 @@ impl MirBuilder:
     mut fn autoderef_result_type_for_method(recv_ty: i32, method_sym: i32) -> i32:
         if recv_ty == 0 or recv_ty == sema.ty_void as i32:
             return recv_ty
-        let sema_method_sym = sema.pool_lookup_symbol(pool.resolve_symbol(method_sym))
+        let sema_method_sym = sema.pool_lookup_symbol(pool.resolve_symbol(method_sym as Symbol))
         let lookup_method = if sema_method_sym != 0: sema_method_sym else: method_sym
         sema.auto_deref_method_type_frozen(recv_ty as TypeId, lookup_method) as i32
 
     mut fn resolve_method_callee_sym(self_expr: i32, method_sym: i32) -> i32:
         // Translate method_sym from AST pool to sema pool for method lookups.
-        let method_text = pool.resolve_symbol(method_sym)
+        let method_text = pool.resolve_symbol(method_sym as Symbol)
         let sema_method_lookup = sema.pool_lookup_symbol(method_text)
         let sema_method_sym = if sema_method_lookup != 0: sema_method_lookup else: method_sym
         let obj_type = expr_type(self_expr)
@@ -13857,14 +13858,14 @@ impl MirBuilder:
         let kind = ast.kind(expr)
         if kind == NodeKind.NK_IDENT:
             let sym = ast.get_data0(expr)
-            let sema_sym = sema.pool_lookup_symbol(pool.resolve_symbol(sym))
+            let sema_sym = sema.pool_lookup_symbol(pool.resolve_symbol(sym as Symbol))
             if lookup_local(sym) < 0 and sema_sym != 0 and sema.named_types.contains(sema_sym):
                 return sema_sym
             return 0
         if kind == NodeKind.NK_INDEX:
             return static_receiver_base_sym(ast.get_data0(expr))
         if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC:
-            return sema.pool_lookup_symbol(pool.resolve_symbol(ast.get_data0(expr)))
+            return sema.pool_lookup_symbol(pool.resolve_symbol(ast.get_data0(expr) as Symbol))
         0
 
     mut fn lower_static_enum_variant_call(enum_ty: i32, variant_sym: i32, arg_start: i32, arg_count: i32, node: i32) -> i32:
@@ -14044,7 +14045,7 @@ impl MirBuilder:
         // D65 phase 5 (#2043): how the call lowers is Sema's record for it
         // in this body's instance; nothing below compares a method name.
         if not sema.method_call_recorded_in_body(body.instance_sym, node):
-            sema_phase_bug(f"BUG: method call has no Sema lowering record: body={sema.pool_resolve(body.fn_sym)} instance={body.instance_sym} node={node} method={pool.resolve_symbol(method_sym)}")
+            sema_phase_bug(f"BUG: method call has no Sema lowering record: body={sema.pool_resolve(body.fn_sym)} instance={body.instance_sym} node={node} method={pool.resolve_symbol(method_sym as Symbol)}")
         let lowering = sema.method_lowering_in_body(body.instance_sym, node)
         if lowering == MethodLowering.PtrAsOption:
             return lower_expr(self_expr)
@@ -16426,7 +16427,7 @@ impl MirBuilder:
         body.new_operand(OperandKind.OK_MOVE, result_place)
 
     fn generic_call_symbol_text(sym: i32) -> str:
-        let text = pool.resolve(sym)
+        let text = pool.resolve(sym as Symbol)
         if text.len() > 0:
             return with_str_clone_ref(text)
         with_str_clone_ref(sema.pool_resolve(sym))
@@ -16536,7 +16537,7 @@ impl MirBuilder:
 
         let downcast_place = body.new_downcast_place(base_place, success_idx)
         let payload_place = body.new_field_place(downcast_place, 0, payload_ty)
-        let method_name = pool.resolve_symbol(member_sym)
+        let method_name = pool.resolve_symbol(member_sym as Symbol)
         let arg_count = ast.optional_chain_arg_count(extra_start)
         let arg_start = ast.optional_chain_arg_start(extra_start)
         var raw_op: i32 = 0
@@ -16684,7 +16685,7 @@ impl MirBuilder:
             let copy_place = place_for_local(copy_local)
             let copy_op = body.new_operand(OperandKind.OK_COPY, alias_place)
             assign_operand_to_place(copy_place, copy_op, ast.get_start(node))
-            return ClosureCaptureSource { local: copy_local, capture_ty: alias_ty, value_ty: 0, name: pool.intern(f"$capture_copy${node}${index}"), kind: MIR_CAPTURE_SNAPSHOT }
+            return ClosureCaptureSource { local: copy_local, capture_ty: alias_ty, value_ty: 0, name: pool.intern(f"$capture_copy${node}${index}") as i32, kind: MIR_CAPTURE_SNAPSHOT }
         let ref_ty = sema.find_exact_type(TypeKind.TY_REF, alias_ty, 0, 0) as i32
         if ref_ty == 0:
             sema_phase_bug(f"BUG: closure capture of a place has no preregistered &T: node={node} symbol={sym}")
@@ -16692,7 +16693,7 @@ impl MirBuilder:
         let rv = body.new_rvalue(RvalueKind.RK_REF, BorrowKind.SHARED, alias_place, 0)
         let ref_place = place_for_local(ref_local)
         body.push_stmt(cur_bb, StmtKind.Assign, ref_place, rv, ast.get_start(node))
-        ClosureCaptureSource { local: ref_local, capture_ty: ref_ty, value_ty: alias_ty, name: pool.intern(f"$capture_ref${node}${index}"), kind: MIR_CAPTURE_PLACE_REF }
+        ClosureCaptureSource { local: ref_local, capture_ty: ref_ty, value_ty: alias_ty, name: pool.intern(f"$capture_ref${node}${index}") as i32, kind: MIR_CAPTURE_PLACE_REF }
 
     mut fn bind_capture(sym: i32, source: ClosureCaptureSource):
         let capture_local = body.new_local(source.capture_ty, 0, source.name, 1)
@@ -16706,7 +16707,7 @@ impl MirBuilder:
         bind_alias_place(sym, deref, source.value_ty)
 
     mut fn fresh_anonymous_body_sym(prefix: &str, node: i32) -> i32:
-        let base_sym = pool.intern(f"{prefix}{body.fn_sym}${node}")
+        let base_sym = pool.intern(f"{prefix}{body.fn_sym}${node}") as i32
         var clash = false
         for ab in anonymous_bodies:
             if ab.fn_sym == base_sym:
@@ -16716,7 +16717,7 @@ impl MirBuilder:
             return base_sym
         var seq: i32 = 1
         while true:
-            let cand = pool.intern(f"{prefix}{body.fn_sym}${node}${seq}")
+            let cand = pool.intern(f"{prefix}{body.fn_sym}${node}${seq}") as i32
             var used = false
             for ab in anonymous_bodies:
                 if ab.fn_sym == cand:
@@ -16742,7 +16743,7 @@ impl MirBuilder:
         if is_async and not sema.has_closure_capture_summary(node):
             for i in 0..bind_syms.len():
                 let sym = bind_syms[i]
-                let sema_sym = sema.pool_lookup_symbol(pool.resolve_symbol(sym))
+                let sema_sym = sema.pool_lookup_symbol(pool.resolve_symbol(sym as Symbol))
                 if sema.expr_uses_symbol(body_node, sema_sym) != 0:
                     captures.push(sym)
         else:
@@ -17310,7 +17311,7 @@ impl MirBuilder:
             // Enum variant access: Color.Red → discriminant value constant
             if ast.kind(fa_base) == NodeKind.NK_IDENT:
                 let fa_base_ast_sym = ast.get_data0(fa_base)
-                let fa_base_sym = sema.pool_lookup_symbol(pool.resolve(fa_base_ast_sym))
+                let fa_base_sym = sema.pool_lookup_symbol(pool.resolve(fa_base_ast_sym as Symbol))
                 if sema.named_types.contains(fa_base_sym):
                     // The enum Sema resolved for this expression: named_types
                     // by bare name answers for whichever module last declared
@@ -17326,7 +17327,7 @@ impl MirBuilder:
                     if sema.enum_pattern_type(fa_resolved) != 0:
                         // Build qualified variant key: "Color.Red"
                         let fa_type_name = sema.pool_resolve(fa_base_sym)
-                        let fa_field_name = pool.resolve(fa_field)
+                        let fa_field_name = pool.resolve(fa_field as Symbol)
                         let fa_field_sym = sema.pool_lookup_symbol(fa_field_name)
                         let fa_qual_name = fa_type_name ++ "." ++ fa_field_name
                         let fa_qual_sym = sema.pool_lookup_symbol(fa_qual_name)
@@ -17847,7 +17848,7 @@ impl MirBuilder:
             // A name callee Sema resolved to nothing MIR lowers is a Sema
             // hole (#1635's class), never a guess from the name.
             if ast.kind(callee) == NodeKind.NK_IDENT and callee_kind != CallCalleeKind.Function:
-                sema_phase_bug(f"BUG: call of `{pool.resolve(ast.get_data0(callee))}` has callee kind {callee_kind as i32} at expression lowering: node={node}")
+                sema_phase_bug(f"BUG: call of `{pool.resolve(ast.get_data0(callee) as Symbol)}` has callee kind {callee_kind as i32} at expression lowering: node={node}")
             let call_ty = expr_type(node)
             return lower_call(callee, ast.get_data1(node), ast.get_data2(node), call_ty, node)
 
@@ -18559,7 +18560,7 @@ fn mir_symbol_for_pool(sema: &Sema, pool: &InternPool, sym: i32) -> i32:
     // silently select an unrelated symbol when both pools contain that slot.
     let sema_name = sema.pool_resolve(sym)
     if sema_name.len() > 0:
-        return pool.intern(sema_name)
+        return pool.intern(sema_name) as i32
     sym
 
 type LoweredFunction {
@@ -19570,7 +19571,7 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
             // A value tail that lowered to no value would reach the typed
             // return slot as Unit; say so here, where the cause is known.
             if body_falls_through != 0 and not tail_diverges and builder.operand_is_unit_value(body_result):
-                let bug_fn = builder.pool.resolve(builder.body.fn_sym)
+                let bug_fn = builder.pool.resolve(builder.body.fn_sym as Symbol)
                 sema_phase_bug(f"BUG: `{bug_fn}`'s body is typed {builder.sema.type_name(sema_body_ty)} but lowered to no value; §4.10 never defaults a non-Unit tail (body node={body_expr})")
             body_result
 
@@ -19640,7 +19641,7 @@ fn lower_fn_clause_dispatcher(sema: &Sema, ast_pool: &AstPool, pool: &InternPool
     let param_count = sema.sig_get_param_count(sig_idx)
     let param_locals: List[i32] = []
     for pi in 0..param_count:
-        var p_name = pool.intern(f"__param_{pi}")
+        var p_name = pool.intern(f"__param_{pi}") as i32
         if first_meta >= 0:
             let first_param_start = ast_pool.fn_meta_param_start(first_meta)
             if pi < ast_pool.fn_meta_param_count(first_meta):
@@ -19942,7 +19943,7 @@ fn mir_fn_is_generic_template_at(sema: &Sema, ast_pool: &AstPool, pool: &InternP
         return false
     if sema.generic_fn_node_for_symbol(fn_sym) != 0:
         return true
-    let sema_sym = sema.pool_lookup_symbol(pool.resolve_symbol(fn_sym))
+    let sema_sym = sema.pool_lookup_symbol(pool.resolve_symbol(fn_sym as Symbol))
     sema_sym != 0 and sema.get_sig(sema_sym) < 0 and sema.generic_fn_node_for_symbol(sema_sym) != 0
 
 type ConcreteSpecializationLowerResult {
@@ -20436,7 +20437,7 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
             let param_start: i32 = sema.trait_method_param_starts[method_idx]
             let param_count: i32 = sema.trait_method_param_counts[method_idx]
             if sig_idx < 0 or param_start < 0 or sema.sig_get_param_count(sig_idx) != param_count: continue
-            let fn_sym = pool.intern(sema.impl_method_symbol_text(impl_node, method_sym))
+            let fn_sym = pool.intern(sema.impl_method_symbol_text(impl_node, method_sym)) as i32
             if mir_mod.find_body(fn_sym) >= 0 or seen.contains(fn_sym): continue
             seen.insert(fn_sym, 1)
             let body_node = ast_pool.impl_default_body(impl_node, trait_body)
@@ -20502,7 +20503,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool) -> MirL
         let tid = sema.typed_binding_types.get(decl as i32) ?? 0
         if tid == 0 or not global_initializer_creates_bodies(sema, ast_pool, di): continue
         sema.update_decl_source_context(di)
-        let init_sym = pool.intern(f"__with_init_body_{decl as i32}")
+        let init_sym = pool.intern(f"__with_init_body_{decl as i32}") as i32
         var builder = MirBuilder.init(sema, ast_pool, pool, init_sym)
         builder.lower_global_initializer(value, tid)
         mir_mod.global_init_body_syms.insert(value, init_sym)

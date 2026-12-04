@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.Symbol
 use Ast
 use ComptimeEval
 use ComptimeValue
@@ -647,7 +648,7 @@ impl Sema:
             let field_syms: List[i32] = []
             let field_nodes: List[i32] = []
             for fi in 0..field_count:
-                let field_sym = intern.intern(pool_resolve(type_extra[(te_start + fi * 3)]))
+                let field_sym = intern.intern(pool_resolve(type_extra[(te_start + fi * 3)])) as i32
                 let field_value = extras[(value.extra_start + fi)]
                 let field_node = ct_build_value_tree(pool, intern, field_value, node, extras)
                 if field_node == 0:
@@ -807,7 +808,7 @@ impl Sema:
         let callee = pool.get_data0(node)
         if callee == 0 or pool.kind(callee) != NodeKind.NK_FIELD_ACCESS:
             return node
-        let method_name = intern.resolve(pool.get_data1(callee))
+        let method_name = intern.resolve(pool.get_data1(callee) as Symbol)
         if method_name == "new" or method_name == "zeroed":
             return node
         let recv = pool.get_data0(callee)
@@ -1782,7 +1783,7 @@ impl Sema:
         var pos = tp_start
         for tpi in 0..tp_count:
             let tp_sym = pool.get_extra(pos)
-            if intern.resolve(tp_sym) == type_name:
+            if intern.resolve(tp_sym as Symbol) == type_name:
                 return tp_sym
             let bound_count = pool.get_extra(pos + 1)
             pos = pos + 2 + bound_count
@@ -1824,7 +1825,7 @@ impl Sema:
             return generated
 
         let type_name_sym = out.get_data0(decl)
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let soa_name = type_name ++ "SoA"
         let soa_sym = intern.intern(soa_name)
         if lookup_named_type_visible(soa_sym) != 0:
@@ -2110,7 +2111,7 @@ impl Sema:
         false
 
 fn ct_supported_derive_target(intern: &InternPool, derive_sym: i32) -> bool:
-    let name = intern.resolve(derive_sym)
+    let name = intern.resolve(derive_sym as Symbol)
     if name == "all": return true
     if name == "Copy": return true
     if name == "Clone": return true
@@ -2146,9 +2147,9 @@ fn ct_build_type_decl_type_arg(mut out: AstPool, decl: i32, type_name_sym: i32):
 
 impl Sema:
     mut fn ct_eval_user_derive_source(mut out: AstPool, intern: &InternPool, decl: i32, derive_sym: i32) -> str:
-        let target_name = intern.resolve(derive_sym)
+        let target_name = intern.resolve(derive_sym as Symbol)
         let derive_fn_name = ct_derive_target_fn_name(target_name)
-        let derive_fn_sym = intern.intern(derive_fn_name)
+        let derive_fn_sym = intern.intern(derive_fn_name) as i32
         if not generic_fn_nodes.contains(derive_fn_sym):
             ct_emit_error(out, decl, "unsupported derive target '" ++ target_name ++ "'; expected comptime function '" ++ derive_fn_name ++ "[T]() -> str'")
             return ""
@@ -2193,7 +2194,7 @@ impl Sema:
         let derive_count = out.type_meta_derive_count(meta)
         for i in 0..derive_count:
             let derive_sym = out.get_extra(derive_start + i)
-            if intern.resolve(derive_sym) == "Hash":
+            if intern.resolve(derive_sym as Symbol) == "Hash":
                 // §11.8 (D96): nothing to derive; a key is hashed by the compiler.
                 ct_emit_error_help(out, decl, "`Hash` is not derived: every key is hashed by the compiler, consistently with its `==` (§11.7, §11.8)", "remove `Hash` from the derive list")
                 continue
@@ -2253,7 +2254,7 @@ impl Sema:
     mut fn ct_check_struct_derive_fields(out: &AstPool, intern: &InternPool, decl: i32, trait_sym: i32, all_sym: i32) -> bool:
         if type_decl_has_derive(decl, trait_sym) == false:
             return true
-        let trait_name = intern.resolve(trait_sym)
+        let trait_name = intern.resolve(trait_sym as Symbol)
         if type_decl_sub_kind(out.get_data2(decl)) != TypeDeclKind.Struct:
             ct_emit_error(out, decl, "cannot derive " ++ trait_name ++ " for a non-struct type")
             return false
@@ -2277,7 +2278,7 @@ impl Sema:
                 continue
             if ct_type_can_supply_derive_trait(out, intern, field_tid, trait_sym, all_sym) == 0:
                 let field_type_name = type_name(field_tid)
-                ct_emit_error_help(out, field_type_node, "cannot derive " ++ trait_name ++ " for type '" ++ intern.resolve(type_name_sym) ++ "': field '" ++ intern.resolve(field_sym) ++ "' of type '" ++ field_type_name ++ "' does not implement " ++ trait_name, "add `@[derive(" ++ trait_name ++ ")]` to the declaration of '" ++ field_type_name ++ "', or implement " ++ trait_name ++ " for it")
+                ct_emit_error_help(out, field_type_node, "cannot derive " ++ trait_name ++ " for type '" ++ intern.resolve(type_name_sym as Symbol) ++ "': field '" ++ intern.resolve(field_sym as Symbol) ++ "' of type '" ++ field_type_name ++ "' does not implement " ++ trait_name, "add `@[derive(" ++ trait_name ++ ")]` to the declaration of '" ++ field_type_name ++ "', or implement " ++ trait_name ++ " for it")
                 return false
         true
 
@@ -2296,7 +2297,7 @@ impl Sema:
     mut fn ct_check_enum_derive_payloads(out: &AstPool, intern: &InternPool, decl: i32, trait_sym: i32, all_sym: i32) -> bool:
         if type_decl_has_derive(decl, trait_sym) == false:
             return true
-        let trait_name = intern.resolve(trait_sym)
+        let trait_name = intern.resolve(trait_sym as Symbol)
         let type_name_sym = out.get_data0(decl)
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
@@ -2320,7 +2321,7 @@ impl Sema:
                     continue
                 if ct_type_can_supply_derive_trait(out, intern, payload_tid, trait_sym, all_sym) == 0:
                     let payload_type_name = type_name(payload_tid)
-                    ct_emit_error_help(out, payload_type_node, "cannot derive " ++ trait_name ++ " for type '" ++ intern.resolve(type_name_sym) ++ "': variant '" ++ intern.resolve(variant_sym) ++ "' payload of type '" ++ payload_type_name ++ "' does not implement " ++ trait_name, "add `@[derive(" ++ trait_name ++ ")]` to the declaration of '" ++ payload_type_name ++ "', or implement " ++ trait_name ++ " for it")
+                    ct_emit_error_help(out, payload_type_node, "cannot derive " ++ trait_name ++ " for type '" ++ intern.resolve(type_name_sym as Symbol) ++ "': variant '" ++ intern.resolve(variant_sym as Symbol) ++ "' payload of type '" ++ payload_type_name ++ "' does not implement " ++ trait_name, "add `@[derive(" ++ trait_name ++ ")]` to the declaration of '" ++ payload_type_name ++ "', or implement " ++ trait_name ++ " for it")
                     return false
             ast_pos = ast_pos + payload_count
             pos = pos + 2 + payload_count
@@ -2441,7 +2442,7 @@ impl Sema:
 
         let start = out.get_start(decl)
         let end = out.get_end(decl)
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let fn_sym = intern.intern(type_name ++ ".default")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
@@ -2508,7 +2509,7 @@ impl Sema:
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let self_sym = intern.intern("self")
@@ -2581,7 +2582,7 @@ impl Sema:
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let self_sym = intern.intern("self")
@@ -2659,7 +2660,7 @@ impl Sema:
         if select_trait_impl(type_name_sym, trait_sym) != 0:
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let self_sym = intern.intern("self")
@@ -2676,7 +2677,7 @@ impl Sema:
         // #727: this receiver is compiler-synthesized — the user never wrote
         // it, so it must not count against the D7 self-less surface audit.
         out.ct_add_fn_param(self_sym, self_type as i32, receiver_flags | FN_PARAM_FLAG_SYNTH_RECEIVER)
-        let fn_sym = intern.intern(type_name ++ "." ++ intern.resolve(method_sym))
+        let fn_sym = intern.intern(type_name ++ "." ++ intern.resolve(method_sym as Symbol))
         let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
         out.add_fn_meta(fn_node, FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 1, 0, 0)
 
@@ -2735,7 +2736,7 @@ impl Sema:
         if get_type_kind(resolved) != (if is_enum: TypeKind.TY_ENUM else: TypeKind.TY_STRUCT):
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let self_sym = intern.intern("self")
@@ -2794,7 +2795,7 @@ impl Sema:
         if get_type_kind(resolved) != TypeKind.TY_ENUM:
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let self_sym = intern.intern("self")
@@ -2823,7 +2824,7 @@ impl Sema:
                     out.add_node(NodeKind.NK_PAT_VARIANT, start, end, variant_sym, pat_extra, 1)
                 else:
                     out.add_node(NodeKind.NK_PAT_VARIANT, start, end, variant_sym, 0, 0)
-            let body = out.ct_build_string_lit(intern, decl, intern.resolve(variant_sym))
+            let body = out.ct_build_string_lit(intern, decl, intern.resolve(variant_sym as Symbol))
             let arm = out.add_node(NodeKind.NK_MATCH_ARM, start, end, pat as i32, body, 0)
             arms.push(arm as i32)
             pos = pos + 2 + payload_count
@@ -2870,7 +2871,7 @@ impl Sema:
                 else:
                     let no_args: List[i32] = []
                     args.push(ct_build_method_call(out, decl, payload, clone_method_sym, no_args))
-            let body = ct_build_variant_shorthand(out, intern, decl, intern.resolve(variant_sym), args)
+            let body = ct_build_variant_shorthand(out, intern, decl, intern.resolve(variant_sym as Symbol), args)
             arms.push(out.add_node(NodeKind.NK_MATCH_ARM, start, end, pat, body, 0) as i32)
             pos = pos + 2 + payload_count
         ct_build_match(out, decl, out.ct_build_ident(decl, self_sym), arms)
@@ -2902,7 +2903,7 @@ impl Sema:
         if get_type_kind(resolved) != (if is_enum: TypeKind.TY_ENUM else: TypeKind.TY_STRUCT):
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let self_sym = intern.intern("self")
@@ -2971,7 +2972,7 @@ impl Sema:
             return generated
 
         let type_name_sym = out.get_data0(decl)
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let builder_name = type_name ++ "Builder"
         let builder_sym = intern.intern(builder_name)
         if lookup_named_type_visible(builder_sym) != 0:
@@ -3048,7 +3049,7 @@ impl Sema:
             let param_start = out.extra_len()
             out.ct_add_fn_param(self_sym, builder_self_type as i32, FN_PARAM_FLAG_MOVE_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
             out.ct_add_fn_param(val_sym, param_type, 0)
-            let fn_sym = intern.intern(builder_name ++ "." ++ intern.resolve(field_sym))
+            let fn_sym = intern.intern(builder_name ++ "." ++ intern.resolve(field_sym as Symbol))
             let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
             out.add_fn_meta(fn_node, 2 * FN_META_REQUIRED_UNIT, builder_self_type as i32, param_start, 2, 0, 0)
             generated.push(fn_node as i32)
@@ -3076,7 +3077,7 @@ impl Sema:
                 fallback = out.ct_clone_tree_with_subst(default_node, 0, 0, 0, 0)
             else:
                 let missing_args: List[i32] = []
-                missing_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym)))
+                missing_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol)))
                 let missing = ct_build_variant_shorthand(out, intern, decl, "MissingField", missing_args)
                 let err_args: List[i32] = []
                 err_args.push(missing)
@@ -3150,7 +3151,7 @@ impl Sema:
         if select_trait_impl(type_name_sym, serialize_trait_sym) != 0:
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let self_sym = intern.intern("self")
@@ -3178,7 +3179,7 @@ impl Sema:
             let field_sym = out.get_extra(type_extra_start + 1 + fi * 3)
             let key_callee = out.ct_build_field_access(decl, writer_expr, key_sym)
             let key_args: List[i32] = []
-            key_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym)))
+            key_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol)))
             writer_expr = out.ct_build_call(decl, key_callee, key_args)
 
             let self_ident = out.ct_build_ident(decl, self_sym)
@@ -3232,7 +3233,7 @@ impl Sema:
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let input_sym = intern.intern("input")
@@ -3262,7 +3263,7 @@ impl Sema:
             let input_ident = out.ct_build_ident(decl, input_sym)
             let field_callee = out.ct_build_field_access(decl, input_ident, field_method_sym)
             let field_args: List[i32] = []
-            field_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym)))
+            field_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol)))
             let field_view = out.ct_build_call(decl, field_callee, field_args)
             let deserialize_callee = out.ct_build_field_access(decl, field_type, deserialize_method_sym)
             let deserialize_args: List[i32] = []
@@ -3309,7 +3310,7 @@ impl Sema:
         if select_trait_impl(type_name_sym, component_trait_sym) != 0:
             return generated
 
-        let type_name = intern.resolve(type_name_sym)
+        let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl)
         let end = out.get_end(decl)
         let i64_sym = intern.intern("i64")

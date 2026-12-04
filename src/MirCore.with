@@ -3,6 +3,7 @@
 // This module owns the MIR in-memory representation used after semantic
 // analysis. MIR is intentionally explicit and deterministic.
 
+use compiler.foundation.Ids.Symbol
 use Ast
 use InternPool
 use SemaTypes
@@ -2096,7 +2097,7 @@ fn mir_drop_state_compute_blocks(body: &MirBody):
 fn dump_drop_state_body(body: &MirBody, pool: &InternPool):
     let out = StringBuilder.new()
     let fn_name = if body.fn_sym != 0:
-        f"sym{body.fn_sym}({pool.resolve(body.fn_sym)})"
+        f"sym{body.fn_sym}({pool.resolve(body.fn_sym as Symbol)})"
     else:
         "<anon>"
     out.push_str("fn " ++ fn_name ++ " " ++ lbrace() ++ "\n")
@@ -3241,12 +3242,12 @@ fn mir_debug_spec_target(spec: &str) -> str:
 
 fn mir_debug_body_name(body: &MirBody, pool: &InternPool) -> str:
     if body.fn_sym != 0:
-        return with_str_clone_ref(pool.resolve(body.fn_sym))
+        return with_str_clone_ref(pool.resolve(body.fn_sym as Symbol))
     "<anon>"
 
 fn mir_debug_body_label(body: &MirBody, pool: &InternPool) -> str:
     if body.fn_sym != 0:
-        return f"sym{body.fn_sym}(" ++ pool.resolve(body.fn_sym) ++ ")"
+        return f"sym{body.fn_sym}(" ++ pool.resolve(body.fn_sym as Symbol) ++ ")"
     "<anon>"
 
 fn mir_debug_body_matches(body: &MirBody, pool: &InternPool, wanted_fn: &str) -> bool:
@@ -3392,7 +3393,7 @@ fn validate_use_after_kill_body(body: &MirBody, pool: &InternPool) -> str:
     for _i in 0..local_count:
         killed.push(0)
         killed_bb.push(-1)
-    let fn_name = if body.fn_sym != 0: with_str_clone_ref(pool.resolve(body.fn_sym)) else: "<anon>"
+    let fn_name = if body.fn_sym != 0: with_str_clone_ref(pool.resolve(body.fn_sym as Symbol)) else: "<anon>"
     for bb in 0..body.block_count():
         let stmt_start = body.bb_stmt_starts[bb]
         let stmt_count = body.bb_stmt_counts[bb]
@@ -3448,7 +3449,7 @@ fn mir_name_fn_syms(text: &str, pool: &InternPool):
                 j += 1
             out.push_str(text.slice(i, j))
             if j > i + 6:
-                out.push_str(f"({pool.resolve(sym)})")
+                out.push_str(f"({pool.resolve(sym as Symbol)})")
             i = j
             continue
         out.push_byte(text[i])

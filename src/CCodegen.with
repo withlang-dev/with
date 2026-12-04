@@ -4,6 +4,7 @@
 // LLVM MIR codegen currently accepts directly. When MIR contains unsupported
 // constructs, emission fails with a clear error.
 
+use compiler.foundation.Ids.Symbol
 use Mir
 use Ast
 use Span
@@ -50,7 +51,7 @@ impl COut:
         with_fmt_buf_finish(buf)
 
 fn cc_intern_resolve(intern: &InternPool, sym: i32):
-    with_str_clone_ref(intern.resolve_symbol(sym))
+    with_str_clone_ref(intern.resolve_symbol(sym as Symbol))
 
 
 fn cc_lbrace:
@@ -360,7 +361,7 @@ const CC_CLOSURE_ENV_CELL: i32 = 3      // `move`, an owned heap cell {drop_fn, 
 
 impl CCodegen:
     fn intern_intern(s: &str) -> i32:
-        intern.intern(s)
+        intern.intern(s) as i32
 
 fn c_emit_module(mir_mod: MirModule, ast: &AstPool, intern: &InternPool, sema: Sema, source_path: &str, source_text: &str, overflow_mode: i32, emit_all: bool) -> CEmitResult:
     var cg = CCodegen {

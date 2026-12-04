@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use ComptimeValue
 use Sema
@@ -1556,7 +1557,7 @@ fn comptime_ws_msg_typechecked(comp: &Compilation, ast_pool: &AstPool) -> str:
             let file_id = comp.zcu.decl_source_file_id_frontend(di)
             let source = comp.zcu.source_for_file_id_frontend(file_id)
             let module_name = comptime_module_name_for_path(comp.zcu.project_config.root_dir, path)
-            let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl))
+            let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol)
             let flags = ast_pool.get_data2(decl)
             let is_pub = (flags / FnFlags.PUB) % 2 == 1
             let meta = ast_pool.find_fn_meta(decl)
@@ -1589,7 +1590,7 @@ fn comptime_ws_msg_typechecked(comp: &Compilation, ast_pool: &AstPool) -> str:
             let file_id = comp.zcu.decl_source_file_id_frontend(di)
             let source = comp.zcu.source_for_file_id_frontend(file_id)
             let module_name = comptime_module_name_for_path(comp.zcu.project_config.root_dir, path)
-            let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl))
+            let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol)
             let packed = ast_pool.get_data2(decl)
             let sub_kind = type_decl_sub_kind(packed)
             let is_pub = type_decl_is_pub(ast_pool, ast_pool.get_data1(decl), sub_kind)
@@ -1963,7 +1964,7 @@ impl ComptimeEvaluator:
             let sym: i32 = active_fn_syms[i]
             if sym == last: continue   // recursion reads as one frame
             if chain.len() > 0: chain = chain ++ " -> "
-            chain = chain ++ pool.resolve(sym)
+            chain = chain ++ pool.resolve(sym as Symbol)
             last = sym
         chain
 
@@ -2549,7 +2550,7 @@ impl ComptimeEvaluator:
     fn module_let_visible(decl: i32) -> i32: sema.decl_node_visible_from_current(decl)
 
     fn invisible_name_message(sym: i32) -> str:
-        let name = pool.resolve(sym)
+        let name = pool.resolve(sym as Symbol)
         let sema_sym = sema.pool_lookup_symbol(name)
         let note = if sema_sym != 0: sema.std_gated_import_note(sema_sym) else: "".to_owned()
         if note.len() > 0: return "'" ++ name ++ "' requires an explicit import (§18.1)" ++ note
@@ -2571,7 +2572,7 @@ impl ComptimeEvaluator:
             // compiler never parsed the std module that declares it): say
             // so, instead of calling a name a runtime value.
             if lookup_slot_index(sym) < 0 and find_fn_decl_node(sym) == 0:
-                let name = pool.resolve(sym)
+                let name = pool.resolve(sym as Symbol)
                 return fail(node, "'" ++ name ++ "' is not a declaration this unit can see at comptime; a standard-library name needs its import, `use std.<module>." ++ name ++ "` (§18.1)")
             return fail(node, "runtime value is not available at comptime")
         if module_let_visible(decl) == 0:
@@ -2879,7 +2880,7 @@ impl ComptimeEvaluator:
     // as reflection on a type is. True when the call was refused.
     mut fn native_method_refused(owner: &str, field: i32, node: i32) -> bool:
         if allow_runtime_calls != 0: return false
-        let method = with_str_clone_ref(pool.resolve(field))
+        let method = with_str_clone_ref(pool.resolve(field as Symbol))
         var fn_sym = sema.pool_lookup_symbol(owner ++ "." ++ method)
         var fn_node = if fn_sym != 0: find_fn_decl_node(fn_sym) else: 0
         if fn_node == 0:
@@ -2927,7 +2928,7 @@ fn comptime_string_builder_constructor_method(name: &str) -> str:
 impl ComptimeEvaluator:
     mut fn eval_string_builder_method_call(recv_node: i32, recv_value: ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         if native_method_refused("StringBuilder", field, node): return comptime_control_error()
-        let method = with_str_clone_ref(pool.resolve(field))
+        let method = with_str_clone_ref(pool.resolve(field as Symbol))
         let builder = string_builder_from_value(recv_value, node)
         if builder.kind != ComptimeValueKind.CV_STRING_BUILDER:
             return comptime_control_error()
@@ -3156,7 +3157,7 @@ fn comptime_reverse_bits(value: i64, width: i32):
 
 impl ComptimeEvaluator:
     mut fn eval_int_method_call(recv_value: &ComptimeValue, recv_type_raw: i32, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
-        let method = with_str_clone_ref(pool.resolve(field))
+        let method = with_str_clone_ref(pool.resolve(field as Symbol))
         var recv_type = recv_type_raw
         if recv_type == 0:
             recv_type = recv_value.type_id
@@ -3273,7 +3274,7 @@ impl ComptimeEvaluator:
             // A bound type parameter shadows a module global of the same
             // name: `T.name()` inside `print[T]` names the instance's type
             // even when the calling program has a global `T`.
-            let sema_sym = sema.pool_lookup_symbol(pool.resolve(sym))
+            let sema_sym = sema.pool_lookup_symbol(pool.resolve(sym as Symbol))
             let is_type_param = sema_sym != 0 and sema.lookup_generic_subst(sema_sym) != 0
             if not is_type_param and find_module_let_decl(sym) != 0:
                 return 0
@@ -3312,7 +3313,7 @@ impl ComptimeEvaluator:
             extra_values.push(comptime_value_struct(sema.ty_field_info as i32, row_start, 5))
             let field_sym = sema.type_reflection_field_name(type_id, fi)
             let field_tid = sema.type_reflection_field_type(type_id, fi)
-            payload_values.push(comptime_value_str(pool.resolve(field_sym)))
+            payload_values.push(comptime_value_str(pool.resolve(field_sym as Symbol)))
             payload_values.push(comptime_value_str(sema.type_name(field_tid)))
             payload_values.push(comptime_value_int(sema.ty_usize as i32, sema.type_layout_struct_field_offset(type_id, fi)))
             payload_values.push(comptime_value_int(sema.ty_usize as i32, sema.type_layout_size_of(field_tid)))
@@ -3332,7 +3333,7 @@ impl ComptimeEvaluator:
             extra_values.push(comptime_value_struct(sema.ty_variant_info as i32, row_start, 4))
             let variant_sym = sema.type_reflection_variant_name(type_id, vi)
             let payload_count = sema.type_reflection_variant_payload_count(type_id, vi)
-            payload_values.push(comptime_value_str(pool.resolve(variant_sym)))
+            payload_values.push(comptime_value_str(pool.resolve(variant_sym as Symbol)))
             payload_values.push(comptime_value_int(sema.ty_i64 as i32, sema.type_reflection_variant_discriminant(type_id, vi)))
             payload_values.push(comptime_value_bool(payload_count > 0))
             payload_values.push(comptime_value_str(variant_payload_name(type_id, vi)))
@@ -3357,7 +3358,7 @@ impl ComptimeEvaluator:
         fail(node, "static method is not comptime-evaluable yet")
 
     mut fn eval_bytes_method_call(recv_node: i32, recv_value: &ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
-        let method = pool.resolve(field)
+        let method = pool.resolve(field as Symbol)
         if method == "len":
             if arg_count != 0:
                 return fail(node, "List[u8].len() takes no arguments")
@@ -3439,7 +3440,7 @@ impl ComptimeEvaluator:
 
     mut fn eval_list_method_call(recv_node: i32, recv_value: &ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         if native_method_refused("List", field, node): return comptime_control_error()
-        let method = pool.resolve(field)
+        let method = pool.resolve(field as Symbol)
 
         if method == "push":
             if arg_count != 1:
@@ -3548,7 +3549,7 @@ impl ComptimeEvaluator:
     // are std bodies). The arena is immutable, so `Some` names the element's
     // own slot and `rest` is a view of the tail, as `pop` keeps a prefix.
     mut fn eval_array_view_method_call(recv_value: &ComptimeValue, field: i32, arg_count: i32, node: i32) -> ComptimeControl:
-        let method = pool.resolve(field)
+        let method = pool.resolve(field as Symbol)
         // An array's length is its arena count, as a List's is: `[1, 2,
         // 3].len()` in a `comptime` expression was refused as "not
         // comptime-evaluable yet" while the same call on a List worked.
@@ -3593,7 +3594,7 @@ impl ComptimeEvaluator:
 
     mut fn eval_map_method_call(recv_node: i32, recv_value: &ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         if native_method_refused("HashMap", field, node): return comptime_control_error()
-        let method = pool.resolve(field)
+        let method = pool.resolve(field as Symbol)
 
         if method == "insert":
             if arg_count != 2:
@@ -3745,7 +3746,7 @@ impl ComptimeEvaluator:
         if native_method_refused("Option", field, node): return comptime_control_error()
         // §10.5's non-closure combinators. The closure-taking ones (map,
         // and_then, filter) wait on comptime closure evaluation (#665.3).
-        let method = pool.resolve(field)
+        let method = pool.resolve(field as Symbol)
         let is_some = same_variant(recv_value.data0, sema.syms.some)
 
         if method == "is_some":
@@ -3803,7 +3804,7 @@ fn comptime_str_find(haystack: &str, needle: &str) -> i32:
 impl ComptimeEvaluator:
     mut fn eval_str_method_call(recv_value: &ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         if native_method_refused("str", field, node): return comptime_control_error()
-        let method = pool.resolve(field)
+        let method = pool.resolve(field as Symbol)
         let text = recv_value.text
         if method == "len":
             if arg_count != 0:
@@ -3994,7 +3995,7 @@ impl ComptimeEvaluator:
             fn_sym = sema.lookup_method_fn(owner, method)
             concrete_sig = sema.lookup_method_sig(owner, method)
             if fn_sym == 0 or concrete_sig < 0:
-                return fail(node, "method '" ++ pool.resolve(method) ++ "' is not comptime-evaluable yet")
+                return fail(node, "method '" ++ pool.resolve(method as Symbol) ++ "' is not comptime-evaluable yet")
             sema.comp_resolved.insert(node, fn_sym)
             sema.resolved_call_sigs.insert(node, concrete_sig)
             sema.resolved_call_mono_syms.insert(node, fn_sym)
@@ -4035,7 +4036,7 @@ impl ComptimeEvaluator:
         // then the decisive D21 carrier signal (#766).
         let result_is_unit = call_signal.value.kind == ComptimeValueKind.CV_VOID or call_signal.value.kind == ComptimeValueKind.CV_INVALID
         if with_getenv_str("WITH_TRACE_COMPTIME").len() > 0:
-            with_eprint(f"[ct] umv node={node} method='{pool.resolve(method)}' carry={carry_receiver} mode={receiver_mode as i32} ret_vk={call_signal.value.kind as i32} final_vk={final_receiver.kind as i32} call_ret={call_ret as i32}")
+            with_eprint(f"[ct] umv node={node} method='{pool.resolve(method as Symbol)}' carry={carry_receiver} mode={receiver_mode as i32} ret_vk={call_signal.value.kind as i32} final_vk={final_receiver.kind as i32} call_ret={call_ret as i32}")
         if carry_receiver != 0 and receiver_mode == ReceiverMode.Mut and (call_ret == sema.ty_void or result_is_unit):
             // A mut-self mutation reaches the caller's binding by write-through
             // during body eval; the captured last_call_mut_receiver can be the
@@ -4118,7 +4119,7 @@ impl ComptimeEvaluator:
         else if recv.kind == ComptimeValueKind.CV_ENUM and is_option_enum_value(recv):
             eval_option_method_call(recv, method, extra_start, arg_count, node)
         else:
-            fail(node, "pipeline method '" ++ pool.resolve(method) ++ "' is not comptime-evaluable yet")
+            fail(node, "pipeline method '" ++ pool.resolve(method as Symbol) ++ "' is not comptime-evaluable yet")
         if threads_receiver != 0:
             pipeline_receiver_carrier_depth = pipeline_receiver_carrier_depth - 1
             if result.kind == ComptimeControlKind.CTL_VALUE:
@@ -4146,7 +4147,7 @@ impl ComptimeEvaluator:
             return lhs_signal
         let fn_sym = ast.get_data0(callee)
         if with_getenv_str("WITH_TRACE_COMPTIME").len() > 0:
-            with_eprint(f"[ct] pipeline node={node} fn='{pool.resolve(fn_sym)}' lhs_vk={lhs_signal.value.kind as i32} lhs_tid={node_type_or(lhs, lhs_signal.value.type_id)} method_exists={sema.pipeline_method_exists(node_type_or(lhs, lhs_signal.value.type_id), fn_sym)}")
+            with_eprint(f"[ct] pipeline node={node} fn='{pool.resolve(fn_sym as Symbol)}' lhs_vk={lhs_signal.value.kind as i32} lhs_tid={node_type_or(lhs, lhs_signal.value.type_id)} method_exists={sema.pipeline_method_exists(node_type_or(lhs, lhs_signal.value.type_id), fn_sym)}")
         // #565: top-level `comptime` initializers are folded by the transform pass
         // BEFORE sema types their expressions, so pipeline_method_calls cannot be
         // populated for them. Resolve the method-call sugar here, the same way
@@ -4164,7 +4165,7 @@ impl ComptimeEvaluator:
         // surface — dispatch the method sugar by kind (the same surface
         // sema's comptime allowance admits); the free-fn path would reject
         // it at the comptime gate.
-        if comptime_pipeline_builtin_method(pool.resolve(fn_sym)) != 0:
+        if comptime_pipeline_builtin_method(pool.resolve(fn_sym as Symbol)) != 0:
             var stage_recv = comptime_value_clone(lhs_signal.value)
             var stage_vk = stage_recv.kind
             if stage_vk != ComptimeValueKind.CV_LIST and stage_vk != ComptimeValueKind.CV_BYTES and stage_vk != ComptimeValueKind.CV_MAP:
@@ -4189,7 +4190,7 @@ impl ComptimeEvaluator:
         eval_fn_symbol_call_values(fn_sym, args, node)
 
     mut fn eval_static_type_method_call(recv_type: i32, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
-        let method = pool.resolve(field)
+        let method = pool.resolve(field as Symbol)
         let resolved_recv = sema.resolve_alias(recv_type as TypeId)
         if sema.enum_has_variant(resolved_recv as i32, field) != 0:
             let variant_sym = sema.qualified_enum_variant_sym(resolved_recv as i32, field)
@@ -4221,7 +4222,7 @@ impl ComptimeEvaluator:
                 return fail(trait_node, "type.implements() requires a trait name")
             let trait_sym = ast.get_data0(trait_node)
             if not sema.lang_trait_syms.contains(trait_sym) and not sema.trait_name_known(trait_sym):
-                return fail(trait_node, "unknown trait '" ++ pool.resolve(trait_sym) ++ "'")
+                return fail(trait_node, "unknown trait '" ++ pool.resolve(trait_sym as Symbol) ++ "'")
             return comptime_control_value(comptime_value_bool(sema.type_implements_trait(recv_type, trait_sym)))
         if method == "fields":
             if arg_count != 0:
@@ -4659,7 +4660,7 @@ impl ComptimeEvaluator:
         let file_id = comp.zcu.decl_source_file_id_frontend(decl_index)
         let source = comp.zcu.source_for_file_id_frontend(file_id)
         let module_name = comptime_module_name_for_path(comp.zcu.project_config.root_dir, path)
-        let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl))
+        let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol)
         let flags = ast_pool.get_data2(decl)
         let is_pub = (flags / FnFlags.PUB) % 2 == 1
         let meta = ast_pool.find_fn_meta(decl)
@@ -4704,7 +4705,7 @@ impl ComptimeEvaluator:
         let file_id = comp.zcu.decl_source_file_id_frontend(decl_index)
         let source = comp.zcu.source_for_file_id_frontend(file_id)
         let module_name = comptime_module_name_for_path(comp.zcu.project_config.root_dir, path)
-        let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl))
+        let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol)
         let packed = ast_pool.get_data2(decl)
         let sub_kind = type_decl_sub_kind(packed)
         let is_pub = type_decl_is_pub(ast_pool, ast_pool.get_data1(decl), sub_kind)
@@ -6789,7 +6790,7 @@ impl ComptimeEvaluator:
         fail(node, "Workspace capability method '" ++ method ++ "' is not implemented yet")
 
     mut fn eval_capability_method_call(recv_value: &ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
-        let method = with_str_clone_ref(pool.resolve(field))
+        let method = with_str_clone_ref(pool.resolve(field as Symbol))
         let kind = recv_value.data0 as i32
         if kind == CapabilityKind.CK_BUILD_CTX:
             return eval_buildctx_capability_method(recv_value, method, arg_count, node)
@@ -6848,7 +6849,7 @@ impl ComptimeEvaluator:
         let sym = ast.get_data0(callee)
         if sym == sema.syms.src:
             return true
-        let canonical_sym = sema.pool_lookup_symbol(pool.resolve(sym))
+        let canonical_sym = sema.pool_lookup_symbol(pool.resolve(sym as Symbol))
         if canonical_sym == sema.syms.src: true else: false
 
     fn magic_ident_kind(node: i32) -> i32:
@@ -6882,7 +6883,7 @@ impl ComptimeEvaluator:
             let loc = comptime_source_loc(source_text_for_path(caller_path), ast.get_start(call_node))
             return comptime_control_value(comptime_value_int(sema.ty_u32 as i32, loc.line))
         if kind == SemaMagicIdentKind.FN:
-            let name = if caller_fn_sym != 0: with_str_clone_ref(pool.resolve(caller_fn_sym)) else: ""
+            let name = if caller_fn_sym != 0: with_str_clone_ref(pool.resolve(caller_fn_sym as Symbol)) else: ""
             return comptime_control_value(comptime_value_str(name))
         comptime_control_error()
 
@@ -7023,10 +7024,10 @@ impl ComptimeEvaluator:
                     return fail(node, "too many fields in comptime struct literal for '" ++ sema.type_name(type_id) ++ "'")
                 field_sym = sema.type_reflection_field_name(type_id, fi)
             if struct_field_index(type_id, field_sym) < 0:
-                return fail(node, "unknown comptime struct field '" ++ pool.resolve(field_sym) ++ "' for '" ++ sema.type_name(type_id) ++ "'")
+                return fail(node, "unknown comptime struct field '" ++ pool.resolve(field_sym as Symbol) ++ "' for '" ++ sema.type_name(type_id) ++ "'")
             for init_sym in init_syms:
                 if init_sym == field_sym:
-                    return fail(node, "duplicate comptime struct field '" ++ pool.resolve(field_sym) ++ "'")
+                    return fail(node, "duplicate comptime struct field '" ++ pool.resolve(field_sym as Symbol) ++ "'")
             var field_signal = eval_expr(ast.get_extra(extra_start + fi * 2 + 1))
             if field_signal.kind != ComptimeControlKind.CTL_VALUE:
                 return field_signal
@@ -7042,7 +7043,7 @@ impl ComptimeEvaluator:
                     found = pi as i32
                     break
             if found < 0:
-                return fail(node, "missing comptime struct field '" ++ pool.resolve(field_sym) ++ "'")
+                return fail(node, "missing comptime struct field '" ++ pool.resolve(field_sym as Symbol) ++ "'")
             push_extra_value(comptime_value_clone(init_values[found]))
         comptime_control_value(comptime_value_struct(type_id, start, field_total))
 
@@ -7115,7 +7116,7 @@ impl ComptimeEvaluator:
         let cv_trace = with_getenv_str("WITH_TRACE_COMPTIME").len() > 0
         if not sema.variant_lookup.contains(sym):
             if cv_trace:
-                with_eprint(f"[comptime] disc_variant miss: sym={sym} '{pool.resolve(sym)}' not in variant_lookup")
+                with_eprint(f"[comptime] disc_variant miss: sym={sym} '{pool.resolve(sym as Symbol)}' not in variant_lookup")
             return unsupported(node)
         let enum_tid: i32 = sema.variant_type_ids.get(sym).unwrap()
         let enum_resolved = sema.resolve_alias(enum_tid as TypeId)
@@ -7178,7 +7179,7 @@ impl ComptimeEvaluator:
             return comptime_control_value(comptime_value_int(sema.ty_u32 as i32, loc.line))
         if magic_kind == SemaMagicIdentKind.FN:
             if active_fn_syms.len() > 0:
-                return comptime_control_value(comptime_value_str(pool.resolve(active_fn_syms[(active_fn_syms.len() - 1)])))
+                return comptime_control_value(comptime_value_str(pool.resolve((*(active_fn_syms[(active_fn_syms.len() - 1)])) as Symbol)))
             return comptime_control_value(comptime_value_str(""))
         let idx = lookup_slot_index(sym)
         if idx >= 0:
@@ -7204,7 +7205,7 @@ impl ComptimeEvaluator:
             return comptime_control_value(comptime_value_fn(node_type_or(node, 0), sym))
         // #2248: a type some module declares and this one cannot see
         // (`HiddenT.is_copy()` through a module never imported here).
-        let sema_sym = sema.pool_lookup_symbol(pool.resolve(sym))
+        let sema_sym = sema.pool_lookup_symbol(pool.resolve(sym as Symbol))
         if sema_sym != 0 and sema.named_type_candidate_head(sema_sym) >= 0 and sema.lookup_named_type_visible(sema_sym) == 0:
             return fail(node, invisible_name_message(sym))
         // #2949: a name the unit holds no declaration of at all (`Target`
@@ -7215,7 +7216,7 @@ impl ComptimeEvaluator:
         if gated.contains("requires an explicit import"):
             return fail(node, gated)
         if lookup_slot_index(sym) < 0 and not sema.binding_decl_nodes.contains(sym):
-            let name = pool.resolve(sym)
+            let name = pool.resolve(sym as Symbol)
             return fail(node, "'" ++ name ++ "' is not a declaration this unit can see at comptime; a standard-library name needs its import, `use std.<module>." ++ name ++ "` (§18.1)")
         fail(node, "runtime value is not available at comptime")
 
@@ -7227,8 +7228,8 @@ impl ComptimeEvaluator:
             // Canonicalize base/field/qualified names into the Sema pool
             // (recovered-fix rule for qualified enum access; the evaluator
             // looked tables up with AST-pool syms and silently missed).
-            let base_sema_sym = sema.pool_lookup_symbol(pool.resolve(base_sym))
-            let field_sema_sym = sema.pool_lookup_symbol(pool.resolve(field))
+            let base_sema_sym = sema.pool_lookup_symbol(pool.resolve(base_sym as Symbol))
+            let field_sema_sym = sema.pool_lookup_symbol(pool.resolve(field as Symbol))
             // #2248: the enum must be visible from here, as a type name is.
             let base_tid: i32 = if base_sema_sym != 0: sema.lookup_named_type_visible(base_sema_sym) else: 0
             if base_tid != 0:
@@ -7237,7 +7238,7 @@ impl ComptimeEvaluator:
                 if member_fn != 0: return eval_fn_symbol_call(member_fn, 0, 0, node)
                 let base_resolved = sema.resolve_alias(base_tid as TypeId)
                 if sema.get_type_kind(base_resolved) == TypeKind.TY_ENUM and field_sema_sym != 0 and sema.enum_has_variant(base_resolved as i32, field_sema_sym) != 0:
-                    let qual_name = pool.resolve(base_sym) ++ "." ++ pool.resolve(field)
+                    let qual_name = pool.resolve(base_sym as Symbol) ++ "." ++ pool.resolve(field as Symbol)
                     let qual_sym = sema.pool_lookup_symbol(qual_name)
                     if qual_sym != 0 and sema.variant_lookup.contains(qual_sym):
                         return eval_disc_variant_sym(qual_sym, node)
@@ -7246,7 +7247,7 @@ impl ComptimeEvaluator:
         if base_signal.kind != ComptimeControlKind.CTL_VALUE:
             return base_signal
         if base_signal.value.kind == ComptimeValueKind.CV_STRING_BUILDER:
-            if pool.resolve(field) != "bytes":
+            if pool.resolve(field as Symbol) != "bytes":
                 return fail(node, "unknown comptime StringBuilder field")
             let field_index = struct_field_index(base_signal.value.type_id, field)
             let field_type =
@@ -7372,7 +7373,7 @@ impl ComptimeEvaluator:
             if segment_kind == FStringSegmentKind.LITERAL:
                 let sym = ast.get_extra(cursor)
                 cursor = cursor + 1
-                parts.push(comptime_decode_string_escapes(pool.resolve(sym)))
+                parts.push(comptime_decode_string_escapes(pool.resolve(sym as Symbol)))
             else if segment_kind == FStringSegmentKind.EXPR:
                 let expr_node = ast.get_extra(cursor)
                 let spec_node = ast.get_extra(cursor + 1)
@@ -7856,7 +7857,7 @@ impl ComptimeEvaluator:
         if kind == NodeKind.NK_PAT_STRING:
             if value.kind != ComptimeValueKind.CV_STR:
                 return false
-            if value.text == pool.resolve(ast.get_data0(pat)):
+            if value.text == pool.resolve(ast.get_data0(pat) as Symbol):
                 return true
             return false
         if kind == NodeKind.NK_PAT_RANGE:
@@ -7988,13 +7989,13 @@ impl ComptimeEvaluator:
         // payload count, and each variant arm's resolved symbol and binders.
         var detail = f"subject kind={subj_kind} data0={subj_d0}"
         if subject_signal.value.kind == ComptimeValueKind.CV_ENUM:
-            detail = f"subject variant `{pool.resolve(subj_d0 as i32)}` with {subject_signal.value.extra_count} payload value(s), type {sema.type_name(subject_signal.value.type_id as TypeId)}"
+            detail = f"subject variant `{pool.resolve(subj_d0 as Symbol)}` with {subject_signal.value.extra_count} payload value(s), type {sema.type_name(subject_signal.value.type_id as TypeId)}"
         for i in 0..arm_count:
             let pat = ast.get_data0(ast.get_extra(extra_start + i))
             let pk = ast.kind(pat)
             if pk == NodeKind.NK_PAT_VARIANT or pk == NodeKind.NK_PAT_ENUM_SHORTHAND:
                 let arm_sym = sema.comp_resolved.get(pat) ?? ast.get_data0(pat)
-                detail = detail ++ f"; arm {i} variant `{pool.resolve(arm_sym)}` with {ast.get_data2(pat)} binder(s)"
+                detail = detail ++ f"; arm {i} variant `{pool.resolve(arm_sym as Symbol)}` with {ast.get_data2(pat)} binder(s)"
         fail(node, "no comptime match arm matched (" ++ detail ++ ")")
 
     fn signal_matches_loop(signal: &ComptimeControl, loop_label: i32) -> bool:
@@ -8320,7 +8321,7 @@ impl ComptimeEvaluator:
             let tp_ty = tp_tys[i]
             sema.named_types.insert(tp_sym, tp_ty)
             sema.put_generic_subst(tp_sym, tp_ty, node)
-            let tp_text = pool.resolve(tp_sym)
+            let tp_text = pool.resolve(tp_sym as Symbol)
             let canonical = if tp_text.len() > 0: sema.pool_lookup_symbol(tp_text) else: 0
             if canonical != 0 and canonical != tp_sym:
                 sema.put_generic_subst(canonical, tp_ty, node)
@@ -8380,7 +8381,7 @@ impl ComptimeEvaluator:
         let arg_count = ast.get_data2(node)
         let typeinfo_field = sema.typeinfo_module_field(callee)
         if typeinfo_field != 0:
-            let method_name = with_str_clone_ref(pool.resolve(typeinfo_field))
+            let method_name = with_str_clone_ref(pool.resolve(typeinfo_field as Symbol))
             if sema.typeinfo_module_type_arg_count(callee) != 1:
                 return fail(node, "TypeInfo." ++ method_name ++ " takes exactly one type argument")
             let type_node = sema.typeinfo_module_type_arg_node(callee, 0)
@@ -8422,8 +8423,8 @@ impl ComptimeEvaluator:
         if ast.kind(callee) == NodeKind.NK_FIELD_ACCESS:
             let recv_node = ast.get_data0(callee)
             let field = ast.get_data1(callee)
-            let method_name = with_str_clone_ref(pool.resolve(field))
-            if ast.kind(recv_node) == NodeKind.NK_IDENT and pool.resolve(ast.get_data0(recv_node)) == "StringBuilder" and (method_name == "new" or method_name == "with_capacity"):
+            let method_name = with_str_clone_ref(pool.resolve(field as Symbol))
+            if ast.kind(recv_node) == NodeKind.NK_IDENT and pool.resolve(ast.get_data0(recv_node) as Symbol) == "StringBuilder" and (method_name == "new" or method_name == "with_capacity"):
                 var result_type = node_type_or(node, 0)
                 if result_type == 0:
                     result_type = named_type_id("StringBuilder", node)
@@ -8496,7 +8497,7 @@ impl ComptimeEvaluator:
                 return eval_option_method_call(recv_signal.value, field, ast.get_data1(node), arg_count, node)
             if recv_signal.value.kind == ComptimeValueKind.CV_ARRAY:
                 return eval_array_view_method_call(recv_signal.value, field, arg_count, node)
-            return fail(node, "method '" ++ pool.resolve(field) ++ "' is not comptime-evaluable yet")
+            return fail(node, "method '" ++ pool.resolve(field as Symbol) ++ "' is not comptime-evaluable yet")
         let generic_fn_sym = generic_callee_symbol(callee)
         if generic_fn_sym != 0:
             let fn_node = find_fn_decl_node(generic_fn_sym)
@@ -8514,7 +8515,7 @@ impl ComptimeEvaluator:
         if ast.kind(callee) != NodeKind.NK_IDENT:
             return fail(node, "only direct comptime function calls are supported")
         let fn_sym = ast.get_data0(callee)
-        let direct_string_builder_constructor = comptime_string_builder_constructor_method(pool.resolve(fn_sym))
+        let direct_string_builder_constructor = comptime_string_builder_constructor_method(pool.resolve(fn_sym as Symbol))
         if direct_string_builder_constructor.len() > 0:
             var result_type = node_type_or(node, 0)
             if result_type == 0:
@@ -8522,7 +8523,7 @@ impl ComptimeEvaluator:
             if result_type == 0:
                 return comptime_control_error()
             return eval_static_string_builder_method_call(result_type, direct_string_builder_constructor, ast.get_data1(node), arg_count, node)
-        if pool.resolve(fn_sym) == "StringBuilder" and arg_count == 0:
+        if pool.resolve(fn_sym as Symbol) == "StringBuilder" and arg_count == 0:
             var result_type2 = node_type_or(node, 0)
             if result_type2 == 0:
                 result_type2 = named_type_id("StringBuilder", node)
@@ -8582,7 +8583,7 @@ impl ComptimeEvaluator:
         eval_fn_symbol_call_values(fn_sym, arg_values, node)
 
     mut fn eval_allowed_runtime_call(fn_sym: i32, arg_values: &List[ComptimeValue], node: i32) -> ComptimeControl:
-        let fn_name = pool.resolve(fn_sym)
+        let fn_name = pool.resolve(fn_sym as Symbol)
         if fn_name == "with_panic" or fn_name == "with_panic_ref":
             if arg_values.len() != 3:
                 return fail(node, "panic runtime call takes three arguments")
@@ -8781,14 +8782,14 @@ impl ComptimeEvaluator:
             if ret_ty != 0 and checked.is_some():
                 concrete_sig = checked.unwrap()
         if concrete_sig < 0:
-            fail(node, "generic comptime function '" ++ pool.resolve(fn_sym) ++ "' has no type arguments inferred for this call")
+            fail(node, "generic comptime function '" ++ pool.resolve(fn_sym as Symbol) ++ "' has no type arguments inferred for this call")
             return ComptimeGenericResolvedArgs { ok: 0, tp_syms: [], tp_tys: [] }
         concrete_method_comptime_type_args(fn_sym, concrete_sig, node)
 
     mut fn eval_fn_symbol_call_values_with_resolved_type_args(fn_sym: i32, arg_values: &List[ComptimeValue], node: i32, tp_syms: &List[i32], tp_tys: &List[i32]) -> ComptimeControl:
         last_call_has_mut_receiver = 0
         last_call_mut_receiver = comptime_value_invalid()
-        let fn_name = with_str_clone_ref(pool.resolve(fn_sym))
+        let fn_name = with_str_clone_ref(pool.resolve(fn_sym as Symbol))
         if fn_name == "parallel":
             return eval_parallel_workspaces_call(arg_values, node)
         if fn_name == "str.to_owned":
@@ -8889,7 +8890,7 @@ impl ComptimeEvaluator:
         // callee with no With body (an extern, a runtime-only intrinsic) is
         // refused at the call.
         if bodiless:
-            return fail(node, "'" ++ pool.resolve(fn_sym) ++ "' has no With body to evaluate at compile time (an extern or a runtime intrinsic)")
+            return fail(node, "'" ++ pool.resolve(fn_sym as Symbol) ++ "' has no With body to evaluate at compile time (an extern or a runtime intrinsic)")
         // D104: a `comptime fn` is a checked promise, kept by Sema at the
         // declaration (check_comptime_call_restriction over its body); the
         // evaluator only runs bodies and reports what it meets, with the
@@ -9206,7 +9207,7 @@ impl ComptimeEvaluator:
 
     mut fn eval_comptime_error(node: i32) -> ComptimeControl:
         let msg_sym = ast.get_data0(node)
-        fail(node, with_str_clone_ref(pool.resolve(msg_sym)))
+        fail(node, with_str_clone_ref(pool.resolve(msg_sym as Symbol)))
 
     // §4.9a (D103): Sema decided this value is `Some(value)` at its demand
     // (`value_to_option_nodes`); the Option is built here around the
@@ -9242,7 +9243,7 @@ impl ComptimeEvaluator:
         if kind == NodeKind.NK_BOOL_LIT:
             return comptime_control_value(comptime_value_bool(ast.get_data0(node) != 0))
         if kind == NodeKind.NK_STRING_LIT:
-            return comptime_control_value(comptime_value_str(comptime_decode_string_escapes(pool.resolve(ast.get_data0(node)))))
+            return comptime_control_value(comptime_value_str(comptime_decode_string_escapes(pool.resolve(ast.get_data0(node) as Symbol))))
         if kind == NodeKind.NK_FSTRING:
             return eval_fstring(node)
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_MOVE_ARG:

@@ -6,6 +6,7 @@
 // This follows a SoA (Struct of Arrays) approach for cache-friendly
 // access and avoids the need for heap-allocated pointer trees.
 
+use compiler.foundation.Ids.Symbol
 use Span
 use compiler.foundation.Ids.FileId
 use Token
@@ -1992,12 +1993,12 @@ impl AstPool:
                 let method_node = get_decl(first_method_di + method_offset)
                 if kind(method_node) != NodeKind.NK_FN_DECL:
                     ast_pool_phase_bug("BUG: trait impl method range contains a non-function declaration")
-                let method_name = intern.resolve(get_data0(method_node))
+                let method_name = intern.resolve(get_data0(method_node) as Symbol)
 
                 var trait_method: i32 = -1
                 for trait_mi in 0..trait_method_count(trait_node):
                     let bare_sym = trait_method_field(trait_node, trait_mi, TRAIT_METHOD_NAME)
-                    let expected = intern.resolve(get_data0(impl_node)) ++ "." ++ intern.resolve(bare_sym)
+                    let expected = intern.resolve(get_data0(impl_node) as Symbol) ++ "." ++ intern.resolve(bare_sym as Symbol)
                     if method_name == expected:
                         trait_method = trait_mi
                         break
@@ -2008,7 +2009,7 @@ impl AstPool:
                 if trait_param_count <= 0:
                     continue
                 let trait_param_start = trait_method_field(trait_node, trait_method, TRAIT_METHOD_PARAM_START)
-                if intern.resolve(fn_param_name(trait_param_start, 0)) != "self":
+                if intern.resolve((fn_param_name(trait_param_start, 0)) as Symbol) != "self":
                     continue
                 let receiver_flags = fn_param_flags(trait_param_start, 0)
                 if fn_param_is_ref_self(receiver_flags) == 0 and fn_param_is_mut_self(receiver_flags) == 0 and fn_param_is_move_self(receiver_flags) == 0:
@@ -2019,7 +2020,7 @@ impl AstPool:
                     ast_pool_phase_bug("BUG: trait impl method has no function metadata")
                 let old_param_start = fn_meta_param_start(meta)
                 let old_param_count = fn_meta_param_count(meta)
-                if old_param_count > 0 and intern.resolve(fn_param_name(old_param_start, 0)) == "self":
+                if old_param_count > 0 and intern.resolve((fn_param_name(old_param_start, 0)) as Symbol) == "self":
                     continue
 
                 let new_param_start = extra_len()
@@ -2091,7 +2092,7 @@ impl AstPool:
                 continue
             let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages, false)
             if owner != 0:
-                let name = intern.resolve(get_data0(fn_node))
+                let name = intern.resolve(get_data0(fn_node) as Symbol)
                 let method_sym = intern.lookup_symbol(name.slice(name.find(".") + 1, name.len()))
                 // Kept with the most arguments any method of the name takes
                 // (plus one, so a method of none is still found).
@@ -2119,7 +2120,7 @@ impl AstPool:
         let meta = find_fn_meta(fn_node)
         if meta < 0 or fn_meta_param_count(meta) == 0 or fn_param_name(fn_meta_param_start(meta), 0) != self_sym:
             return 0
-        let name = intern.resolve(get_data0(fn_node))
+        let name = intern.resolve(get_data0(fn_node) as Symbol)
         var dot = -1
         for ci in 0..name.len():
             if name[ci] == '.':
@@ -2127,7 +2128,7 @@ impl AstPool:
                 break
         if dot <= 0:
             return 0
-        let owner_sym = intern.lookup_symbol(name.slice(0, dot))
+        let owner_sym = intern.lookup_symbol(name.slice(0, dot)) as i32
         let file = file(fn_node) as i32
         let own = struct_decls.get(ast_pair_key(file, owner_sym)) ?? 0
         if own != 0:

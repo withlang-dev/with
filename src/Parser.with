@@ -3,6 +3,7 @@
 // Consumes a TokenList and produces nodes in an AstPool.
 // On parse errors, emits a diagnostic and recovers to next top-level decl.
 
+use compiler.foundation.Ids.Symbol
 use Ast
 use Token
 use Span
@@ -563,7 +564,7 @@ impl Parser:
             return sym
         if parser_is_keyword_tag(t):
             let sym = intern_current()
-            let keyword = intern.resolve(sym)
+            let keyword = intern.resolve(sym as Symbol)
             let span = Span { file: file_id, start: current_start(), end: current_end() }
             let diag = Diagnostic.err("'" ++ keyword ++ "' is a reserved keyword and cannot be used as a module name", span)
             diag.add_help("rename the module to avoid the keyword, e.g. '" ++ keyword ++ "s'")
@@ -584,7 +585,7 @@ impl Parser:
             return 0
         let digits = source.slice(current_start(), current_end())
         advance()
-        intern.intern((if negative: "-" else: "") ++ digits)
+        intern.intern((if negative: "-" else: "") ++ digits) as i32
 
     // D245 (§16.2b.4): a single status constant/literal, or a lower-bound
     // predicate `>= C` (interned as `>=C`).
@@ -593,14 +594,14 @@ impl Parser:
             advance()
             let bound = parse_facade_status()
             if bound == 0: return 0
-            return intern.intern(">=" ++ intern.resolve(bound))
+            return intern.intern(">=" ++ intern.resolve(bound as Symbol)) as i32
         parse_facade_status()
 
     fn intern_current() -> i32:
         let s = current_start()
         let e = current_end()
         let text = source.slice(s, e)
-        intern.intern(text)
+        intern.intern(text) as i32
 
     fn is_ident_named(name: &str) -> bool:
         if peek() != TokenKind.TK_IDENT:
@@ -941,7 +942,7 @@ impl Parser:
                     if peek() == TokenKind.TK_STRING_LIT:
                         let export_name = source.slice((current_start() + 1), (current_end() - 1))
                         if export_name.len() > 0:
-                            pending_callconv = intern.intern("c_export:" ++ export_name)
+                            pending_callconv = intern.intern("c_export:" ++ export_name) as i32
                             named = true
                         advance()
                     if peek() == TokenKind.TK_R_PAREN:
@@ -959,7 +960,7 @@ impl Parser:
                     advance()
                     if peek() == TokenKind.TK_STRING_LIT:
                         let im = source.slice((current_start() + 1), (current_end() - 1))
-                        pending_callconv = intern.intern("import_module:" ++ im)
+                        pending_callconv = intern.intern("import_module:" ++ im) as i32
                         advance()
                     if peek() == TokenKind.TK_R_PAREN:
                         advance()
@@ -973,7 +974,7 @@ impl Parser:
                     advance()
                     if peek() == TokenKind.TK_STRING_LIT:
                         let ln = source.slice((current_start() + 1), (current_end() - 1))
-                        pending_callconv = intern.intern("link_name:" ++ ln)
+                        pending_callconv = intern.intern("link_name:" ++ ln) as i32
                         advance()
                     if peek() == TokenKind.TK_R_PAREN:
                         advance()
@@ -983,7 +984,7 @@ impl Parser:
                     advance()
                     if peek() == TokenKind.TK_STRING_LIT:
                         let cc_name = source.slice((current_start() + 1), (current_end() - 1))
-                        pending_callconv = intern.intern(cc_name)
+                        pending_callconv = intern.intern(cc_name) as i32
                         advance()
                     if peek() == TokenKind.TK_R_PAREN:
                         advance()
@@ -1039,7 +1040,7 @@ impl Parser:
                         if not parser_target_guard_arch_known(arch):
                             emit_error("unknown target architecture '" ++ arch ++ "'; expected \"aarch64\", \"x86_64\", \"wasm32\", or \"wasm64\"")
                         else:
-                            pending_target = intern.intern(arch)
+                            pending_target = intern.intern(arch) as i32
                         advance()
                     if peek() == TokenKind.TK_R_PAREN:
                         advance()
@@ -1232,13 +1233,13 @@ impl Parser:
                 pending_target = 0
                 if pool.kind(decl) == NodeKind.NK_FN_DECL:
                     guard = pool.fn_target_arch_of(decl)
-                if guard != 0 and intern.resolve(guard) != parser_active_arch():
+                if guard != 0 and intern.resolve(guard as Symbol) != parser_active_arch():
                     // Drop: do not add to the pool, and discard any post-decls
                     // it generated so nothing dangling references it.
                     pending_post_decls.clear()
                 else:
                     pool.add_decl(decl)
-                    if pool.kind(decl) == NodeKind.NK_FN_DECL and intern.resolve(pool.get_data0(decl)) == "main":
+                    if pool.kind(decl) == NodeKind.NK_FN_DECL and intern.resolve(pool.get_data0(decl) as Symbol) == "main":
                         explicit_main_decl = decl as i32
                     flush_pending_post_decls()
             else:
@@ -1491,7 +1492,7 @@ impl Parser:
             for si in 0..segments.len() - 1:
                 qualifier = qualifier ++ (if si == 0: "" else: ".") ++ segments[si]
             out.push(if qualifier.len() == 0: 0 else: intern.intern(qualifier))
-            out.push(intern.intern(segments[segments.len() - 1]))
+            out.push(intern.intern(segments[segments.len() - 1]) as i32)
             if peek() != TokenKind.TK_COMMA:
                 return out
             advance()
@@ -1627,21 +1628,21 @@ impl Parser:
         if pool.kind(type_node) != NodeKind.NK_TYPE_NAMED:
             return 0
         let type_sym = pool.get_data0(type_node)
-        let type_name = intern.resolve(type_sym)
+        let type_name = intern.resolve(type_sym as Symbol)
         if type_name == "BuildCtx" or type_name == "ActionCtx":
-            return intern.intern("ctx")
+            return intern.intern("ctx") as i32
         if type_name == "ToolFs":
-            return intern.intern("fs")
+            return intern.intern("fs") as i32
         if type_name == "ProcessRunner":
-            return intern.intern("proc")
+            return intern.intern("proc") as i32
         if type_name == "Diagnostics":
-            return intern.intern("diag")
+            return intern.intern("diag") as i32
         if type_name == "SourceEmitter":
-            return intern.intern("emit")
+            return intern.intern("emit") as i32
         if type_name == "ProjectInfo":
-            return intern.intern("project")
+            return intern.intern("project") as i32
         if type_name == "Workspace":
-            return intern.intern("workspace")
+            return intern.intern("workspace") as i32
         0
 
     fn pending_comptime_with_name_exists(name: i32) -> bool:
@@ -1825,14 +1826,14 @@ impl Parser:
             let method_name = expect_ident_or_keyword()
             if method_name == 0:
                 return poisoned_expr()
-            let type_str = intern.resolve(name)
-            let method_str = intern.resolve(method_name)
-            name = intern.intern(type_str ++ "." ++ method_str)
+            let type_str = intern.resolve(name as Symbol)
+            let method_str = intern.resolve(method_name as Symbol)
+            name = intern.intern(type_str ++ "." ++ method_str) as i32
         else if peek() == TokenKind.TK_DOT_IDENT:
             // #3221: `.Uppercase` is lexed as one dot-identifier, so
             // `fn Foo.Bar()` had no `.` to find and the name ended at `Foo`:
             // "expected ':' or '{' to introduce body".
-            name = intern.intern(intern.resolve(name) ++ current_text())
+            name = intern.intern(intern.resolve(name as Symbol) ++ current_text()) as i32
             advance()
 
         // Type parameters
@@ -1994,9 +1995,9 @@ impl Parser:
             // referenced the With name. Every other callconv-carried attribute
             // is a function's.
             if pending_callconv != 0:
-                let cc = intern.resolve(pending_callconv)
+                let cc = intern.resolve(pending_callconv as Symbol)
                 if cc.starts_with("link_name:"):
-                    pool.state.extern_var_link_names.insert(ev_node as i32, intern.intern(cc.slice(10, cc.len())))
+                    pool.state.extern_var_link_names.insert(ev_node as i32, intern.intern(cc.slice(10, cc.len())) as i32)
                 else:
                     emit_error_span("an extern var takes @[link_name(\"symbol\")] only; this attribute applies to functions", start, prev_end())
                 pending_callconv = 0
@@ -3135,7 +3136,7 @@ impl Parser:
                     let ls = current_start()
                     let le = current_end()
                     let lib = source.slice((ls + 1), (le - 1))
-                    links.push(intern.intern(lib))
+                    links.push(intern.intern(lib) as i32)
                     advance()
                     skip_newlines()
                     if peek() == TokenKind.TK_COMMA:
@@ -3154,7 +3155,7 @@ impl Parser:
                         if peek() == TokenKind.TK_STRING_LIT:
                             let as_ = current_start()
                             let ae = current_end()
-                            allow_untranslated.push(intern.intern(source.slice((as_ + 1), (ae - 1))))
+                            allow_untranslated.push(intern.intern(source.slice((as_ + 1), (ae - 1))) as i32)
                             advance()
                         else:
                             emit_error("expected string literal in allow_untranslated")
@@ -3167,7 +3168,7 @@ impl Parser:
                 else if peek() == TokenKind.TK_STRING_LIT:
                     let as_ = current_start()
                     let ae = current_end()
-                    allow_untranslated.push(intern.intern(source.slice((as_ + 1), (ae - 1))))
+                    allow_untranslated.push(intern.intern(source.slice((as_ + 1), (ae - 1))) as i32)
                     advance()
                 else:
                     emit_error("expected string literal or string array for allow_untranslated")
@@ -3185,7 +3186,7 @@ impl Parser:
                         if peek() == TokenKind.TK_STRING_LIT:
                             let ns = current_start()
                             let ne = current_end()
-                            no_methods_types.push(intern.intern(source.slice((ns + 1), (ne - 1))))
+                            no_methods_types.push(intern.intern(source.slice((ns + 1), (ne - 1))) as i32)
                             advance()
                         else:
                             emit_error("expected string literal in no_methods")
@@ -3198,7 +3199,7 @@ impl Parser:
                 else if peek() == TokenKind.TK_STRING_LIT:
                     let ns = current_start()
                     let ne = current_end()
-                    no_methods_types.push(intern.intern(source.slice((ns + 1), (ne - 1))))
+                    no_methods_types.push(intern.intern(source.slice((ns + 1), (ne - 1))) as i32)
                     advance()
                 else:
                     emit_error("expected true, a string literal, or a string array for no_methods")
@@ -3212,7 +3213,7 @@ impl Parser:
                         if peek() == TokenKind.TK_STRING_LIT:
                             let os = current_start()
                             let oe = current_end()
-                            only_names.push(intern.intern(source.slice((os + 1), (oe - 1))))
+                            only_names.push(intern.intern(source.slice((os + 1), (oe - 1))) as i32)
                             advance()
                         else:
                             emit_error("expected string literal in only")
@@ -3225,7 +3226,7 @@ impl Parser:
                 else if peek() == TokenKind.TK_STRING_LIT:
                     let os = current_start()
                     let oe = current_end()
-                    only_names.push(intern.intern(source.slice((os + 1), (oe - 1))))
+                    only_names.push(intern.intern(source.slice((os + 1), (oe - 1))) as i32)
                     advance()
                 else:
                     emit_error("expected a string literal or a string array for only")
@@ -3262,7 +3263,7 @@ impl Parser:
                         if peek() == TokenKind.TK_STRING_LIT:
                             let obs = current_start()
                             let obe = current_end()
-                            let ob_sym = intern.intern(source.slice((obs + 1), (obe - 1)))
+                            let ob_sym = intern.intern(source.slice((obs + 1), (obe - 1))) as i32
                             if key == "owns":
                                 owns_entries.push(ob_sym)
                             else if key == "retains":
@@ -3281,7 +3282,7 @@ impl Parser:
                 else if peek() == TokenKind.TK_STRING_LIT:
                     let obs = current_start()
                     let obe = current_end()
-                    let ob_sym = intern.intern(source.slice((obs + 1), (obe - 1)))
+                    let ob_sym = intern.intern(source.slice((obs + 1), (obe - 1))) as i32
                     if key == "owns":
                         owns_entries.push(ob_sym)
                     else if key == "retains":
@@ -3561,7 +3562,7 @@ impl Parser:
                 let src_sym = expect_ident()
                 if src_sym == 0:
                     break
-                let variant_sym = intern.intern(parser_error_from_variant_name(intern.resolve(src_sym)))
+                let variant_sym = intern.intern(parser_error_from_variant_name(intern.resolve(src_sym as Symbol))) as i32
                 let payload_ty = pool.add_node(NodeKind.NK_TYPE_NAMED, src_start, prev_end(), src_sym, 0, 0)
                 records.push(variant_sym)
                 records.push(1)
@@ -3588,8 +3589,8 @@ impl Parser:
             let vname = written.records[at]
             for gi in 0..wrapper_count:
                 if wrapper_names[gi] == vname:
-                    let wrapped = intern.resolve(wrapped_types[gi])
-                    let msg = f"variant '{intern.resolve(vname)}' of error '{intern.resolve(err_name)}' has the name of the wrapper variant generated for '{wrapped}' (`from {wrapped}`); give the written variant another name"
+                    let wrapped = intern.resolve((*wrapped_types[gi]) as Symbol)
+                    let msg = f"variant '{intern.resolve(vname as Symbol)}' of error '{intern.resolve(err_name as Symbol)}' has the name of the wrapper variant generated for '{wrapped}' (`from {wrapped}`); give the written variant another name"
                     emit_error_span(msg, written.name_starts[wi], written.name_ends[wi])
             at += 2 + written.records[at + 1]
         for ri in 0..written.records.len():
@@ -4080,8 +4081,8 @@ impl Parser:
 
             // Mangle as Type.method; a `move fn` twin of a declared `fn` as
             // Type.method$move (D117, §9.5; Sema reads the twin from the name).
-            let type_str = intern.resolve(type_name)
-            let method_str = intern.resolve(method_name_sym)
+            let type_str = intern.resolve(type_name as Symbol)
+            let method_str = intern.resolve(method_name_sym as Symbol)
             var twin_suffix = ""
             var rename_prev = -1
             for si in 0..impl_seen_names.len():
@@ -4918,12 +4919,12 @@ impl Parser:
         var name = ""
         let first = expect_ident()
         if first == 0: return poisoned_expr()
-        name = intern.resolve(first)
+        name = intern.resolve(first as Symbol)
         while peek() == TokenKind.TK_DOT:
             advance()
             let seg = expect_ident()
             if seg == 0: return poisoned_expr()
-            name = name ++ "." ++ intern.resolve(seg)
+            name = name ++ "." ++ intern.resolve(seg as Symbol)
         if expect(TokenKind.TK_COLON) == 0: return poisoned_expr()
         skip_newlines()
         let rules: List[i32] = []
@@ -4955,7 +4956,7 @@ impl Parser:
         if text.len() == 0:
             emit_error("expected a name pattern, '*_unref' or 'g_*_new' (§16.2b.12)")
             return 0
-        intern.intern(text)
+        intern.intern(text) as i32
 
     mut fn parse_convention_rule() -> i32:
         let start = current_start()
@@ -5474,7 +5475,7 @@ impl Parser:
         if end == start:
             emit_error("'since' names the release the claim holds from: 'param 0 fixed null since 7.87.0' (§16.2b.11)")
             return 0
-        intern.intern(source.slice(start, end))
+        intern.intern(source.slice(start, end)) as i32
 
     mut fn parse_facade_fixed_literal() -> i32:
         let t = peek()
@@ -5841,7 +5842,7 @@ impl Parser:
             // D198 / D255 (§16.2b.5 "Value records"): `reads param N [as Type]`,
             // `fills param N [as Type [len param L]]`, `updates param N [as Type]`.
             kind = CONTRACT_CLAUSE_VALUE_RECORD
-            let word_sym = intern.intern(word)
+            let word_sym = intern.intern(word) as i32
             let record_ref = parse_facade_param_ref()
             if record_ref == 0: return 0
             ops.push(record_ref)
@@ -6567,7 +6568,7 @@ impl Parser:
                 // Collect text segment before the {
                 if i > seg_start:
                     let seg_text = interp_clean_segment(content, seg_start, i)
-                    let sym = intern.intern(seg_text)
+                    let sym = intern.intern(seg_text) as i32
                     seg_kinds.push(FStringSegmentKind.LITERAL)
                     seg_data1.push(sym)
                     seg_data2.push(0)
@@ -6672,13 +6673,13 @@ impl Parser:
         // Collect trailing text segment
         if seg_start < clen:
             let seg_text = interp_clean_segment(content, seg_start, clen)
-            let sym = intern.intern(seg_text)
+            let sym = intern.intern(seg_text) as i32
             seg_kinds.push(FStringSegmentKind.LITERAL)
             seg_data1.push(sym)
             seg_data2.push(0)
         // Handle empty f-string
         if seg_kinds.len() == 0:
-            let sym = intern.intern("")
+            let sym = intern.intern("") as i32
             seg_kinds.push(FStringSegmentKind.LITERAL)
             seg_data1.push(sym)
             seg_data2.push(0)
@@ -7275,7 +7276,7 @@ impl Parser:
         // `assert_matches(value, pattern)` takes a pattern in argument position,
         // which the normal expression parser cannot represent (e.g. `Err(_)` would
         // be read as partial application). Desugar it at parse time into a match.
-        if pool.kind(callee) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee)) == "assert_matches":
+        if pool.kind(callee) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee) as Symbol) == "assert_matches":
             return parse_assert_matches(callee)
         let saved_suppress_brace = suppress_brace
         suppress_brace = 0
@@ -7289,7 +7290,7 @@ impl Parser:
         // reserved word (`offsetof[Ev](type)`).
         let callee_kind = pool.kind(callee)
         let callee_base = pool.get_data0(callee)
-        let offsetof_name = if callee_kind == NodeKind.NK_TYPE_GENERIC: intern.resolve(callee_base) else if callee_kind == NodeKind.NK_INDEX and pool.kind(callee_base) == NodeKind.NK_IDENT: intern.resolve(pool.get_data0(callee_base)) else: ""
+        let offsetof_name = if callee_kind == NodeKind.NK_TYPE_GENERIC: intern.resolve(callee_base as Symbol) else if callee_kind == NodeKind.NK_INDEX and pool.kind(callee_base) == NodeKind.NK_IDENT: intern.resolve(pool.get_data0(callee_base) as Symbol) else: ""
         if (offsetof_name == "offsetof" or offsetof_name == "offset_of") and parser_is_keyword_tag(peek()) and pos + 1 < tokens.len() and tokens.get_tag(pos + 1) == TokenKind.TK_R_PAREN:
             let kw_start = current_start()
             let kw_end = current_end()
@@ -7350,7 +7351,7 @@ impl Parser:
             let arg = args[ai]
             if pool.kind(arg) == NodeKind.NK_IDENT:
                 let sym = pool.get_data0(arg)
-                if intern.resolve(sym) == "_":
+                if intern.resolve(sym as Symbol) == "_":
                     placeholder_count = placeholder_count + 1
 
         let extra_start = pool.extra_len()
@@ -7359,9 +7360,9 @@ impl Parser:
             let arg = args[ai]
             if pool.kind(arg) == NodeKind.NK_IDENT:
                 let sym = pool.get_data0(arg)
-                if intern.resolve(sym) == "_":
+                if intern.resolve(sym as Symbol) == "_":
                     let pname = f"__partial_arg_{pos}_{partial_param_syms.len()}"
-                    let psym = intern.intern(pname)
+                    let psym = intern.intern(pname) as i32
                     partial_param_syms.push(psym)
                     let pnode = pool.add_node(NodeKind.NK_IDENT, pool.get_start(arg), pool.get_end(arg), psym, 0, 0)
                     pool.add_extra(pnode)
@@ -7424,8 +7425,8 @@ impl Parser:
     mut fn field_or_numeric_member(lhs: i32, field: i32, end: i32) -> i32:
         let start = pool.get_start(lhs)
         if pool.kind(lhs) == NodeKind.NK_IDENT:
-            let ty = intern.resolve(pool.get_data0(lhs))
-            let member = intern.resolve(field)
+            let ty = intern.resolve(pool.get_data0(lhs) as Symbol)
+            let member = intern.resolve(field as Symbol)
             let float = ty == "f32" or ty == "f64"
             let numeric = float or parser_is_integer_type_name(ty)
             if numeric and (member == "min" or member == "max" or (float and (member == "inf" or member == "nan"))):
@@ -7645,7 +7646,7 @@ impl Parser:
         // newaxis check
         if peek() == TokenKind.TK_IDENT:
             let sym = intern_current()
-            if intern.resolve(sym) == "newaxis":
+            if intern.resolve(sym as Symbol) == "newaxis":
                 advance()
                 return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), 0, 0, INDEX_NEWAXIS * INDEX_KIND_SHIFT)
         // Starts with ':' → slice with absent start
@@ -8389,7 +8390,7 @@ impl Parser:
     mut fn parse_scope_expr() -> NodeId:
         let start = current_start()
         advance()
-        var scope_name = intern.intern("s")
+        var scope_name = intern.intern("s") as i32
         if peek() == TokenKind.TK_IDENT:
             scope_name = expect_ident()
             if peek() == TokenKind.TK_FAT_ARROW:
@@ -8411,7 +8412,7 @@ impl Parser:
         advance()
         if is_ident_named("scope"):
             advance()
-            var scope_name = intern.intern("s")
+            var scope_name = intern.intern("s") as i32
             if peek() == TokenKind.TK_IDENT:
                 // async scope s => ...
                 scope_name = expect_ident()
@@ -8856,7 +8857,7 @@ impl Parser:
         if peek() == TokenKind.TK_LABEL:
             let ls = current_start()
             let le = current_end()
-            label = intern.intern(source.slice((ls + 1), le))
+            label = intern.intern(source.slice((ls + 1), le)) as i32
             advance()
         var value = 0 as NodeId
         let t = peek()
@@ -8871,7 +8872,7 @@ impl Parser:
         if peek() == TokenKind.TK_LABEL:
             let ls = current_start()
             let le = current_end()
-            label = intern.intern(source.slice((ls + 1), le))
+            label = intern.intern(source.slice((ls + 1), le)) as i32
             advance()
         pool.add_node(NodeKind.NK_CONTINUE, start, prev_end(), label, 0, 0)
 
@@ -9170,7 +9171,7 @@ impl Parser:
 
         if t == TokenKind.TK_IDENT:
             let name = expect_ident()
-            let name_str = intern.resolve(name)
+            let name_str = intern.resolve(name as Symbol)
             if name_str == "_":
                 return pool.add_node(NodeKind.NK_PAT_WILDCARD, start, prev_end(), 0, 0, 0)
             if peek() == TokenKind.TK_DOT or peek() == TokenKind.TK_DOT_IDENT:
@@ -9184,7 +9185,7 @@ impl Parser:
                     let dot_start = current_start()
                     let dot_end = current_end()
                     let dot_text = source.slice((dot_start + 1), dot_end)
-                    variant_name = intern.intern(dot_text)
+                    variant_name = intern.intern(dot_text) as i32
                     advance()
                 if peek() == TokenKind.TK_L_PAREN:
                     advance()
@@ -9502,7 +9503,7 @@ impl Parser:
         let value = parse_expr()
         // A capitalized name followed by `else` is a unit variant pattern
         // (`let Empty = s else: ...`, §9.7); without `else` it binds a name.
-        let name_str = intern.resolve(name_sym)
+        let name_str = intern.resolve(name_sym as Symbol)
         if peek() == TokenKind.TK_KW_ELSE and name_str.len() > 0 and name_str[0] >= 'A' and name_str[0] <= 'Z':
             advance()
             let pat = pool.add_node(NodeKind.NK_PAT_VARIANT, name_start, name_end, name_sym, 0, 0)
@@ -9597,7 +9598,7 @@ impl Parser:
                     if peek() == TokenKind.TK_IDENT:
                         let n_sym = intern_current()
                         advance()
-                        if intern.resolve(n_sym) == "_":
+                        if intern.resolve(n_sym as Symbol) == "_":
                             names.push(0)
                         else:
                             names.push(n_sym)
@@ -9882,7 +9883,7 @@ impl Parser:
                     alt_pats.push(patterns[ci])
                     alt_exprs.push(iterables[ci])
                     alt_kinds.push(0)
-                    alt_fails.push(intern.intern(f"___fail_{ci}"))
+                    alt_fails.push(intern.intern(f"___fail_{ci}") as i32)
                     if filters[ci] != 0:
                         alt_pats.push(0)
                         alt_exprs.push(filters[ci])
@@ -10544,7 +10545,7 @@ impl Parser:
                         // A length argument is a value, not a type:
                         // `FixedString[N]`, and §4.3d's `Vector[f32, 4]` /
                         // `Mask[4, 32]`.
-                        let arg = if intern.resolve(sym) == "FixedString" or peek() == TokenKind.TK_INT_LIT:
+                        let arg = if intern.resolve(sym as Symbol) == "FixedString" or peek() == TokenKind.TK_INT_LIT:
                             parse_expr()
                         else:
                             parse_type_expr()
@@ -10737,7 +10738,7 @@ impl Parser:
                 let rmode = pending_receiver_mode
                 pending_receiver_mode = 0
                 let rflags = build_synth_receiver(rmode)
-                params.push(intern.intern("self"))
+                params.push(intern.intern("self") as i32)
                 params.push(synth_recv_type)
                 params.push(rflags)
                 default_nodes.push(0)
@@ -10781,11 +10782,11 @@ impl Parser:
             if peek() == TokenKind.TK_KW_IT:
                 emit_error_code("'it' is a reserved keyword and cannot be used as a parameter name", "E0953")
                 advance()
-                name = intern.intern("__it")
+                name = intern.intern("__it") as i32
             else if param_binding_should_parse_pattern():
                 param_pattern = parse_pattern()
                 let synth = f"__param_pat_{pos}_{(params.len() / (FN_PARAM_STRIDE as i64)) as i32}"
-                name = intern.intern(synth)
+                name = intern.intern(synth) as i32
             else:
                 name = expect_ident()
             if name == 0:
@@ -10795,7 +10796,7 @@ impl Parser:
             var extra_flags: i32 = 0
             // mut.md Rev 8 §5.1 / mutability.md — receiver-place modes.
             // Tag the param so later sema phases can enforce receiver constraints.
-            let is_self_param = name != 0 and intern.resolve(name) == "self"
+            let is_self_param = name != 0 and intern.resolve(name as Symbol) == "self"
             // D172 (§3.8a): any parameter may be `mut` — exclusive, in-place
             // access to the caller's place for the call. It is the receiver's
             // `mut self` mode generalized, so it carries the same flag.
@@ -10809,13 +10810,13 @@ impl Parser:
                 // Check for 'implicit' keyword before type
                 if peek() == TokenKind.TK_IDENT:
                     let maybe_implicit = intern_current()
-                    if intern.resolve(maybe_implicit) == "implicit":
+                    if intern.resolve(maybe_implicit as Symbol) == "implicit":
                         extra_flags = extra_flags + FN_PARAM_FLAG_IMPLICIT
                         advance()
                         skip_newlines()
                 // §12.4 (D75): `f: once fn(A) -> R` — the callee invokes `f` at
                 // most once. Contextual: `once` followed by a type.
-                if peek() == TokenKind.TK_IDENT and intern.resolve(intern_current()) == "once" and next_token_starts_type():
+                if peek() == TokenKind.TK_IDENT and intern.resolve(intern_current() as Symbol) == "once" and next_token_starts_type():
                     extra_flags = extra_flags + FN_PARAM_FLAG_ONCE
                     advance()
                 type_node = parse_type_expr()
@@ -10986,7 +10987,7 @@ impl Parser:
             return sym
         if peek() == TokenKind.TK_KW_TYPE:
             advance()
-            return intern.intern("type")
+            return intern.intern("type") as i32
         emit_error("expected type bound name")
         0
 

@@ -6,6 +6,7 @@
 //
 // Direct port of bootstrap/src/Codegen.zig to With.
 
+use compiler.foundation.Ids.Symbol
 use Ast
 use InternPool
 use Span
@@ -647,59 +648,59 @@ fn Codegen.init_with_opt_and_intern(module_name: &str, opt_level: i32, pool: &As
     cg.tracked_input_paths = tracked_paths
     cg.capture_sema_symbol_texts()
     // Pre-intern dispatch symbols for O(1) comparisons
-    cg.sym_list = cg.intern.intern("List")
-    cg.sym_option = cg.intern.intern("Option")
+    cg.sym_list = cg.intern.intern("List") as i32
+    cg.sym_option = cg.intern.intern("Option") as i32
     cg.option_some_index = cg.sema.std_option_variant_index(cg.sema.syms.some)
     cg.option_none_index = cg.sema.std_option_variant_index(cg.sema.syms.none)
     cg.option_some_tag = cg.sema.std_option_variant_tag(cg.sema.syms.some)
     cg.option_none_tag = cg.sema.std_option_variant_tag(cg.sema.syms.none)
     cg.result_ok_tag = cg.sema.std_generic_enum_variant_tag(cg.sema.syms.result, cg.sema.syms.ok)
     cg.result_err_tag = cg.sema.std_generic_enum_variant_tag(cg.sema.syms.result, cg.sema.syms.err)
-    cg.sym_result = cg.intern.intern("Result")
-    cg.sym_hashmap = cg.intern.intern("HashMap")
-    cg.sym_hashset = cg.intern.intern("HashSet")
-    cg.sym_btreemap = cg.intern.intern("BTreeMap")
-    cg.sym_btreeset = cg.intern.intern("BTreeSet")
-    cg.sym_handle = cg.intern.intern("Handle")
-    cg.sym_slotmap = cg.intern.intern("SlotMap")
-    cg.sym_slotmapslot = cg.intern.intern("SlotMapSlot")
-    cg.sym_listslot = cg.intern.intern("ListSlot")
-    cg.sym_listrange = cg.intern.intern("ListRange")
-    cg.sym_listiterplace = cg.intern.intern("ListIterPlace")
-    cg.sym_box = cg.intern.intern("Box")
-    cg.sym_context_error = cg.intern.intern("ContextError")
-    cg.sym_Self = cg.intern.intern("Self")
-    cg.sym_self = cg.intern.intern("self")
-    cg.sym_unit = cg.intern.intern("Unit")
-    cg.sym_bool = cg.intern.intern("bool")
-    cg.sym_usize = cg.intern.intern("usize")
-    cg.sym_isize = cg.intern.intern("isize")
-    cg.sym_void = cg.intern.intern("void")
-    cg.sym_never = cg.intern.intern("Never")
-    cg.sym_str = cg.intern.intern("str")
-    cg.sym_cstr = cg.intern.intern("CStr")
-    cg.sym_sizeof = cg.intern.intern("sizeof")
-    cg.sym_size_of = cg.intern.intern("size_of")
-    cg.sym_alignof = cg.intern.intern("alignof")
-    cg.sym_align_of = cg.intern.intern("align_of")
-    cg.sym_chan = cg.intern.intern("chan")
-    cg.sym_todo = cg.intern.intern("todo")
-    cg.sym_unreachable = cg.intern.intern("unreachable")
-    cg.sym_src = cg.intern.intern("src")
-    cg.sym_transmute = cg.intern.intern("transmute")
-    cg.sym_nameof = cg.intern.intern("nameof")
-    cg.sym_type_name = cg.intern.intern("type_name")
-    cg.sym_embed_file = cg.intern.intern("embed_file")
-    cg.sym_channel = cg.intern.intern("Channel")
-    cg.sym_send = cg.intern.intern("send")
-    cg.sym_recv = cg.intern.intern("recv")
-    cg.sym_close = cg.intern.intern("close")
-    cg.sym_from_int = cg.intern.intern("from_int")
-    cg.sym_ptr = cg.intern.intern("ptr")
-    cg.sym_len = cg.intern.intern("len")
-    cg.sym_cap = cg.intern.intern("cap")
-    cg.sym_start = cg.intern.intern("start")
-    cg.sym_new = cg.intern.intern("new")
+    cg.sym_result = cg.intern.intern("Result") as i32
+    cg.sym_hashmap = cg.intern.intern("HashMap") as i32
+    cg.sym_hashset = cg.intern.intern("HashSet") as i32
+    cg.sym_btreemap = cg.intern.intern("BTreeMap") as i32
+    cg.sym_btreeset = cg.intern.intern("BTreeSet") as i32
+    cg.sym_handle = cg.intern.intern("Handle") as i32
+    cg.sym_slotmap = cg.intern.intern("SlotMap") as i32
+    cg.sym_slotmapslot = cg.intern.intern("SlotMapSlot") as i32
+    cg.sym_listslot = cg.intern.intern("ListSlot") as i32
+    cg.sym_listrange = cg.intern.intern("ListRange") as i32
+    cg.sym_listiterplace = cg.intern.intern("ListIterPlace") as i32
+    cg.sym_box = cg.intern.intern("Box") as i32
+    cg.sym_context_error = cg.intern.intern("ContextError") as i32
+    cg.sym_Self = cg.intern.intern("Self") as i32
+    cg.sym_self = cg.intern.intern("self") as i32
+    cg.sym_unit = cg.intern.intern("Unit") as i32
+    cg.sym_bool = cg.intern.intern("bool") as i32
+    cg.sym_usize = cg.intern.intern("usize") as i32
+    cg.sym_isize = cg.intern.intern("isize") as i32
+    cg.sym_void = cg.intern.intern("void") as i32
+    cg.sym_never = cg.intern.intern("Never") as i32
+    cg.sym_str = cg.intern.intern("str") as i32
+    cg.sym_cstr = cg.intern.intern("CStr") as i32
+    cg.sym_sizeof = cg.intern.intern("sizeof") as i32
+    cg.sym_size_of = cg.intern.intern("size_of") as i32
+    cg.sym_alignof = cg.intern.intern("alignof") as i32
+    cg.sym_align_of = cg.intern.intern("align_of") as i32
+    cg.sym_chan = cg.intern.intern("chan") as i32
+    cg.sym_todo = cg.intern.intern("todo") as i32
+    cg.sym_unreachable = cg.intern.intern("unreachable") as i32
+    cg.sym_src = cg.intern.intern("src") as i32
+    cg.sym_transmute = cg.intern.intern("transmute") as i32
+    cg.sym_nameof = cg.intern.intern("nameof") as i32
+    cg.sym_type_name = cg.intern.intern("type_name") as i32
+    cg.sym_embed_file = cg.intern.intern("embed_file") as i32
+    cg.sym_channel = cg.intern.intern("Channel") as i32
+    cg.sym_send = cg.intern.intern("send") as i32
+    cg.sym_recv = cg.intern.intern("recv") as i32
+    cg.sym_close = cg.intern.intern("close") as i32
+    cg.sym_from_int = cg.intern.intern("from_int") as i32
+    cg.sym_ptr = cg.intern.intern("ptr") as i32
+    cg.sym_len = cg.intern.intern("len") as i32
+    cg.sym_cap = cg.intern.intern("cap") as i32
+    cg.sym_start = cg.intern.intern("start") as i32
+    cg.sym_new = cg.intern.intern("new") as i32
     cg
 
 impl Codegen:
@@ -1493,7 +1494,7 @@ impl Codegen:
     mut fn debug_enter_function(fn_node: i32, fn_sym: i32, function: i64) -> i64:
         if di_builder == 0:
             return 0
-        let fn_name = intern.resolve(fn_sym)
+        let fn_name = intern.resolve(fn_sym as Symbol)
         if fn_name.len() == 0:
             return 0
         debug_enter_named(fn_node, fn_sym, fn_name, function)
@@ -1589,7 +1590,7 @@ impl Codegen:
             if not slot.is_some(): continue
             let storage: i64 = slot.unwrap()
             if not wl_is_alloca(storage) and not wl_is_argument(storage): continue
-            let name = intern.resolve(name_sym)
+            let name = intern.resolve(name_sym as Symbol)
             if name.len() == 0 or name.starts_with("__") or name.starts_with("$"): continue
             let span = first_spans[li]
             let line = if is_param or span <= 0: fn_line else: debug_line_col(span).0
@@ -1726,7 +1727,7 @@ impl Codegen:
         if kind == 6 or kind == 7:
             // TypeKind.TY_STRUCT / TypeKind.TY_ENUM: d0 = name sym
             let name_sym = sema.get_type_d0(sema_tid as TypeId)
-            let name = intern.resolve(name_sym)
+            let name = intern.resolve(name_sym as Symbol)
             return wl_di_create_unspecified_type(di_builder, name)
         wl_di_create_unspecified_type(di_builder, "unknown")
 
@@ -1883,7 +1884,7 @@ impl Codegen:
         unit_rename_index.insert(sema_sym, ridx)
         let alias_text = sema_symbol_text(sema_sym)
         if alias_text.len() > 0:
-            let cg_sym = intern.intern(alias_text)
+            let cg_sym = intern.intern(alias_text) as i32
             if cg_sym != sema_sym:
                 unit_assign.insert(cg_sym, unit)
                 unit_rename_index.insert(cg_sym, ridx)
@@ -1934,7 +1935,7 @@ impl Codegen:
     // ── Helper: is method symbol ──────────────────────────────────────
 
     fn is_method_symbol(sym: i32) -> bool:
-        let name = intern.resolve(sym)
+        let name = intern.resolve(sym as Symbol)
         for i in 0..name.len():
             if name[i] == 46:  // '.'
                 return true
@@ -1998,7 +1999,7 @@ impl Codegen:
                         return cg_trait
                     return recorded_trait
 
-        let fn_name = intern.resolve(fn_sym)
+        let fn_name = intern.resolve(fn_sym as Symbol)
         let sema_fn_sym = if fn_name.len() > 0: sema.pool_lookup_symbol(fn_name) else: 0
         if sema_fn_sym == 0:
             return 0
@@ -2177,21 +2178,21 @@ impl Codegen:
     mut fn mir_bug_undef(what: &str, ty: i64) -> i64:
         had_error = 1
         if codegen_error_detail.len() == 0:
-            codegen_error_detail = f"BUG: {what} in `{intern.resolve(current_function_name_sym)}`"
+            codegen_error_detail = f"BUG: {what} in `{intern.resolve(current_function_name_sym as Symbol)}`"
         wl_get_undef(ty)
 
     fn debug_type_layout_field(owner_name: &str, field_index: i32, field_name: i32, type_node: i32, resolved_ty: i64):
         if not debug_type_layout_enabled():
             return
         let node_kind = if type_node != 0: pool.kind(type_node) else: -1
-        var msg = f"[type-layout] owner={owner_name} field={field_index} name={intern.resolve(field_name)} type_node={type_node} node_kind={node_kind}"
+        var msg = f"[type-layout] owner={owner_name} field={field_index} name={intern.resolve(field_name as Symbol)} type_node={type_node} node_kind={node_kind}"
         if type_node != 0:
             let start = pool.get_start(type_node)
             let end = pool.get_end(type_node)
             msg = msg ++ f" span={start}..{end}"
             if node_kind == NodeKind.NK_TYPE_NAMED or node_kind == NodeKind.NK_TYPE_GENERIC:
                 let type_name_sym = pool.get_data0(type_node)
-                msg = msg ++ f" type_name={intern.resolve(type_name_sym)}"
+                msg = msg ++ f" type_name={intern.resolve(type_name_sym as Symbol)}"
             if node_kind == NodeKind.NK_TYPE_GENERIC:
                 msg = msg ++ f" arg_count={pool.get_data2(type_node)}"
         msg = msg ++ f" resolved={llvm_type_mangle(resolved_ty)}"
@@ -2314,17 +2315,17 @@ impl Codegen:
         msg = msg ++ f" actual={llvm_type_mangle(wl_type_of(value))}"
         msg = msg ++ f" expected={llvm_type_mangle(expected_ty)}"
         if current_function_name_sym != 0:
-            msg = msg ++ f" fn={intern.resolve(current_function_name_sym)}"
+            msg = msg ++ f" fn={intern.resolve(current_function_name_sym as Symbol)}"
         with_eprint(msg)
         build_default_value(expected_ty)
 
     fn canonical_local_sym(sym: i32) -> i32:
         if sym <= 0:
             return sym
-        let text = intern.resolve(sym)
+        let text = intern.resolve(sym as Symbol)
         if text.len() == 0:
             return sym
-        intern.intern(text)
+        intern.intern(text) as i32
 
     mut fn record_local(sym: i32, local_ptr: i64, ty: i64, is_mut: i32):
         local_allocas.insert(sym, local_ptr)
@@ -2336,7 +2337,7 @@ impl Codegen:
             local_types.insert(canon, ty)
             local_muts.insert(canon, is_mut)
         if debug_local_flow_enabled():
-            let sym_text = intern.resolve(sym)
+            let sym_text = intern.resolve(sym as Symbol)
             var msg = "[local-bind]"
             if current_function_name_sym != 0:
                 msg = msg ++ " fn=" ++ function_symbol_name(current_function_name_sym)
@@ -2502,7 +2503,7 @@ impl Codegen:
                             return DynArgInfo { type_sym: nominal_sym, use_ptr: 1 }
                     let base_name = ident_text_from_node(inner)
                     if base_name.len() > 0:
-                        let alias_sym = intern.intern(base_name)
+                        let alias_sym = intern.intern(base_name) as i32
                         let alias_known = trait_local_concrete_types.get(alias_sym)
                         if alias_known.is_some():
                             return DynArgInfo { type_sym: alias_known.unwrap(), use_ptr: 1 }
@@ -2530,7 +2531,7 @@ impl Codegen:
                     return DynArgInfo { type_sym: nominal_sym, use_ptr: 1 }
             let name = ident_text_from_node(arg_node)
             if name.len() > 0:
-                let alias_sym = intern.intern(name)
+                let alias_sym = intern.intern(name) as i32
                 let alias_known = trait_local_concrete_types.get(alias_sym)
                 if alias_known.is_some():
                     return DynArgInfo { type_sym: alias_known.unwrap(), use_ptr: 1 }
@@ -2557,7 +2558,7 @@ impl Codegen:
         ensure_monomorphized_trait_vtable(type_sym, trait_sym)
         let vg = lookup_trait_vtable_global(type_sym, trait_sym)
         if vg == 0:
-            with_eprint("error: missing vtable for type '" ++ intern.resolve(type_sym) ++ "' implementing trait '" ++ intern.resolve(trait_sym) ++ "'")
+            with_eprint("error: missing vtable for type '" ++ intern.resolve(type_sym as Symbol) ++ "' implementing trait '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
             had_error = 1
             return wl_get_undef(get_dyn_fat_ptr_type())
 
@@ -2574,7 +2575,7 @@ impl Codegen:
         ensure_monomorphized_trait_vtable(type_sym, trait_sym)
         let vg = lookup_trait_vtable_global(type_sym, trait_sym)
         if vg == 0:
-            with_eprint("error: missing vtable for type '" ++ intern.resolve(type_sym) ++ "' implementing trait '" ++ intern.resolve(trait_sym) ++ "'")
+            with_eprint("error: missing vtable for type '" ++ intern.resolve(type_sym as Symbol) ++ "' implementing trait '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
             had_error = 1
             return wl_get_undef(get_dyn_fat_ptr_type())
 
@@ -2657,7 +2658,7 @@ impl Codegen:
                         return known
                     let name = ident_text_from_node(inner)
                     if name.len() > 0:
-                        let alias_sym = intern.intern(name)
+                        let alias_sym = intern.intern(name) as i32
                         let alias_known = trait_local_concrete_types.get(alias_sym)
                         if alias_known.is_some():
                             return alias_known.unwrap()
@@ -2929,7 +2930,7 @@ impl Codegen:
 
     mut fn compare_str_eq(lhs: i64, rhs: i64, op: i32) -> i64:
         let fn_val = ensure_with_str_eq_declared()
-        let fn_sym = intern.intern("with_str_eq_ref")
+        let fn_sym = intern.intern("with_str_eq_ref") as i32
         let fn_ty = fn_fn_types.get(fn_sym).unwrap() as i64
         let args: List[i64] = []
         args.push(str_view_arg(lhs))
@@ -2942,7 +2943,7 @@ impl Codegen:
 
     mut fn compare_str_order(lhs: i64, rhs: i64, op: i32) -> i64:
         let fn_val = ensure_with_str_cmp_declared()
-        let fn_sym = intern.intern("with_str_cmp_ref")
+        let fn_sym = intern.intern("with_str_cmp_ref") as i32
         let fn_ty = fn_fn_types.get(fn_sym).unwrap() as i64
         let args: List[i64] = []
         args.push(str_view_arg(lhs))
@@ -3331,8 +3332,8 @@ impl Codegen:
         // enclosing function and method owner: an out-of-context node id is
         // undiagnosable (this fires for cross-pool id leaks, where the kind is
         // whatever happens to live at that id in the backend pool).
-        let ctx_fn = if current_function_name_sym != 0: with_str_clone_ref(intern.resolve(current_function_name_sym)) else: "<module>"
-        let ctx_owner = if current_method_owner_sym != 0: with_str_clone_ref(intern.resolve(current_method_owner_sym)) else: ""
+        let ctx_fn = if current_function_name_sym != 0: with_str_clone_ref(intern.resolve(current_function_name_sym as Symbol)) else: "<module>"
+        let ctx_owner = if current_method_owner_sym != 0: with_str_clone_ref(intern.resolve(current_method_owner_sym as Symbol)) else: ""
         with_eprint(f"warning: [type-resolve] unhandled type node kind={kind} node={type_node} span={pool.get_start(type_node)}..{pool.get_end(type_node)} in={ctx_fn} owner={ctx_owner}")
         type_fallback()
 
@@ -3371,7 +3372,7 @@ impl Codegen:
                 let arg_sema = type_expr_to_sema_type(args[ai])
                 if arg_sema <= 0: break
                 inst_args.push(arg_sema)
-            let base_text = with_str_clone_ref(intern.resolve(name_sym))
+            let base_text = with_str_clone_ref(intern.resolve(name_sym as Symbol))
             let sema_base = if base_text.len() > 0: sema.pool_lookup_symbol(base_text) else: 0
             let inst = if inst_args.len() == count: sema.find_generic_inst_type(sema_base, inst_args, count as i32) as i32 else: 0
             if inst > 0:
@@ -3388,7 +3389,7 @@ impl Codegen:
         if sym == sym_void: return wl_void_type(context)
         if sym == sym_never: return wl_void_type(context)
         if sym == sym_unit: return wl_i32_type(context)
-        let name = intern.resolve(sym)
+        let name = intern.resolve(sym as Symbol)
         if name == "c_va_list": return c_va_list_llvm_type()
         if name == "i32": return wl_i32_type(context)
         if name == "i64": return wl_i64_type(context)
@@ -3605,8 +3606,8 @@ impl Codegen:
         // Check active type bindings (monomorphization)
         for i in 0..type_bindings_len:
             let binding_sym = type_binding_syms[i]
-            let want_text = intern.resolve(sym)
-            let binding_text = intern.resolve(binding_sym)
+            let want_text = intern.resolve(sym as Symbol)
+            let binding_text = intern.resolve(binding_sym as Symbol)
             let sema_want_text = if want_text.len() > 0: with_str_clone_ref(want_text) else: sema_symbol_text(sym)
             let sema_binding_text = if binding_text.len() > 0: with_str_clone_ref(binding_text) else: sema_symbol_text(binding_sym)
             if binding_sym == sym or (sema_want_text.len() > 0 and sema_want_text == sema_binding_text):
@@ -3663,7 +3664,7 @@ impl Codegen:
             if pool.kind(decl) != NodeKind.NK_TYPE_DECL:
                 continue
             let raw_sym = pool.get_data0(decl)
-            if raw_sym == 0 or intern.resolve(raw_sym).len() == 0:
+            if raw_sym == 0 or intern.resolve(raw_sym as Symbol).len() == 0:
                 continue
             let sub_kind = type_decl_sub_kind(pool.get_data2(decl))
             let generic = type_decl_tp_count(decl) > 0
@@ -3730,7 +3731,7 @@ impl Codegen:
         for di in 0..type_body_state.len():
             let state: i32 = type_body_state[di]
             if state == TYPE_BODY_PENDING or state == TYPE_BODY_DEFINING:
-                with_eprint("BUG: type '" ++ intern.resolve(type_body_sym[di]) ++ "' has no body after Pass 0b (#1430)")
+                with_eprint("BUG: type '" ++ intern.resolve((*type_body_sym[di]) as Symbol) ++ "' has no body after Pass 0b (#1430)")
                 had_error = 1
 
     mut fn type_expr_to_sema_type(type_node: i32) -> i32:
@@ -3915,9 +3916,9 @@ impl Codegen:
             return 0
 
         let base_name = sema_symbol_text(base_sym)
-        let enum_name = if base_name.len() > 0: base_name else: with_str_clone_ref(intern.resolve(cg_base_sym))
+        let enum_name = if base_name.len() > 0: base_name else: with_str_clone_ref(intern.resolve(cg_base_sym as Symbol))
         let mono_name = f"{enum_name}__enuminst_{resolved}"
-        let mono_sym = intern.intern(mono_name)
+        let mono_sym = intern.intern(mono_name) as i32
         let enum_type = wl_struct_create_named(context, mono_name)
         let enum_idx = enum_llvm_types.len() as i32
         enum_llvm_types.push(enum_type)
@@ -4004,7 +4005,7 @@ impl Codegen:
                 return 0
             sema_args.push(arg_sema)
         let base_sym = mono_base_opt.unwrap()
-        let base_text = intern.resolve(base_sym)
+        let base_text = intern.resolve(base_sym as Symbol)
         let sema_base_sym = if base_text.len() > 0: sema.pool_lookup_symbol(base_text) else: 0
         let found = sema.find_generic_inst_type(if sema_base_sym != 0: sema_base_sym else: base_sym, sema_args, tp_count)
         if found != 0:
@@ -4016,7 +4017,7 @@ impl Codegen:
             return 0
         let sema_text = sema_symbol_text(sym)
         if sema_text.len() > 0:
-            return intern.intern(sema_text)
+            return intern.intern(sema_text) as i32
         0
 
     // Map sema TypeId to LLVM type. Handles TypeKind.TY_GENERIC_INST for builtin containers.
@@ -4296,7 +4297,7 @@ impl Codegen:
                 let enum_sym = enum_sym_opt.unwrap()
                 if sema.named_types.contains(enum_sym):
                     return sema.named_types.get(enum_sym).unwrap() as i32
-                let enum_text = intern.resolve(enum_sym)
+                let enum_text = intern.resolve(enum_sym as Symbol)
                 let sema_enum_sym = if enum_text.len() > 0: sema.pool_lookup_symbol(enum_text) else: 0
                 if sema_enum_sym != 0 and sema.named_types.contains(sema_enum_sym):
                     return sema.named_types.get(sema_enum_sym).unwrap() as i32
@@ -4305,7 +4306,7 @@ impl Codegen:
     // ── Builtin str type ──────────────────────────────────────────────
 
     mut fn declare_builtin_str_type():
-        let str_sym = intern.intern("str")
+        let str_sym = intern.intern("str") as i32
         // str = { i8*, i64 }
         let str_type = wl_struct_create_named(context, "str")
         wl_struct_set_body_2(str_type, wl_ptr_type(context), wl_i64_type(context), 0)
@@ -4316,8 +4317,8 @@ impl Codegen:
         struct_field_starts.push(struct_field_names.len() as i32)
         struct_field_counts.push(2)
 
-        let ptr_sym = intern.intern("ptr")
-        let len_sym = intern.intern("len")
+        let ptr_sym = intern.intern("ptr") as i32
+        let len_sym = intern.intern("len") as i32
         struct_field_names.push(ptr_sym)
         struct_field_names.push(len_sym)
         struct_field_types.push(wl_ptr_type(context))
@@ -4332,7 +4333,7 @@ impl Codegen:
         struct_type_map.insert(str_sym, idx)
 
     mut fn declare_builtin_cstr_type():
-        let cstr_sym = intern.intern("CStr")
+        let cstr_sym = intern.intern("CStr") as i32
         if struct_type_map.get(cstr_sym).is_some():
             return
         let cstr_type = wl_struct_create_named(context, "CStr")
@@ -4344,8 +4345,8 @@ impl Codegen:
         struct_field_starts.push(struct_field_names.len() as i32)
         struct_field_counts.push(2)
 
-        let ptr_sym = intern.intern("ptr")
-        let len_sym = intern.intern("len")
+        let ptr_sym = intern.intern("ptr") as i32
+        let len_sym = intern.intern("len") as i32
         struct_field_names.push(ptr_sym)
         struct_field_names.push(len_sym)
         struct_field_types.push(wl_ptr_type(context))
@@ -4362,7 +4363,7 @@ impl Codegen:
     mut fn predeclare_struct_type(name_sym: i32):
         if struct_type_map.get(name_sym).is_some():
             return
-        let name_str = intern.resolve(name_sym)
+        let name_str = intern.resolve(name_sym as Symbol)
         let st_type = wl_struct_create_named(context, name_str)
         let idx = struct_llvm_types.len() as i32
         struct_llvm_types.push(st_type)
@@ -4374,13 +4375,13 @@ impl Codegen:
     fn codegen_sym_for_sema_sym(sema_sym: i32) -> i32:
         let text = sema_symbol_text(sema_sym)
         if text.len() > 0:
-            return intern.intern(text)
+            return intern.intern(text) as i32
         sema_sym
 
     // ── D29 scaffolding (#750): shadowed-type codegen symbols ─────────
 
     fn codegen_sema_sym_for(sym: i32) -> i32:
-        let text = intern.resolve(sym)
+        let text = intern.resolve(sym as Symbol)
         if text.len() == 0:
             return 0
         sema.pool_lookup_symbol(text)
@@ -4398,7 +4399,7 @@ impl Codegen:
             return name_sym
         if sema_tier_path_is_std_implementation(sema.decl_index_source_path(decl_index)) == false:
             return name_sym
-        let alias = intern.intern(intern.resolve(name_sym) ++ "$std")
+        let alias = intern.intern(intern.resolve(name_sym as Symbol) ++ "$std") as i32
         shadow_alias_map.insert(name_sym, alias)
         alias
 
@@ -4434,7 +4435,7 @@ impl Codegen:
             if not nominal or type_decl_tp_count(decl) > 0:
                 continue
             let bare = pool.get_data0(decl)
-            if bare == 0 or intern.resolve(bare).len() == 0:
+            if bare == 0 or intern.resolve(bare as Symbol).len() == 0:
                 continue
             let name_sym = shadow_reg_sym(bare, i)
             let tid = type_decl_sema_tid(decl as i32)
@@ -4447,8 +4448,8 @@ impl Codegen:
             if first.unwrap() == tid or nominal_alias_by_tid.contains(tid):
                 continue
             nominal_split_names.insert(name_sym, 1)
-            let alias_text = intern.resolve(name_sym) ++ f"${tid}"
-            nominal_alias_by_tid.insert(tid, intern.intern(alias_text))
+            let alias_text = intern.resolve(name_sym as Symbol) ++ f"${tid}"
+            nominal_alias_by_tid.insert(tid, intern.intern(alias_text) as i32)
 
     // The codegen symbol a type declaration registers under.
     fn nominal_decl_sym(decl: i32, name_sym: i32) -> i32:
@@ -4500,7 +4501,7 @@ impl Codegen:
     fn fn_method_owner_cg_sym(fn_sym: i32) -> i32:
         if fn_sym == 0:
             return 0
-        let text = intern.resolve(fn_sym)
+        let text = intern.resolve(fn_sym as Symbol)
         let sema_sym = if text.len() > 0: sema.pool_lookup_symbol(text) else: 0
         let key: i32 = sema.method_owner_keys.get(sema_sym) ?? 0
         if key == 0:
@@ -4514,15 +4515,15 @@ impl Codegen:
     mut fn check_self_owner_recorded(owner_sym: i32, p_name: i32, p_sym: i32):
         if analysis_enabled == 0 or owner_sym != 0 or p_name != sym_self or p_sym == sym_str or not struct_type_map.contains(p_sym):
             return
-        analysis_fail(f"method-owner: {sema_symbol_text(current_function_name_sym)} has a `self: {intern.resolve(p_sym)}` parameter but Sema recorded no owner for it")
+        analysis_fail(f"method-owner: {sema_symbol_text(current_function_name_sym)} has a `self: {intern.resolve(p_sym as Symbol)}` parameter but Sema recorded no owner for it")
 
     // The codegen symbol of a method function's own name in its owner's
     // table (`push` for `Vec__i32.push`), from Sema's record (#2043).
     fn fn_method_name_cg_sym(fn_sym: i32) -> i32:
-        let text = intern.resolve(fn_sym)
+        let text = intern.resolve(fn_sym as Symbol)
         let sema_sym = if text.len() > 0: sema.pool_lookup_symbol(text) else: 0
         let name: i32 = sema.method_name_syms.get(sema_sym) ?? 0
-        if name == 0: 0 else: intern.intern(sema.pool_resolve(name))
+        if name == 0: 0 else: intern.intern(sema.pool_resolve(name)) as i32
 
     fn method_owner_cg_sym(owner_text: &str) -> i32:
         let sema_sym = sema.pool_lookup_symbol(owner_text)
@@ -4530,7 +4531,7 @@ impl Codegen:
             let tid = sema.resolve_alias(sema.type_identity_tids.get(sema_sym).unwrap() as TypeId) as i32
             let name_sym = intern.intern(sema.pool_resolve(sema.type_identity_names.get(sema_sym).unwrap()))
             return nominal_cg_sym_for_tid(tid, name_sym)
-        intern.intern(owner_text)
+        intern.intern(owner_text) as i32
 
     // The codegen type symbol an impl declaration attaches to: the
     // declaration Sema resolved its target to (impl_decl_target_types), by
@@ -4693,7 +4694,7 @@ impl Codegen:
     mut fn predeclare_enum_type(name_sym: i32):
         if enum_type_map.get(name_sym).is_some():
             return
-        let name_str = intern.resolve(name_sym)
+        let name_str = intern.resolve(name_sym as Symbol)
         let enum_type = wl_struct_create_named(context, name_str)
         let idx = enum_llvm_types.len() as i32
         enum_llvm_types.push(enum_type)
@@ -4787,7 +4788,7 @@ impl Codegen:
 
     // A symbol's text in the codegen pool, else Sema's.
     fn codegen_symbol_name(sym: i32) -> str:
-        let raw = intern.resolve(sym)
+        let raw = intern.resolve(sym as Symbol)
         if raw.len() > 0: with_str_clone_ref(raw) else: sema_symbol_text(sym)
 
     mut fn build_type_decl_name_index():
@@ -4823,7 +4824,7 @@ impl Codegen:
         let extra_start = pool.get_data1(type_node)
         let field_count = pool.get_extra(extra_start)
 
-        let name_str = with_str_clone_ref(intern.resolve(name_sym))
+        let name_str = with_str_clone_ref(intern.resolve(name_sym as Symbol))
         if not struct_type_map.get(name_sym).is_some():
             predeclare_struct_type(name_sym)
         let idx: i32 = struct_type_map.get(name_sym).unwrap()
@@ -4843,11 +4844,11 @@ impl Codegen:
             debug_type_layout_field(name_str, fi, f_name, f_type_node, f_ty)
 
             if f_ty == 0:
-                with_eprint("error: unresolved type for field '" ++ intern.resolve(f_name) ++ "' in struct '" ++ name_str ++ "'")
+                with_eprint("error: unresolved type for field '" ++ intern.resolve(f_name as Symbol) ++ "' in struct '" ++ name_str ++ "'")
                 invalid_layout = 1
                 had_error = 1
             if f_ty == st_type:
-                with_eprint("error: recursive value field '" ++ intern.resolve(f_name) ++ "' in struct '" ++ name_str ++ "' (use pointer or reference)")
+                with_eprint("error: recursive value field '" ++ intern.resolve(f_name as Symbol) ++ "' in struct '" ++ name_str ++ "' (use pointer or reference)")
                 invalid_layout = 1
                 had_error = 1
             let dep_idx = find_struct_index_by_type(f_ty)
@@ -5008,7 +5009,7 @@ impl Codegen:
         // Field access uses bitcast of pointer to field type.
         let extra_start = pool.get_data1(type_node)
         let field_count = pool.get_extra(extra_start)
-        let name_str = with_str_clone_ref(intern.resolve(name_sym))
+        let name_str = with_str_clone_ref(intern.resolve(name_sym as Symbol))
 
         if not struct_type_map.get(name_sym).is_some():
             predeclare_struct_type(name_sym)
@@ -5031,7 +5032,7 @@ impl Codegen:
             let f_tid = if union_tid > 0: sema.type_reflection_field_type_frozen(union_tid, fi) else: 0
             let f_ty = field_llvm_type(f_tid, f_type_node, name_sym, fi)
             if f_ty == 0:
-                with_eprint("error: unresolved type for field '" ++ intern.resolve(f_name) ++ "' in union '" ++ name_str ++ "'")
+                with_eprint("error: unresolved type for field '" ++ intern.resolve(f_name as Symbol) ++ "' in union '" ++ name_str ++ "'")
                 invalid_layout = 1
                 had_error = 1
             struct_field_types[field_start + fi] = f_ty
@@ -5305,7 +5306,7 @@ impl Codegen:
     mut fn declare_enum_type(name_sym: i32, type_node: i32):
         let extra_start = pool.get_data1(type_node)
         let variant_count = pool.get_extra(extra_start)
-        let enum_name = with_str_clone_ref(intern.resolve(name_sym))
+        let enum_name = with_str_clone_ref(intern.resolve(name_sym as Symbol))
 
         // The enum's layout is TypeLayout's (#1438); the payload types are
         // resolved here so each variant's struct exists for its projections
@@ -5331,7 +5332,7 @@ impl Codegen:
                     let payload_type_node = pool.get_extra(offset + pi)
                     let field_ty = field_llvm_type(sema_enum_payload_type(sema_tid, vi, pi), payload_type_node, name_sym, vi * 1000 + pi)
                     if field_ty == 0:
-                        with_eprint("error: unresolved payload type for enum variant '" ++ intern.resolve(v_name) ++ "' in '" ++ enum_name ++ "'")
+                        with_eprint("error: unresolved payload type for enum variant '" ++ intern.resolve(v_name as Symbol) ++ "' in '" ++ enum_name ++ "'")
                         had_error = 1
                         invalid_layout = 1
                     payload_fields.push(field_ty)
@@ -5375,7 +5376,7 @@ impl Codegen:
         let repr_fact = sema_type_to_llvm(repr_sema_ty)
         let repr_ty = verify_ast_type(MODE_SITE_DECL_TYPE_NODE, repr_fact, repr_type_node, name_sym, 0)
         if repr_ty == 0:
-            with_eprint(f"error: discriminant enum '{intern.resolve(name_sym)}' has no checked repr type")
+            with_eprint(f"error: discriminant enum '{intern.resolve(name_sym as Symbol)}' has no checked repr type")
             had_error = 1
             return
 
@@ -5425,7 +5426,7 @@ impl Codegen:
                     // no layout: the template declares no payload struct (its
                     // instances are Sema's generic-instance types).
                     if field_ty == 0 and not template:
-                        with_eprint("error: unresolved payload type for enum variant '" ++ intern.resolve(v_name) ++ "' in '" ++ intern.resolve(name_sym) ++ "'")
+                        with_eprint("error: unresolved payload type for enum variant '" ++ intern.resolve(v_name as Symbol) ++ "' in '" ++ intern.resolve(name_sym as Symbol) ++ "'")
                         had_error = 1
                     if field_ty == 0:
                         payload_ok = false
@@ -5498,7 +5499,7 @@ impl Codegen:
     // ── Declare function ──────────────────────────────────────────────
 
     fn function_symbol_name(sym: i32) -> str:
-        let name = intern.resolve(sym)
+        let name = intern.resolve(sym as Symbol)
         if name.len() > 0:
             return with_str_clone_ref(name)
         fn_abi_anonymous_symbol(sym)
@@ -5766,7 +5767,7 @@ impl Codegen:
 
     mut fn declare_function_at_inner(fn_node: i32, decl_index: i32):
         let name_sym = sema.fn_decl_semantic_symbol_at(fn_node, pool.get_data0(fn_node), decl_index)
-        let raw_name_str = intern.resolve(name_sym)
+        let raw_name_str = intern.resolve(name_sym as Symbol)
         let sema_name_str = sema_symbol_text(name_sym)
         let name_str = if sema_name_str.len() > 0: sema_name_str else: with_str_clone_ref(raw_name_str)
         if name_sym == 0:
@@ -5777,7 +5778,7 @@ impl Codegen:
                 sema_name_str
             else:
                 parsed_name
-        let alias_sym = if alias_text.len() > 0: intern.intern(alias_text) else: 0
+        let alias_sym: i32 = if alias_text.len() > 0: intern.intern(alias_text) as i32 else: 0
         let flags = pool.get_data2(fn_node)
         let meta = pool.find_fn_meta(fn_node)
         if meta < 0: return
@@ -5793,7 +5794,7 @@ impl Codegen:
         // records for the function (#2043), never a split of its symbol.
         let method_owner_sym = fn_method_owner_cg_sym(name_sym)
         let short_method_sym = if method_owner_sym != 0: fn_method_name_cg_sym(name_sym) else: 0
-        let method_key_sym = if short_method_sym != 0: intern.intern(f"$m${method_owner_sym}|{short_method_sym}") else: 0
+        let method_key_sym: i32 = if short_method_sym != 0: intern.intern(f"$m${method_owner_sym}|{short_method_sym}") as i32 else: 0
 
         // Methods owned by generic types are always compiled lazily against a
         // concrete owner instantiation. Even "static" methods like Foo.wrap(x: T)
@@ -5930,7 +5931,7 @@ impl Codegen:
             wl_replace_all_uses_with(displaced_declaration, function)
             redirect_fn_value(displaced_declaration, function)
         if not fn_node_is_declared_only(fn_node):
-            with_fn_link_names.insert(intern.intern(effective_name), 1)
+            with_fn_link_names.insert(intern.intern(effective_name) as i32, 1)
         if has_sret:
             wl_add_sret_attr(context, function, 0, sret_ty)
         apply_c_abi_byval_attrs(function, byval_types, param_count, (has_sret) as i32)
@@ -6296,7 +6297,7 @@ impl Codegen:
             existing = 0
         let function = if existing != 0: existing else: wl_add_function(llmod, effective_name, fn_type)
         if not fn_is_bundle_provided(fn_sym):
-            with_fn_link_names.insert(intern.intern(effective_name), 1)
+            with_fn_link_names.insert(intern.intern(effective_name) as i32, 1)
         if has_sret != 0:
             wl_add_sret_attr(context, function, 0, sret_ty)
         if sema.sig_is_variadic(sig_idx) == 0:
@@ -6442,7 +6443,7 @@ impl Codegen:
     fn is_method_on_generic_struct(name_sym: i32) -> bool:
         if name_sym <= 0:
             return false
-        let raw_name = intern.resolve(name_sym)
+        let raw_name = intern.resolve(name_sym as Symbol)
         let name_str = if raw_name.len() > 0: with_str_clone_ref(raw_name) else: sema_symbol_text(name_sym)
         if name_str.len() == 0:
             return false
@@ -6551,7 +6552,7 @@ impl Codegen:
         let cc_sym = pool.fn_meta_tp_start(meta)
         if cc_sym == 0:
             return ""
-        let cc_name = intern.resolve(cc_sym)
+        let cc_name = intern.resolve(cc_sym as Symbol)
         if cc_name.len() >= 2 and cc_name[0] == 34 and cc_name[cc_name.len() - 1] == 34:
             return cc_name.slice(1, cc_name.len() - 1)
         with_str_clone_ref(cc_name)
@@ -6814,7 +6815,7 @@ impl Codegen:
     // second declaration under the same name gets a `.N` suffix the verifier
     // rejects — so an existing declaration is reused, never re-added.
     mut fn ensure_llvm_mem_intrinsic(name: &str, second: i64) -> i64:
-        let sym = intern.intern(name)
+        let sym = intern.intern(name) as i32
         let cached = fn_values.get(sym)
         if cached.is_some():
             return cached.unwrap() as i64
@@ -6972,7 +6973,7 @@ impl Codegen:
         // The public name may now select a curated With wrapper with a
         // different arity. FnAbi must read this raw declaration's signature.
         let sema_sig_idx = sema.extern_decl_sigs.get(ext_node) ?? -1
-        let name_str = intern.resolve(name_sym)
+        let name_str = intern.resolve(name_sym as Symbol)
         // #2043 (D65): the return and parameter types are Sema's signature's.
         if sema_sig_idx < 0 or sema.sig_get_param_count(sema_sig_idx) != param_count:
             with_eprint(f"error: extern declaration {name_str} has no finalized FnAbi signature")
@@ -7019,9 +7020,9 @@ impl Codegen:
         // declares one C symbol under multiple prototypes and marshals
         // through the recorded C-ABI transforms.
         var existing = wl_get_named_function(llmod, link_name)
-        if existing != 0 and wl_global_get_value_type(existing) != fn_type and with_fn_link_names.contains(intern.intern(link_name)):
+        if existing != 0 and wl_global_get_value_type(existing) != fn_type and with_fn_link_names.contains(intern.intern(link_name) as i32):
             wl_set_value_name(existing, link_name ++ "__with_body")
-            with_fn_link_names.remove(intern.intern(link_name))
+            with_fn_link_names.remove(intern.intern(link_name) as i32)
             existing = 0
         var function = existing
         if existing == 0:
@@ -7072,7 +7073,7 @@ impl Codegen:
         // `with_i64_to_str` with C-ABI `with_str` prototypes).
         let is_explicit_link_name = cc_name.len() > 10 and cc_name.slice(0, 10) == "link_name:"
         if link_name != name_str and not is_explicit_link_name:
-            let canonical_sym = intern.intern(link_name)
+            let canonical_sym = intern.intern(link_name) as i32
             if not fn_values.get(canonical_sym).is_some():
                 fn_values.insert(canonical_sym, function)
                 fn_fn_types.insert(canonical_sym, actual_fn_type)
@@ -7100,13 +7101,13 @@ impl Codegen:
         let var_fact = sema_type_to_llvm(sema.extern_var_type_ids.get(node) ?? 0)
         let var_ty = verify_ast_type(MODE_SITE_DECL_TYPE_NODE, var_fact, type_node, name_sym, 0)
         if var_ty == 0:
-            with_eprint(f"error: extern variable '{intern.resolve(name_sym)}' has no checked type")
+            with_eprint(f"error: extern variable '{intern.resolve(name_sym as Symbol)}' has no checked type")
             had_error = 1
             return
-        let name_str = intern.resolve(name_sym)
+        let name_str = intern.resolve(name_sym as Symbol)
         var link_name = canonical_extern_name(name_str)
         let link_sym = pool.state.extern_var_link_names.get(node) ?? 0
-        if link_sym != 0: link_name = intern.resolve(link_sym)
+        if link_sym != 0: link_name = intern.resolve(link_sym as Symbol)
 
         let existing = wl_get_named_global(llmod, link_name)
         var gv = existing
@@ -7162,7 +7163,7 @@ impl Codegen:
             let fn_text = fn_decl_semantic_text(drop_decl)
             if fn_text.len() == 0:
                 continue
-            let fn_sym = intern.intern(fn_text)
+            let fn_sym = intern.intern(fn_text) as i32
             let fv = fn_values.get(fn_sym)
             let ft = fn_fn_types.get(fn_sym)
             if fv.is_some() and ft.is_some():
@@ -7282,7 +7283,7 @@ impl Codegen:
     mut fn get_or_create_context_error_type(source_ty: i64) -> i64:
         // ContextError[E] = { message: str, source: E }
         let body: List[i64] = []
-        let str_sym = intern.intern("str")
+        let str_sym = intern.intern("str") as i32
         let st_opt = struct_type_map.get(str_sym)
         if st_opt.is_some():
             let str_ty = struct_llvm_types[st_opt.unwrap()]
@@ -7452,9 +7453,9 @@ impl Codegen:
         let k = sema.get_type_kind(r as TypeId)
         if k == TypeKind.TY_STRUCT or k == TypeKind.TY_ENUM:
             let cg = nominal_cg_sym_for_tid(r, sema_sym_to_codegen_sym(sema.get_type_d0(r as TypeId)))
-            return with_str_clone_ref(intern.resolve(cg))
+            return with_str_clone_ref(intern.resolve(cg as Symbol))
         if k == TypeKind.TY_GENERIC_INST:
-            var out = with_str_clone_ref(intern.resolve(sema_sym_to_codegen_sym(sema.get_type_d0(r as TypeId))))
+            var out = with_str_clone_ref(intern.resolve((sema_sym_to_codegen_sym(sema.get_type_d0(r as TypeId))) as Symbol))
             for ai in 0..sema.get_generic_inst_arg_count(r):
                 out = out ++ "__" ++ sema_inst_arg_mangle(sema.get_generic_inst_arg(r, ai))
             return "[" ++ out ++ "]"
@@ -7499,7 +7500,7 @@ impl Codegen:
             tp_syms.push(pool.get_extra(tp_pos))
             tp_pos = tp_pos + 2 + pool.get_extra(tp_pos + 1)
         let arg_types: List[i64] = []
-        let base_name = with_str_clone_ref(intern.resolve(cg_base_sym))
+        let base_name = with_str_clone_ref(intern.resolve(cg_base_sym as Symbol))
         var mangled = with_str_clone_ref(base_name)
         for ti in 0..tp_count:
             let arg_ty = sema_type_to_llvm(sema.get_generic_inst_arg(resolved, ti))
@@ -7509,7 +7510,7 @@ impl Codegen:
                 return type_fallback()
             arg_types.push(arg_ty)
             mangled = mangled ++ "__" ++ sema_inst_arg_mangle(sema.get_generic_inst_arg(resolved, ti))
-        let mono_sym = intern.intern(mangled)
+        let mono_sym = intern.intern(mangled) as i32
         let existing = struct_type_map.get(mono_sym)
         if existing.is_some():
             let existing_ty = struct_llvm_types[existing.unwrap()]
@@ -7543,7 +7544,7 @@ impl Codegen:
             var f_ty = if f_sema > 0: sema_type_to_llvm(f_sema) else: 0
             debug_type_layout_field(mangled, fi, pool.get_extra(decl_extra_start + 1 + fi * 3), pool.get_extra(decl_extra_start + 2 + fi * 3), f_ty)
             if f_ty == 0:
-                with_eprint("error: unresolved type for field '" ++ intern.resolve(pool.get_extra(decl_extra_start + 1 + fi * 3)) ++ "' in struct '" ++ base_name ++ "'")
+                with_eprint("error: unresolved type for field '" ++ intern.resolve((pool.get_extra(decl_extra_start + 1 + fi * 3)) as Symbol) ++ "' in struct '" ++ base_name ++ "'")
                 invalid_layout = 1
                 had_error = 1
                 f_ty = type_fallback()
@@ -7621,7 +7622,7 @@ impl Codegen:
         let abi = fn_abis[abi_index]
         let has_sret = abi.ret.pass == PM_INDIRECT
         let fn_type = abi.llvm_ty
-        let name = intern.resolve(mono_sym)
+        let name = intern.resolve(mono_sym as Symbol)
         let function = wl_add_function(llmod, name, fn_type)
         // A module object keeps every specialization it instantiates — a
         // generic call's instance, a dyn vtable row of a prelude error type —
@@ -7666,7 +7667,7 @@ impl Codegen:
         build_call_fn_value(concrete.sym, concrete.value, concrete.fn_type, args_start, arg_node_base_index, args, arg_count, call_context, call_node)
 
     mut fn monomorphize_struct_method_core(mono_type_sym: i32, method_name: &str, _decl: i32, obj: i64, obj_ptr: i64, obj_node: i32, obj_ty: i64, args_start: i32, arg_count: i32, call_node: i32, concrete_sig: i32, concrete_sym: i32, pre_args: &List[i64]) -> i64:
-        let fallback = intern.intern(intern.resolve(mono_type_sym) ++ "." ++ method_name)
+        let fallback = intern.intern(intern.resolve(mono_type_sym as Symbol) ++ "." ++ method_name)
         let concrete = ensure_concrete_mir_function(call_node, concrete_sig, concrete_sym, fallback, "method " ++ method_name)
         if concrete.sym == 0:
             return wl_get_undef(wl_i32_type(context))
@@ -7680,7 +7681,7 @@ impl Codegen:
         call_concrete_mir_function(concrete, args_start, 1, args, arg_count + 1, "method " ++ method_name, call_node)
 
     mut fn monomorphize_struct_static_method_core(mono_type_sym: i32, method_name: &str, _decl: i32, args_start: i32, arg_count: i32, call_node: i32, concrete_sig: i32, concrete_sym: i32, pre_args: &List[i64]) -> i64:
-        let fallback = intern.intern(intern.resolve(mono_type_sym) ++ "." ++ method_name)
+        let fallback = intern.intern(intern.resolve(mono_type_sym as Symbol) ++ "." ++ method_name)
         let concrete = ensure_concrete_mir_function(call_node, concrete_sig, concrete_sym, fallback, "static method " ++ method_name)
         if concrete.sym == 0:
             return wl_get_undef(wl_i32_type(context))
@@ -7878,7 +7879,7 @@ impl Codegen:
             if kind != NodeKind.NK_TYPE_DECL:
                 continue
             var name_sym = sema.fn_decl_semantic_symbol_at(decl as i32, pool.get_data0(decl), i)
-            let name_str = intern.resolve(name_sym)
+            let name_str = intern.resolve(name_sym as Symbol)
             if name_sym == 0 or name_str.len() == 0:
                 continue
             name_sym = shadow_reg_sym(name_sym, i)
@@ -7928,7 +7929,7 @@ impl Codegen:
             if kind != NodeKind.NK_TYPE_DECL:
                 continue
             var name_sym = pool.get_data0(decl)
-            let name_str = intern.resolve(name_sym)
+            let name_str = intern.resolve(name_sym as Symbol)
             if name_sym == 0 or name_str.len() == 0:
                 continue
             name_sym = shadow_reg_sym(name_sym, i)
@@ -8309,7 +8310,7 @@ impl Codegen:
 
         // For void or async main, return 0.
         // Async main's spawn wrapper returns fiber_id (i32), not a meaningful exit code.
-        let main_sym = intern.intern("main")
+        let main_sym = intern.intern("main") as i32
         let main_is_async = sema.task_fns.contains(main_sym)
         let exit_val =
             if ret_ty == wl_void_type(context) or wl_get_type_kind(ret_ty) == wl_struct_type_kind() or main_is_async:

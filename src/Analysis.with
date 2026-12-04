@@ -2,6 +2,7 @@
 // semantic source of truth behind `with analyze`; standalone repository tools
 // should call this surface rather than reconstruct compiler facts from text.
 
+use compiler.foundation.Ids.Symbol
 use AnalysisTypes
 use AnalysisContract
 use AnalysisResolution
@@ -931,7 +932,7 @@ fn analysis_collect_mir_call(mut report: AnalysisReport, mir_mod: &MirModule, bo
     let count = body.call_arg_counts[call_id]
     let intrinsic = body.call_intrinsic(call_id)
     let required = body.call_requires_contract(call_id)
-    let name = if mono != 0: with_str_clone_ref(pool.resolve(mono)) else if sig >= 0 and sig < sema.sig_names.len(): with_str_clone_ref(sema.pool_resolve(sema.sig_names[sig])) else: "<unresolved>"
+    let name = if mono != 0: with_str_clone_ref(pool.resolve(mono as Symbol)) else if sig >= 0 and sig < sema.sig_names.len(): with_str_clone_ref(sema.pool_resolve(sema.sig_names[sig])) else: "<unresolved>"
     var call = AnalysisFact.new(AnalysisStage.Mir, AnalysisFactKind.Call)
     call.id = call_id
     call.parent = sig
@@ -975,7 +976,7 @@ fn analysis_collect_mir(mut report: AnalysisReport, mir_mod: &MirModule, sema: &
         body_fact.body_sym = body.fn_sym
         body_fact.symbol = body.fn_sym
         body_fact.index = body.block_count()
-        body_fact.name = with_str_clone_ref(pool.resolve(body.fn_sym))
+        body_fact.name = with_str_clone_ref(pool.resolve(body.fn_sym as Symbol))
         body_fact.detail = f"locals={body.local_count()} blocks={body.block_count()} calls={body.call_arg_starts.len()} failed={body.lowering_failed}"
         report.add(body_fact.owned_copy())
         for li in 0..body.local_count():

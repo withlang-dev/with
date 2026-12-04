@@ -1,3 +1,4 @@
+use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.TypeId
 use Codegen
 use FnAbi
@@ -160,7 +161,7 @@ impl Codegen:
         var canonical_method_start = 0
         for trait_idx in 0..trait_count:
             let trait_sym = trait_idx_syms[trait_idx]
-            let trait_name = intern.resolve(trait_sym)
+            let trait_name = intern.resolve(trait_sym as Symbol)
             let mapped_idx = trait_map.get(trait_sym)
             if not mapped_idx.is_some():
                 analysis_fail(f"trait index={trait_idx} symbol={trait_sym}: missing inverse map entry")
@@ -271,14 +272,14 @@ impl Codegen:
         let trait_idx_opt = trait_map.get(trait_sym)
         if not trait_idx_opt.is_some():
             if report_errors:
-                with_eprint("error: missing trait metadata for dyn dispatch on '" ++ intern.resolve(trait_sym) ++ "'")
+                with_eprint("error: missing trait metadata for dyn dispatch on '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
                 had_error = 1
             return 0
         let trait_idx = trait_idx_opt.unwrap()
         let method_offset = find_trait_method_offset(trait_idx, method_sym)
         if method_offset < 0:
             if report_errors:
-                with_eprint("error: missing trait method '" ++ intern.resolve(method_sym) ++ "' in dyn trait '" ++ intern.resolve(trait_sym) ++ "'")
+                with_eprint("error: missing trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' in dyn trait '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
                 had_error = 1
             return 0
         let method_idx = trait_method_starts[trait_idx] + method_offset
@@ -295,7 +296,7 @@ impl Codegen:
             let p_type_node = pool.fn_param_type(param_start, pi)
             if codegen_type_node_mentions_self(pool, sym_Self, p_type_node):
                 if report_errors:
-                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym) ++ "' because a non-receiver parameter mentions Self")
+                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because a non-receiver parameter mentions Self")
                     had_error = 1
                 return 0
             // #2043: Sema's type for the declared parameter, as for the return.
@@ -303,7 +304,7 @@ impl Codegen:
             let p_ty = verify_ast_type(MODE_SITE_DECL_TYPE_NODE, p_fact, p_type_node, trait_sym, pi)
             if p_ty == 0:
                 if report_errors:
-                    with_eprint("error: cannot resolve parameter type for dyn trait method '" ++ intern.resolve(method_sym) ++ "'")
+                    with_eprint("error: cannot resolve parameter type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
                     had_error = 1
                 return 0
             param_types.push(p_ty)
@@ -313,13 +314,13 @@ impl Codegen:
         if ret_node != 0:
             if codegen_type_node_mentions_self(pool, sym_Self, ret_node):
                 if report_errors:
-                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym) ++ "' because its return type mentions Self")
+                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because its return type mentions Self")
                     had_error = 1
                 return 0
             ret_sema_ty = sema.resolve_type_expr_frozen(ret_node) as i32
             if ret_sema_ty == 0:
                 if report_errors:
-                    with_eprint("error: cannot resolve return type for dyn trait method '" ++ intern.resolve(method_sym) ++ "'")
+                    with_eprint("error: cannot resolve return type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
                     had_error = 1
                 return 0
         if (method_flags / FnFlags.ASYNC) % 2 == 1:
@@ -329,7 +330,7 @@ impl Codegen:
         let ret_ty = sema_type_to_llvm(ret_sema_ty)
         if ret_ty == 0:
             if report_errors:
-                with_eprint("error: cannot lower return type for dyn trait method '" ++ intern.resolve(method_sym) ++ "'")
+                with_eprint("error: cannot lower return type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
                 had_error = 1
             return 0
 
@@ -384,8 +385,8 @@ impl Codegen:
         0
 
     mut fn create_dyn_wrapper(impl_type_sym: i32, impl_fn_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32) -> i64:
-        let type_name = intern.resolve(impl_type_sym)
-        let method_name = intern.resolve(method_sym)
+        let type_name = intern.resolve(impl_type_sym as Symbol)
+        let method_name = intern.resolve(method_sym as Symbol)
         let wrapper_name = "__dynwrap_" ++ type_name ++ "_" ++ method_name
         let existing = wl_get_named_function(llmod, wrapper_name)
         if existing != 0:
@@ -548,9 +549,9 @@ impl Codegen:
         let body_node = pool.impl_default_body(impl_node, trait_body_node)
 
         let method_sym = trait_method_names[method_idx]
-        let method_name = intern.resolve(method_sym)
+        let method_name = intern.resolve(method_sym as Symbol)
         let mangled = impl_method_name_text(impl_node, method_name)
-        let fn_sym = intern.intern(mangled)
+        let fn_sym = intern.intern(mangled) as i32
         if fn_values.get(fn_sym).is_some():
             return
 
@@ -876,7 +877,7 @@ impl Codegen:
             // The impl's method is the one Sema registered for this impl's
             // owner key (#1457), by name only where the registry has no row.
             let registered = sema.lookup_method_fn(sema.impl_owner_key_symbol(impl_node), codegen_sema_sym_for(method_sym))
-            var impl_fn_sym = if registered != 0: codegen_sym_for_sema_sym(registered) else: intern.intern(impl_method_name_text(impl_node, intern.resolve(method_sym)))
+            var impl_fn_sym = if registered != 0: codegen_sym_for_sema_sym(registered) else: intern.intern(impl_method_name_text(impl_node, intern.resolve(method_sym as Symbol)))
             var fv = fn_values.get(impl_fn_sym)
             var ft = fn_fn_types.get(impl_fn_sym)
             if not fv.is_some() or not ft.is_some():
@@ -915,8 +916,8 @@ impl Codegen:
             return
         entries.push(dyn_drop_slot(impl_type_sym, 0))
 
-        let trait_name = intern.resolve(trait_sym)
-        let type_name = intern.resolve(impl_type_sym)
+        let trait_name = intern.resolve(trait_sym as Symbol)
+        let type_name = intern.resolve(impl_type_sym as Symbol)
         let global_name = "__vtable_" ++ type_name ++ "_" ++ trait_name
         let vg = wl_add_global(llmod, vtable_ty, global_name)
         let vconst = wl_const_named_struct(vtable_ty, list_data_i64(entries), method_count + 1)
@@ -926,10 +927,10 @@ impl Codegen:
         vtable_globals.insert(key, vg)
 
     fn trait_vtable_global_name(impl_type_sym: i32, trait_sym: i32) -> str:
-        var type_name = with_str_clone_ref(intern.resolve(impl_type_sym))
+        var type_name = with_str_clone_ref(intern.resolve(impl_type_sym as Symbol))
         if type_name.len() == 0:
             type_name = sema_symbol_text(impl_type_sym)
-        var trait_name = with_str_clone_ref(intern.resolve(trait_sym))
+        var trait_name = with_str_clone_ref(intern.resolve(trait_sym as Symbol))
         if trait_name.len() == 0:
             trait_name = sema_symbol_text(trait_sym)
         if type_name.len() == 0 or trait_name.len() == 0:
@@ -967,8 +968,8 @@ impl Codegen:
         let method_start: i32 = trait_method_starts[trait_idx]
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
-        let type_name = intern.resolve(impl_type_sym)
-        let trait_name = intern.resolve(trait_sym)
+        let type_name = intern.resolve(impl_type_sym as Symbol)
+        let trait_name = intern.resolve(trait_sym as Symbol)
 
         let entries: List[i64] = []
         for mi in 0..method_count:
@@ -980,8 +981,8 @@ impl Codegen:
             let consumes_self: i32 =
                 if param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0: 1
                 else: 0
-            let method_name = intern.resolve(method_sym)
-            let concrete_sym = intern.intern(type_name ++ "." ++ method_name)
+            let method_name = intern.resolve(method_sym as Symbol)
+            let concrete_sym = intern.intern(type_name ++ "." ++ method_name) as i32
             let fv = fn_values.get(concrete_sym)
             let ft = fn_fn_types.get(concrete_sym)
             if not fv.is_some() or not ft.is_some():
@@ -1018,11 +1019,11 @@ impl Codegen:
         if not trait_idx_opt.is_some():
             return
         let trait_idx = trait_idx_opt.unwrap()
-        let trait_text = intern.resolve(trait_sym)
+        let trait_text = intern.resolve(trait_sym as Symbol)
         let method_start: i32 = trait_method_starts[trait_idx]
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
-        let type_name = with_str_clone_ref(intern.resolve(impl_type_sym))
+        let type_name = with_str_clone_ref(intern.resolve(impl_type_sym as Symbol))
         let entries: List[i64] = []
         var used_row = 0
         for mi in 0..method_count:
@@ -1034,7 +1035,7 @@ impl Codegen:
             let consumes_self: i32 =
                 if param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0: 1
                 else: 0
-            let method_text = with_str_clone_ref(intern.resolve(method_sym))
+            let method_text = with_str_clone_ref(intern.resolve(method_sym as Symbol))
             let row = sema.dyn_impl_method_row(concrete_sema_ty, trait_text, method_text)
             var fv: i64 = 0
             var ft: i64 = 0
@@ -1046,7 +1047,7 @@ impl Codegen:
                 wrapper_fn_sym = cmf.sym
                 used_row = 1
             else:
-                let concrete_sym = intern.intern(type_name ++ "." ++ method_text)
+                let concrete_sym = intern.intern(type_name ++ "." ++ method_text) as i32
                 let ofv = fn_values.get(concrete_sym)
                 let oft = fn_fn_types.get(concrete_sym)
                 if ofv.is_some() and oft.is_some():
@@ -1377,7 +1378,7 @@ impl Codegen:
             elems.push(elem_val)
         let data = if all_match: wl_const_array(elem_llvm, list_data_i64(elems), count) else: wl_const_struct(context, list_data_i64(elems), count, 1)
         let data_ty = if all_match: wl_array_type(elem_llvm, count) else: wl_type_of(data)
-        let elems_gv = wl_add_global(llmod, data_ty, current_decl_module_link_name(intern.resolve(name_sym)) ++ ".elems")
+        let elems_gv = wl_add_global(llmod, data_ty, current_decl_module_link_name(intern.resolve(name_sym as Symbol)) ++ ".elems")
         wl_set_initializer(elems_gv, data)
         if not all_match:
             let elem_align = abi_align_of(elem_llvm)
@@ -1412,7 +1413,7 @@ impl Codegen:
         wl_set_linkage(gv, 0)
 
     mut fn declare_module_binding_global(name_sym: i32, global_ty: i64, is_mut: i32) -> i64:
-        let name_str = current_decl_module_link_name(intern.resolve(name_sym))
+        let name_str = current_decl_module_link_name(intern.resolve(name_sym as Symbol))
         let existing = wl_get_named_global(llmod, name_str)
         let gv =
             if existing != 0:
@@ -1426,7 +1427,7 @@ impl Codegen:
         gv
 
     mut fn define_module_binding_global(name_sym: i32, global_ty: i64, init: i64, is_mut: i32) -> i64:
-        let name_str = current_decl_module_link_name(intern.resolve(name_sym))
+        let name_str = current_decl_module_link_name(intern.resolve(name_sym as Symbol))
         let existing = wl_get_named_global(llmod, name_str)
         let init_ty = if init != 0: wl_type_of(init) else: global_ty
         let gv =
@@ -1497,7 +1498,7 @@ impl Codegen:
         let ret_ty = sema_type_to_llvm(result_tid)
         if ret_ty == 0:
             return 0
-        let init_name = "__with_init_const_" ++ intern.resolve(name_sym)
+        let init_name = "__with_init_const_" ++ intern.resolve(name_sym as Symbol)
         let existing = wl_get_named_function(llmod, init_name)
         if existing != 0:
             return existing
@@ -1610,7 +1611,7 @@ impl Codegen:
         mir_bb_values = []
         mir_default_unreachable_bbs = []
 
-        let init_sym = intern.intern(init_name)
+        let init_sym = intern.intern(init_name) as i32
         // This function is declared with a direct value return (no sret param),
         // so its return-lowering must read its own (absent) sret status, not the
         // stale predecessor's.
@@ -1699,7 +1700,7 @@ impl Codegen:
             let llbb = wl_append_bb(context, function, f"mir.bb{bb}")
             mir_bb_values.push(llbb)
 
-        let init_label = f"initializer of {intern.resolve(name_sym)}"
+        let init_label = f"initializer of {intern.resolve(name_sym as Symbol)}"
         if mir_bb_values.len() > 0:
             wl_build_br(builder, mir_bb_values[0])
         else:
@@ -1722,7 +1723,7 @@ impl Codegen:
         for i in 0..module_runtime_init_nodes.len():
             let rank = sema.global_init_rank.get(module_runtime_init_nodes[i])
             if rank.is_none():
-                with_eprint("error: BUG: the runtime initializer of '" ++ intern.resolve(module_runtime_init_syms[i]) ++ "' has no place in Sema's initialization order (D175)")
+                with_eprint("error: BUG: the runtime initializer of '" ++ intern.resolve((*module_runtime_init_syms[i]) as Symbol) ++ "' has no place in Sema's initialization order (D175)")
                 had_error = 1
                 return
             ranks.push(rank.unwrap())
@@ -1746,12 +1747,12 @@ impl Codegen:
             // its initializer runs for its effects and nothing is stored.
             let unit_binding = init_ty != 0 and init_ty == wl_void_type(context)
             if global_val == 0 and not unit_binding:
-                with_eprint("error: missing global storage for runtime-initialized module constant '" ++ intern.resolve(name_sym) ++ "'")
+                with_eprint("error: missing global storage for runtime-initialized module constant '" ++ intern.resolve(name_sym as Symbol) ++ "'")
                 had_error = 1
                 return
             let init_fn = emit_module_runtime_init_fn(name_sym, value_node, result_tid)
             if init_fn == 0 or init_ty == 0:
-                with_eprint("error: failed to emit runtime initializer for module constant '" ++ intern.resolve(name_sym) ++ "'")
+                with_eprint("error: failed to emit runtime initializer for module constant '" ++ intern.resolve(name_sym as Symbol) ++ "'")
                 had_error = 1
                 return
             module_runtime_init_globals.push(if unit_binding: 0 else: global_val)
@@ -1933,11 +1934,11 @@ impl Codegen:
         let kind = pool.kind(cur)
         if kind == NodeKind.NK_NULL_LIT:
             return wl_const_null(ptr_ty)
-        if kind == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(cur)) == "None":
+        if kind == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(cur) as Symbol) == "None":
             return wl_const_null(ptr_ty)
         if kind == NodeKind.NK_CALL and pool.get_data2(cur) == 1:
             let callee = pool.get_data0(cur)
-            if pool.kind(callee) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee)) == "Some":
+            if pool.kind(callee) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee) as Symbol) == "Some":
                 let payload_tid = sema.get_generic_inst_arg(sema.resolve_alias(option_tid as TypeId) as i32, 0)
                 let payload = try_eval_const_pointer_llvm(pool.get_extra(pool.get_data1(cur)), payload_tid)
                 if payload == 0:
@@ -1971,7 +1972,7 @@ impl Codegen:
             return const_c_string_pointer(str_value.unwrap(), ptr_ty)
         // `c"…".ptr` (a migrated C string constant, `as *const i8` stripped
         // above) is the same address constant.
-        if kind == NodeKind.NK_FIELD_ACCESS and intern.resolve(pool.get_data1(cur)) == "ptr":
+        if kind == NodeKind.NK_FIELD_ACCESS and intern.resolve(pool.get_data1(cur) as Symbol) == "ptr":
             let base = self.unwrap_const_expr_node(pool.get_data0(cur))
             if base != 0 and pool.kind(base) == NodeKind.NK_C_STRING_LIT:
                 let base_value = sema.const_string_value(base)
@@ -2045,7 +2046,7 @@ impl Codegen:
             return 0
         let field_start = pool.get_data1(lit_node)
         let lit_field_count = pool.get_data2(lit_node)
-        let want_text = intern.resolve(field_name)
+        let want_text = intern.resolve(field_name as Symbol)
         for li in 0..lit_field_count:
             let lit_name = pool.get_extra(field_start + li * 2)
             let lit_value = pool.get_extra(field_start + li * 2 + 1)
@@ -2054,7 +2055,7 @@ impl Codegen:
                     return lit_value
             else if lit_name == field_name:
                 return lit_value
-            else if want_text.len() > 0 and intern.resolve(lit_name) == want_text:
+            else if want_text.len() > 0 and intern.resolve(lit_name as Symbol) == want_text:
                 return lit_value
         0
 
@@ -2534,7 +2535,7 @@ impl Codegen:
             register_module_global_drop(name_sym, const_binding_ty)
         if const_binding_ty == 0 and pool.kind(value_node) == NodeKind.NK_STRUCT_LIT:
             let lit_sym = pool.get_data0(value_node)
-            let lit_name = if lit_sym != 0: with_str_clone_ref(intern.resolve(lit_sym)) else: ""
+            let lit_name = if lit_sym != 0: with_str_clone_ref(intern.resolve(lit_sym as Symbol)) else: ""
             let sema_lit_sym = if lit_name.len() > 0: sema.pool_lookup_symbol(lit_name) else: 0
             if sema_lit_sym != 0 and sema.named_types.contains(sema_lit_sym):
                 const_binding_ty = sema.resolve_alias(sema.named_types.get(sema_lit_sym).unwrap() as TypeId) as i32
@@ -2562,7 +2563,7 @@ impl Codegen:
                 return
             if queue_module_runtime_init(name_sym, value_node, const_binding_ty as i32, is_mut):
                 return
-            with_eprint("error: global '" ++ intern.resolve(name_sym) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")
+            with_eprint("error: global '" ++ intern.resolve(name_sym as Symbol) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")
             had_error = 1
             return
         let eval = try_eval_const_int(value_node)
@@ -2629,7 +2630,7 @@ impl Codegen:
             if current_decl_is_imported_module_symbol():
                 declare_module_binding_global(name_sym, str_ty, is_mut)
                 return
-            let name_str = intern.resolve(name_sym)
+            let name_str = intern.resolve(name_sym as Symbol)
             let bytes_name = name_str ++ ".__bytes"
             let bytes_ty = wl_array_type(wl_i8_type(context), text.len() + 1)
             let bytes_global = wl_add_global(llmod, bytes_ty, bytes_name)
@@ -2722,7 +2723,7 @@ impl Codegen:
             // link loudly. (Sema folds every use of such a global; codegen
             // meets one only through `pub let` storage of migrated macros.)
             if module_object_mode != 0 and decl_path_is_bundle_owned(current_decl_source_file) and not bundle_corpus_is_tree(bundle_corpus):
-                bundle_unlowered_globals.push(codegen_canonical_module_path(current_decl_source_file) ++ "\t" ++ intern.resolve(name_sym))
+                bundle_unlowered_globals.push(codegen_canonical_module_path(current_decl_source_file) ++ "\t" ++ intern.resolve(name_sym as Symbol))
                 // #2219: the part that did not fold, for the refusal a body
                 // reading this global gets (mir_bind_global_locals).
                 let stopped_at = if const_fold_unfolded_node != 0: const_fold_unfolded_node else: value_node
@@ -2734,5 +2735,5 @@ impl Codegen:
             // silently and read as garbage).
             if queue_module_runtime_init(name_sym, value_node, runtime_tid, is_mut):
                 return
-        with_eprint("error: global '" ++ intern.resolve(name_sym) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")
+        with_eprint("error: global '" ++ intern.resolve(name_sym as Symbol) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")
         had_error = 1

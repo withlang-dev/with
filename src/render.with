@@ -2,6 +2,7 @@
 //
 // This mirrors Stage0's render surface, adapted to AstPool indices.
 
+use compiler.foundation.Ids.Symbol
 use Ast
 use Token
 use InternPool
@@ -23,7 +24,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
     let prefix = make_indent(indent)
 
     if kind == NodeKind.NK_FN_DECL:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let flags = pool.get_data2(node)
         let body = pool.get_data1(node)
         let out = StringBuilder.new()
@@ -57,7 +58,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return out.to_str()
 
     if kind == NodeKind.NK_TYPE_DECL:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let extra_start = pool.get_data1(node)
         let packed_kind = pool.get_data2(node)
         let sub_kind = type_decl_sub_kind(packed_kind)
@@ -86,7 +87,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             for fi in 0..field_count:
                 if fi > 0:
                     out.push_str(", ")
-                let field_name = intern.resolve(pool.get_extra(ep))
+                let field_name = intern.resolve(pool.get_extra(ep) as Symbol)
                 let field_type = pool.get_extra(ep + 1)
                 let field_default = pool.get_extra(ep + 2)
                 ep = ep + 3
@@ -115,7 +116,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             out.push_str(":\n")
             for vi in 0..variant_count:
                 out.push_str(make_indent(indent + 2))
-                let vname = intern.resolve(pool.get_extra(ep))
+                let vname = intern.resolve(pool.get_extra(ep) as Symbol)
                 ep = ep + 1
                 let payload_count = pool.get_extra(ep)
                 ep = ep + 1
@@ -138,7 +139,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             out.push_str(": " ++ render_type_expr(pool, intern, (repr_node) as NodeId) ++ ":\n")
             for vi in 0..variant_count:
                 out.push_str(make_indent(indent + 2))
-                let vname = intern.resolve(pool.get_extra(ep))
+                let vname = intern.resolve(pool.get_extra(ep) as Symbol)
                 ep = ep + 1
                 // The explicit `= N` node, 0 when the value is auto-incremented.
                 let disc_node = pool.get_extra(ep)
@@ -169,11 +170,11 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         for pi in 0..path_count:
             if pi > 0:
                 out.push_str(".")
-            out.push_str(intern.resolve(pool.get_extra(extra_start + pi)))
+            out.push_str(intern.resolve((pool.get_extra(extra_start + pi)) as Symbol))
         return out.to_str()
 
     if kind == NodeKind.NK_LET_DECL:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let value = pool.get_data1(node)
         let flags = pool.get_data2(node)
         let out = StringBuilder.new()
@@ -192,7 +193,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return out.to_str()
 
     if kind == NodeKind.NK_EXTERN_FN:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let variadic = pool.get_data2(node) % 2
         let out = StringBuilder.new()
         out.push_str(prefix ++ "extern fn " ++ name ++ "(")
@@ -216,7 +217,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return out.to_str() ++ ")"
 
     if kind == NodeKind.NK_C_IMPORT:
-        let header = intern.resolve(pool.get_data0(node))
+        let header = intern.resolve(pool.get_data0(node) as Symbol)
         let extra_start = pool.get_data1(node)
         let packed_counts = pool.get_data2(node)
         let link_count = c_import_link_count(packed_counts)
@@ -228,13 +229,13 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             for li in 0..link_count:
                 if li > 0:
                     out.push_str(", ")
-                out.push_str("\"" ++ intern.resolve(pool.get_extra(extra_start + li)) ++ "\"")
+                out.push_str("\"" ++ intern.resolve((pool.get_extra(extra_start + li)) as Symbol) ++ "\"")
         if allow_count > 0:
             out.push_str(", allow_untranslated: [")
             for ai in 0..allow_count:
                 if ai > 0:
                     out.push_str(", ")
-                out.push_str("\"" ++ intern.resolve(pool.get_extra(extra_start + link_count + ai)) ++ "\"")
+                out.push_str("\"" ++ intern.resolve((pool.get_extra(extra_start + link_count + ai)) as Symbol) ++ "\"")
             out.push_str("]")
         if c_import_no_methods_all(packed_counts) != 0:
             out.push_str(", no_methods: true")
@@ -245,12 +246,12 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
                 for ni in 0..nm_count:
                     if ni > 0:
                         out.push_str(", ")
-                    out.push_str("\"" ++ intern.resolve(pool.get_extra(extra_start + link_count + allow_count + ni)) ++ "\"")
+                    out.push_str("\"" ++ intern.resolve((pool.get_extra(extra_start + link_count + allow_count + ni)) as Symbol) ++ "\"")
                 out.push_str("]")
         return out.to_str() ++ ")"
 
     if kind == NodeKind.NK_TRAIT_DECL:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let vis = pool.get_data2(node)
         let extra_start = pool.get_data1(node)
         let out = StringBuilder.new()
@@ -266,13 +267,13 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             var tp_pos = tp_start
             for ti in 0..tp_count:
                 if ti > 0: out.push_str(", ")
-                out.push_str(intern.resolve(pool.get_extra(tp_pos)))
+                out.push_str(intern.resolve(pool.get_extra(tp_pos) as Symbol))
                 let bound_count = pool.get_extra(tp_pos + 1)
                 if bound_count > 0:
                     out.push_str(": ")
                     for bi in 0..bound_count:
                         if bi > 0: out.push_str(" + ")
-                        out.push_str(intern.resolve(pool.get_extra(tp_pos + 2 + bi)))
+                        out.push_str(intern.resolve((pool.get_extra(tp_pos + 2 + bi)) as Symbol))
                 tp_pos = tp_pos + 2 + bound_count
             out.push_str("]")
         out.push_str(":\n")
@@ -281,7 +282,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         var ep = pool.trait_assoc_start(node)
         for ai in 0..assoc_count:
             out.push_str(make_indent(indent + 4))
-            out.push_str("type " ++ intern.resolve(pool.get_extra(ep)))
+            out.push_str("type " ++ intern.resolve(pool.get_extra(ep) as Symbol))
             ep = ep + 1
             let bound_count = pool.get_extra(ep)
             ep = ep + 1
@@ -290,7 +291,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
                 for bi in 0..bound_count:
                     if bi > 0:
                         out.push_str(" + ")
-                    out.push_str(intern.resolve(pool.get_extra(ep + bi)))
+                    out.push_str(intern.resolve((pool.get_extra(ep + bi)) as Symbol))
                 ep = ep + bound_count
             let default_ty = pool.get_extra(ep)
             ep = ep + 1
@@ -300,7 +301,7 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
 
         let method_count = pool.trait_method_count(node)
         for mi in 0..method_count:
-            let mname = intern.resolve(pool.trait_method_field(node, mi, TRAIT_METHOD_NAME))
+            let mname = intern.resolve((pool.trait_method_field(node, mi, TRAIT_METHOD_NAME)) as Symbol)
             let param_start = pool.trait_method_field(node, mi, TRAIT_METHOD_PARAM_START)
             let param_count = pool.trait_method_field(node, mi, TRAIT_METHOD_PARAM_COUNT)
             let ret_ty = pool.trait_method_field(node, mi, TRAIT_METHOD_RETURN_TYPE)
@@ -319,10 +320,10 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return out.to_str()
 
     if kind == NodeKind.NK_IMPL_DECL:
-        let type_name = intern.resolve(pool.get_data0(node))
+        let type_name = intern.resolve(pool.get_data0(node) as Symbol)
         let trait_sym = pool.get_data2(node)
         if trait_sym != 0:
-            return prefix ++ "impl " ++ intern.resolve(trait_sym) ++ " for " ++ type_name
+            return prefix ++ "impl " ++ intern.resolve(trait_sym as Symbol) ++ " for " ++ type_name
         return prefix ++ "extend " ++ type_name
 
     if kind == NodeKind.NK_POISONED_DECL:
@@ -355,14 +356,14 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return prefix ++ pool.get_string(float_idx)
 
     if kind == NodeKind.NK_STRING_LIT:
-        return prefix ++ "\"" ++ intern.resolve(pool.get_data0(node)) ++ "\""
+        return prefix ++ "\"" ++ intern.resolve(pool.get_data0(node) as Symbol) ++ "\""
 
     if kind == NodeKind.NK_C_STRING_LIT:
-        return prefix ++ "c\"" ++ intern.resolve(pool.get_data0(node)) ++ "\""
+        return prefix ++ "c\"" ++ intern.resolve(pool.get_data0(node) as Symbol) ++ "\""
 
     if kind == NodeKind.NK_REGEX_LIT:
-        let flags = if pool.get_data1(node) != 0: intern.resolve(pool.get_data1(node)) else: ""
-        return prefix ++ "/" ++ intern.resolve(pool.get_data0(node)) ++ "/" ++ flags
+        let flags = if pool.get_data1(node) != 0: intern.resolve(pool.get_data1(node) as Symbol) else: ""
+        return prefix ++ "/" ++ intern.resolve(pool.get_data0(node) as Symbol) ++ "/" ++ flags
 
     if kind == NodeKind.NK_BOOL_LIT:
         if pool.get_data0(node) != 0:
@@ -370,7 +371,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return prefix ++ "false"
 
     if kind == NodeKind.NK_IDENT:
-        return prefix ++ intern.resolve(pool.get_data0(node))
+        return prefix ++ intern.resolve(pool.get_data0(node) as Symbol)
 
     if kind == NodeKind.NK_BINARY:
         let op = pool.get_data0(node)
@@ -403,7 +404,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
 
     if kind == NodeKind.NK_FIELD_ACCESS:
         let expr = pool.get_data0(node)
-        let field = intern.resolve(pool.get_data1(node))
+        let field = intern.resolve(pool.get_data1(node) as Symbol)
         return prefix ++ render_expr(pool, intern, (expr) as NodeId, 0) ++ "." ++ field
 
     if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS:
@@ -413,7 +414,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
 
     if kind == NodeKind.NK_OPTIONAL_CHAIN:
         let expr = pool.get_data0(node)
-        let member = intern.resolve(pool.get_data1(node))
+        let member = intern.resolve(pool.get_data1(node) as Symbol)
         let extra_start = pool.get_data2(node)
         let out = StringBuilder.new()
         out.push_str(prefix ++ render_expr(pool, intern, (expr) as NodeId, 0) ++ "?." ++ member)
@@ -457,7 +458,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         if block_label != 0:
             out.push_str(make_indent(indent))
             out.push_str("'")
-            out.push_str(intern.resolve(block_label))
+            out.push_str(intern.resolve(block_label as Symbol))
             out.push_str(":\n")
             body_indent = indent + 2
         for i in 0..stmt_count:
@@ -486,10 +487,10 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
                 let bm = pool.find_block_meta(stmt as NodeId)
                 if bm >= 0 and pool.block_meta_label(bm) == label:
                     return render_expr(pool, intern, (stmt) as NodeId, indent)
-        return prefix ++ "'" ++ intern.resolve(label) ++ " " ++ render_expr(pool, intern, (stmt) as NodeId, 0)
+        return prefix ++ "'" ++ intern.resolve(label as Symbol) ++ " " ++ render_expr(pool, intern, (stmt) as NodeId, 0)
 
     if kind == NodeKind.NK_GOTO:
-        return prefix ++ "goto '" ++ intern.resolve(pool.get_data0(node))
+        return prefix ++ "goto '" ++ intern.resolve(pool.get_data0(node) as Symbol)
 
     if kind == NodeKind.NK_IF_EXPR:
         let cond = pool.get_data0(node)
@@ -508,7 +509,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return prefix ++ "return"
 
     if kind == NodeKind.NK_LET_BINDING:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let value = pool.get_data1(node)
         let flags = pool.get_data2(node)
         let out = StringBuilder.new()
@@ -539,7 +540,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             let task = pool.get_extra(extra_start + ai * 3 + 1)
             let body = pool.get_extra(extra_start + ai * 3 + 2)
             out.push_str("    ")
-            out.push_str(intern.resolve(name_sym))
+            out.push_str(intern.resolve(name_sym as Symbol))
             out.push_str(" = ")
             out.push_str(render_expr(pool, intern, (task) as NodeId, 0))
             out.push_str(" -> ")
@@ -571,7 +572,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             for bi in 0..binding_count:
                 if bi > 0:
                     out.push_str(", ")
-                out.push_str(intern.resolve(pool.get_extra(extra_start + bi)))
+                out.push_str(intern.resolve((pool.get_extra(extra_start + bi)) as Symbol))
             out.push_str(")")
         else:
             out.push_str("(...)")
@@ -613,7 +614,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return out.to_str()
 
     if kind == NodeKind.NK_VARIANT_SHORTHAND:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let extra_start = pool.get_data1(node)
         let arg_count = pool.get_data2(node)
         let out = StringBuilder.new()
@@ -640,12 +641,12 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return prefix ++ "comptime " ++ render_expr(pool, intern, (inner) as NodeId, 0)
 
     if kind == NodeKind.NK_ASYNC_SCOPE:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let body = pool.get_data1(node)
         return prefix ++ "async scope |" ++ name ++ "|:\n" ++ render_expr(pool, intern, (body) as NodeId, indent + 2)
 
     if kind == NodeKind.NK_SCOPE:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let body = pool.get_data1(node)
         return prefix ++ "scope " ++ name ++ ":\n" ++ render_expr(pool, intern, (body) as NodeId, indent + 2)
 
@@ -660,7 +661,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let out = StringBuilder.new()
         out.push_str(prefix ++ "break")
         if label != 0:
-            out.push_str(" '" ++ intern.resolve(label))
+            out.push_str(" '" ++ intern.resolve(label as Symbol))
         if value != 0:
             out.push_str(" " ++ render_expr(pool, intern, (value) as NodeId, 0))
         return out.to_str()
@@ -670,7 +671,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let out = StringBuilder.new()
         out.push_str(prefix ++ "continue")
         if label != 0:
-            out.push_str(" '" ++ intern.resolve(label))
+            out.push_str(" '" ++ intern.resolve(label as Symbol))
         return out.to_str()
 
     if kind == NodeKind.NK_LOOP:
@@ -679,7 +680,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let out = StringBuilder.new()
         out.push_str(prefix)
         if label != 0:
-            out.push_str("'" ++ intern.resolve(label) ++ " ")
+            out.push_str("'" ++ intern.resolve(label as Symbol) ++ " ")
         return out.to_str() ++ "loop:\n" ++ render_expr(pool, intern, (body) as NodeId, indent + 2)
 
     if kind == NodeKind.NK_FOR:
@@ -691,12 +692,12 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let out = StringBuilder.new()
         out.push_str(prefix)
         if label != 0:
-            out.push_str("'" ++ intern.resolve(label) ++ " ")
+            out.push_str("'" ++ intern.resolve(label as Symbol) ++ " ")
         out.push_str("for ")
         if pool.for_binding_is_pattern(node):
             out.push_str(render_pattern(pool, intern, (binding) as NodeId))
         else:
-            out.push_str(intern.resolve(binding))
+            out.push_str(intern.resolve(binding as Symbol))
         out.push_str(" in " ++ render_expr(pool, intern, (iterable) as NodeId, 0) ++ ":\n")
         out.push_str(render_expr(pool, intern, (body) as NodeId, indent + 2))
         return out.to_str()
@@ -708,7 +709,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let out = StringBuilder.new()
         out.push_str(prefix)
         if label != 0:
-            out.push_str("'" ++ intern.resolve(label) ++ " ")
+            out.push_str("'" ++ intern.resolve(label as Symbol) ++ " ")
         return out.to_str() ++ "while " ++ render_expr(pool, intern, (cond) as NodeId, 0) ++ ":\n" ++ render_expr(pool, intern, (body) as NodeId, indent + 2)
 
     if kind == NodeKind.NK_DO_WHILE:
@@ -718,7 +719,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let out = StringBuilder.new()
         out.push_str(with_str_clone_ref(prefix))
         if label != 0:
-            out.push_str("'" ++ intern.resolve(label) ++ " ")
+            out.push_str("'" ++ intern.resolve(label as Symbol) ++ " ")
         out.push_str("do:\n" ++ render_expr(pool, intern, (body) as NodeId, indent + 2))
         out.push_str("\n" ++ prefix ++ "while " ++ render_expr(pool, intern, (cond) as NodeId, 0))
         return out.to_str()
@@ -775,7 +776,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             if pool.comprehension_binding_is_pattern(node, binding):
                 binding_text = render_pattern(pool, intern, (binding) as NodeId)
             else:
-                binding_text = with_str_clone_ref(intern.resolve(binding))
+                binding_text = with_str_clone_ref(intern.resolve(binding as Symbol))
             let iterable_text = render_expr(pool, intern, (iterable) as NodeId, 0)
             out.push_str(f" for {binding_text} in {iterable_text}")
             let filter = pool.get_extra(base + 2)
@@ -801,7 +802,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             if pool.comprehension_binding_is_pattern(node, binding):
                 binding_text = render_pattern(pool, intern, (binding) as NodeId)
             else:
-                binding_text = with_str_clone_ref(intern.resolve(binding))
+                binding_text = with_str_clone_ref(intern.resolve(binding as Symbol))
             let iterable_text = render_expr(pool, intern, (iterable) as NodeId, 0)
             out.push_str(f" for {binding_text} in {iterable_text}")
             let filter = pool.get_extra(base + 2)
@@ -811,7 +812,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return out.to_str() ++ "]"
 
     if kind == NodeKind.NK_STRUCT_LIT:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let extra_start = pool.get_data1(node)
         let field_count = pool.get_data2(node)
         let out = StringBuilder.new()
@@ -819,7 +820,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         for fi in 0..field_count:
             if fi > 0:
                 out.push_str(", ")
-            let field_name = intern.resolve(pool.get_extra(extra_start + fi * 2))
+            let field_name = intern.resolve((pool.get_extra(extra_start + fi * 2)) as Symbol)
             let field_val = pool.get_extra(extra_start + fi * 2 + 1)
             out.push_str(field_name ++ ": " ++ render_expr(pool, intern, (field_val) as NodeId, 0))
         return out.to_str() ++ " " ++ render_rbrace()
@@ -877,7 +878,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
                 out.push_str(", ")
             let p_name = pool.get_extra(extra_start + pi * 2)
             let p_type = pool.get_extra(extra_start + pi * 2 + 1)
-            out.push_str(intern.resolve(p_name))
+            out.push_str(intern.resolve(p_name as Symbol))
             if p_type != 0:
                 out.push_str(": " ++ render_type_expr(pool, intern, (p_type) as NodeId))
         out.push_str("| ")
@@ -888,8 +889,8 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         return out.to_str()
 
     if kind == NodeKind.NK_ENUM_VARIANT:
-        let type_name = intern.resolve(pool.get_data0(node))
-        let variant_name = intern.resolve(pool.get_data1(node))
+        let type_name = intern.resolve(pool.get_data0(node) as Symbol)
+        let variant_name = intern.resolve(pool.get_data1(node) as Symbol)
         let extra_start = pool.get_data2(node)
         let out = StringBuilder.new()
         out.push_str(prefix ++ type_name ++ "." ++ variant_name)
@@ -908,7 +909,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let source = pool.get_data0(node)
         let body = pool.get_data1(node)
         let encoded = pool.get_data2(node)
-        let name = intern.resolve(decode_with_binding_sym(encoded))
+        let name = intern.resolve(decode_with_binding_sym(encoded) as Symbol)
         let is_mut = decode_with_binding_is_mut(encoded)
         let out = StringBuilder.new()
         out.push_str(prefix ++ "with " ++ render_expr(pool, intern, (source) as NodeId, 0))
@@ -938,7 +939,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             if wt_sym == 0:
                 wt_out.push_str("_")
             else:
-                wt_out.push_str(intern.resolve(wt_sym))
+                wt_out.push_str(intern.resolve(wt_sym as Symbol))
         wt_out.push_str("):\n")
         wt_out.push_str(render_expr(pool, intern, (wt_body) as NodeId, indent + 2))
         return wt_out.to_str()
@@ -946,7 +947,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
     if kind == NodeKind.NK_WITH_IMPLICIT:
         let wi_source = pool.get_data0(node)
         let wi_body = pool.get_data1(node)
-        let wi_name = intern.resolve(pool.get_data2(node))
+        let wi_name = intern.resolve(pool.get_data2(node) as Symbol)
         let wi_out = StringBuilder.new()
         wi_out.push_str(prefix ++ "with " ++ render_expr(pool, intern, (wi_source) as NodeId, 0))
         wi_out.push_str(" as " ++ wi_name ++ ":\n")
@@ -962,7 +963,7 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         for fi in 0..field_count:
             if fi > 0:
                 out.push_str(", ")
-            let fname = intern.resolve(pool.get_extra(extra_start + fi * 2))
+            let fname = intern.resolve((pool.get_extra(extra_start + fi * 2)) as Symbol)
             let fval = pool.get_extra(extra_start + fi * 2 + 1)
             out.push_str(fname ++ ": " ++ render_expr(pool, intern, (fval) as NodeId, 0))
         return out.to_str() ++ " " ++ render_rbrace()
@@ -985,7 +986,7 @@ fn render_pattern(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
         return "_"
 
     if kind == NodeKind.NK_PAT_IDENT:
-        return with_str_clone_ref(intern.resolve(pool.get_data0(node)))
+        return with_str_clone_ref(intern.resolve(pool.get_data0(node) as Symbol))
 
     if kind == NodeKind.NK_PAT_INT:
         return f"{pool.int_lit_value(node)}"
@@ -996,15 +997,15 @@ fn render_pattern(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
         return "false"
 
     if kind == NodeKind.NK_PAT_STRING:
-        return "\"" ++ intern.resolve(pool.get_data0(node)) ++ "\""
+        return "\"" ++ intern.resolve(pool.get_data0(node) as Symbol) ++ "\""
 
     if kind == NodeKind.NK_PAT_VARIANT:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let qualifier = pool.pattern_qualifier(node)
         let extra_start = pool.get_data1(node)
         let binding_count = pool.get_data2(node)
         let out = StringBuilder.new()
-        out.push_str(if qualifier != 0: intern.resolve(qualifier) ++ "." ++ name else: with_str_clone_ref(name))
+        out.push_str(if qualifier != 0: intern.resolve(qualifier as Symbol) ++ "." ++ name else: with_str_clone_ref(name))
         if binding_count > 0:
             out.push_str("(")
             for bi in 0..binding_count:
@@ -1014,12 +1015,12 @@ fn render_pattern(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
                 if is_pattern_node(pool, (item) as NodeId):
                     out.push_str(render_pattern(pool, intern, (item) as NodeId))
                 else:
-                    out.push_str(intern.resolve(item))
+                    out.push_str(intern.resolve(item as Symbol))
             out.push_str(")")
         return out.to_str()
 
     if kind == NodeKind.NK_PAT_ENUM_SHORTHAND:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let extra_start = pool.get_data1(node)
         let binding_count = pool.get_data2(node)
         let out = StringBuilder.new()
@@ -1033,7 +1034,7 @@ fn render_pattern(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
                 if is_pattern_node(pool, (item) as NodeId):
                     out.push_str(render_pattern(pool, intern, (item) as NodeId))
                 else:
-                    out.push_str(intern.resolve(item))
+                    out.push_str(intern.resolve(item as Symbol))
             out.push_str(")")
         return out.to_str()
 
@@ -1066,7 +1067,7 @@ fn render_pattern(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
         return out.to_str()
 
     if kind == NodeKind.NK_PAT_AT_BINDING:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let inner = pool.get_data1(node)
         return name ++ " @ " ++ render_pattern(pool, intern, (inner) as NodeId)
 
@@ -1080,13 +1081,13 @@ fn render_pattern(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
         for hi in 0..head_count:
             if hi > 0:
                 out.push_str(", ")
-            out.push_str(intern.resolve(pool.get_extra(extra_start + 1 + hi)))
+            out.push_str(intern.resolve((pool.get_extra(extra_start + 1 + hi)) as Symbol))
         if has_rest != 0:
             if head_count > 0:
                 out.push_str(", ")
             out.push_str("..")
             if rest_sym != 0:
-                out.push_str(intern.resolve(rest_sym))
+                out.push_str(intern.resolve(rest_sym as Symbol))
         return out.to_str() ++ "]"
 
     if kind == NodeKind.NK_PAT_STRUCT:
@@ -1096,12 +1097,12 @@ fn render_pattern(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
         let has_rest = pool.get_extra(extra_start + field_count * 2)
         let out = StringBuilder.new()
         if type_name != 0:
-            out.push_str(intern.resolve(type_name) ++ " ")
+            out.push_str(intern.resolve(type_name as Symbol) ++ " ")
         out.push_str(render_lbrace() ++ " ")
         for fi in 0..field_count:
             if fi > 0:
                 out.push_str(", ")
-            let fname = intern.resolve(pool.get_extra(extra_start + fi * 2))
+            let fname = intern.resolve((pool.get_extra(extra_start + fi * 2)) as Symbol)
             let fpat = pool.get_extra(extra_start + fi * 2 + 1)
             out.push_str(fname)
             if fpat != 0:
@@ -1114,7 +1115,7 @@ fn render_pattern(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
 
     if kind == NodeKind.NK_PAT_REST:
         let rest_name = pool.get_data0(node)
-        return if rest_name != 0: ".." ++ intern.resolve(rest_name) else: ".."
+        return if rest_name != 0: ".." ++ intern.resolve(rest_name as Symbol) else: ".."
 
     f"<pat:{kind}>"
 
@@ -1130,10 +1131,10 @@ fn render_type_expr(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
     let kind = pool.kind(node)
 
     if kind == NodeKind.NK_TYPE_NAMED:
-        return with_str_clone_ref(intern.resolve(pool.get_data0(node)))
+        return with_str_clone_ref(intern.resolve(pool.get_data0(node) as Symbol))
 
     if kind == NodeKind.NK_TYPE_GENERIC:
-        let name = intern.resolve(pool.get_data0(node))
+        let name = intern.resolve(pool.get_data0(node) as Symbol)
         let extra_start = pool.get_data1(node)
         let arg_count = pool.get_data2(node)
         let out = StringBuilder.new()
@@ -1217,7 +1218,7 @@ fn render_type_expr(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
 
     if kind == NodeKind.NK_TYPE_TRAIT_OBJ:
         let prefix = if pool.get_data1(node) == TYPE_TRAIT_OBJECT_IMPL: "impl " else: "dyn "
-        return prefix ++ intern.resolve(pool.get_data0(node))
+        return prefix ++ intern.resolve(pool.get_data0(node) as Symbol)
 
     if kind == NodeKind.NK_TYPE_INFERRED:
         return "_"
@@ -1234,13 +1235,13 @@ fn render_type_params(pool: &AstPool, intern: &InternPool, tp_start: i32, tp_cou
         let name_sym = pool.get_extra(cursor)
         let bound_count = pool.get_extra(cursor + 1)
         cursor = cursor + 2
-        out.push_str(intern.resolve(name_sym))
+        out.push_str(intern.resolve(name_sym as Symbol))
         if bound_count > 0:
             out.push_str(": ")
             for bi in 0..bound_count:
                 if bi > 0:
                     out.push_str(" + ")
-                out.push_str(intern.resolve(pool.get_extra(cursor + bi)))
+                out.push_str(intern.resolve((pool.get_extra(cursor + bi)) as Symbol))
             cursor = cursor + bound_count
     out.to_str() ++ "]"
 
@@ -1254,7 +1255,7 @@ fn render_params(pool: &AstPool, intern: &InternPool, param_start: i32, param_co
         let type_node = pool.fn_param_type(param_start, i)
         if fn_param_is_noalias(flags) != 0:
             out.push_str("@[noalias] ")
-        out.push_str(intern.resolve(name_sym))
+        out.push_str(intern.resolve(name_sym as Symbol))
         if type_node != 0:
             out.push_str(": " ++ (if fn_param_is_once(flags): "once " else: "") ++ render_type_expr(pool, intern, (type_node) as NodeId))
     out.to_str()
