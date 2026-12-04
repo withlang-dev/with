@@ -1,0 +1,8 @@
+//! expect-check-fail: iterator
+//! expect-check-fail: `sorted_by`
+// D21 (2026-12-03 note) / D267: piping a stream or iterator into the in-place
+// verb `sort_by` suggests the non-mutating participle stage `sorted_by`.
+
+fn main:
+    let xs = [3, 1, 2]
+    let _ = xs |> filter(it > 0) |> sort_by((a, b) => b.cmp(a))

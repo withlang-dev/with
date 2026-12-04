@@ -29153,6 +29153,21 @@ impl Sema:
         let generic_ret = check_generic_pipeline_call(node, lhs, lhs_ty as i32, rhs)
         if generic_ret >= 0:
             return generic_ret
+        // D21 (2026-12-03 note) / D267: piping a lazy iterator or stream into an
+        // in-place verb (`sort`, `sort_by`, `reverse`, `shuffle`) has no mutating
+        // method on the iterator; point directly to the participle stage.
+        if rhs != 0 and lhs_ty != 0 and type_is_iterator(resolve_alias(auto_deref_ref_ptr_type(resolve_alias(lhs_ty))) as i32):
+            let stage_ident =
+                if ast.kind(rhs) == NodeKind.NK_IDENT: rhs
+                else if ast.kind(rhs) == NodeKind.NK_CALL and ast.kind(ast.get_data0(rhs)) == NodeKind.NK_IDENT: ast.get_data0(rhs) as i32
+                else: 0
+            if stage_ident != 0:
+                let stage_sym = ast.get_data0(stage_ident)
+                let stage_name = with_str_clone_ref(pool_resolve(stage_sym))
+                let participle = iter_mutator_participle_suggestion(stage_name)
+                if participle.len() > 0 and scope_lookup(stage_sym) < 0 and get_visible_sig(stage_sym) < 0 and generic_fn_node_for_symbol(stage_sym) == 0:
+                    emit_error_with_help(f"cannot apply in-place `{stage_name}` to lazy iterator `{type_name(lhs_ty)}`", stage_ident, f"iterators are not mutated in place; use `{participle}` to produce a new List")
+                    return 0
         let saved = in_pipeline_rhs
         in_pipeline_rhs = 1
         let rhs_ty = check_expr(rhs)
@@ -29233,6 +29248,13 @@ impl Sema:
         if builtin_method_requires_mutable_receiver(owner, method):
             return true
         method_has_mut_self_flag(owner, method)
+
+    fn iter_mutator_participle_suggestion(name: &str) -> str:
+        if name == "sort": return "sorted"
+        if name == "sort_by": return "sorted_by"
+        if name == "reverse": return "reversed"
+        if name == "shuffle": return "shuffled"
+        ""
 
     mut fn finish_pipeline_method(node: i32, recv_type: i32, method: i32, call_ret: i32) -> i32:
         let resolved_ret = resolve_alias(call_ret as TypeId)
@@ -40170,6 +40192,11 @@ impl Sema:
         if is_collection_len_method(field) and type_is_iterator(seq_resolved as i32):
             emit_error_with_help("unknown method '" ++ method_name ++ "' for type '" ++ receiver_name ++ "': it is a lazy iterator, not a List (§13.5)", node, "use `.count()` to count its elements, or `.collect[List]()` to build a List")
             return 0
+        if type_is_iterator(seq_resolved as i32):
+            let participle = iter_mutator_participle_suggestion(method_name)
+            if participle.len() > 0:
+                emit_error_with_help(f"unknown method '{method_name}' for lazy iterator '{receiver_name}': iterators are not mutated in place", node, f"use `.{participle}()` to produce a new List")
+                return 0
         // A `str` method is declared in std.string (#3483). The prelude
         // imports it; a unit compiled without the prelude names it.
         var string_module_loaded = false
