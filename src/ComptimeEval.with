@@ -1502,29 +1502,264 @@ unsafe fn comptime_plan_deserialize(plan_out: *mut ComptimeWorkspaceCompilePlan,
         *plan_out = out
     0
 
-// Child entry for `with __workspace-compile <plan> <result>` (D24, #729).
-fn comptime_workspace_compile_subprocess(plan_path: &str, result_path: &str) -> i32:
+fn comptime_ws_put_span(out: &str, file: &str, text: &str, start: i32, end: i32) -> str:
+    let loc = comptime_line_column_for_offset(text, start)
+    var acc = cpp_put_str(out, file)
+    acc = cpp_put_int(acc, start)
+    acc = cpp_put_int(acc, end)
+    acc = cpp_put_int(acc, loc.line)
+    cpp_put_int(acc, loc.column)
+
+fn comptime_ws_put_link_command(out: &str, cmd: &LinkStageCommand) -> str:
+    var acc = cpp_put_str(out, cmd.linker)
+    acc = cpp_put_list(acc, cmd.args)
+    acc = cpp_put_str(acc, cmd.cwd)
+    acc = cpp_put_int(acc, cmd.env.len64() as i32)
+    for ev in cmd.env:
+        acc = cpp_put_str(acc, ev.name)
+        acc = cpp_put_str(acc, ev.value)
+    acc = cpp_put_list(acc, cmd.inputs)
+    cpp_put_list(acc, cmd.outputs)
+
+impl CppCursor:
+    mut fn next_link_command(cleanup_files: List[str]) -> LinkStageCommand:
+        let linker = next_str()
+        let args = next_list()
+        let cwd = next_str()
+        let ec = next_int()
+        let env = []
+        for _ in 0..ec:
+            let name = next_str()
+            let value = next_str()
+            env.push(LinkStageEnvVar { name, value })
+        let inputs = next_list()
+        let outputs = next_list()
+        LinkStageCommand { linker, args, cwd, env, inputs, outputs, cleanup_files }
+
+fn comptime_ws_msg_phase(phase: i32) -> str:
+    cpp_put_int(cpp_put_int("", 0), phase)
+
+fn comptime_ws_msg_prelink(cmd: &LinkStageCommand) -> str:
+    comptime_ws_put_link_command(cpp_put_int("", 6), cmd)
+
+fn comptime_ws_msg_linked(cmd: &LinkStageCommand, rc: i32) -> str:
+    cpp_put_int(comptime_ws_put_link_command(cpp_put_int("", 7), cmd), rc)
+
+fn comptime_ws_msg_typechecked(comp: &Compilation, ast_pool: &AstPool) -> str:
+    let encoded = []
+    for di in 0..ast_pool.decl_count():
+        let decl = ast_pool.get_decl(di)
+        let kind = ast_pool.kind(decl)
+        if kind == NodeKind.NK_FN_DECL:
+            let path = comp.zcu.decl_source_path_frontend(di)
+            let file_id = comp.zcu.decl_source_file_id_frontend(di)
+            let source = comp.zcu.source_for_file_id_frontend(file_id)
+            let module_name = comptime_module_name_for_path(comp.zcu.project_config.root_dir, path)
+            let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl))
+            let flags = ast_pool.get_data2(decl)
+            let is_pub = (flags / FnFlags.PUB) % 2 == 1
+            let meta = ast_pool.find_fn_meta(decl)
+            var param_count = 0
+            var generic_param_count = 0
+            var return_type = "void"
+            if meta >= 0:
+                param_count = ast_pool.fn_meta_param_count(meta)
+                generic_param_count = ast_pool.fn_meta_tp_count(meta)
+                let ret_node = ast_pool.fn_meta_ret(meta)
+                if ret_node != 0:
+                    return_type = render_type_expr(ast_pool, comp.zcu.pool, ret_node as NodeId)
+            var d = cpp_put_int("", 1)
+            d = cpp_put_int(d, comptime_decl_kind_for_function(name))
+            d = cpp_put_str(d, module_name)
+            d = cpp_put_str(d, name)
+            d = cpp_put_str(d, module_name ++ "." ++ name)
+            d = cpp_put_bool(d, is_pub)
+            d = cpp_put_str(d, "")
+            d = cpp_put_str(d, "fn")
+            d = cpp_put_str(d, return_type)
+            d = cpp_put_int(d, param_count)
+            d = cpp_put_int(d, generic_param_count)
+            d = cpp_put_str(d, "")
+            d = comptime_ws_put_span(d, path, source.text, ast_pool.get_start(decl), ast_pool.get_end(decl))
+            d = cpp_put_int(d, 0)
+            encoded.push(d)
+        else if kind == NodeKind.NK_TYPE_DECL:
+            let path = comp.zcu.decl_source_path_frontend(di)
+            let file_id = comp.zcu.decl_source_file_id_frontend(di)
+            let source = comp.zcu.source_for_file_id_frontend(file_id)
+            let module_name = comptime_module_name_for_path(comp.zcu.project_config.root_dir, path)
+            let name = comp.zcu.pool.resolve(ast_pool.get_data0(decl))
+            let packed = ast_pool.get_data2(decl)
+            let sub_kind = type_decl_sub_kind(packed)
+            let is_pub = type_decl_is_pub(ast_pool, ast_pool.get_data1(decl), sub_kind)
+            let type_text =
+                if sub_kind == TypeDeclKind.Enum: "enum"
+                else if sub_kind == TypeDeclKind.DiscEnum: "disc_enum"
+                else if sub_kind == TypeDeclKind.Union: "union"
+                else: "type"
+            var d = cpp_put_int("", 1)
+            d = cpp_put_int(d, 1)
+            d = cpp_put_str(d, module_name)
+            d = cpp_put_str(d, name)
+            d = cpp_put_str(d, module_name ++ "." ++ name)
+            d = cpp_put_bool(d, is_pub)
+            d = cpp_put_str(d, "")
+            d = cpp_put_str(d, type_text)
+            d = cpp_put_str(d, "")
+            d = cpp_put_int(d, 0)
+            d = cpp_put_int(d, 0)
+            d = cpp_put_str(d, "")
+            d = comptime_ws_put_span(d, path, source.text, ast_pool.get_start(decl), ast_pool.get_end(decl))
+            d = cpp_put_int(d, 0)
+            encoded.push(d)
+    var acc = cpp_put_int(cpp_put_int("", 3), encoded.len64() as i32)
+    for item in encoded:
+        acc = acc ++ item
+    acc
+
+fn comptime_ws_success_messages_raw(comp: &Compilation, ast_pool: &AstPool) -> List[str]:
+    let msgs = []
+    msgs.push(comptime_ws_msg_phase(0))
+    msgs.push(comptime_ws_msg_phase(1))
+    msgs.push(comptime_ws_msg_phase(2))
+    if ast_pool.decl_count() > 0:
+        msgs.push(comptime_ws_msg_phase(3))
+        msgs.push(comptime_ws_msg_typechecked(comp, ast_pool))
+    msgs.push(comptime_ws_msg_phase(4))
+    msgs.push(comptime_ws_msg_phase(5))
+    msgs.push(comptime_ws_msg_phase(6))
+    if comp.last_link_command_available != 0:
+        msgs.push(comptime_ws_msg_phase(7))
+        msgs.push(comptime_ws_msg_prelink(comp.last_link_command))
+        msgs.push(comptime_ws_msg_phase(8))
+        msgs.push(comptime_ws_msg_linked(comp.last_link_command, comp.last_link_rc))
+    msgs
+
+fn comptime_ws_serialize_raw_messages(msgs: &List[str]) -> str:
+    var acc = cpp_put_int("", msgs.len64() as i32)
+    for m in msgs:
+        acc = cpp_put_str(acc, m)
+    acc
+
+fn comptime_workspace_prelink_subprocess(plan_path: &str, result_path: &str) -> bool:
+    let text = with_fs_read_file(plan_path)
+    if text.len() == 0:
+        with_eprint("error: __workspace-compile --prelink: missing or empty plan file: " ++ plan_path)
+        return false
+    let plan = comptime_workspace_compile_plan_invalid()
+    var parse_rc = 1
+    unsafe:
+        parse_rc = comptime_plan_deserialize(&raw mut plan, text)
+    if parse_rc != 0 or plan.valid == 0:
+        with_eprint("error: __workspace-compile --prelink: malformed plan file: " ++ plan_path)
+        return false
+    let obj_path = plan.absolute_output ++ ".o"
+    let output_dir = link_stage_dirname(plan.absolute_output)
+    if output_dir.len() > 0:
+        let _mk = with_fs_mkdir_p(output_dir)
+    let comp = Compilation.init()
+    comp.configure(plan.opt_level, plan.no_std, plan.alloc_mode, plan.runtime_available)
+    comp.set_overflow_mode(plan.overflow_mode)
+    comp.set_debug_info(plan.debug_info)
+    comp.set_compiler_hooks_enabled(plan.compiler_hooks_enabled)
+    comp.set_prelude_mode(plan.prelude_mode)
+    var ast_pool = AstPool.new()
+    var source_name = with_str_clone_ref(plan.absolute_source)
+    if plan.has_strings != 0:
+        source_name = with_str_clone_ref(plan.source_paths[0])
+        ast_pool = comp.compile_entry_source_texts(ce_clone_str_list(plan.source_paths), ce_clone_str_list(plan.source_texts))
+    else:
+        let cfg = project_config_load_for_source(plan.absolute_source)
+        for include_path in plan.include_paths:
+            cfg.c_import_include_paths.push(with_str_clone_ref(include_path))
+        for define in plan.defines:
+            cfg.c_import_defines.push(with_str_clone_ref(define))
+        for link_lib in plan.link_libs:
+            cfg.dep_link_libs.push(with_str_clone_ref(link_lib))
+        ast_pool = comp.compile_entry_file_with_config(plan.absolute_source, cfg)
+    var link_plan = comp.prepare_binary_link_from_pool(ast_pool, source_name, obj_path, plan.absolute_output)
+    if not link_plan.ok:
+        let empty_cmd = LinkStageCommand { linker: "", args: [], cwd: "", env: [], inputs: [], outputs: [], cleanup_files: [] }
+        var fail_out = cpp_put_int("", 0)
+        fail_out = cpp_put_str(fail_out, "")
+        fail_out = cpp_put_str(fail_out, "")
+        fail_out = cpp_put_str(fail_out, "")
+        fail_out = cpp_put_bool(fail_out, plan.debug_info)
+        fail_out = cpp_put_int(fail_out, 0)
+        fail_out = comptime_ws_put_link_command(fail_out, empty_cmd)
+        let _w = with_fs_write_file(result_path, fail_out)
+        return false
+    let msgs = comptime_ws_success_messages_raw(comp, comp.zcu.last_sema.ast)
+    msgs.push(comptime_ws_msg_phase(7))
+    msgs.push(comptime_ws_msg_prelink(link_plan.command))
+    var out = cpp_put_int("", 1)
+    out = cpp_put_str(out, comptime_ws_serialize_raw_messages(msgs))
+    out = cpp_put_str(out, link_plan.obj_path)
+    out = cpp_put_str(out, link_plan.bin_path)
+    out = cpp_put_bool(out, plan.debug_info)
+    out = cpp_put_list(out, link_plan.command.cleanup_files)
+    out = comptime_ws_put_link_command(out, link_plan.command)
+    if with_fs_write_file(result_path, out) != 0:
+        with_eprint("error: __workspace-compile --prelink: could not write result file: " ++ result_path)
+        return false
+    true
+
+fn comptime_workspace_link_subprocess(req_path: &str, result_path: &str) -> bool:
+    let text = with_fs_read_file(req_path)
+    if text.len() == 0:
+        with_eprint("error: __workspace-compile --link: missing or empty request file: " ++ req_path)
+        return false
+    var c = CppCursor { text: with_str_clone_ref(text), pos: 0, ok: 1 }
+    let obj_path = c.next_str()
+    let bin_path = c.next_str()
+    let debug_info = c.next_bool()
+    let cleanup_files = c.next_list()
+    let command = c.next_link_command(cleanup_files)
+    if c.ok == 0:
+        with_eprint("error: __workspace-compile --link: malformed request file: " ++ req_path)
+        return false
+    let plan = CompilationBinaryLinkPlan { ok: true, obj_path, bin_path, command }
+    let link_result = compilation_execute_binary_link_plan(debug_info, plan)
+    let out = comptime_ws_put_link_command(cpp_put_int("", link_result.rc), link_result.command)
+    if with_fs_write_file(result_path, out) != 0:
+        with_eprint("error: __workspace-compile --link: could not write result file: " ++ result_path)
+        return false
+    true
+
+// Child entry for `with __workspace-compile` (D24, #729, #921 C2).
+fn comptime_workspace_compile_subprocess_args(a2: &str, a3: &str, a4: &str) -> bool:
+    if a2 == "--prelink":
+        return comptime_workspace_prelink_subprocess(a3, a4)
+    if a2 == "--link":
+        return comptime_workspace_link_subprocess(a3, a4)
+    comptime_workspace_compile_subprocess_with_messages(a2, a3, a4)
+
+fn comptime_workspace_compile_subprocess_with_messages(plan_path: &str, result_path: &str, messages_path: &str) -> bool:
     let text = with_fs_read_file(plan_path)
     if text.len() == 0:
         with_eprint("error: __workspace-compile: missing or empty plan file: " ++ plan_path)
-        return 1
+        return false
     let plan = comptime_workspace_compile_plan_invalid()
     var parse_rc = 1
     unsafe:
         parse_rc = comptime_plan_deserialize(&raw mut plan, text)
     if parse_rc != 0 or plan.valid == 0:
         with_eprint("error: __workspace-compile: malformed plan file: " ++ plan_path)
-        return 1
+        return false
     let native = comptime_execute_workspace_compile_plan(plan)
     var out = f"{native.rc}\n"
     out = out ++ f"{native.artifact_path.len()}\n" ++ native.artifact_path ++ "\n"
     out = out ++ f"{native.is_migrate}\n"
     let wrc = with_fs_write_file(result_path, out)
+    if messages_path.len() > 0 and native.rc == 0 and native.is_migrate == 0 and native.comp as i64 != 0:
+        let msgs = unsafe:
+            comptime_ws_success_messages_raw(*native.comp, (*native.comp).zcu.last_sema.ast)
+        let _wm = with_fs_write_file(messages_path, comptime_ws_serialize_raw_messages(msgs))
     comptime_workspace_native_compile_result_free(native)
     if wrc != 0:
         with_eprint("error: __workspace-compile: could not write result file: " ++ result_path)
-        return 1
-    0
+        return false
+    true
 
 fn comptime_action_outputs(output: &str, extra_outputs: &List[str]):
     let outputs: List[str] = []

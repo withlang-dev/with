@@ -600,43 +600,102 @@ impl Workspace:
         s.has_options = true
         ws_state_store(self.id, s)
 
-    // These driver-interpreted operations return Unit at comptime. The native
-    // unsupported-operation exit is not their return contract; inferring Never
-    // from that fallback would make valid comptime continuation unreachable.
     pub fn set_migrate_options(options: MigrateOptions) -> Unit:
         tool_capability_require(self.token, "Workspace")
-        with_eprint("error: Workspace.set_migrate_options requires compiler driver comptime evaluation\n")
-        exit(97)
+        let s = ws_state_load(self.id)
+        s.migrate = options
+        s.has_migrate = s.migrate.source_path.len() > 0
+        ws_state_store(self.id, s)
 
     pub fn compile() -> BuildResult:
         tool_capability_require(self.token, "Workspace")
-        let s = ws_state_load(self.id)
+        var s = ws_state_load(self.id)
         let plan = ws_build_plan(s, with_getenv_str("WITH_BUILD_RUNNER_ROOT"))
-        ws_run_compile_child(self.id, plan)
+        if s.intercept_active:
+            let msg_path = ws_dir(self.id) ++ "/messages.txt"
+            let result = ws_run_compile_child_with_messages(self.id, plan, msg_path)
+            let raw_msgs = if result.rc == 0 and plan.is_migrate == 0: __driver_workspace_messages_deserialize_raw(with_fs_read_file(msg_path)) else: []
+            s.intercept_started = true
+            s = ws_enqueue_compile_result(s, &result, &raw_msgs)
+            ws_state_store(self.id, s)
+            return result
+        ws_run_compile_child_with_messages(self.id, plan, "")
 
     pub fn begin_intercept() -> Unit:
         tool_capability_require(self.token, "Workspace")
-        with_eprint("error: Workspace.begin_intercept requires compiler driver comptime evaluation\n")
-        exit(97)
+        let s = ws_state_load(self.id)
+        if s.intercept_active:
+            with_eprint("error: Workspace.begin_intercept called while interception is already active\n")
+            exit(1)
+        s.intercept_active = true
+        s.intercept_started = false
+        s.intercept_terminal = false
+        s.generation = s.generation + 1
+        if s.generation <= 0:
+            s.generation = 1
+        s.messages = []
+        s.message_cursor = 0
+        s.pending_link_active = false
+        ws_state_store(self.id, s)
 
     pub fn wait_for_message() -> CompilerMessageEnvelope:
         tool_capability_require(self.token, "Workspace")
-        with_eprint("error: Workspace.wait_for_message requires compiler driver comptime evaluation\n")
-        exit(97)
+        var s = ws_state_load(self.id)
+        if not s.intercept_active:
+            with_eprint("error: Workspace.wait_for_message called without active interception\n")
+            exit(1)
+        if (s.message_cursor as i64) >= s.messages.len() and not s.intercept_terminal:
+            if s.pending_link_active:
+                s = ws_finish_intercept_link(self.id, s)
+            else if not s.intercept_started:
+                s = ws_start_intercept_compile(self.id, s)
+            ws_state_store(self.id, s)
+        if (s.message_cursor as i64) < s.messages.len():
+            let msg = wp_deserialize_message(s.messages[s.message_cursor])
+            let name = with_str_clone_ref(s.name)
+            let gen = s.generation
+            s.message_cursor = s.message_cursor + 1
+            ws_state_store(self.id, s)
+            return CompilerMessageEnvelope { workspace_name: name, generation: gen, message: msg }
+        if s.intercept_terminal:
+            let span = SourceSpan { file: "", start: -1, end: -1, line: -1, column: -1 }
+            return CompilerMessageEnvelope {
+                workspace_name: with_str_clone_ref(s.name),
+                generation: s.generation,
+                message: CompilerMessage.Error(1, "Workspace message queue is closed", span),
+            }
+        with_eprint("error: Workspace.wait_for_message requires a pending message; cooperative suspension is not implemented yet\n")
+        exit(1)
 
     pub fn end_intercept() -> Unit:
         tool_capability_require(self.token, "Workspace")
-        with_eprint("error: Workspace.end_intercept requires compiler driver comptime evaluation\n")
-        exit(97)
+        let s = ws_state_load(self.id)
+        if not s.intercept_active:
+            with_eprint("error: Workspace.end_intercept called without active interception\n")
+            exit(1)
+        if s.intercept_terminal and (s.message_cursor as i64) < s.messages.len():
+            with_eprint("error: Workspace.end_intercept called before terminal message was consumed\n")
+            exit(1)
+        s.intercept_active = false
+        ws_state_store(self.id, s)
 
     pub fn set_link_command(command: LinkCommand) -> Unit:
         tool_capability_require(self.token, "Workspace")
-        with_eprint("error: Workspace.set_link_command requires compiler driver comptime evaluation\n")
-        exit(97)
+        let s = ws_state_load(self.id)
+        if not s.pending_link_active:
+            with_eprint("error: Workspace.set_link_command called without a pending PRE_LINK command\n")
+            exit(1)
+        if command.linker != s.pending_link_command.linker:
+            with_eprint("error: Workspace.set_link_command cannot change linker without ProcessRunner authority\n")
+            exit(1)
+        if not ws_link_command_outputs_superset(&command, &s.pending_link_command):
+            with_eprint("error: Workspace.set_link_command replacement must preserve declared outputs\n")
+            exit(1)
+        s.pending_link_command = command
+        ws_state_store(self.id, s)
 
 pub fn parallel(workspaces: List[Workspace]) -> List[BuildResult]:
-    with_eprint("error: parallel requires compiler driver comptime evaluation\n")
-    exit(97)
+    ws_run_parallel(&workspaces)
 
 pub fn process_env() -> ProcessEnv:
     ProcessEnv { vars: [] }
@@ -3149,15 +3208,318 @@ pub fn __driver_workspace_plan_deserialize(text: &str) -> WorkspaceCompilePlan:
     out.valid = valid
     out
 
-// ── #921 C1: native Workspace (plain compiles) ─────────────────────────
+// ── #921 C2: workspace message & prelink/link wire format ──────────────
+
+fn wp_put_span(out: &str, s: &SourceSpan) -> str:
+    var acc = wp_put_str(out, s.file)
+    acc = wp_put_int(acc, s.start)
+    acc = wp_put_int(acc, s.end)
+    acc = wp_put_int(acc, s.line)
+    wp_put_int(acc, s.column)
+
+fn wp_put_diag(out: &str, d: &DiagnosticSummary) -> str:
+    var acc = wp_put_str(out, d.severity)
+    acc = wp_put_str(acc, d.message)
+    wp_put_span(acc, &d.source)
+
+fn wp_put_artifact(out: &str, a: &Artifact) -> str:
+    var acc = wp_put_int(out, a.kind as i32)
+    wp_put_str(acc, a.path)
+
+fn wp_put_build_result(out: &str, r: &BuildResult) -> str:
+    var acc = wp_put_int(out, r.status as i32)
+    acc = wp_put_int(acc, r.rc)
+    acc = wp_put_str(acc, r.workspace_name)
+    acc = wp_put_int(acc, r.artifacts.len64() as i32)
+    for a in r.artifacts:
+        acc = wp_put_artifact(acc, a)
+    acc = wp_put_int(acc, r.diagnostics.len64() as i32)
+    for d in r.diagnostics:
+        acc = wp_put_diag(acc, d)
+    acc
+
+fn wp_put_decl(out: &str, d: &DeclSummary) -> str:
+    var acc = wp_put_int(out, d.version)
+    acc = wp_put_int(acc, d.kind as i32)
+    acc = wp_put_str(acc, d.module_name)
+    acc = wp_put_str(acc, d.name)
+    acc = wp_put_str(acc, d.qualified_name)
+    acc = wp_put_bool(acc, d.public_value)
+    acc = wp_put_str(acc, d.docs)
+    acc = wp_put_str(acc, d.type_text)
+    acc = wp_put_str(acc, d.return_type_text)
+    acc = wp_put_int(acc, d.param_count)
+    acc = wp_put_int(acc, d.generic_param_count)
+    acc = wp_put_str(acc, d.receiver_type_text)
+    acc = wp_put_span(acc, &d.source)
+    wp_put_list(acc, d.notes)
+
+fn wp_put_link_command(out: &str, cmd: &LinkCommand) -> str:
+    var acc = wp_put_str(out, cmd.linker)
+    acc = wp_put_list(acc, cmd.args)
+    acc = wp_put_str(acc, cmd.cwd)
+    acc = wp_put_int(acc, cmd.env.len64() as i32)
+    for ev in cmd.env:
+        acc = wp_put_str(acc, ev.name)
+        acc = wp_put_str(acc, ev.value)
+    acc = wp_put_list(acc, cmd.inputs)
+    wp_put_list(acc, cmd.outputs)
+
+impl WpCursor:
+    mut fn next_span() -> SourceSpan:
+        let file = self.next_str()
+        let start = self.next_int()
+        let end = self.next_int()
+        let line = self.next_int()
+        let column = self.next_int()
+        SourceSpan { file, start, end, line, column }
+
+    mut fn next_diag() -> DiagnosticSummary:
+        let severity = self.next_str()
+        let message = self.next_str()
+        let source = self.next_span()
+        DiagnosticSummary { severity, message, source }
+
+    mut fn next_artifact() -> Artifact:
+        let kind = self.next_int() as ArtifactKind
+        let path = self.next_str()
+        Artifact { kind, path }
+
+    mut fn next_build_result() -> BuildResult:
+        let status = self.next_int() as BuildStatus
+        let rc = self.next_int()
+        let workspace_name = self.next_str()
+        let ac = self.next_int()
+        let artifacts = []
+        for _ in 0..ac:
+            artifacts.push(self.next_artifact())
+        let dc = self.next_int()
+        let diagnostics = []
+        for _ in 0..dc:
+            diagnostics.push(self.next_diag())
+        BuildResult { status, rc, workspace_name, artifacts, diagnostics }
+
+    mut fn next_decl() -> DeclSummary:
+        let version = self.next_int()
+        let kind = self.next_int() as DeclKind
+        let module_name = self.next_str()
+        let name = self.next_str()
+        let qualified_name = self.next_str()
+        let public_value = self.next_bool()
+        let docs = self.next_str()
+        let type_text = self.next_str()
+        let return_type_text = self.next_str()
+        let param_count = self.next_int()
+        let generic_param_count = self.next_int()
+        let receiver_type_text = self.next_str()
+        let source = self.next_span()
+        let notes = self.next_list()
+        DeclSummary {
+            version, kind, module_name, name, qualified_name, public_value, docs,
+            type_text, return_type_text, param_count, generic_param_count,
+            receiver_type_text, source, notes,
+        }
+
+    mut fn next_link_command() -> LinkCommand:
+        let linker = self.next_str()
+        let args = self.next_list()
+        let cwd = self.next_str()
+        let ec = self.next_int()
+        let env = []
+        for _ in 0..ec:
+            let name = self.next_str()
+            let value = self.next_str()
+            env.push(EnvVar { name, value })
+        let inputs = self.next_list()
+        let outputs = self.next_list()
+        LinkCommand { linker, args, cwd, env, inputs, outputs }
+
+fn wp_empty_link_command() -> LinkCommand:
+    LinkCommand { linker: "", args: [], cwd: "", env: [], inputs: [], outputs: [] }
+
+fn wp_serialize_message(m: &CompilerMessage) -> str:
+    match m:
+        CompilerMessage.Phase(p) =>
+            wp_put_int(wp_put_int("", 0), p as i32)
+        CompilerMessage.File(path) =>
+            wp_put_str(wp_put_int("", 1), path)
+        CompilerMessage.Import(a, b) =>
+            wp_put_str(wp_put_str(wp_put_int("", 2), a), b)
+        CompilerMessage.Typechecked(decls) =>
+            var acc = wp_put_int(wp_put_int("", 3), decls.len64() as i32)
+            for d in decls:
+                acc = wp_put_decl(acc, d)
+            acc
+        CompilerMessage.Diagnostic(diag) =>
+            wp_put_diag(wp_put_int("", 4), diag)
+        CompilerMessage.Artifact(art) =>
+            wp_put_artifact(wp_put_int("", 5), art)
+        CompilerMessage.PreLink(cmd) =>
+            wp_put_link_command(wp_put_int("", 6), cmd)
+        CompilerMessage.Linked(cmd, rc) =>
+            wp_put_int(wp_put_link_command(wp_put_int("", 7), cmd), rc)
+        CompilerMessage.Complete(res) =>
+            wp_put_build_result(wp_put_int("", 8), res)
+        CompilerMessage.Error(code, msg, span) =>
+            wp_put_span(wp_put_str(wp_put_int(wp_put_int("", 9), code), msg), span)
+        CompilerMessage.DebugDump(text) =>
+            wp_put_str(wp_put_int("", 10), text)
+
+fn wp_deserialize_message(text: &str) -> CompilerMessage:
+    var c = WpCursor { text: with_str_clone_ref(text), pos: 0, ok: 1 }
+    let tag = c.next_int()
+    if tag == 0:
+        return CompilerMessage.Phase(c.next_int() as CompilerPhase)
+    if tag == 1:
+        return CompilerMessage.File(c.next_str())
+    if tag == 2:
+        let a = c.next_str()
+        let b = c.next_str()
+        return CompilerMessage.Import(a, b)
+    if tag == 3:
+        let count = c.next_int()
+        let decls = []
+        for _ in 0..count:
+            decls.push(c.next_decl())
+        return CompilerMessage.Typechecked(decls)
+    if tag == 4:
+        return CompilerMessage.Diagnostic(c.next_diag())
+    if tag == 5:
+        return CompilerMessage.Artifact(c.next_artifact())
+    if tag == 6:
+        return CompilerMessage.PreLink(c.next_link_command())
+    if tag == 7:
+        let cmd = c.next_link_command()
+        let rc = c.next_int()
+        return CompilerMessage.Linked(cmd, rc)
+    if tag == 8:
+        return CompilerMessage.Complete(c.next_build_result())
+    if tag == 9:
+        let code = c.next_int()
+        let msg = c.next_str()
+        let span = c.next_span()
+        return CompilerMessage.Error(code, msg, span)
+    CompilerMessage.DebugDump(c.next_str())
+
+pub fn __driver_workspace_messages_serialize(messages: &List[CompilerMessage]) -> str:
+    var acc = wp_put_int("", messages.len64() as i32)
+    for m in messages:
+        acc = wp_put_str(acc, wp_serialize_message(m))
+    acc
+
+pub fn __driver_workspace_messages_deserialize_raw(text: &str) -> List[str]:
+    if text.len() == 0:
+        return []
+    var c = WpCursor { text: with_str_clone_ref(text), pos: 0, ok: 1 }
+    let count = c.next_int()
+    let out = []
+    for _ in 0..count:
+        out.push(c.next_str())
+    if c.ok == 0:
+        return []
+    out
+
+pub type WorkspacePrelinkResult {
+    pub ok: i32,
+    pub messages: List[CompilerMessage],
+    pub obj_path: str,
+    pub bin_path: str,
+    pub debug_info: bool,
+    pub cleanup_files: List[str],
+    pub link_command: LinkCommand,
+}
+
+pub fn __driver_workspace_prelink_serialize(r: &WorkspacePrelinkResult) -> str:
+    var acc = wp_put_int("", r.ok)
+    acc = wp_put_str(acc, __driver_workspace_messages_serialize(&r.messages))
+    acc = wp_put_str(acc, r.obj_path)
+    acc = wp_put_str(acc, r.bin_path)
+    acc = wp_put_bool(acc, r.debug_info)
+    acc = wp_put_list(acc, r.cleanup_files)
+    wp_put_link_command(acc, &r.link_command)
+
+type WsPrelinkLoaded {
+    ok: i32,
+    raw_messages: List[str],
+    obj_path: str,
+    bin_path: str,
+    debug_info: bool,
+    cleanup_files: List[str],
+    link_command: LinkCommand,
+}
+
+fn ws_prelink_deserialize(text: &str) -> WsPrelinkLoaded:
+    var c = WpCursor { text: with_str_clone_ref(text), pos: 0, ok: 1 }
+    let ok = c.next_int()
+    let raw_blob = c.next_str()
+    let obj_path = c.next_str()
+    let bin_path = c.next_str()
+    let debug_info = c.next_bool()
+    let cleanup_files = c.next_list()
+    let link_command = c.next_link_command()
+    if c.ok == 0:
+        return WsPrelinkLoaded {
+            ok: 0, raw_messages: [], obj_path: "", bin_path: "",
+            debug_info: true, cleanup_files: [], link_command: wp_empty_link_command(),
+        }
+    WsPrelinkLoaded {
+        ok,
+        raw_messages: __driver_workspace_messages_deserialize_raw(raw_blob),
+        obj_path,
+        bin_path,
+        debug_info,
+        cleanup_files,
+        link_command,
+    }
+
+pub type WorkspaceLinkRequest {
+    pub obj_path: str,
+    pub bin_path: str,
+    pub debug_info: bool,
+    pub cleanup_files: List[str],
+    pub link_command: LinkCommand,
+}
+
+pub fn __driver_workspace_link_req_serialize(r: &WorkspaceLinkRequest) -> str:
+    var acc = wp_put_str("", r.obj_path)
+    acc = wp_put_str(acc, r.bin_path)
+    acc = wp_put_bool(acc, r.debug_info)
+    acc = wp_put_list(acc, r.cleanup_files)
+    wp_put_link_command(acc, &r.link_command)
+
+pub fn __driver_workspace_link_req_deserialize(text: &str) -> WorkspaceLinkRequest:
+    var c = WpCursor { text: with_str_clone_ref(text), pos: 0, ok: 1 }
+    let obj_path = c.next_str()
+    let bin_path = c.next_str()
+    let debug_info = c.next_bool()
+    let cleanup_files = c.next_list()
+    let link_command = c.next_link_command()
+    WorkspaceLinkRequest { obj_path, bin_path, debug_info, cleanup_files, link_command }
+
+pub type WorkspaceLinkResult {
+    pub rc: i32,
+    pub link_command: LinkCommand,
+}
+
+pub fn __driver_workspace_link_res_serialize(r: &WorkspaceLinkResult) -> str:
+    var acc = wp_put_int("", r.rc)
+    wp_put_link_command(acc, &r.link_command)
+
+pub fn __driver_workspace_link_res_deserialize(text: &str) -> WorkspaceLinkResult:
+    var c = WpCursor { text: with_str_clone_ref(text), pos: 0, ok: 1 }
+    let rc = c.next_int()
+    let link_command = c.next_link_command()
+    if c.ok == 0:
+        return WorkspaceLinkResult { rc: 1, link_command: wp_empty_link_command() }
+    WorkspaceLinkResult { rc, link_command }
+
+// ── #921 C1/C2: native Workspace (plain, migrate, intercept, parallel) ─
 // Workspace state is file-backed under
 // <root>/out/tmp/workspace-native/<pid>/<id>/ because the public surface
 // takes `self: &Self` handles (the evaluator kept state in its records;
-// the native runner keeps it on disk). compile() serializes the same
-// WorkspaceCompilePlan the driver uses and spawns the same
-// `with __workspace-compile` child (D24) via WITH_BUILD_COMPILER.
-// Migrate and intercept surfaces still exit 97 (evaluator fallback).
-
+// the native runner keeps it on disk). Every compile, migrate, prelink,
+// link, and parallel fan-out spawns `with __workspace-compile` children
+// (D24) via WITH_BUILD_COMPILER — no comptime evaluator fallback remains.
 
 fn ws_root() -> str:
     let root = with_getenv_str("WITH_BUILD_RUNNER_ROOT")
@@ -3175,6 +3537,22 @@ type WsState {
     string_texts: List[str],
     has_options: bool,
     options: BuildOptions,
+    has_migrate: bool,
+    migrate: MigrateOptions,
+    intercept_active: bool,
+    intercept_started: bool,
+    intercept_terminal: bool,
+    generation: i32,
+    message_cursor: i32,
+    messages: List[str],
+    pending_link_active: bool,
+    pending_link_obj_path: str,
+    pending_link_bin_path: str,
+    pending_link_output_path: str,
+    pending_link_output_kind: i32,
+    pending_link_debug_info: bool,
+    pending_link_cleanup_files: List[str],
+    pending_link_command: LinkCommand,
 }
 
 fn ws_default_options() -> BuildOptions:
@@ -3184,6 +3562,28 @@ fn ws_default_options() -> BuildOptions:
         prelude_mode: PreludeMode.Full, overflow_mode: OverflowMode.Default, deterministic: false,
         target: BuildTarget.native, include_paths: [], defines: [],
         link_libs: [], compiler_hooks_enabled: true,
+    }
+
+fn ws_default_migrate_options() -> MigrateOptions:
+    MigrateOptions {
+        source_path: "", output_path: "", include_paths: [], forced_includes: [],
+        defines: [], exclude_basenames: [], check_mode: false, diff_mode: false,
+        stats_mode: false, no_c_export: true, c_export_functions: false,
+        convert_goto_to_structured: false, block_style: 0, width_slice: 8,
+        shared_defs: "", migrate_one: "", shared_fragment: "", ir_roundtrip: false,
+    }
+
+fn ws_state_empty(name: &str) -> WsState:
+    WsState {
+        name: with_str_clone_ref(name), files: [], string_names: [], string_texts: [],
+        has_options: false, options: ws_default_options(),
+        has_migrate: false, migrate: ws_default_migrate_options(),
+        intercept_active: false, intercept_started: false, intercept_terminal: false,
+        generation: 0, message_cursor: 0, messages: [],
+        pending_link_active: false, pending_link_obj_path: "", pending_link_bin_path: "",
+        pending_link_output_path: "", pending_link_output_kind: 0,
+        pending_link_debug_info: true, pending_link_cleanup_files: [],
+        pending_link_command: wp_empty_link_command(),
     }
 
 fn ws_state_serialize(s: &WsState) -> str:
@@ -3208,12 +3608,45 @@ fn ws_state_serialize(s: &WsState) -> str:
     out = wp_put_list(out, s.options.defines)
     out = wp_put_list(out, s.options.link_libs)
     out = wp_put_bool(out, s.options.compiler_hooks_enabled)
+    out = wp_put_bool(out, s.has_migrate)
+    out = wp_put_str(out, s.migrate.source_path)
+    out = wp_put_str(out, s.migrate.output_path)
+    out = wp_put_list(out, s.migrate.include_paths)
+    out = wp_put_list(out, s.migrate.forced_includes)
+    out = wp_put_list(out, s.migrate.defines)
+    out = wp_put_list(out, s.migrate.exclude_basenames)
+    out = wp_put_bool(out, s.migrate.check_mode)
+    out = wp_put_bool(out, s.migrate.diff_mode)
+    out = wp_put_bool(out, s.migrate.stats_mode)
+    out = wp_put_bool(out, s.migrate.no_c_export)
+    out = wp_put_bool(out, s.migrate.c_export_functions)
+    out = wp_put_bool(out, s.migrate.convert_goto_to_structured)
+    out = wp_put_int(out, s.migrate.block_style)
+    out = wp_put_int(out, s.migrate.width_slice)
+    out = wp_put_str(out, s.migrate.shared_defs)
+    out = wp_put_str(out, s.migrate.migrate_one)
+    out = wp_put_str(out, s.migrate.shared_fragment)
+    out = wp_put_bool(out, s.migrate.ir_roundtrip)
+    out = wp_put_bool(out, s.intercept_active)
+    out = wp_put_bool(out, s.intercept_started)
+    out = wp_put_bool(out, s.intercept_terminal)
+    out = wp_put_int(out, s.generation)
+    out = wp_put_int(out, s.message_cursor)
+    out = wp_put_list(out, s.messages)
+    out = wp_put_bool(out, s.pending_link_active)
+    out = wp_put_str(out, s.pending_link_obj_path)
+    out = wp_put_str(out, s.pending_link_bin_path)
+    out = wp_put_str(out, s.pending_link_output_path)
+    out = wp_put_int(out, s.pending_link_output_kind)
+    out = wp_put_bool(out, s.pending_link_debug_info)
+    out = wp_put_list(out, s.pending_link_cleanup_files)
+    out = wp_put_link_command(out, &s.pending_link_command)
     out
 
 fn ws_state_load(id: i32) -> WsState:
     let text = with_fs_read_file(ws_state_path(id))
-    let c = WpCursor { text: with_str_clone_ref(text), pos: 0, ok: if text.len() > 0: 1 else: 0 }
-    let s = WsState { name: "", files: [], string_names: [], string_texts: [], has_options: false, options: ws_default_options() }
+    var c = WpCursor { text: with_str_clone_ref(text), pos: 0, ok: if text.len() > 0: 1 else: 0 }
+    let s = ws_state_empty("")
     if c.ok == 0:
         return s
     s.name = c.next_str()
@@ -3236,6 +3669,39 @@ fn ws_state_load(id: i32) -> WsState:
     s.options.defines = c.next_list()
     s.options.link_libs = c.next_list()
     s.options.compiler_hooks_enabled = c.next_bool()
+    s.has_migrate = c.next_bool()
+    s.migrate.source_path = c.next_str()
+    s.migrate.output_path = c.next_str()
+    s.migrate.include_paths = c.next_list()
+    s.migrate.forced_includes = c.next_list()
+    s.migrate.defines = c.next_list()
+    s.migrate.exclude_basenames = c.next_list()
+    s.migrate.check_mode = c.next_bool()
+    s.migrate.diff_mode = c.next_bool()
+    s.migrate.stats_mode = c.next_bool()
+    s.migrate.no_c_export = c.next_bool()
+    s.migrate.c_export_functions = c.next_bool()
+    s.migrate.convert_goto_to_structured = c.next_bool()
+    s.migrate.block_style = c.next_int()
+    s.migrate.width_slice = c.next_int()
+    s.migrate.shared_defs = c.next_str()
+    s.migrate.migrate_one = c.next_str()
+    s.migrate.shared_fragment = c.next_str()
+    s.migrate.ir_roundtrip = c.next_bool()
+    s.intercept_active = c.next_bool()
+    s.intercept_started = c.next_bool()
+    s.intercept_terminal = c.next_bool()
+    s.generation = c.next_int()
+    s.message_cursor = c.next_int()
+    s.messages = c.next_list()
+    s.pending_link_active = c.next_bool()
+    s.pending_link_obj_path = c.next_str()
+    s.pending_link_bin_path = c.next_str()
+    s.pending_link_output_path = c.next_str()
+    s.pending_link_output_kind = c.next_int()
+    s.pending_link_debug_info = c.next_bool()
+    s.pending_link_cleanup_files = c.next_list()
+    s.pending_link_command = c.next_link_command()
     s
 
 fn ws_state_store(id: i32, s: &WsState):
@@ -3259,15 +3725,16 @@ fn ws_alloc_id(name: &str) -> i32:
             id = id * 10 + (ch - 48)
             i = i + 1
     let _w = with_fs_write_file(counter_path, f"{id + 1}")
-    let s = WsState { name: with_str_clone_ref(name), files: [], string_names: [], string_texts: [], has_options: false, options: ws_default_options() }
+    let s = ws_state_empty(name)
     ws_state_store(id, s)
     id
 
-// Fall back to the comptime evaluator (the driver re-runs the action);
-// the reserved exit code the driver maps to a re-run, never a failure.
-fn ws_needs_evaluator(what: &str) -> Never:
-    with_eprint("note: Workspace." ++ what ++ " runs through the comptime evaluator; falling back\n")
-    exit(97)
+fn ws_compiler_exe() -> str:
+    let compiler = with_getenv_str("WITH_BUILD_COMPILER")
+    if compiler.len() == 0:
+        with_eprint("error: Workspace native operation requires WITH_BUILD_COMPILER to name the driver executable\n")
+        exit(1)
+    compiler
 
 fn ws_path(root: &str, path: &str) -> str:
     if path.len() == 0:
@@ -3279,12 +3746,65 @@ fn ws_path(root: &str, path: &str) -> str:
         return with_str_clone_ref(path)
     clean_root ++ "/" ++ path
 
-// Faithful port of the driver's workspace_compile_plan (non-migrate arm);
-// the evaluator's dynamic option lookups become typed field reads with
-// the same defaults. Divergence here is a correctness bug, not drift —
-// both sides feed the same child.
+fn ws_path_list(root: &str, values: &List[str]) -> List[str]:
+    let out = []
+    for value in values:
+        out.push(ws_path(root, value))
+    out
+
+// Faithful port of the driver's workspace_compile_plan (both migrate and
+// compile arms); both sides share WorkspaceCompilePlan and feed the same
+// `with __workspace-compile` child.
 fn ws_build_plan(state: &WsState, project_root: &str) -> WorkspaceCompilePlan:
     let plan = __driver_workspace_plan_invalid()
+    if state.has_migrate and state.migrate.source_path.len() > 0:
+        if state.migrate.check_mode or state.migrate.diff_mode or state.migrate.stats_mode:
+            with_eprint("error: Workspace.compile migrate check/diff/stats modes are not implemented yet\n")
+            exit(1)
+        if state.migrate.ir_roundtrip:
+            with_eprint("error: Workspace.compile migrate ir_roundtrip mode is not implemented yet\n")
+            exit(1)
+        let migrate_source_option = with_str_clone_ref(state.migrate.source_path)
+        let migrate_source = ws_path(project_root, migrate_source_option)
+        var migrate_output = with_str_clone_ref(state.migrate.output_path)
+        let is_c_or_h = migrate_source.len() > 2 and (migrate_source.ends_with(".c") or migrate_source.ends_with(".h"))
+        let migrate_is_dir = (with_fs_is_dir(migrate_source) != 0 or (migrate_source.len() > 2 and not is_c_or_h)) as i32
+        if migrate_output.len() == 0:
+            if migrate_is_dir != 0:
+                migrate_output = migrate_source_option ++ "_migrated"
+            else if migrate_source_option.len() > 2 and migrate_source_option.ends_with(".c"):
+                migrate_output = migrate_source_option.slice(0, migrate_source_option.len() - 2) ++ ".with"
+            else:
+                migrate_output = migrate_source_option ++ ".with"
+        var excludes = ""
+        for ex in state.migrate.exclude_basenames:
+            excludes = excludes ++ "|" ++ ex ++ "|"
+        plan.valid = 1
+        plan.name = with_str_clone_ref(state.name)
+        plan.is_migrate = 1
+        plan.final_output = with_str_clone_ref(migrate_output)
+        plan.absolute_output = ws_path(project_root, migrate_output)
+        plan.opt_level = 0
+        plan.debug_info = false
+        plan.compiler_hooks_enabled = false
+        plan.prelude_mode = state.options.prelude_mode as i32
+        plan.overflow_mode = -1
+        plan.migrate_is_dir = migrate_is_dir
+        plan.migrate_source = migrate_source
+        plan.migrate_include_paths = ws_path_list(project_root, &state.migrate.include_paths)
+        plan.migrate_forced_includes = ws_path_list(project_root, &state.migrate.forced_includes)
+        plan.migrate_defines = tool_clone_str_list(state.migrate.defines)
+        plan.migrate_exclude_basenames = excludes
+        plan.migrate_no_c_export = state.migrate.no_c_export
+        plan.migrate_c_export_functions = state.migrate.c_export_functions
+        plan.migrate_convert_goto_to_structured = state.migrate.convert_goto_to_structured
+        plan.migrate_block_style = state.migrate.block_style
+        plan.migrate_width_slice = state.migrate.width_slice
+        plan.migrate_shared_defs = with_str_clone_ref(state.migrate.shared_defs)
+        plan.migrate_one = with_str_clone_ref(state.migrate.migrate_one)
+        plan.migrate_shared_fragment = with_str_clone_ref(state.migrate.shared_fragment)
+        return plan
+
     if state.options.target as i32 != 0:
         with_eprint("error: Workspace.compile currently supports only the native target\n")
         exit(1)
@@ -3346,8 +3866,21 @@ fn ws_artifact_kind_for_output(output_kind: i32) -> ArtifactKind:
     if output_kind == 5: return ArtifactKind.diagnostics
     ArtifactKind.executable
 
-fn ws_run_compile_child(id: i32, plan: &WorkspaceCompilePlan) -> BuildResult:
-    let compiler = with_getenv_str("WITH_BUILD_COMPILER")
+fn ws_build_result_for_plan(plan: &WorkspaceCompilePlan, child_rc: i32) -> BuildResult:
+    let artifacts = []
+    let kind = if plan.is_migrate != 0: ArtifactKind.source_tree else: ws_artifact_kind_for_output(plan.output_kind)
+    let want_artifact_path = if plan.output_kind == 5 and plan.is_migrate == 0: "" ++ "" else: with_str_clone_ref(plan.final_output)
+    if child_rc == 0 and want_artifact_path.len() > 0:
+        artifacts.push(Artifact { kind, path: want_artifact_path })
+    BuildResult {
+        status: if child_rc == 0: BuildStatus.ok else: BuildStatus.failed,
+        rc: child_rc,
+        workspace_name: with_str_clone_ref(plan.name),
+        artifacts,
+        diagnostics: [],
+    }
+
+fn ws_check_std_corpus_guard(compiler: &str, plan: &WorkspaceCompilePlan):
     // #2249: a Workspace compile runs under WITH_BUILD_COMPILER — the DRIVER,
     // the pinned seed when the battery drives — never a compiler the tree
     // built. Say so in the log, and refuse a std corpus or its harness: those
@@ -3362,11 +3895,15 @@ fn ws_run_compile_child(id: i32, plan: &WorkspaceCompilePlan) -> BuildResult:
             with_eprint("error: Workspace.compile: " ++ sp ++ " is a std corpus module or its harness; the driver (" ++ compiler ++ ") is the pinned seed, so it is compiled by the compiler under test as a subprocess with --bundle-corpus, never through a Workspace\n")
             exit(1)
     print("[driver-compile] " ++ plan.name ++ " compiler=" ++ compiler ++ " files=" ++ ws_files)
-    if compiler.len() == 0:
-        ws_needs_evaluator("compile (no WITH_BUILD_COMPILER)")
+
+fn ws_run_compile_child_with_messages(id: i32, plan: &WorkspaceCompilePlan, msg_path: &str) -> BuildResult:
+    let compiler = ws_compiler_exe()
+    ws_check_std_corpus_guard(compiler, plan)
     let plan_path = ws_dir(id) ++ "/plan.txt"
     let result_path = ws_dir(id) ++ "/result.txt"
     let _rm = with_fs_remove_file(result_path)
+    if msg_path.len() > 0:
+        let _rm_m = with_fs_remove_file(msg_path)
     if with_fs_write_file(plan_path, __driver_workspace_plan_serialize(plan)) != 0:
         with_eprint("error: Workspace.compile could not write the plan file\n")
         exit(1)
@@ -3374,6 +3911,8 @@ fn ws_run_compile_child(id: i32, plan: &WorkspaceCompilePlan) -> BuildResult:
     argv = argv ++ "__workspace-compile\0"
     argv = argv ++ plan_path ++ "\0"
     argv = argv ++ result_path ++ "\0"
+    if msg_path.len() > 0:
+        argv = argv ++ msg_path ++ "\0"
     let rc = with_exec_argv(argv)
     let result_text = with_fs_read_file(result_path)
     var child_rc = rc
@@ -3382,17 +3921,198 @@ fn ws_run_compile_child(id: i32, plan: &WorkspaceCompilePlan) -> BuildResult:
         let file_rc = c.next_int()
         if c.ok != 0 and child_rc == 0:
             child_rc = file_rc
-    let artifacts: List[Artifact] = []
-    let want_artifact_path = if plan.output_kind == 5: "" ++ "" else: with_str_clone_ref(plan.final_output)
-    if child_rc == 0 and want_artifact_path.len() > 0:
-        artifacts.push(Artifact { kind: ws_artifact_kind_for_output(plan.output_kind), path: want_artifact_path })
-    BuildResult {
-        status: if child_rc == 0: BuildStatus.ok else: BuildStatus.failed,
-        rc: child_rc,
-        workspace_name: with_str_clone_ref(plan.name),
+    ws_build_result_for_plan(plan, child_rc)
+
+fn ws_enqueue_compile_result(state: WsState, result: &BuildResult, raw_msgs: &List[str]) -> WsState:
+    let out = state
+    for m in raw_msgs:
+        out.messages.push(with_str_clone_ref(m))
+    for art in result.artifacts:
+        let copied = Artifact { kind: art.kind, path: with_str_clone_ref(art.path) }
+        out.messages.push(wp_serialize_message(&CompilerMessage.Artifact(copied)))
+    out.messages.push(wp_serialize_message(&CompilerMessage.Phase(CompilerPhase.complete)))
+    let copied_arts = []
+    for art in result.artifacts:
+        copied_arts.push(Artifact { kind: art.kind, path: with_str_clone_ref(art.path) })
+    let res_copy = BuildResult {
+        status: result.status,
+        rc: result.rc,
+        workspace_name: with_str_clone_ref(result.workspace_name),
+        artifacts: copied_arts,
+        diagnostics: [],
+    }
+    out.messages.push(wp_serialize_message(&CompilerMessage.Complete(res_copy)))
+    out.intercept_terminal = true
+    out
+
+fn ws_link_command_outputs_superset(replacement: &LinkCommand, original: &LinkCommand) -> bool:
+    for orig_out in original.outputs:
+        var found = false
+        for rep_out in replacement.outputs:
+            if rep_out == orig_out:
+                found = true
+        if not found:
+            return false
+    true
+
+fn ws_start_intercept_compile(id: i32, state: WsState) -> WsState:
+    let out = state
+    out.intercept_started = true
+    if out.has_migrate and out.migrate.source_path.len() > 0:
+        with_eprint("error: Workspace.intercept does not support MigrateOptions in Phase D\n")
+        exit(1)
+    if out.options.target as i32 != 0:
+        with_eprint("error: Workspace.intercept currently supports only the native target\n")
+        exit(1)
+    if out.options.output_kind as i32 != 0:
+        with_eprint("error: Workspace.intercept currently supports binary output only\n")
+        exit(1)
+    let plan = ws_build_plan(out, with_getenv_str("WITH_BUILD_RUNNER_ROOT"))
+    let compiler = ws_compiler_exe()
+    let plan_path = ws_dir(id) ++ "/prelink-plan.txt"
+    let result_path = ws_dir(id) ++ "/prelink-result.txt"
+    let _rm = with_fs_remove_file(result_path)
+    if with_fs_write_file(plan_path, __driver_workspace_plan_serialize(&plan)) != 0:
+        with_eprint("error: Workspace.intercept could not write the prelink plan file\n")
+        exit(1)
+    var argv = compiler ++ "\0"
+    argv = argv ++ "__workspace-compile\0"
+    argv = argv ++ "--prelink\0"
+    argv = argv ++ plan_path ++ "\0"
+    argv = argv ++ result_path ++ "\0"
+    let rc = with_exec_argv(argv)
+    let loaded = ws_prelink_deserialize(with_fs_read_file(result_path))
+    if rc != 0 or loaded.ok == 0:
+        with_eprint("error: Workspace.intercept failed before PRE_LINK\n")
+        exit(1)
+    for m in loaded.raw_messages:
+        out.messages.push(with_str_clone_ref(m))
+    out.pending_link_active = true
+    out.pending_link_obj_path = loaded.obj_path
+    out.pending_link_bin_path = loaded.bin_path
+    out.pending_link_output_path = plan.final_output
+    out.pending_link_output_kind = plan.output_kind
+    out.pending_link_debug_info = loaded.debug_info
+    out.pending_link_cleanup_files = loaded.cleanup_files
+    out.pending_link_command = loaded.link_command
+    out
+
+fn ws_finish_intercept_link(id: i32, state: WsState) -> WsState:
+    var out = state
+    if not out.pending_link_active:
+        return out
+    let compiler = ws_compiler_exe()
+    let req = WorkspaceLinkRequest {
+        obj_path: with_str_clone_ref(out.pending_link_obj_path),
+        bin_path: with_str_clone_ref(out.pending_link_bin_path),
+        debug_info: out.pending_link_debug_info,
+        cleanup_files: tool_clone_str_list(out.pending_link_cleanup_files),
+        link_command: out.pending_link_command,
+    }
+    let req_path = ws_dir(id) ++ "/link-req.txt"
+    let res_path = ws_dir(id) ++ "/link-res.txt"
+    let _rm = with_fs_remove_file(res_path)
+    if with_fs_write_file(req_path, __driver_workspace_link_req_serialize(&req)) != 0:
+        with_eprint("error: Workspace.intercept could not write the link request file\n")
+        exit(1)
+    var argv = compiler ++ "\0"
+    argv = argv ++ "__workspace-compile\0"
+    argv = argv ++ "--link\0"
+    argv = argv ++ req_path ++ "\0"
+    argv = argv ++ res_path ++ "\0"
+    let exec_rc = with_exec_argv(argv)
+    let res = __driver_workspace_link_res_deserialize(with_fs_read_file(res_path))
+    let link_rc = if exec_rc != 0 and res.rc == 0: exec_rc else: res.rc
+    out.pending_link_active = false
+    out.pending_link_command = wp_empty_link_command()
+    out.messages.push(wp_serialize_message(&CompilerMessage.Phase(CompilerPhase.linked)))
+    out.messages.push(wp_serialize_message(&CompilerMessage.Linked(res.link_command, link_rc)))
+    let artifacts = []
+    if link_rc == 0 and out.pending_link_output_path.len() > 0:
+        artifacts.push(Artifact { kind: ws_artifact_kind_for_output(out.pending_link_output_kind), path: with_str_clone_ref(out.pending_link_output_path) })
+    let build_result = BuildResult {
+        status: if link_rc == 0: BuildStatus.ok else: BuildStatus.failed,
+        rc: link_rc,
+        workspace_name: with_str_clone_ref(out.name),
         artifacts,
         diagnostics: [],
     }
+    let no_raw = []
+    out = ws_enqueue_compile_result(out, &build_result, &no_raw)
+    out
+
+fn ws_run_parallel(workspaces: &List[Workspace]) -> List[BuildResult]:
+    let root = with_getenv_str("WITH_BUILD_RUNNER_ROOT")
+    let compiler = ws_compiler_exe()
+    let plans = []
+    let ws_ids = []
+    let intercepted = []
+    for ws in workspaces:
+        tool_capability_require(ws.token, "Workspace")
+        let s = ws_state_load(ws.id)
+        if s.intercept_active:
+            if s.intercept_started or s.messages.len() > 0 or s.pending_link_active:
+                with_eprint("error: parallel does not support partially consumed intercepted workspaces yet\n")
+                exit(1)
+        plans.push(ws_build_plan(s, root))
+        ws_ids.push(ws.id)
+        intercepted.push(s.intercept_active)
+    let par_dir = ws_root() ++ "/parallel"
+    let _mk = with_fs_mkdir_p(par_dir)
+    let pids = []
+    let result_paths = []
+    let msg_paths = []
+    let err_paths = []
+    for (i, plan) in plans.iter().enumerate():
+        let plan_path = par_dir ++ f"/plan-{i}.txt"
+        let result_path = par_dir ++ f"/result-{i}.txt"
+        let msg_path = if intercepted[i]: par_dir ++ f"/messages-{i}.txt" else: "" ++ ""
+        let out_path = par_dir ++ f"/stdout-{i}.log"
+        let err_path = par_dir ++ f"/stderr-{i}.log"
+        let _rm_r = with_fs_remove_file(result_path)
+        if msg_path.len() > 0:
+            let _rm_m = with_fs_remove_file(msg_path)
+        if with_fs_write_file(plan_path, __driver_workspace_plan_serialize(plan)) != 0:
+            with_eprint("error: parallel could not write the workspace plan file\n")
+            exit(1)
+        var argv = compiler ++ "\0"
+        argv = argv ++ "__workspace-compile\0"
+        argv = argv ++ plan_path ++ "\0"
+        argv = argv ++ result_path ++ "\0"
+        if msg_path.len() > 0:
+            argv = argv ++ msg_path ++ "\0"
+        let pid = with_exec_argv_capture_spawn(argv, out_path, err_path)
+        if pid <= 0:
+            with_eprint("error: parallel failed to spawn a workspace compile process\n")
+            exit(1)
+        pids.push(pid)
+        result_paths.push(result_path)
+        msg_paths.push(msg_path)
+        err_paths.push(err_path)
+    let results = []
+    for (i, plan) in plans.iter().enumerate():
+        let wait_rc = with_exec_wait(pids[i], 1200000)
+        let result_text = with_fs_read_file(result_paths[i])
+        var child_rc = wait_rc
+        if result_text.len() > 0:
+            let c = WpCursor { text: with_str_clone_ref(result_text), pos: 0, ok: 1 }
+            let file_rc = c.next_int()
+            if c.ok != 0 and child_rc == 0:
+                child_rc = file_rc
+        if child_rc != 0:
+            let err_text = with_fs_read_file(err_paths[i])
+            if err_text.len() > 0:
+                with_eprint(err_text)
+            with_eprint(f"error: parallel workspace '{plan.name}' failed with exit code {child_rc}\n")
+        let res = ws_build_result_for_plan(plan, child_rc)
+        if intercepted[i]:
+            var s = ws_state_load(ws_ids[i])
+            let raw_msgs = if child_rc == 0 and plan.is_migrate == 0: __driver_workspace_messages_deserialize_raw(with_fs_read_file(msg_paths[i])) else: []
+            s.intercept_started = true
+            s = ws_enqueue_compile_result(s, &res, &raw_msgs)
+            ws_state_store(ws_ids[i], s)
+        results.push(res)
+    results
 
 fn build_action_outputs(target: &Target) -> List[str]:
     let outputs: List[str] = []

@@ -9285,7 +9285,140 @@ fn bs_check_build_w_workspace_api(ctx: &ActionCtx, compiler_path: &str, base_dir
     let current_result = bs_run_cli_capture_cwd(ctx, compiler_path, "build-w-workspace-current-before-create", bs_blob_to_args(bs_argv_append("", "build")), BS_HANG_GUARD_MS, current_dir)
     if current_result.rc == 0:
         return bs_fail(ctx, "current_workspace before create unexpectedly succeeded")
-    bs_assert_contains(ctx, current_result.stderr, "current_workspace called before create_workspace", "build_w_workspace_current")
+    rc = bs_assert_contains(ctx, current_result.stderr, "current_workspace called before create_workspace", "build_w_workspace_current")
+    if rc != 0: return rc
+
+    // #921 C2: native build-runner executes Workspace intercept (including
+    // PreLink / set_link_command / Linked / Artifact / Complete / Closed),
+    // parallel() (both plain and intercepted), and set_migrate_options()
+    // without falling back to the comptime evaluator.
+    let c2_dir = bs_join(base_dir, "native_workspace_c2")
+    rc = bs_write_project_manifest(ctx, c2_dir, "nativec2")
+    if rc != 0: return rc
+    rc = bs_build_w_write_fixture(ctx, bs_join(c2_dir, "src/hello.with"), "fn greet() -> i32:\n    42\n\nfn main:\n    print(f\"hello {greet()}\")\n", ctx.target_name(), "native c2 hello source")
+    if rc != 0: return rc
+    rc = bs_build_w_write_fixture(ctx, bs_join(c2_dir, "src/sample.c"), "int add_one(int x) { return x + 1; }\n", ctx.target_name(), "native c2 sample.c")
+    if rc != 0: return rc
+    let c2_hello_rel = "out/bin/c2-hello" ++ bs_exe_suffix()
+    let c2_par_a_rel = "out/bin/par-a" ++ bs_exe_suffix()
+    let c2_par_b_rel = "out/bin/par-b" ++ bs_exe_suffix()
+    let c2_build =
+        "use std.build\n\n" ++
+        "fn verify_c2_action(ctx: ActionCtx) -> i32:\n" ++
+        "    let ws = ctx.create_workspace(\"c2-intercept\")\n" ++
+        "    ws.add_file(\"src/hello.with\")\n" ++
+        "    var opts = ws.options()\n" ++
+        "    opts.output_path = \"" ++ c2_hello_rel ++ "\"\n" ++
+        "    ws.set_options(opts)\n" ++
+        "    ws.begin_intercept()\n" ++
+        "    var saw_typechecked = false\n" ++
+        "    var saw_prelink = false\n" ++
+        "    var saw_linked = false\n" ++
+        "    var saw_artifact = false\n" ++
+        "    var saw_complete = false\n" ++
+        "    var guard = 0\n" ++
+        "    while guard < 32:\n" ++
+        "        guard = guard + 1\n" ++
+        "        let env = ws.wait_for_message()\n" ++
+        "        if env.workspace_name != \"c2-intercept\" or env.generation != 1:\n" ++
+        "            ctx.diagnostics().error(\"bad envelope header\")\n" ++
+        "        match env.message:\n" ++
+        "            CompilerMessage.Typechecked(decls) =>\n" ++
+        "                for d in decls:\n" ++
+        "                    if d.name == \"greet\": saw_typechecked = true\n" ++
+        "            CompilerMessage.PreLink(cmd) =>\n" ++
+        "                saw_prelink = true\n" ++
+        "                ws.set_link_command(cmd)\n" ++
+        "            CompilerMessage.Linked(_, lrc) =>\n" ++
+        "                if lrc == 0: saw_linked = true\n" ++
+        "            CompilerMessage.Artifact(art) =>\n" ++
+        "                if art.path == \"" ++ c2_hello_rel ++ "\": saw_artifact = true\n" ++
+        "            CompilerMessage.Complete(res) =>\n" ++
+        "                if res.rc == 0: saw_complete = true\n" ++
+        "                break\n" ++
+        "            _ =>\n" ++
+        "                let _skip = 0\n" ++
+        "    let closed_env = ws.wait_for_message()\n" ++
+        "    var saw_closed = false\n" ++
+        "    match closed_env.message:\n" ++
+        "        CompilerMessage.Error(code, msg, _) =>\n" ++
+        "            saw_closed = code == 1 and msg == \"Workspace message queue is closed\"\n" ++
+        "        _ =>\n" ++
+        "            saw_closed = false\n" ++
+        "    ws.end_intercept()\n" ++
+        "    if not (saw_typechecked and saw_prelink and saw_linked and saw_artifact and saw_complete and saw_closed):\n" ++
+        "        ctx.diagnostics().error(\"missing native intercept events\")\n" ++
+        "    let ws_a = ctx.create_workspace(\"par-a\")\n" ++
+        "    ws_a.add_string(\"src/par_a.with\", \"fn main:\\n    print(\\\"par-a\\\")\\n\")\n" ++
+        "    var opts_a = ws_a.options()\n" ++
+        "    opts_a.output_path = \"" ++ c2_par_a_rel ++ "\"\n" ++
+        "    ws_a.set_options(opts_a)\n" ++
+        "    let ws_b = ctx.create_workspace(\"par-b\")\n" ++
+        "    ws_b.add_string(\"src/par_b.with\", \"fn main:\\n    print(\\\"par-b\\\")\\n\")\n" ++
+        "    var opts_b = ws_b.options()\n" ++
+        "    opts_b.output_path = \"" ++ c2_par_b_rel ++ "\"\n" ++
+        "    ws_b.set_options(opts_b)\n" ++
+        "    ws_b.begin_intercept()\n" ++
+        "    let results = parallel([ws_a, ws_b])\n" ++
+        "    if results.len() != 2 or results[0].rc != 0 or results[1].rc != 0:\n" ++
+        "        ctx.diagnostics().error(\"native parallel compile failed\")\n" ++
+        "    var par_b_done = false\n" ++
+        "    var pguard = 0\n" ++
+        "    while pguard < 32:\n" ++
+        "        pguard = pguard + 1\n" ++
+        "        let penv = ws_b.wait_for_message()\n" ++
+        "        match penv.message:\n" ++
+        "            CompilerMessage.Complete(res) =>\n" ++
+        "                par_b_done = res.rc == 0\n" ++
+        "                break\n" ++
+        "            _ =>\n" ++
+        "                let _skip = 0\n" ++
+        "    ws_b.end_intercept()\n" ++
+        "    if not par_b_done:\n" ++
+        "        ctx.diagnostics().error(\"native parallel intercepted workspace missing Complete\")\n" ++
+        "    let ws_m = ctx.create_workspace(\"c2-migrate\")\n" ++
+        "    let mopts = MigrateOptions {\n" ++
+        "        source_path: \"src/sample.c\", output_path: \"out/migrated_sample.with\",\n" ++
+        "        include_paths: [], forced_includes: [], defines: [], exclude_basenames: [],\n" ++
+        "        check_mode: false, diff_mode: false, stats_mode: false,\n" ++
+        "        no_c_export: true, c_export_functions: false, convert_goto_to_structured: false,\n" ++
+        "        block_style: 0, width_slice: 8, shared_defs: \"\", migrate_one: \"\",\n" ++
+        "        shared_fragment: \"\", ir_roundtrip: false,\n" ++
+        "    }\n" ++
+        "    ws_m.set_migrate_options(mopts)\n" ++
+        "    let mres = ws_m.compile()\n" ++
+        "    if mres.rc != 0:\n" ++
+        "        ctx.diagnostics().error(\"native migrate failed\")\n" ++
+        "    let _w = ctx.fs().write_text(ctx.output(), \"native-c2-ok\\n\")\n" ++
+        "    0\n\n" ++
+        "comptime with BuildCtx as ctx:\n" ++
+        "pub fn build -> Build:\n" ++
+        "    var t = target_new(.Action, \"verify-c2\", \"\").output(\"out/c2.stamp\")\n" ++
+        "    t.action = verify_c2_action\n" ++
+        "    ctx.new_build().add_target(t).default(\"verify-c2\")\n"
+    rc = bs_build_w_write_fixture(ctx, bs_join(c2_dir, "build.with"), c2_build, ctx.target_name(), "native c2 build.with")
+    if rc != 0: return rc
+    let c2_env = process_env().set("WITH_BUILD_RUNNER_DIR", bs_abs(ctx.project_info().project_root(), bs_join(c2_dir, ".runners")))
+    let c2_result = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "build-w-native-workspace-c2", bs_blob_to_args(bs_argv_append(bs_argv_append("", "build"), ":verify-c2")), BS_HANG_GUARD_MS, c2_dir, &c2_env)
+    if c2_result.rc != 0:
+        return bs_fail(ctx, "native workspace C2 build failed: " ++ c2_result.stderr)
+    rc = bs_assert_contains(ctx, c2_result.stderr, "runner compiled", "build_w_native_c2_runner_compiled")
+    if rc != 0: return rc
+    rc = bs_assert_not_contains(ctx, c2_result.stderr, "requires compiler driver comptime evaluation", "build_w_native_c2_no_fallback")
+    if rc != 0: return rc
+    let c2_hello_run = bs_run_binary_capture(ctx, bs_default_bin(c2_dir, "c2-hello"), "build-w-native-c2-hello", BS_HANG_GUARD_MS)
+    if c2_hello_run.rc != 0: return c2_hello_run.rc
+    rc = bs_assert_contains(ctx, c2_hello_run.stdout, "hello 42", "build_w_native_c2_hello_out")
+    if rc != 0: return rc
+    let c2_par_a_run = bs_run_binary_capture(ctx, bs_default_bin(c2_dir, "par-a"), "build-w-native-c2-par-a", BS_HANG_GUARD_MS)
+    if c2_par_a_run.rc != 0: return c2_par_a_run.rc
+    rc = bs_assert_contains(ctx, c2_par_a_run.stdout, "par-a", "build_w_native_c2_par_a_out")
+    if rc != 0: return rc
+    let c2_par_b_run = bs_run_binary_capture(ctx, bs_default_bin(c2_dir, "par-b"), "build-w-native-c2-par-b", BS_HANG_GUARD_MS)
+    if c2_par_b_run.rc != 0: return c2_par_b_run.rc
+    rc = bs_assert_contains(ctx, c2_par_b_run.stdout, "par-b", "build_w_native_c2_par_b_out")
+    if rc != 0: return rc
+    bs_expect_file_contains(ctx, bs_join(c2_dir, "out/migrated_sample.with"), "add_one", "build_w_native_c2_migrated")
 
 fn bs_check_build_w_test_targets(ctx: &ActionCtx, compiler_path: &str, base_dir: &str) -> i32:
     let single_dir = bs_join(base_dir, "single")
