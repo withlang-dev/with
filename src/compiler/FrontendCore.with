@@ -256,7 +256,7 @@ fn frontend_dump_type_decl_names(stage: &str, pool: &AstPool, intern: &InternPoo
         runtime_eprint(msg)
 
 impl Sema:
-    mut fn init_module_graph(resolved: &ResolveResult) -> Unit:
+    mut fn init_module_graph(resolved: &ResolveResult):
         module_paths = sema_new_list_str()
         module_import_starts = sema_new_list_i32()
         module_import_counts = sema_new_list_i32()
@@ -1988,7 +1988,7 @@ impl ReorderedTier:
         taken
 
 impl Zcu:
-    fn collect_module_dependency_order_frontend(path: &str, wanted_paths: &HashMap[str, i32], accum: DepOrderAccum) -> Unit:
+    fn collect_module_dependency_order_frontend(path: &str, wanted_paths: &HashMap[str, i32], accum: DepOrderAccum):
         if path.len() == 0:
             return
         if accum.state.seen.contains(path):

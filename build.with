@@ -3768,6 +3768,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     libc_surface = libc_surface.write_scope("out/.build-state")
     libc_surface = libc_surface.input("lib/std/libc.with")
     libc_surface = libc_surface.input("src/CImport.with")
+    libc_surface = libc_surface.input("src/compiler/LibcSymbols.with")
     libc_surface = libc_surface.input("src/CiMigrate.with")
     out = out.add_target(libc_surface)
 

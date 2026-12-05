@@ -1600,13 +1600,14 @@ pub fn run_check_libc_surface_action(ctx: ActionCtx) -> i32:
             exported = exported ++ comp_ident_prefix(after) ++ "|"
     // The migrator allowlist agrees with the module.
     let cimport = fs.read_text("src/CImport.with")
+    let libcsyms = fs.read_text("src/compiler/LibcSymbols.with")
     let cimigrate = fs.read_text("src/CiMigrate.with")
-    let mask_body = comp_fn_body_text(cimport, "fn ci_libc_symbol_kind_mask(")
-    let libm_body = comp_fn_body_text(cimport, "fn ci_is_libm_fn(")
+    let mask_body = comp_fn_body_text(libcsyms, "fn ci_libc_symbol_kind_mask(")
+    let libm_body = comp_fn_body_text(libcsyms, "fn ci_is_libm_fn(")
     if mask_body.len() == 0 or libm_body.len() == 0:
-        return comp_fail(ctx, "src/CImport.with has no ci_libc_symbol_kind_mask/ci_is_libm_fn to audit")
+        return comp_fail(ctx, "src/compiler/LibcSymbols.with has no ci_libc_symbol_kind_mask/ci_is_libm_fn to audit")
     let preamble = comp_preamble_extern_names(comp_fn_body_text(cimigrate, "fn ci_migrate_preamble_text("))
-    let host_spellings = comp_quoted_names(comp_fn_body_text(cimport, "fn ci_libc_stream_accessor(")) ++ comp_quoted_names(comp_fn_body_text(cimport, "fn ci_libc_portable_callee("))
+    let host_spellings = comp_quoted_names(comp_fn_body_text(libcsyms, "fn ci_libc_stream_accessor(")) ++ comp_quoted_names(comp_fn_body_text(cimport, "fn ci_libc_portable_callee("))
     let admitted = comp_quoted_names(mask_body) ++ comp_quoted_names(libm_body)
     var seen = "|"
     for name in admitted.split("|"):
@@ -1614,7 +1615,7 @@ pub fn run_check_libc_surface_action(ctx: ActionCtx) -> i32:
         seen = seen ++ name ++ "|"
         let key = "|" ++ name ++ "|"
         if exported.contains(key) or preamble.contains(key) or host_spellings.contains(key): continue
-        eprint("error: " ++ "src/CImport.with admits libc symbol '" ++ name ++ "' that lib/std/libc.with does not export and the migrator preamble does not declare")
+        eprint("error: " ++ "src/compiler/LibcSymbols.with admits libc symbol '" ++ name ++ "' that lib/std/libc.with does not export and the migrator preamble does not declare")
         errors = errors + 1
     if errors > 0:
         return comp_fail(ctx, f"{errors} std.libc surface violation(s)")

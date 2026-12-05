@@ -1,7 +1,7 @@
 //! expect-stdout: ok
 // #3700: `with test test\behavior\x.with` on Windows failed to resolve sibling
 // `use lib.*` imports because frontend_dirname only checked '/'.
-use compiler.Frontend
+use compiler.FrontendCore
 use Archive
 
 fn main:
