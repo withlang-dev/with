@@ -53,25 +53,14 @@ fn fd_record_pointee(ty: &str) -> str:
 // takes `Handle` so the two never collide. Presentation only (§16.2b.2):
 // the project renames it as it likes.
 fn fd_resource_name(record: &str) -> str:
-    var camel = ""
-    var upper_next = true
-    for i in 0..record.len():
-        if record[i] == '_':
-            upper_next = true
-            continue
-        let one = record.slice(i, i + 1)
-        camel = camel ++ (if upper_next: one.to_upper() else: one.to_owned())
-        upper_next = false
-    if camel == record: camel ++ "Handle" else: camel
+    facts_default_resource_name(record)
 
-// `<pos>=p<i>` / `<pos>=l<name>` entries of a `call:` record's argmap:
+// `<pos>=<val>` entries of a `call:` / `outcall:` / `rfcall:` argmap:
 // the argument at `pos`, or "".
 fn fd_argmap_at(argmap: &str, pos: i32) -> str:
+    let head = f"{pos}="
     for entry in argmap.split(","):
-        let eq = entry.find("=")
-        if eq <= 0: continue
-        let p = parse(entry.slice(0, eq))
-        if p == pos: return entry.slice(eq + 1, entry.len()).to_owned()
+        if entry.starts_with(head): return entry.slice(head.len(), entry.len()).to_owned()
     ""
 
 fn fd_i32(text: &str):
@@ -257,10 +246,8 @@ impl CiProject:
     // What the report says of an unproven `*Record.field` callee.
     fn fd_fnptr_why(callee: &str) -> str:
         let record_field = callee.slice(1, callee.len())
-        let dot = record_field.rfind(".")
-        let field = if dot >= 0: record_field.slice(dot + 1, record_field.len()) else: record_field
         let verdict = fd_fnptr_field_verdict(record_field)
-        "the function pointer field " ++ field ++ ", which no unit decides: " ++ verdict.slice(4, verdict.len())
+        "the function pointer field " ++ fd_field_of(record_field) ++ ", which no unit decides: " ++ verdict.slice(4, verdict.len())
 
     // Whether what is passed to `callee` at `index` is retained there.
     fn fd_callee_retains(callee: &str, index: i32) -> bool:
@@ -658,6 +645,18 @@ impl CiProject:
         if depth == 6: return "passed " ++ callee ++ " at param " ++ param ++ ", and on through further calls: " ++ rest
         with_str_clone_ref(rest)
 
+    fn fd_retain_sink_reason(callee: &str, pos_str: &str, depth: i32, places: bool) -> str:
+        // #3174: a sink through a function-pointer field (glfw's platform
+        // dispatch) is said as such; which function the field holds is
+        // a registry fact, not a missing unit.
+        if callee.starts_with("*") and fd_fnptr_proven_callee(callee).len() == 0:
+            return "passed through " ++ fd_fnptr_why(callee)
+        let pos = fd_i32(pos_str)
+        let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, fd_sink_callee(callee, pos))
+        if ci < 0 or symbols[ci].has_definition == 0:
+            return "passed to " ++ callee ++ ", which no unit defines"
+        fd_retain_hop(fd_sink_text(callee, pos), pos_str, fd_retain_reason(ci, pos, depth + 1, places), depth)
+
     // `places`: the report names the place a store assigned; the proofs
     // file (contract-proofs.txt), which stated contracts are held against,
     // keeps the kind of store alone.
@@ -685,13 +684,7 @@ impl CiProject:
             if not sink.contains(":"): continue
             let kv = sink.split(":")
             if not fd_callee_retains(kv[0], fd_i32(kv[1])): continue
-            // #3174: a sink through a function-pointer field (glfw's platform
-            // dispatch) is said as such; which function the field holds is
-            // a registry fact, not a missing unit.
-            if kv[0].starts_with("*") and fd_fnptr_proven_callee(kv[0]).len() == 0: return "passed through " ++ fd_fnptr_why(kv[0])
-            let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, fd_sink_callee(kv[0], fd_i32(kv[1])))
-            if ci < 0 or symbols[ci].has_definition == 0: return "passed to " ++ kv[0] ++ ", which no unit defines"
-            return fd_retain_hop(fd_sink_text(kv[0], fd_i32(kv[1])), kv[1], fd_retain_reason(ci, fd_i32(kv[1]), depth + 1, places), depth)
+            return fd_retain_sink_reason(kv[0], kv[1], depth, places)
         for line in symbols[si].own_evidence.split("\n"):
             if line.starts_with("localstore:") and fd_local_alias_param(si, line.slice(11, line.len())) == pi: return "stored through local " ++ line.slice(11, line.len())
             if line.starts_with("localaddr:"):
@@ -700,10 +693,7 @@ impl CiProject:
             if not line.starts_with("localsink:"): continue
             let parts = line.split(":")
             if parts.len() != 4 or fd_local_alias_param(si, parts[1]) != pi or not fd_callee_retains(parts[2], fd_i32(parts[3])): continue
-            if parts[2].starts_with("*") and fd_fnptr_proven_callee(parts[2]).len() == 0: return "passed through " ++ fd_fnptr_why(parts[2])
-            let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, fd_sink_callee(parts[2], fd_i32(parts[3])))
-            if ci < 0 or symbols[ci].has_definition == 0: return "passed to " ++ parts[2] ++ ", which no unit defines"
-            return fd_retain_hop(fd_sink_text(parts[2], fd_i32(parts[3])), parts[3], fd_retain_reason(ci, fd_i32(parts[3]), depth + 1, places), depth)
+            return fd_retain_sink_reason(parts[2], parts[3], depth, places)
         // #3175: a parameter returned through an out-parameter (public fn,
         // or passed a non-local slot by this caller).
         let out_why = fd_out_param_return_reason(si, pi)
@@ -858,12 +848,6 @@ impl CiProject:
             pi += 1
         out
 
-    // D213: the registry's `callback param N` for parameter `pi` of `si`.
-    fn fd_registry_callback(si: i32, pi: i32) -> bool:
-        for line in symbols[si].registry_more.split("\n"):
-            if facts_kind(line) == f"callback:{pi}": return true
-        false
-
     fn fd_is_ambiguous_record(record: &str) -> bool:
         var count: isize = 0
         if fd_drop_of(record) >= 0: count = 1
@@ -879,7 +863,7 @@ impl CiProject:
 
     fn fd_param_presentable(si: i32, pi: i32, modeled: &List[str]) -> bool:
         let p = with_str_clone_ref(symbols[si].param_ty[pi])
-        if fd_called_only_callback(si, pi) or fd_registry_callback(si, pi): return true
+        if fd_called_only_callback(si, pi) or fd_registry_names_param(si, "callback", pi): return true
         // D198: a record passed by value that holds a pointer is raw until
         // a contract models it. A clause on such a function is refused by
         // the compiler (raylib's DrawMeshInstanced: `Mesh` by value beside
@@ -1147,23 +1131,16 @@ impl CiProject:
                             changed = true
                             break
                 for line in symbols[si].own_evidence.split("\n"):
-                    if not line.starts_with("localsink:"): continue
+                    let is_sink = line.starts_with("localsink:")
+                    let is_addr = not is_sink and line.starts_with("localaddr:")
+                    if not is_sink and not is_addr: continue
                     let parts = line.split(":")
                     if parts.len() != 4: continue
                     let pi = fd_local_alias_param(si as i32, parts[1])
                     if pi < 0 or symbols[si].param_destroys[pi] != 0: continue
-                    if fd_callee_destroys(parts[2], fd_i32(parts[3])):
-                        symbols[si].param_destroys[pi] = 1
-                        changed = true
-                // #3123: `close(&local)` where the local stands for the
-                // parameter and the callee frees what the slot holds.
-                for line in symbols[si].own_evidence.split("\n"):
-                    if not line.starts_with("localaddr:"): continue
-                    let parts = line.split(":")
-                    if parts.len() != 4: continue
-                    let pi = fd_local_alias_param(si as i32, parts[1])
-                    if pi < 0 or symbols[si].param_destroys[pi] != 0: continue
-                    if fd_slot_destroys(parts[2], fd_i32(parts[3])):
+                    // #3123: `close(&local)` frees what the slot holds.
+                    let destroys = if is_sink: fd_callee_destroys(parts[2], fd_i32(parts[3])) else: fd_slot_destroys(parts[2], fd_i32(parts[3]))
+                    if destroys:
                         symbols[si].param_destroys[pi] = 1
                         changed = true
 
@@ -1214,14 +1191,14 @@ impl CiProject:
             for out_slots in symbols[ci].param_out_returns:
                 p_idx += 1
                 if out_slots.len() == 0: continue
-                let val_arg = fd_outcall_arg(argmap, p_idx)
+                let val_arg = fd_argmap_at(argmap, p_idx)
                 var matches = val_arg == f"p{pi}"
                 if not matches and val_arg.starts_with("l") and fd_local_alias_param(si, val_arg.slice(1, val_arg.len())) == pi: matches = true
                 if not matches: continue
                 for slot_str in out_slots.split(";"):
                     if slot_str.len() == 0: continue
                     let slot_idx = fd_i32(slot_str)
-                    let slot_arg = fd_outcall_arg(argmap, slot_idx)
+                    let slot_arg = fd_argmap_at(argmap, slot_idx)
                     if not slot_arg.starts_with("&l") and not slot_arg.starts_with("&p") and not slot_arg.starts_with("p"):
                         return "passed to " ++ callee ++ f" at param {p_idx}, returned through out-parameter param {slot_idx} into a non-local place"
         ""
@@ -1274,6 +1251,12 @@ impl CiProject:
                 for pi in 0..symbols[si].param_sinks.len():
                     if symbols[si].param_sinks[pi].len() > 0: eprint(f"    sinks of param {pi}: " ++ symbols[si].param_sinks[pi])
 
+    mut fn fd_add_out_return(si: isize, pi: i32, slot: i32) -> bool:
+        let tag = f"{slot};"
+        if (";" ++ symbols[si].param_out_returns[pi]).contains(";" ++ tag): return false
+        symbols[si].param_out_returns[pi] = symbols[si].param_out_returns[pi] ++ tag
+        true
+
     mut fn fd_resolve_retention_and_destruction(skip_destruction: bool):
         let n = symbols.len()
         let use_3124 = owned_subrecord_fields.len() > 0
@@ -1322,9 +1305,7 @@ impl CiProject:
                         if src.starts_with("param:"): src_pi = fd_i32(src.slice(6, src.len()))
                         else if src.starts_with("field:param:"): src_pi = fd_i32(src.slice(12, src.len()))
                         if slot >= 0 and src_pi >= 0 and (src.starts_with("param:") or slot != src_pi) and fd_param_is_pointer(si as i32, src_pi):
-                            let tag = f"{slot};"
-                            if not (";" ++ symbols[si].param_out_returns[src_pi]).contains(";" ++ tag):
-                                symbols[si].param_out_returns[src_pi] = symbols[si].param_out_returns[src_pi] ++ tag
+                            if fd_add_out_return(si, src_pi, slot): {}
                 if line.starts_with("paramstore:"):
                     let pi = fd_i32(line.slice(11, line.len()))
                     if fd_param_is_pointer(si as i32, pi) and not (use_3124 and fd_3124_param_stores_all_self_owned(si as i32, pi)):
@@ -1420,12 +1401,9 @@ impl CiProject:
                             if src.starts_with("local:"): loc = src.slice(6, src.len())
                             else if src.starts_with("field:local:"): loc = src.slice(12, src.len())
                             if slot >= 0 and loc.len() > 0:
-                                let tag = f"{slot};"
                                 for pi in fd_copy_i32_map(local_derived, f"{si}:" ++ loc):
                                     if pi == slot and not fd_copy_i32_map(local_params, f"{si}:" ++ loc).contains(pi): continue
-                                    if not (";" ++ symbols[si].param_out_returns[pi]).contains(";" ++ tag):
-                                        symbols[si].param_out_returns[pi] = symbols[si].param_out_returns[pi] ++ tag
-                                        changed = true
+                                    if fd_add_out_return(si, pi, slot): changed = true
                     else if line.starts_with("localstore:"):
                         let loc = line.slice(11, line.len())
                         if use_3124 and fd_3124_local_stores_all_self_owned(si as i32, loc): continue
@@ -1479,7 +1457,7 @@ impl CiProject:
                         for out_slots in ci_outs:
                             p_idx += 1
                             if out_slots.len() == 0: continue
-                            let val_arg = fd_outcall_arg(argmap, p_idx)
+                            let val_arg = fd_argmap_at(argmap, p_idx)
                             if val_arg.len() == 0: continue
                             let src_params = []
                             if val_arg.starts_with("p"):
@@ -1494,7 +1472,7 @@ impl CiProject:
                             for slot_str in out_slots.split(";"):
                                 if slot_str.len() == 0: continue
                                 let slot_idx = fd_i32(slot_str)
-                                let slot_arg = fd_outcall_arg(argmap, slot_idx)
+                                let slot_arg = fd_argmap_at(argmap, slot_idx)
                                 if slot_arg.starts_with("&l"):
                                     let dst = slot_arg.slice(2, slot_arg.len())
                                     for k in src_params:
@@ -1506,11 +1484,8 @@ impl CiProject:
                                         if k != m and fd_add_i32_map(param_aliases, f"{si}:{m}", k): changed = true
                                 else if slot_arg.starts_with("p"):
                                     let caller_slot = fd_i32(slot_arg.slice(1, slot_arg.len()))
-                                    let tag = f"{caller_slot};"
                                     for k in src_params:
-                                        if caller_slot >= 0 and not (";" ++ symbols[si].param_out_returns[k]).contains(";" ++ tag):
-                                            symbols[si].param_out_returns[k] = symbols[si].param_out_returns[k] ++ tag
-                                            changed = true
+                                        if caller_slot >= 0 and fd_add_out_return(si, k, caller_slot): changed = true
                                 else:
                                     for k in src_params:
                                         if symbols[si].param_stores[k] == 0:
@@ -2086,26 +2061,29 @@ impl CiProject:
             if registry_value_fns.contains(symbols[si].name):
                 if symbols[si].header_declared != 0: presented.push(si as i32)
                 continue
-            if fd_is_lend(si as i32, modeled):
+            if symbols[si].header_declared == 0: continue
+            let no_rec_ret = symbols[si].owns_return == 0 and symbols[si].borrow_from.len() == 0 and fd_record_pointee(symbols[si].ret_ty).len() == 0
+            let verdict = fd_lend_verdict(si as i32, modeled)
+            let cb_lines = fd_callback_lines(si as i32)
+            if no_rec_ret and verdict.starts_with("lend"):
                 presented.push(si as i32)
                 blocks.push(si as i32)
-                let verdict = fd_lend_verdict(si as i32, modeled)
                 // D198: an operation over value records alone lends no
                 // resource; its clauses are its item.
                 let lends = fd_takes_modeled_resource(si as i32, modeled)
-                text = text ++ "    fn " ++ symbols[si].name ++ "\n" ++ fd_void_typedef_of(si as i32, modeled) ++ (if lends: "        lend    // " ++ verdict.slice(verdict.find("(") + 1, verdict.len() - 1) ++ "\n" else: "") ++ fd_callback_lines(si as i32) ++ fd_registry_presentation_lines(si as i32)
-            else if symbols[si].header_declared != 0 and fd_callback_lines(si as i32).len() > 0 and fd_lend_verdict(si as i32, modeled) == "value-only call":
+                text = text ++ "    fn " ++ symbols[si].name ++ "\n" ++ fd_void_typedef_of(si as i32, modeled) ++ (if lends: "        lend    // " ++ verdict.slice(verdict.find("(") + 1, verdict.len() - 1) ++ "\n" else: "") ++ cb_lines ++ fd_registry_presentation_lines(si as i32)
+            else if cb_lines.len() > 0 and verdict == "value-only call":
                 // #3178: a call that takes only values and a callback it
                 // proves it only calls. The clause is its whole item.
                 presented.push(si as i32)
                 blocks.push(si as i32)
-                text = text ++ "    fn " ++ symbols[si].name ++ "\n" ++ fd_callback_lines(si as i32)
-            else if symbols[si].header_declared != 0 and symbols[si].owns_return == 0 and symbols[si].borrow_from.len() == 0 and fd_record_pointee(symbols[si].ret_ty).len() == 0 and fd_lend_verdict(si as i32, modeled).starts_with("consumes param "):
+                text = text ++ "    fn " ++ symbols[si].name ++ "\n" ++ cb_lines
+            else if no_rec_ret and verdict.starts_with("consumes param "):
                 presented.push(si as i32)
                 blocks.push(si as i32)
                 let consumed = fd_consumed_param(si as i32, modeled)
                 text = text ++ "    fn " ++ symbols[si].name ++ f"\n        consumes param {consumed}    // " ++ fd_consumed_reason(si as i32, consumed) ++ "\n" ++ fd_registry_presentation_lines(si as i32)
-            else if symbols[si].header_declared != 0 and (fd_returns_literal_text(si as i32, 0) or fd_returns_own_static_buffer(si as i32, 0) or symbols[si].registry_more.len() > 0) and fd_lend_verdict(si as i32, modeled) == "value-only call":
+            else if verdict == "value-only call" and (fd_returns_literal_text(si as i32, 0) or fd_returns_own_static_buffer(si as i32, 0) or symbols[si].registry_more.len() > 0):
                 // #3127 / #3158: a value-only call that returns static text or
                 // carries registry presentation clauses (e.g. a stateless global
                 // callback setter) emits its presentation lines.
@@ -2386,71 +2364,54 @@ impl CiProject:
             return false
         saw_src
 
-    // Split `<lhs_root>:<via_rf>[:...]` into `(lhs_root, via_rf)` where `lhs_root`
-    // may itself contain one colon (`param:<i>` or `local:<name>`).
-    fn fd_3124_split_root_via(rest: &str) -> (str, str):
+    // Split `<root>:<tail>` where `<root>` may contain one colon (`param:<i>`
+    // or `local:<name>`). Returns `(rest, "")` when there is no delimiter.
+    fn fd_3124_split_root(rest: &str) -> (str, str):
+        let c1 = rest.find(":")
+        if c1 < 0: return (rest.to_owned(), "")
         if rest.starts_with("param:") or rest.starts_with("local:"):
-            let c1 = rest.find(":")
             let rem = rest.slice(c1 + 1, rest.len())
             let c2 = rem.find(":")
             if c2 < 0: return (rest.to_owned(), "")
-            let lhs_root = rest.slice(0, c1 + 1 + c2).to_owned()
-            let tail = rem.slice(c2 + 1, rem.len())
-            let c3 = tail.find(":")
-            let via = if c3 >= 0: tail.slice(0, c3).to_owned() else: tail.to_owned()
-            return (lhs_root, via)
-        let c1 = rest.find(":")
-        if c1 < 0: return (rest.to_owned(), "")
-        let lhs_root = rest.slice(0, c1).to_owned()
-        let tail = rest.slice(c1 + 1, rest.len())
-        let c2 = tail.find(":")
-        let via = if c2 >= 0: tail.slice(0, c2).to_owned() else: tail.to_owned()
-        (lhs_root, via)
+            return (rest.slice(0, c1 + 1 + c2).to_owned(), rem.slice(c2 + 1, rem.len()).to_owned())
+        (rest.slice(0, c1).to_owned(), rest.slice(c1 + 1, rest.len()).to_owned())
 
-    // Whether EVERY direct store of `param:pi` in `si` targets a proven owned
-    // sub-record field `R.F` of `param:pi`.
-    fn fd_3124_param_stores_all_self_owned(si: i32, pi: i32) -> bool:
-        let ev = symbols[si].own_evidence
-        if ev.contains(f"paramunnamed:{pi}:"): return false
+    // Split `<lhs_root>:<via_rf>[:...]` into `(lhs_root, via_rf)`.
+    fn fd_3124_split_root_via(rest: &str) -> (str, str):
+        let (lhs_root, tail) = fd_3124_split_root(rest)
+        if tail.len() == 0: return (lhs_root, "")
+        let c = tail.find(":")
+        (lhs_root, if c >= 0: tail.slice(0, c).to_owned() else: tail)
+
+    fn fd_3124_stores_all_self_owned(si: i32, exact: &str, head: &str, own_root: &str, alt_root: &str) -> bool:
         var total = 0
         var exempt = 0
-        let exact = f"paramstore:{pi}"
-        let head = f"paramstoreinto:{pi}:"
-        let want_root = f"param:{pi}"
-        for line in ev.split("\n"):
-            if line == exact: total += 1
-            else if line.starts_with(head):
-                let (lhs_root, via_rf) = fd_3124_split_root_via(line.slice(head.len(), line.len()))
-                if via_rf.len() > 0 and lhs_root == want_root and owned_subrecord_fields.contains(via_rf):
-                    exempt += 1
-                else if lhs_root.starts_with("local:") and fd_3124_local_from_rf_of(si, lhs_root.slice(6, lhs_root.len()), want_root):
-                    exempt += 1
-        total > 0 and exempt == total
-
-    // Whether EVERY direct store of `local:loc` in `si` targets a proven owned
-    // sub-record field `R.F` of `loc` itself (or of the parameter `loc` aliases).
-    fn fd_3124_local_stores_all_self_owned(si: i32, loc: &str) -> bool:
-        let ev = symbols[si].own_evidence
-        let exact = "localstore:" ++ loc
-        let head = "localstoreinto:" ++ loc ++ ":"
-        let own_root = "local:" ++ loc
-        let alias_pi = fd_local_alias_param(si, loc)
-        let alias_root = if alias_pi >= 0: f"param:{alias_pi}" else: ""
-        var total = 0
-        var exempt = 0
-        for line in ev.split("\n"):
+        for line in symbols[si].own_evidence.split("\n"):
             if line == exact: total += 1
             else if line.starts_with(head):
                 let (lhs_root, via_rf) = fd_3124_split_root_via(line.slice(head.len(), line.len()))
                 var ok = false
-                if via_rf.len() > 0 and (lhs_root == own_root or (alias_root.len() > 0 and lhs_root == alias_root)) and owned_subrecord_fields.contains(via_rf):
+                if via_rf.len() > 0 and (lhs_root == own_root or (alt_root.len() > 0 and lhs_root == alt_root)) and owned_subrecord_fields.contains(via_rf):
                     ok = true
                 else if lhs_root.starts_with("local:"):
                     let dloc = lhs_root.slice(6, lhs_root.len())
                     if fd_3124_local_from_rf_of(si, dloc, own_root): ok = true
-                    else if alias_root.len() > 0 and fd_3124_local_from_rf_of(si, dloc, alias_root): ok = true
+                    else if alt_root.len() > 0 and fd_3124_local_from_rf_of(si, dloc, alt_root): ok = true
                 if ok: exempt += 1
         total > 0 and exempt == total
+
+    // Whether EVERY direct store of `param:pi` in `si` targets a proven owned
+    // sub-record field `R.F` of `param:pi`.
+    fn fd_3124_param_stores_all_self_owned(si: i32, pi: i32) -> bool:
+        if symbols[si].own_evidence.contains(f"paramunnamed:{pi}:"): return false
+        fd_3124_stores_all_self_owned(si, f"paramstore:{pi}", f"paramstoreinto:{pi}:", f"param:{pi}", "")
+
+    // Whether EVERY direct store of `local:loc` in `si` targets a proven owned
+    // sub-record field `R.F` of `loc` itself (or of the parameter `loc` aliases).
+    fn fd_3124_local_stores_all_self_owned(si: i32, loc: &str) -> bool:
+        let alias_pi = fd_local_alias_param(si, loc)
+        let alt_root = if alias_pi >= 0: f"param:{alias_pi}" else: ""
+        fd_3124_stores_all_self_owned(si, "localstore:" ++ loc, "localstoreinto:" ++ loc ++ ":", "local:" ++ loc, alt_root)
 
     // If helper `gi` retains `src_pi` ONLY by storing it into `param:dst_pi`
     // (directly or transitively through another such helper), returns `dst_pi`;
@@ -2496,8 +2457,8 @@ impl CiProject:
             for line in ev.split("\n"):
                 if not line.starts_with(call_head): continue
                 let amap = line.slice(call_head.len(), line.len())
-                if fd_outcall_arg(amap, cpos) != f"p{src_pi}": continue
-                let dval = fd_outcall_arg(amap, cdst)
+                if fd_argmap_at(amap, cpos) != f"p{src_pi}": continue
+                let dval = fd_argmap_at(amap, cdst)
                 var dpi = -1
                 if dval.starts_with("p"): dpi = fd_i32(dval.slice(1, dval.len()))
                 else if dval.starts_with("rf:") and dval.contains("@param:"):
@@ -2524,9 +2485,9 @@ impl CiProject:
         for line in ev.split("\n"):
             if not line.starts_with(call_head): continue
             let amap = line.slice(call_head.len(), line.len())
-            if fd_outcall_arg(amap, pos) != want_arg: continue
+            if fd_argmap_at(amap, pos) != want_arg: continue
             matched += 1
-            let dval = fd_outcall_arg(amap, dst_pos)
+            let dval = fd_argmap_at(amap, dst_pos)
             var ok = false
             if dval.starts_with("rf:"):
                 let at = dval.find("@")
@@ -2571,8 +2532,8 @@ impl CiProject:
                     all_rfs.push(rf.to_owned())
         if all_rfs.len() == 0: return proven
         // Condition 2: fixed point of functions destroying `R.F` of parameter `pi`.
-        let destroys_rf: HashMap[str, bool] = [:]
-        let slot_destroys_rf: HashMap[str, bool] = [:]
+        var destroys_rf: HashMap[str, bool] = [:]
+        var slot_destroys_rf: HashMap[str, bool] = [:]
         for si in 0..n:
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or symbols[si].has_definition == 0: continue
             let ev = symbols[si].own_evidence
@@ -2607,39 +2568,19 @@ impl CiProject:
                         let kv = sink.split(":")
                         let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, kv[0])
                         if ci < 0: continue
-                        let cpos = fd_i32(kv[1])
-                        for rf in all_rfs:
-                            let key = f"{si}:{pi}:" ++ rf
-                            if not destroys_rf.contains(key) and destroys_rf.contains(f"{ci}:{cpos}:" ++ rf):
-                                destroys_rf.insert(key, true)
-                                dchanged = true
+                        if fd_3124_propagate_rf_self(all_rfs, destroys_rf, f"{si}:{pi}:", f"{ci}:{fd_i32(kv[1])}:"): dchanged = true
                 for line in symbols[si].own_evidence.split("\n"):
-                    if line.starts_with("localsink:"):
+                    if line.starts_with("localsink:") or line.starts_with("localaddr:"):
+                        let is_sink = line.starts_with("localsink:")
                         let sp = line.split(":")
                         if sp.len() != 4: continue
                         let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, sp[2])
                         if ci < 0: continue
-                        let cpos = fd_i32(sp[3])
                         let api = fd_local_alias_param(si as i32, sp[1])
-                        if api >= 0:
-                            for rf in all_rfs:
-                                let key = f"{si}:{api}:" ++ rf
-                                if not destroys_rf.contains(key) and destroys_rf.contains(f"{ci}:{cpos}:" ++ rf):
-                                    destroys_rf.insert(key, true)
-                                    dchanged = true
-                    else if line.starts_with("localaddr:"):
-                        let sp = line.split(":")
-                        if sp.len() != 4: continue
-                        let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, sp[2])
-                        if ci < 0: continue
-                        let cpos = fd_i32(sp[3])
-                        let api = fd_local_alias_param(si as i32, sp[1])
-                        if api >= 0:
-                            for rf in all_rfs:
-                                let key = f"{si}:{api}:" ++ rf
-                                if not destroys_rf.contains(key) and slot_destroys_rf.contains(f"{ci}:{cpos}:" ++ rf):
-                                    destroys_rf.insert(key, true)
-                                    dchanged = true
+                        if api < 0: continue
+                        let src_prefix = f"{ci}:{fd_i32(sp[3])}:"
+                        let added = if is_sink: fd_3124_propagate_rf_self(all_rfs, destroys_rf, f"{si}:{api}:", src_prefix) else: fd_3124_propagate_rf_set(all_rfs, destroys_rf, f"{si}:{api}:", slot_destroys_rf, src_prefix)
+                        if added: dchanged = true
                     else if line.starts_with("localslot:"):
                         let sp = line.split(":")
                         if sp.len() != 3: continue
@@ -2651,12 +2592,7 @@ impl CiProject:
                             if osp.len() != 4: continue
                             let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, osp[2])
                             if ci < 0: continue
-                            let cpos = fd_i32(osp[3])
-                            for rf in all_rfs:
-                                let key = f"{si}:{slot}:" ++ rf
-                                if not slot_destroys_rf.contains(key) and destroys_rf.contains(f"{ci}:{cpos}:" ++ rf):
-                                    slot_destroys_rf.insert(key, true)
-                                    dchanged = true
+                            if fd_3124_propagate_rf_set(all_rfs, slot_destroys_rf, f"{si}:{slot}:", destroys_rf, f"{ci}:{fd_i32(osp[3])}:"): dchanged = true
         for rf in all_rfs:
             let dot = rf.find(".")
             if dot <= 0: continue
@@ -2731,20 +2667,8 @@ impl CiProject:
                         let c1 = after_rf.find(":")
                         if c1 < 0: continue
                         let after_s = after_rf.slice(c1 + 1, after_rf.len())
-                        var base = ""
-                        var src = ""
-                        if after_s.starts_with("param:") or after_s.starts_with("local:"):
-                            let c2 = after_s.find(":")
-                            let rem = after_s.slice(c2 + 1, after_s.len())
-                            let c3 = rem.find(":")
-                            if c3 < 0: continue
-                            base = after_s.slice(0, c2 + 1 + c3)
-                            src = rem.slice(c3 + 1, rem.len())
-                        else:
-                            let c2 = after_s.find(":")
-                            if c2 < 0: continue
-                            base = after_s.slice(0, c2)
-                            src = after_s.slice(c2 + 1, after_s.len())
+                        let (base, src) = fd_3124_split_root(after_s)
+                        if src.len() == 0: continue
                         if src == "null": continue
                         var is_reload = false
                         var src_ok = fd_source_verdict(si as i32, src, 0, -1) == "owned"
@@ -2818,12 +2742,23 @@ fn fd_field_of(record_field: &str) -> str:
     let dot = record_field.rfind(".")
     if dot >= 0: record_field.slice(dot + 1, record_field.len()) else: record_field.to_owned()
 
-// #3175: lookup position `pos` in an `outcall` argument map (`0=p0,1=&lcur`).
-fn fd_outcall_arg(argmap: &str, pos: i32) -> str:
-    let head = f"{pos}="
-    for entry in argmap.split(","):
-        if entry.starts_with(head): return entry.slice(head.len(), entry.len()).to_owned()
-    ""
+fn fd_3124_propagate_rf_self(all_rfs: &List[str], mut map: HashMap[str, bool], dst_prefix: &str, src_prefix: &str) -> bool:
+    var added = false
+    for rf in all_rfs:
+        let key = dst_prefix ++ rf
+        if not map.contains(key) and map.contains(src_prefix ++ rf):
+            map.insert(key, true)
+            added = true
+    added
+
+fn fd_3124_propagate_rf_set(all_rfs: &List[str], mut dst: HashMap[str, bool], dst_prefix: &str, src: &HashMap[str, bool], src_prefix: &str) -> bool:
+    var added = false
+    for rf in all_rfs:
+        let key = dst_prefix ++ rf
+        if not dst.contains(key) and src.contains(src_prefix ++ rf):
+            dst.insert(key, true)
+            added = true
+    added
 
 fn fd_add_i32_map(mut map: HashMap[str, str], key: &str, value: i32) -> bool:
     let tag = f"{value};"
