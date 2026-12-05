@@ -228,7 +228,11 @@ fn codegen_is_wasm_libc_provider_symbol(base_name: &str):
         base_name == "malloc" or base_name == "free" or
         base_name == "memcpy" or base_name == "memmove" or base_name == "memset" or
         base_name == "memcmp" or base_name == "bcmp" or base_name == "memchr" or
+        base_name == "strlen" or
         base_name == "__multi3" or
+        base_name == "__ashlti3" or base_name == "__lshrti3" or base_name == "__ashrti3" or
+        base_name == "__udivti3" or base_name == "__umodti3" or
+        base_name == "__divti3" or base_name == "__modti3" or
         // #2131: the C ctype family a migrated corpus declares as externs.
         base_name == "isalnum" or base_name == "isalpha" or base_name == "iscntrl" or
         base_name == "isgraph" or base_name == "islower" or base_name == "isprint" or
