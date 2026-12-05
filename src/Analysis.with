@@ -310,6 +310,10 @@ fn analysis_collect_trait_declarations(mut report: AnalysisReport, sema: &Sema, 
             pos = pos + TRAIT_METHOD_STRIDE
 
 fn analysis_collect_types(mut report: AnalysisReport, sema: &Sema):
+    let decl_by_tid: HashMap[i32, i32, Minted] = [:]
+    for (decl_node_k, decl_tid_v) in sema.type_decl_tids:
+        if decl_tid_v != 0 and not decl_by_tid.contains(decl_tid_v):
+            decl_by_tid.insert(decl_tid_v, decl_node_k)
     let type_count = sema.type_kinds.len()
     for tid in 0..type_count:
         let kind = sema.get_type_kind(tid as TypeId)
@@ -324,9 +328,8 @@ fn analysis_collect_types(mut report: AnalysisReport, sema: &Sema):
         fact.name = with_str_clone_ref(type_name)
         fact.detail = f"kind={kind} d0={d0} d1={d1} d2={d2}"
         // #2211 / #751: a declared type names its declaration node by tid
-        // identity first, falling back to the flat symbol map only for entries
-        // without a tid record (aliases).
-        let decl_node = sema.type_decl_nodes_by_tid.get(tid as i32) ?? (if fact.symbol != 0: sema.type_decl_nodes.get(fact.symbol) ?? 0 else: 0)
+        // identity (including aliases via type_decl_tids), never by short name.
+        let decl_node = sema.type_decl_nodes_by_tid.get(tid as i32) ?? (decl_by_tid.get(tid as i32) ?? 0)
         if decl_node != 0:
             fact.node = decl_node
             fact.start = sema.ast.get_start(decl_node as NodeId)

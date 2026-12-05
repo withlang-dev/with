@@ -2182,14 +2182,26 @@ impl MirBuilder:
         let sig_idx = sema.get_sig(sym)
         if sig_idx >= 0:
             return sema.sig_type_ids[sig_idx] as i32
-        if sema.named_types.contains(sym):
-            return sema.named_types.get(sym).unwrap() as i32
+        let named_ty = mir_lookup_named_type(sym)
+        if named_ty != 0:
+            return named_ty
         if sema.variant_lookup.contains(sym):
             return sema.variant_type_ids.get(sym).unwrap() as i32
         let module_const_ty = try_resolve_module_const_type(sym)
         if module_const_ty != 0:
             return module_const_ty
         sema.ty_void as i32
+
+    fn mir_lookup_named_type(sym: i32) -> i32:
+        if sym == 0:
+            return 0
+        let subst = sema.lookup_generic_subst(sym)
+        if subst != 0:
+            return subst as i32
+        let vis = sema.lookup_named_type_visible(sym)
+        if vis != 0:
+            return vis
+        sema.lookup_named_type_ambient(sym)
 
     mut fn resolve_index_generic_inst(node: i32) -> i32:
         // Resolve NodeKind.NK_INDEX(NodeKind.NK_IDENT("List"), type_arg) to a TypeKind.TY_GENERIC_INST.
@@ -2204,8 +2216,8 @@ impl MirBuilder:
         if ast.kind(base as NodeId) != NodeKind.NK_IDENT:
             return 0
         let base_sym = ast.get_data0(base as NodeId)
-        let base_tid = sema.lookup_named_type_visible(base_sym)
-        if base_tid == 0 and not sema.named_types.contains(base_sym):
+        let base_tid = mir_lookup_named_type(base_sym)
+        if base_tid == 0:
             return 0
         // Resolve the first type argument (d1 of NodeKind.NK_INDEX)
         let type_arg_node = ast.get_data1(node as NodeId)
@@ -2241,8 +2253,9 @@ impl MirBuilder:
             return sema.resolve_type_expr_frozen(node) as i32
         if ast.kind(node as NodeId) == NodeKind.NK_IDENT:
             let sym = ast.get_data0(node as NodeId)
-            if sema.named_types.contains(sym):
-                return sema.named_types.get(sym).unwrap()
+            let vis_ty = mir_lookup_named_type(sym)
+            if vis_ty != 0:
+                return vis_ty
         if ast.kind(node as NodeId) == NodeKind.NK_INDEX:
             let indexed_ty = sema.resolve_type_level_arg_expr_frozen(node)
             if indexed_ty != 0:
@@ -2250,8 +2263,9 @@ impl MirBuilder:
             let base = ast.get_data0(node as NodeId)
             if ast.kind(base as NodeId) == NodeKind.NK_IDENT:
                 let sym = ast.get_data0(base as NodeId)
-                if sema.named_types.contains(sym):
-                    return sema.named_types.get(sym).unwrap()
+                let vis_ty = mir_lookup_named_type(sym)
+                if vis_ty != 0:
+                    return vis_ty
         0
 
     fn index_expr_is_type_level(expr: i32) -> bool:
@@ -2260,7 +2274,7 @@ impl MirBuilder:
         let kind = ast.kind(expr as NodeId)
         if kind == NodeKind.NK_IDENT:
             let sym = ast.get_data0(expr as NodeId)
-            return sema.named_types.contains(sym)
+            return mir_lookup_named_type(sym) != 0
         if kind == NodeKind.NK_INDEX or kind == NodeKind.NK_GROUPED:
             return index_expr_is_type_level(ast.get_data0(expr as NodeId))
         false
@@ -2554,7 +2568,7 @@ impl MirBuilder:
         if kind == NodeKind.NK_BOOL_LIT:
             return sema.ty_bool as i32
         if kind == NodeKind.NK_REGEX_LIT:
-            let regex_ty = sema.lookup_named_type_ambient(sema.syms.regex)
+            let regex_ty = sema.lookup_std_named_type(sema.syms.regex)
             if regex_ty != 0:
                 return regex_ty
             return sema.ty_void as i32
@@ -2603,8 +2617,9 @@ impl MirBuilder:
             return sema.ty_void as i32
         if kind == NodeKind.NK_STRUCT_LIT:
             let st_name = ast.get_data0(node as NodeId)
-            if sema.named_types.contains(st_name):
-                return sema.named_types.get(st_name).unwrap() as i32
+            let st_ty = mir_lookup_named_type(st_name)
+            if st_ty != 0:
+                return st_ty
             // Self struct literal — resolve via method context
             if sema_symbol_for_ast_symbol(st_name) == sema.syms.self_type:
                 // The method's owner is Sema's record for the function (#2043).
@@ -3172,8 +3187,8 @@ impl MirBuilder:
                     detail = detail ++ " ident=" ++ name
                     detail = detail ++ f" typed={if sema.typed_expr_types.contains(cur_node): sema.typed_expr_types.get(cur_node).unwrap() else: 0}"
                     detail = detail ++ f" sig_ast={sema.get_sig(sym)} sig_sema={sema.get_sig(sema_sym)}"
-                    detail = detail ++ f" named_ast={if sema.named_types.contains(sym): sema.named_types.get(sym).unwrap() else: 0}"
-                    detail = detail ++ f" named_sema={if sema.named_types.contains(sema_sym): sema.named_types.get(sema_sym).unwrap() else: 0}"
+                    detail = detail ++ f" named_ast={sema.lookup_named_type_visible(sym)}"
+                    detail = detail ++ f" named_sema={sema.lookup_named_type_visible(sema_sym)}"
                     detail = detail ++ f" variant_ast={if sema.variant_lookup.contains(sym): sema.variant_lookup.get(sym).unwrap() else: -1}"
                     detail = detail ++ f" variant_sema={if sema.variant_lookup.contains(sema_sym): sema.variant_lookup.get(sema_sym).unwrap() else: -1}"
                 else if node_kind == NodeKind.NK_FIELD_ACCESS:
@@ -3325,7 +3340,7 @@ impl MirBuilder:
         value
 
     mut fn lower_regex_literal(node: i32) -> i32:
-        let regex_ty = sema.lookup_named_type_ambient(sema.syms.regex)
+        let regex_ty = sema.lookup_std_named_type(sema.syms.regex)
         let inferred_ty = expr_type(node)
         let result_ty = if inferred_ty != 0 and sema.type_is_unit(inferred_ty) == false: inferred_ty else: regex_ty
         let c = body.new_const(ConstKind.CK_REGEX_LIT, ast.get_data0(node as NodeId), ast.get_data1(node as NodeId), node, result_ty)
@@ -3333,24 +3348,23 @@ impl MirBuilder:
 
     fn regex_captures_type() -> i32:
         let sym = sema.pool_lookup_symbol("Captures")
-        if sym != 0 and sema.named_types.contains(sym):
-            return sema.named_types.get(sym).unwrap()
+        if sym != 0:
+            let std_ty = sema.lookup_std_named_type(sym)
+            if std_ty != 0:
+                return std_ty
         sema.ty_void as i32
 
     fn regex_captures_option_type() -> i32:
         let cap_ty = regex_captures_type()
-        let opt_sym = sema.pool_lookup_symbol("Option")
-        if opt_sym == 0 or cap_ty == 0:
+        if cap_ty == 0:
             return sema.ty_void as i32
-        let found = sema.find_generic_inst(opt_sym, cap_ty)
+        let found = sema.find_option_type_for(cap_ty)
         if found != 0:
             return found
-        let args: List[i32] = []
-        args.push(cap_ty)
-        sema.find_generic_inst_type(opt_sym, args, 1) as i32
+        sema.ty_void as i32
 
     mut fn regex_ref_operand(regex_place: i32) -> i32:
-        let regex_ty = sema.lookup_named_type_ambient(sema.syms.regex)
+        let regex_ty = sema.lookup_std_named_type(sema.syms.regex)
         let regex_ref_ty = sema.find_exact_type(TypeKind.TY_REF, regex_ty, 0, 0) as i32
         let regex_ref_tmp = new_temp(regex_ref_ty)
         let regex_ref_place = place_for_local(regex_ref_tmp)
@@ -5961,9 +5975,9 @@ impl MirBuilder:
         if ast.kind(base as NodeId) != NodeKind.NK_IDENT:
             return false
         let base_sym = sema.pool_lookup_symbol(pool.resolve(ast.get_data0(base as NodeId) as Symbol))
-        if not sema.named_types.contains(base_sym):
+        let base_ty = mir_lookup_named_type(base_sym)
+        if base_ty == 0:
             return false
-        let base_ty: i32 = sema.named_types.get(base_sym).unwrap()
         let resolved = sema.resolve_alias(base_ty as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_ENUM:
             return false
@@ -6071,9 +6085,7 @@ impl MirBuilder:
             var rec_depth = 0
             while rec_ty > 0 and rec_depth < 8:
                 let rec_resolved = sema.resolve_alias(rec_ty as TypeId)
-                if sema.get_type_kind(rec_resolved) != TypeKind.TY_GENERIC_INST:
-                    break
-                if sema.type_symbol_is_std_box(sema.get_type_d0(rec_resolved)) == false or sema.get_generic_inst_arg_count(rec_resolved as i32) != 1:
+                if not sema.type_is_std_box_inst(rec_resolved as i32):
                     break
                 let rec_payload = sema.get_generic_inst_arg(rec_resolved as i32, 0)
                 if sema.autoderef_type_has_field_frozen(sema.resolve_alias(rec_payload as TypeId), field) == false:
@@ -6107,7 +6119,7 @@ impl MirBuilder:
             // deref projection. Emitting Box's generic Deref.deref instead
             // produces a call with no specialization contract (behav_box_drop
             // hit the generic-contract validator through exactly this walk).
-            if tk == TypeKind.TY_GENERIC_INST and sema.type_symbol_is_std_box(sema.get_type_d0(current)) and sema.get_generic_inst_arg_count(current as i32) == 1:
+            if sema.type_is_std_box_inst(current as i32):
                 // The box's sema type is not a pointer, so the untyped deref
                 // helper cannot derive the pointee; record the payload type
                 // explicitly or downstream field typing collapses to undef.
@@ -6702,7 +6714,7 @@ impl MirBuilder:
         // The entries, as the aggregate an owned `rest()` builds.
         let fields: List[i32] = []
         let names: List[i32] = []
-        if sema.get_type_kind(t as TypeId) == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_base(t) == sema.syms.list:
+        if sema.std_generic_of(t) == StdGeneric.List:
             let list_place = lower_expr_place(self_expr)
             let len_local = new_temp(sema.ty_i64)
             let len_place = place_for_local(len_local)
@@ -10870,11 +10882,6 @@ impl MirBuilder:
         let type_name_sym = ast.get_data0(pat_node as NodeId)
         if type_name_sym == 0:
             return 0
-        let named_tid = sema.lookup_named_type_ambient(type_name_sym)
-        if named_tid == 0:
-            return 0
-        if sema.get_type_kind(sema.resolve_alias(named_tid as TypeId)) != TypeKind.TY_STRUCT:
-            return 0
         let subject_place = pattern_shape_place(scrutinee_place)
         let subject_ty = place_local_type(subject_place)
         let subject_resolved = sema.resolve_alias(subject_ty as TypeId)
@@ -10882,7 +10889,9 @@ impl MirBuilder:
         if subject_kind == TypeKind.TY_STRUCT and sema.get_type_d0(subject_resolved) == type_name_sym:
             return subject_resolved as i32
         if subject_kind == TypeKind.TY_GENERIC_INST and sema.get_type_d0(subject_resolved) == type_name_sym:
-            return subject_resolved as i32
+            let tpl = sema.generic_inst_template_tid(subject_resolved as i32)
+            if tpl != 0 and sema.get_type_kind(sema.resolve_alias(tpl as TypeId)) == TypeKind.TY_STRUCT:
+                return subject_resolved as i32
         0
 
     mut fn pattern_subject_ref_mutability(place: i32) -> i32:
@@ -10915,7 +10924,7 @@ impl MirBuilder:
         ref_place
 
     mut fn lower_regex_pattern_match(scrutinee_place: i32, pat_node: i32, arm_bb: i32, fail_bb: i32):
-        let regex_ty = sema.lookup_named_type_ambient(sema.syms.regex)
+        let regex_ty = sema.lookup_std_named_type(sema.syms.regex)
         let regex_val = lower_regex_literal(pat_node)
         // #3296: a literal's value owns nothing (`owned` is 0: its code and
         // its texts live as long as the program), so it has no drop. A later
@@ -11423,7 +11432,7 @@ impl MirBuilder:
         let kind = sema.get_type_kind(resolved as TypeId)
         if kind == TypeKind.TY_SLICE:
             return 1
-        if kind == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_base(resolved) == sema.syms.list:
+        if sema.std_generic_of(resolved) == StdGeneric.List:
             return 2
         0
 
@@ -13784,7 +13793,7 @@ impl MirBuilder:
         let kind = ast.kind(expr as NodeId)
         if kind == NodeKind.NK_IDENT:
             let sym = ast.get_data0(expr as NodeId)
-            if lookup_local(sym) < 0 and sema.named_types.contains(sym):
+            if lookup_local(sym) < 0 and mir_lookup_named_type(sym) != 0:
                 return 1
         if node_kind_is_type_expr(kind):
             return 1
@@ -13850,7 +13859,7 @@ impl MirBuilder:
         if kind == NodeKind.NK_IDENT:
             let sym = ast.get_data0(expr as NodeId)
             let sema_sym = sema.pool_lookup_symbol(pool.resolve_symbol(sym as Symbol))
-            if lookup_local(sym) < 0 and sema_sym != 0 and sema.named_types.contains(sema_sym):
+            if lookup_local(sym) < 0 and sema_sym != 0 and mir_lookup_named_type(sema_sym) != 0:
                 return sema_sym
             return 0
         if kind == NodeKind.NK_INDEX:
@@ -14994,29 +15003,14 @@ impl MirBuilder:
         body.new_operand(OperandKind.OK_MOVE, result_place)
 
     fn is_option_or_result_type(type_id: i32) -> bool:
-        if type_id == 0:
-            return false
-        let resolved = sema.resolve_alias(type_id as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return false
-        let base = sema.get_generic_inst_base(resolved as i32)
-        if base == sema.syms.option or base == sema.syms.result: true else: false
+        let sg = sema.std_generic_of(type_id)
+        sg == StdGeneric.Option or sg == StdGeneric.Result
 
     fn is_option_type(type_id: i32) -> bool:
-        if type_id == 0:
-            return false
-        let resolved = sema.resolve_alias(type_id as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return false
-        if sema.get_generic_inst_base(resolved as i32) == sema.syms.option: true else: false
+        sema.std_generic_of(type_id) == StdGeneric.Option
 
     fn is_result_type(type_id: i32) -> bool:
-        if type_id == 0:
-            return false
-        let resolved = sema.resolve_alias(type_id as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return false
-        if sema.get_generic_inst_base(resolved as i32) == sema.syms.result: true else: false
+        sema.std_generic_of(type_id) == StdGeneric.Result
 
     // Field `i` of the tuple Sema typed `node` (D65: Sema owns the tuple's
     // type; an element's own type may be the view a field materializes), or
@@ -15031,12 +15025,7 @@ impl MirBuilder:
         sema.type_extra[(sema.get_type_d0(resolved) + i)]
 
     fn is_list_type(type_id: i32) -> bool:
-        if type_id == 0:
-            return false
-        let resolved = sema.resolve_alias(type_id as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return false
-        if sema.get_generic_inst_base(resolved as i32) == sema.syms.list: true else: false
+        sema.std_generic_of(type_id) == StdGeneric.List
 
     mut fn lower_owned_receiver_place(self_expr: i32, value_ty: i32) -> i32:
         let source_place = lower_expr_place(self_expr)
@@ -16088,8 +16077,7 @@ impl MirBuilder:
         var struct_extra = sema.get_type_d1(resolved_ty)
         var struct_fc = sema.get_type_d2(resolved_ty)
         if sema.get_type_kind(resolved_ty) == TypeKind.TY_GENERIC_INST:
-            let base_sym = sema.get_generic_inst_base(resolved_ty as i32)
-            let base_tid = sema.lookup_named_type_ambient(base_sym)
+            let base_tid = sema.generic_inst_template_tid(resolved_ty as i32)
             if base_tid != 0:
                 let base_resolved = sema.resolve_alias(base_tid as TypeId)
                 if sema.get_type_kind(base_resolved) == TypeKind.TY_STRUCT:
@@ -16173,14 +16161,14 @@ impl MirBuilder:
             return unit_operand()
         let resolved = sema.resolve_alias(type_id as TypeId)
         if sema.get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-            let base = sema.get_generic_inst_base(resolved as i32)
-            if base == sema.syms.option:
+            let sg = sema.std_generic_of(resolved as i32)
+            if sg == StdGeneric.Option:
                 let tmp = new_temp(type_id)
                 let place = place_for_local(tmp)
                 let fields: List[i32] = []
                 assign_enum_variant_to_place(place, type_id, sema.syms.none, fields, span)
                 return body.new_operand(OperandKind.OK_COPY, place)
-            if base == sema.syms.result and sema.get_generic_inst_arg_count(resolved as i32) == 2:
+            if sg == StdGeneric.Result and sema.get_generic_inst_arg_count(resolved as i32) == 2:
                 let ok_type = sema.get_generic_inst_arg(resolved as i32, 0)
                 let ok_value = lower_implicit_default_value(ok_type, span)
                 let tmp = new_temp(type_id)
@@ -16193,12 +16181,12 @@ impl MirBuilder:
             // `.new()`'s value, not a zeroed struct. A zeroed HashMap/HashSet has
             // null buckets and SEGFAULTs on use; a zeroed List happens to work but
             // has elem_size=0, differing from List.new(). Emit the real constructor.
-            if base == sema.syms.hashmap or base == sema.syms.hashset:
+            if sg == StdGeneric.HashMap or sg == StdGeneric.HashSet:
                 let map_tmp = new_temp(type_id)
                 let map_place = place_for_local(map_tmp)
                 emit_map_new_into(map_place, span)
                 return body.new_operand(OperandKind.OK_COPY, map_place)
-            if base == sema.syms.list:
+            if sg == StdGeneric.List:
                 let list_tmp = new_temp(type_id)
                 let list_place = place_for_local(list_tmp)
                 emit_list_new_into(list_place, span)
@@ -16212,9 +16200,7 @@ impl MirBuilder:
         if option_ty == 0:
             return 0
         let resolved = sema.resolve_alias(option_ty as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if sema.get_generic_inst_base(resolved as i32) != sema.syms.option:
+        if sema.std_generic_of(resolved as i32) != StdGeneric.Option:
             return 0
         if sema.get_generic_inst_arg_count(resolved as i32) <= 0:
             return 0
@@ -17242,8 +17228,7 @@ impl MirBuilder:
             let fa_base_type = expr_type(fa_base)
             if fa_base_type > 0:
                 let fa_base_resolved = sema.resolve_alias(fa_base_type as TypeId)
-                let fa_base_sym = if sema.get_type_kind(fa_base_resolved) == TypeKind.TY_STRUCT: sema.get_type_d0(fa_base_resolved) else: 0
-                if fa_base_sym > 0 and sema.distinct_type_names.contains(fa_base_sym):
+                if sema.get_type_kind(fa_base_resolved) == TypeKind.TY_STRUCT and sema.type_is_distinct(fa_base_resolved as i32):
                     // The same bytes, with Sema's type for `.value` (the inner
                     // type): a consumer that reads the operand's type (an
                     // f-string's formatter) must see `f64`, not the wrapper.
@@ -17257,17 +17242,15 @@ impl MirBuilder:
             if ast.kind(fa_base as NodeId) == NodeKind.NK_IDENT:
                 let fa_base_ast_sym = ast.get_data0(fa_base as NodeId)
                 let fa_base_sym = sema.pool_lookup_symbol(pool.resolve(fa_base_ast_sym as Symbol))
-                if sema.named_types.contains(fa_base_sym):
-                    // The enum Sema resolved for this expression: named_types
-                    // by bare name answers for whichever module last declared
-                    // `Kind` (#1446's two-module fixture — module a's `Kind.Hi`
-                    // was module b's 20, which a's by-name match then matched).
+                let fa_vis_ty = mir_lookup_named_type(fa_base_sym)
+                if fa_vis_ty != 0:
+                    // The enum Sema resolved for this expression (#1446 / #751).
                     let fa_expr_ty = expr_type(node)
                     // Sema's type is the instance for a generic enum's
                     // payloadless variant (`G.E : G[i64]`, #1506); the
                     // bare `G` by name has no representation.
                     let fa_expr_is_enum = fa_expr_ty > 0 and sema.enum_pattern_type(fa_expr_ty) != 0
-                    let fa_base_ty: i32 = if fa_expr_is_enum: fa_expr_ty else: sema.named_types.get(fa_base_sym).unwrap()
+                    let fa_base_ty: i32 = if fa_expr_is_enum: fa_expr_ty else: fa_vis_ty
                     let fa_resolved = sema.resolve_alias(fa_base_ty as TypeId)
                     if sema.enum_pattern_type(fa_resolved) != 0:
                         // Build qualified variant key: "Color.Red"
@@ -20024,20 +20007,11 @@ fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPo
 
     let saved_subst_syms = sema_clone_i32_list(sema.generic_subst_param_syms)
     let saved_subst_types = sema_clone_i32_list(sema.generic_subst_type_ids)
-    let saved_named: List[i32] = []
-    let saved_named_had: List[i32] = []
     sema.generic_subst_param_syms = []
     sema.generic_subst_type_ids = []
     for i in 0..subst_count:
         let sym = subst_syms[i]
         let tid = subst_types[i]
-        if sema.named_types.contains(sym):
-            saved_named_had.push(1)
-            saved_named.push(sema.named_types.get(sym).unwrap())
-        else:
-            saved_named_had.push(0)
-            saved_named.push(0)
-        sema.named_types.insert(sym, tid)
         sema.put_generic_subst(sym, tid, fn_node)
 
     let saved_file_id = sema.local_file_id
@@ -20065,17 +20039,6 @@ fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPo
     sema.local_file_id = saved_file_id
     sema.current_module_path = saved_module_path
     sema.current_module_has_ci = saved_module_has_ci
-
-    // Last to first: a parameter listed twice was saved twice, and only the
-    // first save is the caller's binding.
-    var ri = subst_count - 1
-    while ri >= 0:
-        let sym = subst_syms[ri]
-        if saved_named_had[ri] != 0:
-            sema.named_types.insert(sym, saved_named[ri])
-        else:
-            sema.named_types.remove(sym)
-        ri = ri - 1
     sema.generic_subst_param_syms = saved_subst_syms
     sema.generic_subst_type_ids = saved_subst_types
     ConcreteSpecializationLowerResult { sema, lowered }

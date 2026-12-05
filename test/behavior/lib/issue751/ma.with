@@ -1,0 +1,28 @@
+module issue751.ma
+
+pub type Data {
+    x: i64,
+    y: i64,
+}
+
+pub type Id = distinct i32
+
+pub type Guard {
+    id: i32,
+}
+
+impl Drop for Guard:
+    move fn drop():
+        print(f"drop-A:{self.id}")
+
+pub fn make_guard_a(id: i32) -> Guard:
+    Guard { id }
+
+pub fn make_id_a(n: i32) -> Id:
+    Id(n)
+
+pub fn id_val_a(v: Id) -> i32:
+    v as i32
+
+pub fn size_data_a() -> i64:
+    sizeof[Data]() as i64

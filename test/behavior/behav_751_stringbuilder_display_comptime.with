@@ -1,0 +1,31 @@
+//! expect-stdout: disp=W(42) num=42 tag=9 ct=77
+
+// #751 / #750 probe: declaring a colliding user `type StringBuilder` does not
+// rebind `Display` impls in std or user code, and comptime evaluation treats
+// user `StringBuilder` as a user struct rather than std's `StringBuilder`.
+type StringBuilder {
+    tag: i32,
+}
+
+impl StringBuilder:
+    fn mark() -> i32:
+        self.tag + 10
+
+type Wrap {
+    n: i32,
+}
+
+impl Display for Wrap:
+    fn to_str() -> str:
+        f"W({self.n})"
+
+comptime fn ct_user_sb() -> i32:
+    let b = StringBuilder { tag: 67 }
+    b.mark()
+
+const CT_VAL: i32 = ct_user_sb()
+
+fn main:
+    let w = Wrap { n: 42 }
+    let b = StringBuilder { tag: 9 }
+    print(f"disp={w.to_str()} num={42.to_str()} tag={b.tag} ct={CT_VAL}")

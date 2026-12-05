@@ -1,0 +1,17 @@
+//! expect-stdout: sizes=16,8 ids=11,7
+//! expect-stdout: drop-B:2
+//! expect-stdout: drop-A:1
+
+// #751: two user modules declaring colliding `Guard` (both with distinct
+// layouts and `impl Drop`), `Data` (struct vs union), and `Id` (distinct vs
+// struct) keep independent canonical identities through TypeLayout, MIR,
+// LLVM codegen, and C emission.
+use issue751.ma
+use issue751.mb
+
+fn main:
+    print(f"sizes={size_data_a()},{size_data_b()} ids={id_val_a(make_id_a(11))},{id_val_b(make_id_b(7))}")
+    let ga = make_guard_a(1)
+    let gb = make_guard_b(2)
+    let _ = ga.id
+    let _ = gb.tag

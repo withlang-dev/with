@@ -1,0 +1,30 @@
+module issue751.mb
+
+pub type Data = union {
+    a: i64,
+    b: f64,
+}
+
+pub type Id {
+    v: i32,
+}
+
+pub type Guard {
+    tag: i64,
+}
+
+impl Drop for Guard:
+    move fn drop():
+        print(f"drop-B:{self.tag}")
+
+pub fn make_guard_b(tag: i64) -> Guard:
+    Guard { tag }
+
+pub fn make_id_b(v: i32) -> Id:
+    Id { v }
+
+pub fn id_val_b(x: Id) -> i32:
+    x.v
+
+pub fn size_data_b() -> i64:
+    sizeof[Data]() as i64

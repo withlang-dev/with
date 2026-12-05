@@ -356,7 +356,7 @@ type MirModule {
     sema_type_extra: List[i32],
     sema_bitpacked_types: HashMap[i32, i32, Minted],
     sema_disc_repr_types: HashMap[i32, i32, Minted],
-    sema_distinct_type_names: HashMap[i32, i32, Minted],
+    sema_distinct_type_tids: HashMap[i32, i32, Minted],
     // The type ids Sema reads as void-like pointees (is_c_void_like_type):
     // a raw pointer to anything converts to a pointer to one.
     sema_c_void_like_types: HashMap[i32, i32, Minted],
@@ -434,7 +434,7 @@ fn MirModule.init -> MirModule:
         sema_type_extra: [],
         sema_bitpacked_types: [:],
         sema_disc_repr_types: [:],
-        sema_distinct_type_names: [:],
+        sema_distinct_type_tids: [:],
         sema_c_void_like_types: [:],
         sema_box_sym: 0,
         sema_option_sym: 0,
@@ -4058,8 +4058,7 @@ fn mir_validate_distinct_inner(mir_mod: &MirModule, tid: i32) -> i32:
     let resolved = mir_mod.mir_resolve_alias(tid)
     if mir_mod.mir_get_type_kind(resolved) != TypeKind.TY_STRUCT:
         return 0
-    let name_sym = mir_mod.mir_get_type_d0(resolved)
-    if name_sym == 0 or not mir_mod.sema_distinct_type_names.contains(name_sym):
+    if not mir_mod.sema_distinct_type_tids.contains(resolved):
         return 0
     mir_validate_single_field_inner(mir_mod, resolved)
 

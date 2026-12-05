@@ -1339,6 +1339,7 @@ type Sema {
     lang_trait_syms: HashMap[i32, i32, Minted],
     local_type_names: HashMap[i32, i32, Minted],
     distinct_type_names: HashMap[i32, i32, Minted],
+    distinct_type_tids: HashMap[i32, i32, Minted],
     // The type parameters in scope for the declaration under comptime
     // transform (an impl's and a method's own): unbound there, never a
     // module type of the same name (a program's `type T` beside a std
@@ -1364,7 +1365,9 @@ type Sema {
 
     // Must-use / result-option / task fn tracking
     must_use_types: HashMap[i32, i32, Minted],
+    must_use_type_decls: HashSet[i32, Minted],
     no_await_guard_types: HashMap[i32, i32, Minted],
+    no_await_guard_type_decls: HashSet[i32, Minted],
     must_use_fns: HashMap[i32, i32, Minted],
     // #3061: the facts `with fix-ceremony` rewrites by, recorded where Sema
     // decides them: a local let with an annotation and an initializer (node →
@@ -3353,6 +3356,47 @@ impl Sema:
             return false
         sema_path_is_std_rc_module(type_decl_source_path(sym))
 
+    fn type_is_std_rc_inst(tid: i32) -> bool:
+        let resolved = resolve_alias(tid as TypeId)
+        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
+            return false
+        if get_generic_inst_arg_count(resolved as i32) != 1:
+            return false
+        let base = get_type_d0(resolved)
+        let name = pool_resolve_symbol(base)
+        if name != "Rc" and name != "Arc":
+            return false
+        let decl = generic_inst_decl_node(resolved as i32)
+        if decl != 0:
+            return sema_path_is_std_rc_module(decl_source_path_for_node(decl))
+        sema_path_is_std_rc_module(type_decl_source_path(base))
+
+    fn type_is_distinct(tid: i32) -> bool:
+        if tid <= 0:
+            return false
+        let resolved = resolve_alias(tid as TypeId) as i32
+        distinct_type_tids.contains(resolved)
+
+    fn type_is_must_use_tid(tid: i32) -> bool:
+        if tid <= 0:
+            return false
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let decl = type_decl_node_of(resolved)
+        if decl != 0:
+            return must_use_type_decls.contains(decl)
+        let sym = get_type_name(resolved as TypeId)
+        sym != 0 and must_use_types.contains(sym)
+
+    fn type_is_no_await_guard_tid(tid: i32) -> bool:
+        if tid <= 0:
+            return false
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let decl = type_decl_node_of(resolved)
+        if decl != 0:
+            return no_await_guard_type_decls.contains(decl)
+        let sym = get_type_name(resolved as TypeId)
+        sym != 0 and no_await_guard_types.contains(sym)
+
 fn sema_tier_std_only_module(path: &str) -> bool:
     if path == "std.io" or path.starts_with("std.io."):
         return true
@@ -4146,6 +4190,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         lang_trait_syms,
         local_type_names,
         distinct_type_names: sema_new_map_i32_i32(),
+        distinct_type_tids: sema_new_map_i32_i32(),
         ct_type_param_syms: [],
         resource_type_names: sema_new_map_i32_i32(),
         resource_type_decls: HashSet.new(),
@@ -4159,7 +4204,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         sealed_impl_starts,
         sealed_impl_counts,
         must_use_types,
+        must_use_type_decls: HashSet.new(),
         no_await_guard_types,
+        no_await_guard_type_decls: HashSet.new(),
         must_use_fns,
         ceremony_let_annotations,
         ceremony_let_values,
@@ -6368,20 +6415,19 @@ impl Sema:
     fn lookup_named_type_ambient(sym: i32) -> i32:
         lookup_named_type_filtered(sym, 0)
 
-    // D29 scaffolding (#750): registration-truth lookup for codegen. Picks the
-    // candidate declared in the requested tier, ignoring module visibility —
-    // codegen runs after checking and needs the layout of a specific tier's
-    // decl, not a context-relative resolution.
-    fn lookup_named_type_for_tier(sym: i32, want_std: bool) -> i32:
+    // Compiler-synthesized std type lookup (regex literals `/.../`, Captures):
+    // always resolves to the std-tier declaration, never a user declaration
+    // shadowing the same short name (#751).
+    fn lookup_std_named_type(sym: i32) -> i32:
+        if sym == 0:
+            return 0
         var i = named_type_candidate_head(sym)
         while i >= 0:
             let path = named_type_candidate_paths[i]
-            if path.len() > 0:
-                let cand_std = (sema_tier_path_is_std_implementation(path)) as i32
-                if cand_std == want_std:
-                    return named_type_candidate_tids[i]
+            if path.len() > 0 and sema_tier_path_is_std_implementation(path):
+                return named_type_candidate_tids[i]
             i = named_type_candidate_next[i]
-        if named_types.contains(sym): named_types.get(sym).unwrap() else: 0
+        0
 
     // #2520: trait resolution by (module, name), mirroring named types.
     // The flat trait_lookup (last registration wins) made a user's
@@ -7960,11 +8006,12 @@ impl Sema:
         let tp_count = type_decl_tp_count(decl)
         if tp_count <= 0 or args.len() == tp_count: return true
         let name = pool_resolve_symbol(base_sym)
-        let hashed = (base_sym == syms.hashmap or base_sym == syms.hashset) and sema_path_is_std_implementation(type_decl_source_path(base_sym))
+        let base_r = if base_tid != 0: resolve_alias(base_tid as TypeId) as i32 else: 0
+        let hashed = (base_sym == syms.hashmap or base_sym == syms.hashset) and (if base_r != 0: type_tid_std_tier(base_r) else: sema_path_is_std_implementation(type_decl_source_path(base_sym)))
         if hashed and args.len() == tp_count + 1:
             let hasher = resolve_alias(args[tp_count] as TypeId)
             let hasher_name = if get_type_name(hasher) != 0: pool_resolve_symbol(get_type_name(hasher)) else: ""
-            if hasher_name != "Minted" or not sema_path_is_std_implementation(type_decl_source_path(get_type_name(hasher))):
+            if hasher_name != "Minted" or not type_tid_std_tier(hasher as i32):
                 emit_error(f"`{name}`'s third argument names its hasher: `Minted`, for keys that are IDs this program minted (§11.7, D196); `{type_name(args[tp_count])}` is not a hasher", node)
                 return false
             if get_type_kind(resolve_alias(args[0] as TypeId)) != TypeKind.TY_INT:
@@ -8727,7 +8774,7 @@ impl Sema:
                 if subbed != orig: changed = true
                 sub_args.push(subbed)
             if not changed: return tid
-            return find_generic_inst_type(d0, sub_args, gi_ac) as i32
+            return find_generic_inst_type_for_template(d0, generic_inst_template_tid(tid), sub_args, gi_ac) as i32
         if kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF or kind == TypeKind.TY_ARRAY or kind == TypeKind.TY_SLICE:
             let subbed = substitute_type_frozen(d0, subst_syms, subst_tids, count)
             if subbed == d0: return tid
@@ -10302,13 +10349,8 @@ impl Sema:
         let owner_sym = get_type_name(resolved)
         if owner_sym == 0:
             return false
-        if colliding_type_names.contains(owner_sym):
+        if colliding_type_names.contains(owner_sym) or type_sym_is_shadowed(owner_sym):
             return select_trait_impl_for_type(resolved as i32, syms.drop) != 0
-        if type_sym_is_shadowed(owner_sym):
-            let want_std = type_tid_std_tier(resolved as i32)
-            if select_trait_impl_tiered(owner_sym, syms.drop, want_std) != 0:
-                return true
-            return false
         if has_drop_method(owner_sym) != 0:
             return true
         if impl_lookup.contains(owner_sym):
@@ -10459,7 +10501,7 @@ impl Sema:
         struct_liveness_byte_frozen(name_sym)
 
     mut fn struct_decl_needs_liveness_byte(name_sym: i32, tid: i32, decl: i32) -> i32:
-        if distinct_type_names.contains(name_sym) or facade_resource_index.contains(name_sym):
+        if type_is_distinct(tid) or facade_resource_index.contains(name_sym):
             return 0
         if decl == 0:
             return 0
@@ -10575,21 +10617,20 @@ impl Sema:
                     return true
             return false
         if tk == TypeKind.TY_GENERIC_INST:
-            let base_sym = get_generic_inst_base(resolved as i32)
-            if named_types.contains(base_sym) and get_type_kind(resolve_alias((*named_types.get(base_sym).unwrap()) as TypeId)) == TypeKind.TY_STRUCT:
-                return struct_zero_is_sentinel(base_sym)
+            let tpl = generic_inst_template_tid(resolved as i32)
+            if tpl != 0 and get_type_kind(resolve_alias(tpl as TypeId)) == TypeKind.TY_STRUCT:
+                return struct_zero_is_sentinel_decl(generic_inst_decl_node(resolved as i32))
             return false
         if tk == TypeKind.TY_STRUCT:
-            return struct_zero_is_sentinel(get_type_d0(resolved))
+            return struct_zero_is_sentinel_decl(type_decl_node_of(resolved as i32))
         false
 
     // A plain (non-droppable) struct is the sum of its fields. A Drop
     // struct never reaches here as a field: it is droppable, so a vacate
     // can zero it (D82).
-    mut fn struct_zero_is_sentinel(name_sym: i32) -> bool:
-        if name_sym == 0 or not type_decl_nodes.contains(name_sym):
+    mut fn struct_zero_is_sentinel_decl(decl: i32) -> bool:
+        if decl == 0:
             return false
-        let decl: i32 = type_decl_nodes.get(name_sym).unwrap()
         if type_decl_sub_kind(ast.get_data2(decl as NodeId)) != TypeDeclKind.Struct:
             return false
         let extra_start = ast.get_data1(decl as NodeId)
@@ -13156,7 +13197,7 @@ impl Sema:
             // A distinct wrapper's Copy-ness follows its inner type — the
             // compiler knows the payload; requiring an explicit impl would be
             // ceremony (type NodeId = distinct i32 is Copy because i32 is).
-            if name > 0 and distinct_type_names.contains(name):
+            if type_is_distinct(resolved as i32):
                 let distinct_inner = unwrap_builtin_arg_distinct(resolved as i32)
                 if distinct_inner != resolved as i32:
                     return is_copy(distinct_inner as TypeId)
@@ -13308,7 +13349,11 @@ impl Sema:
         if let Some(cached) = drop_method_cache.get(type_name):
             return cached
 
-        let has = select_trait_impl(type_name, syms.drop)
+        var has: i32 = 0
+        if impl_identity_traits.contains(sema_pair_key(type_name, syms.drop)):
+            has = 1
+        else:
+            has = select_trait_impl(type_name, syms.drop)
         drop_method_cache.insert(type_name, has)
         has
 

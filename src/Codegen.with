@@ -331,6 +331,8 @@ type Codegen ephemeral {
     type_body_state: List[i32],
     type_bodies_pending: i32,
     type_layout_complete: HashMap[i64, i32, Minted],
+    // #751: registered codegen type symbol (plain, $std, $<tid>, or mono_sym) -> canonical Sema TypeId.
+    cg_sym_sema_tids: HashMap[i32, i32, Minted],
 
     // Generic functions/structs: sym → node
     generic_fns: HashMap[i32, i32, Minted],
@@ -1202,6 +1204,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         type_body_state: [],
         type_bodies_pending: 0,
         type_layout_complete: [:],
+        cg_sym_sema_tids: [:],
         generic_fns: [:],
         generic_structs: [:],
         type_decl_name_index: [:],
@@ -1961,7 +1964,9 @@ impl Codegen:
             let name_sym = pool.get_data0(type_node as NodeId)
             let g_extra = pool.get_data1(type_node as NodeId)
             let g_count = pool.get_data2(type_node as NodeId)
-            if sema.type_symbol_is_std_box(name_sym) and g_count == 1:
+            let g_tid = sema.resolve_type_expr_frozen(type_node) as i32
+            let is_std_box = if g_tid != 0: sema.type_is_std_box_inst(g_tid) else: sema.type_symbol_is_std_box(name_sym)
+            if is_std_box and g_count == 1:
                 return dyn_trait_from_type_node(pool.get_extra(g_extra))
         0
 
@@ -2724,7 +2729,10 @@ impl Codegen:
         let name_sym = struct_index_syms[struct_idx]
         if name_sym == 0:
             return false
-        sema.type_layout_struct_sub_kind(name_sym) == TypeDeclKind.Union
+        let tid = cg_sym_sema_tids.get(name_sym) ?? 0
+        if tid != 0:
+            return sema.type_layout_struct_sub_kind_tid(tid) == TypeDeclKind.Union
+        false
 
     fn is_union_struct_type(llvm_ty: i64) -> bool:
         is_union_struct_index(find_struct_index_by_type(llvm_ty))
@@ -3293,24 +3301,30 @@ impl Codegen:
 
     mut fn resolve_generic_type_nodes(name_sym: i32, args: &List[i32], type_node: i32) -> i64:
         let count = args.len()
-        if sema.type_symbol_is_std_box(name_sym) and count == 1:
-            if pool.kind((*args[0]) as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ: return get_dyn_fat_ptr_type()
-            return wl_ptr_type(context)
-        if name_sym == sym_context_error and count == 1:
-            let inner = resolve_type(args[0])
-            return get_or_create_context_error_type(inner)
-        // Resolve arguments against the active frame before asking frozen
-        // Sema, which cannot see codegen's current type-parameter bindings.
-        if name_sym == sym_option and count == 1:
-            let inner = resolve_type(args[0])
-            if inner != 0: return get_or_create_option_type(0, inner)
-        if name_sym == sym_list and count == 1:
-            let inner = resolve_type(args[0])
-            if inner != 0: return get_or_create_list_type(0, inner)
-        if name_sym == sym_result and count == 2:
-            let ok = resolve_type(args[0])
-            let err = resolve_type(args[1])
-            if ok != 0 and err != 0: return get_or_create_result_type(0, ok, err)
+        let base_text = with_str_clone_ref(intern.resolve(name_sym as Symbol))
+        let sema_base = if base_text.len() > 0: sema.pool_lookup_symbol(base_text) else: 0
+        let vis_base_tid = if sema_base != 0: sema.lookup_named_type_visible(sema_base) else: 0
+        let vis_base_r = if vis_base_tid != 0: sema.resolve_alias(vis_base_tid as TypeId) as i32 else: 0
+        let base_is_non_std_user = vis_base_r != 0 and sema.type_decl_nodes_by_tid.contains(vis_base_r) and not sema.type_tid_std_tier(vis_base_r)
+        if not base_is_non_std_user:
+            if sema.type_symbol_is_std_box(name_sym) and count == 1:
+                if pool.kind((*args[0]) as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ: return get_dyn_fat_ptr_type()
+                return wl_ptr_type(context)
+            if name_sym == sym_context_error and count == 1:
+                let inner = resolve_type(args[0])
+                return get_or_create_context_error_type(inner)
+            // Resolve arguments against the active frame before asking frozen
+            // Sema, which cannot see codegen's current type-parameter bindings.
+            if name_sym == sym_option and count == 1:
+                let inner = resolve_type(args[0])
+                if inner != 0: return get_or_create_option_type(0, inner)
+            if name_sym == sym_list and count == 1:
+                let inner = resolve_type(args[0])
+                if inner != 0: return get_or_create_list_type(0, inner)
+            if name_sym == sym_result and count == 2:
+                let ok = resolve_type(args[0])
+                let err = resolve_type(args[1])
+                if ok != 0 and err != 0: return get_or_create_result_type(0, ok, err)
         let sema_tid = if pool.kind(type_node as NodeId) == NodeKind.NK_INDEX:
             sema.resolve_type_level_arg_expr_frozen(type_node)
         else:
@@ -3318,7 +3332,7 @@ impl Codegen:
         if sema_tid > 0:
             let resolved = sema_type_to_llvm(sema_tid)
             if resolved != 0: return resolved
-        if generic_structs.contains(name_sym):
+        if generic_structs.contains(name_sym) or base_is_non_std_user:
             // #1647 (D65): a generic struct instance is Sema's. The arguments
             // name it through the active bindings; an LLVM layout never does.
             let inst_args: List[i32] = []
@@ -3326,9 +3340,7 @@ impl Codegen:
                 let arg_sema = type_expr_to_sema_type(args[ai])
                 if arg_sema <= 0: break
                 inst_args.push(arg_sema)
-            let base_text = with_str_clone_ref(intern.resolve(name_sym as Symbol))
-            let sema_base = if base_text.len() > 0: sema.pool_lookup_symbol(base_text) else: 0
-            let inst = if inst_args.len() == count: sema.find_generic_inst_type(sema_base, inst_args, count as i32) as i32 else: 0
+            let inst = if inst_args.len() == count: sema.find_generic_inst_type_for_template(sema_base, vis_base_r, inst_args, count as i32) as i32 else: 0
             if inst > 0:
                 return get_or_create_generic_struct_type(inst)
             with_eprint(f"error: BUG: generic struct type `{base_text}` at node {type_node} names no instance Sema created")
@@ -3707,25 +3719,22 @@ impl Codegen:
             for tbi in 0..type_bindings_len:
                 if type_binding_syms[tbi] == sym and type_binding_sema[tbi] > 0:
                     return type_binding_sema[tbi]
-            // #1446: a split name is the declaration Sema resolves here.
-            if nominal_split_names.contains(sym):
-                let split_tid = sema.resolve_type_expr_frozen(type_node) as i32
-                if split_tid > 0:
-                    return split_tid
+            // #1446 / #751: resolve through Sema's lexical module scope, never the flat map.
+            let frozen_tid = sema.resolve_type_expr_frozen(type_node) as i32
+            if frozen_tid > 0:
+                return frozen_tid
             let name = codegen_symbol_text(sym)
             let sema_sym = if name.len() > 0: sema.pool_lookup_symbol(name) else: 0
             let lookup_sym = if sema_sym != 0: sema_sym else: sym
             let prim = sema.primitive_type_by_sym(lookup_sym)
             if prim != 0:
                 return prim
-            if sema.named_types.contains(lookup_sym):
-                // D29 (#750): a shadowed name inside a std-tier fn body means
-                // the std decl's tid, not the flat map's newest (user) entry.
-                if sema.type_sym_is_shadowed(lookup_sym) and current_fn_is_std_tier():
-                    let tiered = sema.lookup_named_type_for_tier(lookup_sym, true)
-                    if tiered != 0:
-                        return tiered
-                return sema.named_types.get(lookup_sym).unwrap() as i32
+            let vis_tid = sema.lookup_named_type_visible(lookup_sym)
+            if vis_tid != 0:
+                return vis_tid
+            let amb_tid = sema.lookup_named_type_ambient(lookup_sym)
+            if amb_tid != 0:
+                return amb_tid
             let llvm_ty = resolve_named_type(sym)
             if llvm_ty != 0:
                 return llvm_type_to_sema_type(llvm_ty)
@@ -3774,7 +3783,8 @@ impl Codegen:
                 if arg == 0:
                     return 0
                 args.push(arg)
-            return sema.find_generic_inst_type(base_sym, args, arg_count) as i32
+            let tpl_tid = sema.lookup_named_type_visible(base_sym)
+            return sema.find_generic_inst_type_for_template(base_sym, tpl_tid, args, arg_count) as i32
         if kind == NodeKind.NK_INDEX:
             return ast_static_type_expr(type_node)
         0
@@ -3883,6 +3893,7 @@ impl Codegen:
         enum_by_llvm.insert(enum_type, mono_sym)
         generic_enum_inst_types.insert(resolved, enum_type)
         generic_enum_inst_syms.insert(resolved, mono_sym)
+        cg_sym_sema_tids.insert(mono_sym, resolved)
 
         let decl_from_sema = sema.generic_inst_decl_node(resolved)
         let owner_decl = if decl_from_sema != 0: decl_from_sema else: generic_type_decl_node(cg_base_sym)
@@ -3951,8 +3962,12 @@ impl Codegen:
             mono_struct_tp_flat_sema_types.push(arg_tid)
         mono_struct_tp_starts.insert(mono_sym, tp_flat_start)
         mono_struct_tp_counts.insert(mono_sym, tp_count)
+        cg_sym_sema_tids.insert(mono_sym, resolved)
 
     fn mono_struct_sema_type(mono_sym: i32) -> i32:
+        let rec_tid = cg_sym_sema_tids.get(mono_sym) ?? 0
+        if rec_tid != 0:
+            return rec_tid
         let mono_base_opt = mono_struct_base.get(mono_sym)
         let tp_start_opt = mono_struct_tp_starts.get(mono_sym)
         let tp_count_opt = mono_struct_tp_counts.get(mono_sym)
@@ -4127,7 +4142,7 @@ impl Codegen:
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM:
             let sym = sema.get_type_d0(resolved_tid)
             // Distinct types are transparent: same LLVM type as inner type
-            if sema.distinct_type_names.contains(sym):
+            if sema.type_is_distinct(resolved_tid as i32):
                 let inner_tid: i32 = sema.type_extra[(sema.get_type_d1(resolved_tid) + 1)]
                 return sema_type_to_llvm(inner_tid)
             var cg_sym = sema_sym_to_codegen_sym(sym)
@@ -4230,20 +4245,32 @@ impl Codegen:
             if st_sym == sym_str:
                 return sema.ty_str as i32
             if st_sym != 0:
-                if sema.named_types.contains(st_sym):
-                    return sema.named_types.get(st_sym).unwrap() as i32
+                let rec_tid = cg_sym_sema_tids.get(st_sym) ?? 0
+                if rec_tid != 0:
+                    return rec_tid
                 let mono_sema = mono_struct_sema_type(st_sym)
                 if mono_sema != 0:
                     return mono_sema
+                let st_text = intern.resolve(st_sym as Symbol)
+                let sema_st_sym = if st_text.len() > 0: sema.pool_lookup_symbol(st_text) else: 0
+                if sema_st_sym != 0:
+                    let vis_st = sema.lookup_named_type_visible(sema_st_sym)
+                    if vis_st != 0: return vis_st
+                    let amb_st = sema.lookup_named_type_ambient(sema_st_sym)
+                    if amb_st != 0: return amb_st
             let enum_sym_opt = enum_by_llvm.get(ty)
             if enum_sym_opt.is_some():
                 let enum_sym = enum_sym_opt.unwrap()
-                if sema.named_types.contains(enum_sym):
-                    return sema.named_types.get(enum_sym).unwrap() as i32
+                let rec_enum_tid = cg_sym_sema_tids.get(enum_sym) ?? 0
+                if rec_enum_tid != 0:
+                    return rec_enum_tid
                 let enum_text = intern.resolve(enum_sym as Symbol)
                 let sema_enum_sym = if enum_text.len() > 0: sema.pool_lookup_symbol(enum_text) else: 0
-                if sema_enum_sym != 0 and sema.named_types.contains(sema_enum_sym):
-                    return sema.named_types.get(sema_enum_sym).unwrap() as i32
+                if sema_enum_sym != 0:
+                    let vis_en = sema.lookup_named_type_visible(sema_enum_sym)
+                    if vis_en != 0: return vis_en
+                    let amb_en = sema.lookup_named_type_ambient(sema_enum_sym)
+                    if amb_en != 0: return amb_en
         0
 
     // ── Builtin str type ──────────────────────────────────────────────
@@ -7033,10 +7060,12 @@ impl Codegen:
                 continue
             if not codegen_symbols_match(pool.get_data2(decl), sema.syms.drop):
                 continue
-            let type_sym = sema_sym_to_codegen_sym(pool.get_data0(decl))
+            let type_sym = impl_cg_type_sym(decl as i32)
             if type_sym == 0:
                 continue
-            if sema.type_symbol_is_std_box(type_sym) == false and not struct_type_map.get(type_sym).is_some() and not enum_type_map.get(type_sym).is_some():
+            let impl_tid = sema.impl_decl_target_types.get(decl as i32) ?? 0
+            let is_std_box = if impl_tid > 0: sema.type_is_std_box_inst(impl_tid) else: sema.type_symbol_is_std_box(type_sym)
+            if is_std_box == false and not struct_type_map.get(type_sym).is_some() and not enum_type_map.get(type_sym).is_some():
                 continue
             let drop_decl = impl_decl_method_named(decl as i32, "drop")
             if drop_decl == 0:
@@ -7741,6 +7770,9 @@ impl Codegen:
                 continue
             name_sym = shadow_reg_sym(name_sym, i)
             name_sym = nominal_decl_sym(decl as i32, name_sym)
+            let decl_tid = type_decl_sema_tid(decl as i32)
+            if decl_tid > 0:
+                cg_sym_sema_tids.insert(name_sym, decl_tid)
             let sub_kind = type_decl_sub_kind(pool.get_data2(decl))
             if sub_kind == TypeDeclKind.Distinct:
                 continue

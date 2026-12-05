@@ -1,0 +1,14 @@
+//! expect-stdout: r=3 m1=true m2=false
+
+// #751 / #750 probe: declaring a user `type Regex` resolves `Regex` in user
+// code to the user's declaration while regex literals (`/.../` and `=~`) still
+// resolve and invoke std's `Regex` by canonical identity.
+type Regex {
+    r: i32,
+}
+
+fn main:
+    let x = Regex { r: 3 }
+    let m1 = "hello123" =~ /[0-9]+/
+    let m2 = "abcdef" =~ /[0-9]+/
+    print(f"r={x.r} m1={m1} m2={m2}")

@@ -1,0 +1,72 @@
+//! expect-stdout: ok
+
+// #751: downstream compiler phases (TypeLayout, MIR, LLVM/C codegen,
+// comptime, and analysis) must consume canonical TypeIds and declaration
+// identities from Sema rather than re-resolving flat bare names through
+// `named_types`, `type_decl_nodes`, or `distinct_type_names`.
+use std.fs
+
+fn strip_line_comment(line: &str) -> str:
+    var in_str = false
+    var escaped = false
+    var i: i64 = 0
+    while i < line.len():
+        let b = line[i]
+        if in_str:
+            if escaped:
+                escaped = false
+            else if b == 92:
+                escaped = true
+            else if b == 34:
+                in_str = false
+        else:
+            if b == 34:
+                in_str = true
+            else if b == 47 and i + 1 < line.len() and line[i + 1] == 47:
+                return line.slice(0, i)
+        i = i + 1
+    line.slice(0, line.len())
+
+fn main:
+    let files = [
+        "src/TypeLayout.with",
+        "src/Mir.with",
+        "src/MirCore.with",
+        "src/MirLower.with",
+        "src/Codegen.with",
+        "src/CodegenDispatch.with",
+        "src/CodegenTraits.with",
+        "src/CCodegen.with",
+        "src/ComptimeEval.with",
+        "src/ComptimeTransform.with",
+        "src/Analysis.with",
+    ]
+    let forbidden = [
+        "named_types.get(",
+        "named_types.contains(",
+        "named_types.insert(",
+        "named_types.remove(",
+        "type_decl_nodes.get(",
+        "type_decl_nodes.contains(",
+        "distinct_type_names.get(",
+        "distinct_type_names.contains(",
+    ]
+    var hits = 0
+    for path in files:
+        let text = read_file(path) ?? ""
+        assert(text.len() > 0)
+        var line_no = 1
+        var start: i64 = 0
+        var i: i64 = 0
+        while i <= text.len():
+            if i == text.len() or text[i] == 10:
+                let code = strip_line_comment(text.slice(start, i))
+                for pat in forbidden:
+                    if code.contains(pat):
+                        print(f"{path}:{line_no}: forbidden flat short-name lookup '{pat}'")
+                        hits = hits + 1
+                line_no = line_no + 1
+                start = i + 1
+            i = i + 1
+    assert(hits == 0)
+    print("ok")

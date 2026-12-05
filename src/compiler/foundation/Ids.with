@@ -5,17 +5,17 @@
 
 type FileId = distinct i32
 impl Copy for FileId
-pub type ModuleId = i32
-pub type DefId = i32
-pub type ItemId = i32
+type ModuleId = i32
+type DefId = i32
+type ItemId = i32
 type TypeId = distinct i32
 impl Copy for TypeId
-pub type ValueId = i32
+type ValueId = i32
 type Symbol = distinct i32
 impl Copy for Symbol
 type NodeId = distinct i32
 impl Copy for NodeId
-pub type ArenaId = i32
+type ArenaId = i32
 
 fn file_id_invalid -> FileId: FileId(-1)
 fn module_id_invalid -> ModuleId: -1

@@ -1,0 +1,29 @@
+//! expect-stdout: sz=16 tag=99 l=5+12 std=42 len=3
+
+// #751: user-defined generic `Option[T]` and `List[T]` keep their own template
+// identities — user `Option[*const i32]` is not compressed to a nullable
+// pointer by TypeLayout, user `List[T]` methods do not collide with std
+// `List[T]`, and std `Option`/`List` continue to work alongside them.
+type Option[T] {
+    val: T,
+    tag: i32,
+}
+
+type List[T] {
+    a: T,
+    b: T,
+}
+
+impl[T] List[T]:
+    move fn shape() -> List[T]:
+        self
+
+fn main:
+    let x: i32 = 7
+    let o: Option[*const i32] = Option { val: &x as *const i32, tag: 99 }
+    let sz = sizeof[Option[*const i32]]()
+    let l: List[i32] = List { a: 5, b: 12 }
+    let l2 = l.shape()
+    let std_parsed: i32 = "42".parse() ?? 0
+    let std_items = [1, 2, 3]
+    print(f"sz={sz} tag={o.tag} l={l2.a}+{l2.b} std={std_parsed} len={std_items.len()}")
