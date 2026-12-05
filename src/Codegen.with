@@ -87,6 +87,11 @@ type CodegenDebugState {
     location: i64,
 }
 
+type CAbiStructClass {
+    direct_ty: i64,
+    indirect: bool,
+}
+
 type Codegen ephemeral {
     // LLVM handles
     context: i64,
@@ -1983,6 +1988,20 @@ impl Codegen:
             return false
         true
 
+    fn sema_fn_decl_dyn_param_trait(sema_fn_sym: i32, param_idx: isize) -> i32:
+        if sema_fn_sym == 0 or param_idx < 0 or not sema.fn_decl_nodes.contains(sema_fn_sym):
+            return 0
+        let fn_node = sema.fn_decl_nodes.get(sema_fn_sym).unwrap()
+        let meta = sema.ast.find_fn_meta(fn_node as NodeId)
+        if meta < 0 or param_idx >= sema.ast.fn_meta_param_count(meta):
+            return 0
+        let p_type_node = sema.ast.fn_param_type(sema.ast.fn_meta_param_start(meta), param_idx)
+        let sema_trait = sema.trait_object_from_type_node(p_type_node)
+        if sema_trait == 0:
+            return 0
+        let cg_trait = sema_sym_to_codegen_sym(sema_trait)
+        if cg_trait != 0: cg_trait else: sema_trait
+
     fn get_fn_dyn_param_trait(fn_sym: i32, param_idx: isize) -> i32:
         let base_opt = fn_dyn_param_starts.get(fn_sym)
         if param_idx < 0:
@@ -2002,26 +2021,7 @@ impl Codegen:
 
         let fn_name = intern.resolve(fn_sym as Symbol)
         let sema_fn_sym = if fn_name.len() > 0: sema.pool_lookup_symbol(fn_name) else: 0
-        if sema_fn_sym == 0:
-            return 0
-        if not sema.fn_decl_nodes.contains(sema_fn_sym):
-            return 0
-        let fn_node = sema.fn_decl_nodes.get(sema_fn_sym).unwrap()
-        let meta = sema.ast.find_fn_meta(fn_node as NodeId)
-        if meta < 0:
-            return 0
-        let param_count = sema.ast.fn_meta_param_count(meta)
-        if param_idx < 0 or param_idx >= param_count:
-            return 0
-        let param_start = sema.ast.fn_meta_param_start(meta)
-        let p_type_node = sema.ast.fn_param_type(param_start, param_idx)
-        let sema_trait = sema.trait_object_from_type_node(p_type_node)
-        if sema_trait == 0:
-            return 0
-        let cg_trait2 = sema_sym_to_codegen_sym(sema_trait)
-        if cg_trait2 != 0:
-            return cg_trait2
-        sema_trait
+        sema_fn_decl_dyn_param_trait(sema_fn_sym, param_idx)
 
     fn get_raw_fn_dyn_param_trait(raw_fn_sym: i32, param_idx: i32) -> i32:
         if raw_fn_sym == 0 or param_idx < 0:
@@ -2031,24 +2031,7 @@ impl Codegen:
             let fn_text = sema_symbol_text(raw_fn_sym)
             if fn_text.len() > 0:
                 sema_fn_sym = sema.pool_lookup_symbol(fn_text)
-        if sema_fn_sym == 0 or not sema.fn_decl_nodes.contains(sema_fn_sym):
-            return 0
-        let fn_node = sema.fn_decl_nodes.get(sema_fn_sym).unwrap()
-        let meta = sema.ast.find_fn_meta(fn_node as NodeId)
-        if meta < 0:
-            return 0
-        let param_count = sema.ast.fn_meta_param_count(meta)
-        if param_idx >= param_count:
-            return 0
-        let param_start = sema.ast.fn_meta_param_start(meta)
-        let p_type_node = sema.ast.fn_param_type(param_start, param_idx)
-        let sema_trait = sema.trait_object_from_type_node(p_type_node)
-        if sema_trait == 0:
-            return 0
-        let cg_trait = sema_sym_to_codegen_sym(sema_trait)
-        if cg_trait != 0:
-            return cg_trait
-        sema_trait
+        sema_fn_decl_dyn_param_trait(sema_fn_sym, param_idx)
 
     fn is_const_int_value(val: i64) -> bool:
         // LLVMIsConstant is broader than integer constants; only this kind is safe
@@ -2479,6 +2462,35 @@ impl Codegen:
             debug_call_coerce_failure(call_context, call_node, arg_index, arg_node, out, param_ty)
         coerced
 
+    fn find_dyn_concrete_ident(ident_node: i32) -> i32:
+        let sym = pool.get_data0(ident_node as NodeId)
+        let known = lookup_trait_local_concrete(sym)
+        if known != 0:
+            return known
+        let ps = lookup_local_pointee_struct(sym)
+        if ps != 0:
+            return ps
+        let sym_ty = lookup_local_type(sym)
+        if sym_ty != 0:
+            let nominal_sym = find_nominal_type_by_llvm(sym_ty)
+            if nominal_sym != 0:
+                return nominal_sym
+        let name = ident_text_from_node(ident_node)
+        if name.len() > 0:
+            let alias_sym = intern.intern(name) as i32
+            let alias_known = trait_local_concrete_types.get(alias_sym)
+            if alias_known.is_some():
+                return alias_known.unwrap()
+            let aps = local_pointee_structs.get(alias_sym)
+            if aps.is_some():
+                return aps.unwrap()
+            let alt = local_types.get(alias_sym)
+            if alt.is_some():
+                let nominal_sym = find_nominal_type_by_llvm(alt.unwrap() as i64)
+                if nominal_sym != 0:
+                    return nominal_sym
+        0
+
     fn find_dyn_concrete_arg(arg_node: i32, arg_ty: i64) -> DynArgInfo:
         if wl_get_type_kind(arg_ty) == wl_struct_type_kind():
             let nominal_sym = find_nominal_type_by_llvm(arg_ty)
@@ -2488,62 +2500,15 @@ impl Codegen:
         if wl_get_type_kind(arg_ty) != wl_pointer_type_kind():
             return DynArgInfo { type_sym: 0, use_ptr: 0 }
 
-        if arg_node != 0 and pool.kind(arg_node as NodeId) == NodeKind.NK_UNARY:
-            let uop = pool.get_data0(arg_node as NodeId)
+        var ident_node = arg_node
+        if ident_node != 0 and pool.kind(ident_node as NodeId) == NodeKind.NK_UNARY:
+            let uop = pool.get_data0(ident_node as NodeId)
             if uop == UnaryOp.UOP_REF or uop == UnaryOp.UOP_RAW_REF_CONST or uop == UnaryOp.UOP_RAW_REF_MUT:
-                let inner = pool.get_data1(arg_node as NodeId)
-                if pool.kind(inner as NodeId) == NodeKind.NK_IDENT:
-                    let base_sym = pool.get_data0(inner as NodeId)
-                    let known = lookup_trait_local_concrete(base_sym)
-                    if known != 0:
-                        return DynArgInfo { type_sym: known, use_ptr: 1 }
-                    let base_ty = lookup_local_type(base_sym)
-                    if base_ty != 0:
-                        let nominal_sym = find_nominal_type_by_llvm(base_ty)
-                        if nominal_sym != 0:
-                            return DynArgInfo { type_sym: nominal_sym, use_ptr: 1 }
-                    let base_name = ident_text_from_node(inner)
-                    if base_name.len() > 0:
-                        let alias_sym = intern.intern(base_name) as i32
-                        let alias_known = trait_local_concrete_types.get(alias_sym)
-                        if alias_known.is_some():
-                            return DynArgInfo { type_sym: alias_known.unwrap(), use_ptr: 1 }
-                        let aps = local_pointee_structs.get(alias_sym)
-                        if aps.is_some():
-                            return DynArgInfo { type_sym: aps.unwrap(), use_ptr: 1 }
-                        let alt = local_types.get(alias_sym)
-                        if alt.is_some():
-                            let nominal_sym = find_nominal_type_by_llvm(alt.unwrap() as i64)
-                            if nominal_sym != 0:
-                                return DynArgInfo { type_sym: nominal_sym, use_ptr: 1 }
-
-        if arg_node != 0 and pool.kind(arg_node as NodeId) == NodeKind.NK_IDENT:
-            let sym = pool.get_data0(arg_node as NodeId)
-            let known = lookup_trait_local_concrete(sym)
-            if known != 0:
-                return DynArgInfo { type_sym: known, use_ptr: 1 }
-            let ps = lookup_local_pointee_struct(sym)
-            if ps != 0:
-                return DynArgInfo { type_sym: ps, use_ptr: 1 }
-            let sym_ty = lookup_local_type(sym)
-            if sym_ty != 0:
-                let nominal_sym = find_nominal_type_by_llvm(sym_ty)
-                if nominal_sym != 0:
-                    return DynArgInfo { type_sym: nominal_sym, use_ptr: 1 }
-            let name = ident_text_from_node(arg_node)
-            if name.len() > 0:
-                let alias_sym = intern.intern(name) as i32
-                let alias_known = trait_local_concrete_types.get(alias_sym)
-                if alias_known.is_some():
-                    return DynArgInfo { type_sym: alias_known.unwrap(), use_ptr: 1 }
-                let aps = local_pointee_structs.get(alias_sym)
-                if aps.is_some():
-                    return DynArgInfo { type_sym: aps.unwrap(), use_ptr: 1 }
-                let alt = local_types.get(alias_sym)
-                if alt.is_some():
-                    let nominal_sym = find_nominal_type_by_llvm(alt.unwrap() as i64)
-                    if nominal_sym != 0:
-                        return DynArgInfo { type_sym: nominal_sym, use_ptr: 1 }
+                ident_node = pool.get_data1(ident_node as NodeId)
+        if ident_node != 0 and pool.kind(ident_node as NodeId) == NodeKind.NK_IDENT:
+            let sym = find_dyn_concrete_ident(ident_node)
+            if sym != 0:
+                return DynArgInfo { type_sym: sym, use_ptr: 1 }
 
         // Symbol lookup can miss when parser/resolver symbol IDs diverge; fall
         // back to pointee LLVM type to recover concrete dyn coercions.
@@ -2556,21 +2521,9 @@ impl Codegen:
         DynArgInfo { type_sym: 0, use_ptr: 0 }
 
     mut fn build_dyn_trait_value(concrete_val: i64, type_sym: i32, trait_sym: i32) -> i64:
-        ensure_monomorphized_trait_vtable(type_sym, trait_sym)
-        let vg = lookup_trait_vtable_global(type_sym, trait_sym)
-        if vg == 0:
-            with_eprint("error: missing vtable for type '" ++ intern.resolve(type_sym as Symbol) ++ "' implementing trait '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
-            had_error = 1
-            return wl_get_undef(get_dyn_fat_ptr_type())
-
         let alloca = create_entry_alloca(wl_type_of(concrete_val))
         wl_build_store(builder, concrete_val, alloca)
-
-        let fat_ty = get_dyn_fat_ptr_type()
-        var fat = wl_get_undef(fat_ty)
-        fat = wl_build_insert_value(builder, fat, alloca, 0)
-        fat = wl_build_insert_value(builder, fat, vg, 1)
-        fat
+        build_dyn_trait_value_from_ptr(alloca, type_sym, trait_sym)
 
     mut fn build_dyn_trait_value_from_ptr(data_ptr: i64, type_sym: i32, trait_sym: i32) -> i64:
         ensure_monomorphized_trait_vtable(type_sym, trait_sym)
@@ -3932,9 +3885,9 @@ impl Codegen:
 
         let owner_decl = generic_type_decl_node(cg_base_sym)
         if owner_decl != 0:
-            mono_struct_base.insert(mono_sym, cg_base_sym)
             let tp_count = type_decl_tp_count(owner_decl)
-            let tp_flat_start = mono_struct_tp_flat_syms.len() as i32
+            let tp_syms = []
+            let arg_llvm_tys = []
             var tp_pos = type_decl_tp_start(owner_decl)
             for ti in 0..tp_count:
                 let tp_sym = pool.get_extra(tp_pos)
@@ -3943,12 +3896,10 @@ impl Codegen:
                 var arg_llvm = if arg_tid > 0: sema_type_to_llvm(arg_tid) else: 0
                 if arg_llvm == 0:
                     arg_llvm = type_fallback()
-                mono_struct_tp_flat_syms.push(tp_sym)
-                mono_struct_tp_flat_types.push(arg_llvm)
-                mono_struct_tp_flat_sema_types.push(arg_tid)
+                tp_syms.push(tp_sym)
+                arg_llvm_tys.push(arg_llvm)
                 tp_pos = tp_pos + 2 + bound_count
-            mono_struct_tp_starts.insert(mono_sym, tp_flat_start)
-            mono_struct_tp_counts.insert(mono_sym, tp_count)
+            record_mono_type_params(mono_sym, cg_base_sym, tp_syms, arg_llvm_tys, resolved)
 
         let te_start = sema.get_type_d1(base_tid as TypeId)
         let variant_count = sema.get_type_d2(base_tid as TypeId)
@@ -3985,6 +3936,19 @@ impl Codegen:
         enum_variant_starts[enum_idx] = v_start
         enum_variant_counts[enum_idx] = variant_count
         enum_type
+
+    mut fn record_mono_type_params(mono_sym: i32, cg_base_sym: i32, tp_syms: &List[i32], arg_llvm_tys: &List[i64], resolved: i32):
+        let tp_count = tp_syms.len() as i32
+        let inst_arg_count = sema.get_generic_inst_arg_count(resolved)
+        mono_struct_base.insert(mono_sym, cg_base_sym)
+        let tp_flat_start = mono_struct_tp_flat_syms.len() as i32
+        for ti in 0..tp_count:
+            let arg_tid = if ti < inst_arg_count: sema.get_generic_inst_arg(resolved, ti) else: 0
+            mono_struct_tp_flat_syms.push(tp_syms[ti])
+            mono_struct_tp_flat_types.push(arg_llvm_tys[ti])
+            mono_struct_tp_flat_sema_types.push(arg_tid)
+        mono_struct_tp_starts.insert(mono_sym, tp_flat_start)
+        mono_struct_tp_counts.insert(mono_sym, tp_count)
 
     fn mono_struct_sema_type(mono_sym: i32) -> i32:
         let mono_base_opt = mono_struct_base.get(mono_sym)
@@ -4254,14 +4218,6 @@ impl Codegen:
             return sema.ty_f64 as i32
         if kind == wl_void_type_kind():
             return sema.ty_void as i32
-        if ty == wl_i32_type(context): return sema.ty_i32 as i32
-        if ty == wl_i64_type(context): return sema.ty_i64 as i32
-        if ty == wl_i128_type(context): return sema.ty_i128 as i32
-        if ty == wl_i1_type(context): return sema.ty_bool as i32
-        if ty == wl_i8_type(context): return sema.ty_i8 as i32
-        if ty == wl_i16_type(context): return sema.ty_i16 as i32
-        if ty == wl_f64_type(context): return sema.ty_f64 as i32
-        if ty == wl_f32_type(context): return sema.ty_f32 as i32
         if is_str_type(ty): return sema.ty_str as i32
         if ty == wl_ptr_type(context):
             // Could be str, ptr, or struct-by-ref — default to str
@@ -4273,26 +4229,9 @@ impl Codegen:
             if st_sym != 0:
                 if sema.named_types.contains(st_sym):
                     return sema.named_types.get(st_sym).unwrap() as i32
-                let mono_base_opt = mono_struct_base.get(st_sym)
-                let tp_start_opt = mono_struct_tp_starts.get(st_sym)
-                let tp_count_opt = mono_struct_tp_counts.get(st_sym)
-                if mono_base_opt.is_some() and tp_start_opt.is_some() and tp_count_opt.is_some():
-                    let tp_flat_start = tp_start_opt.unwrap()
-                    let tp_count = tp_count_opt.unwrap()
-                    let sema_args: List[i32] = []
-                    for ti in 0..tp_count:
-                        var arg_sema: i32 = 0
-                        if tp_flat_start + ti < mono_struct_tp_flat_sema_types.len():
-                            arg_sema = mono_struct_tp_flat_sema_types[(tp_flat_start + ti)]
-                        if arg_sema == 0 and tp_flat_start + ti < mono_struct_tp_flat_types.len():
-                            let arg_llvm = mono_struct_tp_flat_types[(tp_flat_start + ti)]
-                            arg_sema = llvm_type_to_sema_type(arg_llvm)
-                        if arg_sema == 0:
-                            return 0
-                        sema_args.push(arg_sema)
-                    let found = sema.find_generic_inst_type(mono_base_opt.unwrap(), sema_args, tp_count)
-                    if found != 0:
-                        return found as i32
+                let mono_sema = mono_struct_sema_type(st_sym)
+                if mono_sema != 0:
+                    return mono_sema
             let enum_sym_opt = enum_by_llvm.get(ty)
             if enum_sym_opt.is_some():
                 let enum_sym = enum_sym_opt.unwrap()
@@ -4306,50 +4245,22 @@ impl Codegen:
 
     // ── Builtin str type ──────────────────────────────────────────────
 
-    mut fn declare_builtin_str_type():
-        let str_sym = intern.intern("str") as i32
-        // str = { i8*, i64 }
-        let str_type = wl_struct_create_named(context, "str")
-        wl_struct_set_body_2(str_type, wl_ptr_type(context), wl_i64_type(context), 0)
-
-        let idx = struct_llvm_types.len() as i32
-        struct_llvm_types.push(str_type)
-        struct_index_syms.push(str_sym)
-        struct_field_starts.push(struct_field_names.len() as i32)
-        struct_field_counts.push(2)
-
-        let ptr_sym = intern.intern("ptr") as i32
-        let len_sym = intern.intern("len") as i32
-        struct_field_names.push(ptr_sym)
-        struct_field_names.push(len_sym)
-        struct_field_types.push(wl_ptr_type(context))
-        struct_field_types.push(wl_i64_type(context))
-        struct_field_type_nodes.push(0)
-        struct_field_type_nodes.push(0)
-        struct_field_defaults.push(0)
-        struct_field_defaults.push(0)
-        struct_llvm_field_indices.push(0)
-        struct_llvm_field_indices.push(1)
-
-        struct_type_map.insert(str_sym, idx)
-
-    mut fn declare_builtin_cstr_type():
-        let cstr_sym = intern.intern("CStr") as i32
-        if struct_type_map.get(cstr_sym).is_some():
+    mut fn declare_builtin_slice_like_type(name: &str, check_existing: bool):
+        let sym = intern.intern(name) as i32
+        if check_existing and struct_type_map.get(sym).is_some():
             return
-        let cstr_type = wl_struct_create_named(context, "CStr")
-        wl_struct_set_body_2(cstr_type, wl_ptr_type(context), wl_i64_type(context), 0)
+        // { ptr, i64 }
+        let ll_ty = wl_struct_create_named(context, name)
+        wl_struct_set_body_2(ll_ty, wl_ptr_type(context), wl_i64_type(context), 0)
 
         let idx = struct_llvm_types.len() as i32
-        struct_llvm_types.push(cstr_type)
-        struct_index_syms.push(cstr_sym)
+        struct_llvm_types.push(ll_ty)
+        struct_index_syms.push(sym)
         struct_field_starts.push(struct_field_names.len() as i32)
         struct_field_counts.push(2)
 
-        let ptr_sym = intern.intern("ptr") as i32
-        let len_sym = intern.intern("len") as i32
-        struct_field_names.push(ptr_sym)
-        struct_field_names.push(len_sym)
+        struct_field_names.push(intern.intern("ptr") as i32)
+        struct_field_names.push(intern.intern("len") as i32)
         struct_field_types.push(wl_ptr_type(context))
         struct_field_types.push(wl_i64_type(context))
         struct_field_type_nodes.push(0)
@@ -4359,7 +4270,10 @@ impl Codegen:
         struct_llvm_field_indices.push(0)
         struct_llvm_field_indices.push(1)
 
-        struct_type_map.insert(cstr_sym, idx)
+        struct_type_map.insert(sym, idx)
+
+    mut fn declare_builtin_str_type(): declare_builtin_slice_like_type("str", false)
+    mut fn declare_builtin_cstr_type(): declare_builtin_slice_like_type("CStr", true)
 
     mut fn predeclare_struct_type(name_sym: i32):
         if struct_type_map.get(name_sym).is_some():
@@ -6062,10 +5976,10 @@ impl Codegen:
             if wl_get_type_kind(ret_ty) == wl_vector_type_kind():
                 indirect_return = fn_abi_c_vector_return_indirect(target_spec_arch(), abi_size_of(ret_ty))
             if wl_get_type_kind(ret_ty) == wl_struct_type_kind():
-                let packed = c_abi_direct_struct_return_type(ret_ty)
-                if packed != 0:
-                    ret.llvm_ty = packed
-                else if not (codegen_c_abi_aarch64() and c_abi_hfa_info(ret_ty) != 0) and c_abi_needs_sret(ret_ty):
+                let ret_cls = c_abi_classify_struct(ret_ty, true)
+                if ret_cls.direct_ty != 0:
+                    ret.llvm_ty = ret_cls.direct_ty
+                else if ret_cls.indirect:
                     indirect_return = true
         else:
             indirect_return = internal_abi_needs_sret(ret_ty)
@@ -6091,13 +6005,13 @@ impl Codegen:
                 if kind == wl_vector_type_kind():
                     indirect = fn_abi_c_vector_param_indirect(target_spec_arch(), target_spec_os(), abi_size_of(source_ty))
                 if wl_get_type_kind(source_ty) == wl_struct_type_kind():
-                    let packed = c_abi_direct_struct_param_type(source_ty)
-                    let cost = if sysv and packed != 0: c_abi_sysv_register_cost(packed) else: 0
+                    let arg_cls = c_abi_classify_struct(source_ty, false)
+                    let cost = if sysv and arg_cls.direct_ty != 0: c_abi_sysv_register_cost(arg_cls.direct_ty) else: 0
                     if cost / 16 > int_regs or cost % 16 > sse_regs:
                         indirect = true
-                    else if packed != 0:
-                        arg.llvm_ty = packed
-                    else if c_abi_needs_indirect_param(source_ty):
+                    else if arg_cls.direct_ty != 0:
+                        arg.llvm_ty = arg_cls.direct_ty
+                    else if arg_cls.indirect:
                         indirect = true
             else if (places[pi] & 1) == 0:
                 // A place parameter (a `mut self` receiver, a value-ref) passes
@@ -6621,29 +6535,11 @@ impl Codegen:
         let abi = closure_value_arg_abi(val_ty)
         push_call_arg(abi, 0, val, 0)
 
-    mut fn c_abi_needs_sret(ret_ty: i64) -> bool:
-        if ret_ty == 0:
-            return false
-        if wl_get_type_kind(ret_ty) != wl_struct_type_kind():
-            return false
-        if codegen_windows_x86_64():
-            return c_abi_direct_struct_return_type(ret_ty) == 0
-        abi_size_of(ret_ty) > 16 or c_abi_sysv_is_memory(ret_ty)
-
     // SysV x86_64: a struct of at most 16 bytes with an unaligned field is
     // MEMORY — sret when returned, byval when passed (§3.2.3), as clang does
     // for `struct __attribute__((packed)) { char a; int b; }`.
     mut fn c_abi_sysv_is_memory(ty: i64) -> bool:
         codegen_c_abi_sysv_x86_64() and c_abi_sysv_classify(ty, 0, 0) == CODEGEN_SYSV_MEMORY
-
-    mut fn c_abi_needs_indirect_param(param_ty: i64) -> bool:
-        if param_ty == 0:
-            return false
-        if wl_get_type_kind(param_ty) != wl_struct_type_kind():
-            return false
-        if codegen_windows_x86_64():
-            return c_abi_direct_struct_param_type(param_ty) == 0
-        abi_size_of(param_ty) > 16 or c_abi_sysv_is_memory(param_ty)
 
     fn c_abi_hfa_accumulate(ty: i64, state: i32) -> i32:
         if ty == 0 or state < 0:
@@ -6765,50 +6661,40 @@ impl Codegen:
         if kind == wl_integer_type_kind() or kind == wl_pointer_type_kind(): return 16
         0
 
-    mut fn c_abi_direct_struct_param_type(ty: i64) -> i64:
+    // Single source of truth for platform C ABI struct classification (direct
+    // register packing vs indirect sret/byval) across Windows x86_64, SysV
+    // x86_64, and AAPCS64.
+    mut fn c_abi_classify_struct(ty: i64, is_return: bool) -> CAbiStructClass:
         if ty == 0 or wl_get_type_kind(ty) != wl_struct_type_kind():
-            return 0
-        if is_str_type(ty):
-            return 0
+            return CAbiStructClass { direct_ty: 0, indirect: false }
+        let str_ty = is_str_type(ty)
         if codegen_windows_x86_64():
+            if not str_ty:
+                let size = abi_size_of(ty)
+                if size == 1 or size == 2 or size == 4 or size == 8:
+                    return CAbiStructClass { direct_ty: wl_int_type_n(context, (size * 8) as i32), indirect: false }
+            return CAbiStructClass { direct_ty: 0, indirect: true }
+        if codegen_c_abi_sysv_x86_64():
+            let direct = if str_ty: 0 else: c_abi_sysv_direct_struct_type(ty)
+            if direct != 0:
+                return CAbiStructClass { direct_ty: direct, indirect: false }
+            return CAbiStructClass { direct_ty: 0, indirect: abi_size_of(ty) > 16 or c_abi_sysv_is_memory(ty) }
+        if codegen_c_abi_aarch64():
+            let hfa = if str_ty: 0 else: c_abi_hfa_info(ty)
+            if hfa != 0:
+                // AAPCS64 HFA: params coerce to [N x f32/f64]; returns stay direct in their struct type.
+                return CAbiStructClass { direct_ty: if is_return: 0 else: c_abi_hfa_type(hfa), indirect: false }
+            // Any other composite of at most 16 bytes goes in general registers,
+            // float members included (AAPCS64 §6.8.2 C.12).
             let size = abi_size_of(ty)
-            if size == 1 or size == 2 or size == 4 or size == 8:
-                return wl_int_type_n(context, (size * 8) as i32)
-            return 0
-        if codegen_c_abi_sysv_x86_64(): return c_abi_sysv_direct_struct_type(ty)
-        if not codegen_c_abi_aarch64(): return 0
-        let hfa = c_abi_hfa_info(ty)
-        if hfa != 0:
-            return c_abi_hfa_type(hfa)
-        // Any other composite of at most 16 bytes goes in general registers,
-        // float members included (AAPCS64 §6.8.2 C.12).
-        let size = abi_size_of(ty)
-        if size <= 0 or size > 16:
-            return 0
-        if size <= 8:
-            return wl_i64_type(context)
-        wl_array_type(wl_i64_type(context), 2)
-
-    mut fn c_abi_direct_struct_return_type(ty: i64) -> i64:
-        if ty == 0 or wl_get_type_kind(ty) != wl_struct_type_kind():
-            return 0
-        if is_str_type(ty):
-            return 0
-        if codegen_windows_x86_64():
-            let size = abi_size_of(ty)
-            if size == 1 or size == 2 or size == 4 or size == 8:
-                return wl_int_type_n(context, (size * 8) as i32)
-            return 0
-        if codegen_c_abi_sysv_x86_64(): return c_abi_sysv_direct_struct_type(ty)
-        if not codegen_c_abi_aarch64(): return 0
-        if c_abi_hfa_info(ty) != 0:
-            return 0
-        let size = abi_size_of(ty)
-        if size <= 0 or size > 16:
-            return 0
-        if size <= 8:
-            return wl_int_type_n(context, (size * 8) as i32)
-        wl_array_type(wl_i64_type(context), 2)
+            if not str_ty and size > 0 and size <= 16:
+                let direct = if size <= 8:
+                    if is_return: wl_int_type_n(context, (size * 8) as i32) else: wl_i64_type(context)
+                else:
+                    wl_array_type(wl_i64_type(context), 2)
+                return CAbiStructClass { direct_ty: direct, indirect: false }
+            return CAbiStructClass { direct_ty: 0, indirect: size > 16 }
+        CAbiStructClass { direct_ty: 0, indirect: abi_size_of(ty) > 16 }
 
     // The memory intrinsics `(ptr, <second>, i64 len, i1 volatile)`. LLVM
     // itself declares these when a pass forms them (wl_lower_aggregate_copies
@@ -6846,31 +6732,21 @@ impl Codegen:
         args.push(wl_const_int(wl_i1_type(context), 0, 0))
         wl_build_call(builder, fn_ty, fn_val, list_data_i64(args), 4)
 
-    mut fn c_abi_pack_direct_value(value: i64, abi_ty: i64) -> i64:
-        if value == 0 or abi_ty == 0:
-            return value
-        if wl_type_of(value) == abi_ty:
+    mut fn c_abi_reinterpret_direct_value(value: i64, target_ty: i64, copy_source_size: bool) -> i64:
+        if value == 0 or target_ty == 0:
             return value
         let source_ty = wl_type_of(value)
-        let source_slot = create_entry_alloca(source_ty)
-        wl_build_store(builder, value, source_slot)
-        let abi_slot = create_entry_alloca(abi_ty)
-        wl_build_store(builder, wl_const_null(abi_ty), abi_slot)
-        emit_llvm_memcpy(abi_slot, source_slot, abi_size_of(source_ty))
-        wl_build_load(builder, abi_ty, abi_slot)
+        if source_ty == target_ty:
+            return value
+        let src_slot = create_entry_alloca(source_ty)
+        wl_build_store(builder, value, src_slot)
+        let dst_slot = create_entry_alloca(target_ty)
+        wl_build_store(builder, wl_const_null(target_ty), dst_slot)
+        emit_llvm_memcpy(dst_slot, src_slot, abi_size_of(if copy_source_size: source_ty else: target_ty))
+        wl_build_load(builder, target_ty, dst_slot)
 
-    mut fn c_abi_unpack_direct_value(value: i64, original_ty: i64) -> i64:
-        if value == 0 or original_ty == 0:
-            return value
-        if wl_type_of(value) == original_ty:
-            return value
-        let abi_ty = wl_type_of(value)
-        let abi_slot = create_entry_alloca(abi_ty)
-        wl_build_store(builder, value, abi_slot)
-        let source_slot = create_entry_alloca(original_ty)
-        wl_build_store(builder, wl_const_null(original_ty), source_slot)
-        emit_llvm_memcpy(source_slot, abi_slot, abi_size_of(original_ty))
-        wl_build_load(builder, original_ty, source_slot)
+    mut fn c_abi_pack_direct_value(value: i64, abi_ty: i64) -> i64: c_abi_reinterpret_direct_value(value, abi_ty, true)
+    mut fn c_abi_unpack_direct_value(value: i64, original_ty: i64) -> i64: c_abi_reinterpret_direct_value(value, original_ty, false)
 
     // Compatibility projections for the runtime/intrinsic call builders and
     // prologues. These read FnAbi; there are no parallel ABI tables to drift.
@@ -7522,14 +7398,7 @@ impl Codegen:
         let mono_idx: i32 = struct_type_map.get(mono_sym).unwrap()
         let mono_ty: i64 = struct_llvm_types[mono_idx]
         generic_struct_inst_types.insert(resolved, mono_ty)
-        mono_struct_base.insert(mono_sym, cg_base_sym)
-        let tp_flat_start = mono_struct_tp_flat_syms.len() as i32
-        for ti in 0..tp_count:
-            mono_struct_tp_flat_syms.push(tp_syms[ti])
-            mono_struct_tp_flat_types.push(arg_types[ti])
-            mono_struct_tp_flat_sema_types.push(sema.get_generic_inst_arg(resolved, ti))
-        mono_struct_tp_starts.insert(mono_sym, tp_flat_start)
-        mono_struct_tp_counts.insert(mono_sym, tp_count)
+        record_mono_type_params(mono_sym, cg_base_sym, tp_syms, arg_types, resolved)
 
         let decl_extra_start = pool.get_data1(type_node as NodeId)
         let field_count = pool.get_extra(decl_extra_start)
@@ -7763,25 +7632,26 @@ impl Codegen:
         wl_build_store(builder, opt_val, alloca)
         option_payload_load(opt_type, alloca, payload_ty)
 
-    // ── Build Option Some/None ────────────────────────────────────────
+    // ── Build Option/Result tagged enum values ────────────────────────
+
+    mut fn build_tagged_enum_value(enum_ty: i64, tag: i64, has_payload: bool, payload: i64) -> i64:
+        let alloca = create_entry_alloca(enum_ty)
+        // Fully initialize to avoid undef/poison in padding bytes.
+        wl_build_store(builder, build_default_value(enum_ty), alloca)
+        wl_build_store(builder, wl_const_int(wl_i32_type(context), tag, 0), option_tag_ptr(enum_ty, alloca))
+        if has_payload:
+            option_payload_store(enum_ty, alloca, payload)
+        wl_build_load(builder, enum_ty, alloca)
 
     mut fn build_option_some(payload: i64, opt_type: i64) -> i64:
         if wl_get_type_kind(opt_type) == wl_pointer_type_kind():
             return coerce_value_to_type(payload, opt_type)
-        let alloca = create_entry_alloca(opt_type)
-        // Fully initialize to avoid undef/poison in padding bytes.
-        wl_build_store(builder, build_default_value(opt_type), alloca)
-        wl_build_store(builder, wl_const_int(wl_i32_type(context), option_tag(true), 0), option_tag_ptr(opt_type, alloca))
-        option_payload_store(opt_type, alloca, payload)
-        wl_build_load(builder, opt_type, alloca)
+        build_tagged_enum_value(opt_type, option_tag(true), true, payload)
 
-    fn build_option_none(opt_type: i64) -> i64:
+    mut fn build_option_none(opt_type: i64) -> i64:
         if wl_get_type_kind(opt_type) == wl_pointer_type_kind():
             return wl_const_null(opt_type)
-        let alloca = create_entry_alloca(opt_type)
-        wl_build_store(builder, build_default_value(opt_type), alloca)
-        wl_build_store(builder, wl_const_int(wl_i32_type(context), option_tag(false), 0), option_tag_ptr(opt_type, alloca))
-        wl_build_load(builder, opt_type, alloca)
+        build_tagged_enum_value(opt_type, option_tag(false), false, 0)
 
     // The tag of `Ok` (true) or `Err` (false), as Sema declares Result.
     fn result_tag(ok: bool) -> i64:
@@ -7790,29 +7660,11 @@ impl Codegen:
             sema_phase_bug("BUG: codegen builds a Result, and the program declares no Result")
         tag
 
-    fn build_result_ok(val: i64, res_type: i64) -> i64:
-        let alloca = create_entry_alloca(res_type)
-        wl_build_store(builder, build_default_value(res_type), alloca)
-        let tag_ptr = wl_build_struct_gep(builder, res_type, alloca, 0)
-        wl_build_store(builder, wl_const_int(wl_i32_type(context), result_tag(true), 0), tag_ptr)
-        let elem_count = wl_count_struct_elem_types(res_type)
-        if elem_count > 1:
-            let payload_ptr = wl_build_struct_gep(builder, res_type, alloca, 1)
-            let cast_ptr = wl_build_bitcast(builder, payload_ptr, wl_ptr_type(context))
-            wl_build_store(builder, val, cast_ptr)
-        wl_build_load(builder, res_type, alloca)
+    mut fn build_result_ok(val: i64, res_type: i64) -> i64:
+        build_tagged_enum_value(res_type, result_tag(true), true, val)
 
-    fn build_result_err(val: i64, res_type: i64) -> i64:
-        let alloca = create_entry_alloca(res_type)
-        wl_build_store(builder, build_default_value(res_type), alloca)
-        let tag_ptr = wl_build_struct_gep(builder, res_type, alloca, 0)
-        wl_build_store(builder, wl_const_int(wl_i32_type(context), result_tag(false), 0), tag_ptr)
-        let elem_count = wl_count_struct_elem_types(res_type)
-        if elem_count > 1:
-            let payload_ptr = wl_build_struct_gep(builder, res_type, alloca, 1)
-            let cast_ptr = wl_build_bitcast(builder, payload_ptr, wl_ptr_type(context))
-            wl_build_store(builder, val, cast_ptr)
-        wl_build_load(builder, res_type, alloca)
+    mut fn build_result_err(val: i64, res_type: i64) -> i64:
+        build_tagged_enum_value(res_type, result_tag(false), true, val)
 
     mut fn extract_result_payload(recv: i64, payload_ty: i64) -> i64:
         if payload_ty == 0:
@@ -7822,13 +7674,9 @@ impl Codegen:
         let recv_ty = wl_type_of(recv)
         if recv_ty == 0 or wl_get_type_kind(recv_ty) != wl_struct_type_kind():
             return build_default_value(payload_ty)
-        if wl_count_struct_elem_types(recv_ty) <= 1:
-            return build_default_value(payload_ty)
         let alloca = create_entry_alloca(recv_ty)
         wl_build_store(builder, recv, alloca)
-        let payload_ptr = wl_build_struct_gep(builder, recv_ty, alloca, 1)
-        let cast_ptr = wl_build_bitcast(builder, payload_ptr, wl_ptr_type(context))
-        wl_build_load(builder, payload_ty, cast_ptr)
+        option_payload_load(recv_ty, alloca, payload_ty)
 
     // ── Emit drops / defers ───────────────────────────────────────────
 

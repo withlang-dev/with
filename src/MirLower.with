@@ -1092,15 +1092,6 @@ impl MirBuilder:
     // A call reads its callee: `f(1); f(2)` lowers both as `call copy _f`.
     // A carrier eliminator (`map`, `and_then`, `inspect`, …) calls the
     // mapper it lowered on one arm only; handed the lowered temp's `move`
-    // operand as the callee, that arm moved the closure out and the
-    // scope-exit drop still ran on every path (MaybeMoved, #1539's
-    // validator). The mapper is read like any other callee, and its temp
-    // is dropped once at scope exit.
-    mut fn mapper_callee_operand(op: i32) -> i32:
-        if op < 0 or op >= body.operand_kinds.len() or body.operand_kinds[op] != OperandKind.OK_MOVE:
-            return op
-        body.new_operand(OperandKind.OK_COPY, body.operand_d0[op])
-
     // D111: a consumed copy of a Copy type with drop glue (a str, or a value
     // holding one) is one more holder, since the source and the consumer each
     // drop theirs. The operand stays a copy and records the hold; codegen
@@ -1628,35 +1619,7 @@ impl MirBuilder:
         emit_drop_stmt(place, "scope-exit", 0)
 
     mut fn pop_scope_with_goto(target_bb: i32):
-        if drop_scope_starts.len() == 0:
-            terminate(TermKind.TK_GOTO, target_bb, 0, 0, 0)
-            return
-
-        let scope_idx = drop_scope_starts.len() - 1
-        let drop_start: i32 = drop_scope_starts[scope_idx]
-        var i = drop_local_ids.len() - 1
-        while i >= drop_start:
-            emit_drop_entry(drop_local_ids[i], drop_kinds[i])
-            i = i - 1
-
-        while drop_local_ids.len() > drop_start:
-            drop_local_ids.pop()
-            drop_kinds.pop()
-        drop_scope_starts.pop()
-        defer_scope_starts.pop()
-        errdefer_scope_starts.pop()
-
-        let bind_start = bind_scope_starts[scope_idx]
-        pop_bind_to(bind_start as isize)
-        bind_scope_starts.pop()
-
-        let alias_start = alias_scope_starts[scope_idx]
-        while alias_syms.len() > alias_start:
-            alias_syms.pop()
-            alias_places.pop()
-            alias_types.pop()
-        alias_scope_starts.pop()
-
+        pop_scope_inline()
         terminate(TermKind.TK_GOTO, target_bb, 0, 0, 0)
 
     mut fn pop_scope_inline():
@@ -2266,12 +2229,15 @@ impl MirBuilder:
     mut fn resolve_type_arg_node(type_arg_node: i32) -> i32:
         sema.resolve_type_level_arg_expr_frozen(type_arg_node)
 
+    fn node_kind_is_type_expr(kind: NodeKind) -> bool:
+        kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN or kind == NodeKind.NK_TYPE_TRAIT_OBJ
+
     mut fn type_receiver_type(node: i32) -> i32:
         // Resolve a type-level receiver expression to its base sema type.
         // Used for intrinsic classification (List, HashMap, etc.)
         // Handles: List (NodeKind.NK_IDENT), List[i32] (NodeKind.NK_INDEX of NodeKind.NK_IDENT)
         let kind = ast.kind(node as NodeId)
-        if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
+        if node_kind_is_type_expr(kind):
             return sema.resolve_type_expr_frozen(node) as i32
         if ast.kind(node as NodeId) == NodeKind.NK_IDENT:
             let sym = ast.get_data0(node as NodeId)
@@ -4505,18 +4471,10 @@ impl MirBuilder:
                 vl_variant_idx = sema.variant_lookup.get(vl_sym).unwrap()
             // Match the qualified and shorthand variant lowering paths:
             // payloadless discriminant enums materialize as repr-backed int constants.
-            let vl_resolved = sema.resolve_alias(vl_decl_ty as TypeId)
-            let vl_is_disc_enum = sema.disc_repr_types.contains(vl_resolved as i32)
-            if vl_is_disc_enum and not sema.disc_has_payload.contains(vl_resolved as i32):
+            if is_payloadless_disc_enum(vl_decl_ty):
                 return int_const_operand(enum_variant_discriminant_for_type(vl_decl_ty, vl_sym), vl_result_ty)
             let vl_fields: List[i32] = []
-            let vl_names: List[i32] = []
-            let vl_fid = body.new_agg_fields(vl_fields, vl_names)
-            let vl_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, vl_fid, vl_variant_idx)
-            let vl_tmp = new_temp(vl_result_ty)
-            let vl_place = place_for_local(vl_tmp)
-            body.push_stmt(cur_bb, StmtKind.Assign, vl_place, vl_rv, 0)
-            return body.new_operand(OperandKind.OK_COPY, vl_place)
+            return emit_enum_variant_temp(vl_result_ty, vl_variant_idx, vl_fields, 0)
 
         // Try module-level mutable variable (var X = ...)
         let gv_local = ensure_global_local(sym)
@@ -4576,13 +4534,6 @@ impl MirBuilder:
             clear_moved_fields_for_local(dest_local)
         else:
             clear_moved_fields_for_place(place)
-
-    fn direct_place_local(place: i32) -> i32:
-        if place < 0 or place >= body.place_locals.len():
-            return -1
-        if body.place_proj_counts[place] != 0:
-            return -1
-        body.place_locals[place]
 
     fn local_type_is_str(local_id: i32) -> bool:
         if local_id < 0 or local_id >= body.local_type_ids.len():
@@ -5019,7 +4970,7 @@ impl MirBuilder:
     fn string_move_first_place_eligible(place: i32) -> bool:
         if place_type_is_str(place) == false:
             return false
-        let direct = direct_place_local(place)
+        let direct = mir_place_plain_local(body, place)
         if direct >= 0:
             return true
         if not place_is_field_path(place):
@@ -5375,15 +5326,6 @@ impl MirBuilder:
     // #1505: the operand of a receiver the callee BORROWS — the str of
     // `ch in s` (codegen calls with_str_contains_char_ref), a user
     // IndexPlace's `get(self: &Self)` and `set(mut self: Self)` (an
-    // in-place receiver, FnAbi IndirectPlace). lower_expr spells a non-Copy
-    // local as OK_MOVE; as a call argument that told the drop-state the
-    // receiver left on the first call, and the second call "moved a moved
-    // place", while codegen only borrowed it. A receiver place is read.
-    mut fn borrowed_receiver_operand(op: i32) -> i32:
-        if op >= 0 and op < body.operand_kinds.len() and body.operand_kinds[op] == OperandKind.OK_MOVE:
-            return body.new_operand(OperandKind.OK_COPY, body.operand_d0[op])
-        op
-
     // A user IndexPlace subscript's receiver for its `get(self: &Self, ..)`:
     // a borrow of the receiver place (the contract's first parameter is a
     // reference), unless the receiver already is a reference, whose value
@@ -5403,7 +5345,7 @@ impl MirBuilder:
         let fn_op = const_operand(ConstKind.CK_FN, 0, sema.ty_void)
         let call_args = []
         let recv_op = lower_receiver_with_method_autoderef(rhs_expr)
-        call_args.push(borrowed_receiver_operand(recv_op))
+        call_args.push(observing_operand(recv_op))
         call_args.push(lower_expr(lhs_expr))
         let args_id = body.new_call_args(call_args)
         body.set_call_intrinsic(args_id, MirIntrinsic.STR_CONTAINS_CHAR)
@@ -13051,36 +12993,23 @@ impl MirBuilder:
             return 0
         sema.generic_fn_node_for_symbol(sema_sym)
 
-    fn callee_has_move_self(fn_sym: i32) -> bool:
-        var fn_node: i32 = 0
-        if sema.fn_decl_nodes.contains(fn_sym):
-            fn_node = sema.fn_decl_nodes.get(fn_sym).unwrap()
-        else:
-            fn_node = generic_fn_node_for_sym(fn_sym)
-            if fn_node == 0:
-                return false
+    fn callee_receiver_flags(fn_sym: i32) -> i32:
+        let fn_node = if sema.fn_decl_nodes.contains(fn_sym): sema.fn_decl_nodes.get(fn_sym).unwrap() else: generic_fn_node_for_sym(fn_sym)
+        if fn_node == 0:
+            return 0
         let meta = ast.find_fn_meta(fn_node as NodeId)
         if meta < 0 or ast.fn_meta_param_count(meta) == 0:
-            return false
-        let ps = ast.fn_meta_param_start(meta)
-        fn_param_is_move_self(ast.fn_param_flags(ps, 0)) != 0
+            return 0
+        ast.fn_param_flags(ast.fn_meta_param_start(meta), 0)
+
+    fn callee_has_move_self(fn_sym: i32) -> bool:
+        fn_param_is_move_self(callee_receiver_flags(fn_sym)) != 0
 
     // §9.5/#641a: a `mut self: Self` receiver is a non-consuming mutable borrow of
     // the caller's place; the caller must pass it as OK_COPY of the place, never
     // OK_MOVE + consume.
     fn callee_has_mut_self(fn_sym: i32) -> bool:
-        var fn_node: i32 = 0
-        if sema.fn_decl_nodes.contains(fn_sym):
-            fn_node = sema.fn_decl_nodes.get(fn_sym).unwrap()
-        else:
-            fn_node = generic_fn_node_for_sym(fn_sym)
-            if fn_node == 0:
-                return false
-        let meta = ast.find_fn_meta(fn_node as NodeId)
-        if meta < 0 or ast.fn_meta_param_count(meta) == 0:
-            return false
-        let ps = ast.fn_meta_param_start(meta)
-        fn_param_is_mut_self(ast.fn_param_flags(ps, 0)) != 0
+        fn_param_is_mut_self(callee_receiver_flags(fn_sym)) != 0
 
     // A callee Sema resolved to a callable value (a parameter, local or
     // let-alias of a callable, D29) has no signature of its own: the
@@ -13847,11 +13776,62 @@ impl MirBuilder:
             let sym = ast.get_data0(expr as NodeId)
             if lookup_local(sym) < 0 and sema.named_types.contains(sym):
                 return 1
-        if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
+        if node_kind_is_type_expr(kind):
             return 1
         if kind == NodeKind.NK_INDEX:
             return receiver_is_static_type_expr(ast.get_data0(expr as NodeId))
         0
+
+    fn method_call_is_static_receiver(node: i32, self_expr: i32) -> bool:
+        sema.static_receiver_calls.contains(node) or sema.iter_ctor_call_nodes.contains(node) or sema.qualified_extension_call_nodes.contains(node) or receiver_is_static_type_expr(self_expr) != 0
+
+    fn is_payloadless_disc_enum(ty: i32) -> bool:
+        let resolved = sema.resolve_alias(ty as TypeId) as i32
+        sema.disc_repr_types.contains(resolved) and not sema.disc_has_payload.contains(resolved)
+
+    mut fn emit_enum_variant_temp(result_ty: i32, variant_idx: i32, fields: &List[i32], span: i32) -> i32:
+        let tmp = new_temp(result_ty)
+        let place = place_for_local(tmp)
+        assign_enum_variant_to_place_idx(place, variant_idx, fields, span)
+        // #693: a constructed variant is owned by this fresh temp — Copy stays
+        // for bits-only Copy enums; Drop/owned enums move into their destination.
+        body.new_operand(if copy_is_bits(result_ty): OperandKind.OK_COPY else: OperandKind.OK_MOVE, place)
+
+    mut fn lower_enum_variant_value(result_ty: i32, variant_sym: i32, variant_idx: i32, arg_start: i32, arg_count: i32, node: i32, is_shorthand: bool) -> i32:
+        let has_resolved = not is_shorthand and sema.has_resolved_call_args(node) != 0
+        let count = if has_resolved: sema.get_resolved_call_arg_count(node) else: arg_count
+        // #566: payloadless discriminant-enum variants materialize as repr-backed
+        // int constants across all expression forms (bare, qualified, call, shorthand).
+        if count == 0 and is_payloadless_disc_enum(result_ty):
+            return int_const_operand(enum_variant_discriminant_for_type(result_ty, variant_sym), result_ty)
+        let payload_tys = sema.enum_variant_payload_types_frozen(result_ty, variant_sym)
+        let fields: List[i32] = []
+        for i in 0..count:
+            let arg_node = if has_resolved: sema.get_resolved_call_arg(node, i) else: ast.get_extra(arg_start + i)
+            let saved_expected = expected_type
+            let payload_ty = if i < payload_tys.len(): payload_tys[i] else: 0
+            if payload_ty != 0:
+                expected_type = payload_ty
+            var arg_op: i32 = -1
+            if arg_node == 0:
+                arg_op = unit_operand()
+            else if is_shorthand:
+                // #933: shorthand payloads apply Sema's recorded adjustments in
+                // lower_call_arg's order before plain lowering.
+                if payload_ty != 0:
+                    arg_op = lower_auto_ref_call_arg(arg_node, payload_ty)
+                    if arg_op < 0:
+                        arg_op = lower_auto_copy_ref_call_arg(arg_node, payload_ty)
+                    if arg_op < 0:
+                        arg_op = lower_auto_deref_call_arg(arg_node, payload_ty)
+                if arg_op < 0:
+                    arg_op = lower_expr(arg_node)
+            else:
+                // #1627: constructor call payloads borrow via auto_ref_payload_args.
+                arg_op = lower_constructor_payload_arg(arg_node, payload_ty)
+            fields.push(arg_op)
+            expected_type = saved_expected
+        emit_enum_variant_temp(result_ty, variant_idx, fields, ast.get_start(node as NodeId))
 
     fn static_receiver_base_sym(expr: i32) -> i32:
         if expr == 0:
@@ -13873,53 +13853,7 @@ impl MirBuilder:
         var result_ty = expr_type(node)
         if result_ty == 0 or result_ty == sema.ty_void:
             result_ty = enum_ty
-        // #566: a payloadless discriminant-enum variant constructed in CALL form
-        // (Color.Red()) materializes as its repr-backed int constant — matching the
-        // bare-ident and shorthand paths (lower_var). The RK_AGGREGATE d0=1 form
-        // below is for payload-bearing enums only; codegen's variant arm requires a
-        // struct repr and a payloadless disc enum lowers to a bare integer.
-        let sev_resolved = sema.resolve_alias(result_ty as TypeId)
-        if sema.disc_repr_types.contains(sev_resolved as i32) and not sema.disc_has_payload.contains(sev_resolved as i32):
-            let sev_disc_val = enum_variant_discriminant_for_type(result_ty, variant_sym)
-            return int_const_operand(sev_disc_val, result_ty)
-        let payload_tys = sema.enum_variant_payload_types_frozen(result_ty, variant_sym)
-        let has_resolved = sema.has_resolved_call_args(node)
-        let count = if has_resolved != 0: sema.get_resolved_call_arg_count(node) else: arg_count
-        let fields: List[i32] = []
-        let names: List[i32] = []
-        for i in 0..count:
-            let arg_node = if has_resolved != 0: sema.get_resolved_call_arg(node, i) else: ast.get_extra(arg_start + i)
-            let saved_expected = expected_type
-            let payload_ty = if i < payload_tys.len(): payload_tys[i] else: 0
-            if payload_ty != 0:
-                expected_type = payload_ty
-            // #1627: `Option[&Ctx].Some(ctx)` borrows `ctx` as `.Some(ctx)`
-            // and `Some(ctx)` do — the plain lowering moved it into a `&Ctx`
-            // payload slot and blanked it.
-            fields.push(if arg_node == 0: unit_operand() else: lower_constructor_payload_arg(arg_node, payload_ty))
-            expected_type = saved_expected
-            names.push(0)
-        let fid = body.new_agg_fields(fields, names)
-        let variant_idx = enum_variant_index_for_type(result_ty, variant_sym)
-        let rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, fid, variant_idx)
-        let tmp = new_temp(result_ty)
-        let place = place_for_local(tmp)
-        body.push_stmt(cur_bb, StmtKind.Assign, place, rv, ast.get_start(node as NodeId))
-        // #693 ROOT CAUSE: a payload moved into the variant aggregate must be
-        // CONSUMED (reset-on-move + ever-moved marking) like every other move
-        // — the drop-state PLAN skips the payload temp's scope-exit drop, but
-        // codegen's emission relies on the guard+blank that only
-        // consume_moved_operand arms. Without it the moved-out temp's drop
-        // ran unguarded on intact bytes: every Drop-payload enum double-freed
-        // at plain scope exit.
-        for field in fields:
-            consume_moved_operand(field)
-        // #693 (secondary): the constructed variant is OWNED by this temp — a
-        // Drop-payload enum must MOVE into its destination; Copy stays for
-        // Copy enums only, matching every other result-operand site.
-        if copy_is_bits(result_ty):
-            return body.new_operand(OperandKind.OK_COPY, place)
-        body.new_operand(OperandKind.OK_MOVE, place)
+        lower_enum_variant_value(result_ty, variant_sym, enum_variant_index_for_type(result_ty, variant_sym), arg_start, arg_count, node, false)
 
     mut fn lower_task_join_cleanup_call(self_expr: i32, method_sym: i32, node: i32) -> i32:
         let recv_ty = expr_type(self_expr)
@@ -14149,11 +14083,7 @@ impl MirBuilder:
         // static test runs only after the (rare) dyn hit — lookup_local is a
         // linear scan and must not run per method call.
         if sema.dyn_trait_symbol_for_type(recv_type) != 0:
-            var dyn_recv_is_static = sema.static_receiver_calls.contains(node)
-            if ast.kind(self_expr as NodeId) == NodeKind.NK_IDENT:
-                let dyn_id_sym = ast.get_data0(self_expr as NodeId)
-                if lookup_local(dyn_id_sym) < 0 and sema.named_types.contains(dyn_id_sym):
-                    dyn_recv_is_static = true
+            let dyn_recv_is_static = sema.static_receiver_calls.contains(node) or receiver_is_static_type_expr(self_expr) != 0
             if not dyn_recv_is_static:
                 let dyn_fn_op = const_operand(ConstKind.CK_FN, method_sym, 0)
                 let dyn_args: List[i32] = []
@@ -14209,24 +14139,7 @@ impl MirBuilder:
                 let gc_sig_idx = if has_recorded_method_sig: recorded_method_sig else: call_sig_for_sym(callee_sym)
                 // Lower self + method args so the handler can eval them.
                 // Skip receiver for static calls (type name, not value expression).
-                var gc_is_static = sema.static_receiver_calls.contains(node)
-                if ast.kind(self_expr as NodeId) == NodeKind.NK_IDENT:
-                    let gc_id_sym = ast.get_data0(self_expr as NodeId)
-                    if lookup_local(gc_id_sym) < 0 and sema.named_types.contains(gc_id_sym):
-                        gc_is_static = true
-                if ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_NAMED or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_GENERIC or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_PTR or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_REF or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_ARRAY or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_SLICE or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_TUPLE or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_FN or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_EXTERN_FN or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ:
-                    gc_is_static = true
-                if ast.kind(self_expr as NodeId) == NodeKind.NK_INDEX:
-                    let gc_idx_base = ast.get_data0(self_expr as NodeId)
-                    if ast.kind(gc_idx_base as NodeId) == NodeKind.NK_IDENT:
-                        let gc_idx_sym = ast.get_data0(gc_idx_base as NodeId)
-                        if lookup_local(gc_idx_sym) < 0 and sema.named_types.contains(gc_idx_sym):
-                            gc_is_static = true
-                // §13.3: `Iter.once(v)` and the other constructors name a
-                // trait, not a type; Sema resolved them to std's free
-                // `iter_ctor_*` (iter_ctor_call_nodes).
-                if sema.iter_ctor_call_nodes.contains(node):
-                    gc_is_static = true
+                let gc_is_static = method_call_is_static_receiver(node, self_expr)
                 if sema.receiver_arg_call_nodes.contains(node):
                     // Sema resolved the method syntax to a free function
                     // whose first parameter is the receiver: an ordinary
@@ -14312,22 +14225,7 @@ impl MirBuilder:
         let arg_nodes: List[i32] = []
         // For static method calls (receiver is a type name, not a value),
         // don't pass the receiver as an argument.
-        var is_static_call = sema.static_receiver_calls.contains(node)
-        if sema.qualified_extension_call_nodes.contains(node):
-            is_static_call = true
-        if ast.kind(self_expr as NodeId) == NodeKind.NK_IDENT:
-            let recv_sym = ast.get_data0(self_expr as NodeId)
-            if lookup_local(recv_sym) < 0 and sema.named_types.contains(recv_sym):
-                is_static_call = true
-        if ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_NAMED or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_GENERIC or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_PTR or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_REF or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_ARRAY or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_SLICE or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_TUPLE or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_FN or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_EXTERN_FN or ast.kind(self_expr as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ:
-            is_static_call = true
-        // Also detect List[i32].method() as static
-        if ast.kind(self_expr as NodeId) == NodeKind.NK_INDEX:
-            let idx_base = ast.get_data0(self_expr as NodeId)
-            if ast.kind(idx_base as NodeId) == NodeKind.NK_IDENT:
-                let recv_sym = ast.get_data0(idx_base as NodeId)
-                if lookup_local(recv_sym) < 0 and sema.named_types.contains(recv_sym):
-                    is_static_call = true
+        let is_static_call = method_call_is_static_receiver(node, self_expr)
         // §9.5/#641a: a `mut self` callee borrows the receiver — pass OK_COPY of
         // the caller's place (via the same autoderef discipline the GENERIC_CALL
         // path uses) instead of OK_MOVE + consume. Consuming receivers (`move
@@ -14688,17 +14586,19 @@ impl MirBuilder:
         body.push_stmt(cur_bb, StmtKind.Assign, tuple_place, tuple_rv, span)
         body.new_operand(if copy_is_bits(unwrapped_ty): OperandKind.OK_COPY else: OperandKind.OK_MOVE, tuple_place)
 
-    mut fn assign_enum_variant_to_place(result_place: i32, result_ty: i32, variant_sym: i32, fields: &List[i32], span: i32):
+    mut fn assign_enum_variant_to_place_idx(result_place: i32, variant_idx: i32, fields: &List[i32], span: i32):
         let names: List[i32] = []
         for _ in 0..fields.len():
             names.push(0)
         let fid = body.new_agg_fields(fields, names)
-        let variant_idx = enum_variant_index_for_type(result_ty, variant_sym)
         let rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, fid, variant_idx)
         body.push_stmt(cur_bb, StmtKind.Assign, result_place, rv, span)
-        // #693: moved payload operands must be consumed (see the ctor twin).
+        // #693: moved payload operands must be consumed (reset-on-move + ever-moved).
         for field in fields:
             consume_moved_operand(field)
+
+    mut fn assign_enum_variant_to_place(result_place: i32, result_ty: i32, variant_sym: i32, fields: &List[i32], span: i32):
+        assign_enum_variant_to_place_idx(result_place, enum_variant_index_for_type(result_ty, variant_sym), fields, span)
 
     mut fn lower_enum_accessor_call(self_expr: i32, method_sym: i32, node: i32) -> i32:
         var enum_ty = expr_type(self_expr)
@@ -15642,7 +15542,7 @@ impl MirBuilder:
         if lowering == MethodLowering.ListTraverse:
             // The closure is called once per element: a copy of the callee,
             // never a move the loop's second iteration would repeat.
-            mapper_op = mapper_callee_operand(lower_method_arg_with_expected(recv_type, sema.syms.traverse, ast.get_extra(arg_start), 0))
+            mapper_op = observing_operand(lower_method_arg_with_expected(recv_type, sema.syms.traverse, ast.get_extra(arg_start), 0))
             if wrapper_base == sema.syms.option:
                 wrapper_ty = sema.find_option_type_for(output_elem_ty)
             else:
@@ -15784,7 +15684,7 @@ impl MirBuilder:
         var mapper_op: i32 = 0
         if not explicit_owner:
             mapper_op = lower_expr(ast.get_extra(arg_start))
-            mapper_op = mapper_callee_operand(mapper_op)
+            mapper_op = observing_operand(mapper_op)
 
         let some_bb = new_block()
         let none_bb = new_block()
@@ -17131,6 +17031,40 @@ impl MirBuilder:
             body.note_expr_operand(node, sema_ty, operand_recorded_type(op))
         op
 
+    mut fn lower_structured_scope(node: i32, is_async: bool) -> i32:
+        let scope_sym = ast.get_data0(node as NodeId)
+        let span = ast.get_start(node as NodeId)
+        let create_args: List[i32] = []
+        let create_call_id = body.new_call_args(create_args)
+        let intrinsic = if is_async: MirIntrinsic.SCOPE_CREATE else: MirIntrinsic.THREAD_SCOPE_CREATE
+        let drop_kind = if is_async: DropKind.DK_ASYNC_SCOPE else: DropKind.DK_THREAD_SCOPE
+        let tail_discard_method = if is_async: sema.syms.track else: sema.syms.spawn_method
+        body.set_call_intrinsic(create_call_id, intrinsic)
+        body.set_call_ast_node(create_call_id, node)
+        let scope_local = new_temp(sema.ty_i64)
+        let scope_place = place_for_local(scope_local)
+        body.push_stmt(cur_bb, StmtKind.StorageLive, scope_local, 0, span)
+        let after_create_bb = new_block()
+        terminate(TermKind.TK_CALL, unit_operand(), create_call_id, scope_place, after_create_bb)
+        switch_to(after_create_bb)
+        schedule_drop(scope_local, drop_kind)
+        if scope_sym > 0:
+            let bind_local = body.new_local(sema.ty_i64 as i32, 0, scope_sym, 1)
+            self.bind_local(scope_sym, bind_local)
+            assign_operand_to_place(place_for_local(bind_local), body.new_operand(OperandKind.OK_COPY, scope_place), span)
+        let scope_body = ast.get_data1(node as NodeId)
+        var body_result = unit_operand()
+        if scope_body != 0:
+            if scope_body_tail_is_method_call(scope_body, scope_sym, tail_discard_method) != 0:
+                body_result = lower_expr_discard(scope_body)
+            else:
+                body_result = lower_expr(scope_body)
+        // Cleanup is a scheduled scope drop so return/?/break/continue paths
+        // run the same await-all/destroy sequence as fallthrough.
+        cancel_scheduled_value_drop_for_local(scope_local)
+        emit_drop_entry(scope_local, drop_kind)
+        body_result
+
     mut fn lower_expr_node(node: i32) -> i32:
         if node == 0:
             return unit_operand()
@@ -17332,36 +17266,18 @@ impl MirBuilder:
                         let fa_field_sym = sema.pool_lookup_symbol(fa_field_name)
                         let fa_qual_name = fa_type_name ++ "." ++ fa_field_name
                         let fa_qual_sym = sema.pool_lookup_symbol(fa_qual_name)
+                        var fa_variant_sym: i32 = 0
                         if sema.variant_lookup.contains(fa_qual_sym):
-                            // Plain enums are always lowered as full aggregate values
-                            // (naming the variant by index, #1455). Only payloadless
-                            // discriminant enums lower to their repr integer.
-                            let fa_is_disc_enum = sema.disc_repr_types.contains(fa_resolved as i32)
-                            if not fa_is_disc_enum or sema.disc_has_payload.contains(fa_resolved as i32):
-                                let fa_fields: List[i32] = []
-                                let fa_names: List[i32] = []
-                                let fa_fid = body.new_agg_fields(fa_fields, fa_names)
-                                let fa_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, fa_fid, enum_variant_index_for_type(fa_base_ty, fa_qual_sym))
-                                let fa_tmp = new_temp(fa_base_ty)
-                                let fa_place = place_for_local(fa_tmp)
-                                body.push_stmt(cur_bb, StmtKind.Assign, fa_place, fa_rv, ast.get_start(node as NodeId))
-                                return body.new_operand(OperandKind.OK_COPY, fa_place)
-                            return int_const_operand(enum_variant_discriminant_for_type(fa_base_ty, fa_qual_sym), fa_base_ty)
-                        // Also try bare variant sym (some enums register just "Red")
-                        if sema.variant_lookup.contains(fa_field_sym):
+                            fa_variant_sym = fa_qual_sym
+                        else if sema.variant_lookup.contains(fa_field_sym):
                             let fa_var_tid = sema.variant_type_ids.get(fa_field_sym).unwrap()
                             if sema.enum_pattern_owner_sym(fa_var_tid) == sema.enum_pattern_owner_sym(fa_resolved):
-                                let fa_is_disc_enum2 = sema.disc_repr_types.contains(fa_resolved as i32)
-                                if not fa_is_disc_enum2 or sema.disc_has_payload.contains(fa_resolved as i32):
-                                    let fa_fields2: List[i32] = []
-                                    let fa_names2: List[i32] = []
-                                    let fa_fid2 = body.new_agg_fields(fa_fields2, fa_names2)
-                                    let fa_rv2 = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, fa_fid2, enum_variant_index_for_type(fa_base_ty, fa_field_sym))
-                                    let fa_tmp2 = new_temp(fa_base_ty)
-                                    let fa_place2 = place_for_local(fa_tmp2)
-                                    body.push_stmt(cur_bb, StmtKind.Assign, fa_place2, fa_rv2, ast.get_start(node as NodeId))
-                                    return body.new_operand(OperandKind.OK_COPY, fa_place2)
-                                return int_const_operand(enum_variant_discriminant_for_type(fa_base_ty, fa_field_sym), fa_base_ty)
+                                fa_variant_sym = fa_field_sym
+                        if fa_variant_sym != 0:
+                            if is_payloadless_disc_enum(fa_base_ty):
+                                return int_const_operand(enum_variant_discriminant_for_type(fa_base_ty, fa_variant_sym), fa_base_ty)
+                            let fa_fields: List[i32] = []
+                            return emit_enum_variant_temp(fa_base_ty, enum_variant_index_for_type(fa_base_ty, fa_variant_sym), fa_fields, ast.get_start(node as NodeId))
             let place = lower_field_access(node)
             let fa_val_ty = expr_type(node)
             // D111: a Copy field with drop glue (a str) is copied; the consumer
@@ -17694,40 +17610,7 @@ impl MirBuilder:
                     var vc_variant_idx = sema.enum_variant_index_for_type(vc_result_ty, vc_sym)
                     if vc_variant_idx < 0:
                         vc_variant_idx = sema.variant_lookup.get(vc_sym).unwrap()
-                    let vc_payload_tys = sema.enum_variant_payload_types_frozen(vc_result_ty, vc_sym)
-                    let vc_args_start = ast.get_data1(node as NodeId)
-                    let vc_has_resolved = sema.has_resolved_call_args(node)
-                    let vc_args_count = if vc_has_resolved != 0: sema.get_resolved_call_arg_count(node) else: ast.get_data2(node as NodeId)
-                    let vc_fields: List[i32] = []
-                    let vc_names: List[i32] = []
-                    for vci in 0..vc_args_count:
-                        let vc_arg = if vc_has_resolved != 0: sema.get_resolved_call_arg(node, vci) else: ast.get_extra(vc_args_start + vci)
-                        let saved_expected = expected_type
-                        var vc_payload_ty: i32 = 0
-                        if vci < vc_payload_tys.len():
-                            vc_payload_ty = vc_payload_tys[vci]
-                            if vc_payload_ty != 0:
-                                expected_type = vc_payload_ty
-                        let vc_arg_op = if vc_arg == 0: unit_operand() else: lower_constructor_payload_arg(vc_arg, vc_payload_ty)
-                        vc_fields.push(vc_arg_op)
-                        expected_type = saved_expected
-                        vc_names.push(0)
-                        // #605/#606 (#698): move a Drop payload into the variant;
-                        // consume the source so it is not also dropped at its
-                        // scope/statement flush. This call-form constructor path
-                        // (`Some(x)` as NK_CALL) was the one aggregate builder
-                        // missing the consume — masked while tail-position temps
-                        // never registered; the fn-level frame exposed it.
-                        if vc_arg != 0:
-                            let vc_arg_drop_ty = if vc_payload_ty != 0: vc_payload_ty else: expr_type(vc_arg)
-                            if sema.type_needs_drop_frozen(vc_arg_drop_ty) != 0 or sema.type_is_task(vc_arg_drop_ty) != 0:
-                                consume_moved_operand(vc_arg_op)
-                    let vc_fid = body.new_agg_fields(vc_fields, vc_names)
-                    let vc_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, vc_fid, vc_variant_idx)
-                    let vc_tmp = new_temp(vc_result_ty)
-                    let vc_place = place_for_local(vc_tmp)
-                    body.push_stmt(cur_bb, StmtKind.Assign, vc_place, vc_rv, ast.get_start(node as NodeId))
-                    return body.new_operand(OperandKind.OK_COPY, vc_place)
+                    return lower_enum_variant_value(vc_result_ty, vc_sym, vc_variant_idx, ast.get_data1(node as NodeId), ast.get_data2(node as NodeId), node, false)
             // Distinct type constructor: Meters(42) → transparent (just the inner value)
             if ast.kind(callee as NodeId) == NodeKind.NK_IDENT and callee_kind == CallCalleeKind.Distinct:
                 let dt_args_start = ast.get_data1(node as NodeId)
@@ -18157,72 +18040,12 @@ impl MirBuilder:
 
         if kind == NodeKind.NK_VARIANT_SHORTHAND:
             var vs_name_sym = resolve_variant_sym(node)
-            let vs_args_start = ast.get_data1(node as NodeId)
-            let vs_arg_count = ast.get_data2(node as NodeId)
             var vs_result_ty = expr_type(node)
             if (vs_result_ty == 0 or vs_result_ty == sema.ty_void as i32) and expected_type != 0 and expected_type != sema.ty_void as i32:
                 vs_result_ty = expected_type
             vs_name_sym = resolve_comprehension_marker_variant(vs_name_sym, vs_result_ty)
-            // #1455: the aggregate names its variant by index.
             let vs_variant_idx = enum_variant_index_for_type(vs_result_ty, vs_name_sym)
-            // Plain enums are always lowered as full aggregate values.
-            // Only payloadless discriminant enums lower to their repr integer.
-            if sema.variant_lookup.contains(vs_name_sym):
-                let vs_resolved = sema.resolve_alias(vs_result_ty as TypeId)
-                if sema.disc_repr_types.contains(vs_resolved as i32):
-                    if vs_arg_count == 0:
-                        let vs_is_disc_enum = sema.disc_repr_types.contains(vs_resolved as i32)
-                        if not vs_is_disc_enum or sema.disc_has_payload.contains(vs_resolved as i32):
-                            let vs_de_fields: List[i32] = []
-                            let vs_de_names: List[i32] = []
-                            let vs_de_fid = body.new_agg_fields(vs_de_fields, vs_de_names)
-                            let vs_de_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, vs_de_fid, vs_variant_idx)
-                            let vs_de_tmp = new_temp(vs_result_ty)
-                            let vs_de_place = place_for_local(vs_de_tmp)
-                            body.push_stmt(cur_bb, StmtKind.Assign, vs_de_place, vs_de_rv, ast.get_start(node as NodeId))
-                            return body.new_operand(OperandKind.OK_COPY, vs_de_place)
-                        return int_const_operand(enum_variant_discriminant_for_type(vs_result_ty, vs_name_sym), vs_result_ty)
-            let vs_fields: List[i32] = []
-            let vs_names: List[i32] = []
-            let vs_payload_tys = sema.enum_variant_payload_types_frozen(vs_result_ty, vs_name_sym)
-            for vsi in 0..vs_arg_count:
-                let vs_arg = ast.get_extra(vs_args_start + vsi)
-                let saved_expected = expected_type
-                var vs_payload_ty: i32 = 0
-                if vsi < vs_payload_tys.len():
-                    vs_payload_ty = vs_payload_tys[vsi]
-                    if vs_payload_ty != 0:
-                        expected_type = vs_payload_ty
-                // #933: a payload is a call argument — apply Sema's recorded
-                // adjustments in lower_call_arg's order (auto-reference, then
-                // the D22 contextual copy) before a plain lowering. Skipping
-                // them stored a `&i32` view where `Option[i32]` demanded the
-                // value (read back as 0) and would store a value where a
-                // reference was expected.
-                var vs_arg_op: i32 = -1
-                if vs_payload_ty != 0:
-                    vs_arg_op = lower_auto_ref_call_arg(vs_arg, vs_payload_ty)
-                    if vs_arg_op < 0:
-                        vs_arg_op = lower_auto_copy_ref_call_arg(vs_arg, vs_payload_ty)
-                    if vs_arg_op < 0:
-                        vs_arg_op = lower_auto_deref_call_arg(vs_arg, vs_payload_ty)
-                if vs_arg_op < 0:
-                    vs_arg_op = lower_expr(vs_arg)
-                vs_fields.push(vs_arg_op)
-                expected_type = saved_expected
-                vs_names.push(0)
-                // #605/#606: move a Drop payload into the enum variant; consume the
-                // source so it is not also dropped at scope exit. Paired with the
-                // enum's variant-aware payload drop (mir_emit_drop_enum_ptr).
-                let vs_arg_drop_ty = if vs_payload_ty != 0: vs_payload_ty else: expr_type(vs_arg)
-                if sema.type_needs_drop_frozen(vs_arg_drop_ty) != 0 or sema.type_is_task(vs_arg_drop_ty) != 0:
-                    consume_moved_operand(vs_arg_op)
-            let vs_fid = body.new_agg_fields(vs_fields, vs_names)
-            let vs_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 1, vs_fid, vs_variant_idx)
-            let vs_tmp = new_temp(vs_result_ty)
-            let vs_place = place_for_local(vs_tmp)
-            body.push_stmt(cur_bb, StmtKind.Assign, vs_place, vs_rv, ast.get_start(node as NodeId))
-            return body.new_operand(OperandKind.OK_COPY, vs_place)
+            return lower_enum_variant_value(vs_result_ty, vs_name_sym, vs_variant_idx, ast.get_data1(node as NodeId), ast.get_data2(node as NodeId), node, true)
 
         if kind == NodeKind.NK_CLOSURE:
             return lower_closure(0, 0, ast.get_data1(node as NodeId), ast.get_data2(node as NodeId), node)
@@ -18339,74 +18162,10 @@ impl MirBuilder:
             return lower_generator_yield(node)
 
         if kind == NodeKind.NK_ASYNC_SCOPE:
-            // async scope: d0=name(sym), d1=body(node)
-            // 1. Create scope handle via with_scope_create()
-            let scope_sym = ast.get_data0(node as NodeId)
-            let span = ast.get_start(node as NodeId)
-            let create_args: List[i32] = []
-            let create_call_id = body.new_call_args(create_args)
-            body.set_call_intrinsic(create_call_id, MirIntrinsic.SCOPE_CREATE)
-            body.set_call_ast_node(create_call_id, node)
-            let scope_local = new_temp(sema.ty_i64)
-            let scope_place = place_for_local(scope_local)
-            body.push_stmt(cur_bb, StmtKind.StorageLive, scope_local, 0, span)
-            let after_create_bb = new_block()
-            let create_unit = unit_operand()
-            terminate(TermKind.TK_CALL, create_unit, create_call_id, scope_place, after_create_bb)
-            switch_to(after_create_bb)
-            schedule_drop(scope_local, DropKind.DK_ASYNC_SCOPE)
-            // Bind scope handle to scope variable name
-            if scope_sym > 0:
-                let bind_local = body.new_local(sema.ty_i64 as i32, 0, scope_sym, 1)
-                self.bind_local(scope_sym, bind_local)
-                let bind_place = place_for_local(bind_local)
-                let scope_op = body.new_operand(OperandKind.OK_COPY, scope_place)
-                assign_operand_to_place(bind_place, scope_op, span)
-            // 2. Execute scope body (s.track() calls resolve via existing codegen path)
-            let scope_body = ast.get_data1(node as NodeId)
-            var body_result = unit_operand()
-            if scope_body != 0:
-                if scope_body_tail_is_method_call(scope_body, scope_sym, sema.syms.track) != 0:
-                    body_result = lower_expr_discard(scope_body)
-                else:
-                    body_result = lower_expr(scope_body)
-            // 3. Cleanup is a scheduled scope drop so return/?/break/continue
-            // paths run the same await-all/destroy sequence as fallthrough.
-            cancel_scheduled_value_drop_for_local(scope_local)
-            emit_drop_entry(scope_local, DropKind.DK_ASYNC_SCOPE)
-            return body_result
+            return lower_structured_scope(node, true)
 
         if kind == NodeKind.NK_SCOPE:
-            let scope_sym = ast.get_data0(node as NodeId)
-            let span = ast.get_start(node as NodeId)
-            let create_args: List[i32] = []
-            let create_call_id = body.new_call_args(create_args)
-            body.set_call_intrinsic(create_call_id, MirIntrinsic.THREAD_SCOPE_CREATE)
-            body.set_call_ast_node(create_call_id, node)
-            let scope_local = new_temp(sema.ty_i64)
-            let scope_place = place_for_local(scope_local)
-            body.push_stmt(cur_bb, StmtKind.StorageLive, scope_local, 0, span)
-            let after_create_bb = new_block()
-            let create_unit = unit_operand()
-            terminate(TermKind.TK_CALL, create_unit, create_call_id, scope_place, after_create_bb)
-            switch_to(after_create_bb)
-            schedule_drop(scope_local, DropKind.DK_THREAD_SCOPE)
-            if scope_sym > 0:
-                let bind_local = body.new_local(sema.ty_i64 as i32, 0, scope_sym, 1)
-                self.bind_local(scope_sym, bind_local)
-                let bind_place = place_for_local(bind_local)
-                let scope_op = body.new_operand(OperandKind.OK_COPY, scope_place)
-                assign_operand_to_place(bind_place, scope_op, span)
-            let scope_body = ast.get_data1(node as NodeId)
-            var body_result = unit_operand()
-            if scope_body != 0:
-                if scope_body_tail_is_method_call(scope_body, scope_sym, sema.syms.spawn_method) != 0:
-                    body_result = lower_expr_discard(scope_body)
-                else:
-                    body_result = lower_expr(scope_body)
-            cancel_scheduled_value_drop_for_local(scope_local)
-            emit_drop_entry(scope_local, DropKind.DK_THREAD_SCOPE)
-            return body_result
+            return lower_structured_scope(node, false)
 
         if kind == NodeKind.NK_ASYNC_BLOCK:
             let ab_ty = expr_type(node)
