@@ -59,6 +59,7 @@ use compiler.Compilation.Config
 use Archive
 use compiler.Link
 use compiler.LinkCommand
+use compiler.PackageBundles
 use std.crypto.sha256.sha256_hash_str
 use std.crypto.sha256.sha256_hex
 use MirCore
@@ -494,18 +495,63 @@ fn run_contract_command(argc: i32, comp: Compilation) -> i32:
     print(f"{function}: {line}")
     0
 
+fn cli_analysis_wants_ceremony_sites(request: &str) -> bool:
+    if request == "ceremony-sites": return true
+    if not request.contains("+"): return false
+    for sub in request.split("+"):
+        if sub == "ceremony-sites": return true
+    false
+
+// When a request asks for `ceremony-sites` (alone or combined with `audit:all`
+// / `pub-lint`), snapshot `sema.ceremony_census_text()` immediately after Sema
+// (before MIR lowering checks deferred generic Drop specializations) so the
+// sites match `with check --ceremony-census` byte-for-byte in one pass.
+fn run_analyze_request(mut comp: Compilation, source: &str, request: &str) -> CompilerAnalysisResult:
+    if not cli_analysis_wants_ceremony_sites(request) or request.starts_with("after-mir:"):
+        return comp.analyze_file(source, request)
+    comp.zcu.analysis_partial_semantics = 1
+    let pool = comp.compile_entry_file(source)
+    if pool.decl_count() == 0:
+        return CompilerAnalysisResult { text: "error: analysis compilation failed\n", status: 1, needs_codegen: false, codegen_query: "", report: AnalysisReport.init() }
+    let pre_mir_ceremony = comp.zcu.last_sema.ceremony_census_text()
+    if request == "ceremony-sites":
+        return CompilerAnalysisResult { text: pre_mir_ceremony, status: 0, needs_codegen: false, codegen_query: "", report: AnalysisReport.init() }
+    comp.require_active_pool(pool)
+    let active = pool
+    comp.run_mir_lower(active)
+    if comp.zcu.last_mir_module.body_count() == 0:
+        return CompilerAnalysisResult { text: "error: analysis produced no MIR\n", status: 1, needs_codegen: false, codegen_query: "", report: AnalysisReport.init() }
+    var result = compiler_analysis_run(comp.zcu.last_sema, comp.zcu.last_mir_module, comp.zcu.pool, comp.zcu.current_source_path, comp.zcu.current_source_text, request, comp.zcu.diagnostics)
+    analysis_record_section(result.report, "ceremony-sites", pre_mir_ceremony)
+    if result.needs_codegen:
+        let backend = comp.zcu.analyze_codegen_backend(active, comp.config.opt_level, result.codegen_query)
+        result.report.merge(backend.report)
+        if backend.status != 0:
+            result.status = 1
+    result.text = compiler_analysis_render(result.report, request)
+    result
+
+fn cli_analysis_flag_takes_value(arg: &str) -> bool:
+    arg == "--target" or arg == "--link-bundle" or arg == "--prelude" or arg == "--c-sysroot" or arg == "--overflow" or arg == "-o" or arg == "--output"
+
 fn cli_analysis_request(argc: i32, source: &str) -> str:
     var found_source = false
+    let requests = List[str].with_capacity(0)
     var i = 2
     while i < argc:
         let arg = with_arg_at(i)
         if found_source:
+            if cli_analysis_flag_takes_value(arg):
+                i = i + 2
+                continue
             if arg.len() > 0 and arg[0] != 45:
-                return arg
+                requests.push(arg)
         else if arg == source:
             found_source = true
         i = i + 1
-    "facts"
+    if requests.len() == 0:
+        return "facts"
+    requests.join("+")
 
 fn parse_cli_options(argc: i32):
     let opts = cli_options_default()
@@ -1282,7 +1328,7 @@ fn run_cli(full_argc: i32) -> i32:
         if source == "":
             with_eprint("error: 'analyze' requires a source file argument")
             return 1
-        let comp = Compilation.init()
+        var comp = Compilation.init()
         comp.configure(opt_level, no_std, alloc_mode, runtime_available)
         comp.set_prelude_mode(prelude_mode)
         comp.set_overflow_mode(driver_internal_overflow_mode())
@@ -1293,7 +1339,8 @@ fn run_cli(full_argc: i32) -> i32:
         comp.set_target_kind(analysis_target.kind)
         if not cli_apply_c_sysroot(argc): return 1
         comp.set_link_bundles(driver_link_bundle_args(argc))
-        let result = comp.analyze_file(source, cli_analysis_request(argc, source))
+        let req = cli_analysis_request(argc, source)
+        let result = run_analyze_request(comp, source, req)
         with_write(result.text)
         return result.status
     if cli_command(argc) == "contract":
@@ -3533,6 +3580,7 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                 // target even when fresh".
                 build_action_clear_worker_env_for_children()
                 build_test_clear_worker_env_for_children()
+                test_pool_prewarm_caches(root, target, test_compiler, test_files)
                 let test_rc = build_graph_run_external_test_files(root, target, test_compiler, test_files)
                 if test_rc != 0:
                     with_eprint("error: build.with test target failed: " ++ target.name)
@@ -5684,8 +5732,112 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
         let lane = empty_build_graph_target()
         lane.name = "with-test"
         lane.args = test_command_pass_through_args(argc)
-        return build_graph_run_test_files_pool(test_command_root(), lane, test_running_compiler_path(), files, true)
+        let root = test_command_root()
+        let compiler = test_running_compiler_path()
+        test_pool_prewarm_caches(root, lane, compiler, files)
+        return build_graph_run_test_files_pool(root, lane, compiler, files, true)
     run_test_file(files[0], opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter)
+
+fn test_pool_target_disables_std(target: &BuildGraphTarget) -> bool:
+    for arg in target.args:
+        if arg == "--no-std" or arg == "--freestanding" or arg == "--no-prelude":
+            return true
+    false
+
+// Fast scan of a batch of test files for cohesive #3401 Step 6 `stdpkg`
+// modules they import, returning one canonical dotted module path per unique
+// `stdpkg` unit so a single pre-warm check populates every unit once before
+// parallel workers spawn.
+fn test_pool_collect_warmup_std_modules(test_files: &List[str]) -> List[str]:
+    let seen_units = List[str].with_capacity(0)
+    let modules = List[str].with_capacity(0)
+    for path in test_files:
+        let text = with_fs_read_file(path)
+        if text.len() == 0 or not text.contains("use std."): continue
+        for raw_line in text.split("\n"):
+            let line = raw_line.trim()
+            if not line.starts_with("use std."): continue
+            let rest = line.slice(4, line.len()).trim()
+            var end: i64 = 0
+            while end < rest.len():
+                let ch = rest[end]
+                if ch == ' ' or ch == '\t' or ch == '{' or ch == ';' or ch == '\r':
+                    break
+                end = end + 1
+            var dotted = rest.slice(0, end)
+            if dotted.ends_with("."):
+                dotted = dotted.slice(0, dotted.len() - 1)
+            if dotted.starts_with("std.engines.") or dotted == "std.prelude" or dotted == "std.libc" or dotted == "std.build":
+                continue
+            let rel = pkg_bundle_resolve_std_use(dotted)
+            if rel.len() == 0: continue
+            let unit = pkg_bundle_std_unit_for_rel(rel)
+            if unit.len() == 0 or seen_units.contains(unit): continue
+            seen_units.push(with_str_clone_ref(unit))
+            let files = pkg_bundle_std_unit_files(unit)
+            if files.len() > 0:
+                let mod_dotted = pkg_bundle_module_dotted_from_rel(files[0])
+                if mod_dotted.len() > 0 and not modules.contains(mod_dotted):
+                    modules.push(mod_dotted)
+    pkg_bundle_sort_strings(modules)
+
+// Pre-warm the #682 prelude snapshot and any #3401 Step 6 `stdpkg` bundles
+// referenced by a parallel test batch ONCE before spawning N workers, so all
+// workers share the warm caches instead of racing on a cold start.
+fn test_pool_prewarm_caches(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_files: &List[str]):
+    if test_files.len() <= 1 or compiler_path.len() == 0:
+        return
+    if test_pool_target_disables_std(target):
+        return
+    let no_snap = with_getenv_str("WITH_NO_PRELUDE_SNAPSHOT").len() > 0 or with_getenv_str("WITH_NO_BUILD_CACHE").len() > 0
+    let no_pkg = with_getenv_str("WITH_NO_PACKAGE_BUNDLES") == "1"
+    if no_snap and no_pkg:
+        return
+    // Skip pre-warming when 0 or 1 files actually need to run (all other
+    // files already have cached PASS verdicts under this compiler).
+    let compiler_fp = build_cache_test_compiler_fingerprint(compiler_path)
+    let argv_shape = build_graph_argv_append(build_graph_append_test_args(build_graph_argv_append("", "test"), target), "--quiet")
+    let prior = build_cache_load_test_verdicts(root, compiler_fp, target.name)
+    let uncached_files = List[str].with_capacity(0)
+    for test_file in test_files:
+        let key = build_cache_test_verdict_key(root, target, compiler_fp, argv_shape, test_file)
+        if not prior.contains(key):
+            uncached_files.push(with_str_clone_ref(test_file))
+    if uncached_files.len() <= 1:
+        return
+    build_graph_ensure_prelude_snapshot_dir(root)
+    let std_mods = if no_pkg: List[str].with_capacity(0) else: test_pool_collect_warmup_std_modules(uncached_files)
+    let tmp_dir = resolve_join(root, "out/tmp")
+    if with_fs_mkdir_p(tmp_dir) != 0:
+        return
+    let stamp = f"{with_getpid()}-{with_clock_nanos()}"
+    let warmup_path = resolve_join(tmp_dir, f"test-warmup-{stamp}.with")
+    let out_path = resolve_join(tmp_dir, f"test-warmup-{stamp}.stdout")
+    let err_path = resolve_join(tmp_dir, f"test-warmup-{stamp}.stderr")
+    let sb = StringBuilder.new()
+    for (idx, mod_name) in std_mods.enumerate():
+        sb.push_str(f"use {mod_name} as _w{idx}\n")
+    sb.push_str("fn main: ()\n")
+    if with_fs_write_file(warmup_path, sb.to_str()) != 0:
+        return
+    var argv = build_graph_argv_append("", compiler_path)
+    argv = build_graph_argv_append(argv, "check")
+    var ai = 0
+    while ai < target.args.len():
+        let arg = target.args[ai]
+        if (arg == "--target" or arg == "--overflow" or arg == "--prelude" or arg == "--link-bundle") and ai + 1 < target.args.len():
+            argv = build_graph_argv_append(argv, arg)
+            argv = build_graph_argv_append(argv, target.args[ai + 1])
+            ai = ai + 2
+            continue
+        if arg == "--no-runtime" or arg == "--alloc":
+            argv = build_graph_argv_append(argv, arg)
+        ai = ai + 1
+    argv = build_graph_argv_append(argv, warmup_path)
+    let _rc = build_graph_rt_exec_argv_capture(argv, out_path, err_path, 180000)
+    let _rm1 = with_fs_remove_file(warmup_path)
+    let _rm2 = with_fs_remove_file(out_path)
+    let _rm3 = with_fs_remove_file(err_path)
 
 // The options each file's run takes: every argument that is not a test file
 // or directory, a value-taking option with its value.
