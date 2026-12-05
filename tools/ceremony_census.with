@@ -99,20 +99,35 @@ fn corpus_dirs(listing: &List[str]) -> List[str]:
         if path.ends_with("/corpus.stamp"): generated.push(path.slice(0, path.len() - "corpus.stamp".len()))
     generated
 
-fn git_listing(args: &List[str], out_name: &str) -> List[str]:
+fn try_git_listing(args: &List[str], out_name: &str) -> Option[List[str]]:
     let done = run_to_files_in(".", args, f"out/ceremony-{out_name}.txt", f"out/ceremony-{out_name}.err")
-    if done.code != 0:
-        eprint("ceremony-census: git listing failed")
-        exit_code(2)
+    if done.code != 0: return None
     (read_file(f"out/ceremony-{out_name}.txt") ?? "").split("\n")
 
-fn tracked_files() -> List[str]:
-    let listing = git_listing(&["git", "ls-files"], "ls")
-    let generated = corpus_dirs(&listing)
-    let files = []
-    for path in listing:
-        if counted(path) and not under_any(path, generated): files.push(path)
-    files
+fn git_listing(args: &List[str], out_name: &str) -> List[str]:
+    match try_git_listing(args, out_name):
+        Some(lines) => lines
+        None =>
+            eprint("ceremony-census: git listing failed")
+            exit_code(2)
+
+// #1915: walk the counted source trees directly when `git` is not installed
+// (e.g. a clean Windows VM or source archive), skipping build/dependency scratch.
+fn walk_repo_files() -> List[str]:
+    let listing = []
+    if file_exists("build.with"): listing.push("build.with")
+    for root in ["src", "lib", "rt", "tools", "build", "examples"]:
+        for raw in list_files_text(root).split("\n"):
+            if raw.len() == 0: continue
+            let path = raw.replace("\\", "/")
+            if path.contains("/.with/") or path.contains("/out/"): continue
+            listing.push(path)
+    listing
+
+fn repo_listing() -> List[str]:
+    match try_git_listing(&["git", "ls-files"], "ls"):
+        Some(lines) => lines
+        None => walk_repo_files()
 
 // The counted files a change touches: (before_path, after_path) pairs against
 // `rev` (with rename detection so `git mv` compares against the old path
@@ -139,9 +154,19 @@ fn changed_counted_pairs(rev: &str) -> List[(str, str)]:
             pairs.push((path, path))
     pairs
 
-fn changed_counted_files(rev: &str) -> List[str]:
+fn try_changed_counted_files(rev: &str) -> Option[List[str]]:
+    let diff_argv = ["git", "diff", "--name-status", "-M", rev, "--"]
+    let diff = match try_git_listing(&diff_argv, "diff"):
+        Some(lines) => lines
+        None => return None
     let files = []
-    for (_, path) in changed_counted_pairs(rev): files.push(path)
+    for line in diff:
+        let cols = line.split("\t")
+        if cols.len() < 2: continue
+        let status = cols[0]
+        if status.starts_with("D"): continue
+        let new_path = if (status.starts_with("R") or status.starts_with("C")) and cols.len() >= 3: cols[2] else: cols[1]
+        if counted(new_path) and not files.contains(new_path): files.push(new_path)
     files
 
 // The text of `path` at `rev`, "" when it did not exist there.
@@ -281,7 +306,7 @@ fn report_new_sites(key: &str, sites: &List[Site], bar_file: &str):
             let id = f"{cols[3]}\t{cols[4]}"
             known.insert(id, (known.get(id) ?? 0) + 1)
     if not bar_has_sites: return
-    let changed = changed_counted_files("origin/main")
+    let changed = try_changed_counted_files("origin/main")
     for site in sites:
         if site.key != key: continue
         let id = f"{site.path}\t{site.text}"
@@ -289,7 +314,9 @@ fn report_new_sites(key: &str, sites: &List[Site], bar_file: &str):
         if left > 0:
             known.insert(id, left - 1)
             continue
-        let why = if changed.contains(site.path): "" else: " (this file is unchanged: the line is measured for the first time, because the tree now instantiates the generic body it is in)"
+        let why = match changed:
+            Some(files) => if files.contains(site.path): "" else: " (this file is unchanged: the line is measured for the first time, because the tree now instantiates the generic body it is in)"
+            None => ""
         eprint(f"ceremony-census:   {site.path}:{site.line}: {site.text}{why}")
 
 fn read_counts(path: &str) -> HashMap[str, i64]:
@@ -363,14 +390,16 @@ fn main:
         for line in typed.split("\n"):
             if line.starts_with(sites_of ++ "\t"): print(line)
         return
+    let listing = repo_listing()
+    let generated = corpus_dirs(listing)
     var census = Census { counts: BTreeMap.new() }
-    for path in tracked_files(): census.count_lexical(path)
+    for path in listing:
+        if counted(path) and not under_any(path, generated): census.count_lexical(path)
     // D112 holds for typed sites too: a corpus is generated code. Without
     // this the count depended on the compiler that recorded it: a release
     // binary links the corpora as .wo bundles and never checks their source,
     // a :dev stage1 checks it and counted 40 corpus sites of
     // some-at-option-demand under lib.
-    let generated = corpus_dirs(&git_listing(&["git", "ls-files"], "ls"))
     // #3452: a typed site is recorded with its line's text, so a rise names
     // the lines the bar did not have. A generic body is typed only where
     // some instance exists, so a count can rise through a call elsewhere:

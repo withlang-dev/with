@@ -467,6 +467,19 @@ fn link_stage_explicit_search_dirs(extras: &List[str], link_args: &List[str], sy
             else if args[i].starts_with("-L") and args[i].len() > 2: dirs.push(args[i].slice(2, args[i].len()))
     dirs
 
+// #1915: on Linux with the With sysroot, `__atomic_*` lives in compiler-rt's
+// builtins (`libclang_rt.builtins.a`), and the link pack carries `libatomic.a`
+// (`INPUT(-lclang_rt.builtins)`). When an explicit search dir carries the
+// builtins archive without `libatomic.a`, satisfy `atomic` / `-latomic` with
+// `libclang_rt.builtins.a` directly so a link never reaches for a host
+// `libatomic.so` or fails with `unable to find library -latomic`.
+fn link_stage_linux_atomic_builtin(explicit_dirs: &List[str], name: &str):
+    if name != "atomic": return ""
+    for dir in explicit_dirs:
+        let builtins = dir ++ "/libclang_rt.builtins.a"
+        if link_stage_file_exists(builtins): return builtins
+    ""
+
 // The link inputs for the libraries a program names: `-l<name>` for one a
 // directory the link names carries (a package's own archive never gives way
 // to a same-named host library) or `host_dirs` lacks, so the linker finds it
@@ -482,6 +495,11 @@ fn link_stage_linux_resolve_libs(host_dirs: &List[str], link_libs: &List[str], e
         var named = false
         for dir in explicit_dirs:
             if link_stage_linux_dir_carries(dir, name): named = true
+        if not named:
+            let atomic_builtin = link_stage_linux_atomic_builtin(explicit_dirs, name)
+            if atomic_builtin.len() > 0:
+                inputs.push(atomic_builtin)
+                continue
         let path = if named: "" else: host_library_path(host_dirs, name, link_stage_linux_arch())
         if path.len() == 0:
             inputs.push("-l" ++ name)
@@ -611,8 +629,14 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
         args.push(input)
         if not input.starts_with("-l"): inputs.push(input)
     if link_libs.len() > 0: args.push(link_stage_archive_group_marker(1, 0, 0))
+    let builtins_lib = lib ++ "/libclang_rt.builtins.a"
+    let atomic_fallback = if not link_stage_linux_dir_carries(lib, "atomic") and link_stage_file_exists(builtins_lib): builtins_lib else: ""
     for link_arg in link_args:
-        args.push(with_str_clone_ref(link_arg))
+        if link_arg == "-latomic" and atomic_fallback.len() > 0:
+            args.push(atomic_fallback)
+            inputs.push(atomic_fallback)
+        else:
+            args.push(with_str_clone_ref(link_arg))
     // libm, libpthread and libdl (separate libraries until glibc 2.34, and
     // the sysroot targets 2.28), libc (glibc's script: libc.so.6,
     // libc_nonshared, the dynamic linker), and compiler-rt where a gcc link
