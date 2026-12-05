@@ -1624,6 +1624,24 @@ fn resolve_own_tree_candidate(rel_path: &str) -> str:
 // `use facades.<name>` that resolved to the facade `with get` wrote
 // (`.with/deps/c/<name>/<version>/facade.with`, D121 step 5) is that whole
 // module too.
+fn resolve_fetched_with_dep_matches_dotted(dotted: &str, path: &str) -> bool:
+    let norm = "/" ++ path
+    let marker = "/.with/deps/"
+    let at = norm.rfind(marker)
+    if at < 0: return false
+    let rest = norm.slice(at + marker.len(), norm.len())
+    if rest.starts_with("c/"): return false
+    let s1 = rest.find("/")
+    if s1 <= 0: return false
+    let dep_ident = rest.slice(0, s1).replace("-", "_")
+    let after_dep = rest.slice(s1 + 1, rest.len())
+    let s2 = after_dep.find("/")
+    if s2 <= 0 or s2 + 1 >= after_dep.len(): return false
+    let inner_stem = source_ext_stem(after_dep.slice(s2 + 1, after_dep.len()))
+    let clean_stem = if inner_stem.starts_with("src/"): inner_stem.slice(4, inner_stem.len()) else if inner_stem.starts_with("lib/"): inner_stem.slice(4, inner_stem.len()) else: inner_stem
+    let dotted_slash = dotted.replace(".", "/")
+    dotted_slash == dep_ident ++ "/" ++ clean_stem or dotted_slash == clean_stem
+
 fn resolve_dotted_selection(dotted: &str, resolved_path: &str) -> str:
     var last_dot = -1
     for i in 0..dotted.len():
@@ -1633,6 +1651,8 @@ fn resolve_dotted_selection(dotted: &str, resolved_path: &str) -> str:
     let last = dotted.slice(last_dot + 1, dotted.len())
     let path = resolved_path.replace("\\", "/")
     if dotted.starts_with("contracts.") and path.ends_with("/contract.with") and (("/" ++ path).contains("/.with/deps/c/" ++ last ++ "/") or ("/" ++ path).replace("-", "_").contains("/.with/deps/c/" ++ last ++ "/")):
+        return ""
+    if resolve_fetched_with_dep_matches_dotted(dotted, path):
         return ""
     last
 
@@ -1782,7 +1802,116 @@ fn resolve_project_root_candidate(module_dir: &str, rel_path: &str) -> str:
     if resolve_file_exists(src_cand):
         return src_cand
 
+    let fetched_with = resolve_fetched_with_dep_candidate(root, rel_path)
+    if fetched_with.len() > 0:
+        return fetched_with
+
     resolve_fetched_facade_candidate(root, rel_path)
+
+// Enclosing `.with/deps` directory when `dir` lives inside a fetched package
+// tree (`.../.with/deps/<name>/<version>`), or "".
+fn resolve_enclosing_with_deps_root(dir: &str) -> str:
+    let norm = dir.replace("\\", "/")
+    let marker = "/.with/deps/"
+    let at = norm.rfind(marker)
+    if at >= 0:
+        return norm.slice(0, at + marker.len() - 1)
+    if norm.starts_with(".with/deps/"):
+        return ".with/deps"
+    ""
+
+// Directory of an installed fetched With package (`<deps>/<name>/<version>`
+// containing `with.toml`), checking `<root>/.with/deps` first and then any
+// enclosing `.with/deps` (for transitive dependencies of a fetched package).
+fn resolve_fetched_with_dep_dir(root: &str, dep_name: &str, version: &str) -> str:
+    if root.len() == 0 or dep_name.len() == 0 or version.len() == 0:
+        return ""
+    if dep_name == "c" or dep_name.starts_with("c.") or dep_name.contains("/") or dep_name.contains("\\") or dep_name.contains(".."):
+        return ""
+    if version.contains("/") or version.contains("\\") or version.contains(".."):
+        return ""
+    let local_dir = resolve_join(root, ".with/deps/" ++ dep_name ++ "/" ++ version)
+    if with_fs_read_file(resolve_join(local_dir, "with.toml")).len() > 0:
+        return local_dir
+    let enclosing = resolve_enclosing_with_deps_root(root)
+    if enclosing.len() > 0:
+        let shared_dir = resolve_join(enclosing, dep_name ++ "/" ++ version)
+        if with_fs_read_file(resolve_join(shared_dir, "with.toml")).len() > 0:
+            return shared_dir
+    ""
+
+fn resolve_fetched_with_dep_in_dir(dep_dir: &str, pkg_seg: &str, rel_path: &str) -> str:
+    let ext = if rel_path.ends_with(".with"): ".with" else if rel_path.ends_with(".w"): ".w" else: ""
+    if ext.len() == 0: return ""
+    if rel_path == pkg_seg ++ ext:
+        for sub in [pkg_seg ++ ext, "src/" ++ pkg_seg ++ ext, "lib/" ++ pkg_seg ++ ext, "src/lib" ++ ext, "lib" ++ ext]:
+            let cand = resolve_join(dep_dir, sub)
+            if resolve_file_exists(cand): return cand
+        return ""
+    if rel_path.starts_with(pkg_seg ++ "/"):
+        let sub_rel = rel_path.slice(pkg_seg.len() + 1, rel_path.len())
+        for sub in [sub_rel, "src/" ++ sub_rel, "lib/" ++ sub_rel, rel_path, "src/" ++ rel_path, "lib/" ++ rel_path]:
+            let cand = resolve_join(dep_dir, sub)
+            if resolve_file_exists(cand): return cand
+    ""
+
+fn resolve_fetched_with_dep_from_manifest(root: &str, pkg_seg: &str, rel_path: &str) -> str:
+    let toml = with_fs_read_file(resolve_join(root, "with.toml"))
+    if toml.len() == 0: return ""
+    var in_deps = false
+    for raw in toml.split("\n"):
+        let line = raw.trim()
+        if line.len() == 0 or line.starts_with("#"): continue
+        if line.starts_with("[") and line.ends_with("]"):
+            in_deps = line == "[deps]"
+            continue
+        if not in_deps: continue
+        let eq = line.find("=")
+        if eq <= 0: continue
+        let dep_name = line.slice(0, eq).trim()
+        if dep_name.len() == 0 or dep_name == "c" or dep_name.starts_with("c."): continue
+        if dep_name != pkg_seg and dep_name.replace("-", "_") != pkg_seg: continue
+        let rest = line.slice(eq + 1, line.len()).trim()
+        let open = rest.find("\"")
+        if open < 0: continue
+        let close = rest.slice(open + 1, rest.len()).find("\"")
+        if close <= 0: continue
+        let version = rest.slice(open + 1, open + 1 + close)
+        if version.contains("/") or version.contains("\\") or version.contains(".."): continue
+        let local_dir = resolve_join(root, ".with/deps/" ++ dep_name ++ "/" ++ version)
+        let local_found = resolve_fetched_with_dep_in_dir(local_dir, pkg_seg, rel_path)
+        if local_found.len() > 0: return local_found
+        let enclosing = resolve_enclosing_with_deps_root(root)
+        if enclosing.len() > 0:
+            let shared_dir = resolve_join(enclosing, dep_name ++ "/" ++ version)
+            let shared_found = resolve_fetched_with_dep_in_dir(shared_dir, pkg_seg, rel_path)
+            if shared_found.len() > 0: return shared_found
+    ""
+
+// #3401 Step 5: resolve `use <pkg>` / `use <pkg>.<submod>` against installed
+// fetched With packages declared under `[deps]` in `with.toml`
+// (`.with/deps/<name>/<version>/`). A fetched dependency resolves only
+// against its own `with.toml`; a workspace member may also inherit `[deps]`
+// from an enclosing workspace `with.toml`.
+fn resolve_fetched_with_dep_candidate(root: &str, rel_path: &str) -> str:
+    if root.len() == 0 or rel_path.len() == 0 or not source_ext_is_source(rel_path):
+        return ""
+    let slash = rel_path.find("/")
+    let pkg_seg = if slash > 0: rel_path.slice(0, slash) else: rel_path.slice(0, rel_path.len() - source_ext_len(rel_path))
+    if pkg_seg.len() == 0 or pkg_seg == "c" or pkg_seg == "contracts":
+        return ""
+    let direct = resolve_fetched_with_dep_from_manifest(root, pkg_seg, rel_path)
+    if direct.len() > 0: return direct
+    if resolve_enclosing_with_deps_root(root).len() > 0:
+        return ""
+    var cur = resolve_dirname(root)
+    while cur.len() > 0 and cur != root:
+        let anc = resolve_fetched_with_dep_from_manifest(cur, pkg_seg, rel_path)
+        if anc.len() > 0: return anc
+        let parent = resolve_dirname(cur)
+        if parent == cur: break
+        cur = parent
+    ""
 
 // D121 step 5 (§16.2b.15): `use facades.<name>` names the facade `with get`
 // wrote for the fetched package `c.<name>`, at

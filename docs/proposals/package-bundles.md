@@ -1,7 +1,7 @@
 # Package bundles: a program that imports a package does not recheck it (#3401)
 
-**Status:** ruled design, in implementation (Steps 1–4 complete; Steps 5–6 not
-yet implemented).
+**Status:** ruled design, in implementation (Steps 1–5 complete; Step 6 — `std`
+bundling — not yet implemented).
 
 **Controlling decisions (all settled; do not reopen without new evidence):**
 - **2026-11-20 rulings** (Eric, `#3497`, `#3401` comments): this design — the
@@ -47,7 +47,7 @@ yet implemented).
   diagnostic parity, D235 build-file source hash verification, internal linkage
   for carried async functions across multiple bundles, and topological
   dependency-order multi-bundle initializers (`dep-init`).
-- Step 4 completion (this work): manifest-only `inferred-fact` snapshots for
+- Step 4 completion (`#3777`): manifest-only `inferred-fact` snapshots for
   `pub` package declarations, comparing inferred return types, view origins,
   parameter effects (callable escape, callable invoke-many, view escape,
   raw-pointer validity), and suspension against the previous local build for the
@@ -55,6 +55,17 @@ yet implemented).
   once per package as a compiler note to stderr (never an error; silent on first
   build, cache hits, unchanged inferred facts, and author-typed signature
   changes).
+- Step 5 completion (this work): fetched With dependencies declared under
+  `[deps]` in `with.toml` and installed at `.with/deps/<name>/<version>/`
+  (including transitive fetched dependencies in the enclosing `.with/deps/`
+  directory) resolve across `Resolve`, `FrontendCore`, `ProjectConfig`, and
+  `PackageBundles` and share the same content-addressed per-user bundle cache
+  across independent projects with zero rebuilds on matching pinned versions,
+  dependency-order initialization, §7 inferred-change notes across version
+  upgrades, and D235 `build.with` source hash verification for both direct and
+  transitive fetched dependencies (while fetched C packages under
+  `.with/deps/c/` continue through the C/contract path and uninstalled `[deps]`
+  With packages still report registry-unavailable).
 
 **The rule (Eric).** An importer reads the interface, never the body; the
 interface records what was inferred.
@@ -264,10 +275,11 @@ depend on it is a breaking change nobody saw.
 3. **Done (`#3774`):** Initializers for more than one bundle, in topological
    dependency order (`dep-init` manifest edges, once per bundle before the
    program's own globals and `main`).
-4. **Done (this PR):** The inferred-change note (item 7), against the previous
+4. **Done (`#3777`):** The inferred-change note (item 7), against the previous
    local build for the same `(package, target)`.
-5. **Next:** Fetched dependencies (`with get`), after D212: they are built from
-   source, so the same build produces their bundle; package distribution
-   always includes source and build-file evaluation hash-checks it against the
-   bundle (D235).
-6. The standard library.
+5. **Done (this PR):** Fetched dependencies (`with get` / `.with/deps/<name>/<version>/`),
+   after D212: pinned fetched With packages build and share the same
+   content-addressed per-user bundle cache across projects, report §7 inferred
+   interface changes across versions, and pass D235 build-file source hash
+   verification (direct and transitive).
+6. **Next:** The standard library.

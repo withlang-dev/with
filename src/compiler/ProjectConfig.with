@@ -341,8 +341,10 @@ fn project_config_apply_entry(cfg: ProjectConfig, section: &str, key: &str, valu
                         if not project_config_list_contains(out.c_dep_metadata_names, pkg_name):
                             out.c_dep_metadata_names.push(with_str_clone_ref(pkg_name))
                         out = project_config_load_dep_metadata(out, pkg_name, constraint)
-            else if out.manifest_error.len() == 0:
-                out.manifest_error = "With package dependency '" ++ key ++ "' is declared in with.toml but the With package registry is not available yet; remove it or use a C package (c.<name>)"
+            else:
+                let dep_dir = resolve_fetched_with_dep_dir(out.root_dir, key, constraint)
+                if dep_dir.len() == 0 and out.manifest_error.len() == 0:
+                    out.manifest_error = "With package dependency '" ++ key ++ "' is declared in with.toml but the With package registry is not available yet; remove it or use a C package (c.<name>)"
     out
 
 fn project_config_apply_manual_c_dep_entry(cfg: ProjectConfig, dep_name: &str, key: &str, value: &str):

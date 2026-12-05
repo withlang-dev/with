@@ -1,9 +1,10 @@
-// #3401: Workspace-member package bundle discovery, content-addressed cache,
-// and build orchestration (package-bundles.md §1, §2, §5, §6; D49, D50, D100,
-// D132, D235).
+// #3401: Workspace-member and fetched-dependency package bundle discovery,
+// content-addressed cache, and build orchestration (package-bundles.md §1,
+// §2, §5, §6, §7; D49, D50, D100, D132, D235).
 //
-// A workspace member — any directory holding a `with.toml` imported by the
-// program being compiled (never the program's own package) — builds
+// Any external package holding a `with.toml` imported by the program being
+// compiled — a workspace member or a pinned fetched With dependency under
+// `.with/deps/<name>/<version>/` (never the program's own package) — builds
 // automatically into a per-user cache (`$WITH_PACKAGE_BUNDLE_DIR`, else
 // `<user-cache>/with/package-bundles`), keyed strictly on content:
 //   sha256(package name, compiler generation + ABI stamp, target,
@@ -96,7 +97,7 @@ fn pkg_bundle_find_package_dir(file_path: &str) -> str:
     let canon = resolve_canonical_module_key(file_path)
     if sema_tier_path_is_std_implementation(canon) or resolve_path_is_runtime(canon):
         return ""
-    if ("/" ++ canon.replace("\\", "/")).contains("/.with/deps/"):
+    if ("/" ++ canon.replace("\\", "/")).contains("/.with/deps/c/"):
         return ""
     var dir = resolve_dirname(canon)
     while dir.len() > 0:
@@ -109,9 +110,21 @@ fn pkg_bundle_find_package_dir(file_path: &str) -> str:
         dir = parent
     ""
 
-// Package name from `<pkg_dir>/with.toml`, else the directory basename.
+// Package name from `<pkg_dir>/with.toml`, else `<name>` from
+// `.with/deps/<name>/<version>`, else the directory basename.
 fn pkg_bundle_package_name(pkg_dir: &str) -> str:
     let display = sema_package_display(pkg_dir)
+    let norm = "/" ++ pkg_dir.replace("\\", "/")
+    let marker = "/.with/deps/"
+    let at = norm.rfind(marker)
+    if at >= 0:
+        let rest = norm.slice(at + marker.len(), norm.len())
+        let slash = rest.find("/")
+        if slash > 0:
+            let dep_name = rest.slice(0, slash)
+            let ver = rest.slice(slash + 1, rest.len())
+            if display == ver and dep_name.len() > 0:
+                return dep_name
     if display.len() > 0 and not display.starts_with("<"):
         return display
     "pkg"
@@ -247,13 +260,15 @@ fn pkg_bundle_fs_resolve_rel_named(module_dir: &str, rel_path: &str) -> str:
         let parent = resolve_dirname(cur)
         if parent == cur: break
         cur = parent
-    // Project root `lib/` and `src/`.
+    // Project root `lib/`, `src/`, and fetched With packages (`.with/deps/`).
     let root = resolve_find_project_root(module_dir)
     if root.len() > 0:
         let lib_cand = resolve_join(resolve_join(root, "lib"), rel_path)
         if runtime_file_exists(lib_cand) != 0: return lib_cand
         let src_cand = resolve_join(resolve_join(root, "src"), rel_path)
         if runtime_file_exists(src_cand) != 0: return src_cand
+        let fetched_cand = resolve_fetched_with_dep_candidate(root, rel_path)
+        if fetched_cand.len() > 0: return fetched_cand
     let cand5 = resolve_join("src", rel_path)
     if runtime_file_exists(cand5) != 0: return cand5
     let cand6 = resolve_join("lib", rel_path)
@@ -564,6 +579,10 @@ type PackageBundleResolver {
     imported_rels_by_pkg: HashMap[str, List[str]],
     // Package dir -> transitive dependency indices into `entries`.
     trans_deps_by_pkg: HashMap[str, List[isize]],
+    // D235 tool-mode cached interface digests (`"<pkg_name> <interface_sha>"`)
+    // so build files hash-check transitive dependencies' cached bundles too.
+    tool_interface_pairs: HashMap[str, str],
+    tool_trans_pairs: HashMap[str, List[str]],
     entries: List[PackageBundleEntry],
     error_msg: str,
 }
@@ -596,8 +615,11 @@ impl PackageBundleResolver:
 
     // D235: when a build file evaluates a dependency from source, verify that
     // the source's content digest agrees with any matching bundle's recorded
-    // `source-sha` so the two can never drift silently.
-    mut fn check_tool_mode_bundle_hash(pkg_dir: &str, pkg_name: &str, source_sha: &str, cache_key: &str):
+    // `source-sha` so the two can never drift silently. Returns the matched
+    // bundle's `interface-sha` (if any) so dependent packages can compute the
+    // same cache key for their own D235 check.
+    mut fn check_tool_mode_bundle_hash(pkg_dir: &str, pkg_name: &str, source_sha: &str, cache_key: &str) -> str:
+        var matched_wi_sha = ""
         // Check explicit --link-bundle manifests naming this package.
         for spec in explicit_link_bundles:
             let eq = spec.find("=")
@@ -608,14 +630,19 @@ impl PackageBundleResolver:
             let recorded = link_stage_bundle_manifest_field(manifest, "source-sha")
             if recorded.len() > 0 and recorded != source_sha:
                 error_msg = "D235 source hash mismatch for package '" ++ pkg_name ++ "': source on disk (" ++ source_sha ++ ") differs from bundle " ++ prefix ++ ".manifest (" ++ recorded ++ ")"
-                return
+                return ""
+            let wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
+            if wi_sha.len() == 64: matched_wi_sha = wi_sha
         // Check matching cache slot if present.
         let slot_manifest = runtime_read_file(cache_root ++ "/" ++ pkg_name ++ "/" ++ cache_key ++ "/bundle.manifest")
         if slot_manifest.len() > 0:
             let recorded = link_stage_bundle_manifest_field(slot_manifest, "source-sha")
             if recorded.len() > 0 and recorded != source_sha:
                 error_msg = "D235 source hash mismatch for package '" ++ pkg_name ++ "': source on disk (" ++ source_sha ++ ") differs from cached bundle (" ++ recorded ++ ")"
-                return
+                return ""
+            let wi_sha = link_stage_bundle_manifest_field(slot_manifest, "interface-sha")
+            if wi_sha.len() == 64: matched_wi_sha = wi_sha
+        matched_wi_sha
 
     mut fn resolve_package(pkg_dir_raw: &str) -> isize:
         if failed(): return -1
@@ -695,22 +722,36 @@ impl PackageBundleResolver:
         let source_sha = pkg_bundle_source_sha(pkg_dir, rel_files)
         let dep_pairs = List[str].with_capacity(trans_indices.len())
         let dep_entries = List[PackageBundleEntry].with_capacity(trans_indices.len())
-        for idx in trans_indices:
-            let e = &entries[idx]
-            dep_pairs.push(e.pkg_name ++ " " ++ e.interface_sha)
-            dep_entries.push(PackageBundleEntry {
-                pkg_dir: with_str_clone_ref(e.pkg_dir),
-                pkg_name: with_str_clone_ref(e.pkg_name),
-                cache_key: with_str_clone_ref(e.cache_key),
-                prefix: with_str_clone_ref(e.prefix),
-                interface_sha: with_str_clone_ref(e.interface_sha),
-                source_sha: with_str_clone_ref(e.source_sha),
-            })
+        if tool_mode:
+            for dep_dir in pkg_bundle_sort_strings(direct_dep_dirs):
+                if tool_trans_pairs.contains(dep_dir):
+                    for pair in tool_trans_pairs.get(dep_dir).unwrap():
+                        if not dep_pairs.contains(pair):
+                            dep_pairs.push(with_str_clone_ref(pair))
+                if tool_interface_pairs.contains(dep_dir):
+                    let pair = tool_interface_pairs.get(dep_dir).unwrap()
+                    if not dep_pairs.contains(pair):
+                        dep_pairs.push(with_str_clone_ref(pair))
+        else:
+            for idx in trans_indices:
+                let e = &entries[idx]
+                dep_pairs.push(e.pkg_name ++ " " ++ e.interface_sha)
+                dep_entries.push(PackageBundleEntry {
+                    pkg_dir: with_str_clone_ref(e.pkg_dir),
+                    pkg_name: with_str_clone_ref(e.pkg_name),
+                    cache_key: with_str_clone_ref(e.cache_key),
+                    prefix: with_str_clone_ref(e.prefix),
+                    interface_sha: with_str_clone_ref(e.interface_sha),
+                    source_sha: with_str_clone_ref(e.source_sha),
+                })
 
         let cache_key = pkg_bundle_compute_key(pkg_name, source_sha, overflow_mode, dep_pairs)
 
         if tool_mode:
-            check_tool_mode_bundle_hash(pkg_dir, pkg_name, source_sha, cache_key)
+            let wi_sha = check_tool_mode_bundle_hash(pkg_dir, pkg_name, source_sha, cache_key)
+            if not failed() and wi_sha.len() > 0:
+                tool_interface_pairs.insert(with_str_clone_ref(pkg_dir), pkg_name ++ " " ++ wi_sha)
+                tool_trans_pairs.insert(with_str_clone_ref(pkg_dir), dep_pairs)
             visit_state.insert(with_str_clone_ref(pkg_dir), 2)
             return -1
 
@@ -764,6 +805,8 @@ fn pkg_bundle_discover_and_build(entry_path: &str, entry_text_override: &str, ov
         entry_index: [:],
         imported_rels_by_pkg: [:],
         trans_deps_by_pkg: [:],
+        tool_interface_pairs: [:],
+        tool_trans_pairs: [:],
         entries: [],
         error_msg: "",
     }
