@@ -1283,6 +1283,85 @@ impl Codegen:
             let want_text = wl_print_type(want)
             analysis_fail(f"place {place_id} in {name}: projection lowers to LLVM type {got_text} but its MIR type {sema_ty} ({sema.type_name(sema_ty)}) lowers to {want_text}; {detail}")
 
+    // ── Canonical snapshot + live-Sema type & projection queries (#651) ──
+
+    fn mir_resolve_type_and_kind(sema_ty: i32) -> (i32, i32):
+        if sema_ty <= 0:
+            return (0, 0)
+        var resolved = mir_resolve_alias_at(sema_ty)
+        var tk = mir_type_kind_at(resolved)
+        if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
+            resolved = sema.resolve_alias(resolved as TypeId) as i32
+            tk = sema.get_type_kind(resolved as TypeId)
+        (resolved, tk)
+
+    fn mir_type_d0_live(resolved: i32) -> i32:
+        if resolved >= mir_type_kinds_len() as i32:
+            sema.get_type_d0(resolved as TypeId)
+        else:
+            mir_type_d0_at(resolved)
+
+    // Returns (resolved_tid, sema_base_sym, arg_count) for a TY_GENERIC_INST,
+    // consulting the MIR snapshot first and falling back to live Sema tables.
+    fn mir_generic_inst_info(sema_ty: i32, peel_refs: bool) -> (i32, i32, i32):
+        if sema_ty <= 0:
+            return (0, 0, 0)
+        let target = if peel_refs: mir_unwrap_ref_like_sema_type(sema_ty) else: sema_ty
+        let (resolved, tk) = mir_resolve_type_and_kind(target)
+        if tk != TypeKind.TY_GENERIC_INST:
+            return (0, 0, 0)
+        let is_live = resolved >= mir_type_kinds_len() as i32
+        let base_sym = if is_live: sema.get_generic_inst_base(resolved) else: mir_type_d0_at(resolved)
+        let arg_count = if is_live: sema.get_generic_inst_arg_count(resolved) else: mir_type_d2_at(resolved)
+        (resolved, base_sym, arg_count)
+
+    fn mir_generic_inst_arg_at(resolved: i32, arg_count: i32, idx: i32) -> i32:
+        if resolved <= 0 or idx < 0 or idx >= arg_count:
+            return 0
+        if resolved >= mir_type_kinds_len() as i32:
+            return sema.get_generic_inst_arg(resolved, idx)
+        mir_type_extra_at(mir_type_d1_at(resolved) + idx)
+
+    fn mir_single_field_struct_type(elem_ty: i64) -> i64:
+        let wrap = [elem_ty]
+        wl_struct_type(context, list_data_i64(wrap), 1, 0)
+
+    fn mir_deref_pointee_sema_type(cur_sema_ty: i32) -> i32:
+        let (resolved, tk) = mir_resolve_type_and_kind(cur_sema_ty)
+        if resolved <= 0:
+            return 0
+        if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
+            return mir_type_d0_live(resolved)
+        if sema.type_is_std_box_inst(resolved):
+            // Transparent std Box: deref of the box yields the payload.
+            return sema.get_generic_inst_arg(resolved, 0)
+        0
+
+    // Canonical PK_DOWNCAST payload-type & pointer-advance classification
+    // shared by mir_place_projected_type and mir_place_ptr.
+    // Returns (payload_ty, ptr_kind):
+    //   ptr_kind == 0: no pointer adjustment (pointer-niche Option or unknown)
+    //   ptr_kind == 1: advance via option_payload_ptr (builtin Option/Result)
+    //   ptr_kind == 2: advance via struct GEP field 1 (user/disc enum)
+    mut fn mir_downcast_variant_step(cur_ty: i64, cur_sema_ty: i32, variant_idx: i32) -> (i64, i32):
+        if wl_get_type_kind(cur_ty) == wl_pointer_type_kind():
+            return (mir_single_field_struct_type(cur_ty), 0)
+        let builtin_payload = mir_builtin_variant_payload_llvm_type(cur_sema_ty, variant_idx)
+        if builtin_payload != 0:
+            return (mir_single_field_struct_type(builtin_payload), 1)
+        let enum_sym_opt = enum_by_llvm.get(cur_ty)
+        if enum_sym_opt.is_some():
+            let et_opt = enum_type_map.get(enum_sym_opt.unwrap())
+            if et_opt.is_some():
+                let v_start = enum_variant_starts[et_opt.unwrap()]
+                let payload_ty = if variant_idx >= 0 and v_start + variant_idx < enum_variant_payloads.len(): enum_variant_payloads[v_start + variant_idx] else: 0
+                return (payload_ty, 2)
+        let sema_payload = mir_builtin_variant_payload_sema_type(cur_sema_ty, variant_idx)
+        if sema_payload > 0:
+            let sema_llvm = mir_sema_type_to_llvm(sema_payload)
+            return (if sema_llvm != 0: mir_single_field_struct_type(sema_llvm) else: 0, 1)
+        (0, 0)
+
     mut fn mir_place_projected_type(body: &MirBody, place_id: i32) -> i64:
         if place_id < 0 or place_id >= body.place_locals.len():
             return 0
@@ -1380,28 +1459,11 @@ impl Codegen:
                         return 0
                 active_variant_idx = -1
             else if pk == 2: // ProjKind.PK_DEREF
-                // Resolve pointee type from base local's sema type (via MIR snapshot)
+                let pointee_sema = mir_deref_pointee_sema_type(cur_sema_ty)
                 var deref_ty: i64 = 0
-                if cur_sema_ty > 0:
-                    var deref_resolved = mir_resolve_alias_at(cur_sema_ty)
-                    var deref_tk = mir_type_kind_at(deref_resolved)
-                    if deref_tk == 0 and deref_resolved >= mir_type_kinds_len() as i32 and deref_resolved > 0:
-                        deref_resolved = sema.resolve_alias(deref_resolved as TypeId) as i32
-                        deref_tk = sema.get_type_kind(deref_resolved as TypeId)
-                    if deref_tk == TypeKind.TY_PTR or deref_tk == TypeKind.TY_REF:
-                        let pointee_sema = if deref_resolved >= mir_type_kinds_len() as i32:
-                            sema.get_type_d0(deref_resolved as TypeId)
-                        else:
-                            mir_type_d0_at(deref_resolved)
-                        if pointee_sema > 0:
-                            cur_sema_ty = pointee_sema
-                            deref_ty = mir_sema_type_to_llvm(pointee_sema)
-                    else if sema.type_is_std_box_inst(deref_resolved):
-                        // Transparent std Box: deref of the box yields the payload.
-                        let box_payload_sema = sema.get_generic_inst_arg(deref_resolved, 0)
-                        if box_payload_sema > 0:
-                            cur_sema_ty = box_payload_sema
-                            deref_ty = mir_sema_type_to_llvm(box_payload_sema)
+                if pointee_sema > 0:
+                    cur_sema_ty = pointee_sema
+                    deref_ty = mir_sema_type_to_llvm(pointee_sema)
                 if deref_ty != 0:
                     cur_ty = deref_ty
                 else:
@@ -1418,43 +1480,9 @@ impl Codegen:
                     return 0
                 active_variant_idx = -1
             else if pk == 3: // ProjKind.PK_DOWNCAST
-                // For projected_type, we need the variant's payload struct type.
-                var dc_found = false
-                if wl_get_type_kind(cur_ty) == wl_pointer_type_kind():
-                    let wrap: List[i64] = []
-                    wrap.push(cur_ty)
-                    cur_ty = wl_struct_type(context, list_data_i64(wrap), 1, 0)
-                    dc_found = true
-                if not dc_found:
-                    let builtin_payload = mir_builtin_variant_payload_llvm_type(cur_sema_ty, pd)
-                    if builtin_payload != 0:
-                        let wrap: List[i64] = []
-                        wrap.push(builtin_payload)
-                        cur_ty = wl_struct_type(context, list_data_i64(wrap), 1, 0)
-                        dc_found = true
-                // Check disc enums first
-                let enum_sym_opt = enum_by_llvm.get(cur_ty)
-                if enum_sym_opt.is_some():
-                    let dc_enum_sym = enum_sym_opt.unwrap()
-                    let dc_et_opt = enum_type_map.get(dc_enum_sym)
-                    if dc_et_opt.is_some():
-                        let dc_idx = dc_et_opt.unwrap()
-                        let dc_v_start = enum_variant_starts[dc_idx]
-                        if pd >= 0 and dc_v_start + pd < enum_variant_payloads.len():
-                            let payload_ty = enum_variant_payloads[(dc_v_start + pd)]
-                            if payload_ty != 0:
-                                cur_ty = payload_ty
-                                dc_found = true
-                // Check Option/Result via sema variant payload
-                if not dc_found:
-                    let dc_sema_payload = mir_builtin_variant_payload_sema_type(cur_sema_ty, pd)
-                    if dc_sema_payload > 0:
-                        let dc_sema_llvm = mir_sema_type_to_llvm(dc_sema_payload)
-                        if dc_sema_llvm != 0:
-                            let wrap: List[i64] = []
-                            wrap.push(dc_sema_llvm)
-                            cur_ty = wl_struct_type(context, list_data_i64(wrap), 1, 0)
-                            dc_found = true
+                let (dc_ty, _) = mir_downcast_variant_step(cur_ty, cur_sema_ty, pd)
+                if dc_ty != 0:
+                    cur_ty = dc_ty
                 active_variant_idx = pd
             else:
                 return 0
@@ -1552,6 +1580,8 @@ impl Codegen:
                         cur_ty = payload_ty
                         active_variant_idx = -1
                         continue
+                if cur_ty == 0:
+                    return 0
                 let fi = mir_projection_field_index(cur_ty, pd, body.proj_decl_index(p_start + i), variant_owner_sema_ty, active_variant_idx, body.fn_sym, place_id)
                 if fi < 0:
                     return 0
@@ -1607,34 +1637,10 @@ impl Codegen:
                 // names is its own storage, so there is no pointer to load.
                 if not sema.type_layout_is_str_view(cur_sema_ty):
                     cur_ptr = wl_build_load(builder, wl_ptr_type(context), cur_ptr)
-                // Resolve pointee type from base local's sema type (via snapshot)
-                var deref_ptr_ty: i64 = 0
-                if cur_sema_ty > 0:
-                    var deref_resolved = mir_resolve_alias_at(cur_sema_ty)
-                    var deref_tk = mir_type_kind_at(deref_resolved)
-                    if deref_tk == 0 and deref_resolved >= mir_type_kinds_len() as i32 and deref_resolved > 0:
-                        deref_resolved = sema.resolve_alias(deref_resolved as TypeId) as i32
-                        deref_tk = sema.get_type_kind(deref_resolved as TypeId)
-                    if deref_tk == TypeKind.TY_PTR or deref_tk == TypeKind.TY_REF:
-                        let pointee_sema = if deref_resolved >= mir_type_kinds_len() as i32:
-                            sema.get_type_d0(deref_resolved as TypeId)
-                        else:
-                            mir_type_d0_at(deref_resolved)
-                        if pointee_sema > 0:
-                            cur_sema_ty = pointee_sema
-                            deref_ptr_ty = mir_sema_type_to_llvm(pointee_sema)
-                    else if sema.type_is_std_box_inst(deref_resolved):
-                        // Transparent std Box: the box value IS the payload
-                        // pointer, so the load above already lands on the
-                        // payload — only the type bookkeeping needs the
-                        // payload type (or the following PK_FIELD chases an
-                        // extra pointer and collapses the operand to undef).
-                        let box_payload_sema = sema.get_generic_inst_arg(deref_resolved, 0)
-                        if box_payload_sema > 0:
-                            cur_sema_ty = box_payload_sema
-                            deref_ptr_ty = mir_sema_type_to_llvm(box_payload_sema)
-                if deref_ptr_ty != 0:
-                    cur_ty = deref_ptr_ty
+                let pointee_sema = mir_deref_pointee_sema_type(cur_sema_ty)
+                if pointee_sema > 0:
+                    cur_sema_ty = pointee_sema
+                    cur_ty = mir_sema_type_to_llvm(pointee_sema)
                 else:
                     cur_ty = 0
                 active_variant_idx = -1
@@ -1727,58 +1733,14 @@ impl Codegen:
                         cur_sema_ty = elem_sema
                 active_variant_idx = -1
             else if pk == 3: // ProjKind.PK_DOWNCAST
-                // GEP to field 1 of enum/option/result struct for payload access.
-                var dc_handled = false
-                if wl_get_type_kind(cur_ty) == wl_pointer_type_kind():
-                    let wrap: List[i64] = []
-                    wrap.push(cur_ty)
-                    cur_ty = wl_struct_type(context, list_data_i64(wrap), 1, 0)
-                    dc_handled = true
-                if not dc_handled:
-                    let builtin_payload = mir_builtin_variant_payload_llvm_type(cur_sema_ty, pd)
-                    if builtin_payload != 0:
-                        let area = option_payload_ptr(cur_ty, cur_ptr)
-                        if area != 0:
-                            cur_ptr = area
-                        let wrap: List[i64] = []
-                        wrap.push(builtin_payload)
-                        cur_ty = wl_struct_type(context, list_data_i64(wrap), 1, 0)
-                        dc_handled = true
-                // Disc enums: { repr_type, [max_payload x i8] }
-                let dc_enum_sym_opt = enum_by_llvm.get(cur_ty)
-                if dc_enum_sym_opt.is_some():
-                    let dc_enum_sym = dc_enum_sym_opt.unwrap()
-                    let dc_et_opt = enum_type_map.get(dc_enum_sym)
-                    if dc_et_opt.is_some():
-                        let dc_idx = dc_et_opt.unwrap()
-                        let dc_v_start = enum_variant_starts[dc_idx]
-                        var dc_payload_ty: i64 = 0
-                        if pd >= 0 and dc_v_start + pd < enum_variant_payloads.len():
-                            dc_payload_ty = enum_variant_payloads[(dc_v_start + pd)]
-                        if wl_count_struct_elem_types(cur_ty) > 1:
-                            cur_ptr = wl_build_struct_gep(builder, cur_ty, cur_ptr, 1)
-                        if dc_payload_ty != 0:
-                            cur_ty = dc_payload_ty
-                        else:
-                            cur_ty = 0
-                        dc_handled = true
-                // Option/Result types via sema variant payload
-                if not dc_handled:
-                    let dc_pp_sema = mir_builtin_variant_payload_sema_type(cur_sema_ty, pd)
-                    if dc_pp_sema > 0:
-                        let dc_pp_llvm = mir_sema_type_to_llvm(dc_pp_sema)
-                        let area = option_payload_ptr(cur_ty, cur_ptr)
-                        if area != 0:
-                            cur_ptr = area
-                        if dc_pp_llvm != 0:
-                            let wrap: List[i64] = []
-                            wrap.push(dc_pp_llvm)
-                            cur_ty = wl_struct_type(context, list_data_i64(wrap), 1, 0)
-                        else:
-                            cur_ty = 0
-                        dc_handled = true
-                if not dc_handled:
-                    cur_ty = 0
+                let (dc_ty, ptr_kind) = mir_downcast_variant_step(cur_ty, cur_sema_ty, pd)
+                if ptr_kind == 1:
+                    let area = option_payload_ptr(cur_ty, cur_ptr)
+                    if area != 0:
+                        cur_ptr = area
+                else if ptr_kind == 2 and wl_count_struct_elem_types(cur_ty) > 1:
+                    cur_ptr = wl_build_struct_gep(builder, cur_ty, cur_ptr, 1)
+                cur_ty = dc_ty
                 active_variant_idx = pd
             else:
                 return 0
@@ -5876,51 +5838,15 @@ impl Codegen:
     // #606: recognize a std List[T] sema type (one type arg, base symbol == List),
     // using the MIR snapshot when available and falling back to live sema tables.
     fn mir_sema_type_is_std_list(sema_ty: i32) -> bool:
-        if sema_ty <= 0:
-            return false
-        var resolved = mir_resolve_alias_at(sema_ty)
-        var tk = mir_type_kind_at(resolved)
-        if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
-            resolved = sema.resolve_alias(resolved as TypeId) as i32
-            tk = sema.get_type_kind(resolved as TypeId)
-        if tk != TypeKind.TY_GENERIC_INST:
-            return false
-        let arg_count = if resolved >= mir_type_kinds_len() as i32:
-            sema.get_generic_inst_arg_count(resolved)
-        else:
-            mir_type_d2_at(resolved)
-        if arg_count != 1:
-            return false
-        let base_sym = if resolved >= mir_type_kinds_len() as i32:
-            sema.get_generic_inst_base(resolved)
-        else:
-            mir_type_d0_at(resolved)
-        base_sym == sema.syms.list
+        let (_, base_sym, arg_count) = mir_generic_inst_info(sema_ty, false)
+        arg_count == 1 and base_sym == sema.syms.list
 
     // #606: element sema type of a std List[T] (peeling one ref/ptr), or 0.
     fn mir_list_elem_sema_type_from_sema_type(sema_ty: i32) -> i32:
-        if sema_ty <= 0:
-            return 0
-        var resolved = mir_resolve_alias_at(sema_ty)
-        var tk = mir_type_kind_at(resolved)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            resolved = mir_resolve_alias_at(mir_type_d0_at(resolved))
-            tk = mir_type_kind_at(resolved)
-        if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
-            resolved = sema.resolve_alias(resolved as TypeId) as i32
-            tk = sema.get_type_kind(resolved as TypeId)
-        if tk != TypeKind.TY_GENERIC_INST:
-            return 0
-        let base_sym = if resolved >= mir_type_kinds_len() as i32:
-            sema.get_generic_inst_base(resolved)
-        else:
-            mir_type_d0_at(resolved)
+        let (resolved, base_sym, arg_count) = mir_generic_inst_info(sema_ty, true)
         if base_sym != sema.syms.list:
             return 0
-        if resolved >= mir_type_kinds_len() as i32:
-            return sema.get_generic_inst_arg(resolved, 0)
-        let te_start = mir_type_d1_at(resolved)
-        mir_type_extra_at(te_start)
+        mir_generic_inst_arg_at(resolved, arg_count, 0)
 
     // #606: emit a [0..len) loop that drops each live element of a List via the
     // runtime accessors, then leaves the buffer for mir_emit_vec_free_ptr.
@@ -6602,22 +6528,7 @@ impl Codegen:
     // typed objects stored in occupied slots. Return 1 for HashMap, 2 for
     // HashSet, and 0 for every other sema type.
     fn mir_hash_collection_kind(sema_ty: i32) -> i32:
-        if sema_ty <= 0:
-            return 0
-        var resolved = mir_resolve_alias_at(sema_ty)
-        var tk = mir_type_kind_at(resolved)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            resolved = mir_resolve_alias_at(mir_type_d0_at(resolved))
-            tk = mir_type_kind_at(resolved)
-        if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
-            resolved = sema.resolve_alias(resolved as TypeId) as i32
-            tk = sema.get_type_kind(resolved as TypeId)
-        if tk != TypeKind.TY_GENERIC_INST:
-            return 0
-        let base_sym = if resolved >= mir_type_kinds_len() as i32:
-            sema.get_generic_inst_base(resolved)
-        else:
-            mir_type_d0_at(resolved)
+        let (_, base_sym, _) = mir_generic_inst_info(sema_ty, true)
         if base_sym == sema.syms.hashmap:
             return 1
         if base_sym == sema.syms.hashset:
@@ -6625,28 +6536,8 @@ impl Codegen:
         0
 
     fn mir_hash_collection_arg_sema_type(sema_ty: i32, index: i32) -> i32:
-        if sema_ty <= 0:
-            return 0
-        var resolved = mir_resolve_alias_at(sema_ty)
-        var tk = mir_type_kind_at(resolved)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            resolved = mir_resolve_alias_at(mir_type_d0_at(resolved))
-            tk = mir_type_kind_at(resolved)
-        if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
-            resolved = sema.resolve_alias(resolved as TypeId) as i32
-            tk = sema.get_type_kind(resolved as TypeId)
-        if tk != TypeKind.TY_GENERIC_INST:
-            return 0
-        let arg_count = if resolved >= mir_type_kinds_len() as i32:
-            sema.get_generic_inst_arg_count(resolved)
-        else:
-            mir_type_d2_at(resolved)
-        if index < 0 or index >= arg_count:
-            return 0
-        if resolved >= mir_type_kinds_len() as i32:
-            return sema.get_generic_inst_arg(resolved, index)
-        let te_start = mir_type_d1_at(resolved)
-        mir_type_extra_at(te_start + index)
+        let (resolved, _, arg_count) = mir_generic_inst_info(sema_ty, true)
+        mir_generic_inst_arg_at(resolved, arg_count, index)
 
     fn ensure_hashmap_slot_runtime_fn(name: &str, ret_ty: i64) -> i64:
         let existing = wl_get_named_function(llmod, name)
@@ -6785,28 +6676,10 @@ impl Codegen:
         true
 
     fn mir_slotmap_elem_sema_type_from_sema_type(sema_ty: i32) -> i32:
-        if sema_ty <= 0:
-            return 0
-        var resolved = mir_resolve_alias_at(sema_ty)
-        var tk = mir_type_kind_at(resolved)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            resolved = mir_resolve_alias_at(mir_type_d0_at(resolved))
-            tk = mir_type_kind_at(resolved)
-        if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
-            resolved = sema.resolve_alias(resolved as TypeId) as i32
-            tk = sema.get_type_kind(resolved as TypeId)
-        if tk != TypeKind.TY_GENERIC_INST:
-            return 0
-        let base_sym = if resolved >= mir_type_kinds_len() as i32:
-            sema.get_generic_inst_base(resolved)
-        else:
-            mir_type_d0_at(resolved)
+        let (resolved, base_sym, arg_count) = mir_generic_inst_info(sema_ty, true)
         if base_sym != sema.syms.slotmap:
             return 0
-        if resolved >= mir_type_kinds_len() as i32:
-            return sema.get_generic_inst_arg(resolved, 0)
-        let te_start = mir_type_d1_at(resolved)
-        mir_type_extra_at(te_start)
+        mir_generic_inst_arg_at(resolved, arg_count, 0)
 
     fn ensure_slotmap_slot_runtime_fn(name: &str, ret_ty: i64) -> i64:
         let existing = wl_get_named_function(llmod, name)
@@ -6994,12 +6867,9 @@ impl Codegen:
                 mir_emit_drop_enum_ptr(ptr, ty, resolved)
 
     fn mir_channel_endpoint_kind(sema_ty: i32) -> i32:
-        if sema_ty <= 0:
+        let (_, base_sym, _) = mir_generic_inst_info(sema_ty, false)
+        if base_sym == 0:
             return 0
-        let resolved = mir_resolve_alias_at(sema_ty)
-        if mir_type_kind_at(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        let base_sym = mir_type_d0_at(resolved)
         let base_name = sema_symbol_text(base_sym)
         if base_name == "Sender":
             return 1
@@ -7213,27 +7083,13 @@ impl Codegen:
         drop_fn
 
     fn mir_sema_type_is_box(sema_ty: i32) -> bool:
-        if sema_ty <= 0:
-            return false
-        let resolved = mir_resolve_alias_at(sema_ty)
-        if mir_type_kind_at(resolved) != TypeKind.TY_GENERIC_INST:
-            return false
-        if mir_type_d2_at(resolved) != 1:
-            return false
-        let base_sym = mir_type_d0_at(resolved)
-        sema.type_symbol_is_std_box(base_sym)
+        let (_, base_sym, arg_count) = mir_generic_inst_info(sema_ty, false)
+        arg_count == 1 and sema.type_symbol_is_std_box(base_sym)
 
     // Returns 1 for Rc[T], 2 for Arc[T], and 0 for other types.
     fn mir_sema_type_refcount_kind(sema_ty: i32) -> i32:
-        if sema_ty <= 0:
-            return 0
-        let resolved = mir_resolve_alias_at(sema_ty)
-        if mir_type_kind_at(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if mir_type_d2_at(resolved) != 1:
-            return 0
-        let base_sym = mir_type_d0_at(resolved)
-        if sema.type_symbol_is_std_rc_owner(base_sym) == false:
+        let (_, base_sym, arg_count) = mir_generic_inst_info(sema_ty, false)
+        if arg_count != 1 or not sema.type_symbol_is_std_rc_owner(base_sym):
             return 0
         let name = sema_symbol_text(base_sym)
         if name == "Rc":
@@ -7243,13 +7099,10 @@ impl Codegen:
         0
 
     fn mir_refcount_payload_sema_type(sema_ty: i32) -> i32:
-        let resolved = mir_resolve_alias_at(sema_ty)
-        if mir_type_kind_at(resolved) != TypeKind.TY_GENERIC_INST:
+        let (resolved, _, arg_count) = mir_generic_inst_info(sema_ty, false)
+        if arg_count != 1:
             return 0
-        if mir_type_d2_at(resolved) != 1:
-            return 0
-        let arg_start = mir_type_d1_at(resolved)
-        mir_type_extra_at(arg_start)
+        mir_generic_inst_arg_at(resolved, arg_count, 0)
 
     // The address a `drop(place)` statement frees. One rule for the three
     // drop paths (Box, Rc/Arc, structural), matching the load and store
@@ -8224,19 +8077,12 @@ impl Codegen:
     fn mir_unwrap_ref_like_sema_type(sema_ty: i32) -> i32:
         var current = sema_ty
         for _ in 0..4:
-            if current <= 0:
+            let (resolved, tk) = mir_resolve_type_and_kind(current)
+            if resolved <= 0:
                 return 0
-            var resolved = mir_resolve_alias_at(current)
-            var tk = mir_type_kind_at(resolved)
-            if tk == 0 and resolved >= mir_type_kinds_len() as i32 and resolved > 0:
-                resolved = sema.resolve_alias(resolved as TypeId) as i32
-                tk = sema.get_type_kind(resolved as TypeId)
             if tk != TypeKind.TY_REF and tk != TypeKind.TY_PTR:
                 return resolved
-            current = if resolved >= mir_type_kinds_len() as i32:
-                sema.get_type_d0(resolved as TypeId)
-            else:
-                mir_type_d0_at(resolved)
+            current = mir_type_d0_live(resolved)
         current
 
     // A pointer to the receiver (arg 0) for instance method intrinsics.
@@ -8402,41 +8248,6 @@ impl Codegen:
                 return wl_build_load(builder, str_ty, recv)
         recv
 
-    fn mir_extract_map_ptr(recv: i64) -> i64:
-        // HashMap value is either { ptr } struct or raw ptr (from field access).
-        let recv_ty = wl_type_of(recv)
-        if wl_get_type_kind(recv_ty) == wl_pointer_type_kind():
-            let pointee_ty = wl_get_element_type(recv_ty)
-            if pointee_ty != 0 and wl_get_type_kind(pointee_ty) == wl_struct_type_kind():
-                let loaded = wl_build_load(builder, pointee_ty, recv)
-                return wl_build_extract_value(builder, loaded, 0)
-            return recv
-        if wl_get_type_kind(recv_ty) == wl_struct_type_kind():
-            return wl_build_extract_value(builder, recv, 0)
-        recv
-
-    mut fn mir_intrinsic_map_handle(body: &MirBody, args_id: i32) -> i64:
-        let arg_start = body.call_arg_starts[args_id]
-        let recv_op = body.call_arg_operands[arg_start]
-        let recv = mir_intrinsic_arg(body, args_id, 0)
-        let recv_sema = mir_operand_sema_type(body, recv_op)
-        if recv_sema > 0:
-            let recv_resolved = mir_resolve_alias_at(recv_sema)
-            let recv_tk = mir_type_kind_at(recv_resolved)
-            if recv_tk == TypeKind.TY_REF or recv_tk == TypeKind.TY_PTR:
-                let pointee_sema = mir_type_d0_at(recv_resolved)
-                if pointee_sema > 0:
-                    let pointee_resolved = mir_resolve_alias_at(pointee_sema)
-                    if mir_type_kind_at(pointee_resolved) == TypeKind.TY_GENERIC_INST:
-                        let base_sym = sema_sym_to_codegen_sym(mir_type_d0_at(pointee_resolved))
-                        if base_sym == sym_hashmap or base_sym == sym_hashset:
-                            let pointee_ty = mir_sema_type_to_llvm(pointee_resolved)
-                            if pointee_ty != 0 and wl_get_type_kind(wl_type_of(recv)) == wl_pointer_type_kind():
-                                let loaded = wl_build_load(builder, pointee_ty, recv)
-                                if wl_get_type_kind(wl_type_of(loaded)) == wl_struct_type_kind():
-                                    return wl_build_extract_value(builder, loaded, 0)
-        mir_extract_map_ptr(recv)
-
     fn mir_extract_single_ptr_struct(recv: i64) -> i64:
         let recv_ty = wl_type_of(recv)
         if wl_get_type_kind(recv_ty) == wl_pointer_type_kind():
@@ -8449,44 +8260,39 @@ impl Codegen:
             return wl_build_extract_value(builder, recv, 0)
         recv
 
-    mut fn mir_intrinsic_slotmap_handle(body: &MirBody, args_id: i32) -> i64:
+    mut fn mir_intrinsic_single_ptr_handle(body: &MirBody, args_id: i32, is_slotmap: bool) -> i64:
         let arg_start = body.call_arg_starts[args_id]
         let recv_op = body.call_arg_operands[arg_start]
         let recv = mir_intrinsic_arg(body, args_id, 0)
         let recv_sema = mir_operand_sema_type(body, recv_op)
-        if recv_sema > 0:
-            let recv_resolved = mir_resolve_alias_at(recv_sema)
-            let recv_tk = mir_type_kind_at(recv_resolved)
-            if recv_tk == TypeKind.TY_REF or recv_tk == TypeKind.TY_PTR:
-                let pointee_sema = mir_type_d0_at(recv_resolved)
-                if pointee_sema > 0:
-                    let pointee_resolved = mir_resolve_alias_at(pointee_sema)
-                    if mir_type_kind_at(pointee_resolved) == TypeKind.TY_GENERIC_INST:
-                        let base_sym = sema_sym_to_codegen_sym(mir_type_d0_at(pointee_resolved))
-                        if base_sym == sym_slotmap:
-                            let pointee_ty = mir_sema_type_to_llvm(pointee_resolved)
-                            if pointee_ty != 0 and wl_get_type_kind(wl_type_of(recv)) == wl_pointer_type_kind():
-                                let loaded = wl_build_load(builder, pointee_ty, recv)
-                                if wl_get_type_kind(wl_type_of(loaded)) == wl_struct_type_kind():
-                                    return wl_build_extract_value(builder, loaded, 0)
+        let (recv_resolved, recv_tk) = mir_resolve_type_and_kind(recv_sema)
+        if recv_tk == TypeKind.TY_REF or recv_tk == TypeKind.TY_PTR:
+            let pointee_sema = mir_type_d0_live(recv_resolved)
+            let (pointee_resolved, base_sema_sym, _) = mir_generic_inst_info(pointee_sema, false)
+            if pointee_resolved > 0:
+                let base_sym = sema_sym_to_codegen_sym(base_sema_sym)
+                let matches = if is_slotmap: base_sym == sym_slotmap else: base_sym == sym_hashmap or base_sym == sym_hashset
+                if matches:
+                    let pointee_ty = mir_sema_type_to_llvm(pointee_resolved)
+                    if pointee_ty != 0 and wl_get_type_kind(wl_type_of(recv)) == wl_pointer_type_kind():
+                        let loaded = wl_build_load(builder, pointee_ty, recv)
+                        if wl_get_type_kind(wl_type_of(loaded)) == wl_struct_type_kind():
+                            return wl_build_extract_value(builder, loaded, 0)
         mir_extract_single_ptr_struct(recv)
 
+    mut fn mir_intrinsic_map_handle(body: &MirBody, args_id: i32) -> i64:
+        mir_intrinsic_single_ptr_handle(body, args_id, false)
+
+    mut fn mir_intrinsic_slotmap_handle(body: &MirBody, args_id: i32) -> i64:
+        mir_intrinsic_single_ptr_handle(body, args_id, true)
+
     mut fn mir_slotmap_elem_type_from_recv(body: &MirBody, args_id: i32) -> i64:
-        let arg_start = body.call_arg_starts[args_id]
-        let recv_op = body.call_arg_operands[arg_start]
-        let recv_sema = mir_operand_sema_type(body, recv_op)
-        var resolved = mir_resolve_alias_at(recv_sema)
-        let tk = mir_type_kind_at(resolved)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
-            resolved = mir_resolve_alias_at(mir_type_d0_at(resolved))
-        if mir_type_kind_at(resolved) == TypeKind.TY_GENERIC_INST:
-            let base_sym = sema_sym_to_codegen_sym(mir_type_d0_at(resolved))
-            if base_sym == sym_slotmap:
-                let te_start = mir_type_d1_at(resolved)
-                let elem_tid = mir_type_extra_at(te_start)
-                let elem_ty = mir_sema_type_to_llvm(elem_tid)
-                if elem_ty != 0:
-                    return elem_ty
+        let recv_op = body.call_arg_operands[body.call_arg_starts[args_id]]
+        let elem_tid = mir_slotmap_elem_sema_type_from_sema_type(mir_operand_sema_type(body, recv_op))
+        if elem_tid > 0:
+            let elem_ty = mir_sema_type_to_llvm(elem_tid)
+            if elem_ty != 0:
+                return elem_ty
         type_fallback()
 
     fn mir_intrinsic_dest_sema_type(body: &MirBody, dest_place: i32) -> i32:
@@ -8518,19 +8324,12 @@ impl Codegen:
 
     mut fn mir_list_elem_size(body: &MirBody, dest_place: i32) -> i64:
         // Determine List element size from dest place sema type (TypeKind.TY_GENERIC_INST).
-        let sema_ty = mir_intrinsic_dest_sema_type(body, dest_place)
-        if sema_ty > 0:
-            let resolved = mir_resolve_alias_at(sema_ty)
-            let tk = mir_type_kind_at(resolved)
-            if tk == TypeKind.TY_GENERIC_INST:
-                let arg_count = mir_type_d2_at(resolved)
-                if arg_count > 0:
-                    let te_start = mir_type_d1_at(resolved)
-                    let elem_tid = mir_type_extra_at(te_start)
-                    if elem_tid > 0:
-                        let elem_llvm = mir_list_storage_elem_type(elem_tid)
-                        if elem_llvm != 0:
-                            return abi_size_of(elem_llvm)
+        let (resolved, _, arg_count) = mir_generic_inst_info(mir_intrinsic_dest_sema_type(body, dest_place), false)
+        let elem_tid = mir_generic_inst_arg_at(resolved, arg_count, 0)
+        if elem_tid > 0:
+            let elem_llvm = mir_list_storage_elem_type(elem_tid)
+            if elem_llvm != 0:
+                return abi_size_of(elem_llvm)
         8 // default for pointer-sized elements when sema data is unavailable
 
     // #1810: the `&T` of a runtime slot's address. A thin reference is the
@@ -9050,13 +8849,9 @@ impl Codegen:
                     ty = field_ty
                 active_variant_idx = -1
             else if pk == ProjKind.PK_DEREF:
-                let d_resolved = mir_resolve_alias_at(ty)
-                let d_tk = mir_type_kind_at(d_resolved)
-                if d_tk == TypeKind.TY_PTR or d_tk == TypeKind.TY_REF:
-                    ty = mir_type_d0_at(d_resolved)
-                else if sema.type_is_std_box_inst(d_resolved):
-                    // Transparent std Box: deref of the box yields the payload.
-                    ty = sema.get_generic_inst_arg(d_resolved, 0)
+                let pointee = mir_deref_pointee_sema_type(ty)
+                if pointee > 0:
+                    ty = pointee
                 active_variant_idx = -1
             else if pk == ProjKind.PK_INDEX:
                 let elem_ty = mir_index_elem_sema_type(ty)
@@ -9612,57 +9407,29 @@ impl Codegen:
         true
 
     mut fn mir_list_elem_type(body: &MirBody, recv_op_id: i32) -> i64:
-        // Infer List element LLVM type from the receiver's sema type (using snapshot).
-        let sema_ty = mir_operand_sema_type(body, recv_op_id)
-        if sema_ty > 0:
-            let resolved = mir_unwrap_ref_like_sema_type(sema_ty)
-            let tk = mir_type_kind_at(resolved)
-            if tk == TypeKind.TY_GENERIC_INST:
-                let arg_count = mir_type_d2_at(resolved)
-                if arg_count > 0:
-                    let te_start = mir_type_d1_at(resolved)
-                    let elem_tid = mir_type_extra_at(te_start)
-                    if elem_tid > 0:
-                        return mir_sema_type_to_llvm(elem_tid)
-        0
+        let elem_tid = mir_generic_arg_tid(mir_operand_sema_type(body, recv_op_id), 0)
+        if elem_tid > 0: mir_sema_type_to_llvm(elem_tid) else: 0
 
     mut fn mir_hashmap_key_type(body: &MirBody, recv_op_id: i32) -> i64:
-        let sema_ty = mir_operand_sema_type(body, recv_op_id)
-        if sema_ty > 0:
-            let resolved = mir_unwrap_ref_like_sema_type(sema_ty)
-            let tk = mir_type_kind_at(resolved)
-            if tk == TypeKind.TY_GENERIC_INST:
-                let base_sym = sema_sym_to_codegen_sym(mir_type_d0_at(resolved))
-                let arg_count = mir_type_d2_at(resolved)
-                if (base_sym == sym_hashmap or base_sym == sym_hashset) and arg_count > 0:
-                    let te_start = mir_type_d1_at(resolved)
-                    let key_tid = mir_type_extra_at(te_start)
-                    if key_tid > 0:
-                        return mir_sema_type_to_llvm(key_tid)
+        let (resolved, base_sema_sym, arg_count) = mir_generic_inst_info(mir_operand_sema_type(body, recv_op_id), true)
+        let base_sym = sema_sym_to_codegen_sym(base_sema_sym)
+        if base_sym == sym_hashmap or base_sym == sym_hashset:
+            let key_tid = mir_generic_inst_arg_at(resolved, arg_count, 0)
+            if key_tid > 0:
+                return mir_sema_type_to_llvm(key_tid)
         0
 
     mut fn mir_hashmap_value_type(body: &MirBody, recv_op_id: i32) -> i64:
-        let sema_ty = mir_operand_sema_type(body, recv_op_id)
-        if sema_ty > 0:
-            let resolved = mir_unwrap_ref_like_sema_type(sema_ty)
-            let tk = mir_type_kind_at(resolved)
-            if tk == TypeKind.TY_GENERIC_INST:
-                let base_sym = sema_sym_to_codegen_sym(mir_type_d0_at(resolved))
-                let arg_count = mir_type_d2_at(resolved)
-                if base_sym == sym_hashmap and arg_count > 1:
-                    let te_start = mir_type_d1_at(resolved)
-                    let value_tid = mir_type_extra_at(te_start + 1)
-                    if value_tid > 0:
-                        return mir_sema_type_to_llvm(value_tid)
+        let (resolved, base_sema_sym, arg_count) = mir_generic_inst_info(mir_operand_sema_type(body, recv_op_id), true)
+        if sema_sym_to_codegen_sym(base_sema_sym) == sym_hashmap:
+            let value_tid = mir_generic_inst_arg_at(resolved, arg_count, 1)
+            if value_tid > 0:
+                return mir_sema_type_to_llvm(value_tid)
         0
 
     mut fn mir_map_recv_base_sym(body: &MirBody, recv_op_id: i32) -> i32:
-        let sema_ty = mir_operand_sema_type(body, recv_op_id)
-        if sema_ty > 0:
-            let resolved = mir_unwrap_ref_like_sema_type(sema_ty)
-            if mir_type_kind_at(resolved) == TypeKind.TY_GENERIC_INST:
-                return sema_sym_to_codegen_sym(mir_type_d0_at(resolved))
-        0
+        let (_, base_sema_sym, _) = mir_generic_inst_info(mir_operand_sema_type(body, recv_op_id), true)
+        if base_sema_sym != 0: sema_sym_to_codegen_sym(base_sema_sym) else: 0
 
     mut fn ast_static_type_expr(node: i32) -> i32:
         if node == 0:
@@ -11238,18 +11005,10 @@ impl Codegen:
         mir_emit_intrinsic_call_ext(body, intrinsic, args_id, dest_place, next_bb)
 
     fn mir_collection_literal_target(body: &MirBody, dest_place: i32) -> (i32, i32, i32):
-        let dest_sema = mir_intrinsic_dest_sema_type(body, dest_place)
-        if dest_sema == 0:
+        let (resolved, base_sema_sym, arg_count) = mir_generic_inst_info(mir_intrinsic_dest_sema_type(body, dest_place), false)
+        if resolved <= 0:
             return (0, 0, 0)
-        let resolved = mir_resolve_alias_at(dest_sema)
-        if mir_type_kind_at(resolved) != TypeKind.TY_GENERIC_INST:
-            return (0, 0, 0)
-        let base_sym = sema_sym_to_codegen_sym(mir_type_d0_at(resolved))
-        let arg_count = mir_type_d2_at(resolved)
-        let arg_start = mir_type_d1_at(resolved)
-        let first_arg = if arg_count > 0: mir_type_extra_at(arg_start) else: 0
-        let second_arg = if arg_count > 1: mir_type_extra_at(arg_start + 1) else: 0
-        (base_sym, first_arg, second_arg)
+        (sema_sym_to_codegen_sym(base_sema_sym), mir_generic_inst_arg_at(resolved, arg_count, 0), mir_generic_inst_arg_at(resolved, arg_count, 1))
 
     // Ordinary insert and literals transfer the same owners. A duplicate keeps
     // the stored key, drops the unused incoming key, and replaces the value.
@@ -12200,17 +11959,8 @@ impl Codegen:
         sema_symbol_text(sym)
 
     fn mir_generic_arg_tid(sema_ty: i32, idx: i32) -> i32:
-        if sema_ty <= 0:
-            return 0
-        let resolved = mir_unwrap_ref_like_sema_type(sema_ty)
-        if resolved <= 0:
-            return 0
-        if mir_type_kind_at(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if idx < 0 or idx >= mir_type_d2_at(resolved):
-            return 0
-        let start = mir_type_d1_at(resolved)
-        mir_type_extra_at(start + idx)
+        let (resolved, _, arg_count) = mir_generic_inst_info(sema_ty, true)
+        mir_generic_inst_arg_at(resolved, arg_count, idx)
 
     fn mir_option_is_some_value(opt_val: i64) -> i64:
         let opt_ty = wl_type_of(opt_val)
