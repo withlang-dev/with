@@ -36,24 +36,70 @@ fn base_name(path: &str) -> str:
             start = i + 1
     path.slice(start, path.len())
 
+fn sort_strings(items: List[str]) -> List[str]:
+    let out = items
+    for i in 1..out.len():
+        var j = i
+        while j > 0 and out[j - 1] > out[j]:
+            let t = out[j - 1]
+            out[j - 1] = out[j]
+            out[j] = t
+            j = j - 1
+    out
+
+fn sample_sources(sorted: &List[str], allow: &List[str], limit: isize) -> List[str]:
+    if limit <= 0 or limit >= sorted.len():
+        var copied = []
+        for s in sorted: copied.push(s.to_owned())
+        return copied
+    var picked = []
+    var rest = []
+    for s in sorted:
+        let b = base_name(s)
+        var is_allowed = false
+        for a in allow:
+            if a == b: is_allowed = true
+        if is_allowed: picked.push(s.to_owned())
+        else: rest.push(s.to_owned())
+    let need = limit - picked.len()
+    if need > 0 and rest.len() > 0:
+        let take = if need < rest.len(): need else: rest.len()
+        for k in 0..take:
+            let idx = (k * rest.len()) / take
+            picked.push(rest[idx].to_owned())
+    sort_strings(picked)
+
 let argv = args()
-if argv.len() < 3:
-    print("usage: with run tools/sema_order_check.with <with> <out-dir> [source-dir] [allowlist]")
+var pos = []
+var sample_limit: isize = 0
+var ai = 1
+while ai < argv.len():
+    if argv[ai] == "--sample" and ai + 1 < argv.len():
+        sample_limit = argv[ai + 1].parse() ?? 0
+        ai = ai + 2
+        continue
+    pos.push(argv[ai].to_owned())
+    ai = ai + 1
+if pos.len() < 2:
+    print("usage: with run tools/sema_order_check.with <with> <out-dir> [source-dir] [allowlist] [--sample N]")
     exit_code(2)
-let with_bin = argv[1].clone()
-let out_dir = argv[2].clone()
-let source_dir = if argv.len() > 3: argv[3].clone() else: "test/compile_errors"
-let allowlist = if argv.len() > 4: argv[4].clone() else: "test/sema_order_allowlist.txt"
+let with_bin = pos[0].to_owned()
+let out_dir = pos[1].to_owned()
+let source_dir = if pos.len() > 2: pos[2].to_owned() else: "test/compile_errors"
+let allowlist = if pos.len() > 3: pos[3].to_owned() else: "test/sema_order_allowlist.txt"
 assert(mkdir_p(out_dir) == 0)
-var allow: List[str] = List.new()
+var allow = []
 for raw in read(allowlist).split("\n"):
     let line = raw.trim()
     if line.len() > 0 and not line.starts_with("#"):
-        allow.push(line.clone())
-var sources: List[str] = List.new()
+        allow.push(line.to_owned())
+var all_sources = []
 for f in list_files_text(source_dir).split("\n"):
     if f.ends_with(".with"):
-        sources.push(if f.starts_with(source_dir ++ "/") or f.starts_with("/"): f.clone() else: source_dir ++ "/" ++ base_name(f))
+        all_sources.push(if f.starts_with(source_dir ++ "/") or f.starts_with("/"): f.to_owned() else: source_dir ++ "/" ++ base_name(f))
+all_sources = sort_strings(all_sources)
+let total_sources = all_sources.len()
+let sources = sample_sources(&all_sources, &allow, sample_limit)
 if sources.len() == 0:
     print("sema-order-check: no fixtures found in " ++ source_dir)
     exit_code(2)
@@ -95,6 +141,7 @@ for si in 0..sources.len():
             unexpected = unexpected + 1
         report = report ++ (if allowed: "allowed " else: "DIFFERS ") ++ b ++ f" exit forward={forward_code} reverse={reverse_code}\n"
 assert(write_file(out_dir ++ "/report.txt", report) == 0)
-print(f"sema-order-check: {differing} of {sources.len()} fixtures differ under reverse body order, {unexpected} outside {allowlist}, {runner_failures} runner failures ({out_dir}/report.txt)")
+let scope = if sources.len() < total_sources: f" (sampled from {total_sources})" else: ""
+print(f"sema-order-check: {differing} of {sources.len()} fixtures{scope} differ under reverse body order, {unexpected} outside {allowlist}, {runner_failures} runner failures ({out_dir}/report.txt)")
 if unexpected != 0 or runner_failures != 0:
     exit_code(1)

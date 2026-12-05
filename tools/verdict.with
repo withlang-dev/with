@@ -82,7 +82,7 @@ for pi in 0..paths.len():
                 let s = seg.trim()
                 if s.ends_with(" FAIL") and not s.starts_with("0 "): failed_scenarios = true
             if rc.len() == 0: rc = if failed_scenarios: "1" else: "0"
-        if line.starts_with("uat: ") and line.contains(" FAIL "):
+        if line.starts_with("uat: ") and (line.contains(" FAIL ") or line.contains(" BLOCKED ")):
             let scenario = line.split(" ")[1].to_owned()
             if not reds.contains(scenario): reds.push(scenario)
         let t = failed_target(line)

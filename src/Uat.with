@@ -792,9 +792,13 @@ fn uat_run_scenario(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRun
             return UatOutcome { verdict: "FAIL", detail: "warm pass: " ++ warm.detail, stderr_path: warm.stderr_path, steps: outcome.steps, human: outcome.human }
     outcome
 
+fn uat_out_root(root: &str) -> str:
+    let override = env("WITH_UAT_OUT_DIR")
+    if override.len() > 0: uat_abs(override) else: uat_join(root, "out/uat")
+
 fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpts) -> UatOutcome:
     let human: List[str] = []
-    let capture_dir = uat_join(root, "out/uat/" ++ sc.name)
+    let capture_dir = uat_join(uat_out_root(root), sc.name)
     with_fs_mkdir_p(capture_dir)
     var cwd = root
     var temp_dir = ""
@@ -1036,7 +1040,8 @@ fn run_uat_command(argv: &List[str]) -> i32:
         return (not uat_check_platform_passes(root, paths)) as i32
     let run_opts = UatRunOpts { keep, from_source, cold_and_warm, cross_check, record_images }
     let host_full = uat_host_platform_full()
-    let scratch = uat_join(root, "out/uat/.probe")
+    let out_root = uat_out_root(root)
+    let scratch = if wanted.len() > 0: uat_join(out_root, wanted ++ "/.probe") else: uat_join(out_root, ".probe")
     var pass = 0
     var skip = 0
     var fail = 0
@@ -1106,5 +1111,6 @@ fn run_uat_command(argv: &List[str]) -> i32:
     if human_count > 0:
         print("human checks for this host:")
         print(uat_trim_trailing_line_endings(human_all))
-        uat_write_text(uat_join(root, "out/uat/human-checks.txt"), human_all)
+        let human_path = if wanted.len() > 0: uat_join(out_root, wanted ++ "/human-checks.txt") else: uat_join(out_root, "human-checks.txt")
+        uat_write_text(human_path, human_all)
     (fail > 0) as i32

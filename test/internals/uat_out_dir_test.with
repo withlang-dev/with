@@ -1,0 +1,14 @@
+//! expect-stdout: ok
+// D269: WITH_UAT_OUT_DIR isolates concurrent `with uat <scenario>` runs so
+// per-scenario parallel battery-uat targets never collide in out/uat/.
+use Uat
+use std.process
+
+fn main:
+    let prev = env("WITH_UAT_OUT_DIR")
+    assert(set_env("WITH_UAT_OUT_DIR", "") == 0)
+    assert(uat_out_root("/repo/root") == "/repo/root/out/uat")
+    assert(set_env("WITH_UAT_OUT_DIR", "/tmp/uat-custom") == 0)
+    assert(uat_out_root("/repo/root") == "/tmp/uat-custom")
+    let _restore = set_env("WITH_UAT_OUT_DIR", prev)
+    print("ok")
