@@ -2721,18 +2721,20 @@ fn run_drop_audit_action(ctx: ActionCtx) -> i32:
     fs.write_text(build_project_join(out_dir, ".stamp"), "ok")
     0
 
-// #3423: the compiler passes its own audit. `analyze src/main.with audit:all`
-// checks, over the compiler's own source, that MIR validates, that every
-// callee and operand has the type Sema gave it, and that codegen only reads
-// Sema. No gate ran it and 76 violations accumulated; the battery runs it.
+// #3423: the compiler passes its own audit. `analyze src/main.with
+// audit:all+pub-lint+ceremony-sites` checks MIR/Sema/codegen invariants and
+// emits the pub-lint and typed ceremony-census tables in one single pass over
+// src/main.with (`out/self-audit/unified.txt`), consumed by `pub-lint-check`
+// and `ceremony-census` so the 288k-line compiler is analyzed once instead of
+// three times.
 fn run_self_audit_action(ctx: ActionCtx) -> i32:
     let fs = ctx.fs()
     let out_dir = ctx.output()
     if fs.mkdir_all(out_dir) != 0:
         ctx.diagnostics().error("self-audit: could not create output dir: " ++ out_dir)
     let root = ctx.project_info().project_root()
-    let args = [build_project_abs(root, ctx.inputs()[0]), "analyze", "src/main.with", "audit:all"]
-    let aout_rel = build_project_join(out_dir, "audit.stdout")
+    let args = [build_project_abs(root, ctx.inputs()[0]), "analyze", "src/main.with", "audit:all+pub-lint+ceremony-sites"]
+    let aout_rel = build_project_join(out_dir, "unified.txt")
     let aout = build_project_abs(root, aout_rel)
     let aerr = build_project_abs(root, build_project_join(out_dir, "audit.stderr"))
     let ar = ctx.process_runner().run_capture_cwd(args, aout, aerr, 1200000, root)
@@ -2740,7 +2742,7 @@ fn run_self_audit_action(ctx: ActionCtx) -> i32:
         var shown = ""
         for line in fs.read_text(aout_rel).split("\n"):
             if line.starts_with("violation") or line.contains("-audit: facts="): shown = shown ++ line ++ "\n"
-        ctx.diagnostics().error(f"self-audit: `with analyze src/main.with audit:all` failed (rc={ar.rc})\n" ++ shown)
+        ctx.diagnostics().error(f"self-audit: `with analyze src/main.with audit:all+pub-lint+ceremony-sites` failed (rc={ar.rc})\n" ++ shown)
     fs.write_text(build_project_join(out_dir, ".stamp"), "ok")
     0
 
@@ -2799,6 +2801,8 @@ fn run_pub_lint_check_action(ctx: ActionCtx) -> i32:
     args.push("run")
     args.push("tools/pub_lint.with")
     args.push("src/main.with")
+    args.push("--from-audit")
+    args.push(build_project_abs(root, "out/self-audit/unified.txt"))
     let stdout_rel = build_project_join(out_dir, "lint.stdout")
     let stderr_rel = build_project_join(out_dir, "lint.stderr")
     var process_env = process_env()
@@ -2845,11 +2849,11 @@ fn run_ceremony_census_action(ctx: ActionCtx) -> i32:
     let root = ctx.project_info().project_root()
     let compiler = build_project_abs(root, ctx.inputs()[0])
     var args: List[str] = List.new()
-    args.push(compiler.clone())
+    args.push(compiler)
     args.push("run")
     args.push("tools/ceremony_census.with")
-    args.push("--compiler")
-    args.push(compiler.clone())
+    args.push("--typed-sites")
+    args.push(build_project_abs(root, "out/self-audit/unified.txt"))
     let stdout_rel = build_project_join(out_dir, "census.stdout")
     let stderr_rel = build_project_join(out_dir, "census.stderr")
     let result = ctx.process_runner().run_capture_cwd(args, build_project_abs(root, stdout_rel), build_project_abs(root, stderr_rel), 1200000, root)
@@ -4799,6 +4803,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     self_audit = self_audit.allow_parallel()
     self_audit.action = run_self_audit_action
     self_audit = self_audit.input(release_compiler_bin("with"))
+    self_audit = self_audit.extra_output("out/self-audit/unified.txt")
     self_audit = self_audit.dep("build")
     self_audit = self_audit.write_scope("out/self-audit")
     out = out.add_target(self_audit)
@@ -4815,11 +4820,14 @@ pub fn build(ctx: BuildCtx) -> Build:
     unit_review = unit_review.write_scope("out/unit-return-review")
     out = out.add_target(unit_review)
     var pub_lint_check = target_new(.Action, "pub-lint-check", "").output("out/pub-lint-check")
+    pub_lint_check = pub_lint_check.allow_parallel()
     pub_lint_check.action = run_pub_lint_check_action
     pub_lint_check = pub_lint_check.input(release_compiler_bin("with"))
     pub_lint_check = pub_lint_check.input("tools/pub_lint.with")
     pub_lint_check = pub_lint_check.input("src")
+    pub_lint_check = pub_lint_check.input("out/self-audit/unified.txt")
     pub_lint_check = pub_lint_check.dep("build")
+    pub_lint_check = pub_lint_check.dep("self-audit")
     pub_lint_check = pub_lint_check.write_scope("out/pub-lint-check")
     pub_lint_check = pub_lint_check.write_scope("out/tmp")
     pub_lint_check = pub_lint_check.timeout(1200000)
@@ -4835,6 +4843,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     ceremony_check = ceremony_check.write_scope("out/ceremony-check")
     out = out.add_target(ceremony_check)
     var ceremony_census = target_new(.Action, "ceremony-census", "").output("out/ceremony-census")
+    ceremony_census = ceremony_census.allow_parallel()
     ceremony_census.action = run_ceremony_census_action
     ceremony_census = ceremony_census.input(release_compiler_bin("with"))
     ceremony_census = ceremony_census.input("tools/ceremony_census.with")
@@ -4843,7 +4852,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     ceremony_census = ceremony_census.input("tools")
     ceremony_census = ceremony_census.input("build")
     ceremony_census = ceremony_census.input("examples")
+    ceremony_census = ceremony_census.input("out/self-audit/unified.txt")
     ceremony_census = ceremony_census.dep("build")
+    ceremony_census = ceremony_census.dep("self-audit")
     ceremony_census = ceremony_census.write_scope("out/ceremony-census")
     out = out.add_target(ceremony_census)
     // The lexical half of the census, run by the driver compiler against the
