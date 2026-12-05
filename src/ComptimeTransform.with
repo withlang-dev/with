@@ -17,10 +17,6 @@ use compiler.SemaPreludeSnapshot
 use rt.rt_core
 
 
-fn ct_new_list_str:
-    let out: List[str] = []
-    out
-
 impl Sema:
     mut fn ct_emit_error(ast: &AstPool, node: i32, msg: &str):
         let start = ast.get_start(node as NodeId)
@@ -380,6 +376,18 @@ fn ct_fresh_sym(intern: &InternPool, prefix: &str, seed: i32):
     intern.intern(prefix ++ f"{seed}" ++ "_" ++ f"{intern.symbol_count() + 1}")
 
 impl Sema:
+    fn ct_build_type_expr_list(mut pool: AstPool, intern: &InternPool, extra_start: i32, count: i32, node: i32) -> i32:
+        let item_nodes: List[i32] = []
+        for i in 0..count:
+            let item_node = ct_build_type_expr(pool, intern, type_extra[(extra_start + i)], node)
+            if item_node == 0:
+                return -1
+            item_nodes.push(item_node)
+        let new_extra = pool.extra_len()
+        for item_node in item_nodes:
+            pool.add_extra(item_node)
+        new_extra
+
     fn ct_build_type_expr(mut pool: AstPool, intern: &InternPool, type_id: i32, node: i32) -> i32:
         let resolved = resolve_alias(type_id as TypeId)
         let start = pool.get_start(node as NodeId)
@@ -388,72 +396,36 @@ impl Sema:
 
         if tk == TypeKind.TY_GENERIC_INST:
             let base_sym = intern.intern(pool_resolve(get_type_d0(resolved)))
-            let extra_start = get_type_d1(resolved)
             let arg_count = get_type_d2(resolved)
-            let arg_nodes: List[i32] = []
-            for ai in 0..arg_count:
-                let arg_tid = type_extra[(extra_start + ai)]
-                let arg_node = ct_build_type_expr(pool, intern, arg_tid, node)
-                if arg_node == 0:
-                    return 0
-                arg_nodes.push(arg_node)
-            let new_extra = pool.extra_len()
-            for arg_node in arg_nodes:
-                pool.add_extra(arg_node)
+            let new_extra = ct_build_type_expr_list(pool, intern, get_type_d1(resolved), arg_count, node)
+            if new_extra < 0:
+                return 0
             return pool.add_node(NodeKind.NK_TYPE_GENERIC, start, end, base_sym, new_extra, arg_count) as i32
 
-        if tk == TypeKind.TY_ARRAY:
-            let elem_node = ct_build_type_expr(pool, intern, get_type_d0(resolved), node)
-            if elem_node == 0:
+        if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE or tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
+            let inner = ct_build_type_expr(pool, intern, get_type_d0(resolved), node)
+            if inner == 0:
                 return 0
-            return pool.add_node(NodeKind.NK_TYPE_ARRAY, start, end, elem_node, get_type_d1(resolved), 0) as i32
-
-        if tk == TypeKind.TY_SLICE:
-            let elem_node = ct_build_type_expr(pool, intern, get_type_d0(resolved), node)
-            if elem_node == 0:
-                return 0
-            return pool.add_node(NodeKind.NK_TYPE_SLICE, start, end, elem_node, get_type_d1(resolved), 0) as i32
+            let out_kind =
+                if tk == TypeKind.TY_ARRAY: NodeKind.NK_TYPE_ARRAY
+                else if tk == TypeKind.TY_SLICE: NodeKind.NK_TYPE_SLICE
+                else if tk == TypeKind.TY_PTR: NodeKind.NK_TYPE_PTR
+                else: NodeKind.NK_TYPE_REF
+            let d2 = if tk == TypeKind.TY_PTR: get_type_d2(resolved) else: 0
+            return pool.add_node(out_kind, start, end, inner, get_type_d1(resolved), d2) as i32
 
         if tk == TypeKind.TY_TUPLE:
-            let extra_start = get_type_d0(resolved)
             let elem_count = get_type_d1(resolved)
-            let elem_nodes: List[i32] = []
-            for ei in 0..elem_count:
-                let elem_tid = type_extra[(extra_start + ei)]
-                let elem_node = ct_build_type_expr(pool, intern, elem_tid, node)
-                if elem_node == 0:
-                    return 0
-                elem_nodes.push(elem_node)
-            let new_extra = pool.extra_len()
-            for elem_node in elem_nodes:
-                pool.add_extra(elem_node)
+            let new_extra = ct_build_type_expr_list(pool, intern, get_type_d0(resolved), elem_count, node)
+            if new_extra < 0:
+                return 0
             return pool.add_node(NodeKind.NK_TYPE_TUPLE, start, end, new_extra, elem_count, 0) as i32
 
-        if tk == TypeKind.TY_PTR:
-            let pointee = ct_build_type_expr(pool, intern, get_type_d0(resolved), node)
-            if pointee == 0:
-                return 0
-            return pool.add_node(NodeKind.NK_TYPE_PTR, start, end, pointee, get_type_d1(resolved), get_type_d2(resolved)) as i32
-
-        if tk == TypeKind.TY_REF:
-            let pointee = ct_build_type_expr(pool, intern, get_type_d0(resolved), node)
-            if pointee == 0:
-                return 0
-            return pool.add_node(NodeKind.NK_TYPE_REF, start, end, pointee, get_type_d1(resolved), 0) as i32
-
         if tk == TypeKind.TY_FN or tk == TypeKind.TY_EXTERN_FN:
-            let param_start = get_type_d0(resolved)
             let param_count = get_type_d1(resolved)
-            let param_nodes: List[i32] = []
-            for pi in 0..param_count:
-                let param_tid = type_extra[(param_start + pi)]
-                let param_node = ct_build_type_expr(pool, intern, param_tid, node)
-                if param_node == 0:
-                    return 0
-                param_nodes.push(param_node)
-            let new_extra = pool.extra_len()
-            for param_node in param_nodes:
-                pool.add_extra(param_node)
+            let new_extra = ct_build_type_expr_list(pool, intern, get_type_d0(resolved), param_count, node)
+            if new_extra < 0:
+                return 0
             let ret_node = ct_build_type_expr(pool, intern, get_type_d2(resolved), node)
             if ret_node == 0:
                 return 0
@@ -493,8 +465,8 @@ impl Sema:
         let flags = ((is_mut != 0) as i32) + (type_extra + 1) * 2
         pool.add_node(NodeKind.NK_LET_BINDING, pool.get_start(node as NodeId), pool.get_end(node as NodeId), name_sym, value, flags) as i32
 
-    mut fn ct_build_list_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue]) -> i32:
-        let tmp_sym = ct_fresh_sym(intern, "__ct_vec_", node)
+    mut fn ct_build_collection_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue], is_map: bool) -> i32:
+        let tmp_sym = ct_fresh_sym(intern, if is_map: "__ct_map_" else: "__ct_vec_", node)
         let ctor = ct_build_collection_ctor(pool, intern, value.type_id, node)
         if ctor == 0:
             return 0
@@ -503,51 +475,36 @@ impl Sema:
         if tmp_binding == 0:
             return 0
         stmts.push(tmp_binding)
-        let push_sym = intern.intern("push")
+        let method_sym = intern.intern(if is_map: "insert" else: "push")
         for i in 0..value.extra_count:
-            let elem = extras[(value.extra_start + i)]
-            let elem_node = ct_build_value_tree(pool, intern, elem, node, extras)
-            if elem_node == 0:
-                return 0
-            let recv_ident = pool.add_node(NodeKind.NK_IDENT, pool.get_start(node as NodeId), pool.get_end(node as NodeId), tmp_sym, 0, 0)
-            let callee = pool.add_node(NodeKind.NK_FIELD_ACCESS, pool.get_start(node as NodeId), pool.get_end(node as NodeId), recv_ident as i32, push_sym, 0)
             let args: List[i32] = []
-            args.push(elem_node)
-            stmts.push(pool.ct_build_call(node, callee as i32, args))
-        let stmt_extra = pool.extra_len()
-        for stmt in stmts:
-            pool.add_extra(stmt)
-        let tail = pool.add_node(NodeKind.NK_IDENT, pool.get_start(node as NodeId), pool.get_end(node as NodeId), tmp_sym, 0, 0)
-        pool.add_node(NodeKind.NK_BLOCK, pool.get_start(node as NodeId), pool.get_end(node as NodeId), stmt_extra, stmts.len() as i32, tail as i32) as i32
+            if is_map:
+                let base = value.extra_start + i * 2
+                let key_node = ct_build_value_tree(pool, intern, extras[base], node, extras)
+                let item_node = ct_build_value_tree(pool, intern, extras[(base + 1)], node, extras)
+                if key_node == 0 or item_node == 0:
+                    return 0
+                args.push(key_node)
+                args.push(item_node)
+            else:
+                let elem_node = ct_build_value_tree(pool, intern, extras[(value.extra_start + i)], node, extras)
+                if elem_node == 0:
+                    return 0
+                args.push(elem_node)
+            stmts.push(ct_build_method_call(pool, node, pool.ct_build_ident(node, tmp_sym), method_sym, args))
+        pool.ct_build_block(node, stmts, pool.ct_build_ident(node, tmp_sym))
 
-    mut fn ct_build_map_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue]) -> i32:
-        let tmp_sym = ct_fresh_sym(intern, "__ct_map_", node)
-        let ctor = ct_build_collection_ctor(pool, intern, value.type_id, node)
-        if ctor == 0:
-            return 0
-        let stmts: List[i32] = []
-        let tmp_binding = ct_build_typed_binding(pool, intern, tmp_sym, ctor, value.type_id, node, 1)
-        if tmp_binding == 0:
-            return 0
-        stmts.push(tmp_binding)
-        let insert_sym = intern.intern("insert")
-        for i in 0..value.extra_count:
-            let base = value.extra_start + i * 2
-            let key_node = ct_build_value_tree(pool, intern, extras[base], node, extras)
-            let item_node = ct_build_value_tree(pool, intern, extras[(base + 1)], node, extras)
-            if key_node == 0 or item_node == 0:
-                return 0
-            let recv_ident = pool.add_node(NodeKind.NK_IDENT, pool.get_start(node as NodeId), pool.get_end(node as NodeId), tmp_sym, 0, 0)
-            let callee = pool.add_node(NodeKind.NK_FIELD_ACCESS, pool.get_start(node as NodeId), pool.get_end(node as NodeId), recv_ident as i32, insert_sym, 0)
-            let args: List[i32] = []
-            args.push(key_node)
-            args.push(item_node)
-            stmts.push(pool.ct_build_call(node, callee as i32, args))
-        let stmt_extra = pool.extra_len()
-        for stmt in stmts:
-            pool.add_extra(stmt)
-        let tail = pool.add_node(NodeKind.NK_IDENT, pool.get_start(node as NodeId), pool.get_end(node as NodeId), tmp_sym, 0, 0)
-        pool.add_node(NodeKind.NK_BLOCK, pool.get_start(node as NodeId), pool.get_end(node as NodeId), stmt_extra, stmts.len() as i32, tail as i32) as i32
+    mut fn ct_build_value_tree_list(mut pool: AstPool, intern: &InternPool, extra_start: i32, count: i32, node: i32, extras: &List[ComptimeValue]) -> i32:
+        let item_nodes: List[i32] = []
+        for i in 0..count:
+            let item_node = ct_build_value_tree(pool, intern, extras[(extra_start + i)], node, extras)
+            if item_node == 0:
+                return -1
+            item_nodes.push(item_node)
+        let new_extra = pool.extra_len()
+        for item_node in item_nodes:
+            pool.add_extra(item_node)
+        new_extra
 
     mut fn ct_build_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue]) -> i32:
         if value.kind == ComptimeValueKind.CV_INT:
@@ -555,14 +512,7 @@ impl Sema:
             let variant = enum_variant_sym_for_discriminant(value.type_id, value.data0)
             if variant != 0:
                 return pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, pool.get_start(node as NodeId), pool.get_end(node as NodeId), intern.intern(pool_resolve(variant)), 0, 0) as i32
-            let int_lit = pool.add_node(
-                NodeKind.NK_INT_LIT,
-                pool.get_start(node as NodeId),
-                pool.get_end(node as NodeId),
-                ast_int_part0(value.data0),
-                ast_int_part1(value.data0),
-                ast_int_part2(value.data0)
-            )
+            let int_lit = pool.ct_build_int_lit(node, value.data0)
             // #943: data0 is an i64, so for an unsigned type in the upper half
             // of its range the packed value is a two's-complement *bit pattern*
             // rather than the number — u64::MAX arrives here as -1, 2^63 as
@@ -577,17 +527,10 @@ impl Sema:
             // source is unaffected: it is never carried by an unsigned type.
             if value.data0 < 0 and is_unsigned_int_type(value.type_id):
                 let digits = f"{value.data0 as u64}"
-                pool.set_int_literal_exact(int_lit, pool.add_string(digits), 10)
-            return int_lit as i32
+                pool.set_int_literal_exact(int_lit as NodeId, pool.add_string(digits), 10)
+            return int_lit
         if value.kind == ComptimeValueKind.CV_BOOL:
-            return pool.add_node(
-                NodeKind.NK_BOOL_LIT,
-                pool.get_start(node as NodeId),
-                pool.get_end(node as NodeId),
-                (value.data0 != 0) as i32,
-                0,
-                0
-            ) as i32
+            return pool.ct_build_bool_lit(node, value.data0 != 0)
         if value.kind == ComptimeValueKind.CV_FLOAT:
             // #1668: the literal's own text when it came from source, else
             // 17 significant digits — either way LLVM rounds it once to the
@@ -597,8 +540,7 @@ impl Sema:
         if value.kind == ComptimeValueKind.CV_STR:
             // #1246: the value's bytes are already decoded; the literal must
             // carry the raw marker or codegen decodes `\"` a second time.
-            let sym = intern.intern(ct_raw_literal_text(value.text))
-            return pool.add_node(NodeKind.NK_STRING_LIT, pool.get_start(node as NodeId), pool.get_end(node as NodeId), sym, 0, 0) as i32
+            return pool.ct_build_string_lit(intern, node, value.text)
         if value.kind == ComptimeValueKind.CV_VOID:
             return pool.ct_empty_block(node)
         if value.kind == ComptimeValueKind.CV_ENUM:
@@ -608,47 +550,20 @@ impl Sema:
             let full = pool_resolve(value.data0 as i32)
             let dot = full.rfind(".")
             let bare = if dot >= 0: full[(dot + 1)..] else: full
-            let arg_nodes: List[i32] = []
-            for i in 0..value.extra_count:
-                let arg_node = ct_build_value_tree(pool, intern, extras[(value.extra_start + i)], node, extras)
-                if arg_node == 0:
-                    return 0
-                arg_nodes.push(arg_node)
-            let args_start = pool.extra_len()
-            for arg_node in arg_nodes:
-                pool.add_extra(arg_node)
+            let args_start = ct_build_value_tree_list(pool, intern, value.extra_start, value.extra_count, node, extras)
+            if args_start < 0:
+                return 0
             return pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, pool.get_start(node as NodeId), pool.get_end(node as NodeId), intern.intern(bare), args_start, value.extra_count) as i32
         if value.kind == ComptimeValueKind.CV_ARRAY or value.kind == ComptimeValueKind.CV_TUPLE:
-            let elem_nodes: List[i32] = []
-            for i in 0..value.extra_count:
-                let elem = extras[(value.extra_start + i)]
-                let elem_node = ct_build_value_tree(pool, intern, elem, node, extras)
-                if elem_node == 0:
-                    return 0
-                elem_nodes.push(elem_node)
-            let extra_start = pool.extra_len()
-            for elem_node in elem_nodes:
-                pool.add_extra(elem_node)
+            let extra_start = ct_build_value_tree_list(pool, intern, value.extra_start, value.extra_count, node, extras)
+            if extra_start < 0:
+                return 0
             let out_kind = if value.kind == ComptimeValueKind.CV_ARRAY: NodeKind.NK_ARRAY_LIT else: NodeKind.NK_TUPLE
             return pool.add_node(out_kind, pool.get_start(node as NodeId), pool.get_end(node as NodeId), extra_start, value.extra_count, 0) as i32
         if value.kind == ComptimeValueKind.CV_RANGE:
-            let start_node = pool.add_node(
-                NodeKind.NK_INT_LIT,
-                pool.get_start(node as NodeId),
-                pool.get_end(node as NodeId),
-                ast_int_part0(value.data0),
-                ast_int_part1(value.data0),
-                ast_int_part2(value.data0)
-            )
-            let end_node = pool.add_node(
-                NodeKind.NK_INT_LIT,
-                pool.get_start(node as NodeId),
-                pool.get_end(node as NodeId),
-                ast_int_part0(value.data1),
-                ast_int_part1(value.data1),
-                ast_int_part2(value.data1)
-            )
-            return pool.add_node(NodeKind.NK_RANGE, pool.get_start(node as NodeId), pool.get_end(node as NodeId), start_node as i32, end_node as i32, value.extra_start) as i32
+            let start_node = pool.ct_build_int_lit(node, value.data0)
+            let end_node = pool.ct_build_int_lit(node, value.data1)
+            return pool.add_node(NodeKind.NK_RANGE, pool.get_start(node as NodeId), pool.get_end(node as NodeId), start_node, end_node, value.extra_start) as i32
         if value.kind == ComptimeValueKind.CV_STRUCT:
             let resolved = resolve_alias(value.type_id as TypeId)
             if get_type_kind(resolved) != TypeKind.TY_STRUCT:
@@ -666,15 +581,9 @@ impl Sema:
                     return 0
                 field_syms.push(field_sym)
                 field_nodes.push(field_node)
-            let struct_extra = pool.extra_len()
-            for fi in 0..field_count:
-                pool.add_extra(field_syms[fi])
-                pool.add_extra(field_nodes[fi])
-            return pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(node as NodeId), pool.get_end(node as NodeId), name_sym, struct_extra, field_count) as i32
-        if value.kind == ComptimeValueKind.CV_LIST:
-            return ct_build_list_value_tree(pool, intern, value, node, extras)
-        if value.kind == ComptimeValueKind.CV_MAP:
-            return ct_build_map_value_tree(pool, intern, value, node, extras)
+            return pool.ct_build_struct_lit(node, name_sym, field_syms, field_nodes)
+        if value.kind == ComptimeValueKind.CV_LIST or value.kind == ComptimeValueKind.CV_MAP:
+            return ct_build_collection_value_tree(pool, intern, value, node, extras, value.kind == ComptimeValueKind.CV_MAP)
         0
 
     mut fn ct_eval_truthy_value(evald_in: ComptimeEvalResult) -> i32:
@@ -762,14 +671,7 @@ fn ct_untyped_numeric_candidate(pool: &AstPool, node: i32) -> bool:
     false
 
 fn ct_iter_count(value: &ComptimeValue) -> i32:
-    if value.kind == ComptimeValueKind.CV_ARRAY or value.kind == ComptimeValueKind.CV_TUPLE or value.kind == ComptimeValueKind.CV_LIST:
-        return value.extra_count
-    if value.kind == ComptimeValueKind.CV_RANGE:
-        let span = if value.extra_start != 0: value.data1 - value.data0 + 1 else: value.data1 - value.data0
-        if span <= 0:
-            return 0
-        return span as i32
-    -1
+    comptime_iterable_count(value, false, false) as i32
 
 impl Sema:
     mut fn ct_iter_item_node(mut pool: AstPool, intern: &InternPool, iterable: &ComptimeValue, index: i32, node: i32, extras: &List[ComptimeValue]) -> i32:
@@ -843,7 +745,31 @@ impl Sema:
             return folded
         node
 
+// Shared 3-bit slot mask (bit 0 = data0, bit 1 = data1, bit 2 = data2) for
+// expression kinds whose comptime clone and transform walk only simple slots.
+fn ct_simple_expr_child_mask(kind: i32) -> i32:
+    if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_LOOP or kind == NodeKind.NK_BREAK or kind == NodeKind.NK_CAST:
+        return 1
+    if kind == NodeKind.NK_UNARY or kind == NodeKind.NK_LABEL or kind == NodeKind.NK_ASYNC_SCOPE or kind == NodeKind.NK_SCOPE:
+        return 2
+    if kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_PIPELINE or kind == NodeKind.NK_INDEX or kind == NodeKind.NK_WHILE or kind == NodeKind.NK_DO_WHILE or kind == NodeKind.NK_RANGE or kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_TUPLE or kind == NodeKind.NK_WITH_IMPLICIT:
+        return 3
+    if kind == NodeKind.NK_BINARY or kind == NodeKind.NK_LET_ELSE:
+        return 6
+    if kind == NodeKind.NK_SLICE or kind == NodeKind.NK_IF_EXPR:
+        return 7
+    0
+
 impl AstPool:
+    mut fn ct_clone_extra_nodes(extra_start: i32, count: i32, subst_sym: i32, subst_node: i32, index_sym: i32, index_node: i32) -> i32:
+        let cloned_items: List[i32] = []
+        for i in 0..count:
+            cloned_items.push(ct_clone_tree_with_subst(get_extra(extra_start + i), subst_sym, subst_node, index_sym, index_node))
+        let new_extra = extra_len()
+        for cloned_item in cloned_items:
+            add_extra(cloned_item)
+        new_extra
+
     mut fn ct_clone_tree_with_subst(node: i32, subst_sym: i32, subst_node: i32, index_sym: i32, index_node: i32) -> i32:
         if node == 0:
             return 0
@@ -857,31 +783,18 @@ impl AstPool:
                 return ct_clone_tree_with_subst(index_node, 0, 0, 0, 0)
             return ct_clone_leaf(node)
 
-        if kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT or kind == NodeKind.NK_STRING_LIT or kind == NodeKind.NK_C_STRING_LIT or kind == NodeKind.NK_BOOL_LIT or kind == NodeKind.NK_NULL_LIT or kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_INFERRED or kind == NodeKind.NK_COMPTIME_ERROR or kind == NodeKind.NK_PAT_WILDCARD or kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_INT or kind == NodeKind.NK_PAT_BOOL or kind == NodeKind.NK_PAT_STRING or kind == NodeKind.NK_PAT_TYPED_BIND:
+        if kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT or kind == NodeKind.NK_STRING_LIT or kind == NodeKind.NK_C_STRING_LIT or kind == NodeKind.NK_BOOL_LIT or kind == NodeKind.NK_NULL_LIT or kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_INFERRED or kind == NodeKind.NK_COMPTIME_ERROR or kind == NodeKind.NK_PAT_WILDCARD or kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_INT or kind == NodeKind.NK_PAT_BOOL or kind == NodeKind.NK_PAT_STRING or kind == NodeKind.NK_PAT_TYPED_BIND or kind == NodeKind.NK_GOTO:
             return ct_clone_leaf(node)
 
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_YIELD:
-            let child = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), child, get_data1(node as NodeId), get_data2(node as NodeId), literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_UNARY:
-            let operand = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), get_data0(node as NodeId), operand, get_data2(node as NodeId), literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_BINARY:
-            let lhs = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let rhs = ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), get_data0(node as NodeId), lhs, rhs, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP:
-            let lhs = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let rhs = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), lhs, rhs, get_data2(node as NodeId), literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_PIPELINE:
-            let lhs = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let rhs = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), lhs, rhs, get_data2(node as NodeId), literal_suffix(node as NodeId))
+        let simple_mask =
+            if kind == NodeKind.NK_MATCH_OP or kind == NodeKind.NK_NEG_MATCH_OP or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS: 3
+            else if kind == NodeKind.NK_MATCH_ARM: 7
+            else: ct_simple_expr_child_mask(kind)
+        if simple_mask != 0:
+            let d0 = if (simple_mask & 1) != 0: ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node) else: get_data0(node as NodeId)
+            let d1 = if (simple_mask & 2) != 0: ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node) else: get_data1(node as NodeId)
+            let d2 = if (simple_mask & 4) != 0: ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node) else: get_data2(node as NodeId)
+            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), d0, d1, d2, literal_suffix(node as NodeId))
 
         if kind == NodeKind.NK_FIELD_ACCESS:
             let base = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
@@ -890,38 +803,10 @@ impl AstPool:
                 return ct_clone_tree_with_subst(folded_value, 0, 0, 0, 0)
             return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), base, get_data1(node as NodeId), 0, literal_suffix(node as NodeId))
 
-        if kind == NodeKind.NK_COMPUTED_FIELD_ACCESS:
-            let base = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let field_expr = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), base, field_expr, 0, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_INDEX:
-            let base = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let index_expr = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), base, index_expr, 0, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_SLICE:
-            let base = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let start_node = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let end_node = ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), base, start_node, end_node, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_IF_EXPR:
-            let cond = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let then_body = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let else_body = ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), cond, then_body, else_body, literal_suffix(node as NodeId))
-
         if kind == NodeKind.NK_CALL or kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT or kind == NodeKind.NK_PAT_TUPLE or kind == NodeKind.NK_PAT_OR:
             let extra_start = if kind == NodeKind.NK_CALL: get_data1(node as NodeId) else: get_data0(node as NodeId)
             let count = if kind == NodeKind.NK_CALL: get_data2(node as NodeId) else: get_data1(node as NodeId)
-            let cloned_items: List[i32] = []
-            for i in 0..count:
-                let child = ct_clone_tree_with_subst(get_extra(extra_start + i), subst_sym, subst_node, index_sym, index_node)
-                cloned_items.push(child)
-            let new_extra = extra_len()
-            for cloned_item in cloned_items:
-                add_extra(cloned_item)
+            let new_extra = ct_clone_extra_nodes(extra_start, count, subst_sym, subst_node, index_sym, index_node)
             if kind == NodeKind.NK_CALL:
                 let callee = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
                 let cloned = ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), callee, new_extra, count, literal_suffix(node as NodeId))
@@ -935,28 +820,14 @@ impl AstPool:
             return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), new_extra, count, 0, literal_suffix(node as NodeId))
 
         if kind == NodeKind.NK_BLOCK:
-            let extra_start = get_data0(node as NodeId)
             let stmt_count = get_data1(node as NodeId)
-            let stmt_nodes: List[i32] = []
-            for i in 0..stmt_count:
-                let stmt = ct_clone_tree_with_subst(get_extra(extra_start + i), subst_sym, subst_node, index_sym, index_node)
-                stmt_nodes.push(stmt)
-            let stmt_extra = extra_len()
-            for stmt_node in stmt_nodes:
-                add_extra(stmt_node)
+            let stmt_extra = ct_clone_extra_nodes(get_data0(node as NodeId), stmt_count, subst_sym, subst_node, index_sym, index_node)
             let tail = ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node)
             let cloned = ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), stmt_extra, stmt_count, tail, literal_suffix(node as NodeId))
             let block_meta = find_block_meta(node as NodeId)
             if block_meta >= 0:
                 add_block_meta(cloned as NodeId, block_meta_label(block_meta))
             return cloned
-
-        if kind == NodeKind.NK_LABEL:
-            let stmt = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), get_data0(node as NodeId), stmt, 0, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_GOTO:
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), get_data0(node as NodeId), 0, 0, literal_suffix(node as NodeId))
 
         if kind == NodeKind.NK_LET_BINDING:
             let value = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
@@ -967,20 +838,6 @@ impl AstPool:
                 add_extra(get_extra(ann_extra - 1))
                 set_data2(cloned as NodeId, get_data2(node as NodeId) % 2 + (new_ann_extra + 1) * 2)
             return cloned
-
-        if kind == NodeKind.NK_WHILE:
-            let cond = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let body = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), cond, body, get_data2(node as NodeId), literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_DO_WHILE:
-            let body = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let cond = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), body, cond, get_data2(node as NodeId), literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_LOOP:
-            let body = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), body, get_data1(node as NodeId), 0, literal_suffix(node as NodeId))
 
         if kind == NodeKind.NK_FOR:
             let iterable = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
@@ -998,28 +855,11 @@ impl AstPool:
                 add_for_carrier_alt(cloned as NodeId, build_for_carrier_alt(cloned, for_binding_is_pattern(node as NodeId), carrier_alt_payload_sym(src_alt), carrier_alt_fail_sym(src_alt)))
             return cloned
 
-        if kind == NodeKind.NK_BREAK:
-            let value = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), value, get_data1(node as NodeId), 0, literal_suffix(node as NodeId))
-
         if kind == NodeKind.NK_MATCH:
-            let extra_start = get_data1(node as NodeId)
             let arm_count = get_data2(node as NodeId)
-            let arm_nodes: List[i32] = []
-            for i in 0..arm_count:
-                let arm = ct_clone_tree_with_subst(get_extra(extra_start + i), subst_sym, subst_node, index_sym, index_node)
-                arm_nodes.push(arm)
-            let new_extra = extra_len()
-            for arm_node in arm_nodes:
-                add_extra(arm_node)
+            let new_extra = ct_clone_extra_nodes(get_data1(node as NodeId), arm_count, subst_sym, subst_node, index_sym, index_node)
             let subject = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
             return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), subject, new_extra, arm_count, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_MATCH_ARM:
-            let pat = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let body = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let guard = ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), pat, body, guard, literal_suffix(node as NodeId))
 
         if kind == NodeKind.NK_STRUCT_LIT or kind == NodeKind.NK_RECORD_UPDATE:
             let extra_start = get_data1(node as NodeId)
@@ -1036,25 +876,9 @@ impl AstPool:
             let source = if kind == NodeKind.NK_RECORD_UPDATE: ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node) else: get_data0(node as NodeId)
             return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), source, new_extra, field_count, literal_suffix(node as NodeId))
 
-        if kind == NodeKind.NK_CAST:
-            let expr = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), expr, get_data1(node as NodeId), 0, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_RANGE:
-            let start_node = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let end_node = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), start_node, end_node, get_data2(node as NodeId), literal_suffix(node as NodeId))
-
         if kind == NodeKind.NK_VARIANT_SHORTHAND:
             let arg_count = get_data2(node as NodeId)
-            let extra_start = get_data1(node as NodeId)
-            let arg_nodes: List[i32] = []
-            for i in 0..arg_count:
-                let arg = ct_clone_tree_with_subst(get_extra(extra_start + i), subst_sym, subst_node, index_sym, index_node)
-                arg_nodes.push(arg)
-            let new_extra = extra_len()
-            for arg_node in arg_nodes:
-                add_extra(arg_node)
+            let new_extra = ct_clone_extra_nodes(get_data1(node as NodeId), arg_count, subst_sym, subst_node, index_sym, index_node)
             return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), get_data0(node as NodeId), new_extra, arg_count, literal_suffix(node as NodeId))
 
         if kind == NodeKind.NK_ENUM_VARIANT:
@@ -1062,8 +886,7 @@ impl AstPool:
             let arg_count = get_extra(old_extra)
             let arg_nodes: List[i32] = []
             for i in 0..arg_count:
-                let arg = ct_clone_tree_with_subst(get_extra(old_extra + 1 + i), subst_sym, subst_node, index_sym, index_node)
-                arg_nodes.push(arg)
+                arg_nodes.push(ct_clone_tree_with_subst(get_extra(old_extra + 1 + i), subst_sym, subst_node, index_sym, index_node))
             let new_extra = extra_len()
             add_extra(arg_count)
             for arg_node in arg_nodes:
@@ -1077,8 +900,7 @@ impl AstPool:
             let arg_count = if has_args != 0: get_extra(old_extra + 1) else: 0
             if has_args != 0:
                 for i in 0..arg_count:
-                    let arg = ct_clone_tree_with_subst(get_extra(old_extra + 2 + i), subst_sym, subst_node, index_sym, index_node)
-                    arg_nodes.push(arg)
+                    arg_nodes.push(ct_clone_tree_with_subst(get_extra(old_extra + 2 + i), subst_sym, subst_node, index_sym, index_node))
             let new_extra = extra_len()
             add_extra(has_args)
             if has_args != 0:
@@ -1087,21 +909,6 @@ impl AstPool:
                     add_extra(arg_node)
             let base = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
             return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), base, get_data1(node as NodeId), new_extra, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_TUPLE:
-            let source = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let body = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), source, body, get_data2(node as NodeId), literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_WITH_IMPLICIT:
-            let wi_source = ct_clone_tree_with_subst(get_data0(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let wi_body = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), wi_source, wi_body, get_data2(node as NodeId), literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_LET_ELSE:
-            let value = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            let else_body = ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), get_data0(node as NodeId), value, else_body, literal_suffix(node as NodeId))
 
         if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
             let value = ct_clone_tree_with_subst(get_data2(node as NodeId), subst_sym, subst_node, index_sym, index_node)
@@ -1146,14 +953,6 @@ impl AstPool:
                 add_extra(ct_clone_tree_with_subst(get_extra(base + 2), subst_sym, subst_node, index_sym, index_node))
             return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), new_extra, clause_count, 0, literal_suffix(node as NodeId))
 
-        if kind == NodeKind.NK_ASYNC_SCOPE:
-            let body = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), get_data0(node as NodeId), body, 0, literal_suffix(node as NodeId))
-
-        if kind == NodeKind.NK_SCOPE:
-            let body = ct_clone_tree_with_subst(get_data1(node as NodeId), subst_sym, subst_node, index_sym, index_node)
-            return ct_new_node_copy(kind, get_start(node as NodeId), get_end(node as NodeId), get_data0(node as NodeId), body, 0, literal_suffix(node as NodeId))
-
         if kind == NodeKind.NK_SELECT_AWAIT:
             let extra_start = get_data0(node as NodeId)
             let arm_count = get_data1(node as NodeId)
@@ -1161,10 +960,8 @@ impl AstPool:
             for i in 0..arm_count:
                 let base = extra_start + i * 3
                 arm_extras.push(get_extra(base))
-                let task_expr = ct_clone_tree_with_subst(get_extra(base + 1), subst_sym, subst_node, index_sym, index_node)
-                let body = ct_clone_tree_with_subst(get_extra(base + 2), subst_sym, subst_node, index_sym, index_node)
-                arm_extras.push(task_expr)
-                arm_extras.push(body)
+                arm_extras.push(ct_clone_tree_with_subst(get_extra(base + 1), subst_sym, subst_node, index_sym, index_node))
+                arm_extras.push(ct_clone_tree_with_subst(get_extra(base + 2), subst_sym, subst_node, index_sym, index_node))
             let new_extra = extra_len()
             for arm_extra in arm_extras:
                 add_extra(arm_extra)
@@ -1179,10 +976,8 @@ impl AstPool:
                 let seg_kind = get_extra(pos)
                 seg_extras.push(seg_kind)
                 if seg_kind == FStringSegmentKind.EXPR:
-                    let expr_node = ct_clone_tree_with_subst(get_extra(pos + 1), subst_sym, subst_node, index_sym, index_node)
-                    let spec_node = ct_clone_tree_with_subst(get_extra(pos + 2), subst_sym, subst_node, index_sym, index_node)
-                    seg_extras.push(expr_node)
-                    seg_extras.push(spec_node)
+                    seg_extras.push(ct_clone_tree_with_subst(get_extra(pos + 1), subst_sym, subst_node, index_sym, index_node))
+                    seg_extras.push(ct_clone_tree_with_subst(get_extra(pos + 2), subst_sym, subst_node, index_sym, index_node))
                     pos = pos + 3
                 else:
                     seg_extras.push(get_extra(pos + 1))
@@ -1281,6 +1076,37 @@ impl Sema:
             typed_expr_types.insert(folded, value.type_id)
         folded
 
+    mut fn ct_transform_extra_nodes(mut pool: AstPool, intern: &InternPool, extra_start: i32, count: i32):
+        for i in 0..count:
+            let idx = extra_start + i
+            pool.set_extra(idx, ct_transform_expr(pool, intern, pool.get_extra(idx)))
+
+    mut fn ct_transform_stride3_extras(mut pool: AstPool, intern: &InternPool, extra_start: i32, count: i32):
+        for i in 0..count:
+            let base = extra_start + i * 3
+            pool.set_extra((base + 1), ct_transform_expr(pool, intern, pool.get_extra(base + 1)))
+            pool.set_extra((base + 2), ct_transform_expr(pool, intern, pool.get_extra(base + 2)))
+
+    mut fn ct_transform_let_initializer(mut pool: AstPool, intern: &InternPool, node: i32, value: i32, ann_extra: i32):
+        let is_comptime = pool.kind(value as NodeId) == NodeKind.NK_COMPTIME
+        if is_comptime:
+            if ann_extra >= 0:
+                let ann_type = resolve_type_expr(pool.get_extra(ann_extra))
+                if ann_type != 0:
+                    typed_expr_types.insert(value, ann_type as i32)
+                    let inner = pool.get_data0(value as NodeId)
+                    if inner != 0:
+                        typed_expr_types.insert(inner, ann_type as i32)
+            // D88: an unannotated `const` whose initializer is numeric
+            // literals and names keeps that initializer beside its folded
+            // value: each use is typed from it (Sema: untyped_const_init).
+            if pool.is_const_decl_node(node as NodeId) and ann_extra < 0 and ct_untyped_numeric_candidate(pool, pool.get_data0(value as NodeId)):
+                pool.set_untyped_const_init(node as NodeId, (pool.get_data0(value as NodeId)) as NodeId)
+        let folded = ct_transform_expr(pool, intern, value)
+        if is_comptime:
+            ct_keep_folded_literal_type(pool, folded, typed_expr_types.get(folded) ?? 0)
+        pool.set_data1(node as NodeId, folded)
+
     mut fn ct_transform_expr(mut pool: AstPool, intern: &InternPool, node: i32) -> i32:
         if node == 0:
             return 0
@@ -1290,26 +1116,23 @@ impl Sema:
         if kind == NodeKind.NK_COMPTIME:
             return ct_rewrite_comptime(pool, intern, node)
 
-        if kind == NodeKind.NK_BINARY:
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            pool.set_data2(node as NodeId, ct_transform_expr(pool, intern, pool.get_data2(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_UNARY:
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_YIELD:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
+        let simple_mask =
+            if kind == NodeKind.NK_CLOSURE: 1
+            else if kind == NodeKind.NK_TUPLE_DESTRUCTURE: 4
+            else if kind == NodeKind.NK_FOR: 6
+            else: ct_simple_expr_child_mask(kind)
+        if simple_mask != 0:
+            if (simple_mask & 1) != 0 and pool.get_data0(node as NodeId) != 0:
+                pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
+            if (simple_mask & 2) != 0 and pool.get_data1(node as NodeId) != 0:
+                pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
+            if (simple_mask & 4) != 0 and pool.get_data2(node as NodeId) != 0:
+                pool.set_data2(node as NodeId, ct_transform_expr(pool, intern, pool.get_data2(node as NodeId)))
             return node
 
         if kind == NodeKind.NK_CALL:
             pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            let extra_start = pool.get_data1(node as NodeId)
-            let arg_count = pool.get_data2(node as NodeId)
-            for i in 0..arg_count:
-                let arg_idx = extra_start + i
-                pool.set_extra(arg_idx, ct_transform_expr(pool, intern, pool.get_extra(arg_idx)))
+            ct_transform_extra_nodes(pool, intern, pool.get_data1(node as NodeId), pool.get_data2(node as NodeId))
             return ct_try_fold_type_call(pool, intern, node)
 
         if kind == NodeKind.NK_FIELD_ACCESS:
@@ -1334,92 +1157,16 @@ impl Sema:
             let field_sym = intern.intern(evald.value.text)
             return pool.add_node(NodeKind.NK_FIELD_ACCESS, pool.get_start(node as NodeId), pool.get_end(node as NodeId), base, field_sym, 0) as i32
 
-        if kind == NodeKind.NK_INDEX:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_SLICE:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            if pool.get_data1(node as NodeId) != 0:
-                pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            if pool.get_data2(node as NodeId) != 0:
-                pool.set_data2(node as NodeId, ct_transform_expr(pool, intern, pool.get_data2(node as NodeId)))
-            return node
-
         if kind == NodeKind.NK_BLOCK:
-            let extra_start = pool.get_data0(node as NodeId)
-            let stmt_count = pool.get_data1(node as NodeId)
-            for i in 0..stmt_count:
-                let stmt_idx = extra_start + i
-                pool.set_extra(stmt_idx, ct_transform_expr(pool, intern, pool.get_extra(stmt_idx)))
+            ct_transform_extra_nodes(pool, intern, pool.get_data0(node as NodeId), pool.get_data1(node as NodeId))
             if pool.get_data2(node as NodeId) != 0:
                 pool.set_data2(node as NodeId, ct_transform_expr(pool, intern, pool.get_data2(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_LABEL:
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_GOTO:
             return node
 
         if kind == NodeKind.NK_LET_BINDING:
             let value = pool.get_data1(node as NodeId)
             if value != 0:
-                if pool.kind(value as NodeId) == NodeKind.NK_COMPTIME:
-                    let flags = pool.get_data2(node as NodeId)
-                    let ann_extra = local_let_type_ann_extra(flags)
-                    if ann_extra >= 0:
-                        let ann_type = resolve_type_expr(pool.get_extra(ann_extra))
-                        if ann_type != 0:
-                            typed_expr_types.insert(value, ann_type as i32)
-                            let inner = pool.get_data0(value as NodeId)
-                            if inner != 0:
-                                typed_expr_types.insert(inner, ann_type as i32)
-                if pool.kind(value as NodeId) == NodeKind.NK_COMPTIME and pool.is_const_decl_node(node as NodeId) and local_let_type_ann_extra(pool.get_data2(node as NodeId)) < 0 and ct_untyped_numeric_candidate(pool, pool.get_data0(value as NodeId)):
-                    pool.set_untyped_const_init(node as NodeId, (pool.get_data0(value as NodeId)) as NodeId)
-                let was_comptime = pool.kind(value as NodeId) == NodeKind.NK_COMPTIME
-                let folded = ct_transform_expr(pool, intern, value)
-                if was_comptime:
-                    ct_keep_folded_literal_type(pool, folded, typed_expr_types.get(folded) ?? 0)
-                pool.set_data1(node as NodeId, folded)
-            return node
-
-        if kind == NodeKind.NK_IF_EXPR:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            if pool.get_data2(node as NodeId) != 0:
-                pool.set_data2(node as NodeId, ct_transform_expr(pool, intern, pool.get_data2(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_ASSIGN:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_WHILE:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_DO_WHILE:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_LOOP:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_FOR:
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            pool.set_data2(node as NodeId, ct_transform_expr(pool, intern, pool.get_data2(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_BREAK:
-            if pool.get_data0(node as NodeId) != 0:
-                pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
+                ct_transform_let_initializer(pool, intern, node, value, local_let_type_ann_extra(pool.get_data2(node as NodeId)))
             return node
 
         if kind == NodeKind.NK_MATCH:
@@ -1434,11 +1181,7 @@ impl Sema:
             return node
 
         if kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT or kind == NodeKind.NK_PAT_TUPLE or kind == NodeKind.NK_PAT_OR:
-            let extra_start = pool.get_data0(node as NodeId)
-            let count = pool.get_data1(node as NodeId)
-            for i in 0..count:
-                let idx = extra_start + i
-                pool.set_extra(idx, ct_transform_expr(pool, intern, pool.get_extra(idx)))
+            ct_transform_extra_nodes(pool, intern, pool.get_data0(node as NodeId), pool.get_data1(node as NodeId))
             return node
 
         if kind == NodeKind.NK_STRUCT_LIT or kind == NodeKind.NK_RECORD_UPDATE:
@@ -1451,119 +1194,43 @@ impl Sema:
                 pool.set_extra(value_idx, ct_transform_expr(pool, intern, pool.get_extra(value_idx)))
             return node
 
-        if kind == NodeKind.NK_CLOSURE:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_CAST:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_PIPELINE:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_RANGE:
-            if pool.get_data0(node as NodeId) != 0:
-                pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            if pool.get_data1(node as NodeId) != 0:
-                pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
         if kind == NodeKind.NK_FSTRING:
             ct_transform_fstring(pool, intern, node)
             return node
 
         if kind == NodeKind.NK_VARIANT_SHORTHAND:
-            let extra_start = pool.get_data1(node as NodeId)
-            let arg_count = pool.get_data2(node as NodeId)
-            for i in 0..arg_count:
-                let idx = extra_start + i
-                pool.set_extra(idx, ct_transform_expr(pool, intern, pool.get_extra(idx)))
-            return node
-
-        if kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_TUPLE:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_WITH_IMPLICIT:
-            pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
+            ct_transform_extra_nodes(pool, intern, pool.get_data1(node as NodeId), pool.get_data2(node as NodeId))
             return node
 
         if kind == NodeKind.NK_ENUM_VARIANT:
             let old_extra = pool.get_data2(node as NodeId)
-            let arg_count = pool.get_extra(old_extra)
-            for i in 0..arg_count:
-                let idx = old_extra + 1 + i
-                pool.set_extra(idx, ct_transform_expr(pool, intern, pool.get_extra(idx)))
+            ct_transform_extra_nodes(pool, intern, old_extra + 1, pool.get_extra(old_extra))
             return node
 
         if kind == NodeKind.NK_OPTIONAL_CHAIN:
             pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
             let extra_start = pool.get_data2(node as NodeId)
             if pool.get_extra(extra_start) != 0:
-                let arg_count = pool.get_extra(extra_start + 1)
-                for i in 0..arg_count:
-                    let idx = extra_start + 2 + i
-                    pool.set_extra(idx, ct_transform_expr(pool, intern, pool.get_extra(idx)))
-            return node
-
-        if kind == NodeKind.NK_LET_ELSE:
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            pool.set_data2(node as NodeId, ct_transform_expr(pool, intern, pool.get_data2(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
-            pool.set_data2(node as NodeId, ct_transform_expr(pool, intern, pool.get_data2(node as NodeId)))
+                ct_transform_extra_nodes(pool, intern, extra_start + 2, pool.get_extra(extra_start + 1))
             return node
 
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
             pool.set_data0(node as NodeId, ct_transform_expr(pool, intern, pool.get_data0(node as NodeId)))
-            let comp_start = pool.get_data1(node as NodeId)
-            let clause_count = pool.get_data2(node as NodeId)
-            for ci in 0..clause_count:
-                let base = comp_start + ci * 3
-                pool.set_extra((base + 1), ct_transform_expr(pool, intern, pool.get_extra(base + 1)))
-                pool.set_extra((base + 2), ct_transform_expr(pool, intern, pool.get_extra(base + 2)))
+            ct_transform_stride3_extras(pool, intern, pool.get_data1(node as NodeId), pool.get_data2(node as NodeId))
             return node
 
         if kind == NodeKind.NK_MAP_LIT:
-            let pair_start = pool.get_data0(node as NodeId)
-            let pair_count = pool.get_data1(node as NodeId)
-            for mi in 0..pair_count:
-                pool.set_extra((pair_start + mi * 2), ct_transform_expr(pool, intern, pool.get_extra(pair_start + mi * 2)))
-                pool.set_extra((pair_start + mi * 2 + 1), ct_transform_expr(pool, intern, pool.get_extra(pair_start + mi * 2 + 1)))
+            ct_transform_extra_nodes(pool, intern, pool.get_data0(node as NodeId), pool.get_data1(node as NodeId) * 2)
             return node
 
         if kind == NodeKind.NK_MAP_COMPREHENSION:
             let comp_start = pool.get_data0(node as NodeId)
-            pool.set_extra(comp_start, ct_transform_expr(pool, intern, pool.get_extra(comp_start)))
-            pool.set_extra((comp_start + 1), ct_transform_expr(pool, intern, pool.get_extra(comp_start + 1)))
-            let clause_count = pool.get_data1(node as NodeId)
-            for ci in 0..clause_count:
-                let base = comp_start + 2 + ci * 3
-                pool.set_extra((base + 1), ct_transform_expr(pool, intern, pool.get_extra(base + 1)))
-                pool.set_extra((base + 2), ct_transform_expr(pool, intern, pool.get_extra(base + 2)))
-            return node
-
-        if kind == NodeKind.NK_ASYNC_SCOPE:
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
-            return node
-
-        if kind == NodeKind.NK_SCOPE:
-            pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, pool.get_data1(node as NodeId)))
+            ct_transform_extra_nodes(pool, intern, comp_start, 2)
+            ct_transform_stride3_extras(pool, intern, comp_start + 2, pool.get_data1(node as NodeId))
             return node
 
         if kind == NodeKind.NK_SELECT_AWAIT:
-            let extra_start = pool.get_data0(node as NodeId)
-            let arm_count = pool.get_data1(node as NodeId)
-            for i in 0..arm_count:
-                let base = extra_start + i * 3
-                pool.set_extra((base + 1), ct_transform_expr(pool, intern, pool.get_extra(base + 1)))
-                pool.set_extra((base + 2), ct_transform_expr(pool, intern, pool.get_extra(base + 2)))
+            ct_transform_stride3_extras(pool, intern, pool.get_data0(node as NodeId), pool.get_data1(node as NodeId))
             return node
 
         node
@@ -1643,52 +1310,32 @@ fn ct_source_decl_is_local(ast: &AstPool, decl_index: i32) -> bool:
         return true
     false
 
-fn ct_type_decl_tp_count(ast: &AstPool, node: i32) -> i32:
+fn ct_type_decl_tp_header_index(ast: &AstPool, node: i32) -> i32:
     let extra_start = ast.get_data1(node as NodeId)
     let sub_kind = type_decl_sub_kind(ast.get_data2(node as NodeId))
     if sub_kind == TypeDeclKind.Struct:
         let field_count = ast.get_extra(extra_start)
-        return ast.get_extra(extra_start + 1 + field_count * 4 + 2)
-    if sub_kind == TypeDeclKind.Enum:
-        let tail = ct_type_decl_enum_tail_index(ast, extra_start)
-        return ast.get_extra(tail + 2)
-    if sub_kind == TypeDeclKind.DiscEnum:
-        let tail = ct_type_decl_disc_enum_tail_index(ast, extra_start)
-        return ast.get_extra(tail + 2)
-    0
+        return extra_start + 1 + field_count * 4
+    if type_decl_is_enum(sub_kind):
+        let count_idx = enum_decl_count_index(sub_kind, extra_start)
+        let head = enum_decl_variant_head(sub_kind)
+        let variant_count = ast.get_extra(count_idx)
+        var pos = count_idx + 1
+        for _ in 0..variant_count:
+            let payload_count = ast.get_extra(pos + head)
+            pos = pos + head + 1 + payload_count
+        return pos
+    -1
+
+fn ct_type_decl_tp_count(ast: &AstPool, node: i32) -> i32:
+    let tail = ct_type_decl_tp_header_index(ast, node)
+    if tail < 0: return 0
+    ast.get_extra(tail + 2)
 
 fn ct_type_decl_tp_start(ast: &AstPool, node: i32) -> i32:
-    let extra_start = ast.get_data1(node as NodeId)
-    let sub_kind = type_decl_sub_kind(ast.get_data2(node as NodeId))
-    if sub_kind == TypeDeclKind.Struct:
-        let field_count = ast.get_extra(extra_start)
-        return ast.get_extra(extra_start + 1 + field_count * 4 + 1)
-    if sub_kind == TypeDeclKind.Enum:
-        let tail = ct_type_decl_enum_tail_index(ast, extra_start)
-        return ast.get_extra(tail + 1)
-    if sub_kind == TypeDeclKind.DiscEnum:
-        let tail = ct_type_decl_disc_enum_tail_index(ast, extra_start)
-        return ast.get_extra(tail + 1)
-    0
-
-fn ct_type_decl_enum_tail_index(ast: &AstPool, extra_start: i32):
-    let variant_count = ast.get_extra(extra_start)
-    var pos = extra_start + 1
-    for _ in 0..variant_count:
-        pos = pos + 1
-        let payload_count = ast.get_extra(pos)
-        pos = pos + 1 + payload_count
-    pos
-
-fn ct_type_decl_disc_enum_tail_index(ast: &AstPool, extra_start: i32):
-    let variant_count = ast.get_extra(extra_start + 1)
-    var pos = extra_start + 2
-    for _ in 0..variant_count:
-        pos = pos + 1
-        pos = pos + 1
-        let payload_count = ast.get_extra(pos)
-        pos = pos + 1 + payload_count
-    pos
+    let tail = ct_type_decl_tp_header_index(ast, node)
+    if tail < 0: return 0
+    ast.get_extra(tail + 1)
 
 fn ct_struct_type_decl_vis(ast: &AstPool, node: i32) -> i32:
     let extra_start = ast.get_data1(node as NodeId)
@@ -1726,6 +1373,13 @@ impl AstPool:
             add_extra(stmt)
         add_node(NodeKind.NK_BLOCK, get_start(node as NodeId), get_end(node as NodeId), stmt_extra, stmts.len() as i32, tail) as i32
 
+    mut fn ct_build_struct_lit(node: i32, type_sym: i32, field_syms: &List[i32], field_values: &List[i32]) -> i32:
+        let field_extra = extra_len()
+        for fi in 0..field_values.len():
+            add_extra(field_syms[fi])
+            add_extra(field_values[fi])
+        add_node(NodeKind.NK_STRUCT_LIT, get_start(node as NodeId), get_end(node as NodeId), type_sym, field_extra, field_values.len() as i32) as i32
+
     mut fn ct_add_fn_param(name: i32, type_node: i32, flags: i32):
         add_extra(name)
         add_extra(type_node)
@@ -1734,34 +1388,56 @@ impl AstPool:
 fn ct_copy_type_params_with_bound(mut pool: AstPool, src_tp_start: i32, tp_count: i32, bound_sym: i32):
     let dst_tp_start = pool.extra_len()
     var src = src_tp_start
-    for tpi in 0..tp_count:
+    for _ in 0..tp_count:
         let tp_name = pool.get_extra(src)
         let bound_count = pool.get_extra(src + 1)
-        var has_bound = 0
-        for bi in 0..bound_count:
-            if pool.get_extra(src + 2 + bi) == bound_sym:
-                has_bound = 1
+        var need_bound = bound_sym != 0
+        if need_bound:
+            for bi in 0..bound_count:
+                if pool.get_extra(src + 2 + bi) == bound_sym:
+                    need_bound = false
         pool.add_extra(tp_name)
-        pool.add_extra(bound_count + (not (has_bound != 0)) as i32)
+        pool.add_extra(bound_count + need_bound as i32)
         for bi2 in 0..bound_count:
             pool.add_extra(pool.get_extra(src + 2 + bi2))
-        if has_bound == 0:
+        if need_bound:
             pool.add_extra(bound_sym)
         src = src + 2 + bound_count
     dst_tp_start
 
-fn ct_copy_type_params(mut pool: AstPool, src_tp_start: i32, tp_count: i32):
-    let dst_tp_start = pool.extra_len()
-    var src = src_tp_start
-    for tpi in 0..tp_count:
-        let tp_name = pool.get_extra(src)
-        let bound_count = pool.get_extra(src + 1)
-        pool.add_extra(tp_name)
-        pool.add_extra(bound_count)
-        for bi in 0..bound_count:
-            pool.add_extra(pool.get_extra(src + 2 + bi))
-        src = src + 2 + bound_count
-    dst_tp_start
+fn ct_build_derived_struct_decl(mut out: AstPool, decl: i32, name_sym: i32, field_syms: &List[i32], field_types: &List[i32], tp_start: i32, tp_count: i32) -> i32:
+    let derived_tp_start = if tp_count > 0: ct_copy_type_params_with_bound(out, tp_start, tp_count, 0) else: 0
+    let field_count = field_types.len() as i32
+    let extra = out.extra_len()
+    out.add_extra(field_count)
+    for fi in 0..field_count:
+        out.add_extra(field_syms[fi])
+        out.add_extra(field_types[fi])
+        out.add_extra(0)
+    for _ in 0..field_count:
+        out.add_extra(0)
+    out.add_extra(ct_struct_type_decl_vis(out, decl))
+    out.add_extra(derived_tp_start)
+    out.add_extra(tp_count)
+    out.add_node(NodeKind.NK_TYPE_DECL, out.get_start(decl as NodeId), out.get_end(decl as NodeId), name_sym, extra, pack_type_decl_kind(TypeDeclKind.Struct, 0)) as i32
+
+fn ct_build_ref_self_type(mut out: AstPool, intern: &InternPool, decl: i32) -> i32:
+    let start = out.get_start(decl as NodeId)
+    let end = out.get_end(decl as NodeId)
+    let self_named = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0)
+    out.add_node(NodeKind.NK_TYPE_REF, start, end, self_named as i32, 0, 0) as i32
+
+fn ct_build_impl_decl(mut out: AstPool, decl: i32, type_name_sym: i32, trait_sym: i32, method_count: i32, tp_start: i32, tp_count: i32, bound_sym: i32) -> i32:
+    let impl_extra = out.extra_len()
+    out.add_extra(0)
+    out.add_extra(method_count)
+    let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, out.get_start(decl as NodeId), out.get_end(decl as NodeId), type_name_sym, impl_extra, trait_sym)
+    if tp_count > 0:
+        let impl_tp_start = ct_copy_type_params_with_bound(out, tp_start, tp_count, bound_sym)
+        out.add_impl_type_params(impl_node, impl_tp_start, tp_count)
+        let target_type = ct_build_generic_self_type(out, decl, type_name_sym, impl_tp_start, tp_count)
+        out.add_impl_target_type_node(impl_node, target_type as NodeId)
+    impl_node as i32
 
 fn ct_component_id_value(name: &str) -> i64:
     var h: i64 = 5381
@@ -1807,13 +1483,8 @@ fn ct_type_param_sym_for_type_node(pool: &AstPool, type_node: i32, tp_start: i32
     if kind != NodeKind.NK_TYPE_NAMED and kind != NodeKind.NK_IDENT:
         return 0
     let type_sym = pool.get_data0(type_node as NodeId)
-    var pos = tp_start
-    for tpi in 0..tp_count:
-        let tp_sym = pool.get_extra(pos)
-        if tp_sym == type_sym:
-            return tp_sym
-        let bound_count = pool.get_extra(pos + 1)
-        pos = pos + 2 + bound_count
+    if ct_type_param_list_contains(pool, tp_start, tp_count, type_sym):
+        return type_sym
     0
 
 impl Sema:
@@ -1826,9 +1497,22 @@ impl Sema:
         let elem_type = ct_build_type_expr_with_hint(pool, intern, elem_type_id, type_node_hint, node)
         if elem_type == 0:
             return 0
-        let arg_start = pool.extra_len()
-        pool.add_extra(elem_type)
-        pool.add_node(NodeKind.NK_TYPE_GENERIC, pool.get_start(node as NodeId), pool.get_end(node as NodeId), intern.intern("List"), arg_start, 1) as i32
+        let args: List[i32] = []
+        args.push(elem_type)
+        ct_build_generic_type(pool, node, intern.intern("List"), args)
+
+    fn ct_resolve_derive_target(type_name_sym: i32, trait_sym: i32, method_sym: i32, expected_kind: i32) -> TypeId:
+        if method_sym != 0 and lookup_method_sig(type_name_sym, method_sym) >= 0:
+            return 0 as TypeId
+        if trait_sym != 0 and select_trait_impl(type_name_sym, trait_sym) != 0:
+            return 0 as TypeId
+        let tid = lookup_named_type_visible(type_name_sym)
+        if tid == 0:
+            return 0 as TypeId
+        let resolved = resolve_alias(tid as TypeId)
+        if get_type_kind(resolved) != expected_kind:
+            return 0 as TypeId
+        resolved
 
     mut fn ct_generate_soa_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
         let generated: List[i32] = []
@@ -1842,21 +1526,18 @@ impl Sema:
         if lookup_named_type_visible(soa_sym) != 0:
             ct_emit_error(out, decl, "derive SoA target type '" ++ soa_name ++ "' already exists")
             return generated
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let resolved = ct_resolve_derive_target(type_name_sym, 0, 0, TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return generated
 
         let start = out.get_start(decl as NodeId)
         let end = out.get_end(decl as NodeId)
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
-        let soa_tp_start = if tp_count > 0: ct_copy_type_params(out, tp_start, tp_count) else: 0
         let te_start = get_type_d1(resolved)
         let field_count = get_type_d2(resolved)
         let type_extra_start = out.get_data1(decl as NodeId)
+        let field_syms: List[i32] = []
         let soa_field_types: List[i32] = []
         for fi in 0..field_count:
             let field_tid = type_extra[(te_start + fi * 3 + 1)]
@@ -1865,22 +1546,10 @@ impl Sema:
             if list_type == 0:
                 ct_emit_error(out, decl, "could not generate SoA field type")
                 return generated
+            field_syms.push(out.get_extra(type_extra_start + 1 + fi * 3))
             soa_field_types.push(list_type)
 
-        let soa_extra = out.extra_len()
-        out.add_extra(field_count)
-        for fi in 0..field_count:
-            let field_sym = out.get_extra(type_extra_start + 1 + fi * 3)
-            out.add_extra(field_sym)
-            out.add_extra(soa_field_types[fi])
-            out.add_extra(0)
-        for fi in 0..field_count:
-            out.add_extra(0)
-        out.add_extra(ct_struct_type_decl_vis(out, decl))
-        out.add_extra(soa_tp_start)
-        out.add_extra(tp_count)
-        let soa_type_node = out.add_node(NodeKind.NK_TYPE_DECL, start, end, soa_sym, soa_extra, pack_type_decl_kind(TypeDeclKind.Struct, 0))
-        generated.push(soa_type_node as i32)
+        generated.push(ct_build_derived_struct_decl(out, decl, soa_sym, field_syms, soa_field_types, tp_start, tp_count))
 
         let self_sym = intern.intern("self")
         let value_sym = intern.intern("value")
@@ -1890,7 +1559,6 @@ impl Sema:
         let len_sym = intern.intern("len")
         let self_type_sym = intern.intern("Self")
         let i64_sym = intern.intern("i64")
-        let self_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, self_type_sym, 0, 0)
         let soa_self_type = ct_build_generic_self_type(out, decl, soa_sym, tp_start, tp_count)
         let soa_self_ref_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, soa_self_type as i32, 0, 0)
         let source_type = ct_build_generic_self_type(out, decl, type_name_sym, tp_start, tp_count)
@@ -1900,17 +1568,11 @@ impl Sema:
         for fi in 0..field_count:
             let new_callee = out.ct_build_field_access(decl, soa_field_types[fi], new_sym)
             let new_args: List[i32] = []
-            let new_call = out.ct_build_call(decl, new_callee, new_args)
-            new_field_values.push(new_call)
-        let new_field_extra = out.extra_len()
-        for fi in 0..field_count:
-            let field_sym = out.get_extra(type_extra_start + 1 + fi * 3)
-            out.add_extra(field_sym)
-            out.add_extra(new_field_values[fi])
+            new_field_values.push(out.ct_build_call(decl, new_callee, new_args))
         let new_lit_type = if tp_count > 0: self_type_sym else: soa_sym
-        let new_body = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, new_lit_type, new_field_extra, field_count)
+        let new_body = out.ct_build_struct_lit(decl, new_lit_type, field_syms, new_field_values)
         let new_fn_sym = intern.intern(soa_name ++ ".new")
-        let new_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, new_fn_sym, new_body as i32, 0)
+        let new_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, new_fn_sym, new_body, 0)
         out.add_fn_meta(new_fn, 0, soa_self_type as i32, out.extra_len(), 0, 0, 0)
         generated.push(new_fn as i32)
 
@@ -1928,32 +1590,25 @@ impl Sema:
         let soa_value_sym = intern.intern("__soa_value")
         let push_value_ident = out.ct_build_ident(decl, value_sym)
         push_stmts.push(out.add_node(NodeKind.NK_LET_BINDING, start, end, soa_value_sym, push_value_ident as i32, 1) as i32)
-        for fi in 0..field_count:
-            let field_sym = out.get_extra(type_extra_start + 1 + fi * 3)
-            let out_ident = out.ct_build_ident(decl, soa_out_sym)
-            let out_field = out.ct_build_field_access(decl, out_ident, field_sym)
-            let push_callee = out.ct_build_field_access(decl, out_field, push_sym)
-            let value_ident = out.ct_build_ident(decl, soa_value_sym)
-            let value_field = out.ct_build_field_access(decl, value_ident, field_sym)
-            let moved_field = out.add_node(NodeKind.NK_MOVE_ARG, start, end, value_field as i32, 0, 0)
+        for field_sym in field_syms:
+            let out_field = ct_build_self_field(out, decl, soa_out_sym, field_sym)
+            let value_field = ct_build_self_field(out, decl, soa_value_sym, field_sym)
+            let moved_field = out.add_node(NodeKind.NK_MOVE_ARG, start, end, value_field, 0, 0)
             let push_args: List[i32] = []
             push_args.push(moved_field as i32)
-            push_stmts.push(out.ct_build_call(decl, push_callee, push_args))
-        let push_tail = out.ct_build_ident(decl, soa_out_sym)
-        let push_body = out.ct_build_block(decl, push_stmts, push_tail)
+            push_stmts.push(ct_build_method_call(out, decl, out_field, push_sym, push_args))
+        let push_body = out.ct_build_block(decl, push_stmts, out.ct_build_ident(decl, soa_out_sym))
         let push_param_start = out.extra_len()
         out.ct_add_fn_param(self_sym, soa_self_type as i32, FN_PARAM_FLAG_MOVE_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         out.ct_add_fn_param(value_sym, source_type as i32, 0)
         let push_fn_sym = intern.intern(soa_name ++ ".push")
-        let push_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, push_fn_sym, push_body as i32, 0)
+        let push_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, push_fn_sym, push_body, 0)
         out.add_fn_meta(push_fn, 2 * FN_META_REQUIRED_UNIT, soa_self_type as i32, push_param_start, 2, 0, 0)
         generated.push(push_fn as i32)
 
         let get_field_values: List[i32] = []
         for fi in 0..field_count:
-            let field_sym = out.get_extra(type_extra_start + 1 + fi * 3)
-            let self_ident = out.ct_build_ident(decl, self_sym)
-            let self_field = out.ct_build_field_access(decl, self_ident, field_sym)
+            let self_field = ct_build_self_field(out, decl, self_sym, field_syms[fi])
             let idx_ident = out.ct_build_ident(decl, idx_sym)
             // D71: a column is read as `self.col[idx]`, the one element spelling.
             var get_call = out.ct_build_index(decl, self_field, idx_ident)
@@ -1970,53 +1625,35 @@ impl Sema:
             let elem_tid: i32 = type_extra[(te_start + fi * 3 + 1)]
             let field_tp_sym = ct_type_param_sym_for_type_node(out, out.get_extra(type_extra_start + 1 + fi * 3 + 1), tp_start, tp_count)
             if field_tp_sym != 0 or is_copy(elem_tid as TypeId) == 0:
-                let clone_callee = out.ct_build_field_access(decl, get_call, intern.intern("clone"))
                 let clone_args: List[i32] = []
-                get_call = out.ct_build_call(decl, clone_callee, clone_args)
+                get_call = ct_build_method_call(out, decl, get_call, intern.intern("clone"), clone_args)
             get_field_values.push(get_call)
-        let get_field_extra = out.extra_len()
-        for fi in 0..field_count:
-            let field_sym = out.get_extra(type_extra_start + 1 + fi * 3)
-            out.add_extra(field_sym)
-            out.add_extra(get_field_values[fi])
-        let get_body = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, type_name_sym, get_field_extra, field_count)
+        let get_body = out.ct_build_struct_lit(decl, type_name_sym, field_syms, get_field_values)
         let get_param_start = out.extra_len()
         out.ct_add_fn_param(self_sym, soa_self_ref_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         out.ct_add_fn_param(idx_sym, idx_type as i32, 0)
         let get_fn_sym = intern.intern(soa_name ++ ".get")
-        let get_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, get_fn_sym, get_body as i32, 0)
+        let get_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, get_fn_sym, get_body, 0)
         out.add_fn_meta(get_fn, 2 * FN_META_REQUIRED_UNIT, source_type as i32, get_param_start, 2, 0, 0)
         generated.push(get_fn as i32)
 
         var len_body = out.ct_build_int_lit(decl, 0)
         if field_count > 0:
-            let first_field_sym = out.get_extra(type_extra_start + 1)
-            let self_ident = out.ct_build_ident(decl, self_sym)
-            let self_field = out.ct_build_field_access(decl, self_ident, first_field_sym)
-            let len_callee = out.ct_build_field_access(decl, self_field, len_sym)
+            let self_field = ct_build_self_field(out, decl, self_sym, field_syms[0])
             let len_args: List[i32] = []
-            len_body = out.ct_build_call(decl, len_callee, len_args)
+            len_body = ct_build_method_call(out, decl, self_field, len_sym, len_args)
         let len_param_start = out.extra_len()
         out.ct_add_fn_param(self_sym, soa_self_ref_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let len_ret = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, i64_sym, 0, 0)
         let len_fn_sym = intern.intern(soa_name ++ ".len")
-        let len_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, len_fn_sym, len_body as i32, 0)
+        let len_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, len_fn_sym, len_body, 0)
         out.add_fn_meta(len_fn, FN_META_REQUIRED_UNIT, len_ret as i32, len_param_start, 1, 0, 0)
         generated.push(len_fn as i32)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(4)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, soa_sym, impl_extra, 0)
-        if tp_count > 0:
-            // get()'s row rebuild clones type-param fields, so the SoA impl
-            // requires Clone on every element param (primitives satisfy it
-            // via traits.with).
-            let impl_tp_start = ct_copy_type_params_with_bound(out, tp_start, tp_count, intern.intern("Clone"))
-            out.add_impl_type_params(impl_node, impl_tp_start, tp_count)
-            let target_type = ct_build_generic_self_type(out, decl, soa_sym, impl_tp_start, tp_count)
-            out.add_impl_target_type_node(impl_node, target_type as NodeId)
-        generated.push(impl_node as i32)
+        // get()'s row rebuild clones type-param fields, so the SoA impl
+        // requires Clone on every element param (primitives satisfy it
+        // via traits.with).
+        generated.push(ct_build_impl_decl(out, decl, soa_sym, 0, 4, tp_start, tp_count, intern.intern("Clone")))
         generated
 
     fn ct_build_default_value_expr(mut pool: AstPool, intern: &InternPool, type_id: i32, type_node_hint: i32, node: i32, tp_start: i32, tp_count: i32) -> i32:
@@ -2030,26 +1667,8 @@ impl Sema:
                 ct_build_type_expr(pool, intern, type_id, node)
         if type_node == 0:
             return 0
-        let default_sym = intern.intern("default")
-        let callee = pool.add_node(NodeKind.NK_FIELD_ACCESS, pool.get_start(node as NodeId), pool.get_end(node as NodeId), type_node, default_sym, 0)
         let no_args: List[i32] = []
-        pool.ct_build_call(node, callee as i32, no_args)
-
-fn ct_add_generated_impl_target(mut out: AstPool, decl: i32, impl_node: i32, type_name_sym: i32, tp_start: i32, tp_count: i32, trait_sym: i32):
-    if tp_count <= 0:
-        return
-    let impl_tp_start = ct_copy_type_params_with_bound(out, tp_start, tp_count, trait_sym)
-    out.add_impl_type_params(impl_node as NodeId, impl_tp_start, tp_count)
-    let target_type = ct_build_generic_self_type(out, decl, type_name_sym, impl_tp_start, tp_count)
-    out.add_impl_target_type_node(impl_node as NodeId, target_type as NodeId)
-
-fn ct_add_marker_impl(mut out: AstPool, decl: i32, type_name_sym: i32, trait_sym: i32, tp_start: i32, tp_count: i32):
-    let impl_extra = out.extra_len()
-    out.add_extra(0)
-    out.add_extra(0)
-    let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, out.get_start(decl as NodeId), out.get_end(decl as NodeId), type_name_sym, impl_extra, trait_sym)
-    ct_add_generated_impl_target(out, decl, impl_node as i32, type_name_sym, tp_start, tp_count, trait_sym)
-    impl_node as i32
+        ct_build_method_call(pool, node, type_node, intern.intern("default"), no_args)
 
 impl Sema:
     mut fn ct_type_can_supply_derive_trait(out: &AstPool, intern: &InternPool, tid: i32, trait_sym: i32, all_sym: i32) -> i32:
@@ -2073,19 +1692,14 @@ impl Sema:
             return false
         let sub_kind = type_decl_sub_kind(out.get_data2(decl as NodeId))
         if trait_sym == intern.intern("Display"):
-            if sub_kind == TypeDeclKind.Enum or sub_kind == TypeDeclKind.DiscEnum:
-                return true
-            return false
+            return type_decl_is_enum(sub_kind)
         // #1289: `derive(all)` on an enum takes Debug (always) and Clone
         // when every payload can supply it; the other traits stay struct-only.
-        if sub_kind == TypeDeclKind.Enum or sub_kind == TypeDeclKind.DiscEnum:
+        if type_decl_is_enum(sub_kind):
             if trait_sym != intern.intern("Debug") and trait_sym != syms.clone_trait:
                 return false
-            let enum_tid = lookup_named_type_visible(out.get_data0(decl as NodeId))
-            if enum_tid == 0:
-                return false
-            let enum_resolved = resolve_alias(enum_tid as TypeId)
-            if get_type_kind(enum_resolved) != TypeKind.TY_ENUM:
+            let enum_resolved = ct_resolve_derive_target(out.get_data0(decl as NodeId), 0, 0, TypeKind.TY_ENUM)
+            if enum_resolved as i32 == 0:
                 return false
             var pos = get_type_d1(enum_resolved)
             for _ in 0..get_type_d2(enum_resolved):
@@ -2098,12 +1712,8 @@ impl Sema:
             return true
         if sub_kind != TypeDeclKind.Struct:
             return false
-        let type_name_sym = out.get_data0(decl as NodeId)
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return false
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let resolved = ct_resolve_derive_target(out.get_data0(decl as NodeId), 0, 0, TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return false
         let te_start = get_type_d1(resolved)
         let field_count = get_type_d2(resolved)
@@ -2254,10 +1864,12 @@ fn ct_type_node_mentions_type_param(out: &AstPool, node: i32, tp_start: i32, tp_
     false
 
 impl Sema:
-    mut fn ct_validate_explicit_struct_derive_fields(out: &AstPool, intern: &InternPool, decl: i32, trait_sym: i32, all_sym: i32) -> bool:
+    mut fn ct_validate_explicit_derive(out: &AstPool, intern: &InternPool, decl: i32, trait_sym: i32, all_sym: i32, is_enum: bool) -> bool:
         let assumed = sema_pair_key(out.get_data0(decl as NodeId), trait_sym)
         derives_assumed.insert(assumed, 1)
-        let ok = ct_check_struct_derive_fields(out, intern, decl, trait_sym, all_sym)
+        let ok =
+            if is_enum: ct_check_enum_derive_payloads(out, intern, decl, trait_sym, all_sym)
+            else: ct_check_struct_derive_fields(out, intern, decl, trait_sym, all_sym)
         derives_assumed.remove(assumed)
         ok
 
@@ -2269,11 +1881,8 @@ impl Sema:
             ct_emit_error(out, decl, "cannot derive " ++ trait_name ++ " for a non-struct type")
             return false
         let type_name_sym = out.get_data0(decl as NodeId)
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return false
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let resolved = ct_resolve_derive_target(type_name_sym, 0, 0, TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return false
         let te_start = get_type_d1(resolved)
         let field_count = get_type_d2(resolved)
@@ -2297,23 +1906,13 @@ impl Sema:
     // inert attribute. Payload type nodes follow SemaDecl's enum layout:
     // extra[0] = variant count, then per variant [name, payload_count,
     // payload type nodes...] (a disc enum leads with its repr node).
-    mut fn ct_validate_explicit_enum_derive_payloads(out: &AstPool, intern: &InternPool, decl: i32, trait_sym: i32, all_sym: i32) -> bool:
-        let assumed = sema_pair_key(out.get_data0(decl as NodeId), trait_sym)
-        derives_assumed.insert(assumed, 1)
-        let ok = ct_check_enum_derive_payloads(out, intern, decl, trait_sym, all_sym)
-        derives_assumed.remove(assumed)
-        ok
-
     mut fn ct_check_enum_derive_payloads(out: &AstPool, intern: &InternPool, decl: i32, trait_sym: i32, all_sym: i32) -> bool:
         if type_decl_has_derive(decl, trait_sym) == false:
             return true
         let trait_name = intern.resolve(trait_sym as Symbol)
         let type_name_sym = out.get_data0(decl as NodeId)
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return false
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_ENUM:
+        let resolved = ct_resolve_derive_target(type_name_sym, 0, 0, TypeKind.TY_ENUM)
+        if resolved as i32 == 0:
             return false
         let tp_start = ct_type_decl_tp_start(out, decl)
         let tp_count = ct_type_decl_tp_count(out, decl)
@@ -2338,8 +1937,7 @@ impl Sema:
         true
 
 fn ct_type_decl_is_enum(out: &AstPool, decl: i32):
-    let sub_kind = type_decl_sub_kind(out.get_data2(decl as NodeId))
-    sub_kind == TypeDeclKind.Enum or sub_kind == TypeDeclKind.DiscEnum
+    type_decl_is_enum(type_decl_sub_kind(out.get_data2(decl as NodeId)))
 
 // Positional payload binding names for a generated enum match arm; the
 // parser keeps no payload names (Parser.with `Variant(name: Type)` skips them).
@@ -2406,10 +2004,6 @@ fn ct_build_return(mut out: AstPool, decl: i32, value: i32):
 fn ct_build_let_binding(mut out: AstPool, decl: i32, name_sym: i32, value: i32):
     out.add_node(NodeKind.NK_LET_BINDING, out.get_start(decl as NodeId), out.get_end(decl as NodeId), name_sym, value, 0) as i32
 
-fn ct_build_empty_block(mut out: AstPool, decl: i32):
-    let stmts: List[i32] = []
-    out.ct_build_block(decl, stmts, 0)
-
 fn ct_build_if_expr(mut out: AstPool, decl: i32, cond: i32, then_body: i32, else_body: i32):
     out.add_node(NodeKind.NK_IF_EXPR, out.get_start(decl as NodeId), out.get_end(decl as NodeId), cond, then_body, else_body) as i32
 
@@ -2422,9 +2016,7 @@ impl Sema:
         let type_name_sym = out.get_data0(decl as NodeId)
         if select_trait_impl(type_name_sym, copy_trait_sym) != 0:
             return generated
-        let tp_count = ct_type_decl_tp_count(out, decl)
-        let tp_start = ct_type_decl_tp_start(out, decl)
-        generated.push(ct_add_marker_impl(out, decl, type_name_sym, copy_trait_sym, tp_start, tp_count))
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, copy_trait_sym, 0, ct_type_decl_tp_start(out, decl), ct_type_decl_tp_count(out, decl), copy_trait_sym))
         generated
 
     mut fn ct_generate_default_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -2433,21 +2025,11 @@ impl Sema:
             return generated
 
         let default_trait_sym = intern.intern("Default")
-        let all_sym = intern.intern("all")
-        if ct_validate_explicit_struct_derive_fields(out, intern, decl, default_trait_sym, all_sym) == false:
+        if ct_validate_explicit_derive(out, intern, decl, default_trait_sym, intern.intern("all"), false) == false:
             return generated
-        let default_method_sym = intern.intern("default")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, default_method_sym) >= 0:
-            return generated
-        if select_trait_impl(type_name_sym, default_trait_sym) != 0:
-            return generated
-
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let resolved = ct_resolve_derive_target(type_name_sym, default_trait_sym, intern.intern("default"), TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return generated
 
         let start = out.get_start(decl as NodeId)
@@ -2474,26 +2056,12 @@ impl Sema:
                 return generated
             field_syms.push(field_sym)
             field_values.push(field_default)
-        let field_extra = out.extra_len()
-        for fi2 in 0..field_values.len():
-            out.add_extra(field_syms[fi2])
-            out.add_extra(field_values[fi2])
-        let body = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, struct_lit_type, field_extra, field_count)
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let body = out.ct_build_struct_lit(decl, struct_lit_type, field_syms, field_values)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, 0, ret_type as i32, out.extra_len(), 0, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, default_trait_sym)
-        if tp_count > 0:
-            let impl_tp_start = ct_copy_type_params_with_bound(out, tp_start, tp_count, default_trait_sym)
-            out.add_impl_type_params(impl_node, impl_tp_start, tp_count)
-            let target_type = ct_build_generic_self_type(out, decl, type_name_sym, impl_tp_start, tp_count)
-            out.add_impl_target_type_node(impl_node, target_type as NodeId)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, default_trait_sym, 1, tp_start, tp_count, default_trait_sym))
         generated
 
     mut fn ct_generate_eq_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -2502,21 +2070,12 @@ impl Sema:
             return generated
 
         let eq_trait_sym = intern.intern("Eq")
-        let all_sym = intern.intern("all")
-        if ct_validate_explicit_struct_derive_fields(out, intern, decl, eq_trait_sym, all_sym) == false:
+        if ct_validate_explicit_derive(out, intern, decl, eq_trait_sym, intern.intern("all"), false) == false:
             return generated
         let eq_method_sym = intern.intern("eq")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, eq_method_sym) >= 0:
-            return generated
-        if select_trait_impl(type_name_sym, eq_trait_sym) != 0:
-            return generated
-
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let resolved = ct_resolve_derive_target(type_name_sym, eq_trait_sym, eq_method_sym, TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)
@@ -2524,15 +2083,12 @@ impl Sema:
         let end = out.get_end(decl as NodeId)
         let self_sym = intern.intern("self")
         let other_sym = intern.intern("other")
-        let bool_sym = intern.intern("bool")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
         // §11.7: `Eq.eq` and `Ord.cmp` observe both operands.
-        let self_named = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0)
-        let self_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, self_named as i32, 0, 0)
-        let other_named = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0)
-        let other_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, other_named as i32, 0, 0)
-        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, bool_sym, 0, 0)
+        let self_type = ct_build_ref_self_type(out, intern, decl)
+        let other_type = ct_build_ref_self_type(out, intern, decl)
+        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("bool"), 0, 0)
 
         let te_start = get_type_d1(resolved)
         let field_count = get_type_d2(resolved)
@@ -2541,8 +2097,7 @@ impl Sema:
         for fi in 0..field_count:
             let field_sym = type_extra[(te_start + fi * 3)]
             let lhs_field = ct_build_self_field(out, decl, self_sym, field_sym)
-            let other_ident = out.ct_build_ident(decl, other_sym)
-            let rhs_field = out.ct_build_field_access(decl, other_ident, field_sym)
+            let rhs_field = ct_build_self_field(out, decl, other_sym, field_sym)
             let args: List[i32] = []
             args.push(rhs_field)
             let eq_call = ct_build_method_call(out, decl, lhs_field, eq_method_sym, args)
@@ -2553,20 +2108,14 @@ impl Sema:
                 body = out.ct_build_binary(decl, BinaryOp.OP_AND, body, eq_call)
 
         let param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, self_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
-        out.ct_add_fn_param(other_sym, other_type as i32, 0)
+        out.ct_add_fn_param(self_sym, self_type, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
+        out.ct_add_fn_param(other_sym, other_type, 0)
         let fn_sym = intern.intern(type_name ++ ".eq")
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, 2 * FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 2, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, eq_trait_sym)
-        ct_add_generated_impl_target(out, decl, impl_node as i32, type_name_sym, tp_start, tp_count, eq_trait_sym)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, eq_trait_sym, 1, tp_start, tp_count, eq_trait_sym))
         generated
 
     mut fn ct_generate_ord_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -2575,21 +2124,12 @@ impl Sema:
             return generated
 
         let ord_trait_sym = intern.intern("Ord")
-        let all_sym = intern.intern("all")
-        if ct_validate_explicit_struct_derive_fields(out, intern, decl, ord_trait_sym, all_sym) == false:
+        if ct_validate_explicit_derive(out, intern, decl, ord_trait_sym, intern.intern("all"), false) == false:
             return generated
         let cmp_method_sym = intern.intern("cmp")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, cmp_method_sym) >= 0:
-            return generated
-        if select_trait_impl(type_name_sym, ord_trait_sym) != 0:
-            return generated
-
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let resolved = ct_resolve_derive_target(type_name_sym, ord_trait_sym, cmp_method_sym, TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)
@@ -2597,15 +2137,12 @@ impl Sema:
         let end = out.get_end(decl as NodeId)
         let self_sym = intern.intern("self")
         let other_sym = intern.intern("other")
-        let i32_sym = intern.intern("i32")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
         // §11.7: `Eq.eq` and `Ord.cmp` observe both operands.
-        let self_named = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0)
-        let self_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, self_named as i32, 0, 0)
-        let other_named = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0)
-        let other_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, other_named as i32, 0, 0)
-        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, i32_sym, 0, 0)
+        let self_type = ct_build_ref_self_type(out, intern, decl)
+        let other_type = ct_build_ref_self_type(out, intern, decl)
+        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("i32"), 0, 0)
 
         let te_start = get_type_d1(resolved)
         let field_count = get_type_d2(resolved)
@@ -2613,34 +2150,26 @@ impl Sema:
         for fi in 0..field_count:
             let field_sym = type_extra[(te_start + fi * 3)]
             let lhs_field = ct_build_self_field(out, decl, self_sym, field_sym)
-            let other_ident = out.ct_build_ident(decl, other_sym)
-            let rhs_field = out.ct_build_field_access(decl, other_ident, field_sym)
+            let rhs_field = ct_build_self_field(out, decl, other_sym, field_sym)
             let args: List[i32] = []
             args.push(rhs_field)
             let cmp_call = ct_build_method_call(out, decl, lhs_field, cmp_method_sym, args)
             let tmp_sym = intern.intern("__with_derive_cmp_" ++ with_i64_to_str(fi))
             stmts.push(ct_build_let_binding(out, decl, tmp_sym, cmp_call))
-            let tmp_ident = out.ct_build_ident(decl, tmp_sym)
-            let neq_zero = out.ct_build_binary(decl, BinaryOp.OP_NEQ, tmp_ident, out.ct_build_int_lit(decl, 0))
+            let neq_zero = out.ct_build_binary(decl, BinaryOp.OP_NEQ, out.ct_build_ident(decl, tmp_sym), out.ct_build_int_lit(decl, 0))
             let ret_tmp = ct_build_return(out, decl, out.ct_build_ident(decl, tmp_sym))
-            stmts.push(ct_build_if_expr(out, decl, neq_zero, ret_tmp, ct_build_empty_block(out, decl)))
+            stmts.push(ct_build_if_expr(out, decl, neq_zero, ret_tmp, out.ct_empty_block(decl)))
         let body = out.ct_build_block(decl, stmts, out.ct_build_int_lit(decl, 0))
 
         let param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, self_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
-        out.ct_add_fn_param(other_sym, other_type as i32, 0)
+        out.ct_add_fn_param(self_sym, self_type, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
+        out.ct_add_fn_param(other_sym, other_type, 0)
         let fn_sym = intern.intern(type_name ++ ".cmp")
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, 2 * FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 2, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, ord_trait_sym)
-        ct_add_generated_impl_target(out, decl, impl_node as i32, type_name_sym, tp_start, tp_count, ord_trait_sym)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, ord_trait_sym, 1, tp_start, tp_count, ord_trait_sym))
         generated
 
 fn ct_build_fstring_self(mut out: AstPool, decl: i32, self_sym: i32, debug_mode: i32, deref_self: i32):
@@ -2674,31 +2203,24 @@ impl Sema:
         let start = out.get_start(decl as NodeId)
         let end = out.get_end(decl as NodeId)
         let self_sym = intern.intern("self")
-        let self_type_named = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0)
         let self_type =
             if receiver_flags == FN_PARAM_FLAG_REF_SELF:
-                out.add_node(NodeKind.NK_TYPE_REF, start, end, self_type_named as i32, 0, 0)
+                ct_build_ref_self_type(out, intern, decl)
             else:
-                self_type_named
+                out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0) as i32
         let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("str"), 0, 0)
         let body = ct_build_fstring_self(out, decl, self_sym, debug_mode, (receiver_flags == FN_PARAM_FLAG_REF_SELF) as i32)
 
         let param_start = out.extra_len()
         // #727: this receiver is compiler-synthesized — the user never wrote
         // it, so it must not count against the D7 self-less surface audit.
-        out.ct_add_fn_param(self_sym, self_type as i32, receiver_flags | FN_PARAM_FLAG_SYNTH_RECEIVER)
+        out.ct_add_fn_param(self_sym, self_type, receiver_flags | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let fn_sym = intern.intern(type_name ++ "." ++ intern.resolve(method_sym as Symbol))
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 1, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, trait_sym)
-        ct_add_generated_impl_target(out, decl, impl_node as i32, type_name_sym, ct_type_decl_tp_start(out, decl), ct_type_decl_tp_count(out, decl), trait_sym)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, trait_sym, 1, ct_type_decl_tp_start(out, decl), ct_type_decl_tp_count(out, decl), trait_sym))
         generated
 
     mut fn ct_generate_error_decl_impls(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -2715,12 +2237,10 @@ impl Sema:
         for debug_impl_item in debug_impl:
             generated.push(debug_impl_item)
 
-        let display_impl = ct_generate_error_format_impl(out, intern, decl, intern.intern("Display"), intern.intern("to_str"), 0, FN_PARAM_FLAG_MOVE_SELF)
-        for display_impl_item in display_impl:
+        for display_impl_item in ct_generate_error_format_impl(out, intern, decl, intern.intern("Display"), intern.intern("to_str"), 0, FN_PARAM_FLAG_MOVE_SELF):
             generated.push(display_impl_item)
 
-        let error_impl = ct_generate_error_format_impl(out, intern, decl, intern.intern("Error"), intern.intern("display"), 0, FN_PARAM_FLAG_REF_SELF)
-        for error_impl_item in error_impl:
+        for error_impl_item in ct_generate_error_format_impl(out, intern, decl, intern.intern("Error"), intern.intern("display"), 0, FN_PARAM_FLAG_REF_SELF):
             generated.push(error_impl_item)
 
         generated
@@ -2732,33 +2252,22 @@ impl Sema:
             return generated
 
         let debug_trait_sym = intern.intern("Debug")
-        let debug_method_sym = intern.intern("debug_str")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, debug_method_sym) >= 0:
-            return generated
-        if select_trait_impl(type_name_sym, debug_trait_sym) != 0:
-            return generated
-
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != (if is_enum: TypeKind.TY_ENUM else: TypeKind.TY_STRUCT):
+        let resolved = ct_resolve_derive_target(type_name_sym, debug_trait_sym, intern.intern("debug_str"), if is_enum: TypeKind.TY_ENUM else: TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl as NodeId)
         let end = out.get_end(decl as NodeId)
         let self_sym = intern.intern("self")
-        let str_sym = intern.intern("str")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
         // The trait declares `fn debug_str(self: &Self)`: the derive observes.
         // A consuming receiver moved a non-Copy field out of `self.field.debug_str()`
         // (D32) and moved the caller's binding (#1289's Wrap { tag: S }).
-        let self_pointee_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0)
-        let self_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, self_pointee_type as i32, 0, 0)
-        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, str_sym, 0, 0)
+        let self_type = ct_build_ref_self_type(out, intern, decl)
+        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("str"), 0, 0)
 
         // §11.8 / D61: the derived debug_str IS the generated form — `f"{self:?}"`
         // — so `x.debug_str()` and `f"{x:?}"` agree at every depth. `:?`
@@ -2767,63 +2276,45 @@ impl Sema:
         out.mark_generated_debug_type(type_name_sym)
 
         let param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, self_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
+        out.ct_add_fn_param(self_sym, self_type, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let fn_sym = intern.intern(type_name ++ ".debug_str")
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 1, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, debug_trait_sym)
-        ct_add_generated_impl_target(out, decl, impl_node as i32, type_name_sym, tp_start, tp_count, debug_trait_sym)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, debug_trait_sym, 1, tp_start, tp_count, debug_trait_sym))
         generated
 
     mut fn ct_generate_display_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
         let generated: List[i32] = []
         let display_trait_sym = intern.intern("Display")
-        let sub_kind = type_decl_sub_kind(out.get_data2(decl as NodeId))
-        if sub_kind != TypeDeclKind.Enum and sub_kind != TypeDeclKind.DiscEnum:
+        if not ct_type_decl_is_enum(out, decl):
             if type_decl_has_derive(decl, display_trait_sym):
                 ct_emit_error(out, decl, "cannot derive Display for a non-enum type")
             return generated
 
-        let to_str_sym = intern.intern("to_str")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, to_str_sym) >= 0:
-            return generated
-        if select_trait_impl(type_name_sym, display_trait_sym) != 0:
-            return generated
-
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_ENUM:
+        let resolved = ct_resolve_derive_target(type_name_sym, display_trait_sym, intern.intern("to_str"), TypeKind.TY_ENUM)
+        if resolved as i32 == 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl as NodeId)
         let end = out.get_end(decl as NodeId)
         let self_sym = intern.intern("self")
-        let str_sym = intern.intern("str")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
         // The trait observes (`fn to_str(self: &Self)`); the derived method
         // takes `&self` and matches the pointee, so a `T: Display` view such
         // as `print[T: Display](v: &T)` reaches it without consuming.
-        let self_type_named = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("Self"), 0, 0)
-        let self_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, self_type_named as i32, 0, 0)
-        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, str_sym, 0, 0)
+        let self_type = ct_build_ref_self_type(out, intern, decl)
+        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("str"), 0, 0)
 
         let te_start = get_type_d1(resolved)
         let variant_count = get_type_d2(resolved)
         let arms: List[i32] = []
         var pos = te_start
-        for vi in 0..variant_count:
+        for _ in 0..variant_count:
             let variant_sym = type_extra[pos]
             let payload_count = type_extra[(pos + 1)]
             let pat =
@@ -2835,30 +2326,19 @@ impl Sema:
                 else:
                     out.add_node(NodeKind.NK_PAT_VARIANT, start, end, variant_sym, 0, 0)
             let body = out.ct_build_string_lit(intern, decl, intern.resolve(variant_sym as Symbol))
-            let arm = out.add_node(NodeKind.NK_MATCH_ARM, start, end, pat as i32, body, 0)
-            arms.push(arm as i32)
+            arms.push(out.add_node(NodeKind.NK_MATCH_ARM, start, end, pat as i32, body, 0) as i32)
             pos = pos + 2 + payload_count
-        let arm_start = out.extra_len()
-        for arm in arms:
-            out.add_extra(arm)
-        let self_ident = out.ct_build_ident(decl, self_sym)
-        let subject = out.add_node(NodeKind.NK_UNARY, start, end, UnaryOp.UOP_DEREF, self_ident, 0)
-        let body = out.add_node(NodeKind.NK_MATCH, start, end, subject as i32, arm_start, variant_count)
+        let subject = out.add_node(NodeKind.NK_UNARY, start, end, UnaryOp.UOP_DEREF, out.ct_build_ident(decl, self_sym), 0)
+        let body = ct_build_match(out, decl, subject as i32, arms)
 
         let param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, self_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
+        out.ct_add_fn_param(self_sym, self_type, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let fn_sym = intern.intern(type_name ++ ".to_str")
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 1, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, display_trait_sym)
-        ct_add_generated_impl_target(out, decl, impl_node as i32, type_name_sym, tp_start, tp_count, display_trait_sym)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, display_trait_sym, 1, tp_start, tp_count, display_trait_sym))
         generated
 
     // #1289: an enum's Clone arm rebuilds the variant from its payloads —
@@ -2893,24 +2373,12 @@ impl Sema:
             return generated
 
         let clone_trait_sym = intern.intern("Clone")
-        let all_sym = intern.intern("all")
-        let payloads_ok =
-            if is_enum: ct_validate_explicit_enum_derive_payloads(out, intern, decl, clone_trait_sym, all_sym)
-            else: ct_validate_explicit_struct_derive_fields(out, intern, decl, clone_trait_sym, all_sym)
-        if payloads_ok == 0:
+        if ct_validate_explicit_derive(out, intern, decl, clone_trait_sym, intern.intern("all"), is_enum) == false:
             return generated
         let clone_method_sym = intern.intern("clone")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, clone_method_sym) >= 0:
-            return generated
-        if select_trait_impl(type_name_sym, clone_trait_sym) != 0:
-            return generated
-
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != (if is_enum: TypeKind.TY_ENUM else: TypeKind.TY_STRUCT):
+        let resolved = ct_resolve_derive_target(type_name_sym, clone_trait_sym, clone_method_sym, if is_enum: TypeKind.TY_ENUM else: TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)
@@ -2947,29 +2415,17 @@ impl Sema:
                         ct_build_method_call(out, decl, field_expr, clone_method_sym, no_args)
                 field_syms.push(field_sym)
                 field_values.push(field_value)
-
-            let field_extra = out.extra_len()
-            for fi2 in 0..field_values.len():
-                out.add_extra(field_syms[fi2])
-                out.add_extra(field_values[fi2])
-            body = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, struct_lit_type, field_extra, field_count) as i32
-        let self_pointee_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, self_type_sym, 0, 0)
-        let self_param_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, self_pointee_type as i32, 0, 0)
+            body = out.ct_build_struct_lit(decl, struct_lit_type, field_syms, field_values)
+        let self_param_type = ct_build_ref_self_type(out, intern, decl)
         let param_start = out.extra_len()
-        out.ct_add_fn_param(self_sym, self_param_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
+        out.ct_add_fn_param(self_sym, self_param_type, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
 
         let fn_sym = intern.intern(type_name ++ ".clone")
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 1, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, clone_trait_sym)
-        ct_add_generated_impl_target(out, decl, impl_node as i32, type_name_sym, tp_start, tp_count, clone_trait_sym)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, clone_trait_sym, 1, tp_start, tp_count, clone_trait_sym))
         generated
 
     mut fn ct_generate_builder_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -2993,11 +2449,8 @@ impl Sema:
             ct_emit_error(out, decl, "derive Builder target method '" ++ type_name ++ ".builder' already exists")
             return generated
 
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let resolved = ct_resolve_derive_target(type_name_sym, 0, 0, TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return generated
 
         let start = out.get_start(decl as NodeId)
@@ -3024,38 +2477,22 @@ impl Sema:
             builder_field_syms.push(type_extra[(te_start + fi2 * 3)])
             let field_type_node = out.get_extra(type_extra_start + 1 + fi2 * 3 + 1)
             let field_type = out.ct_clone_tree_with_subst(field_type_node, 0, 0, 0, 0)
-            let option_type = ct_build_option_type(out, intern, decl, field_type)
-            builder_field_types.push(option_type)
+            builder_field_types.push(ct_build_option_type(out, intern, decl, field_type))
 
-        let builder_tp_start = if tp_count > 0: ct_copy_type_params(out, tp_start, tp_count) else: 0
-        let builder_extra = out.extra_len()
-        out.add_extra(field_count)
-        for fi2b in 0..field_count:
-            out.add_extra(builder_field_syms[fi2b])
-            out.add_extra(builder_field_types[fi2b])
-            out.add_extra(0)
-        for fi3 in 0..field_count:
-            out.add_extra(0)
-        out.add_extra(ct_struct_type_decl_vis(out, decl))
-        out.add_extra(builder_tp_start)
-        out.add_extra(tp_count)
-        let builder_type_node = out.add_node(NodeKind.NK_TYPE_DECL, start, end, builder_sym, builder_extra, pack_type_decl_kind(TypeDeclKind.Struct, 0))
-        generated.push(builder_type_node as i32)
+        generated.push(ct_build_derived_struct_decl(out, decl, builder_sym, builder_field_syms, builder_field_types, tp_start, tp_count))
 
         let builder_self_type = ct_build_generic_self_type(out, decl, builder_sym, tp_start, tp_count)
         for fi4 in 0..field_count:
-            let field_sym = type_extra[(te_start + fi4 * 3)]
+            let field_sym = builder_field_syms[fi4]
             let field_type_node = out.get_extra(type_extra_start + 1 + fi4 * 3 + 1)
             let param_type = out.ct_clone_tree_with_subst(field_type_node, 0, 0, 0, 0)
-            let val_ident = out.ct_build_ident(decl, val_sym)
             let some_args: List[i32] = []
-            some_args.push(val_ident)
+            some_args.push(out.ct_build_ident(decl, val_sym))
             let some_value = ct_build_variant_call(out, intern, decl, "Some", some_args)
             let update_extra = out.extra_len()
             out.add_extra(field_sym)
             out.add_extra(some_value)
-            let source_self = out.ct_build_ident(decl, self_sym)
-            let body = out.add_node(NodeKind.NK_RECORD_UPDATE, start, end, source_self, update_extra, 1)
+            let body = out.add_node(NodeKind.NK_RECORD_UPDATE, start, end, out.ct_build_ident(decl, self_sym), update_extra, 1)
             let param_start = out.extra_len()
             out.ct_add_fn_param(self_sym, builder_self_type as i32, FN_PARAM_FLAG_MOVE_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
             out.ct_add_fn_param(val_sym, param_type, 0)
@@ -3073,14 +2510,12 @@ impl Sema:
         // path), exactly as the SoA push does.
         let build_owner_sym = intern.intern("__builder")
         let build_stmts: List[i32] = []
-        let build_self_ident = out.ct_build_ident(decl, self_sym)
-        build_stmts.push(out.add_node(NodeKind.NK_LET_BINDING, start, end, build_owner_sym, build_self_ident as i32, 1) as i32)
-        let field_syms: List[i32] = []
+        build_stmts.push(out.add_node(NodeKind.NK_LET_BINDING, start, end, build_owner_sym, out.ct_build_ident(decl, self_sym), 1) as i32)
         let field_values: List[i32] = []
         for fi5 in 0..field_count:
-            let field_sym = type_extra[(te_start + fi5 * 3)]
+            let field_sym = builder_field_syms[fi5]
             let owner_field = ct_build_self_field(out, decl, build_owner_sym, field_sym)
-            let opt_value = out.add_node(NodeKind.NK_MOVE_ARG, start, end, owner_field as i32, 0, 0) as i32
+            let opt_value = out.add_node(NodeKind.NK_MOVE_ARG, start, end, owner_field, 0, 0) as i32
             let default_node = out.get_extra(type_extra_start + 1 + fi5 * 3 + 2)
             var fallback: i32 = 0
             if default_node != 0:
@@ -3091,61 +2526,30 @@ impl Sema:
                 let missing = ct_build_variant_shorthand(out, intern, decl, "MissingField", missing_args)
                 let err_args: List[i32] = []
                 err_args.push(missing)
-                let err_value = ct_build_variant_call(out, intern, decl, "Err", err_args)
-                fallback = ct_build_return(out, decl, err_value)
-            let value = out.ct_build_binary(decl, BinaryOp.OP_DEFAULT, opt_value, fallback)
-            field_syms.push(field_sym)
-            field_values.push(value)
-        let build_field_extra = out.extra_len()
-        for fi6 in 0..field_values.len():
-            out.add_extra(field_syms[fi6])
-            out.add_extra(field_values[fi6])
-        let build_lit = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, type_name_sym, build_field_extra, field_count)
-        let build_body = out.ct_build_block(decl, build_stmts, build_lit as i32)
+                fallback = ct_build_return(out, decl, ct_build_variant_call(out, intern, decl, "Err", err_args))
+            field_values.push(out.ct_build_binary(decl, BinaryOp.OP_DEFAULT, opt_value, fallback))
+        let build_lit = out.ct_build_struct_lit(decl, type_name_sym, builder_field_syms, field_values)
+        let build_body = out.ct_build_block(decl, build_stmts, build_lit)
         let build_param_start = out.extra_len()
         out.ct_add_fn_param(self_sym, builder_self_type as i32, FN_PARAM_FLAG_MOVE_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let build_fn_sym = intern.intern(builder_name ++ ".build")
-        let build_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, build_fn_sym, build_body as i32, 0)
+        let build_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, build_fn_sym, build_body, 0)
         out.add_fn_meta(build_fn, FN_META_REQUIRED_UNIT, build_ret_type, build_param_start, 1, 0, 0)
         generated.push(build_fn as i32)
 
         let none_sym = intern.intern("None")
-        let ctor_fields: List[i32] = []
-        for fi7 in 0..field_count:
-            let field_sym = type_extra[(te_start + fi7 * 3)]
-            ctor_fields.push(field_sym)
-            ctor_fields.push(out.ct_build_ident(decl, none_sym))
-        let ctor_extra = out.extra_len()
-        for ctor_field in ctor_fields:
-            out.add_extra(ctor_field)
-        let ctor_body = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, builder_sym, ctor_extra, field_count)
+        let ctor_values: List[i32] = []
+        for _ in 0..field_count:
+            ctor_values.push(out.ct_build_ident(decl, none_sym))
+        let ctor_body = out.ct_build_struct_lit(decl, builder_sym, builder_field_syms, ctor_values)
         let builder_ret_type = ct_build_generic_self_type(out, decl, builder_sym, tp_start, tp_count)
         let ctor_fn_sym = intern.intern(type_name ++ ".builder")
-        let ctor_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, ctor_fn_sym, ctor_body as i32, 0)
+        let ctor_fn = out.add_node(NodeKind.NK_FN_DECL, start, end, ctor_fn_sym, ctor_body, 0)
         out.add_fn_meta(ctor_fn, 0, builder_ret_type, out.extra_len(), 0, 0, 0)
 
-        let builder_impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(field_count + 1)
-        let builder_impl = out.add_node(NodeKind.NK_IMPL_DECL, start, end, builder_sym, builder_impl_extra, 0)
-        if tp_count > 0:
-            let impl_tp_start = ct_copy_type_params(out, tp_start, tp_count)
-            out.add_impl_type_params(builder_impl, impl_tp_start, tp_count)
-            let impl_target = ct_build_generic_self_type(out, decl, builder_sym, impl_tp_start, tp_count)
-            out.add_impl_target_type_node(builder_impl, impl_target as NodeId)
-        generated.push(builder_impl as i32)
+        generated.push(ct_build_impl_decl(out, decl, builder_sym, 0, field_count + 1, tp_start, tp_count, 0))
         generated.push(ctor_fn as i32)
-
-        let source_impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let source_impl = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, source_impl_extra, 0)
-        if tp_count > 0:
-            let source_impl_tp_start = ct_copy_type_params(out, tp_start, tp_count)
-            out.add_impl_type_params(source_impl, source_impl_tp_start, tp_count)
-            let source_target = ct_build_generic_self_type(out, decl, type_name_sym, source_impl_tp_start, tp_count)
-            out.add_impl_target_type_node(source_impl, source_target as NodeId)
-        generated.push(source_impl as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, 0, 1, tp_start, tp_count, 0))
         generated
 
     mut fn ct_generate_serialize_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -3165,7 +2569,6 @@ impl Sema:
         let start = out.get_start(decl as NodeId)
         let end = out.get_end(decl as NodeId)
         let self_sym = intern.intern("self")
-        let self_type_sym = intern.intern("Self")
         let out_sym = intern.intern("out")
         let json_writer_sym = intern.intern("JsonWriter")
         let begin_object_sym = intern.intern("begin_object")
@@ -3178,49 +2581,33 @@ impl Sema:
         let self_ref_type = out.add_node(NodeKind.NK_TYPE_REF, start, end, self_type as i32, 0, 0)
         let writer_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, json_writer_sym, 0, 0)
 
-        let out_ident = out.ct_build_ident(decl, out_sym)
-        let begin_callee = out.ct_build_field_access(decl, out_ident, begin_object_sym)
         let no_args: List[i32] = []
-        var writer_expr = out.ct_build_call(decl, begin_callee, no_args)
+        var writer_expr = ct_build_method_call(out, decl, out.ct_build_ident(decl, out_sym), begin_object_sym, no_args)
 
         let type_extra_start = out.get_data1(decl as NodeId)
         let field_count = out.get_extra(type_extra_start)
         for fi in 0..field_count:
             let field_sym = out.get_extra(type_extra_start + 1 + fi * 3)
-            let key_callee = out.ct_build_field_access(decl, writer_expr, key_sym)
             let key_args: List[i32] = []
             key_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol)))
-            writer_expr = out.ct_build_call(decl, key_callee, key_args)
+            writer_expr = ct_build_method_call(out, decl, writer_expr, key_sym, key_args)
 
-            let self_ident = out.ct_build_ident(decl, self_sym)
-            let self_field = out.ct_build_field_access(decl, self_ident, field_sym)
-            let serialize_callee = out.ct_build_field_access(decl, self_field, serialize_method_sym)
+            let self_field = ct_build_self_field(out, decl, self_sym, field_sym)
             let serialize_args: List[i32] = []
             serialize_args.push(writer_expr)
-            writer_expr = out.ct_build_call(decl, serialize_callee, serialize_args)
+            writer_expr = ct_build_method_call(out, decl, self_field, serialize_method_sym, serialize_args)
 
-        let end_callee = out.ct_build_field_access(decl, writer_expr, end_object_sym)
-        let body = out.ct_build_call(decl, end_callee, no_args)
+        let body = ct_build_method_call(out, decl, writer_expr, end_object_sym, no_args)
 
         let param_start = out.extra_len()
         out.ct_add_fn_param(self_sym, self_ref_type as i32, FN_PARAM_FLAG_REF_SELF | FN_PARAM_FLAG_SYNTH_RECEIVER)
         out.ct_add_fn_param(out_sym, writer_type as i32, 0)
         let fn_sym = intern.intern(type_name ++ ".serialize")
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, 2 * FN_META_REQUIRED_UNIT, writer_type as i32, param_start, 2, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, serialize_trait_sym)
-        if tp_count > 0:
-            let impl_tp_start = ct_copy_type_params_with_bound(out, tp_start, tp_count, serialize_trait_sym)
-            out.add_impl_type_params(impl_node, impl_tp_start, tp_count)
-            let target_type = ct_build_generic_self_type(out, decl, type_name_sym, impl_tp_start, tp_count)
-            out.add_impl_target_type_node(impl_node, target_type as NodeId)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, serialize_trait_sym, 1, tp_start, tp_count, serialize_trait_sym))
         generated
 
     mut fn ct_generate_deserialize_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -3231,16 +2618,8 @@ impl Sema:
         let deserialize_trait_sym = intern.intern("Deserialize")
         let deserialize_method_sym = intern.intern("deserialize")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, deserialize_method_sym) >= 0:
-            return generated
-        if select_trait_impl(type_name_sym, deserialize_trait_sym) != 0:
-            return generated
-
-        let tid = lookup_named_type_visible(type_name_sym)
-        if tid == 0:
-            return generated
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let resolved = ct_resolve_derive_target(type_name_sym, deserialize_trait_sym, deserialize_method_sym, TypeKind.TY_STRUCT)
+        if resolved as i32 == 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)
@@ -3270,41 +2649,23 @@ impl Sema:
             if field_type == 0:
                 ct_emit_error(out, decl, "could not generate Deserialize field type")
                 return generated
-            let input_ident = out.ct_build_ident(decl, input_sym)
-            let field_callee = out.ct_build_field_access(decl, input_ident, field_method_sym)
             let field_args: List[i32] = []
             field_args.push(out.ct_build_string_lit(intern, decl, intern.resolve(field_sym as Symbol)))
-            let field_view = out.ct_build_call(decl, field_callee, field_args)
-            let deserialize_callee = out.ct_build_field_access(decl, field_type, deserialize_method_sym)
+            let field_view = ct_build_method_call(out, decl, out.ct_build_ident(decl, input_sym), field_method_sym, field_args)
             let deserialize_args: List[i32] = []
             deserialize_args.push(field_view)
-            let field_value = out.ct_build_call(decl, deserialize_callee, deserialize_args)
             field_syms.push(field_sym)
-            field_values.push(field_value)
+            field_values.push(ct_build_method_call(out, decl, field_type, deserialize_method_sym, deserialize_args))
 
-        let field_extra = out.extra_len()
-        for fi2 in 0..field_values.len():
-            out.add_extra(field_syms[fi2])
-            out.add_extra(field_values[fi2])
-        let body = out.add_node(NodeKind.NK_STRUCT_LIT, start, end, struct_lit_type, field_extra, field_count)
+        let body = out.ct_build_struct_lit(decl, struct_lit_type, field_syms, field_values)
         let param_start = out.extra_len()
         out.ct_add_fn_param(input_sym, input_type as i32, 0)
         let fn_sym = intern.intern(type_name ++ ".deserialize")
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, FN_META_REQUIRED_UNIT, ret_type as i32, param_start, 1, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, deserialize_trait_sym)
-        if tp_count > 0:
-            let impl_tp_start = ct_copy_type_params_with_bound(out, tp_start, tp_count, deserialize_trait_sym)
-            out.add_impl_type_params(impl_node, impl_tp_start, tp_count)
-            let target_type = ct_build_generic_self_type(out, decl, type_name_sym, impl_tp_start, tp_count)
-            out.add_impl_target_type_node(impl_node, target_type as NodeId)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, deserialize_trait_sym, 1, tp_start, tp_count, deserialize_trait_sym))
         generated
 
     mut fn ct_generate_component_id_derive(mut out: AstPool, intern: &InternPool, decl: i32) -> List[i32]:
@@ -3323,25 +2684,18 @@ impl Sema:
         let type_name = intern.resolve(type_name_sym as Symbol)
         let start = out.get_start(decl as NodeId)
         let end = out.get_end(decl as NodeId)
-        let i64_sym = intern.intern("i64")
-        let tp_count = ct_type_decl_tp_count(out, decl)
-        if tp_count > 0:
+        if ct_type_decl_tp_count(out, decl) > 0:
             ct_emit_error(out, decl, "derive ComponentId requires a concrete struct")
             return generated
 
         let body = out.ct_build_int_lit(decl, ct_component_id_value(type_name))
-        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, i64_sym, 0, 0)
+        let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("i64"), 0, 0)
         let fn_sym = intern.intern(type_name ++ ".component_id")
-        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body as i32, 0)
+        let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
         out.add_fn_meta(fn_node, 0, ret_type as i32, out.extra_len(), 0, 0, 0)
 
-        let impl_extra = out.extra_len()
-        out.add_extra(0)
-        out.add_extra(1)
-        let impl_node = out.add_node(NodeKind.NK_IMPL_DECL, start, end, type_name_sym, impl_extra, component_trait_sym)
-
         generated.push(fn_node as i32)
-        generated.push(impl_node as i32)
+        generated.push(ct_build_impl_decl(out, decl, type_name_sym, component_trait_sym, 1, 0, 0, component_trait_sym))
         generated
 
     mut fn ct_transform_decl(mut pool: AstPool, intern: &InternPool, node: i32):
@@ -3357,26 +2711,7 @@ impl Sema:
         if kind == NodeKind.NK_LET_DECL:
             let value = pool.get_data1(node as NodeId)
             if value != 0 and not pool.let_decl_is_interface_provided(node as NodeId):
-                if pool.kind(value as NodeId) == NodeKind.NK_COMPTIME:
-                    let flags = pool.get_data2(node as NodeId)
-                    let ann_extra = top_level_let_type_ann_extra(flags)
-                    if ann_extra >= 0:
-                        let ann_type = resolve_type_expr(pool.get_extra(ann_extra))
-                        if ann_type != 0:
-                            typed_expr_types.insert(value, ann_type as i32)
-                            let inner = pool.get_data0(value as NodeId)
-                            if inner != 0:
-                                typed_expr_types.insert(inner, ann_type as i32)
-                // D88: an unannotated `const` whose initializer is numeric
-                // literals and names keeps that initializer beside its folded
-                // value: each use is typed from it (Sema: untyped_const_init).
-                if pool.kind(value as NodeId) == NodeKind.NK_COMPTIME and pool.is_const_decl_node(node as NodeId) and top_level_let_type_ann_extra(pool.get_data2(node as NodeId)) < 0 and ct_untyped_numeric_candidate(pool, pool.get_data0(value as NodeId)):
-                    pool.set_untyped_const_init(node as NodeId, (pool.get_data0(value as NodeId)) as NodeId)
-                let was_comptime = pool.kind(value as NodeId) == NodeKind.NK_COMPTIME
-                let folded = ct_transform_expr(pool, intern, value)
-                if was_comptime:
-                    ct_keep_folded_literal_type(pool, folded, typed_expr_types.get(folded) ?? 0)
-                pool.set_data1(node as NodeId, folded)
+                ct_transform_let_initializer(pool, intern, node, value, top_level_let_type_ann_extra(pool.get_data2(node as NodeId)))
             return
         if kind == NodeKind.NK_TYPE_DECL:
             ct_transform_type_decl(pool, intern, node)
@@ -3385,6 +2720,38 @@ impl Sema:
             ct_transform_trait_decl(pool, intern, node)
             return
 
+type CtDeclOrderBuf:
+    decls: List[i32],
+    paths: List[str],
+    file_ids: List[FileId],
+    is_c_import: List[i32],
+    generated_local_count: i32,
+
+impl CtDeclOrderBuf:
+    mut fn push_one(decl: i32, path: &str, file_id: FileId, ci: i32):
+        decls.push(decl)
+        paths.push(sema_owned_text(path))
+        file_ids.push(file_id)
+        is_c_import.push(ci)
+
+    mut fn push_generated(generated: &List[i32], path: &str, file_id: FileId, ci: i32, is_local: bool):
+        for item in generated:
+            push_one(item, path, file_id, ci)
+        if is_local:
+            generated_local_count = (generated_local_count + generated.len()) as i32
+
+    move fn apply_to(mut sema: Sema, mut out: AstPool, local_limit: i32):
+        while out.decl_count() > 0:
+            out.state.decls.pop()
+        for ordered_item in decls:
+            out.add_decl(ordered_item as NodeId)
+        if local_limit >= 0:
+            out.set_local_decl_count(local_limit + generated_local_count)
+        sema.decl_source_paths = paths
+        sema.decl_source_file_ids = file_ids
+        sema.decl_is_c_import = is_c_import
+
+impl Sema:
     mut fn comptime_transform_module(source_ast: &AstPool, intern: &InternPool) -> AstPool:
         var out = astpool_clone_deep(source_ast)
         let saved_module_paths = sema_clone_str_list(module_paths)
@@ -3394,7 +2761,7 @@ impl Sema:
         let saved_module_import_paths = sema_clone_str_list(module_import_paths)
         let saved_module_import_selected = sema_clone_str_list(module_import_selected)
         let saved_module_import_offsets = sema_clone_i32_list(module_import_offsets)
-        let saved_global_module_paths = ct_new_list_str()
+        let saved_global_module_paths: List[str] = []
         for saved_module_path in saved_module_paths:
             let module_path = saved_module_path
             if global_visible_module_paths.contains(module_path):
@@ -3414,12 +2781,8 @@ impl Sema:
         let deserialize_trait_sym = intern.intern("Deserialize")
         let component_id_trait_sym = intern.intern("ComponentId")
 
-        let ordered: List[i32] = []
-        let ordered_paths = ct_new_list_str()
-        let ordered_file_ids: List[FileId] = []
-        let ordered_ci: List[i32] = []
+        var buf = CtDeclOrderBuf { decls: [], paths: [], file_ids: [], is_c_import: [], generated_local_count: 0 }
         let base_decl_count = out.decl_count()
-        var generated_local_count: i32 = 0
         // A derive diagnostic is rendered against the declaring file, not
         // whichever file the pre-sema last checked (it pointed a module's
         // derive error at a `use` line of the importer).
@@ -3437,153 +2800,42 @@ impl Sema:
             // and lines from it.
             out.set_current_file_id(out.file(decl))
 
-            ordered.push(decl as i32)
-            ordered_paths.push(sema_owned_text(decl_path))
-            ordered_file_ids.push(decl_file_id)
-            ordered_ci.push(decl_ci)
+            buf.push_one(decl as i32, decl_path, decl_file_id, decl_ci)
 
             if prelude_comptime_done and prelude_sema_decls > 0 and di < prelude_sema_decls:
                 continue
             if out.kind(decl) != NodeKind.NK_TYPE_DECL or decl_is_lazy_skipped(di):
                 continue
+            let is_local = ct_source_decl_is_local(source_ast, di)
             if type_decl_has_derive(decl as i32, copy_trait_sym):
-                let generated_copy = ct_generate_copy_derive(out, intern, decl as i32)
-                for generated_copy_item in generated_copy:
-                    ordered.push(generated_copy_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_copy.len()) as i32
+                buf.push_generated(ct_generate_copy_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if ct_type_decl_should_generate_derive(out, intern, decl as i32, default_trait_sym, all_sym):
-                let generated_defaults = ct_generate_default_derive(out, intern, decl as i32)
-                for generated_default in generated_defaults:
-                    ordered.push(generated_default)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_defaults.len()) as i32
+                buf.push_generated(ct_generate_default_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if ct_type_decl_should_generate_derive(out, intern, decl as i32, eq_trait_sym, all_sym):
-                let generated_eq = ct_generate_eq_derive(out, intern, decl as i32)
-                for generated_eq_item in generated_eq:
-                    ordered.push(generated_eq_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_eq.len()) as i32
+                buf.push_generated(ct_generate_eq_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if ct_type_decl_should_generate_derive(out, intern, decl as i32, ord_trait_sym, all_sym):
-                let generated_ord = ct_generate_ord_derive(out, intern, decl as i32)
-                for generated_ord_item in generated_ord:
-                    ordered.push(generated_ord_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_ord.len()) as i32
+                buf.push_generated(ct_generate_ord_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if ct_type_decl_should_generate_derive(out, intern, decl as i32, debug_trait_sym, all_sym):
-                let generated_debug = ct_generate_debug_derive(out, intern, decl as i32)
-                for generated_debug_item in generated_debug:
-                    ordered.push(generated_debug_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_debug.len()) as i32
+                buf.push_generated(ct_generate_debug_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if ct_type_decl_should_generate_derive(out, intern, decl as i32, display_trait_sym, all_sym):
-                let generated_display = ct_generate_display_derive(out, intern, decl as i32)
-                for generated_display_item in generated_display:
-                    ordered.push(generated_display_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_display.len()) as i32
+                buf.push_generated(ct_generate_display_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_is_error(out.get_data2(decl)) != 0:
-                let generated_error = ct_generate_error_decl_impls(out, intern, decl as i32)
-                for generated_error_item in generated_error:
-                    ordered.push(generated_error_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_error.len()) as i32
+                buf.push_generated(ct_generate_error_decl_impls(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if ct_type_decl_should_generate_derive(out, intern, decl as i32, clone_trait_sym, all_sym):
-                let generated_clone = ct_generate_clone_derive(out, intern, decl as i32)
-                for generated_clone_item in generated_clone:
-                    ordered.push(generated_clone_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_clone.len()) as i32
+                buf.push_generated(ct_generate_clone_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, builder_trait_sym):
-                let generated_builder = ct_generate_builder_derive(out, intern, decl as i32)
-                for generated_builder_item in generated_builder:
-                    ordered.push(generated_builder_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_builder.len()) as i32
+                buf.push_generated(ct_generate_builder_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, soa_trait_sym):
-                let generated_soa = ct_generate_soa_derive(out, intern, decl as i32)
-                for generated_soa_item in generated_soa:
-                    ordered.push(generated_soa_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_soa.len()) as i32
+                buf.push_generated(ct_generate_soa_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, serialize_trait_sym):
-                let generated_serialize = ct_generate_serialize_derive(out, intern, decl as i32)
-                for generated_serialize_item in generated_serialize:
-                    ordered.push(generated_serialize_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_serialize.len()) as i32
+                buf.push_generated(ct_generate_serialize_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, deserialize_trait_sym):
-                let generated_deserialize = ct_generate_deserialize_derive(out, intern, decl as i32)
-                for generated_deserialize_item in generated_deserialize:
-                    ordered.push(generated_deserialize_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_deserialize.len()) as i32
+                buf.push_generated(ct_generate_deserialize_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, component_id_trait_sym):
-                let generated_component_id = ct_generate_component_id_derive(out, intern, decl as i32)
-                for generated_component_id_item in generated_component_id:
-                    ordered.push(generated_component_id_item)
-                    ordered_paths.push(sema_owned_text(decl_path))
-                    ordered_file_ids.push(decl_file_id)
-                    ordered_ci.push(decl_ci)
-                if ct_source_decl_is_local(source_ast, di):
-                    generated_local_count = (generated_local_count + generated_component_id.len()) as i32
-            let generated_user_derives = ct_generate_user_defined_derives(out, intern, decl as i32)
-            for generated_user_derive in generated_user_derives:
-                ordered.push(generated_user_derive)
-                ordered_paths.push(sema_owned_text(decl_path))
-                ordered_file_ids.push(decl_file_id)
-                ordered_ci.push(decl_ci)
-            if ct_source_decl_is_local(source_ast, di):
-                generated_local_count = (generated_local_count + generated_user_derives.len()) as i32
+                buf.push_generated(ct_generate_component_id_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
+            buf.push_generated(ct_generate_user_defined_derives(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
         local_file_id = saved_file_id
-        while out.decl_count() > 0:
-            out.state.decls.pop()
-        for ordered_item in ordered:
-            out.add_decl(ordered_item as NodeId)
-
-        let local_limit = source_ast.local_decl_count()
-        if local_limit >= 0:
-            out.set_local_decl_count(local_limit + generated_local_count)
-
-        decl_source_paths = ordered_paths
-        decl_source_file_ids = ordered_file_ids
-        decl_is_c_import = ordered_ci
+        buf.apply_to(self, out, source_ast.local_decl_count())
 
         let transform_pool = intern
         var transform_sema = Sema.init(transform_pool, move self.diags, out)
