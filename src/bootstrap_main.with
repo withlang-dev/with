@@ -24,13 +24,10 @@ fn main -> Unit:
         return
     if command == "help" or command == "--help" or command == "-h":
         exit(run_help(argc))
-        return
     if command == "build":
         exit(run_build(argc))
-        return
     if command == "check":
         exit(run_check(argc))
-        return
 
     with_eprint("error: bootstrap recovery entry supports only build/check/version/help")
     exit(1)
