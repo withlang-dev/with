@@ -842,13 +842,12 @@ impl Sema:
     // view's origin by producing a non-view value. When the demand is itself
     // a shared view (`&U` from `&&U`, D139 with `T := &U`), the copied view
     // keeps its original origin and stays ephemeral.
-    mut fn has_detaching_contextual_copy(source_node: i32) -> bool:
+    fn has_detaching_contextual_copy(source_node: i32) -> bool:
         let leaf = contextual_copy_value_leaf(source_node)
         if has_contextual_copy_adjustment(leaf) == 0:
             return false
         let adj = contextual_copy_adjustment(leaf)
-        let target = resolve_alias(adj.target_type as TypeId)
-        get_type_kind(target) != TypeKind.TY_REF and not type_carries_view(adj.target_type)
+        not type_is_ephemeral_value(adj.target_type)
 
     fn has_contextual_join_decision(join_node: i32) -> bool:
         has_contextual_join_decision_for_sig(current_fn_sig_idx, join_node)
@@ -5919,7 +5918,7 @@ impl Sema:
         let body_tail = if ast.kind(body as NodeId) == NodeKind.NK_BLOCK and ast.get_data2(body as NodeId) != 0: ast.get_data2(body as NodeId) else: body
         let body_copied_out = body_expected_ret == 0 and not is_entry and copy_out_of_temporary(body_tail, body_ty as i32) != 0
         let body_materializes_copy = body_copied_out or (body_expected_ret != 0 and can_contextually_copy_ref(body_expected_ret as i32, body_ty as i32))
-        let body_detaches_view = body_copied_out or (body_materializes_copy and body_expected_ret != 0 and get_type_kind(resolve_alias(body_expected_ret)) != TypeKind.TY_REF and not type_carries_view(body_expected_ret as i32))
+        let body_detaches_view = body_copied_out or (body_materializes_copy and body_expected_ret != 0 and not type_is_ephemeral_value(body_expected_ret as i32))
         if body_ty != 0 and body_ty != ty_void and body_ty != ty_never:
             if is_copy(body_ty) == 0:
                 note_returned_place_effect(body, EFF_ESCAPE_VALUE)
@@ -17673,7 +17672,7 @@ impl Sema:
             // An unannotated body's tail viewing a temporary is returned as
             // the Copy value (infer_unannotated_function_return_type).
             let tail_copied_out = node == body_tail_block and infer_tail_node != 0 and copy_out_of_temporary(tail, tail_type as i32) != 0
-            let tail_materializes = tail_copied_out or has_detaching_contextual_copy(tail) or (current_return_type != 0 and can_contextually_copy_ref(current_return_type as i32, tail_type as i32) and get_type_kind(resolve_alias(current_return_type)) != TypeKind.TY_REF and not type_carries_view(current_return_type as i32))
+            let tail_materializes = tail_copied_out or has_detaching_contextual_copy(tail) or (current_return_type != 0 and can_contextually_copy_ref(current_return_type as i32, tail_type as i32) and not type_is_ephemeral_value(current_return_type as i32))
             let tail_returns_value = tail_is_value or (node == body_tail_block and saved_infer_tail == node and not tail_discarded)
             if tail_kind == TypeKind.TY_REF and tail_materializes == 0:
                 // Only the body block's tail is the return (#1406): an inner
@@ -19908,7 +19907,7 @@ impl Sema:
         let view = resolve_alias(view_ty as TypeId)
         if get_type_kind(view) != TypeKind.TY_REF or get_type_d1(view) != 0: return 0
         let viewed = get_type_d0(view)
-        if is_copy(viewed as TypeId) != 0 and not type_carries_view(viewed): viewed else: 0
+        if is_copy(viewed as TypeId) != 0 and not type_is_ephemeral_value(viewed): viewed else: 0
 
     mut fn reject_view_into_temporary(node: i32, what: &str) -> bool:
         let temp_ty = view_into_temporary_type(node)
