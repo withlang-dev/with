@@ -8,6 +8,13 @@ use InternPool
 use SemaTypes
 use std.string.StringBuilder
 
+fn mir_filter_drop_glue_types(sema: &Sema, tids: &List[i32]) -> HashMap[i32, i32, Minted]:
+    let out: HashMap[i32, i32, Minted] = [:]
+    for ty in tids:
+        if ty > 0 and not out.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
+            out.insert(ty, 1)
+    out
+
 impl MirModule:
     mut fn snapshot_sema_types(sema: &Sema):
         for i in 0..sema.type_kinds.len():
@@ -89,74 +96,41 @@ impl MirModule:
                 sema_sig_param_data.push(param_ty)
                 sema_sig_param_data.push((not (borrows)) as i32)
 
-    // #1394, #1414: the drop-bearing types of every place a body moves out
-    // of — a vacated sub-place (#1394) and a move of an already-moved place
-    // (#1414). Reads the place type through the typed validator's own walk,
-    // so the ownership validator looks a place up by the same type.
+    // #1394, #1414, #1559, #1814, #2108, #2702: single-pass collection of
+    // drop-bearing, non-Copy array-fill, and uninstantiated-generic types over
+    // all lowered bodies. Reads place types through the typed validator's walk
+    // so the ownership validator looks each place up by the exact same type.
     mut fn snapshot_moved_drop_types(sema: &Sema):
         let moved: List[i32] = []
+        let dropped: List[i32] = []
+        let dead: List[i32] = []
+        let filled: List[i32] = []
         for bi in 0..bodies.len():
             let body = &bodies[bi]
             for op in 0..body.operand_kinds.len():
                 if body.operand_kinds[op] != OperandKind.OK_MOVE:
                     continue
                 let place = body.operand_d0[op]
-                if place < 0 or place >= body.place_locals.len():
-                    continue
-                moved.push(mir_validate_place_type(self, body, place))
-        for moved_item in moved:
-            let ty = moved_item
-            if ty > 0 and not sema_moved_drop_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
-                sema_moved_drop_types.insert(ty, 1)
-        // #1559: every dropped place's type with drop glue.
-        let dropped: List[i32] = []
-        for bi in 0..bodies.len():
-            let body = &bodies[bi]
+                if place >= 0 and place < body.place_locals.len():
+                    moved.push(mir_validate_place_type(self, body, place))
             for si in 0..body.stmt_kinds.len():
-                if body.stmt_kinds[si] == StmtKind.Drop and body.stmt_d0[si] >= 0 and body.stmt_d0[si] < body.place_locals.len():
-                    dropped.push(mir_validate_place_type(self, body, body.stmt_d0[si]))
+                let sk = body.stmt_kinds[si]
+                let d0 = body.stmt_d0[si]
+                if sk == StmtKind.Drop:
+                    if d0 >= 0 and d0 < body.place_locals.len():
+                        dropped.push(mir_validate_place_type(self, body, d0))
+                else if sk == StmtKind.StorageDead:
+                    if d0 > 0 and d0 < body.local_type_ids.len():
+                        dead.push(body.local_type_ids[d0])
+                else if sk == StmtKind.Assign:
+                    let rv = body.stmt_d1[si]
+                    if rv >= 0 and rv < body.rval_kinds.len() and body.rval_kinds[rv] == RvalueKind.RK_ARRAY_FILL and d0 >= 0 and d0 < body.place_locals.len():
+                        let arr_ty = mir_validate_place_type(self, body, d0)
+                        if arr_ty > 0 and sema.get_type_kind(sema.resolve_alias(arr_ty as TypeId)) == TypeKind.TY_ARRAY:
+                            filled.push(sema.get_type_d0(sema.resolve_alias(arr_ty as TypeId)))
             for bb in 0..body.block_count():
                 if body.term_kind(bb) == TermKind.TK_DROP_AND_GOTO and body.term_data0(bb) >= 0 and body.term_data0(bb) < body.place_locals.len():
                     dropped.push(mir_validate_place_type(self, body, body.term_data0(bb)))
-        for dropped_item in dropped:
-            let ty = dropped_item
-            if ty > 0 and not sema_dropped_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
-                sema_dropped_types.insert(ty, 1)
-        // #2702: every local whose storage ends, by its type with drop glue.
-        let dead: List[i32] = []
-        for bi in 0..bodies.len():
-            let body = &bodies[bi]
-            for si in 0..body.stmt_kinds.len():
-                let local = body.stmt_d0[si]
-                if body.stmt_kinds[si] == StmtKind.StorageDead and local > 0 and local < body.local_type_ids.len():
-                    dead.push(body.local_type_ids[local])
-        for dead_item in dead:
-            let ty = dead_item
-            if ty > 0 and not sema_storage_dead_drop_types.contains(ty) and sema.type_needs_drop_frozen(ty) != 0:
-                sema_storage_dead_drop_types.insert(ty, 1)
-        // #1814: every non-Copy element type an `array_fill` copies.
-        let filled: List[i32] = []
-        for bi in 0..bodies.len():
-            let body = &bodies[bi]
-            for si in 0..body.stmt_kinds.len():
-                if body.stmt_kinds[si] != StmtKind.Assign: continue
-                let rv = body.stmt_d1[si]
-                if rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_ARRAY_FILL: continue
-                if body.stmt_d0[si] < 0 or body.stmt_d0[si] >= body.place_locals.len(): continue
-                let arr_ty = mir_validate_place_type(self, body, body.stmt_d0[si])
-                if arr_ty > 0 and sema.get_type_kind(sema.resolve_alias(arr_ty as TypeId)) == TypeKind.TY_ARRAY:
-                    filled.push(sema.get_type_d0(sema.resolve_alias(arr_ty as TypeId)))
-        // D111: a Copy element with drop glue (a str) needs a copy per slot too.
-        for filled_item in filled:
-            let ty = filled_item
-            if ty > 0 and not sema_non_copy_fill_types.contains(ty) and (sema.is_copy_frozen(ty as TypeId) == 0 or sema.type_needs_drop_frozen(ty) != 0):
-                sema_non_copy_fill_types.insert(ty, 1)
-        // #2108: every local typed as a generic declaration itself.
-        // Judged by the type's own declaration (#750), not by its name:
-        // a user's non-generic `type Option` shares std Option's name,
-        // and the flat name map answers with std's generic template.
-        for bi in 0..bodies.len():
-            let body = &bodies[bi]
             for li in 0..body.local_type_ids.len():
                 let ty = sema.resolve_alias(body.local_type_ids[li] as TypeId) as i32
                 if ty <= 0 or sema_uninstantiated_generic_types.contains(ty): continue
@@ -166,6 +140,13 @@ impl MirModule:
                     decl_tp_count = sema.type_decl_tp_count(sema.type_decl_nodes_by_tid.get(ty).unwrap())
                 if (kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_ENUM) and decl_tp_count > 0:
                     sema_uninstantiated_generic_types.insert(ty, 1)
+        sema_moved_drop_types = mir_filter_drop_glue_types(sema, moved)
+        sema_dropped_types = mir_filter_drop_glue_types(sema, dropped)
+        sema_storage_dead_drop_types = mir_filter_drop_glue_types(sema, dead)
+        // D111: a Copy element with drop glue (a str) needs a copy per slot too.
+        for ty in filled:
+            if ty > 0 and not sema_non_copy_fill_types.contains(ty) and (sema.is_copy_frozen(ty as TypeId) == 0 or sema.type_needs_drop_frozen(ty) != 0):
+                sema_non_copy_fill_types.insert(ty, 1)
 
 
 fn MirBody.init(fn_sym: i32, sema: &Sema):
@@ -198,12 +179,7 @@ fn print_mir_module(mir_mod: &MirModule, pool: &InternPool, sema: &Sema):
 
 
 fn dump_mir_body(body: &MirBody, pool: &InternPool, sema: &Sema) -> str:
-    var out = ""
-    let fn_name = if body.fn_sym != 0:
-        f"sym{body.fn_sym}({pool.resolve(body.fn_sym as Symbol)})"
-    else:
-        "<anon>"
-    out = out ++ "fn " ++ fn_name ++ " " ++ lbrace() ++ "\n"
+    var out = "fn " ++ mir_debug_body_label(body, pool) ++ " " ++ lbrace() ++ "\n"
     out = out ++ "  locals:\n"
 
     let local_total = body.local_type_ids.len()
@@ -394,31 +370,18 @@ fn mir_place_text_named(body: &MirBody, place_id: i32, pool: &InternPool, sema: 
                     if sema.get_type_kind(resolved) == TypeKind.TY_STRUCT:
                         next_ty = sema.struct_field_type_frozen(resolved as i32, pd)
             if rendered.len() == 0:
-                rendered = f".f{pd}"
+                rendered = mir_proj_text_raw(pk, pd)
             out = out ++ rendered
             cur_ty = next_ty
             continue
-        if pk == ProjKind.PK_TUPLE_INDEX:
-            out = out ++ f".{pd}"
-            cur_ty = 0
-            continue
-        if pk == ProjKind.PK_INDEX:
-            out = out ++ f"[_{pd}]"
-            cur_ty = 0
-            continue
+        out = out ++ mir_proj_text_raw(pk, pd)
         if pk == ProjKind.PK_DEREF:
-            out = out ++ ".*"
             if cur_ty != 0:
                 let deref_resolved = sema.resolve_alias(cur_ty as TypeId)
                 let deref_tk = sema.get_type_kind(deref_resolved)
                 cur_ty = if deref_tk == TypeKind.TY_REF or deref_tk == TypeKind.TY_PTR: sema.get_type_d0(deref_resolved) else: 0
-            continue
-        if pk == ProjKind.PK_DOWNCAST:
-            out = out ++ f"<as v{pd}>"
+        else:
             cur_ty = 0
-            continue
-        out = out ++ f"<p{pk}:{pd}>"
-        cur_ty = 0
     out
 
 
@@ -558,50 +521,34 @@ fn mir_const_text(body: &MirBody, const_id: i32, pool: &InternPool, sema: &Sema)
     f"const<{k}>({d0})"
 
 
-fn mir_agg_fields_text(body: &MirBody, fields_id: i32, pool: &InternPool, sema: &Sema) -> str:
-    if fields_id < 0 or fields_id >= body.agg_field_starts.len():
-        return ""
-
-    let start = body.agg_field_starts[fields_id]
-    let raw_count = body.agg_field_counts[fields_id]
-    let ops_len = body.agg_field_operands.len()
+fn mir_operand_slice_text(body: &MirBody, operands: &List[i32], start: i32, raw_count: i32, invalid_label: &str, pool: &InternPool, sema: &Sema) -> str:
+    let ops_len = operands.len()
     if start < 0 or raw_count < 0 or start > ops_len:
-        return "<invalid aggregate fields>"
+        return with_str_clone_ref(invalid_label)
     let count = if start + raw_count > ops_len: ops_len - start else: raw_count as isize
     let capped = if count > 256: 256 else: count
     var out = ""
     for i in 0..capped:
         if i > 0:
             out = out ++ ", "
-        out = out ++ mir_operand_text(body, body.agg_field_operands[(start + i)], pool, sema)
+        out = out ++ mir_operand_text(body, operands[(start + i)], pool, sema)
     if raw_count > capped:
         if out.len() > 0:
             out = out ++ ", "
         out = out ++ "..."
     out
+
+
+fn mir_agg_fields_text(body: &MirBody, fields_id: i32, pool: &InternPool, sema: &Sema) -> str:
+    if fields_id < 0 or fields_id >= body.agg_field_starts.len():
+        return ""
+    mir_operand_slice_text(body, body.agg_field_operands, body.agg_field_starts[fields_id], body.agg_field_counts[fields_id], "<invalid aggregate fields>", pool, sema)
 
 
 fn mir_call_args_text(body: &MirBody, args_id: i32, pool: &InternPool, sema: &Sema) -> str:
     if args_id < 0 or args_id >= body.call_arg_starts.len():
         return ""
-
-    let start = body.call_arg_starts[args_id]
-    let raw_count = body.call_arg_counts[args_id]
-    let ops_len = body.call_arg_operands.len()
-    if start < 0 or raw_count < 0 or start > ops_len:
-        return "<invalid call args>"
-    let count = if start + raw_count > ops_len: ops_len - start else: raw_count as isize
-    let capped = if count > 256: 256 else: count
-    var out = ""
-    for i in 0..capped:
-        if i > 0:
-            out = out ++ ", "
-        out = out ++ mir_operand_text(body, body.call_arg_operands[(start + i)], pool, sema)
-    if raw_count > capped:
-        if out.len() > 0:
-            out = out ++ ", "
-        out = out ++ "..."
-    out
+    mir_operand_slice_text(body, body.call_arg_operands, body.call_arg_starts[args_id], body.call_arg_counts[args_id], "<invalid call args>", pool, sema)
 
 // ── Drop-state dump (--dump-drop-state) ──────────────────────────
 
