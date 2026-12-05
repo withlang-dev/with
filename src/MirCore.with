@@ -1070,6 +1070,19 @@ fn mir_clip_text(s: &str, max_len: i32) -> str:
         return s.slice(0, max_len)
     s.slice(0, max_len - 3) ++ "..."
 
+fn mir_proj_text_raw(pk: i32, pd: i32) -> str:
+    if pk == ProjKind.PK_FIELD:
+        return f".f{pd}"
+    if pk == ProjKind.PK_TUPLE_INDEX:
+        return f".{pd}"
+    if pk == ProjKind.PK_INDEX:
+        return f"[_{pd}]"
+    if pk == ProjKind.PK_DEREF:
+        return ".*"
+    if pk == ProjKind.PK_DOWNCAST:
+        return f"<as v{pd}>"
+    f"<p{pk}:{pd}>"
+
 fn mir_place_text(body: &MirBody, place_id: isize) -> str:
     if place_id < 0 or place_id >= body.place_locals.len():
         return "_?"
@@ -1085,26 +1098,7 @@ fn mir_place_text(body: &MirBody, place_id: isize) -> str:
     var out = mir_drop_state_local_key(body.place_locals[place_id] as i32)
 
     for i in 0..p_count:
-        let pk = body.proj_kinds[(p_start + i)]
-        let pd = body.proj_d0[(p_start + i)]
-
-        if pk == ProjKind.PK_FIELD:
-            out = out ++ f".f{pd}"
-            continue
-        if pk == ProjKind.PK_TUPLE_INDEX:
-            out = out ++ f".{pd}"
-            continue
-        if pk == ProjKind.PK_INDEX:
-            out = out ++ f"[_{pd}]"
-            continue
-        if pk == ProjKind.PK_DEREF:
-            out = out ++ ".*"
-            continue
-        if pk == ProjKind.PK_DOWNCAST:
-            out = out ++ f"<as v{pd}>"
-            continue
-
-        out = out ++ f"<p{pk}:{pd}>"
+        out = out ++ mir_proj_text_raw(body.proj_kinds[(p_start + i)], body.proj_d0[(p_start + i)])
 
     out
 
@@ -1659,22 +1653,29 @@ fn mir_drop_state_key_is_descendant(key: &str, local_key: &str) -> bool:
     let ch = key[local_key.len()]
     ch == '.' or ch == '[' or ch == '<'
 
+// Integer or boolean constant value carried by `operand` (for constant
+// switch folding and or-pattern selector threading).
+fn mir_operand_switch_int_value(body: &MirBody, operand: i32) -> ExactIntI64:
+    let none = ExactIntI64 { ok: 0, value: 0 }
+    if operand < 0 or operand >= body.operand_kinds.len() or body.operand_kinds[operand] != OperandKind.OK_CONSTANT:
+        return none
+    let cid = body.operand_d0[operand]
+    if cid < 0 or cid >= body.const_kinds.len():
+        return none
+    let kind = body.const_kinds[cid]
+    if kind != ConstKind.CK_BOOL and kind != ConstKind.CK_INT:
+        return none
+    ExactIntI64 { ok: 1, value: if kind == ConstKind.CK_BOOL: body.const_d0[cid] as i64 else: mir_const_int_value(body, cid) }
+
 // A literal switch has one executable edge. In particular, the exit edge
 // of `while true` cannot carry an ownership obligation to a return (#1944).
 fn mir_drop_state_constant_switch_target(body: &MirBody, bb: i32) -> i32:
     if body.term_kind(bb) != TermKind.TK_SWITCH_INT:
         return -1
-    let operand = body.term_data0(bb)
-    if operand < 0 or operand >= body.operand_kinds.len() or body.operand_kinds[operand] != OperandKind.OK_CONSTANT:
+    let val = mir_operand_switch_int_value(body, body.term_data0(bb))
+    if val.ok == 0:
         return -1
-    let cid = body.operand_d0[operand]
-    if cid < 0 or cid >= body.const_kinds.len():
-        return -1
-    let kind = body.const_kinds[cid]
-    if kind != ConstKind.CK_BOOL and kind != ConstKind.CK_INT:
-        return -1
-    let value = if kind == ConstKind.CK_BOOL: body.const_d0[cid] as i64 else: mir_const_int_value(body, cid)
-    mir_switch_target(body, bb, value)
+    mir_switch_target(body, bb, val.value)
 
 // The block the switch ending `bb` goes to for `value`.
 fn mir_switch_target(body: &MirBody, bb: i32, value: i64) -> i32:
@@ -1726,31 +1727,11 @@ fn mir_place_variant_under(body: &MirBody, place: i32, tested: i32) -> i32:
     body.proj_d0[from + depth]
 
 fn mir_drop_state_block_has_successor(body: &MirBody, pred: i32, target: i32) -> bool:
-    let kind = body.term_kind(pred)
-    let d0 = body.term_data0(pred)
-    let d1 = body.term_data1(pred)
-    let d2 = body.term_data2(pred)
-    let d3 = body.term_data3(pred)
-    if kind == TermKind.TK_GOTO:
-        return d0 == target
-    if kind == TermKind.TK_SWITCH_INT:
+    if body.term_kind(pred) == TermKind.TK_SWITCH_INT:
         let chosen = mir_drop_state_constant_switch_target(body, pred)
         if chosen >= 0:
             return chosen == target
-        if d2 == target:
-            return true
-        if d1 >= 0 and d1 < body.switch_table_starts.len():
-            let start: i32 = body.switch_table_starts[d1]
-            let count: i32 = body.switch_table_counts[d1]
-            for i in 0..count:
-                if body.switch_table_targets[start + i] == target:
-                    return true
-        return false
-    if kind == TermKind.TK_CALL:
-        return d3 == target
-    if kind == TermKind.TK_DROP_AND_GOTO:
-        return d1 == target
-    false
+    mir_term_successors(body, pred).contains(target)
 
 // The successors a terminator can transfer to, in the same order
 // mir_drop_state_block_has_successor recognizes them; a switch on a
@@ -1759,9 +1740,7 @@ fn mir_drop_state_block_successors(body: &MirBody, bb: i32) -> List[i32]:
     if body.term_kind(bb) == TermKind.TK_SWITCH_INT:
         let chosen = mir_drop_state_constant_switch_target(body, bb)
         if chosen >= 0:
-            let out: List[i32] = []
-            out.push(chosen)
-            return out
+            return [chosen]
     let threaded = mir_drop_state_threaded_target(body, bb)
     if threaded >= 0:
         return [threaded]
@@ -1782,29 +1761,20 @@ fn mir_drop_state_threaded_target(body: &MirBody, bb: i32) -> i32:
     let operand = body.term_data0(meet)
     if operand < 0 or operand >= body.operand_kinds.len() or body.operand_kinds[operand] != OperandKind.OK_COPY:
         return -1
-    let tested = body.operand_d0[operand]
+    let tested_local = mir_whole_drop_local(body, body.operand_d0[operand])
     let count = body.bb_stmt_counts[bb]
-    if count == 0 or body.place_proj_counts[tested] != 0:
+    if count == 0 or tested_local < 0:
         return -1
     let last = body.bb_stmt_starts[bb] + count - 1
-    if body.stmt_kind(last) != StmtKind.Assign:
-        return -1
-    let dest = body.stmt_data0(last)
-    if body.place_proj_counts[dest] != 0 or body.place_locals[dest] != body.place_locals[tested]:
+    if body.stmt_kind(last) != StmtKind.Assign or mir_whole_drop_local(body, body.stmt_data0(last)) != tested_local:
         return -1
     let rv = body.stmt_data1(last)
     if body.rval_kinds[rv] != RvalueKind.RK_USE:
         return -1
-    let source = body.rval_d0[rv]
-    if source < 0 or source >= body.operand_kinds.len() or body.operand_kinds[source] != OperandKind.OK_CONSTANT:
+    let val = mir_operand_switch_int_value(body, body.rval_d0[rv])
+    if val.ok == 0:
         return -1
-    let cid = body.operand_d0[source]
-    if cid < 0 or cid >= body.const_kinds.len():
-        return -1
-    let kind = body.const_kinds[cid]
-    if kind != ConstKind.CK_BOOL and kind != ConstKind.CK_INT:
-        return -1
-    mir_switch_target(body, meet, if kind == ConstKind.CK_BOOL: body.const_d0[cid] as i64 else: mir_const_int_value(body, cid))
+    mir_switch_target(body, meet, val.value)
 
 // Every block a terminator names as a successor: which data slot holds a
 // block is the terminator kind's (a call's d2 is its destination place).
@@ -2097,11 +2067,7 @@ fn mir_drop_state_compute_blocks(body: &MirBody):
 
 fn dump_drop_state_body(body: &MirBody, pool: &InternPool):
     let out = StringBuilder.new()
-    let fn_name = if body.fn_sym != 0:
-        f"sym{body.fn_sym}({pool.resolve(body.fn_sym as Symbol)})"
-    else:
-        "<anon>"
-    out.push_str("fn " ++ fn_name ++ " " ++ lbrace() ++ "\n")
+    out.push_str("fn " ++ mir_debug_body_label(body, pool) ++ " " ++ lbrace() ++ "\n")
     let blocks = mir_drop_state_compute_blocks(body)
     for bb in 0..body.block_count():
         let state = blocks.input(bb)
@@ -2134,53 +2100,16 @@ fn mir_ownership_operand_move_matches(body: &MirBody, operand_id: i32, target: &
         return false
     mir_ownership_place_matches(body, body.operand_d0[operand_id], target)
 
-fn mir_ownership_call_args_move_matches(body: &MirBody, args_id: i32, target: &str) -> bool:
-    if args_id < 0 or args_id >= body.call_arg_starts.len():
-        return false
-    let start = body.call_arg_starts[args_id]
-    let count = body.call_arg_counts[args_id]
-    for i in 0..count:
-        if mir_ownership_operand_move_matches(body, body.call_arg_operands[(start + i)], target):
+fn mir_ownership_any_move_matches(body: &MirBody, ops: &List[i32], target: &str) -> bool:
+    for op in ops:
+        if mir_ownership_operand_move_matches(body, op, target):
             return true
-    false
-
-fn mir_ownership_agg_fields_move_matches(body: &MirBody, fields_id: i32, target: &str) -> bool:
-    if fields_id < 0 or fields_id >= body.agg_field_starts.len():
-        return false
-    let start = body.agg_field_starts[fields_id]
-    let count = body.agg_field_counts[fields_id]
-    for i in 0..count:
-        if mir_ownership_operand_move_matches(body, body.agg_field_operands[(start + i)], target):
-            return true
-    false
-
-fn mir_ownership_rvalue_move_matches(body: &MirBody, rval_id: i32, target: &str) -> bool:
-    if rval_id < 0 or rval_id >= body.rval_kinds.len():
-        return false
-    let kind = body.rval_kinds[rval_id]
-    let d0 = body.rval_d0[rval_id]
-    let d1 = body.rval_d1[rval_id]
-    let d2 = body.rval_d2[rval_id]
-    if kind == RvalueKind.RK_USE:
-        return mir_ownership_operand_move_matches(body, d0, target)
-    if kind == RvalueKind.RK_BIN_OP:
-        return mir_ownership_operand_move_matches(body, d1, target) or mir_ownership_operand_move_matches(body, d2, target)
-    if kind == RvalueKind.RK_UN_OP:
-        return mir_ownership_operand_move_matches(body, d1, target)
-    if kind == RvalueKind.RK_CAST:
-        return mir_ownership_operand_move_matches(body, d0, target)
-    if kind == RvalueKind.RK_AGGREGATE:
-        return mir_ownership_agg_fields_move_matches(body, d1, target)
-    if kind == RvalueKind.RK_STR_CONCAT_N:
-        return mir_ownership_call_args_move_matches(body, d0, target)
-    if kind == RvalueKind.RK_SLICE:
-        return mir_ownership_operand_move_matches(body, d1, target) or mir_ownership_operand_move_matches(body, d2, target)
     false
 
 fn mir_ownership_stmt_event(body: &MirBody, stmt_id: i32, target: &str) -> str:
     let kind = body.stmt_kind(stmt_id)
     if kind == StmtKind.Assign:
-        if mir_ownership_rvalue_move_matches(body, body.stmt_data1(stmt_id), target):
+        if mir_ownership_any_move_matches(body, mir_rvalue_operands(body, body.stmt_data1(stmt_id)), target):
             return "move"
         return "assign"
     if kind == StmtKind.StorageLive:
@@ -2194,13 +2123,13 @@ fn mir_ownership_stmt_event(body: &MirBody, stmt_id: i32, target: &str) -> str:
 fn mir_ownership_term_event(body: &MirBody, bb: i32, target: &str) -> str:
     let kind = body.term_kind(bb)
     if kind == TermKind.TK_CALL:
-        if mir_ownership_operand_move_matches(body, body.term_data0(bb), target) or mir_ownership_call_args_move_matches(body, body.term_data1(bb), target):
+        if mir_ownership_any_move_matches(body, mir_term_operands(body, bb), target):
             return "move"
         return "call"
     if kind == TermKind.TK_DROP_AND_GOTO:
         return "drop"
     if kind == TermKind.TK_SWITCH_INT:
-        if mir_ownership_operand_move_matches(body, body.term_data0(bb), target):
+        if mir_ownership_any_move_matches(body, mir_term_operands(body, bb), target):
             return "move"
         return "switch"
     if kind == TermKind.TK_RETURN:
@@ -2264,18 +2193,25 @@ fn mir_projection_debug_name(mir_mod: &MirModule, current_ty: i32, proj_kind: i3
         return f"Downcast({proj_data})"
     f"Projection({proj_kind},{proj_data})"
 
-fn mir_projection_next_type(mir_mod: &MirModule, current_ty: i32, proj_kind: i32, proj_data: i32) -> i32:
+fn mir_projection_step_type(mir_mod: &MirModule, current_ty: i32, active_variant_idx: i32, proj_kind: i32, proj_data: i32) -> i32:
     let resolved = mir_mod.mir_resolve_alias(current_ty)
+    let tk = mir_mod.mir_get_type_kind(resolved)
     if proj_kind == ProjKind.PK_TUPLE_INDEX:
         return mir_validate_tuple_elem_type(mir_mod, resolved, proj_data)
     if proj_kind == ProjKind.PK_FIELD:
-        if mir_mod.mir_get_type_kind(resolved) == TypeKind.TY_TUPLE:
+        if active_variant_idx >= 0:
+            return mir_validate_enum_payload_type(mir_mod, current_ty, active_variant_idx, proj_data)
+        if tk == TypeKind.TY_TUPLE:
             return mir_validate_tuple_elem_type(mir_mod, resolved, proj_data)
+        if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE:
+            // Constant-index element projection: slice-pattern lowering
+            // spells array elements as field places (proj_d0 = index).
+            return mir_mod.mir_get_type_d0(resolved)
         return mir_validate_struct_field_type(mir_mod, resolved, proj_data)
     if proj_kind == ProjKind.PK_INDEX:
         return mir_validate_indexed_element_type(mir_mod, resolved)
     if proj_kind == ProjKind.PK_DEREF:
-        if mir_mod.mir_get_type_kind(resolved) == TypeKind.TY_PTR or mir_mod.mir_get_type_kind(resolved) == TypeKind.TY_REF:
+        if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
             return mir_mod.mir_get_type_d0(resolved)
     if proj_kind == ProjKind.PK_DOWNCAST:
         return current_ty
@@ -2295,7 +2231,7 @@ fn mir_place_projection_debug_list(mir_mod: &MirModule, body: &MirBody, place_id
         let pk = body.proj_kinds[(p_start + i)]
         let pd = body.proj_d0[(p_start + i)]
         out = out ++ mir_projection_debug_name(mir_mod, current_ty, pk, pd)
-        current_ty = mir_projection_next_type(mir_mod, current_ty, pk, pd)
+        current_ty = mir_projection_step_type(mir_mod, current_ty, -1, pk, pd)
     out ++ "]"
 
 fn dump_place_map_body(mir_mod: &MirModule, body: &MirBody, pool: &InternPool):
@@ -2323,16 +2259,12 @@ fn mir_parse_block_id(text: &str) -> i32:
     mir_parse_positive_i32(text)
 
 fn mir_cleanup_edge_from(target: &str) -> i32:
-    for i in 0..target.len():
-        if target[i] == '-' and i + 1 < target.len() and target[i + 1] == '>':
-            return mir_parse_block_id(target.slice(0, i))
-    -1
+    let arrow = target.index_of("->")
+    if arrow < 0: -1 else: mir_parse_block_id(target.slice(0, arrow))
 
 fn mir_cleanup_edge_to(target: &str) -> i32:
-    for i in 0..target.len():
-        if target[i] == '-' and i + 1 < target.len() and target[i + 1] == '>':
-            return mir_parse_block_id(target.slice(i + 2, target.len()))
-    -1
+    let arrow = target.index_of("->")
+    if arrow < 0: -1 else: mir_parse_block_id(target.slice(arrow + 2, target.len()))
 
 // #760: the CLI validates the spec BEFORE compiling, so a typo'd edge is
 // a hard error instead of a five-minute compile ending in marker text
@@ -2558,6 +2490,21 @@ fn mir_whole_drop_verdict(mir_mod: &MirModule, body: &MirBody, place_id: i32, dr
         return f"drop of {drop_key} reaches a path where it holds no value — written on one path, never written, dead or already dropped on another ({state_name}); only a reset blank is safe to drop (§2.5.1)"
     ""
 
+// The place an operand reads (copy or move), or -1 for constants/out-of-range.
+fn mir_operand_place(body: &MirBody, op: i32) -> i32:
+    if op < 0 or op >= body.operand_kinds.len():
+        return -1
+    let k = body.operand_kinds[op]
+    if k != OperandKind.OK_COPY and k != OperandKind.OK_MOVE:
+        return -1
+    body.operand_d0[op]
+
+fn mir_type_is_task_handle(mir_mod: &MirModule, resolved: i32) -> bool:
+    if mir_mod.sema_task_sym == 0 or mir_mod.mir_get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
+        return false
+    let base = mir_mod.mir_get_type_d0(resolved)
+    base == mir_mod.sema_task_sym or base == mir_mod.sema_scoped_task_sym
+
 // A read (a copy or move operand) of a whole local that some path reaching
 // it never initialized (Maybe, MaybeGarbage), or "". #1860: a
 // value-position match's join read the result temp its no-arm path never
@@ -2568,17 +2515,9 @@ fn mir_whole_drop_verdict(mir_mod: &MirModule, body: &MirBody, place_id: i32, dr
 // lazy). A projection is not judged: its key is Absent until touched.
 fn mir_read_of_uninit_place(body: &MirBody, keys: &MirDropStateKeys, state: &MirDropStateMap, ops: &List[i32]) -> str:
     for oi in 0..ops.len():
-        let op: i32 = ops[oi]
-        if op < 0 or op >= body.operand_kinds.len():
-            continue
-        let k = body.operand_kinds[op]
-        if k != OperandKind.OK_COPY and k != OperandKind.OK_MOVE:
-            continue
-        let place = body.operand_d0[op]
-        if place < 0 or place >= body.place_locals.len() or body.place_proj_counts[place] != 0:
-            continue
-        let local = body.place_locals[place]
-        if local == 0 or body.local_is_global[local] != 0:
+        let place = mir_operand_place(body, ops[oi])
+        let local = mir_whole_drop_local(body, place)
+        if local <= 0 or body.local_is_global[local] != 0:
             continue
         let s = state.place(keys, place)
         if s == MirDropState.MaybeGarbage or s == MirDropState.Maybe:
@@ -2597,20 +2536,14 @@ fn mir_read_of_uninit_place(body: &MirBody, keys: &MirDropStateKeys, state: &Mir
 fn mir_read_of_moved_owned_local(mir_mod: &MirModule, body: &MirBody, keys: &MirDropStateKeys, state: &MirDropStateMap, ops: &List[i32], owned: &List[i32]) -> str:
     for oi in 0..ops.len():
         let op: i32 = ops[oi]
-        if op < 0 or op >= body.operand_kinds.len():
-            continue
-        let k = body.operand_kinds[op]
-        if k != OperandKind.OK_COPY and k != OperandKind.OK_MOVE:
-            continue
-        let place = body.operand_d0[op]
-        if place < 0 or place >= body.place_locals.len() or body.place_proj_counts[place] != 0:
-            continue
-        let local = body.place_locals[place]
+        let place = mir_operand_place(body, op)
+        let local = mir_whole_drop_local(body, place)
         if local <= 0 or local >= owned.len() or owned[local] == 0:
             continue
-        if state.place(keys, place) == MirDropState.Moved and mir_place_holds_non_copy_owner(mir_mod, body, place):
+        let cur = state.place(keys, place)
+        if cur == MirDropState.Moved and mir_place_holds_non_copy_owner(mir_mod, body, place):
             return f"read of {mir_place_text(body, place)}, which every path reaching it already moved out: the value belongs to its new owner (§2.5.1)"
-        if state.place(keys, place) == MirDropState.Reset and body.operand_hold(op) != MIR_HOLD_TAKE and mir_place_holds_non_copy_owner(mir_mod, body, place):
+        if cur == MirDropState.Reset and body.operand_hold(op) != MIR_HOLD_TAKE and mir_place_holds_non_copy_owner(mir_mod, body, place):
             return f"read of {mir_place_text(body, place)}, which every path reaching it left the reset blank (a move or a last-use take): it reads no value (§2.5.1)"
     ""
 
@@ -2620,11 +2553,7 @@ fn mir_place_holds_non_copy_owner(mir_mod: &MirModule, body: &MirBody, place: i3
         return false
     if mir_mod.sema_dropped_types.contains(ty) or mir_mod.sema_moved_drop_types.contains(ty):
         return true
-    let resolved = mir_mod.mir_resolve_alias(ty)
-    if mir_mod.sema_task_sym == 0 or mir_mod.mir_get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-        return false
-    let base = mir_mod.mir_get_type_d0(resolved)
-    base == mir_mod.sema_task_sym or base == mir_mod.sema_scoped_task_sym
+    mir_type_is_task_handle(mir_mod, mir_mod.mir_resolve_alias(ty))
 
 // The Sema signature snapshot of `sym` (sema_sig_param_starts): its
 // parameter count, or -1 when Sema has no signature by that name.
@@ -2658,8 +2587,7 @@ fn mir_drop_reachable_before_write(body: &MirBody, from: i32, local: i32) -> boo
         var written = false
         for si in body.bb_stmt_starts[bb]..body.bb_stmt_starts[bb] + body.bb_stmt_counts[bb]:
             let kind = body.stmt_kind(si)
-            let place = body.stmt_data0(si)
-            if place < 0 or place >= body.place_locals.len() or body.place_locals[place] != local or body.place_proj_counts[place] != 0:
+            if mir_whole_drop_local(body, body.stmt_data0(si)) != local:
                 continue
             if kind == StmtKind.Drop:
                 return true
@@ -2668,10 +2596,8 @@ fn mir_drop_reachable_before_write(body: &MirBody, from: i32, local: i32) -> boo
                 break
         if written:
             continue
-        if body.term_kind(bb) == TermKind.TK_DROP_AND_GOTO:
-            let place = body.term_data0(bb)
-            if place >= 0 and place < body.place_locals.len() and body.place_locals[place] == local and body.place_proj_counts[place] == 0:
-                return true
+        if body.term_kind(bb) == TermKind.TK_DROP_AND_GOTO and mir_whole_drop_local(body, body.term_data0(bb)) == local:
+            return true
         for next in mir_drop_state_block_successors(body, bb):
             work.push(next)
     false
@@ -2710,9 +2636,7 @@ fn mir_copy_into_consuming_param(mir_mod: &MirModule, body: &MirBody, bb: i32, d
         if body.operand_hold(op) != 0:
             continue
         let place = body.operand_d0[op]
-        if place < 0 or place >= body.place_locals.len() or body.place_proj_counts[place] != 0:
-            continue
-        let local = body.place_locals[place]
+        let local = mir_whole_drop_local(body, place)
         if local < 0 or local >= dropped_local.len() or dropped_local[local] == 0:
             continue
         if not mir_sig_param_consumes(mir_mod, sym, ai):
@@ -2727,9 +2651,7 @@ fn mir_copy_into_consuming_param(mir_mod: &MirModule, body: &MirBody, bb: i32, d
 // some tracked sub-place was moved out, blanked or dropped (not Init). A
 // projection place is never judged a shell.
 fn mir_local_partially_vacated(body: &MirBody, keys: &MirDropStateKeys, state: &MirDropStateMap, place_id: i32) -> bool:
-    if place_id < 0 or place_id >= body.place_locals.len() or body.place_proj_counts[place_id] != 0:
-        return false
-    let local_id = body.place_locals[place_id]
+    let local_id = mir_whole_drop_local(body, place_id)
     if local_id < 0 or local_id + 1 >= keys.child_starts.len():
         return false
     for ci in keys.child_starts[local_id]..keys.child_starts[local_id + 1]:
@@ -2844,6 +2766,13 @@ fn mir_place_starts_with_deref(body: &MirBody, place: i32) -> bool:
         return false
     body.proj_kinds[body.place_proj_starts[place]] == ProjKind.PK_DEREF
 
+fn mir_dropped_borrowed_local(body: &MirBody, ref_target: &List[i32], op: i32) -> i32:
+    let p = mir_operand_place(body, op)
+    if not mir_place_starts_with_deref(body, p):
+        return -1
+    let base = body.place_locals[p]
+    if base >= 0 and base < ref_target.len(): ref_target[base] else: -1
+
 fn validate_read_after_drop(body: &MirBody) -> str:
     let local_count = body.local_type_ids.len()
     let block_count = body.block_count()
@@ -2906,12 +2835,10 @@ fn validate_read_after_drop(body: &MirBody) -> str:
                             ref_target[dst] = target
                             ref_changed = true
                 else if rk == RvalueKind.RK_USE:
-                    let op = body.rval_d0[rv]
-                    if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
-                        let src = mir_whole_drop_local(body, body.operand_d0[op])
-                        if src >= 0 and src < local_count and ref_target[src] >= 0:
-                            ref_target[dst] = ref_target[src]
-                            ref_changed = true
+                    let src = mir_whole_drop_local(body, mir_operand_place(body, body.rval_d0[rv]))
+                    if src >= 0 and src < local_count and ref_target[src] >= 0:
+                        ref_target[dst] = ref_target[src]
+                        ref_changed = true
     // Forward must-analysis: a block's input is the meet (AND) of its
     // reachable predecessors' outputs; the entry starts with nothing dropped.
     let reached: List[i32] = []
@@ -2975,25 +2902,17 @@ fn validate_read_after_drop(body: &MirBody) -> str:
                     if state.has(slot, local):
                         return f"fn sym{body.fn_sym} stmt{si} span={body.stmt_spans[si]}: read of _{local} after every path reaching it dropped _{local}: the value it reads is freed (§2.5.1)"
                 for op in mir_rvalue_operands(body, body.stmt_data1(si)):
-                    if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
-                        let p = body.operand_d0[op]
-                        if mir_place_starts_with_deref(body, p):
-                            let base = body.place_locals[p]
-                            let borrowed = if base >= 0 and base < local_count: ref_target[base] else: -1
-                            if state.has(slot, borrowed):
-                                return f"fn sym{body.fn_sym} stmt{si} span={body.stmt_spans[si]}: read of _{borrowed} after every path reaching it dropped _{borrowed}: the value it reads is freed (§2.5.1)"
+                    let borrowed = mir_dropped_borrowed_local(body, ref_target, op)
+                    if state.has(slot, borrowed):
+                        return f"fn sym{body.fn_sym} stmt{si} span={body.stmt_spans[si]}: read of _{borrowed} after every path reaching it dropped _{borrowed}: the value it reads is freed (§2.5.1)"
             state.transfer_stmt(body, slot, si)
         for op in mir_term_operands(body, bb):
             let local = mir_local_of_operand(body, op)
             if state.has(slot, local):
                 return f"fn sym{body.fn_sym} bb{bb}: read of _{local} after every path reaching it dropped _{local}: the value it reads is freed (§2.5.1)"
-            if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY or body.operand_kinds[op] == OperandKind.OK_MOVE):
-                let p = body.operand_d0[op]
-                if mir_place_starts_with_deref(body, p):
-                    let base = body.place_locals[p]
-                    let borrowed = if base >= 0 and base < local_count: ref_target[base] else: -1
-                    if state.has(slot, borrowed):
-                        return f"fn sym{body.fn_sym} bb{bb}: read of _{borrowed} after every path reaching it dropped _{borrowed}: the value it reads is freed (§2.5.1)"
+            let borrowed = mir_dropped_borrowed_local(body, ref_target, op)
+            if state.has(slot, borrowed):
+                return f"fn sym{body.fn_sym} bb{bb}: read of _{borrowed} after every path reaching it dropped _{borrowed}: the value it reads is freed (§2.5.1)"
     ""
 
 // A block's dropped set on entry: nothing at the entry block, else the AND
@@ -3035,6 +2954,21 @@ fn mir_move_of_global(body: &MirBody, operand_id: i32) -> str:
     if local < 0 or local >= body.local_is_global.len() or body.local_is_global[local] == 0: return ""
     f"D52: a global is never moved out, but `move` reads global local _{local}"
 
+// Canonical drop-site check shared by StmtKind.Drop and TermKind.TK_DROP_AND_GOTO:
+// whole-place drop verdict, vacated sub-place (#1394), and re-dropped sub-place (#1559).
+fn mir_validate_drop_site(mir_mod: &MirModule, body: &MirBody, keys: &MirDropStateKeys, state: &MirDropStateMap, key_places: &List[i32], place_id: i32) -> str:
+    if body.place_proj_counts[place_id] == 0:
+        let bad_drop = mir_whole_drop_verdict(mir_mod, body, place_id, state.place(keys, place_id))
+        if bad_drop.len() > 0:
+            return bad_drop
+    let vacated = mir_drop_vacated_subplace(mir_mod, body, keys, state, key_places, place_id)
+    if vacated >= 0:
+        return mir_drop_vacated_message(keys, state, body, place_id, vacated)
+    let redropped = mir_drop_redropped_subplace(mir_mod, body, keys, state, key_places, place_id)
+    if redropped >= 0:
+        return mir_drop_redropped_message(keys, state, body, place_id, redropped)
+    ""
+
 fn validate_ownership_body(mir_mod: &MirModule, body: &MirBody) -> str:
     let global_move = validate_global_moves(body)
     if global_move.len() > 0:
@@ -3073,13 +3007,13 @@ fn validate_ownership_body(mir_mod: &MirModule, body: &MirBody) -> str:
         for si in 0..stmt_count:
             let stmt_id = stmt_start + si
             if body.stmt_kind(stmt_id) == StmtKind.Drop:
-                let place_id = body.stmt_data0(stmt_id)
-                if place_id >= 0 and place_id < body.place_locals.len() and body.place_proj_counts[place_id] == 0:
-                    dropped_local[body.place_locals[place_id]] = 1
+                let local = mir_whole_drop_local(body, body.stmt_data0(stmt_id))
+                if local >= 0:
+                    dropped_local[local] = 1
         if body.term_kind(bb) == TermKind.TK_DROP_AND_GOTO:
-            let place_id = body.term_data0(bb)
-            if place_id >= 0 and place_id < body.place_locals.len() and body.place_proj_counts[place_id] == 0:
-                dropped_local[body.place_locals[place_id]] = 1
+            let local = mir_whole_drop_local(body, body.term_data0(bb))
+            if local >= 0:
+                dropped_local[local] = 1
     for bb in 0..body.block_count():
         let state = blocks.input(bb)
         let stmt_start = body.bb_stmt_starts[bb]
@@ -3094,25 +3028,19 @@ fn validate_ownership_body(mir_mod: &MirModule, body: &MirBody) -> str:
                     return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: ownership target place out of range"
                 if mir_validate_place_type(mir_mod, body, d0) == 0:
                     return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: ownership target has no concrete MIR type"
-            if kind == StmtKind.Drop and body.place_proj_counts[d0] == 0 and blocks.computed[bb] != 0:
-                let bad_drop = mir_whole_drop_verdict(mir_mod, body, d0, state.place(blocks.keys, d0))
-                if bad_drop.len() > 0:
-                    return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: " ++ bad_drop
             if kind == StmtKind.Drop and blocks.computed[bb] != 0:
-                let vacated = mir_drop_vacated_subplace(mir_mod, body, blocks.keys, state, key_places, d0)
-                if vacated >= 0:
-                    return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: " ++ mir_drop_vacated_message(blocks.keys, state, body, d0, vacated)
-                let redropped = mir_drop_redropped_subplace(mir_mod, body, blocks.keys, state, key_places, d0)
-                if redropped >= 0:
-                    return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: " ++ mir_drop_redropped_message(blocks.keys, state, body, d0, redropped)
+                let drop_err = mir_validate_drop_site(mir_mod, body, blocks.keys, state, key_places, d0)
+                if drop_err.len() > 0:
+                    return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: " ++ drop_err
             if kind == StmtKind.Assign and blocks.computed[bb] != 0:
-                let twice = mir_move_of_moved_place(mir_mod, body, blocks.keys, state, mir_rvalue_operands(body, body.stmt_data1(stmt_id)))
+                let rval_ops = mir_rvalue_operands(body, body.stmt_data1(stmt_id))
+                let twice = mir_move_of_moved_place(mir_mod, body, blocks.keys, state, rval_ops)
                 if twice.len() > 0:
                     return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: " ++ twice
-                let uninit_read = mir_read_of_uninit_place(body, blocks.keys, state, mir_rvalue_operands(body, body.stmt_data1(stmt_id)))
+                let uninit_read = mir_read_of_uninit_place(body, blocks.keys, state, rval_ops)
                 if uninit_read.len() > 0:
                     return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: " ++ uninit_read
-                let moved_read = mir_read_of_moved_owned_local(mir_mod, body, blocks.keys, state, mir_rvalue_operands(body, body.stmt_data1(stmt_id)), owned_local)
+                let moved_read = mir_read_of_moved_owned_local(mir_mod, body, blocks.keys, state, rval_ops, owned_local)
                 if moved_read.len() > 0:
                     return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: " ++ moved_read
                 // #1487: a reset-on-move blank stores the sentinel over a
@@ -3138,18 +3066,19 @@ fn validate_ownership_body(mir_mod: &MirModule, body: &MirBody) -> str:
                 if whole >= 0 and state.place(blocks.keys, whole) == MirDropState.Init and not mir_local_partially_vacated(body, blocks.keys, state, whole):
                     return f"fn sym{body.fn_sym} stmt{stmt_id} span={span}: storage of {mir_place_text(body, whole)} ends while it holds a value no path dropped or moved (a leak, §2.5)"
             state.transfer_stmt(blocks.keys, body, stmt_id)
-        if body.term_kind(bb) == TermKind.TK_CALL and blocks.computed[bb] != 0:
-            let twice = mir_move_of_moved_place(mir_mod, body, blocks.keys, state, mir_term_operands(body, bb))
-            if twice.len() > 0:
-                return f"fn sym{body.fn_sym} bb{bb}: " ++ twice
-            let copied = mir_copy_into_consuming_param(mir_mod, body, bb, dropped_local)
-            if copied.len() > 0:
-                return f"fn sym{body.fn_sym} bb{bb}: " ++ copied
         if blocks.computed[bb] != 0:
-            let uninit_term = mir_read_of_uninit_place(body, blocks.keys, state, mir_term_operands(body, bb))
+            let term_ops = mir_term_operands(body, bb)
+            if body.term_kind(bb) == TermKind.TK_CALL:
+                let twice = mir_move_of_moved_place(mir_mod, body, blocks.keys, state, term_ops)
+                if twice.len() > 0:
+                    return f"fn sym{body.fn_sym} bb{bb}: " ++ twice
+                let copied = mir_copy_into_consuming_param(mir_mod, body, bb, dropped_local)
+                if copied.len() > 0:
+                    return f"fn sym{body.fn_sym} bb{bb}: " ++ copied
+            let uninit_term = mir_read_of_uninit_place(body, blocks.keys, state, term_ops)
             if uninit_term.len() > 0:
                 return f"fn sym{body.fn_sym} bb{bb}: " ++ uninit_term
-            let moved_term = mir_read_of_moved_owned_local(mir_mod, body, blocks.keys, state, mir_term_operands(body, bb), owned_local)
+            let moved_term = mir_read_of_moved_owned_local(mir_mod, body, blocks.keys, state, term_ops, owned_local)
             if moved_term.len() > 0:
                 return f"fn sym{body.fn_sym} bb{bb}: " ++ moved_term
         if body.term_kind(bb) == TermKind.TK_CALL or body.term_kind(bb) == TermKind.TK_DROP_AND_GOTO:
@@ -3158,17 +3087,10 @@ fn validate_ownership_body(mir_mod: &MirModule, body: &MirBody) -> str:
                 return f"fn sym{body.fn_sym} bb{bb}: ownership terminator place out of range"
             if mir_validate_place_type(mir_mod, body, place_id) == 0:
                 return f"fn sym{body.fn_sym} bb{bb}: ownership terminator place has no concrete MIR type"
-            if body.term_kind(bb) == TermKind.TK_DROP_AND_GOTO and body.place_proj_counts[place_id] == 0 and blocks.computed[bb] != 0:
-                let bad_drop = mir_whole_drop_verdict(mir_mod, body, place_id, state.place(blocks.keys, place_id))
-                if bad_drop.len() > 0:
-                    return f"fn sym{body.fn_sym} bb{bb}: " ++ bad_drop
             if body.term_kind(bb) == TermKind.TK_DROP_AND_GOTO and blocks.computed[bb] != 0:
-                let vacated = mir_drop_vacated_subplace(mir_mod, body, blocks.keys, state, key_places, place_id)
-                if vacated >= 0:
-                    return f"fn sym{body.fn_sym} bb{bb}: " ++ mir_drop_vacated_message(blocks.keys, state, body, place_id, vacated)
-                let redropped = mir_drop_redropped_subplace(mir_mod, body, blocks.keys, state, key_places, place_id)
-                if redropped >= 0:
-                    return f"fn sym{body.fn_sym} bb{bb}: " ++ mir_drop_redropped_message(blocks.keys, state, body, place_id, redropped)
+                let drop_err = mir_validate_drop_site(mir_mod, body, blocks.keys, state, key_places, place_id)
+                if drop_err.len() > 0:
+                    return f"fn sym{body.fn_sym} bb{bb}: " ++ drop_err
         // #1384 / #1488: a local some `drop` targets is owned storage the lowering
         // scheduled a drop for. Still Init at a `return`, with no sub-place moved
         // out or blanked (a partial move leaves a shell nothing needs to free),
@@ -3230,16 +3152,12 @@ fn validate_ownership_mir_module(mir_mod: &MirModule) -> str:
     errors
 
 fn mir_debug_spec_fn(spec: &str) -> str:
-    for i in 0..spec.len():
-        if spec[i] == ':':
-            return spec.slice(0, i)
-    ""
+    let colon = spec.index_of(":")
+    if colon < 0: "" else: spec.slice(0, colon)
 
 fn mir_debug_spec_target(spec: &str) -> str:
-    for i in 0..spec.len():
-        if spec[i] == ':':
-            return spec.slice(i + 1, spec.len())
-    with_str_clone_ref(spec)
+    let colon = spec.index_of(":")
+    if colon < 0: with_str_clone_ref(spec) else: spec.slice(colon + 1, spec.len())
 
 fn mir_debug_body_name(body: &MirBody, pool: &InternPool) -> str:
     if body.fn_sym != 0:
@@ -3265,15 +3183,7 @@ fn mir_debug_mentions(text: &str, target: &str) -> bool:
     target.len() == 0 or text.contains(target)
 
 fn mir_local_of_operand(body: &MirBody, operand: i32) -> i32:
-    if operand < 0 or operand >= body.operand_kinds.len():
-        return -1
-    let k = body.operand_kinds[operand]
-    if k != OperandKind.OK_COPY and k != OperandKind.OK_MOVE:
-        return -1
-    let place = body.operand_d0[operand]
-    if place < 0 or place >= body.place_locals.len():
-        return -1
-    body.place_locals[place]
+    mir_local_of_place(body, mir_operand_place(body, operand))
 
 fn mir_rvalue_is_zero_fill(body: &MirBody, rv: i32) -> i32:
     if rv < 0 or rv >= body.rval_kinds.len():
@@ -3339,41 +3249,17 @@ fn mir_rvalue_read_locals(body: &MirBody, rv: i32) -> List[i32]:
         return out
     let k = body.rval_kinds[rv]
     let d0 = body.rval_d0[rv]
-    let d1 = body.rval_d1[rv]
-    let d2 = body.rval_d2[rv]
-    // Collect candidate locals (-1 = none), then keep the real ones.
-    let cands: List[i32] = []
-    if k == RvalueKind.RK_USE or k == RvalueKind.RK_CAST or k == RvalueKind.RK_ARRAY_FILL:
-        cands.push(mir_local_of_operand(body, d0))
-    else if k == RvalueKind.RK_BIN_OP:
-        cands.push(mir_local_of_operand(body, d1))
-        cands.push(mir_local_of_operand(body, d2))
-    else if k == RvalueKind.RK_UN_OP:
-        cands.push(mir_local_of_operand(body, d1))
-    else if k == RvalueKind.RK_DISCRIMINANT or k == RvalueKind.RK_LEN:
-        cands.push(mir_local_of_place(body, d0))
-    else if k == RvalueKind.RK_SLICE:
-        cands.push(mir_local_of_place(body, d0))
-        cands.push(mir_local_of_operand(body, d1))
-        cands.push(mir_local_of_operand(body, d2))
-    else if k == RvalueKind.RK_AGGREGATE:
-        if d1 >= 0 and d1 < body.agg_field_starts.len():
-            let fstart = body.agg_field_starts[d1]
-            let fcount = body.agg_field_counts[d1]
-            for fi in 0..fcount:
-                let opi = fstart + fi
-                if opi >= 0 and opi < body.agg_field_operands.len():
-                    cands.push(mir_local_of_operand(body, body.agg_field_operands[opi]))
-    else if k == RvalueKind.RK_STR_CONCAT_N:
-        if d0 >= 0 and d0 < body.call_arg_starts.len():
-            let start = body.call_arg_starts[d0]
-            let count = body.call_arg_counts[d0]
-            for ai in 0..count:
-                let opi = start + ai
-                if opi >= 0 and opi < body.call_arg_operands.len():
-                    cands.push(mir_local_of_operand(body, body.call_arg_operands[opi]))
-    for cand in cands:
-        let local = cand
+    if k == RvalueKind.RK_DISCRIMINANT or k == RvalueKind.RK_LEN or k == RvalueKind.RK_SLICE:
+        let local = mir_local_of_place(body, d0)
+        if local >= 0:
+            out.push(local)
+    if k == RvalueKind.RK_ARRAY_FILL:
+        let local = mir_local_of_operand(body, d0)
+        if local >= 0:
+            out.push(local)
+        return out
+    for op in mir_rvalue_operands(body, rv):
+        let local = mir_local_of_operand(body, op)
         if local >= 0:
             out.push(local)
     out
@@ -3394,7 +3280,7 @@ fn validate_use_after_kill_body(body: &MirBody, pool: &InternPool) -> str:
     for _i in 0..local_count:
         killed.push(0)
         killed_bb.push(-1)
-    let fn_name = if body.fn_sym != 0: with_str_clone_ref(pool.resolve(body.fn_sym as Symbol)) else: "<anon>"
+    let fn_name = mir_debug_body_name(body, pool)
     for bb in 0..body.block_count():
         let stmt_start = body.bb_stmt_starts[bb]
         let stmt_count = body.bb_stmt_counts[bb]
@@ -3424,12 +3310,11 @@ fn validate_use_after_kill_body(body: &MirBody, pool: &InternPool) -> str:
                 if used >= 0 and used < local_count and killed[used] != 0 and mir_block_reaches_linearly(body, killed_bb[used], bb):
                     return f"{fn_name}: local _{used} is read at bb{bb} after its reset-on-move blank zeroed it"
             // Then the write: a zero fill kills, any other write revives.
-            if d0 >= 0 and d0 < body.place_locals.len() and body.place_proj_counts[d0] == 0:
-                let dst = body.place_locals[d0]
-                if dst >= 0 and dst < local_count:
-                    let is_blank = mir_rvalue_is_zero_fill(body, d1)
-                    killed[dst] = is_blank
-                    killed_bb[dst] = if is_blank != 0: bb else: -1
+            let dst = mir_whole_drop_local(body, d0)
+            if dst >= 0 and dst < local_count:
+                let is_blank = mir_rvalue_is_zero_fill(body, d1)
+                killed[dst] = is_blank
+                killed_bb[dst] = if is_blank != 0: bb else: -1
     ""
 
 fn validate_use_after_kill(body: &MirBody, pool: &InternPool):
@@ -4039,11 +3924,9 @@ fn mir_validate_type_compatible_fast(mir_mod: &MirModule, expected: i32, actual:
     let act_k = mir_mod.mir_get_type_kind(act_r)
     if act_k == TypeKind.TY_NEVER:
         return true
-    if exp_k == TypeKind.TY_STRUCT and act_k == TypeKind.TY_STRUCT:
+    if (exp_k == TypeKind.TY_STRUCT and act_k == TypeKind.TY_STRUCT) or (exp_k == TypeKind.TY_ENUM and act_k == TypeKind.TY_ENUM):
         return mir_mod.mir_get_type_d0(exp_r) == mir_mod.mir_get_type_d0(act_r)
-    if exp_k == TypeKind.TY_ENUM and act_k == TypeKind.TY_ENUM:
-        return mir_mod.mir_get_type_d0(exp_r) == mir_mod.mir_get_type_d0(act_r)
-    if (exp_k == TypeKind.TY_FN and act_k == TypeKind.TY_FN) or (exp_k == TypeKind.TY_EXTERN_FN and act_k == TypeKind.TY_EXTERN_FN) or (exp_k == TypeKind.TY_FN and act_k == TypeKind.TY_EXTERN_FN) or (exp_k == TypeKind.TY_EXTERN_FN and act_k == TypeKind.TY_FN):
+    if (exp_k == TypeKind.TY_FN or exp_k == TypeKind.TY_EXTERN_FN) and (act_k == TypeKind.TY_FN or act_k == TypeKind.TY_EXTERN_FN):
         // Sema does not intern fn types canonically; mirror its structural
         // fn_types_compatible rule (d0=params extra, d1=count, d2=ret).
         if mir_mod.mir_get_type_d1(exp_r) != mir_mod.mir_get_type_d1(act_r):
@@ -4066,17 +3949,9 @@ fn mir_validate_type_compatible_fast(mir_mod: &MirModule, expected: i32, actual:
                         return false
                 return true
         return false
-    if exp_k == TypeKind.TY_GENERIC_INST and (act_k == TypeKind.TY_STRUCT or act_k == TypeKind.TY_ENUM):
+    if (exp_k == TypeKind.TY_GENERIC_INST and (act_k == TypeKind.TY_STRUCT or act_k == TypeKind.TY_ENUM)) or ((exp_k == TypeKind.TY_STRUCT or exp_k == TypeKind.TY_ENUM) and act_k == TypeKind.TY_GENERIC_INST):
         return mir_mod.mir_get_type_d0(exp_r) == mir_mod.mir_get_type_d0(act_r)
-    if (exp_k == TypeKind.TY_STRUCT or exp_k == TypeKind.TY_ENUM) and act_k == TypeKind.TY_GENERIC_INST:
-        return mir_mod.mir_get_type_d0(exp_r) == mir_mod.mir_get_type_d0(act_r)
-    if exp_k == TypeKind.TY_PTR and act_k == TypeKind.TY_PTR:
-        return mir_validate_type_compatible_fast(mir_mod, mir_mod.mir_get_type_d0(exp_r), mir_mod.mir_get_type_d0(act_r))
-    if exp_k == TypeKind.TY_PTR and act_k == TypeKind.TY_REF:
-        return mir_validate_type_compatible_fast(mir_mod, mir_mod.mir_get_type_d0(exp_r), mir_mod.mir_get_type_d0(act_r))
-    if exp_k == TypeKind.TY_REF and act_k == TypeKind.TY_REF:
-        return mir_validate_type_compatible_fast(mir_mod, mir_mod.mir_get_type_d0(exp_r), mir_mod.mir_get_type_d0(act_r))
-    if exp_k == TypeKind.TY_REF and act_k == TypeKind.TY_PTR:
+    if (exp_k == TypeKind.TY_PTR or exp_k == TypeKind.TY_REF) and (act_k == TypeKind.TY_PTR or act_k == TypeKind.TY_REF):
         return mir_validate_type_compatible_fast(mir_mod, mir_mod.mir_get_type_d0(exp_r), mir_mod.mir_get_type_d0(act_r))
     if exp_k == TypeKind.TY_SLICE and act_k == TypeKind.TY_SLICE:
         return mir_validate_type_compatible_fast(mir_mod, mir_mod.mir_get_type_d0(exp_r), mir_mod.mir_get_type_d0(act_r))
@@ -4186,10 +4061,7 @@ fn mir_validate_distinct_inner(mir_mod: &MirModule, tid: i32) -> i32:
     let name_sym = mir_mod.mir_get_type_d0(resolved)
     if name_sym == 0 or not mir_mod.sema_distinct_type_names.contains(name_sym):
         return 0
-    if mir_mod.mir_get_type_d2(resolved) != 1:
-        return 0
-    let extra_start = mir_mod.mir_get_type_d1(resolved)
-    mir_mod.mir_get_type_extra(extra_start + 1)
+    mir_validate_single_field_inner(mir_mod, resolved)
 
 fn mir_validate_single_field_inner(mir_mod: &MirModule, tid: i32) -> i32:
     let resolved = mir_mod.mir_resolve_alias(tid)
@@ -4203,10 +4075,7 @@ fn mir_validate_single_field_inner(mir_mod: &MirModule, tid: i32) -> i32:
 // The variant payload type when operand `operand_id` reads an enum payload
 // (a field under a downcast) whose declared type disagrees with it; else 0.
 fn mir_validate_payload_read_mismatch(mir_mod: &MirModule, body: &MirBody, operand_id: i32, declared_ty: i32) -> i32:
-    if operand_id < 0 or operand_id >= body.operand_kinds.len(): return 0
-    let op_kind = body.operand_kinds[operand_id]
-    if op_kind != OperandKind.OK_COPY and op_kind != OperandKind.OK_MOVE: return 0
-    let place_id = body.operand_d0[operand_id]
+    let place_id = mir_operand_place(body, operand_id)
     if place_id < 0 or place_id >= body.place_locals.len(): return 0
     let proj_count = body.place_proj_counts[place_id]
     if proj_count < 2: return 0
@@ -4257,8 +4126,6 @@ fn mir_validate_place_prefix_type(mir_mod: &MirModule, body: &MirBody, place_id:
     for pi in 0..proj_count:
         let proj_kind = body.proj_kinds[(proj_start + pi)]
         let proj_d0 = body.proj_d0[(proj_start + pi)]
-        let resolved = mir_mod.mir_resolve_alias(current_ty)
-        let tk = mir_mod.mir_get_type_kind(resolved)
 
         if proj_kind == ProjKind.PK_DOWNCAST:
             if not mir_validate_variant_exists(mir_mod, current_ty, proj_d0):
@@ -4269,48 +4136,11 @@ fn mir_validate_place_prefix_type(mir_mod: &MirModule, body: &MirBody, place_id:
             active_variant_idx = proj_d0
             continue
 
-        if proj_kind == ProjKind.PK_FIELD:
-            var field_ty: i32 = 0
-            if active_variant_idx >= 0:
-                field_ty = mir_validate_enum_payload_type(mir_mod, current_ty, active_variant_idx, proj_d0)
-            else if tk == TypeKind.TY_TUPLE:
-                field_ty = mir_validate_tuple_elem_type(mir_mod, current_ty, proj_d0)
-            else if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE:
-                // Constant-index element projection: slice-pattern lowering
-                // spells array elements as field places (proj_d0 = index).
-                field_ty = mir_mod.mir_get_type_d0(resolved)
-            else:
-                field_ty = mir_validate_struct_field_type(mir_mod, current_ty, proj_d0)
-            if field_ty == 0:
-                return 0
-            current_ty = field_ty
-            active_variant_idx = -1
-            continue
-
-        if proj_kind == ProjKind.PK_TUPLE_INDEX:
-            let field_ty = mir_validate_tuple_elem_type(mir_mod, current_ty, proj_d0)
-            if field_ty == 0:
-                return 0
-            current_ty = field_ty
-            active_variant_idx = -1
-            continue
-
-        if proj_kind == ProjKind.PK_INDEX:
-            let elem_ty = mir_validate_indexed_element_type(mir_mod, current_ty)
-            if elem_ty == 0:
-                return 0
-            current_ty = elem_ty
-            active_variant_idx = -1
-            continue
-
-        if proj_kind == ProjKind.PK_DEREF:
-            if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
-                current_ty = mir_mod.mir_get_type_d0(resolved)
-                active_variant_idx = -1
-                continue
+        let next_ty = mir_projection_step_type(mir_mod, current_ty, active_variant_idx, proj_kind, proj_d0)
+        if next_ty == 0:
             return 0
-
-        return 0
+        current_ty = next_ty
+        active_variant_idx = -1
 
     current_ty
 
@@ -4327,6 +4157,26 @@ fn mir_validate_operand_type(mir_mod: &MirModule, body: &MirBody, operand_id: i3
         return mir_validate_place_type(mir_mod, body, d0)
     0
 
+// The `const fn` symbol a call terminator invokes, or -1 when the callee is
+// not a CK_FN constant (indirect call, unit operand, out of range).
+fn mir_call_const_fn_sym_raw(body: &MirBody, callee_operand: i32) -> i32:
+    if callee_operand < 0 or callee_operand >= body.operand_kinds.len() or body.operand_kinds[callee_operand] != OperandKind.OK_CONSTANT: return -1
+    let callee_const = body.operand_d0[callee_operand]
+    if callee_const < 0 or callee_const >= body.const_kinds.len() or body.const_kinds[callee_const] != ConstKind.CK_FN: return -1
+    body.const_d0[callee_const]
+
+// Whether `operand_id` passes a plain value `T` where `expected_ty` expects `&T`
+// (#1443 generic calls, #1627 enum aggregates).
+fn mir_validate_operand_missing_borrow(mir_mod: &MirModule, body: &MirBody, expected_ty: i32, operand_id: i32) -> bool:
+    let expected_r = mir_mod.mir_resolve_alias(expected_ty)
+    if expected_r <= 0 or mir_mod.mir_get_type_kind(expected_r) != TypeKind.TY_REF: return false
+    let arg_ty = mir_validate_operand_type(mir_mod, body, operand_id)
+    if arg_ty <= 0: return false
+    let arg_resolved = mir_mod.mir_resolve_alias(arg_ty)
+    let arg_kind = mir_mod.mir_get_type_kind(arg_resolved)
+    if arg_kind == TypeKind.TY_REF or arg_kind == TypeKind.TY_PTR: return false
+    arg_resolved == mir_mod.mir_resolve_alias(mir_mod.mir_get_type_d0(expected_r))
+
 // #1180: nothing coerces to or from Unit, so a Unit operand is a valid call
 // argument only when the callee's own parameter is Unit. A named callee with
 // a body in the module states its parameter types; one without a body is a
@@ -4335,10 +4185,9 @@ fn mir_validate_operand_type(mir_mod: &MirModule, body: &MirBody, operand_id: i3
 // indirect callees are not judged. Returns the offending argument index or -1.
 fn mir_validate_call_unit_argument(mir_mod: &MirModule, body: &MirBody, callee_operand: i32, call_id: i32) -> i32:
     if call_id < 0 or call_id >= body.call_arg_starts.len() or body.call_intrinsic(call_id) != MirIntrinsic.NONE: return -1
-    if callee_operand < 0 or callee_operand >= body.operand_kinds.len() or body.operand_kinds[callee_operand] != OperandKind.OK_CONSTANT: return -1
-    let callee_const = body.operand_d0[callee_operand]
-    if callee_const < 0 or callee_const >= body.const_kinds.len() or body.const_kinds[callee_const] != ConstKind.CK_FN: return -1
-    let callee_idx = mir_mod.find_body(body.const_d0[callee_const])
+    let fn_sym = mir_call_const_fn_sym_raw(body, callee_operand)
+    if fn_sym < 0: return -1
+    let callee_idx = mir_mod.find_body(fn_sym)
     let arg_start = body.call_arg_starts[call_id]
     for ai in 0..body.call_arg_counts[call_id]:
         let arg_ty = mir_validate_operand_type(mir_mod, body, body.call_arg_operands[arg_start + ai])
@@ -4360,24 +4209,16 @@ fn mir_validate_call_unit_argument(mir_mod: &MirModule, body: &MirBody, callee_o
 fn mir_validate_call_missing_borrow(mir_mod: &MirModule, body: &MirBody, callee_operand: i32, call_id: i32) -> i32:
     if call_id < 0 or call_id >= body.call_arg_starts.len(): return -1
     if body.call_intrinsic(call_id) != MirIntrinsic.GENERIC_CALL: return -1
-    if callee_operand < 0 or callee_operand >= body.operand_kinds.len() or body.operand_kinds[callee_operand] != OperandKind.OK_CONSTANT: return -1
-    let callee_const = body.operand_d0[callee_operand]
-    if callee_const < 0 or callee_const >= body.const_kinds.len() or body.const_kinds[callee_const] != ConstKind.CK_FN: return -1
+    let fn_sym = mir_call_const_fn_sym_raw(body, callee_operand)
+    if fn_sym < 0: return -1
     let mono = body.call_mono_sym(call_id)
-    let callee_idx = mir_mod.find_body(if mono != 0: mono else: body.const_d0[callee_const])
+    let callee_idx = mir_mod.find_body(if mono != 0: mono else: fn_sym)
     if callee_idx < 0: return -1
     let callee = &mir_mod.bodies[callee_idx]
     let arg_start = body.call_arg_starts[call_id]
     for ai in 0..body.call_arg_counts[call_id]:
         if ai >= callee.n_params: break
-        let param_ty = mir_mod.mir_resolve_alias(callee.local_type_ids[ai + 1])
-        if mir_mod.mir_get_type_kind(param_ty) != TypeKind.TY_REF: continue
-        let arg_ty = mir_validate_operand_type(mir_mod, body, body.call_arg_operands[arg_start + ai])
-        if arg_ty <= 0: continue
-        let arg_resolved = mir_mod.mir_resolve_alias(arg_ty)
-        let arg_kind = mir_mod.mir_get_type_kind(arg_resolved)
-        if arg_kind == TypeKind.TY_REF or arg_kind == TypeKind.TY_PTR: continue
-        if arg_resolved == mir_mod.mir_resolve_alias(mir_mod.mir_get_type_d0(param_ty)): return ai
+        if mir_validate_operand_missing_borrow(mir_mod, body, callee.local_type_ids[ai + 1], body.call_arg_operands[arg_start + ai]): return ai
     -1
 
 // #2023 (D22/D27): a Copy view (`&T`, T scalar) passed where the callee's
@@ -4389,21 +4230,16 @@ fn mir_validate_call_missing_borrow(mir_mod: &MirModule, body: &MirBody, callee_
 // with_str_repeat_ref); a direct call's parameters are its callee body's.
 // Returns the argument index, else -1.
 fn mir_validate_call_unmaterialized_view(mir_mod: &MirModule, body: &MirBody, callee_operand: i32, call_id: i32) -> i32:
-    if call_id < 0 or call_id >= body.call_arg_starts.len(): return -1
-    let arg_start = body.call_arg_starts[call_id]
-    let arg_count = body.call_arg_counts[call_id]
-    let intrinsic = body.call_intrinsic(call_id)
-    if intrinsic != MirIntrinsic.NONE: return -1
-    if callee_operand < 0 or callee_operand >= body.operand_kinds.len() or body.operand_kinds[callee_operand] != OperandKind.OK_CONSTANT: return -1
-    let callee_const = body.operand_d0[callee_operand]
-    if callee_const < 0 or callee_const >= body.const_kinds.len() or body.const_kinds[callee_const] != ConstKind.CK_FN: return -1
-    let callee_idx = mir_mod.find_body(body.const_d0[callee_const])
+    if call_id < 0 or call_id >= body.call_arg_starts.len() or body.call_intrinsic(call_id) != MirIntrinsic.NONE: return -1
+    let fn_sym = mir_call_const_fn_sym_raw(body, callee_operand)
+    if fn_sym < 0: return -1
+    let callee_idx = mir_mod.find_body(fn_sym)
     if callee_idx < 0: return -1
     let callee = &mir_mod.bodies[callee_idx]
-    for ai in 0..arg_count:
+    let arg_start = body.call_arg_starts[call_id]
+    for ai in 0..body.call_arg_counts[call_id]:
         if ai >= callee.n_params: break
-        let param_kind = mir_mod.mir_get_type_kind(mir_mod.mir_resolve_alias(callee.local_type_ids[ai + 1]))
-        if param_kind != TypeKind.TY_INT and param_kind != TypeKind.TY_FLOAT and param_kind != TypeKind.TY_BOOL: continue
+        if not mir_validate_type_is_scalar(mir_mod, mir_mod.mir_resolve_alias(callee.local_type_ids[ai + 1])): continue
         if mir_validate_is_scalar_view(mir_mod, mir_validate_operand_type(mir_mod, body, body.call_arg_operands[arg_start + ai])): return ai
     -1
 
@@ -4412,8 +4248,7 @@ fn mir_validate_is_scalar_view(mir_mod: &MirModule, ty: i32) -> bool:
     if ty <= 0: return false
     let resolved = mir_mod.mir_resolve_alias(ty)
     if mir_mod.mir_get_type_kind(resolved) != TypeKind.TY_REF: return false
-    let pointee_kind = mir_mod.mir_get_type_kind(mir_mod.mir_resolve_alias(mir_mod.mir_get_type_d0(resolved)))
-    pointee_kind == TypeKind.TY_INT or pointee_kind == TypeKind.TY_FLOAT or pointee_kind == TypeKind.TY_BOOL
+    mir_validate_type_is_scalar(mir_mod, mir_mod.mir_resolve_alias(mir_mod.mir_get_type_d0(resolved)))
 
 // #1627: the enum aggregate's form of a missing borrow — a payload operand
 // that is a value where the variant's payload is a reference to it.
@@ -4424,14 +4259,8 @@ fn mir_validate_aggregate_missing_borrow(mir_mod: &MirModule, body: &MirBody, en
     if fields_id < 0 or fields_id >= body.agg_field_starts.len(): return -1
     let start = body.agg_field_starts[fields_id]
     for fi in 0..body.agg_field_counts[fields_id]:
-        let payload_ty = mir_mod.mir_resolve_alias(mir_validate_enum_payload_type(mir_mod, enum_ty, variant_idx, fi))
-        if payload_ty <= 0 or mir_mod.mir_get_type_kind(payload_ty) != TypeKind.TY_REF: continue
-        let arg_ty = mir_validate_operand_type(mir_mod, body, body.agg_field_operands[start + fi])
-        if arg_ty <= 0: continue
-        let arg_resolved = mir_mod.mir_resolve_alias(arg_ty)
-        let arg_kind = mir_mod.mir_get_type_kind(arg_resolved)
-        if arg_kind == TypeKind.TY_REF or arg_kind == TypeKind.TY_PTR: continue
-        if arg_resolved == mir_mod.mir_resolve_alias(mir_mod.mir_get_type_d0(payload_ty)): return fi
+        let payload_ty = mir_validate_enum_payload_type(mir_mod, enum_ty, variant_idx, fi)
+        if mir_validate_operand_missing_borrow(mir_mod, body, payload_ty, body.agg_field_operands[start + fi]): return fi
     -1
 
 // D103 (§4.9a): an enum payload operand whose scalar type is not the
@@ -4463,10 +4292,8 @@ fn mir_validate_type_is_scalar(mir_mod: &MirModule, resolved: i32):
 // The `const fn` symbol a call terminator invokes, or 0 when the callee is
 // a place (an indirect call) or a unit operand (an intrinsic with no callee).
 fn mir_call_const_fn_sym(body: &MirBody, callee_operand: i32) -> i32:
-    if callee_operand < 0 or callee_operand >= body.operand_kinds.len() or body.operand_kinds[callee_operand] != OperandKind.OK_CONSTANT: return 0
-    let callee_const = body.operand_d0[callee_operand]
-    if callee_const < 0 or callee_const >= body.const_kinds.len() or body.const_kinds[callee_const] != ConstKind.CK_FN: return 0
-    body.const_d0[callee_const]
+    let sym = mir_call_const_fn_sym_raw(body, callee_operand)
+    if sym < 0: 0 else: sym
 
 // D65 / #1639: a `const fn` callee names a function Sema accepts as a call
 // target, or a body of this module, or the call carries an intrinsic mark
@@ -4696,9 +4523,7 @@ fn mir_resolution_check_call(mir_mod: &MirModule, body: &MirBody, bb: i32, answe
 // the call disagrees with it, else -1.
 fn mir_validate_indirect_call_arity(mir_mod: &MirModule, body: &MirBody, callee_operand: i32, call_id: i32) -> i32:
     if call_id < 0 or call_id >= body.call_arg_starts.len() or body.call_intrinsic(call_id) != MirIntrinsic.NONE: return -1
-    if callee_operand < 0 or callee_operand >= body.operand_kinds.len(): return -1
-    let callee_kind = body.operand_kinds[callee_operand]
-    if callee_kind != OperandKind.OK_COPY and callee_kind != OperandKind.OK_MOVE: return -1
+    if mir_operand_place(body, callee_operand) < 0: return -1
     let callee_ty = mir_validate_operand_type(mir_mod, body, callee_operand)
     if callee_ty <= 0: return -1
     let resolved = mir_mod.mir_resolve_alias(callee_ty)
@@ -4835,10 +4660,8 @@ fn mir_validate_task_operand(mir_mod: &MirModule, body: &MirBody, call_id: i32) 
     var resolved = mir_mod.mir_resolve_alias(task_ty)
     if mir_mod.mir_get_type_kind(resolved) == TypeKind.TY_REF:
         resolved = mir_mod.mir_resolve_alias(mir_mod.mir_get_type_d0(resolved))
-    if mir_mod.mir_get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-        let base = mir_mod.mir_get_type_d0(resolved)
-        if base == mir_mod.sema_task_sym or base == mir_mod.sema_scoped_task_sym:
-            return ""
+    if mir_type_is_task_handle(mir_mod, resolved):
+        return ""
     f"fiber intrinsic's task operand is ty={task_ty}, not a Task or ScopedTask handle"
 
 // #1735: a body's parameter locals are its signature's parameters, in
