@@ -31,6 +31,7 @@ use compiler.Runtime
 use compiler.TrackedInputs
 use compiler.Zcu
 use compiler.PreludeSnapshot
+use compiler.SemaPreludeSnapshot
 use InternPool
 use std.string.StringBuilder
 use std.memo
@@ -408,6 +409,296 @@ impl Zcu:
                 merged_pool = parse_imported_file_frontend(path, merged_pool)
         merged_pool
 
+    // #682-inc3: pre-merge prelude-demanded `.wi` interface declarations into
+    // the prelude prefix pool and keep only remaining un-parsed lines in
+    // `pending_iface_paths`/`pending_iface_texts` for user code.
+    mut fn merge_prelude_interface_sections_on_demand(pool: AstPool) -> AstPool:
+        if pending_iface_paths.len() == 0:
+            return pool
+        let paths = move self.pending_iface_paths
+        let texts = move self.pending_iface_texts
+        pending_iface_paths = frontend_new_list_str()
+        pending_iface_texts = frontend_new_list_str()
+        var out = pool
+        let base = out.decl_count()
+        iface_mentioned = [:]
+        note_interface_mentions(out, 0, out.node_count())
+        iface_mentioned.insert(self.pool.intern("with_main_error_exit") as i32, 1)
+        let line_section = []
+        let line_texts = frontend_new_list_str()
+        let line_names = frontend_new_list_str()
+        let line_kinds = []
+        let line_done = []
+        var si: isize = 0
+        while si < paths.len():
+            let lines = texts[si].split("\n")
+            var li = 0
+            while li < lines.len():
+                if interface_line_kind(lines[li]) == INTERFACE_LINE_SKIP:
+                    li = li + 1
+                    continue
+                let start = li
+                while li < lines.len() and (lines[li].starts_with("@[") and lines[li].ends_with("]") or lines[li].len() == 0 or lines[li].starts_with("//")):
+                    li = li + 1
+                let header = if li < lines.len(): frontend_owned_text(lines[li]) else: ""
+                let header_kind = interface_line_kind(header)
+                let kind = if header_kind == INTERFACE_LINE_SKIP: INTERFACE_LINE_ALWAYS else: header_kind
+                if li < lines.len(): li = li + 1
+                while li < lines.len() and (lines[li].starts_with(" ") or lines[li].starts_with("\t") or lines[li].len() == 0 or lines[li].starts_with("//")):
+                    li = li + 1
+                let declaration = StringBuilder.new()
+                for bi in start..li:
+                    declaration.push_str(lines[bi])
+                    declaration.push_str("\n")
+                line_section.push(si as i32)
+                line_texts.push(declaration.to_str())
+                line_names.push(interface_line_name(header, kind))
+                line_kinds.push(kind)
+                line_done.push(0)
+            si = si + 1
+        var changed = true
+        while changed:
+            changed = false
+            var chunk = ""
+            var chunk_has = false
+            var chunk_section = -1
+            let line_end = line_kinds.len() + 1
+            for li in 0..line_end:
+                let section = if li < line_kinds.len(): line_section[li] else: -1
+                if section != chunk_section:
+                    if chunk_has:
+                        out = parse_interface_chunk(out, paths[chunk_section], chunk)
+                        changed = true
+                    chunk = ""
+                    chunk_has = false
+                    chunk_section = section
+                if section < 0 or line_done[li] != 0:
+                    continue
+                if not interface_line_demanded(line_kinds[li], line_names[li]):
+                    continue
+                chunk = chunk ++ line_texts[li]
+                line_done[li] = 1
+                chunk_has = true
+        displace_colliding_interface_fns(out, base)
+        // Re-pack remaining un-parsed lines per section for user code.
+        let rem_paths = frontend_new_list_str()
+        let rem_texts = frontend_new_list_str()
+        var rem_sec: isize = 0
+        var li_cur: isize = 0
+        while rem_sec < paths.len():
+            let sb = StringBuilder.new()
+            while li_cur < line_section.len() and line_section[li_cur] == rem_sec as i32:
+                if line_done[li_cur] == 0:
+                    sb.push_str(line_texts[li_cur])
+                li_cur = li_cur + 1
+            let rem = sb.to_str()
+            if rem.len() > 0:
+                rem_paths.push(frontend_owned_text(paths[rem_sec]))
+                rem_texts.push(rem)
+            rem_sec = rem_sec + 1
+        pending_iface_paths = rem_paths
+        pending_iface_texts = rem_texts
+        out
+
+    // #682-inc3: prepare the canonical, self-contained prelude prefix:
+    //   1. pre-merge prelude-demanded `.wi` interface declarations,
+    //   2. resolve prelude dependency graph & reorder prelude decls,
+    //   3. run prelude comptime transform (e.g. `BuilderError` derives),
+    //   4. optionally capture the SemaDecl prelude prefix snapshot bytes.
+    // Runs identically on snapshot miss and `WITH_NO_PRELUDE_SNAPSHOT=1`
+    // (with only `capture_sema` disabled when snapshots are off) so NodeIds,
+    // FileIds, SymbolIds, and semantic facts match bit-for-bit.
+    mut fn prepare_canonical_prelude_prefix(pool: AstPool, prelude_module: &str, capture_sema: bool) -> AstPool:
+        if diagnostics.has_errors() or tracked_input_paths.len() > 0 or not prelude_snapshot_paths_all_embedded(imported_paths, decl_source_paths, source_text_names, pending_iface_paths):
+            return pool
+        if pool.decl_count() <= 1 or pool.kind(pool.get_decl(0)) != NodeKind.NK_USE_DECL:
+            return pool
+
+        // Step 1: pre-merge prelude-demanded `.wi` lines.
+        var out = merge_prelude_interface_sections_on_demand(pool)
+        prelude_iface_merged = true
+        if diagnostics.has_errors():
+            return out
+
+        // Step 2: capture prelude ResolveCache (when saving) and build prelude
+        // dependency graph on a forked InternPool so `self.pool` stays clean.
+        if capture_sema:
+            prelude_resolve_cache = resolve_capture_prelude_cache(prelude_module, self.pool)
+        let res_intern = InternPool.init()
+        let base_syms_for_res = self.pool.symbol_count()
+        for si in 1..base_syms_for_res + 1:
+            res_intern.intern_str(self.pool.resolve_symbol(si as Symbol))
+        let synthetic = "use " ++ prelude_module ++ "\n"
+        let res_art = resolve_from_root_pool_with_prefix_cached("<prelude-snapshot-root>", synthetic, FileId(0), out, res_intern, DiagnosticList.init(), false, out.decl_count(), next_file_id, "", false, prelude_resolve_cache)
+        if res_art.diags.has_errors():
+            return out
+
+        // Step 3: save decl 0 (`use <prelude_module>`), filter prelude non-use
+        // decls, and dependency-reorder them into their post-import order.
+        let decl0 = out.get_decl(0)
+        let path0 = frontend_owned_text(decl_source_path_frontend(0))
+        let fid0 = decl_source_file_id_frontend(0)
+        let ci0 = if decl_is_c_import.len() > 0: decl_is_c_import[0] else: 0
+
+        let raw_decls = []
+        let raw_paths = frontend_new_list_str()
+        let raw_fids = []
+        let raw_ci = []
+        for di in 1..out.decl_count():
+            let decl = out.get_decl(di)
+            let k = out.kind(decl)
+            if k != NodeKind.NK_USE_DECL or use_decl_is_local_type_selector_frontend(out, decl as i32):
+                raw_decls.push(decl as i32)
+                raw_paths.push(frontend_owned_text(decl_source_path_frontend(di)))
+                raw_fids.push(decl_source_file_id_frontend(di))
+                raw_ci.push(if di < decl_is_c_import.len(): decl_is_c_import[di] else: 0)
+
+        set_resolve_snapshot(res_art.result, "<prelude-snapshot-root>")
+        var reordered = reorder_import_tier_frontend(raw_decls, raw_paths, raw_fids, raw_ci)
+        let ord_decls = reordered.take_decls()
+        let ord_paths = reordered.take_paths()
+        let ord_fids = reordered.take_file_ids()
+        let ord_ci = reordered.take_ci_flags()
+
+        // Apply within-tier deduplication/displacement (matching
+        // `process_imports_frontend` with empty higher tiers) so the canonical
+        // prelude prefix is already in its final post-import shape.
+        let empty_higher = sema_new_list_i32()
+        let dedup_decls = []
+        let dedup_paths = frontend_new_list_str()
+        let dedup_fids = []
+        let dedup_ci = []
+        var ddi: isize = 0
+        while ddi < ord_decls.len():
+            let id = ord_decls[ddi]
+            let ik = out.kind(id as NodeId)
+            let ppath = ord_paths[ddi]
+            let is_iface_fn = ik == NodeKind.NK_FN_DECL and out.fn_decl_body_is_interface(id as NodeId)
+            if not is_iface_fn and (ik == NodeKind.NK_FN_DECL or ik == NodeKind.NK_EXTERN_FN):
+                let rt_def = ik == NodeKind.NK_FN_DECL and ppath.starts_with("<embedded-rt>/")
+                let verdict = frontend_fn_tier_verdict(ord_decls, ord_paths, out, self.pool, ddi, empty_higher)
+                if verdict != FRONTEND_FN_KEEP:
+                    if verdict == FRONTEND_FN_DROP or (rt_def and codegen_is_runtime_abi_symbol(self.pool.resolve(out.get_data0(id as NodeId) as Symbol))):
+                        ddi = ddi + 1
+                        continue
+                    frontend_displace_fn_decl(out, self.pool, id, ppath)
+            if ik == NodeKind.NK_EXTERN_VAR and frontend_extern_var_shadowed_in_tier(ord_decls, out, self.pool, ddi):
+                ddi = ddi + 1
+                continue
+            dedup_decls.push(id)
+            dedup_paths.push(frontend_owned_text(ppath))
+            dedup_fids.push(ord_fids[ddi])
+            dedup_ci.push(ord_ci[ddi])
+            ddi = ddi + 1
+
+        while out.decl_count() > 0:
+            out.state.decls.pop()
+        for od in dedup_decls:
+            out.add_decl(od as NodeId)
+        decl_source_paths = dedup_paths
+        decl_source_file_ids = dedup_fids
+        decl_is_c_import = dedup_ci
+        out.set_local_decl_count(0)
+        displace_colliding_globals(out)
+        displace_c_import_wrappers(out)
+        displace_colliding_c_import_fns(out)
+
+        // Step 4: desugar trait impl receivers, resolve bare receiver fields,
+        // and run prelude comptime transform (expanding `BuilderError` etc.).
+        out.inherit_trait_impl_receivers(self.pool)
+        out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids())
+        let is_no_std = prelude_mode != PRELUDE_FULL()
+        let is_alloc = prelude_mode == PRELUDE_ALLOC()
+        let has_rt = prelude_mode == PRELUDE_FULL()
+        if out.has_comptime_nodes() or out.has_type_derives() or out.has_error_type_decls():
+            var pre_sema = Sema.init(self.pool, move self.diagnostics, out)
+            pre_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
+            pre_sema.package_keys = package_key_map()
+            pre_sema.decl_source_file_ids = sema_clone_file_id_list(decl_source_file_ids)
+            pre_sema.decl_is_c_import = sema_clone_i32_list(decl_is_c_import)
+            pre_sema.source_text_file_ids = sema_clone_file_id_list(source_text_file_ids)
+            pre_sema.source_text_names = sema_clone_str_list(source_text_names)
+            pre_sema.source_texts = sema_clone_str_list(source_texts)
+            pre_sema.runtime_available = has_rt as i32
+            if is_no_std:
+                pre_sema.no_std = 1
+            if is_alloc:
+                pre_sema.alloc = 1
+            pre_sema.emit_config_warnings = 0
+            pre_sema.init_module_graph(last_resolved)
+            pre_sema.prepare_for_comptime_transform()
+            out = pre_sema.comptime_transform_module(out, self.pool)
+            diagnostics = pre_sema.take_diags()
+            decl_source_paths = sema_clone_str_list(pre_sema.decl_source_paths)
+            decl_source_file_ids = sema_clone_file_id_list(pre_sema.decl_source_file_ids)
+            decl_is_c_import = sema_clone_i32_list(pre_sema.decl_is_c_import)
+            source_text_file_ids = sema_clone_file_id_list(pre_sema.source_text_file_ids)
+            source_text_names = sema_clone_str_list(pre_sema.source_text_names)
+            source_texts = sema_clone_str_list(pre_sema.source_texts)
+            if not diagnostics.has_errors():
+                out.inherit_trait_impl_receivers(self.pool)
+                out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids())
+
+        let sema_decls = out.decl_count()
+        if not diagnostics.has_errors():
+            prelude_comptime_done = true
+            prelude_sema_decls = sema_decls
+            prelude_sema_nodes = out.node_count()
+
+        // Step 5: capture SemaDecl prelude prefix snapshot on a forked
+        // InternPool so SemaDecl-minted symbols do not shift user parse ids.
+        if capture_sema and not diagnostics.has_errors() and sema_decls > 0:
+            let base_sym_count = self.pool.symbol_count()
+            let cap_intern = InternPool.init()
+            for si in 1..base_sym_count + 1:
+                cap_intern.intern_str(self.pool.resolve_symbol(si as Symbol))
+            var cap_sema = Sema.init(cap_intern, DiagnosticList.init(), out)
+            cap_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
+            cap_sema.package_keys = package_key_map()
+            cap_sema.decl_source_file_ids = sema_clone_file_id_list(decl_source_file_ids)
+            cap_sema.decl_is_c_import = sema_clone_i32_list(decl_is_c_import)
+            cap_sema.source_text_file_ids = sema_clone_file_id_list(source_text_file_ids)
+            cap_sema.source_text_names = sema_clone_str_list(source_text_names)
+            cap_sema.source_texts = sema_clone_str_list(source_texts)
+            cap_sema.runtime_available = has_rt as i32
+            if is_no_std:
+                cap_sema.no_std = 1
+            if is_alloc:
+                cap_sema.alloc = 1
+            cap_sema.emit_config_warnings = 0
+            cap_sema.init_module_graph(last_resolved)
+            cap_sema.prepare_interface_demand()
+            cap_sema.register_c_import_modules()
+            cap_sema.compute_method_origins_range(0, sema_decls)
+            cap_sema.collect_declarations_range(0, sema_decls)
+            if not cap_sema.diags.has_errors():
+                prelude_sema_snapshot_bytes = sema_prelude_snapshot_encode(cap_sema, sema_decls, base_sym_count)
+
+        last_resolved = ResolveResult.init()
+        resolved_root_path = ""
+
+        // Step 6: restore synthetic decl 0 (`use <prelude_module>`) at index 0.
+        let final_decls = [decl0 as i32]
+        let final_paths = frontend_new_list_str()
+        final_paths.push(path0)
+        let final_fids = [fid0]
+        let final_ci = [ci0]
+        for di in 0..out.decl_count():
+            final_decls.push(out.get_decl(di) as i32)
+            final_paths.push(frontend_owned_text(decl_source_path_frontend(di)))
+            final_fids.push(decl_source_file_id_frontend(di))
+            final_ci.push(if di < decl_is_c_import.len(): decl_is_c_import[di] else: 0)
+        while out.decl_count() > 0:
+            out.state.decls.pop()
+        for fd in final_decls:
+            out.add_decl(fd as NodeId)
+        decl_source_paths = final_paths
+        decl_source_file_ids = final_fids
+        decl_is_c_import = final_ci
+        prelude_prefix_decls = out.decl_count()
+        prelude_prefix_non_use = count_non_use_decls_frontend(out)
+        out
+
     // The Sema that checks the final pool, configured from this frontend.
     mut fn new_module_sema(text: &str, pool: &AstPool) -> Sema:
         let sema = configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
@@ -433,6 +724,10 @@ impl Zcu:
             sema.no_std = 1
         if project_config.alloc_mode:
             sema.alloc = 1
+        if prelude_sema_intact and prelude_sema_decls > 0:
+            sema.prelude_sema_decls = prelude_sema_decls
+            sema.prelude_comptime_done = prelude_comptime_done
+            sema.prelude_sema_snapshot_bytes = with_str_clone_ref(prelude_sema_snapshot_bytes)
         sema.init_module_graph(last_resolved)
         sema
 
@@ -455,12 +750,20 @@ impl Zcu:
         var pool = AstPool.new()
         prelude_prefix_decls = 0
         prelude_prefix_non_use = 0
+        prelude_iface_merged = false
+        prelude_comptime_done = false
+        prelude_sema_decls = 0
+        prelude_sema_nodes = 0
+        prelude_sema_intact = false
+        prelude_sema_snapshot_bytes = ""
+        var pending_iface_after_prelude: isize = 0
         // D39: a `.wi` root (`with check x.wi`) parses in interface flavor.
         let interface_root = name.ends_with(".wi")
         if prelude_mode != PRELUDE_NONE():
             let prelude_module = if prelude_mode == PRELUDE_CORE(): "std.prelude_core" else if prelude_mode == PRELUDE_ALLOC(): "std.prelude_alloc" else: "std.prelude"
             let include_rt = frontend_rt_in_unit_enabled() != 0 and not project_config.no_std
-            let snap_eligible = not prelude_snapshot_disabled() and self.pool.symbol_count() == 0 and self.pool.type_count() == 0 and self.pool.value_count() == 0 and not module_source_has_override() and bundle_corpus.len() == 0 and not interface_eager and link_bundle_prefixes.len() == 0
+            let can_canonical_prefix = self.pool.symbol_count() == 0 and self.pool.type_count() == 0 and self.pool.value_count() == 0 and not module_source_has_override() and bundle_corpus.len() == 0 and not interface_eager and link_bundle_prefixes.len() == 0
+            let snap_eligible = not prelude_snapshot_disabled() and can_canonical_prefix
             let snap_dir = if snap_eligible: prelude_snapshot_dir(project_config.root_dir) else: ""
             let snap_fp = if snap_dir.len() > 0: prelude_snapshot_fingerprint(prelude_mode, include_rt) else: ""
             let snap_path = prelude_snapshot_path(snap_dir, snap_fp)
@@ -482,10 +785,15 @@ impl Zcu:
                     pending_iface_paths = loaded.data.pending_iface_paths
                     pending_iface_texts = loaded.data.pending_iface_texts
                     prelude_resolve_cache = loaded.data.resolve_cache
+                    prelude_iface_merged = loaded.data.prelude_iface_merged
+                    prelude_comptime_done = loaded.data.prelude_comptime_done
+                    prelude_sema_decls = loaded.data.prelude_sema_decls
+                    prelude_sema_nodes = loaded.data.prelude_sema_nodes
+                    prelude_sema_snapshot_bytes = loaded.data.sema_snapshot_bytes
                     loaded_from_snap = true
                     if do_profile:
                         let snap_ns = runtime_clock_nanos() - t_snap
-                        runtime_eprint(f"[profile] frontend.prelude_snapshot  hit  {snap_ns / 1000000}.{(snap_ns % 1000000) / 1000} ms")
+                        runtime_eprint(f"[profile] frontend.prelude_snapshot  hit  {snap_ns / 1000000}.{(snap_ns % 1000000) / 1000} ms  sema-bytes={prelude_sema_snapshot_bytes.len()}")
             if not loaded_from_snap:
                 let synthetic = "use " ++ prelude_module ++ "\n"
                 let plexer = Lexer.init(synthetic, FileId(0))
@@ -501,15 +809,22 @@ impl Zcu:
                     pool = parse_runtime_modules_frontend(pool)
                 prelude_prefix_decls = pool.decl_count()
                 prelude_prefix_non_use = count_non_use_decls_frontend(pool)
+                if can_canonical_prefix:
+                    pool = prepare_canonical_prelude_prefix(pool, prelude_module, snap_path.len() > 0)
                 if snap_path.len() > 0 and not diagnostics.has_errors() and tracked_input_paths.len() == 0 and prelude_snapshot_paths_all_embedded(imported_paths, decl_source_paths, source_text_names, pending_iface_paths):
-                    prelude_resolve_cache = resolve_capture_prelude_cache(prelude_module, self.pool)
+                    if prelude_resolve_cache.modules.len() == 0:
+                        prelude_resolve_cache = resolve_capture_prelude_cache(prelude_module, self.pool)
                     if prelude_resolve_cache.modules.len() > 0:
-                        let encoded = prelude_snapshot_encode(
+                        let encoded = prelude_snapshot_encode_v2(
                             snap_fp,
                             self.pool,
                             pool,
                             prelude_prefix_decls,
                             prelude_prefix_non_use,
+                            prelude_iface_merged,
+                            prelude_comptime_done,
+                            prelude_sema_decls,
+                            prelude_sema_nodes,
                             next_file_id,
                             imported_paths,
                             decl_source_paths,
@@ -520,12 +835,14 @@ impl Zcu:
                             source_texts,
                             pending_iface_paths,
                             pending_iface_texts,
-                            prelude_resolve_cache
+                            prelude_resolve_cache,
+                            prelude_sema_snapshot_bytes
                         )
                         prelude_snapshot_write_atomic(snap_dir, snap_path, encoded)
                         if do_profile:
                             let snap_ns = runtime_clock_nanos() - t_snap
-                            runtime_eprint(f"[profile] frontend.prelude_snapshot  miss+save  {snap_ns / 1000000}.{(snap_ns % 1000000) / 1000} ms  bytes={encoded.len()}")
+                            runtime_eprint(f"[profile] frontend.prelude_snapshot  miss+save  {snap_ns / 1000000}.{(snap_ns % 1000000) / 1000} ms  bytes={encoded.len()}  sema-bytes={prelude_sema_snapshot_bytes.len()}")
+            pending_iface_after_prelude = pending_iface_paths.len()
             let before_user = pool.decl_count()
             let ulexer = Lexer.init(normalized_text, file_id)
             let utokens = ulexer.tokenize()
@@ -630,7 +947,8 @@ impl Zcu:
             let pending_texts = move self.pending_iface_texts
             pending_iface_paths = frontend_new_list_str()
             pending_iface_texts = frontend_new_list_str()
-            pool = merge_interface_sections_on_demand(pool, pending_paths, pending_texts, root_local_decl_count)
+            let mention_from = if prelude_iface_merged and pending_paths.len() == pending_iface_after_prelude: prelude_sema_nodes else: 0
+            pool = merge_interface_sections_on_demand_from(pool, pending_paths, pending_texts, root_local_decl_count, mention_from)
         FrontendPreparedPool { pool: pool, root_local_decl_count: root_local_decl_count, normalized_text: normalized_text, ok: true }
 
     mut fn frontend_finish_pool_after_c_imports(pool_in: AstPool, root_local_decl_count: i32, text: &str, name: &str) -> AstPool:
@@ -655,7 +973,8 @@ impl Zcu:
         // Comptime transform: fold forced comptime expressions and prune dead
         // comptime branches before final sema.
         let t_comptime = runtime_clock_nanos()
-        if pool.has_comptime_nodes() or pool.has_type_derives():
+        let needs_comptime = if prelude_comptime_done and prelude_sema_intact: pool.has_comptime_work_from(prelude_sema_nodes, prelude_sema_decls, self.pool) else: pool.has_comptime_nodes() or pool.has_type_derives() or pool.has_error_type_decls()
+        if needs_comptime:
             if zcu_debug_init_enabled():
                 runtime_eprint("[frontend] compile_source:comptime-transform")
             let pre_generated_files = []
@@ -697,8 +1016,12 @@ impl Zcu:
             pre_sema.overflow_mode = project_config.overflow_mode
             let profile_comptime = runtime_getenv("WITH_PROFILE").len() > 0
             let t_prepare = runtime_clock_nanos()
+            if prelude_sema_intact and prelude_sema_decls > 0:
+                pre_sema.prelude_sema_decls = prelude_sema_decls
+                pre_sema.prelude_comptime_done = prelude_comptime_done
+                pre_sema.prelude_sema_snapshot_bytes = with_str_clone_ref(prelude_sema_snapshot_bytes)
             pre_sema.init_module_graph(last_resolved)
-            pre_sema.prepare_for_comptime_transform()
+            sema_prepare_with_prelude_snapshot(pre_sema)
             if profile_comptime:
                 let prepare_ns = runtime_clock_nanos() - t_prepare
                 runtime_eprint(f"[profile] frontend.comptime.prepare  {prepare_ns / 1000000}.{(prepare_ns % 1000000) / 1000} ms")
@@ -774,7 +1097,7 @@ impl Zcu:
             var probe = new_module_sema(text, pool)
             probe.collect_field_demands = 1
             let t_probe = runtime_clock_nanos()
-            probe.check_module()
+            sema_check_module_with_prelude_snapshot(probe)
             probe_ns = runtime_clock_nanos() - t_probe
             probed = 1
             field_decisions = probe.inferred_field_decisions()
@@ -783,7 +1106,7 @@ impl Zcu:
         let reported_before_check = diagnostics.count()
         var sema = new_module_sema(text, pool)
         sema.field_decisions = sema_clone_i32_list(field_decisions)
-        sema.check_module()
+        sema_check_module_with_prelude_snapshot(sema)
         // D93 (§4.3c rule 1): a binding whose literal takes its type from
         // its uses makes the program one that is checked twice, as D89's
         // fields do: the check above heard the demands, and this one has
@@ -814,7 +1137,7 @@ impl Zcu:
             sema.field_decisions = sema_clone_i32_list(field_decisions)
             sema.literal_decisions = sema_clone_i32_list(literal_decisions)
             let t_round = runtime_clock_nanos()
-            sema.check_module()
+            sema_check_module_with_prelude_snapshot(sema)
             rounds_ns = rounds_ns + (runtime_clock_nanos() - t_round)
             literal_rounds += 1
         if literal_rounds > 0:
@@ -962,15 +1285,21 @@ impl Zcu:
     // an attribute or method must never be parsed without its owner.
     // Unclassified declarations are always parsed so errors stay visible.
     mut fn merge_interface_sections_on_demand(pool: AstPool, paths: &List[str], texts: &List[str], root_tail: i32) -> AstPool:
+        merge_interface_sections_on_demand_from(pool, paths, texts, root_tail, 0)
+
+    mut fn merge_interface_sections_on_demand_from(pool: AstPool, paths: &List[str], texts: &List[str], root_tail: i32, mention_from: i32) -> AstPool:
         var out = pool
         let base = out.decl_count()
         let t_start = runtime_clock_nanos()
         iface_mentioned = [:]
-        note_interface_mentions(out, 0, out.node_count())
+        note_interface_mentions(out, mention_from, out.node_count())
         // A call the compiler emits on its own, which no source mentions:
         // main's `?` exit (§10.2, D190). Seeded here so its interface line
         // is merged and Sema resolves the callee it names (D65).
-        iface_mentioned.insert(self.pool.intern("with_main_error_exit") as i32, 1)
+        if mention_from == 0:
+            iface_mentioned.insert(self.pool.intern("with_main_error_exit") as i32, 1)
+        if mention_from > 0 and iface_mentioned.len() == 0:
+            return out
         let line_section = []
         let line_texts = frontend_new_list_str()
         let line_names = frontend_new_list_str()
@@ -1136,7 +1465,7 @@ impl Zcu:
     // `stdin` is the import written last's and `io.stdin` std.io's. Two
     // headers' externs of one symbol are that symbol declared twice, which
     // Sema accepts (collect_extern_var).
-    fn displace_colliding_globals(pool: &AstPool):
+    mut fn displace_colliding_globals(pool: &AstPool):
         let taken: HashMap[i32, str, Minted] = [:]
         for pass in 0..3:
             for di in 0..pool.decl_count():
@@ -1166,6 +1495,8 @@ impl Zcu:
                     taken.insert(name, frontend_owned_text(owner))
                 else if kind != NodeKind.NK_EXTERN_VAR and taken.get(name).unwrap() != owner:
                     frontend_displace_fn_decl(pool, self.pool, decl, owner)
+                    if di < prelude_sema_decls:
+                        prelude_sema_intact = false
 
     // #1663: a c_import's modeled wrapper — the safe `fn` CImport renders
     // over a renamed raw extern for a curated contract (#379: `memchr(__s:
@@ -1179,7 +1510,7 @@ impl Zcu:
     // keeps the flat name; Sema binds each module's calls by §18.2
     // precedence (resolve_displaced_fn_ident: the importer's to its wrapper,
     // std.engines.pcre2's to its own import).
-    fn displace_c_import_wrappers(pool: &AstPool):
+    mut fn displace_c_import_wrappers(pool: &AstPool):
         let extern_names = []
         let extern_paths = []
         let extern_imports = []
@@ -1211,6 +1542,8 @@ impl Zcu:
                 // applies when either side came from c_import.
                 if extern_names[e] == name and extern_paths[e] != path and (from_import or extern_imports[e]):
                     frontend_displace_fn_decl(pool, self.pool, decl, path)
+                    if di < prelude_sema_decls:
+                        prelude_sema_intact = false
                     break
                 e = e + 1
 
@@ -1229,7 +1562,7 @@ impl Zcu:
     // declarations take their names first, whatever the merge order; each
     // c_import is an owner of its own (#1753). A header's extern stays the
     // one global C symbol (D29).
-    fn displace_colliding_c_import_fns(pool: &AstPool):
+    mut fn displace_colliding_c_import_fns(pool: &AstPool):
         let taken: HashMap[i32, str, Minted] = [:]
         // §18.2 precedence:
         //   pass 0: non-c_import user decls and non-displaceable bundle interfaces
@@ -1255,6 +1588,8 @@ impl Zcu:
                     taken.insert(name, frontend_owned_text(owner))
                 else if (from_c_import or displaceable_std) and taken.get(name).unwrap() != owner and frontend_fn_decl_is_displaceable(pool, self.pool, decl):
                     frontend_displace_fn_decl(pool, self.pool, decl, owner)
+                    if di < prelude_sema_decls:
+                        prelude_sema_intact = false
 
     mut fn parse_interface_chunk(pool: AstPool, path: &str, chunk: &str) -> AstPool:
         var out = pool
@@ -1543,11 +1878,21 @@ impl Zcu:
                             merged_pool = import_group_or_report_frontend(merged_pool, decl, fi)
                 fi += 1
 
-        var prelude_reordered = reorder_import_tier_frontend(prelude_ordered, prelude_paths, prelude_file_ids, prelude_c_import)
-        prelude_ordered = prelude_reordered.take_decls()
-        prelude_paths = prelude_reordered.take_paths()
-        prelude_file_ids = prelude_reordered.take_file_ids()
-        prelude_c_import = prelude_reordered.take_ci_flags()
+        let orig_prelude_decls = []
+        if prelude_sema_decls > 0 and prelude_prefix_decls == prelude_sema_decls + 1:
+            for opi in 1..prelude_prefix_decls:
+                orig_prelude_decls.push(merged_pool.get_decl(opi) as i32)
+
+        // #682-inc3: when the canonical prelude prefix was already dependency-
+        // ordered by `prepare_canonical_prelude_prefix` and no std fallback
+        // modules were appended, do not re-run DFS post-order on cyclic std
+        // imports (DFS post-order is not idempotent on cycles).
+        if not (prelude_sema_decls > 0 and last_resolved.fallback_modules.len() == 0):
+            var prelude_reordered = reorder_import_tier_frontend(prelude_ordered, prelude_paths, prelude_file_ids, prelude_c_import)
+            prelude_ordered = prelude_reordered.take_decls()
+            prelude_paths = prelude_reordered.take_paths()
+            prelude_file_ids = prelude_reordered.take_file_ids()
+            prelude_c_import = prelude_reordered.take_ci_flags()
 
         var user_reordered = reorder_import_tier_frontend(user_import_ordered, user_import_paths, user_import_file_ids, user_import_c_import)
         user_import_ordered = user_reordered.take_decls()
@@ -1610,7 +1955,7 @@ impl Zcu:
         var oi: isize = 0
         while oi < prelude_ordered.len():
             let pd = prelude_ordered[oi]
-            if merged_pool.kind(pd as NodeId) == NodeKind.NK_FN_DECL and prelude_paths[oi].starts_with("<embedded-rt>/"):
+            if merged_pool.kind(pd as NodeId) == NodeKind.NK_FN_DECL and not merged_pool.fn_decl_body_is_interface(pd as NodeId) and prelude_paths[oi].starts_with("<embedded-rt>/"):
                 embedded_rt_fn_names.push(merged_pool.get_data0(pd as NodeId))
             oi = oi + 1
         for root_ordered_item in root_ordered:
@@ -1621,6 +1966,7 @@ impl Zcu:
             let ud = user_import_ordered_item
             if merged_pool.kind(ud as NodeId) == NodeKind.NK_FN_DECL:
                 higher_bodied_fn_names.push(merged_pool.get_data0(ud as NodeId))
+        var prelude_any_modified = false
         // D29 scaffolding (#750): NON-GENERIC user type declarations shadow
         // prelude/std types through Sema's tier-aware resolution (std
         // blindness + the §18.2 import gate + per-tier codegen symbols).
@@ -1638,40 +1984,69 @@ impl Zcu:
             let ik = merged_pool.kind(id as NodeId)
             let prelude_path = prelude_paths[oi]
             if frontend_path_is_std_box_module(prelude_path) and frontend_list_contains_i32(higher_type_names, self.pool.intern("Box")):
+                prelude_any_modified = true
                 oi = oi + 1
                 continue
             if frontend_path_is_std_rc_module(prelude_path) and (frontend_list_contains_i32(higher_type_names, self.pool.intern("Rc")) or frontend_list_contains_i32(higher_type_names, self.pool.intern("Arc"))):
+                prelude_any_modified = true
                 oi = oi + 1
                 continue
-            // Runtime defs ignore higher-tier EXTERNS (def-wins: the extern
-            // is dropped from its tier instead) but keep within-tier dedupe
-            // and still yield to higher-tier BODIED fns.
-            let rt_def = ik == NodeKind.NK_FN_DECL and prelude_path.starts_with("<embedded-rt>/")
-            let shadow_names = if rt_def: &higher_bodied_fn_names else: &higher_fn_names
-            let prelude_verdict = if ik == NodeKind.NK_FN_DECL or ik == NodeKind.NK_EXTERN_FN: frontend_fn_tier_verdict(prelude_ordered, prelude_paths, merged_pool, self.pool, oi, shadow_names) else: FRONTEND_FN_KEEP
-            if prelude_verdict != FRONTEND_FN_KEEP:
-                // Error when a prelude fn (with a body) is shadowed by an extern fn
-                // (no body). The extern silently replaces the real function with an
-                // unresolved C symbol, causing a cryptic linker error later.
-                if ik == NodeKind.NK_FN_DECL:
-                    let shadowed_name = merged_pool.get_data0(id as NodeId)
-                    if frontend_name_shadowed_by_extern(root_ordered, merged_pool, shadowed_name):
-                        let sname = self.pool.resolve(shadowed_name as Symbol)
-                        diagnostics.emit(Diagnostic.err(f"extern fn '{sname}' shadows prelude function '{sname}'", Span { file: 0, start: merged_pool.get_start(id as NodeId), end: merged_pool.get_end(id as NodeId) }))
+            // #682-inc3: a pre-merged `.wi` interface fn in the prelude tier
+            // matches `displace_colliding_interface_fns` semantics: a runtime
+            // ABI symbol coexists flat with a higher-tier `extern fn` (and
+            // yields to a bodied higher-tier def), while non-ABI interface fns
+            // are displaced to their module-qualified name instead of triggering
+            // "extern fn shadows prelude function".
+            let is_iface_fn = ik == NodeKind.NK_FN_DECL and merged_pool.fn_decl_body_is_interface(id as NodeId)
+            if is_iface_fn:
+                if not frontend_fn_decl_is_method(merged_pool, self.pool, id):
+                    let iname = merged_pool.get_data0(id as NodeId)
+                    if frontend_list_contains_i32(higher_fn_names, iname):
+                        let sname = self.pool.resolve(iname as Symbol)
+                        if codegen_is_runtime_abi_symbol(sname):
+                            if frontend_list_contains_i32(higher_bodied_fn_names, iname):
+                                prelude_any_modified = true
+                                oi = oi + 1
+                                continue
+                        else if frontend_fn_decl_is_c_export(merged_pool, self.pool, id):
+                            prelude_any_modified = true
+                            oi = oi + 1
+                            continue
+                        else:
+                            frontend_displace_fn_decl(merged_pool, self.pool, id, prelude_path)
+                            prelude_any_modified = true
+            else:
+                // Runtime defs ignore higher-tier EXTERNS (def-wins: the extern
+                // is dropped from its tier instead) but keep within-tier dedupe
+                // and still yield to higher-tier BODIED fns.
+                let rt_def = ik == NodeKind.NK_FN_DECL and prelude_path.starts_with("<embedded-rt>/")
+                let shadow_names = if rt_def: &higher_bodied_fn_names else: &higher_fn_names
+                let prelude_verdict = if ik == NodeKind.NK_FN_DECL or ik == NodeKind.NK_EXTERN_FN: frontend_fn_tier_verdict(prelude_ordered, prelude_paths, merged_pool, self.pool, oi, shadow_names) else: FRONTEND_FN_KEEP
+                if prelude_verdict != FRONTEND_FN_KEEP:
+                    prelude_any_modified = true
+                    // Error when a prelude fn (with a body) is shadowed by an extern fn
+                    // (no body). The extern silently replaces the real function with an
+                    // unresolved C symbol, causing a cryptic linker error later.
+                    if ik == NodeKind.NK_FN_DECL:
+                        let shadowed_name = merged_pool.get_data0(id as NodeId)
+                        if frontend_name_shadowed_by_extern(root_ordered, merged_pool, shadowed_name):
+                            let sname = self.pool.resolve(shadowed_name as Symbol)
+                            diagnostics.emit(Diagnostic.err(f"extern fn '{sname}' shadows prelude function '{sname}'", Span { file: 0, start: merged_pool.get_start(id as NodeId), end: merged_pool.get_end(id as NodeId) }))
+                            oi = oi + 1
+                            continue
+                    // A runtime ABI symbol (FnAbi's codegen_is_runtime_abi_symbol:
+                    // `with_*`, `rt_*`, ...) is a flat name the compiler emits
+                    // calls to; it keeps the pre-#1350 decl-drop. Any other runtime
+                    // fn is displaced like any prelude fn: dropped, its module's
+                    // calls bound to a program's same-named fn (`make_str`, `ptr`;
+                    // D30 ruling 4).
+                    if prelude_verdict == FRONTEND_FN_DROP or (rt_def and codegen_is_runtime_abi_symbol(self.pool.resolve(merged_pool.get_data0(id as NodeId) as Symbol))):
                         oi = oi + 1
                         continue
-                // A runtime ABI symbol (FnAbi's codegen_is_runtime_abi_symbol:
-                // `with_*`, `rt_*`, ...) is a flat name the compiler emits
-                // calls to; it keeps the pre-#1350 decl-drop. Any other runtime
-                // fn is displaced like any prelude fn: dropped, its module's
-                // calls bound to a program's same-named fn (`make_str`, `ptr`;
-                // D30 ruling 4).
-                if prelude_verdict == FRONTEND_FN_DROP or (rt_def and codegen_is_runtime_abi_symbol(self.pool.resolve(merged_pool.get_data0(id as NodeId) as Symbol))):
-                    oi = oi + 1
-                    continue
-                frontend_displace_fn_decl(merged_pool, self.pool, id, prelude_path)
+                    frontend_displace_fn_decl(merged_pool, self.pool, id, prelude_path)
             if ik == NodeKind.NK_EXTERN_VAR:
                 if frontend_extern_var_shadowed_in_tier(prelude_ordered, merged_pool, self.pool, oi) or frontend_extern_var_shadowed_by_tier(user_import_ordered, merged_pool, self.pool, id) or frontend_extern_var_shadowed_by_tier(root_ordered, merged_pool, self.pool, id):
+                    prelude_any_modified = true
                     oi = oi + 1
                     continue
             merged_pool.add_decl(id as NodeId)
@@ -1679,6 +2054,17 @@ impl Zcu:
             rebuilt_file_ids.push(prelude_file_ids[oi])
             rebuilt_c_import.push(prelude_c_import[oi])
             oi = oi + 1
+        // Verify prelude decl prefix `[0..prelude_sema_decls)` is untouched
+        // (same length, exact same decl order, zero drops/displacements).
+        var intact = prelude_sema_decls > 0 and not prelude_any_modified and last_resolved.fallback_modules.len() == 0 and merged_pool.decl_count() == prelude_sema_decls and orig_prelude_decls.len() == prelude_sema_decls
+        if intact:
+            for pi_chk in 0..prelude_sema_decls:
+                if merged_pool.get_decl(pi_chk) as i32 != orig_prelude_decls[pi_chk]:
+                    intact = false
+                    break
+        prelude_sema_intact = intact
+        if prelude_sema_decls > 0 and not intact and runtime_getenv("WITH_PROFILE").len() > 0:
+            runtime_eprint(f"[profile] frontend.prelude_sema_intact=false modified={prelude_any_modified} fb={last_resolved.fallback_modules.len()} cur={merged_pool.decl_count()} expected={prelude_sema_decls} orig={orig_prelude_decls.len()}")
         oi = 0
         while oi < user_import_ordered.len():
             let id = user_import_ordered[oi]

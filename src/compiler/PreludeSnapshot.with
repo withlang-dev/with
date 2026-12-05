@@ -23,7 +23,7 @@ use std.string.StringBuilder
 use rt.rt_core
 
 const PRELUDE_SNAPSHOT_MAGIC: str = "WITHPSNP"
-const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 1
+const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 2
 
 var g_prelude_snapshot_tmp_seq: i32 = 0
 
@@ -104,6 +104,10 @@ fn ResolvePreludeCache.empty -> ResolvePreludeCache:
 type PreludePrefixData {
     prelude_prefix_decls: i32,
     prelude_prefix_non_use: i32,
+    prelude_iface_merged: bool,
+    prelude_comptime_done: bool,
+    prelude_sema_decls: i32,
+    prelude_sema_nodes: i32,
     next_file_id: i32,
     imported_paths: List[str],
     decl_source_paths: List[str],
@@ -115,6 +119,7 @@ type PreludePrefixData {
     pending_iface_paths: List[str],
     pending_iface_texts: List[str],
     resolve_cache: ResolvePreludeCache,
+    sema_snapshot_bytes: str,
 }
 
 type PreludeSnapshotLoadResult {
@@ -128,6 +133,10 @@ fn prelude_prefix_data_empty() -> PreludePrefixData:
     PreludePrefixData {
         prelude_prefix_decls: 0,
         prelude_prefix_non_use: 0,
+        prelude_iface_merged: false,
+        prelude_comptime_done: false,
+        prelude_sema_decls: 0,
+        prelude_sema_nodes: 0,
         next_file_id: 1,
         imported_paths: [],
         decl_source_paths: [],
@@ -139,6 +148,7 @@ fn prelude_prefix_data_empty() -> PreludePrefixData:
         pending_iface_paths: [],
         pending_iface_texts: [],
         resolve_cache: ResolvePreludeCache.empty(),
+        sema_snapshot_bytes: "",
     }
 
 fn prelude_snapshot_miss() -> PreludeSnapshotLoadResult:
@@ -1081,12 +1091,16 @@ impl SnapReader:
 
 // ── Top-level encode / decode / atomic disk IO ────────────────────
 
-fn prelude_snapshot_encode(fingerprint: &str, intern: &InternPool, ast: &AstPool, prelude_prefix_decls: i32, prelude_prefix_non_use: i32, next_file_id: i32, imported_paths: &List[str], decl_source_paths: &List[str], decl_source_file_ids: &List[FileId], decl_is_c_import: &List[i32], source_text_file_ids: &List[FileId], source_text_names: &List[str], source_texts: &List[str], pending_iface_paths: &List[str], pending_iface_texts: &List[str], resolve_cache: &ResolvePreludeCache) -> str:
-    var pw = SnapWriter.with_capacity(1048576)
+fn prelude_snapshot_encode_v2(fingerprint: &str, intern: &InternPool, ast: &AstPool, prelude_prefix_decls: i32, prelude_prefix_non_use: i32, prelude_iface_merged: bool, prelude_comptime_done: bool, prelude_sema_decls: i32, prelude_sema_nodes: i32, next_file_id: i32, imported_paths: &List[str], decl_source_paths: &List[str], decl_source_file_ids: &List[FileId], decl_is_c_import: &List[i32], source_text_file_ids: &List[FileId], source_text_names: &List[str], source_texts: &List[str], pending_iface_paths: &List[str], pending_iface_texts: &List[str], resolve_cache: &ResolvePreludeCache, sema_snapshot_bytes: &str) -> str:
+    var pw = SnapWriter.with_capacity(1048576 + sema_snapshot_bytes.len())
     pw.write_intern_pool(intern)
     pw.write_ast_pool(ast)
     pw.write_i32(prelude_prefix_decls)
     pw.write_i32(prelude_prefix_non_use)
+    pw.write_i32(prelude_iface_merged as i32)
+    pw.write_i32(prelude_comptime_done as i32)
+    pw.write_i32(prelude_sema_decls)
+    pw.write_i32(prelude_sema_nodes)
     pw.write_i32(next_file_id)
     pw.write_str_list(imported_paths)
 
@@ -1108,6 +1122,7 @@ fn prelude_snapshot_encode(fingerprint: &str, intern: &InternPool, ast: &AstPool
     pw.write_str_list(pending_iface_paths)
     pw.write_str_list(pending_iface_texts)
     pw.write_resolve_cache(resolve_cache)
+    pw.write_str(sema_snapshot_bytes)
     let payload = pw.finish()
     let payload_hash = runtime_str_hash(payload)
 
@@ -1119,6 +1134,9 @@ fn prelude_snapshot_encode(fingerprint: &str, intern: &InternPool, ast: &AstPool
     hw.write_i64(payload_hash)
     hw.sb.push_str(payload)
     hw.finish()
+
+fn prelude_snapshot_encode(fingerprint: &str, intern: &InternPool, ast: &AstPool, prelude_prefix_decls: i32, prelude_prefix_non_use: i32, next_file_id: i32, imported_paths: &List[str], decl_source_paths: &List[str], decl_source_file_ids: &List[FileId], decl_is_c_import: &List[i32], source_text_file_ids: &List[FileId], source_text_names: &List[str], source_texts: &List[str], pending_iface_paths: &List[str], pending_iface_texts: &List[str], resolve_cache: &ResolvePreludeCache) -> str:
+    prelude_snapshot_encode_v2(fingerprint, intern, ast, prelude_prefix_decls, prelude_prefix_non_use, false, false, 0, 0, next_file_id, imported_paths, decl_source_paths, decl_source_file_ids, decl_is_c_import, source_text_file_ids, source_text_names, source_texts, pending_iface_paths, pending_iface_texts, resolve_cache, "")
 
 fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &InternPool, mut ast: AstPool, root_path: &str, root_file_id: FileId) -> PreludeSnapshotLoadResult:
     if bytes.len() < 32 or not bytes.starts_with(PRELUDE_SNAPSHOT_MAGIC):
@@ -1145,6 +1163,10 @@ fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &Int
     r.read_ast_pool_into(ast)
     let prelude_prefix_decls = r.read_i32()
     let prelude_prefix_non_use = r.read_i32()
+    let prelude_iface_merged = r.read_i32() != 0
+    let prelude_comptime_done = r.read_i32() != 0
+    let prelude_sema_decls = r.read_i32()
+    let prelude_sema_nodes = r.read_i32()
     let next_file_id = r.read_i32()
     let imported_paths = r.read_str_list()
 
@@ -1171,6 +1193,7 @@ fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &Int
     let pending_iface_paths = r.read_str_list()
     let pending_iface_texts = r.read_str_list()
     let resolve_cache = r.read_resolve_cache()
+    let sema_snapshot_bytes = r.read_str()
 
     if not r.ok or r.pos != bytes.len():
         return prelude_snapshot_miss()
@@ -1192,6 +1215,10 @@ fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &Int
         data: PreludePrefixData {
             prelude_prefix_decls,
             prelude_prefix_non_use,
+            prelude_iface_merged,
+            prelude_comptime_done,
+            prelude_sema_decls,
+            prelude_sema_nodes,
             next_file_id,
             imported_paths,
             decl_source_paths,
@@ -1203,6 +1230,7 @@ fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &Int
             pending_iface_paths,
             pending_iface_texts,
             resolve_cache,
+            sema_snapshot_bytes,
         },
     }
 

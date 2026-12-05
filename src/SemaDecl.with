@@ -84,13 +84,12 @@ impl Sema:
     // #1457 / #2520: canonical multi-file collision scan for declarations of
     // `decl_kind` (`NK_TYPE_DECL` or `NK_TRAIT_DECL`). Runs on AST decls only,
     // before any registration, so every pass mints `Name$m$<path hash>` alike.
-    mut fn compute_colliding_decl_identities(decl_kind: NodeKind) -> CollidingDeclNames:
+    mut fn compute_colliding_decl_identities_range(decl_kind: NodeKind, start_di: i32, end_di: i32) -> CollidingDeclNames:
         let colliding = sema_new_map_i32_i32()
         let identities = sema_new_map_i64_i32()
         let first = sema_new_map_i32_i32()
         let first_paths: HashMap[i32, i32, Minted] = [:]
-        let dc = ast.decl_count()
-        for di in 0..dc:
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != decl_kind:
                 continue
@@ -101,7 +100,7 @@ impl Sema:
                     colliding.insert(name, 1)
             else:
                 first_paths.insert(name, path_sym)
-        for di in 0..dc:
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != decl_kind:
                 continue
@@ -117,29 +116,21 @@ impl Sema:
                     first.insert(name, identity)
         CollidingDeclNames { colliding, identities, first }
 
-    // #1457 / #751: the type names more than one source file declares. Runs
-    // before any type is registered (collect_declarations) and reads only the
-    // decl table, so the method symbols minted here, in collect_fn_decl and the
-    // receiver-side method_owner_symbol_for_type all take the same answer.
-    // Every declaration counts, demanded or not: over-approximating only
-    // changes the spelling of that name's method symbols, under-approximating
-    // would let two modules' methods share one symbol again.
-    mut fn compute_colliding_type_names():
-        impl_identity_traits = sema_new_map_i64_i32()
-        let scanned = compute_colliding_decl_identities(NodeKind.NK_TYPE_DECL)
-        colliding_type_names = scanned.colliding
-        type_identity_syms = scanned.identities
-        // An impl in a file other than the one declaring the colliding name
-        // keys its methods to that name's declaration in the impl's own
-        // package (mlib's facade_shapes.with impls defs.with's `m_serial_read_s`
-        // beside a program's), so the symbol compute_method_origins mints
-        // before any type is registered is the one collect_fn_decl looks up
-        // after: without the entry the lookup fell to visibility, found a
-        // different key once the type was registered, and registered the
-        // method's signature without a name.
-        let dc = ast.decl_count()
+    mut fn compute_colliding_decl_identities(decl_kind: NodeKind) -> CollidingDeclNames:
+        compute_colliding_decl_identities_range(decl_kind, 0, ast.decl_count())
+
+    mut fn compute_colliding_type_names_range(start_di: i32, end_di: i32):
+        if start_di == 0:
+            impl_identity_traits = sema_new_map_i64_i32()
+        let scanned = compute_colliding_decl_identities_range(NodeKind.NK_TYPE_DECL, start_di, end_di)
+        if start_di == 0:
+            colliding_type_names = scanned.colliding
+            type_identity_syms = scanned.identities
+        else:
+            for (k, v) in scanned.colliding.iter(): colliding_type_names.insert(k, v)
+            for (k, v) in scanned.identities.iter(): type_identity_syms.insert(k, v)
         let package_identity: HashMap[i64, i32, Minted] = [:]
-        for di in 0..dc:
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_TYPE_DECL: continue
             let name = ast.get_data0(decl)
@@ -147,8 +138,10 @@ impl Sema:
             let path = decl_source_path_for_index(di)
             let by_package = sema_pair_key(name, pool_intern(package_of(path)))
             if not package_identity.contains(by_package):
-                package_identity.insert(by_package, type_identity_syms.get(sema_pair_key(name, pool_intern(path))).unwrap())
-        for di in 0..dc:
+                let id_key = sema_pair_key(name, pool_intern(path))
+                if type_identity_syms.contains(id_key):
+                    package_identity.insert(by_package, type_identity_syms.get(id_key).unwrap())
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_IMPL_DECL: continue
             let name = ast.get_data0(decl)
@@ -159,14 +152,26 @@ impl Sema:
             let identity = package_identity.get(sema_pair_key(name, pool_intern(package_of(path))))
             if identity.is_some(): type_identity_syms.insert(key, identity.unwrap())
 
+    mut fn compute_colliding_type_names():
+        compute_colliding_type_names_range(0, ast.decl_count())
+
     // #2520: the trait-name mirror — trait identity is (module, name), so
     // a trait name declared in more than one file mints its impl methods
     // under `Trait$m$<path hash>`.
+    mut fn compute_colliding_trait_names_range(start_di: i32, end_di: i32):
+        let scanned = compute_colliding_decl_identities_range(NodeKind.NK_TRAIT_DECL, start_di, end_di)
+        if start_di == 0:
+            colliding_trait_names = scanned.colliding
+            trait_identity_syms = scanned.identities
+            trait_identity_first = scanned.first
+            return
+        for (k, v) in scanned.colliding.iter(): colliding_trait_names.insert(k, v)
+        for (k, v) in scanned.identities.iter(): trait_identity_syms.insert(k, v)
+        for (k, v) in scanned.first.iter():
+            if not trait_identity_first.contains(k): trait_identity_first.insert(k, v)
+
     mut fn compute_colliding_trait_names():
-        let scanned = compute_colliding_decl_identities(NodeKind.NK_TRAIT_DECL)
-        colliding_trait_names = scanned.colliding
-        trait_identity_syms = scanned.identities
-        trait_identity_first = scanned.first
+        compute_colliding_trait_names_range(0, ast.decl_count())
 
     // The symbol trait `trait_idx` is keyed under downstream (vtables,
     // dyn dispatch): its name, or its identity symbol when the name is
@@ -276,10 +281,10 @@ impl Sema:
     // earlier, and nothing said so (c_import's `typedef struct S S;` did
     // exactly that, #2043). Reads only the decl table, before any type is
     // registered; every declaration counts, demanded or not.
-    mut fn report_duplicate_type_declarations():
+    mut fn report_duplicate_type_declarations_range(start_di: i32, end_di: i32):
         let first_types: HashMap[i64, i32, Minted] = [:]
         let first_traits: HashMap[i64, i32, Minted] = [:]
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             let kind = ast.kind(decl)
             if kind != NodeKind.NK_TYPE_DECL and kind != NodeKind.NK_TRAIT_DECL:
@@ -305,19 +310,22 @@ impl Sema:
             diag.add_label(diagnostic_node_span(first), "first declared here")
             diag.add_label(diagnostic_node_span(decl), "declared again here")
             diags.emit(diag)
-        report_function_named_like_global()
+        report_function_named_like_global_range(start_di, end_di)
+
+    mut fn report_duplicate_type_declarations():
+        report_duplicate_type_declarations_range(0, ast.decl_count())
 
     // #2066: a free function and a module `const`/`var` of one name are two
     // values under one name. The bare name meant the function and the global
     // was unreachable (`fn K` + `const K`: `K()` ran, `K` printed nothing).
     // A method is not a free function: a declaration inside an `impl`,
     // `extend` or `trait` block, or one spelled `T.m`, is skipped.
-    mut fn report_function_named_like_global():
+    mut fn report_function_named_like_global_range(start_di: i32, end_di: i32):
         let globals: HashMap[i64, i32, Minted] = [:]
         let block_files: List[i32] = []
         let block_starts: List[i32] = []
         let block_ends: List[i32] = []
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             let kind = ast.kind(decl)
             let file = pool_intern(decl_source_path_for_index(di))
@@ -331,7 +339,7 @@ impl Sema:
                 block_ends.push(ast.get_end(decl))
         if globals.len() == 0:
             return
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_FN_DECL:
                 continue
@@ -354,12 +362,14 @@ impl Sema:
             diag.add_label(diagnostic_node_span(decl), "the function")
             diags.emit(diag)
 
-    mut fn compute_method_origins():
-        compute_colliding_type_names()
-        compute_colliding_trait_names()
-        report_duplicate_type_declarations()
-        let dc = ast.decl_count()
-        for di in 0..dc:
+    mut fn report_function_named_like_global():
+        report_function_named_like_global_range(0, ast.decl_count())
+
+    mut fn compute_method_origins_range(start_di: i32, end_di: i32):
+        compute_colliding_type_names_range(start_di, end_di)
+        compute_colliding_trait_names_range(start_di, end_di)
+        report_duplicate_type_declarations_range(start_di, end_di)
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             let kind = ast.kind(decl)
             if kind == NodeKind.NK_IMPL_DECL:
@@ -373,7 +383,7 @@ impl Sema:
                 let impl_extra = ast.get_data1(decl)
                 // Methods are added as decls before the impl_decl
                 var j = di
-                while j > 0:
+                while j > start_di:
                     j = j - 1
                     let md = ast.get_decl(j)
                     if ast.kind(md) != NodeKind.NK_FN_DECL:
@@ -397,7 +407,7 @@ impl Sema:
                         method_has_inherent.insert(fn_name, 1)
 
         // Top-level method syntax
-        for di in 0..dc:
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             if ast.kind(decl) == NodeKind.NK_FN_DECL:
                 let parsed_fn_name = extract_decl_name_after(decl, "fn")
@@ -406,6 +416,9 @@ impl Sema:
                     method_symbol_flags.insert(fn_name, 1)
                     if not method_decl_origins.contains(di):
                         method_has_inherent.insert(fn_name, 1)
+
+    mut fn compute_method_origins():
+        compute_method_origins_range(0, ast.decl_count())
 
     fn is_method_symbol(sym: i32) -> bool:
         if sym <= 0:
@@ -611,14 +624,12 @@ impl Sema:
             for i in 0..(path_count + selector_count):
                 iface_mentioned.insert(ast.get_extra(path_start + i), 1)
 
-    mut fn collect_declarations():
-        prepare_interface_demand()
-        register_c_import_modules()
+    mut fn collect_declarations_range(start_di: i32, end_di: i32):
         collecting_types = 1
         // Pass 0: the names of the module-level constants. A field's type
         // may be sized by one (`[T; N]`, §4.3a), and types are collected
         // before the bindings are (#2121).
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
             let decl = ast.get_decl(di)
@@ -626,7 +637,7 @@ impl Sema:
                 const_global_syms.insert(ast.get_data0(decl), 1)
         // Pass 1: collect named types and traits first so functions can refer
         // to imported or forward-declared types regardless of declaration order.
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
             update_decl_source_context(di)
@@ -639,10 +650,10 @@ impl Sema:
                 collect_trait_decl(decl, is_local)
 
         // Check for circular type dependencies before proceeding.
-        check_type_cycles()
+        check_type_cycles_range(start_di, end_di)
 
         // Pass 2: collect impl declarations once trait/type tables exist.
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
             update_decl_source_context(di)
@@ -652,12 +663,12 @@ impl Sema:
                 collect_impl_decl(decl, impl_is_local)
 
         collecting_types = 0
-        resolve_deferred_non_generic_type_decls()
-        warn_size_width_layout_fields()
-        collect_enum_constructor_imports()
+        resolve_deferred_non_generic_type_decls_range(start_di, end_di)
+        warn_size_width_layout_fields_range(start_di, end_di)
+        collect_enum_constructor_imports_range(start_di, end_di)
 
         // Pass 3: collect function signatures and top-level let decls.
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
             update_decl_source_context(di)
@@ -677,16 +688,24 @@ impl Sema:
             if kind == NodeKind.NK_LET_DECL:
                 collect_let_decl(decl, is_local)
 
-        // D51 stage 2: facade facts, once every signature they reference exists.
-        collect_c_facades()
         // A trait impl's unannotated method returns what the trait declares
         // (#1945): published before any body, a default body included, is
         // checked — `self.name() ++ "!"` read the unpublished Unit.
-        publish_trait_contract_returns(ast.decl_count())
+        publish_trait_contract_returns_range(start_di, end_di)
+
+    mut fn collect_declarations_finalize():
+        // D51 stage 2: facade facts, once every signature they reference exists.
+        collect_c_facades()
         check_trait_default_method_bodies()
 
-    mut fn collect_enum_constructor_imports():
-        for di in 0..ast.decl_count():
+    mut fn collect_declarations():
+        prepare_interface_demand()
+        register_c_import_modules()
+        collect_declarations_range(0, ast.decl_count())
+        collect_declarations_finalize()
+
+    mut fn collect_enum_constructor_imports_range(start_di: i32, end_di: i32):
+        for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
             update_decl_source_context(di)
@@ -718,8 +737,11 @@ impl Sema:
                     continue
                 imported_variant_owners.insert(variant_sym, enum_tid)
 
-    mut fn resolve_deferred_non_generic_type_decls():
-        for di in 0..ast.decl_count():
+    mut fn collect_enum_constructor_imports():
+        collect_enum_constructor_imports_range(0, ast.decl_count())
+
+    mut fn resolve_deferred_non_generic_type_decls_range(start_di: i32, end_di: i32):
+        for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
             update_decl_source_context(di)
@@ -729,6 +751,9 @@ impl Sema:
             if type_decl_tp_count(decl) != 0:
                 continue
             resolve_deferred_non_generic_type_decl(decl)
+
+    mut fn resolve_deferred_non_generic_type_decls():
+        resolve_deferred_non_generic_type_decls_range(0, ast.decl_count())
 
     fn type_has_unresolved_parts(tid: i32) -> i32:
         if tid <= 0:
@@ -1202,10 +1227,10 @@ impl Sema:
     // D114 (§4.1): a value that leaves the process, serialized or laid out for
     // C, has a fixed width; an `isize` field there changes size with the
     // target. A c_import record mirrors C's own size_t and is not warned.
-    mut fn warn_size_width_layout_fields():
+    mut fn warn_size_width_layout_fields_range(start_di: i32, end_di: i32):
         let serialize = pool_lookup_symbol("Serialize")
         let deserialize = pool_lookup_symbol("Deserialize")
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             if decl_is_lazy_skipped(di) or (di < decl_is_c_import.len() and decl_is_c_import[di] != 0):
                 continue
             let decl = ast.get_decl(di)
@@ -1224,6 +1249,9 @@ impl Sema:
                 if get_type_kind(f_tid) == TypeKind.TY_INT and get_type_d2(f_tid) == 1:
                     let width = if get_type_d1(f_tid) != 0: "i" else: "u"
                     emit_warning(f"field `{pool_resolve(type_extra[te_start + fi * 3])}` of {layout} struct `{pool_resolve(name)}` is `{type_name(f_tid as i32)}`, whose width is the target's; a value that leaves the process has a fixed width, such as `{width}64` (§4.1, D114)", decl)
+
+    mut fn warn_size_width_layout_fields():
+        warn_size_width_layout_fields_range(0, ast.decl_count())
 
     mut fn commit_record_type_decl(node: i32, name: i32, extra_start: i32, decl_is_pub: i32, field_names: &List[i32], field_tids: &List[i32], field_defaults: &List[i32]) -> i32:
         let field_count = field_names.len() as i32
@@ -1639,7 +1667,7 @@ impl Sema:
                     return true
         false
 
-    mut fn check_type_cycles():
+    mut fn check_type_cycles_range(start_di: i32, end_di: i32):
         // Build directed graph: for each type decl, find value-type deps.
         // Use self.cycle_dep_syms/cycle_dep_nodes as accumulators (must go through
         // self for mutation to be visible — List params are pass-by-value).
@@ -1667,7 +1695,7 @@ impl Sema:
         let edge_to: List[i32] = []
         let edge_node: List[i32] = []
 
-        for di in 0..ast.decl_count():
+        for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
             let decl = ast.get_decl(di)
@@ -2002,11 +2030,10 @@ impl Sema:
         set_sig_param_effect(each_sig_idx, 0, EFF_CONSUME)
         set_sig_param_direct_effect(each_sig_idx, 0, EFF_CONSUME)
         set_sig_param_invoke_many(each_sig_idx, 1, 1)
-        let key = sema_pair_key(state_sym, pool_intern("each"))
-        method_lookup.sig_lookup.insert(key, each_sig_idx)
-        method_lookup.fn_lookup.insert(key, each_sym)
+        let each_method_sym = pool_intern("each")
+        apply_method_slot_record(state_sym, -2, each_method_sym, each_sym, each_sig_idx, 0)
         method_owner_keys.insert(each_sym, state_sym)
-        method_name_syms.insert(each_sym, pool_intern("each"))
+        method_name_syms.insert(each_sym, each_method_sym)
 
         generator_fn_run_syms.insert(fn_sym, run_sym)
         generator_fn_each_syms.insert(fn_sym, each_sym)
@@ -2472,6 +2499,7 @@ impl Sema:
         // view of the C symbol (Sema.extern_view_sig), which may spell it
         // differently from the owner's generation.
         var keeps_owner = false
+        var prior_non_extern_sig: i32 = -1
         // D39: an extern names one C symbol in every tier (D29); a source
         // declaration of it owns the flat name and its source path whatever
         // the declaration order — an interface's (pcre2's `abort` beside
@@ -2479,6 +2507,19 @@ impl Sema:
         // make the source's `unsafe: abort()` a block with no unsafe operation.
         if bundle_interface_text(current_module_path).len() > 0 and fn_decl_source_paths.contains(name) and bundle_interface_text(fn_symbol_source_path(name)).len() == 0:
             keeps_owner = true
+        // D29 / #3152: a bundled interface `pub fn = interface` (e.g.
+        // `std.engines.pcre2` pre-merged in the prelude tier) keeps ownership
+        // of `sig_lookup[name]` and `fn_decl_source_paths[name]` when a user
+        // module later declares a same-named `extern fn` (e.g. `c_import("pcre2.h")`).
+        // `get_sig` resolves the extern's own module via `extern_decl_sites`
+        // while importers of the bundled interface (`std.regex`) keep its sig.
+        if fn_decl_nodes.contains(name) and sig_lookup.contains(name):
+            let existing_sig: i32 = sig_lookup.get(name).unwrap()
+            if extern_sig_modules.get(existing_sig).is_none():
+                let existing_node: i32 = fn_decl_nodes.get(name).unwrap()
+                if ast.fn_decl_body_is_interface(existing_node as NodeId):
+                    prior_non_extern_sig = existing_sig
+                    keeps_owner = true
         if not keeps_owner: fn_decl_source_paths.insert(name, with_str_clone_ref(current_module_path))
 
         // Error if this extern fn shadows a regular function from the same file or
@@ -2517,7 +2558,10 @@ impl Sema:
         if meta < 0:
             let fn_tid = add_type(TypeKind.TY_FN, 0, 0, ty_void)
             add_sig(name, fn_tid, ty_void, 0, 0, is_variadic)
-            record_extern_fn_sig(node, name, get_sig(name))
+            let sig_idx = sig_lookup.get(name).unwrap()
+            record_extern_fn_sig(node, name, sig_idx)
+            if prior_non_extern_sig >= 0:
+                sig_lookup.insert(name, prior_non_extern_sig)
             return
 
         let ret_node = ast.fn_meta_ret(meta)
@@ -2559,7 +2603,7 @@ impl Sema:
         let fn_tid = add_type(TypeKind.TY_FN, fn_extra_start, param_count, ret_type)
 
         add_sig(name, fn_tid, ret_type, sig_param_start, param_count, is_variadic)
-        let sig_idx = get_sig(name)
+        let sig_idx = sig_lookup.get(name).unwrap()
         if sig_idx >= 0:
             // Flag bit 1: c_import declared it without a prototype (#1831).
             if (flags / 2) % 2 != 0:
@@ -2569,6 +2613,8 @@ impl Sema:
                 if sig_param_is_c_va_list_by_place(sig_idx, pi) != 0:
                     set_sig_param_value_ref_abi(sig_idx, pi, 1)
         record_extern_fn_sig(node, name, sig_idx)
+        if prior_non_extern_sig >= 0:
+            sig_lookup.insert(name, prior_non_extern_sig)
 
     // Links an extern declaration's signature into the view chain of its text.
     mut fn extern_chain_link(sig_idx: i32, text: &str):
@@ -2776,25 +2822,22 @@ impl Sema:
             method_lookup.sig_lookup.insert(key, sig_idx)
             method_lookup.fn_lookup.insert(key, fn_sym)
 
-    // #2520: the (owner, trait, method) row and the bare (owner, method)
-    // slot for one method. The bare slot holds the inherent method when
-    // there is one, else the first trait's, with amb_* naming every
-    // trait candidate once a second trait contests the name. A generic
-    // method has no signature yet: its bare slot is generic_fn_lookup.
-    mut fn register_method_slot(node: i32, fn_sym: i32, parsed_fn_sym: i32, sig_idx: i32, is_generic: i32):
-        let owner_sym = method_decl_owner_key_symbol(node, parsed_fn_sym)
-        let method_sym = method_decl_name_symbol(parsed_fn_sym)
-        if owner_sym == 0 or method_sym == 0:
+    mut fn apply_method_slot_record(owner_sym: i32, trait_idx: i32, method_sym: i32, fn_sym: i32, sig_idx: i32, is_generic: i32):
+        method_lookup.slot_records.push(owner_sym)
+        method_lookup.slot_records.push(trait_idx)
+        method_lookup.slot_records.push(method_sym)
+        method_lookup.slot_records.push(fn_sym)
+        method_lookup.slot_records.push(sig_idx)
+        method_lookup.slot_records.push(is_generic)
+        let key = sema_pair_key(owner_sym, method_sym)
+        if trait_idx == -2:
+            method_lookup.sig_lookup.insert(key, sig_idx)
+            method_lookup.fn_lookup.insert(key, fn_sym)
             return
-        let impl_node = impl_node_for_method_decl(node)
-        var trait_idx: i32 = -1
-        if impl_node != 0 and ast.get_data2(impl_node as NodeId) != 0:
-            trait_idx = trait_idx_for_impl(impl_node)
         let tkey = sema_trait_method_key(owner_sym, trait_idx, method_sym)
         if sig_idx >= 0:
             method_lookup.trait_sig_lookup.insert(tkey, sig_idx)
         method_lookup.trait_fn_lookup.insert(tkey, fn_sym)
-        let key = sema_pair_key(owner_sym, method_sym)
         if trait_idx < 0:
             set_bare_method_slot(key, fn_sym, sig_idx, is_generic)
             if method_lookup.amb_heads.contains(key):
@@ -2812,14 +2855,26 @@ impl Sema:
                     method_lookup.amb_heads.insert(key, existing_fn)
                     method_lookup.amb_next_fn.insert(existing_fn, fn_sym)
                 else:
-                    // A third candidate joins the chain too (#2520): with
-                    // two only, std's One and a program's Unit1 read as one
-                    // program candidate and a second program trait's
-                    // method went unseen.
                     var tail: i32 = method_lookup.amb_heads.get(key).unwrap()
                     while tail != fn_sym and method_lookup.amb_next_fn.contains(tail):
                         tail = method_lookup.amb_next_fn.get(tail).unwrap()
                     if tail != fn_sym: method_lookup.amb_next_fn.insert(tail, fn_sym)
+
+    // #2520: the (owner, trait, method) row and the bare (owner, method)
+    // slot for one method. The bare slot holds the inherent method when
+    // there is one, else the first trait's, with amb_* naming every
+    // trait candidate once a second trait contests the name. A generic
+    // method has no signature yet: its bare slot is generic_fn_lookup.
+    mut fn register_method_slot(node: i32, fn_sym: i32, parsed_fn_sym: i32, sig_idx: i32, is_generic: i32):
+        let owner_sym = method_decl_owner_key_symbol(node, parsed_fn_sym)
+        let method_sym = method_decl_name_symbol(parsed_fn_sym)
+        if owner_sym == 0 or method_sym == 0:
+            return
+        let impl_node = impl_node_for_method_decl(node)
+        var trait_idx: i32 = -1
+        if impl_node != 0 and ast.get_data2(impl_node as NodeId) != 0:
+            trait_idx = trait_idx_for_impl(impl_node)
+        apply_method_slot_record(owner_sym, trait_idx, method_sym, fn_sym, sig_idx, is_generic)
 
     // A generic method's registration: same rows, no signature. Called
     // beside register_generic_fn_node; extension candidates keep their
@@ -3074,9 +3129,7 @@ impl Sema:
                 for pi in 0..param_count:
                     if fn_param_uses_value_ref_abi(param_start, pi, impl_type_sym, impl_type_tid):
                         set_sig_param_value_ref_abi(sig_idx, pi, 1)
-                let key = sema_pair_key(impl_key, method_sym)
-                method_lookup.sig_lookup.insert(key, sig_idx)
-                method_lookup.fn_lookup.insert(key, fn_sym)
+                apply_method_slot_record(impl_key, -2, method_sym, fn_sym, sig_idx, 0)
                 method_owner_keys.insert(fn_sym, impl_key)
                 method_name_syms.insert(fn_sym, method_sym)
                 method_symbol_flags.insert(fn_sym, 1)

@@ -1369,7 +1369,15 @@ impl Codegen:
             if et_opt.is_some():
                 let v_start = enum_variant_starts[et_opt.unwrap()]
                 let payload_ty = if variant_idx >= 0 and v_start + variant_idx < enum_variant_payloads.len(): enum_variant_payloads[v_start + variant_idx] else: 0
-                return (payload_ty, 2)
+                // Generic single-payload enum variants store the unwrapped
+                // payload LLVM type in `enum_variant_payloads` (Codegen.with);
+                // wrap non-struct payloads (notably `&T`/`*T` -> `ptr`) as a
+                // single-field payload record `{ payload_ty }`, matching
+                // non-generic enums and the builtin branches above, so a
+                // following `PK_FIELD 0` does not misclassify the payload `ptr`
+                // as an address indirection.
+                let wrapped = if payload_ty != 0 and wl_get_type_kind(payload_ty) != wl_struct_type_kind(): mir_single_field_struct_type(payload_ty) else: payload_ty
+                return (wrapped, 2)
         let sema_payload = mir_builtin_variant_payload_sema_type(cur_sema_ty, variant_idx)
         if sema_payload > 0:
             let sema_llvm = mir_sema_type_to_llvm(sema_payload)
