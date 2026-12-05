@@ -1,0 +1,1356 @@
+// #682-inc3: serialized SemaDecl prelude prefix snapshot.
+//
+// Captures the deterministic declaration/type/trait/impl/signature tables
+// produced by SemaDecl (`compute_method_origins_range` +
+// `collect_declarations_range`) over the canonical prelude prefix `[0..N)`.
+//
+// Symbols minted by SemaDecl beyond `base_sym_count` (the InternPool size
+// right after prelude parse/comptime) are stored in `extra_sym_texts` and
+// encoded as negative indices `-(sym - base_sym_count)`. On load, after user
+// source has parsed, `extra_sym_texts` are interned in exact order and mapped
+// back to live symbol ids, yielding 100% bit-identical semantic facts with vs
+// without the snapshot.
+
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
+use compiler.foundation.Ids.TypeId
+use Ast
+use InternPool
+use Sema
+use SemaDecl
+use SemaTypes
+use compiler.PreludeSnapshot
+use compiler.Runtime
+use std.collections.HashMap
+use std.collections.HashSet
+use std.collections.Minted
+use rt.rt_core
+
+const SEMA_PRELUDE_SNAP_MAGIC: str = "WITHSEMA"
+const SEMA_PRELUDE_SNAP_VERSION: i32 = 1
+
+fn sema_snap_encode_sym(sym: i32, base_sym_count: i32) -> i32:
+    if sym > base_sym_count: 0 - (sym - base_sym_count) else: sym
+
+fn sema_snap_decode_sym(raw: i32, remap: &List[i32]) -> i32:
+    if raw < 0:
+        let idx = (0 - raw) - 1
+        if idx >= 0 and idx < remap.len(): return remap[idx]
+        return 0
+    raw
+
+fn sema_snap_pair_hi(k: i64) -> i32: (k >> 32) as i32
+fn sema_snap_pair_lo(k: i64) -> i32: (k & 4294967295) as i32
+
+// ── Sorted map / set writers ─────────────────────────────────────
+
+impl SnapWriter:
+    mut fn write_sym_list(xs: &List[i32], base_syms: i32):
+        write_len(xs.len())
+        for v in xs:
+            write_i32(sema_snap_encode_sym(v, base_syms))
+
+    mut fn write_bool_list(xs: &List[bool]):
+        write_len(xs.len())
+        for v in xs:
+            sb.push_byte(if v: 1 as u8 else: 0 as u8)
+
+    mut fn write_map_i32_i32(m: &HashMap[i32, i32, Minted], key_is_sym: bool, val_is_sym: bool, base_syms: i32):
+        var keys = []
+        for k in m.keys():
+            keys.push(k)
+        keys.sort()
+        write_len(keys.len())
+        for k in keys:
+            let v = m.get(k).unwrap()
+            write_i32(if key_is_sym: sema_snap_encode_sym(k, base_syms) else: k)
+            write_i32(if val_is_sym: sema_snap_encode_sym(v, base_syms) else: v)
+
+    mut fn write_set_i32(s: &HashSet[i32, Minted], key_is_sym: bool, base_syms: i32):
+        var keys = []
+        for k in s.iter():
+            keys.push(k)
+        keys.sort()
+        write_len(keys.len())
+        for k in keys:
+            write_i32(if key_is_sym: sema_snap_encode_sym(k, base_syms) else: k)
+
+    mut fn write_map_i64_pair_i32(m: &HashMap[i64, i32, Minted], hi_sym: bool, lo_sym: bool, val_sym: bool, base_syms: i32):
+        var keys = []
+        for k in m.keys():
+            keys.push(k)
+        keys.sort()
+        write_len(keys.len())
+        for k in keys:
+            let hi = sema_snap_pair_hi(k)
+            let lo = sema_snap_pair_lo(k)
+            let v = m.get(k).unwrap()
+            write_i32(if hi_sym: sema_snap_encode_sym(hi, base_syms) else: hi)
+            write_i32(if lo_sym: sema_snap_encode_sym(lo, base_syms) else: lo)
+            write_i32(if val_sym: sema_snap_encode_sym(v, base_syms) else: v)
+
+    mut fn write_set_i64_pair(s: &HashSet[i64, Minted], hi_sym: bool, lo_sym: bool, base_syms: i32):
+        var keys = []
+        for k in s.iter():
+            keys.push(k)
+        keys.sort()
+        write_len(keys.len())
+        for k in keys:
+            let hi = sema_snap_pair_hi(k)
+            let lo = sema_snap_pair_lo(k)
+            write_i32(if hi_sym: sema_snap_encode_sym(hi, base_syms) else: hi)
+            write_i32(if lo_sym: sema_snap_encode_sym(lo, base_syms) else: lo)
+
+    mut fn write_map_i32_str(m: &HashMap[i32, str, Minted], key_is_sym: bool, base_syms: i32):
+        var keys = []
+        for k in m.keys():
+            keys.push(k)
+        keys.sort()
+        write_len(keys.len())
+        for k in keys:
+            write_i32(if key_is_sym: sema_snap_encode_sym(k, base_syms) else: k)
+            write_str(m.get(k).unwrap())
+
+    mut fn write_map_str_i32(m: &HashMap[str, i32], val_is_sym: bool, base_syms: i32):
+        var keys = []
+        for k in m.keys():
+            keys.push(k)
+        keys.sort()
+        write_len(keys.len())
+        for k in keys:
+            let v = m.get(k).unwrap()
+            write_str(k)
+            write_i32(if val_is_sym: sema_snap_encode_sym(v, base_syms) else: v)
+
+    mut fn write_map_i32_list_i32(m: &HashMap[i32, List[i32], Minted], key_is_sym: bool, base_syms: i32):
+        var keys = []
+        for k in m.keys():
+            keys.push(k)
+        keys.sort()
+        write_len(keys.len())
+        for k in keys:
+            write_i32(if key_is_sym: sema_snap_encode_sym(k, base_syms) else: k)
+            let xs = m.get(k).unwrap()
+            write_i32_list(xs)
+
+// ── Readers ──────────────────────────────────────────────────────
+
+impl SnapReader:
+    mut fn read_sym_list(remap: &List[i32]) -> List[i32]:
+        let n = read_i32()
+        if not ok or n < 0 or (n as i64) * 4 > data.len() - pos:
+            ok = false
+            return []
+        var out = List[i32].with_capacity(n)
+        for _ in 0..n:
+            out.push(sema_snap_decode_sym(read_i32(), remap))
+        out
+
+    mut fn read_bool_list() -> List[bool]:
+        let n = read_i32()
+        if not ok or n < 0 or (n as i64) > data.len() - pos:
+            ok = false
+            return []
+        var out = List[bool].with_capacity(n)
+        for _ in 0..n:
+            let b = data[pos]
+            pos = pos + 1
+            out.push(b != 0)
+        out
+
+    mut fn read_map_i32_i32(key_is_sym: bool, val_is_sym: bool, remap: &List[i32]) -> HashMap[i32, i32, Minted]:
+        let n = read_i32()
+        let out: HashMap[i32, i32, Minted] = [:]
+        if not ok or n < 0 or (n as i64) * 8 > data.len() - pos:
+            ok = false
+            return out
+        for _ in 0..n:
+            let rk = read_i32()
+            let rv = read_i32()
+            let k = if key_is_sym: sema_snap_decode_sym(rk, remap) else: rk
+            let v = if val_is_sym: sema_snap_decode_sym(rv, remap) else: rv
+            out.insert(k, v)
+        out
+
+    mut fn read_set_i32(key_is_sym: bool, remap: &List[i32]) -> HashSet[i32, Minted]:
+        let n = read_i32()
+        let out: HashSet[i32, Minted] = HashSet.new()
+        if not ok or n < 0 or (n as i64) * 4 > data.len() - pos:
+            ok = false
+            return out
+        for _ in 0..n:
+            let rk = read_i32()
+            out.insert(if key_is_sym: sema_snap_decode_sym(rk, remap) else: rk)
+        out
+
+    mut fn read_map_i64_pair_i32(hi_sym: bool, lo_sym: bool, val_sym: bool, remap: &List[i32]) -> HashMap[i64, i32, Minted]:
+        let n = read_i32()
+        let out: HashMap[i64, i32, Minted] = [:]
+        if not ok or n < 0 or (n as i64) * 12 > data.len() - pos:
+            ok = false
+            return out
+        for _ in 0..n:
+            let rhi = read_i32()
+            let rlo = read_i32()
+            let rv = read_i32()
+            let hi = if hi_sym: sema_snap_decode_sym(rhi, remap) else: rhi
+            let lo = if lo_sym: sema_snap_decode_sym(rlo, remap) else: rlo
+            let v = if val_sym: sema_snap_decode_sym(rv, remap) else: rv
+            out.insert(sema_pair_key(hi, lo), v)
+        out
+
+    mut fn read_set_i64_pair(hi_sym: bool, lo_sym: bool, remap: &List[i32]) -> HashSet[i64, Minted]:
+        let n = read_i32()
+        let out: HashSet[i64, Minted] = HashSet.new()
+        if not ok or n < 0 or (n as i64) * 8 > data.len() - pos:
+            ok = false
+            return out
+        for _ in 0..n:
+            let rhi = read_i32()
+            let rlo = read_i32()
+            let hi = if hi_sym: sema_snap_decode_sym(rhi, remap) else: rhi
+            let lo = if lo_sym: sema_snap_decode_sym(rlo, remap) else: rlo
+            out.insert(sema_pair_key(hi, lo))
+        out
+
+    mut fn read_map_i32_str(key_is_sym: bool, remap: &List[i32]) -> HashMap[i32, str, Minted]:
+        let n = read_i32()
+        let out: HashMap[i32, str, Minted] = [:]
+        if not ok or n < 0 or (n as i64) * 8 > data.len() - pos:
+            ok = false
+            return out
+        for _ in 0..n:
+            let rk = read_i32()
+            let v = read_str()
+            out.insert(if key_is_sym: sema_snap_decode_sym(rk, remap) else: rk, v)
+        out
+
+    mut fn read_map_str_i32(val_is_sym: bool, remap: &List[i32]) -> HashMap[str, i32]:
+        let n = read_i32()
+        let out: HashMap[str, i32] = [:]
+        if not ok or n < 0 or (n as i64) * 8 > data.len() - pos:
+            ok = false
+            return out
+        for _ in 0..n:
+            let k = read_str()
+            let rv = read_i32()
+            out.insert(k, if val_is_sym: sema_snap_decode_sym(rv, remap) else: rv)
+        out
+
+    mut fn read_map_i32_list_i32(key_is_sym: bool, remap: &List[i32]) -> HashMap[i32, List[i32], Minted]:
+        let n = read_i32()
+        let out: HashMap[i32, List[i32], Minted] = [:]
+        if not ok or n < 0 or (n as i64) * 8 > data.len() - pos:
+            ok = false
+            return out
+        for _ in 0..n:
+            let rk = read_i32()
+            let xs = read_i32_list()
+            out.insert(if key_is_sym: sema_snap_decode_sym(rk, remap) else: rk, xs)
+        out
+
+// ── Encode ───────────────────────────────────────────────────────
+
+fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_count: i32) -> str:
+    var w = SnapWriter.with_capacity(262144)
+    w.write_i32(prelude_decl_count)
+    w.write_i32(base_sym_count)
+
+    // Lazy-skip flags for `[0..prelude_decl_count)` so a user program that
+    // newly demands a previously-skipped prelude `.wi` decl (or displaces an
+    // interface alias) safely misses and re-runs SemaDecl on the prefix.
+    var lazy_skips = List[bool].with_capacity(prelude_decl_count)
+    for di in 0..prelude_decl_count:
+        lazy_skips.push(sema.decl_is_lazy_skipped(di))
+    w.write_bool_list(lazy_skips)
+
+    // Symbols minted by SemaDecl after `base_sym_count`.
+    let total_syms = sema.pool.symbol_count()
+    let extra_sym_count = if total_syms > base_sym_count: total_syms - base_sym_count else: 0
+    w.write_i32(extra_sym_count)
+    for si in (base_sym_count + 1)..(total_syms + 1):
+        w.write_str(sema.pool.resolve_symbol(si as Symbol))
+
+    // 1. Type table (SoA) with symbol slots encoded.
+    let type_count = sema.type_kinds.len32()
+    var enc_d0 = List[i32].with_capacity(type_count)
+    for tid in 0..type_count:
+        let tk = sema.type_kinds[tid] as TypeKind
+        let d0 = sema.type_d0[tid]
+        if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_TRAIT_OBJ or tk == TypeKind.TY_GENERIC_INST:
+            enc_d0.push(sema_snap_encode_sym(d0, base_sym_count))
+        else:
+            enc_d0.push(d0)
+    var enc_extra = List[i32].with_capacity(sema.type_extra.len32())
+    for v in sema.type_extra:
+        enc_extra.push(v)
+    for tid in 0..type_count:
+        let tk = sema.type_kinds[tid] as TypeKind
+        let d1 = sema.type_d1[tid]
+        let d2 = sema.type_d2[tid]
+        if tk == TypeKind.TY_STRUCT:
+            for fi in 0..d2:
+                let idx = d1 + fi * 3
+                if idx >= 0 and idx < enc_extra.len():
+                    enc_extra[idx] = sema_snap_encode_sym(enc_extra[idx], base_sym_count)
+        else if tk == TypeKind.TY_ENUM:
+            var vp = d1
+            for _ in 0..d2:
+                if vp < 0 or vp + 1 >= enc_extra.len(): break
+                enc_extra[vp] = sema_snap_encode_sym(enc_extra[vp], base_sym_count)
+                let pc = enc_extra[vp + 1]
+                vp = vp + 2 + pc
+
+    w.write_i32_list(sema.type_kinds)
+    w.write_i32_list(enc_d0)
+    w.write_i32_list(sema.type_d1)
+    w.write_i32_list(sema.type_d2)
+    w.write_i32_list(enc_extra)
+
+    // 2. Named types, candidates, and type metadata maps.
+    w.write_map_i32_i32(sema.named_types, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.type_decl_nodes, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.type_decl_tids, false, false, base_sym_count)
+    w.write_i32_list(sema.type_decl_nodes_by_tid.slots)
+    w.write_map_i32_i32(sema.type_tid_is_std, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.type_sym_tier_mask, true, false, base_sym_count)
+    w.write_i32_list(sema.generic_inst_templates.slots)
+    w.write_map_i32_i32(sema.generic_alias_inst_targets, false, false, base_sym_count)
+    w.write_map_i32_str(sema.pretty_symbol_names, true, base_sym_count)
+
+    w.write_sym_list(sema.named_type_candidate_syms, base_sym_count)
+    w.write_i32_list(sema.named_type_candidate_tids)
+    w.write_str_list(sema.named_type_candidate_paths)
+    w.write_i32_list(sema.named_type_candidate_pub)
+    w.write_i32_list(sema.named_type_candidate_ci)
+
+    w.write_map_i32_i32(sema.distinct_type_names, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.distinct_type_tids, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.resource_type_names, true, false, base_sym_count)
+    w.write_set_i32(sema.resource_type_decls, false, base_sym_count)
+    w.write_map_i32_i32(sema.ephemeral_types, true, false, base_sym_count)
+    w.write_set_i32(sema.ephemeral_type_decls, false, base_sym_count)
+    w.write_set_i32(sema.ephemeral_type_tids, false, base_sym_count)
+    w.write_map_i32_i32(sema.must_use_types, true, false, base_sym_count)
+    w.write_set_i32(sema.must_use_type_decls, false, base_sym_count)
+    w.write_map_i32_i32(sema.no_await_guard_types, true, false, base_sym_count)
+    w.write_set_i32(sema.no_await_guard_type_decls, false, base_sym_count)
+    w.write_set_i64_pair(sema.pub_field_keys, false, true, base_sym_count)
+    w.write_map_i32_i32(sema.bitpacked_types, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.packed_types, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.packed_caps, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.repr_c_types, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.unsafe_fn_type_set, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.variadic_fn_type_set, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.mut_param_fn_type_masks, false, false, base_sym_count)
+
+    // 3. Variants & discriminant enums.
+    w.write_map_i32_i32(sema.variant_lookup, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.variant_type_ids, true, false, base_sym_count)
+    w.write_map_i32_list_i32(sema.variant_owner_tids, true, base_sym_count)
+    w.write_map_i32_i32(sema.imported_variant_owners, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.disc_repr_types, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.disc_value_starts, false, false, base_sym_count)
+    w.write_i64_list(sema.disc_value_list)
+    w.write_map_i32_i32(sema.disc_has_payload, false, false, base_sym_count)
+
+    // 4. Colliding decl identities (#751 / #1457 / #2520).
+    w.write_map_i32_i32(sema.colliding_type_names, true, false, base_sym_count)
+    w.write_map_i64_pair_i32(sema.type_identity_syms, true, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.type_identity_tids, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.type_identity_names, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.colliding_trait_names, true, false, base_sym_count)
+    w.write_map_i64_pair_i32(sema.trait_identity_syms, true, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.trait_identity_first, true, true, base_sym_count)
+    w.write_map_i64_pair_i32(sema.impl_identity_traits, true, true, false, base_sym_count)
+
+    // 5. Traits & impls.
+    w.write_map_i32_i32(sema.trait_decl_node_cache, true, false, base_sym_count)
+    w.write_sym_list(sema.trait_method_names, base_sym_count)
+    w.write_i32_list(sema.trait_method_starts)
+    w.write_i32_list(sema.trait_method_counts)
+    w.write_i32_list(sema.trait_method_flags)
+    w.write_i32_list(sema.trait_method_param_starts)
+    w.write_i32_list(sema.trait_method_param_counts)
+    w.write_i32_list(sema.trait_method_ret_nodes)
+    w.write_i32_list(sema.trait_method_default_bodies)
+    w.write_sym_list(sema.trait_name_syms, base_sym_count)
+    w.write_str_list(sema.trait_candidate_paths)
+    w.write_i32_list(sema.trait_candidate_pubs)
+    w.write_str_list(sema.trait_decl_paths)
+    w.write_i32_list(sema.trait_decl_nodes)
+    w.write_i32_list(sema.trait_tp_starts)
+    w.write_i32_list(sema.trait_tp_counts)
+    w.write_sym_list(sema.trait_tp_syms, base_sym_count)
+    w.write_sym_list(sema.trait_assoc_names, base_sym_count)
+    w.write_i32_list(sema.trait_assoc_defaults)
+    w.write_i32_list(sema.trait_assoc_starts)
+    w.write_i32_list(sema.trait_assoc_counts)
+    w.write_sym_list(sema.trait_assoc_bound_syms, base_sym_count)
+    w.write_i32_list(sema.trait_assoc_bound_starts)
+    w.write_i32_list(sema.trait_assoc_bound_counts)
+    w.write_map_i32_i32(sema.sealed_traits, true, false, base_sym_count)
+    w.write_set_i32(sema.sealed_trait_idxs, false, base_sym_count)
+    w.write_sym_list(sema.sealed_impl_types, base_sym_count)
+    w.write_map_i32_i32(sema.sealed_impl_starts, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.sealed_impl_counts, true, false, base_sym_count)
+
+    w.write_map_i32_i32(sema.impl_decl_target_types, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.impl_decl_trait_idxs, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.impl_trait_arg_type_ids, false, false, base_sym_count)
+    w.write_sym_list(sema.impl_extra, base_sym_count)
+    w.write_bool_list(sema.impl_extra_is_std)
+    w.write_i32_list(sema.impl_starts)
+    w.write_i32_list(sema.impl_counts)
+    w.write_sym_list(sema.impl_type_syms, base_sym_count)
+    w.write_map_i64_pair_i32(sema.impl_generic_inst, false, true, false, base_sym_count)
+
+    w.write_sym_list(sema.blanket_trait_syms, base_sym_count)
+    w.write_sym_list(sema.blanket_bound_syms, base_sym_count)
+    w.write_i32_list(sema.blanket_bound_starts)
+    w.write_i32_list(sema.blanket_bound_counts)
+    w.write_sym_list(sema.blanket_target_base_syms, base_sym_count)
+    w.write_i32_list(sema.blanket_target_template_tids)
+    w.write_sym_list(sema.blanket_trait_identities, base_sym_count)
+    w.write_i32_list(sema.blanket_impl_nodes)
+
+    // 6. Method origins & method lookup slot log.
+    w.write_map_i32_i32(sema.method_impl_nodes, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.method_decl_impl_nodes, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.method_decl_origins, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.method_has_inherent, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.method_symbol_flags, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.method_owner_keys, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.method_name_syms, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.method_twin_names, true, true, base_sym_count)
+
+    let sr_len = sema.method_lookup.slot_records.len()
+    w.write_i32((sr_len / 6) as i32)
+    var sri: isize = 0
+    while sri + 5 < sr_len:
+        w.write_i32(sema_snap_encode_sym(sema.method_lookup.slot_records[sri], base_sym_count))
+        w.write_i32(sema.method_lookup.slot_records[sri + 1])
+        w.write_i32(sema_snap_encode_sym(sema.method_lookup.slot_records[sri + 2], base_sym_count))
+        w.write_i32(sema_snap_encode_sym(sema.method_lookup.slot_records[sri + 3], base_sym_count))
+        w.write_i32(sema.method_lookup.slot_records[sri + 4])
+        w.write_i32(sema.method_lookup.slot_records[sri + 5])
+        sri = sri + 6
+
+    w.write_sym_list(sema.extension_method_owner_syms, base_sym_count)
+    w.write_sym_list(sema.extension_method_syms, base_sym_count)
+    w.write_sym_list(sema.extension_method_fn_syms, base_sym_count)
+    w.write_i32_list(sema.extension_method_sig_idxs)
+    w.write_str_list(sema.extension_method_paths)
+
+    // 7. Signatures, functions, generics, generators, externs, globals.
+    w.write_sym_list(sema.sig_names, base_sym_count)
+    w.write_i32_list(sema.sig_type_ids)
+    w.write_i32_list(sema.sig_ret_types)
+    w.write_i32_list(sema.sig_param_starts)
+    w.write_i32_list(sema.sig_param_counts)
+    w.write_i32_list(sema.sig_variadic)
+    w.write_i32_list(sema.sig_params)
+    w.write_map_i32_i32(sema.sig_lookup, true, false, base_sym_count)
+    w.write_i32_list(sema.sig_param_effects)
+    w.write_i32_list(sema.sig_param_direct_effects)
+    w.write_i32_list(sema.sig_param_view_origins)
+    w.write_i32_list(sema.sig_param_view_through)
+    w.write_i32_list(sema.sig_param_invoke_many)
+    w.write_i32_list(sema.sig_param_eff_starts)
+    w.write_i32_list(sema.sig_value_ref_abi_params)
+    w.write_i32_list(sema.sig_receiver_modes)
+    w.write_i32_list(sema.sig_receiver_required_effects)
+    w.write_map_i32_i32(sema.unprototyped_sigs, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.runtime_contract_sigs, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.body_typed_sigs, false, false, base_sym_count)
+
+    w.write_map_i32_i32(sema.fn_decl_nodes, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.fn_decl_effective_syms, false, true, base_sym_count)
+    w.write_map_i32_str(sema.fn_decl_source_paths, true, base_sym_count)
+    w.write_sym_list(sema.fn_clause_group_names, base_sym_count)
+    w.write_i32_list(sema.fn_clause_group_starts)
+    w.write_i32_list(sema.fn_clause_group_counts)
+    w.write_i32_list(sema.fn_clause_group_decls)
+    w.write_map_i32_i32(sema.fn_clause_body_dispatch, true, true, base_sym_count)
+
+    w.write_map_i32_i32(sema.generic_fn_nodes, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.generic_fn_candidate_counts, true, false, base_sym_count)
+    w.write_sym_list(sema.generic_fn_candidate_syms, base_sym_count)
+    w.write_i32_list(sema.generic_fn_candidate_nodes)
+
+    w.write_map_i32_i32(sema.must_use_fns, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.suspending_fns, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.result_option_fns, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.task_fns, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.no_alloc_fns, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.fn_stack_sizes, true, false, base_sym_count)
+
+    w.write_map_i32_i32(sema.generator_fn_yield_types, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.generator_fn_state_types, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.generator_fn_state_syms, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.generator_fn_run_syms, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.generator_fn_each_syms, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.generator_fn_view_params, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.generator_mir_only_fns, true, true, base_sym_count)
+    w.write_map_i32_i32(sema.generator_state_yield_types, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.generator_state_fns, false, true, base_sym_count)
+
+    w.write_map_i32_i32(sema.extern_fn_names, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.extern_decl_sigs, false, false, base_sym_count)
+    w.write_map_str_i32(sema.extern_decl_sites, false, base_sym_count)
+    w.write_map_i32_str(sema.extern_sig_modules, false, base_sym_count)
+    w.write_map_str_i32(sema.extern_fn_texts, false, base_sym_count)
+    w.write_map_str_i32(sema.extern_chain_head, false, base_sym_count)
+    w.write_map_i32_i32(sema.extern_chain_prev, false, false, base_sym_count)
+    w.write_map_str_i32(sema.extern_var_texts, false, base_sym_count)
+    w.write_map_i32_i32(sema.extern_var_type_ids, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.retained_extern_params, true, false, base_sym_count)
+
+    // 8. Module-level globals, bindings, visibility, displaced symbols.
+    w.write_map_i32_i32(sema.const_global_syms, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.untyped_const_decls, true, false, base_sym_count)
+    w.write_i32_list(sema.untyped_const_alt_decls)
+    w.write_map_i32_i32(sema.mutable_global_syms, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.stable_global_syms, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.global_value_decl_kinds, true, false, base_sym_count)
+    w.write_map_i32_str(sema.global_value_decl_paths, true, base_sym_count)
+    w.write_map_i32_i32(sema.global_value_decl_bindings, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.interface_global_index, true, false, base_sym_count)
+    w.write_map_i32_str(sema.interface_global_paths, true, base_sym_count)
+    w.write_sym_list(sema.interface_global_alt_syms, base_sym_count)
+    w.write_i32_list(sema.interface_global_alt_binds)
+    w.write_str_list(sema.interface_global_alt_paths)
+    w.write_map_i32_i32(sema.top_level_let_pending, true, false, base_sym_count)
+    w.write_map_i64_pair_i32(sema.module_literal_lets, false, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.typed_binding_types, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.typed_binding_names, false, true, base_sym_count)
+    w.write_map_i32_i32(sema.typed_binding_muts, false, false, base_sym_count)
+
+    w.write_sym_list(sema.bind_names, base_sym_count)
+    w.write_i32_list(sema.bind_types)
+    w.write_i32_list(sema.bind_muts)
+
+    w.write_sym_list(sema.decl_visibility_syms, base_sym_count)
+    w.write_str_list(sema.decl_visibility_paths)
+    w.write_i32_list(sema.decl_visibility_pub)
+    w.write_i32_list(sema.decl_visibility_nodes)
+
+    w.write_sym_list(sema.displaced_fn_syms, base_sym_count)
+    w.write_str_list(sema.displaced_fn_paths)
+    w.write_i32_list(sema.displaced_fn_pub)
+    w.write_map_i32_i32(sema.displaced_global_syms, true, false, base_sym_count)
+
+    w.write_i32_list(sema.name_use_nodes)
+    w.write_str_list(sema.name_use_kinds)
+    w.write_str_list(sema.name_use_paths)
+    w.write_str_list(sema.name_use_names)
+    w.write_str_list(sema.name_use_from)
+
+    let payload = w.finish()
+    let payload_hash = runtime_str_hash(payload)
+    var hw = SnapWriter.with_capacity(64 + payload.len())
+    hw.sb.push_str(SEMA_PRELUDE_SNAP_MAGIC)
+    hw.write_i32(SEMA_PRELUDE_SNAP_VERSION)
+    hw.write_i64(payload.len())
+    hw.write_i64(payload_hash)
+    hw.sb.push_str(payload)
+    hw.finish()
+
+// ── Decode into a fresh Sema (after Sema.init) ───────────────────
+
+fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelude_decls: i32) -> bool:
+    if bytes.len() < 28 or not bytes.starts_with(SEMA_PRELUDE_SNAP_MAGIC):
+        return false
+    var r = SnapReader.new(bytes)
+    r.pos = SEMA_PRELUDE_SNAP_MAGIC.len()
+    let version = r.read_i32()
+    if not r.ok or version != SEMA_PRELUDE_SNAP_VERSION:
+        return false
+    let payload_len = r.read_i64()
+    let payload_hash = r.read_i64()
+    if not r.ok or payload_len < 0 or r.pos + payload_len != bytes.len():
+        return false
+    let payload_view = bytes.slice(r.pos, bytes.len())
+    if runtime_str_hash(payload_view) != payload_hash:
+        return false
+
+    let stored_decls = r.read_i32()
+    let base_sym_count = r.read_i32()
+    if not r.ok or stored_decls != expected_prelude_decls or base_sym_count <= 0 or sema.pool.symbol_count() < base_sym_count:
+        return false
+
+    // Verify lazy-skip demand mask BEFORE interning any extra symbols.
+    let snap_lazy_skips = r.read_bool_list()
+    if not r.ok or snap_lazy_skips.len() != expected_prelude_decls:
+        return false
+    for di in 0..expected_prelude_decls:
+        if sema.decl_is_lazy_skipped(di) != snap_lazy_skips[di]:
+            return false
+
+    // Intern SemaDecl-minted symbols in exact order and build remap table.
+    let extra_sym_count = r.read_i32()
+    if not r.ok or extra_sym_count < 0 or (extra_sym_count as i64) * 4 > bytes.len() - r.pos:
+        return false
+    var remap = List[i32].with_capacity(extra_sym_count)
+    for _ in 0..extra_sym_count:
+        let sym_text = r.read_str()
+        if not r.ok: return false
+        remap.push(sema.pool_intern(sym_text))
+
+    // 1. Type table (SoA).
+    let type_kinds = r.read_i32_list()
+    var type_d0 = r.read_i32_list()
+    let type_d1 = r.read_i32_list()
+    let type_d2 = r.read_i32_list()
+    var type_extra = r.read_i32_list()
+    if not r.ok or type_kinds.len() != type_d0.len() or type_kinds.len() != type_d1.len() or type_kinds.len() != type_d2.len():
+        return false
+    let type_count = type_kinds.len32()
+    for tid in 0..type_count:
+        let tk = type_kinds[tid] as TypeKind
+        if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_TRAIT_OBJ or tk == TypeKind.TY_GENERIC_INST:
+            type_d0[tid] = sema_snap_decode_sym(type_d0[tid], remap)
+        if tk == TypeKind.TY_STRUCT:
+            let d1 = type_d1[tid]
+            let d2 = type_d2[tid]
+            for fi in 0..d2:
+                let idx = d1 + fi * 3
+                if idx >= 0 and idx < type_extra.len():
+                    type_extra[idx] = sema_snap_decode_sym(type_extra[idx], remap)
+        else if tk == TypeKind.TY_ENUM:
+            var vp = type_d1[tid]
+            let d2 = type_d2[tid]
+            for _ in 0..d2:
+                if vp < 0 or vp + 1 >= type_extra.len(): break
+                type_extra[vp] = sema_snap_decode_sym(type_extra[vp], remap)
+                let pc = type_extra[vp + 1]
+                vp = vp + 2 + pc
+
+    // 2. Named types, candidates, and type metadata maps.
+    let named_types = r.read_map_i32_i32(true, false, remap)
+    let type_decl_nodes = r.read_map_i32_i32(true, false, remap)
+    let type_decl_tids = r.read_map_i32_i32(false, false, remap)
+    let type_decl_nodes_by_tid_slots = r.read_i32_list()
+    let type_tid_is_std = r.read_map_i32_i32(false, false, remap)
+    let type_sym_tier_mask = r.read_map_i32_i32(true, false, remap)
+    let generic_inst_templates_slots = r.read_i32_list()
+    let generic_alias_inst_targets = r.read_map_i32_i32(false, false, remap)
+    let pretty_symbol_names = r.read_map_i32_str(true, remap)
+
+    let named_type_candidate_syms = r.read_sym_list(remap)
+    let named_type_candidate_tids = r.read_i32_list()
+    let named_type_candidate_paths = r.read_str_list()
+    let named_type_candidate_pub = r.read_i32_list()
+    let named_type_candidate_ci = r.read_i32_list()
+
+    let distinct_type_names = r.read_map_i32_i32(true, false, remap)
+    let distinct_type_tids = r.read_map_i32_i32(false, false, remap)
+    let resource_type_names = r.read_map_i32_i32(true, false, remap)
+    let resource_type_decls = r.read_set_i32(false, remap)
+    let ephemeral_types = r.read_map_i32_i32(true, false, remap)
+    let ephemeral_type_decls = r.read_set_i32(false, remap)
+    let ephemeral_type_tids = r.read_set_i32(false, remap)
+    let must_use_types = r.read_map_i32_i32(true, false, remap)
+    let must_use_type_decls = r.read_set_i32(false, remap)
+    let no_await_guard_types = r.read_map_i32_i32(true, false, remap)
+    let no_await_guard_type_decls = r.read_set_i32(false, remap)
+    let pub_field_keys = r.read_set_i64_pair(false, true, remap)
+    let bitpacked_types = r.read_map_i32_i32(false, false, remap)
+    let packed_types = r.read_map_i32_i32(false, false, remap)
+    let packed_caps = r.read_map_i32_i32(false, false, remap)
+    let repr_c_types = r.read_map_i32_i32(false, false, remap)
+    let unsafe_fn_type_set = r.read_map_i32_i32(false, false, remap)
+    let variadic_fn_type_set = r.read_map_i32_i32(false, false, remap)
+    let mut_param_fn_type_masks = r.read_map_i32_i32(false, false, remap)
+
+    // 3. Variants & discriminant enums.
+    let variant_lookup = r.read_map_i32_i32(true, false, remap)
+    let variant_type_ids = r.read_map_i32_i32(true, false, remap)
+    let variant_owner_tids = r.read_map_i32_list_i32(true, remap)
+    let imported_variant_owners = r.read_map_i32_i32(true, false, remap)
+    let disc_repr_types = r.read_map_i32_i32(false, false, remap)
+    let disc_value_starts = r.read_map_i32_i32(false, false, remap)
+    let disc_value_list = r.read_i64_list()
+    let disc_has_payload = r.read_map_i32_i32(false, false, remap)
+
+    // 4. Colliding decl identities.
+    let colliding_type_names = r.read_map_i32_i32(true, false, remap)
+    let type_identity_syms = r.read_map_i64_pair_i32(true, true, true, remap)
+    let type_identity_tids = r.read_map_i32_i32(true, false, remap)
+    let type_identity_names = r.read_map_i32_i32(true, true, remap)
+    let colliding_trait_names = r.read_map_i32_i32(true, false, remap)
+    let trait_identity_syms = r.read_map_i64_pair_i32(true, true, true, remap)
+    let trait_identity_first = r.read_map_i32_i32(true, true, remap)
+    let impl_identity_traits = r.read_map_i64_pair_i32(true, true, false, remap)
+
+    // 5. Traits & impls.
+    let trait_decl_node_cache = r.read_map_i32_i32(true, false, remap)
+    let trait_method_names = r.read_sym_list(remap)
+    let trait_method_starts = r.read_i32_list()
+    let trait_method_counts = r.read_i32_list()
+    let trait_method_flags = r.read_i32_list()
+    let trait_method_param_starts = r.read_i32_list()
+    let trait_method_param_counts = r.read_i32_list()
+    let trait_method_ret_nodes = r.read_i32_list()
+    let trait_method_default_bodies = r.read_i32_list()
+    let trait_name_syms = r.read_sym_list(remap)
+    let trait_candidate_paths = r.read_str_list()
+    let trait_candidate_pubs = r.read_i32_list()
+    let trait_decl_paths = r.read_str_list()
+    let trait_decl_nodes = r.read_i32_list()
+    let trait_tp_starts = r.read_i32_list()
+    let trait_tp_counts = r.read_i32_list()
+    let trait_tp_syms = r.read_sym_list(remap)
+    let trait_assoc_names = r.read_sym_list(remap)
+    let trait_assoc_defaults = r.read_i32_list()
+    let trait_assoc_starts = r.read_i32_list()
+    let trait_assoc_counts = r.read_i32_list()
+    let trait_assoc_bound_syms = r.read_sym_list(remap)
+    let trait_assoc_bound_starts = r.read_i32_list()
+    let trait_assoc_bound_counts = r.read_i32_list()
+    let sealed_traits = r.read_map_i32_i32(true, false, remap)
+    let sealed_trait_idxs = r.read_set_i32(false, remap)
+    let sealed_impl_types = r.read_sym_list(remap)
+    let sealed_impl_starts = r.read_map_i32_i32(true, false, remap)
+    let sealed_impl_counts = r.read_map_i32_i32(true, false, remap)
+
+    let impl_decl_target_types = r.read_map_i32_i32(false, false, remap)
+    let impl_decl_trait_idxs = r.read_map_i32_i32(false, false, remap)
+    let impl_trait_arg_type_ids = r.read_map_i32_i32(false, false, remap)
+    let impl_extra = r.read_sym_list(remap)
+    let impl_extra_is_std = r.read_bool_list()
+    let impl_starts = r.read_i32_list()
+    let impl_counts = r.read_i32_list()
+    let impl_type_syms = r.read_sym_list(remap)
+    let impl_generic_inst = r.read_map_i64_pair_i32(false, true, false, remap)
+
+    let blanket_trait_syms = r.read_sym_list(remap)
+    let blanket_bound_syms = r.read_sym_list(remap)
+    let blanket_bound_starts = r.read_i32_list()
+    let blanket_bound_counts = r.read_i32_list()
+    let blanket_target_base_syms = r.read_sym_list(remap)
+    let blanket_target_template_tids = r.read_i32_list()
+    let blanket_trait_identities = r.read_sym_list(remap)
+    let blanket_impl_nodes = r.read_i32_list()
+
+    // 6. Method origins & method lookup slot log.
+    let method_impl_nodes = r.read_map_i32_i32(true, false, remap)
+    let method_decl_impl_nodes = r.read_map_i32_i32(false, false, remap)
+    let method_decl_origins = r.read_map_i32_i32(false, false, remap)
+    let method_has_inherent = r.read_map_i32_i32(true, false, remap)
+    let method_symbol_flags = r.read_map_i32_i32(true, false, remap)
+    let method_owner_keys = r.read_map_i32_i32(true, true, remap)
+    let method_name_syms = r.read_map_i32_i32(true, true, remap)
+    let method_twin_names = r.read_map_i32_i32(true, true, remap)
+
+    let slot_rec_count = r.read_i32()
+    if not r.ok or slot_rec_count < 0 or (slot_rec_count as i64) * 24 > bytes.len() - r.pos:
+        return false
+    var decoded_slot_records = List[i32].with_capacity(slot_rec_count * 6)
+    for _ in 0..slot_rec_count:
+        decoded_slot_records.push(sema_snap_decode_sym(r.read_i32(), remap))
+        decoded_slot_records.push(r.read_i32())
+        decoded_slot_records.push(sema_snap_decode_sym(r.read_i32(), remap))
+        decoded_slot_records.push(sema_snap_decode_sym(r.read_i32(), remap))
+        decoded_slot_records.push(r.read_i32())
+        decoded_slot_records.push(r.read_i32())
+
+    let extension_method_owner_syms = r.read_sym_list(remap)
+    let extension_method_syms = r.read_sym_list(remap)
+    let extension_method_fn_syms = r.read_sym_list(remap)
+    let extension_method_sig_idxs = r.read_i32_list()
+    let extension_method_paths = r.read_str_list()
+
+    // 7. Signatures, functions, generics, generators, externs, globals.
+    let sig_names = r.read_sym_list(remap)
+    let sig_type_ids = r.read_i32_list()
+    let sig_ret_types = r.read_i32_list()
+    let sig_param_starts = r.read_i32_list()
+    let sig_param_counts = r.read_i32_list()
+    let sig_variadic = r.read_i32_list()
+    let sig_params = r.read_i32_list()
+    let sig_lookup = r.read_map_i32_i32(true, false, remap)
+    let sig_param_effects = r.read_i32_list()
+    let sig_param_direct_effects = r.read_i32_list()
+    let sig_param_view_origins = r.read_i32_list()
+    let sig_param_view_through = r.read_i32_list()
+    let sig_param_invoke_many = r.read_i32_list()
+    let sig_param_eff_starts = r.read_i32_list()
+    let sig_value_ref_abi_params = r.read_i32_list()
+    let sig_receiver_modes = r.read_i32_list()
+    let sig_receiver_required_effects = r.read_i32_list()
+    let unprototyped_sigs = r.read_map_i32_i32(false, false, remap)
+    let runtime_contract_sigs = r.read_map_i32_i32(false, false, remap)
+    let body_typed_sigs = r.read_map_i32_i32(false, false, remap)
+
+    let fn_decl_nodes = r.read_map_i32_i32(true, false, remap)
+    let fn_decl_effective_syms = r.read_map_i32_i32(false, true, remap)
+    let fn_decl_source_paths = r.read_map_i32_str(true, remap)
+    let fn_clause_group_names = r.read_sym_list(remap)
+    let fn_clause_group_starts = r.read_i32_list()
+    let fn_clause_group_counts = r.read_i32_list()
+    let fn_clause_group_decls = r.read_i32_list()
+    let fn_clause_body_dispatch = r.read_map_i32_i32(true, true, remap)
+
+    let generic_fn_nodes = r.read_map_i32_i32(true, false, remap)
+    let generic_fn_candidate_counts = r.read_map_i32_i32(true, false, remap)
+    let generic_fn_candidate_syms = r.read_sym_list(remap)
+    let generic_fn_candidate_nodes = r.read_i32_list()
+
+    let must_use_fns = r.read_map_i32_i32(true, false, remap)
+    let suspending_fns = r.read_map_i32_i32(true, false, remap)
+    let result_option_fns = r.read_map_i32_i32(true, false, remap)
+    let task_fns = r.read_map_i32_i32(true, false, remap)
+    let no_alloc_fns = r.read_map_i32_i32(true, false, remap)
+    let fn_stack_sizes = r.read_map_i32_i32(true, false, remap)
+
+    let generator_fn_yield_types = r.read_map_i32_i32(true, false, remap)
+    let generator_fn_state_types = r.read_map_i32_i32(true, false, remap)
+    let generator_fn_state_syms = r.read_map_i32_i32(true, true, remap)
+    let generator_fn_run_syms = r.read_map_i32_i32(true, true, remap)
+    let generator_fn_each_syms = r.read_map_i32_i32(true, true, remap)
+    let generator_fn_view_params = r.read_map_i32_i32(true, false, remap)
+    let generator_mir_only_fns = r.read_map_i32_i32(true, true, remap)
+    let generator_state_yield_types = r.read_map_i32_i32(false, false, remap)
+    let generator_state_fns = r.read_map_i32_i32(false, true, remap)
+
+    let extern_fn_names = r.read_map_i32_i32(true, false, remap)
+    let extern_decl_sigs = r.read_map_i32_i32(false, false, remap)
+    let extern_decl_sites = r.read_map_str_i32(false, remap)
+    let extern_sig_modules = r.read_map_i32_str(false, remap)
+    let extern_fn_texts = r.read_map_str_i32(false, remap)
+    let extern_chain_head = r.read_map_str_i32(false, remap)
+    let extern_chain_prev = r.read_map_i32_i32(false, false, remap)
+    let extern_var_texts = r.read_map_str_i32(false, remap)
+    let extern_var_type_ids = r.read_map_i32_i32(false, false, remap)
+    let retained_extern_params = r.read_map_i32_i32(true, false, remap)
+
+    // 8. Module-level globals, bindings, visibility, displaced symbols.
+    let const_global_syms = r.read_map_i32_i32(true, false, remap)
+    let untyped_const_decls = r.read_map_i32_i32(true, false, remap)
+    let untyped_const_alt_decls = r.read_i32_list()
+    let mutable_global_syms = r.read_map_i32_i32(true, false, remap)
+    let stable_global_syms = r.read_map_i32_i32(true, false, remap)
+    let global_value_decl_kinds = r.read_map_i32_i32(true, false, remap)
+    let global_value_decl_paths = r.read_map_i32_str(true, remap)
+    let global_value_decl_bindings = r.read_map_i32_i32(true, false, remap)
+    let interface_global_index = r.read_map_i32_i32(true, false, remap)
+    let interface_global_paths = r.read_map_i32_str(true, remap)
+    let interface_global_alt_syms = r.read_sym_list(remap)
+    let interface_global_alt_binds = r.read_i32_list()
+    let interface_global_alt_paths = r.read_str_list()
+    let top_level_let_pending = r.read_map_i32_i32(true, false, remap)
+    let module_literal_lets = r.read_map_i64_pair_i32(false, true, false, remap)
+    let typed_binding_types = r.read_map_i32_i32(false, false, remap)
+    let typed_binding_names = r.read_map_i32_i32(false, true, remap)
+    let typed_binding_muts = r.read_map_i32_i32(false, false, remap)
+
+    let bind_names = r.read_sym_list(remap)
+    let bind_types = r.read_i32_list()
+    let bind_muts = r.read_i32_list()
+
+    let decl_visibility_syms = r.read_sym_list(remap)
+    let decl_visibility_paths = r.read_str_list()
+    let decl_visibility_pub = r.read_i32_list()
+    let decl_visibility_nodes = r.read_i32_list()
+
+    let displaced_fn_syms = r.read_sym_list(remap)
+    let displaced_fn_paths = r.read_str_list()
+    let displaced_fn_pub = r.read_i32_list()
+    let displaced_global_syms = r.read_map_i32_i32(true, false, remap)
+
+    let name_use_nodes = r.read_i32_list()
+    let name_use_kinds = r.read_str_list()
+    let name_use_paths = r.read_str_list()
+    let name_use_names = r.read_str_list()
+    let name_use_from = r.read_str_list()
+
+    if not r.ok or r.pos != bytes.len():
+        return false
+    if named_type_candidate_syms.len() != named_type_candidate_tids.len() or named_type_candidate_syms.len() != named_type_candidate_paths.len() or named_type_candidate_syms.len() != named_type_candidate_pub.len() or named_type_candidate_syms.len() != named_type_candidate_ci.len():
+        return false
+    if bind_names.len() != bind_types.len() or bind_names.len() != bind_muts.len():
+        return false
+    if decl_visibility_syms.len() != decl_visibility_paths.len() or decl_visibility_syms.len() != decl_visibility_pub.len() or decl_visibility_syms.len() != decl_visibility_nodes.len():
+        return false
+    if displaced_fn_syms.len() != displaced_fn_paths.len() or displaced_fn_syms.len() != displaced_fn_pub.len():
+        return false
+    if name_use_nodes.len() != name_use_kinds.len() or name_use_nodes.len() != name_use_paths.len() or name_use_nodes.len() != name_use_names.len() or name_use_nodes.len() != name_use_from.len():
+        return false
+
+    // ── Commit decoded tables into `sema` and rebuild derived indices ──
+    sema.type_kinds = type_kinds
+    sema.type_d0 = type_d0
+    sema.type_d1 = type_d1
+    sema.type_d2 = type_d2
+    sema.type_extra = type_extra
+    sema.rebuild_exact_type_cache()
+
+    sema.named_types = named_types
+    sema.type_decl_nodes = type_decl_nodes
+    sema.type_decl_tids = type_decl_tids
+    sema.type_decl_nodes_by_tid = TidTable { slots: type_decl_nodes_by_tid_slots }
+    sema.type_tid_is_std = type_tid_is_std
+    sema.type_sym_tier_mask = type_sym_tier_mask
+    sema.generic_inst_templates = TidTable { slots: generic_inst_templates_slots }
+    sema.generic_alias_inst_targets = generic_alias_inst_targets
+    sema.pretty_symbol_names = pretty_symbol_names
+
+    sema.named_type_candidate_heads = [:]
+    sema.named_type_candidate_next = []
+    for (ci, sym) in named_type_candidate_syms.enumerate():
+        sema.index_named_type_candidate(sym, ci as i32)
+    sema.named_type_candidate_syms = named_type_candidate_syms
+    sema.named_type_candidate_tids = named_type_candidate_tids
+    sema.named_type_candidate_paths = named_type_candidate_paths
+    sema.named_type_candidate_pub = named_type_candidate_pub
+    sema.named_type_candidate_ci = named_type_candidate_ci
+
+    sema.distinct_type_names = distinct_type_names
+    sema.distinct_type_tids = distinct_type_tids
+    sema.resource_type_names = resource_type_names
+    sema.resource_type_decls = resource_type_decls
+    sema.ephemeral_types = ephemeral_types
+    sema.ephemeral_type_decls = ephemeral_type_decls
+    sema.ephemeral_type_tids = ephemeral_type_tids
+    sema.must_use_types = must_use_types
+    sema.must_use_type_decls = must_use_type_decls
+    sema.no_await_guard_types = no_await_guard_types
+    sema.no_await_guard_type_decls = no_await_guard_type_decls
+    sema.pub_field_keys = pub_field_keys
+    sema.bitpacked_types = bitpacked_types
+    sema.packed_types = packed_types
+    sema.packed_caps = packed_caps
+    sema.repr_c_types = repr_c_types
+    sema.unsafe_fn_type_set = unsafe_fn_type_set
+    sema.variadic_fn_type_set = variadic_fn_type_set
+    sema.mut_param_fn_type_masks = mut_param_fn_type_masks
+
+    sema.variant_lookup = variant_lookup
+    sema.variant_type_ids = variant_type_ids
+    sema.variant_owner_tids = variant_owner_tids
+    sema.imported_variant_owners = imported_variant_owners
+    sema.disc_repr_types = disc_repr_types
+    sema.disc_value_starts = disc_value_starts
+    sema.disc_value_list = disc_value_list
+    sema.disc_has_payload = disc_has_payload
+
+    sema.colliding_type_names = colliding_type_names
+    sema.type_identity_syms = type_identity_syms
+    sema.type_identity_tids = type_identity_tids
+    sema.type_identity_names = type_identity_names
+    sema.colliding_trait_names = colliding_trait_names
+    sema.trait_identity_syms = trait_identity_syms
+    sema.trait_identity_first = trait_identity_first
+    sema.impl_identity_traits = impl_identity_traits
+
+    sema.trait_decl_node_cache = trait_decl_node_cache
+    sema.trait_method_names = trait_method_names
+    sema.trait_method_starts = trait_method_starts
+    sema.trait_method_counts = trait_method_counts
+    sema.trait_method_flags = trait_method_flags
+    sema.trait_method_param_starts = trait_method_param_starts
+    sema.trait_method_param_counts = trait_method_param_counts
+    sema.trait_method_ret_nodes = trait_method_ret_nodes
+    sema.trait_method_default_bodies = trait_method_default_bodies
+    sema.trait_lookup = [:]
+    sema.trait_candidate_heads = [:]
+    sema.trait_candidate_nexts = []
+    sema.trait_idx_by_decl_node = [:]
+    for (ti, tsym) in trait_name_syms.enumerate():
+        sema.trait_lookup.insert(tsym, ti as i32)
+        let prev_head = if sema.trait_candidate_heads.contains(tsym): sema.trait_candidate_heads.get(tsym).unwrap() else: -1
+        sema.trait_candidate_nexts.push(prev_head)
+        sema.trait_candidate_heads.insert(tsym, ti as i32)
+        if ti < trait_decl_nodes.len():
+            sema.trait_idx_by_decl_node.insert(trait_decl_nodes[ti], ti as i32)
+    sema.trait_name_syms = trait_name_syms
+    sema.trait_candidate_paths = trait_candidate_paths
+    sema.trait_candidate_pubs = trait_candidate_pubs
+    sema.trait_decl_paths = trait_decl_paths
+    sema.trait_decl_nodes = trait_decl_nodes
+
+    sema.trait_tp_starts = trait_tp_starts
+    sema.trait_tp_counts = trait_tp_counts
+    sema.trait_tp_syms = trait_tp_syms
+    sema.trait_assoc_names = trait_assoc_names
+    sema.trait_assoc_defaults = trait_assoc_defaults
+    sema.trait_assoc_starts = trait_assoc_starts
+    sema.trait_assoc_counts = trait_assoc_counts
+    sema.trait_assoc_bound_syms = trait_assoc_bound_syms
+    sema.trait_assoc_bound_starts = trait_assoc_bound_starts
+    sema.trait_assoc_bound_counts = trait_assoc_bound_counts
+    sema.sealed_traits = sealed_traits
+    sema.sealed_trait_idxs = sealed_trait_idxs
+    sema.sealed_impl_types = sealed_impl_types
+    sema.sealed_impl_starts = sealed_impl_starts
+    sema.sealed_impl_counts = sealed_impl_counts
+
+    sema.impl_decl_target_types = impl_decl_target_types
+    sema.impl_decl_trait_idxs = impl_decl_trait_idxs
+    sema.impl_trait_arg_type_ids = impl_trait_arg_type_ids
+    sema.impl_extra = impl_extra
+    sema.impl_extra_is_std = impl_extra_is_std
+    sema.impl_starts = impl_starts
+    sema.impl_counts = impl_counts
+    sema.impl_lookup = [:]
+    for (ii, isym) in impl_type_syms.enumerate():
+        sema.impl_lookup.insert(isym, ii as i32)
+    sema.impl_type_syms = impl_type_syms
+    sema.impl_generic_inst = impl_generic_inst
+
+    sema.blanket_trait_syms = blanket_trait_syms
+    sema.blanket_bound_syms = blanket_bound_syms
+    sema.blanket_bound_starts = blanket_bound_starts
+    sema.blanket_bound_counts = blanket_bound_counts
+    sema.blanket_target_base_syms = blanket_target_base_syms
+    sema.blanket_target_template_tids = blanket_target_template_tids
+    sema.blanket_trait_identities = blanket_trait_identities
+    sema.blanket_impl_nodes = blanket_impl_nodes
+
+    sema.method_impl_nodes = method_impl_nodes
+    sema.method_decl_impl_nodes = method_decl_impl_nodes
+    sema.method_decl_origins = method_decl_origins
+    sema.method_has_inherent = method_has_inherent
+    sema.method_symbol_flags = method_symbol_flags
+    sema.method_owner_keys = method_owner_keys
+    sema.method_name_syms = method_name_syms
+    sema.method_twin_names = method_twin_names
+    sema.method_lookup = sema_method_lookup_new()
+    var dsri: isize = 0
+    while dsri + 5 < decoded_slot_records.len():
+        sema.apply_method_slot_record(
+            decoded_slot_records[dsri],
+            decoded_slot_records[dsri + 1],
+            decoded_slot_records[dsri + 2],
+            decoded_slot_records[dsri + 3],
+            decoded_slot_records[dsri + 4],
+            decoded_slot_records[dsri + 5],
+        )
+        dsri = dsri + 6
+
+    sema.extension_method_owner_syms = extension_method_owner_syms
+    sema.extension_method_syms = extension_method_syms
+    sema.extension_method_fn_syms = extension_method_fn_syms
+    sema.extension_method_sig_idxs = extension_method_sig_idxs
+    sema.extension_method_paths = extension_method_paths
+
+    sema.sig_text_index = [:]
+    sema.sig_text_prev = []
+    for (si, ssym) in sig_names.enumerate():
+        let text = sema_owned_text(sema.pool_resolve(ssym))
+        sema.sig_text_prev.push(if sema.sig_text_index.contains(text): sema.sig_text_index.get(text).unwrap() else: -1)
+        sema.sig_text_index.insert(text, si as i32)
+    sema.sig_names = sig_names
+    sema.sig_type_ids = sig_type_ids
+    sema.sig_ret_types = sig_ret_types
+    sema.sig_param_starts = sig_param_starts
+    sema.sig_param_counts = sig_param_counts
+    sema.sig_variadic = sig_variadic
+    sema.sig_params = sig_params
+    sema.sig_lookup = sig_lookup
+
+    sema.sig_param_effects = sig_param_effects
+    sema.sig_param_direct_effects = sig_param_direct_effects
+    sema.sig_param_view_origins = sig_param_view_origins
+    sema.sig_param_view_through = sig_param_view_through
+    sema.sig_param_invoke_many = sig_param_invoke_many
+    sema.sig_param_eff_starts = sig_param_eff_starts
+    sema.sig_value_ref_abi_params = sig_value_ref_abi_params
+    sema.sig_receiver_modes = sig_receiver_modes
+    sema.sig_receiver_required_effects = sig_receiver_required_effects
+    sema.unprototyped_sigs = unprototyped_sigs
+    sema.runtime_contract_sigs = runtime_contract_sigs
+    sema.body_typed_sigs = body_typed_sigs
+
+    sema.fn_decl_nodes = fn_decl_nodes
+    sema.fn_decl_effective_syms = fn_decl_effective_syms
+    sema.fn_decl_source_paths = fn_decl_source_paths
+    sema.fn_clause_group_lookup = [:]
+    for (gi, gname) in fn_clause_group_names.enumerate():
+        sema.fn_clause_group_lookup.insert(gname, gi as i32)
+    sema.fn_clause_group_names = fn_clause_group_names
+    sema.fn_clause_group_starts = fn_clause_group_starts
+    sema.fn_clause_group_counts = fn_clause_group_counts
+    sema.fn_clause_group_decls = fn_clause_group_decls
+    sema.fn_clause_body_dispatch = fn_clause_body_dispatch
+
+    sema.generic_fn_nodes = generic_fn_nodes
+    sema.generic_fn_candidate_counts = generic_fn_candidate_counts
+    sema.generic_fn_candidate_syms = generic_fn_candidate_syms
+    sema.generic_fn_candidate_nodes = generic_fn_candidate_nodes
+
+    sema.must_use_fns = must_use_fns
+    sema.suspending_fns = suspending_fns
+    sema.result_option_fns = result_option_fns
+    sema.task_fns = task_fns
+    sema.no_alloc_fns = no_alloc_fns
+    sema.fn_stack_sizes = fn_stack_sizes
+
+    sema.generator_fn_yield_types = generator_fn_yield_types
+    sema.generator_fn_state_types = generator_fn_state_types
+    sema.generator_fn_state_syms = generator_fn_state_syms
+    sema.generator_fn_run_syms = generator_fn_run_syms
+    sema.generator_fn_each_syms = generator_fn_each_syms
+    sema.generator_fn_view_params = generator_fn_view_params
+    sema.generator_mir_only_fns = generator_mir_only_fns
+    sema.generator_state_yield_types = generator_state_yield_types
+    sema.generator_state_fns = generator_state_fns
+
+    sema.extern_fn_names = extern_fn_names
+    sema.extern_decl_sigs = extern_decl_sigs
+    sema.extern_decl_sites = extern_decl_sites
+    sema.extern_sig_modules = extern_sig_modules
+    sema.extern_fn_texts = extern_fn_texts
+    sema.extern_chain_head = extern_chain_head
+    sema.extern_chain_prev = extern_chain_prev
+    sema.extern_var_texts = extern_var_texts
+    sema.extern_var_type_ids = extern_var_type_ids
+    sema.retained_extern_params = retained_extern_params
+
+    sema.const_global_syms = const_global_syms
+    sema.untyped_const_decls = untyped_const_decls
+    sema.untyped_const_alt_decls = untyped_const_alt_decls
+    sema.mutable_global_syms = mutable_global_syms
+    sema.stable_global_syms = stable_global_syms
+    sema.global_value_decl_kinds = global_value_decl_kinds
+    sema.global_value_decl_paths = global_value_decl_paths
+    sema.global_value_decl_bindings = global_value_decl_bindings
+    sema.interface_global_index = interface_global_index
+    sema.interface_global_paths = interface_global_paths
+    sema.interface_global_alt_syms = interface_global_alt_syms
+    sema.interface_global_alt_binds = interface_global_alt_binds
+    sema.interface_global_alt_paths = interface_global_alt_paths
+    sema.top_level_let_pending = top_level_let_pending
+    sema.module_literal_lets = module_literal_lets
+    sema.typed_binding_types = typed_binding_types
+    sema.typed_binding_names = typed_binding_names
+    sema.typed_binding_muts = typed_binding_muts
+
+    sema.bind_states = []
+    sema.bind_is_task = []
+    sema.bind_task_used = []
+    sema.bind_is_scoped_task = []
+    sema.bind_is_view_bound = []
+    sema.bind_provenance = []
+    for _ in bind_names:
+        sema.bind_states.push(VarState.LIVE)
+        sema.bind_is_task.push(0)
+        sema.bind_task_used.push(0)
+        sema.bind_is_scoped_task.push(false)
+        sema.bind_is_view_bound.push(0)
+        sema.bind_provenance.push(binding_provenance_empty())
+    sema.bind_names = bind_names
+    sema.bind_types = bind_types
+    sema.bind_muts = bind_muts
+    sema.scope_name_map = SymTable { slots: [] }
+    let g_syms = []
+    let g_binds = []
+    for (sym, bind_idx) in sema.global_value_decl_bindings.iter():
+        g_syms.push(sym)
+        g_binds.push(bind_idx)
+    for (gi, gsym) in g_syms.enumerate():
+        sema.scope_name_map.insert(gsym, g_binds[gi])
+
+    sema.decl_visibility_index = [:]
+    sema.decl_visibility_prev = []
+    sema.decl_visibility_node_index = [:]
+    for (vi, vsym) in decl_visibility_syms.enumerate():
+        let vnode = decl_visibility_nodes[vi]
+        sema.decl_visibility_prev.push(if sema.decl_visibility_index.contains(vsym): sema.decl_visibility_index.get(vsym).unwrap() else: -1)
+        sema.decl_visibility_index.insert(vsym, vi as i32)
+        if vnode != 0:
+            sema.decl_visibility_node_index.insert(vnode, vi as i32)
+    sema.decl_visibility_syms = decl_visibility_syms
+    sema.decl_visibility_paths = decl_visibility_paths
+    sema.decl_visibility_pub = decl_visibility_pub
+    sema.decl_visibility_nodes = decl_visibility_nodes
+
+    sema.displaced_fn_index = [:]
+    sema.displaced_fn_prev = []
+    sema.displaced_fn_record_of = [:]
+    for (di, dsym) in displaced_fn_syms.enumerate():
+        let dname = with_str_clone_ref(sema.pool_resolve(dsym))
+        let infix = dname.index_of("$in$")
+        if infix > 0:
+            let short_sym = sema.pool_intern(dname.slice(0, infix))
+            sema.displaced_fn_prev.push(if sema.displaced_fn_index.contains(short_sym): sema.displaced_fn_index.get(short_sym).unwrap() else: -1)
+            sema.displaced_fn_index.insert(short_sym, di as i32)
+        else:
+            sema.displaced_fn_prev.push(-1)
+        sema.displaced_fn_record_of.insert(dsym, di as i32)
+    sema.displaced_fn_syms = displaced_fn_syms
+    sema.displaced_fn_paths = displaced_fn_paths
+    sema.displaced_fn_pub = displaced_fn_pub
+    sema.displaced_global_syms = displaced_global_syms
+    sema.name_use_nodes = name_use_nodes
+    sema.name_use_kinds = name_use_kinds
+    sema.name_use_paths = name_use_paths
+    sema.name_use_names = name_use_names
+    sema.name_use_from = name_use_from
+
+    true
+
+// ── Prefix-split eligibility & SemaDecl driver ───────────────────
+
+// Pure AST + config predicate: answers identically with or without a cached
+// Sema snapshot so warm-snapshot and `WITH_NO_PRELUDE_SNAPSHOT=1` execute in
+// the exact same prelude-prefix-first order and produce bit-identical facts.
+fn sema_prelude_can_split(sema: &Sema, prelude_decls: i32) -> bool:
+    let dc = sema.ast.decl_count()
+    if prelude_decls <= 0 or prelude_decls > dc:
+        return false
+    if sema.interface_eager != 0 or sema.bundle_corpus.len() > 0 or sema.allow_legacy_explicit_self != 0:
+        return false
+    if sema.literal_decisions.len() > 0 or sema.field_decisions.len() > 0 or sema.collect_field_demands != 0:
+        return false
+    if sema_permute_tags_enabled():
+        return false
+
+    // Collect names introduced by the tail `[prelude_decls..dc)`.
+    let tail_types: HashMap[i32, i32, Minted] = [:]
+    let tail_traits: HashMap[i32, i32, Minted] = [:]
+    let tail_inherent_owners: HashMap[i32, i32, Minted] = [:]
+    let tail_values: HashMap[i32, i32, Minted] = [:]
+    for di in prelude_decls..dc:
+        if di < sema.decl_is_c_import.len() and sema.decl_is_c_import[di] != 0:
+            return false
+        let decl = sema.ast.get_decl(di)
+        let kind = sema.ast.kind(decl)
+        if kind == NodeKind.NK_C_IMPORT or kind == NodeKind.NK_CONTRACT or kind == NodeKind.NK_CONVENTION:
+            return false
+        let name = sema.ast.get_data0(decl)
+        if name == 0:
+            continue
+        if kind == NodeKind.NK_TYPE_DECL:
+            if sema.named_types.contains(name): return false
+            tail_types.insert(name, 1)
+        else if kind == NodeKind.NK_TRAIT_DECL:
+            tail_traits.insert(name, 1)
+        else if kind == NodeKind.NK_IMPL_DECL:
+            if sema.ast.get_data2(decl) == 0:
+                if sema.named_types.contains(name): return false
+                tail_inherent_owners.insert(name, 1)
+        else if kind == NodeKind.NK_FN_DECL:
+            tail_values.insert(name, 1)
+            let owner = sema.method_decl_owner_symbol(decl, name)
+            if owner != 0:
+                if sema.named_types.contains(owner): return false
+                tail_inherent_owners.insert(owner, 1)
+        else if kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_LET_DECL:
+            tail_values.insert(name, 1)
+
+    // Verify no prelude decl collides with any tail name.
+    for di in 0..prelude_decls:
+        let decl = sema.ast.get_decl(di)
+        let kind = sema.ast.kind(decl)
+        let name = sema.ast.get_data0(decl)
+        if name == 0:
+            continue
+        if kind == NodeKind.NK_TYPE_DECL:
+            if tail_types.contains(name) or tail_inherent_owners.contains(name):
+                return false
+        else if kind == NodeKind.NK_TRAIT_DECL:
+            if tail_traits.contains(name):
+                return false
+        else if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_LET_DECL:
+            if tail_values.contains(name):
+                return false
+    true
+
+fn sema_prepare_with_prelude_snapshot(mut sema: Sema):
+    let profile = sema_profile_enabled()
+    let prelude_decls = sema.prelude_sema_decls
+    if prelude_decls <= 0:
+        sema.prepare_for_comptime_transform()
+        return
+
+    var t = with_clock_nanos()
+    sema.prepare_interface_demand()
+    sema.register_c_import_modules()
+    if not sema_prelude_can_split(sema, prelude_decls):
+        sema.prepare_for_comptime_transform()
+        return
+
+    let dc = sema.ast.decl_count()
+    var restored = false
+    if sema.prelude_sema_snapshot_bytes.len() > 0:
+        let snap_bytes = with_str_clone_ref(sema.prelude_sema_snapshot_bytes)
+        restored = sema_prelude_snapshot_decode_into(snap_bytes, sema, prelude_decls)
+        sema.prelude_sema_snapshot_hit = restored
+        if profile and restored:
+            sema_profile_report("prelude_snapshot_restore", t)
+            t = with_clock_nanos()
+
+    if not restored:
+        sema.compute_method_origins_range(0, prelude_decls)
+        if profile:
+            sema_profile_report("method_origins_prelude", t)
+            t = with_clock_nanos()
+        sema.collect_declarations_range(0, prelude_decls)
+        if profile:
+            sema_profile_report("collect_declarations_prelude", t)
+            t = with_clock_nanos()
+
+    if prelude_decls < dc:
+        sema.compute_method_origins_range(prelude_decls, dc)
+        if profile:
+            sema_profile_report("method_origins_tail", t)
+            t = with_clock_nanos()
+        sema.collect_declarations_range(prelude_decls, dc)
+        if profile:
+            sema_profile_report("collect_declarations_tail", t)
+            t = with_clock_nanos()
+
+    sema.collect_declarations_finalize()
+    sema.bodies_checkable = true
+    sema.build_ci_scoping()
+    sema.validate_copy_derives()
+    sema.validate_compiler_hooks()
+    sema.validate_generic_type_decls()
+    if profile:
+        sema_profile_report("ci_scoping_copy_hooks_generics", t)
+
+fn sema_check_module_with_prelude_snapshot(mut sema: Sema):
+    let profile = sema_profile_enabled()
+    var t = with_clock_nanos()
+    sema_prepare_with_prelude_snapshot(sema)
+    sema.validate_no_std_requirements()
+    if profile:
+        t = with_clock_nanos()
+    sema.prepare_body_order(sema.ast.decl_count())
+    sema.check_top_level_let_values()
+    if profile:
+        sema_profile_report("top_level_let_values", t)
+        t = with_clock_nanos()
+    sema.check_type_decl_field_defaults()
+    if profile:
+        sema_profile_report("type_decl_field_defaults", t)
+        t = with_clock_nanos()
+    let types_before = sema.type_kinds.len()
+    let symbols_before = sema.pool.state.symbol_texts.len()
+    let sigs_before = sema.sig_names.len()
+    let diags_start = sema.diags.items.len()
+    sema.effect_flow_settled = false
+    sema.check_bodies()
+    sema.check_interface_carried_bodies()
+    if profile:
+        sema_profile_report("bodies", t)
+        with_eprint(f"[profile] sema.bodies.added types={sema.type_kinds.len() - types_before} symbols={sema.pool.state.symbol_texts.len() - symbols_before} sigs={sema.sig_names.len() - sigs_before}")
+        t = with_clock_nanos()
+    sema.fixpoint_effect_flow()
+    sema.effect_flow_settled = true
+    sema.enforce_raw_pointer_contracts()
+    sema.propagate_callable_forwards()
+    sema.finalize_closure_arg_checks()
+    sema.check_script_nonescaping_helpers()
+    sema.check_generator_pulls()
+    sema.verify_facade_hook_assigners()
+    sema.finalize_receiver_requirements()
+    sema.enforce_receiver_modes()
+    sema.finalize_call_site_ownership()
+    sema.finalize_unsafe_global_scope_checks()
+    sema.check_reachable_comptime_errors()
+    sema.diags.sort_from(diags_start)
+    if profile:
+        sema_profile_report("effects_receivers_ownership", t)

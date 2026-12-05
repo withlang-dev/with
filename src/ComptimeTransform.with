@@ -13,6 +13,7 @@ use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
 use SemaTypes
+use compiler.SemaPreludeSnapshot
 use rt.rt_core
 
 
@@ -261,6 +262,15 @@ fn astpool_clone_deep(src: &AstPool):
         let membership_slot = src.find_membership_arg(node)
         if membership_slot >= 0:
             out.set_membership_arg(node, membership_slot)
+        let uci = src.untyped_const_init_of(node)
+        if uci != 0:
+            out.set_untyped_const_init(node, uci as NodeId)
+        let arch_sym = src.fn_target_arch_of(node)
+        if arch_sym != 0:
+            out.mark_fn_target_arch(node, arch_sym)
+        let alias_sym = src.use_alias(node)
+        if alias_sym != 0:
+            out.set_use_alias(node, alias_sym)
 
     out
 
@@ -3432,6 +3442,8 @@ impl Sema:
             ordered_file_ids.push(decl_file_id)
             ordered_ci.push(decl_ci)
 
+            if prelude_comptime_done and prelude_sema_decls > 0 and di < prelude_sema_decls:
+                continue
             if out.kind(decl) != NodeKind.NK_TYPE_DECL or decl_is_lazy_skipped(di):
                 continue
             if type_decl_has_derive(decl as i32, copy_trait_sym):
@@ -3601,7 +3613,11 @@ impl Sema:
         transform_sema.copy_module_graph_parts(saved_module_paths, saved_module_import_starts, saved_module_import_counts, saved_module_import_targets, saved_module_import_paths, saved_module_import_selected, saved_module_import_offsets, saved_global_module_paths)
         transform_sema.copy_import_namespaces(self)
         transform_sema.set_tracked_input_context(tracked_input_root, tracked_input_paths)
-        transform_sema.prepare_for_comptime_transform()
+        if prelude_comptime_done and prelude_sema_decls > 0 and prelude_sema_decls <= out.decl_count():
+            transform_sema.prelude_sema_decls = prelude_sema_decls
+            transform_sema.prelude_comptime_done = true
+            transform_sema.prelude_sema_snapshot_bytes = with_str_clone_ref(prelude_sema_snapshot_bytes)
+        sema_prepare_with_prelude_snapshot(transform_sema)
         if transform_sema.diags.has_errors():
             diags = move transform_sema.diags
             merge_tracked_inputs(transform_sema.tracked_input_paths)
@@ -3612,7 +3628,8 @@ impl Sema:
         // adds an impl node after its methods, so a method's impl is found
         // by its span, not by declaration order.
         let impl_decls = ct_impl_decl_nodes(out)
-        for di in 0..out.decl_count():
+        let transform_start = if prelude_comptime_done and prelude_sema_decls > 0 and prelude_sema_decls <= out.decl_count(): prelude_sema_decls else: 0
+        for di in transform_start..out.decl_count():
             if transform_sema.decl_is_lazy_skipped(di):
                 continue
             transform_sema.update_decl_source_context(di)

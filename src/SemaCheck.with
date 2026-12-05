@@ -5735,8 +5735,8 @@ impl Sema:
     // checked earlier — `print(42)` reaching `i32.to_str` through `print[T]`
     // when `main` is checked first — read `Unit` (#1941 class; the
     // declaration order does not make it unknown, §4.10 D43 concerns bodies).
-    mut fn publish_trait_contract_returns(count: i32):
-        for di in 0..count:
+    mut fn publish_trait_contract_returns_range(start_di: i32, end_di: i32):
+        for di in start_di..end_di:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_FN_DECL or decl_is_lazy_skipped(di) or ast.fn_decl_body_is_interface(decl):
                 continue
@@ -5772,6 +5772,9 @@ impl Sema:
                 named_types.insert(syms.self_type, saved_self)
             else if self_tid != 0:
                 named_types.remove(syms.self_type)
+
+    mut fn publish_trait_contract_returns(count: i32):
+        publish_trait_contract_returns_range(0, count)
 
     // #3061 item 1: a private function's written return type that is the
     // type its body's tail has. A candidate only: whether the tail has that

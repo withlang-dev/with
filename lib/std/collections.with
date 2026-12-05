@@ -1246,24 +1246,24 @@ pub type MapValues[K, V] ephemeral { source: MapSource[K, V], at: i64 }
 
 impl[K, V] Iter[(&K, &V)] for MapIter[K, V]:
     mut fn next() -> Option[(&K, &V)]:
-        let slot = self.source.live_from(self.at)
+        let slot = source.live_from(at)
         if slot < 0: return None
-        self.at = slot + 1
-        Some((self.source.key_at(slot), self.source.value_at(slot)))
+        at = slot + 1
+        Some((source.key_at(slot), source.value_at(slot)))
 
 impl[K, V] Iter[&K] for MapKeys[K, V]:
     mut fn next() -> Option[&K]:
-        let slot = self.source.live_from(self.at)
+        let slot = source.live_from(at)
         if slot < 0: return None
-        self.at = slot + 1
-        Some(self.source.key_at(slot))
+        at = slot + 1
+        Some(source.key_at(slot))
 
 impl[K, V] Iter[&V] for MapValues[K, V]:
     mut fn next() -> Option[&V]:
-        let slot = self.source.live_from(self.at)
+        let slot = source.live_from(at)
         if slot < 0: return None
-        self.at = slot + 1
-        Some(self.source.value_at(slot))
+        at = slot + 1
+        Some(source.value_at(slot))
 
 fn hm_step_val[V](cur: Option[V], delta: i64) -> V:
     let base: i64 = match cur:
@@ -1493,10 +1493,10 @@ pub type SetIter[T] ephemeral { set: &HashSet[T], at: i64 }
 
 impl[T] Iter[&T] for SetIter[T]:
     mut fn next() -> Option[&T]:
-        while self.at < self.set.slot_count():
-            let slot = self.at
-            self.at = slot + 1
-            if self.set.slot_live(slot): return Some(self.set.slot_key(slot))
+        while at < set.slot_count():
+            let slot = at
+            at = slot + 1
+            if set.slot_live(slot): return Some(set.slot_key(slot))
         None
 
 impl[T] HashSet[T]:

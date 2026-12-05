@@ -1611,6 +1611,58 @@ impl AstPool:
             meta = meta + 3
         false
 
+    fn has_error_type_decls() -> bool:
+        for di in 0..decl_count():
+            let d = get_decl(di)
+            if kind(d) == NodeKind.NK_TYPE_DECL and type_decl_is_error(get_data2(d)) != 0:
+                return true
+        false
+
+    // #682-inc3: returns true if any AST node from `start_node` onward or any
+    // declaration from `start_decl` onward requires comptime_transform_module.
+    // Covers NK_COMPTIME, NK_COMPUTED_FIELD_ACCESS, derives, `error` types,
+    // static type reflection calls (ct_try_fold_type_call), and direct struct
+    // literal field projection (ct_struct_lit_field_value).
+    fn has_comptime_work_from(start_node: i32, start_decl: i32, intern: &InternPool) -> bool:
+        let s_name = intern.lookup_symbol("name") as i32
+        let s_size = intern.lookup_symbol("size") as i32
+        let s_align = intern.lookup_symbol("align") as i32
+        let s_is_copy = intern.lookup_symbol("is_copy") as i32
+        let s_implements = intern.lookup_symbol("implements") as i32
+        let s_fields = intern.lookup_symbol("fields") as i32
+        let s_variants = intern.lookup_symbol("variants") as i32
+        let s_with_cap = intern.lookup_symbol("with_capacity") as i32
+        let from_n = if start_node < 1: 1 else: start_node
+        for ni in from_n..node_count():
+            let nid = ni as NodeId
+            let k = kind(nid)
+            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_COMPUTED_FIELD_ACCESS:
+                return true
+            if k == NodeKind.NK_FIELD_ACCESS:
+                let base = get_data0(nid)
+                if base > 0 and base < node_count() and kind(base as NodeId) == NodeKind.NK_STRUCT_LIT:
+                    return true
+            if k == NodeKind.NK_CALL:
+                let callee = get_data0(nid)
+                if callee > 0 and callee < node_count() and kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let field = get_data1(callee as NodeId)
+                    if field != 0 and (field == s_name or field == s_size or field == s_align or field == s_is_copy or field == s_implements or field == s_fields or field == s_variants or field == s_with_cap):
+                        return true
+        let from_d = if start_decl < 0: 0 else: start_decl
+        for di in from_d..decl_count():
+            let d = get_decl(di)
+            let dk = kind(d)
+            if dk == NodeKind.NK_CONTRACT:
+                return true
+            if dk != NodeKind.NK_TYPE_DECL:
+                continue
+            if type_decl_is_error(get_data2(d)) != 0:
+                return true
+            let tm = find_type_meta(d)
+            if tm >= 0 and type_meta_derive_count(tm) > 0:
+                return true
+        false
+
     mut fn mark_compiler_hook_fn(node: NodeId, phase_sym: i32):
         state.compiler_hook_fn_nodes.push(node as i32)
         state.compiler_hook_phase_syms.push(phase_sym)

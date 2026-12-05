@@ -337,6 +337,10 @@ type SemaMethodLookup {
     generic_fn_lookup: HashMap[i64, i32, Minted],
     amb_heads: HashMap[i64, i32, Minted],
     amb_next_fn: HashMap[i32, i32, Minted],
+    // #682-inc3: ordered 6-tuples [owner, trait_idx, method, fn_sym, sig_idx,
+    // is_generic] (trait_idx == -2 for bare-only default/generator rows) so
+    // the Sema prelude snapshot replays method_lookup without hashing old syms.
+    slot_records: List[i32],
 }
 
 // #2520: (owner, trait_idx + 2, method) in one key; trait_idx -1 encodes
@@ -3054,6 +3058,11 @@ type Sema {
     reachable_seen: HashMap[i32, i32, Minted],
     reachable_visiting: HashMap[i32, i32, Minted],
     reachable_decl_indices: HashMap[i32, i32, Minted],
+    // #682-inc3: serialized SemaDecl prelude prefix state handed in from Zcu.
+    prelude_sema_decls: i32,
+    prelude_comptime_done: bool,
+    prelude_sema_snapshot_bytes: str,
+    prelude_sema_snapshot_hit: bool,
 }
 
 fn sema_debug_stage1_enabled -> bool:
@@ -3807,6 +3816,7 @@ fn sema_method_lookup_new -> SemaMethodLookup:
         generic_fn_lookup: sema_new_map_i64_i32(),
         amb_heads: sema_new_map_i64_i32(),
         amb_next_fn: sema_new_map_i32_i32(),
+        slot_records: [],
     }
 
 fn sema_visibility_cache_key(from_path: &str, to_path: &str):
@@ -5040,6 +5050,10 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         reachable_seen: sema_new_map_i32_i32(),
         reachable_visiting: sema_new_map_i32_i32(),
         reachable_decl_indices: sema_new_map_i32_i32(),
+        prelude_sema_decls: 0,
+        prelude_comptime_done: false,
+        prelude_sema_snapshot_bytes: "",
+        prelude_sema_snapshot_hit: false,
     }
     return s
 

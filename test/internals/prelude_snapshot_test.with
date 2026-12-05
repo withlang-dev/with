@@ -308,26 +308,70 @@ fn main:
     let fp_after_bundle = prelude_snapshot_fingerprint_with_id("test-compiler-v1", PRELUDE_FULL(), true, "test-target")
     assert(fp_after_bundle != fp_before_bundle)
 
+    // 7c. v2 envelope roundtrip carries Sema snapshot metadata & payload cleanly
+    // (using the intact reloaded_ast/reloaded_intern before user parse).
+    let sample_sema_payload = "WITHSEMA\x01\x00\x00\x00sample-sema-payload-bytes"
+    let enc_v2 = prelude_snapshot_encode_v2(
+        fp,
+        reloaded_intern,
+        full_loaded,
+        prefix_decls,
+        prefix_non_use,
+        true,
+        true,
+        prefix_decls - 1,
+        full_loaded.node_count(),
+        next_file_id,
+        imported_paths,
+        decl_source_paths,
+        decl_source_file_ids,
+        decl_is_c_import,
+        source_text_file_ids,
+        source_text_names,
+        source_texts,
+        pending_iface_paths,
+        pending_iface_texts,
+        fresh_resolve_cache,
+        sample_sema_payload
+    )
+    assert(not enc_v2.contains(sentinel_root))
+    let v2_intern = InternPool.init()
+    var v2_ast = AstPool.new()
+    let v2_loaded = prelude_snapshot_decode(enc_v2, fp, v2_intern, v2_ast, other_root, FileId(0))
+    assert(v2_loaded.hit)
+    assert(v2_loaded.data.prelude_iface_merged)
+    assert(v2_loaded.data.prelude_comptime_done)
+    assert(v2_loaded.data.prelude_sema_decls == prefix_decls - 1)
+    assert(v2_loaded.data.prelude_sema_nodes == full_loaded.node_count())
+    assert(v2_loaded.data.sema_snapshot_bytes == sample_sema_payload)
+
     // 8. End-to-end subprocess check with the compiler under test (cold save,
-    // warm hit, corruption recovery, equivalence vs disabled snapshot, and
-    // warm-snapshot `--emit-c` isolation).
+    // warm hit, Sema snapshot hit/miss, `analyze facts` 0-diff parity,
+    // corruption recovery, multi-module prelude shadowing, and `--emit-c` isolation).
     let compiler = runtime_getenv("WITH_TEST_COMPILER")
     if compiler.len() > 0:
         let e2e_dir = tmp ++ "/e2e-snaps"
         let sample = tmp ++ "/sample_no_std.with"
-        let sample_src = "@[panic_handler]\nfn my_panic(msg: &str):\n    while true:\n        let x: i32 = 0\n\n@[no_main]\nfn entry() -> i32:\n    42\n"
+        let sample_src = "@[panic_handler]\nfn my_panic(msg: &str):\n    while true:\n        let x: i32 = 0\n\ntype Point { x: i32, y: i32 }\ntrait Sum:\n    fn sum(self: &Self) -> i32\nimpl Sum for Point:\n    fn sum() -> i32: x + y\nfn add_gen[T: Sum](v: &T) -> i32:\n    v.sum()\n\n@[no_main]\nfn entry() -> i32:\n    let p = Point { x: 20, y: 22 }\n    let r: Option[i32] = Option.Some(add_gen(&p))\n    let f = (a: i32) => a + 1\n    f(r.unwrap_or(0))\n"
         assert(runtime_write_file(sample, sample_src) == 0)
         runtime_setenv("WITH_PRELUDE_SNAPSHOT_DIR", e2e_dir)
         runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "")
+        runtime_setenv("WITH_PROFILE", "1")
 
         let argv = compiler ++ "\0check\0--no-std\0--dump-resolved\0" ++ sample ++ "\0"
         let rc_cold = runtime_exec_argv_capture(argv, tmp ++ "/cold.out", tmp ++ "/cold.err", 60000)
         assert(rc_cold == 0)
+        let cold_err = runtime_read_file(tmp ++ "/cold.err")
+        assert(cold_err.contains("frontend.prelude_snapshot  miss+save"))
+        assert(cold_err.contains("sema-bytes="))
         let snaps = runtime_list_files(e2e_dir).trim()
         assert(snaps.ends_with(".wsnap"))
 
         let rc_warm = runtime_exec_argv_capture(argv, tmp ++ "/warm.out", tmp ++ "/warm.err", 60000)
         assert(rc_warm == 0)
+        let warm_err = runtime_read_file(tmp ++ "/warm.err")
+        assert(warm_err.contains("frontend.prelude_snapshot  hit"))
+        assert(warm_err.contains("sema.prelude_snapshot_restore"))
         let cold_out = runtime_read_file(tmp ++ "/cold.out")
         let warm_out = runtime_read_file(tmp ++ "/warm.out")
         assert(cold_out.len() > 0)
@@ -344,25 +388,56 @@ fn main:
         assert(runtime_read_file(tmp ++ "/regen.out") == cold_out)
         assert(runtime_read_file(snaps).len() > 1024)
 
-        // Compare against snapshot-disabled run.
+        // Compare against snapshot-disabled run (`--dump-resolved` AND `analyze facts`).
+        runtime_setenv("WITH_PROFILE", "")
+        let facts_argv = compiler ++ "\0analyze\0--no-std\0" ++ sample ++ "\0facts\0"
+        assert(runtime_exec_argv_capture(facts_argv, tmp ++ "/facts_warm.tsv", tmp ++ "/facts_warm.err", 60000) == 0)
         runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "1")
         let rc_off = runtime_exec_argv_capture(argv, tmp ++ "/off.out", tmp ++ "/off.err", 60000)
         assert(rc_off == 0)
         assert(runtime_read_file(tmp ++ "/off.out") == cold_out)
+        assert(runtime_exec_argv_capture(facts_argv, tmp ++ "/facts_off.tsv", tmp ++ "/facts_off.err", 60000) == 0)
+        let facts_warm = runtime_read_file(tmp ++ "/facts_warm.tsv")
+        let facts_off = runtime_read_file(tmp ++ "/facts_off.tsv")
+        assert(facts_warm.len() > 10000)
+        assert(facts_warm == facts_off)
 
         // Warm native full-prelude snapshot must NOT poison `--emit-c` (which
-        // omits corpus bundle interfaces so corpus modules compile in-unit).
+        // omits corpus bundle interfaces so corpus modules compile in-unit),
+        // and must preserve 0-diff `analyze facts` parity on full-prelude code.
         runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "")
         let hello = tmp ++ "/hello_emit_c.with"
         assert(runtime_write_file(hello, "print(\"hello\")\n") == 0)
         let check_argv = compiler ++ "\0check\0" ++ hello ++ "\0"
         let rc_warm_full = runtime_exec_argv_capture(check_argv, tmp ++ "/warm_full.out", tmp ++ "/warm_full.err", 60000)
         assert(rc_warm_full == 0)
+        let full_facts_argv = compiler ++ "\0analyze\0" ++ hello ++ "\0facts\0"
+        assert(runtime_exec_argv_capture(full_facts_argv, tmp ++ "/full_facts_warm.tsv", tmp ++ "/full_facts_warm.err", 60000) == 0)
+        runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "1")
+        assert(runtime_exec_argv_capture(full_facts_argv, tmp ++ "/full_facts_off.tsv", tmp ++ "/full_facts_off.err", 60000) == 0)
+        assert(runtime_read_file(tmp ++ "/full_facts_warm.tsv") == runtime_read_file(tmp ++ "/full_facts_off.tsv"))
+        runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "")
         let out_c = tmp ++ "/hello_emit_c.c"
         let emit_c_argv = compiler ++ "\0build\0" ++ hello ++ "\0--emit-c\0-o\0" ++ out_c ++ "\0"
         let rc_emit_c = runtime_exec_argv_capture(emit_c_argv, tmp ++ "/emitc.out", tmp ++ "/emitc.err", 60000)
         assert(rc_emit_c == 0)
         assert(runtime_read_file(out_c).len() > 0)
+
+        // Multi-module user code shadowing prelude names (`Option`, `print`)
+        // under warm snapshot must never corrupt #751 canonical identity or
+        // diverge from `WITH_NO_PRELUDE_SNAPSHOT=1`.
+        let shadow_mod = tmp ++ "/shadow_mod.with"
+        let shadow_main = tmp ++ "/shadow_main.with"
+        assert(runtime_write_file(shadow_mod, "pub type Option[T] { val: T }\npub fn make_opt(v: i32) -> Option[i32]:\n    Option { val: v }\npub fn print(v: i32) -> i32:\n    v + 1\n") == 0)
+        assert(runtime_write_file(shadow_main, "use shadow_mod\nfn main:\n    let mine: Option[i32] = make_opt(41)\n    let res = print(mine.val)\n    let std_parsed: i32 = \"42\".parse() ?? 0\n    assert(res == std_parsed)\n") == 0)
+        let shadow_check = compiler ++ "\0check\0" ++ shadow_main ++ "\0"
+        assert(runtime_exec_argv_capture(shadow_check, tmp ++ "/shadow_warm.out", tmp ++ "/shadow_warm.err", 60000) == 0)
+        let shadow_facts = compiler ++ "\0analyze\0" ++ shadow_main ++ "\0facts\0"
+        assert(runtime_exec_argv_capture(shadow_facts, tmp ++ "/shadow_facts_warm.tsv", tmp ++ "/shadow_facts_warm.err", 60000) == 0)
+        runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "1")
+        assert(runtime_exec_argv_capture(shadow_facts, tmp ++ "/shadow_facts_off.tsv", tmp ++ "/shadow_facts_off.err", 60000) == 0)
+        assert(runtime_read_file(tmp ++ "/shadow_facts_warm.tsv") == runtime_read_file(tmp ++ "/shadow_facts_off.tsv"))
+        runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "")
 
     runtime_remove_tree(tmp)
     print("ok")

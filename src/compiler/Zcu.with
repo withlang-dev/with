@@ -67,6 +67,12 @@ type Zcu {
     // modes and secondary frontend entries keep the legacy order).
     prelude_prefix_decls: i32,
     prelude_prefix_non_use: i32,
+    prelude_iface_merged: bool,
+    prelude_comptime_done: bool,
+    prelude_sema_decls: i32,
+    prelude_sema_nodes: i32,
+    prelude_sema_intact: bool,
+    prelude_sema_snapshot_bytes: str,
     prelude_resolve_cache: ResolvePreludeCache,
     decl_source_paths: List[str],
     decl_source_file_ids: List[FileId],
@@ -165,6 +171,12 @@ fn Zcu.init -> Zcu:
         import_conflicts: zcu_new_list_str(),
         prelude_prefix_decls: 0,
         prelude_prefix_non_use: 0,
+        prelude_iface_merged: false,
+        prelude_comptime_done: false,
+        prelude_sema_decls: 0,
+        prelude_sema_nodes: 0,
+        prelude_sema_intact: false,
+        prelude_sema_snapshot_bytes: "",
         prelude_resolve_cache: ResolvePreludeCache.empty(),
         decl_source_paths: zcu_new_list_str(),
         decl_source_file_ids: [],
@@ -540,6 +552,12 @@ impl Zcu:
         source_text_file_ids = []
         source_text_names = []
         source_texts = []
+        prelude_iface_merged = false
+        prelude_comptime_done = false
+        prelude_sema_decls = 0
+        prelude_sema_nodes = 0
+        prelude_sema_intact = false
+        prelude_sema_snapshot_bytes = ""
         prelude_resolve_cache = ResolvePreludeCache.empty()
 
     mut fn reset_for_new_invocation(dir: &str, path: &str, text: &str):
