@@ -25,6 +25,7 @@ var g_bundle_interface_fp_ready: bool = false
 var g_bundle_interface_fp: str = ""
 var g_bundle_embedded_providers: HashMap[str, str] = [:]
 var g_bundle_registering_package = ""
+var g_bundle_registering_embedded: bool = false
 
 type BundlePkgDirMap {
     dir: str,
@@ -60,7 +61,17 @@ fn bundle_text_sha256(text: &str):
 // #3401: `pkg:<name>:<dir>` is a relocatable package bundle corpus whose
 // canonical module paths live under `<pkg:<name>>/` (no absolute path in
 // `.o`, `.wi`, or `.manifest`, D49/D50).
+// `stdpkg:<unit>` (#3401 Step 6) is a relocatable standard-library package
+// bundle corpus whose canonical module paths live under `<embedded-std>/<unit>`
+// (`stdpkg:std/json.with` matches one module; `stdpkg:std/crypto` matches its
+// subtree).
 fn bundle_corpus_is_pkg(corpus: &str): corpus.starts_with("pkg:")
+
+fn bundle_corpus_is_stdpkg(corpus: &str): corpus.starts_with("stdpkg:")
+
+fn bundle_corpus_stdpkg_unit(corpus: &str) -> str:
+    if not bundle_corpus_is_stdpkg(corpus): return ""
+    corpus.slice(7, corpus.len())
 
 fn bundle_corpus_pkg_name(corpus: &str) -> str:
     if not bundle_corpus_is_pkg(corpus): return ""
@@ -121,6 +132,12 @@ fn bundle_corpus_contains(corpus: &str, canonical_path: &str) -> bool:
         let pkg_prefix = bundle_corpus_pkg_prefix(corpus)
         if pkg_prefix.len() > 0 and (canonical_path == pkg_prefix or canonical_path.starts_with(pkg_prefix ++ "/")):
             return true
+    if bundle_corpus_is_stdpkg(corpus):
+        let unit = bundle_corpus_stdpkg_unit(corpus)
+        let base = "<embedded-std>/" ++ unit
+        if source_ext_is_source(unit):
+            return canonical_path == base
+        return (source_ext_is_source(canonical_path) and source_ext_stem(canonical_path) == base) or canonical_path.starts_with(base ++ "/")
     // A tree bundle may name several directories, comma-separated.
     for base in bundle_corpus_base(corpus).split(","):
         if source_ext_is_source(canonical_path) and source_ext_stem(canonical_path) == base or canonical_path.starts_with(base ++ "/"): return true
@@ -128,10 +145,15 @@ fn bundle_corpus_contains(corpus: &str, canonical_path: &str) -> bool:
 
 // The tree a corpus lives in: the runtime's (D30 R3, `rt`) is
 // `<embedded-rt>/rt`, every migrated corpus's `<embedded-std>/<rel>`, a
-// package bundle's (`pkg:<name>:<dir>`, #3401) its directory, and a
-// tree bundle's (`tree:<dir>`, #3351) the directory itself, canonical.
+// package bundle's (`pkg:<name>:<dir>`, #3401) its directory, a stdlib
+// package bundle's (`stdpkg:<unit>`, #3401 Step 6) `<embedded-std>/<unit>`,
+// and a tree bundle's (`tree:<dir>`, #3351) the directory itself, canonical.
 fn bundle_corpus_base(corpus: &str) -> str:
     if corpus == "rt": "<embedded-rt>/rt"
+    else if bundle_corpus_is_stdpkg(corpus):
+        let unit = bundle_corpus_stdpkg_unit(corpus)
+        let stem = if source_ext_is_source(unit): source_ext_stem(unit) else: unit
+        "<embedded-std>/" ++ stem
     else if bundle_corpus_is_pkg(corpus):
         let rest = corpus.slice(4, corpus.len())
         let colon = rest.find(":")
@@ -140,17 +162,20 @@ fn bundle_corpus_base(corpus: &str) -> str:
     else: "<embedded-std>/" ++ corpus
 
 // #3351: `--bundle-corpus tree:<dir>` bundles the modules of a directory of
-// one checkout (the compiler's own `src/`). `pkg:<name>:<dir>` (#3401) is the
-// relocatable package-bundle form.
-fn bundle_corpus_is_tree(corpus: &str): corpus.starts_with("tree:") or bundle_corpus_is_pkg(corpus)
+// one checkout (the compiler's own `src/`). `pkg:<name>:<dir>` and
+// `stdpkg:<unit>` (#3401) are the relocatable package-bundle forms.
+fn bundle_corpus_is_tree(corpus: &str): corpus.starts_with("tree:") or bundle_corpus_is_pkg(corpus) or bundle_corpus_is_stdpkg(corpus)
 
 // #3401: a package corpus (`pkg:<name>:<dir>`), or a tree bundle whose root
 // directory holds a `with.toml`, is a package bundle (`pub` boundary, plus
 // only the private helpers carried generics, `comptime fn`s, types or view
 // origins reach). A tree bundle without `with.toml` (such as `compiler-bundle`
-// for `internals-tests`) is intra-package and exports every declaration.
+// for `internals-tests`) or a `stdpkg:` bundle (intra-`<std>` visibility
+// enforced by Sema under D100) exports every declaration with its written
+// visibility.
 fn bundle_corpus_is_package(corpus: &str) -> bool:
     if bundle_corpus_is_pkg(corpus): return true
+    if bundle_corpus_is_stdpkg(corpus): return false
     if not bundle_corpus_is_tree(corpus): return false
     let first_dir = bundle_corpus_base(corpus).split(",")[0]
     with_fs_read_file(first_dir ++ "/with.toml").len() > 0
@@ -269,6 +294,8 @@ fn bundle_module_dotted_name(canonical_path: &str) -> str:
 // (or `<pkg:name>/compiler/Link.with`) is `compiler.Link`; "" outside the corpus.
 fn bundle_tree_module_dotted_name(corpus: &str, canonical_path: &str) -> str:
     if not source_ext_is_source(canonical_path): return ""
+    if bundle_corpus_is_stdpkg(corpus):
+        return bundle_module_dotted_name(canonical_path)
     if bundle_corpus_is_pkg(corpus):
         let pkg_prefix = bundle_corpus_pkg_prefix(corpus)
         if pkg_prefix.len() > 0 and canonical_path.starts_with(pkg_prefix ++ "/"):
@@ -327,13 +354,62 @@ fn bundle_interface_trim(s: &str):
 
 fn bundle_interfaces_register_section(path: &str, text: &str):
     if not path.starts_with("<"): g_bundle_tree_sections = true
-    if not path.starts_with("<embedded-") and not g_bundle_ephemeral_paths.contains(path):
+    if not g_bundle_registering_embedded and not g_bundle_ephemeral_paths.contains(path):
         g_bundle_ephemeral_paths.push(with_str_clone_ref(path))
     if not g_bundle_interface_texts.contains(path):
         g_bundle_interface_paths.push(with_str_clone_ref(path))
     g_bundle_interface_texts.insert(with_str_clone_ref(path), with_str_clone_ref(text))
     g_bundle_interface_fp_ready = false
     if g_bundle_registering_package.len() > 0: g_bundle_interface_packages.insert(with_str_clone_ref(path), with_str_clone_ref(g_bundle_registering_package))
+
+fn bundle_path_is_prelude_or_rt(path: &str) -> bool:
+    if path.starts_with("<embedded-rt>/"): return true
+    if not path.starts_with("<embedded-std>/std/"): return false
+    let rel = path.slice(15, path.len())
+    rel == "std/prelude.with" or rel == "std/prelude_core.with" or rel == "std/prelude_alloc.with" or rel == "std/string.with" or rel == "std/str.with" or rel == "std/builtins.with" or rel == "std/numeric.with" or rel == "std/fixed_string.with" or rel == "std/collections.with" or rel == "std/collections/mlib_slot.with" or rel == "std/regex.with" or rel == "std/option.with" or rel == "std/result.with" or rel == "std/traits.with" or rel == "std/algorithms.with" or rel == "std/box.with" or rel == "std/rc.with" or rel == "std/task.with" or rel == "std/thread.with" or rel == "std/channel.with" or rel.starts_with("std/engines/")
+
+// True if any per-compilation ephemeral bundle section replaces a module in
+// the prelude or runtime closure (which invalidates the #682 prelude snapshot).
+fn bundle_ephemeral_affects_prelude() -> bool:
+    for p in g_bundle_ephemeral_paths:
+        if bundle_path_is_prelude_or_rt(p):
+            return true
+    false
+
+// Deterministic digest of every registered bundle interface that can affect the
+// prelude or runtime closure (embedded bundles plus any ephemeral prelude/rt or
+// engine section). Ephemeral non-prelude stdlib/workspace/fetched package
+// bundles do not enter this digest, so #682 prelude snapshots stay hot across
+// programs using #3401 package bundles, and stage1 with `--link-bundle` engine
+// corpora hashes identically to stage2/release's embedded engine set.
+fn bundle_prelude_interfaces_fingerprint() -> str:
+    var sorted = List[str].with_capacity(g_bundle_interface_paths.len())
+    for p in g_bundle_interface_paths:
+        if g_bundle_ephemeral_paths.contains(p) and not bundle_path_is_prelude_or_rt(p): continue
+        var next = List[str].with_capacity(sorted.len() + 1)
+        var inserted = false
+        for existing in sorted:
+            if not inserted and with_str_cmp_ref(p, existing) < 0:
+                next.push(p)
+                inserted = true
+            next.push(existing)
+        if not inserted:
+            next.push(p)
+        sorted = next
+    var sb = StringBuilder.new()
+    for p in sorted:
+        let text = g_bundle_interface_texts.get(p) ?? ""
+        sb.push_str(p)
+        sb.push_str(f"\t{text.len()}\t{with_str_hash(text)}\n")
+    bundle_text_sha256(sb.to_str())
+
+// Register an embedded/runtime bundle's interface (persists across
+// compilations in the same process and enters the embedded fingerprint).
+fn bundle_interfaces_register_embedded_wi(wi_text: &str):
+    g_bundle_registering_embedded = true
+    let count = bundle_interfaces_register_wi(wi_text)
+    g_bundle_registering_embedded = false
+    count
 
 // Deterministic digest of the active registered bundle interface set (sorted
 // by section path, hashing each section's length and bytes). Lanes that

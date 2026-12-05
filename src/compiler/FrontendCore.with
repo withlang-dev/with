@@ -57,15 +57,25 @@ fn interface_line_kind(line: &str) -> i32:
         return INTERFACE_LINE_SKIP
     if line.starts_with("impl "):
         return INTERFACE_LINE_IMPL
-    if line.starts_with("pub let ") or line.starts_with("pub var ") or line.starts_with("pub type "):
+    if line.starts_with("pub let ") or line.starts_with("pub var ") or line.starts_with("pub const ") or line.starts_with("pub type ") or line.starts_with("pub resource type "):
         return INTERFACE_LINE_DECL
-    if line.starts_with("pub ") and line.contains("fn "):
+    if line.starts_with("let ") or line.starts_with("var ") or line.starts_with("const ") or line.starts_with("type ") or line.starts_with("resource type "):
+        return INTERFACE_LINE_DECL
+    if (line.starts_with("pub ") or line.starts_with("fn ") or line.starts_with("unsafe ") or line.starts_with("comptime ") or line.starts_with("extern ")) and not line.starts_with("pub use ") and line.contains("fn "):
         return INTERFACE_LINE_FN
     INTERFACE_LINE_ALWAYS
 
 fn interface_line_name(line: &str, kind: i32) -> str:
     if kind == INTERFACE_LINE_DECL:
-        return interface_name_token(line, if line.starts_with("pub type "): 9 else: 8)
+        if line.starts_with("pub resource type "): return interface_name_token(line, 18)
+        if line.starts_with("resource type "): return interface_name_token(line, 14)
+        if line.starts_with("pub const "): return interface_name_token(line, 10)
+        if line.starts_with("pub type "): return interface_name_token(line, 9)
+        if line.starts_with("pub let ") or line.starts_with("pub var "): return interface_name_token(line, 8)
+        if line.starts_with("const "): return interface_name_token(line, 6)
+        if line.starts_with("type "): return interface_name_token(line, 5)
+        if line.starts_with("let ") or line.starts_with("var "): return interface_name_token(line, 4)
+        return ""
     if kind == INTERFACE_LINE_IMPL:
         let at = line.find(" for ")
         return interface_name_token(line, if at < 0: 5 else: at + 5)
@@ -73,6 +83,26 @@ fn interface_line_name(line: &str, kind: i32) -> str:
         let at = line.find("fn ")
         return if at < 0: "" else: interface_name_token(line, at + 3)
     ""
+
+fn interface_line_brace_delta(line: &str) -> i32:
+    var delta = 0
+    var in_str = false
+    var escaped = false
+    let n = line.len()
+    var i: i64 = 0
+    while i < n:
+        let ch = line[i]
+        if in_str:
+            if escaped: escaped = false
+            else if ch == '\\': escaped = true
+            else if ch == '"': in_str = false
+        else:
+            if ch == '/' and i + 1 < n and line[i + 1] == '/': break
+            if ch == '"': in_str = true
+            else if ch == '{': delta += 1
+            else if ch == '}': delta -= 1
+        i += 1
+    delta
 
 // The dotted identifier starting at `start`.
 fn interface_name_token(line: &str, start: i64):
@@ -444,7 +474,9 @@ impl Zcu:
                 let header_kind = interface_line_kind(header)
                 let kind = if header_kind == INTERFACE_LINE_SKIP: INTERFACE_LINE_ALWAYS else: header_kind
                 if li < lines.len(): li = li + 1
-                while li < lines.len() and (lines[li].starts_with(" ") or lines[li].starts_with("\t") or lines[li].len() == 0 or lines[li].starts_with("//")):
+                var brace_depth = interface_line_brace_delta(header)
+                while li < lines.len() and (brace_depth > 0 or lines[li].starts_with(" ") or lines[li].starts_with("\t") or lines[li].len() == 0 or lines[li].starts_with("//")):
+                    brace_depth += interface_line_brace_delta(lines[li])
                     li = li + 1
                 let declaration = StringBuilder.new()
                 for bi in start..li:
@@ -762,7 +794,7 @@ impl Zcu:
         if prelude_mode != PRELUDE_NONE():
             let prelude_module = if prelude_mode == PRELUDE_CORE(): "std.prelude_core" else if prelude_mode == PRELUDE_ALLOC(): "std.prelude_alloc" else: "std.prelude"
             let include_rt = frontend_rt_in_unit_enabled() != 0 and not project_config.no_std
-            let can_canonical_prefix = self.pool.symbol_count() == 0 and self.pool.type_count() == 0 and self.pool.value_count() == 0 and not module_source_has_override() and bundle_corpus.len() == 0 and not interface_eager and link_bundle_prefixes.len() == 0
+            let can_canonical_prefix = self.pool.symbol_count() == 0 and self.pool.type_count() == 0 and self.pool.value_count() == 0 and not module_source_has_override() and bundle_corpus.len() == 0 and not interface_eager and not bundle_ephemeral_affects_prelude()
             let snap_eligible = not prelude_snapshot_disabled() and can_canonical_prefix
             let snap_dir = if snap_eligible: prelude_snapshot_dir(project_config.root_dir) else: ""
             let snap_fp = if snap_dir.len() > 0: prelude_snapshot_fingerprint(prelude_mode, include_rt) else: ""
@@ -1325,7 +1357,9 @@ impl Zcu:
                 let header_kind = interface_line_kind(header)
                 let kind = if header_kind == INTERFACE_LINE_SKIP: INTERFACE_LINE_ALWAYS else: header_kind
                 if li < lines.len(): li = li + 1
-                while li < lines.len() and (lines[li].starts_with(" ") or lines[li].starts_with("\t") or lines[li].len() == 0 or lines[li].starts_with("//")):
+                var brace_depth = interface_line_brace_delta(header)
+                while li < lines.len() and (brace_depth > 0 or lines[li].starts_with(" ") or lines[li].starts_with("\t") or lines[li].len() == 0 or lines[li].starts_with("//")):
+                    brace_depth += interface_line_brace_delta(lines[li])
                     li = li + 1
                 let declaration = StringBuilder.new()
                 var count: i32 = 0
@@ -1617,10 +1651,35 @@ impl Zcu:
         if sym != 0 and iface_mentioned.contains(sym):
             return true
         if kind == INTERFACE_LINE_FN:
+            if interface_adapter_fn_demanded(name):
+                return true
             let dot = name.find(".")
             if dot > 0:
                 let bare = pool.lookup_symbol(name.slice(dot + 1, name.len())) as i32
                 return bare != 0 and iface_mentioned.contains(bare)
+        false
+
+    // D266 (§13.3): iterator adapters (`iter_<stage>`, `iter_<stage>_views`,
+    // `iter_<stage>_into`) and owned-temp list stages (`list_<stage>_owned`)
+    // are dispatched by Sema from the stage name `<stage>` in `x |> <stage>`.
+    fn interface_adapter_fn_demanded(name: &str) -> bool:
+        if name.starts_with("iter_") and name.len() > 5:
+            let rest = name.slice(5, name.len())
+            let sym = pool.lookup_symbol(rest) as i32
+            if sym != 0 and iface_mentioned.contains(sym):
+                return true
+            if rest.ends_with("_views") and rest.len() > 6:
+                let stem = pool.lookup_symbol(rest.slice(0, rest.len() - 6)) as i32
+                if stem != 0 and iface_mentioned.contains(stem):
+                    return true
+            if rest.ends_with("_into") and rest.len() > 5:
+                let stem = pool.lookup_symbol(rest.slice(0, rest.len() - 5)) as i32
+                if stem != 0 and iface_mentioned.contains(stem):
+                    return true
+        if name.starts_with("list_") and name.ends_with("_owned") and name.len() > 11:
+            let stem = pool.lookup_symbol(name.slice(5, name.len() - 6)) as i32
+            if stem != 0 and iface_mentioned.contains(stem):
+                return true
         false
 
     // The symbols nodes [from, to) carry: identifiers, member and type

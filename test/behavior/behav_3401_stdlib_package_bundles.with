@@ -1,0 +1,259 @@
+//! expect-stdout: ok
+
+// #3401 Step 6 (package-bundles.md §1, §2, §5, §8, D227, D235):
+// Cohesive non-prelude standard-library modules bundled through the same
+// per-user content-addressed cache as workspace and fetched packages:
+// 1. Cold build of a program importing large non-prelude `std.*` modules
+//    (`std.json`, `std.crypto.sha256`, `std.decimal`, `std.encoding.base64`)
+//    builds and caches `std` bundles under `$WITH_PACKAGE_BUNDLE_DIR/std/...`,
+//    carries no checkout paths, and produces identical runtime output to
+//    `WITH_NO_PACKAGE_BUNDLES=1`.
+// 2. Warm rebuild hits every `std` bundle with zero rebuilds and lowers
+//    strictly fewer MIR bodies than from-source compilation.
+// 3. Diagnostic parity: compile errors (wrong argument type and private `<std>`
+//    symbol access) produce matching rejections between bundled `std` and
+//    `WITH_NO_PACKAGE_BUNDLES=1`.
+// 4. Cross-target isolation: `--target=wasm32-unknown-unknown --emit-obj`
+//    builds and reuses distinct `wasm32` cache slots without disturbing native
+//    slots.
+// 5. Combined workspace + `std` bundles: a workspace package depending on
+//    cached `std.*` bundles builds against them, runs initializers in
+//    dependency order, and hits every bundle on warm rebuild.
+// 6. D235 tool mode: `build.with` importing a cached `std` unit evaluates from
+//    source and fails loudly if the cached `std` bundle manifest's `source-sha`
+//    is tampered with.
+use std.fs
+use std.process
+use pre_d_build_runner
+
+fn trace_key_for(stderr: &str, action: &str, pkg: &str) -> str:
+    let needle = "[package-bundle] " ++ action ++ " " ++ pkg ++ " "
+    for line in stderr.split("\n"):
+        let at = line.find(needle)
+        if at >= 0:
+            return line.slice(at + needle.len(), line.len()).trim().to_owned()
+    ""
+
+fn profile_mir_bodies(stderr: &str) -> i64:
+    let needle = "[profile] mir.lower "
+    let marker = "bodies="
+    for line in stderr.split("\n"):
+        if line.find(needle) >= 0:
+            let at = line.find(marker)
+            if at >= 0:
+                let rest = line.slice(at + marker.len(), line.len()).trim()
+                var v: i64 = 0
+                var i: i64 = 0
+                while i < rest.len() and rest[i] >= '0' and rest[i] <= '9':
+                    v = v * 10 + (rest[i] - '0') as i64
+                    i += 1
+                return v
+    -1
+
+fn tamper_manifest_source_sha(man_path: &str) -> str:
+    let orig = read_file(man_path).unwrap()
+    var tampered = ""
+    for line in orig.split("\n"):
+        if line.starts_with("source-sha "):
+            tampered = tampered ++ "source-sha 0000000000000000000000000000000000000000000000000000000000000000\n"
+        else if line.len() > 0:
+            tampered = tampered ++ line ++ "\n"
+    assert(write_file(man_path, tampered) == 0)
+    orig
+
+fn main:
+    let base = p7_case_dir("pkg_bundles_3401_step6")
+    let _rm = remove_tree(base)
+    let proj_std = p7_join(base, "proj_std")
+    let proj_err = p7_join(base, "proj_err")
+    let proj_ws = p7_join(base, "proj_ws")
+    let cache_dir = p7_join(base, "pkg_cache")
+    assert(mkdir_p(cache_dir) == 0)
+
+    p7_write(proj_std, "src/main.with",
+        "use std.json\n" ++
+        "use std.crypto.sha256\n" ++
+        "use std.decimal\n" ++
+        "use std.encoding.base64\n\n" ++
+        "fn main:\n" ++
+        "    let doc = JsonDocument.parse(\"{\\\"n\\\": 42}\")\n" ++
+        "    let d = Decimal.parse(\"12.34\").unwrap()\n" ++
+        "    let enc = base64_encode(\"hi\".as_bytes())\n" ++
+        "    var digest: [32]u8 = [0 as u8; 32]\n" ++
+        "    sha256_hash_str(\"step6\", &raw mut digest[0] as *mut u8)\n" ++
+        "    let hex = sha256_hex(&digest[0] as *const u8)\n" ++
+        "    print(f\"{doc.root().field(\\\"n\\\").as_i64()} {d.format()} {enc} {hex.len()}\")\n")
+
+    p7_write(proj_std, "src/wasm_only.with",
+        "use std.json\n" ++
+        "use std.crypto.sha256\n\n" ++
+        "fn main:\n" ++
+        "    let doc = JsonDocument.parse(\"[1,2,3]\")\n" ++
+        "    var digest: [32]u8 = [0 as u8; 32]\n" ++
+        "    sha256_hash_str(\"wasm\", &raw mut digest[0] as *mut u8)\n" ++
+        "    let hex = sha256_hex(&digest[0] as *const u8)\n" ++
+        "    print(f\"{doc.root().len()} {hex.len()}\")\n")
+
+    let prev_cache = env("WITH_PACKAGE_BUNDLE_DIR")
+    let prev_trace = env("WITH_TRACE_PACKAGE_BUNDLES")
+    let prev_no = env("WITH_NO_PACKAGE_BUNDLES")
+    let prev_prof = env("WITH_PROFILE")
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", cache_dir) == 0)
+    assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", "1") == 0)
+    assert(set_env("WITH_NO_PACKAGE_BUNDLES", "") == 0)
+    assert(set_env("WITH_PROFILE", "") == 0)
+
+    // 1. Cold bundled run populates std bundles under $WITH_PACKAGE_BUNDLE_DIR/std/.
+    let r_cold = p7_run_without_out_dir(proj_std, "std-cold-run", "run\0src/main.with\0")
+    p7_assert_success(r_cold, "stdlib cold bundled run")
+    let expected_out = "42 12.34 aGk= 64"
+    assert(r_cold.stdout.trim() == expected_out)
+    let k_json = trace_key_for(r_cold.stderr, "build", "std.json")
+    let k_crypto = trace_key_for(r_cold.stderr, "build", "std.crypto")
+    let k_dec = trace_key_for(r_cold.stderr, "build", "std.decimal")
+    let k_b64 = trace_key_for(r_cold.stderr, "build", "std.encoding.base64")
+    assert(k_json.len() == 64)
+    assert(k_crypto.len() == 64)
+    assert(k_dec.len() == 64)
+    assert(k_b64.len() == 64)
+    // Relocatability: cached stdlib artifacts carry no project checkout paths.
+    let json_wi = read_file(p7_join(cache_dir, "std/std_json/" ++ k_json ++ "/bundle.wi")).unwrap()
+    let json_man = read_file(p7_join(cache_dir, "std/std_json/" ++ k_json ++ "/bundle.manifest")).unwrap()
+    assert(json_wi.contains("module <embedded-std>/std/json.with"))
+    assert(not json_wi.contains(proj_std))
+    assert(not json_man.contains(proj_std))
+
+    // 2. Warm rebuild hits every std bundle with zero rebuilds and lowers
+    //    strictly fewer MIR bodies than from-source (`WITH_NO_PACKAGE_BUNDLES=1`).
+    assert(set_env("WITH_PROFILE", "1") == 0)
+    let r_warm = p7_run_without_out_dir(proj_std, "std-warm-build", "build\0src/main.with\0-o\0out_warm\0")
+    p7_assert_success(r_warm, "stdlib warm bundled build")
+    assert(trace_key_for(r_warm.stderr, "hit", "std.json") == k_json)
+    assert(trace_key_for(r_warm.stderr, "hit", "std.crypto") == k_crypto)
+    assert(trace_key_for(r_warm.stderr, "hit", "std.decimal") == k_dec)
+    assert(trace_key_for(r_warm.stderr, "hit", "std.encoding.base64") == k_b64)
+    assert(not r_warm.stderr.contains("[package-bundle] build "))
+    let warm_bodies = profile_mir_bodies(r_warm.stderr)
+
+    assert(set_env("WITH_NO_PACKAGE_BUNDLES", "1") == 0)
+    let r_src = p7_run_without_out_dir(proj_std, "std-src-build", "build\0src/main.with\0-o\0out_src\0")
+    p7_assert_success(r_src, "stdlib from-source build")
+    let src_bodies = profile_mir_bodies(r_src.stderr)
+    assert(warm_bodies > 0 and src_bodies > warm_bodies + 100)
+    assert(set_env("WITH_PROFILE", "") == 0)
+
+    let r_src_run = p7_run_without_out_dir(proj_std, "std-src-run", "run\0src/main.with\0")
+    p7_assert_success(r_src_run, "stdlib from-source run")
+    assert(r_src_run.stdout.trim() == expected_out)
+    assert(set_env("WITH_NO_PACKAGE_BUNDLES", "") == 0)
+
+    // 3. Diagnostic parity: wrong argument type and private `<std>` symbol access.
+    p7_write(proj_err, "src/bad_type.with",
+        "use std.encoding.base64\n" ++
+        "fn main:\n" ++
+        "    let _ = base64_encode(123)\n")
+    p7_write(proj_err, "src/bad_priv.with",
+        "use std.crypto.x509\n" ++
+        "fn main:\n" ++
+        "    let _ = x509_parse_ipv4(\"127.0.0.1\")\n")
+
+    let e_type_bun = p7_run_without_out_dir(proj_err, "err-type-bun", "check\0src/bad_type.with\0")
+    let e_priv_bun = p7_run_without_out_dir(proj_err, "err-priv-bun", "check\0src/bad_priv.with\0")
+    assert(e_type_bun.rc != 0 and e_type_bun.stderr.contains("wrong argument type in call to 'base64_encode'"))
+    assert(e_priv_bun.rc != 0 and e_priv_bun.stderr.contains("x509_parse_ipv4") and e_priv_bun.stderr.contains("private"))
+
+    assert(set_env("WITH_NO_PACKAGE_BUNDLES", "1") == 0)
+    let e_type_src = p7_run_without_out_dir(proj_err, "err-type-src", "check\0src/bad_type.with\0")
+    let e_priv_src = p7_run_without_out_dir(proj_err, "err-priv-src", "check\0src/bad_priv.with\0")
+    assert(e_type_src.rc != 0 and e_type_src.stderr.contains("wrong argument type in call to 'base64_encode'"))
+    assert(e_priv_src.rc != 0 and e_priv_src.stderr.contains("x509_parse_ipv4") and e_priv_src.stderr.contains("private"))
+    assert(set_env("WITH_NO_PACKAGE_BUNDLES", "") == 0)
+
+    // 4. Target separation: wasm32 builds distinct cache slots and hits them on rebuild.
+    let r_w1 = p7_run_without_out_dir(proj_std, "wasm-cold", "build\0src/wasm_only.with\0--target=wasm32-unknown-unknown\0--emit-obj\0-o\0wasm1.o\0")
+    p7_assert_success(r_w1, "wasm32 stdlib cold build")
+    let kw_json = trace_key_for(r_w1.stderr, "build", "std.json")
+    let kw_crypto = trace_key_for(r_w1.stderr, "build", "std.crypto")
+    assert(kw_json.len() == 64 and kw_json != k_json)
+    assert(kw_crypto.len() == 64 and kw_crypto != k_crypto)
+    let wasm_man = read_file(p7_join(cache_dir, "std/std_json/" ++ kw_json ++ "/bundle.manifest")).unwrap()
+    assert(wasm_man.contains("target wasm32"))
+
+    let r_w2 = p7_run_without_out_dir(proj_std, "wasm-warm", "build\0src/wasm_only.with\0--target=wasm32-unknown-unknown\0--emit-obj\0-o\0wasm2.o\0")
+    p7_assert_success(r_w2, "wasm32 stdlib warm build")
+    assert(trace_key_for(r_w2.stderr, "hit", "std.json") == kw_json)
+    assert(trace_key_for(r_w2.stderr, "hit", "std.crypto") == kw_crypto)
+    assert(not r_w2.stderr.contains("[package-bundle] build "))
+
+    // 5. Combined workspace + stdlib bundles with initializer ordering.
+    p7_write(proj_ws, "lib/helper/with.toml",
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n")
+    p7_write(proj_ws, "lib/helper/helper.with",
+        "use std.json\n" ++
+        "use std.decimal\n\n" ++
+        "pub var ORDER_LOG: str = init_helper()\n\n" ++
+        "fn init_helper() -> str:\n" ++
+        "    let d = Decimal.parse(\"3.50\").unwrap()\n" ++
+        "    \"helper:\" ++ d.format()\n\n" ++
+        "pub fn record_step(tag: &str) writes ORDER_LOG:\n" ++
+        "    ORDER_LOG = ORDER_LOG ++ \",\" ++ tag\n\n" ++
+        "pub fn helper_extract(js: str) -> i64:\n" ++
+        "    JsonDocument.parse(js).root().field(\"v\").as_i64()\n")
+    p7_write(proj_ws, "app/with.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+    p7_write(proj_ws, "app/main.with",
+        "use helper.helper\n" ++
+        "use std.json\n\n" ++
+        "let APP_TAG: i32 = init_app()\n\n" ++
+        "fn init_app() -> i32:\n" ++
+        "    record_step(\"app\")\n" ++
+        "    7\n\n" ++
+        "fn main:\n" ++
+        "    print(f\"{helper_extract(\\\"{\\\\\\\"v\\\\\\\": 9}\\\")} {ORDER_LOG} {APP_TAG}\")\n")
+
+    let r_ws1 = p7_run_without_out_dir(proj_ws, "ws-std-cold", "run\0app/main.with\0")
+    p7_assert_success(r_ws1, "workspace + stdlib cold run")
+    assert(r_ws1.stdout.trim() == "9 helper:3.50,app 7")
+    assert(trace_key_for(r_ws1.stderr, "hit", "std.json") == k_json)
+    assert(trace_key_for(r_ws1.stderr, "hit", "std.decimal") == k_dec)
+    let k_helper = trace_key_for(r_ws1.stderr, "build", "helper")
+    assert(k_helper.len() == 64)
+
+    let r_ws2 = p7_run_without_out_dir(proj_ws, "ws-std-warm", "run\0app/main.with\0")
+    p7_assert_success(r_ws2, "workspace + stdlib warm run")
+    assert(r_ws2.stdout.trim() == "9 helper:3.50,app 7")
+    assert(trace_key_for(r_ws2.stderr, "hit", "std.json") == k_json)
+    assert(trace_key_for(r_ws2.stderr, "hit", "std.decimal") == k_dec)
+    assert(trace_key_for(r_ws2.stderr, "hit", "helper") == k_helper)
+    assert(not r_ws2.stderr.contains("[package-bundle] build "))
+
+    // 6. D235 tool mode: `build.with` importing a cached `std` unit evaluates
+    //    from source and fails loudly if the cached `std` manifest's `source-sha`
+    //    is tampered with.
+    p7_write(proj_std, "build.with",
+        "use std.build\n" ++
+        "use std.json\n\n" ++
+        "comptime with BuildCtx as ctx:\n" ++
+        "pub fn build -> Build:\n" ++
+        "    let quoted = json_quote(\"step6\")\n" ++
+        "    let name = if quoted.len() == 7: \"app-json\" else: \"app-bad\"\n" ++
+        "    var out = ctx.new_build().executable(name, \"src/main.with\")\n" ++
+        "    out.default(name)\n")
+    let r_d235_ok = p7_run_without_out_dir(proj_std, "d235-std-ok", "build\0--graph\0")
+    p7_assert_success(r_d235_ok, "D235 build.with importing std.json")
+    assert(r_d235_ok.stdout.contains("app-json"))
+
+    let json_man_path = p7_join(cache_dir, "std/std_json/" ++ k_json ++ "/bundle.manifest")
+    let orig_json_man = tamper_manifest_source_sha(json_man_path)
+    let _rm_bg = remove_tree(p7_join(proj_std, "out/.build-state"))
+    let r_d235_bad = p7_run_without_out_dir(proj_std, "d235-std-bad", "build\0--graph\0")
+    assert(r_d235_bad.rc != 0)
+    assert(r_d235_bad.stderr.contains("D235 source hash mismatch for package 'std.json'"))
+    assert(write_file(json_man_path, orig_json_man) == 0)
+
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", prev_cache) == 0)
+    assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", prev_trace) == 0)
+    assert(set_env("WITH_NO_PACKAGE_BUNDLES", prev_no) == 0)
+    assert(set_env("WITH_PROFILE", prev_prof) == 0)
+    let _cleanup = remove_tree(base)
+    print("ok")

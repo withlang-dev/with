@@ -637,6 +637,16 @@ fn render_expr(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
         let body = pool.get_data0(node)
         return prefix ++ "async:\n" ++ render_expr(pool, intern, (body) as NodeId, indent + 2)
 
+    if kind == NodeKind.NK_UNSAFE_BLOCK:
+        let body = pool.get_data0(node)
+        let u_kind = pool.get_data1(node)
+        let u_origin = pool.get_data2(node)
+        if u_origin == UNSAFE_ORIGIN_FN_BODY:
+            return render_expr(pool, intern, body as NodeId, indent)
+        if u_kind == UNSAFE_KIND_PREFIX:
+            return prefix ++ "unsafe " ++ render_expr(pool, intern, body as NodeId, 0)
+        return prefix ++ "unsafe:\n" ++ render_expr(pool, intern, body as NodeId, indent + 2)
+
     if kind == NodeKind.NK_COMPTIME:
         let inner = pool.get_data0(node)
         return prefix ++ "comptime " ++ render_expr(pool, intern, (inner) as NodeId, 0)

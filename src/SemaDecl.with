@@ -564,7 +564,7 @@ impl Sema:
                             interface_type_mentions.insert(ast.get_data0(n as NodeId), 1)
 
     // The names a declaration answers to: its own, a method's bare name, an
-    // impl's target type.
+    // impl's target type, or a pipeline stage's `iter_*` / `list_*_owned` twin.
     fn interface_decl_is_named(decl: NodeId) -> bool:
         let kind = ast.kind(decl)
         let name = ast.get_data0(decl)
@@ -577,11 +577,35 @@ impl Sema:
             // to its short name: that is the name a source mentions.
             let text = pool_resolve(name)
             let infix = text.index_of("$in$")
+            let short_text = if infix > 0: text.slice(0, infix) else: text
             if infix > 0:
-                let short_name = pool_lookup_symbol(text.slice(0, infix))
-                return short_name != 0 and iface_mentioned.contains(short_name)
+                let short_name = pool_lookup_symbol(short_text)
+                if short_name != 0 and iface_mentioned.contains(short_name):
+                    return true
+            if interface_adapter_fn_demanded(short_text):
+                return true
             let bare = method_decl_name_symbol(name)
             return bare != 0 and bare != name and iface_mentioned.contains(bare)
+        false
+
+    fn interface_adapter_fn_demanded(text: &str) -> bool:
+        if text.starts_with("iter_") and text.len() > 5:
+            let rest = text.slice(5, text.len())
+            let sym = pool_lookup_symbol(rest)
+            if sym != 0 and iface_mentioned.contains(sym):
+                return true
+            if rest.ends_with("_views") and rest.len() > 6:
+                let stem = pool_lookup_symbol(rest.slice(0, rest.len() - 6))
+                if stem != 0 and iface_mentioned.contains(stem):
+                    return true
+            if rest.ends_with("_into") and rest.len() > 5:
+                let stem = pool_lookup_symbol(rest.slice(0, rest.len() - 5))
+                if stem != 0 and iface_mentioned.contains(stem):
+                    return true
+        if text.starts_with("list_") and text.ends_with("_owned") and text.len() > 11:
+            let stem = pool_lookup_symbol(text.slice(5, text.len() - 6))
+            if stem != 0 and iface_mentioned.contains(stem):
+                return true
         false
 
     mut fn note_mentioned_syms(node: NodeId):
