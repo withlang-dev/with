@@ -1,17 +1,20 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use rt.rt_core
+use Archive
 use Ast
 use Sema
 use Codegen
 use CodegenDispatch
 use CodegenTraits
+use TargetSpec
 use compiler.Zcu
 use compiler.Runtime
 use compiler.TrackedInputs
 use compiler.CodegenUnits
 use AnalysisTypes
 use InternPool
+use std.string.StringBuilder
 
 fn backend_debug_pool_flow_enabled() -> bool:
     let raw = runtime_getenv("WITH_DEBUG_POOL_FLOW")
@@ -28,12 +31,12 @@ impl Zcu:
         // MIR (serially — one cg alive at a time), then optimize+emit the
         // small per-unit bitcodes on threads. Peak memory ≈ frontend + one
         // unit module, replacing whole-module bitcode + K full parses.
-        if not module_object_mode:
+        if not module_object_mode or not target_spec_is_wasm():
             let env_units0 = codegen_units_env_count()
             let unit_count0 = if env_units0 > 0: env_units0 else: codegen_units_default_count(last_mir_module.body_count())
             if unit_count0 > 1:
                 verify_backend_pools(pool)
-                return compile_units_generated(pool, opt_level, output_path, debug_info, release, unit_count0)
+                return compile_units_generated(pool, opt_level, output_path, debug_info, release, unit_count0, module_object_mode)
         // D17/#697: codegen OWNS the sema for the emission (take-and-return,
         // the lower_module pattern) and every exit path hands it back —
         // last_sema is blank in between, never aliased. Codegen borrows
@@ -111,7 +114,7 @@ impl Zcu:
     // applies the shared global-ownership surgery, writes the unit's small
     // bitcode, and disposes everything before the next round. Threads then
     // optimize+emit the small bitcodes concurrently.
-    mut fn compile_units_generated(pool: &AstPool, opt_level: i32, output_path: &str, debug_info: bool, release: bool, unit_count: i32) -> i32:
+    mut fn compile_units_generated(pool: &AstPool, opt_level: i32, output_path: &str, debug_info: bool, release: bool, unit_count: i32, module_object_mode: bool) -> i32:
         let do_profile = runtime_getenv("WITH_PROFILE").len() > 0
         let backend_mir = move self.last_mir_module
         let mir_ptr = &raw const backend_mir as i64
@@ -135,7 +138,20 @@ impl Zcu:
         // the object: `llvm-dis` on it is the only way to read the attributes
         // and metadata codegen attached, which no disassembly shows.
         let keep_bitcode = runtime_getenv("WITH_KEEP_BITCODE").len() > 0
-        let pipeline = codegen_unit_pipeline(unit_count, output_path, opt_level, do_profile, emit_window)
+        // In module-object mode each CGU emits to a temporary directory with
+        // fixed canonical basenames (`u0.o`, `u0.o.u1.o`, ...) and all units
+        // are packed deterministically into `output_path` via
+        // `create_static_archive`, giving a single self-contained, path- and
+        // filename-independent `.o` across Mach-O, ELF, and COFF with zero
+        // host tools (D171).
+        let cgu_dir = if module_object_mode: f"{output_path}.cgu.{runtime_getpid()}" else: ""
+        if module_object_mode and runtime_mkdir_p(cgu_dir) != 0:
+            runtime_eprint(f"error: could not create codegen-units staging directory {cgu_dir}")
+            return 1
+        let unit_base = if module_object_mode: f"{cgu_dir}/u0.o" else: with_str_clone_ref(output_path)
+        let pipeline = codegen_unit_pipeline(unit_count, unit_base, opt_level, do_profile, emit_window)
+        last_bundle_unlowered_globals = []
+        last_bundle_carried_paths = []
         var k: i32 = 0
         while k < unit_count:
             // D17/#697: per-round take-and-return — each round's Codegen owns
@@ -148,7 +164,7 @@ impl Zcu:
             cg.current_decl_source_file = with_str_clone_ref(current_source_path)
             cg.add_bundle_prefixes(link_bundle_prefixes)
             cg.bundle_corpus = with_str_clone_ref(bundle_corpus)
-            cg.module_object_mode = 0
+            cg.module_object_mode = module_object_mode as i32
             if not debug_info:
                 cg.debug_info = 0
             cg.release = release
@@ -166,16 +182,39 @@ impl Zcu:
                 runtime_eprint(f"[profile] llvm.unit{k}.symbols_added {cg.intern.symbol_count() - unit_symbols_before}")
             let tracked = move self.tracked_input_paths
             tracked_input_paths = tracked_input_merge_unique(tracked, cg.tracked_input_paths)
+            for ug in cg.bundle_unlowered_globals:
+                if not last_bundle_unlowered_globals.contains(ug):
+                    last_bundle_unlowered_globals.push(with_str_clone_ref(ug))
+            for cp in cg.bundle_carried_paths:
+                if not last_bundle_carried_paths.contains(cp):
+                    last_bundle_carried_paths.push(with_str_clone_ref(cp))
             if rc != 0:
                 last_sema = cg.take_sema()
                 runtime_eprint(codegen_failure_message(f"error: code generation failed for unit {k}", cg.codegen_error_detail))
                 pipeline.finish()
+                if module_object_mode:
+                    let _rm_dir = runtime_remove_tree(cgu_dir)
                 return 1
+            if module_object_mode:
+                // Internal globals (e.g. trait vtables and tree-bundle carried
+                // globals) promoted to external for cross-unit resolution get
+                // the relocatable bundle-private prefix so they cannot collide
+                // with a consumer or sibling bundle (e.g. stdpkg bundles).
+                let prefix = cg.bundle_unit_private_prefix()
+                var g = wl_get_first_global(cg.llmod)
+                while g != 0:
+                    if wl_global_has_initializer(g) and wl_get_linkage(g) == wl_internal_linkage():
+                        let gname = wl_get_value_name(g)
+                        if gname.len() > 0 and not gname.starts_with("__wcb$"):
+                            wl_set_value_name(g, prefix ++ gname)
+                    g = wl_get_next_global(g)
             codegen_units_apply_global_ownership(cg.llmod, k)
             if keep_bitcode and wl_write_bitcode(cg.llmod, f"{output_path}.u{k}.gen.bc") != 0:
                 last_sema = cg.take_sema()
                 runtime_eprint(f"error: unit bitcode write failed for unit {k}")
                 pipeline.finish()
+                if module_object_mode:
+                    let _rm_dir = runtime_remove_tree(cgu_dir)
                 return 1
             let unit_context = cg.context
             let unit_module = cg.llmod
@@ -192,7 +231,28 @@ impl Zcu:
             let units_ns = runtime_clock_nanos() - t_codegen
             runtime_eprint(f"[profile] llvm.units_total  {units_ns / 1000000}.{(units_ns % 1000000) / 1000} ms")
         if emit_rc != 0:
+            if module_object_mode:
+                let _rm_dir = runtime_remove_tree(cgu_dir)
             return 1
+        if module_object_mode:
+            let members = List[str].with_capacity(unit_count)
+            for u in 0..unit_count:
+                members.push(codegen_unit_object_path(unit_base, u))
+            let t_pack = runtime_clock_nanos()
+            let packed = backend_pack_cgu_archive(output_path, members)
+            if runtime_getenv("WITH_KEEP_UNIT_OBJECTS").len() == 0:
+                let _rm_dir = runtime_remove_tree(cgu_dir)
+            if do_profile:
+                let pack_ns = runtime_clock_nanos() - t_pack
+                runtime_eprint(f"[profile] llvm.units_pack  {pack_ns / 1000000}.{(pack_ns % 1000000) / 1000} ms")
+            if not packed:
+                runtime_eprint(f"error: failed to pack {unit_count} codegen units into {output_path}")
+                return 1
+            if runtime_file_exists(output_path) == 0:
+                runtime_eprint(f"error: codegen-units reported success but no object file exists at {output_path}")
+                return 1
+            last_codegen_unit_count = 1
+            return 0
         if runtime_file_exists(output_path) == 0:
             runtime_eprint(f"error: codegen-units reported success but no object file exists at {output_path}")
             return 1
@@ -301,6 +361,192 @@ fn backend_dump_struct_extras(pool: &AstPool, intern: &InternPool):
             runtime_eprint(f"[sd] OK {name} d={decl as i32} es={es} fc={fc}")
 
 const _backend_eof_guard = 0
+
+fn backend_i32(n: i64) -> i32: n as i32
+
+fn backend_sb_u32_le(mut sb: StringBuilder, v: i32):
+    sb.push_byte((v & 0xff) as u8)
+    sb.push_byte(((v >> 8) & 0xff) as u8)
+    sb.push_byte(((v >> 16) & 0xff) as u8)
+    sb.push_byte(((v >> 24) & 0xff) as u8)
+
+fn backend_sb_u32_be(mut sb: StringBuilder, v: i32):
+    sb.push_byte(((v >> 24) & 0xff) as u8)
+    sb.push_byte(((v >> 16) & 0xff) as u8)
+    sb.push_byte(((v >> 8) & 0xff) as u8)
+    sb.push_byte((v & 0xff) as u8)
+
+fn backend_ar_sym_le(a: &ArSymbol, b: &ArSymbol) -> bool:
+    let cmp = ar_str_compare(a.name, b.name)
+    if cmp != 0: return cmp < 0
+    a.member_index <= b.member_index
+
+// O(N log N) stable bottom-up merge sort for archive symbol tables (Archive.with's
+// insertion-with-remove sort is O(N^2) and stalls on 10k+ symbol bundles).
+fn backend_sort_ar_symbols(items: &List[ArSymbol]) -> List[ArSymbol]:
+    let n = items.len()
+    var cur = List[ArSymbol].with_capacity(n)
+    for item in items:
+        cur.push(ArSymbol { name: with_str_clone_ref(item.name), member_index: item.member_index })
+    if n <= 1:
+        return cur
+    var width: isize = 1
+    while width < n:
+        var next = List[ArSymbol].with_capacity(n)
+        var left: isize = 0
+        while left < n:
+            let mid = if left + width < n: left + width else: n
+            let right = if left + width * 2 < n: left + width * 2 else: n
+            var i = left
+            var j = mid
+            while i < mid and j < right:
+                if backend_ar_sym_le(cur[i], cur[j]):
+                    next.push(ArSymbol { name: with_str_clone_ref(cur[i].name), member_index: cur[i].member_index })
+                    i = i + 1
+                else:
+                    next.push(ArSymbol { name: with_str_clone_ref(cur[j].name), member_index: cur[j].member_index })
+                    j = j + 1
+            while i < mid:
+                next.push(ArSymbol { name: with_str_clone_ref(cur[i].name), member_index: cur[i].member_index })
+                i = i + 1
+            while j < right:
+                next.push(ArSymbol { name: with_str_clone_ref(cur[j].name), member_index: cur[j].member_index })
+                j = j + 1
+            left = left + width * 2
+        cur = next
+        width = width * 2
+    cur
+
+// Linear-time deterministic BSD (Mach-O) / GNU (ELF & COFF) static archive
+// packer for multi-CGU module objects, byte-compatible with Archive.with.
+fn backend_pack_cgu_archive(output_path: &str, member_paths: &List[str]) -> bool:
+    let member_count = member_paths.len()
+    let member_names = List[str].with_capacity(member_count)
+    let member_data = List[str].with_capacity(member_count)
+    var total_bytes: i64 = 4096
+    for path in member_paths:
+        let data = runtime_read_file(path)
+        if data.len() == 0:
+            runtime_eprint("error: archive: cannot read member: " ++ path)
+            return false
+        member_names.push(ar_basename(path))
+        total_bytes = total_bytes + data.len() + 128
+        member_data.push(data)
+
+    var gnu_index = false
+    let all_symbols = List[ArSymbol].with_capacity(0)
+    for (i, data) in member_data.enumerate():
+        let elf_syms = extract_elf_symbols(data)
+        let coff_syms = if elf_syms.len() == 0: extract_coff_symbols(data) else: List[str].with_capacity(0)
+        let syms = if elf_syms.len() > 0 or coff_syms.len() > 0:
+            gnu_index = true
+            if elf_syms.len() > 0: elf_syms else: coff_syms
+        else:
+            extract_macho_symbols(data)
+        for s in syms:
+            all_symbols.push(ArSymbol { name: s, member_index: i as i32 })
+
+    let sorted = backend_sort_ar_symbols(all_symbols)
+    if gnu_index:
+        var strtab = StringBuilder.with_capacity(sorted.len() * 32 + 64)
+        for sym in sorted:
+            strtab.push_str(sym.name)
+            strtab.push_byte(0 as u8)
+        let string_table = strtab.to_str()
+        let ranlib_count = backend_i32(sorted.len())
+        let symtab_size: i64 = 4 + (ranlib_count as i64) * 4 + string_table.len()
+
+        var long_names_sb = StringBuilder.new()
+        let long_name_offsets = List[i32].with_capacity(member_count)
+        for name in member_names:
+            if ar_gnu_needs_long_name(name):
+                long_name_offsets.push(backend_i32(long_names_sb.len()))
+                long_names_sb.push_str(name)
+                long_names_sb.push_str("/\n")
+            else:
+                long_name_offsets.push(-1)
+        let long_name_table = long_names_sb.to_str()
+
+        let member_offsets = List[i64].with_capacity(member_count)
+        var offset: i64 = 8 + ar_gnu_member_size(symtab_size)
+        if long_name_table.len() > 0:
+            offset = offset + ar_gnu_member_size(long_name_table.len())
+        for data in member_data:
+            member_offsets.push(offset)
+            offset = offset + ar_gnu_member_size(data.len())
+
+        var archive = StringBuilder.with_capacity(total_bytes + symtab_size + long_name_table.len() + 256)
+        archive.push_str("!<arch>\n")
+        archive.push_str(ar_gnu_member_header("/", symtab_size))
+        backend_sb_u32_be(archive, ranlib_count)
+        for sym in sorted:
+            backend_sb_u32_be(archive, member_offsets[sym.member_index] as i32)
+        archive.push_str(string_table)
+        if archive.len() % 2 != 0:
+            archive.push_byte('\n' as u8)
+        if long_name_table.len() > 0:
+            archive.push_str(ar_gnu_member_header("//", long_name_table.len()))
+            archive.push_str(long_name_table)
+            if archive.len() % 2 != 0:
+                archive.push_byte('\n' as u8)
+        for (i, name) in member_names.enumerate():
+            let data = member_data[i]
+            let name_field = ar_gnu_member_name_field(name, long_name_offsets[i])
+            archive.push_str(ar_gnu_member_header(name_field, data.len()))
+            archive.push_str(data)
+            if archive.len() % 2 != 0:
+                archive.push_byte('\n' as u8)
+        if runtime_write_file(output_path, archive.to_str()) != 0:
+            runtime_eprint("error: archive: cannot write: " ++ output_path)
+            return false
+        return true
+
+    var strtab = StringBuilder.with_capacity(sorted.len() * 32 + 64)
+    let string_offsets = List[i32].with_capacity(sorted.len())
+    for sym in sorted:
+        string_offsets.push(backend_i32(strtab.len()))
+        strtab.push_str(sym.name)
+        strtab.push_byte(0 as u8)
+    while strtab.len() % 8 != 0:
+        strtab.push_byte(0 as u8)
+    let string_table = strtab.to_str()
+
+    let ranlib_count = backend_i32(sorted.len())
+    let ranlib_array_size: i64 = (ranlib_count as i64) * 8
+    let symdef_name = "__.SYMDEF SORTED"
+    let symdef_content_size: i64 = 4 + ranlib_array_size + 4 + string_table.len()
+
+    let member_offsets = List[i64].with_capacity(member_count)
+    var offset: i64 = 8 + ar_member_size(symdef_name, symdef_content_size)
+    for (i, name) in member_names.enumerate():
+        member_offsets.push(offset)
+        offset = offset + ar_member_size(name, member_data[i].len())
+
+    var archive = StringBuilder.with_capacity(total_bytes + symdef_content_size + 256)
+    archive.push_str("!<arch>\n")
+    archive.push_str(ar_member_header(symdef_name, symdef_content_size))
+    archive.push_str(ar_pad_right(symdef_name, backend_i32(ar_bsd_name_pad_len(symdef_name.len())), 0))
+    backend_sb_u32_le(archive, backend_i32(ranlib_array_size))
+    for (i, sym) in sorted.enumerate():
+        backend_sb_u32_le(archive, string_offsets[i])
+        backend_sb_u32_le(archive, backend_i32(member_offsets[sym.member_index]))
+    backend_sb_u32_le(archive, backend_i32(string_table.len()))
+    archive.push_str(string_table)
+    while archive.len() % 8 != 0:
+        archive.push_byte(0 as u8)
+
+    for (i, name) in member_names.enumerate():
+        let data = member_data[i]
+        archive.push_str(ar_member_header(name, data.len()))
+        archive.push_str(ar_pad_right(name, backend_i32(ar_bsd_name_pad_len(name.len())), 0))
+        archive.push_str(data)
+        while archive.len() % 8 != 0:
+            archive.push_byte(0 as u8)
+
+    if runtime_write_file(output_path, archive.to_str()) != 0:
+        runtime_eprint("error: archive: cannot write: " ++ output_path)
+        return false
+    true
 
 // The failure line with codegen's reason, when it gave one (#2199: the
 // detail was recorded and never printed).

@@ -596,6 +596,7 @@ type Codegen ephemeral {
     // main) are pinned to unit 0 (main's body is force-assigned there).
     unit_total: i32,
     unit_index: i32,
+    bundle_unit_prefix: str,
     unit_assign: HashMap[i32, i32, Minted],
     unit_rename_index: HashMap[i32, i32, Minted],
     // A `@[c_export("name")]` C symbol's With function: the unit plan is
@@ -1337,6 +1338,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         mir_ptr: 0,
         unit_total: 0,
         unit_index: 0,
+        bundle_unit_prefix: "",
         unit_assign: [:],
         unit_rename_index: [:],
         c_export_owner_syms: [:],
@@ -1908,7 +1910,7 @@ impl Codegen:
     // no body is no module ("Global is external, but doesn't have external
     // or weak linkage").
     fn externalize_unreached_declarations():
-        if not mir_has_unreached_fns(): return
+        if not mir_has_unreached_fns() and unit_total <= 1: return
         var f = wl_get_first_function(llmod)
         while f != 0:
             if wl_fn_is_declaration(f) != 0 and wl_get_linkage(f) == wl_internal_linkage(): wl_set_linkage(f, wl_external_linkage())
@@ -1921,7 +1923,7 @@ impl Codegen:
         while f != 0:
             if wl_fn_is_declaration(f) == 0 and wl_get_linkage(f) == wl_external_linkage():
                 let nm = wl_get_value_name(f)
-                if not nm.starts_with("__wcu$") and nm != "main":
+                if not nm.starts_with("__wcu$") and not nm.starts_with("__wcb$") and nm != "main" and not (module_object_mode != 0 and nm.starts_with("__with_mod_")):
                     // A c_export's C name is no With symbol: its owner is the
                     // function it exports (every unit demoted it, and the link
                     // found the C symbol defined nowhere).
@@ -1929,6 +1931,48 @@ impl Codegen:
                     if not unit_owns(nm_sym):
                         wl_delete_function_body(f)
             f = wl_get_next_function(f)
+
+    // Deterministic, checkout-independent prefix for bundle-private symbols
+    // shared across multiple codegen units (`__wcb$<16-hex>$`). Uses only
+    // relocatable bundle identity (D50) so two builds from different worktrees
+    // produce byte-identical symbols and never collide with consumers or
+    // sibling bundles.
+    mut fn bundle_unit_private_prefix() -> str:
+        if bundle_unit_prefix.len() > 0:
+            return bundle_unit_prefix
+        var identity = ""
+        if bundle_corpus_is_pkg(bundle_corpus):
+            identity = bundle_corpus_pkg_prefix(bundle_corpus)
+        else if bundle_corpus_is_stdpkg(bundle_corpus):
+            identity = with_str_clone_ref(bundle_corpus)
+        else if bundle_corpus.starts_with("tree:"):
+            let mods = List[str].with_capacity(0)
+            for p in decl_source_paths:
+                let dotted = bundle_tree_module_dotted_name(bundle_corpus, bundle_canonical_module_path(p))
+                if dotted.len() > 0 and not mods.contains(dotted):
+                    var at = mods.len()
+                    mods.push(dotted)
+                    while at > 0 and mods[at - 1] > dotted:
+                        mods[at] = mods[at - 1]
+                        at = at - 1
+                    mods[at] = dotted
+            identity = "tree:" ++ mods.join(",")
+        else if bundle_corpus.len() > 0:
+            identity = with_str_clone_ref(bundle_corpus)
+        else:
+            let canon = bundle_canonical_module_path(source_file)
+            if canon.starts_with("<"):
+                identity = canon
+            else:
+                let slash = canon.rfind("/")
+                identity = if slash >= 0: canon.slice(slash + 1, canon.len()) else: canon
+        let digest = bundle_text_sha256("wcb-v1\n" ++ identity)
+        bundle_unit_prefix = "__wcb$" ++ digest.slice(0, 16) ++ "$"
+        bundle_unit_prefix
+
+    mut fn bundle_unit_private_name(name: &str) -> str:
+        if name.starts_with("__wcb$"): return with_str_clone_ref(name)
+        bundle_unit_private_prefix() ++ name
 
     // Non-empty when a would-be-internal planned fn is instead promoted
     // external under a collision-proof name; identical in every unit so
@@ -5922,7 +5966,8 @@ impl Codegen:
         else if decl_path_is_bundle_carried(current_decl_source_file) and not fn_node_is_declared_only(fn_node):
             // A carried copy of a non-corpus function (decl_path_is_bundle_carried).
             // A carried declaration (the runtime's interface, D30 step 3) stays
-            // external: its definition is the runtime's object.
+            // external: its definition is the runtime's object. Keeping carried
+            // copies internal lets GlobalDCE drop unreached ones in every unit.
             wl_set_linkage(function, wl_internal_linkage())
             note_bundle_carried_path()
 
@@ -6287,7 +6332,8 @@ impl Codegen:
         else if decl_path_is_bundle_carried(current_decl_source_file) and not fn_is_bundle_provided(fn_sym):
             // A carried copy of a non-corpus function (decl_path_is_bundle_carried);
             // a carried declaration stays external (its definition is the
-            // runtime's object, D30 step 3).
+            // runtime's object, D30 step 3). Keeping carried copies internal lets
+            // GlobalDCE drop unreached ones in every unit.
             wl_set_linkage(function, wl_internal_linkage())
             note_bundle_carried_path()
 
@@ -6388,7 +6434,9 @@ impl Codegen:
             let body_sym = mir_fn_sym_at(bi)
             if body_sym == 0:
                 continue
-            if not unit_owns(body_sym):
+            let decl_index = generated_body_decl_index(body_sym)
+            let is_carried = module_object_mode != 0 and decl_index >= 0 and decl_path_is_bundle_carried(decl_source_path(decl_index))
+            if not unit_owns(body_sym) and not is_carried:
                 continue
             if not mir_body_is_generated_function_clause(body_sym):
                 continue
@@ -6398,7 +6446,6 @@ impl Codegen:
             // declared by an imported module (a prelude error type's `source`
             // dispatcher, say) is that module's to define, never this
             // object's bare external duplicate (D38 batch C3).
-            let decl_index = generated_body_decl_index(body_sym)
             if decl_index >= 0 and path_is_imported_module_fn(decl_source_path(decl_index)):
                 continue
             let body = mir_body_at(bi)
@@ -7552,14 +7599,16 @@ impl Codegen:
         let has_sret = abi.ret.pass == PM_INDIRECT
         let fn_type = abi.llvm_ty
         let name = intern.resolve(mono_sym as Symbol)
-        let function = wl_add_function(llmod, name, fn_type)
+        let llvm_name = if module_object_mode != 0 and unit_total > 1: bundle_unit_private_name(name) else: name
+        let function = wl_add_function(llmod, llvm_name, fn_type)
         // A module object keeps every specialization it instantiates — a
         // generic call's instance, a dyn vtable row of a prelude error type —
         // private: the importer instantiates its own, and two objects
         // defining one bare external name would never link (D38 batch C3;
         // abi_roadmap.md Level 0: no instantiation crosses a bundle
-        // boundary).
-        if module_object_mode != 0:
+        // boundary). Across multiple CGUs the same symbol uses a bundle-unique
+        // external prefix so cross-unit calls resolve without colliding.
+        if module_object_mode != 0 and unit_total <= 1:
             wl_set_linkage(function, wl_internal_linkage())
         if has_sret:
             wl_add_sret_attr(context, function, 0, ret_ty)
@@ -7983,7 +8032,7 @@ impl Codegen:
                     let tp_count = pool.fn_meta_tp_count(meta)
                     let is_generic_struct_method = is_method_on_generic_struct(name_sym) and sema.fn_node_is_generic_template(decl as i32, name_sym)
                     if tp_count == 0 and sema.generic_fn_node_for_symbol(name_sym) == 0 and not is_generic_struct_method:
-                        if unit_owns(name_sym):
+                        if unit_owns(name_sym) or (module_object_mode != 0 and decl_path_is_bundle_carried(current_decl_source_file)):
                             gen_function_dispatch_at(decl, i)
         gen_owned_specializations()
         gen_mir_only_functions()
