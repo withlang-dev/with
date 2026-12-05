@@ -170,13 +170,19 @@ fn pkg_bundle_tok_text(source: &str, tokens: &TokenList, i: i32) -> str:
         return ""
     source.slice(start, end)
 
+type PkgUseScan {
+    uses: List[str],
+    has_c_import: bool,
+}
+
 // Lexical scan of `use` declarations in a source file. Returns dotted module
-// candidates (including group-import members) and skips `c_import`, `std.*`,
-// and `rt.*`.
-fn pkg_bundle_scan_uses(source: &str) -> List[str]:
+// candidates (including group-import members), notes whether the file contains
+// `use c_import(...)`, and skips `std.*` and `rt.*`.
+fn pkg_bundle_scan_uses(source: &str) -> PkgUseScan:
     let out = List[str].with_capacity(0)
+    var has_c_import = false
     if source.len() == 0:
-        return out
+        return PkgUseScan { uses: out, has_c_import }
     let lexer = Lexer.init(source, FileId(0))
     let tokens = lexer.tokenize()
     let count = tokens.len()
@@ -188,6 +194,7 @@ fn pkg_bundle_scan_uses(source: &str) -> List[str]:
         i += 1
         if i >= count: break
         if tokens.get_tag(i) == TokenKind.TK_KW_C_IMPORT:
+            has_c_import = true
             i += 1
             continue
         var base = ""
@@ -226,7 +233,7 @@ fn pkg_bundle_scan_uses(source: &str) -> List[str]:
             break
         if base.len() > 0 and not out.contains(base):
             out.push(base)
-    out
+    PkgUseScan { uses: out, has_c_import }
 
 fn pkg_bundle_fs_resolve_rel_named(module_dir: &str, rel_path: &str) -> str:
     let cand1 = resolve_join(module_dir, rel_path)
@@ -520,14 +527,22 @@ impl PackageBundleResolver:
             return -1
 
         // Discover direct package dependencies by scanning `use` statements in
-        // this package's source files.
+        // this package's source files. Packages that `use c_import(...)` (or
+        // depend on one) depend on host C headers, sysroot/include flags, and
+        // C link libraries not yet hashed in the pure-With bundle key, so they
+        // stay on source cleanly rather than failing interface emission or
+        // caching unhashed C headers.
         let direct_dep_dirs = List[str].with_capacity(0)
+        var has_c_import = false
         for rel in rel_files:
             if not source_ext_is_source(rel): continue
             let full = pkg_dir ++ "/" ++ rel
             let text = runtime_read_file(full)
             let mod_dir = resolve_dirname(full)
-            for dotted in pkg_bundle_scan_uses(text):
+            let scanned = pkg_bundle_scan_uses(text)
+            if scanned.has_c_import:
+                has_c_import = true
+            for dotted in scanned.uses:
                 let target = pkg_bundle_resolve_use(dotted, mod_dir, pkg_dir)
                 if target.len() == 0: continue
                 if bundle_interface_registered(target): continue
@@ -543,16 +558,25 @@ impl PackageBundleResolver:
         // Resolve dependencies first (topological post-order) and accumulate
         // transitive dependency indices.
         let trans_indices = List[isize].with_capacity(0)
+        var has_unbundled_dep = false
         for dep_dir in pkg_bundle_sort_strings(direct_dep_dirs):
             let dep_idx = resolve_package(dep_dir)
             if failed(): return -1
-            if dep_idx < 0: continue
+            if dep_idx < 0:
+                if not tool_mode:
+                    has_unbundled_dep = true
+                continue
             if trans_deps_by_pkg.contains(dep_dir):
                 for td in trans_deps_by_pkg.get(dep_dir).unwrap():
                     if not trans_indices.contains(td):
                         trans_indices.push(td)
             if not trans_indices.contains(dep_idx):
                 trans_indices.push(dep_idx)
+
+        if has_c_import or has_unbundled_dep:
+            pkg_bundle_trace("skip " ++ pkg_name ++ (if has_c_import: " c_import" else: " unbundled_dep"))
+            visit_state.insert(with_str_clone_ref(pkg_dir), 2)
+            return -1
 
         // Ensure two distinct workspace members do not collide on package name.
         for existing in entries:
@@ -647,7 +671,7 @@ fn pkg_bundle_discover_and_build(entry_path: &str, entry_text_override: &str, ov
         let text = if wi == 1 and entry_text_override.len() > 0: with_str_clone_ref(entry_text_override) else: runtime_read_file(file)
         if text.len() == 0: continue
         let mod_dir = resolve_dirname(file)
-        for dotted in pkg_bundle_scan_uses(text):
+        for dotted in pkg_bundle_scan_uses(text).uses:
             let target = pkg_bundle_resolve_use(dotted, mod_dir, entry_dir)
             if target.len() == 0: continue
             if bundle_interface_registered(target): continue
