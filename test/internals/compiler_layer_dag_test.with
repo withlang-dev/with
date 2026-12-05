@@ -1,0 +1,194 @@
+//! expect-stdout: ok
+
+// #684 Phase 0: compiler layer import DAG and cross-layer global invariants.
+// Guards against reintroducing:
+//   - Cycle #4: FnAbi -> Resolve (BundleInterfaces / FnAbi / Resolve / EmbeddedStdlib / PreludeSnapshot DAG)
+//   - Cycle #3 tail: ComptimeEval -> compiler.Zcu (Zcu / Mir unreachable from Sema / ComptimeEval)
+//   - Cross-layer mutable global access: ConanClient -> g_migrate_facade_without_bodies
+use std.collections.HashMap
+use std.fs
+
+fn strip_comment(line: &str) -> str:
+    var in_str = false
+    var escaped = false
+    for i in 0..line.len():
+        let b = line[i]
+        if in_str:
+            if escaped:
+                escaped = false
+            else if b == '\\':
+                escaped = true
+            else if b == '"':
+                in_str = false
+        else:
+            if b == '"':
+                in_str = true
+            else if b == '/' and i + 1 < line.len() and line[i + 1] == '/':
+                return line.slice(0, i)
+    line.to_owned()
+
+fn module_name_from_path(raw_path: &str) -> str:
+    var p = raw_path.replace("\\", "/")
+    if p.starts_with("./"):
+        p = p.slice(2, p.len())
+    if not p.starts_with("src/") or not p.ends_with(".with"):
+        return ""
+    p.slice(4, p.len() - 5).replace("/", ".")
+
+fn parse_use_target(line: &str) -> str:
+    let code = strip_comment(line).trim()
+    if not code.starts_with("use "):
+        return ""
+    let rest = code.slice(4, code.len()).trim()
+    if rest.len() == 0 or rest.starts_with("c_import"):
+        return ""
+    var end = rest.len()
+    for i in 0..rest.len():
+        let ch = rest[i]
+        if ch == ' ' or ch == '\t' or ch == '(' or ch == '{' or ch == ';':
+            end = i
+            break
+    rest.slice(0, end)
+
+fn lookup_module_id(module_ids: &HashMap[str, i32], name: &str) -> i32:
+    match module_ids.get(name):
+        Some(id) => *id
+        None => -1
+
+fn require_module_id(module_ids: &HashMap[str, i32], name: &str) -> i32:
+    let id = lookup_module_id(module_ids, name)
+    assert(id >= 0)
+    id
+
+fn resolve_import_module(target: &str, module_ids: &HashMap[str, i32]) -> i32:
+    var cur = target.to_owned()
+    while cur.len() > 0:
+        let found = lookup_module_id(module_ids, cur)
+        if found >= 0:
+            return found
+        var last_dot = -1
+        for i in 0..cur.len():
+            if cur[i] == '.':
+                last_dot = i as i32
+        if last_dot <= 0:
+            break
+        cur = cur.slice(0, last_dot)
+    -1
+
+fn has_direct_edge(edges: &List[List[i32]], from: i32, to: i32) -> bool:
+    for dst in edges[from]:
+        if dst == to:
+            return true
+    false
+
+fn can_reach(edges: &List[List[i32]], start: i32, target: i32) -> bool:
+    var visited: List[bool] = []
+    for _ in 0..edges.len():
+        visited.push(false)
+    var stack: List[i32] = []
+    for dst in edges[start]:
+        if dst == target:
+            return true
+        if not visited[dst]:
+            visited[dst] = true
+            stack.push(dst)
+    while stack.len() > 0:
+        let cur = stack.pop() ?? -1
+        if cur < 0:
+            break
+        for dst in edges[cur]:
+            if dst == target:
+                return true
+            if not visited[dst]:
+                visited[dst] = true
+                stack.push(dst)
+    false
+
+fn main:
+    let listing = list_files_text("src")
+    assert(listing.len() > 0)
+
+    var paths: List[str] = []
+    var names: List[str] = []
+    var module_ids: HashMap[str, i32] = HashMap.new()
+    for raw in listing.split("\n"):
+        let path = raw.trim()
+        let mod_name = module_name_from_path(path)
+        if mod_name.len() == 0:
+            continue
+        let id = names.len() as i32
+        paths.push(path)
+        names.push(mod_name)
+        module_ids.insert(names[id], id)
+
+    var edges: List[List[i32]] = []
+    for i in 0..paths.len():
+        let text = read_file(paths[i]) ?? ""
+        assert(text.len() > 0)
+        var deps: List[i32] = []
+        for line in text.split("\n"):
+            let target = parse_use_target(line)
+            if target.len() == 0:
+                continue
+            let dst = resolve_import_module(target, module_ids)
+            if dst >= 0 and not deps.contains(dst):
+                deps.push(dst)
+        edges.push(deps)
+
+    var failures = 0
+
+    // 1. FnAbi -> Resolve cycle broken; BundleInterfaces / FnAbi / Resolve /
+    //    EmbeddedStdlib / PreludeSnapshot form an acyclic DAG.
+    let fn_abi = require_module_id(module_ids, "FnAbi")
+    let resolve = require_module_id(module_ids, "Resolve")
+    if has_direct_edge(edges, fn_abi, resolve):
+        print("FAIL: FnAbi.with directly imports Resolve")
+        failures += 1
+    let dag_nodes = [
+        "compiler.BundleInterfaces",
+        "FnAbi",
+        "Resolve",
+        "compiler.EmbeddedStdlib",
+        "compiler.PreludeSnapshot",
+    ]
+    for node_name in dag_nodes:
+        let id = require_module_id(module_ids, node_name)
+        if can_reach(edges, id, id):
+            print(f"FAIL: {node_name} participates in an import cycle")
+            failures += 1
+
+    // 2. ComptimeEval -> compiler.Zcu broken; compiler.Zcu and Mir are not
+    //    reachable from Sema or ComptimeEval.
+    let comptime_eval = require_module_id(module_ids, "ComptimeEval")
+    let sema = require_module_id(module_ids, "Sema")
+    let zcu = require_module_id(module_ids, "compiler.Zcu")
+    let mir = require_module_id(module_ids, "Mir")
+    if has_direct_edge(edges, comptime_eval, zcu):
+        print("FAIL: ComptimeEval.with directly imports compiler.Zcu")
+        failures += 1
+    if can_reach(edges, sema, zcu):
+        print("FAIL: compiler.Zcu is reachable from Sema")
+        failures += 1
+    if can_reach(edges, sema, mir):
+        print("FAIL: Mir is reachable from Sema")
+        failures += 1
+    if can_reach(edges, comptime_eval, zcu):
+        print("FAIL: compiler.Zcu is reachable from ComptimeEval")
+        failures += 1
+    if can_reach(edges, comptime_eval, mir):
+        print("FAIL: Mir is reachable from ComptimeEval")
+        failures += 1
+
+    // 3. ConanClient must not directly reference g_migrate_facade_without_bodies.
+    let conan_text = read_file("src/compiler/ConanClient.with") ?? ""
+    assert(conan_text.len() > 0)
+    var line_no = 1
+    for line in conan_text.split("\n"):
+        let code = strip_comment(line)
+        if code.contains("g_migrate_facade_without_bodies"):
+            print(f"FAIL: src/compiler/ConanClient.with:{line_no}: direct reference to g_migrate_facade_without_bodies")
+            failures += 1
+        line_no += 1
+
+    assert(failures == 0)
+    print("ok")

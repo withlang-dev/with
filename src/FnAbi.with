@@ -12,9 +12,10 @@
 // target) keys every .wo bundle's object (docs/spec/abi/abi_roadmap.md, Level 0), so
 // an edit here rebuilds every bundle once, automatically, and an ABI rule
 // cannot drift into an unhashed file unnoticed.
-use Resolve
 use compiler.Runtime.runtime_cwd
 use compiler.Runtime.runtime_path_is_absolute
+use compiler.Runtime.runtime_path_join
+use compiler.Runtime.runtime_path_normalize
 use rt.rt_core
 
 
@@ -169,8 +170,8 @@ fn fn_abi_file_prefix_mapped(path: &str) -> str:
     if not fn_abi_file_prefix_map_names(path): return with_str_clone_ref(path)
     let mapping = with_getenv_str("WITH_FILE_PREFIX_MAP")
     let eq = mapping.find("=")
-    let from = resolve_normalize_path(mapping.slice(0, eq))
-    let p = resolve_normalize_path(path)
+    let from = runtime_path_normalize(mapping.slice(0, eq))
+    let p = runtime_path_normalize(path)
     mapping.slice(eq + 1, mapping.len()) ++ p.slice(from.len(), p.len())
 
 // Whether WITH_FILE_PREFIX_MAP's <from> names `path` (both normalized).
@@ -178,8 +179,8 @@ fn fn_abi_file_prefix_map_names(path: &str) -> bool:
     let mapping = with_getenv_str("WITH_FILE_PREFIX_MAP")
     let eq = mapping.find("=")
     if eq <= 0: return false
-    let from = resolve_normalize_path(mapping.slice(0, eq))
-    let p = resolve_normalize_path(path)
+    let from = runtime_path_normalize(mapping.slice(0, eq))
+    let p = runtime_path_normalize(path)
     p == from or (p.starts_with(from) and p.len() > from.len() and p[from.len()] == '/')
 
 fn codegen_canonical_module_path(path: &str) -> str:
@@ -197,11 +198,11 @@ fn codegen_canonical_module_path(path: &str) -> str:
     // `C:\x\y.w` is as absolute as `/x/y.with`; joining it onto the cwd named
     // a path that does not exist.
     if runtime_path_is_absolute(path):
-        return fn_abi_file_prefix_mapped(resolve_normalize_path(path))
+        return fn_abi_file_prefix_mapped(runtime_path_normalize(path))
     let cwd = runtime_cwd()
     if cwd.len() == 0:
-        return resolve_normalize_path(path)
-    fn_abi_file_prefix_mapped(resolve_join(cwd, path))
+        return runtime_path_normalize(path)
+    fn_abi_file_prefix_mapped(runtime_path_join(cwd, path))
 
 fn codegen_is_runtime_source_file(source_path: &str):
     source_path.starts_with("rt/") or source_path.contains("/rt/") or
