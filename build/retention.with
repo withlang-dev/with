@@ -500,11 +500,27 @@ fn ret_test_green_fingerprint(ctx: &ActionCtx) -> str:
     if combined.len() == 0: return ""
     ret_sha256_text(ctx, "test-green-inputs", combined)
 
+fn ret_read_git_head(fs: &ToolFs) -> str:
+    if not fs.exists(".git/HEAD"): return ""
+    let head = ret_first_line(fs.read_text(".git/HEAD"))
+    if head.len() == 0: return ""
+    if head.starts_with("ref: "):
+        let ref_path = head.slice(5, head.len())
+        let loose_path = ".git/" ++ ref_path
+        if fs.exists(loose_path):
+            let loose = ret_first_line(fs.read_text(loose_path))
+            if loose.len() >= 40: return loose.slice(0, 40)
+        if fs.exists(".git/packed-refs"):
+            for line in ret_split_lines(fs.read_text(".git/packed-refs")):
+                if line.len() > 41 and line[0] != 35 and line.slice(41, line.len()) == ref_path:
+                    return line.slice(0, 40)
+        return ""
+    if head.len() >= 40: head.slice(0, 40) else: ""
+
 fn ret_git_commit(ctx: &ActionCtx) -> str:
-    let args: List[str] = List.new()
-    args.push("git")
-    args.push("rev-parse")
-    args.push("HEAD")
+    let direct = ret_read_git_head(ctx.fs())
+    if direct.len() >= 40: return direct
+    let args = ["git", "rev-parse", "HEAD"]
     ret_run_first_line(ctx, "git-head", args, 30000)
 
 // ── green evidence is keyed on what was tested (Eric, 2026-09-20) ───────────
@@ -537,13 +553,14 @@ fn ret_status_is_not_input(status_line: &str) -> bool:
 
 /// Every build input is as committed, and nothing untracked could be one.
 fn ret_worktree_is_clean(ctx: &ActionCtx) -> bool:
-    let args: List[str] = List.new()
-    args.push("git")
-    args.push("status")
-    args.push("--porcelain")
-    let lines = ret_run_lines(ctx, "git-status", args, 60000)
-    for i in 0..lines.len():
-        let line = lines[i]
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+    let dir = ret_join("out/command", ctx.target_name())
+    if fs.mkdir_all(dir) != 0: return false
+    let args = ["git", "status", "--porcelain"]
+    let result = ctx.process_runner().run_capture(args, ret_abs(root, ret_join(dir, "git-status.stdout")), ret_abs(root, ret_join(dir, "git-status.stderr")), 60000)
+    if result.rc != 0: return false
+    for line in ret_split_lines(result.stdout):
         if line.len() == 0: continue
         if ret_status_is_not_input(line): continue
         return false

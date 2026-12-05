@@ -2580,7 +2580,9 @@ fn run_unit_return_review_action(ctx: ActionCtx) -> i32:
     untracked_args.push("--")
     untracked_args.push("*.with")
     let untracked = ctx.process_runner().run_capture_cwd(untracked_args, build_project_abs(root, build_project_join(out_dir, "untracked.stdout")), build_project_abs(root, build_project_join(out_dir, "untracked.stderr")), 60000, root)
-    if untracked.rc != 0 or untracked.stdout.trim().len() > 0:
+    if untracked.rc != 0:
+        ctx.diagnostics().error(f"unit-return-review: `git ls-files` failed (exit {untracked.rc}); git is required to diff against " ++ ctx.args()[0] ++ "\n" ++ untracked.stderr)
+    if untracked.stdout.trim().len() > 0:
         ctx.diagnostics().error("unit-return-review: stage new source files so they are included in the review diff\n" ++ untracked.stdout ++ untracked.stderr)
     var args: List[str] = List.new()
     args.push(build_project_abs(root, ctx.inputs()[0]))
