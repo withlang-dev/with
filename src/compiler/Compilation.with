@@ -384,7 +384,6 @@ type Compilation {
     // the first frontend entry (the interface registry must be populated
     // before any import resolves).
     link_bundles: List[str],
-    link_package_bundles: List[str],
     link_bundles_loaded: bool,
     package_bundles_loaded: bool,
     // D38: `--emit-bundle-manifest` path for emit_object_to_path ("" = none).
@@ -430,7 +429,6 @@ fn Compilation.init -> Compilation:
         link_search_paths: [],
         link_rpaths: [],
         link_bundles: [],
-        link_package_bundles: [],
         link_bundles_loaded: false,
         package_bundles_loaded: false,
         bundle_manifest_path: "",
@@ -460,20 +458,12 @@ impl Compilation:
         link_objects = driver_clone_str_list(options.link_objects)
         set_link_paths(options.link_search_paths, options.link_rpaths)
         set_link_bundles(options.link_bundles)
-        set_link_package_bundles(options.link_package_bundles)
-        if options.import_root_dir.len() > 0:
-            set_import_root_dir(options.import_root_dir)
         bundle_manifest_path = with_str_clone_ref(options.bundle_manifest_path)
         bundle_interface_path = with_str_clone_ref(options.bundle_interface_path)
         set_bundle_fingerprint(options.bundle_corpus, options.bundle_fingerprint_path)
 
     mut fn set_link_bundles(prefixes: &List[str]):
         link_bundles = driver_clone_str_list(prefixes)
-        link_bundles_loaded = false
-        package_bundles_loaded = false
-
-    mut fn set_link_package_bundles(specs: &List[str]):
-        link_package_bundles = driver_clone_str_list(specs)
         link_bundles_loaded = false
         package_bundles_loaded = false
 
@@ -486,6 +476,8 @@ impl Compilation:
         bundle_fingerprint_path = with_str_clone_ref(fingerprint_path)
         let taken_zcu = move self.zcu
         taken_zcu.bundle_corpus = with_str_clone_ref(corpus)
+        if bundle_corpus_is_pkg(corpus) and taken_zcu.import_root_dir.len() == 0:
+            taken_zcu.import_root_dir = bundle_corpus_base(corpus)
         zcu = taken_zcu
 
     // The exported-declaration model of the corpus in the finalized Sema
@@ -662,15 +654,16 @@ impl Compilation:
             bundle_register_package_dir(bundle_corpus_base(bundle_corpus), bundle_corpus_pkg_prefix(bundle_corpus))
         if not register_embedded_bundle_interfaces():
             return false
-        for bi in 0..link_bundles.len():
-            if not load_one_bundle(link_bundles[bi], ""):
-                return false
-        for spec in link_package_bundles:
+        for spec in link_bundles:
+            var prefix = with_str_clone_ref(spec)
+            var pkg_dir = ""
             let eq = spec.find("=")
-            if eq <= 0 or eq + 1 >= spec.len():
-                with_eprint("error: --link-package-bundle expects <pkg_dir>=<prefix>, got: " ++ spec)
-                return false
-            if not load_one_bundle(spec.slice(eq + 1, spec.len()), spec.slice(0, eq)):
+            if eq > 0 and eq + 1 < spec.len():
+                let rhs = spec.slice(eq + 1, spec.len())
+                if runtime_file_exists(rhs ++ ".manifest") != 0 or runtime_file_exists(spec ++ ".manifest") == 0:
+                    pkg_dir = spec.slice(0, eq)
+                    prefix = rhs
+            if not load_one_bundle(prefix, pkg_dir):
                 return false
         true
 

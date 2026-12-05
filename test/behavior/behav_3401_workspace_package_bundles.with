@@ -122,12 +122,12 @@ fn main:
     assert(trace_key_for(r5.stderr, "hit", "mid_b") == mid_b_k2)
     assert(not r5.stderr.contains("[package-bundle] build "))
 
-    // 6. Reverse-order explicit `--link-package-bundle`: topological `dep-init`
+    // 6. Reverse-order explicit `--link-bundle`: topological `dep-init`
     //    ordering still runs `leaf` before `mid` and `mid_b`, before `app`.
     let rev_bin = p7_join(ws2, "app_rev")
     let prev_no = env("WITH_NO_PACKAGE_BUNDLES")
     assert(set_env("WITH_NO_PACKAGE_BUNDLES", "1") == 0)
-    let rev_args = "build\0app/main.with\0--link-package-bundle\0" ++ p7_join(ws2, "lib/mid_b") ++ "=" ++ p7_join(cache_dir, "mid_b/" ++ mid_b_k2 ++ "/bundle") ++ "\0--link-package-bundle\0" ++ p7_join(ws2, "lib/mid") ++ "=" ++ p7_join(cache_dir, "mid/" ++ mid_k2 ++ "/bundle") ++ "\0--link-package-bundle\0" ++ p7_join(ws2, "lib/leaf") ++ "=" ++ p7_join(cache_dir, "leaf/" ++ leaf_k3 ++ "/bundle") ++ "\0-O1\0-o\0" ++ rev_bin ++ "\0"
+    let rev_args = "build\0app/main.with\0--link-bundle\0" ++ p7_join(ws2, "lib/mid_b") ++ "=" ++ p7_join(cache_dir, "mid_b/" ++ mid_b_k2 ++ "/bundle") ++ "\0--link-bundle\0" ++ p7_join(ws2, "lib/mid") ++ "=" ++ p7_join(cache_dir, "mid/" ++ mid_k2 ++ "/bundle") ++ "\0--link-bundle\0" ++ p7_join(ws2, "lib/leaf") ++ "=" ++ p7_join(cache_dir, "leaf/" ++ leaf_k3 ++ "/bundle") ++ "\0-O1\0-o\0" ++ rev_bin ++ "\0"
     let r6_build = p7_run_without_out_dir(ws2, "rev-link-build", rev_args)
     assert(set_env("WITH_NO_PACKAGE_BUNDLES", prev_no) == 0)
     p7_assert_success(r6_build, "reverse-order link build")

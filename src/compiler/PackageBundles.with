@@ -372,8 +372,6 @@ fn pkg_bundle_build_slot(pkg_dir: &str, pkg_name: &str, rel_files: &List[str], i
     argv = link_stage_argv_append(argv, "--emit-obj")
     argv = link_stage_argv_append(argv, "--bundle-corpus")
     argv = link_stage_argv_append(argv, "pkg:" ++ pkg_name ++ ":" ++ pkg_dir)
-    argv = link_stage_argv_append(argv, "--import-root-dir")
-    argv = link_stage_argv_append(argv, pkg_dir)
     argv = link_stage_argv_append(argv, "--emit-bundle-interface")
     argv = link_stage_argv_append(argv, tmp_wi)
     argv = link_stage_argv_append(argv, "--emit-bundle-manifest")
@@ -385,7 +383,7 @@ fn pkg_bundle_build_slot(pkg_dir: &str, pkg_name: &str, rel_files: &List[str], i
         argv = link_stage_argv_append(argv, "--target")
         argv = link_stage_argv_append(argv, target_spec_name())
     for dep in dep_entries:
-        argv = link_stage_argv_append(argv, "--link-package-bundle")
+        argv = link_stage_argv_append(argv, "--link-bundle")
         argv = link_stage_argv_append(argv, dep.pkg_dir ++ "=" ++ dep.prefix)
 
     let rc = runtime_exec_argv_capture(argv, tmp_stdout, tmp_stderr, 300000)
@@ -486,7 +484,9 @@ impl PackageBundleResolver:
     // `source-sha` so the two can never drift silently.
     mut fn check_tool_mode_bundle_hash(pkg_dir: &str, pkg_name: &str, source_sha: &str, cache_key: &str):
         // Check explicit --link-bundle manifests naming this package.
-        for prefix in explicit_link_bundles:
+        for spec in explicit_link_bundles:
+            let eq = spec.find("=")
+            let prefix = if eq > 0 and eq + 1 < spec.len() and runtime_file_exists(spec ++ ".manifest") == 0: spec.slice(eq + 1, spec.len()) else: with_str_clone_ref(spec)
             let manifest = runtime_read_file(prefix ++ ".manifest")
             if manifest.len() == 0: continue
             if link_stage_bundle_manifest_field(manifest, "package") != pkg_name: continue

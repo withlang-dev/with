@@ -293,7 +293,7 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
 // Every flag the driver reads, for any command (#2198). A flag is known by
 // its name, the part before any `=`.
 fn cli_known_flags() -> List[str]:
-    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--import-root-dir", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--link-package-bundle", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
+    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
 // The first argument that looks like a flag and names none the driver
 // knows, or "". A flag's value (`-o out`, `--target x`) is skipped.
@@ -330,7 +330,7 @@ fn cli_option_takes_value(arg: &str):
     arg == "--trace-ownership" or arg == "--trace-cleanup-edge" or
     arg == "--contains" or arg == "--baseline" or arg == "--exit-code" or arg == "--test" or
     arg == "--debug-alloc-filter" or arg == "--out" or arg == "--max-width" or
-    arg == "--link-object" or arg == "--link-bundle" or arg == "--link-package-bundle" or arg == "--import-root-dir" or arg == "--emit-bundle-manifest" or
+    arg == "--link-object" or arg == "--link-bundle" or arg == "--emit-bundle-manifest" or
     arg == "--emit-bundle-interface" or arg == "--bundle-fingerprint" or arg == "--bundle-corpus"
 
 fn cli_apply_c_sysroot(argc: i32) -> bool:
@@ -1260,9 +1260,6 @@ fn run_cli(full_argc: i32) -> i32:
         // in-unit) even in a compiler that embeds its bundle, and
         // `--link-bundle` reads the same flags every compiling command does.
         comp.set_link_bundles(driver_link_bundle_args(argc))
-        comp.set_link_package_bundles(driver_link_package_bundle_args(argc))
-        let ir_import_root = driver_import_root_dir_arg(argc)
-        if ir_import_root.len() > 0: comp.set_import_root_dir(ir_import_root)
         comp.set_bundle_fingerprint(driver_bundle_corpus_arg(argc), "")
         let pool = comp.compile_entry_file(source)
         if pool.decl_count() == 0:
@@ -1374,9 +1371,6 @@ fn run_cli(full_argc: i32) -> i32:
         comp.set_target_kind(check_target.kind)
         if not cli_apply_c_sysroot(argc): return 1
         comp.set_link_bundles(driver_link_bundle_args(argc))
-        comp.set_link_package_bundles(driver_link_package_bundle_args(argc))
-        let check_import_root = driver_import_root_dir_arg(argc)
-        if check_import_root.len() > 0: comp.set_import_root_dir(check_import_root)
         // D39: `--bundle-fingerprint` on check is the interface-side pass of
         // the bundle build's fingerprint comparison; a `.wi` root holding
         // `module` sections is checked as the whole bundle it is.
@@ -4301,7 +4295,6 @@ fn run_run_command(source_file: &str, selected_target_hint: &str, opt_level: i32
     // the source is the program's.
     let run_driver_argc = cli_driver_argc(with_arg_count())
     comp.set_link_bundles(driver_link_bundle_args(run_driver_argc))
-    comp.set_link_package_bundles(driver_link_package_bundle_args(run_driver_argc))
     // The binary, its object and the object's nm report live in a directory
     // of this invocation's own (#1374). Named by the source alone
     // (out/<stem>, out/<stem>.o, out/<stem>.o.undef), two `with run`s of one
