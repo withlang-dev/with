@@ -1,0 +1,435 @@
+//! expect-stdout: ok
+// #2363: pure-With tools/wasm2c.with decodes WebAssembly binary sections
+// and translates MVP + sign-extension + saturating-trunc + bulk-memory +
+// multi-value block instructions into portable C99 that compiles and runs
+// natively via `with cc`, while failing loudly on malformed inputs.
+
+use pre_d_build_runner
+use std.fs
+use std.process
+use std.string
+use std.sysinfo
+
+fn uleb(v: i32) -> List[u8]:
+    var out: List[u8] = []
+    var cur = v as u32
+    while true:
+        var b = (cur & 0x7Fu32) as u8
+        cur = cur >> 7
+        if cur != 0: b = b | 0x80u8
+        out.push(b)
+        if cur == 0: break
+    out
+
+fn sleb32(v: i32) -> List[u8]:
+    var out: List[u8] = []
+    var cur = v
+    while true:
+        var b = (cur & 0x7F) as u8
+        cur = cur >> 7
+        let done = (cur == 0 and (b & 0x40u8) == 0) or (cur == -1 and (b & 0x40u8) != 0)
+        if not done: b = b | 0x80u8
+        out.push(b)
+        if done: break
+    out
+
+fn append_bytes(dst: List[u8], src: &List[u8]) -> List[u8]:
+    for b in src:
+        dst.push(b)
+    dst
+
+fn append_str_bytes(dst: List[u8], s: &str) -> List[u8]:
+    var out = append_bytes(dst, uleb(s.len() as i32))
+    var i: i64 = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out
+
+fn section(id: u8, payload: &List[u8]) -> List[u8]:
+    var out: List[u8] = []
+    out.push(id)
+    out = append_bytes(out, uleb(payload.len() as i32))
+    out = append_bytes(out, payload)
+    out
+
+fn bytes_to_str(bs: &List[u8]) -> str:
+    var sb = StringBuilder.new()
+    for b in bs:
+        sb.push_byte(b)
+    sb.to_str()
+
+fn wasm_header() -> List[u8]:
+    [0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8]
+
+fn encode_body(locals: &List[u8], code: &List[u8]) -> List[u8]:
+    var body: List[u8] = []
+    body = append_bytes(body, locals)
+    body = append_bytes(body, code)
+    body.push(0x0Bu8)
+    var out: List[u8] = []
+    out = append_bytes(out, uleb(body.len() as i32))
+    out = append_bytes(out, body)
+    out
+
+// Build a comprehensive wasm module exercising:
+//   f0: arith_i32(a, b) -> (a + b) * 3 - (a / b) + clz(b) + ctz(b) + popcnt(b) + rotl(a, 5) + ext8_s(a)
+//   f1: rem_min_i32() -> INT32_MIN % -1 (must return 0 without trapping)
+//   f2: arith_i64(a, b) -> (a >>_s 3) ^ rotr(b, 7) ^ clz(a) ^ ext32_s(a)
+//   f3: branch_loop(n) -> sum 1..n via loop + br_if + br_table + if/else result + select
+//   f4: helper_double(x) -> x * 2
+//   f5: helper_triple(x) -> x * 3
+//   f6: dispatch_indirect(idx, x) -> call_indirect(table 0, idx)(x)
+//   f7: mem_bulk_and_global(x) -> tests active data, memory.init (passive), data.drop,
+//       memory.copy, memory.fill, memory.grow, load/store, global.get/set
+//   f8: float_and_sat(x: f64) -> i64.trunc_sat_f64_s(f64.nearest(f64.max(x, -10.5)))
+//   f9: start_fn() -> sets global 0 = 42 at module init
+fn build_full_test_wasm() -> str:
+    var w = wasm_header()
+
+    // Section 1: Types
+    // 0: (i32, i32) -> i32
+    // 1: () -> i32
+    // 2: (i64, i64) -> i64
+    // 3: (i32) -> i32
+    // 4: (f64) -> i64
+    // 5: () -> ()
+    var tsec: List[u8] = [6u8]
+    tsec = append_bytes(tsec, [0x60u8, 2u8, 0x7Fu8, 0x7Fu8, 1u8, 0x7Fu8])
+    tsec = append_bytes(tsec, [0x60u8, 0u8, 1u8, 0x7Fu8])
+    tsec = append_bytes(tsec, [0x60u8, 2u8, 0x7Eu8, 0x7Eu8, 1u8, 0x7Eu8])
+    tsec = append_bytes(tsec, [0x60u8, 1u8, 0x7Fu8, 1u8, 0x7Fu8])
+    tsec = append_bytes(tsec, [0x60u8, 1u8, 0x7Cu8, 1u8, 0x7Eu8])
+    tsec = append_bytes(tsec, [0x60u8, 0u8, 0u8])
+    w = append_bytes(w, section(1u8, tsec))
+
+    // Section 3: Functions (10 funcs: f0..f9)
+    let fsec: List[u8] = [10u8, 0u8, 1u8, 2u8, 3u8, 3u8, 3u8, 0u8, 3u8, 4u8, 5u8]
+    w = append_bytes(w, section(3u8, fsec))
+
+    // Section 4: Table (1 funcref table, min=2, no max — matches LLVM wasm-ld shape)
+    let tblsec: List[u8] = [1u8, 0x70u8, 0x00u8, 2u8]
+    w = append_bytes(w, section(4u8, tblsec))
+
+    // Section 5: Memory (1 memory, min=1, max=4)
+    let memsec: List[u8] = [1u8, 0x01u8, 1u8, 4u8]
+    w = append_bytes(w, section(5u8, memsec))
+
+    // Section 6: Global (1 mutable i32 global initialized to 10)
+    var gsec: List[u8] = [1u8, 0x7Fu8, 0x01u8, 0x41u8]
+    gsec = append_bytes(gsec, sleb32(10))
+    gsec.push(0x0Bu8)
+    w = append_bytes(w, section(6u8, gsec))
+
+    // Section 7: Exports
+    var esec: List[u8] = [8u8]
+    esec = append_str_bytes(esec, "arith_i32")
+    esec = append_bytes(esec, [0x00u8, 0u8])
+    esec = append_str_bytes(esec, "rem_min_i32")
+    esec = append_bytes(esec, [0x00u8, 1u8])
+    esec = append_str_bytes(esec, "arith_i64")
+    esec = append_bytes(esec, [0x00u8, 2u8])
+    esec = append_str_bytes(esec, "branch_loop")
+    esec = append_bytes(esec, [0x00u8, 3u8])
+    esec = append_str_bytes(esec, "dispatch_indirect")
+    esec = append_bytes(esec, [0x00u8, 6u8])
+    esec = append_str_bytes(esec, "mem_bulk_and_global")
+    esec = append_bytes(esec, [0x00u8, 7u8])
+    esec = append_str_bytes(esec, "float_and_sat")
+    esec = append_bytes(esec, [0x00u8, 8u8])
+    esec = append_str_bytes(esec, "memory")
+    esec = append_bytes(esec, [0x02u8, 0u8])
+    w = append_bytes(w, section(7u8, esec))
+
+    // Section 8: Start (f9 sets g0 = 42)
+    let ssec: List[u8] = [9u8]
+    w = append_bytes(w, section(8u8, ssec))
+
+    // Section 9: Elem (table 0 at offset 0: [f4, f5])
+    let elsec: List[u8] = [1u8, 0x00u8, 0x41u8, 0x00u8, 0x0Bu8, 2u8, 4u8, 5u8]
+    w = append_bytes(w, section(9u8, elsec))
+
+    // Section 12: DataCount (2 segments: 1 active, 1 passive)
+    let dcsec: List[u8] = [2u8]
+    w = append_bytes(w, section(12u8, dcsec))
+
+    // Section 10: Code
+    var csec: List[u8] = [10u8]
+
+    // f0: arith_i32(a, b) = ((a + b) * 3 - (a /_s b)) + clz(b) + ctz(b) + popcnt(b) + rotl(a, 5) + ext8_s(a)
+    let f0_code: List[u8] = [
+        0x20u8, 0u8, 0x20u8, 1u8, 0x6Au8,             // a + b
+        0x41u8, 3u8, 0x6Cu8,                          // * 3
+        0x20u8, 0u8, 0x20u8, 1u8, 0x6Du8, 0x6Bu8,     // - (a /_s b)
+        0x20u8, 1u8, 0x67u8, 0x6Au8,                  // + clz(b)
+        0x20u8, 1u8, 0x68u8, 0x6Au8,                  // + ctz(b)
+        0x20u8, 1u8, 0x69u8, 0x6Au8,                  // + popcnt(b)
+        0x20u8, 0u8, 0x41u8, 5u8, 0x77u8, 0x6Au8,     // + rotl(a, 5)
+        0x20u8, 0u8, 0xC0u8, 0x6Au8,                  // + i32.extend8_s(a)
+    ]
+    csec = append_bytes(csec, encode_body([0u8], f0_code))
+
+    // f1: rem_min_i32() = INT32_MIN % -1 == 0
+    var f1_code: List[u8] = [0x41u8]
+    f1_code = append_bytes(f1_code, sleb32(-2147483648))
+    f1_code.push(0x41u8)
+    f1_code = append_bytes(f1_code, sleb32(-1))
+    f1_code.push(0x6Fu8) // i32.rem_s
+    csec = append_bytes(csec, encode_body([0u8], f1_code))
+
+    // f2: arith_i64(a, b) = (a >>_s 3) ^ rotr(b, 7) ^ clz(a) ^ ext32_s(a)
+    let f2_code: List[u8] = [
+        0x20u8, 0u8, 0x42u8, 3u8, 0x87u8,             // a >>_s 3
+        0x20u8, 1u8, 0x42u8, 7u8, 0x8Au8, 0x85u8,     // ^ rotr(b, 7)
+        0x20u8, 0u8, 0x79u8, 0x85u8,                  // ^ clz(a)
+        0x20u8, 0u8, 0xC4u8, 0x85u8,                  // ^ i64.extend32_s(a)
+    ]
+    csec = append_bytes(csec, encode_body([0u8], f2_code))
+
+    // f3: branch_loop(n):
+    //   local 1 = acc, local 2 = i
+    //   if n <= 0 -> select(100, 200, n == 0) via if/else (result i32)
+    //   else loop summing 1..n, then add br_table bonus: n==1 -> 10, n==2 -> 20, default -> 30
+    let f3_locals: List[u8] = [1u8, 2u8, 0x7Fu8] // 2 x i32 locals (l1=acc, l2=i)
+    var f3_code: List[u8] = [
+        // if (n <= 0) -> i32
+        0x20u8, 0u8, 0x41u8, 0u8, 0x4Cu8,             // n <=_s 0
+        0x04u8, 0x7Fu8,                               // if (result i32)
+            0x41u8,                                   // i32.const 100
+    ]
+    f3_code = append_bytes(f3_code, sleb32(100))
+    f3_code.push(0x41u8)                              // i32.const 200
+    f3_code = append_bytes(f3_code, sleb32(200))
+    f3_code = append_bytes(f3_code, [
+            0x20u8, 0u8, 0x45u8,                      // n == 0
+            0x1Bu8,                                   // select
+        0x05u8,                                       // else
+            // acc = 0, i = 1
+            0x41u8, 1u8, 0x21u8, 2u8,
+            0x03u8, 0x40u8,                           // loop
+                0x20u8, 1u8, 0x20u8, 2u8, 0x6Au8, 0x21u8, 1u8, // acc += i
+                0x20u8, 2u8, 0x41u8, 1u8, 0x6Au8, 0x22u8, 2u8, // i = i + 1 (tee)
+                0x20u8, 0u8, 0x4Cu8,                  // i <=_s n
+                0x0Du8, 0u8,                          // br_if 0 (loop)
+            0x0Bu8,                                   // end loop
+            // br_table bonus into block (result i32)
+            0x02u8, 0x7Fu8,                           // outer block (result i32)
+                0x02u8, 0x40u8,                       // case 0/1 block
+                    0x02u8, 0x40u8,                   // case 2 block
+                        0x20u8, 0u8,                  // switch on n
+                        0x0Eu8, 3u8, 0u8, 1u8, 0u8, 0u8, // br_table [0,1,0] default 0
+                    0x0Bu8,                           // end inner -> default / case 0 / case 2
+                    0x41u8, 30u8, 0x0Cu8, 1u8,        // br outer with 30
+                0x0Bu8,                               // end mid -> case 1 (n == 1)
+                0x41u8, 10u8,                         // fall through to outer with 10
+            0x0Bu8,                                   // end outer block
+            0x20u8, 1u8, 0x6Au8,                      // acc + bonus
+        0x0Bu8,                                       // end if
+    ])
+    csec = append_bytes(csec, encode_body(f3_locals, f3_code))
+
+    // f4: helper_double(x) = x * 2
+    let f4_code: List[u8] = [0x20u8, 0u8, 0x41u8, 2u8, 0x6Cu8]
+    csec = append_bytes(csec, encode_body([0u8], f4_code))
+
+    // f5: helper_triple(x) = x * 3
+    let f5_code: List[u8] = [0x20u8, 0u8, 0x41u8, 3u8, 0x6Cu8]
+    csec = append_bytes(csec, encode_body([0u8], f5_code))
+
+    // f6: dispatch_indirect(idx, x) = table0[idx](x) (type 3: i32 -> i32)
+    let f6_code: List[u8] = [0x20u8, 1u8, 0x20u8, 0u8, 0x11u8, 3u8, 0u8]
+    csec = append_bytes(csec, encode_body([0u8], f6_code))
+
+    // f7: mem_bulk_and_global(x):
+    //   - read active data byte at m0[16] (= 0x2A = 42)
+    //   - memory.init passive seg 1 (4 bytes: 1,2,3,4) into m0[64]
+    //   - data.drop seg 1
+    //   - memory.copy m0[64..68] -> m0[80..84]
+    //   - memory.fill m0[96..100] with 7
+    //   - old_pages = memory.grow(1) (was 1 -> returns 1, now memory.size == 2)
+    //   - g0 = g0 + x; return g0 + m0[16] + m0[82] + m0[99] + old_pages + memory.size
+    let f7_locals: List[u8] = [1u8, 1u8, 0x7Fu8] // l1 = old_pages
+    var f7_code: List[u8] = [0x41u8]
+    f7_code = append_bytes(f7_code, sleb32(64))
+    f7_code = append_bytes(f7_code, [
+        0x41u8, 0u8, 0x41u8, 4u8, 0xFCu8, 8u8, 1u8, 0u8, // memory.init seg=1 mem=0
+        0xFCu8, 9u8, 1u8,                                // data.drop seg=1
+        0x41u8,                                          // dst=80
+    ])
+    f7_code = append_bytes(f7_code, sleb32(80))
+    f7_code.push(0x41u8)                                 // src=64
+    f7_code = append_bytes(f7_code, sleb32(64))
+    f7_code = append_bytes(f7_code, [
+        0x41u8, 4u8, 0xFCu8, 10u8, 0u8, 0u8,             // memory.copy
+        0x41u8,                                          // dst=96
+    ])
+    f7_code = append_bytes(f7_code, sleb32(96))
+    f7_code = append_bytes(f7_code, [
+        0x41u8, 7u8, 0x41u8, 4u8, 0xFCu8, 11u8, 0u8,     // memory.fill
+        0x41u8, 1u8, 0x40u8, 0u8, 0x21u8, 1u8,           // old_pages = memory.grow(1)
+        0x23u8, 0u8, 0x20u8, 0u8, 0x6Au8, 0x24u8, 0u8,   // g0 = g0 + x
+        0x23u8, 0u8,
+        0x41u8, 16u8, 0x2Du8, 0u8, 0u8, 0x6Au8,          // + load8_u(16) == 42
+        0x41u8,                                          // 82
+    ])
+    f7_code = append_bytes(f7_code, sleb32(82))
+    f7_code = append_bytes(f7_code, [
+        0x2Du8, 0u8, 0u8, 0x6Au8,                        // + load8_u(82) == 3
+        0x41u8,                                          // 99
+    ])
+    f7_code = append_bytes(f7_code, sleb32(99))
+    f7_code = append_bytes(f7_code, [
+        0x2Du8, 0u8, 0u8, 0x6Au8,                        // + load8_u(99) == 7
+        0x20u8, 1u8, 0x6Au8,                             // + old_pages == 1
+        0x3Fu8, 0u8, 0x6Au8,                             // + memory.size == 2
+    ])
+    csec = append_bytes(csec, encode_body(f7_locals, f7_code))
+
+    // f8: float_and_sat(x: f64) -> i64.trunc_sat_f64_s(f64.nearest(f64.max(x, -10.5)))
+    // -10.5 in IEEE754 f64 LE: 0xC025000000000000 -> 00 00 00 00 00 00 25 C0
+    let f8_code: List[u8] = [
+        0x20u8, 0u8,
+        0x44u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x25u8, 0xC0u8,
+        0xA5u8,                                       // f64.max
+        0x9Eu8,                                       // f64.nearest
+        0xFCu8, 6u8,                                  // i64.trunc_sat_f64_s
+    ]
+    csec = append_bytes(csec, encode_body([0u8], f8_code))
+
+    // f9: start_fn() -> g0 = 42
+    let f9_code: List[u8] = [0x41u8, 42u8, 0x24u8, 0u8]
+    csec = append_bytes(csec, encode_body([0u8], f9_code))
+
+    w = append_bytes(w, section(10u8, csec))
+
+    // Section 11: Data (2 segments)
+    // seg 0 (active, mem 0, offset 16): [42]
+    // seg 1 (passive): [1, 2, 3, 4]
+    let dsec: List[u8] = [
+        2u8,
+        0x00u8, 0x41u8, 16u8, 0x0Bu8, 1u8, 42u8,
+        0x01u8, 4u8, 1u8, 2u8, 3u8, 4u8,
+    ]
+    w = append_bytes(w, section(11u8, dsec))
+
+    bytes_to_str(w)
+
+fn main:
+    let root = p7_repo_root()
+    let tool = p7_join(root, "tools/wasm2c.with")
+    let case_dir = p7_prepare_case("wasm2c_translate_2363", "wasm2c_translate")
+
+    // 1. Build tools/wasm2c.with once so repeated invocations are instant.
+    let tool_bin = p7_join(case_dir, if os() == "Windows": "wasm2c.exe" else: "wasm2c")
+    let built_tool = p7_run(case_dir, "build_wasm2c", "build\0" ++ tool ++ "\0-o\0" ++ tool_bin ++ "\0")
+    p7_assert_success(built_tool, "build tools/wasm2c.with")
+
+    // 2. Write synthetic full-coverage wasm module and test --check + translation.
+    let wasm_path = p7_join(case_dir, "suite.wasm")
+    let c_path = p7_join(case_dir, "suite.c")
+    let c_big_path = p7_join(case_dir, "suite_big.c")
+    assert(write_file(wasm_path, build_full_test_wasm()) == 0)
+
+    let chk = run_to_files_in(case_dir, &[tool_bin, wasm_path, "--check"], p7_join(case_dir, "chk.out"), p7_join(case_dir, "chk.err"))
+    assert(chk.code == 0)
+    let chk_out = read_file(p7_join(case_dir, "chk.out")) ?? ""
+    assert(chk_out.contains("types=6 imports=0 funcs=10 tables=1 mems=1 globals=1"))
+    assert(chk_out.contains("exports=8 elems=1 bodies=10 datas=2"))
+
+    let tr = run_to_files_in(case_dir, &[tool_bin, wasm_path, c_path, "--module=testmod"], p7_join(case_dir, "tr.out"), p7_join(case_dir, "tr.err"))
+    assert(tr.code == 0)
+
+    // 3. Big-endian emission check (verifies byteswap helpers are wired).
+    let tr_big = run_to_files_in(case_dir, &[tool_bin, wasm_path, c_big_path, "--endian=big"], p7_join(case_dir, "trb.out"), p7_join(case_dir, "trb.err"))
+    assert(tr_big.code == 0)
+    let big_src = read_file(c_big_path) ?? ""
+    assert(big_src.contains("val = i32_byteswap(val);"))
+    assert(big_src.contains("val = i64_byteswap(val);"))
+
+    // 4. Write a pure C99 driver verifying every translated function's runtime behavior.
+    let driver_path = p7_join(case_dir, "driver.c")
+    let driver_src =
+        "#include <math.h>\n" ++
+        "#include <stdint.h>\n" ++
+        "#include <stdio.h>\n" ++
+        "#include <stdlib.h>\n" ++
+        "extern uint32_t testmod_arith_i32(uint32_t, uint32_t);\n" ++
+        "extern uint32_t testmod_rem_min_i32(void);\n" ++
+        "extern uint64_t testmod_arith_i64(uint64_t, uint64_t);\n" ++
+        "extern uint32_t testmod_branch_loop(uint32_t);\n" ++
+        "extern uint32_t testmod_dispatch_indirect(uint32_t, uint32_t);\n" ++
+        "extern uint32_t testmod_mem_bulk_and_global(uint32_t);\n" ++
+        "extern uint64_t testmod_float_and_sat(double);\n" ++
+        "int main(void) {\n" ++
+        "    /* f0: a=0x80 (128 -> ext8_s=-128), b=8 (clz=28, ctz=3, popcnt=1) */\n" ++
+        "    uint32_t a = 128u, b = 8u;\n" ++
+        "    uint32_t exp0 = (a + b) * 3u - (a / b) + 28u + 3u + 1u + ((a << 5) | (a >> 27)) + (uint32_t)(int32_t)(int8_t)a;\n" ++
+        "    if (testmod_arith_i32(a, b) != exp0) return 1;\n" ++
+        "    if (testmod_rem_min_i32() != 0u) return 2;\n" ++
+        "    /* f2: i64 arithmetic + signed right shift + rotr + clz + ext32_s */\n" ++
+        "    uint64_t a64 = UINT64_C(0xFFFFFFFF80000000), b64 = UINT64_C(0x0123456789ABCDEF);\n" ++
+        "    uint64_t exp2 = (uint64_t)((int64_t)a64 >> 3) ^ ((b64 >> 7) | (b64 << 57)) ^ UINT64_C(0) ^ (uint64_t)(int64_t)(int32_t)a64;\n" ++
+        "    if (testmod_arith_i64(a64, b64) != exp2) return 3;\n" ++
+        "    /* f3: control flow: if/else, select, loop, br_if, br_table */\n" ++
+        "    if (testmod_branch_loop(0u) != 100u) return 4;\n" ++
+        "    if (testmod_branch_loop((uint32_t)-5) != 200u) return 5;\n" ++
+        "    if (testmod_branch_loop(1u) != 11u) return 6;\n" ++
+        "    if (testmod_branch_loop(5u) != 45u) return 7;\n" ++
+        "    /* f6: call_indirect via table + elem */\n" ++
+        "    if (testmod_dispatch_indirect(0u, 21u) != 42u) return 8;\n" ++
+        "    if (testmod_dispatch_indirect(1u, 21u) != 63u) return 9;\n" ++
+        "    /* f7: start set g0=42; +5 -> g0=47; +42 +3 +7 +1 +2 = 102 */\n" ++
+        "    if (testmod_mem_bulk_and_global(5u) != 102u) return 10;\n" ++
+        "    /* f8: f64.max / nearest (round-to-even) / i64.trunc_sat_f64_s */\n" ++
+        "    if ((int64_t)testmod_float_and_sat(2.5) != 2) return 11;\n" ++
+        "    if ((int64_t)testmod_float_and_sat(3.5) != 4) return 12;\n" ++
+        "    if ((int64_t)testmod_float_and_sat(-99.0) != -10) return 13;\n" ++
+        "    if ((int64_t)testmod_float_and_sat(1e30) != INT64_MAX) return 14;\n" ++
+        "    if ((int64_t)testmod_float_and_sat(NAN) != 0) return 15;\n" ++
+        "    printf(\"all-pass\\n\");\n" ++
+        "    return 0;\n" ++
+        "}\n"
+    assert(write_file(driver_path, driver_src) == 0)
+
+    let exe_path = p7_join(case_dir, if os() == "Windows": "suite_native.exe" else: "suite_native")
+    let cc_args = if os() == "Windows":
+        "cc\0-O1\0-std=c99\0-Wno-unused-label\0" ++ c_path ++ "\0" ++ driver_path ++ "\0-o\0" ++ exe_path ++ "\0"
+    else:
+        "cc\0-O1\0-std=c99\0-Wno-unused-label\0" ++ c_path ++ "\0" ++ driver_path ++ "\0-lm\0-o\0" ++ exe_path ++ "\0"
+    let cc_res = p7_run(case_dir, "compile_suite", cc_args)
+    p7_assert_success(cc_res, "compile translated C suite with with cc")
+
+    let run_res = run_to_files_in(case_dir, &[exe_path], p7_join(case_dir, "run.out"), p7_join(case_dir, "run.err"))
+    assert(run_res.code == 0)
+    assert((read_file(p7_join(case_dir, "run.out")) ?? "").trim() == "all-pass")
+
+    // 5. Verify loud failures (No Silent Fallbacks) on malformed wasm inputs.
+    let bad_magic = p7_join(case_dir, "bad_magic.wasm")
+    assert(write_file(bad_magic, "not a wasm module") == 0)
+    let r1 = run_to_files_in(case_dir, &[tool_bin, bad_magic, "--check"], p7_join(case_dir, "r1.out"), p7_join(case_dir, "r1.err"))
+    assert(r1.code != 0)
+    assert((read_file(p7_join(case_dir, "r1.err")) ?? "").contains("missing \\0asm magic"))
+
+    let bad_ver = p7_join(case_dir, "bad_ver.wasm")
+    assert(write_file(bad_ver, bytes_to_str([0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x02u8, 0x00u8, 0x00u8, 0x00u8])) == 0)
+    let r2 = run_to_files_in(case_dir, &[tool_bin, bad_ver, "--check"], p7_join(case_dir, "r2.out"), p7_join(case_dir, "r2.err"))
+    assert(r2.code != 0)
+    assert((read_file(p7_join(case_dir, "r2.err")) ?? "").contains("unsupported WebAssembly binary version 2"))
+
+    let bad_sec = p7_join(case_dir, "bad_sec.wasm")
+    assert(write_file(bad_sec, bytes_to_str([0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 99u8, 0u8])) == 0)
+    let r3 = run_to_files_in(case_dir, &[tool_bin, bad_sec, "--check"], p7_join(case_dir, "r3.out"), p7_join(case_dir, "r3.err"))
+    assert(r3.code != 0)
+    assert((read_file(p7_join(case_dir, "r3.err")) ?? "").contains("unknown wasm section id 99"))
+
+    var bad_op_bytes = wasm_header()
+    bad_op_bytes = append_bytes(bad_op_bytes, section(1u8, [1u8, 0x60u8, 0u8, 0u8]))
+    bad_op_bytes = append_bytes(bad_op_bytes, section(3u8, [1u8, 0u8]))
+    bad_op_bytes = append_bytes(bad_op_bytes, section(10u8, [1u8, 3u8, 0u8, 0xFEu8, 0x0Bu8]))
+    let bad_op = p7_join(case_dir, "bad_op.wasm")
+    assert(write_file(bad_op, bytes_to_str(bad_op_bytes)) == 0)
+    let r4 = run_to_files_in(case_dir, &[tool_bin, bad_op, p7_join(case_dir, "bad_op.c")], p7_join(case_dir, "r4.out"), p7_join(case_dir, "r4.err"))
+    assert(r4.code != 0)
+    assert((read_file(p7_join(case_dir, "r4.err")) ?? "").contains("unsupported wasm opcode 0xFE"))
+
+    print("ok")
