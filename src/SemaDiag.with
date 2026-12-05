@@ -13,6 +13,7 @@ use std.string.StringBuilder
 use SemaTypes
 use SemaVector
 use compiler.ContractRender
+use compiler.BundleInterfaces
 use rt.rt_core
 use std.collections.Minted
 
@@ -260,6 +261,37 @@ impl Sema:
         emit_error(f"c_import symbol '{target_name}' was omitted: {detail}{at}{direction}", node)
         true
 
+    // #3401: package bundle `.wi` files omit private declarations so edits to
+    // private items never invalidate importers; the manifest carries private
+    // names only so compile errors still report package privacy (§18.3).
+    mut fn emit_bundled_private_symbol_error(name: &str, node: i32) -> bool:
+        let mods = bundle_private_symbol_modules(name)
+        if mods.len() == 0: return false
+        var loaded_any = false
+        for mod_canon in mods:
+            for mp in module_paths:
+                if bundle_canonical_module_path(mp) != mod_canon: continue
+                loaded_any = true
+                if module_visible_no_prelude(mp) != 0:
+                    emit_error("symbol '" ++ name ++ "' is private to its package (declared in '" ++ mp ++ "', §18.3)", node)
+                    return true
+        if loaded_any:
+            emit_error("symbol '" ++ name ++ "' is not visible from this module", node)
+            return true
+        false
+
+    mut fn emit_bundled_private_method_error(receiver_name: &str, method_name: &str, node: i32) -> bool:
+        let qname = receiver_name ++ "." ++ method_name
+        let mods = bundle_private_method_modules(qname)
+        if mods.len() == 0: return false
+        var shown = mods[0]
+        for mp in module_paths:
+            if bundle_canonical_module_path(mp) == mods[0]:
+                shown = mp
+                break
+        diags.emit(Diagnostic.err(f"method '{qname}' is private to its package (declared in '{shown}', §18.3)", diagnostic_node_span(node)))
+        true
+
     mut fn emit_unknown_type_error(sym: i32, node: i32):
         if with_getenv_str("WITH_DEBUG_SUBST").len() > 0:
             let ut_named = (named_types.contains(sym)) as i32
@@ -275,7 +307,9 @@ impl Sema:
             return
         if emit_ci_omitted_symbol_error(sym, node):
             return
-        let target_name = pool_resolve(sym)
+        let target_name = with_str_clone_ref(pool_resolve(sym))
+        if emit_bundled_private_symbol_error(target_name, node):
+            return
         let suggestion = suggest_type_name(target_name, node)
         emit_error_with_suggestion(unknown_type_message(sym), node, suggestion)
 

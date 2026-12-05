@@ -29,6 +29,7 @@ use compiler.AbiStamp
 use compiler.BundleInterfaces
 use compiler.BundleInterfaceEmit
 use compiler.BundleFingerprint
+use compiler.PackageBundles
 use compiler.EmbeddedBundles
 use compiler.EmbeddedRuntime
 use FnAbi
@@ -384,6 +385,7 @@ type Compilation {
     // before any import resolves).
     link_bundles: List[str],
     link_bundles_loaded: bool,
+    package_bundles_loaded: bool,
     // D38: `--emit-bundle-manifest` path for emit_object_to_path ("" = none).
     bundle_manifest_path: str,
     // D39: `--emit-bundle-interface` / `--bundle-fingerprint` paths ("" =
@@ -428,6 +430,7 @@ fn Compilation.init -> Compilation:
         link_rpaths: [],
         link_bundles: [],
         link_bundles_loaded: false,
+        package_bundles_loaded: false,
         bundle_manifest_path: "",
         bundle_interface_path: "",
         bundle_fingerprint_path: "",
@@ -462,6 +465,7 @@ impl Compilation:
     mut fn set_link_bundles(prefixes: &List[str]):
         link_bundles = driver_clone_str_list(prefixes)
         link_bundles_loaded = false
+        package_bundles_loaded = false
 
     // D39: `--bundle-corpus <rel>` and `--bundle-fingerprint <path>` — on
     // `check` too, the second fingerprint pass runs on the emitted .wi. The
@@ -472,6 +476,8 @@ impl Compilation:
         bundle_fingerprint_path = with_str_clone_ref(fingerprint_path)
         let taken_zcu = move self.zcu
         taken_zcu.bundle_corpus = with_str_clone_ref(corpus)
+        if bundle_corpus_is_pkg(corpus) and taken_zcu.import_root_dir.len() == 0:
+            taken_zcu.import_root_dir = bundle_corpus_base(corpus)
         zcu = taken_zcu
 
     // The exported-declaration model of the corpus in the finalized Sema
@@ -563,67 +569,121 @@ impl Compilation:
     // manifest whose abi-sha differs from this compiler's is a hard error
     // (#761: never a mixed-ABI link); an unstamped compiler (stage1) carries
     // no identity to compare, so it links on the bootstrap plan's trust.
+    mut fn load_one_bundle(prefix_path: &str, pkg_dir_override: &str) -> bool:
+        let obj_path = prefix_path ++ ".o"
+        let manifest_path = prefix_path ++ ".manifest"
+        let wi_path = prefix_path ++ ".wi"
+        if runtime_file_exists(obj_path) == 0:
+            with_eprint("error: --link-bundle: missing bundle object " ++ obj_path)
+            return false
+        let manifest = runtime_read_file(manifest_path)
+        if manifest.len() == 0:
+            with_eprint("error: --link-bundle: missing or empty bundle manifest " ++ manifest_path)
+            return false
+        let bundle_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
+        if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi):
+            with_eprint("error: --link-bundle: " ++ manifest_path ++ " was built for ABI " ++ bundle_abi ++ " but this compiler is " ++ compiler_abi_sha() ++ " (a .wo never links across ABI identities; rebuild the bundle)")
+            return false
+        // D138: its runtime imports under the contracts it was built
+        // against (the runtime bundle itself is judged by generation).
+        if not bundle_manifest_is_runtime(manifest):
+            let drift = link_stage_bundle_import_drift(prefix_path, manifest)
+            if drift.len() > 0:
+                with_eprint(drift)
+                return false
+        let prefixes = bundle_manifest_prefixes(manifest)
+        if prefixes.len() == 0:
+            with_eprint("error: --link-bundle: no `prefix` lines in " ++ manifest_path)
+            return false
+        let wi_text = runtime_read_file(wi_path)
+        if wi_text.len() == 0:
+            with_eprint("error: --link-bundle: missing or empty bundle interface " ++ wi_path)
+            return false
+        let init_symbol = link_stage_bundle_manifest_field(manifest, "init")
+        if init_symbol.len() > 0:
+            bundle_register_init_symbol(init_symbol)
+            for raw_line in manifest.split("\n"):
+                if raw_line.starts_with("dep-init "):
+                    let dep_sym = raw_line.slice(9, raw_line.len()).trim()
+                    if dep_sym.len() > 0:
+                        bundle_register_init_dep(dep_sym, init_symbol)
+        for raw_line in manifest.split("\n"):
+            if raw_line.starts_with("private "):
+                let rest = raw_line.slice(8, raw_line.len()).trim()
+                let sp = rest.find(" ")
+                if sp > 0:
+                    bundle_register_private_symbol(rest.slice(0, sp), rest.slice(sp + 1, rest.len()).trim())
+            else if raw_line.starts_with("private-method "):
+                let rest = raw_line.slice(15, raw_line.len()).trim()
+                let sp = rest.find(" ")
+                if sp > 0:
+                    bundle_register_private_method(rest.slice(0, sp), rest.slice(sp + 1, rest.len()).trim())
+        // D39 pairing check: the interface the object was built with is
+        // the one being loaded — interface N never pairs with object N+1.
+        let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
+        if manifest_wi_sha.len() == 0:
+            with_eprint("error: --link-bundle: " ++ manifest_path ++ " records no interface-sha; rebuild the bundle with --emit-bundle-interface")
+            return false
+        let loaded_wi_sha = bundle_text_sha256(wi_text)
+        if loaded_wi_sha != manifest_wi_sha:
+            with_eprint("error: --link-bundle: " ++ wi_path ++ " (sha256 " ++ loaded_wi_sha ++ ") is not the interface " ++ manifest_path ++ " was built with (" ++ manifest_wi_sha ++ "); rebuild the bundle")
+            return false
+        let bundled_package = link_stage_bundle_manifest_field(manifest, "package")
+        if pkg_dir_override.len() > 0 and bundled_package.len() > 0:
+            bundle_register_package_dir(pkg_dir_override, "<pkg:" ++ bundled_package ++ ">")
+        if (if bundled_package.len() > 0: bundle_interfaces_register_package_wi(bundled_package, wi_text) else: bundle_interfaces_register_wi(wi_text)) == 0:
+            with_eprint("error: --link-bundle: no `module <path>` sections in " ++ wi_path)
+            return false
+        if not link_objects.contains(obj_path):
+            link_objects.push(with_str_clone_ref(obj_path))
+        // The object joins the link explicitly, so on-demand selection
+        // must not extract an embedded copy of the same modules.
+        link_stage_add_explicit_bundle_prefixes(prefixes)
+        let taken_zcu = move self.zcu
+        taken_zcu.add_link_bundle_prefixes(prefixes)
+        zcu = taken_zcu
+        true
+
     mut fn load_link_bundles() -> bool:
         if link_bundles_loaded:
             return true
         link_bundles_loaded = true
+        if config.tool_mode_entry_path.len() == 0:
+            bundle_reset_compilation_state()
+        if bundle_corpus_is_pkg(bundle_corpus):
+            bundle_register_package_dir(bundle_corpus_base(bundle_corpus), bundle_corpus_pkg_prefix(bundle_corpus))
         if not register_embedded_bundle_interfaces():
             return false
-        for bi in 0..link_bundles.len():
-            let prefix_path = link_bundles[bi]
-            let obj_path = prefix_path ++ ".o"
-            let manifest_path = prefix_path ++ ".manifest"
-            let wi_path = prefix_path ++ ".wi"
-            if runtime_file_exists(obj_path) == 0:
-                with_eprint("error: --link-bundle: missing bundle object " ++ obj_path)
+        for spec in link_bundles:
+            var prefix = with_str_clone_ref(spec)
+            var pkg_dir = ""
+            let eq = spec.find("=")
+            if eq > 0 and eq + 1 < spec.len():
+                let rhs = spec.slice(eq + 1, spec.len())
+                if runtime_file_exists(rhs ++ ".manifest") != 0 or runtime_file_exists(spec ++ ".manifest") == 0:
+                    pkg_dir = spec.slice(0, eq)
+                    prefix = rhs
+            if not load_one_bundle(prefix, pkg_dir):
                 return false
-            let manifest = runtime_read_file(manifest_path)
-            if manifest.len() == 0:
-                with_eprint("error: --link-bundle: missing or empty bundle manifest " ++ manifest_path)
+        true
+
+    // #3401: automatically discover, cache-check/build, and load package
+    // bundles for workspace-member dependencies of `entry_path` (never the
+    // program's own package). In tool/build-file mode (D235), dependencies
+    // stay on source and are hash-checked against any matching bundle.
+    mut fn prepare_package_bundles(entry_path: &str, entry_text_override: &str) -> bool:
+        if package_bundles_loaded or emit_c_in_unit or bundle_corpus.len() > 0:
+            return true
+        if config.no_std or config.alloc_mode or not config.runtime_available:
+            return true
+        package_bundles_loaded = true
+        let plan = pkg_bundle_discover_and_build(entry_path, entry_text_override, config.overflow_mode, config.tool_mode_entry_path.len() > 0, link_bundles)
+        if not plan.ok:
+            runtime_eprint("error: " ++ plan.error_msg)
+            return false
+        for entry in plan.entries:
+            if not load_one_bundle(entry.prefix, entry.pkg_dir):
                 return false
-            let bundle_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
-            if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi):
-                with_eprint("error: --link-bundle: " ++ manifest_path ++ " was built for ABI " ++ bundle_abi ++ " but this compiler is " ++ compiler_abi_sha() ++ " (a .wo never links across ABI identities; rebuild the bundle)")
-                return false
-            // D138: its runtime imports under the contracts it was built
-            // against (the runtime bundle itself is judged by generation).
-            if not bundle_manifest_is_runtime(manifest):
-                let drift = link_stage_bundle_import_drift(prefix_path, manifest)
-                if drift.len() > 0:
-                    with_eprint(drift)
-                    return false
-            let prefixes = bundle_manifest_prefixes(manifest)
-            if prefixes.len() == 0:
-                with_eprint("error: --link-bundle: no `prefix` lines in " ++ manifest_path)
-                return false
-            let wi_text = runtime_read_file(wi_path)
-            if wi_text.len() == 0:
-                with_eprint("error: --link-bundle: missing or empty bundle interface " ++ wi_path)
-                return false
-            let init_symbol = link_stage_bundle_manifest_field(manifest, "init")
-            if init_symbol.len() > 0: bundle_register_init_symbol(init_symbol)
-            // D39 pairing check: the interface the object was built with is
-            // the one being loaded — interface N never pairs with object N+1.
-            let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
-            if manifest_wi_sha.len() == 0:
-                with_eprint("error: --link-bundle: " ++ manifest_path ++ " records no interface-sha; rebuild the bundle with --emit-bundle-interface")
-                return false
-            let loaded_wi_sha = bundle_text_sha256(wi_text)
-            if loaded_wi_sha != manifest_wi_sha:
-                with_eprint("error: --link-bundle: " ++ wi_path ++ " (sha256 " ++ loaded_wi_sha ++ ") is not the interface " ++ manifest_path ++ " was built with (" ++ manifest_wi_sha ++ "); rebuild the bundle")
-                return false
-            let bundled_package = link_stage_bundle_manifest_field(manifest, "package")
-            if (if bundled_package.len() > 0: bundle_interfaces_register_package_wi(bundled_package, wi_text) else: bundle_interfaces_register_wi(wi_text)) == 0:
-                with_eprint("error: --link-bundle: no `module <path>` sections in " ++ wi_path)
-                return false
-            if not link_objects.contains(obj_path):
-                link_objects.push(with_str_clone_ref(obj_path))
-            // The object joins the link explicitly, so on-demand selection
-            // must not extract an embedded copy of the same modules.
-            link_stage_add_explicit_bundle_prefixes(prefixes)
-            let taken_zcu = move self.zcu
-            taken_zcu.add_link_bundle_prefixes(prefixes)
-            zcu = taken_zcu
         true
 
     // D39 (batch C3): every bundle this compiler embeds registers its
@@ -726,7 +786,8 @@ impl Compilation:
         out
 
     fn project_config_for_source(source_path: &str) -> ProjectConfig:
-        let cfg = apply_runtime_config(project_config_load_for_source(source_path))
+        let config_source = if zcu.import_root_dir.len() > 0 and bundle_corpus_is_package(bundle_corpus): zcu.import_root_dir ++ "/_.with" else: source_path ++ ""
+        let cfg = apply_runtime_config(project_config_load_for_source(config_source))
         for path in link_search_paths:
             cfg.link_search_paths.push(path)
         for path in link_rpaths:
@@ -800,7 +861,7 @@ impl Compilation:
 
     mut fn compile_file(path: &str) -> AstPool:
         compilation_debug_init("Compilation.compile_file:start " ++ path)
-        if not load_link_bundles():
+        if not load_link_bundles() or not prepare_package_bundles(path, ""):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let pool = taken_zcu.compile_file_frontend_with_config(path, project_config_for_source(path))
@@ -810,7 +871,7 @@ impl Compilation:
 
     mut fn compile_file_with_config(path: &str, cfg: ProjectConfig) -> AstPool:
         compilation_debug_init("Compilation.compile_file_with_config:start " ++ path)
-        if not load_link_bundles():
+        if not load_link_bundles() or not prepare_package_bundles(path, ""):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let pool = taken_zcu.compile_file_frontend_with_config(path, apply_runtime_config(cfg))
@@ -820,7 +881,7 @@ impl Compilation:
 
     mut fn compile_entry_file(path: &str) -> AstPool:
         compilation_debug_init("Compilation.compile_entry_file:start " ++ path)
-        if not load_link_bundles():
+        if not load_link_bundles() or not prepare_package_bundles(path, ""):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let pool = taken_zcu.compile_file_frontend_entry_with_config(path, project_config_for_source(path))
@@ -830,7 +891,7 @@ impl Compilation:
 
     mut fn compile_entry_file_with_config(path: &str, cfg: ProjectConfig) -> AstPool:
         compilation_debug_init("Compilation.compile_entry_file_with_config:start " ++ path)
-        if not load_link_bundles():
+        if not load_link_bundles() or not prepare_package_bundles(path, ""):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let pool = taken_zcu.compile_file_frontend_entry_with_config(path, apply_runtime_config(cfg))
@@ -1188,7 +1249,7 @@ impl Compilation:
         build_binary_to_path(source_path, output_dir ++ "/" ++ stem)
 
     mut fn compile_source_text(source_path: &str, source_text: &str) -> AstPool:
-        if not load_link_bundles():
+        if not load_link_bundles() or not prepare_package_bundles(source_path, source_text):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let source_dir = frontend_dirname(source_path)
@@ -1204,7 +1265,7 @@ impl Compilation:
         pool
 
     mut fn compile_source_text_with_config(source_path: &str, source_text: &str, cfg: ProjectConfig) -> AstPool:
-        if not load_link_bundles():
+        if not load_link_bundles() or not prepare_package_bundles(source_path, source_text):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let source_dir = frontend_dirname(source_path)
@@ -1235,7 +1296,7 @@ impl Compilation:
         if source_paths.len() == 0 or source_texts.len() == 0 or source_paths.len() != source_texts.len():
             runtime_eprint("error: compile_entry_source_texts requires matching non-empty source paths and texts")
             return AstPool.new()
-        if not load_link_bundles():
+        if not load_link_bundles() or not prepare_package_bundles(source_paths[0], source_texts[0]):
             return AstPool.new()
         var taken_zcu = move self.zcu
         let source_path = source_paths[0]
@@ -1520,7 +1581,9 @@ impl Compilation:
         // `with.toml`) says which package: its modules are that package's
         // wherever the source is. A tree bundle of the checkout's own
         // directories says nothing and stays in the checkout's package.
-        if bundle_corpus_is_tree(bundle_corpus):
+        if bundle_corpus_is_pkg(bundle_corpus):
+            text = text ++ "package " ++ bundle_corpus_pkg_name(bundle_corpus) ++ "\n"
+        else if bundle_corpus_is_tree(bundle_corpus):
             let first_dir = bundle_corpus_base(bundle_corpus).split(",")[0]
             if runtime_read_file(first_dir ++ "/with.toml").len() > 0: text = text ++ "package " ++ sema_package_display(first_dir) ++ "\n"
         if fingerprint.len() > 0:
@@ -1536,10 +1599,10 @@ impl Compilation:
             let path = zcu.decl_source_paths[pi]
             if path.len() == 0:
                 continue
-            let canonical = codegen_canonical_module_path(path)
+            let canonical = bundle_canonical_module_path(path)
             if not bundle_corpus_contains(bundle_corpus, canonical):
                 continue
-            let prefix = fn_abi_module_link_prefix(path)
+            let prefix = fn_abi_module_link_prefix(canonical)
             if prefix.len() == 0 or seen.contains(prefix):
                 continue
             seen.push(with_str_clone_ref(prefix))
@@ -1552,9 +1615,20 @@ impl Compilation:
         // module's change rebuilds the bundle, as a corpus change does).
         for ci in 0..zcu.last_bundle_carried_paths.len():
             text = text ++ "carried " ++ zcu.last_bundle_carried_paths[ci] ++ "\n"
-        // #3351: the initializer a program that links this tree bundle runs.
+        // #3351 / #3401: the initializer a program that links this bundle runs,
+        // plus every dependency bundle initializer that must precede it.
         if bundle_corpus_is_tree(bundle_corpus):
-            text = text ++ "init " ++ bundle_init_symbol(bundle_corpus) ++ "\n"
+            let own_init = bundle_init_symbol(bundle_corpus)
+            text = text ++ "init " ++ own_init ++ "\n"
+            for dep_init in bundle_init_symbols():
+                if dep_init != own_init:
+                    text = text ++ "dep-init " ++ dep_init ++ "\n"
+        // #3401: manifest-only private symbol names for importer privacy
+        // diagnostics (never in `.wi`, so `interface-sha` ignores private items).
+        for priv_sym in model.private_symbols:
+            text = text ++ "private " ++ priv_sym.replace("\t", " ") ++ "\n"
+        for priv_meth in model.private_methods:
+            text = text ++ "private-method " ++ priv_meth.replace("\t", " ") ++ "\n"
         let contracts = bundle_contract_rows(obj_path, model)
         if contracts == "<failed>":
             return false

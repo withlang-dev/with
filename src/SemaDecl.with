@@ -3387,10 +3387,15 @@ impl Sema:
         // §18.2 / §18.3: an impl/extend header cannot resolve a non-prelude std
         // type via tier 5 fallback, nor attach to another module's private type;
         // emit the exact import/privacy error instead of silent `<error>` methods.
-        if declared_target == 0 and (private_symbol_path_from_current(type_name).len() > 0 or std_gated_import_note(type_name).len() > 0):
-            emit_private_symbol_error(type_name, node)
-            in_impl_header = prev_in_impl_header
-            return
+        if declared_target == 0:
+            if private_symbol_path_from_current(type_name).len() > 0 or std_gated_import_note(type_name).len() > 0:
+                emit_private_symbol_error(type_name, node)
+                in_impl_header = prev_in_impl_header
+                return
+            let priv_type_name = with_str_clone_ref(pool_resolve(type_name))
+            if emit_bundled_private_symbol_error(priv_type_name, node):
+                in_impl_header = prev_in_impl_header
+                return
         impl_decl_target_types.insert(node, declared_target)
         if trait_sym == 0:
             in_impl_header = prev_in_impl_header
@@ -3417,6 +3422,9 @@ impl Sema:
                 return
         in_impl_header = prev_in_impl_header
         if not is_lang_trait and not trait_name_known(trait_sym):
+            let priv_trait_name = with_str_clone_ref(trait_name)
+            if emit_bundled_private_symbol_error(priv_trait_name, node):
+                return
             emit_error("unknown trait", node)
             return
 

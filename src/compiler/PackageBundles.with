@@ -1,0 +1,692 @@
+// #3401: Workspace-member package bundle discovery, content-addressed cache,
+// and build orchestration (package-bundles.md §1, §2, §5, §6; D49, D50, D100,
+// D132, D235).
+//
+// A workspace member — any directory holding a `with.toml` imported by the
+// program being compiled (never the program's own package) — builds
+// automatically into a per-user cache (`$WITH_PACKAGE_BUNDLE_DIR`, else
+// `<user-cache>/with/package-bundles`), keyed strictly on content:
+//   sha256(package name, compiler generation + ABI stamp, target,
+//          sorted relative package files + with.toml,
+//          sorted transitive dependency `.wi` interface digests)
+// No timestamp and no absolute path enter the key or the cached bundle
+// artifacts, so bundles are relocatable across checkouts and an edit that
+// leaves a dependency's `.wi` unchanged rebuilds only that dependency and
+// hits cache for its importers.
+//
+// In capability-bearing / build-file mode (D235), dependencies stay on source
+// and are hash-checked against any matching bundle's recorded `source-sha`.
+
+use Lexer
+use Token
+use Resolve
+use TargetSpec
+use Overflow
+use Sema
+use compiler.BundleInterfaces
+use compiler.AbiStamp
+use compiler.EmbeddedSysroot
+use compiler.Link
+use compiler.Runtime
+use compiler.SourceExt
+use compiler.foundation.Ids.FileId
+use std.string.StringBuilder
+use std.collections.HashMap
+use rt.rt_core
+
+type PackageBundleEntry {
+    pkg_dir: str,
+    pkg_name: str,
+    cache_key: str,
+    prefix: str,
+    interface_sha: str,
+    source_sha: str,
+}
+
+type PackageBundlePlan {
+    ok: bool,
+    entries: List[PackageBundleEntry],
+    error_msg: str,
+}
+
+fn pkg_bundle_cache_root() -> str:
+    let explicit = runtime_getenv("WITH_PACKAGE_BUNDLE_DIR")
+    if explicit.len() > 0:
+        return resolve_normalize_path(explicit)
+    with_user_cache_dir() ++ "/with/package-bundles"
+
+fn pkg_bundle_disabled() -> bool:
+    runtime_getenv("WITH_NO_PACKAGE_BUNDLES") == "1"
+
+fn pkg_bundle_trace_enabled() -> bool:
+    let raw = runtime_getenv("WITH_TRACE_PACKAGE_BUNDLES")
+    raw.len() > 0 and raw != "0"
+
+fn pkg_bundle_trace(msg: &str):
+    if pkg_bundle_trace_enabled():
+        runtime_eprint("[package-bundle] " ++ msg)
+
+fn pkg_bundle_sort_strings(items: &List[str]) -> List[str]:
+    var sorted = List[str].with_capacity(items.len())
+    for item in items:
+        var next = List[str].with_capacity(sorted.len() + 1)
+        var inserted = false
+        for existing in sorted:
+            if not inserted and with_str_cmp_ref(item, existing) < 0:
+                next.push(with_str_clone_ref(item))
+                inserted = true
+            next.push(existing)
+        if not inserted:
+            next.push(with_str_clone_ref(item))
+        sorted = next
+    sorted
+
+fn pkg_bundle_strip_trailing_slash(path: &str) -> str:
+    var out = resolve_normalize_path(path)
+    while out.len() > 1 and out.ends_with("/"):
+        out = out.slice(0, out.len() - 1)
+    out
+
+// Nearest enclosing directory holding a `with.toml` for a filesystem source
+// file, normalized without trailing `/`; "" for std/rt/fetched-c/unmanifested.
+fn pkg_bundle_find_package_dir(file_path: &str) -> str:
+    if file_path.len() == 0 or file_path.starts_with("<"):
+        return ""
+    let canon = resolve_canonical_module_key(file_path)
+    if sema_tier_path_is_std_implementation(canon) or resolve_path_is_runtime(canon):
+        return ""
+    if ("/" ++ canon.replace("\\", "/")).contains("/.with/deps/"):
+        return ""
+    var dir = resolve_dirname(canon)
+    while dir.len() > 0:
+        let manifest = resolve_join(dir, "with.toml")
+        if runtime_file_exists(manifest) != 0:
+            return pkg_bundle_strip_trailing_slash(dir)
+        let parent = resolve_dirname(dir)
+        if parent == dir:
+            break
+        dir = parent
+    ""
+
+// Package name from `<pkg_dir>/with.toml`, else the directory basename.
+fn pkg_bundle_package_name(pkg_dir: &str) -> str:
+    let display = sema_package_display(pkg_dir)
+    if display.len() > 0 and not display.starts_with("<"):
+        return display
+    "pkg"
+
+fn pkg_bundle_path_ignored(rel: &str) -> bool:
+    if rel == "build.with" or rel == "build.w":
+        return true
+    let prefixes = ["out/", ".with/", ".git/", "test/", "tests/", "uat/", "target/", "node_modules/"]
+    for prefix in prefixes:
+        if rel.starts_with(prefix) or rel.contains("/" ++ prefix):
+            return true
+    false
+
+// All source files belonging to the package at `pkg_dir` (sorted relative
+// paths), including `with.toml` and excluding nested sub-packages that have
+// their own `with.toml`, build scripts, tests, and build outputs.
+fn pkg_bundle_collect_files(pkg_dir: &str) -> List[str]:
+    let norm_dir = pkg_bundle_strip_trailing_slash(pkg_dir)
+    let prefix = norm_dir ++ "/"
+    let out = List[str].with_capacity(0)
+    if runtime_file_exists(norm_dir ++ "/with.toml") != 0:
+        out.push("with.toml")
+    let listing = runtime_list_files(norm_dir)
+    for raw_line in listing.split("\n"):
+        let line = raw_line.trim()
+        if line.len() == 0: continue
+        let full = if line.starts_with(prefix): line.to_owned() else if runtime_path_is_absolute(line): resolve_normalize_path(line) else: resolve_join(norm_dir, line)
+        let full_canon = resolve_canonical_module_key(full)
+        if not full_canon.starts_with(prefix): continue
+        let rel = full_canon.slice(prefix.len(), full_canon.len())
+        if rel == "with.toml": continue
+        if not source_ext_is_source(rel): continue
+        if pkg_bundle_path_ignored(rel): continue
+        if pkg_bundle_find_package_dir(full_canon) != norm_dir: continue
+        if not out.contains(rel):
+            out.push(rel)
+    pkg_bundle_sort_strings(out)
+
+// Content digest of a package's files and `with.toml` (relative paths only —
+// no absolute paths, no timestamps; D49/D50).
+fn pkg_bundle_source_sha(pkg_dir: &str, rel_files: &List[str]) -> str:
+    let norm_dir = pkg_bundle_strip_trailing_slash(pkg_dir)
+    let sb = StringBuilder.new()
+    sb.push_str("pkg-sources-v1\n")
+    for rel in rel_files:
+        let bytes = runtime_read_file(norm_dir ++ "/" ++ rel)
+        sb.push_str(rel)
+        sb.push_str(f"\t{bytes.len()}\t")
+        sb.push_str(bundle_text_sha256(bytes))
+        sb.push_str("\n")
+    bundle_text_sha256(sb.to_str())
+
+fn pkg_bundle_tok_text(source: &str, tokens: &TokenList, i: i32) -> str:
+    let start = tokens.get_start(i)
+    let end = tokens.get_end(i)
+    if start < 0 or end < start or end > source.len():
+        return ""
+    source.slice(start, end)
+
+type PkgUseScan {
+    uses: List[str],
+    has_c_import: bool,
+}
+
+// Lexical scan of `use` declarations in a source file. Returns dotted module
+// candidates (including group-import members), notes whether the file contains
+// `use c_import(...)`, and skips `std.*` and `rt.*`.
+fn pkg_bundle_scan_uses(source: &str) -> PkgUseScan:
+    let out = List[str].with_capacity(0)
+    var has_c_import = false
+    if source.len() == 0:
+        return PkgUseScan { uses: out, has_c_import }
+    let lexer = Lexer.init(source, FileId(0))
+    let tokens = lexer.tokenize()
+    let count = tokens.len()
+    var i = 0
+    while i < count:
+        if tokens.get_tag(i) != TokenKind.TK_KW_USE:
+            i += 1
+            continue
+        i += 1
+        if i >= count: break
+        if tokens.get_tag(i) == TokenKind.TK_KW_C_IMPORT:
+            has_c_import = true
+            i += 1
+            continue
+        var base = ""
+        while i < count:
+            let tag = tokens.get_tag(i)
+            if tag == TokenKind.TK_IDENT:
+                let seg = pkg_bundle_tok_text(source, tokens, i)
+                if base.len() > 0: base = base ++ "."
+                base = base ++ seg
+                i += 1
+                if i < count and tokens.get_tag(i) == TokenKind.TK_DOT:
+                    i += 1
+                    if i < count and tokens.get_tag(i) == TokenKind.TK_L_BRACE:
+                        // Group import: `use a.b.{c, d}` can name items in
+                        // `a/b.with` OR sibling modules `a/b/c.with`, `a/b/d.with`.
+                        if base.len() > 0 and not out.contains(base):
+                            out.push(with_str_clone_ref(base))
+                        i += 1
+                        while i < count and tokens.get_tag(i) != TokenKind.TK_R_BRACE:
+                            if tokens.get_tag(i) == TokenKind.TK_IDENT:
+                                let member = pkg_bundle_tok_text(source, tokens, i)
+                                let full = if base.len() > 0: base ++ "." ++ member else: member
+                                if full.len() > 0 and not out.contains(full):
+                                    out.push(full)
+                                i += 1
+                                if i < count and tokens.get_tag(i) == TokenKind.TK_KW_AS:
+                                    i += 2
+                            else:
+                                i += 1
+                        if i < count and tokens.get_tag(i) == TokenKind.TK_R_BRACE:
+                            i += 1
+                        base = ""
+                        break
+                    continue
+                break
+            break
+        if base.len() > 0 and not out.contains(base):
+            out.push(base)
+    PkgUseScan { uses: out, has_c_import }
+
+fn pkg_bundle_fs_resolve_rel_named(module_dir: &str, rel_path: &str) -> str:
+    let cand1 = resolve_join(module_dir, rel_path)
+    if runtime_file_exists(cand1) != 0: return cand1
+    // Parent `lib/` walk (matching Resolve.resolve_parent_lib_candidate).
+    var cur = with_str_clone_ref(module_dir)
+    while true:
+        let cand = resolve_join(resolve_join(cur, "lib"), rel_path)
+        if runtime_file_exists(cand) != 0: return cand
+        let parent = resolve_dirname(cur)
+        if parent == cur: break
+        cur = parent
+    // Project root `lib/` and `src/`.
+    let root = resolve_find_project_root(module_dir)
+    if root.len() > 0:
+        let lib_cand = resolve_join(resolve_join(root, "lib"), rel_path)
+        if runtime_file_exists(lib_cand) != 0: return lib_cand
+        let src_cand = resolve_join(resolve_join(root, "src"), rel_path)
+        if runtime_file_exists(src_cand) != 0: return src_cand
+    let cand5 = resolve_join("src", rel_path)
+    if runtime_file_exists(cand5) != 0: return cand5
+    let cand6 = resolve_join("lib", rel_path)
+    if runtime_file_exists(cand6) != 0: return cand6
+    ""
+
+fn pkg_bundle_fs_resolve_rel(module_dir: &str, rel_path: &str) -> str:
+    let found = pkg_bundle_fs_resolve_rel_named(module_dir, rel_path)
+    if found.len() > 0 or not rel_path.ends_with(".with"): return found
+    pkg_bundle_fs_resolve_rel_named(module_dir, rel_path.slice(0, rel_path.len() - 3))
+
+fn pkg_bundle_resolve_use(dotted: &str, mod_dir: &str, root_dir: &str) -> str:
+    if dotted.len() == 0 or dotted == "std" or dotted.starts_with("std.") or dotted == "rt" or dotted.starts_with("rt."):
+        return ""
+    let rel_primary = dotted.replace(".", "/") ++ ".with"
+    let p1 = pkg_bundle_fs_resolve_rel(mod_dir, rel_primary)
+    if p1.len() > 0: return resolve_canonical_module_key(p1)
+    if mod_dir != root_dir and root_dir.len() > 0:
+        let pr = pkg_bundle_fs_resolve_rel(root_dir, rel_primary)
+        if pr.len() > 0: return resolve_canonical_module_key(pr)
+    var last_dot = -1
+    var di = 0
+    for ch in dotted.bytes():
+        if ch == '.': last_dot = di
+        di += 1
+    if last_dot > 0:
+        let rel_fallback = dotted.slice(0, last_dot).replace(".", "/") ++ ".with"
+        let p2 = pkg_bundle_fs_resolve_rel(mod_dir, rel_fallback)
+        if p2.len() > 0: return resolve_canonical_module_key(p2)
+        if mod_dir != root_dir and root_dir.len() > 0:
+            let p2r = pkg_bundle_fs_resolve_rel(root_dir, rel_fallback)
+            if p2r.len() > 0: return resolve_canonical_module_key(p2r)
+    ""
+
+fn pkg_bundle_compiler_key() -> str:
+    let gen = if compiler_generation_is_stamped(): compiler_generation() else if compiler_self_id_is_stamped(): compiler_self_id() else: "unstamped"
+    gen ++ "|" ++ compiler_abi_sha()
+
+fn pkg_bundle_compute_key(pkg_name: &str, source_sha: &str, overflow_mode: i32, dep_pairs: &List[str]) -> str:
+    let sb = StringBuilder.new()
+    sb.push_str("pkg-bundle-v1\n")
+    sb.push_str("name " ++ pkg_name ++ "\n")
+    sb.push_str("compiler " ++ pkg_bundle_compiler_key() ++ "\n")
+    sb.push_str("target " ++ target_spec_resolved_name() ++ "\n")
+    let ov = if overflow_mode_valid(overflow_mode): overflow_mode_name(overflow_mode) else: "default"
+    sb.push_str("overflow " ++ ov ++ "\n")
+    sb.push_str("source-sha " ++ source_sha ++ "\n")
+    for dep in pkg_bundle_sort_strings(dep_pairs):
+        sb.push_str("dep " ++ dep ++ "\n")
+    bundle_text_sha256(sb.to_str())
+
+fn pkg_bundle_cache_hit_interface_sha(prefix: &str, expected_key: &str, expected_source_sha: &str) -> str:
+    let obj_path = prefix ++ ".o"
+    let wi_path = prefix ++ ".wi"
+    let manifest_path = prefix ++ ".manifest"
+    if runtime_file_exists(obj_path) == 0 or runtime_file_exists(wi_path) == 0 or runtime_file_exists(manifest_path) == 0:
+        return ""
+    let manifest = runtime_read_file(manifest_path)
+    if manifest.len() == 0: return ""
+    if link_stage_bundle_manifest_field(manifest, "cache-key") != expected_key: return ""
+    if link_stage_bundle_manifest_field(manifest, "source-sha") != expected_source_sha: return ""
+    if link_stage_bundle_manifest_field(manifest, "target") != target_spec_resolved_name(): return ""
+    let bundle_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
+    if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi): return ""
+    let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
+    if manifest_wi_sha.len() != 64: return ""
+    let wi_text = runtime_read_file(wi_path)
+    if wi_text.len() == 0 or bundle_text_sha256(wi_text) != manifest_wi_sha: return ""
+    if link_stage_bundle_import_drift(prefix, manifest).len() > 0: return ""
+    manifest_wi_sha
+
+fn pkg_bundle_module_dotted_from_rel(rel: &str) -> str:
+    if not source_ext_is_source(rel): return ""
+    rel.slice(0, rel.len() - source_ext_len(rel)).replace("/", ".")
+
+// Build one package bundle into the per-user cache atomically via a child
+// compiler process (`with_self_exe()`). Returns the manifest's `interface-sha`
+// on success, or "" after setting `err_out`.
+fn pkg_bundle_build_slot(pkg_dir: &str, pkg_name: &str, rel_files: &List[str], imported_rels: &List[str], cache_key: &str, source_sha: &str, slot_dir: &str, dep_entries: &List[PackageBundleEntry], mut err_out: str) -> str:
+    let self_exe = with_self_exe()
+    if self_exe.len() == 0:
+        err_out = "cannot locate compiler executable to build package bundle '" ++ pkg_name ++ "'"
+        return ""
+    let pkg_cache_parent = pkg_bundle_cache_root() ++ "/" ++ pkg_name
+    let tmp_dir = pkg_cache_parent ++ f"/.tmp.{cache_key}.{runtime_getpid()}.{runtime_clock_nanos()}"
+    if runtime_mkdir_p(tmp_dir) != 0:
+        err_out = "could not create temporary package bundle directory " ++ tmp_dir
+        return ""
+
+    // Synthesize the package bundle root importing every library module of the
+    // package. `main.with` / `src/main.with` are omitted unless directly imported.
+    let root_sb = StringBuilder.new()
+    root_sb.push_str("// Generated package bundle root for " ++ pkg_name ++ "\n")
+    var module_count = 0
+    for rel in rel_files:
+        if not source_ext_is_source(rel): continue
+        if (rel == "main.with" or rel == "src/main.with" or rel == "main.w" or rel == "src/main.w") and not imported_rels.contains(rel):
+            continue
+        let dotted = pkg_bundle_module_dotted_from_rel(rel)
+        if dotted.len() == 0: continue
+        root_sb.push_str("use " ++ dotted ++ "\n")
+        module_count += 1
+    if module_count == 0:
+        let _rm = runtime_remove_tree(tmp_dir)
+        err_out = "package '" ++ pkg_name ++ "' at " ++ pkg_dir ++ " has no library source files to bundle"
+        return ""
+
+    let tmp_root = tmp_dir ++ "/root.with"
+    if runtime_write_file(tmp_root, root_sb.to_str()) != 0:
+        let _rm = runtime_remove_tree(tmp_dir)
+        err_out = "could not write package bundle root " ++ tmp_root
+        return ""
+
+    let tmp_obj = tmp_dir ++ "/bundle.o"
+    let tmp_wi = tmp_dir ++ "/bundle.wi"
+    let tmp_manifest = tmp_dir ++ "/bundle.manifest"
+    let tmp_stdout = tmp_dir ++ "/build.stdout"
+    let tmp_stderr = tmp_dir ++ "/build.stderr"
+
+    var argv = ""
+    argv = link_stage_argv_append(argv, self_exe)
+    argv = link_stage_argv_append(argv, "build")
+    argv = link_stage_argv_append(argv, tmp_root)
+    argv = link_stage_argv_append(argv, "--emit-obj")
+    argv = link_stage_argv_append(argv, "--bundle-corpus")
+    argv = link_stage_argv_append(argv, "pkg:" ++ pkg_name ++ ":" ++ pkg_dir)
+    argv = link_stage_argv_append(argv, "--emit-bundle-interface")
+    argv = link_stage_argv_append(argv, tmp_wi)
+    argv = link_stage_argv_append(argv, "--emit-bundle-manifest")
+    argv = link_stage_argv_append(argv, tmp_manifest)
+    argv = link_stage_argv_append(argv, "-O1")
+    argv = link_stage_argv_append(argv, "-o")
+    argv = link_stage_argv_append(argv, tmp_obj)
+    if not target_spec_is_native():
+        argv = link_stage_argv_append(argv, "--target")
+        argv = link_stage_argv_append(argv, target_spec_name())
+    for dep in dep_entries:
+        argv = link_stage_argv_append(argv, "--link-bundle")
+        argv = link_stage_argv_append(argv, dep.pkg_dir ++ "=" ++ dep.prefix)
+
+    let rc = runtime_exec_argv_capture(argv, tmp_stdout, tmp_stderr, 300000)
+    if rc != 0:
+        let out_txt = runtime_read_file(tmp_stdout)
+        let err_txt = runtime_read_file(tmp_stderr)
+        let _rm = runtime_remove_tree(tmp_dir)
+        var detail = f"failed to build package bundle '{pkg_name}' (exit {rc})"
+        if err_txt.len() > 0: detail = detail ++ "\n" ++ err_txt
+        if out_txt.len() > 0: detail = detail ++ "\n" ++ out_txt
+        err_out = detail
+        return ""
+
+    let wi_text = runtime_read_file(tmp_wi)
+    let manifest_raw = runtime_read_file(tmp_manifest)
+    if runtime_file_exists(tmp_obj) == 0 or wi_text.len() == 0 or manifest_raw.len() == 0:
+        let _rm = runtime_remove_tree(tmp_dir)
+        err_out = "package bundle build for '" ++ pkg_name ++ "' produced incomplete artifacts"
+        return ""
+    let wi_sha = bundle_text_sha256(wi_text)
+    if link_stage_bundle_manifest_field(manifest_raw, "interface-sha") != wi_sha:
+        let _rm = runtime_remove_tree(tmp_dir)
+        err_out = "package bundle build for '" ++ pkg_name ++ "' wrote mismatched interface-sha"
+        return ""
+
+    let full_manifest = manifest_raw ++ "cache-key " ++ cache_key ++ "\nsource-sha " ++ source_sha ++ "\n"
+    if runtime_write_file(tmp_manifest, full_manifest) != 0:
+        let _rm = runtime_remove_tree(tmp_dir)
+        err_out = "could not finalize package bundle manifest for '" ++ pkg_name ++ "'"
+        return ""
+
+    if runtime_mkdir_p(slot_dir) != 0:
+        let _rm = runtime_remove_tree(tmp_dir)
+        err_out = "could not create package bundle cache slot " ++ slot_dir
+        return ""
+    // Publish object and interface before the manifest so a concurrent reader
+    // never observes a half-written slot.
+    if runtime_rename(tmp_obj, slot_dir ++ "/bundle.o") != 0 or runtime_rename(tmp_wi, slot_dir ++ "/bundle.wi") != 0 or runtime_rename(tmp_manifest, slot_dir ++ "/bundle.manifest") != 0:
+        let _rm = runtime_remove_tree(tmp_dir)
+        err_out = "could not publish package bundle '" ++ pkg_name ++ "' into " ++ slot_dir
+        return ""
+
+    let latest_tmp = tmp_dir ++ "/latest.txt"
+    let latest_path = pkg_cache_parent ++ "/latest-" ++ target_spec_resolved_name() ++ ".txt"
+    if runtime_write_file(latest_tmp, cache_key ++ "\n" ++ source_sha ++ "\n") == 0:
+        let _mv = runtime_rename(latest_tmp, latest_path)
+    let _rm = runtime_remove_tree(tmp_dir)
+    wi_sha
+
+// Stateful DFS resolver for discovering and building workspace-member package
+// bundles in topological dependency order.
+type PackageBundleResolver {
+    root_pkg_dir: str,
+    overflow_mode: i32,
+    tool_mode: bool,
+    explicit_link_bundles: List[str],
+    cache_root: str,
+    // Package dir -> state: 1 = visiting (cycle check), 2 = built/resolved.
+    visit_state: HashMap[str, i32],
+    // Package dir -> index in `entries`.
+    entry_index: HashMap[str, isize],
+    // Package dir -> list of directly imported relative module paths.
+    imported_rels_by_pkg: HashMap[str, List[str]],
+    // Package dir -> transitive dependency indices into `entries`.
+    trans_deps_by_pkg: HashMap[str, List[isize]],
+    entries: List[PackageBundleEntry],
+    error_msg: str,
+}
+
+impl PackageBundleResolver:
+    fn failed() -> bool: error_msg.len() > 0
+
+    mut fn note_imported_file(pkg_dir: &str, file_canon: &str):
+        let norm = pkg_bundle_strip_trailing_slash(pkg_dir)
+        let prefix = norm ++ "/"
+        if not file_canon.starts_with(prefix): return
+        let rel = file_canon.slice(prefix.len(), file_canon.len())
+        if imported_rels_by_pkg.contains(norm):
+            let existing = imported_rels_by_pkg.get(norm).unwrap()
+            if not existing.contains(rel):
+                let next = List[str].with_capacity(existing.len() + 1)
+                for e in existing: next.push(with_str_clone_ref(e))
+                next.push(rel)
+                imported_rels_by_pkg.insert(norm, next)
+        else:
+            let next = [rel]
+            imported_rels_by_pkg.insert(norm, next)
+
+    fn imported_rels_for(pkg_dir: &str) -> List[str]:
+        if not imported_rels_by_pkg.contains(pkg_dir): return []
+        let found = imported_rels_by_pkg.get(pkg_dir).unwrap()
+        let out = List[str].with_capacity(found.len())
+        for s in found: out.push(with_str_clone_ref(s))
+        out
+
+    // D235: when a build file evaluates a dependency from source, verify that
+    // the source's content digest agrees with any matching bundle's recorded
+    // `source-sha` so the two can never drift silently.
+    mut fn check_tool_mode_bundle_hash(pkg_dir: &str, pkg_name: &str, source_sha: &str, cache_key: &str):
+        // Check explicit --link-bundle manifests naming this package.
+        for spec in explicit_link_bundles:
+            let eq = spec.find("=")
+            let prefix = if eq > 0 and eq + 1 < spec.len() and runtime_file_exists(spec ++ ".manifest") == 0: spec.slice(eq + 1, spec.len()) else: with_str_clone_ref(spec)
+            let manifest = runtime_read_file(prefix ++ ".manifest")
+            if manifest.len() == 0: continue
+            if link_stage_bundle_manifest_field(manifest, "package") != pkg_name: continue
+            let recorded = link_stage_bundle_manifest_field(manifest, "source-sha")
+            if recorded.len() > 0 and recorded != source_sha:
+                error_msg = "D235 source hash mismatch for package '" ++ pkg_name ++ "': source on disk (" ++ source_sha ++ ") differs from bundle " ++ prefix ++ ".manifest (" ++ recorded ++ ")"
+                return
+        // Check matching cache slot if present.
+        let slot_manifest = runtime_read_file(cache_root ++ "/" ++ pkg_name ++ "/" ++ cache_key ++ "/bundle.manifest")
+        if slot_manifest.len() > 0:
+            let recorded = link_stage_bundle_manifest_field(slot_manifest, "source-sha")
+            if recorded.len() > 0 and recorded != source_sha:
+                error_msg = "D235 source hash mismatch for package '" ++ pkg_name ++ "': source on disk (" ++ source_sha ++ ") differs from cached bundle (" ++ recorded ++ ")"
+                return
+
+    mut fn resolve_package(pkg_dir_raw: &str) -> isize:
+        if failed(): return -1
+        let pkg_dir = pkg_bundle_strip_trailing_slash(pkg_dir_raw)
+        if visit_state.contains(pkg_dir):
+            let st: i32 = visit_state.get(pkg_dir).unwrap()
+            if st == 1:
+                error_msg = "cyclic package dependency involving '" ++ pkg_bundle_package_name(pkg_dir) ++ "' (" ++ pkg_dir ++ ")"
+                return -1
+            return entry_index.get(pkg_dir) ?? -1
+        visit_state.insert(with_str_clone_ref(pkg_dir), 1)
+
+        let pkg_name = pkg_bundle_package_name(pkg_dir)
+        let rel_files = pkg_bundle_collect_files(pkg_dir)
+        if rel_files.len() == 0:
+            visit_state.insert(with_str_clone_ref(pkg_dir), 2)
+            return -1
+
+        // Discover direct package dependencies by scanning `use` statements in
+        // this package's source files. Packages that `use c_import(...)` (or
+        // depend on one) depend on host C headers, sysroot/include flags, and
+        // C link libraries not yet hashed in the pure-With bundle key, so they
+        // stay on source cleanly rather than failing interface emission or
+        // caching unhashed C headers.
+        let direct_dep_dirs = List[str].with_capacity(0)
+        var has_c_import = false
+        for rel in rel_files:
+            if not source_ext_is_source(rel): continue
+            let full = pkg_dir ++ "/" ++ rel
+            let text = runtime_read_file(full)
+            let mod_dir = resolve_dirname(full)
+            let scanned = pkg_bundle_scan_uses(text)
+            if scanned.has_c_import:
+                has_c_import = true
+            for dotted in scanned.uses:
+                let target = pkg_bundle_resolve_use(dotted, mod_dir, pkg_dir)
+                if target.len() == 0: continue
+                if bundle_interface_registered(target): continue
+                let target_pkg = pkg_bundle_find_package_dir(target)
+                if target_pkg.len() == 0 or target_pkg == pkg_dir: continue
+                if root_pkg_dir.len() > 0 and target_pkg == root_pkg_dir:
+                    error_msg = "package '" ++ pkg_name ++ "' imports the program package under construction (" ++ root_pkg_dir ++ ")"
+                    return -1
+                note_imported_file(target_pkg, target)
+                if not direct_dep_dirs.contains(target_pkg):
+                    direct_dep_dirs.push(target_pkg)
+
+        // Resolve dependencies first (topological post-order) and accumulate
+        // transitive dependency indices.
+        let trans_indices = List[isize].with_capacity(0)
+        var has_unbundled_dep = false
+        for dep_dir in pkg_bundle_sort_strings(direct_dep_dirs):
+            let dep_idx = resolve_package(dep_dir)
+            if failed(): return -1
+            if dep_idx < 0:
+                if not tool_mode:
+                    has_unbundled_dep = true
+                continue
+            if trans_deps_by_pkg.contains(dep_dir):
+                for td in trans_deps_by_pkg.get(dep_dir).unwrap():
+                    if not trans_indices.contains(td):
+                        trans_indices.push(td)
+            if not trans_indices.contains(dep_idx):
+                trans_indices.push(dep_idx)
+
+        if has_c_import or has_unbundled_dep:
+            pkg_bundle_trace("skip " ++ pkg_name ++ (if has_c_import: " c_import" else: " unbundled_dep"))
+            visit_state.insert(with_str_clone_ref(pkg_dir), 2)
+            return -1
+
+        // Ensure two distinct workspace members do not collide on package name.
+        for existing in entries:
+            if existing.pkg_name == pkg_name and existing.pkg_dir != pkg_dir:
+                error_msg = "duplicate workspace package name '" ++ pkg_name ++ "' at both " ++ existing.pkg_dir ++ " and " ++ pkg_dir
+                return -1
+
+        let source_sha = pkg_bundle_source_sha(pkg_dir, rel_files)
+        let dep_pairs = List[str].with_capacity(trans_indices.len())
+        let dep_entries = List[PackageBundleEntry].with_capacity(trans_indices.len())
+        for idx in trans_indices:
+            let e = &entries[idx]
+            dep_pairs.push(e.pkg_name ++ " " ++ e.interface_sha)
+            dep_entries.push(PackageBundleEntry {
+                pkg_dir: with_str_clone_ref(e.pkg_dir),
+                pkg_name: with_str_clone_ref(e.pkg_name),
+                cache_key: with_str_clone_ref(e.cache_key),
+                prefix: with_str_clone_ref(e.prefix),
+                interface_sha: with_str_clone_ref(e.interface_sha),
+                source_sha: with_str_clone_ref(e.source_sha),
+            })
+
+        let cache_key = pkg_bundle_compute_key(pkg_name, source_sha, overflow_mode, dep_pairs)
+
+        if tool_mode:
+            check_tool_mode_bundle_hash(pkg_dir, pkg_name, source_sha, cache_key)
+            visit_state.insert(with_str_clone_ref(pkg_dir), 2)
+            return -1
+
+        let slot_dir = cache_root ++ "/" ++ pkg_name ++ "/" ++ cache_key
+        let prefix = slot_dir ++ "/bundle"
+        var interface_sha = pkg_bundle_cache_hit_interface_sha(prefix, cache_key, source_sha)
+        if interface_sha.len() > 0:
+            pkg_bundle_trace("hit " ++ pkg_name ++ " " ++ cache_key)
+        else:
+            pkg_bundle_trace("build " ++ pkg_name ++ " " ++ cache_key)
+            var build_err = ""
+            interface_sha = pkg_bundle_build_slot(pkg_dir, pkg_name, rel_files, imported_rels_for(pkg_dir), cache_key, source_sha, slot_dir, dep_entries, mut build_err)
+            if interface_sha.len() == 0:
+                error_msg = build_err
+                return -1
+
+        let new_idx = entries.len()
+        entries.push(PackageBundleEntry {
+            pkg_dir: with_str_clone_ref(pkg_dir),
+            pkg_name,
+            cache_key,
+            prefix,
+            interface_sha,
+            source_sha,
+        })
+        entry_index.insert(with_str_clone_ref(pkg_dir), new_idx)
+        trans_deps_by_pkg.insert(with_str_clone_ref(pkg_dir), trans_indices)
+        visit_state.insert(with_str_clone_ref(pkg_dir), 2)
+        new_idx
+
+fn pkg_bundle_discover_and_build(entry_path: &str, entry_text_override: &str, overflow_mode: i32, tool_mode: bool, explicit_link_bundles: &List[str]) -> PackageBundlePlan:
+    if pkg_bundle_disabled() or entry_path.len() == 0 or entry_path.ends_with(".wi") or entry_path.starts_with("<"):
+        return PackageBundlePlan { ok: true, entries: [], error_msg: "" }
+    if not tool_mode and not compiler_abi_sha_is_stamped():
+        return PackageBundlePlan { ok: true, entries: [], error_msg: "" }
+
+    let entry_canon = resolve_canonical_module_key(entry_path)
+    let entry_dir = resolve_dirname(entry_canon)
+    let root_pkg_dir = pkg_bundle_find_package_dir(entry_canon)
+
+    var resolver = PackageBundleResolver {
+        root_pkg_dir: with_str_clone_ref(root_pkg_dir),
+        overflow_mode,
+        tool_mode,
+        explicit_link_bundles: sema_clone_str_list(explicit_link_bundles),
+        cache_root: pkg_bundle_cache_root(),
+        visit_state: [:],
+        entry_index: [:],
+        imported_rels_by_pkg: [:],
+        trans_deps_by_pkg: [:],
+        entries: [],
+        error_msg: "",
+    }
+
+    // BFS over the program's own package (never bundled itself) to discover
+    // all external workspace-member packages it imports.
+    let work_files = [with_str_clone_ref(entry_canon)]
+    let seen_local: HashMap[str, i32] = [:]
+    let root_dep_pkgs = List[str].with_capacity(0)
+    var wi = 0
+    while wi < work_files.len():
+        let file = work_files[wi]
+        wi += 1
+        if seen_local.contains(file): continue
+        seen_local.insert(with_str_clone_ref(file), 1)
+        let text = if wi == 1 and entry_text_override.len() > 0: with_str_clone_ref(entry_text_override) else: runtime_read_file(file)
+        if text.len() == 0: continue
+        let mod_dir = resolve_dirname(file)
+        for dotted in pkg_bundle_scan_uses(text).uses:
+            let target = pkg_bundle_resolve_use(dotted, mod_dir, entry_dir)
+            if target.len() == 0: continue
+            if bundle_interface_registered(target): continue
+            let target_pkg = pkg_bundle_find_package_dir(target)
+            if target_pkg.len() == 0 or target_pkg == root_pkg_dir:
+                if not seen_local.contains(target):
+                    work_files.push(target)
+                continue
+            resolver.note_imported_file(target_pkg, target)
+            if not root_dep_pkgs.contains(target_pkg):
+                root_dep_pkgs.push(target_pkg)
+
+    for dep_pkg in pkg_bundle_sort_strings(root_dep_pkgs):
+        let _idx = resolver.resolve_package(dep_pkg)
+        if resolver.failed():
+            return PackageBundlePlan { ok: false, entries: [], error_msg: resolver.error_msg }
+
+    PackageBundlePlan { ok: true, entries: resolver.entries, error_msg: "" }

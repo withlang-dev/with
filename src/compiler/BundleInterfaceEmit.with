@@ -75,6 +75,11 @@ type BundleInterfaceModel {
     // declaration of <module> names: the only non-corpus `use` lines a
     // section carries (a body's imports are implementation, never interface)
     needed_imports: List[str],
+    // #3401: manifest-only diagnostic hints (never written into `.wi` or
+    // `interface-sha`): `"<canonical module>\t<name>"` for private symbols and
+    // `"<canonical module>\t<Type.method>"` for private methods of a package.
+    private_symbols: List[str],
+    private_methods: List[str],
 }
 
 type BundleEmitter {
@@ -153,6 +158,8 @@ type BundleEmitter {
     // consumer cannot name), and every exported function that writes it
     // declares the write (check_declared_global_writes).
     origin_global_names: HashMap[str, i32],
+    private_symbols: List[str],
+    private_methods: List[str],
 }
 
 type BundleInterfaceText {
@@ -207,6 +214,8 @@ fn bx_new_emitter(corpus: &str, unlowered_globals: &List[str]) -> BundleEmitter:
         call_index: SemaGlobalCallIndex { head: [:], next: [] },
         corpus_global_names: [:],
         origin_global_names: [:],
+        private_symbols: [],
+        private_methods: [],
     }
 
 fn bx_str_less(a: &str, b: &str) -> bool: with_str_cmp_ref(a, b) < 0
@@ -1560,7 +1569,7 @@ impl BundleEmitter:
             return
         for di in 0..dc:
             let path = sema.decl_source_paths[di]
-            let canonical = codegen_canonical_module_path(path)
+            let canonical = bundle_canonical_module_path(path)
             let decl = ast.get_decl(di) as i32
             let kind = ast.kind(decl as NodeId)
             if kind == NodeKind.NK_TYPE_DECL and not type_decl_paths.contains(ast.get_data0(decl as NodeId)):
@@ -1584,7 +1593,7 @@ impl BundleEmitter:
         // nothing once the source is not embedded.
         for mi in 0..sema.module_paths.len():
             let path = sema.module_paths[mi]
-            let canonical = codegen_canonical_module_path(path)
+            let canonical = bundle_canonical_module_path(path)
             if bundle_corpus_contains(corpus, canonical):
                 add_module(canonical, path)
         if modules.len() == 0:
@@ -1630,7 +1639,7 @@ impl BundleEmitter:
             let decl = ast.get_decl(di) as i32
             let kind = ast.kind(decl as NodeId)
             if kind == NodeKind.NK_USE_DECL:
-                if ast.get_data2(decl as NodeId) > 0:
+                if ast.get_data2(decl as NodeId) > 0 and not tree:
                     context = mod_path ++ ": use"
                     refuse("is a selector import (`use a.b.{x}`); no interface spelling (Level 0)")
                 continue
@@ -1655,7 +1664,14 @@ impl BundleEmitter:
                     refuse("targets a type declared outside the corpus; an orphan impl has no interface home")
                 continue
             if kind == NodeKind.NK_TRAIT_DECL:
-                context = mod_path ++ ": trait " ++ sema.pool_resolve(ast.get_data0(decl as NodeId))
+                let trait_name = with_str_clone_ref(sema.pool_resolve(ast.get_data0(decl as NodeId)))
+                if tree:
+                    let trait_pub = ast.get_data2(decl as NodeId) % 2 != 0
+                    if trait_pub or not is_package:
+                        let text = source_slice(sema, decl) ++ "\n"
+                        push_export(BX_TYPE, mod_path, trait_name, text, "trait\t" ++ mod_path ++ "\t" ++ trait_name ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
+                    continue
+                context = mod_path ++ ": trait " ++ trait_name
                 refuse("traits are not a bundle interface surface (Level 0)")
                 continue
             if kind == NodeKind.NK_C_IMPORT:
@@ -1685,6 +1701,43 @@ impl BundleEmitter:
             let di = type_decl_twins[twin]
             current_module = with_str_clone_ref(decl_modules[di])
             emit_type(sema, di, ast.get_decl(di) as i32)
+        // #3401: record private declaration names for the manifest (never
+        // written to `.wi`, so `interface-sha` ignores private items) so an
+        // importer's compile error still names package privacy (§18.3).
+        if is_package:
+            for di in 0..dc:
+                let mod_path = with_str_clone_ref(decl_modules[di])
+                if mod_path.len() == 0: continue
+                let decl = ast.get_decl(di) as i32
+                let kind = ast.kind(decl as NodeId)
+                let raw_name = with_str_clone_ref(sema.pool_resolve(ast.get_data0(decl as NodeId)))
+                let disp = raw_name.index_of("$in$")
+                let short_name = if disp >= 0: raw_name.slice(0, disp) else: raw_name
+                if kind == NodeKind.NK_LET_DECL:
+                    if (ast.get_data2(decl as NodeId) / 2) % 2 == 0:
+                        let entry = mod_path ++ "\t" ++ short_name
+                        if not private_symbols.contains(entry): private_symbols.push(entry)
+                else if kind == NodeKind.NK_TYPE_DECL:
+                    if not decl_is_pub_type(sema, decl):
+                        let entry = mod_path ++ "\t" ++ short_name
+                        if not private_symbols.contains(entry): private_symbols.push(entry)
+                else if kind == NodeKind.NK_TRAIT_DECL:
+                    if ast.get_data2(decl as NodeId) % 2 == 0:
+                        let entry = mod_path ++ "\t" ++ short_name
+                        if not private_symbols.contains(entry): private_symbols.push(entry)
+                else if kind == NodeKind.NK_FN_DECL:
+                    if ast.get_data2(decl as NodeId) % 2 == 0:
+                        let owner_impl = sema.impl_node_for_method_decl(decl)
+                        if owner_impl != 0:
+                            if ast.get_data2(owner_impl as NodeId) == 0:
+                                let owner_name = with_str_clone_ref(sema.pool_resolve(ast.get_data0(owner_impl as NodeId)))
+                                let dot = short_name.find(".")
+                                let bare_m = if dot >= 0: short_name.slice(dot + 1, short_name.len()) else: short_name
+                                let entry = mod_path ++ "\t" ++ owner_name ++ "." ++ bare_m
+                                if not private_methods.contains(entry): private_methods.push(entry)
+                        else:
+                            let entry = mod_path ++ "\t" ++ short_name
+                            if not private_symbols.contains(entry): private_symbols.push(entry)
         current_module = ""
 
 // Build the exported-declaration model of the corpus modules in `sema`.
@@ -1708,6 +1761,8 @@ fn bundle_interface_build(sema: &Sema, corpus: &str, unlowered_globals: &List[st
         warnings: move em.warnings,
         omitted: move em.omitted,
         needed_imports,
+        private_symbols: bx_sorted_strings(em.private_symbols),
+        private_methods: bx_sorted_strings(em.private_methods),
     }
 
 // The export indices of one module in canonical order: kind, then name.
@@ -1753,7 +1808,7 @@ fn bundle_interface_render(sema: &Sema, model: &BundleInterfaceModel) -> BundleI
             if import_path == "std.prelude" or import_path == "std.prelude_core" or import_path == "std.prelude_alloc":
                 continue
             let target_index = sema.module_import_targets[(edge_start + ei) as i64]
-            let target = codegen_canonical_module_path(sema.module_paths[target_index])
+            let target = bundle_canonical_module_path(sema.module_paths[target_index])
             // A tree section keeps every import of its module: its
             // signatures name what the module's own source names.
             if not bundle_corpus_is_tree(model.corpus) and not bundle_corpus_contains(model.corpus, target) and not model.needed_imports.contains(mod_path ++ "\t" ++ target):
