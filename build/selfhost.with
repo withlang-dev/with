@@ -4490,10 +4490,21 @@ fn bs_check_darwin_arm64_c_abi_direct_aggregates(ctx: &ActionCtx, compiler_path:
 // the build driver — the SEED — and exercise the seed's C emitter, not the
 // binary under test (the #761 mixed-world class; the stale decl surface
 // broke the cc step in battery take 27).
+// D269: core `test/emit_c/*.with` fixtures exercised on every PR battery
+// beside the 7 inline cases (including the prelude `--emit-all` case that
+// caught #682). `:emit-c-smoke-full` in `:release-checks` runs all fixtures.
+fn bs_emit_c_is_pr_core_fixture(base: &str) -> bool:
+    for name in "drop_user_impls.with drop_collections.with drop_enum_payloads.with drop_closures_rc.with closure_capture_by_value.with closure_capture_view.with enum_multi_field_payload.with generic_struct_instances.with global_initializers.with map_structural_keys.with result_try_pushed.with gen_pull.with".split(" "):
+        if base == name: return true
+    false
+
 pub fn run_emit_c_smoke_action(ctx: ActionCtx) -> i32:
     let inputs = ctx.inputs()
     if inputs.len() < 2:
         return bs_fail(ctx, "missing compiler and source inputs")
+    var pr_only = false
+    for a in ctx.args():
+        if a == "mode=pr": pr_only = true
     let fs = ctx.fs()
     let output_dir = ctx.output()
     if output_dir.len() == 0:
@@ -4569,8 +4580,9 @@ pub fn run_emit_c_smoke_action(ctx: ActionCtx) -> i32:
     var fixtures = 0
     for path in fs.list_files("test/emit_c"):
         if not path.ends_with(".with"): continue
-        fixtures += 1
         let base = bs_basename(path)
+        if pr_only and not bs_emit_c_is_pr_core_fixture(base): continue
+        fixtures += 1
         let dir = bs_join(bs_join(output_dir, "emit_c_fixtures"), base.slice(0, base.len() - 5))
         if fs.mkdir_all(dir) != 0: return bs_fail(ctx, "could not create " ++ dir)
         var fixture = ec_case(path, dir, path)
@@ -7177,6 +7189,10 @@ pub fn run_cli_selfhost_migrate_basic_action(ctx: ActionCtx) -> i32:
         return bs_fail(ctx, "missing compiler: " ++ compiler_input)
     let compiler_path = bs_abs(ctx.project_info().project_root(), compiler_input)
 
+    var smoke_only = false
+    for a in ctx.args():
+        if a == "mode=smoke": smoke_only = true
+
     var rc = bs_check_migrate_global_init_list(ctx, compiler_path, bs_join(output_dir, "global_init_list"))
     if rc != 0: return rc
     rc = bs_check_migrate_zeroed_records(ctx, compiler_path, bs_join(output_dir, "zeroed_records"))
@@ -7185,15 +7201,26 @@ pub fn run_cli_selfhost_migrate_basic_action(ctx: ActionCtx) -> i32:
     if rc != 0: return rc
     rc = bs_check_migrate_char_pointer_is_c_char(ctx, compiler_path, bs_join(output_dir, "char_pointer_is_c_char"))
     if rc != 0: return rc
+    rc = bs_check_migrate_nullable_by_evidence(ctx, compiler_path, bs_join(output_dir, "nullable_by_evidence"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_facade_by_evidence(ctx, compiler_path, bs_join(output_dir, "facade_by_evidence"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_atomic_builtins(ctx, compiler_path, bs_join(output_dir, "atomic_builtins"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_offsetof(ctx, compiler_path, bs_join(output_dir, "offsetof"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_do_while(ctx, compiler_path, bs_join(output_dir, "do_while"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_d119_arrays(ctx, compiler_path, bs_join(output_dir, "d119_arrays"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_switch_macro_case_values(ctx, compiler_path, bs_join(output_dir, "switch_macro_case_values"))
+    if rc != 0: return rc
+    if smoke_only: return 0
     rc = bs_check_migrate_dead_statements(ctx, compiler_path, bs_join(output_dir, "dead_statements"))
     if rc != 0: return rc
     rc = bs_check_migrate_local_and_member_records(ctx, compiler_path, bs_join(output_dir, "local_and_member_records"))
     if rc != 0: return rc
     rc = bs_check_migrate_stc_expression_forms(ctx, compiler_path, bs_join(output_dir, "stc_expression_forms"))
-    if rc != 0: return rc
-    rc = bs_check_migrate_nullable_by_evidence(ctx, compiler_path, bs_join(output_dir, "nullable_by_evidence"))
-    if rc != 0: return rc
-    rc = bs_check_migrate_facade_by_evidence(ctx, compiler_path, bs_join(output_dir, "facade_by_evidence"))
     if rc != 0: return rc
     rc = bs_check_migrate_bare_define_is_one(ctx, compiler_path, bs_join(output_dir, "bare_define_is_one"))
     if rc != 0: return rc
@@ -7211,23 +7238,15 @@ pub fn run_cli_selfhost_migrate_basic_action(ctx: ActionCtx) -> i32:
     if rc != 0: return rc
     rc = bs_check_migrate_enum_constants_are_int(ctx, compiler_path, bs_join(output_dir, "enum_constants_are_int"))
     if rc != 0: return rc
-    rc = bs_check_migrate_atomic_builtins(ctx, compiler_path, bs_join(output_dir, "atomic_builtins"))
-    if rc != 0: return rc
     rc = bs_check_migrate_statement_expression_values(ctx, compiler_path, bs_join(output_dir, "statement_expression_values"))
     if rc != 0: return rc
     rc = bs_check_migrate_rvalue_sequencing(ctx, compiler_path, bs_join(output_dir, "rvalue_sequencing"))
-    if rc != 0: return rc
-    rc = bs_check_migrate_offsetof(ctx, compiler_path, bs_join(output_dir, "offsetof"))
     if rc != 0: return rc
     rc = bs_check_migrate_c99_math(ctx, compiler_path, bs_join(output_dir, "c99_math"))
     if rc != 0: return rc
     rc = bs_check_migrate_glibc_comparison_macros(ctx, compiler_path, bs_join(output_dir, "glibc_compare"))
     if rc != 0: return rc
     rc = bs_check_migrate_program_names_like_system(ctx, compiler_path, bs_join(output_dir, "system_like_names"))
-    if rc != 0: return rc
-    rc = bs_check_migrate_do_while(ctx, compiler_path, bs_join(output_dir, "do_while"))
-    if rc != 0: return rc
-    rc = bs_check_migrate_d119_arrays(ctx, compiler_path, bs_join(output_dir, "d119_arrays"))
     if rc != 0: return rc
     rc = bs_check_migrate_directory_progress(ctx, compiler_path, bs_join(output_dir, "directory_progress"))
     if rc != 0: return rc
@@ -7238,8 +7257,6 @@ pub fn run_cli_selfhost_migrate_basic_action(ctx: ActionCtx) -> i32:
     rc = bs_check_migrate_shared_defs_cross_module_test(ctx, compiler_path, bs_join(output_dir, "shared_defs_cross_module_test"))
     if rc != 0: return rc
     rc = bs_check_migrate_shared_defs_unit_static_count(ctx, compiler_path, bs_join(output_dir, "shared_defs_unit_static_count"))
-    if rc != 0: return rc
-    rc = bs_check_migrate_switch_macro_case_values(ctx, compiler_path, bs_join(output_dir, "switch_macro_case_values"))
     if rc != 0: return rc
     rc = bs_check_migrate_switch_case_then_default(ctx, compiler_path, bs_join(output_dir, "switch_case_then_default"))
     if rc != 0: return rc
@@ -8133,19 +8150,28 @@ pub fn run_cli_selfhost_migrate_core_action(ctx: ActionCtx) -> i32:
         return bs_fail(ctx, "missing compiler: " ++ compiler_input)
     let compiler_path = bs_abs(ctx.project_info().project_root(), compiler_input)
 
+    var smoke_only = false
+    for a in ctx.args():
+        if a == "mode=smoke": smoke_only = true
+
     var rc = bs_check_migrate_libc_ctype(ctx, compiler_path, bs_join(output_dir, "libc_ctype"))
     if rc != 0: return rc
     rc = bs_check_migrate_macro_unsigned_minus(ctx, compiler_path, bs_join(output_dir, "macro_unsigned_minus"))
     if rc != 0: return rc
+    rc = bs_check_migrate_tentative_global_owner(ctx, compiler_path, bs_join(output_dir, "tentative_global_owner"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_builtin_overflow(ctx, compiler_path, bs_join(output_dir, "builtin_overflow"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_anon_union_init(ctx, compiler_path, bs_join(output_dir, "anon_union_init"))
+    if rc != 0: return rc
+    rc = bs_check_migrate_raw_pointer_index(ctx, compiler_path, bs_join(output_dir, "raw_pointer_index"))
+    if rc != 0: return rc
+    if smoke_only: return 0
     rc = bs_check_migrate_ternary_in_initializer_call(ctx, compiler_path, bs_join(output_dir, "ternary_in_initializer_call"))
     if rc != 0: return rc
     rc = bs_check_migrate_ulong_max_width(ctx, compiler_path, bs_join(output_dir, "ulong_max_width"))
     if rc != 0: return rc
-    rc = bs_check_migrate_tentative_global_owner(ctx, compiler_path, bs_join(output_dir, "tentative_global_owner"))
-    if rc != 0: return rc
     rc = bs_check_migrate_emit_c_reserved_symbols(ctx, compiler_path, bs_join(output_dir, "emit_c_reserved_symbols"))
-    if rc != 0: return rc
-    rc = bs_check_migrate_builtin_overflow(ctx, compiler_path, bs_join(output_dir, "builtin_overflow"))
     if rc != 0: return rc
     rc = bs_check_migrate_paste_suffix_macros(ctx, compiler_path, bs_join(output_dir, "paste_suffix_macros"))
     if rc != 0: return rc
@@ -8157,8 +8183,6 @@ pub fn run_cli_selfhost_migrate_core_action(ctx: ActionCtx) -> i32:
     if rc != 0: return rc
     rc = bs_check_migrate_prelude_collision_libc_call(ctx, compiler_path, bs_join(output_dir, "prelude_collision_libc_call"))
     if rc != 0: return rc
-    rc = bs_check_migrate_anon_union_init(ctx, compiler_path, bs_join(output_dir, "anon_union_init"))
-    if rc != 0: return rc
     // The fixture's C names a POSIX surface (mkstemp, realpath) the
     // model's headers must declare; the Windows model's MinGW headers
     // have no realpath, so the parse itself fails there — the modeled
@@ -8169,8 +8193,6 @@ pub fn run_cli_selfhost_migrate_core_action(ctx: ActionCtx) -> i32:
     rc = bs_check_migrate_cross_file_tentative_global_owner(ctx, compiler_path, bs_join(output_dir, "cross_file_tentative_global_owner"))
     if rc != 0: return rc
     rc = bs_check_migrate_noop_pointer_casts(ctx, compiler_path, bs_join(output_dir, "noop_pointer_casts"))
-    if rc != 0: return rc
-    rc = bs_check_migrate_raw_pointer_index(ctx, compiler_path, bs_join(output_dir, "raw_pointer_index"))
     if rc != 0: return rc
     rc = bs_check_migrate_array_pointer_deref(ctx, compiler_path, bs_join(output_dir, "array_pointer_deref"))
     if rc != 0: return rc

@@ -227,6 +227,41 @@ fn uat_failed(log: &str) -> str:
         if line.starts_with("uat: ") and (line.contains(" FAIL ") or line.contains(" BLOCKED ")): out = out ++ (if out.len() > 0: " " else: "") ++ line.split(" ")[1]
     if out.len() > 0: out else: "with uat failed; read out/battery/uat.log"
 
+// Synthesize a combined UAT log from per-scenario outputs when a scenario
+// failed and the aggregator `battery-uat` was skipped by the survey (D269).
+fn collect_per_scenario_uat_log -> str:
+    var pass = 0
+    var skip = 0
+    var fail = 0
+    var body = ""
+    for dir in ["out/battery-uat/scenarios", "out/battery-uat/from-source"]:
+        let tag = if dir.ends_with("from-source"): "from-source" else: ""
+        for entry in list_dir_text(dir).split("\n"):
+            if entry.len() == 0: continue
+            let rep = dir ++ "/" ++ entry ++ "/uat.stdout"
+            if not file_exists(rep): continue
+            for line in (read_file(rep) ?? "").split("\n"):
+                if line.starts_with("uat: ") and (line.contains(" scenario:") or line.contains(" scenarios:")): continue
+                if line.starts_with("uat: "):
+                    var shown = line.to_owned()
+                    if tag.len() > 0:
+                        let parts = line.split(" ")
+                        if parts.len() >= 2:
+                            let name = parts[1]
+                            shown = "uat: " ++ name ++ "[" ++ tag ++ "]" ++ line.slice(5 + name.len(), line.len())
+                    body = body ++ shown ++ "\n"
+                    if shown.contains(" FAIL ") or shown.contains(" BLOCKED "): fail = fail + 1
+                    else if shown.contains(" skip "): skip = skip + 1
+                    else if shown.contains(" pass "): pass = pass + 1
+                else if line.starts_with("        stderr: "):
+                    body = body ++ line ++ "\n"
+    if body.len() == 0: return ""
+    let total = pass + skip + fail
+    var summary = f"uat: {total} scenario" ++ (if total == 1: "" else: "s") ++ f": {pass} pass"
+    if skip > 0: summary = summary ++ f", {skip} skip"
+    if fail > 0: summary = summary ++ f", {fail} FAIL"
+    body ++ summary ++ "\n"
+
 // The step's argument vector, one argument per line, and its log.
 fn live_cmd -> List[str]: env("WITH_BATTERY_LIVE_CMD").split("\n")
 fn live_log -> str: env("WITH_BATTERY_LIVE_LOG")
@@ -391,14 +426,18 @@ battery_argv.push(":battery")
 if fail_fast: battery_argv.push("--fail-fast")
 let run_rc = step_live("battery", &battery_argv, "out/battery/battery.log", status)
 merge_times(ledger, "out/.build-state/build-times.tsv")
-if file_exists("out/battery-uat/uat.stdout"):
+let failed_all = if run_rc != 0: red_report("out/battery/battery.log") else: ""
+if file_exists("out/battery-uat/uat.stdout") and not failed_all.contains("battery-uat-"):
     write_file("out/battery/uat.log", read_file("out/battery-uat/uat.stdout") ?? "")
+else:
+    let partial = collect_per_scenario_uat_log()
+    if partial.len() > 0:
+        write_file("out/battery/uat.log", partial)
 if run_rc != 0:
     rc = run_rc
-    let failed = red_report("out/battery/battery.log")
-    print("failed: " ++ failed)
-    append(status, "failed: " ++ failed)
-    if failed.contains("battery-uat"):
+    print("failed: " ++ failed_all)
+    append(status, "failed: " ++ failed_all)
+    if failed_all.contains("battery-uat"):
         let scenarios = uat_failed("out/battery/uat.log")
         print("RED (uat): " ++ scenarios)
         append(status, "RED (uat): " ++ scenarios)

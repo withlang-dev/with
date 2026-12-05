@@ -31,22 +31,56 @@ fn acc_basename(path: &str) -> str:
 fn acc_abs(ctx: &ActionCtx, path: &str) -> str:
     if path.starts_with("/"): path.clone() else: ctx.project_info().project_root() ++ "/" ++ path
 
+fn acc_sort(items: List[str]) -> List[str]:
+    let out = items
+    for i in 1..out.len():
+        var j = i
+        while j > 0 and out[j - 1] > out[j]:
+            let t = out[j - 1]
+            out[j - 1] = out[j]
+            out[j] = t
+            j = j - 1
+    out
+
+fn acc_parse_positive(text: &str) -> i32:
+    var n: i32 = 0
+    for b in text.bytes():
+        if b < '0' or b > '9': return 0
+        n = n * 10 + (b - '0')
+    n
+
 pub fn run_d_acceptance_corpus_action(ctx: ActionCtx) -> i32:
     let fs = ctx.fs()
     let compiler = acc_abs(&ctx, ctx.inputs()[0])
     let corpus = ctx.output()
-    let work = "out/d-acceptance/work"
+    let work = corpus ++ "-work"
+    var sample_limit: i32 = 0
+    for a in ctx.args():
+        if a.starts_with("sample="):
+            sample_limit = acc_parse_positive(a.slice(7, a.len()))
     // Pushed, not a literal: the pinned seed frees a literal's moved
     // temporaries (#1122).
     var dirs: List[str] = List.new()
-    dirs.push(corpus.clone())
-    dirs.push(work.clone())
+    dirs.push(corpus ++ "")
+    dirs.push(work ++ "")
     for dir in dirs:
         if fs.exists(dir) and fs.remove_tree(dir) != 0: return acc_fail(&ctx, "cannot remove " ++ dir)
         if fs.mkdir_all(dir) != 0: return acc_fail(&ctx, "cannot create " ++ dir)
-    var files: List[str] = List.new()
+    var raw_files = []
     for path in fs.list_files("test/d_acceptance"):
         if not path.ends_with(".with") or path.slice("test/d_acceptance/".len(), path.len()).contains("/"): continue
+        raw_files.push(path ++ "")
+    let sorted = acc_sort(raw_files)
+    let total = sorted.len()
+    var selected = []
+    if sample_limit > 0 and sample_limit < total:
+        for k in 0..sample_limit:
+            let idx = (k * total) / sample_limit
+            selected.push(sorted[idx] ++ "")
+    else:
+        for p in sorted: selected.push(p ++ "")
+    var files: List[str] = List.new()
+    for path in selected:
         let dest = corpus ++ "/" ++ acc_basename(path)
         if fs.copy_file(path, dest) != 0: return acc_fail(&ctx, "cannot copy " ++ path)
         files.push(dest)
