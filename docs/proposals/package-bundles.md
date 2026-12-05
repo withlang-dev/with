@@ -1,6 +1,6 @@
 # Package bundles: a program that imports a package does not recheck it (#3401)
 
-**Status:** ruled design, in implementation (Steps 1–3 complete; Steps 4–6 not
+**Status:** ruled design, in implementation (Steps 1–4 complete; Steps 5–6 not
 yet implemented).
 
 **Controlling decisions (all settled; do not reopen without new evidence):**
@@ -39,7 +39,7 @@ yet implemented).
   inferred global view origins (`from`), callable-invoked-twice diagnostic
   parity, silence of D39 effect-disagreement noise for package bundles, and
   end-to-end `build`/`run` verification against hidden-source bundles.
-- Steps 2 & 3 completion (this work): automatic workspace-member package bundle
+- Steps 2 & 3 completion (`#3774`): automatic workspace-member package bundle
   discovery, per-user content-addressed cache (`$WITH_PACKAGE_BUNDLE_DIR`, else
   `<user-cache>/with/package-bundles`), relocatable `<pkg:<name>>` canonical
   paths and keys with no timestamps or checkout paths (D49/D50/D132), early
@@ -47,6 +47,14 @@ yet implemented).
   diagnostic parity, D235 build-file source hash verification, internal linkage
   for carried async functions across multiple bundles, and topological
   dependency-order multi-bundle initializers (`dep-init`).
+- Step 4 completion (this work): manifest-only `inferred-fact` snapshots for
+  `pub` package declarations, comparing inferred return types, view origins,
+  parameter effects (callable escape, callable invoke-many, view escape,
+  raw-pointer validity), and suspension against the previous local build for the
+  same `(package, target)` when the written signature is unchanged, printing
+  once per package as a compiler note to stderr (never an error; silent on first
+  build, cache hits, unchanged inferred facts, and author-typed signature
+  changes).
 
 **The rule (Eric).** An importer reads the interface, never the body; the
 interface records what was inferred.
@@ -248,16 +256,17 @@ depend on it is a breaking change nobody saw.
    and running importers against the `.wi` + `.o` alone (source removed) and
    comparing with from-source checks: the same programs accepted, the same
    diagnostics.
-2. **Done (this PR):** The package bundle build and its key, for a workspace
+2. **Done (`#3774`):** The package bundle build and its key, for a workspace
    member (automatic discovery, per-user content-addressed cache keyed on
    sources + `with.toml` + compiler generation/ABI + target + dependency `.wi`
    digests, relocatable `<pkg:<name>>` paths, D235 build-file source hash
    check).
-3. **Done (this PR):** Initializers for more than one bundle, in topological
+3. **Done (`#3774`):** Initializers for more than one bundle, in topological
    dependency order (`dep-init` manifest edges, once per bundle before the
    program's own globals and `main`).
-4. **Next:** The inferred-change note (item 7), against the previous local build.
-5. Fetched dependencies (`with get`), after D212: they are built from
+4. **Done (this PR):** The inferred-change note (item 7), against the previous
+   local build for the same `(package, target)`.
+5. **Next:** Fetched dependencies (`with get`), after D212: they are built from
    source, so the same build produces their bundle; package distribution
    always includes source and build-file evaluation hash-checks it against the
    bundle (D235).

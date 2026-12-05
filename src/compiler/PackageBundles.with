@@ -24,6 +24,7 @@ use TargetSpec
 use Overflow
 use Sema
 use compiler.BundleInterfaces
+use compiler.EmbeddedBundles
 use compiler.AbiStamp
 use compiler.EmbeddedSysroot
 use compiler.Link
@@ -328,6 +329,115 @@ fn pkg_bundle_module_dotted_from_rel(rel: &str) -> str:
     if not source_ext_is_source(rel): return ""
     rel.slice(0, rel.len() - source_ext_len(rel)).replace("/", ".")
 
+fn pkg_bundle_latest_path(pkg_cache_parent: &str):
+    pkg_cache_parent ++ "/latest-" ++ target_spec_resolved_name() ++ ".txt"
+
+fn pkg_bundle_read_latest_key(pkg_cache_parent: &str) -> str:
+    let raw = runtime_read_file(pkg_bundle_latest_path(pkg_cache_parent))
+    if raw.len() == 0: return ""
+    let nl = raw.find("\n")
+    let first = if nl >= 0: raw.slice(0, nl) else: raw
+    first.trim().to_owned()
+
+fn pkg_bundle_write_latest(pkg_cache_parent: &str, cache_key: &str, source_sha: &str):
+    let tmp = pkg_cache_parent ++ f"/.latest.{runtime_getpid()}.{runtime_clock_nanos()}.tmp"
+    if runtime_write_file(tmp, cache_key ++ "\n" ++ source_sha ++ "\n") == 0:
+        if runtime_rename(tmp, pkg_bundle_latest_path(pkg_cache_parent)) != 0:
+            let _rm = runtime_remove_file(tmp)
+
+fn pkg_bundle_param_effect_change_msg(pname: &str, kind: &str, new_val: &str) -> str:
+    if kind == "escape_value":
+        return if new_val == "1": "parameter `" ++ pname ++ "` now escapes by value" else: "parameter `" ++ pname ++ "` no longer escapes by value"
+    if kind == "escape_view":
+        return if new_val == "1": "parameter `" ++ pname ++ "` now escapes by view" else: "parameter `" ++ pname ++ "` no longer escapes by view"
+    if kind == "invoke_many":
+        return if new_val == "1": "parameter `" ++ pname ++ "` now invoked more than once" else: "parameter `" ++ pname ++ "` now invoked at most once"
+    if kind == "raw_ptr_validity":
+        return if new_val == "1": "parameter `" ++ pname ++ "` now requires valid raw pointer" else: "parameter `" ++ pname ++ "` no longer requires valid raw pointer"
+    ""
+
+fn pkg_bundle_diff_param_effects(old_peff: &str, new_peff: &str) -> List[str]:
+    let out = List[str].with_capacity(0)
+    if old_peff == new_peff or old_peff == "-" or new_peff == "-":
+        return out
+    let old_map: HashMap[str, str] = [:]
+    for entry in old_peff.split(";"):
+        let eq = entry.find("=")
+        if eq <= 0 or eq + 1 >= entry.len(): continue
+        old_map.insert(entry.slice(0, eq).to_owned(), entry.slice(eq + 1, entry.len()).to_owned())
+    for entry in new_peff.split(";"):
+        let eq = entry.find("=")
+        if eq <= 0 or eq + 1 >= entry.len(): continue
+        let key = entry.slice(0, eq)
+        let new_val = entry.slice(eq + 1, entry.len())
+        if not old_map.contains(key): continue
+        let old_val = old_map.get(key).unwrap()
+        if old_val == new_val: continue
+        let colon = key.rfind(":")
+        if colon <= 0 or colon + 1 >= key.len(): continue
+        let pname = key.slice(0, colon)
+        let kind = key.slice(colon + 1, key.len())
+        let msg = pkg_bundle_param_effect_change_msg(pname, kind, new_val)
+        if msg.len() > 0:
+            out.push(msg)
+    out
+
+// #3401 §7: compare inferred-fact rows of the previous build of this package
+// (same target) against the newly built manifest. Only declarations whose
+// written signature key (field 0) matches are compared; any change the author
+// typed in a signature changes the written key and is skipped.
+fn pkg_bundle_diff_inferred_facts(prev_manifest: &str, next_manifest: &str) -> List[str]:
+    let changes = List[str].with_capacity(0)
+    let prev_rows = bundle_manifest_rows(prev_manifest, "inferred-fact")
+    let next_rows = bundle_manifest_rows(next_manifest, "inferred-fact")
+    if prev_rows.len() == 0 or next_rows.len() == 0:
+        return changes
+    let prev_by_key: HashMap[str, str] = [:]
+    for prow in prev_rows:
+        let wkey = bundle_row_field(prow, 0)
+        if wkey.len() > 0:
+            prev_by_key.insert(wkey, with_str_clone_ref(prow))
+    for nrow in next_rows:
+        let wkey = bundle_row_field(nrow, 0)
+        if not prev_by_key.contains(wkey): continue
+        let prow = prev_by_key.get(wkey).unwrap()
+        let display_sig = bundle_row_field(nrow, 1)
+        let old_ret = bundle_row_field(prow, 2)
+        let new_ret = bundle_row_field(nrow, 2)
+        if old_ret != "-" and new_ret != "-" and old_ret != new_ret:
+            changes.push("  " ++ display_sig ++ ": return type " ++ old_ret ++ " -> " ++ new_ret)
+        let old_origin = bundle_row_field(prow, 3)
+        let new_origin = bundle_row_field(nrow, 3)
+        if old_origin != "-" and new_origin != "-" and old_origin != new_origin:
+            changes.push("  " ++ display_sig ++ ": view origin " ++ old_origin ++ " -> " ++ new_origin)
+        let old_susp = bundle_row_field(prow, 4)
+        let new_susp = bundle_row_field(nrow, 4)
+        if old_susp != "-" and new_susp != "-" and old_susp != new_susp:
+            let msg = if new_susp == "1": "now may suspend" else: "no longer suspends"
+            changes.push("  " ++ display_sig ++ ": " ++ msg)
+        let old_peff = bundle_row_field(prow, 5)
+        let new_peff = bundle_row_field(nrow, 5)
+        for pe_msg in pkg_bundle_diff_param_effects(old_peff, new_peff):
+            changes.push("  " ++ display_sig ++ ": " ++ pe_msg)
+    changes
+
+fn pkg_bundle_report_inferred_changes(pkg_name: &str, pkg_cache_parent: &str, new_cache_key: &str, new_manifest: &str):
+    let prev_key = pkg_bundle_read_latest_key(pkg_cache_parent)
+    if prev_key.len() == 0 or prev_key == new_cache_key:
+        return
+    let prev_manifest = runtime_read_file(pkg_cache_parent ++ "/" ++ prev_key ++ "/bundle.manifest")
+    if prev_manifest.len() == 0:
+        return
+    let changes = pkg_bundle_diff_inferred_facts(prev_manifest, new_manifest)
+    if changes.len() == 0:
+        return
+    let noun = if changes.len() == 1: "fact" else: "facts"
+    let sb = StringBuilder.new()
+    sb.push_str("note: package `" ++ pkg_name ++ f"`: {changes.len()} inferred " ++ noun ++ " in its interface changed")
+    for line in changes:
+        sb.push_str("\n" ++ line)
+    runtime_eprint(sb.to_str())
+
 // Build one package bundle into the per-user cache atomically via a child
 // compiler process (`with_self_exe()`). Returns the manifest's `interface-sha`
 // on success, or "" after setting `err_out`.
@@ -433,10 +543,8 @@ fn pkg_bundle_build_slot(pkg_dir: &str, pkg_name: &str, rel_files: &List[str], i
         err_out = "could not publish package bundle '" ++ pkg_name ++ "' into " ++ slot_dir
         return ""
 
-    let latest_tmp = tmp_dir ++ "/latest.txt"
-    let latest_path = pkg_cache_parent ++ "/latest-" ++ target_spec_resolved_name() ++ ".txt"
-    if runtime_write_file(latest_tmp, cache_key ++ "\n" ++ source_sha ++ "\n") == 0:
-        let _mv = runtime_rename(latest_tmp, latest_path)
+    pkg_bundle_report_inferred_changes(pkg_name, pkg_cache_parent, cache_key, full_manifest)
+    pkg_bundle_write_latest(pkg_cache_parent, cache_key, source_sha)
     let _rm = runtime_remove_tree(tmp_dir)
     wi_sha
 
@@ -611,6 +719,9 @@ impl PackageBundleResolver:
         var interface_sha = pkg_bundle_cache_hit_interface_sha(prefix, cache_key, source_sha)
         if interface_sha.len() > 0:
             pkg_bundle_trace("hit " ++ pkg_name ++ " " ++ cache_key)
+            let pkg_cache_parent = cache_root ++ "/" ++ pkg_name
+            if pkg_bundle_read_latest_key(pkg_cache_parent) != cache_key:
+                pkg_bundle_write_latest(pkg_cache_parent, cache_key, source_sha)
         else:
             pkg_bundle_trace("build " ++ pkg_name ++ " " ++ cache_key)
             var build_err = ""
