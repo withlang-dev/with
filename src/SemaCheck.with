@@ -28485,16 +28485,6 @@ impl Sema:
         // iterator of views dispatch to their `_views` twin, which reads
         // each Copy element through its view (D22 §6.2, D139).
         let name_text = with_str_clone_ref(pool_resolve(field))
-        // A predicate adapter over an iterator of views hands the predicate
-        // the view itself (`&T`, as the element access does), never a view
-        // of the view: std's `_views` twins over `Iter[&T]`.
-        let predicate_over_views = name_text == "filter" or name_text == "take_while" or name_text == "skip_while" or name_text == "any" or name_text == "all" or name_text == "none" or name_text == "find" or name_text == "position"
-        if predicate_over_views:
-            let pv_elem = user_iter_element_type(recv_type)
-            if pv_elem != 0:
-                let pv_resolved = resolve_alias(pv_elem as TypeId)
-                if get_type_kind(pv_resolved) == TypeKind.TY_REF and get_type_d1(pv_resolved) == 0:
-                    fn_name = fn_name ++ "_views"
         let values_from_views = field == syms.collect or name_text == "sum" or name_text == "product" or name_text == "min" or name_text == "max" or name_text == "min_by" or name_text == "max_by" or name_text == "min_with" or name_text == "max_with" or name_text == "reduce" or name_text == "partition" or name_text == "unzip" or name_text == "chunks" or name_text == "windows" or name_text == "dedup" or name_text == "unique" or name_text == "intersperse" or name_text == "sorted" or name_text == "sorted_by" or name_text == "sorted_with" or name_text == "reversed" or name_text == "shuffled" or name_text == "group_by"
         // §13.3 (#2943): `filter_map` over views of a Copy element hands
         // `f` the value (iter_filter_map_views), so `Some(x)` is a value,
