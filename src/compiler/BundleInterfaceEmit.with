@@ -86,6 +86,10 @@ type BundleEmitter {
     // the same compiler that wrote it: its interface prints what a stored
     // corpus's may not (defaults as written, ephemeral and Drop types).
     tree: bool,
+    // #3401: a tree bundle whose root directory is a package (`with.toml`)
+    // emits `pub` declarations plus only the private helpers carried
+    // generics, `comptime fn`s, types or view origins reach.
+    is_package: bool,
     errors: List[str],
     warnings: List[str],
     // An extern's contract is its symbol's, however many corpus modules
@@ -128,10 +132,14 @@ type BundleEmitter {
     last_fn_row: str,
     // D39 as amended (D227): the functions a `pub comptime fn` of the
     // package reaches in its own package. The interface carries their
-    // bodies, because the importer's evaluator runs them. Filled on the
-    // first function emitted.
+    // bodies, because the importer's evaluator runs them.
     comptime_reached: List[i32],
-    comptime_reached_ready: bool,
+    // #3401: for a package bundle (`is_package`), the symbols and method
+    // names referenced inside carried generic or `comptime fn` declarations.
+    // Private callees of generics cross as bodyless declarations so the
+    // importer can check the generic body and link the callee from the object.
+    carried_needed_syms: HashMap[i32, i32, Minted],
+    carried_needed_methods: HashMap[i32, i32, Minted],
     omitted: List[str],
     // Sema's call graph by caller, for each function's global effects
     // (fn_global_effects; D39 / §21.1 rule 1)
@@ -169,6 +177,7 @@ fn bx_new_emitter(corpus: &str, unlowered_globals: &List[str]) -> BundleEmitter:
         corpus: with_str_clone_ref(corpus),
         unlowered_globals: sema_clone_str_list(unlowered_globals),
         tree: bundle_corpus_is_tree(corpus),
+        is_package: bundle_corpus_is_package(corpus),
         errors: [],
         warnings: [],
         extern_rows: [:],
@@ -192,7 +201,8 @@ fn bx_new_emitter(corpus: &str, unlowered_globals: &List[str]) -> BundleEmitter:
         failed: false,
         last_fn_row: "",
         comptime_reached: [],
-        comptime_reached_ready: false,
+        carried_needed_syms: [:],
+        carried_needed_methods: [:],
         omitted: [],
         call_index: SemaGlobalCallIndex { head: [:], next: [] },
         corpus_global_names: [:],
@@ -569,15 +579,21 @@ impl BundleEmitter:
     mut fn emit_let(sema: &Sema, di: i32, node: i32):
         let ast = sema.ast
         let flags = ast.get_data2(node as NodeId)
-        let resolved_name = with_str_clone_ref(sema.pool_resolve(ast.get_data0(node as NodeId)))
+        let name_sym = ast.get_data0(node as NodeId)
+        let resolved_name = with_str_clone_ref(sema.pool_resolve(name_sym))
         let displaced_at = resolved_name.index_of("$in$")
         let name = if displaced_at >= 0: resolved_name.slice(0, displaced_at) else: resolved_name
         let is_const = ast.is_const_decl_node(node as NodeId)
-        // A private global is printed only as a returned view's origin.
+        // A private global is printed only as a returned view's origin (or when
+        // referenced by a carried generic/comptime body).
         let is_pub = (flags / 2) % 2 != 0
-        // A tree bundle prints every constant: it is a folded value, and a
-        // test of its package names it.
-        if not is_pub and not (is_const and tree) and (is_const or not origin_global_names.contains(name)):
+        // An internal tree bundle (not a package) prints every constant so its
+        // own package's tests can name them. A package bundle prints `pub`
+        // constants plus any private constant a carried generic/comptime body uses.
+        if is_const:
+            if not is_pub and not (tree and not is_package) and not carried_needed_syms.contains(name_sym):
+                return
+        else if not is_pub and not origin_global_names.contains(name) and not carried_needed_syms.contains(name_sym):
             return
         let mod_path = with_str_clone_ref(decl_modules[di])
         context = mod_path ++ ": " ++ (if is_const: "const " else: "global ") ++ name
@@ -597,7 +613,9 @@ impl BundleEmitter:
             if spelling.starts_with("u") and value.starts_with("-"):
                 refuse("unsigned constant value does not fit an i64 literal")
                 return
-            push_export(BX_CONST, mod_path, name, "pub const " ++ name ++ ": " ++ spelling ++ " = " ++ value ++ "\n", "const\t" ++ mod_path ++ "\t" ++ name ++ "\t" ++ spelling ++ "\t" ++ value ++ "\n")
+            let const_vis = if is_pub or not is_package: "pub " else: ""
+            let const_vis_row = if is_pub or not is_package: "" else: "\tpriv"
+            push_export(BX_CONST, mod_path, name, const_vis ++ "const " ++ name ++ ": " ++ spelling ++ " = " ++ value ++ "\n", "const\t" ++ mod_path ++ "\t" ++ name ++ "\t" ++ spelling ++ "\t" ++ value ++ const_vis_row ++ "\n")
             return
         let is_mut = flags % 2 != 0
         // A tree bundle's storage lives as long as the program that links
@@ -644,25 +662,28 @@ impl BundleEmitter:
         let is_pub = flags % 2 != 0
         context = mod_path ++ ": fn " ++ full
         failed = false
-        // #3351: a tree bundle's importers are of its package (its tests):
-        // every declaration is theirs to name, `pub` or not (D100).
-        if not is_pub and not all_visibilities and not bundle_corpus_is_tree(corpus):
-            return ""
+        let carried = (flags / FnFlags.COMPTIME) % 2 != 0 or comptime_reached.contains(fn_sym)
+        // #3351: an internal tree bundle's importers are of its package (its
+        // tests): every declaration is theirs to name, `pub` or not (D100).
+        // #3401: a package bundle exports `pub` declarations plus only the
+        // private functions carried `comptime fn`s or generics reach.
+        if not is_pub and not all_visibilities:
+            if not tree:
+                return ""
+            if is_package:
+                let method_short_sym = if in_impl:
+                    let dot = full.rfind(".")
+                    if dot >= 0: sema.pool_lookup_symbol(full.slice(dot + 1, full.len())) else: fn_sym
+                else: 0
+                let needed_by_carried = carried or carried_needed_syms.contains(fn_sym) or (in_impl and method_short_sym != 0 and carried_needed_methods.contains(method_short_sym))
+                if not needed_by_carried:
+                    return ""
         if full.contains("$ext$") or sema.method_decl_is_extension(node) != 0:
             refuse("is an extension method; extensions do not cross a bundle boundary")
             return ""
         // #3401: a `comptime` function is evaluated by whoever calls it, so
         // a package's interface carries it as the source wrote it, as it
         // carries a generic function.
-        if tree and not comptime_reached_ready:
-            comptime_reached_ready = true
-            for other in 0..sema.ast.decl_count():
-                let other_node = sema.ast.get_decl(other)
-                if sema.ast.kind(other_node) != NodeKind.NK_FN_DECL or (sema.ast.get_data2(other_node) / FnFlags.COMPTIME) % 2 == 0 or sema.ast.get_data2(other_node) % 2 == 0: continue
-                if not bundle_corpus_contains(corpus, sema.decl_source_path_for_index(other)): continue
-                for reached in sema.comptime_reached_in_package(sema.ast.get_data0(other_node)):
-                    if not comptime_reached.contains(reached): comptime_reached.push(reached)
-        let carried = (flags / FnFlags.COMPTIME) % 2 != 0 or comptime_reached.contains(fn_sym)
         // A carried method: its source, set at the first column, for the
         // impl block to indent (as a generic method is carried).
         if tree and in_impl and carried and (flags / FnFlags.ASYNC) % 2 == 0 and (flags / FnFlags.GEN) % 2 == 0:
@@ -856,18 +877,33 @@ impl BundleEmitter:
             let derived_globals = sema.sig_derived_global_origins(sig)
             if derived_globals.len() > 0:
                 var clause = ""
+                var clause_row = ""
                 for pi in 0..param_count:
                     if (sema.sig_param_effect(sig, pi) & EFF_ESCAPE_VIEW) != 0:
-                        clause = clause ++ (if clause.len() == 0: "from " else: ", ") ++ sema.pool_resolve(ast.fn_param_name(param_start, pi))
+                        let pname = with_str_clone_ref(sema.pool_resolve(ast.fn_param_name(param_start, pi)))
+                        clause = clause ++ (if clause.len() == 0: "from " else: ", ") ++ pname
+                        clause_row = clause_row ++ "param:" ++ pname ++ ";"
                 for derived_global in derived_globals:
-                    clause = clause ++ (if clause.len() == 0: "from " else: ", ") ++ sema.pool_resolve(derived_global)
-                refuse("returns a view of the global `" ++ sema.pool_resolve(derived_globals[0]) ++ "`, an origin its declaration does not state: a bundle interface states every origin of a returned view (§21.1 rule 6, D39); write `" ++ clause ++ "` after the return type")
-                return ""
+                    let gname = with_str_clone_ref(sema.pool_resolve(derived_global))
+                    clause = clause ++ (if clause.len() == 0: "from " else: ", ") ++ gname
+                    if tree:
+                        let entries = exported_global_entries(sema, derived_global)
+                        if entries.len() == 0:
+                            refuse("returns a view of the global `" ++ gname ++ "` outside this bundle that is no bundle export; a returned view's global origin is this bundle's global or an exported one (§21.1 rule 6)")
+                            return ""
+                        for entry in entries:
+                            clause_row = clause_row ++ "global:" ++ entry ++ ";"
+                if tree:
+                    inferred_from = " " ++ clause
+                    inferred_from_row = clause_row
+                else:
+                    refuse("returns a view of the global `" ++ sema.pool_resolve(derived_globals[0]) ++ "`, an origin its declaration does not state: a bundle interface states every origin of a returned view (§21.1 rule 6, D39); write `" ++ clause ++ "` after the return type")
+                    return ""
             // "An absent clause means the §21.1 elision (the receiver, else
             // the single borrowed parameter)": a body that returns a view of
             // another parameter states it, or a consumer would tie the result
             // to the wrong argument.
-            if origin != DECLARED_ORIGIN_AMBIGUOUS:
+            if inferred_from.len() == 0 and origin != DECLARED_ORIGIN_AMBIGUOUS:
                 var clause = ""
                 var clause_row = ""
                 var stray = ""
@@ -886,7 +922,7 @@ impl BundleEmitter:
                     let elided = if origin >= 0: "`" ++ sema.pool_resolve(ast.fn_param_name(param_start, origin)) ++ "`" else: "none"
                     refuse("returns a view derived from `" ++ stray ++ "`, but with no `from` clause its origin at a bundle boundary is the §21.1 elision (" ++ elided ++ ": the receiver, else the single borrowed parameter); write `" ++ clause ++ "` after the return type")
                     return ""
-        if origin == DECLARED_ORIGIN_AMBIGUOUS and not has_from and tree:
+        if inferred_from.len() == 0 and origin == DECLARED_ORIGIN_AMBIGUOUS and not has_from and tree:
             for pi in 0..param_count:
                 if (sema.sig_param_effect(sig, pi) & EFF_ESCAPE_VIEW) == 0: continue
                 let pname = with_str_clone_ref(sema.pool_resolve(ast.fn_param_name(param_start, pi)))
@@ -920,6 +956,9 @@ impl BundleEmitter:
                         from_row = from_row ++ "global:" ++ entrie ++ ";"
         let is_unsafe = sema.fn_symbol_is_unsafe(fn_sym)
         let must_use = (flags / FnFlags.MUST_USE) % 2 != 0
+        // #3401: whether a function may suspend is printed as `@[suspends]`,
+        // declared or (for a package/tree bundle) inferred from the body.
+        let is_suspends = (flags / FnFlags.SUSPENDS) % 2 != 0 or (tree and sema.suspend_fact_nodes.contains(node))
         // An owner two modules both declare is `Owner$m$<path hash>` in Sema;
         // the section it is printed in is the module.
         var printed_name = bundle_name_without_module_identity(full)
@@ -932,12 +971,13 @@ impl BundleEmitter:
         let writes_text = if written_clause.len() > 0: " " ++ written_clause else: ""
         let written_pins = bx_effect_pins_text(sema, node)
         let pins_text = if inferred_pins.len() == 0: written_pins else if written_pins.len() == 0: "@[effect(" ++ inferred_pins ++ ")]\n" else: written_pins.slice(0, written_pins.len() - 3) ++ ", " ++ inferred_pins ++ ")]\n"
-        var head = cc_attr ++ pins_text ++ (if must_use: "@[must_use]\n" else: "")
+        var head = cc_attr ++ pins_text ++ (if is_suspends: "@[suspends]\n" else: "") ++ (if must_use: "@[must_use]\n" else: "")
         head = head ++ (if is_pub: "pub " else: "") ++ (if is_unsafe: "unsafe " else: "") ++ (if answered: "comptime " else: "") ++ receiver ++ "fn " ++ printed_name ++ "(" ++ params ++ ") -> " ++ ret ++ from_text ++ writes_text ++ "\n"
         let vis = if is_pub: "pub" else: "priv"
         let unsafe_text = if is_unsafe: "1" else: "0"
         let must_use_text = if must_use: "must_use" else: "-"
-        let row = "fn\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ unsafe_text ++ "\t" ++ receiver_row ++ "\t" ++ must_use_text ++ "\tparams:" ++ params_row ++ "\tret:" ++ ret ++ (if has_from or inferred_from.len() > 0: "\torigin:from:" ++ from_row else: f"\torigin:{origin}") ++ "\tvis:" ++ vis ++ "\twrites:" ++ writes_row ++ "\n"
+        let suspends_row = if is_suspends: "\tsuspends" else: ""
+        let row = "fn\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ unsafe_text ++ "\t" ++ receiver_row ++ "\t" ++ must_use_text ++ "\tparams:" ++ params_row ++ "\tret:" ++ ret ++ (if has_from or inferred_from.len() > 0: "\torigin:from:" ++ from_row else: f"\torigin:{origin}") ++ "\tvis:" ++ vis ++ "\twrites:" ++ writes_row ++ suspends_row ++ "\n"
         if in_impl:
             last_fn_row = row
         else:
@@ -948,7 +988,7 @@ impl BundleEmitter:
     // declaration is the D39 signal ("the boundary exposing that mistake is a
     // feature"). The fingerprint carries the declared effects either way.
     mut fn note_effect_disagreement(sema: &Sema, node: i32, sig: i32, pi: i32, full: &str, pname: &str, declared: i32, origin: i32):
-        if sema.ast.fn_decl_body_is_interface(node as NodeId):
+        if tree or sema.ast.fn_decl_body_is_interface(node as NodeId):
             return
         // A raw pointer carries no With ownership by declaration (D39);
         // whatever the body does through it is not a declaration mistake.
@@ -1432,6 +1472,85 @@ impl BundleEmitter:
         push_export(BX_TYPE, mod_path, name, attrs ++ decl ++ copy_line, row)
         emit_impls_of(sema, name_sym, name)
 
+    // #3401 (D227): compute `comptime_reached` for tree/package bundles, and
+    // for a package bundle (`is_package`) collect the symbols and method names
+    // referenced inside carried generic or `comptime fn` declarations so their
+    // private callees, types and constants cross the interface as needed.
+    mut fn collect_carried_needed(sema: &Sema):
+        if not tree: return
+        let ast = sema.ast
+        let dc = ast.decl_count()
+        let corpus_fn_nodes: HashMap[i32, i32, Minted] = [:]
+        for di in 0..dc:
+            if decl_modules[di].len() == 0: continue
+            let decl = ast.get_decl(di) as i32
+            if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL: continue
+            let fn_sym = sema.fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di)
+            corpus_fn_nodes.insert(fn_sym, decl)
+            let flags = ast.get_data2(decl as NodeId)
+            if (flags / FnFlags.COMPTIME) % 2 != 0 and flags % 2 != 0:
+                for reached in sema.comptime_reached_in_package(ast.get_data0(decl as NodeId)):
+                    if not comptime_reached.contains(reached): comptime_reached.push(reached)
+        if not is_package: return
+        let work_nodes = []
+        for di in 0..dc:
+            if decl_modules[di].len() == 0: continue
+            let decl = ast.get_decl(di) as i32
+            let kind = ast.kind(decl as NodeId)
+            if kind == NodeKind.NK_FN_DECL:
+                let flags = ast.get_data2(decl as NodeId)
+                let fn_sym = sema.fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di)
+                let is_pub = flags % 2 != 0
+                let is_comptime_carried = ((flags / FnFlags.COMPTIME) % 2 != 0 and is_pub) or comptime_reached.contains(fn_sym)
+                let meta = ast.find_fn_meta(decl as NodeId)
+                let is_pub_generic = is_pub and meta >= 0 and ast.fn_meta_tp_count(meta) > 0
+                if (is_comptime_carried or is_pub_generic) and not work_nodes.contains(decl):
+                    work_nodes.push(decl)
+            else if kind == NodeKind.NK_TYPE_DECL and decl_is_pub_type(sema, decl) and sema.type_decl_tp_count(decl) > 0:
+                if not work_nodes.contains(decl): work_nodes.push(decl)
+                let type_sym = ast.get_data0(decl as NodeId)
+                var ii = 0
+                for its in impl_type_syms:
+                    if its == type_sym:
+                        let impl_node = ast.get_decl(impl_decl_indices[ii]) as i32
+                        if not work_nodes.contains(impl_node): work_nodes.push(impl_node)
+                    ii += 1
+        var at = 0
+        while at < work_nodes.len():
+            let w_node = work_nodes[at]
+            at += 1
+            let w_start = ast.get_start(w_node as NodeId)
+            let w_end = ast.get_end(w_node as NodeId)
+            let w_file = ast.file(w_node as NodeId)
+            for n in 1..ast.node_count():
+                if ast.file(n as NodeId) != w_file: continue
+                if ast.get_start(n as NodeId) < w_start or ast.get_end(n as NodeId) > w_end: continue
+                let nk = ast.kind(n as NodeId)
+                if nk == NodeKind.NK_IDENT or nk == NodeKind.NK_TYPE_NAMED or nk == NodeKind.NK_STRUCT_LIT:
+                    let sym = ast.get_data0(n as NodeId)
+                    if sym == 0: continue
+                    carried_needed_syms.insert(sym, 1)
+                    if type_decl_index.contains(sym):
+                        note_named_type(sym)
+                        let tdi: i32 = type_decl_index.get(sym).unwrap()
+                        let tdecl = ast.get_decl(tdi) as i32
+                        if sema.type_decl_tp_count(tdecl) > 0:
+                            if not work_nodes.contains(tdecl): work_nodes.push(tdecl)
+                            var ii = 0
+                            for its in impl_type_syms:
+                                if its == sym:
+                                    let impl_node = ast.get_decl(impl_decl_indices[ii]) as i32
+                                    if not work_nodes.contains(impl_node): work_nodes.push(impl_node)
+                                ii += 1
+                    if corpus_fn_nodes.contains(sym):
+                        let fnode: i32 = corpus_fn_nodes.get(sym).unwrap()
+                        let fmeta = ast.find_fn_meta(fnode as NodeId)
+                        if fmeta >= 0 and ast.fn_meta_tp_count(fmeta) > 0 and not work_nodes.contains(fnode):
+                            work_nodes.push(fnode)
+                else if nk == NodeKind.NK_FIELD_ACCESS:
+                    let fsym = ast.get_data1(n as NodeId)
+                    if fsym != 0: carried_needed_methods.insert(fsym, 1)
+
     // ── The walk ──────────────────────────────────────────────────────
     mut fn walk(sema: &Sema):
         let ast = sema.ast
@@ -1475,8 +1594,10 @@ impl BundleEmitter:
         // the exported globals (check_declared_global_writes), so every
         // global export is known before the first function prints.
         call_index = sema.global_call_index()
+        collect_carried_needed(sema)
         // §21.1 rule 6 (#1903): the globals a corpus function's `from`
-        // clause names are interface material before any storage prints.
+        // clause names (or, in a package/tree bundle, the globals its body
+        // returns a view of) are interface material before any storage prints.
         for di in 0..dc:
             let decl = ast.get_decl(di) as i32
             if decl_modules[di].len() == 0 or ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL:
@@ -1488,6 +1609,12 @@ impl BundleEmitter:
             for origin_entrie in origin_entries:
                 if origin_entrie > 0:
                     origin_global_names.insert(with_str_clone_ref(sema.pool_resolve(origin_entrie)), 1)
+            if tree and origin_entries.len() == 0 and not ast.fn_decl_body_is_interface(decl as NodeId):
+                let fn_sym = sema.fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di)
+                let sig = sema.get_sig(fn_sym)
+                if sig >= 0:
+                    for derived_global in sema.sig_derived_global_origins(sig):
+                        origin_global_names.insert(with_str_clone_ref(sema.pool_resolve(derived_global)), 1)
         for di in 0..dc:
             let mod_path = with_str_clone_ref(decl_modules[di])
             let decl = ast.get_decl(di) as i32
@@ -1518,7 +1645,7 @@ impl BundleEmitter:
                 emit_extern(sema, di, decl)
                 continue
             if kind == NodeKind.NK_TYPE_DECL:
-                if decl_is_pub_type(sema, decl) or bundle_corpus_is_tree(corpus):
+                if decl_is_pub_type(sema, decl) or (tree and not is_package):
                     note_named_type(ast.get_data0(decl as NodeId))
                 continue
             if kind == NodeKind.NK_IMPL_DECL:

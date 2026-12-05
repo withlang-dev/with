@@ -2,6 +2,7 @@
 
 use compiler.foundation.Ids.NodeId
 use compiler.SourceExt
+use compiler.BundleInterfaces
 use Sema
 use Token
 use Ast
@@ -9200,6 +9201,8 @@ impl Sema:
         if suspend_facts_settling != 0:
             let settled_node = fn_decl_node_for_suspend(fn_sym)
             return settled_node != 0 and suspend_fact_nodes.contains(settled_node)
+        if suspending_fns.contains(fn_sym):
+            return true
         if suspend_visiting.contains(fn_sym):
             return false
         if not fn_decl_nodes.contains(fn_sym):
@@ -9738,7 +9741,13 @@ impl Sema:
                 if expr_may_suspend(ast.get_extra(extra_start + si)) != 0:
                     return 1
             return expr_may_suspend(ast.get_data2(node as NodeId))
-        if kind == NodeKind.NK_CLOSURE or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_LABEL or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_YIELD:
+        // #3401: during settle_may_suspend_facts, each NK_CLOSURE is settled
+        // independently into suspend_fact_nodes and call_suspends_through_callable
+        // accounts for invoking or passing it; merely constructing and returning
+        // a closure does not suspend the enclosing function.
+        if kind == NodeKind.NK_CLOSURE:
+            return if suspend_facts_settling != 0: 0 else: expr_may_suspend(ast.get_data0(node as NodeId))
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_LABEL or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_YIELD:
             return expr_may_suspend(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_UNARY:
             return expr_may_suspend(ast.get_data1(node as NodeId))
@@ -27621,8 +27630,20 @@ impl Sema:
                 else if sig_param_is_c_invoked_userdata(sig_idx, param_i):
                     emit_error("this closure consumes its capture and may be invoked once, but `" ++ callee_name ++ "` hands it to C as a callback's userdata, and C may call that callback any number of times (§12.4, §16.2b.9)", closure_node)
                 else if sig_is_bodiless(sig_idx) and not sig_param_is_once(sig_idx, param_i):
-                    emit_error("this closure consumes its capture and may be invoked once, but `" ++ callee_name ++ "` has no body in this compilation (a bundle boundary) and its parameter is not declared `once` (`f: once fn(A) -> R`), so it may invoke it any number of times (§12.4)", closure_node)
+                    if sig_is_package_bundle_interface(sig_idx):
+                        emit_error("this closure consumes its capture and may be invoked once, but `" ++ callee_name ++ "` invokes its parameter more than once (§12.4)", closure_node)
+                    else:
+                        emit_error("this closure consumes its capture and may be invoked once, but `" ++ callee_name ++ "` has no body in this compilation (a bundle boundary) and its parameter is not declared `once` (`f: once fn(A) -> R`), so it may invoke it any number of times (§12.4)", closure_node)
         local_file_id = saved_file_id
+
+    // #3401: a package bundle's interface records inferred `once` on every
+    // callable parameter invoked at most once, so an omitted `once` means the
+    // callee invokes its parameter more than once (unlike a Level 0 stored
+    // bundle, which prints only declared `once`).
+    fn sig_is_package_bundle_interface(sig_idx: i32) -> bool:
+        if sig_idx < 0 or sig_idx >= sig_names.len(): return false
+        let path = fn_symbol_source_path(sig_names[sig_idx])
+        path.len() > 0 and bundle_interface_package(path).len() > 0
 
     // The name a call-once diagnostic gives a callee: a facade's free
     // callback bridge under the name the program calls it by, not the

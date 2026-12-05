@@ -3,6 +3,8 @@
 // program in ../app against the interface alone and against this source:
 // the two must accept and refuse the same programs.
 
+use std.channel
+
 pub type Shape { pub w: i32, pub h: i32, pub name: str }
 
 pub fn area(s: &Shape): s.w * s.h
@@ -82,3 +84,21 @@ fn squared_privately(n: i32) -> i32: n * n
 /// Not marked: an importer's compile-time call of it is refused, by the
 /// same words whether the package is read from source or from its bundle.
 pub fn tripled(n: i32) -> i32: n * 3
+
+/// A private suspending helper stays out of the package interface, while
+/// the `pub` function that calls it carries inferred `@[suspends]`.
+fn park_privately(n: i32) -> i32:
+    let (tx, rx) = chan[i32](1)
+    tx.send(n + 1)
+    rx.recv() ?? 0
+
+pub fn wait_step(n: i32) -> i32: park_privately(n)
+
+/// A private global returned as a view without a written `from` clause:
+/// the interface infers `from DEFAULT_TAG` and declares the origin global.
+var DEFAULT_TAG: List[i32] = [7]
+
+pub fn default_tag() -> &i32: &DEFAULT_TAG[0]
+
+pub fn reset_default_tag() writes DEFAULT_TAG:
+    DEFAULT_TAG.push(8)

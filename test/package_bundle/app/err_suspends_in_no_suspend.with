@@ -1,0 +1,9 @@
+//! expect-error: E0702
+
+// #3401: wait_step awaits internally; the interface records `@[suspends]`,
+// so calling it inside `no_suspend` is refused against source and bundle alike.
+use shapes
+
+fn main:
+    no_suspend:
+        let _ = wait_step(1)

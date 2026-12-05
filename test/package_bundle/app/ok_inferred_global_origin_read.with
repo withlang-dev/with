@@ -1,0 +1,8 @@
+//! expect: ok
+
+// #3401: reading a view of a package's global without mutating it while live.
+use shapes
+
+fn main:
+    let r: &i32 = default_tag()
+    print(*r)
