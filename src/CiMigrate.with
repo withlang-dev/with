@@ -1600,7 +1600,7 @@ fn ci_migrate_build_project(files: &List[str], verbose: bool, with_contracts: bo
         project.resolve_contracts()
         if write_contracts and ci_migrate_write_contracts(project) != 0:
             return None
-    Some(project)
+    project
 
 fn migrate_c_file(input_path_arg: &str, output_path_arg: &str) -> i32:
     ci_set_migrating(true)
@@ -2500,7 +2500,7 @@ fn ci_facade_parse_shard_args(argc: i32, cmd: &str) -> Option[CiShardArgs]:
     if spec_text.len() == 0:
         eprint("error: " ++ cmd ++ " could not read " ++ spec_path)
         return None
-    Some(CiShardArgs { spec_text, start_idx, end_idx, out_path })
+    CiShardArgs { spec_text, start_idx, end_idx, out_path }
 
 type CiShardRun {
     shard_dir: str,

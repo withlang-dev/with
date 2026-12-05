@@ -4251,14 +4251,14 @@ impl ComptimeEvaluator:
 
     fn try_int_or_disc_enum(value: &ComptimeValue) -> Option[i32]:
         if comptime_value_is_intlike(value):
-            return Some(value.data0 as i32)
+            return value.data0 as i32
         if value.kind == ComptimeValueKind.CV_ENUM:
             let sym = value.data0 as i32
             if sema.variant_type_ids.contains(sym):
                 let enum_tid = sema.variant_type_ids.get(sym).unwrap()
                 let enum_resolved = sema.resolve_alias(enum_tid as TypeId)
                 if sema.disc_repr_types.contains(enum_resolved as i32) and not sema.disc_has_payload.contains(enum_resolved as i32):
-                    return Some(sema.enum_variant_discriminant_for_type(enum_resolved as i32, sym) as i32)
+                    return sema.enum_variant_discriminant_for_type(enum_resolved as i32, sym) as i32
         None
 
     fn workspace_i32_option(options: &ComptimeValue, field_name: &str, default_value: i32) -> i32:
@@ -6750,10 +6750,10 @@ impl ComptimeEvaluator:
             if exact.ok != 0 and exact.overflow == 0:
                 let words = ast.int_literal_expr_bits(node, width, 1)
                 if words.ok == 0 or words.overflow != 0:
-                    return Some(fail(node, "integer overflow in comptime"))
+                    return fail(node, "integer overflow in comptime")
                 // int_literal_expr_bits returns the two's-complement pattern
                 // *within* width, so sign-extend it into the i64 payload.
-                return Some(comptime_control_value(checked_int_value(target_ty, int_truncate_to_width(words.lo, width, false))))
+                return comptime_control_value(checked_int_value(target_ty, int_truncate_to_width(words.lo, width, false)))
         None
 
     mut fn eval_unary(node: i32) -> ComptimeControl:
