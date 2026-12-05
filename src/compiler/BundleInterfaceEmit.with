@@ -1332,6 +1332,9 @@ impl BundleEmitter:
         if ast.get_extra(ast.get_data1(impl_node as NodeId)) > 0:
             refuse("binds associated types; no interface spelling (Level 0)")
             return
+        if trait_sym != 0:
+            note_named_type(trait_sym)
+        note_named_type(type_sym)
         let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
         if tp_meta >= 0 and ast.state.impl_type_params[(tp_meta + 2)] > 0 and tree:
             // #3401: a generic type's methods travel with it, as source.
@@ -1345,9 +1348,6 @@ impl BundleEmitter:
         if ast.find_impl_target_type_node(impl_node as NodeId) != 0:
             refuse("targets a generic instantiation; a bundle boundary is Level 0 (abi_roadmap.md)")
             return
-        if trait_sym != 0:
-            note_named_type(trait_sym)
-        note_named_type(type_sym)
         var trait_args_text = ""
         let tta_idx = ast.find_impl_trait_type_args(impl_node as NodeId)
         if trait_sym != 0 and tta_idx >= 0:
@@ -1824,7 +1824,12 @@ impl BundleEmitter:
                 if not type_decl_index.contains(type_sym):
                     let trait_sym = ast.get_data2(decl as NodeId)
                     let is_extend = ast.is_extend_impl_node(decl as NodeId)
-                    if tree and (trait_sym != 0 or is_extend or is_stdpkg):
+                    // #3401 Step 6 / #684: trait impls, `extend` blocks, and
+                    // intra-package tree/`stdpkg:` inherent impls on upstream
+                    // types of the same package live in their own module's
+                    // `.wi` section (`not is_package` keeps user `pkg:` orphan
+                    // rules untouched).
+                    if tree and (trait_sym != 0 or is_extend or not is_package):
                         emit_one_impl(sema, di, type_sym, with_str_clone_ref(sema.pool_resolve(type_sym)))
                         continue
                     context = mod_path ++ ": impl for " ++ sema.pool_resolve(type_sym)

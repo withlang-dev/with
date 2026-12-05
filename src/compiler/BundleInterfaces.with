@@ -65,9 +65,88 @@ fn bundle_text_sha256(text: &str):
 // bundle corpus whose canonical module paths live under `<embedded-std>/<unit>`
 // (`stdpkg:std/json.with` matches one module; `stdpkg:std/crypto` matches its
 // subtree).
+// #684: `tree:<name>=<root>[:<rel1>,<rel2>,...]` is a relocatable intra-package
+// tree bundle corpus whose canonical module paths live under `<tree:<name>>/<rel>`
+// while keeping `is_package = false` (all visibilities emitted, intra-package
+// semantics, D49/D50).
 fn bundle_corpus_is_pkg(corpus: &str): corpus.starts_with("pkg:")
 
 fn bundle_corpus_is_stdpkg(corpus: &str): corpus.starts_with("stdpkg:")
+
+fn bundle_corpus_is_named_tree(corpus: &str) -> bool:
+    if not corpus.starts_with("tree:"): return false
+    let rest = corpus.slice(5, corpus.len())
+    let eq = rest.find("=")
+    if eq <= 0 or eq + 1 >= rest.len(): return false
+    let name = rest.slice(0, eq)
+    not name.contains("/") and not name.contains("\\") and not name.contains(":") and not name.contains(",")
+
+fn bundle_corpus_tree_name(corpus: &str) -> str:
+    if not bundle_corpus_is_named_tree(corpus): return ""
+    let rest = corpus.slice(5, corpus.len())
+    rest.slice(0, rest.find("="))
+
+fn bundle_corpus_tree_prefix(corpus: &str) -> str:
+    let name = bundle_corpus_tree_name(corpus)
+    if name.len() == 0: "" else: "<tree:" ++ name ++ ">"
+
+fn bundle_named_tree_colon_pos(after_eq: &str) -> i64:
+    var start: i64 = 0
+    if after_eq.len() >= 2 and after_eq[1] == ':' and ((after_eq[0] >= 'a' and after_eq[0] <= 'z') or (after_eq[0] >= 'A' and after_eq[0] <= 'Z')):
+        start = 2
+    for i in start..after_eq.len():
+        if after_eq[i] == ':': return i
+    -1
+
+fn bundle_corpus_tree_root(corpus: &str) -> str:
+    if not bundle_corpus_is_named_tree(corpus): return ""
+    let rest = corpus.slice(5, corpus.len())
+    let after_eq = rest.slice(rest.find("=") + 1, rest.len())
+    let colon = bundle_named_tree_colon_pos(after_eq)
+    if colon < 0: after_eq else: after_eq.slice(0, colon)
+
+fn bundle_corpus_tree_rels(corpus: &str) -> str:
+    if not bundle_corpus_is_named_tree(corpus): return ""
+    let rest = corpus.slice(5, corpus.len())
+    let after_eq = rest.slice(rest.find("=") + 1, rest.len())
+    let colon = bundle_named_tree_colon_pos(after_eq)
+    if colon < 0: "" else: after_eq.slice(colon + 1, after_eq.len())
+
+fn bundle_normalize_rel(rel: &str) -> str:
+    var out = rel.trim().replace("\\", "/")
+    while out.starts_with("./"): out = out.slice(2, out.len())
+    while out.starts_with("/"): out = out.slice(1, out.len())
+    while out.ends_with("/"): out = out.slice(0, out.len() - 1)
+    out
+
+fn bundle_register_named_tree(corpus: &str):
+    if not bundle_corpus_is_named_tree(corpus): return
+    let root = bundle_normalize_dir(bundle_corpus_tree_root(corpus))
+    let prefix = bundle_corpus_tree_prefix(corpus)
+    if root.len() == 0 or prefix.len() == 0: return
+    let rels = bundle_corpus_tree_rels(corpus)
+    if rels.len() == 0:
+        bundle_register_package_dir(root, prefix)
+        return
+    for raw_rel in rels.split(","):
+        let rel = bundle_normalize_rel(raw_rel)
+        if rel.len() == 0: continue
+        if source_ext_is_source(rel):
+            bundle_register_package_dir(root ++ "/" ++ rel, prefix ++ "/" ++ rel)
+        else:
+            bundle_register_package_dir(root ++ "/" ++ rel, prefix ++ "/" ++ rel)
+            bundle_register_package_dir(root ++ "/" ++ rel ++ ".with", prefix ++ "/" ++ rel ++ ".with")
+            bundle_register_package_dir(root ++ "/" ++ rel ++ ".w", prefix ++ "/" ++ rel ++ ".w")
+
+fn bundle_register_tree_sections(tree_dir: &str, wi_text: &str):
+    let root = bundle_normalize_dir(tree_dir)
+    if root.len() == 0: return
+    for sec in bundle_interface_section_paths(wi_text):
+        if not sec.starts_with("<tree:"): continue
+        let gt = sec.find(">")
+        if gt > 6 and gt + 1 < sec.len() and sec[gt + 1] == '/':
+            let rel = sec.slice(gt + 2, sec.len())
+            bundle_register_package_dir(root ++ "/" ++ rel, sec)
 
 fn bundle_corpus_stdpkg_unit(corpus: &str) -> str:
     if not bundle_corpus_is_stdpkg(corpus): return ""
@@ -138,15 +217,41 @@ fn bundle_corpus_contains(corpus: &str, canonical_path: &str) -> bool:
         if source_ext_is_source(unit):
             return canonical_path == base
         return (source_ext_is_source(canonical_path) and source_ext_stem(canonical_path) == base) or canonical_path.starts_with(base ++ "/")
-    // A tree bundle may name several directories, comma-separated.
-    for base in bundle_corpus_base(corpus).split(","):
-        if source_ext_is_source(canonical_path) and source_ext_stem(canonical_path) == base or canonical_path.starts_with(base ++ "/"): return true
+    if bundle_corpus_is_named_tree(corpus):
+        let tree_prefix = bundle_corpus_tree_prefix(corpus)
+        if tree_prefix.len() == 0:
+            return false
+        let rels = bundle_corpus_tree_rels(corpus)
+        if rels.len() == 0:
+            return canonical_path == tree_prefix or canonical_path.starts_with(tree_prefix ++ "/")
+        for raw_rel in rels.split(","):
+            let rel = bundle_normalize_rel(raw_rel)
+            if rel.len() == 0: continue
+            let target = tree_prefix ++ "/" ++ rel
+            if source_ext_is_source(rel):
+                if canonical_path == target: return true
+            else if (source_ext_is_source(canonical_path) and source_ext_stem(canonical_path) == target) or canonical_path.starts_with(target ++ "/"):
+                return true
+        return false
+    // A tree bundle may name several directories or stems, comma-separated.
+    for raw_base in bundle_corpus_base(corpus).split(","):
+        let base = if raw_base.starts_with("<"): raw_base else: bundle_normalize_dir(raw_base)
+        if source_ext_is_source(base):
+            if canonical_path == base: return true
+        else if (source_ext_is_source(canonical_path) and source_ext_stem(canonical_path) == base) or canonical_path.starts_with(base ++ "/"):
+            return true
+        if base != raw_base:
+            if source_ext_is_source(raw_base):
+                if canonical_path == raw_base: return true
+            else if (source_ext_is_source(canonical_path) and source_ext_stem(canonical_path) == raw_base) or canonical_path.starts_with(raw_base ++ "/"):
+                return true
     false
 
 // The tree a corpus lives in: the runtime's (D30 R3, `rt`) is
 // `<embedded-rt>/rt`, every migrated corpus's `<embedded-std>/<rel>`, a
 // package bundle's (`pkg:<name>:<dir>`, #3401) its directory, a stdlib
 // package bundle's (`stdpkg:<unit>`, #3401 Step 6) `<embedded-std>/<unit>`,
+// a named tree bundle's (`tree:<name>=<root>[:<rels>]`, #684) `<root>`,
 // and a tree bundle's (`tree:<dir>`, #3351) the directory itself, canonical.
 fn bundle_corpus_base(corpus: &str) -> str:
     if corpus == "rt": "<embedded-rt>/rt"
@@ -158,24 +263,27 @@ fn bundle_corpus_base(corpus: &str) -> str:
         let rest = corpus.slice(4, corpus.len())
         let colon = rest.find(":")
         if colon < 0: "" else: rest.slice(colon + 1, rest.len())
+    else if bundle_corpus_is_named_tree(corpus): bundle_corpus_tree_root(corpus)
     else if corpus.starts_with("tree:"): corpus.slice(5, corpus.len())
     else: "<embedded-std>/" ++ corpus
 
 // #3351: `--bundle-corpus tree:<dir>` bundles the modules of a directory of
-// one checkout (the compiler's own `src/`). `pkg:<name>:<dir>` and
+// one checkout (the compiler's own `src/`). `tree:<name>=<root>[:<rels>]`
+// (#684) is the relocatable intra-package tree form. `pkg:<name>:<dir>` and
 // `stdpkg:<unit>` (#3401) are the relocatable package-bundle forms.
 fn bundle_corpus_is_tree(corpus: &str): corpus.starts_with("tree:") or bundle_corpus_is_pkg(corpus) or bundle_corpus_is_stdpkg(corpus)
 
 // #3401: a package corpus (`pkg:<name>:<dir>`), or a tree bundle whose root
 // directory holds a `with.toml`, is a package bundle (`pub` boundary, plus
 // only the private helpers carried generics, `comptime fn`s, types or view
-// origins reach). A tree bundle without `with.toml` (such as `compiler-bundle`
-// for `internals-tests`) or a `stdpkg:` bundle (intra-`<std>` visibility
-// enforced by Sema under D100) exports every declaration with its written
-// visibility.
+// origins reach). A named intra-package tree bundle (`tree:<name>=<root>...`),
+// a tree bundle without `with.toml` (such as `compiler-bundle` for
+// `internals-tests`), or a `stdpkg:` bundle (intra-`<std>` visibility enforced
+// by Sema under D100) exports every declaration with its written visibility.
 fn bundle_corpus_is_package(corpus: &str) -> bool:
     if bundle_corpus_is_pkg(corpus): return true
     if bundle_corpus_is_stdpkg(corpus): return false
+    if bundle_corpus_is_named_tree(corpus): return false
     if not bundle_corpus_is_tree(corpus): return false
     let first_dir = bundle_corpus_base(corpus).split(",")[0]
     with_fs_read_file(first_dir ++ "/with.toml").len() > 0
@@ -272,11 +380,22 @@ fn bundle_name_without_module_identity(name: &str) -> str:
     while end < name.len() and (name[end] == '-' or (name[end] >= '0' and name[end] <= '9')): end = end + 1
     name.slice(0, at) ++ name.slice(end, name.len())
 
-// #3351 / #3401: the initializer a tree or package bundle's object defines.
-// Package bundles hash `<pkg:<name>>` so the symbol is checkout-independent.
-fn bundle_init_symbol(corpus: &str):
-    let root = if bundle_corpus_is_pkg(corpus): bundle_corpus_pkg_prefix(corpus) else: bundle_corpus_base(corpus)
-    fn_abi_module_link_prefix(root) ++ "bundle_init"
+// #3351 / #3401 / #684: the initializer a tree or package bundle's object
+// defines. Package bundles hash `<pkg:<name>>`, named tree bundles hash
+// `<tree:<name>>`, and legacy tree bundles normalize each base through
+// `WITH_FILE_PREFIX_MAP` so the symbol is checkout-independent (D50).
+fn bundle_init_symbol(corpus: &str) -> str:
+    if bundle_corpus_is_pkg(corpus):
+        return fn_abi_module_link_prefix(bundle_corpus_pkg_prefix(corpus)) ++ "bundle_init"
+    if bundle_corpus_is_named_tree(corpus):
+        return fn_abi_module_link_prefix(bundle_corpus_tree_prefix(corpus)) ++ "bundle_init"
+    if corpus.starts_with("tree:"):
+        var mapped = ""
+        for entry in bundle_corpus_base(corpus).split(","):
+            let norm = bundle_normalize_dir(entry)
+            mapped = mapped ++ (if mapped.len() > 0: "," else: "") ++ norm
+        return fn_abi_module_link_prefix(mapped) ++ "bundle_init"
+    fn_abi_module_link_prefix(bundle_corpus_base(corpus)) ++ "bundle_init"
 
 // `<embedded-std>/std/engines/pcre2/defs.with` → `std.engines.pcre2.defs`, `<embedded-rt>/rt/rt_core.with`
 // → `rt.rt_core`; "" for any other path.
@@ -290,8 +409,14 @@ fn bundle_module_dotted_name(canonical_path: &str) -> str:
         out = out ++ (if rel[i] == '/': "." else: rel.slice(i, i + 1))
     out
 
+fn bundle_stem_basename(path: &str) -> str:
+    let stem = if source_ext_is_source(path): source_ext_stem(path) else: with_str_clone_ref(path)
+    let slash = stem.rfind("/")
+    if slash >= 0: stem.slice(slash + 1, stem.len()) else: stem
+
 // A tree/package bundle's module as its tree imports it: `<dir>/compiler/Link.with`
-// (or `<pkg:name>/compiler/Link.with`) is `compiler.Link`; "" outside the corpus.
+// (or `<pkg:name>/compiler/Link.with`, `<tree:name>/compiler/Link.with`) is
+// `compiler.Link`; "" outside the corpus.
 fn bundle_tree_module_dotted_name(corpus: &str, canonical_path: &str) -> str:
     if not source_ext_is_source(canonical_path): return ""
     if bundle_corpus_is_stdpkg(corpus):
@@ -300,8 +425,22 @@ fn bundle_tree_module_dotted_name(corpus: &str, canonical_path: &str) -> str:
         let pkg_prefix = bundle_corpus_pkg_prefix(corpus)
         if pkg_prefix.len() > 0 and canonical_path.starts_with(pkg_prefix ++ "/"):
             return canonical_path.slice(pkg_prefix.len() + 1, canonical_path.len() - source_ext_len(canonical_path)).replace("/", ".")
-    for base in bundle_corpus_base(corpus).split(","):
-        if canonical_path.starts_with(base ++ "/"): return canonical_path.slice(base.len() + 1, canonical_path.len() - source_ext_len(canonical_path)).replace("/", ".")
+    if bundle_corpus_is_named_tree(corpus):
+        let tree_prefix = bundle_corpus_tree_prefix(corpus)
+        if tree_prefix.len() > 0 and canonical_path.starts_with(tree_prefix ++ "/") and bundle_corpus_contains(corpus, canonical_path):
+            return canonical_path.slice(tree_prefix.len() + 1, canonical_path.len() - source_ext_len(canonical_path)).replace("/", ".")
+        return ""
+    for raw_base in bundle_corpus_base(corpus).split(","):
+        let base = if raw_base.starts_with("<"): raw_base else: bundle_normalize_dir(raw_base)
+        if canonical_path.starts_with(base ++ "/"):
+            return canonical_path.slice(base.len() + 1, canonical_path.len() - source_ext_len(canonical_path)).replace("/", ".")
+        if base != raw_base and canonical_path.starts_with(raw_base ++ "/"):
+            return canonical_path.slice(raw_base.len() + 1, canonical_path.len() - source_ext_len(canonical_path)).replace("/", ".")
+    let canon_stem = source_ext_stem(canonical_path)
+    for raw_base in bundle_corpus_base(corpus).split(","):
+        let base = if raw_base.starts_with("<"): raw_base else: bundle_normalize_dir(raw_base)
+        if canonical_path == base or canon_stem == base or canonical_path == raw_base or canon_stem == raw_base:
+            return bundle_stem_basename(canonical_path)
     ""
 
 // The `module <path>` section paths of an interface file, in file order.
@@ -335,7 +474,7 @@ fn bundle_interface_key(path: &str) -> str:
     if path.starts_with("<"): return path ++ ""
     if g_bundle_pkg_maps.len() > 0:
         let mapped = bundle_canonical_module_path(path)
-        if mapped.starts_with("<pkg:"): return mapped
+        if mapped.starts_with("<pkg:") or mapped.starts_with("<tree:"): return mapped
     if not g_bundle_tree_sections: path ++ "" else: codegen_canonical_module_path(path)
 
 // A path some registered interface names as a section, even an empty one
@@ -375,6 +514,20 @@ fn bundle_ephemeral_affects_prelude() -> bool:
         if bundle_path_is_prelude_or_rt(p):
             return true
     false
+
+// True if building `--bundle-corpus <corpus>` can compile a module belonging to
+// the prelude or runtime closure (preventing #682 prelude snapshot reuse).
+// `tree:`, `pkg:`, and non-prelude `stdpkg:` bundles never overlap prelude/rt.
+fn bundle_corpus_affects_prelude(corpus: &str) -> bool:
+    if corpus.len() == 0: return false
+    if not bundle_corpus_is_tree(corpus): return true
+    if not bundle_corpus_is_stdpkg(corpus): return false
+    let unit = bundle_corpus_stdpkg_unit(corpus)
+    if unit.len() == 0 or unit == "std" or unit == "std/collections" or unit == "std/engines" or unit.starts_with("std/engines/"):
+        return true
+    let path = "<embedded-std>/" ++ unit
+    if bundle_path_is_prelude_or_rt(path): return true
+    not source_ext_is_source(unit) and bundle_path_is_prelude_or_rt(path ++ ".with")
 
 // Deterministic digest of every registered bundle interface that can affect the
 // prelude or runtime closure (embedded bundles plus any ephemeral prelude/rt or
