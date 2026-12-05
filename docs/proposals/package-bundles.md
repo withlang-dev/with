@@ -1,7 +1,44 @@
 # Package bundles: a program that imports a package does not recheck it (#3401)
 
-**Status:** design, rewritten 2026-11-20 on Eric's rulings of that day.
-Nothing here is implemented.
+**Status:** ruled design, in implementation (Step 1 complete; Steps 2–6 not yet
+implemented).
+
+**Controlling decisions (all settled; do not reopen without new evidence):**
+- **2026-11-20 rulings** (Eric, `#3497`, `#3401` comments): this design — the
+  interface crosses, never the body; inferred facts are printed into the
+  interface; a generic's private callees are compiled into the bundle; std is
+  bundled after user packages; D178 unchanged; inferred-change notes on build.
+- **D227** ([`docs/meetings/2026-11-21-D227-a-compile-time-call-across-a-package-boundary-reaches-a-comptime-fn.md`](../meetings/2026-11-21-D227-a-compile-time-call-across-a-package-boundary-reaches-a-comptime-fn.md),
+  Eric 2026-11-21, spec v7.78, `#3522`, `#3529`): a compile-time call across a
+  package boundary reaches only a `comptime fn`; a bundle carries the bodies of
+  its `pub comptime fn`s and every function of its package they reach.
+- **D235** ([`docs/meetings/2026-11-25-D235-rulings-on-the-briefs-of-2026-11-25.md`](../meetings/2026-11-25-D235-rulings-on-the-briefs-of-2026-11-25.md),
+  Eric 2026-11-25, `#3401` section): a build file's dependencies are read from
+  source, under the two invariants below (source is always distributed with a
+  package; source read by build files is hash-checked against the bundle).
+- **2026-12-04 confirmation** (Eric, `#3401` comment): all of the above rulings
+  stand.
+
+**Implementation progress:**
+- `#3501`: inferred return types, inferred view origins (`from`), inferred
+  callable escape (`@[effect]`), inferred `once`; `package-interface-check`
+  lane.
+- `#3503`: free generic functions carried as source; importer instantiates and
+  links private callees from the bundle object.
+- `#3505`: `with run --link-bundle` reads the linked bundle's interface and
+  links its object.
+- `#3506`: generic types, their `impl` blocks, and generic methods carried as
+  source.
+- `#3512`: bundled modules resolve from their `.wi` section without source on
+  disk; `package-interface-check` removes the fixture source before checking.
+- `#3522`, `#3529`: D227 (`pub comptime fn` and transitively reached package
+  functions/methods carried as source in `.wi`).
+- Step 1 completion (this work): `pub`-only package bundle interfaces (keeping
+  private callees of generics and `comptime fn`s, while preserving full private
+  output for internal tree bundles), inferred suspension (`@[suspends]`),
+  inferred global view origins (`from`), callable-invoked-twice diagnostic
+  parity, silence of D39 effect-disagreement noise for package bundles, and
+  end-to-end `build`/`run` verification against hidden-source bundles.
 
 **The rule (Eric).** An importer reads the interface, never the body; the
 interface records what was inferred.
@@ -29,15 +66,17 @@ Level 0 forbids: an initializer and globals. No third format.
 
 ## Rulings this design is built on
 
-| Question | Ruling (Eric, 2026-11-20) |
+| Question | Ruling (Eric) |
 |---|---|
-| What crosses the boundary | The interface, never the body. The interface records what was inferred. |
-| A generic's private callees | Compiled into the bundle and linked by the instance. |
-| The standard library | After user packages. |
-| A `pub` function with an inferred return type | The inferred type is printed into the interface; a changed interface is detected and importers are rechecked. |
-| Other inferred facts (origins, effects, suspension) | The same: printed into the interface. |
-| D178 (written field paths) | Unchanged: within a package a `mut` call mutates the paths the callee writes; across packages it mutates the whole place. |
-| An interface change nobody typed | Reported to the author when the package is built (below). |
+| What crosses the boundary (2026-11-20) | The interface, never the body. The interface records what was inferred. |
+| A generic's private callees (2026-11-20) | Compiled into the bundle and linked by the instance. |
+| The standard library (2026-11-20) | After user packages. |
+| A `pub` function with an inferred return type (2026-11-20) | The inferred type is printed into the interface; a changed interface is detected and importers are rechecked. |
+| Other inferred facts — origins, effects, suspension (2026-11-20) | The same: printed into the interface. |
+| D178 — written field paths (2026-11-20) | Unchanged: within a package a `mut` call mutates the paths the callee writes; across packages it mutates the whole place. |
+| An interface change nobody typed (2026-11-20) | Reported to the author when the package is built (below). |
+| Compile-time calls across a package boundary (D227, 2026-11-21) | Reach only a `comptime fn`; a bundle carries the bodies of its `pub comptime fn`s and every function of its package they reach. |
+| Build files and capability-mode dependencies (D235, 2026-11-25) | Read from source; package distribution always includes source, and build-file source is hash-checked against the bundle. |
 
 ## The design
 
@@ -107,32 +146,35 @@ of the package they reach. A `comptime fn` whose compile-time answer the
 compiler supplies (the runtime's target queries) crosses as a declaration
 without a body.
 
-**The build and compiler APIs.** They need no marker: they run under
-driver-minted capabilities (§17.1b) and the capability registry states
-which functions they are. A user's `build.with` is evaluated at compile time
-and calls them, so once the standard library is a bundle their bodies must
-still reach the evaluator. This design's answer: **they cross the boundary
-with their bodies**, exactly as a `comptime fn` does, and the registry is
-the list of them. The alternative, the driver supplying them natively,
-would need a native twin of every registry function kept in step with its
-source, and a build file would then run different code when evaluated
-against a bundle than against source. One mechanism keeps "a program built
-with bundles and one built from source accept and reject the same
-programs" true for build files too. This is to be confirmed before
-standard-library bundling (step 6) starts.
+**The build and compiler APIs — ruled (Eric, 2026-11-25, D235).** The D227
+rule does not apply in capability-bearing mode (`build.with` or a tool may call
+any function of any package — `env`, `print`, capability-registry functions, or
+a helper package's functions). A bundle built for ordinary importers carries
+none of those non-`comptime` bodies.
 
-**The question is wider than the registry (Eric, 2026-11-21).** The rule
-does not apply in the capability-bearing mode at all: a build file or a
-tool may call any function of any package (`env`, `print`, a helper
-package's functions). So in that mode the evaluator may need the body of
-any function in any package, not only the registry's, and a bundle built
-for importers that only check and link carries none of them. Still open:
-how the evaluator gets those bodies when packages are bundles. The
-candidates are that a build file's dependencies are read from source (a
-build file's imports are few, and a fetched package's source is on disk
-beside its bundle), or that every bundle carries every body for this mode.
-The first keeps bundles small and is this design's proposal; it is to be
-decided with the question above.
+**Ruling (D235, option A):** **a build file's dependencies are read from
+source**, under two mandatory invariants:
+
+1. **Package distribution always includes source.** A published or fetched
+   package always ships with its source files alongside (or to produce) its
+   bundle; a bundle is never a source-free distribution format.
+2. **Build-file source is hash-checked against the bundle.** When a build file
+   evaluates a dependency from source, the compiler verifies that the source's
+   content hash matches the bundle's recorded digest so the two can never be
+   different versions.
+
+Note the clean separation between the two modes:
+
+- **Ordinary compilation** (`with check`, `with build`, `with run`, `with test`
+  of a program) resolves bundled dependency modules directly from their `.wi`
+  interface without reading their source files (the source need not even be
+  consulted or present for ordinary compilation).
+- **Build-file evaluation** (capability-bearing mode) reads the build file's
+  dependencies from their distributed source, hash-checked against the bundle.
+  This keeps bundles small (they never carry non-`comptime` bodies for
+  capability-mode evaluation) while keeping "a program built with bundles and
+  one built from source accept and reject the same programs" true for build
+  files too.
 
 ### 5. Globals and initialization
 
@@ -191,13 +233,18 @@ depend on it is a breaking change nobody saw.
 
 ## Order of work
 
-1. The interface printer for a user package: `pub` declarations with their
-   inferred facts, generics as source. Checked by compiling an importer
-   against the `.wi` alone and comparing with a from-source check: the same
-   programs accepted, the same diagnostics.
-2. The package bundle build and its key, for a workspace member.
+1. **Done (`#3501`, `#3503`, `#3505`, `#3506`, `#3512`, `#3522`, `#3529`, and
+   this PR):** The interface printer for a user package: `pub` declarations
+   with their inferred facts, generics and `comptime fn`s (plus reached
+   callees) as source, hidden-source module resolution. Checked by compiling
+   and running importers against the `.wi` + `.o` alone (source removed) and
+   comparing with from-source checks: the same programs accepted, the same
+   diagnostics.
+2. **Next:** The package bundle build and its key, for a workspace member.
 3. Initializers for more than one bundle, in dependency order.
 4. The inferred-change note (item 7), against the previous local build.
 5. Fetched dependencies (`with get`), after D212: they are built from
-   source, so the same build produces their bundle.
+   source, so the same build produces their bundle; package distribution
+   always includes source and build-file evaluation hash-checks it against the
+   bundle (D235).
 6. The standard library.
