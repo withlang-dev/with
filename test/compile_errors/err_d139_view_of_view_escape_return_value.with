@@ -1,0 +1,14 @@
+//! expect-error: returned view may outlive its origin
+//! expect-check-fail-not: return type mismatch
+// D139 with T := &U (Rule 0): returning `&&i32` as `&i32` cannot outlive its
+// local owner or view.
+
+fn escape() -> &i32:
+    let owner: i32 = 10
+    let r = &owner
+    let rr = &r
+    rr
+
+fn main:
+    let v: &i32 = escape()
+    print(f"{*v}")

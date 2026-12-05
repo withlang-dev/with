@@ -1,0 +1,17 @@
+//! expect-error: method 'Res.bump' requires a mutable receiver: cannot call through a read-only place
+//! expect-check-fail-not: type mismatch
+// D139 with T := &U (Rule 0): a `&Res` copied out of `&&Res` grants no
+// mutable access.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+impl Res:
+    mut fn bump(): self.id += 1
+
+fn main:
+    var owner = Res { id: 10 }
+    let r = &owner
+    let rr = &r
+    let v: &Res = rr
+    v.bump()

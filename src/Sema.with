@@ -2531,8 +2531,10 @@ type Sema {
     symbols_frozen: i32,
     types_frozen: i32,
     // #992: how many generic bodies are being checked inside one another
-    // (check_fn_body_concrete).
+    // (check_fn_body_concrete), and the outermost call node that triggered it.
     generic_body_depth: i32,
+    generic_instantiation_site: i32,
+    generic_subst_conflict_count: i32,
 
     // mutability.md Phase 4 — per-function effect tracking during body analysis.
     // Cleared and set by check_fn_body_with_sig; used to accumulate effects as the body is checked.
@@ -4720,6 +4722,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         symbols_frozen: 0,
         types_frozen: 0,
         generic_body_depth: 0,
+        generic_instantiation_site: 0,
+        generic_subst_conflict_count: 0,
         current_fn_param_syms: [],
         current_fn_param_effs: [],
         receiver_write_demand_sigs: [:],

@@ -1,0 +1,151 @@
+//! expect-stdout: val 42 42 42 42 42 42 99
+//! expect-stdout: str 5 5 5
+//! expect-stdout: res 7 7 7 7 7 7 12
+//! expect-stdout: list 3 3
+//! expect-stdout: iter-owned 2 2 2 true false true 4 2
+//! expect-stdout: iter-str 2 2 2 true true true 5 1
+//! expect-stdout: iter-res 2 2 2 true true true 20 1
+//! expect-stdout: drops 5
+
+// D139 with T := &U (Rule 0): a view is Copy, so `&&U` (and deeper layers)
+// satisfies an independently established `&U` demand for both values and
+// non-Copy resources, without losing view semantics or duplicating ownership.
+
+var DROPS: i32 = 0
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop():
+        DROPS += 1
+
+impl Res:
+    fn is_big() -> bool: self.id >= 20
+
+type ValHolder ephemeral { r: &i32 }
+type ResHolder ephemeral { r: &Res }
+
+fn take_i32_ref(r: &i32) -> i32: *r
+fn take_str_ref(r: &str) -> isize: r.len()
+fn take_res_ref(r: &Res) -> i32: r.id
+fn take_list_ref(r: &List[i32]) -> isize: r.len()
+
+fn unwrap_i32_view(rr: &&i32) -> &i32: rr
+fn unwrap_i32_view_ret(rr: &&i32) -> &i32:
+    return rr
+
+fn unwrap_res_view(rr: &&Res) -> &Res: rr
+fn unwrap_res_view_ret(rr: &&Res) -> &Res:
+    return rr
+
+fn is_long_str(s: &str) -> bool: s.len() > 3
+fn is_big_res(r: &Res) -> bool: r.id >= 20
+
+type OwnedStrIter { idx: i32 }
+impl Iter[str] for OwnedStrIter:
+    mut fn next() -> Option[str]:
+        let cur = self.idx
+        self.idx += 1
+        if cur == 0: Some("hi")
+        else if cur == 1: Some("hello")
+        else if cur == 2: Some("world")
+        else: None
+
+fn main:
+    // 1. Value (`i32`): binding, call, return (tail + explicit), 3 layers,
+    //    ephemeral struct field, assignment, join.
+    let x: i32 = 42
+    let y: i32 = 99
+    let rx = &x
+    let rrx = &rx
+    let rrrx = &rrx
+    let ry = &y
+    let rry = &ry
+
+    let v1: &i32 = rrx
+    let v2: &i32 = rrrx
+    let h1 = ValHolder { r: rrx }
+    var v3: &i32 = rx
+    v3 = rry
+    let cond = false
+    let j1: &i32 = if cond: rx else: rry
+    print(f"val {*v1} {*v2} {take_i32_ref(rrx)} {*unwrap_i32_view(rrx)} {*unwrap_i32_view_ret(rrx)} {*h1.r} {*v3}")
+    assert(*j1 == 99)
+
+    // 2. Value (`str`): binding, call, 3 layers.
+    let s = "hello"
+    let rs = &s
+    let rrs = &rs
+    let rrrs = &rrs
+    let sv: &str = rrs
+    print(f"str {sv.len()} {take_str_ref(rrs)} {take_str_ref(rrrs)}")
+
+    // 3. Non-Copy resource (`Res`): binding, call, return, 3 layers,
+    //    ephemeral struct field, assignment, join.
+    {
+        let a = Res { id: 7 }
+        let b = Res { id: 12 }
+        let ra = &a
+        let rra = &ra
+        let rrra = &rra
+        let rb = &b
+        let rrb = &rb
+
+        let rv1: &Res = rra
+        let rv2: &Res = rrra
+        let rh1 = ResHolder { r: rra }
+        var rv3: &Res = ra
+        rv3 = rrb
+        let j2: &Res = if cond: ra else: rrb
+        print(f"res {rv1.id} {rv2.id} {take_res_ref(rra)} {unwrap_res_view(rra).id} {unwrap_res_view_ret(rra).id} {rh1.r.id} {rv3.id}")
+        assert(j2.id == 12)
+    }
+
+    // 4. Non-Copy std container (`List[i32]`).
+    let nums: List[i32] = [10, 20, 30]
+    let rl = &nums
+    let rrl = &rl
+    let lv: &List[i32] = rrl
+    print(f"list {lv.len()} {take_list_ref(rrl)}")
+
+    // 5. All 8 observing iterator adapters on Iter[i64] / Iter[str] (owned).
+    let o_filt = (1..=5).iter().filter(it % 2 == 0).count()
+    let o_tw = (1..=5).iter().take_while(it < 3).count()
+    let o_sw = (1..=5).iter().skip_while(it < 4).count()
+    let o_any = (1..=5).iter().any(it == 4)
+    let o_all = (1..=5).iter().all(it > 10)
+    let o_none = (1..=5).iter().none(it > 10)
+    let o_find = (1..=5).iter().find(it > 3).unwrap()
+    let o_pos = (1..=5).iter().position(it == 3).unwrap()
+    print(f"iter-owned {o_filt} {o_tw} {o_sw} {o_any} {o_all} {o_none} {o_find} {o_pos}")
+    assert((OwnedStrIter { idx: 0 }).filter(is_long_str(it)).count() == 2)
+
+    // 6. All 8 observing iterator adapters on Iter[&str] (without _views twins).
+    let hay = "hello world"
+    let words: List[str] = ["hi", "hello", "world"]
+    let s_filt = words.iter().filter(is_long_str(it)).count()
+    let s_tw = words.iter().take_while(it.len() < 5 or hay.contains(it)).take(2).count()
+    let s_sw = words.iter().skip_while(not hay.contains(it)).count()
+    let s_any = words.iter().any(hay.contains(it))
+    let s_all = words.iter().all(take_str_ref(it) >= 2)
+    let s_none = words.iter().none(it.len() > 10)
+    let s_find = words.iter().find(hay.contains(it)).unwrap().len()
+    let s_pos = words.iter().position(hay.contains(it)).unwrap()
+    print(f"iter-str {s_filt} {s_tw} {s_sw} {s_any} {s_all} {s_none} {s_find} {s_pos}")
+
+    // 7. All 8 observing iterator adapters on Iter[&Res] (non-Copy resource, without _views twins).
+    {
+        var items: List[Res] = []
+        items.push(Res { id: 10 })
+        items.push(Res { id: 20 })
+        items.push(Res { id: 30 })
+        let r_filt = items.iter().filter(is_big_res(it)).count()
+        let r_tw = items.iter().take_while(take_res_ref(it) <= 20).count()
+        let r_sw = items.iter().skip_while(not is_big_res(it)).count()
+        let r_any = items.iter().any(is_big_res(it))
+        let r_all = items.iter().all(take_res_ref(it) >= 10)
+        let r_none = items.iter().none(take_res_ref(it) > 100)
+        let r_find = items.iter().find(is_big_res(it)).unwrap().id
+        let r_pos = items.iter().position(is_big_res(it)).unwrap()
+        print(f"iter-res {r_filt} {r_tw} {r_sw} {r_any} {r_all} {r_none} {r_find} {r_pos}")
+    }
+    print(f"drops {DROPS}")
