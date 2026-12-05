@@ -1,0 +1,46 @@
+//! expect-stdout: 7 -1 42 -1 10 99
+
+// Regression for #2363 (32-bit wasm32) and D22/D144: an unannotated function
+// returning a Copy view (`&T`) on one path and an owned value (`T` or an
+// untyped integer literal) on another must join to the owned value `T` — never
+// keep `&T` via `types_compatible`'s `T -> &T` auto-ref rule. On 64-bit that
+// bug hid behind `auto_ref_narrows(i32, isize)` for `&i32` + `-1`, but fired
+// for `&i64` + `-1`, `&i32` + `i32`, and on 32-bit wasm32 for `&i32` + `-1`
+// (producing a MIR validation ICE on `Sema.trait_by_precedence`).
+use std.collections.HashMap
+use std.collections.Minted
+
+type Tables:
+    m32: HashMap[i32, i32, Minted]
+    m64: HashMap[i32, i64, Minted]
+
+impl Tables:
+    fn lookup32_lit(k: i32):
+        if k >= 0:
+            if m32.contains(k): return m32.get(k).unwrap() else: return -1
+        -1
+
+    fn lookup64_lit(k: i32):
+        if k >= 0:
+            if m64.contains(k): return m64.get(k).unwrap() else: return -1
+        -1
+
+    fn lookup32_var(k: i32, fallback: i32):
+        if k >= 0:
+            if m32.contains(k): return m32.get(k).unwrap() else: return fallback
+        fallback
+
+fn main:
+    var m32: HashMap[i32, i32, Minted] = HashMap.new()
+    m32.insert(1, 7)
+    m32.insert(2, 10)
+    var m64: HashMap[i32, i64, Minted] = HashMap.new()
+    m64.insert(1, 42)
+    let t = Tables { m32, m64 }
+    let a: i32 = t.lookup32_lit(1)
+    let b: i32 = t.lookup32_lit(9)
+    let c: i64 = t.lookup64_lit(1)
+    let d: i64 = t.lookup64_lit(9)
+    let e: i32 = t.lookup32_var(2, 99)
+    let f: i32 = t.lookup32_var(9, 99)
+    print(f"{a} {b} {c} {d} {e} {f}")
