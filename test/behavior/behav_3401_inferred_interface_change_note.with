@@ -1,0 +1,114 @@
+//! expect-stdout: ok
+
+// #3401 Step 4 (package-bundles.md §7):
+// Telling the author about an inferred interface change they did not type:
+// 1. First build of a workspace member prints NO note.
+// 2. Cache hit / unchanged build prints NO note.
+// 3. Private body edit (inferred facts unchanged) prints NO note.
+// 4. Inferred return type change (`i32` -> `i64`) prints note and exits 0.
+// 5. Inferred suspension added (`now may suspend`) and removed (`no longer suspends`).
+// 6. Explicit return type edit (`-> i32` -> `-> i64`) prints NO note.
+// 7. View origin, callable invoke-many, and callable escape changes print one
+//    grouped note per package with exact fact count and detail lines.
+use std.fs
+use std.process
+use pre_d_build_runner
+
+fn make_shapes_src(scale: i32, area_i64: bool, wait_mode: i32, explicit_i64: bool, pick_b: bool, invoke_many: bool, escape_cb: bool) -> str:
+    let area_body = if area_i64: "(s.w as i64) * (s.h as i64) * (scale_factor() as i64) + 5000000000" else: "s.w * s.h * scale_factor()"
+    let wait_body = if wait_mode == 1: "\n    let (tx, rx) = chan[i32](1)\n    tx.send(n + 2)\n    rx.recv() ?? 0" else if wait_mode == 2: " n + 3" else: " n + 2"
+    let explicit_decl = if explicit_i64: "pub fn explicit_val(n: i32) -> i64: (n as i64) + 10" else: "pub fn explicit_val(n: i32) -> i32: n + 1"
+    let pick_body = if pick_b: "&b.w" else: "&a.w"
+    let run_cb_body = if invoke_many: "f() + f()" else: "f()"
+    let later_body = if escape_cb: "move () => f() + 1" else: "\n    let n = f()\n    move () => n + 1"
+    "use std.channel\n\n" ++
+    "pub type Shape { pub w: i32, pub h: i32 }\n\n" ++
+    f"fn scale_factor() -> i32: {scale}\n\n" ++
+    "pub fn area(s: &Shape): " ++ area_body ++ "\n\n" ++
+    explicit_decl ++ "\n\n" ++
+    "pub fn wait_step(n: i32) -> i32:" ++ wait_body ++ "\n\n" ++
+    "pub fn pick(a: &Shape, b: &Shape) -> &i32: " ++ pick_body ++ "\n\n" ++
+    "pub fn run_cb(f: fn() -> i32) -> i32: " ++ run_cb_body ++ "\n\n" ++
+    "pub fn later(f: fn() -> i32) -> fn() -> i32: " ++ later_body ++ "\n"
+
+fn main:
+    let base = p7_case_dir("pkg_bundles_3401_step4")
+    let _rm = remove_tree(base)
+    let ws = p7_join(base, "ws")
+    let cache_dir = p7_join(base, "pkg_cache")
+    assert(mkdir_p(cache_dir) == 0)
+
+    p7_write(ws, "lib/shapes/with.toml", "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "app/with.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+    let app_src = "use shapes.shapes\n\nfn main:\n    let a = Shape { w: 3, h: 4 }\n    let b = Shape { w: 9, h: 2 }\n    let g = later(() => 1)\n    print(f\"{area(&a)} {explicit_val(5)} {wait_step(10)} {*pick(&a, &b)} {run_cb(() => 7)} {g()}\")\n"
+    p7_write(ws, "app/main.with", app_src)
+
+    let prev_cache = env("WITH_PACKAGE_BUNDLE_DIR")
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", cache_dir) == 0)
+
+    // 1. First build: no previous interface -> prints NO note.
+    p7_write(ws, "lib/shapes/shapes.with", make_shapes_src(1, false, 0, false, false, false, false))
+    let r1 = p7_run_without_out_dir(ws, "first-build", "run\0app/main.with\0")
+    p7_assert_success(r1, "first build")
+    assert(r1.stdout.trim() == "12 6 12 3 7 2")
+    assert(not r1.stderr.contains("note: package"))
+
+    // 2. Unchanged rebuild (cache hit): prints NO note.
+    let r2 = p7_run_without_out_dir(ws, "cache-hit", "run\0app/main.with\0")
+    p7_assert_success(r2, "cache hit")
+    assert(r2.stdout.trim() == "12 6 12 3 7 2")
+    assert(not r2.stderr.contains("note: package"))
+
+    // 3. Private implementation edit (inferred facts unchanged): prints NO note.
+    p7_write(ws, "lib/shapes/shapes.with", make_shapes_src(2, false, 0, false, false, false, false))
+    let r3 = p7_run_without_out_dir(ws, "private-edit", "run\0app/main.with\0")
+    p7_assert_success(r3, "private edit")
+    assert(r3.stdout.trim() == "24 6 12 3 7 2")
+    assert(not r3.stderr.contains("note: package"))
+
+    // 4. Inferred return type changes (`i32` -> `i64`): prints note, exits 0.
+    p7_write(ws, "lib/shapes/shapes.with", make_shapes_src(2, true, 0, false, false, false, false))
+    let r4 = p7_run_without_out_dir(ws, "inferred-ret", "run\0app/main.with\0")
+    p7_assert_success(r4, "inferred return type change")
+    assert(r4.stdout.trim() == "5000000024 6 12 3 7 2")
+    assert(r4.stderr.contains("note: package `shapes`: 1 inferred fact in its interface changed"))
+    assert(r4.stderr.contains("  area(s: &Shape): return type i32 -> i64"))
+
+    // 5. Inferred suspension added (`now may suspend`): prints note, exits 0.
+    p7_write(ws, "lib/shapes/shapes.with", make_shapes_src(2, true, 1, false, false, false, false))
+    let r5 = p7_run_without_out_dir(ws, "inferred-suspend-on", "run\0app/main.with\0")
+    p7_assert_success(r5, "inferred suspension added")
+    assert(r5.stdout.trim() == "5000000024 6 12 3 7 2")
+    assert(r5.stderr.contains("note: package `shapes`: 1 inferred fact in its interface changed"))
+    assert(r5.stderr.contains("  wait_step(n: i32): now may suspend"))
+
+    // 6. Inferred suspension removed (`no longer suspends`): prints note, exits 0.
+    p7_write(ws, "lib/shapes/shapes.with", make_shapes_src(2, true, 2, false, false, false, false))
+    let r6 = p7_run_without_out_dir(ws, "inferred-suspend-off", "run\0app/main.with\0")
+    p7_assert_success(r6, "inferred suspension removed")
+    assert(r6.stdout.trim() == "5000000024 6 13 3 7 2")
+    assert(r6.stderr.contains("note: package `shapes`: 1 inferred fact in its interface changed"))
+    assert(r6.stderr.contains("  wait_step(n: i32): no longer suspends"))
+
+    // 7. Explicitly typed return type edited (`-> i32` -> `-> i64`): NOT an inferred change!
+    p7_write(ws, "lib/shapes/shapes.with", make_shapes_src(2, true, 2, true, false, false, false))
+    let r7 = p7_run_without_out_dir(ws, "explicit-ret-edit", "run\0app/main.with\0")
+    p7_assert_success(r7, "explicit return type edit")
+    assert(r7.stdout.trim() == "5000000024 15 13 3 7 2")
+    assert(not r7.stderr.contains("note: package"))
+
+    // 8. Multiple inferred facts changed at once: view origin, callable
+    //    invoked more than once, and callable escapes by value.
+    p7_write(ws, "lib/shapes/shapes.with", make_shapes_src(2, true, 2, true, true, true, true))
+    let r8 = p7_run_without_out_dir(ws, "multi-inferred-changes", "run\0app/main.with\0")
+    p7_assert_success(r8, "multi inferred changes")
+    assert(r8.stdout.trim() == "5000000024 15 13 9 14 2")
+    assert(r8.stderr.contains("note: package `shapes`: 4 inferred facts in its interface changed"))
+    assert(r8.stderr.contains("  later(f: fn() -> i32): view origin none -> from f"))
+    assert(r8.stderr.contains("  later(f: fn() -> i32): parameter `f` now escapes by value"))
+    assert(r8.stderr.contains("  pick(a: &Shape, b: &Shape): view origin from a -> from b"))
+    assert(r8.stderr.contains("  run_cb(f: fn() -> i32): parameter `f` now invoked more than once"))
+
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", prev_cache) == 0)
+    let _cleanup = remove_tree(base)
+    print("ok")

@@ -80,6 +80,11 @@ type BundleInterfaceModel {
     // `"<canonical module>\t<Type.method>"` for private methods of a package.
     private_symbols: List[str],
     private_methods: List[str],
+    // #3401 §7: manifest-only inferred-fact rows for `pub` functions/methods
+    // of a package bundle (never written into `.wi`, so `interface-sha` is
+    // unaffected). Each row is tab-separated:
+    //   written_key \t display_sig \t inferred_ret \t inferred_origin \t inferred_suspends \t inferred_param_effects
+    inferred_facts: List[str],
 }
 
 type BundleEmitter {
@@ -160,6 +165,7 @@ type BundleEmitter {
     origin_global_names: HashMap[str, i32],
     private_symbols: List[str],
     private_methods: List[str],
+    inferred_facts: List[str],
 }
 
 type BundleInterfaceText {
@@ -216,7 +222,11 @@ fn bx_new_emitter(corpus: &str, unlowered_globals: &List[str]) -> BundleEmitter:
         origin_global_names: [:],
         private_symbols: [],
         private_methods: [],
+        inferred_facts: [],
     }
+
+fn bx_clean_field(s: &str):
+    s.replace("\t", " ").replace("\n", " ").replace("\r", " ")
 
 fn bx_str_less(a: &str, b: &str) -> bool: with_str_cmp_ref(a, b) < 0
 
@@ -773,8 +783,10 @@ impl BundleEmitter:
         var receiver = ""
         var receiver_row = "-"
         var params = ""
+        var written_params = ""
         var params_row = ""
         var inferred_pins = ""
+        var inferred_param_effects = ""
         var printed = 0
         let origin = sema.declared_view_origin(sig)
         // §21.1 rule 6 (#1903): a `from` clause states the origins, in place
@@ -827,19 +839,36 @@ impl BundleEmitter:
                 return ""
             if printed > 0:
                 params = params ++ ", "
+                written_params = written_params ++ ", "
             let noalias = fn_param_is_noalias(pflags) != 0
             // §12.4 (D75): the bundle interface records `once` — a consumer
             // may pass a consuming closure only to such a parameter.
             // #3401: a package's interface records what was inferred: a
             // callable parameter its body invokes at most once is printed
             // `once`, as a person would declare it.
-            let once = fn_param_is_once(pflags) or (tree and not ast.fn_decl_body_is_interface(node as NodeId) and sema.get_type_kind(sema.resolve_alias(ptid as TypeId)) == TypeKind.TY_FN and sema.sig_param_invoke_many_at(sig, pi) == 0)
+            let written_once = fn_param_is_once(pflags)
+            let resolved_ptid = sema.resolve_alias(ptid as TypeId)
+            let ptk = sema.get_type_kind(resolved_ptid)
+            let once = written_once or (tree and not ast.fn_decl_body_is_interface(node as NodeId) and ptk == TypeKind.TY_FN and sema.sig_param_invoke_many_at(sig, pi) == 0)
             // A tree bundle prints a default as the source wrote it.
             let default_text = if pdefault != 0: " = " ++ render_expr(sema.ast, sema.pool, pdefault as NodeId, 0) else: ""
             // A `mut` parameter (D172, §3.8a) is the caller's place: its
             // mode is its calling convention, so the interface states it.
             let mut_text = if fn_param_is_mut_self(pflags) != 0: "mut " else: ""
             params = params ++ (if noalias: "@[noalias] " else: "") ++ mut_text ++ pname ++ ": " ++ (if once: "once " else: "") ++ spelling ++ default_text
+            written_params = written_params ++ (if noalias: "@[noalias] " else: "") ++ mut_text ++ pname ++ ": " ++ (if written_once: "once " else: "") ++ spelling ++ default_text
+            if is_package and not ast.fn_decl_body_is_interface(node as NodeId):
+                if ptk == TypeKind.TY_FN:
+                    if pinned < 0:
+                        inferred_param_effects = inferred_param_effects ++ (if inferred_param_effects.len() > 0: ";" else: "") ++ pname ++ ":escape_value=" ++ (if escapes_unstated: "1" else: "0")
+                    if not written_once:
+                        inferred_param_effects = inferred_param_effects ++ (if inferred_param_effects.len() > 0: ";" else: "") ++ pname ++ ":invoke_many=" ++ (if sema.sig_param_invoke_many_at(sig, pi) != 0: "1" else: "0")
+                else if ptk == TypeKind.TY_PTR and pinned < 0:
+                    let raw_valid = (sema.sig_param_effect(sig, pi) & EFF_RAW_PTR_VALIDITY) != 0
+                    inferred_param_effects = inferred_param_effects ++ (if inferred_param_effects.len() > 0: ";" else: "") ++ pname ++ ":raw_ptr_validity=" ++ (if raw_valid: "1" else: "0")
+                else if ptk == TypeKind.TY_REF and pinned < 0:
+                    let escapes_view_rec = (sema.sig_param_effect(sig, pi) & EFF_STORE_IN_RECEIVER) != 0
+                    inferred_param_effects = inferred_param_effects ++ (if inferred_param_effects.len() > 0: ";" else: "") ++ pname ++ ":escape_view=" ++ (if escapes_view_rec: "1" else: "0")
             params_row = params_row ++ pname ++ ":" ++ spelling ++ f":{vra}:{eff}" ++ (if noalias: ":noalias" else: "") ++ (if once: ":once" else: "") ++ default_text ++ ";"
             printed = printed + 1
             // A `once` callable is consumed by its one invocation: the
@@ -849,6 +878,7 @@ impl BundleEmitter:
                 note_effect_disagreement(sema, node, sig, pi, full, pname, eff, if has_from: (if from_entries.contains(-1 - pi): pi else: DECLARED_ORIGIN_NONE) else: origin)
         if is_variadic:
             params = params ++ (if printed > 0: ", ..." else: "...")
+            written_params = written_params ++ (if printed > 0: ", ..." else: "...")
             params_row = params_row ++ "...;"
         // §21.1 rule 1 (D39, Eric 2026-09-29): an exported function's writes
         // of exported globals are a declared, checked contract — never an
@@ -986,6 +1016,22 @@ impl BundleEmitter:
         let unsafe_text = if is_unsafe: "1" else: "0"
         let must_use_text = if must_use: "must_use" else: "-"
         let suspends_row = if is_suspends: "\tsuspends" else: ""
+        if is_package and (is_pub or all_visibilities) and not ast.fn_decl_body_is_interface(node as NodeId):
+            let written_suspends = (flags / FnFlags.SUSPENDS) % 2 != 0
+            let has_written_ret = ast.fn_meta_ret(meta) != 0
+            let clean_full = bundle_name_without_module_identity(full)
+            let display_sig = bx_clean_field(clean_full ++ "(" ++ written_params ++ ")")
+            let written_ret_key = if has_written_ret: "=" ++ ret else: "?"
+            let written_from_key = if has_from: "=" ++ written_from_clause(sema, node) else: "?"
+            let written_suspends_key = if written_suspends: "1" else: "?"
+            let written_key = bx_clean_field(mod_path ++ "|" ++ clean_full ++ "|" ++ vis ++ "|" ++ unsafe_text ++ "|" ++ (if answered: "1" else: "0") ++ "|" ++ receiver_row ++ "|" ++ must_use_text ++ "|" ++ cc_attr.trim() ++ "|" ++ written_params ++ "|" ++ written_ret_key ++ "|" ++ written_from_key ++ "|" ++ written_clause ++ "|" ++ written_pins.trim() ++ "|" ++ written_suspends_key)
+            let inferred_ret_val = if has_written_ret: "-" else: bx_clean_field(ret)
+            let inferred_origin_val = if has_from: "-" else if inferred_from.len() > 0: bx_clean_field(inferred_from.trim()) else if origin >= 0 and origin < param_count: "from " ++ sema.pool_resolve(ast.fn_param_name(param_start, origin)) else: "none"
+            let inferred_suspends_val = if written_suspends: "-" else if is_suspends: "1" else: "0"
+            let inferred_peff_val = if inferred_param_effects.len() > 0: bx_clean_field(inferred_param_effects) else: "-"
+            let fact_row = written_key ++ "\t" ++ display_sig ++ "\t" ++ inferred_ret_val ++ "\t" ++ inferred_origin_val ++ "\t" ++ inferred_suspends_val ++ "\t" ++ inferred_peff_val
+            if not inferred_facts.contains(fact_row):
+                inferred_facts.push(fact_row)
         let row = "fn\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ unsafe_text ++ "\t" ++ receiver_row ++ "\t" ++ must_use_text ++ "\tparams:" ++ params_row ++ "\tret:" ++ ret ++ (if has_from or inferred_from.len() > 0: "\torigin:from:" ++ from_row else: f"\torigin:{origin}") ++ "\tvis:" ++ vis ++ "\twrites:" ++ writes_row ++ suspends_row ++ "\n"
         if in_impl:
             last_fn_row = row
@@ -1763,6 +1809,7 @@ fn bundle_interface_build(sema: &Sema, corpus: &str, unlowered_globals: &List[st
         needed_imports,
         private_symbols: bx_sorted_strings(em.private_symbols),
         private_methods: bx_sorted_strings(em.private_methods),
+        inferred_facts: bx_sorted_strings(em.inferred_facts),
     }
 
 // The export indices of one module in canonical order: kind, then name.

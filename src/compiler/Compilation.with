@@ -1629,6 +1629,10 @@ impl Compilation:
             text = text ++ "private " ++ priv_sym.replace("\t", " ") ++ "\n"
         for priv_meth in model.private_methods:
             text = text ++ "private-method " ++ priv_meth.replace("\t", " ") ++ "\n"
+        // #3401 §7: manifest-only inferred-fact snapshots for package-build
+        // change notes (never in `.wi`, so `interface-sha` is unaffected).
+        for fact_row in model.inferred_facts:
+            text = text ++ "inferred-fact\t" ++ fact_row ++ "\n"
         let contracts = bundle_contract_rows(obj_path, model)
         if contracts == "<failed>":
             return false
