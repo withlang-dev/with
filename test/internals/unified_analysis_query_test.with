@@ -1,0 +1,46 @@
+//! expect-stdout: ok
+
+// Single-pass unified analysis: section storage, audit verdict filtering of
+// internal section notes, multi-query `+` rendering, and pub-lint helpers.
+
+use ComptimeEval
+use ComptimeTransform
+use Analysis
+use AnalysisTypes
+
+fn main:
+    assert(analysis_pub_lint_package_of("<embedded-std>/std/json.with") == "<std>")
+    assert(analysis_pub_lint_package_of("lib/std/fs.with") == "<std>")
+    assert(analysis_pub_lint_package_of("src/main.with") == "<program>")
+
+    let detail = "from-package=<program> target-package=<std> node=42"
+    assert(analysis_detail_field(detail, "from-package") == "<program>")
+    assert(analysis_detail_field(detail, "target-package") == "<std>")
+    assert(analysis_detail_field(detail, "missing") == "")
+
+    var report = AnalysisReport.init()
+    report.note("user-visible note")
+    analysis_record_section(report, "pub-lint", "pub_lint: 10 declarations in the program, 0 pub used by nothing outside its package\n")
+    analysis_record_section(report, "ceremony-sites", "str-clone\tsrc/foo.with\t12\n")
+
+    // Plain audit:all verdict hides internal section notes and stays clean.
+    let audit_only = compiler_analysis_render(report, "audit:all")
+    assert(audit_only.contains("note: user-visible note"))
+    assert(not audit_only.contains("__section__"))
+    assert(audit_only.contains("compiler-analysis-audit: facts=0 violations=0 ok"))
+
+    // Combined `+` query renders each section under its delimiter.
+    let combined = compiler_analysis_render(report, "audit:all+pub-lint+ceremony-sites")
+    assert(combined.contains("=== audit:all ===\n"))
+    assert(combined.contains("compiler-analysis-audit: facts=0 violations=0 ok\n"))
+    assert(combined.contains("=== pub-lint ===\n"))
+    assert(combined.contains("pub_lint: 10 declarations in the program, 0 pub used by nothing outside its package\n"))
+    assert(combined.contains("=== ceremony-sites ===\n"))
+    assert(combined.contains("str-clone\tsrc/foo.with\t12\n"))
+    assert(not combined.contains("__section__"))
+
+    // Single pub-lint and ceremony-sites queries render their section verbatim.
+    assert(compiler_analysis_render(report, "pub-lint") == "pub_lint: 10 declarations in the program, 0 pub used by nothing outside its package\n")
+    assert(compiler_analysis_render(report, "ceremony-sites") == "str-clone\tsrc/foo.with\t12\n")
+
+    print("ok")
