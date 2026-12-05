@@ -1,0 +1,16 @@
+//! expect-stdout: tok=8 guard=18 holder=11
+//! expect-stdout: ta=7
+//! expect-stdout: drop-a:99
+
+// #751: `resource type`, `ephemeral`, `Drop`, and `Copy` attach to a
+// declaration's canonical identity, not its bare name — two user modules
+// declaring `Token`, `Guard`, and `View` never cross-contaminate.
+use issue751.ra
+use issue751.rb
+
+fn main:
+    print(f"tok={use_token_b()} guard={use_guard_b()} holder={use_holder_b()}")
+    let ta = make_token_a(7)
+    print(f"ta={ta.id}")
+    let ga = make_guard_a(99)
+    let _ = ga.id

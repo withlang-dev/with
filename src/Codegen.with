@@ -3860,9 +3860,10 @@ impl Codegen:
         if cached.is_some():
             return cached.unwrap() as i64
         let base_sym = sema.get_generic_inst_base(resolved)
-        if base_sym == 0 or not sema.named_types.contains(base_sym):
+        let base_tid_raw = sema.generic_inst_template_tid(resolved)
+        if base_sym == 0 or base_tid_raw == 0:
             return 0
-        let base_tid: i32 = sema.named_types.get(base_sym).unwrap()
+        let base_tid: i32 = sema.resolve_alias(base_tid_raw as TypeId) as i32
         if sema.get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
             return 0
         let cg_base_sym = sema_sym_to_codegen_sym(base_sym)
@@ -3883,7 +3884,8 @@ impl Codegen:
         generic_enum_inst_types.insert(resolved, enum_type)
         generic_enum_inst_syms.insert(resolved, mono_sym)
 
-        let owner_decl = generic_type_decl_node(cg_base_sym)
+        let decl_from_sema = sema.generic_inst_decl_node(resolved)
+        let owner_decl = if decl_from_sema != 0: decl_from_sema else: generic_type_decl_node(cg_base_sym)
         if owner_decl != 0:
             let tp_count = type_decl_tp_count(owner_decl)
             let tp_syms = []
@@ -3995,50 +3997,53 @@ impl Codegen:
             let base_sym = sema.get_type_d0(resolved_tid)
             let cg_base_sym = sema_sym_to_codegen_sym(base_sym)
             let arg_count = sema.get_generic_inst_arg_count(resolved_tid)
-            let base_name = sema_symbol_text(base_sym)
-            if base_name == "Sender" or base_name == "Receiver":
+            let sg = sema.std_generic_of(resolved_tid)
+            let inst_tpl = sema.generic_inst_template_tid(resolved_tid)
+            let inst_tpl_resolved = if inst_tpl != 0: sema.resolve_alias(inst_tpl as TypeId) as i32 else: 0
+            let inst_is_user_decl = inst_tpl_resolved != 0 and sema.type_decl_nodes_by_tid.contains(inst_tpl_resolved) and not sema.type_tid_std_tier(inst_tpl_resolved)
+            if sg == StdGeneric.Sender or sg == StdGeneric.Receiver:
                 let ch_fields: List[i64] = []
                 ch_fields.push(wl_i64_type(context))
                 return wl_struct_type(context, list_data_i64(ch_fields), 1, 0)
-            if sema.type_symbol_is_std_box(base_sym) and arg_count == 1:
+            if sema.type_is_std_box_inst(resolved_tid):
                 let elem_tid = sema.get_generic_inst_arg(resolved_tid, 0)
                 let elem_resolved = sema.resolve_alias(elem_tid as TypeId)
                 if sema.get_type_kind(elem_resolved) == TypeKind.TY_TRAIT_OBJ:
                     return get_dyn_fat_ptr_type()
                 return wl_ptr_type(context)
-            if cg_base_sym == sym_list and arg_count > 0:
+            if sg == StdGeneric.List and arg_count > 0:
                 let elem_tid = sema.get_generic_inst_arg(resolved_tid, 0)
                 let elem_ty = sema_type_to_llvm(elem_tid)
                 if elem_ty != 0:
                     return get_or_create_list_type(resolved_tid, elem_ty)
-            if cg_base_sym == sym_hashmap and arg_count > 1:
+            if sg == StdGeneric.HashMap and arg_count > 1:
                 let key_tid = sema.get_generic_inst_arg(resolved_tid, 0)
                 let val_tid = sema.get_generic_inst_arg(resolved_tid, 1)
                 let key_ty = sema_type_to_llvm(key_tid)
                 let val_ty = sema_type_to_llvm(val_tid)
                 if key_ty != 0 and val_ty != 0:
                     return get_or_create_hashmap_type(resolved_tid, key_ty, val_ty)
-            if cg_base_sym == sym_hashset and arg_count > 0:
+            if sg == StdGeneric.HashSet and arg_count > 0:
                 let elem_tid = sema.get_generic_inst_arg(resolved_tid, 0)
                 let elem_ty = sema_type_to_llvm(elem_tid)
                 if elem_ty != 0:
                     return get_or_create_hashset_type(resolved_tid, elem_ty)
-            if cg_base_sym == sym_slotmap and arg_count > 0:
+            if sg == StdGeneric.SlotMap and arg_count > 0:
                 let elem_tid = sema.get_generic_inst_arg(resolved_tid, 0)
                 let elem_ty = sema_type_to_llvm(elem_tid)
                 if elem_ty != 0:
                     return get_or_create_slotmap_type(resolved_tid, elem_ty)
-            if cg_base_sym == sym_handle:
+            if cg_base_sym == sym_handle and not inst_is_user_decl:
                 let h_fields: List[i64] = []
                 h_fields.push(wl_i32_type(context))
                 h_fields.push(wl_i32_type(context))
                 return wl_struct_type(context, list_data_i64(h_fields), 2, 0)
-            if cg_base_sym == sym_option and arg_count > 0:
+            if sg == StdGeneric.Option and arg_count > 0:
                 let payload_tid = sema.get_generic_inst_arg(resolved_tid, 0)
                 let payload_ty = sema_type_to_llvm(payload_tid)
                 if payload_ty != 0:
                     return get_or_create_option_type(resolved_tid, payload_ty)
-            if cg_base_sym == sym_result and arg_count > 1:
+            if sg == StdGeneric.Result and arg_count > 1:
                 let ok_tid = sema.get_generic_inst_arg(resolved_tid, 0)
                 let err_tid = sema.get_generic_inst_arg(resolved_tid, 1)
                 let ok_ty = sema_type_to_llvm(ok_tid)
@@ -4046,38 +4051,36 @@ impl Codegen:
                 if ok_ty != 0 and err_ty != 0:
                     return get_or_create_result_type(resolved_tid, ok_ty, err_ty)
             // ListSlot[T] = { data_ptr: i64, index: i64 }
-            if cg_base_sym == sym_listslot:
+            if cg_base_sym == sym_listslot and not inst_is_user_decl:
                 let vs_fields: List[i64] = []
                 vs_fields.push(wl_i64_type(context))
                 vs_fields.push(wl_i64_type(context))
                 return wl_struct_type(context, list_data_i64(vs_fields), 2, 0)
             // SlotMapSlot[T] = { map_ptr: i64, index: u32, generation: u32 }
-            if cg_base_sym == sym_slotmapslot:
+            if cg_base_sym == sym_slotmapslot and not inst_is_user_decl:
                 let sms_fields: List[i64] = []
                 sms_fields.push(wl_i64_type(context))
                 sms_fields.push(wl_i32_type(context))
                 sms_fields.push(wl_i32_type(context))
                 return wl_struct_type(context, list_data_i64(sms_fields), 3, 0)
             // ListRange[T] = { data_ptr: i64, offset: i64, len: i64 }
-            if cg_base_sym == sym_listrange:
+            if cg_base_sym == sym_listrange and not inst_is_user_decl:
                 let vr_fields: List[i64] = []
                 vr_fields.push(wl_i64_type(context))
                 vr_fields.push(wl_i64_type(context))
                 vr_fields.push(wl_i64_type(context))
                 return wl_struct_type(context, list_data_i64(vr_fields), 3, 0)
             // ListIterPlace[T] = { data_ptr: i64, len: i64, idx: i64 }
-            if cg_base_sym == sym_listiterplace:
+            if cg_base_sym == sym_listiterplace and not inst_is_user_decl:
                 let vip_fields: List[i64] = []
                 vip_fields.push(wl_i64_type(context))
                 vip_fields.push(wl_i64_type(context))
                 vip_fields.push(wl_i64_type(context))
                 return wl_struct_type(context, list_data_i64(vip_fields), 3, 0)
-            if base_sym != 0 and sema.named_types.contains(base_sym):
-                let base_tid: i32 = sema.named_types.get(base_sym).unwrap()
-                if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
-                    return get_or_create_generic_enum_type(resolved_tid)
-            // User-defined generic structs: Sema's instance (#1647).
-            if cg_base_sym != 0 and generic_structs.contains(cg_base_sym):
+            if inst_tpl_resolved != 0 and sema.get_type_kind(inst_tpl_resolved as TypeId) == TypeKind.TY_ENUM:
+                return get_or_create_generic_enum_type(resolved_tid)
+            // User-defined generic structs: Sema's instance (#1647 / #751 by template identity).
+            if (inst_tpl_resolved != 0 and sema.get_type_kind(inst_tpl_resolved as TypeId) == TypeKind.TY_STRUCT) or (cg_base_sym != 0 and generic_structs.contains(cg_base_sym)):
                 return get_or_create_generic_struct_type(resolved_tid)
             return 0
         if tk == TypeKind.TY_FLOAT:
@@ -7354,11 +7357,14 @@ impl Codegen:
         let cached = generic_struct_inst_types.get(resolved)
         if cached.is_some():
             return cached.unwrap()
-        let cg_base_sym = sema_sym_to_codegen_sym(sema.get_type_d0(resolved as TypeId))
-        let gs_opt = generic_structs.get(cg_base_sym)
-        if not gs_opt.is_some():
-            return 0
-        let type_node: i32 = gs_opt.unwrap()
+        let sema_base_sym = sema.get_type_d0(resolved as TypeId)
+        let cg_base_sym = sema_sym_to_codegen_sym(sema_base_sym)
+        var type_node = sema.generic_inst_decl_node(resolved)
+        if type_node == 0:
+            let gs_opt = generic_structs.get(cg_base_sym)
+            if not gs_opt.is_some():
+                return 0
+            type_node = gs_opt.unwrap()
         let tp_count = type_decl_tp_count(type_node)
         if tp_count <= 0:
             let st_opt = struct_type_map.get(cg_base_sym)
@@ -7377,7 +7383,8 @@ impl Codegen:
             tp_syms.push(pool.get_extra(tp_pos))
             tp_pos = tp_pos + 2 + pool.get_extra(tp_pos + 1)
         let arg_types: List[i64] = []
-        let base_name = with_str_clone_ref(intern.resolve(cg_base_sym as Symbol))
+        let owner_id_sym = sema.method_owner_symbol_for_type(resolved)
+        let base_name = if owner_id_sym != 0 and owner_id_sym != sema_base_sym: sema_symbol_text(owner_id_sym) else: with_str_clone_ref(intern.resolve(cg_base_sym as Symbol))
         var mangled = with_str_clone_ref(base_name)
         for ti in 0..tp_count:
             let arg_ty = sema_type_to_llvm(sema.get_generic_inst_arg(resolved, ti))

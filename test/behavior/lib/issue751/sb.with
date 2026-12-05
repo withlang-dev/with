@@ -1,0 +1,14 @@
+pub trait Gate:
+    fn open(self: &Self) -> i32
+
+pub type Latch {
+    m: i32,
+}
+
+impl Gate for Latch:
+    fn open() -> i32:
+        self.m
+
+pub fn run_latch(m: i32) -> i32:
+    let l = Latch { m }
+    l.open()

@@ -1,0 +1,29 @@
+pub type Wrap[T] {
+    first: T,
+    tag: i32,
+}
+
+impl[T] Wrap[T]:
+    pub fn get() -> T:
+        self.first
+
+    pub fn get_tag() -> i32:
+        self.tag
+
+pub fn make_b_i32(v: i32, t: i32) -> Wrap[i32]:
+    Wrap { first: v, tag: t }
+
+pub fn make_b_str(v: str, t: i32) -> Wrap[str]:
+    Wrap { first: v, tag: t }
+
+pub enum Boxed[T]:
+    Pair(T, i32)
+    Zero
+
+pub fn boxed_pair(v: i32, k: i32) -> Boxed[i32]:
+    Boxed.Pair(v, k)
+
+pub fn read_boxed_b(b: Boxed[i32]) -> i32:
+    match b:
+        Boxed.Pair(x, y) => x + y
+        Boxed.Zero => 0

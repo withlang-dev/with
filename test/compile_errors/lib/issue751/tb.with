@@ -1,0 +1,6 @@
+pub type Item {
+    y: i32,
+}
+
+pub fn make_item_b() -> Item:
+    Item { y: 5 }

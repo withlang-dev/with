@@ -1,0 +1,15 @@
+//! expect-stdout: own=15 std=42
+
+// #751: a user generic `type Option[T]` coexists with std's `enum Option[T]`.
+// Each instantiation carries its own template identity: user `Option[i32]`
+// has fields `val`/`bias`, while std's `Option` continues to power `.parse()`
+// and `??`.
+type Option[T] {
+    val: T,
+    bias: i32,
+}
+
+fn main:
+    let own: Option[i32] = Option { val: 10, bias: 5 }
+    let parsed: i32 = "42".parse() ?? 0
+    print(f"own={own.val + own.bias} std={parsed}")

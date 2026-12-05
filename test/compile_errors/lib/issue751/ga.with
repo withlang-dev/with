@@ -1,0 +1,6 @@
+pub type Wrap[T] {
+    a: T,
+}
+
+pub fn wrap_a(x: i32) -> Wrap[i32]:
+    Wrap { a: x }

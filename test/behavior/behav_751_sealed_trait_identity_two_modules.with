@@ -1,0 +1,18 @@
+//! expect-stdout: door=3 latch=5 own=9
+
+// #751: `sealed trait Gate` in `sa` does not seal `sb`'s distinct `trait Gate`,
+// so a user module importing `sb.Gate` can implement `sb.Gate` for its own type.
+use issue751.sa.run_door
+use issue751.sb
+
+type Own {
+    v: i32,
+}
+
+impl Gate for Own:
+    fn open() -> i32:
+        self.v
+
+fn main:
+    let o = Own { v: 9 }
+    print(f"door={run_door(3)} latch={run_latch(5)} own={o.open()}")

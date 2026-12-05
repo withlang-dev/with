@@ -1,0 +1,10 @@
+pub trait Marker:
+    fn mark(self: &Self) -> i32
+
+pub type Item {
+    x: i32,
+}
+
+impl Marker for Item:
+    fn mark() -> i32:
+        self.x
