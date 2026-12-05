@@ -1961,32 +1961,50 @@ impl AstPool:
             if trait_sym == 0:
                 continue
 
-            // #2520: trait identity is (module, name) — the trait declared
-            // in the impl's own file is the one the impl names; only a
-            // trait declared elsewhere falls back to first match. Taking
-            // the first same-named trait made a user's `trait One` impl
-            // inherit std One's (absent) receiver.
+            // #2520 / #751: trait identity is (module, name) — the trait declared
+            // in the impl's own file wins. When the trait is imported from another
+            // file and multiple modules declare the same trait name, pick the
+            // candidate whose declared methods match the impl's methods rather than
+            // blindly taking the first trait in declaration order.
             var trait_node = 0 as NodeId
-            var fallback_node = 0 as NodeId
+            let trait_candidates = []
             for trait_di in 0..decl_count():
                 let candidate = get_decl(trait_di)
                 if kind(candidate) == NodeKind.NK_TRAIT_DECL and get_data0(candidate) == trait_sym:
-                    if fallback_node == 0:
-                        fallback_node = candidate
                     if file(candidate) == file(impl_node):
                         trait_node = candidate
                         break
-            if trait_node == 0:
-                trait_node = fallback_node
-            if trait_node == 0:
-                continue
-
+                    trait_candidates.push(candidate)
             let impl_extra = get_data1(impl_node)
             let assoc_count = get_extra(impl_extra)
             let method_count = get_extra(impl_extra + 1 + assoc_count * 2)
             let first_method_di = impl_di - method_count
             if first_method_di < 0:
                 ast_pool_phase_bug("BUG: trait impl method range precedes the AST declaration table")
+
+            if trait_node == 0 and trait_candidates.len() > 0:
+                var best_node = trait_candidates[0]
+                var best_hits: i32 = -1
+                if trait_candidates.len() > 1:
+                    let owner_text = intern.resolve(get_data0(impl_node) as Symbol)
+                    for cand in trait_candidates:
+                        var hits: i32 = 0
+                        for mo in 0..method_count:
+                            let mn = get_decl(first_method_di + mo)
+                            if kind(mn) != NodeKind.NK_FN_DECL:
+                                continue
+                            let mname = intern.resolve(get_data0(mn) as Symbol)
+                            for tmi in 0..trait_method_count(cand):
+                                let bsym = trait_method_field(cand, tmi, TRAIT_METHOD_NAME)
+                                if mname == owner_text ++ "." ++ intern.resolve(bsym as Symbol):
+                                    hits = hits + 1
+                                    break
+                        if hits > best_hits:
+                            best_hits = hits
+                            best_node = cand
+                trait_node = best_node
+            if trait_node == 0:
+                continue
 
             for method_offset in 0..method_count:
                 let method_node = get_decl(first_method_di + method_offset)

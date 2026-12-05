@@ -90,10 +90,11 @@ impl Sema:
         let dc = ast.decl_count()
         for di in 0..dc:
             let decl = ast.get_decl(di)
-            // A generic receiver keys by its instantiation's base name
-            // (method_owner_symbol_for_type), so only non-generic
-            // declarations take an identity key.
-            if ast.kind(decl) != NodeKind.NK_TYPE_DECL or type_decl_tp_count(decl) != 0:
+            // #751: both non-generic and generic type declarations declared in
+            // more than one file receive canonical module-qualified identity
+            // symbols (`Name$m$<hash>`), so methods and impls of same-named
+            // types never collide across modules.
+            if ast.kind(decl) != NodeKind.NK_TYPE_DECL:
                 continue
             let name = ast.get_data0(decl)
             let path_sym = pool_intern(decl_source_path_for_index(di))
@@ -220,6 +221,9 @@ impl Sema:
             return ""
         if not colliding_trait_names.contains(trait_sym):
             return with_str_clone_ref(pool_resolve(trait_sym))
+        if let Some(recorded_ti) = impl_decl_trait_idxs.get(impl_node):
+            if recorded_ti >= 0:
+                return with_str_clone_ref(pool_resolve(trait_identity_symbol(recorded_ti)))
         let path = decl_source_path_for_index(find_decl_index(impl_node))
         let path_sym = pool_lookup_symbol(path)
         if path_sym != 0:
@@ -1240,7 +1244,7 @@ impl Sema:
             if get_type_kind(tid as TypeId) != TypeKind.TY_STRUCT:
                 continue
             let name = get_type_d0(tid as TypeId)
-            let layout = if repr_c_types.contains(tid): "C-layout" else if (serialize != 0 and select_trait_impl(name, serialize) != 0) or (deserialize != 0 and select_trait_impl(name, deserialize) != 0): "serialized" else: ""
+            let layout = if repr_c_types.contains(tid): "C-layout" else if (serialize != 0 and select_trait_impl_for_type(tid, serialize) != 0) or (deserialize != 0 and select_trait_impl_for_type(tid, deserialize) != 0): "serialized" else: ""
             if layout.len() == 0:
                 continue
             let te_start = get_type_d1(tid as TypeId)
@@ -1279,10 +1283,12 @@ impl Sema:
         let is_generic_decl = type_decl_tp_count(node) != 0
         if is_ephemeral != 0:
             ephemeral_types.insert(name, 1)
+            ephemeral_type_decls.insert(node)
         // D120 (§4.3): declared a resource, so never a value, whatever its
         // fields; redundant beside a Drop impl, which already makes it one.
         if type_decl_is_resource(packed_kind) != 0:
             resource_type_names.insert(name, 1)
+            resource_type_decls.insert(node)
 
         if sub_kind == TypeDeclKind.Struct:
             let field_count = ast.get_extra(extra_start)
@@ -1301,13 +1307,10 @@ impl Sema:
                         emit_error("ephemeral references cannot be stored in structs", f_type_node)
                     if type_expr_is_collection_with_ref(f_type_node) != 0:
                         emit_error("ephemeral references cannot be stored in generic containers", f_type_node)
-                    // Check if field type is a user-defined ephemeral type
-                    if ast.kind(f_type_node as NodeId) == NodeKind.NK_IDENT or ast.kind(f_type_node as NodeId) == NodeKind.NK_TYPE_NAMED:
-                        let f_type_sym = ast.get_data0(f_type_node as NodeId)
-                        if ephemeral_types.contains(f_type_sym):
-                            let f_type_tid = resolve_type_expr(f_type_node) as i32
-                            emit_ephemeral_storage_error("ephemeral type '" ++ pool_resolve(f_type_sym) ++ "' cannot be stored in non-ephemeral struct", f_type_node, f_type_tid, node)
                 let f_tid = resolve_type_expr(f_type_node)
+                if not is_ephemeral and f_tid != 0 and type_is_ephemeral_decl_tid(f_tid as i32):
+                    let f_ephem_name = if ast.kind(f_type_node as NodeId) == NodeKind.NK_IDENT or ast.kind(f_type_node as NodeId) == NodeKind.NK_TYPE_NAMED: pool_resolve(ast.get_data0(f_type_node as NodeId)) else: type_name(f_tid as i32)
+                    emit_ephemeral_storage_error("ephemeral type '" ++ f_ephem_name ++ "' cannot be stored in non-ephemeral struct", f_type_node, f_tid as i32, node)
                 if is_opaque_value_type(f_tid):
                     emit_error("opaque types cannot be stored in struct fields; use a pointer or reference", f_type_node)
                 if is_generic_decl and not is_ephemeral and f_tid != 0 and type_is_ephemeral_value(f_tid as i32):
@@ -2019,13 +2022,15 @@ impl Sema:
     // The generator value implements Gen[T] (§13.4); its trait argument is
     // generator_state_yield_types[state].
     mut fn register_generator_gen_impl(state_sym: i32):
+        let gen_sym = pool_intern("Gen")
         let idx = impl_type_syms.len() as i32
         impl_type_syms.push(state_sym)
         impl_starts.push(impl_extra.len() as i32)
         impl_counts.push(1)
-        impl_extra.push(pool_intern("Gen"))
+        impl_extra.push(gen_sym)
         impl_extra_is_std.push(true)
         impl_lookup.insert(state_sym, idx)
+        impl_identity_traits.insert(sema_pair_key(state_sym, trait_identity_key_for_query(gen_sym)), 1)
 
     // The body a generator hands each element to: fn(T) -> bool, where
     // `false` stops the generator at its `yield` (§13.4).
@@ -2040,6 +2045,7 @@ impl Sema:
         let resolved = resolve_alias(state_tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_STRUCT:
             return
+        ephemeral_type_tids.insert(resolved as i32)
         let state_sym = get_type_d0(resolved)
         if state_sym != 0:
             ephemeral_types.insert(state_sym, 1)
@@ -2175,7 +2181,7 @@ impl Sema:
             let twin_dot = parsed_text.rfind(".")
             pool_intern(parsed_text[twin_dot + 1..parsed_text.len()])
         let method_owner_sym = method_decl_owner_symbol(node, parsed_fn_name)
-        let method_base_sym = method_decl_base_symbol(node, parsed_fn_name)
+        let method_base_sym = intern_method_decl_base_symbol(node, parsed_fn_name)
         var fn_name = method_base_sym
         var dispatch_fn_name: i32 = 0
         if method_owner_sym != 0 and method_decl_is_extension(node) != 0:
@@ -3351,6 +3357,7 @@ impl Sema:
         trait_idx_by_decl_node.insert(node, trait_idx)
         if ast.is_sealed_trait_node(node as NodeId):
             sealed_traits.insert(name, 1)
+            sealed_trait_idxs.insert(trait_idx)
         if is_local:
             local_trait_names.insert(name, 1)
 
@@ -3378,30 +3385,35 @@ impl Sema:
         type_decl_tp_count(type_decl_nodes.get(type_name).unwrap())
 
     // Check if a new direct impl overlaps with any existing blanket impl
-    mut fn check_direct_overlap(type_name: i32, trait_sym: i32, node: i32):
+    mut fn check_direct_overlap(type_name: i32, target_tid: i32, trait_sym: i32, trait_key: i32, node: i32):
         for bi in 0..blanket_trait_syms.len():
-            if blanket_trait_syms[bi] != trait_sym:
+            if blanket_trait_identities[bi] != trait_key:
                 continue
             // If the blanket targets a specific type (e.g. impl[T] Trait for List[T]),
-            // it only overlaps if this direct impl is for that same base type.
+            // it only overlaps if this direct impl is for that same template declaration.
             let target_base = blanket_target_base_syms[bi]
             if target_base != 0 and target_base != type_name:
                 continue
-            if target_base != 0 and type_decl_type_param_count(type_name) == 0:
+            let b_tpl = blanket_target_template_tids[bi]
+            if b_tpl != 0 and target_tid != 0 and not nominal_tids_same_decl(resolve_alias(b_tpl as TypeId) as i32, resolve_alias(target_tid as TypeId) as i32):
+                continue
+            let tp_cnt = if target_tid != 0: type_tid_decl_tp_count(target_tid) else: type_decl_type_param_count(type_name)
+            if target_base != 0 and tp_cnt == 0:
                 continue
             let b_start = blanket_bound_starts[bi]
             let b_count = blanket_bound_counts[bi]
             var all_ok = 1
             for bj in 0..b_count:
                 let bound_trait = blanket_bound_syms[(b_start + bj)]
-                if select_trait_impl(type_name, bound_trait) == 0:
+                let has_bound = if target_tid != 0: select_trait_impl_for_type(target_tid, bound_trait) else: select_trait_impl(type_name, bound_trait)
+                if has_bound == 0:
                     all_ok = 0
             if all_ok != 0:
                 let tn = with_str_clone_ref(pool_resolve(trait_sym))
                 emit_error_code("overlapping implementations of '" ++ tn ++ "'", node, "E1201")
 
     // Check if a new blanket impl overlaps with any existing direct impl
-    mut fn check_blanket_overlap(trait_sym: i32, bound_start: isize, bound_count: i32, target_base: i32, node: i32):
+    mut fn check_blanket_overlap(trait_sym: i32, trait_key: i32, bound_start: isize, bound_count: i32, target_base: i32, target_tpl: i32, node: i32):
         for ti in 0..impl_type_syms.len():
             let t_sym = impl_type_syms[ti]
             // If the blanket targets a specific type, only check that type.
@@ -3409,6 +3421,10 @@ impl Sema:
                 continue
             if target_base != 0 and type_decl_type_param_count(t_sym) == 0:
                 continue
+            if target_tpl != 0 and colliding_type_names.contains(t_sym):
+                let id_sym = type_identity_symbol_for_tid(t_sym, resolve_alias(target_tpl as TypeId) as i32)
+                if not impl_identity_traits.contains(sema_pair_key(id_sym, trait_key)):
+                    continue
             let t_start = impl_starts[ti]
             let t_count = impl_counts[ti]
             var has_trait = 0
@@ -3416,6 +3432,8 @@ impl Sema:
                 if impl_extra[(t_start + i)] == trait_sym:
                     has_trait = 1
             if has_trait == 0:
+                continue
+            if colliding_trait_names.contains(trait_sym) and not impl_identity_traits.contains(sema_pair_key(t_sym, trait_key)):
                 continue
             // This type has a direct impl of the same trait — check bounds
             var all_ok = 1
@@ -3448,7 +3466,7 @@ impl Sema:
             return
         if ast.kind(node as NodeId) == NodeKind.NK_IMPL_DECL and ast.find_impl_type_params(node as NodeId) >= 0:
             return
-        if type_decl_type_param_count(type_name) != 0:
+        if type_tid_decl_tp_count(type_tid) != 0:
             return
         if type_has_unresolved_parts(type_tid) != 0:
             return
@@ -3505,9 +3523,17 @@ impl Sema:
             emit_error("unknown trait", node)
             return
 
+        // #751: resolve the impl's trait once in its own module's scope and
+        // carry its canonical trait_idx and identity symbol everywhere downstream.
+        let visible_trait_idx = if is_lang_trait: -1 else: lookup_trait_visible(trait_sym)
+        let resolved_trait_idx = if is_lang_trait: -1 else if visible_trait_idx >= 0: visible_trait_idx else: trait_by_precedence(trait_sym, current_module_path, false)
+        if resolved_trait_idx >= 0:
+            impl_decl_trait_idxs.insert(node, resolved_trait_idx)
+        let trait_key = if resolved_trait_idx >= 0: trait_identity_symbol(resolved_trait_idx) else: trait_sym
+
         // Orphan rule: only enforced for local (user) impls, not prelude/imported
         if is_local_impl:
-            let trait_is_local = local_trait_names.contains(trait_sym) or is_lang_trait
+            let trait_is_local = (resolved_trait_idx >= 0 and trait_decl_path_of_idx(resolved_trait_idx) == current_module_path) or is_lang_trait
             // A type declared in the file the impl is in is local to it. The
             // positional count above cuts through a facade's rendering,
             // which is spliced in after the root's declarations: an impl
@@ -3517,39 +3543,24 @@ impl Sema:
                 emit_error_code("orphan rule violation: impl requires a local trait or local type", node, "E1101")
                 return
 
-        // Sealed trait check: only the defining module can impl
-        let trait_is_local_for_sealed = local_trait_names.contains(trait_sym) or is_lang_trait
-        if sealed_traits.contains(trait_sym) and not trait_is_local_for_sealed:
-            emit_error("cannot implement sealed trait '" ++ pool_resolve(trait_sym) ++ "' outside its defining module", node)
-            return
+        // Sealed trait check: only the defining module can impl (#751: by trait_idx).
+        if resolved_trait_idx >= 0 and sealed_trait_idxs.contains(resolved_trait_idx):
+            if trait_decl_path_of_idx(resolved_trait_idx) != current_module_path:
+                emit_error("cannot implement sealed trait '" ++ pool_resolve(trait_sym) ++ "' outside its defining module", node)
+                return
 
         // Copy trait validation: all fields must be Copy, type must not implement Drop
         if trait_name == "Copy":
-            // Check if this type already has a Drop impl (via impl_extra, since
-            // Drop methods aren't collected yet at this point in Pass 2)
-            let drop_sym = syms.drop
-            // D29 scaffolding (#750): for a shadowed sym the conflict must be
-            // judged against the impl target's own tier — this impl attaches to
-            // whichever decl the (gated) lookup resolves from this module.
-            let conflict_shadowed = type_sym_is_shadowed(type_name)
-            let conflict_want_std = if conflict_shadowed != 0: type_tid_std_tier(resolve_alias(lookup_named_type_visible(type_name) as TypeId) as i32) else: false
             // D120 (§4.3): a `resource type` is declared to have identity;
             // copying one would be the bug the declaration names.
-            if resource_type_names.contains(type_name):
+            if declared_target != 0 and type_is_resource_tid(declared_target):
                 emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Copy: it is declared 'resource type', a value never duplicated (§4.3)", node)
                 return
-            if impl_lookup.contains(type_name):
-                let drop_idx: i32 = impl_lookup.get(type_name).unwrap()
-                let drop_start = impl_starts[drop_idx]
-                let drop_count = impl_counts[drop_idx]
-                for di in 0..drop_count:
-                    let record_idx = drop_start + di
-                    if conflict_shadowed != 0 and impl_record_matches_tier(record_idx, conflict_want_std) == false:
-                        continue
-                    if impl_extra[record_idx] == drop_sym:
-                        emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Copy because it implements Drop", node)
-                        return
-            let type_tid = lookup_named_type_visible(type_name)
+            let copy_drop_conflict = if declared_target != 0: select_trait_impl_for_type(declared_target, syms.drop) else: select_trait_impl(type_name, syms.drop)
+            if copy_drop_conflict != 0:
+                emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Copy because it implements Drop", node)
+                return
+            let type_tid = declared_target
             if type_tid > 0:
                 let tk = get_type_kind(resolve_alias(type_tid as TypeId))
                 if tk == TypeKind.TY_STRUCT:
@@ -3565,11 +3576,7 @@ impl Sema:
                     warn_large_copy_type(type_name, type_tid, node)
 
         if trait_name == "Drop":
-            let drop_conflict = if type_sym_is_shadowed(type_name):
-                let want_std = type_tid_std_tier(resolve_alias(lookup_named_type_visible(type_name) as TypeId) as i32)
-                select_trait_impl_tiered(type_name, syms.copy_trait, want_std)
-            else:
-                select_trait_impl(type_name, syms.copy_trait)
+            let drop_conflict = if declared_target != 0: select_trait_impl_for_type(declared_target, syms.copy_trait) else: select_trait_impl(type_name, syms.copy_trait)
             if drop_conflict != 0:
                 emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Drop because it implements Copy", node)
                 return
@@ -3650,15 +3657,19 @@ impl Sema:
             blanket_trait_syms.push(trait_sym)
             blanket_bound_starts.push(bound_start)
             blanket_bound_counts.push(total_bounds)
-            // Store target base sym for generic blanket impls (e.g., impl[T] Trait for List[T])
+            // Store target base sym and canonical template tid for generic blanket impls (e.g., impl[T] Trait for List[T])
             let target_type_nd = ast.find_impl_target_type_node(node as NodeId)
             var target_base_sym: i32 = 0
+            var target_template_tid: i32 = 0
             if target_type_nd != 0 and ast.kind(target_type_nd) == NodeKind.NK_TYPE_GENERIC:
                 target_base_sym = ast.get_data0(target_type_nd)
+                target_template_tid = lookup_named_type_visible(target_base_sym)
             blanket_target_base_syms.push(target_base_sym)
+            blanket_target_template_tids.push(target_template_tid)
+            blanket_trait_identities.push(trait_key)
             blanket_impl_nodes.push(node)
             // Overlap check: blanket vs existing direct impls
-            check_blanket_overlap(trait_sym, bound_start, total_bounds, target_base_sym, node)
+            check_blanket_overlap(trait_sym, trait_key, bound_start, total_bounds, target_base_sym, target_template_tid, node)
             return
 
         // If the impl target is a generic type (e.g., impl Trait for List[i32]),
@@ -3670,7 +3681,7 @@ impl Sema:
             if target_tid != 0:
                 impl_decl_target_types.insert(node, target_tid as i32)
             if target_tid != 0 and get_type_kind(target_tid) == TypeKind.TY_GENERIC_INST:
-                let gi_key = sema_pair_key(target_tid as i32, trait_sym)
+                let gi_key = sema_pair_key(target_tid as i32, trait_key)
                 if impl_generic_inst.contains(gi_key):
                     emit_error_code("duplicate implementation of trait for type", node, "E1102")
                     return
@@ -3678,28 +3689,23 @@ impl Sema:
                 exact_generic_impl = 1
 
         // Overlap check: direct impl vs existing blanket impls
-        check_direct_overlap(type_name, trait_sym, node)
+        check_direct_overlap(type_name, declared_target, trait_sym, trait_key, node)
 
         if exact_generic_impl != 0:
             return
 
-        // #1457: two modules' same-named types are two types (§18.1), each
-        // with its own impls. A duplicate is a second impl of the trait for
-        // the same DECLARATION; the name-keyed record below holds the trait
-        // once for the name.
-        let impl_key = impl_owner_key_symbol(node)
+        // #751: record every direct impl by canonical (target_key, trait_key)
+        // identity. Duplicate detection (E1102) and colliding-type/trait queries
+        // read `impl_identity_traits`, never flat bare-name buckets.
+        let impl_key = if declared_target != 0: type_identity_symbol_for_tid(type_name, resolve_alias(declared_target as TypeId) as i32) else: impl_owner_key_symbol(node)
+        let identity_key = sema_pair_key(impl_key, trait_key)
+        if impl_identity_traits.contains(identity_key):
+            emit_error_code("duplicate implementation of trait for type", node, "E1102")
+            return
+        impl_identity_traits.insert(identity_key, 1)
+
         var name_record_has_trait = false
-        if impl_key != type_name:
-            let identity_key = sema_pair_key(impl_key, trait_sym)
-            if impl_identity_traits.contains(identity_key):
-                emit_error_code("duplicate implementation of trait for type", node, "E1102")
-                return
-            impl_identity_traits.insert(identity_key, 1)
-            // D29: the name record is per tier (impl_extra_is_std, what
-            // select_trait_impl_tiered reads); a std corpus's `impl Copy`
-            // for a name the program also declares never stands in for the
-            // program's (#2575: the program's record was never added, and
-            // its type read as not Copy).
+        if impl_key != type_name or trait_key != trait_sym:
             let this_tier = sema_tier_path_is_std_implementation(current_module_path)
             if impl_lookup.contains(type_name):
                 let idx: i32 = impl_lookup.get(type_name).unwrap()
@@ -3708,32 +3714,13 @@ impl Sema:
                     if impl_extra[record_idx] == trait_sym and impl_record_matches_tier(record_idx, this_tier):
                         name_record_has_trait = true
 
-        // Record direct impl
-        // D29 scaffolding (#750): E1102 keys on the RESOLVED impl target, not
-        // the bare name. For a shadowed sym, a prior record collides only when
-        // it belongs to the tier this impl attaches to (the decl the gated
-        // lookup resolves from this module) — std's impl and the user's impl
-        // of the same trait for same-named types coexist; a true same-tier
-        // duplicate still errors.
-        let dup_shadowed = type_sym_is_shadowed(type_name)
-        let dup_want_std = if dup_shadowed != 0: type_tid_std_tier(resolve_alias(lookup_named_type_visible(type_name) as TypeId) as i32) else: false
-        // When appending to an existing type, relocate all entries to keep them
-        // contiguous (the flat impl_extra vec is shared across all types).
+        // Record direct impl in the flat table for non-colliding fast paths.
         if name_record_has_trait:
             ()
         else if impl_lookup.contains(type_name):
             let idx: i32 = impl_lookup.get(type_name).unwrap()
             let old_start = impl_starts[idx]
             let old_count = impl_counts[idx]
-            // A colliding name's duplicate was decided by its declaration's
-            // identity above (#1457); this record is the name's, shared by
-            // every same-named type.
-            for i in 0..old_count:
-                if impl_key != type_name or (dup_shadowed != 0 and impl_record_matches_tier(old_start + i, dup_want_std) == false):
-                    continue
-                if impl_extra[(old_start + i)] == trait_sym:
-                    emit_error_code("duplicate implementation of trait for type", node, "E1102")
-                    return
             // Copy existing entries to end for contiguity
             let new_start = impl_extra.len() as i32
             for i in 0..old_count:
@@ -3752,11 +3739,11 @@ impl Sema:
             impl_extra_is_std.push(sema_tier_path_is_std_implementation(current_module_path))
             impl_lookup.insert(type_name, idx)
 
-        // Track sealed trait implementors
-        if sealed_traits.contains(trait_sym):
-            if sealed_impl_starts.contains(trait_sym):
-                let si_start: i32 = sealed_impl_starts.get(trait_sym).unwrap()
-                let si_count: i32 = sealed_impl_counts.get(trait_sym).unwrap()
+        // Track sealed trait implementors (#751: keyed by canonical trait identity)
+        if resolved_trait_idx >= 0 and sealed_trait_idxs.contains(resolved_trait_idx):
+            if sealed_impl_starts.contains(trait_key):
+                let si_start: i32 = sealed_impl_starts.get(trait_key).unwrap()
+                let si_count: i32 = sealed_impl_counts.get(trait_key).unwrap()
                 // Check for duplicate
                 var already = false
                 for si in 0..si_count:
@@ -3769,11 +3756,11 @@ impl Sema:
                     for si in 0..si_count:
                         sealed_impl_types.push(sealed_impl_types[(si_start + si)])
                     sealed_impl_types.push(type_name)
-                    sealed_impl_starts.insert(trait_sym, new_start)
-                    sealed_impl_counts.insert(trait_sym, si_count + 1)
+                    sealed_impl_starts.insert(trait_key, new_start)
+                    sealed_impl_counts.insert(trait_key, si_count + 1)
             else:
-                sealed_impl_starts.insert(trait_sym, sealed_impl_types.len() as i32)
-                sealed_impl_counts.insert(trait_sym, 1)
+                sealed_impl_starts.insert(trait_key, sealed_impl_types.len() as i32)
+                sealed_impl_counts.insert(trait_key, 1)
                 sealed_impl_types.push(type_name)
 
         check_trait_impl_complete(trait_sym, node)

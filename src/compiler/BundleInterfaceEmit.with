@@ -1336,7 +1336,7 @@ impl BundleEmitter:
             let body = if field_count == 0: "{}" else: "{ " ++ fields ++ " }"
             // D120 (§4.3): a resource crosses as one — spelled plain, a
             // struct of values would be a value to the consumer's compiler.
-            let resource_text = if sub_kind != TypeDeclKind.Union and sema.resource_type_names.contains(name_sym): "resource " else: ""
+            let resource_text = if sub_kind != TypeDeclKind.Union and type_decl_is_resource(packed) != 0: "resource " else: ""
             let ephemeral_text = if type_decl_is_ephemeral(packed) != 0: "ephemeral " else: ""
             decl = if sub_kind == TypeDeclKind.Union: pub_text ++ "type " ++ name ++ " = union " ++ body else: pub_text ++ resource_text ++ "type " ++ name ++ " " ++ ephemeral_text ++ body
         else if sub_kind == TypeDeclKind.Opaque:
