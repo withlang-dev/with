@@ -1,0 +1,822 @@
+//! expect-stdout: ok
+// #2458: std.mssql native MS-TDS 7.4 / 8.0 client — packet framing, UTF-16LE,
+// PRELOGIN, LOGIN7 (SQL Auth & Entra ID FedAuth), all MS-TDS datatypes,
+// ROW/NBCROW/ENVCHANGE/ERROR/INFO/RETURNVALUE tokens, sp_executesql RPC,
+// transactions, Azure SQL routing redirect, BearSSL TLS-in-TDS (TDS 7.4),
+// and BearSSL TDS 8.0 Strict encryption.
+
+use std.collections
+use std.decimal
+use std.fs
+use std.guid
+use std.time
+use std.net
+use std.tls
+use std.mssql
+use std.mssql.packet
+use std.mssql.types
+use std.mssql.tokens
+use std.mssql.login
+
+// ── Synthetic TDS response builders for wire & loopback tests ──────
+
+fn write_col_meta(mut w: TdsWriter, name: &str, type_id: u8, extra: &List[u8]):
+    w.write_u32_le(0) // user_type
+    w.write_u16_le(0x0001) // nullable
+    w.write_u8(type_id)
+    w.write_bytes(extra)
+    w.write_b_varchar(name)
+
+fn write_done(mut w: TdsWriter, status: u16, row_count: i64):
+    w.write_u8(TDS_TOK_DONE)
+    w.write_u16_le(status)
+    w.write_u16_le(0x00C1) // SELECT
+    w.write_i64_le(row_count)
+
+fn write_loginack(mut w: TdsWriter, prog: &str):
+    var body = TdsWriter.new()
+    body.write_u8(1) // T-SQL
+    body.write_u32_be(TDS_VERSION_7_4)
+    body.write_b_varchar(prog)
+    body.write_u8(16)
+    body.write_u8(0)
+    body.write_u8(10)
+    body.write_u8(0)
+    w.write_u8(TDS_TOK_LOGINACK)
+    w.write_u16_le(body.len() as u16)
+    w.write_bytes(body.bytes)
+
+fn write_env_database(mut w: TdsWriter, new_db: &str, old_db: &str):
+    var body = TdsWriter.new()
+    body.write_u8(TDS_ENV_DATABASE)
+    body.write_b_varchar(new_db)
+    body.write_b_varchar(old_db)
+    w.write_u8(TDS_TOK_ENVCHANGE)
+    w.write_u16_le(body.len() as u16)
+    w.write_bytes(body.bytes)
+
+fn write_env_tx(mut w: TdsWriter, env_type: u8, desc: u64):
+    var body = TdsWriter.new()
+    body.write_u8(env_type)
+    if env_type == TDS_ENV_BEGIN_TRAN:
+        body.write_u8(8)
+        body.write_u64_le(desc)
+        body.write_u8(0)
+    else:
+        body.write_u8(0)
+        body.write_u8(8)
+        body.write_u64_le(desc)
+    w.write_u8(TDS_TOK_ENVCHANGE)
+    w.write_u16_le(body.len() as u16)
+    w.write_bytes(body.bytes)
+
+fn write_env_routing(mut w: TdsWriter, host: &str, port: u16):
+    var val = TdsWriter.new()
+    val.write_u8(0) // TCP protocol
+    val.write_u16_le(port)
+    val.write_us_varchar(host)
+    var body = TdsWriter.new()
+    body.write_u8(TDS_ENV_ROUTING)
+    body.write_u16_le(val.len() as u16)
+    body.write_bytes(val.bytes)
+    body.write_u16_le(0) // old value length = 0
+    w.write_u8(TDS_TOK_ENVCHANGE)
+    w.write_u16_le(body.len() as u16)
+    w.write_bytes(body.bytes)
+
+fn write_server_error(mut w: TdsWriter, number: i32, msg: &str):
+    var body = TdsWriter.new()
+    body.write_i32_le(number)
+    body.write_u8(1)  // state
+    body.write_u8(16) // severity
+    body.write_us_varchar(msg)
+    body.write_b_varchar("mock-sql")
+    body.write_b_varchar("")
+    body.write_i32_le(1)
+    w.write_u8(TDS_TOK_ERROR)
+    w.write_u16_le(body.len() as u16)
+    w.write_bytes(body.bytes)
+
+fn build_sample_query_response() -> List[u8]:
+    var w = TdsWriter.new()
+    w.write_u8(TDS_TOK_COLMETADATA)
+    w.write_u16_le(2)
+    // Col 0: id INTN(4)
+    let intn4 = [4 as u8]
+    write_col_meta(w, "id", TDS_TYPE_INTN, intn4)
+    // Col 1: label NVARCHAR(4000)
+    var nv_extra = TdsWriter.new()
+    nv_extra.write_u16_le(8000)
+    nv_extra.write_u8(0x09)
+    nv_extra.write_u8(0x04)
+    nv_extra.write_u8(0xD0)
+    nv_extra.write_u8(0x00)
+    nv_extra.write_u8(0x34)
+    write_col_meta(w, "label", TDS_TYPE_NVARCHAR, nv_extra.bytes)
+
+    // Row 1: (42, "hello")
+    w.write_u8(TDS_TOK_ROW)
+    w.write_u8(4)
+    w.write_i32_le(42)
+    let s1 = utf8_to_utf16le("hello")
+    w.write_u16_le(s1.len() as u16)
+    w.write_bytes(s1)
+
+    // Row 2 via NBCROW: (99, NULL) -> bitmap 0b00000010 (col 1 is NULL)
+    w.write_u8(TDS_TOK_NBCROW)
+    w.write_u8(0x02)
+    w.write_u8(4)
+    w.write_i32_le(99)
+
+    write_done(w, TDS_DONE_COUNT, 2)
+    w.bytes
+
+// ── Unit tests: packets, UTF-16LE, PRELOGIN, LOGIN7, datatypes ─────
+
+fn test_packet_and_utf16():
+    // UTF-8 <-> UTF-16LE including ASCII, BMP Unicode, and emoji surrogate pair
+    let sample = "Hello café 日本語 🚀!"
+    let u16_bytes = utf8_to_utf16le(sample)
+    let roundtrip = utf16le_to_utf8(u16_bytes).unwrap()
+    assert(roundtrip == sample)
+
+    // Multi-packet splitting & reassembly (1500 bytes across 512-byte packets -> 3 packets)
+    let big = []
+    var i: i64 = 0
+    while i < 1500:
+        big.push((i % 251) as u8)
+        i = i + 1
+    let pkts = tds_encode_packets(TDS_PKT_SQL_BATCH, big, 512, false)
+    assert(pkts.len() == 3)
+    assert(TdsPacketHeader.decode(pkts[0], 0).unwrap().is_eom() == false)
+    assert(TdsPacketHeader.decode(pkts[1], 0).unwrap().is_eom() == false)
+    assert(TdsPacketHeader.decode(pkts[2], 0).unwrap().is_eom() == true)
+
+    let flat = []
+    var pi: i64 = 0
+    while pi < pkts.len():
+        var bi: i64 = 0
+        while bi < pkts[pi].len():
+            flat.push(pkts[pi][bi])
+            bi = bi + 1
+        pi = pi + 1
+    let (ptype, reassembled, consumed) = tds_decode_message_from_bytes(flat, 0).unwrap()
+    assert(ptype == TDS_PKT_SQL_BATCH)
+    assert(consumed == flat.len())
+    assert(reassembled.len() == 1500)
+    assert(reassembled[0] == 0 and reassembled[1499] == (1499 % 251) as u8)
+
+    // Empty ATTENTION packet
+    let empty: List[u8] = []
+    let attn = tds_encode_packets(TDS_PKT_ATTENTION, empty, 4096, false)
+    assert(attn.len() == 1 and attn[0].len() == 8)
+    let ah = TdsPacketHeader.decode(attn[0], 0).unwrap()
+    assert(ah.pkt_type == TDS_PKT_ATTENTION and ah.is_eom() and ah.payload_len() == 0)
+
+fn test_prelogin_login7_and_config():
+    // PRELOGIN round-trip
+    let pl_bytes = tds_encode_prelogin(ENCRYPT_WIRE_ON, false, Some(1 as u8))
+    let pl = tds_decode_prelogin(pl_bytes).unwrap()
+    assert(pl.encryption == ENCRYPT_WIRE_ON)
+    assert(pl.mars == false)
+    assert(pl.fed_auth_required.unwrap() == 1)
+
+    // Password obfuscation exact MS-TDS §2.2.6.3 check:
+    // 'a' = 0x61 0x00 -> nibble swap (0x16, 0x00) XOR 0xA5 -> (0xB3, 0xA5)
+    let obf = tds_obfuscate_password("a")
+    assert(obf.len() == 2 and obf[0] == 0xB3 and obf[1] == 0xA5)
+    let secret = "P@ssw0rd!日本語"
+    assert(tds_deobfuscate_password(tds_obfuscate_password(secret)).unwrap() == secret)
+
+    // LOGIN7 SQL Auth packet
+    let lp_sql = Login7Params {
+        tds_version: TDS_VERSION_7_4,
+        packet_size: 4096,
+        host_name: "myhost",
+        user_name: "sa",
+        password: "secret",
+        app_name: "demo",
+        server_name: "db.local",
+        library_name: "with-std-mssql",
+        language: "",
+        database: "master",
+        access_token: "",
+    }
+    let l7_sql = tds_encode_login7(lp_sql)
+    var r1 = TdsReader.from_bytes(l7_sql)
+    assert(r1.read_u32_le().unwrap() == l7_sql.len() as u32)
+    assert(r1.read_u32_le().unwrap() == TDS_VERSION_7_4)
+    assert(r1.read_u32_le().unwrap() == 4096)
+
+    // LOGIN7 Entra ID FedAuth JWT token packet
+    let lp_entra = Login7Params {
+        tds_version: TDS_VERSION_7_4,
+        packet_size: 4096,
+        host_name: "myhost",
+        user_name: "",
+        password: "",
+        app_name: "demo",
+        server_name: "myserver.database.windows.net",
+        library_name: "with-std-mssql",
+        language: "",
+        database: "analytics",
+        access_token: "eyJhbGciOiJSUzI1NiJ9.payload.sig",
+    }
+    let l7_entra = tds_encode_login7(lp_entra)
+    // OptionFlags3 at byte 27 must have fExtension (0x10) set, and final byte is 0xFF terminator
+    assert((l7_entra[27] & 0x10) != 0)
+    assert(l7_entra[l7_entra.len() - 1] == LOGIN7_FEATURE_TERMINATOR)
+
+    // Connection string parsing
+    let cfg = Config.from_connection_string("Server=tcp:sql.example.com,1434;Database=sales;User Id=admin;Password=s3cr3t;Encrypt=Strict;Packet Size=8192").unwrap()
+    assert(cfg.host == "sql.example.com")
+    assert(cfg.port == 1434)
+    assert(cfg.database == "sales")
+    assert(cfg.username == "admin")
+    assert(cfg.password == "s3cr3t")
+    assert(cfg.packet_size == 8192)
+    let is_strict = match cfg.encryption:
+        EncryptionMode.Strict => true
+        _ => false
+    assert(is_strict)
+
+fn test_all_datatypes_and_tokens():
+    // Build a comprehensive TABULAR_RESULT covering all major MS-TDS types
+    var w = TdsWriter.new()
+    w.write_u8(TDS_TOK_COLMETADATA)
+    w.write_u16_le(13)
+
+    let empty_e: List[u8] = []
+    write_col_meta(w, "c_bit", TDS_TYPE_BIT, empty_e)
+    write_col_meta(w, "c_i64", TDS_TYPE_INT8, empty_e)
+    write_col_meta(w, "c_f64", TDS_TYPE_FLT8, empty_e)
+    write_col_meta(w, "c_money", TDS_TYPE_MONEY, empty_e)
+    write_col_meta(w, "c_dec", TDS_TYPE_DECIMALN, [17 as u8, 38 as u8, 4 as u8])
+    write_col_meta(w, "c_guid", TDS_TYPE_GUID, [16 as u8])
+    write_col_meta(w, "c_date", TDS_TYPE_DATE, empty_e)
+    write_col_meta(w, "c_time", TDS_TYPE_TIME, [7 as u8])
+    write_col_meta(w, "c_dt2", TDS_TYPE_DATETIME2, [7 as u8])
+    write_col_meta(w, "c_dto", TDS_TYPE_DATETIMEOFFSET, [7 as u8])
+
+    // c_nvmax: NVARCHAR(MAX) PLP
+    var nvmax_e = TdsWriter.new()
+    nvmax_e.write_u16_le(TDS_MAX_LEN_PLP)
+    nvmax_e.write_zeros(5)
+    write_col_meta(w, "c_nvmax", TDS_TYPE_NVARCHAR, nvmax_e.bytes)
+
+    // c_binmax: VARBINARY(MAX) PLP
+    var binmax_e = TdsWriter.new()
+    binmax_e.write_u16_le(TDS_MAX_LEN_PLP)
+    write_col_meta(w, "c_binmax", TDS_TYPE_BIGVARBIN, binmax_e.bytes)
+
+    // c_xml: XML (PLP)
+    write_col_meta(w, "c_xml", TDS_TYPE_XML, [0 as u8])
+
+    // Emit ROW with concrete values for all 13 columns
+    w.write_u8(TDS_TOK_ROW)
+    // c_bit = true
+    w.write_u8(1)
+    // c_i64 = -9000000000000
+    w.write_i64_le(-9000000000000)
+    // c_f64 = 3.141592653589793
+    w.write_f64_le(3.141592653589793)
+    // c_money = 123456.7890 -> 1234567890 (hi=0, lo=1234567890)
+    w.write_i32_le(0)
+    w.write_u32_le(1234567890)
+    // c_dec = -98765.4321
+    let dec_val = Decimal.parse("-98765.4321").unwrap()
+    let dec_wire = dec_val.to_tds_bytes(38).unwrap()
+    w.write_u8(dec_wire.len() as u8)
+    w.write_bytes(dec_wire)
+    // c_guid
+    let g_val = Guid.parse("6f9619ff-8b86-d011-b42d-00c04fc964ff").unwrap()
+    let g_wire = g_val.to_mssql_bytes()
+    w.write_u8(16)
+    w.write_bytes(g_wire)
+    // c_date = 2026-12-04
+    let d_val = Date.new(2026, 12, 4).unwrap()
+    let d_days = d_val.days_since_0001() as u32
+    w.write_u8(3)
+    w.write_u8((d_days & 0xFF) as u8)
+    w.write_u8(((d_days >> 8) & 0xFF) as u8)
+    w.write_u8(((d_days >> 16) & 0xFF) as u8)
+    // c_time = 13:45:30.1234567
+    let t_val = Time.new(13, 45, 30, 123456700).unwrap()
+    let t_ticks = (t_val.nanos_since_midnight() / 100) as u64
+    w.write_u8(5)
+    var ti_i: i64 = 0
+    var tv = t_ticks
+    while ti_i < 5:
+        w.write_u8((tv & 0xFF) as u8)
+        tv = tv >> 8
+        ti_i = ti_i + 1
+    // c_dt2 = 2026-12-04T13:45:30.1234567
+    w.write_u8(8)
+    ti_i = 0
+    tv = t_ticks
+    while ti_i < 5:
+        w.write_u8((tv & 0xFF) as u8)
+        tv = tv >> 8
+        ti_i = ti_i + 1
+    w.write_u8((d_days & 0xFF) as u8)
+    w.write_u8(((d_days >> 8) & 0xFF) as u8)
+    w.write_u8(((d_days >> 16) & 0xFF) as u8)
+    // c_dto = 2026-12-04T08:45:30.1234567-05:00 (UTC is 13:45:30.1234567!)
+    w.write_u8(10)
+    ti_i = 0
+    tv = t_ticks
+    while ti_i < 5:
+        w.write_u8((tv & 0xFF) as u8)
+        tv = tv >> 8
+        ti_i = ti_i + 1
+    w.write_u8((d_days & 0xFF) as u8)
+    w.write_u8(((d_days >> 8) & 0xFF) as u8)
+    w.write_u8(((d_days >> 16) & 0xFF) as u8)
+    w.write_i16_le(-300) // -05:00
+    // c_nvmax: multi-chunk PLP ("chunk1" + "chunk2")
+    let ch1 = utf8_to_utf16le("chunk1-")
+    let ch2 = utf8_to_utf16le("chunk2")
+    w.write_u64_le(TDS_PLP_UNKNOWN_LEN)
+    w.write_u32_le(ch1.len() as u32)
+    w.write_bytes(ch1)
+    w.write_u32_le(ch2.len() as u32)
+    w.write_bytes(ch2)
+    w.write_u32_le(0)
+    // c_binmax: PLP NULL
+    w.write_u64_le(TDS_PLP_NULL)
+    // c_xml: PLP "<root>ok</root>"
+    let xml_b = utf8_to_utf16le("<root>ok</root>")
+    w.write_u64_le(xml_b.len() as u64)
+    w.write_u32_le(xml_b.len() as u32)
+    w.write_bytes(xml_b)
+    w.write_u32_le(0)
+
+    // RETURNSTATUS = 7
+    w.write_u8(TDS_TOK_RETURNSTATUS)
+    w.write_i32_le(7)
+    write_done(w, TDS_DONE_COUNT, 1)
+
+    let parsed = tds_parse_token_stream(w.bytes).unwrap()
+    assert(parsed.result_sets.len() == 1)
+    assert(parsed.rows_affected == 1)
+    assert(parsed.return_status.unwrap() == 7)
+    let row = parsed.result_sets[0].rows[0]
+    assert(row[0].to_bool().unwrap() == true)
+    assert(row[1].to_i64().unwrap() == -9000000000000)
+    assert(row[2].to_f64().unwrap() > 3.14159 and row[2].to_f64().unwrap() < 3.14160)
+    assert(row[3].to_decimal().unwrap().format() == "123456.7890")
+    assert(row[4].to_decimal().unwrap().format() == "-98765.4321")
+    assert(row[5].to_guid().unwrap().format() == "6f9619ff-8b86-d011-b42d-00c04fc964ff")
+    assert(row[6].to_date().unwrap().format() == "2026-12-04")
+    assert(row[7].to_time().unwrap().format() == "13:45:30.1234567")
+    assert(row[8].to_datetime().unwrap().format() == "2026-12-04T13:45:30.1234567")
+    assert(row[9].to_datetime_offset().unwrap().format() == "2026-12-04T08:45:30.1234567-05:00")
+    assert(row[10].to_text().unwrap() == "chunk1-chunk2")
+    assert(row[11].is_null())
+    assert(row[12].to_text().unwrap() == "<root>ok</root>")
+
+    // Verify sp_executesql RPC parameter encoding succeeds for all types
+    let params = [
+        Param.new("p1", SqlValue.I32(123)),
+        Param.new("p2", SqlValue.Text("hello")),
+        Param.new("p3", SqlValue.Decimal(dec_val)),
+        Param.new("p4", SqlValue.Guid(g_val)),
+        Param.new("p5", SqlValue.Date(d_val)),
+        Param.new("p6", SqlValue.Null),
+    ]
+    let rpc = tds_encode_sp_executesql("SELECT @p1, @p2, @p3, @p4, @p5, @p6", params, 0).unwrap()
+    assert(rpc.len() > 60)
+
+// ── Live loopback MS-TDS 7.4 & 8.0 mock server tests ───────────────
+
+fn listen_ephemeral() -> (i32, i32):
+    let lfd = tcp_listen(0)
+    assert(lfd >= 0)
+    let _st = set_timeout(lfd, 5000)
+    (lfd, sock_port(lfd))
+
+fn mock_tls_send(mut t: TlsConn, pkt_type: u8, payload: &List[u8]) -> bool:
+    let pkts = tds_encode_packets(pkt_type, payload, TDS_DEFAULT_PACKET_SIZE, false)
+    var i: i64 = 0
+    while i < pkts.len():
+        if not t.write_bytes(pkts[i]): return false
+        i = i + 1
+    true
+
+fn mock_tls_recv(mut t: TlsConn, mut buf: List[u8], mut pos: i64) -> Option[(u8, List[u8])]:
+    var first_type: u8 = 0
+    var have = false
+    let payload = []
+    while true:
+        while buf.len() - pos < TDS_HEADER_LEN:
+            let c = t.read_bytes(16384)
+            if c.len() == 0: return None
+            var k: i64 = 0
+            while k < c.len():
+                buf.push(c[k])
+                k = k + 1
+        let hdr_b = []
+        var hi: i64 = 0
+        while hi < TDS_HEADER_LEN:
+            hdr_b.push(buf[pos + hi])
+            hi = hi + 1
+        pos = pos + TDS_HEADER_LEN
+        let hdr = match TdsPacketHeader.decode(hdr_b, 0):
+            Ok(h) => h
+            Err(_) => return None
+        if not have:
+            first_type = hdr.pkt_type
+            have = true
+        let plen = hdr.payload_len()
+        while buf.len() - pos < plen:
+            let c = t.read_bytes(16384)
+            if c.len() == 0: return None
+            var k: i64 = 0
+            while k < c.len():
+                buf.push(c[k])
+                k = k + 1
+        var pi: i64 = 0
+        while pi < plen:
+            payload.push(buf[pos + pi])
+            pi = pi + 1
+        pos = pos + plen
+        if hdr.is_eom():
+            return Some((first_type, payload))
+    None
+
+fn slice_bytes(src: &List[u8], start: i64, end: i64) -> List[u8]:
+    let out = []
+    var i = start
+    while i < end:
+        out.push(src[i])
+        i = i + 1
+    out
+
+fn serve_plaintext_session(lfd: i32, redirect_port: i32) -> i32:
+    let fd = tcp_accept(lfd)
+    if fd < 0: return 0
+    let _st = set_timeout(fd, 5000)
+    // 1. PRELOGIN -> reply ENCRYPT_WIRE_NOT_SUP
+    let pl_in = tcp_recv_tds_message(fd)
+    if pl_in.is_err():
+        let _c = socket_close(fd)
+        return 0
+    let pl_resp = tds_encode_prelogin(ENCRYPT_WIRE_NOT_SUP, false, None)
+    if not tcp_send_tds_message(fd, TDS_PKT_TABULAR_RESULT, pl_resp, TDS_DEFAULT_PACKET_SIZE, false):
+        let _c = socket_close(fd)
+        return 0
+    // 2. LOGIN7
+    let l7_in = tcp_recv_tds_message(fd)
+    if l7_in.is_err():
+        let _c = socket_close(fd)
+        return 0
+    var login_resp = TdsWriter.new()
+    write_env_database(login_resp, "testdb", "master")
+    write_loginack(login_resp, "Microsoft SQL Server")
+    if redirect_port > 0:
+        write_env_routing(login_resp, "127.0.0.1", redirect_port as u16)
+    write_done(login_resp, TDS_DONE_FINAL, 0)
+    let _sent = tcp_send_tds_message(fd, TDS_PKT_TABULAR_RESULT, login_resp.bytes, TDS_DEFAULT_PACKET_SIZE, false)
+    if redirect_port > 0:
+        let _c = socket_close(fd)
+        return 1
+
+    // 3. Handle queries / RPC / transactions until client disconnects
+    var handled: i32 = 0
+    while true:
+        match tcp_recv_tds_message(fd):
+            Ok((ptype, payload)) =>
+                if ptype == TDS_PKT_SQL_BATCH:
+                    let sql = utf16le_to_utf8(slice_bytes(payload, 22, payload.len() as i64)).unwrap()
+                    if sql.contains("RAISERROR"):
+                        var ew = TdsWriter.new()
+                        write_server_error(ew, 50000, "boom from sql")
+                        write_done(ew, TDS_DONE_ERROR, 0)
+                        let _s = tcp_send_tds_message(fd, TDS_PKT_TABULAR_RESULT, ew.bytes, TDS_DEFAULT_PACKET_SIZE, false)
+                    else:
+                        let qr = build_sample_query_response()
+                        let _s = tcp_send_tds_message(fd, TDS_PKT_TABULAR_RESULT, qr, TDS_DEFAULT_PACKET_SIZE, false)
+                    handled = handled + 1
+                else if ptype == TDS_PKT_RPC:
+                    let qr = build_sample_query_response()
+                    let _s = tcp_send_tds_message(fd, TDS_PKT_TABULAR_RESULT, qr, TDS_DEFAULT_PACKET_SIZE, false)
+                    handled = handled + 1
+                else if ptype == TDS_PKT_TRANS_MGR:
+                    var tr = TdsReader.from_bytes(payload)
+                    let _sk = tr.skip(22)
+                    let req_type = tr.read_u16_le().unwrap()
+                    var tw = TdsWriter.new()
+                    if req_type == TM_BEGIN_XACT:
+                        write_env_tx(tw, TDS_ENV_BEGIN_TRAN, 0x0102030405060708)
+                    else:
+                        write_env_tx(tw, TDS_ENV_COMMIT_TRAN, 0x0102030405060708)
+                    write_done(tw, TDS_DONE_FINAL, 0)
+                    let _s = tcp_send_tds_message(fd, TDS_PKT_TABULAR_RESULT, tw.bytes, TDS_DEFAULT_PACKET_SIZE, false)
+                    handled = handled + 1
+                else:
+                    break
+            Err(_) => break
+    let _c = socket_close(fd)
+    handled
+
+fn serve_tls_in_tds_session(lfd: i32, identity: &TlsIdentity) -> i32:
+    let fd = tcp_accept(lfd)
+    if fd < 0: return 0
+    let _st = set_timeout(fd, 5000)
+    // 1. Plaintext PRELOGIN -> reply ENCRYPT_WIRE_ON
+    if tcp_recv_tds_message(fd).is_err():
+        let _c = socket_close(fd)
+        return 0
+    let pl_resp = tds_encode_prelogin(ENCRYPT_WIRE_ON, false, None)
+    if not tcp_send_tds_message(fd, TDS_PKT_TABULAR_RESULT, pl_resp, TDS_DEFAULT_PACKET_SIZE, false):
+        let _c = socket_close(fd)
+        return 0
+    // 2. BearSSL TLS 1.2 handshake framed inside TDS PRELOGIN packets!
+    var tls = tls_accept_framed(fd, identity, tds_tls_send_prelogin_frame, tds_tls_recv_prelogin_frame)
+    if not tls.is_open():
+        return 0
+    // 3. Encrypted LOGIN7 + one encrypted SQL_BATCH
+    var buf: List[u8] = []
+    var pos: i64 = 0
+    match mock_tls_recv(tls, buf, pos):
+        Some((ptype, _)) =>
+            if ptype != TDS_PKT_LOGIN7:
+                tls.close()
+                return 0
+        None =>
+            tls.close()
+            return 0
+    var login_resp = TdsWriter.new()
+    write_env_database(login_resp, "tlsdb", "master")
+    write_loginack(login_resp, "Microsoft SQL Server")
+    write_done(login_resp, TDS_DONE_FINAL, 0)
+    if not mock_tls_send(tls, TDS_PKT_TABULAR_RESULT, login_resp.bytes):
+        tls.close()
+        return 0
+    match mock_tls_recv(tls, buf, pos):
+        Some((ptype, _)) =>
+            if ptype == TDS_PKT_SQL_BATCH:
+                let qr = build_sample_query_response()
+                let _s = mock_tls_send(tls, TDS_PKT_TABULAR_RESULT, qr)
+                tls.close()
+                return 1
+        None => ()
+    tls.close()
+    0
+
+fn serve_login_only_tls_session(lfd: i32, identity: &TlsIdentity) -> i32:
+    let fd = tcp_accept(lfd)
+    if fd < 0: return 0
+    let _st = set_timeout(fd, 5000)
+    // 1. Plaintext PRELOGIN -> verify client asked ENCRYPT_WIRE_OFF and reply ENCRYPT_WIRE_OFF
+    match tcp_recv_tds_message(fd):
+        Ok((ptype, payload)) =>
+            if ptype != TDS_PKT_PRELOGIN:
+                let _c = socket_close(fd)
+                return 0
+            match tds_decode_prelogin(payload):
+                Ok(pl) =>
+                    if pl.encryption != ENCRYPT_WIRE_OFF:
+                        let _c = socket_close(fd)
+                        return 0
+                Err(_) =>
+                    let _c = socket_close(fd)
+                    return 0
+        Err(_) =>
+            let _c = socket_close(fd)
+            return 0
+    let pl_resp = tds_encode_prelogin(ENCRYPT_WIRE_OFF, false, None)
+    if not tcp_send_tds_message(fd, TDS_PKT_TABULAR_RESULT, pl_resp, TDS_DEFAULT_PACKET_SIZE, false):
+        let _c = socket_close(fd)
+        return 0
+    // 2. BearSSL TLS 1.2 handshake framed inside TDS PRELOGIN packets (for LOGIN7 only)
+    var tls = tls_accept_framed(fd, identity, tds_tls_send_prelogin_frame, tds_tls_recv_prelogin_frame)
+    if not tls.is_open():
+        return 0
+    // 3. Encrypted LOGIN7 + encrypted login response
+    var buf = []
+    var pos: i64 = 0
+    match mock_tls_recv(tls, buf, pos):
+        Some((ptype, _)) =>
+            if ptype != TDS_PKT_LOGIN7:
+                tls.close()
+                return 0
+        None =>
+            tls.close()
+            return 0
+    var login_resp = TdsWriter.new()
+    write_env_database(login_resp, "logindb", "master")
+    write_loginack(login_resp, "Microsoft SQL Server")
+    write_done(login_resp, TDS_DONE_FINAL, 0)
+    if not mock_tls_send(tls, TDS_PKT_TABULAR_RESULT, login_resp.bytes):
+        tls.close()
+        return 0
+    // 4. Downgrade to plaintext TCP (detach fd without close_notify), then handle plaintext SQL_BATCH
+    let plain_fd = tls.detach_fd()
+    var ok_count: i32 = 0
+    match tcp_recv_tds_message(plain_fd):
+        Ok((ptype, _)) =>
+            if ptype == TDS_PKT_SQL_BATCH:
+                let qr = build_sample_query_response()
+                if tcp_send_tds_message(plain_fd, TDS_PKT_TABULAR_RESULT, qr, TDS_DEFAULT_PACKET_SIZE, false):
+                    ok_count = 1
+        Err(_) => ()
+    let _c = socket_close(plain_fd)
+    ok_count
+
+fn serve_tds8_strict_session(lfd: i32, identity: &TlsIdentity) -> i32:
+    let fd = tcp_accept(lfd)
+    if fd < 0: return 0
+    let _st = set_timeout(fd, 5000)
+    // TDS 8.0 Strict: immediate raw TLS 1.2 handshake BEFORE PRELOGIN!
+    var tls = tls_accept(fd, identity)
+    if not tls.is_open():
+        return 0
+    var buf: List[u8] = []
+    var pos: i64 = 0
+    // PRELOGIN over TLS
+    match mock_tls_recv(tls, buf, pos):
+        Some((ptype, _)) =>
+            if ptype != TDS_PKT_PRELOGIN:
+                tls.close()
+                return 0
+        None =>
+            tls.close()
+            return 0
+    let pl_resp = tds_encode_prelogin(ENCRYPT_WIRE_REQ, false, None)
+    if not mock_tls_send(tls, TDS_PKT_TABULAR_RESULT, pl_resp):
+        tls.close()
+        return 0
+    // LOGIN7 over TLS
+    match mock_tls_recv(tls, buf, pos):
+        Some((ptype, _)) =>
+            if ptype != TDS_PKT_LOGIN7:
+                tls.close()
+                return 0
+        None =>
+            tls.close()
+            return 0
+    var login_resp = TdsWriter.new()
+    write_env_database(login_resp, "strictdb", "master")
+    write_loginack(login_resp, "Microsoft SQL Server")
+    write_done(login_resp, TDS_DONE_FINAL, 0)
+    if not mock_tls_send(tls, TDS_PKT_TABULAR_RESULT, login_resp.bytes):
+        tls.close()
+        return 0
+    // SQL_BATCH over TLS
+    match mock_tls_recv(tls, buf, pos):
+        Some((ptype, _)) =>
+            if ptype == TDS_PKT_SQL_BATCH:
+                let qr = build_sample_query_response()
+                let _s = mock_tls_send(tls, TDS_PKT_TABULAR_RESULT, qr)
+                tls.close()
+                return 1
+        None => ()
+    tls.close()
+    0
+
+fn test_loopback_sessions():
+    // 1. Plaintext session: query, parameterized RPC, transaction, server error
+    let (lfd1, port1) = listen_ephemeral()
+    var served1: i32 = 0
+    scope s1 =>:
+        let srv = s1.spawn(() => serve_plaintext_session(lfd1, 0))
+        var cfg = Config.new("127.0.0.1")
+        cfg.port = port1
+        cfg.username = "sa"
+        cfg.password = "pass"
+        cfg.encryption = EncryptionMode.Off
+        var conn = Connection.connect(cfg).unwrap()
+        assert(conn.database == "testdb")
+        assert(not conn.encrypted)
+        assert(conn.server_version.starts_with("Microsoft SQL Server"))
+
+        let rows = conn.query("SELECT id, label FROM items").unwrap()
+        assert(rows.len() == 2)
+        assert(rows[0].get_i32(0).unwrap() == 42)
+        assert(rows[0].get_str(1).unwrap() == "hello")
+        assert(rows[0].get_by_name("LABEL").unwrap().to_text().unwrap() == "hello")
+        assert(rows[1].get_i32(0).unwrap() == 99)
+        assert(rows[1].is_null(1))
+
+        let p = [Param.new("id", SqlValue.I32(42))]
+        let pres = conn.query_params("SELECT id, label FROM items WHERE id = @id", p).unwrap()
+        assert(pres.rows_affected == 2)
+
+        assert(not conn.in_transaction())
+        conn.begin_transaction().unwrap()
+        assert(conn.in_transaction())
+        conn.commit().unwrap()
+        assert(not conn.in_transaction())
+
+        let err_res = conn.execute("RAISERROR('boom', 16, 1)")
+        assert(err_res.is_err())
+        conn.close()
+        served1 = srv.join()
+    let _c1 = socket_close(lfd1)
+    assert(served1 == 5)
+
+    // 2. Azure SQL ENVCHANGE_ROUTING redirect
+    let (gw_lfd, gw_port) = listen_ephemeral()
+    let (be_lfd, be_port) = listen_ephemeral()
+    scope s2 =>:
+        let gw = s2.spawn(() => serve_plaintext_session(gw_lfd, be_port))
+        let be = s2.spawn(() => serve_plaintext_session(be_lfd, 0))
+        var cfg = Config.new("127.0.0.1")
+        cfg.port = gw_port
+        cfg.encryption = EncryptionMode.Off
+        var conn = Connection.connect(cfg).unwrap()
+        let rows = conn.query("SELECT 1").unwrap()
+        assert(rows.len() == 2 and rows[0].get_i32(0).unwrap() == 42)
+        conn.close()
+        assert(gw.join() == 1)
+        assert(be.join() == 1)
+    let _cg = socket_close(gw_lfd)
+    let _cb = socket_close(be_lfd)
+
+    // 3. REAL BearSSL TLS-in-TDS (TDS 7.4 Encrypt=Required)
+    let id_ec = tls_identity_load("test/behavior/tls1061/leaf_ec.pem", "test/behavior/tls1061/leaf_ec_key.pem").unwrap()
+    let root_pem = read_file("test/behavior/tls1061/root.pem").unwrap()
+    let (lfd3, port3) = listen_ephemeral()
+    var served3: i32 = 0
+    scope s3 =>:
+        let srv = s3.spawn(() => serve_tls_in_tds_session(lfd3, id_ec))
+        var cfg = Config.new("127.0.0.1")
+        cfg.port = port3
+        cfg.username = "sa"
+        cfg.password = "tls-pass"
+        cfg.encryption = EncryptionMode.Required
+        cfg.ca_cert_pem = root_pem
+        var conn = Connection.connect(cfg).unwrap()
+        assert(conn.encrypted)
+        assert(conn.database == "tlsdb")
+        let rows = conn.query("SELECT 42, 'hello'").unwrap()
+        assert(rows.len() == 2 and rows[0].get_i32(0).unwrap() == 42 and rows[0].get_str(1).unwrap() == "hello")
+        conn.close()
+        served3 = srv.join()
+    let _c3 = socket_close(lfd3)
+    assert(served3 == 1)
+
+    // 4. REAL BearSSL TDS 8.0 Strict (raw TLS 1.2 before PRELOGIN)
+    let (lfd4, port4) = listen_ephemeral()
+    var served4: i32 = 0
+    scope s4 =>:
+        let srv = s4.spawn(() => serve_tds8_strict_session(lfd4, id_ec))
+        var cfg = Config.new("127.0.0.1")
+        cfg.port = port4
+        cfg.access_token = "entra.jwt.token"
+        cfg.encryption = EncryptionMode.Strict
+        cfg.ca_cert_pem = root_pem
+        var conn = Connection.connect(cfg).unwrap()
+        assert(conn.encrypted)
+        assert(conn.database == "strictdb")
+        let rows = conn.query("SELECT 42").unwrap()
+        assert(rows.len() == 2 and rows[0].get_i32(0).unwrap() == 42)
+        conn.close()
+        served4 = srv.join()
+    let _c4 = socket_close(lfd4)
+    assert(served4 == 1)
+
+    // 5. Untrusted CA is refused during TLS-in-TDS handshake
+    let untrusted_pem = read_file("test/behavior/tls1061/selfsigned.pem").unwrap()
+    let (lfd5, port5) = listen_ephemeral()
+    var served5: i32 = -1
+    scope s5 =>:
+        let srv = s5.spawn(() => serve_tls_in_tds_session(lfd5, id_ec))
+        var cfg = Config.new("127.0.0.1")
+        cfg.port = port5
+        cfg.encryption = EncryptionMode.Required
+        cfg.ca_cert_pem = untrusted_pem
+        let bad = Connection.connect(cfg)
+        assert(bad.is_err())
+        served5 = srv.join()
+    let _c5 = socket_close(lfd5)
+    assert(served5 == 0)
+
+    // 6. Encrypt=Off login-only TLS downgrade (TLS-in-TDS for LOGIN7, then plaintext SQL_BATCH)
+    let (lfd6, port6) = listen_ephemeral()
+    var served6: i32 = 0
+    scope s6 =>:
+        let srv = s6.spawn(() => serve_login_only_tls_session(lfd6, id_ec))
+        var cfg = Config.new("127.0.0.1")
+        cfg.port = port6
+        cfg.username = "sa"
+        cfg.password = "login-only-pass"
+        cfg.encryption = EncryptionMode.Off
+        cfg.ca_cert_pem = root_pem
+        var conn = Connection.connect(cfg).unwrap()
+        assert(not conn.encrypted)
+        assert(conn.database == "logindb")
+        let rows = conn.query("SELECT 42, 'hello'").unwrap()
+        assert(rows.len() == 2 and rows[0].get_i32(0).unwrap() == 42 and rows[0].get_str(1).unwrap() == "hello")
+        conn.close()
+        served6 = srv.join()
+    let _c6 = socket_close(lfd6)
+    assert(served6 == 1)
+
+fn main:
+    test_packet_and_utf16()
+    test_prelogin_login7_and_config()
+    test_all_datatypes_and_tokens()
+    test_loopback_sessions()
+    print("ok")

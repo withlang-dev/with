@@ -1,0 +1,341 @@
+// std.mssql.tokens — MS-TDS response token stream parser (MS-TDS §2.2.7).
+//
+// Parses all TDS 7.4/8.0 tabular result tokens: COLMETADATA, ROW, NBCROW,
+// DONE/DONEPROC/DONEINPROC, ENVCHANGE (database, language, packet size,
+// collation, transactions, Azure SQL routing), ERROR, INFO, LOGINACK,
+// RETURNSTATUS, RETURNVALUE, ORDER, FEATUREEXTACK, FEDAUTHINFO, SSPI,
+// TABNAME, and COLINFO.
+
+use std.collections
+use std.result
+use std.string
+use std.mssql.packet
+use std.mssql.types
+
+// ── Token types (§2.2.7) ───────────────────────────────────────────
+
+pub const TDS_TOK_RETURNSTATUS: u8 = 0x79
+pub const TDS_TOK_COLMETADATA: u8 = 0x81
+pub const TDS_TOK_TABNAME: u8 = 0xA4
+pub const TDS_TOK_COLINFO: u8 = 0xA5
+pub const TDS_TOK_ORDER: u8 = 0xA9
+pub const TDS_TOK_ERROR: u8 = 0xAA
+pub const TDS_TOK_INFO: u8 = 0xAB
+pub const TDS_TOK_RETURNVALUE: u8 = 0xAC
+pub const TDS_TOK_LOGINACK: u8 = 0xAD
+pub const TDS_TOK_FEATUREEXTACK: u8 = 0xAE
+pub const TDS_TOK_ROW: u8 = 0xD1
+pub const TDS_TOK_NBCROW: u8 = 0xD2
+pub const TDS_TOK_ENVCHANGE: u8 = 0xE3
+pub const TDS_TOK_SSPI: u8 = 0xED
+pub const TDS_TOK_FEDAUTHINFO: u8 = 0xEE
+pub const TDS_TOK_DONE: u8 = 0xFD
+pub const TDS_TOK_DONEPROC: u8 = 0xFE
+pub const TDS_TOK_DONEINPROC: u8 = 0xFF
+
+// DONE status flags (§2.2.7.5)
+pub const TDS_DONE_FINAL: u16 = 0x0000
+pub const TDS_DONE_MORE: u16 = 0x0001
+pub const TDS_DONE_ERROR: u16 = 0x0002
+pub const TDS_DONE_INXACT: u16 = 0x0004
+pub const TDS_DONE_COUNT: u16 = 0x0010
+pub const TDS_DONE_ATTN: u16 = 0x0020
+pub const TDS_DONE_SRVERROR: u16 = 0x0100
+
+// ENVCHANGE types (§2.2.7.8)
+pub const TDS_ENV_DATABASE: u8 = 0x01
+pub const TDS_ENV_LANGUAGE: u8 = 0x02
+pub const TDS_ENV_CHARSET: u8 = 0x03
+pub const TDS_ENV_PACKET_SIZE: u8 = 0x04
+pub const TDS_ENV_COLLATION: u8 = 0x07
+pub const TDS_ENV_BEGIN_TRAN: u8 = 0x08
+pub const TDS_ENV_COMMIT_TRAN: u8 = 0x09
+pub const TDS_ENV_ROLLBACK_TRAN: u8 = 0x0A
+pub const TDS_ENV_ENLIST_DTC: u8 = 0x0B
+pub const TDS_ENV_DEFECT_TRAN: u8 = 0x0C
+pub const TDS_ENV_MIRRORING_PARTNER: u8 = 0x0D
+pub const TDS_ENV_PROMOTE_TRAN: u8 = 0x0F
+pub const TDS_ENV_TRAN_MGR_ADDR: u8 = 0x10
+pub const TDS_ENV_TRAN_ENDED: u8 = 0x11
+pub const TDS_ENV_RESET_CONN_ACK: u8 = 0x12
+pub const TDS_ENV_ROUTING: u8 = 0x14
+
+/// SQL Server ERROR or INFO message token (§2.2.7.9 / §2.2.7.10).
+pub type ServerMessage {
+    pub is_error: bool,
+    pub number: i32,
+    pub state: u8,
+    pub severity: u8,
+    pub message: str,
+    pub server_name: str,
+    pub proc_name: str,
+    pub line_number: i32,
+}
+
+/// LOGINACK token (§2.2.7.11).
+pub type LoginAck {
+    pub interface_type: u8,
+    pub tds_version: u32,
+    pub prog_name: str,
+    pub major_ver: u8,
+    pub minor_ver: u8,
+    pub build_hi: u8,
+    pub build_lo: u8,
+}
+
+/// Azure SQL / AlwaysOn routing redirect from `ENVCHANGE` type 20 (§2.2.7.8).
+pub type RoutingInfo {
+    pub host: str,
+    pub port: u16,
+}
+
+/// Output parameter value from `RETURNVALUE` (§2.2.7.16).
+pub type ReturnValue {
+    pub param_ordinal: u16,
+    pub param_name: str,
+    pub status: u8,
+    pub value: SqlValue,
+}
+
+/// One decoded result set (`COLMETADATA` + all following `ROW`/`NBCROW` tokens).
+pub type RawResultSet {
+    pub columns: List[ColumnMeta],
+    pub rows: List[List[SqlValue]],
+}
+
+/// Complete decoded result of a TDS response token stream.
+pub type TokenStreamResult {
+    pub result_sets: List[RawResultSet],
+    pub rows_affected: i64,
+    pub return_status: Option[i32],
+    pub return_values: List[ReturnValue],
+    pub errors: List[ServerMessage],
+    pub infos: List[ServerMessage],
+    pub login_ack: Option[LoginAck],
+    pub database: Option[str],
+    pub packet_size: Option[i32],
+    pub tx_descriptor: Option[u64],
+    pub routing: Option[RoutingInfo],
+    pub done_error: bool,
+    pub done_attention: bool,
+}
+
+fn token_stream_empty() -> TokenStreamResult:
+    TokenStreamResult {
+        result_sets: [],
+        rows_affected: 0,
+        return_status: None,
+        return_values: [],
+        errors: [],
+        infos: [],
+        login_ack: None,
+        database: None,
+        packet_size: None,
+        tx_descriptor: None,
+        routing: None,
+        done_error: false,
+        done_attention: false,
+    }
+
+fn parse_ascii_i32(s: &str) -> Option[i32]:
+    if s.len() == 0: return None
+    var v: i32 = 0
+    var i: i64 = 0
+    while i < s.len():
+        let b = s[i]
+        if b < '0' or b > '9': return None
+        v = v * 10 + ((b - '0') as i32)
+        i = i + 1
+    Some(v)
+
+fn parse_server_message(mut r: TdsReader, is_error: bool) -> Result[ServerMessage, TdsPacketError]:
+    let _len = r.read_u16_le()?
+    let number = r.read_i32_le()?
+    let state = r.read_u8()?
+    let severity = r.read_u8()?
+    let message = r.read_us_varchar()?
+    let server_name = r.read_b_varchar()?
+    let proc_name = r.read_b_varchar()?
+    let line_number = r.read_i32_le()?
+    Ok(ServerMessage { is_error, number, state, severity, message, server_name, proc_name, line_number })
+
+fn parse_loginack(mut r: TdsReader) -> Result[LoginAck, TdsPacketError]:
+    let _len = r.read_u16_le()?
+    let interface_type = r.read_u8()?
+    let tds_version = r.read_u32_be()?
+    let prog_name = r.read_b_varchar()?
+    let major_ver = r.read_u8()?
+    let minor_ver = r.read_u8()?
+    let build_hi = r.read_u8()?
+    let build_lo = r.read_u8()?
+    Ok(LoginAck { interface_type, tds_version, prog_name, major_ver, minor_ver, build_hi, build_lo })
+
+fn parse_colmetadata(mut r: TdsReader) -> Result[List[ColumnMeta], TdsPacketError]:
+    let count = r.read_u16_le()?
+    let cols = []
+    if count == 0xFFFF:
+        // No metadata sentinel (MS-TDS §2.2.7.4)
+        return Ok(cols)
+    var i: u16 = 0
+    while i < count:
+        let user_type = r.read_u32_le()?
+        let flags = r.read_u16_le()?
+        let type_info = tds_read_type_info(r)?
+        let name = r.read_b_varchar()?
+        cols.push(ColumnMeta { name, user_type, flags, type_info })
+        i = i + 1
+    Ok(cols)
+
+fn parse_row(mut r: TdsReader, cols: &List[ColumnMeta]) -> Result[List[SqlValue], TdsPacketError]:
+    let vals = []
+    var i: i64 = 0
+    while i < cols.len():
+        let v = tds_read_value(r, cols[i].type_info)?
+        vals.push(v)
+        i = i + 1
+    Ok(vals)
+
+fn parse_nbcrow(mut r: TdsReader, cols: &List[ColumnMeta]) -> Result[List[SqlValue], TdsPacketError]:
+    let bitmap_len = (cols.len() + 7) / 8
+    let bitmap = r.read_bytes(bitmap_len)?
+    let vals = []
+    var i: i64 = 0
+    while i < cols.len():
+        let byte_idx = i / 8
+        let bit_idx = (i % 8) as u8
+        let is_null = ((bitmap[byte_idx] >> bit_idx) & (1 as u8)) != 0
+        if is_null:
+            vals.push(SqlValue.Null)
+        else:
+            let v = tds_read_value(r, cols[i].type_info)?
+            vals.push(v)
+        i = i + 1
+    Ok(vals)
+
+fn bytes_to_u64_le(raw: &List[u8]) -> u64:
+    if raw.len() < 8: return 0
+    var acc: u64 = 0
+    var i: i64 = 7
+    while i >= 0:
+        acc = (acc << 8) | (raw[i] as u64)
+        i = i - 1
+    acc
+
+fn parse_envchange(mut r: TdsReader, mut out: TokenStreamResult) -> Result[Unit, TdsPacketError]:
+    let total_len = r.read_u16_le()? as i64
+    let start_pos = r.pos
+    if total_len < 1:
+        return Ok(())
+    let env_type = r.read_u8()?
+    if env_type == TDS_ENV_DATABASE:
+        let new_val = r.read_b_varchar()?
+        let _old_val = r.read_b_varchar()?
+        out.database = Some(new_val)
+    else if env_type == TDS_ENV_PACKET_SIZE:
+        let new_val = r.read_b_varchar()?
+        let _old_val = r.read_b_varchar()?
+        match parse_ascii_i32(new_val):
+            Some(sz) => out.packet_size = Some(sz)
+            None => ()
+    else if env_type == TDS_ENV_BEGIN_TRAN:
+        let new_bytes = r.read_b_varbyte()?
+        let _old_bytes = r.read_b_varbyte()?
+        if new_bytes.len() == 8:
+            out.tx_descriptor = Some(bytes_to_u64_le(new_bytes))
+    else if env_type == TDS_ENV_COMMIT_TRAN or env_type == TDS_ENV_ROLLBACK_TRAN or env_type == TDS_ENV_TRAN_ENDED:
+        let _new_bytes = r.read_b_varbyte()?
+        let _old_bytes = r.read_b_varbyte()?
+        out.tx_descriptor = Some(0)
+    else if env_type == TDS_ENV_ROUTING:
+        // ValueLen(u16) + Protocol(u8=0) + Port(u16 LE) + Host(US_VARCHAR) + OldValLen(u16=0)
+        let val_len = r.read_u16_le()? as i64
+        if val_len >= 5:
+            let _proto = r.read_u8()?
+            let port = r.read_u16_le()?
+            let host = r.read_us_varchar()?
+            out.routing = Some(RoutingInfo { host, port })
+    // Always advance to exact end of ENVCHANGE payload so unhandled types stay aligned.
+    let consumed = r.pos - start_pos
+    if consumed < total_len:
+        r.skip(total_len - consumed)?
+    Ok(())
+
+/// Parse a complete MS-TDS `TABULAR_RESULT` response payload into structured
+/// result sets, messages, environment changes, and completion status.
+pub fn tds_parse_token_stream(payload: List[u8]) -> Result[TokenStreamResult, TdsPacketError]:
+    var r = TdsReader.from_bytes(payload)
+    var out = token_stream_empty()
+    var active_rs_idx: i64 = -1
+
+    while not r.is_eof():
+        let tok = r.read_u8()?
+        if tok == TDS_TOK_COLMETADATA:
+            let cols = parse_colmetadata(r)?
+            if cols.len() > 0:
+                out.result_sets.push(RawResultSet { columns: cols, rows: [] })
+                active_rs_idx = out.result_sets.len() - 1
+            else:
+                active_rs_idx = -1
+        else if tok == TDS_TOK_ROW:
+            if active_rs_idx < 0:
+                return Err(TdsPacketError.InvalidHeader("ROW token without active COLMETADATA"))
+            let row = parse_row(r, out.result_sets[active_rs_idx].columns)?
+            out.result_sets[active_rs_idx].rows.push(row)
+        else if tok == TDS_TOK_NBCROW:
+            if active_rs_idx < 0:
+                return Err(TdsPacketError.InvalidHeader("NBCROW token without active COLMETADATA"))
+            let row = parse_nbcrow(r, out.result_sets[active_rs_idx].columns)?
+            out.result_sets[active_rs_idx].rows.push(row)
+        else if tok == TDS_TOK_DONE or tok == TDS_TOK_DONEPROC or tok == TDS_TOK_DONEINPROC:
+            let status = r.read_u16_le()?
+            let _cur_cmd = r.read_u16_le()?
+            let row_count = r.read_i64_le()?
+            if (status & TDS_DONE_COUNT) != 0:
+                out.rows_affected = out.rows_affected + row_count
+            if (status & TDS_DONE_ERROR) != 0 or (status & TDS_DONE_SRVERROR) != 0:
+                out.done_error = true
+            if (status & TDS_DONE_ATTN) != 0:
+                out.done_attention = true
+        else if tok == TDS_TOK_ERROR:
+            let msg = parse_server_message(r, true)?
+            out.errors.push(msg)
+        else if tok == TDS_TOK_INFO:
+            let msg = parse_server_message(r, false)?
+            out.infos.push(msg)
+        else if tok == TDS_TOK_ENVCHANGE:
+            parse_envchange(r, out)?
+        else if tok == TDS_TOK_LOGINACK:
+            let ack = parse_loginack(r)?
+            out.login_ack = Some(ack)
+        else if tok == TDS_TOK_RETURNSTATUS:
+            let v = r.read_i32_le()?
+            out.return_status = Some(v)
+        else if tok == TDS_TOK_RETURNVALUE:
+            let param_ordinal = r.read_u16_le()?
+            let param_name = r.read_b_varchar()?
+            let status = r.read_u8()?
+            let _user_type = r.read_u32_le()?
+            let _flags = r.read_u16_le()?
+            let ti = tds_read_type_info(r)?
+            let value = tds_read_value(r, ti)?
+            out.return_values.push(ReturnValue { param_ordinal, param_name, status, value })
+        else if tok == TDS_TOK_ORDER:
+            let len = r.read_u16_le()? as i64
+            r.skip(len)?
+        else if tok == TDS_TOK_TABNAME or tok == TDS_TOK_COLINFO or tok == TDS_TOK_SSPI:
+            let len = r.read_u16_le()? as i64
+            r.skip(len)?
+        else if tok == TDS_TOK_FEDAUTHINFO:
+            let len = r.read_u32_le()? as i64
+            r.skip(len)?
+        else if tok == TDS_TOK_FEATUREEXTACK:
+            while true:
+                let feat_id = r.read_u8()?
+                if feat_id == 0xFF:
+                    break
+                let feat_len = r.read_u32_le()? as i64
+                r.skip(feat_len)?
+        else:
+            return Err(TdsPacketError.InvalidHeader(f"unknown MS-TDS token 0x{tok:x}"))
+
+    Ok(out)

@@ -1,0 +1,508 @@
+// std.mssql.login — MS-TDS PRELOGIN, LOGIN7 (SQL Auth & Entra ID FedAuth),
+// SQL_BATCH, RPC, and Transaction Manager request encoders (MS-TDS §2.2.6).
+
+use std.collections
+use std.result
+use std.string
+use std.mssql.packet
+use std.mssql.types
+
+// ── TDS versions ───────────────────────────────────────────────────
+
+pub const TDS_VERSION_7_4: u32 = 0x74000004
+pub const TDS_VERSION_8_0: u32 = 0x08000000
+
+// ── PRELOGIN option tokens (§2.2.6.4) ──────────────────────────────
+
+pub const PRELOGIN_OPT_VERSION: u8 = 0x00
+pub const PRELOGIN_OPT_ENCRYPTION: u8 = 0x01
+pub const PRELOGIN_OPT_INSTOPT: u8 = 0x02
+pub const PRELOGIN_OPT_THREADID: u8 = 0x03
+pub const PRELOGIN_OPT_MARS: u8 = 0x04
+pub const PRELOGIN_OPT_FEDAUTHREQUIRED: u8 = 0x06
+pub const PRELOGIN_OPT_TERMINATOR: u8 = 0xFF
+
+// PRELOGIN ENCRYPTION wire values (§2.2.6.4)
+pub const ENCRYPT_WIRE_OFF: u8 = 0x00
+pub const ENCRYPT_WIRE_ON: u8 = 0x01
+pub const ENCRYPT_WIRE_NOT_SUP: u8 = 0x02
+pub const ENCRYPT_WIRE_REQ: u8 = 0x03
+pub const ENCRYPT_WIRE_CLIENT_CERT_OFF: u8 = 0x80
+pub const ENCRYPT_WIRE_CLIENT_CERT_ON: u8 = 0x81
+pub const ENCRYPT_WIRE_CLIENT_CERT_REQ: u8 = 0x83
+
+// LOGIN7 FeatureExt IDs (§2.2.6.3)
+pub const LOGIN7_FEATURE_FEDAUTH: u8 = 0x02
+pub const LOGIN7_FEATURE_TERMINATOR: u8 = 0xFF
+pub const FEDAUTH_LIBRARY_SECURITY_TOKEN: u8 = 0x02
+
+// RPC special procedure IDs (§2.2.6.6)
+pub const RPC_PROC_SP_EXECUTESQL: u16 = 10
+
+// Transaction Manager request types (§2.2.6.8)
+pub const TM_GET_DTC_ADDRESS: u16 = 0x00
+pub const TM_PROPAGATE_XACT: u16 = 0x01
+pub const TM_BEGIN_XACT: u16 = 0x05
+pub const TM_PROMOTE_XACT: u16 = 0x06
+pub const TM_COMMIT_XACT: u16 = 0x07
+pub const TM_ROLLBACK_XACT: u16 = 0x08
+pub const TM_SAVE_XACT: u16 = 0x09
+
+// Transaction isolation levels (§2.2.6.8)
+pub const ISOLATION_DEFAULT: u8 = 0x00
+pub const ISOLATION_READ_UNCOMMITTED: u8 = 0x01
+pub const ISOLATION_READ_COMMITTED: u8 = 0x02
+pub const ISOLATION_REPEATABLE_READ: u8 = 0x03
+pub const ISOLATION_SERIALIZABLE: u8 = 0x04
+pub const ISOLATION_SNAPSHOT: u8 = 0x05
+
+/// Transport encryption policy for SQL Server connections.
+pub enum EncryptionMode:
+    /// TDS 7.4: encrypt LOGIN7 only if server supports TLS, plaintext thereafter;
+    /// falls back to plaintext if server replies `ENCRYPT_NOT_SUP`.
+    Off
+    /// TDS 7.4: require TLS-in-TDS encryption for the entire connection.
+    Required
+    /// TDS 8.0 Strict: establish raw TLS 1.2 before sending PRELOGIN.
+    Strict
+
+impl EncryptionMode:
+    pub fn prelogin_wire_byte() -> u8:
+        match self:
+            EncryptionMode.Off => ENCRYPT_WIRE_OFF
+            EncryptionMode.Required => ENCRYPT_WIRE_ON
+            EncryptionMode.Strict => ENCRYPT_WIRE_REQ
+
+/// Decoded PRELOGIN packet fields (both client request and server response).
+pub type PreloginPacket {
+    pub major_version: u8,
+    pub minor_version: u8,
+    pub build_number: u16,
+    pub sub_build: u16,
+    pub encryption: u8,
+    pub instance_name: str,
+    pub thread_id: u32,
+    pub mars: bool,
+    pub fed_auth_required: Option[u8],
+}
+
+/// Encode a PRELOGIN payload (MS-TDS §2.2.6.4).
+pub fn tds_encode_prelogin(encryption: u8, mars: bool, fed_auth_required: Option[u8]) -> List[u8]:
+    let has_fed = fed_auth_required.is_some()
+    let opt_count: u16 = if has_fed: 6 else: 5
+    // Header table: opt_count * 5 bytes + 1 terminator byte
+    let data_start: u16 = opt_count * 5 + 1
+    var w = TdsWriter.new()
+    var cur_off = data_start
+
+    // Option 0: VERSION (6 bytes)
+    w.write_u8(PRELOGIN_OPT_VERSION)
+    w.write_u16_be(cur_off)
+    w.write_u16_be(6)
+    cur_off = cur_off + 6
+
+    // Option 1: ENCRYPTION (1 byte)
+    w.write_u8(PRELOGIN_OPT_ENCRYPTION)
+    w.write_u16_be(cur_off)
+    w.write_u16_be(1)
+    cur_off = cur_off + 1
+
+    // Option 2: INSTOPT (1 byte NUL)
+    w.write_u8(PRELOGIN_OPT_INSTOPT)
+    w.write_u16_be(cur_off)
+    w.write_u16_be(1)
+    cur_off = cur_off + 1
+
+    // Option 3: THREADID (4 bytes)
+    w.write_u8(PRELOGIN_OPT_THREADID)
+    w.write_u16_be(cur_off)
+    w.write_u16_be(4)
+    cur_off = cur_off + 4
+
+    // Option 4: MARS (1 byte)
+    w.write_u8(PRELOGIN_OPT_MARS)
+    w.write_u16_be(cur_off)
+    w.write_u16_be(1)
+    cur_off = cur_off + 1
+
+    if has_fed:
+        w.write_u8(PRELOGIN_OPT_FEDAUTHREQUIRED)
+        w.write_u16_be(cur_off)
+        w.write_u16_be(1)
+        cur_off = cur_off + 1
+
+    w.write_u8(PRELOGIN_OPT_TERMINATOR)
+
+    // Data section
+    // VERSION: 0.16.0.0 sub-build 0
+    w.write_u8(0)
+    w.write_u8(16)
+    w.write_u16_be(0)
+    w.write_u16_be(0)
+    // ENCRYPTION
+    w.write_u8(encryption)
+    // INSTOPT
+    w.write_u8(0)
+    // THREADID
+    w.write_u32_be(1)
+    // MARS
+    w.write_u8(if mars: 1 as u8 else: 0 as u8)
+    // FEDAUTHREQUIRED
+    match fed_auth_required:
+        Some(v) => w.write_u8(v)
+        None => ()
+
+    w.bytes
+
+/// Decode a PRELOGIN payload (MS-TDS §2.2.6.4).
+pub fn tds_decode_prelogin(payload: &List[u8]) -> Result[PreloginPacket, TdsPacketError]:
+    var major_version: u8 = 0
+    var minor_version: u8 = 0
+    var build_number: u16 = 0
+    var sub_build: u16 = 0
+    var encryption: u8 = ENCRYPT_WIRE_NOT_SUP
+    var instance_name = ""
+    var thread_id: u32 = 0
+    var mars = false
+    var fed_auth_required: Option[u8] = None
+
+    var pos: i64 = 0
+    while true:
+        if pos >= payload.len():
+            return Err(TdsPacketError.UnexpectedEof(1, 0))
+        let opt = payload[pos]
+        pos = pos + 1
+        if opt == PRELOGIN_OPT_TERMINATOR:
+            break
+        if pos + 4 > payload.len():
+            return Err(TdsPacketError.UnexpectedEof(4, payload.len() - pos))
+        let off = (((payload[pos] as u16) << 8) | (payload[pos + 1] as u16)) as i64
+        let len = (((payload[pos + 2] as u16) << 8) | (payload[pos + 3] as u16)) as i64
+        pos = pos + 4
+        if off + len > payload.len():
+            return Err(TdsPacketError.UnexpectedEof(len, payload.len() - off))
+        if opt == PRELOGIN_OPT_VERSION and len >= 6:
+            major_version = payload[off]
+            minor_version = payload[off + 1]
+            build_number = ((payload[off + 2] as u16) << 8) | (payload[off + 3] as u16)
+            sub_build = ((payload[off + 4] as u16) << 8) | (payload[off + 5] as u16)
+        else if opt == PRELOGIN_OPT_ENCRYPTION and len >= 1:
+            encryption = payload[off]
+        else if opt == PRELOGIN_OPT_INSTOPT and len >= 1:
+            let sb = StringBuilder.new()
+            var k: i64 = 0
+            while k < len and payload[off + k] != 0:
+                sb.push_byte(payload[off + k])
+                k = k + 1
+            instance_name = sb.to_str()
+        else if opt == PRELOGIN_OPT_THREADID and len >= 4:
+            thread_id = ((payload[off] as u32) << 24) | ((payload[off + 1] as u32) << 16) | ((payload[off + 2] as u32) << 8) | (payload[off + 3] as u32)
+        else if opt == PRELOGIN_OPT_MARS and len >= 1:
+            mars = payload[off] != 0
+        else if opt == PRELOGIN_OPT_FEDAUTHREQUIRED and len >= 1:
+            fed_auth_required = Some(payload[off])
+
+    Ok(PreloginPacket { major_version, minor_version, build_number, sub_build, encryption, instance_name, thread_id, mars, fed_auth_required })
+
+// ── LOGIN7 password obfuscation & encoder (§2.2.6.3) ───────────────
+
+/// Obfuscate a password per MS-TDS §2.2.6.3: encode as UTF-16LE, then for each
+/// byte swap its 4-bit nibbles and XOR with `0xA5`.
+pub fn tds_obfuscate_password(password: &str) -> List[u8]:
+    let raw = utf8_to_utf16le(password)
+    let out = []
+    var i: i64 = 0
+    while i < raw.len():
+        let b = raw[i]
+        let swapped = ((b << 4) | (b >> 4)) ^ (0xA5 as u8)
+        out.push(swapped)
+        i = i + 1
+    out
+
+/// Reverse `tds_obfuscate_password` (useful for server-side verification tests).
+pub fn tds_deobfuscate_password(obfuscated: &List[u8]) -> Result[str, TdsPacketError]:
+    let raw = []
+    var i: i64 = 0
+    while i < obfuscated.len():
+        let x = obfuscated[i] ^ (0xA5 as u8)
+        raw.push((x << 4) | (x >> 4))
+        i = i + 1
+    utf16le_to_utf8(raw)
+
+/// Parameters for constructing a TDS 7.4 / 8.0 LOGIN7 packet (§2.2.6.3).
+pub type Login7Params {
+    pub tds_version: u32,
+    pub packet_size: u32,
+    pub host_name: str,
+    pub user_name: str,
+    pub password: str,
+    pub app_name: str,
+    pub server_name: str,
+    pub library_name: str,
+    pub language: str,
+    pub database: str,
+    pub access_token: str,
+}
+
+/// Encode a TDS 7.4 / 8.0 LOGIN7 payload (MS-TDS §2.2.6.3), including optional
+/// Federated Authentication (`FEATURE_FEDAUTH`, Entra ID / Azure AD JWT token).
+pub fn tds_encode_login7(p: &Login7Params) -> List[u8]:
+    let use_fed_auth = p.access_token.len() > 0
+    let host_b = utf8_to_utf16le(p.host_name)
+    let user_b = if use_fed_auth: [] else: utf8_to_utf16le(p.user_name)
+    let pass_b = if use_fed_auth: [] else: tds_obfuscate_password(p.password)
+    let app_b = utf8_to_utf16le(p.app_name)
+    let srv_b = utf8_to_utf16le(p.server_name)
+    let lib_b = utf8_to_utf16le(p.library_name)
+    let lang_b = utf8_to_utf16le(p.language)
+    let db_b = utf8_to_utf16le(p.database)
+
+    // Fixed header is 94 bytes (includes 4-byte FeatureExt offset pointer when fExtension=1).
+    let fixed_len: i64 = 94
+    var w = TdsWriter.new()
+
+    // 0..4: Length (patched at end)
+    w.write_u32_le(0)
+    // 4..8: TDSVersion
+    w.write_u32_le(p.tds_version)
+    // 8..12: PacketSize
+    w.write_u32_le(p.packet_size)
+    // 12..16: ClientProgVer
+    w.write_u32_le(0x00100000)
+    // 16..20: ClientPID
+    w.write_u32_le(1)
+    // 20..24: ConnectionID
+    w.write_u32_le(0)
+    // 24: OptionFlags1: fUseDB (0x20) | fSetLang (0x80)
+    w.write_u8(0xE0)
+    // 25: OptionFlags2: fODBC (0x02)
+    w.write_u8(0x02)
+    // 26: TypeFlags
+    w.write_u8(0x00)
+    // 27: OptionFlags3: fExtension (0x10) when FedAuth is attached
+    w.write_u8(if use_fed_auth: 0x10 as u8 else: 0x00 as u8)
+    // 28..32: ClientTimeZone
+    w.write_i32_le(0)
+    // 32..36: ClientLCID (en-US 0x0409)
+    w.write_u32_le(0x00000409)
+
+    // Variable offset/length table starts at byte 36 (58 bytes -> reaches 94)
+    var cur_off: i64 = fixed_len
+
+    // HostName (offset, char_len)
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le((host_b.len() / 2) as u16)
+    cur_off = cur_off + host_b.len()
+
+    // UserName
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le((user_b.len() / 2) as u16)
+    cur_off = cur_off + user_b.len()
+
+    // Password
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le((pass_b.len() / 2) as u16)
+    cur_off = cur_off + pass_b.len()
+
+    // AppName
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le((app_b.len() / 2) as u16)
+    cur_off = cur_off + app_b.len()
+
+    // ServerName
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le((srv_b.len() / 2) as u16)
+    cur_off = cur_off + srv_b.len()
+
+    // Extension (ibExtension, cbExtension): 4-byte offset to FeatureExt block
+    let ext_ptr_off = cur_off as u16
+    if use_fed_auth:
+        w.write_u16_le(ext_ptr_off)
+        w.write_u16_le(4)
+        cur_off = cur_off + 4
+    else:
+        w.write_u16_le(0)
+        w.write_u16_le(0)
+
+    // CltIntName (library name)
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le((lib_b.len() / 2) as u16)
+    cur_off = cur_off + lib_b.len()
+
+    // Language
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le((lang_b.len() / 2) as u16)
+    cur_off = cur_off + lang_b.len()
+
+    // Database
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le((db_b.len() / 2) as u16)
+    cur_off = cur_off + db_b.len()
+
+    // ClientID (6 bytes)
+    w.write_zeros(6)
+
+    // SSPI (offset, len)
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le(0)
+
+    // AtchDBFile (offset, len)
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le(0)
+
+    // ChangePassword (offset, len)
+    w.write_u16_le(cur_off as u16)
+    w.write_u16_le(0)
+
+    // cbSSPILong (4 bytes)
+    w.write_u32_le(0)
+
+    // Variable data section
+    w.write_bytes(host_b)
+    w.write_bytes(user_b)
+    w.write_bytes(pass_b)
+    w.write_bytes(app_b)
+    w.write_bytes(srv_b)
+
+    var ext_ptr_patch_pos: i64 = -1
+    if use_fed_auth:
+        ext_ptr_patch_pos = w.len()
+        w.write_u32_le(0) // patched below to FeatureExt offset
+
+    w.write_bytes(lib_b)
+    w.write_bytes(lang_b)
+    w.write_bytes(db_b)
+
+    if use_fed_auth:
+        let feat_off_len = w.len()
+        w.patch_u32_le(ext_ptr_patch_pos, feat_off_len as u32)
+        let tok_utf16 = utf8_to_utf16le(p.access_token)
+        let tok_len = tok_utf16.len()
+        // FEATURE_FEDAUTH: FeatureId(1) + FeatureDataLen(4) + Options(1) + TokenLen(4) + TokenBytes
+        let feat_data_len = (1 + 4 + tok_len) as u32
+        w.write_u8(LOGIN7_FEATURE_FEDAUTH)
+        w.write_u32_le(feat_data_len)
+        // Options byte: bFedAuthLibrary (bits 1..7) = 0x02 (SecurityToken) << 1 = 0x04, fFedAuthEcho = 0
+        w.write_u8((FEDAUTH_LIBRARY_SECURITY_TOKEN << 1) as u8)
+        w.write_u32_le(tok_len as u32)
+        w.write_bytes(tok_utf16)
+        w.write_u8(LOGIN7_FEATURE_TERMINATOR)
+
+    let total_len = w.len()
+    w.patch_u32_le(0, total_len as u32)
+    w.bytes
+
+// ── SQL_BATCH, RPC, and Transaction Manager encoders ───────────────
+
+/// A named parameter passed to `query_params` (`sp_executesql`) or `call_proc`.
+pub type Param {
+    pub name: str,
+    pub value: SqlValue,
+    pub is_output: bool,
+}
+
+pub fn Param.new(name: &str, value: SqlValue) -> Param:
+    Param { name: name.to_owned(), value, is_output: false }
+
+pub fn Param.output(name: &str, value: SqlValue) -> Param:
+    Param { name: name.to_owned(), value, is_output: true }
+
+/// Encode a `SQL_BATCH` message payload (MS-TDS §2.2.6.7): ALL_HEADERS + UTF-16LE SQL text.
+pub fn tds_encode_sql_batch(sql: &str, tx_descriptor: u64) -> List[u8]:
+    var w = TdsWriter.new()
+    w.write_all_headers(tx_descriptor, 1)
+    w.write_utf16le(sql)
+    w.bytes
+
+/// Encode an `RPC` message calling `sp_executesql` with typed parameters (MS-TDS §2.2.6.6).
+pub fn tds_encode_sp_executesql(sql: &str, params: &List[Param], tx_descriptor: u64) -> Result[List[u8], TdsPacketError]:
+    var w = TdsWriter.new()
+    w.write_all_headers(tx_descriptor, 1)
+    // ProcName = 0xFFFF + ProcID (sp_executesql = 10)
+    w.write_u16_le(0xFFFF)
+    w.write_u16_le(RPC_PROC_SP_EXECUTESQL)
+    // OptionFlags = 0
+    w.write_u16_le(0)
+
+    // Param 1: @stmt (unnamed positional NVARCHAR)
+    w.write_u8(0) // empty name
+    w.write_u8(0) // status flags
+    tds_write_param_value(w, SqlValue.Text(sql.to_owned()))?
+
+    if params.len() > 0:
+        // Build @params declaration string: "@p1 int, @p2 nvarchar(4000)"
+        let decl = StringBuilder.new()
+        var i: i64 = 0
+        while i < params.len():
+            if i > 0:
+                decl.push_str(", ")
+            let pname = params[i].name
+            if not pname.starts_with("@"):
+                decl.push_byte('@')
+            decl.push_str(pname)
+            decl.push_byte(' ')
+            decl.push_str(tds_sql_type_declaration(params[i].value))
+            if params[i].is_output:
+                decl.push_str(" output")
+            i = i + 1
+        // Param 2: @params
+        w.write_u8(0)
+        w.write_u8(0)
+        tds_write_param_value(w, SqlValue.Text(decl.to_str()))?
+
+        // Bound parameter values
+        var pi: i64 = 0
+        while pi < params.len():
+            let pname = if params[pi].name.starts_with("@"): params[pi].name else: "@" ++ params[pi].name
+            w.write_b_varchar(pname)
+            w.write_u8(if params[pi].is_output: 1 as u8 else: 0 as u8)
+            tds_write_param_value(w, params[pi].value)?
+            pi = pi + 1
+
+    Ok(w.bytes)
+
+/// Encode a named stored-procedure `RPC` request (MS-TDS §2.2.6.6).
+pub fn tds_encode_rpc_proc(proc_name: &str, params: &List[Param], tx_descriptor: u64) -> Result[List[u8], TdsPacketError]:
+    var w = TdsWriter.new()
+    w.write_all_headers(tx_descriptor, 1)
+    w.write_us_varchar(proc_name)
+    w.write_u16_le(0) // OptionFlags
+    var i: i64 = 0
+    while i < params.len():
+        let pname = params[i].name
+        if pname.len() > 0:
+            let full_name = if pname.starts_with("@"): pname else: "@" ++ pname
+            w.write_b_varchar(full_name)
+        else:
+            w.write_u8(0)
+        w.write_u8(if params[i].is_output: 1 as u8 else: 0 as u8)
+        tds_write_param_value(w, params[i].value)?
+        i = i + 1
+    Ok(w.bytes)
+
+/// Encode a Transaction Manager `BEGIN_XACT` request (MS-TDS §2.2.6.8).
+pub fn tds_encode_begin_xact(tx_descriptor: u64, isolation: u8) -> List[u8]:
+    var w = TdsWriter.new()
+    w.write_all_headers(tx_descriptor, 1)
+    w.write_u16_le(TM_BEGIN_XACT)
+    w.write_u8(isolation)
+    w.write_u8(0) // empty transaction name
+    w.bytes
+
+/// Encode a Transaction Manager `COMMIT_XACT` request (MS-TDS §2.2.6.8).
+pub fn tds_encode_commit_xact(tx_descriptor: u64) -> List[u8]:
+    var w = TdsWriter.new()
+    w.write_all_headers(tx_descriptor, 1)
+    w.write_u16_le(TM_COMMIT_XACT)
+    w.write_u8(0) // empty name
+    w.write_u8(0) // fFlags = 0 (no chained transaction)
+    w.bytes
+
+/// Encode a Transaction Manager `ROLLBACK_XACT` request (MS-TDS §2.2.6.8).
+pub fn tds_encode_rollback_xact(tx_descriptor: u64) -> List[u8]:
+    var w = TdsWriter.new()
+    w.write_all_headers(tx_descriptor, 1)
+    w.write_u16_le(TM_ROLLBACK_XACT)
+    w.write_u8(0) // empty name
+    w.write_u8(0) // fFlags = 0
+    w.bytes

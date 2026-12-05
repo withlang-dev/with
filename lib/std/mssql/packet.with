@@ -1,0 +1,579 @@
+// std.mssql.packet — MS-TDS packet framing, binary cursors, and UTF-16LE codecs.
+//
+// Implements MS-TDS §2.2.3 (Packet Header), §2.2.4 (Packet Data Stream),
+// §2.2.5.3 (ALL_HEADERS), and UTF-8 <-> UTF-16LE string encoding.
+
+use std.collections
+use std.result
+use std.string
+use std.net
+use rt.rt_core
+
+// ── Packet header constants (MS-TDS §2.2.3.1) ──────────────────────
+
+pub const TDS_HEADER_LEN: i64 = 8
+pub const TDS_DEFAULT_PACKET_SIZE: i32 = 4096
+pub const TDS_MIN_PACKET_SIZE: i32 = 512
+pub const TDS_MAX_PACKET_SIZE: i32 = 32767
+
+// Packet types (§2.2.3.1.1)
+pub const TDS_PKT_SQL_BATCH: u8 = 0x01
+pub const TDS_PKT_PRE_TDS7_LOGIN: u8 = 0x02
+pub const TDS_PKT_RPC: u8 = 0x03
+pub const TDS_PKT_TABULAR_RESULT: u8 = 0x04
+pub const TDS_PKT_ATTENTION: u8 = 0x06
+pub const TDS_PKT_BULK_LOAD: u8 = 0x07
+pub const TDS_PKT_FEDAUTH_TOKEN: u8 = 0x08
+pub const TDS_PKT_TRANS_MGR: u8 = 0x0E
+pub const TDS_PKT_LOGIN7: u8 = 0x10
+pub const TDS_PKT_SSPI: u8 = 0x11
+pub const TDS_PKT_PRELOGIN: u8 = 0x12
+
+// Packet status bitmask (§2.2.3.1.2)
+pub const TDS_STATUS_NORMAL: u8 = 0x00
+pub const TDS_STATUS_EOM: u8 = 0x01
+pub const TDS_STATUS_IGNORE: u8 = 0x02
+pub const TDS_STATUS_RESET_CONNECTION: u8 = 0x08
+pub const TDS_STATUS_RESET_SKIP_TRAN: u8 = 0x10
+
+// ALL_HEADERS header types (§2.2.5.3)
+pub const TDS_HDR_QUERY_NOTIFICATIONS: u16 = 0x0001
+pub const TDS_HDR_TRANSACTION_DESCRIPTOR: u16 = 0x0002
+pub const TDS_HDR_TRACE_ACTIVITY: u16 = 0x0003
+
+/// Error returned by the MS-TDS packet/codec layer.
+pub error TdsPacketError =
+    | UnexpectedEof(needed: i64, remaining: i64)
+    | InvalidHeader(detail: str)
+    | InvalidUtf16(detail: str)
+    | InvalidLength(length: i64)
+    | IoError(detail: str)
+
+/// Decoded 8-byte MS-TDS packet header (§2.2.3.1).
+pub type TdsPacketHeader {
+    pub pkt_type: u8,
+    pub status: u8,
+    pub length: u16,
+    pub spid: u16,
+    pub packet_id: u8,
+    pub window: u8,
+}
+
+impl TdsPacketHeader:
+    pub fn is_eom() -> bool:
+        (self.status & TDS_STATUS_EOM) != 0
+
+    pub fn payload_len() -> i64:
+        if (self.length as i64) < TDS_HEADER_LEN: 0 else: (self.length as i64) - TDS_HEADER_LEN
+
+    pub fn encode(mut out: List[u8]):
+        out.push(self.pkt_type)
+        out.push(self.status)
+        out.push(((self.length >> 8) & 0xFF) as u8)
+        out.push((self.length & 0xFF) as u8)
+        out.push(((self.spid >> 8) & 0xFF) as u8)
+        out.push((self.spid & 0xFF) as u8)
+        out.push(self.packet_id)
+        out.push(self.window)
+
+pub fn TdsPacketHeader.decode(bytes: &List[u8], offset: i64) -> Result[TdsPacketHeader, TdsPacketError]:
+    if offset < 0 or offset + TDS_HEADER_LEN > bytes.len():
+        return Err(TdsPacketError.UnexpectedEof(TDS_HEADER_LEN, bytes.len() - offset))
+    let pkt_type = bytes[offset]
+    let status = bytes[offset + 1]
+    let length = (((bytes[offset + 2] as u16) << 8) | (bytes[offset + 3] as u16))
+    let spid = (((bytes[offset + 4] as u16) << 8) | (bytes[offset + 5] as u16))
+    let packet_id = bytes[offset + 6]
+    let window = bytes[offset + 7]
+    if (length as i64) < TDS_HEADER_LEN:
+        return Err(TdsPacketError.InvalidHeader(f"TDS packet length {length} < 8"))
+    Ok(TdsPacketHeader { pkt_type, status, length, spid, packet_id, window })
+
+/// Split a logical TDS message payload into one or more framed TDS packets
+/// of at most `max_packet_size` bytes each (including the 8-byte header).
+pub fn tds_encode_packets(pkt_type: u8, payload: &List[u8], max_packet_size: i32, reset_conn: bool) -> List[List[u8]]:
+    let cap = if max_packet_size < TDS_MIN_PACKET_SIZE: TDS_DEFAULT_PACKET_SIZE else if max_packet_size > TDS_MAX_PACKET_SIZE: TDS_MAX_PACKET_SIZE else: max_packet_size
+    let max_payload = (cap as i64) - TDS_HEADER_LEN
+    var packets = []
+    if payload.len() == 0:
+        var pkt = []
+        let st = TDS_STATUS_EOM | (if reset_conn: TDS_STATUS_RESET_CONNECTION else: 0 as u8)
+        let hdr = TdsPacketHeader { pkt_type, status: st, length: TDS_HEADER_LEN as u16, spid: 0, packet_id: 1, window: 0 }
+        hdr.encode(pkt)
+        packets.push(pkt)
+        return packets
+    var pos: i64 = 0
+    var pid: i32 = 1
+    while pos < payload.len():
+        let rem: i64 = payload.len() - pos
+        let chunk = if rem > max_payload: max_payload else: rem
+        let is_last = (pos + chunk) >= payload.len()
+        var st = if is_last: TDS_STATUS_EOM else: TDS_STATUS_NORMAL
+        if pos == 0 and reset_conn:
+            st = st | TDS_STATUS_RESET_CONNECTION
+        var pkt = []
+        let hdr = TdsPacketHeader {
+            pkt_type,
+            status: st,
+            length: (TDS_HEADER_LEN + chunk) as u16,
+            spid: 0,
+            packet_id: (pid & 0xFF) as u8,
+            window: 0,
+        }
+        hdr.encode(pkt)
+        var i: i64 = 0
+        while i < chunk:
+            pkt.push(payload[pos + i])
+            i = i + 1
+        packets.push(pkt)
+        pos = pos + chunk
+        pid = (pid + 1) & 0xFF
+        if pid == 0: pid = 1
+    packets
+
+/// Reassemble one complete TDS message from a flat sequence of framed packets
+/// (returns `(pkt_type, payload, bytes_consumed)`).
+pub fn tds_decode_message_from_bytes(wire: &List[u8], start_offset: i64) -> Result[(u8, List[u8], i64), TdsPacketError]:
+    var pos = start_offset
+    var first_type: u8 = 0
+    var have_type = false
+    let payload = []
+    while true:
+        let hdr = TdsPacketHeader.decode(wire, pos)?
+        if not have_type:
+            first_type = hdr.pkt_type
+            have_type = true
+        let pkt_len = hdr.length as i64
+        if pos + pkt_len > wire.len():
+            return Err(TdsPacketError.UnexpectedEof(pkt_len, wire.len() - pos))
+        var i: i64 = TDS_HEADER_LEN
+        while i < pkt_len:
+            payload.push(wire[pos + i])
+            i = i + 1
+        pos = pos + pkt_len
+        if hdr.is_eom():
+            return Ok((first_type, payload, pos - start_offset))
+    Err(TdsPacketError.InvalidHeader("unterminated TDS packet stream"))
+
+// ── Binary Writer ──────────────────────────────────────────────────
+
+pub type TdsWriter {
+    pub bytes: List[u8],
+}
+
+pub fn TdsWriter.new() -> TdsWriter:
+    TdsWriter { bytes: [] }
+
+impl TdsWriter:
+    pub fn len() -> i64:
+        self.bytes.len()
+
+    pub mut fn write_u8(v: u8):
+        self.bytes.push(v)
+
+    pub mut fn write_u16_le(v: u16):
+        self.bytes.push((v & 0xFF) as u8)
+        self.bytes.push(((v >> 8) & 0xFF) as u8)
+
+    pub mut fn write_u16_be(v: u16):
+        self.bytes.push(((v >> 8) & 0xFF) as u8)
+        self.bytes.push((v & 0xFF) as u8)
+
+    pub mut fn write_i16_le(v: i16):
+        self.write_u16_le(v as u16)
+
+    pub mut fn write_u32_le(v: u32):
+        self.bytes.push((v & 0xFF) as u8)
+        self.bytes.push(((v >> 8) & 0xFF) as u8)
+        self.bytes.push(((v >> 16) & 0xFF) as u8)
+        self.bytes.push(((v >> 24) & 0xFF) as u8)
+
+    pub mut fn write_u32_be(v: u32):
+        self.bytes.push(((v >> 24) & 0xFF) as u8)
+        self.bytes.push(((v >> 16) & 0xFF) as u8)
+        self.bytes.push(((v >> 8) & 0xFF) as u8)
+        self.bytes.push((v & 0xFF) as u8)
+
+    pub mut fn write_i32_le(v: i32):
+        self.write_u32_le(v as u32)
+
+    pub mut fn write_u64_le(v: u64):
+        self.write_u32_le((v & 0xFFFFFFFF) as u32)
+        self.write_u32_le(((v >> 32) & 0xFFFFFFFF) as u32)
+
+    pub mut fn write_i64_le(v: i64):
+        self.write_u64_le(v as u64)
+
+    pub mut fn write_f32_le(v: f32):
+        let bits = unsafe *(&raw const v as *const u32)
+        self.write_u32_le(bits)
+
+    pub mut fn write_f64_le(v: f64):
+        let bits = unsafe *(&raw const v as *const u64)
+        self.write_u64_le(bits)
+
+    pub mut fn write_bytes(src: &List[u8]):
+        var i: i64 = 0
+        while i < src.len():
+            self.bytes.push(src[i])
+            i = i + 1
+
+    pub mut fn write_zeros(count: i64):
+        var i: i64 = 0
+        while i < count:
+            self.bytes.push(0 as u8)
+            i = i + 1
+
+    pub mut fn write_utf16le(text: &str):
+        let encoded = utf8_to_utf16le(text)
+        self.write_bytes(encoded)
+
+    pub mut fn write_b_varchar(text: &str):
+        let units = utf8_to_utf16_units(text)
+        let n = if units.len() > 255: 255 else: units.len()
+        self.write_u8(n as u8)
+        var i: i64 = 0
+        while i < n:
+            self.write_u16_le(units[i])
+            i = i + 1
+
+    pub mut fn write_us_varchar(text: &str):
+        let units = utf8_to_utf16_units(text)
+        let n = if units.len() > 65535: 65535 else: units.len()
+        self.write_u16_le(n as u16)
+        var i: i64 = 0
+        while i < n:
+            self.write_u16_le(units[i])
+            i = i + 1
+
+    /// Write an MS-TDS §2.2.5.3 ALL_HEADERS section containing the mandatory
+    /// TransactionDescriptor header (22 bytes total).
+    pub mut fn write_all_headers(tx_descriptor: u64, outstanding_requests: u32):
+        // TotalLength = 4 (TotalLength) + 18 (TxDesc header: 4 len + 2 type + 8 desc + 4 reqs) = 22
+        self.write_u32_le(22)
+        self.write_u32_le(18)
+        self.write_u16_le(TDS_HDR_TRANSACTION_DESCRIPTOR)
+        self.write_u64_le(tx_descriptor)
+        self.write_u32_le(outstanding_requests)
+
+    pub mut fn patch_u16_le(offset: i64, v: u16):
+        self.bytes[offset] = (v & 0xFF) as u8
+        self.bytes[offset + 1] = ((v >> 8) & 0xFF) as u8
+
+    pub mut fn patch_u32_le(offset: i64, v: u32):
+        self.bytes[offset] = (v & 0xFF) as u8
+        self.bytes[offset + 1] = ((v >> 8) & 0xFF) as u8
+        self.bytes[offset + 2] = ((v >> 16) & 0xFF) as u8
+        self.bytes[offset + 3] = ((v >> 24) & 0xFF) as u8
+
+// ── Binary Reader ──────────────────────────────────────────────────
+
+pub type TdsReader {
+    pub bytes: List[u8],
+    pub pos: i64,
+}
+
+pub fn TdsReader.from_bytes(bytes: List[u8]) -> TdsReader:
+    TdsReader { bytes, pos: 0 }
+
+impl TdsReader:
+    pub fn remaining() -> i64:
+        self.bytes.len() - self.pos
+
+    pub fn is_eof() -> bool:
+        self.pos >= self.bytes.len()
+
+    pub mut fn skip(n: i64) -> Result[Unit, TdsPacketError]:
+        if n < 0 or self.pos + n > self.bytes.len():
+            return Err(TdsPacketError.UnexpectedEof(n, self.remaining()))
+        self.pos = self.pos + n
+        Ok(())
+
+    pub mut fn read_u8() -> Result[u8, TdsPacketError]:
+        if self.pos + 1 > self.bytes.len():
+            return Err(TdsPacketError.UnexpectedEof(1, self.remaining()))
+        let v = self.bytes[self.pos]
+        self.pos = self.pos + 1
+        Ok(v)
+
+    pub mut fn read_u16_le() -> Result[u16, TdsPacketError]:
+        if self.pos + 2 > self.bytes.len():
+            return Err(TdsPacketError.UnexpectedEof(2, self.remaining()))
+        let b0 = self.bytes[self.pos] as u16
+        let b1 = self.bytes[self.pos + 1] as u16
+        self.pos = self.pos + 2
+        Ok(b0 | (b1 << 8))
+
+    pub mut fn read_u16_be() -> Result[u16, TdsPacketError]:
+        if self.pos + 2 > self.bytes.len():
+            return Err(TdsPacketError.UnexpectedEof(2, self.remaining()))
+        let b0 = self.bytes[self.pos] as u16
+        let b1 = self.bytes[self.pos + 1] as u16
+        self.pos = self.pos + 2
+        Ok((b0 << 8) | b1)
+
+    pub mut fn read_i16_le() -> Result[i16, TdsPacketError]:
+        let u = self.read_u16_le()?
+        Ok(u as i16)
+
+    pub mut fn read_u32_le() -> Result[u32, TdsPacketError]:
+        if self.pos + 4 > self.bytes.len():
+            return Err(TdsPacketError.UnexpectedEof(4, self.remaining()))
+        let b0 = self.bytes[self.pos] as u32
+        let b1 = self.bytes[self.pos + 1] as u32
+        let b2 = self.bytes[self.pos + 2] as u32
+        let b3 = self.bytes[self.pos + 3] as u32
+        self.pos = self.pos + 4
+        Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+
+    pub mut fn read_u32_be() -> Result[u32, TdsPacketError]:
+        if self.pos + 4 > self.bytes.len():
+            return Err(TdsPacketError.UnexpectedEof(4, self.remaining()))
+        let b0 = self.bytes[self.pos] as u32
+        let b1 = self.bytes[self.pos + 1] as u32
+        let b2 = self.bytes[self.pos + 2] as u32
+        let b3 = self.bytes[self.pos + 3] as u32
+        self.pos = self.pos + 4
+        Ok((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+
+    pub mut fn read_i32_le() -> Result[i32, TdsPacketError]:
+        let u = self.read_u32_le()?
+        Ok(u as i32)
+
+    pub mut fn read_u64_le() -> Result[u64, TdsPacketError]:
+        let lo = self.read_u32_le()? as u64
+        let hi = self.read_u32_le()? as u64
+        Ok(lo | (hi << 32))
+
+    pub mut fn read_i64_le() -> Result[i64, TdsPacketError]:
+        let u = self.read_u64_le()?
+        Ok(u as i64)
+
+    pub mut fn read_f32_le() -> Result[f32, TdsPacketError]:
+        let bits = self.read_u32_le()?
+        let v = unsafe *(&raw const bits as *const f32)
+        Ok(v)
+
+    pub mut fn read_f64_le() -> Result[f64, TdsPacketError]:
+        let bits = self.read_u64_le()?
+        let v = unsafe *(&raw const bits as *const f64)
+        Ok(v)
+
+    pub mut fn read_bytes(n: i64) -> Result[List[u8], TdsPacketError]:
+        if n < 0 or self.pos + n > self.bytes.len():
+            return Err(TdsPacketError.UnexpectedEof(n, self.remaining()))
+        let out = []
+        var i: i64 = 0
+        while i < n:
+            out.push(self.bytes[self.pos + i])
+            i = i + 1
+        self.pos = self.pos + n
+        Ok(out)
+
+    pub mut fn read_utf16le_units(char_count: i64) -> Result[str, TdsPacketError]:
+        let raw = self.read_bytes(char_count * 2)?
+        utf16le_to_utf8(raw)
+
+    pub mut fn read_utf16le_bytes(byte_len: i64) -> Result[str, TdsPacketError]:
+        if byte_len < 0 or (byte_len % 2) != 0:
+            return Err(TdsPacketError.InvalidUtf16(f"odd UTF-16LE byte length {byte_len}"))
+        let raw = self.read_bytes(byte_len)?
+        utf16le_to_utf8(raw)
+
+    pub mut fn read_b_varchar() -> Result[str, TdsPacketError]:
+        let chars = self.read_u8()? as i64
+        self.read_utf16le_units(chars)
+
+    pub mut fn read_us_varchar() -> Result[str, TdsPacketError]:
+        let chars = self.read_u16_le()? as i64
+        self.read_utf16le_units(chars)
+
+    pub mut fn read_b_varbyte() -> Result[List[u8], TdsPacketError]:
+        let n = self.read_u8()? as i64
+        self.read_bytes(n)
+
+// ── UTF-8 <-> UTF-16LE codecs ──────────────────────────────────────
+
+/// Encode a UTF-8 `str` into a sequence of UTF-16 code units (handling BMP and
+/// supplementary planes via surrogate pairs).
+pub fn utf8_to_utf16_units(text: &str) -> List[u16]:
+    let out = []
+    let n = text.len()
+    var i: i64 = 0
+    while i < n:
+        let b0 = text[i] as u32
+        var cp: u32 = 0
+        if (b0 & 0x80) == 0:
+            cp = b0
+            i = i + 1
+        else if (b0 & 0xE0) == 0xC0 and i + 1 < n:
+            let b1 = text[i + 1] as u32
+            cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+            i = i + 2
+        else if (b0 & 0xF0) == 0xE0 and i + 2 < n:
+            let b1 = text[i + 1] as u32
+            let b2 = text[i + 2] as u32
+            cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+            i = i + 3
+        else if (b0 & 0xF8) == 0xF0 and i + 3 < n:
+            let b1 = text[i + 1] as u32
+            let b2 = text[i + 2] as u32
+            let b3 = text[i + 3] as u32
+            cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+            i = i + 4
+        else:
+            cp = 0xFFFD
+            i = i + 1
+        if cp <= 0xFFFF:
+            out.push(cp as u16)
+        else:
+            let adj = cp - 0x10000
+            let hi = (0xD800 + (adj >> 10)) as u16
+            let lo = (0xDC00 + (adj & 0x3FF)) as u16
+            out.push(hi)
+            out.push(lo)
+    out
+
+/// Encode a UTF-8 `str` directly into UTF-16LE bytes.
+pub fn utf8_to_utf16le(text: &str) -> List[u8]:
+    let units = utf8_to_utf16_units(text)
+    let out = []
+    var i: i64 = 0
+    while i < units.len():
+        let u = units[i]
+        out.push((u & 0xFF) as u8)
+        out.push(((u >> 8) & 0xFF) as u8)
+        i = i + 1
+    out
+
+fn push_utf8_codepoint(mut sb: StringBuilder, cp: u32):
+    if cp <= 0x7F:
+        sb.push_byte(cp as u8)
+    else if cp <= 0x7FF:
+        sb.push_byte((0xC0 | (cp >> 6)) as u8)
+        sb.push_byte((0x80 | (cp & 0x3F)) as u8)
+    else if cp <= 0xFFFF:
+        sb.push_byte((0xE0 | (cp >> 12)) as u8)
+        sb.push_byte((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        sb.push_byte((0x80 | (cp & 0x3F)) as u8)
+    else:
+        sb.push_byte((0xF0 | (cp >> 18)) as u8)
+        sb.push_byte((0x80 | ((cp >> 12) & 0x3F)) as u8)
+        sb.push_byte((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        sb.push_byte((0x80 | (cp & 0x3F)) as u8)
+
+/// Decode UTF-16LE bytes into a UTF-8 `str` (handling surrogate pairs).
+pub fn utf16le_to_utf8(bytes: &List[u8]) -> Result[str, TdsPacketError]:
+    if (bytes.len() % 2) != 0:
+        return Err(TdsPacketError.InvalidUtf16(f"odd UTF-16LE length {bytes.len()}"))
+    var sb = StringBuilder.new()
+    let n = bytes.len()
+    var i: i64 = 0
+    while i < n:
+        let u = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8)
+        i = i + 2
+        if u >= 0xD800 and u <= 0xDBFF:
+            if i + 2 > n:
+                return Err(TdsPacketError.InvalidUtf16("unpaired high surrogate at end of string"))
+            let lo = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8)
+            if lo < 0xDC00 or lo > 0xDFFF:
+                return Err(TdsPacketError.InvalidUtf16("invalid low surrogate"))
+            i = i + 2
+            let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+            push_utf8_codepoint(sb, cp)
+        else if u >= 0xDC00 and u <= 0xDFFF:
+            return Err(TdsPacketError.InvalidUtf16("unexpected lone low surrogate"))
+        else:
+            push_utf8_codepoint(sb, u)
+    Ok(sb.to_str())
+
+// ── Raw TCP byte helpers (for plaintext & PRELOGIN-framed TLS) ─────
+
+/// Convert a `List[u8]` to a raw binary `str` without modifying bytes.
+pub fn bytes_to_raw_str(bytes: &List[u8]) -> str:
+    if bytes.len() == 0:
+        return ""
+    let sb = StringBuilder.new()
+    var i: i64 = 0
+    while i < bytes.len():
+        sb.push_byte(bytes[i])
+        i = i + 1
+    sb.to_str()
+
+/// Append all raw bytes of a binary `str` into `dst`.
+pub fn raw_str_append_to_bytes(s: &str, mut dst: List[u8]):
+    var i: i64 = 0
+    while i < s.len():
+        dst.push(s[i])
+        i = i + 1
+
+/// Write all bytes of `data` to raw TCP socket `fd`.
+pub fn tcp_send_all_bytes(fd: i32, data: &List[u8]) -> bool:
+    if fd < 0: return false
+    let raw = bytes_to_raw_str(data)
+    var sent: i64 = 0
+    while sent < raw.len():
+        let chunk = raw.slice(sent, raw.len())
+        let n = send(fd, chunk)
+        if n <= 0:
+            return false
+        sent = sent + n
+    true
+
+/// Read exactly `count` bytes from raw TCP socket `fd`.
+pub fn tcp_recv_exact_bytes(fd: i32, count: i64) -> Result[List[u8], TdsPacketError]:
+    var out = []
+    if count <= 0: return Ok(out)
+    while out.len() < count:
+        let need = count - out.len()
+        let chunk = recv(fd, need)
+        if chunk.len() == 0:
+            return Err(TdsPacketError.UnexpectedEof(count, out.len()))
+        raw_str_append_to_bytes(chunk, out)
+    Ok(out)
+
+/// Send one TDS message (possibly split across multiple packets) over raw TCP `fd`.
+pub fn tcp_send_tds_message(fd: i32, pkt_type: u8, payload: &List[u8], max_packet_size: i32, reset_conn: bool) -> bool:
+    let packets = tds_encode_packets(pkt_type, payload, max_packet_size, reset_conn)
+    var i: i64 = 0
+    while i < packets.len():
+        if not tcp_send_all_bytes(fd, packets[i]):
+            return false
+        i = i + 1
+    true
+
+/// Receive one complete TDS message (reassembling multi-packet streams until EOM)
+/// over raw TCP `fd`. Returns `(pkt_type, payload)`.
+pub fn tcp_recv_tds_message(fd: i32) -> Result[(u8, List[u8]), TdsPacketError]:
+    var first_type: u8 = 0
+    var have_type = false
+    let payload = []
+    while true:
+        let hdr_bytes = tcp_recv_exact_bytes(fd, TDS_HEADER_LEN)?
+        let hdr = TdsPacketHeader.decode(hdr_bytes, 0)?
+        if not have_type:
+            first_type = hdr.pkt_type
+            have_type = true
+        let plen = hdr.payload_len()
+        if plen > 0:
+            let chunk = tcp_recv_exact_bytes(fd, plen)?
+            var i: i64 = 0
+            while i < chunk.len():
+                payload.push(chunk[i])
+                i = i + 1
+        if hdr.is_eom():
+            return Ok((first_type, payload))
+    Err(TdsPacketError.IoError("unterminated TDS stream"))
+
+/// Framing callback for BearSSL TLS-in-TDS handshake: wraps outgoing TLS
+/// records inside TDS PRELOGIN packet(s) (`0x12`) on `fd`.
+pub fn tds_tls_send_prelogin_frame(fd: i32, tls_bytes: &List[u8]) -> bool:
+    tcp_send_tds_message(fd, TDS_PKT_PRELOGIN, tls_bytes, TDS_DEFAULT_PACKET_SIZE, false)
+
+/// Framing callback for BearSSL TLS-in-TDS handshake: unwraps one incoming TDS
+/// PRELOGIN packet sequence (`0x12`) into raw TLS handshake record bytes.
+pub fn tds_tls_recv_prelogin_frame(fd: i32) -> List[u8]:
+    match tcp_recv_tds_message(fd):
+        Ok((pkt_type, payload)) =>
+            if pkt_type == TDS_PKT_PRELOGIN: payload else: []
+        Err(_) => []
