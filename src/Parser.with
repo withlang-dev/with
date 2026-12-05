@@ -44,6 +44,29 @@ enum DeclBody:
     Braced      // `{ ... }`: members separated by newlines or semicolons
     Missing     // no introducer where one is required; already reported
 impl Copy for DeclBody
+
+enum EnumBodyStyle:
+    Pipe
+    Braced
+    Block
+impl Copy for EnumBodyStyle
+
+// Non-identifier tokens that open an executable statement at module top level (§18.5b, D74).
+fn parser_is_top_level_stmt_token(t: i32) -> bool:
+    t == TokenKind.TK_INT_LIT or t == TokenKind.TK_STRING_LIT or t == TokenKind.TK_FLOAT_LIT or
+    t == TokenKind.TK_KW_IF or t == TokenKind.TK_KW_MATCH or t == TokenKind.TK_KW_FOR or
+    t == TokenKind.TK_KW_WHILE or t == TokenKind.TK_KW_LOOP or t == TokenKind.TK_KW_RETURN or
+    t == TokenKind.TK_KW_WITH or t == TokenKind.TK_KW_DEFER or t == TokenKind.TK_L_PAREN or
+    t == TokenKind.TK_L_BRACKET or t == TokenKind.TK_MINUS or t == TokenKind.TK_KW_NOT or
+    t == TokenKind.TK_BANG
+
+// Statement-starter keywords used as error-recovery sync points and post-recovery block continuations.
+fn parser_is_stmt_sync_token(t: i32) -> bool:
+    t == TokenKind.TK_KW_LET or t == TokenKind.TK_KW_VAR or t == TokenKind.TK_KW_RETURN or
+    t == TokenKind.TK_KW_IF or t == TokenKind.TK_KW_FOR or t == TokenKind.TK_KW_WHILE or
+    t == TokenKind.TK_KW_DO or t == TokenKind.TK_KW_MATCH or t == TokenKind.TK_KW_BREAK or
+    t == TokenKind.TK_KW_CONTINUE or t == TokenKind.TK_KW_GOTO or t == TokenKind.TK_LABEL or
+    t == TokenKind.TK_KW_DEFER or t == TokenKind.TK_KW_NO_SUSPEND
 type Parser ephemeral {
     tokens: TokenList,
     pos: i32,
@@ -295,14 +318,18 @@ impl Parser:
                 p = p + 1
                 continue
             if tag == TokenKind.TK_IDENT:
-                let is_wcl_hdr = (token_text_is(p, "contract") or token_text_is(p, "convention")) and tokens.get_tag(p + 1) == TokenKind.TK_IDENT
-                let is_legacy_c_hdr = token_text_is(p, "c") and (token_text_is(p + 1, "contract") or token_text_is(p + 1, "facade") or token_text_is(p + 1, "convention"))
-                if not is_wcl_hdr and not is_legacy_c_hdr:
+                if not is_wcl_header_at(p) and not is_legacy_c_header_at(p):
                     return true
-            else if tag == TokenKind.TK_INT_LIT or tag == TokenKind.TK_STRING_LIT or tag == TokenKind.TK_FLOAT_LIT or tag == TokenKind.TK_KW_IF or tag == TokenKind.TK_KW_MATCH or tag == TokenKind.TK_KW_FOR or tag == TokenKind.TK_KW_WHILE or tag == TokenKind.TK_KW_LOOP or tag == TokenKind.TK_KW_RETURN or tag == TokenKind.TK_KW_WITH or tag == TokenKind.TK_KW_DEFER or tag == TokenKind.TK_L_PAREN or tag == TokenKind.TK_L_BRACKET or tag == TokenKind.TK_MINUS or tag == TokenKind.TK_KW_NOT or tag == TokenKind.TK_BANG:
+            else if parser_is_top_level_stmt_token(tag):
                 return true
             p = p + 1
         false
+
+    fn is_wcl_header_at(at: i32) -> bool:
+        (token_text_is(at, "contract") or token_text_is(at, "convention")) and tokens.get_tag(at + 1) == TokenKind.TK_IDENT
+
+    fn is_legacy_c_header_at(at: i32) -> bool:
+        token_text_is(at, "c") and (token_text_is(at + 1, "contract") or token_text_is(at + 1, "facade") or token_text_is(at + 1, "convention"))
 
     mut fn enable_interface_mode(): interface_mode = 1
 
@@ -314,14 +341,8 @@ impl Parser:
     fn top_level_starts_stmt() -> bool:
         let t = peek()
         if t == TokenKind.TK_IDENT:
-            return not (top_level_starts_decl())
-        if t == TokenKind.TK_INT_LIT or t == TokenKind.TK_STRING_LIT or t == TokenKind.TK_FLOAT_LIT:
-            return true
-        if t == TokenKind.TK_KW_IF or t == TokenKind.TK_KW_MATCH or t == TokenKind.TK_KW_FOR or t == TokenKind.TK_KW_WHILE or t == TokenKind.TK_KW_LOOP or t == TokenKind.TK_KW_RETURN or t == TokenKind.TK_KW_WITH or t == TokenKind.TK_KW_DEFER:
-            return true
-        if t == TokenKind.TK_L_PAREN or t == TokenKind.TK_L_BRACKET or t == TokenKind.TK_MINUS or t == TokenKind.TK_KW_NOT or t == TokenKind.TK_BANG:
-            return true
-        false
+            return not top_level_starts_decl()
+        parser_is_top_level_stmt_token(t)
 
     mut fn emit_module_top_level_stmt(stmt: NodeId):
         let span = Span { file: file_id, start: pool.get_start(stmt), end: pool.get_end(stmt) }
@@ -412,9 +433,7 @@ impl Parser:
         // `c contract` / `c facade` / `c convention` are recognized so the
         // declaration parser emits the migration error rather than treating
         // them as executable statements.
-        if at_contract_decl() or at_convention_decl():
-            return true
-        if t == TokenKind.TK_IDENT and token_text_is(pos, "c") and (token_text_is(pos + 1, "contract") or token_text_is(pos + 1, "facade") or token_text_is(pos + 1, "convention")):
+        if at_contract_decl() or at_convention_decl() or is_legacy_c_header_at(pos):
             return true
         if t == TokenKind.TK_KW_UNSAFE or t == TokenKind.TK_KW_ASYNC or t == TokenKind.TK_KW_GEN:
             if pos + 1 < tokens.len() and tokens.get_tag(pos + 1) == TokenKind.TK_KW_FN:
@@ -632,7 +651,6 @@ impl Parser:
             return tokens.get_tag(p)
         TokenKind.TK_EOF
 
-    // The start offset of the first token past the newlines at `pos`.
     // The start offset of the first token past the newlines at `p0`.
     fn start_past_newlines_at(p0: i32) -> i32:
         var p = p0
@@ -642,14 +660,7 @@ impl Parser:
             return tokens.get_start(p)
         0
 
-
-    fn start_past_newlines() -> i32:
-        var p = pos
-        while p < tokens.len() and tokens.get_tag(p) == TokenKind.TK_NEWLINE:
-            p = p + 1
-        if p < tokens.len():
-            return tokens.get_start(p)
-        0
+    fn start_past_newlines() -> i32: start_past_newlines_at(pos)
 
 
     fn peek_past_separators() -> i32:
@@ -740,13 +751,7 @@ impl Parser:
             let t = peek()
             let tok_start = current_start()
             // Statement keywords are safe sync points
-            if t == TokenKind.TK_KW_LET or t == TokenKind.TK_KW_VAR or
-               t == TokenKind.TK_KW_RETURN or t == TokenKind.TK_KW_IF or
-               t == TokenKind.TK_KW_FOR or t == TokenKind.TK_KW_WHILE or t == TokenKind.TK_KW_DO or
-               t == TokenKind.TK_KW_MATCH or t == TokenKind.TK_KW_BREAK or
-               t == TokenKind.TK_KW_CONTINUE or t == TokenKind.TK_KW_GOTO or
-               t == TokenKind.TK_LABEL or t == TokenKind.TK_KW_DEFER or
-               t == TokenKind.TK_KW_NO_SUSPEND:
+            if parser_is_stmt_sync_token(t):
                 // Check this is at the start of a line (preceded by newline or BOF)
                 if tok_start == 0:
                     return
@@ -786,6 +791,20 @@ impl Parser:
 
     // ── Attribute parsing ────────────────────────────────────────────
 
+    // Parses an optional `("...")` attribute argument, returning `(text, found)`.
+    mut fn parse_attr_string_arg() -> (str, bool):
+        var text = ""
+        var found = false
+        if peek() == TokenKind.TK_L_PAREN:
+            advance()
+            if peek() == TokenKind.TK_STRING_LIT:
+                text = source.slice(current_start() + 1, current_end() - 1)
+                found = true
+                advance()
+            if peek() == TokenKind.TK_R_PAREN:
+                advance()
+        (text, found)
+
     mut fn skip_attributes():
         pending_derive_start = 0
         pending_derive_count = 0
@@ -824,293 +843,176 @@ impl Parser:
         let derive_syms: List[i32] = []
 
         while peek() == TokenKind.TK_AT:
-            let saved = pos
             advance()
             if peek() != TokenKind.TK_L_BRACKET:
                 emit_error("expected '[' after '@' for attribute (use 'label for loop labels)")
                 return
             advance()
 
-            // Check for must_use and flags BEFORE the else-if chain
             if peek() == TokenKind.TK_IDENT:
-                let attr_s = current_start()
-                let attr_e = current_end()
-                let attr_text = source.slice(attr_s, attr_e)
-                if attr_text == "suspends":
-                    pending_suspends = 1
-                if attr_text == "must_use":
-                    pending_must_use = 1
-                if attr_text == "no_await_guard":
-                    pending_no_await_guard = 1
-                if attr_text == "no_alloc":
-                    pending_no_alloc = 1
-                if attr_text == "flags":
-                    pending_flags = 1
-                if attr_text == "specified":
-                    pending_specified = 1
-                if attr_text == "sealed":
-                    pending_sealed = 1
-                if attr_text == "packed":
-                    pending_packed = 1
-                if attr_text == "bitpacked":
-                    pending_bitpacked = 1
-                if attr_text == "weak":
-                    pending_weak = 1
-
-            if is_ident_named("derive"):
+                // Keep the attr_text binding name: spec-inventory-check scans skip_attributes for it.
+                let attr_text = current_text()
                 advance()
-                if peek() == TokenKind.TK_L_PAREN:
-                    advance()
-                    while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
+                if attr_text == "derive":
+                    if peek() == TokenKind.TK_L_PAREN:
+                        advance()
+                        while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
+                            if peek() == TokenKind.TK_IDENT:
+                                let sym = intern_current()
+                                advance()
+                                derive_syms.push(sym)
+                            else:
+                                advance()
+                            if peek() == TokenKind.TK_COMMA:
+                                advance()
+                                skip_newlines()
+                        if peek() == TokenKind.TK_R_PAREN:
+                            advance()
+                else if attr_text == "tailrec": pending_tailrec = 1
+                else if attr_text == "iter_of_self": pending_iter_of_self = 1
+                else if attr_text == "ffi_stack": pending_ffi_stack = 1
+                else if attr_text == "inline": pending_inline = 1
+                else if attr_text == "noinline": pending_noinline = 1
+                else if attr_text == "suspends": pending_suspends = 1
+                else if attr_text == "must_use": pending_must_use = 1
+                else if attr_text == "threadlocal": pending_threadlocal = 1
+                else if attr_text == "no_await_guard": pending_no_await_guard = 1
+                else if attr_text == "no_alloc": pending_no_alloc = 1
+                else if attr_text == "panic_handler": pending_panic_handler = 1
+                else if attr_text == "entry": pending_entry = 1
+                else if attr_text == "no_main": pending_no_main = 1
+                else if attr_text == "global_allocator": pending_global_allocator = 1
+                else if attr_text == "test": pending_test = 1
+                else if attr_text == "before": pending_before = 1
+                else if attr_text == "after": pending_after = 1
+                else if attr_text == "bench": pending_bench = 1
+                else if attr_text == "sealed": pending_sealed = 1
+                else if attr_text == "flags": pending_flags = 1
+                else if attr_text == "specified": pending_specified = 1
+                else if attr_text == "packed": pending_packed = 1
+                else if attr_text == "bitpacked": pending_bitpacked = 1
+                else if attr_text == "weak": pending_weak = 1
+                else if attr_text == "c_export":
+                    // #2554: the exported C name is required (§16.5).
+                    let (export_name, found) = parse_attr_string_arg()
+                    if found and export_name.len() > 0:
+                        pending_callconv = intern.intern("c_export:" ++ export_name) as i32
+                    else:
+                        emit_error("`@[c_export]` needs the C name it exports: `@[c_export(\"name\")]` (§16.5)")
+                else if attr_text == "import_module":
+                    let (im, found) = parse_attr_string_arg()
+                    if found: pending_callconv = intern.intern("import_module:" ++ im) as i32
+                else if attr_text == "link_name":
+                    let (ln, found) = parse_attr_string_arg()
+                    if found: pending_callconv = intern.intern("link_name:" ++ ln) as i32
+                else if attr_text == "callconv":
+                    let (cc_name, found) = parse_attr_string_arg()
+                    if found: pending_callconv = intern.intern(cc_name) as i32
+                else if attr_text == "repr":
+                    // §16.4 @[repr(C)] / @[repr(packed)] / @[repr(packed(N))].
+                    if peek() != TokenKind.TK_L_PAREN:
+                        emit_error("expected '(' after repr in @[repr(...)]")
+                    else:
+                        advance()
                         if peek() == TokenKind.TK_IDENT:
-                            let sym = intern_current()
+                            let repr_text = current_text()
                             advance()
-                            derive_syms.push(sym)
-                        else:
-                            advance()
-                        if peek() == TokenKind.TK_COMMA:
-                            advance()
-                            skip_newlines()
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-            else if is_ident_named("tailrec"):
-                pending_tailrec = 1
-                advance()
-            else if is_ident_named("iter_of_self"):
-                pending_iter_of_self = 1
-                advance()
-            else if is_ident_named("ffi_stack"):
-                pending_ffi_stack = 1
-                advance()
-            else if is_ident_named("inline"):
-                pending_inline = 1
-                advance()
-            else if is_ident_named("noinline"):
-                pending_noinline = 1
-                advance()
-            else if is_ident_named("suspends"):
-                // Already handled by standalone check above
-                advance()
-            else if is_ident_named("must_use"):
-                // Already handled by standalone check above
-                advance()
-            else if is_ident_named("threadlocal"):
-                pending_threadlocal = 1
-                advance()
-            else if is_ident_named("no_await_guard"):
-                // Already handled by standalone check above
-                advance()
-            else if is_ident_named("no_alloc"):
-                // Already handled by standalone check above
-                advance()
-            else if is_ident_named("panic_handler"):
-                pending_panic_handler = 1
-                advance()
-            else if is_ident_named("entry"):
-                pending_entry = 1
-                advance()
-            else if is_ident_named("no_main"):
-                pending_no_main = 1
-                advance()
-            else if is_ident_named("global_allocator"):
-                pending_global_allocator = 1
-                advance()
-            else if is_ident_named("test"):
-                pending_test = 1
-                advance()
-            else if is_ident_named("before"):
-                pending_before = 1
-                advance()
-            else if is_ident_named("after"):
-                pending_after = 1
-                advance()
-            else if is_ident_named("bench"):
-                pending_bench = 1
-                advance()
-            else if is_ident_named("sealed"):
-                // Already handled by standalone check above
-                advance()
-            else if is_ident_named("flags"):
-                // Already handled by standalone check above
-                advance()
-            else if is_ident_named("specified"):
-                // Already handled by standalone check above
-                advance()
-            else if is_ident_named("c_export"):
-                // @[c_export("name")] — parse and store the export name as callconv
-                // with "c_export:" prefix so codegen can detect it
-                advance()
-                // #2554: the exported C name is required (§16.5); a bare
-                // `@[c_export]` exported nothing and said nothing.
-                var named = false
-                if peek() == TokenKind.TK_L_PAREN:
-                    advance()
-                    if peek() == TokenKind.TK_STRING_LIT:
-                        let export_name = source.slice((current_start() + 1), (current_end() - 1))
-                        if export_name.len() > 0:
-                            pending_callconv = intern.intern("c_export:" ++ export_name) as i32
-                            named = true
-                        advance()
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-                if not named:
-                    emit_error("`@[c_export]` needs the C name it exports: `@[c_export(\"name\")]` (§16.5)")
-            else if is_ident_named("import_module"):
-                // @[import_module("namespace")] — the WebAssembly import
-                // namespace an extern fn is imported from (clang's
-                // import_module attribute); the symbol keeps its With name
-                // as the import name. Stored as callconv with an
-                // "import_module:" prefix for codegen to apply.
-                advance()
-                if peek() == TokenKind.TK_L_PAREN:
-                    advance()
-                    if peek() == TokenKind.TK_STRING_LIT:
-                        let im = source.slice((current_start() + 1), (current_end() - 1))
-                        pending_callconv = intern.intern("import_module:" ++ im) as i32
-                        advance()
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-            else if is_ident_named("link_name"):
-                // @[link_name("symbol")] — the C symbol an extern fn links against,
-                // when its With name differs (e.g. a generated wrapper takes the
-                // public name and the raw binding is renamed). Stored as callconv
-                // with a "link_name:" prefix for codegen to apply.
-                advance()
-                if peek() == TokenKind.TK_L_PAREN:
-                    advance()
-                    if peek() == TokenKind.TK_STRING_LIT:
-                        let ln = source.slice((current_start() + 1), (current_end() - 1))
-                        pending_callconv = intern.intern("link_name:" ++ ln) as i32
-                        advance()
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-            else if is_ident_named("callconv"):
-                advance()
-                if peek() == TokenKind.TK_L_PAREN:
-                    advance()
-                    if peek() == TokenKind.TK_STRING_LIT:
-                        let cc_name = source.slice((current_start() + 1), (current_end() - 1))
-                        pending_callconv = intern.intern(cc_name) as i32
-                        advance()
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-            else if is_ident_named("repr"):
-                // §16.4 @[repr(C)] / @[repr(packed)] / @[repr(packed(N))].
-                // repr(packed) implies repr(C), sets field alignment to 1, and
-                // emits unaligned access; repr(packed(N)) caps every field's
-                // alignment at N (C's `#pragma pack(N)`). repr(C) is the C ABI
-                // layout (source field order, natural alignment).
-                advance()
-                if peek() != TokenKind.TK_L_PAREN:
-                    emit_error("expected '(' after repr in @[repr(...)]")
-                else:
-                    advance()
-                    if peek() == TokenKind.TK_IDENT:
-                        let repr_text = source.slice(current_start(), current_end())
-                        advance()
-                        if repr_text == "packed" and peek() == TokenKind.TK_L_PAREN:
-                            advance()
-                            var cap: i32 = 0
-                            if peek() == TokenKind.TK_INT_LIT:
-                                cap = parse_int(source.slice(current_start(), current_end())) as i32
+                            if repr_text == "packed" and peek() == TokenKind.TK_L_PAREN:
                                 advance()
-                            if cap <= 0 or cap > 65536 or (cap & (cap - 1)) != 0:
-                                emit_error("@[repr(packed(N))] takes a power of two from 1 to 65536 (§16.4)")
+                                var cap: i32 = 0
+                                if peek() == TokenKind.TK_INT_LIT:
+                                    cap = parse_int(current_text())
+                                    advance()
+                                if cap <= 0 or cap > 65536 or (cap & (cap - 1)) != 0:
+                                    emit_error("@[repr(packed(N))] takes a power of two from 1 to 65536 (§16.4)")
+                                else:
+                                    pending_pack_n = cap
+                                if peek() == TokenKind.TK_R_PAREN:
+                                    advance()
+                                else:
+                                    emit_error("expected ')' after the N of @[repr(packed(N))]")
+                            else if repr_text == "packed":
+                                pending_packed = 1
+                            else if repr_text == "C":
+                                pending_repr_c = 1
                             else:
-                                pending_pack_n = cap
-                            if peek() == TokenKind.TK_R_PAREN:
-                                advance()
-                            else:
-                                emit_error("expected ')' after the N of @[repr(packed(N))]")
-                        else if repr_text == "packed":
-                            pending_packed = 1
-                        else if repr_text == "C":
-                            pending_repr_c = 1
+                                emit_error("unknown representation '" ++ repr_text ++ "'; expected 'C', 'packed' or 'packed(N)'")
                         else:
-                            emit_error("unknown representation '" ++ repr_text ++ "'; expected 'C', 'packed' or 'packed(N)'")
-                    else:
-                        emit_error("expected 'C', 'packed' or 'packed(N)' in @[repr(...)]")
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-            else if is_ident_named("target"):
-                // §16.13 @[target("aarch64")] / @[target("x86_64")] architecture guard.
-                advance()
-                if peek() != TokenKind.TK_L_PAREN:
-                    emit_error("expected '(' after target in @[target(\"arch\")]")
-                else:
-                    advance()
-                    if peek() != TokenKind.TK_STRING_LIT:
-                        emit_error("@[target(...)] requires a string literal architecture name, e.g. @[target(\"aarch64\")]")
-                    else:
-                        let arch = source.slice((current_start() + 1), (current_end() - 1))
-                        if not parser_target_guard_arch_known(arch):
-                            emit_error("unknown target architecture '" ++ arch ++ "'; expected \"aarch64\", \"x86_64\", \"wasm32\", or \"wasm64\"")
-                        else:
-                            pending_target = intern.intern(arch) as i32
-                        advance()
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-            else if is_ident_named("stack_size"):
-                advance()
-                if peek() == TokenKind.TK_L_PAREN:
-                    advance()
-                    if peek() == TokenKind.TK_INT_LIT:
-                        let val_s = current_start()
-                        let val_e = current_end()
-                        let val_text = source.slice(val_s, val_e)
-                        pending_stack_size = parse_int(val_text) as i32
-                        advance()
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-            else if is_ident_named("effect"):
-                // §16.3d declared effect contracts:
-                // @[effect(dst: write, src: read)] or a bracketed list.
-                advance()
-                if peek() == TokenKind.TK_L_PAREN:
-                    advance()
-                    skip_newlines()
-                    while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                        if peek() != TokenKind.TK_IDENT:
-                            emit_error("expected parameter name in @[effect]")
-                            break
-                        let p_sym = intern_current()
-                        advance()
-                        if peek() == TokenKind.TK_COLON or peek() == TokenKind.TK_EQ:
+                            emit_error("expected 'C', 'packed' or 'packed(N)' in @[repr(...)]")
+                        if peek() == TokenKind.TK_R_PAREN:
                             advance()
+                else if attr_text == "target":
+                    // §16.13 @[target("aarch64")] / @[target("x86_64")] architecture guard.
+                    if peek() != TokenKind.TK_L_PAREN:
+                        emit_error("expected '(' after target in @[target(\"arch\")]")
+                    else:
+                        advance()
+                        if peek() != TokenKind.TK_STRING_LIT:
+                            emit_error("@[target(...)] requires a string literal architecture name, e.g. @[target(\"aarch64\")]")
                         else:
-                            emit_error("expected ':' in @[effect] parameter contract")
-                            break
-                        let eff_bits = parse_effect_bits()
-                        if eff_bits != 0:
-                            pending_effect_params.push(p_sym)
-                            pending_effect_bits.push(eff_bits)
+                            let arch = source.slice((current_start() + 1), (current_end() - 1))
+                            if not parser_target_guard_arch_known(arch):
+                                emit_error("unknown target architecture '" ++ arch ++ "'; expected \"aarch64\", \"x86_64\", \"wasm32\", or \"wasm64\"")
+                            else:
+                                pending_target = intern.intern(arch) as i32
+                            advance()
+                        if peek() == TokenKind.TK_R_PAREN:
+                            advance()
+                else if attr_text == "stack_size":
+                    if peek() == TokenKind.TK_L_PAREN:
+                        advance()
+                        if peek() == TokenKind.TK_INT_LIT:
+                            pending_stack_size = parse_int(current_text())
+                            advance()
+                        if peek() == TokenKind.TK_R_PAREN:
+                            advance()
+                else if attr_text == "effect":
+                    // §16.3d declared effect contracts:
+                    // @[effect(dst: write, src: read)] or a bracketed list.
+                    if peek() == TokenKind.TK_L_PAREN:
+                        advance()
                         skip_newlines()
-                        if peek() == TokenKind.TK_COMMA:
+                        while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
+                            if peek() != TokenKind.TK_IDENT:
+                                emit_error("expected parameter name in @[effect]")
+                                break
+                            let p_sym = intern_current()
                             advance()
+                            if peek() == TokenKind.TK_COLON or peek() == TokenKind.TK_EQ:
+                                advance()
+                            else:
+                                emit_error("expected ':' in @[effect] parameter contract")
+                                break
+                            let eff_bits = parse_effect_bits()
+                            if eff_bits != 0:
+                                pending_effect_params.push(p_sym)
+                                pending_effect_bits.push(eff_bits)
                             skip_newlines()
-                        else if peek() != TokenKind.TK_R_PAREN:
-                            emit_error("expected ',' or ')' in @[effect]")
-                            break
-                    if peek() == TokenKind.TK_R_PAREN:
-                        advance()
-            else if is_ident_named("compiler_hook"):
-                advance()
-                if peek() != TokenKind.TK_L_PAREN:
-                    emit_error("expected '(' after compiler_hook")
-                else:
-                    advance()
-                    if peek() == TokenKind.TK_IDENT:
-                        let phase_sym = intern_current()
-                        let phase_text = source.slice(current_start(), current_end())
-                        if phase_text == "after_typecheck":
-                            pending_compiler_hook_phase = phase_sym
-                        else:
-                            emit_error("unknown compiler hook phase '" ++ phase_text ++ "'")
-                        advance()
+                            if peek() == TokenKind.TK_COMMA:
+                                advance()
+                                skip_newlines()
+                            else if peek() != TokenKind.TK_R_PAREN:
+                                emit_error("expected ',' or ')' in @[effect]")
+                                break
+                        if peek() == TokenKind.TK_R_PAREN:
+                            advance()
+                else if attr_text == "compiler_hook":
+                    if peek() != TokenKind.TK_L_PAREN:
+                        emit_error("expected '(' after compiler_hook")
                     else:
-                        emit_error("expected compiler hook phase")
-                    if peek() == TokenKind.TK_R_PAREN:
                         advance()
+                        if peek() == TokenKind.TK_IDENT:
+                            let phase_sym = intern_current()
+                            let phase_text = current_text()
+                            if phase_text == "after_typecheck":
+                                pending_compiler_hook_phase = phase_sym
+                            else:
+                                emit_error("unknown compiler hook phase '" ++ phase_text ++ "'")
+                            advance()
+                        else:
+                            emit_error("expected compiler hook phase")
+                        if peek() == TokenKind.TK_R_PAREN:
+                            advance()
 
             // consume until matching ]
             var depth = 1
@@ -1177,26 +1079,33 @@ impl Parser:
         synthesize_implicit_main()
         move self.pool
 
-    // One module-level item: a declaration, an impl/trait block, a
-    // `comptime:` block, a target selection, or (implicit main) a statement.
-    mut fn parse_top_level_item():
+    // Parses `[pub] (impl|extend|trait)` if present at cursor.
+    mut fn try_parse_impl_or_trait() -> bool:
         if peek() == TokenKind.TK_KW_PUB:
             let saved_pos = pos
             advance()
             if peek() == TokenKind.TK_KW_IMPL or peek() == TokenKind.TK_KW_EXTEND:
                 parse_impl_block(Visibility.Public)
-                return
+                return true
             if peek() == TokenKind.TK_KW_TRAIT:
                 parse_trait_decl(Visibility.Public)
-                return
+                return true
             pos = saved_pos
-        else if peek() == TokenKind.TK_KW_IMPL or peek() == TokenKind.TK_KW_EXTEND:
+            return false
+        if peek() == TokenKind.TK_KW_IMPL or peek() == TokenKind.TK_KW_EXTEND:
             parse_impl_block(Visibility.Private)
-            return
-        else if peek() == TokenKind.TK_KW_TRAIT:
+            return true
+        if peek() == TokenKind.TK_KW_TRAIT:
             parse_trait_decl(Visibility.Private)
+            return true
+        false
+
+    // One module-level item: a declaration, an impl/trait block, a
+    // `comptime:` block, a target selection, or (implicit main) a statement.
+    mut fn parse_top_level_item():
+        if try_parse_impl_or_trait():
             return
-        else if peek() == TokenKind.TK_KW_COMPTIME and pos + 1 < tokens.len():
+        if peek() == TokenKind.TK_KW_COMPTIME and pos + 1 < tokens.len():
             let next = tokens.get_tag(pos + 1)
             if next == TokenKind.TK_COLON:
                 parse_comptime_decl_block()
@@ -1771,35 +1680,12 @@ impl Parser:
                 emit_error("unexpected indentation in comptime block")
                 break
 
-            if peek() == TokenKind.TK_KW_PUB:
-                let saved_pos = pos
-                advance()
-                if peek() == TokenKind.TK_KW_IMPL or peek() == TokenKind.TK_KW_EXTEND:
-                    let decl_start = pool.decl_count()
-                    parse_impl_block(Visibility.Public)
-                    mark_new_comptime_decls(decl_start)
-                    skip_newlines()
-                    continue
-                if peek() == TokenKind.TK_KW_TRAIT:
-                    let decl_start = pool.decl_count()
-                    parse_trait_decl(Visibility.Public)
-                    mark_new_comptime_decls(decl_start)
-                    skip_newlines()
-                    continue
-                pos = saved_pos
-            else if peek() == TokenKind.TK_KW_IMPL or peek() == TokenKind.TK_KW_EXTEND:
-                let decl_start = pool.decl_count()
-                parse_impl_block(Visibility.Private)
+            let decl_start = pool.decl_count()
+            if try_parse_impl_or_trait():
                 mark_new_comptime_decls(decl_start)
                 skip_newlines()
                 continue
-            else if peek() == TokenKind.TK_KW_TRAIT:
-                let decl_start = pool.decl_count()
-                parse_trait_decl(Visibility.Private)
-                mark_new_comptime_decls(decl_start)
-                skip_newlines()
-                continue
-            else if peek() == TokenKind.TK_KW_COMPTIME:
+            if peek() == TokenKind.TK_KW_COMPTIME:
                 if pos + 1 < tokens.len() and tokens.get_tag(pos + 1) == TokenKind.TK_COLON:
                     parse_comptime_decl_block()
                     skip_newlines()
@@ -1812,6 +1698,31 @@ impl Parser:
             else:
                 recover_to_top_level()
             skip_newlines()
+
+    // Flags shared between top-level functions and impl-block methods.
+    fn pending_common_fn_flags() -> i32:
+        var flags: i32 = 0
+        if pending_tailrec != 0: flags = flags + FnFlags.TAILREC
+        if pending_suspends != 0: flags = flags + FnFlags.SUSPENDS
+        if pending_must_use != 0: flags = flags + FnFlags.MUST_USE
+        if pending_inline != 0: flags = flags + FnFlags.INLINE
+        if pending_noinline != 0: flags = flags + FnFlags.NOINLINE
+        flags
+
+    // Attaches pending per-function attributes and clauses shared by free fns and methods.
+    mut fn apply_pending_fn_attrs(fn_node: NodeId, global_writes: &List[i32], view_origins: &List[i32]):
+        if pending_iter_of_self != 0:
+            pool.mark_iter_of_self_fn(fn_node)
+            pending_iter_of_self = 0
+        if pending_ffi_stack != 0:
+            pool.mark_ffi_stack_fn(fn_node)
+            pending_ffi_stack = 0
+        if pending_no_alloc != 0:
+            pool.mark_no_alloc_fn(fn_node)
+            pending_no_alloc = 0
+        attach_pending_effect_pins(fn_node)
+        attach_global_writes(fn_node, global_writes)
+        attach_view_origins(fn_node, view_origins)
 
     // ── fn decl ──────────────────────────────────────────────────────
 
@@ -1893,41 +1804,19 @@ impl Parser:
             return poisoned_expr()
 
         // Build flags
-        var flags: i32 = 0
-        if is_pub == Visibility.Public:
-            flags = flags + FnFlags.PUB
-        if is_async != 0:
-            flags = flags + FnFlags.ASYNC
-        if is_gen != 0:
-            flags = flags + FnFlags.GEN
-        if is_comptime != 0:
-            flags = flags + FnFlags.COMPTIME
-        if pending_tailrec != 0:
-            flags = flags + FnFlags.TAILREC
-        if pending_suspends != 0:
-            flags = flags + FnFlags.SUSPENDS
-        if pending_must_use != 0:
-            flags = flags + FnFlags.MUST_USE
-        if pending_inline != 0:
-            flags = flags + FnFlags.INLINE
-        if pending_noinline != 0:
-            flags = flags + FnFlags.NOINLINE
-        if pending_panic_handler != 0:
-            flags = flags + FnFlags.PANIC_HANDLER
-        if pending_entry != 0:
-            flags = flags + FnFlags.ENTRY
-        if pending_no_main != 0:
-            flags = flags + FnFlags.NO_MAIN
-        if pending_test != 0:
-            flags = flags + FnFlags.TEST
-        if pending_before != 0:
-            flags = flags + FnFlags.BEFORE
-        if pending_after != 0:
-            flags = flags + FnFlags.AFTER
-        if pending_bench != 0:
-            flags = flags + FnFlags.BENCH
-        if is_variadic != 0:
-            flags = flags + FnFlags.VARIADIC
+        var flags = pending_common_fn_flags()
+        if is_pub == Visibility.Public: flags = flags + FnFlags.PUB
+        if is_async != 0: flags = flags + FnFlags.ASYNC
+        if is_gen != 0: flags = flags + FnFlags.GEN
+        if is_comptime != 0: flags = flags + FnFlags.COMPTIME
+        if pending_panic_handler != 0: flags = flags + FnFlags.PANIC_HANDLER
+        if pending_entry != 0: flags = flags + FnFlags.ENTRY
+        if pending_no_main != 0: flags = flags + FnFlags.NO_MAIN
+        if pending_test != 0: flags = flags + FnFlags.TEST
+        if pending_before != 0: flags = flags + FnFlags.BEFORE
+        if pending_after != 0: flags = flags + FnFlags.AFTER
+        if pending_bench != 0: flags = flags + FnFlags.BENCH
+        if is_variadic != 0: flags = flags + FnFlags.VARIADIC
 
         // Store extra: type params then params already in extra from parsing.
         // We encode: d0=name, d1=body, d2=flags
@@ -1955,19 +1844,7 @@ impl Parser:
         if pending_weak != 0:
             pool.state.fn_weak_flags.insert(fn_node as i32, 1)
             pending_weak = 0
-        if pending_iter_of_self != 0:
-            pool.mark_iter_of_self_fn(fn_node)
-            pending_iter_of_self = 0
-        if pending_ffi_stack != 0:
-            pool.mark_ffi_stack_fn(fn_node)
-            pending_ffi_stack = 0
-        pending_ffi_stack = 0
-        if pending_no_alloc != 0:
-            pool.mark_no_alloc_fn(fn_node)
-            pending_no_alloc = 0
-        attach_pending_effect_pins(fn_node)
-        attach_global_writes(fn_node, global_writes)
-        attach_view_origins(fn_node, view_origins)
+        apply_pending_fn_attrs(fn_node, global_writes, view_origins)
         if pending_compiler_hook_phase != 0:
             pool.mark_compiler_hook_fn(fn_node, pending_compiler_hook_phase)
             pending_compiler_hook_phase = 0
@@ -2053,6 +1930,17 @@ impl Parser:
 
     // ── type decl ────────────────────────────────────────────────────
 
+    // Appends the common (is_pub, tp_start, tp_count) trailer immediately after
+    // a type body's extras and constructs the NK_TYPE_DECL node.
+    mut fn add_type_decl_node(start: i32, name: i32, extra_start: i32, packed_kind: i32, is_pub: i32, tp_start: i32, tp_count: i32) -> NodeId:
+        pool.add_extra(is_pub)
+        pool.add_extra(tp_start)
+        pool.add_extra(tp_count)
+        pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, packed_kind)
+
+    mut fn emit_type_decl(start: i32, name: i32, extra_start: i32, packed_kind: i32, is_pub: i32, tp_start: i32, tp_count: i32) -> NodeId:
+        finish_type_decl(add_type_decl_node(start, name, extra_start, packed_kind, is_pub, tp_start, tp_count))
+
     mut fn parse_type_decl(is_pub: i32, start: i32) -> NodeId:
         if expect(TokenKind.TK_KW_TYPE) == 0:
             return poisoned_expr()
@@ -2077,34 +1965,21 @@ impl Parser:
             if peek() == TokenKind.TK_NEWLINE:
                 skip_newlines()
                 let extra_start = parse_struct_body_block()
-                pool.add_extra(is_pub)
-                pool.add_extra(tp_start)
-                pool.add_extra(tp_count)
-                let struct_kind = struct_decl_kind(is_ephemeral)
-                let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, struct_kind)
-                return finish_type_decl(node)
+                return emit_type_decl(start, name, extra_start, struct_decl_kind(is_ephemeral), is_pub, tp_start, tp_count)
             repr_type_node = parse_type_expr()
             if repr_type_node != 0 and pool.kind(repr_type_node) == NodeKind.NK_TYPE_NAMED and pool.get_data0(repr_type_node) == intern.intern("Copy"):
                 copy_opt_in = 1
                 if peek() == TokenKind.TK_NEWLINE:
                     skip_newlines()
                     let extra_start = parse_struct_body_block()
-                    pool.add_extra(is_pub)
-                    pool.add_extra(tp_start)
-                    pool.add_extra(tp_count)
-                    let struct_kind = struct_decl_kind(is_ephemeral)
-                    let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, struct_kind)
+                    let node = add_type_decl_node(start, name, extra_start, struct_decl_kind(is_ephemeral), is_pub, tp_start, tp_count)
                     queue_synthetic_copy_impl(name, tp_start, tp_count, start, prev_end())
                     return finish_type_decl(node)
             skip_newlines()
 
         if peek() == TokenKind.TK_L_BRACE:
             let extra_start = parse_struct_body()
-            pool.add_extra(is_pub)
-            pool.add_extra(tp_start)
-            pool.add_extra(tp_count)
-            let struct_kind = struct_decl_kind(is_ephemeral)
-            let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, struct_kind)
+            let node = add_type_decl_node(start, name, extra_start, struct_decl_kind(is_ephemeral), is_pub, tp_start, tp_count)
             if copy_opt_in != 0:
                 queue_synthetic_copy_impl(name, tp_start, tp_count, start, prev_end())
             return finish_type_decl(node)
@@ -2124,45 +1999,26 @@ impl Parser:
         if repr_type_node != 0:
             emit_legacy_enum_decl_error()
             let extra_start = parse_disc_enum_variants(repr_type_node)
-            pool.add_extra(is_pub)
-            pool.add_extra(tp_start)
-            pool.add_extra(tp_count)
             var packed_kind = pack_type_decl_kind(TypeDeclKind.DiscEnum, is_ephemeral)
-            if pending_specified != 0:
-                packed_kind = packed_kind + TDK_FLAG_SPECIFIED
-            if pending_flags != 0:
-                packed_kind = packed_kind + TDK_FLAG_FLAGS
-            let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, packed_kind)
-            return finish_type_decl(node)
+            if pending_specified != 0: packed_kind = packed_kind + TDK_FLAG_SPECIFIED
+            if pending_flags != 0: packed_kind = packed_kind + TDK_FLAG_FLAGS
+            return emit_type_decl(start, name, extra_start, packed_kind, is_pub, tp_start, tp_count)
 
         if peek() == TokenKind.TK_L_BRACE:
             emit_legacy_struct_decl_error()
             let extra_start = parse_struct_body()
-            pool.add_extra(is_pub)
-            pool.add_extra(tp_start)
-            pool.add_extra(tp_count)
-            let struct_kind = struct_decl_kind(is_ephemeral)
-            let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, struct_kind)
-            return finish_type_decl(node)
+            return emit_type_decl(start, name, extra_start, struct_decl_kind(is_ephemeral), is_pub, tp_start, tp_count)
 
         if peek() == TokenKind.TK_PIPE or (peek() == TokenKind.TK_IDENT and is_enum_def()):
             emit_legacy_enum_decl_error()
             let extra_start = parse_enum_variants(start)
-            pool.add_extra(is_pub)
-            pool.add_extra(tp_start)
-            pool.add_extra(tp_count)
-            let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, pack_type_decl_kind(TypeDeclKind.Enum, is_ephemeral))
-            return finish_type_decl(node)
+            return emit_type_decl(start, name, extra_start, pack_type_decl_kind(TypeDeclKind.Enum, is_ephemeral), is_pub, tp_start, tp_count)
 
         if peek() == TokenKind.TK_KW_OPAQUE:
             advance()
             let extra_start = pool.extra_len()
             pool.add_extra(0)
-            pool.add_extra(is_pub)
-            pool.add_extra(tp_start)
-            pool.add_extra(tp_count)
-            let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, pack_type_decl_kind(TypeDeclKind.Opaque, is_ephemeral))
-            return finish_type_decl(node)
+            return emit_type_decl(start, name, extra_start, pack_type_decl_kind(TypeDeclKind.Opaque, is_ephemeral), is_pub, tp_start, tp_count)
 
         if peek() == TokenKind.TK_KW_UNION:
             advance()
@@ -2176,26 +2032,18 @@ impl Parser:
             else:
                 emit_error("expected union body")
                 return poisoned_expr()
-            pool.add_extra(is_pub)
-            pool.add_extra(tp_start)
-            pool.add_extra(tp_count)
             // §16.4: a union carries `@[repr(C)]` as a struct does (a
             // migrated C union, `cstr s = {0}`: its `zeroed()` needs it).
             var union_kind = pack_type_decl_kind(TypeDeclKind.Union, is_ephemeral)
             if pending_repr_c != 0: union_kind = union_kind + TDK_FLAG_REPR_C
-            let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, union_kind)
-            return finish_type_decl(node)
+            return emit_type_decl(start, name, extra_start, union_kind, is_pub, tp_start, tp_count)
 
         if peek() == TokenKind.TK_IDENT and is_ident_named("distinct"):
             advance()
             let aliased = parse_type_expr()
             let extra_start = pool.extra_len()
             pool.add_extra(aliased)
-            pool.add_extra(is_pub)
-            pool.add_extra(tp_start)
-            pool.add_extra(tp_count)
-            let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, pack_type_decl_kind(TypeDeclKind.Distinct, is_ephemeral))
-            return finish_type_decl(node)
+            return emit_type_decl(start, name, extra_start, pack_type_decl_kind(TypeDeclKind.Distinct, is_ephemeral), is_pub, tp_start, tp_count)
 
         if peek() == TokenKind.TK_KW_FN or
            peek() == TokenKind.TK_KW_EXTERN or
@@ -2210,11 +2058,7 @@ impl Parser:
             let aliased = parse_type_expr()
             let extra_start = pool.extra_len()
             pool.add_extra(aliased)
-            pool.add_extra(is_pub)
-            pool.add_extra(tp_start)
-            pool.add_extra(tp_count)
-            let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, pack_type_decl_kind(TypeDeclKind.Alias, is_ephemeral))
-            return finish_type_decl(node)
+            return emit_type_decl(start, name, extra_start, pack_type_decl_kind(TypeDeclKind.Alias, is_ephemeral), is_pub, tp_start, tp_count)
 
         emit_error("expected type body")
         0 as NodeId
@@ -2355,9 +2199,6 @@ impl Parser:
             if pending_inferred_disc_repr != 0:
                 sub_kind = TypeDeclKind.DiscEnum
 
-        pool.add_extra(is_pub)
-        pool.add_extra(tp_start)
-        pool.add_extra(tp_count)
         let is_disc_enum = sub_kind == TypeDeclKind.DiscEnum
         var packed_kind = pack_type_decl_kind(sub_kind, is_ephemeral)
         if is_disc_enum and pending_specified != 0:
@@ -2366,8 +2207,7 @@ impl Parser:
         // representation explicit or inferred (§4.4a, #1482).
         if is_disc_enum and pending_flags != 0:
             packed_kind = packed_kind + TDK_FLAG_FLAGS
-        let node = pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), name, extra_start, packed_kind)
-        return finish_type_decl(node)
+        emit_type_decl(start, name, extra_start, packed_kind, is_pub, tp_start, tp_count)
 
     // A struct declaration's kind with its pending layout attributes:
     // @[packed] / @[repr(packed)], @[bitpacked], @[repr(C)] and
@@ -2398,43 +2238,60 @@ impl Parser:
         pending_no_alloc = 0
         node
 
-    mut fn parse_struct_body() -> i32:
-        advance()  // consume {
-        skip_newlines()
-        let fields: List[i32] = []
-        let aligns: List[i32] = []
-        var field_count: i32 = 0
-
-        while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
-            // Check for per-field @[align(N)] attribute
-            var field_align: i32 = 0
-            if peek() == TokenKind.TK_AT:
-                let saved = pos
+    // Parses an optional per-field `@[align(N)]` attribute, returning N or 0.
+    mut fn parse_field_align_attr() -> i32:
+        if peek() != TokenKind.TK_AT: return 0
+        let saved = pos
+        advance()
+        if peek() != TokenKind.TK_L_BRACKET:
+            pos = saved
+            return 0
+        advance()
+        if not is_ident_named("align"):
+            pos = saved
+            return 0
+        advance()
+        var field_align: i32 = 0
+        if peek() == TokenKind.TK_L_PAREN:
+            advance()
+            if peek() == TokenKind.TK_INT_LIT:
+                field_align = parse_i64(current_text()) as i32
                 advance()
-                if peek() == TokenKind.TK_L_BRACKET:
+                if peek() == TokenKind.TK_R_PAREN:
                     advance()
-                    if is_ident_named("align"):
-                        advance()
-                        if peek() == TokenKind.TK_L_PAREN:
-                            advance()
-                            if peek() == TokenKind.TK_INT_LIT:
-                                let atext = source.slice(current_start(), current_end())
-                                field_align = parse_i64(atext) as i32
-                                advance()
-                                if peek() == TokenKind.TK_R_PAREN:
-                                    advance()
-                        if peek() == TokenKind.TK_R_BRACKET:
-                            advance()
-                            skip_newlines()
-                    else:
-                        pos = saved
-                else:
-                    pos = saved
+        if peek() == TokenKind.TK_R_BRACKET:
+            advance()
+            skip_newlines()
+        field_align
 
+    mut fn parse_struct_body() -> i32: parse_struct_body_impl(true)
+
+    mut fn parse_struct_body_block() -> i32: parse_struct_body_impl(false)
+
+    mut fn parse_struct_body_impl(braced: bool) -> i32:
+        if braced:
+            advance()  // consume {
+            skip_newlines()
+        let fields = []
+        let aligns = []
+        var field_count: i32 = 0
+        var field_col = -1
+
+        while peek() != TokenKind.TK_EOF:
+            if braced:
+                if peek() == TokenKind.TK_R_BRACE: break
+            else:
+                let cur_col = column_of(source, current_start())
+                if field_col < 0: field_col = cur_col
+                else if cur_col != field_col: break
+
+            let field_align = parse_field_align_attr()
             var field_pub: i32 = 0
             if peek() == TokenKind.TK_KW_PUB:
                 field_pub = 1
                 advance()
+            if not braced and not at_field_name():
+                break
             let field_name = expect_field_name()
             if field_name == 0:
                 break
@@ -2452,86 +2309,19 @@ impl Parser:
             if peek() == TokenKind.TK_COMMA:
                 advance()
                 skip_newlines()
+            if not braced:
+                if peek() == TokenKind.TK_EOF or column_of(source, current_start()) != field_col:
+                    break
 
-        expect(TokenKind.TK_R_BRACE)
+        if braced:
+            expect(TokenKind.TK_R_BRACE)
         let extra_start = pool.extra_len()
         pool.add_extra(field_count)
         for field in fields:
             pool.add_extra(field)
         // Alignment array: one entry per field (0 = natural)
-        for fi in 0..field_count:
-            pool.add_extra(aligns[fi])
-        extra_start
-
-    mut fn parse_struct_body_block() -> i32:
-        let fields: List[i32] = []
-        let aligns: List[i32] = []
-        var field_count: i32 = 0
-        var field_col = -1
-
-        while peek() != TokenKind.TK_EOF:
-            let cur_col = column_of(source, current_start())
-            if field_col < 0:
-                field_col = cur_col
-            else if cur_col != field_col:
-                break
-
-            var field_align: i32 = 0
-            if peek() == TokenKind.TK_AT:
-                let saved = pos
-                advance()
-                if peek() == TokenKind.TK_L_BRACKET:
-                    advance()
-                    if is_ident_named("align"):
-                        advance()
-                        if peek() == TokenKind.TK_L_PAREN:
-                            advance()
-                            if peek() == TokenKind.TK_INT_LIT:
-                                let atext = source.slice(current_start(), current_end())
-                                field_align = parse_i64(atext) as i32
-                                advance()
-                                if peek() == TokenKind.TK_R_PAREN:
-                                    advance()
-                        if peek() == TokenKind.TK_R_BRACKET:
-                            advance()
-                            skip_newlines()
-                    else:
-                        pos = saved
-                else:
-                    pos = saved
-            var field_pub: i32 = 0
-            if peek() == TokenKind.TK_KW_PUB:
-                field_pub = 1
-                advance()
-            if not at_field_name():
-                break
-            let field_name = expect_field_name()
-            let (field_type, field_default) = parse_field_type_and_default()
-            if field_type == 0:
-                break
-
-            fields.push(field_name)
-            fields.push(field_type as i32)
-            fields.push(field_default as i32)
-            aligns.push(field_align + field_pub * FIELD_PUB_ALIGN_FLAG)
-            field_count = field_count + 1
-
-            skip_newlines()
-            if peek() == TokenKind.TK_COMMA:
-                advance()
-                skip_newlines()
-            if peek() == TokenKind.TK_EOF:
-                break
-            let next_col = column_of(source, current_start())
-            if next_col != field_col:
-                break
-
-        let extra_start = pool.extra_len()
-        pool.add_extra(field_count)
-        for field in fields:
-            pool.add_extra(field)
-        for fi in 0..field_count:
-            pool.add_extra(aligns[fi])
+        for align in aligns:
+            pool.add_extra(align)
         extra_start
 
     mut fn is_enum_def() -> bool:
@@ -2570,6 +2360,34 @@ impl Parser:
             pool.add_extra(record)
         extra_start
 
+    // Parses an optional `(name: Type, Type, ...)` enum variant payload list.
+    // Returns `(had_parens, payload_type_nodes)`.
+    mut fn parse_enum_payload_types() -> (bool, List[i32]):
+        let payloads: List[i32] = []
+        if peek() != TokenKind.TK_L_PAREN:
+            return (false, payloads)
+        advance()
+        while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
+            // Support named payload fields: Variant(name: Type, ...)
+            if peek() == TokenKind.TK_IDENT and
+               pos + 1 < tokens.len() and
+               tokens.get_tag(pos + 1) == TokenKind.TK_COLON:
+                advance()
+                advance()
+                skip_newlines()
+            let before_payload = pos
+            let pty = parse_type_expr()
+            payloads.push(pty as i32)
+            if peek() == TokenKind.TK_COMMA:
+                advance()
+                skip_newlines()
+            else if peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
+                emit_error("expected ',' or ')' in enum payload")
+                if pos == before_payload:
+                    advance()
+        expect(TokenKind.TK_R_PAREN)
+        (true, payloads)
+
     // Parses `| A | B(payload, ...)` variants without writing extras, so an
     // `error E from X =` declaration can put its generated wrappers first (D57).
     // A variant on a line of its own with no `|` is indented under its
@@ -2577,9 +2395,9 @@ impl Parser:
     // item (`error E = ...`, `c facade f:`, `resource type T`), #3131.
     mut fn parse_enum_variant_list(decl_start: i32) -> EnumVariantList:
         let decl_indent = line_indent_of(source, decl_start)
-        let variants: List[i32] = []
-        let name_starts: List[i32] = []
-        let name_ends: List[i32] = []
+        let variants = []
+        let name_starts = []
+        let name_ends = []
         var variant_count: i32 = 0
 
         if peek() == TokenKind.TK_PIPE:
@@ -2590,30 +2408,7 @@ impl Parser:
             name_starts.push(current_start())
             name_ends.push(current_end())
             let vname = expect_ident()
-            let payloads: List[i32] = []
-
-            if peek() == TokenKind.TK_L_PAREN:
-                advance()
-                while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                    // Support named payload fields: Variant(name: Type, ...)
-                    if peek() == TokenKind.TK_IDENT and
-                       pos + 1 < tokens.len() and
-                       tokens.get_tag(pos + 1) == TokenKind.TK_COLON:
-                        advance()
-                        advance()
-                        skip_newlines()
-
-                    let before_payload = pos
-                    let pty = parse_type_expr()
-                    payloads.push(pty as i32)
-                    if peek() == TokenKind.TK_COMMA:
-                        advance()
-                        skip_newlines()
-                    else if peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                        emit_error("expected ',' or ')' in enum payload")
-                        if pos == before_payload:
-                            advance()
-                expect(TokenKind.TK_R_PAREN)
+            let (_, payloads) = parse_enum_payload_types()
 
             variants.push(vname)
             variants.push(payloads.len() as i32)
@@ -2658,126 +2453,47 @@ impl Parser:
                 pidx = pidx + 1
         extra_start
 
-    // A braced backing-less enum body: a plain ADT enum, or a discriminant
-    // enum in the inferred i32 under @[flags] (#1482) or with an explicit
-    // `= N` on any variant (#1769).
-    mut fn parse_enum_variants_braced(flags: bool) -> i32:
+    mut fn parse_enum_variants_braced(flags: bool) -> i32: parse_enum_variants_backingless(flags, true)
+
+    mut fn parse_enum_variants_block(flags: bool) -> i32: parse_enum_variants_backingless(flags, false)
+
+    // Parses a backing-less enum body (braced or indented block). Collects each
+    // variant's name, payloads, and optional explicit discriminant (#309, #1482, #1769).
+    mut fn parse_enum_variants_backingless(flags: bool, braced: bool) -> i32:
         pending_inferred_disc_repr = 0
         let synth_pos = current_start()
-        advance()
-        skip_newlines()
-        let names: List[i32] = []
-        let discs: List[i32] = []
-        let pcounts: List[i32] = []
-        let payloads_flat: List[i32] = []
-        var has_payload = false
-        var has_disc = false
-
-        while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
-            if peek() == TokenKind.TK_PIPE or peek() == TokenKind.TK_COMMA:
-                advance()
-                skip_newlines()
-                continue
-            let vname = expect_ident()
-            if vname == 0:
-                break
-            var pcount: i32 = 0
-            if peek() == TokenKind.TK_L_PAREN:
-                has_payload = true
-                advance()
-                while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                    if peek() == TokenKind.TK_IDENT and
-                       pos + 1 < tokens.len() and
-                       tokens.get_tag(pos + 1) == TokenKind.TK_COLON:
-                        advance()
-                        advance()
-                        skip_newlines()
-                    let before_payload = pos
-                    let pty = parse_type_expr()
-                    payloads_flat.push(pty as i32)
-                    pcount = pcount + 1
-                    if peek() == TokenKind.TK_COMMA:
-                        advance()
-                        skip_newlines()
-                    else if peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                        emit_error("expected ',' or ')' in enum payload")
-                        if pos == before_payload:
-                            advance()
-                expect(TokenKind.TK_R_PAREN)
-            var disc_node: i32 = 0
-            if peek() == TokenKind.TK_EQ:
-                advance()
-                skip_newlines()
-                disc_node = parse_disc_value_node()
-                has_disc = true
-            names.push(vname)
-            discs.push(disc_node)
-            pcounts.push(pcount)
-
+        if braced:
+            advance()
             skip_newlines()
-            if peek() == TokenKind.TK_PIPE or peek() == TokenKind.TK_COMMA:
-                advance()
-                skip_newlines()
-            else if peek() == TokenKind.TK_IDENT:
-                continue
-        expect(TokenKind.TK_R_BRACE)
-        add_backingless_enum_extras(flags or has_disc, synth_pos, names, discs, pcounts, payloads_flat)
-
-    mut fn parse_enum_variants_block(flags: bool) -> i32:
-        // Parses a backing-less enum body. Collects each variant's name, payloads,
-        // and an optional explicit discriminant (the value node; Sema computes
-        // the auto-incremented ones). A fieldless enum infers an i32 backing
-        // (#309), and so does one with payloads under @[flags] (#1482) or
-        // with an explicit `= N` on any variant (#1769; the `= N` was parsed
-        // and dropped: the ADT format has no slot for it): it is a
-        // discriminant enum. With payloads, no @[flags] and no `= N` it
-        // stays a plain ADT enum.
-        pending_inferred_disc_repr = 0
-        let synth_pos = current_start()
-        let names: List[i32] = []
-        let discs: List[i32] = []
-        let pcounts: List[i32] = []
-        let payloads_flat: List[i32] = []
+        let names = []
+        let discs = []
+        let pcounts = []
+        let payloads_flat = []
         var variant_col = -1
         var has_payload = false
         var has_disc = false
 
         while peek() != TokenKind.TK_EOF:
-            let cur_col = column_of(source, current_start())
-            if variant_col < 0:
-                variant_col = cur_col
-            else if cur_col != variant_col:
-                break
-            if peek() == TokenKind.TK_PIPE:
-                advance()
+            if braced:
+                if peek() == TokenKind.TK_R_BRACE: break
+                if peek() == TokenKind.TK_PIPE or peek() == TokenKind.TK_COMMA:
+                    advance()
+                    skip_newlines()
+                    continue
+            else:
+                let cur_col = column_of(source, current_start())
+                if variant_col < 0: variant_col = cur_col
+                else if cur_col != variant_col: break
+                if peek() == TokenKind.TK_PIPE:
+                    advance()
+
             let vname = expect_ident()
             if vname == 0:
                 break
-            var pcount: i32 = 0
-            if peek() == TokenKind.TK_L_PAREN:
-                has_payload = true
-                advance()
-                while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                    if peek() == TokenKind.TK_IDENT and
-                       pos + 1 < tokens.len() and
-                       tokens.get_tag(pos + 1) == TokenKind.TK_COLON:
-                        advance()
-                        advance()
-                        skip_newlines()
-                    let before_payload = pos
-                    let pty = parse_type_expr()
-                    payloads_flat.push(pty as i32)
-                    pcount = pcount + 1
-                    if peek() == TokenKind.TK_COMMA:
-                        advance()
-                        skip_newlines()
-                    else if peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                        emit_error("expected ',' or ')' in enum payload")
-                        if pos == before_payload:
-                            advance()
-                expect(TokenKind.TK_R_PAREN)
-            // Optional explicit discriminant: it makes the enum a discriminant enum
-            // in the inferred i32 (#1769).
+            let (had_parens, payloads) = parse_enum_payload_types()
+            if had_parens: has_payload = true
+            for pty in payloads:
+                payloads_flat.push(pty)
             var disc_node: i32 = 0
             if peek() == TokenKind.TK_EQ:
                 advance()
@@ -2786,18 +2502,24 @@ impl Parser:
                 has_disc = true
             names.push(vname)
             discs.push(disc_node)
-            pcounts.push(pcount)
-            skip_newlines()
-            if peek() == TokenKind.TK_COMMA:
-                advance()
-                skip_newlines()
-            if peek() == TokenKind.TK_EOF:
-                break
-            let next_col = column_of(source, current_start())
-            if next_col != variant_col:
-                break
+            pcounts.push(payloads.len() as i32)
 
-        add_backingless_enum_extras(not has_payload or has_disc or flags, synth_pos, names, discs, pcounts, payloads_flat)
+            skip_newlines()
+            if braced:
+                if peek() == TokenKind.TK_PIPE or peek() == TokenKind.TK_COMMA:
+                    advance()
+                    skip_newlines()
+            else:
+                if peek() == TokenKind.TK_COMMA:
+                    advance()
+                    skip_newlines()
+                if peek() == TokenKind.TK_EOF or column_of(source, current_start()) != variant_col:
+                    break
+
+        if braced:
+            expect(TokenKind.TK_R_BRACE)
+        let as_disc = if braced: flags or has_disc else: not has_payload or has_disc or flags
+        add_backingless_enum_extras(as_disc, synth_pos, names, discs, pcounts, payloads_flat)
 
     // §4.4a: an explicit discriminant `= N` / `= -N` is an integer literal;
     // Sema evaluates it against the repr and computes the auto-incremented
@@ -2817,37 +2539,44 @@ impl Parser:
             return lit as i32
         pool.add_node(NodeKind.NK_UNARY, start, prev_end(), UnaryOp.UOP_NEGATE, lit as i32, 0) as i32
 
-    mut fn parse_disc_enum_variants(repr_type_node: i32) -> i32:
-        let variants: List[i32] = []
-        var variant_count: i32 = 0
+    mut fn parse_disc_enum_variants(repr_type_node: i32) -> i32: parse_disc_enum_variants_with(repr_type_node, EnumBodyStyle.Pipe)
 
-        if peek() == TokenKind.TK_PIPE:
+    mut fn parse_disc_enum_variants_braced(repr_type_node: i32) -> i32: parse_disc_enum_variants_with(repr_type_node, EnumBodyStyle.Braced)
+
+    mut fn parse_disc_enum_variants_block(repr_type_node: i32) -> i32: parse_disc_enum_variants_with(repr_type_node, EnumBodyStyle.Block)
+
+    mut fn parse_disc_enum_variants_with(repr_type_node: i32, style: EnumBodyStyle) -> i32:
+        if style == EnumBodyStyle.Braced:
+            advance()
+            skip_newlines()
+        else if style == EnumBodyStyle.Pipe and peek() == TokenKind.TK_PIPE:
             advance()
             skip_newlines()
 
-        while peek() == TokenKind.TK_IDENT:
-            let vname = expect_ident()
+        let variants = []
+        var variant_count: i32 = 0
+        var variant_col = -1
 
-            // Optional payload
-            let payloads: List[i32] = []
-            if peek() == TokenKind.TK_L_PAREN:
-                advance()
-                while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                    if peek() == TokenKind.TK_IDENT and
-                       pos + 1 < tokens.len() and
-                       tokens.get_tag(pos + 1) == TokenKind.TK_COLON:
-                        advance()
-                        advance()
-                        skip_newlines()
-                    let pty = parse_type_expr()
-                    payloads.push(pty as i32)
-                    if peek() == TokenKind.TK_COMMA:
-                        advance()
-                        skip_newlines()
-                    else if peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                        emit_error("expected ',' or ')' in enum payload")
-                        advance()
-                expect(TokenKind.TK_R_PAREN)
+        while peek() != TokenKind.TK_EOF:
+            if style == EnumBodyStyle.Pipe:
+                if peek() != TokenKind.TK_IDENT: break
+            else if style == EnumBodyStyle.Braced:
+                if peek() == TokenKind.TK_R_BRACE: break
+                if peek() == TokenKind.TK_PIPE or peek() == TokenKind.TK_COMMA:
+                    advance()
+                    skip_newlines()
+                    continue
+            else:
+                let cur_col = column_of(source, current_start())
+                if variant_col < 0: variant_col = cur_col
+                else if cur_col != variant_col: break
+                if peek() == TokenKind.TK_PIPE:
+                    advance()
+
+            let vname = expect_ident()
+            if vname == 0:
+                break
+            let (_, payloads) = parse_enum_payload_types()
 
             // Optional explicit discriminant: = value (0 = auto-increment)
             var disc_node: i32 = 0
@@ -2868,142 +2597,25 @@ impl Parser:
             variant_count = variant_count + 1
 
             skip_newlines()
-            if peek() == TokenKind.TK_PIPE:
-                advance()
-                skip_newlines()
-                continue
-            if peek() == TokenKind.TK_IDENT:
-                continue
-            break
+            if style == EnumBodyStyle.Pipe:
+                if peek() == TokenKind.TK_PIPE:
+                    advance()
+                    skip_newlines()
+                else if peek() != TokenKind.TK_IDENT:
+                    break
+            else if style == EnumBodyStyle.Braced:
+                if peek() == TokenKind.TK_PIPE or peek() == TokenKind.TK_COMMA:
+                    advance()
+                    skip_newlines()
+            else:
+                if peek() == TokenKind.TK_COMMA:
+                    advance()
+                    skip_newlines()
+                if peek() == TokenKind.TK_EOF or column_of(source, current_start()) != variant_col:
+                    break
 
-        let extra_start = pool.extra_len()
-        pool.add_extra(repr_type_node)
-        pool.add_extra(variant_count)
-        for variant in variants:
-            pool.add_extra(variant)
-        extra_start
-
-    mut fn parse_disc_enum_variants_braced(repr_type_node: i32) -> i32:
-        advance()
-        skip_newlines()
-        let variants: List[i32] = []
-        var variant_count: i32 = 0
-
-        while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
-            if peek() == TokenKind.TK_PIPE or peek() == TokenKind.TK_COMMA:
-                advance()
-                skip_newlines()
-                continue
-            let vname = expect_ident()
-            if vname == 0:
-                break
-            let payloads: List[i32] = []
-            if peek() == TokenKind.TK_L_PAREN:
-                advance()
-                while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                    if peek() == TokenKind.TK_IDENT and
-                       pos + 1 < tokens.len() and
-                       tokens.get_tag(pos + 1) == TokenKind.TK_COLON:
-                        advance()
-                        advance()
-                        skip_newlines()
-                    let pty = parse_type_expr()
-                    payloads.push(pty as i32)
-                    if peek() == TokenKind.TK_COMMA:
-                        advance()
-                        skip_newlines()
-                    else if peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                        emit_error("expected ',' or ')' in enum payload")
-                        advance()
-                expect(TokenKind.TK_R_PAREN)
-            var disc_node: i32 = 0
-            var has_explicit_disc = 0
-            if peek() == TokenKind.TK_EQ:
-                has_explicit_disc = 1
-                advance()
-                skip_newlines()
-                disc_node = parse_disc_value_node()
-            if pending_specified != 0 and has_explicit_disc == 0:
-                emit_error("@[specified] requires explicit discriminant value")
-            variants.push(vname)
-            variants.push(disc_node)
-            variants.push(payloads.len() as i32)
-            for payload in payloads:
-                variants.push(payload)
-            variant_count = variant_count + 1
-            skip_newlines()
-            if peek() == TokenKind.TK_PIPE or peek() == TokenKind.TK_COMMA:
-                advance()
-                skip_newlines()
-            else if peek() == TokenKind.TK_IDENT:
-                continue
-        expect(TokenKind.TK_R_BRACE)
-        let extra_start = pool.extra_len()
-        pool.add_extra(repr_type_node)
-        pool.add_extra(variant_count)
-        for variant in variants:
-            pool.add_extra(variant)
-        extra_start
-
-    mut fn parse_disc_enum_variants_block(repr_type_node: i32) -> i32:
-        let variants: List[i32] = []
-        var variant_count: i32 = 0
-        var variant_col = -1
-
-        while peek() != TokenKind.TK_EOF:
-            let cur_col = column_of(source, current_start())
-            if variant_col < 0:
-                variant_col = cur_col
-            else if cur_col != variant_col:
-                break
-            if peek() == TokenKind.TK_PIPE:
-                advance()
-            let vname = expect_ident()
-            if vname == 0:
-                break
-            let payloads: List[i32] = []
-            if peek() == TokenKind.TK_L_PAREN:
-                advance()
-                while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                    if peek() == TokenKind.TK_IDENT and
-                       pos + 1 < tokens.len() and
-                       tokens.get_tag(pos + 1) == TokenKind.TK_COLON:
-                        advance()
-                        advance()
-                        skip_newlines()
-                    let pty = parse_type_expr()
-                    payloads.push(pty as i32)
-                    if peek() == TokenKind.TK_COMMA:
-                        advance()
-                        skip_newlines()
-                    else if peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                        emit_error("expected ',' or ')' in enum payload")
-                        advance()
-                expect(TokenKind.TK_R_PAREN)
-            var disc_node: i32 = 0
-            var has_explicit_disc = 0
-            if peek() == TokenKind.TK_EQ:
-                has_explicit_disc = 1
-                advance()
-                skip_newlines()
-                disc_node = parse_disc_value_node()
-            if pending_specified != 0 and has_explicit_disc == 0:
-                emit_error("@[specified] requires explicit discriminant value")
-            variants.push(vname)
-            variants.push(disc_node)
-            variants.push(payloads.len() as i32)
-            for payload in payloads:
-                variants.push(payload)
-            variant_count = variant_count + 1
-            skip_newlines()
-            if peek() == TokenKind.TK_COMMA:
-                advance()
-                skip_newlines()
-            if peek() == TokenKind.TK_EOF:
-                break
-            let next_col = column_of(source, current_start())
-            if next_col != variant_col:
-                break
+        if style == EnumBodyStyle.Braced:
+            expect(TokenKind.TK_R_BRACE)
         let extra_start = pool.extra_len()
         pool.add_extra(repr_type_node)
         pool.add_extra(variant_count)
@@ -3103,6 +2715,31 @@ impl Parser:
         advance()
         expect_ident()
 
+    // Parses a string literal or `[ "a", "b", ... ]` option in `c_import(...)`.
+    mut fn parse_c_import_strings(option_name: &str, expect_msg: &str) -> List[i32]:
+        let out: List[i32] = []
+        if peek() == TokenKind.TK_L_BRACKET:
+            advance()
+            skip_newlines()
+            while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
+                if peek() == TokenKind.TK_STRING_LIT:
+                    out.push(intern.intern(source.slice(current_start() + 1, current_end() - 1)) as i32)
+                    advance()
+                else:
+                    emit_error("expected string literal in " ++ option_name)
+                    advance()
+                skip_newlines()
+                if peek() == TokenKind.TK_COMMA:
+                    advance()
+                    skip_newlines()
+            expect(TokenKind.TK_R_BRACKET)
+        else if peek() == TokenKind.TK_STRING_LIT:
+            out.push(intern.intern(source.slice(current_start() + 1, current_end() - 1)) as i32)
+            advance()
+        else:
+            emit_error(expect_msg)
+        out
+
     mut fn parse_c_import(start: i32) -> NodeId:
         advance()  // consume c_import
         if expect(TokenKind.TK_L_PAREN) == 0:
@@ -3139,10 +2776,7 @@ impl Parser:
             skip_newlines()
             if key == "link":
                 while peek() == TokenKind.TK_STRING_LIT:
-                    let ls = current_start()
-                    let le = current_end()
-                    let lib = source.slice((ls + 1), (le - 1))
-                    links.push(intern.intern(lib) as i32)
+                    links.push(intern.intern(source.slice(current_start() + 1, current_end() - 1)) as i32)
                     advance()
                     skip_newlines()
                     if peek() == TokenKind.TK_COMMA:
@@ -3154,30 +2788,8 @@ impl Parser:
                         pos = cp
                     break
             else if key == "allow_untranslated":
-                if peek() == TokenKind.TK_L_BRACKET:
-                    advance()
-                    skip_newlines()
-                    while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
-                        if peek() == TokenKind.TK_STRING_LIT:
-                            let as_ = current_start()
-                            let ae = current_end()
-                            allow_untranslated.push(intern.intern(source.slice((as_ + 1), (ae - 1))) as i32)
-                            advance()
-                        else:
-                            emit_error("expected string literal in allow_untranslated")
-                            advance()
-                        skip_newlines()
-                        if peek() == TokenKind.TK_COMMA:
-                            advance()
-                            skip_newlines()
-                    expect(TokenKind.TK_R_BRACKET)
-                else if peek() == TokenKind.TK_STRING_LIT:
-                    let as_ = current_start()
-                    let ae = current_end()
-                    allow_untranslated.push(intern.intern(source.slice((as_ + 1), (ae - 1))) as i32)
-                    advance()
-                else:
-                    emit_error("expected string literal or string array for allow_untranslated")
+                for s in parse_c_import_strings("allow_untranslated", "expected string literal or string array for allow_untranslated"):
+                    allow_untranslated.push(s)
             else if key == "no_methods":
                 // §16.2a: no_methods: true | "Type" | ["A", "B"]
                 if peek() == TokenKind.TK_TRUE:
@@ -3185,57 +2797,14 @@ impl Parser:
                     advance()
                 else if peek() == TokenKind.TK_FALSE:
                     advance()
-                else if peek() == TokenKind.TK_L_BRACKET:
-                    advance()
-                    skip_newlines()
-                    while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
-                        if peek() == TokenKind.TK_STRING_LIT:
-                            let ns = current_start()
-                            let ne = current_end()
-                            no_methods_types.push(intern.intern(source.slice((ns + 1), (ne - 1))) as i32)
-                            advance()
-                        else:
-                            emit_error("expected string literal in no_methods")
-                            advance()
-                        skip_newlines()
-                        if peek() == TokenKind.TK_COMMA:
-                            advance()
-                            skip_newlines()
-                    expect(TokenKind.TK_R_BRACKET)
-                else if peek() == TokenKind.TK_STRING_LIT:
-                    let ns = current_start()
-                    let ne = current_end()
-                    no_methods_types.push(intern.intern(source.slice((ns + 1), (ne - 1))) as i32)
-                    advance()
                 else:
-                    emit_error("expected true, a string literal, or a string array for no_methods")
+                    for s in parse_c_import_strings("no_methods", "expected true, a string literal, or a string array for no_methods"):
+                        no_methods_types.push(s)
             else if key == "only":
                 // §16.2: only: ["foo", "Bar"] — selective import; requested but
                 // inexpressible symbols fail loudly in the frontend.
-                if peek() == TokenKind.TK_L_BRACKET:
-                    advance()
-                    skip_newlines()
-                    while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
-                        if peek() == TokenKind.TK_STRING_LIT:
-                            let os = current_start()
-                            let oe = current_end()
-                            only_names.push(intern.intern(source.slice((os + 1), (oe - 1))) as i32)
-                            advance()
-                        else:
-                            emit_error("expected string literal in only")
-                            advance()
-                        skip_newlines()
-                        if peek() == TokenKind.TK_COMMA:
-                            advance()
-                            skip_newlines()
-                    expect(TokenKind.TK_R_BRACKET)
-                else if peek() == TokenKind.TK_STRING_LIT:
-                    let os = current_start()
-                    let oe = current_end()
-                    only_names.push(intern.intern(source.slice((os + 1), (oe - 1))) as i32)
-                    advance()
-                else:
-                    emit_error("expected a string literal or a string array for only")
+                for s in parse_c_import_strings("only", "expected a string literal or a string array for only"):
+                    only_names.push(s)
             else if key == "lang":
                 if peek() == TokenKind.TK_STRING_LIT:
                     let lang = source.slice(current_start() + 1, current_end() - 1)
@@ -3258,46 +2827,11 @@ impl Parser:
                     emit_error("expected true or false for strict")
             else if key == "owns" or key == "borrows" or key == "retains":
                 // #357/#602: ownership annotations — owns: ["ctor -> dtor"],
-                // borrows: ["fn(pi) -> ctor"], retains: ["fn(pi)"]. String or
-                // string array. (Two branches on push, not an aliased List binding:
-                // a copied List header would take the pushes and leave the original
-                // stale.)
-                if peek() == TokenKind.TK_L_BRACKET:
-                    advance()
-                    skip_newlines()
-                    while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
-                        if peek() == TokenKind.TK_STRING_LIT:
-                            let obs = current_start()
-                            let obe = current_end()
-                            let ob_sym = intern.intern(source.slice((obs + 1), (obe - 1))) as i32
-                            if key == "owns":
-                                owns_entries.push(ob_sym)
-                            else if key == "retains":
-                                retains_entries.push(ob_sym)
-                            else:
-                                borrows_entries.push(ob_sym)
-                            advance()
-                        else:
-                            emit_error("expected string literal in " ++ key)
-                            advance()
-                        skip_newlines()
-                        if peek() == TokenKind.TK_COMMA:
-                            advance()
-                            skip_newlines()
-                    expect(TokenKind.TK_R_BRACKET)
-                else if peek() == TokenKind.TK_STRING_LIT:
-                    let obs = current_start()
-                    let obe = current_end()
-                    let ob_sym = intern.intern(source.slice((obs + 1), (obe - 1))) as i32
-                    if key == "owns":
-                        owns_entries.push(ob_sym)
-                    else if key == "retains":
-                        retains_entries.push(ob_sym)
-                    else:
-                        borrows_entries.push(ob_sym)
-                    advance()
-                else:
-                    emit_error("expected a string literal or a string array for " ++ key)
+                // borrows: ["fn(pi) -> ctor"], retains: ["fn(pi)"].
+                for ob_sym in parse_c_import_strings(key, "expected a string literal or a string array for " ++ key):
+                    if key == "owns": owns_entries.push(ob_sym)
+                    else if key == "retains": retains_entries.push(ob_sym)
+                    else: borrows_entries.push(ob_sym)
             else:
                 emit_error("unknown c_import option")
                 while peek() != TokenKind.TK_COMMA and peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
@@ -3470,22 +3004,7 @@ impl Parser:
         if kind == NodeKind.NK_STRUCT_LIT and pool.get_data0(inner) != 0:
             return pool.add_node(NodeKind.NK_TYPE_NAMED, start, end, pool.get_data0(inner), 0, 0)
         if kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT:
-            let suffix = pool.literal_suffix(inner)
-            var name = ""
-            if suffix == LiteralSuffix.I8: name = "i8"
-            else if suffix == LiteralSuffix.I16: name = "i16"
-            else if suffix == LiteralSuffix.I32: name = "i32"
-            else if suffix == LiteralSuffix.I64: name = "i64"
-            else if suffix == LiteralSuffix.I128: name = "i128"
-            else if suffix == LiteralSuffix.Isize: name = "isize"
-            else if suffix == LiteralSuffix.U8: name = "u8"
-            else if suffix == LiteralSuffix.U16: name = "u16"
-            else if suffix == LiteralSuffix.U32: name = "u32"
-            else if suffix == LiteralSuffix.U64: name = "u64"
-            else if suffix == LiteralSuffix.U128: name = "u128"
-            else if suffix == LiteralSuffix.Usize: name = "usize"
-            else if suffix == LiteralSuffix.F32: name = "f32"
-            else if suffix == LiteralSuffix.F64: name = "f64"
+            let name = numeric_literal_suffix_name(pool.literal_suffix(inner))
             if name.len() > 0: return pool.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern(name), 0, 0)
         0 as NodeId
 
@@ -4157,24 +3676,11 @@ impl Parser:
                 emit_error("expected ':' or '{'")
                 break
 
-            var flags: i32 = 0
-            if method_vis == Visibility.Public:
-                flags = flags + FnFlags.PUB
-            if m_async != 0:
-                flags = flags + FnFlags.ASYNC
-            if m_gen != 0:
-                flags = flags + FnFlags.GEN
+            var flags = pending_common_fn_flags()
+            if method_vis == Visibility.Public: flags = flags + FnFlags.PUB
+            if m_async != 0: flags = flags + FnFlags.ASYNC
+            if m_gen != 0: flags = flags + FnFlags.GEN
             if m_comptime: flags = flags + FnFlags.COMPTIME
-            // The attributes above a method are the method's, as above a
-            // function. They were read and dropped here: `@[suspends]` on an
-            // impl-block method stated nothing, and a `no_suspend` block
-            // accepted the call (#727 found it moving std.sync's methods
-            // into impl blocks).
-            if pending_tailrec != 0: flags = flags + FnFlags.TAILREC
-            if pending_suspends != 0: flags = flags + FnFlags.SUSPENDS
-            if pending_must_use != 0: flags = flags + FnFlags.MUST_USE
-            if pending_inline != 0: flags = flags + FnFlags.INLINE
-            if pending_noinline != 0: flags = flags + FnFlags.NOINLINE
 
             var final_method_body = body
             if m_unsafe != 0:
@@ -4183,21 +3689,7 @@ impl Parser:
             let meta_flags = flags + required_param_count * FN_META_REQUIRED_UNIT
             let final_m_tp_start = if m_tp_count > 0: m_tp_start else: 0
             pool.add_fn_meta(fn_node, meta_flags, ret_type, m_params_start, param_count, final_m_tp_start, m_tp_count)
-            // An `@[effect]` pin above a method is that method's. It was
-            // left pending and attached to the next function declared
-            // outside the block.
-            attach_pending_effect_pins(fn_node)
-            if pending_no_alloc != 0:
-                pool.mark_no_alloc_fn(fn_node)
-                pending_no_alloc = 0
-            attach_global_writes(fn_node, method_global_writes)
-            attach_view_origins(fn_node, method_view_origins)
-            if pending_iter_of_self != 0:
-                pool.mark_iter_of_self_fn(fn_node)
-                pending_iter_of_self = 0
-            if pending_ffi_stack != 0:
-                pool.mark_ffi_stack_fn(fn_node)
-                pending_ffi_stack = 0
+            apply_pending_fn_attrs(fn_node, method_global_writes, method_view_origins)
             pool.add_decl(fn_node)
             impl_seen_nodes[seen_idx] = fn_node as i32
             method_count = method_count + 1
@@ -4340,22 +3832,7 @@ impl Parser:
             if op_code == 500 and peek() == TokenKind.TK_KW_MATCH:
                 advance()
                 skip_newlines()
-                var inline_match = false
-                if peek() == TokenKind.TK_COLON:
-                    advance()
-                else if peek() == TokenKind.TK_L_BRACE:
-                    inline_match = true
-                    advance()
-                else:
-                    emit_error("expected ':' or '{' after pipeline match")
-                    lhs = poisoned_expr()
-                    continue
-                if not inline_match and not skip_to_indented_body():
-                    lhs = poisoned_expr()
-                    continue
-                let arm_count = if inline_match: parse_inline_match_arms() else: parse_match_arms()
-                let arms_start = if arm_count > 0: pool.extra_len() - arm_count else: pool.extra_len()
-                lhs = pool.add_node(NodeKind.NK_MATCH, pool.get_start(lhs), prev_end(), lhs, arms_start, arm_count)
+                lhs = finish_match_expr(pool.get_start(lhs), lhs, "expected ':' or '{' after pipeline match")
                 continue
 
             let next_prec = if op_code == BinaryOp.OP_DEFAULT or op_code == 501: prec else: prec + 1
@@ -4431,24 +3908,22 @@ impl Parser:
 
         lhs
 
-// Returns encoded info: prec * 1000 + op_code, or 0 if not infix
-fn parser_infix_op_text(op_code: i32) -> str:
+// Single table of non-associative infix operators; returns "" for associative ops.
+fn parser_non_assoc_op_text(op_code: i32) -> str:
     if op_code == BinaryOp.OP_EQ: return "=="
     if op_code == BinaryOp.OP_NEQ: return "!="
     if op_code == BinaryOp.OP_IN: return "in"
     if op_code == BinaryOp.OP_NOT_IN: return "not in"
     if op_code == 506: return "=~"
     if op_code == 507: return "!~"
-    "operator"
+    ""
+
+fn parser_infix_op_text(op_code: i32) -> str:
+    let text = parser_non_assoc_op_text(op_code)
+    if text.len() > 0: text else: "operator"
 
 fn parser_infix_op_is_non_associative(op_code: i32) -> bool:
-    if op_code == BinaryOp.OP_EQ: return true
-    if op_code == BinaryOp.OP_NEQ: return true
-    if op_code == BinaryOp.OP_IN: return true
-    if op_code == BinaryOp.OP_NOT_IN: return true
-    if op_code == 506: return true  // =~
-    if op_code == 507: return true  // !~
-    false
+    parser_non_assoc_op_text(op_code).len() > 0
 
 impl Parser:
     fn infix_op() -> i32:
@@ -4665,6 +4140,24 @@ impl Parser:
 
 // ── Literal parsing ─────────────────────────────────────────────
 
+// Single source of truth for numeric literal suffixes (name, code, split offset).
+fn numeric_literal_suffix_name(suffix: i32) -> str:
+    if suffix == LiteralSuffix.Usize: return "usize"
+    if suffix == LiteralSuffix.Isize: return "isize"
+    if suffix == LiteralSuffix.U128: return "u128"
+    if suffix == LiteralSuffix.I128: return "i128"
+    if suffix == LiteralSuffix.U64: return "u64"
+    if suffix == LiteralSuffix.I64: return "i64"
+    if suffix == LiteralSuffix.U32: return "u32"
+    if suffix == LiteralSuffix.I32: return "i32"
+    if suffix == LiteralSuffix.U16: return "u16"
+    if suffix == LiteralSuffix.I16: return "i16"
+    if suffix == LiteralSuffix.U8: return "u8"
+    if suffix == LiteralSuffix.I8: return "i8"
+    if suffix == LiteralSuffix.F64: return "f64"
+    if suffix == LiteralSuffix.F32: return "f32"
+    ""
+
 fn numeric_literal_suffix_start(text: &str, suffix: &str) -> i32:
     let len = text.len()
     let slen = suffix.len()
@@ -4675,34 +4168,25 @@ fn numeric_literal_suffix_start(text: &str, suffix: &str) -> i32:
         return direct_start as i32
     -1
 
+// Returns `(LiteralSuffix, start_offset)`, or `(LiteralSuffix.None, -1)` if unsuffixed.
+fn numeric_literal_suffix_split(text: &str) -> (i32, i32):
+    let codes = [
+        LiteralSuffix.Usize, LiteralSuffix.Isize,
+        LiteralSuffix.U128, LiteralSuffix.I128,
+        LiteralSuffix.U64, LiteralSuffix.I64,
+        LiteralSuffix.U32, LiteralSuffix.I32,
+        LiteralSuffix.U16, LiteralSuffix.I16,
+        LiteralSuffix.U8, LiteralSuffix.I8,
+        LiteralSuffix.F64, LiteralSuffix.F32,
+    ]
+    for code in codes:
+        let start = numeric_literal_suffix_start(text, numeric_literal_suffix_name(code))
+        if start >= 0:
+            return (code, start)
+    (LiteralSuffix.None, -1)
+
 fn numeric_literal_suffix_start_any(text: &str) -> i32:
-    var start = numeric_literal_suffix_start(text, "usize")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "isize")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "u128")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "i128")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "u64")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "i64")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "u32")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "i32")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "u16")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "i16")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "u8")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "i8")
-    if start >= 0: return start
-    start = numeric_literal_suffix_start(text, "f64")
-    if start >= 0: return start
-    numeric_literal_suffix_start(text, "f32")
+    numeric_literal_suffix_split(text).1
 
 fn numeric_literal_suffix_is_separated(text: &str) -> bool:
     let start = numeric_literal_suffix_start_any(text)
@@ -4713,54 +4197,12 @@ impl Parser:
         emit_error_span("numeric separator '_' may not precede the type suffix; write 1_000u64 not 1_000_u64", start, end)
 
 fn numeric_literal_suffix_code(text: &str) -> i32:
-    if numeric_literal_suffix_start(text, "usize") >= 0: return LiteralSuffix.Usize
-    if numeric_literal_suffix_start(text, "isize") >= 0: return LiteralSuffix.Isize
-    if numeric_literal_suffix_start(text, "u128") >= 0: return LiteralSuffix.U128
-    if numeric_literal_suffix_start(text, "i128") >= 0: return LiteralSuffix.I128
-    if numeric_literal_suffix_start(text, "u64") >= 0: return LiteralSuffix.U64
-    if numeric_literal_suffix_start(text, "i64") >= 0: return LiteralSuffix.I64
-    if numeric_literal_suffix_start(text, "u32") >= 0: return LiteralSuffix.U32
-    if numeric_literal_suffix_start(text, "i32") >= 0: return LiteralSuffix.I32
-    if numeric_literal_suffix_start(text, "u16") >= 0: return LiteralSuffix.U16
-    if numeric_literal_suffix_start(text, "i16") >= 0: return LiteralSuffix.I16
-    if numeric_literal_suffix_start(text, "u8") >= 0: return LiteralSuffix.U8
-    if numeric_literal_suffix_start(text, "i8") >= 0: return LiteralSuffix.I8
-    if numeric_literal_suffix_start(text, "f64") >= 0: return LiteralSuffix.F64
-    if numeric_literal_suffix_start(text, "f32") >= 0: return LiteralSuffix.F32
-    LiteralSuffix.None
+    numeric_literal_suffix_split(text).0
 
 fn numeric_literal_core(text: &str) -> str:
-    let suffix = numeric_literal_suffix_code(text)
-    if suffix == LiteralSuffix.None:
-        return with_str_clone_ref(text)
-    if suffix == LiteralSuffix.Usize:
-        return text.slice(0, numeric_literal_suffix_start(text, "usize"))
-    if suffix == LiteralSuffix.Isize:
-        return text.slice(0, numeric_literal_suffix_start(text, "isize"))
-    if suffix == LiteralSuffix.U128:
-        return text.slice(0, numeric_literal_suffix_start(text, "u128"))
-    if suffix == LiteralSuffix.I128:
-        return text.slice(0, numeric_literal_suffix_start(text, "i128"))
-    if suffix == LiteralSuffix.U64:
-        return text.slice(0, numeric_literal_suffix_start(text, "u64"))
-    if suffix == LiteralSuffix.I64:
-        return text.slice(0, numeric_literal_suffix_start(text, "i64"))
-    if suffix == LiteralSuffix.U32:
-        return text.slice(0, numeric_literal_suffix_start(text, "u32"))
-    if suffix == LiteralSuffix.I32:
-        return text.slice(0, numeric_literal_suffix_start(text, "i32"))
-    if suffix == LiteralSuffix.U16:
-        return text.slice(0, numeric_literal_suffix_start(text, "u16"))
-    if suffix == LiteralSuffix.I16:
-        return text.slice(0, numeric_literal_suffix_start(text, "i16"))
-    if suffix == LiteralSuffix.U8:
-        return text.slice(0, numeric_literal_suffix_start(text, "u8"))
-    if suffix == LiteralSuffix.I8:
-        return text.slice(0, numeric_literal_suffix_start(text, "i8"))
-    if suffix == LiteralSuffix.F64:
-        return text.slice(0, numeric_literal_suffix_start(text, "f64"))
-    if suffix == LiteralSuffix.F32:
-        return text.slice(0, numeric_literal_suffix_start(text, "f32"))
+    let start = numeric_literal_suffix_split(text).1
+    if start >= 0:
+        return text.slice(0, start)
     with_str_clone_ref(text)
 
 fn int_literal_core_radix(core: &str) -> i32:
@@ -4871,6 +4313,51 @@ impl Parser:
     fn at_convention_decl() -> bool: current_ident_is("convention") and tokens.get_tag(pos + 1) == TokenKind.TK_IDENT
 
     fn current_text() -> str: source.slice(current_start(), current_end())
+
+    // Consumes a contextual facade keyword or emits `err` and returns false.
+    mut fn expect_facade_word(word: &str, err: &str) -> bool:
+        if not current_ident_is(word):
+            emit_error(err)
+            return false
+        advance()
+        true
+
+    // Parses an optional `(out param <ref>)` suffix on `from <fn>` in both
+    // contract clauses and convention rules. Returns 0 if absent, -1 on error.
+    mut fn parse_facade_from_out_ref(err: &str) -> i32:
+        if peek() != TokenKind.TK_L_PAREN: return 0
+        advance()
+        if not expect_facade_word("out", err): return -1
+        let out_ref = parse_facade_param_ref()
+        if out_ref == 0: return -1
+        if expect(TokenKind.TK_R_PAREN) == 0: return -1
+        out_ref
+
+    // Parses an optional `extends <Base>` clause on a `resource` or `handle` header.
+    // Returns 0 if absent, -1 on error, or the Extends clause node.
+    mut fn parse_facade_optional_extends() -> i32:
+        if not current_ident_is("extends"): return 0
+        let ex_start = current_start()
+        advance()
+        let base_sym = expect_ident()
+        if base_sym == 0: return -1
+        let ex_extra = pool.extra_len()
+        pool.add_extra(base_sym)
+        pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, ex_start, prev_end(), ContractAsyncClause.Extends as i32, ex_extra, 1) as i32
+
+    // Parses `C1, C2, ...` after `ok` in `ok ...` or `init ..., ok ...`.
+    // Returns `(entries, ok)`.
+    mut fn parse_facade_ok_entries() -> (List[i32], bool):
+        let entries: List[i32] = []
+        let first = parse_facade_ok_entry()
+        if first == 0: return (entries, false)
+        entries.push(first)
+        while peek() == TokenKind.TK_COMMA:
+            advance()
+            let more = parse_facade_ok_entry()
+            if more == 0: return (entries, false)
+            entries.push(more)
+        (entries, true)
 
     mut fn parse_c_facade(start: i32) -> NodeId:
         advance()
@@ -5008,24 +4495,13 @@ impl Parser:
         if pat == 0: return 0
         ops.push(pat)
         if kind == CONTRACT_CLAUSE_FROM:
-            var out_ref: i32 = 0
-            if peek() == TokenKind.TK_L_PAREN:
-                advance()
-                if not current_ident_is("out"):
-                    emit_error("expected 'out param <ref>' in from <pattern>(...) (§16.2b.4)")
-                    return 0
-                advance()
-                out_ref = parse_facade_param_ref()
-                if out_ref == 0: return 0
-                if expect(TokenKind.TK_R_PAREN) == 0: return 0
+            let out_ref = parse_facade_from_out_ref("expected 'out param <ref>' in from <pattern>(...) (§16.2b.4)")
+            if out_ref < 0: return 0
             ops.push(out_ref)
         else if kind == CONTRACT_CLAUSE_INIT:
             if peek() == TokenKind.TK_L_PAREN:
                 advance()
-                if not current_ident_is("self"):
-                    emit_error("an in-place initializer rule is written 'init <pattern>(self)' (§16.2b.4)")
-                    return 0
-                advance()
+                if not expect_facade_word("self", "an in-place initializer rule is written 'init <pattern>(self)' (§16.2b.4)"): return 0
                 if expect(TokenKind.TK_R_PAREN) == 0: return 0
             ops.push(0)
         // D209/D258: a drop, destroys, or retain clause carries the parameter that
@@ -5083,28 +4559,33 @@ impl Parser:
             let extra_start = pool.extra_len()
             for clause in clauses: pool.add_extra(clause)
             return pool.add_node(NodeKind.NK_CONTRACT_FN, start, facade_item_end(head_end, clauses), name, extra_start, clauses.len() as i32) as i32
-        if current_ident_is("resource"):
+        if current_ident_is("resource") or current_ident_is("handle"):
+            let is_handle = current_ident_is("handle")
             advance()
             let name = expect_ident()
             if name == 0: return 0
-            if not current_ident_is("wraps"):
-                emit_error("expected 'wraps <representation>' after the resource name (§16.2b.3)")
-                return 0
-            advance()
+            let wraps_err = if is_handle: "expected 'wraps <representation>' after the handle name (§16.2b.9)" else: "expected 'wraps <representation>' after the resource name (§16.2b.3)"
+            if not expect_facade_word("wraps", wraps_err): return 0
             let repr = parse_type_expr()
             if repr == 0: return 0
-            var extends_clause: i32 = 0
-            if current_ident_is("extends"):
-                let ex_start = current_start()
-                advance()
-                let base_sym = expect_ident()
-                if base_sym == 0: return 0
-                let ex_extra = pool.extra_len()
-                pool.add_extra(base_sym)
-                extends_clause = pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, ex_start, prev_end(), ContractAsyncClause.Extends as i32, ex_extra, 1) as i32
+            let extends_clause = parse_facade_optional_extends()
+            if extends_clause < 0: return 0
             let head_end = prev_end()
             let (clauses, ok) = parse_facade_clauses(col, true)
             if not ok: return 0
+            if is_handle:
+                if clauses.len() > 0:
+                    emit_error("a callback-scope handle states no clauses: nothing produces or destroys it, and its operations are fn items stated 'of' it (§16.2b.9)")
+                    return 0
+                let marker = pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, prev_end(), CONTRACT_CLAUSE_HANDLE, pool.extra_len(), 0)
+                let extra_start = pool.extra_len()
+                pool.add_extra(repr as i32)
+                pool.add_extra(marker as i32)
+                var hcount: i32 = 1
+                if extends_clause != 0:
+                    pool.add_extra(extends_clause)
+                    hcount += 1
+                return pool.add_node(NodeKind.NK_CONTRACT_RESOURCE, start, prev_end(), name, extra_start, hcount) as i32
             let extra_start = pool.extra_len()
             pool.add_extra(repr as i32)
             var total_clauses = clauses.len() as i32
@@ -5113,43 +4594,6 @@ impl Parser:
                 total_clauses += 1
             for clause in clauses: pool.add_extra(clause)
             return pool.add_node(NodeKind.NK_CONTRACT_RESOURCE, start, facade_item_end(head_end, clauses), name, extra_start, total_clauses) as i32
-        if current_ident_is("handle"):
-            // `handle Name wraps *mut T [extends Base]` (§16.2b.9, D255): a
-            // callback-scope representation. It is a resource item whose
-            // marker clause is CONTRACT_CLAUSE_HANDLE (plus optional EXTENDS).
-            advance()
-            let name = expect_ident()
-            if name == 0: return 0
-            if not current_ident_is("wraps"):
-                emit_error("expected 'wraps <representation>' after the handle name (§16.2b.9)")
-                return 0
-            advance()
-            let repr = parse_type_expr()
-            if repr == 0: return 0
-            var extends_clause: i32 = 0
-            if current_ident_is("extends"):
-                let ex_start = current_start()
-                advance()
-                let base_sym = expect_ident()
-                if base_sym == 0: return 0
-                let ex_extra = pool.extra_len()
-                pool.add_extra(base_sym)
-                extends_clause = pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, ex_start, prev_end(), ContractAsyncClause.Extends as i32, ex_extra, 1) as i32
-            let (clauses, ok) = parse_facade_clauses(col, true)
-            if not ok: return 0
-            if clauses.len() > 0:
-                emit_error("a callback-scope handle states no clauses: nothing produces or destroys it, and its operations are fn items stated 'of' it (§16.2b.9)")
-                return 0
-            let marker_extra = pool.extra_len()
-            let marker = pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, start, prev_end(), CONTRACT_CLAUSE_HANDLE, marker_extra, 0)
-            let extra_start = pool.extra_len()
-            pool.add_extra(repr as i32)
-            pool.add_extra(marker as i32)
-            var hcount: i32 = 1
-            if extends_clause != 0:
-                pool.add_extra(extends_clause)
-                hcount += 1
-            return pool.add_node(NodeKind.NK_CONTRACT_RESOURCE, start, prev_end(), name, extra_start, hcount) as i32
         if current_ident_is("message"):
             // D216: `message Name wraps CRecord`, a polled tagged message. It
             // has no producer-and-drop lifecycle, so it is its own item.
@@ -5524,16 +4968,8 @@ impl Parser:
             let producer = expect_ident()
             if producer == 0: return 0
             ops.push(producer)
-            var out_ref: i32 = 0
-            if peek() == TokenKind.TK_L_PAREN:
-                advance()
-                if not current_ident_is("out"):
-                    emit_error("expected 'out param <ref>' in from <producer>(...) (§16.2b.4)")
-                    return 0
-                advance()
-                out_ref = parse_facade_param_ref()
-                if out_ref == 0: return 0
-                if expect(TokenKind.TK_R_PAREN) == 0: return 0
+            let out_ref = parse_facade_from_out_ref("expected 'out param <ref>' in from <producer>(...) (§16.2b.4)")
+            if out_ref < 0: return 0
             ops.push(out_ref)
         else if word == "init" or word == "preinit":
             kind = if word == "init": CONTRACT_CLAUSE_INIT else: CONTRACT_CLAUSE_PREINIT
@@ -5564,18 +5000,10 @@ impl Parser:
             // follow the position operand in the clause's operands.
             if word == "init" and peek() == TokenKind.TK_COMMA:
                 advance()
-                if not current_ident_is("ok"):
-                    emit_error("after 'init <fn>(...),' write the initializer's own success status: 'ok <CONST>' (§16.2b.4)")
-                    return 0
-                advance()
-                let first = parse_facade_ok_entry()
-                if first == 0: return 0
-                ops.push(first)
-                while peek() == TokenKind.TK_COMMA:
-                    advance()
-                    let more = parse_facade_ok_entry()
-                    if more == 0: return 0
-                    ops.push(more)
+                if not expect_facade_word("ok", "after 'init <fn>(...),' write the initializer's own success status: 'ok <CONST>' (§16.2b.4)"): return 0
+                let (entries, ok) = parse_facade_ok_entries()
+                if not ok: return 0
+                for entry in entries: ops.push(entry)
         else if word == "drop":
             kind = CONTRACT_CLAUSE_DROP
             let f = expect_ident()
@@ -5609,14 +5037,9 @@ impl Parser:
             // listed constant or lower-bound predicate is success. Sema
             // verifies each and where each form is allowed.
             kind = CONTRACT_CLAUSE_OK
-            let c = parse_facade_ok_entry()
-            if c == 0: return 0
-            ops.push(c)
-            while peek() == TokenKind.TK_COMMA:
-                advance()
-                let more = parse_facade_ok_entry()
-                if more == 0: return 0
-                ops.push(more)
+            let (entries, ok) = parse_facade_ok_entries()
+            if not ok: return 0
+            for entry in entries: ops.push(entry)
         else if word == "null":
             // `null status CONST` (#3121, §16.2b.4, §31.5): failure status
             // carried by `FailedWithResource` when a consuming same-type
@@ -7452,44 +6875,49 @@ impl Parser:
             return false
         true
 
+    // Parses `[: expr]` after a field name in a struct literal or record update;
+    // bare `name` expands to shorthand `name: name`.
+    mut fn parse_field_init_value(start: i32, fname: i32) -> NodeId:
+        if peek() == TokenKind.TK_COLON:
+            advance()
+            skip_newlines()
+            return parse_expr()
+        pool.add_node(NodeKind.NK_IDENT, start, prev_end(), fname, 0, 0)
+
+    mut fn emit_struct_lit(start: i32, struct_name: i32, fields: &List[i32], field_count: i32) -> NodeId:
+        let extra_start = pool.extra_len()
+        for field in fields:
+            pool.add_extra(field)
+        pool.add_node(NodeKind.NK_STRUCT_LIT, start, prev_end(), struct_name, extra_start, field_count)
+
     mut fn parse_struct_literal(lhs: i32) -> NodeId:
         let struct_name = pool.get_data0(lhs as NodeId)
+        let start = pool.get_start(lhs as NodeId)
         advance()  // consume {
         skip_newlines()
 
         if is_positional_struct_literal():
             return parse_positional_struct_literal(lhs, struct_name)
 
-        let fields: List[i32] = []
+        let fields = []
         var field_count: i32 = 0
         while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
             let fname = expect_field_name()
             if fname == 0:
                 break
-            if peek() == TokenKind.TK_COLON:
-                advance()
-                skip_newlines()
-                let val = parse_expr()
-                fields.push(fname)
-                fields.push(val as i32)
-            else:
-                // Shorthand: name means name: name
-                let ident_node = pool.add_node(NodeKind.NK_IDENT, pool.get_start(lhs as NodeId), prev_end(), fname, 0, 0)
-                fields.push(fname)
-                fields.push(ident_node as i32)
+            let val = parse_field_init_value(start, fname)
+            fields.push(fname)
+            fields.push(val as i32)
             field_count = field_count + 1
             skip_newlines()
             if peek() == TokenKind.TK_COMMA:
                 advance()
                 skip_newlines()
         expect(TokenKind.TK_R_BRACE)
-        let extra_start = pool.extra_len()
-        for field in fields:
-            pool.add_extra(field)
-        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs as NodeId), prev_end(), struct_name, extra_start, field_count)
+        emit_struct_lit(start, struct_name, fields, field_count)
 
     mut fn parse_positional_struct_literal(lhs: i32, struct_name: i32) -> NodeId:
-        let fields: List[i32] = []
+        let fields = []
         var field_count: i32 = 0
         while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
             // A field that is no expression (`left: n` after a positional
@@ -7508,17 +6936,15 @@ impl Parser:
                 advance()
                 skip_newlines()
         expect(TokenKind.TK_R_BRACE)
-        let extra_start = pool.extra_len()
-        for field in fields:
-            pool.add_extra(field)
-        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs as NodeId), prev_end(), struct_name, extra_start, field_count)
+        emit_struct_lit(pool.get_start(lhs as NodeId), struct_name, fields, field_count)
 
     mut fn parse_block_struct_literal(lhs: i32) -> NodeId:
         let struct_name = pool.get_data0(lhs as NodeId)
+        let start = pool.get_start(lhs as NodeId)
         advance()  // consume :
         skip_newlines()
         let block_col = column_of(source, current_start())
-        let fields: List[i32] = []
+        let fields = []
         var field_count: i32 = 0
         while peek() != TokenKind.TK_EOF:
             let cur_col = column_of(source, current_start())
@@ -7529,16 +6955,9 @@ impl Parser:
             let fname = expect_field_name()
             if fname == 0:
                 break
-            if peek() == TokenKind.TK_COLON:
-                advance()
-                skip_newlines()
-                let val = parse_expr()
-                fields.push(fname)
-                fields.push(val as i32)
-            else:
-                let ident_node = pool.add_node(NodeKind.NK_IDENT, pool.get_start(lhs as NodeId), prev_end(), fname, 0, 0)
-                fields.push(fname)
-                fields.push(ident_node as i32)
+            let val = parse_field_init_value(start, fname)
+            fields.push(fname)
+            fields.push(val as i32)
             field_count = field_count + 1
             if peek() == TokenKind.TK_NEWLINE:
                 let save = pos
@@ -7551,10 +6970,7 @@ impl Parser:
                     break
             else:
                 break
-        let extra_start = pool.extra_len()
-        for field in fields:
-            pool.add_extra(field)
-        pool.add_node(NodeKind.NK_STRUCT_LIT, pool.get_start(lhs as NodeId), prev_end(), struct_name, extra_start, field_count)
+        emit_struct_lit(start, struct_name, fields, field_count)
 
     mut fn parse_index_or_slice(lhs: i32) -> NodeId:
         advance()  // consume [
@@ -7643,6 +7059,33 @@ impl Parser:
         expect(TokenKind.TK_R_BRACKET)
         pool.add_node(NodeKind.NK_INDEX, pool.get_start(lhs as NodeId), prev_end(), lhs, index, 0 as NodeId)
 
+    // Parses `:[stop][:step]` after `start_expr` (0 if absent), returning an NK_INDEX_SPEC node.
+    mut fn parse_index_slice_tail(start: i32, start_expr: NodeId) -> NodeId:
+        advance()  // consume ':'
+        skip_newlines()
+        if peek() == TokenKind.TK_COLON:
+            advance()
+            skip_newlines()
+            let step = parse_index_expr()
+            return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), start_expr, 0, step as i32 + INDEX_SLICE * INDEX_KIND_SHIFT)
+        if peek() == TokenKind.TK_COMMA or peek() == TokenKind.TK_R_BRACKET:
+            return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), start_expr, 0, INDEX_SLICE * INDEX_KIND_SHIFT)
+        let stop = parse_index_expr()
+        skip_newlines()
+        if peek() == TokenKind.TK_COLON:
+            advance()
+            skip_newlines()
+            let step = parse_index_expr()
+            return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), start_expr, stop, step as i32 + INDEX_SLICE * INDEX_KIND_SHIFT)
+        pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), start_expr, stop, INDEX_SLICE * INDEX_KIND_SHIFT)
+
+    mut fn finish_multi_index(base: i32, specs: &List[i32]) -> NodeId:
+        expect(TokenKind.TK_R_BRACKET)
+        let extra_start = pool.extra_len()
+        for spec in specs:
+            pool.add_extra(spec)
+        pool.add_node(NodeKind.NK_MULTI_INDEX, pool.get_start(base as NodeId), prev_end(), base, extra_start, specs.len() as i32)
+
     mut fn parse_single_index_spec() -> NodeId:
         let start = current_start()
         // Ellipsis: ...
@@ -7657,51 +7100,16 @@ impl Parser:
                 return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), 0, 0, INDEX_NEWAXIS * INDEX_KIND_SHIFT)
         // Starts with ':' → slice with absent start
         if peek() == TokenKind.TK_COLON:
-            advance()
-            skip_newlines()
-            // '::step'
-            if peek() == TokenKind.TK_COLON:
-                advance()
-                skip_newlines()
-                let step = parse_index_expr()
-                return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), 0, 0, step as i32 + INDEX_SLICE * INDEX_KIND_SHIFT)
-            // ':' alone or ':stop' or ':stop:step'
-            if peek() == TokenKind.TK_COMMA or peek() == TokenKind.TK_R_BRACKET:
-                return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), 0, 0, INDEX_SLICE * INDEX_KIND_SHIFT)
-            let stop = parse_index_expr()
-            skip_newlines()
-            if peek() == TokenKind.TK_COLON:
-                advance()
-                skip_newlines()
-                let step = parse_index_expr()
-                return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), 0, stop, step as i32 + INDEX_SLICE * INDEX_KIND_SHIFT)
-            return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), 0, stop, INDEX_SLICE * INDEX_KIND_SHIFT)
+            return parse_index_slice_tail(start, 0 as NodeId)
         // Starts with expr → scalar or slice with start
         let expr = parse_index_expr()
         skip_newlines()
         if peek() != TokenKind.TK_COLON:
             return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), expr, 0, INDEX_SCALAR * INDEX_KIND_SHIFT)
-        // expr: → slice with start
-        advance()
-        skip_newlines()
-        if peek() == TokenKind.TK_COLON:
-            advance()
-            skip_newlines()
-            let step = parse_index_expr()
-            return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), expr, 0, step as i32 + INDEX_SLICE * INDEX_KIND_SHIFT)
-        if peek() == TokenKind.TK_COMMA or peek() == TokenKind.TK_R_BRACKET:
-            return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), expr, 0, INDEX_SLICE * INDEX_KIND_SHIFT)
-        let stop = parse_index_expr()
-        skip_newlines()
-        if peek() == TokenKind.TK_COLON:
-            advance()
-            skip_newlines()
-            let step = parse_index_expr()
-            return pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), expr, stop, step as i32 + INDEX_SLICE * INDEX_KIND_SHIFT)
-        pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), expr, stop, INDEX_SLICE * INDEX_KIND_SHIFT)
+        parse_index_slice_tail(start, expr)
 
     mut fn parse_multi_index(base: i32) -> NodeId:
-        let specs: List[i32] = []
+        let specs = []
         while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
             specs.push(parse_single_index_spec() as i32)
             skip_newlines()
@@ -7710,40 +7118,15 @@ impl Parser:
                 skip_newlines()
             else:
                 break
-        expect(TokenKind.TK_R_BRACKET)
-        let extra_start = pool.extra_len()
-        let count = specs.len() as i32
-        for i in 0..count:
-            pool.add_extra(specs[i])
-        pool.add_node(NodeKind.NK_MULTI_INDEX, pool.get_start(base as NodeId), prev_end(), base, extra_start, count)
+        finish_multi_index(base, specs)
 
     mut fn parse_multi_index_with_first(base: i32, first_expr: NodeId, has_colon: i32) -> NodeId:
         // First spec already partially parsed: we have first_expr, possibly followed by ':'
         let start = pool.get_start(first_expr)
-        let specs: List[i32] = []
+        let specs = []
         if has_colon != 0:
-            // first_expr: ... → slice starting at first_expr
-            advance()  // consume ':'
-            skip_newlines()
-            if peek() == TokenKind.TK_COLON:
-                advance()
-                skip_newlines()
-                let step = parse_index_expr()
-                specs.push(pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), first_expr, 0, step as i32 + INDEX_SLICE * INDEX_KIND_SHIFT) as i32)
-            else if peek() == TokenKind.TK_COMMA or peek() == TokenKind.TK_R_BRACKET:
-                specs.push(pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), first_expr, 0, INDEX_SLICE * INDEX_KIND_SHIFT) as i32)
-            else:
-                let stop = parse_index_expr()
-                skip_newlines()
-                if peek() == TokenKind.TK_COLON:
-                    advance()
-                    skip_newlines()
-                    let step = parse_index_expr()
-                    specs.push(pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), first_expr, stop, step as i32 + INDEX_SLICE * INDEX_KIND_SHIFT) as i32)
-                else:
-                    specs.push(pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), first_expr, stop, INDEX_SLICE * INDEX_KIND_SHIFT) as i32)
+            specs.push(parse_index_slice_tail(start, first_expr) as i32)
         else:
-            // No colon: first_expr is a scalar index spec
             specs.push(pool.add_node(NodeKind.NK_INDEX_SPEC, start, prev_end(), first_expr, 0, INDEX_SCALAR * INDEX_KIND_SHIFT) as i32)
         // Continue parsing remaining specs after comma
         skip_newlines()
@@ -7754,12 +7137,7 @@ impl Parser:
                 break
             specs.push(parse_single_index_spec() as i32)
             skip_newlines()
-        expect(TokenKind.TK_R_BRACKET)
-        let extra_start = pool.extra_len()
-        let count = specs.len() as i32
-        for i in 0..count:
-            pool.add_extra(specs[i])
-        pool.add_node(NodeKind.NK_MULTI_INDEX, pool.get_start(base as NodeId), prev_end(), base, extra_start, count)
+        finish_multi_index(base, specs)
 
     // Desugar [value; N] to NodeKind.NK_ARRAY_LIT with N copies of value
     // when N is an integer literal. Any other count (§4.3a: a `const`, or an
@@ -7991,6 +7369,27 @@ fn is_first_on_line(source: &str, pos: i32) -> bool:
     true
 
 impl Parser:
+    mut fn parse_expr_no_brace() -> NodeId:
+        let saved_sb = suppress_brace
+        suppress_brace = 1
+        let expr = parse_expr()
+        suppress_brace = saved_sb
+        expr
+
+    mut fn parse_optional_else_branch(chain_col: i32, chain_is_stmt: i32) -> NodeId:
+        let save = pos
+        skip_newlines()
+        let crossed_newline = pos != save
+        if peek() == TokenKind.TK_KW_ELSE:
+            let else_col = column_of(source, current_start())
+            if crossed_newline and chain_is_stmt != 0 and else_col != chain_col:
+                pos = save
+                return 0 as NodeId
+            advance()
+            return parse_if_else_body(chain_col, chain_is_stmt)
+        pos = save
+        0 as NodeId
+
     mut fn parse_if_else_body(chain_col: i32, chain_is_stmt: i32) -> NodeId:
         if peek() == TokenKind.TK_KW_IF:
             return parse_if_chain_arm(chain_col, chain_is_stmt)
@@ -8016,27 +7415,9 @@ impl Parser:
         if peek() == TokenKind.TK_KW_LET:
             return parse_if_let(start, chain_col, chain_is_stmt)
 
-        let saved_sb = suppress_brace
-        suppress_brace = 1
-        let cond = parse_expr()
-        suppress_brace = saved_sb
-
-        let if_col = chain_col
-        let is_stmt_if = chain_is_stmt != 0
+        let cond = parse_expr_no_brace()
         let then_body = parse_body()
-        var else_body = 0 as NodeId
-        let save = pos
-        skip_newlines()
-        let crossed_newline = pos != save
-        if peek() == TokenKind.TK_KW_ELSE:
-            let else_col = column_of(source, current_start())
-            if crossed_newline and is_stmt_if and else_col != if_col:
-                pos = save
-            else:
-                advance()
-                else_body = parse_if_else_body(chain_col, chain_is_stmt)
-        else:
-            pos = save
+        let else_body = parse_optional_else_branch(chain_col, chain_is_stmt)
 
         pool.add_node(NodeKind.NK_IF_EXPR, start, prev_end(), cond, then_body, else_body)
 
@@ -8045,10 +7426,7 @@ impl Parser:
         let pat = parse_pattern()
         if expect(TokenKind.TK_EQ) == 0:
             return poisoned_expr()
-        let saved_sb = suppress_brace
-        suppress_brace = 1
-        let subject = parse_expr()
-        suppress_brace = saved_sb
+        let subject = parse_expr_no_brace()
 
         // Store clauses as flat triples: (kind, data0, data1).
         // kind=0 → let clause (data0=pattern, data1=subject)
@@ -8067,39 +7445,18 @@ impl Parser:
                 let p = parse_pattern()
                 if expect(TokenKind.TK_EQ) == 0:
                     return poisoned_expr()
-                let saved_chain_sb = suppress_brace
-                suppress_brace = 1
-                let s = parse_expr()
-                suppress_brace = saved_chain_sb
+                let s = parse_expr_no_brace()
                 clauses.push(0)
                 clauses.push(p as i32)
                 clauses.push(s as i32)
             else:
-                let saved_chain_sb = suppress_brace
-                suppress_brace = 1
-                let cond = parse_expr()
-                suppress_brace = saved_chain_sb
+                let cond = parse_expr_no_brace()
                 clauses.push(1)
                 clauses.push(cond as i32)
                 clauses.push(0)
 
-        let if_col = chain_col
-        let is_stmt_if = chain_is_stmt != 0
         let then_body = parse_body()
-
-        var else_body = 0 as NodeId
-        let save = pos
-        skip_newlines()
-        let crossed_newline = pos != save
-        if peek() == TokenKind.TK_KW_ELSE:
-            let else_col = column_of(source, current_start())
-            if crossed_newline and is_stmt_if and else_col != if_col:
-                pos = save
-            else:
-                advance()
-                else_body = parse_if_else_body(chain_col, chain_is_stmt)
-        else:
-            pos = save
+        var else_body = parse_optional_else_branch(chain_col, chain_is_stmt)
         // #1179: a missing else is a missing arm (D43), never a fabricated 0.
         if else_body == 0:
             else_body = pool.add_node(NodeKind.NK_BLOCK, start, start, 0, 0, 0)
@@ -8393,6 +7750,14 @@ impl Parser:
                 return true
         false
 
+    mut fn parse_optional_colon_or_braced_body() -> NodeId:
+        if peek() == TokenKind.TK_L_BRACE:
+            advance()
+            return parse_braced_body()
+        if peek() == TokenKind.TK_COLON:
+            advance()
+        parse_block_or_expr()
+
     mut fn parse_scope_expr() -> NodeId:
         let start = current_start()
         advance()
@@ -8403,14 +7768,7 @@ impl Parser:
                 advance()
         else if peek() == TokenKind.TK_FAT_ARROW:
             advance()
-        var body = 0 as NodeId
-        if peek() == TokenKind.TK_L_BRACE:
-            advance()
-            body = parse_braced_body()
-        else:
-            if peek() == TokenKind.TK_COLON:
-                advance()
-            body = parse_block_or_expr()
+        let body = parse_optional_colon_or_braced_body()
         pool.add_node(NodeKind.NK_SCOPE, start, prev_end(), scope_name, body, 0)
 
     mut fn parse_async_expr() -> NodeId:
@@ -8430,24 +7788,10 @@ impl Parser:
                 if peek() == TokenKind.TK_IDENT:
                     scope_name = expect_ident()
                 expect(TokenKind.TK_PIPE)
-            var body = 0 as NodeId
-            if peek() == TokenKind.TK_L_BRACE:
-                advance()
-                body = parse_braced_body()
-            else:
-                if peek() == TokenKind.TK_COLON:
-                    advance()
-                body = parse_block_or_expr()
+            let body = parse_optional_colon_or_braced_body()
             return pool.add_node(NodeKind.NK_ASYNC_SCOPE, start, prev_end(), scope_name, body, 0)
 
-        var body = 0 as NodeId
-        if peek() == TokenKind.TK_L_BRACE:
-            advance()
-            body = parse_braced_body()
-        else:
-            if peek() == TokenKind.TK_COLON:
-                advance()
-            body = parse_block_or_expr()
+        let body = parse_optional_colon_or_braced_body()
         pool.add_node(NodeKind.NK_ASYNC_BLOCK, start, prev_end(), body, 0, 0)
 
     mut fn parse_select_await() -> NodeId:
@@ -8527,10 +7871,7 @@ impl Parser:
         if peek() == TokenKind.TK_KW_LET:
             return parse_while_let(start)
 
-        let saved_sb = suppress_brace
-        suppress_brace = 1
-        let cond = parse_expr()
-        suppress_brace = saved_sb
+        let cond = parse_expr_no_brace()
         let body = parse_body()
         pool.add_node(NodeKind.NK_WHILE, start, prev_end(), cond, body, label)
 
@@ -8558,10 +7899,7 @@ impl Parser:
         let pat = parse_pattern()
         if expect(TokenKind.TK_EQ) == 0:
             return poisoned_expr()
-        let saved_sb = suppress_brace
-        suppress_brace = 1
-        let subject = parse_expr()
-        suppress_brace = saved_sb
+        let subject = parse_expr_no_brace()
         let body = parse_body()
 
         // Desugar to: loop: match subject { pat -> body, _ -> break }
@@ -8581,7 +7919,10 @@ impl Parser:
         let body = parse_body()
         pool.add_node(NodeKind.NK_LOOP, start, prev_end(), body, label, 0)
 
-    mut fn for_binding_should_parse_pattern() -> bool:
+    // Whether the binding head at cursor begins a destructuring pattern rather
+    // than a plain identifier (`for` treats `x: T` as a typed pattern; params
+    // treat `x: T` as a typed parameter).
+    mut fn binding_should_parse_pattern(colon_means_pattern: bool) -> bool:
         let t = peek()
         if t == TokenKind.TK_L_PAREN or t == TokenKind.TK_L_BRACE or t == TokenKind.TK_L_BRACKET or
            t == TokenKind.TK_DOT_IDENT or t == TokenKind.TK_DOT_DOT or t == TokenKind.TK_INT_LIT or t == TokenKind.TK_CHAR_LIT or
@@ -8591,9 +7932,7 @@ impl Parser:
         if t != TokenKind.TK_IDENT:
             return true
 
-        let start = current_start()
-        let end = current_end()
-        let text = source.slice(start, end)
+        let text = current_text()
         if text == "_":
             return true
         if text.len() > 0:
@@ -8607,7 +7946,9 @@ impl Parser:
         pos = saved_pos
         next == TokenKind.TK_DOT or next == TokenKind.TK_DOT_IDENT or
         next == TokenKind.TK_L_PAREN or next == TokenKind.TK_L_BRACE or
-        next == TokenKind.TK_AT or next == TokenKind.TK_COLON
+        next == TokenKind.TK_AT or (colon_means_pattern and next == TokenKind.TK_COLON)
+
+    mut fn for_binding_should_parse_pattern() -> bool: binding_should_parse_pattern(true)
 
     mut fn parse_for(label: i32) -> NodeId:
         let start = current_start()
@@ -8629,10 +7970,7 @@ impl Parser:
         if expect(TokenKind.TK_KW_IN) == 0:
             return poisoned_expr()
         skip_newlines()
-        let saved_sb = suppress_brace
-        suppress_brace = 1
-        let iterable = parse_expr()
-        suppress_brace = saved_sb
+        let iterable = parse_expr_no_brace()
 
         // For-comprehension: if followed by ';', parse as monadic chaining
         if peek() == TokenKind.TK_SEMICOLON:
@@ -8715,10 +8053,7 @@ impl Parser:
             if peek() == TokenKind.TK_KW_IF:
                 advance()
                 skip_newlines()
-                let saved_guard_sb = suppress_brace
-                suppress_brace = 1
-                let guard_expr = parse_expr()
-                suppress_brace = saved_guard_sb
+                let guard_expr = parse_expr_no_brace()
                 bind_syms.push(0)
                 bind_exprs.push(guard_expr as i32)
                 bind_kinds.push(1)
@@ -8728,10 +8063,7 @@ impl Parser:
             if expect(TokenKind.TK_KW_IN) == 0:
                 return poisoned_expr()
             skip_newlines()
-            let saved_sb = suppress_brace
-            suppress_brace = 1
-            let bexpr = parse_expr()
-            suppress_brace = saved_sb
+            let bexpr = parse_expr_no_brace()
             bind_syms.push(bsym)
             bind_exprs.push(bexpr as i32)
             bind_kinds.push(0)
@@ -8843,6 +8175,11 @@ impl Parser:
         stmt = parse_expr()
         pool.add_node(NodeKind.NK_LABEL, start, pool.get_end(stmt), label_sym, stmt, 0)
 
+    mut fn consume_label_sym() -> i32:
+        let sym = intern.intern(source.slice(current_start() + 1, current_end())) as i32
+        advance()
+        sym
+
     mut fn parse_goto() -> NodeId:
         let start = current_start()
         advance()
@@ -8850,10 +8187,7 @@ impl Parser:
         if peek() != TokenKind.TK_LABEL:
             emit_error("expected label after 'goto'")
             return poisoned_expr()
-        let ls = current_start()
-        let le = current_end()
-        let label = intern.intern(source.slice((ls + 1), le))
-        advance()
+        let label = consume_label_sym()
         pool.add_node(NodeKind.NK_GOTO, start, prev_end(), label, 0, 0)
 
     mut fn parse_break() -> NodeId:
@@ -8861,10 +8195,7 @@ impl Parser:
         advance()
         var label: i32 = 0
         if peek() == TokenKind.TK_LABEL:
-            let ls = current_start()
-            let le = current_end()
-            label = intern.intern(source.slice((ls + 1), le)) as i32
-            advance()
+            label = consume_label_sym()
         var value = 0 as NodeId
         let t = peek()
         if t != TokenKind.TK_NEWLINE and t != TokenKind.TK_SEMICOLON and t != TokenKind.TK_EOF and t != TokenKind.TK_R_BRACE and t != TokenKind.TK_R_PAREN and t != TokenKind.TK_R_BRACKET:
@@ -8876,22 +8207,12 @@ impl Parser:
         advance()
         var label: i32 = 0
         if peek() == TokenKind.TK_LABEL:
-            let ls = current_start()
-            let le = current_end()
-            label = intern.intern(source.slice((ls + 1), le)) as i32
-            advance()
+            label = consume_label_sym()
         pool.add_node(NodeKind.NK_CONTINUE, start, prev_end(), label, 0, 0)
 
     // ── Match expression ─────────────────────────────────────────────
 
-    mut fn parse_match_expr() -> NodeId:
-        let start = current_start()
-        advance()
-        skip_newlines()
-        let saved_suppress_brace = suppress_brace
-        suppress_brace = 1
-        let subject = parse_expr()
-        suppress_brace = saved_suppress_brace
+    mut fn finish_match_expr(start: i32, subject: NodeId, err_msg: &str) -> NodeId:
         var inline_match = false
         if peek() == TokenKind.TK_COLON:
             advance()
@@ -8899,7 +8220,7 @@ impl Parser:
             inline_match = true
             advance()
         else:
-            emit_error("expected ':' or '{' after match subject")
+            emit_error(err_msg)
             return poisoned_expr()
         if not inline_match and not skip_to_indented_body():
             return poisoned_expr()
@@ -8907,14 +8228,66 @@ impl Parser:
         let extra_start = if arm_count > 0: pool.extra_len() - arm_count else: pool.extra_len()
         pool.add_node(NodeKind.NK_MATCH, start, prev_end(), subject, extra_start, arm_count)
 
+    mut fn parse_match_expr() -> NodeId:
+        let start = current_start()
+        advance()
+        skip_newlines()
+        let subject = parse_expr_no_brace()
+        finish_match_expr(start, subject, "expected ':' or '{' after match subject")
+
+    // Parses one match arm: pattern (including `in expr` / `x @ in expr`),
+    // optional `if guard`, `=>`, and body. Returns 0 if `=>` is missing.
+    mut fn parse_match_arm(inline: bool) -> NodeId:
+        let arm_start = current_start()
+        var pattern = 0 as NodeId
+        var in_guard_expr = 0 as NodeId
+
+        // `in expr` or `x @ in expr` pattern: desugar to `bind if bind in expr`
+        let is_bare_in = peek() == TokenKind.TK_KW_IN
+        let is_named_in = peek() == TokenKind.TK_IDENT and pos + 2 < tokens.len() and tokens.get_tag(pos + 1) == TokenKind.TK_AT and tokens.get_tag(pos + 2) == TokenKind.TK_KW_IN
+        if is_bare_in or is_named_in:
+            var bind_sym: i32 = 0
+            if is_bare_in:
+                advance()
+                bind_sym = intern.intern("__v") as i32
+            else:
+                bind_sym = expect_ident()
+                expect(TokenKind.TK_AT)
+                expect(TokenKind.TK_KW_IN)
+            let collection_expr = parse_expr()
+            pattern = pool.add_node(NodeKind.NK_PAT_IDENT, arm_start, arm_start, bind_sym, 0, 0)
+            let bind_ref = pool.add_node(NodeKind.NK_IDENT, arm_start, arm_start, bind_sym, 0, 0)
+            in_guard_expr = pool.add_node(NodeKind.NK_BINARY, arm_start, prev_end(), BinaryOp.OP_IN, bind_ref, collection_expr)
+            pool.set_membership_arg(in_guard_expr, pool.add_extra(bind_ref))
+        else:
+            pattern = parse_or_pattern()
+
+        // Guard clause
+        var guard = 0 as NodeId
+        if in_guard_expr != 0:
+            guard = in_guard_expr
+        else if peek() == TokenKind.TK_KW_IF:
+            advance()
+            let saved_sfa = suppress_fat_arrow_closure
+            suppress_fat_arrow_closure = 1
+            guard = parse_expr()
+            suppress_fat_arrow_closure = saved_sfa
+
+        if expect(TokenKind.TK_FAT_ARROW) == 0:
+            return 0 as NodeId
+        // A brace after `=>` may be either a normal block or a record update
+        // (`{ base with field }`); parse_expr handles both. For indented arms,
+        // preserve a leading newline for parse_block_or_expr.
+        let body = if inline or peek() == TokenKind.TK_L_BRACE: parse_expr() else: parse_block_or_expr()
+        pool.add_node(NodeKind.NK_MATCH_ARM, arm_start, prev_end(), pattern, body, guard)
+
     mut fn parse_match_arms() -> i32:
-        let arms: List[i32] = []
+        let arms = []
         var arm_col: i32 = -1
         let saved_block_indent = block_indent
 
         while peek() != TokenKind.TK_EOF:
-            let t = peek()
-            if not is_arm_token(t):
+            if not is_arm_token(peek()):
                 break
 
             let cur_col = column_of(source, current_start())
@@ -8926,59 +8299,9 @@ impl Parser:
                 // the arms (§29.13).
                 block_indent = arm_col
 
-            let arm_start = current_start()
-            var pattern = 0 as NodeId
-            var in_guard_expr = 0 as NodeId
-
-            // `in expr` pattern: desugar to `__v if __v in expr`
-            if peek() == TokenKind.TK_KW_IN:
-                advance()
-                let collection_expr = parse_expr()
-                // Create binding pattern `__v`
-                let bind_sym = intern.intern("__v")
-                pattern = pool.add_node(NodeKind.NK_PAT_IDENT, arm_start, arm_start, bind_sym, 0, 0)
-                // Build guard: `__v in collection`
-                let bind_ref = pool.add_node(NodeKind.NK_IDENT, arm_start, arm_start, bind_sym, 0, 0)
-                in_guard_expr = pool.add_node(NodeKind.NK_BINARY, arm_start, prev_end(), BinaryOp.OP_IN, bind_ref, collection_expr)
-                pool.set_membership_arg(in_guard_expr, pool.add_extra(bind_ref))
-            else if peek() == TokenKind.TK_IDENT and pos + 2 < tokens.len() and tokens.get_tag(pos + 1) == TokenKind.TK_AT and tokens.get_tag(pos + 2) == TokenKind.TK_KW_IN:
-                let bind_sym2 = expect_ident()
-                expect(TokenKind.TK_AT)
-                expect(TokenKind.TK_KW_IN)
-                let collection_expr2 = parse_expr()
-                pattern = pool.add_node(NodeKind.NK_PAT_IDENT, arm_start, arm_start, bind_sym2, 0, 0)
-                let bind_ref2 = pool.add_node(NodeKind.NK_IDENT, arm_start, arm_start, bind_sym2, 0, 0)
-                in_guard_expr = pool.add_node(NodeKind.NK_BINARY, arm_start, prev_end(), BinaryOp.OP_IN, bind_ref2, collection_expr2)
-                pool.set_membership_arg(in_guard_expr, pool.add_extra(bind_ref2))
-            else:
-                pattern = parse_or_pattern()
-
-            // Guard clause
-            var guard = 0 as NodeId
-            if in_guard_expr != 0:
-                guard = in_guard_expr
-            else if peek() == TokenKind.TK_KW_IF:
-                advance()
-                let saved_sfa = suppress_fat_arrow_closure
-                suppress_fat_arrow_closure = 1
-                guard = parse_expr()
-                suppress_fat_arrow_closure = saved_sfa
-
-            if expect(TokenKind.TK_FAT_ARROW) == 0:
+            let arm = parse_match_arm(false)
+            if arm == 0:
                 break
-            var body = 0 as NodeId
-            if peek() == TokenKind.TK_L_BRACE:
-                // A brace after `=>` may be either a normal block or a record
-                // update (`{ base with field }`). parse_brace_expr distinguishes
-                // them; consuming `{` here made record updates unreachable.
-                body = parse_expr()
-            else:
-                // Preserve a leading newline so parse_block_or_expr can recognize an
-                // indented multi-statement arm body instead of truncating it to the
-                // first expression and treating the tail as outer scope.
-                body = parse_block_or_expr()
-
-            let arm = pool.add_node(NodeKind.NK_MATCH_ARM, arm_start, prev_end(), pattern, body, guard)
             arms.push(arm as i32)
 
             let save = pos
@@ -8994,54 +8317,17 @@ impl Parser:
                 break
 
         block_indent = saved_block_indent
-        let arm_count = arms.len() as i32
-        for ai in 0..arm_count:
-            pool.add_extra(arms[ai])
-        arm_count
+        for arm in arms:
+            pool.add_extra(arm)
+        arms.len() as i32
 
     mut fn parse_inline_match_arms() -> i32:
-        let arms: List[i32] = []
+        let arms = []
         skip_newlines()
         while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
-            let arm_start = current_start()
-            var pattern = 0 as NodeId
-            var in_guard_expr = 0 as NodeId
-            if peek() == TokenKind.TK_KW_IN:
-                advance()
-                let collection_expr = parse_expr()
-                let bind_sym = intern.intern("__v")
-                pattern = pool.add_node(NodeKind.NK_PAT_IDENT, arm_start, arm_start, bind_sym, 0, 0)
-                let bind_ref = pool.add_node(NodeKind.NK_IDENT, arm_start, arm_start, bind_sym, 0, 0)
-                in_guard_expr = pool.add_node(NodeKind.NK_BINARY, arm_start, prev_end(), BinaryOp.OP_IN, bind_ref, collection_expr)
-                pool.set_membership_arg(in_guard_expr, pool.add_extra(bind_ref))
-            else if peek() == TokenKind.TK_IDENT and pos + 2 < tokens.len() and tokens.get_tag(pos + 1) == TokenKind.TK_AT and tokens.get_tag(pos + 2) == TokenKind.TK_KW_IN:
-                let bind_sym2 = expect_ident()
-                expect(TokenKind.TK_AT)
-                expect(TokenKind.TK_KW_IN)
-                let collection_expr2 = parse_expr()
-                pattern = pool.add_node(NodeKind.NK_PAT_IDENT, arm_start, arm_start, bind_sym2, 0, 0)
-                let bind_ref2 = pool.add_node(NodeKind.NK_IDENT, arm_start, arm_start, bind_sym2, 0, 0)
-                in_guard_expr = pool.add_node(NodeKind.NK_BINARY, arm_start, prev_end(), BinaryOp.OP_IN, bind_ref2, collection_expr2)
-                pool.set_membership_arg(in_guard_expr, pool.add_extra(bind_ref2))
-            else:
-                pattern = parse_or_pattern()
-            var guard = 0 as NodeId
-            if in_guard_expr != 0:
-                guard = in_guard_expr
-            else if peek() == TokenKind.TK_KW_IF:
-                advance()
-                let saved_sfa2 = suppress_fat_arrow_closure
-                suppress_fat_arrow_closure = 1
-                guard = parse_expr()
-                suppress_fat_arrow_closure = saved_sfa2
-            if expect(TokenKind.TK_FAT_ARROW) == 0:
+            let arm = parse_match_arm(true)
+            if arm == 0:
                 break
-            var body = 0 as NodeId
-            if peek() == TokenKind.TK_L_BRACE:
-                body = parse_expr()
-            else:
-                body = parse_expr()
-            let arm = pool.add_node(NodeKind.NK_MATCH_ARM, arm_start, prev_end(), pattern, body, guard)
             arms.push(arm as i32)
             if peek() == TokenKind.TK_COMMA:
                 advance()
@@ -9052,10 +8338,9 @@ impl Parser:
             advance()
         else:
             emit_error("expected '}' to close inline match")
-        let arm_count = arms.len() as i32
-        for ai in 0..arm_count:
-            pool.add_extra(arms[ai])
-        arm_count
+        for arm in arms:
+            pool.add_extra(arm)
+        arms.len() as i32
 
     fn is_arm_token(t: i32) -> bool:
         t == TokenKind.TK_IDENT or t == TokenKind.TK_INT_LIT or t == TokenKind.TK_CHAR_LIT or t == TokenKind.TK_DOT_IDENT or t == TokenKind.TK_TRUE or t == TokenKind.TK_FALSE or t == TokenKind.TK_STRING_LIT or t == TokenKind.TK_REGEX_LIT or t == TokenKind.TK_MINUS or t == TokenKind.TK_L_BRACKET or t == TokenKind.TK_L_PAREN or t == TokenKind.TK_L_BRACE or t == TokenKind.TK_KW_IN
@@ -9086,6 +8371,26 @@ impl Parser:
         let is_char = peek() == TokenKind.TK_CHAR_LIT
         advance()
         if is_char: char_literal_value(text) else: parse_i64(text)
+
+    // Parses an optional `(pat, pat, ...)` variant payload pattern list and writes
+    // the pattern nodes to `pool.extra`. Returns `(extra_start, count)` or `(0, 0)`.
+    mut fn parse_variant_payload_patterns() -> (i32, i32):
+        if peek() != TokenKind.TK_L_PAREN: return (0, 0)
+        advance()
+        skip_newlines()
+        let payload_patterns = []
+        while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
+            payload_patterns.push(parse_pattern() as i32)
+            skip_newlines()
+            if peek() == TokenKind.TK_COMMA:
+                advance()
+                skip_newlines()
+        skip_newlines()
+        expect(TokenKind.TK_R_PAREN)
+        let extra_start = pool.extra_len()
+        for pat in payload_patterns:
+            pool.add_extra(pat)
+        (extra_start, payload_patterns.len() as i32)
 
     mut fn parse_pattern() -> NodeId:
         let start = current_start()
@@ -9193,47 +8498,13 @@ impl Parser:
                     let dot_text = source.slice((dot_start + 1), dot_end)
                     variant_name = intern.intern(dot_text) as i32
                     advance()
-                if peek() == TokenKind.TK_L_PAREN:
-                    advance()
-                    skip_newlines()
-                    let payload_patterns: List[i32] = []
-                    while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                        let inner = parse_pattern()
-                        payload_patterns.push(inner as i32)
-                        skip_newlines()
-                        if peek() == TokenKind.TK_COMMA:
-                            advance()
-                            skip_newlines()
-                    skip_newlines()
-                    expect(TokenKind.TK_R_PAREN)
-                    let extra_start = pool.extra_len()
-                    let binding_count = payload_patterns.len() as i32
-                    for pi in 0..binding_count:
-                        pool.add_extra(payload_patterns[pi])
-                    let pat = pool.add_node(NodeKind.NK_PAT_VARIANT, start, prev_end(), variant_name, extra_start, binding_count)
-                    pool.add_pattern_qualifier(pat, name)
-                    return pat
-                let pat = pool.add_node(NodeKind.NK_PAT_VARIANT, start, prev_end(), variant_name, 0, 0)
+                let (extra_start, binding_count) = parse_variant_payload_patterns()
+                let pat = pool.add_node(NodeKind.NK_PAT_VARIANT, start, prev_end(), variant_name, extra_start, binding_count)
                 pool.add_pattern_qualifier(pat, name)
                 return pat
             // Variant with payload
             if peek() == TokenKind.TK_L_PAREN:
-                advance()
-                skip_newlines()
-                let payload_patterns: List[i32] = []
-                while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                    let inner = parse_pattern()
-                    payload_patterns.push(inner as i32)
-                    skip_newlines()
-                    if peek() == TokenKind.TK_COMMA:
-                        advance()
-                        skip_newlines()
-                skip_newlines()
-                expect(TokenKind.TK_R_PAREN)
-                let extra_start = pool.extra_len()
-                let binding_count = payload_patterns.len() as i32
-                for pi in 0..binding_count:
-                    pool.add_extra(payload_patterns[pi])
+                let (extra_start, binding_count) = parse_variant_payload_patterns()
                 return pool.add_node(NodeKind.NK_PAT_VARIANT, start, prev_end(), name, extra_start, binding_count)
             // Uppercase = unit variant
             if name_str.len() > 0 and name_str[0] >= 'A' and name_str[0] <= 'Z':
@@ -9258,25 +8529,8 @@ impl Parser:
             let text = source.slice((start + 1), dot_end)
             let name = intern.intern(text)
             advance()
-            if peek() == TokenKind.TK_L_PAREN:
-                advance()
-                skip_newlines()
-                let payload_patterns: List[i32] = []
-                while peek() != TokenKind.TK_R_PAREN and peek() != TokenKind.TK_EOF:
-                    let inner = parse_pattern()
-                    payload_patterns.push(inner as i32)
-                    skip_newlines()
-                    if peek() == TokenKind.TK_COMMA:
-                        advance()
-                        skip_newlines()
-                skip_newlines()
-                expect(TokenKind.TK_R_PAREN)
-                let extra_start = pool.extra_len()
-                let binding_count = payload_patterns.len() as i32
-                for pi in 0..binding_count:
-                    pool.add_extra(payload_patterns[pi])
-                return pool.add_node(NodeKind.NK_PAT_ENUM_SHORTHAND, start, prev_end(), name, extra_start, binding_count)
-            return pool.add_node(NodeKind.NK_PAT_ENUM_SHORTHAND, start, prev_end(), name, 0, 0)
+            let (extra_start, binding_count) = parse_variant_payload_patterns()
+            return pool.add_node(NodeKind.NK_PAT_ENUM_SHORTHAND, start, prev_end(), name, extra_start, binding_count)
 
         if t == TokenKind.TK_L_PAREN:
             advance()
@@ -9463,6 +8717,15 @@ impl Parser:
             return upper and (next == TokenKind.TK_L_PAREN or next == TokenKind.TK_L_BRACE or next == TokenKind.TK_PIPE)
         t != TokenKind.TK_KW_IN and is_arm_token(t)
 
+    // Encodes a local NK_LET_BINDING (bit 0 = mut, bit 1+ = optional type_extra + 1).
+    mut fn emit_local_let_binding(start: i32, name_sym: i32, value: NodeId, type_ann: NodeId, is_mut: bool) -> NodeId:
+        var flags: i32 = is_mut as i32
+        if type_ann != 0:
+            let type_extra = pool.extra_len()
+            pool.add_extra(type_ann)
+            flags = flags + (type_extra + 1) * 2
+        pool.add_node(NodeKind.NK_LET_BINDING, start, prev_end(), name_sym, value, flags)
+
     mut fn parse_let_binding() -> NodeId:
         let start = current_start()
         let is_var = peek() == TokenKind.TK_KW_VAR
@@ -9493,11 +8756,7 @@ impl Parser:
         // var x: T (no initializer) — zero-initialized if mutable with type annotation
         if peek() != TokenKind.TK_EQ:
             if is_mut and type_ann != 0:
-                var flags: i32 = 1  // mut
-                let type_extra = pool.extra_len()
-                pool.add_extra(type_ann)
-                flags = flags + (type_extra + 1) * 2
-                return pool.add_node(NodeKind.NK_LET_BINDING, start, prev_end(), name_sym, 0, flags)
+                return emit_local_let_binding(start, name_sym, 0 as NodeId, type_ann, true)
             if not is_mut:
                 emit_error("let binding requires initializer")
                 return poisoned_expr()
@@ -9515,15 +8774,7 @@ impl Parser:
             let pat = pool.add_node(NodeKind.NK_PAT_VARIANT, name_start, name_end, name_sym, 0, 0)
             let else_body = parse_let_else_body()
             return let_pattern_node(start, pat, value, else_body, is_mut, type_ann)
-        var flags: i32 = 0
-        if is_mut:
-            flags = 1
-        if type_ann != 0:
-            let type_extra = pool.extra_len()
-            pool.add_extra(type_ann)
-            // Keep bit 0 for mut; encode optional type at bit 1+.
-            flags = flags + (type_extra + 1) * 2
-        pool.add_node(NodeKind.NK_LET_BINDING, start, prev_end(), name_sym, value, flags)
+        emit_local_let_binding(start, name_sym, value, type_ann, is_mut)
 
     mut fn parse_const_binding() -> NodeId:
         let start = current_start()
@@ -9544,12 +8795,7 @@ impl Parser:
         // const desugars to comptime-wrapped immutable let
         let value = pool.add_node(NodeKind.NK_COMPTIME, start, prev_end(), raw_value, 0, 0)
 
-        var flags: i32 = 0
-        if type_ann != 0:
-            let type_extra = pool.extra_len()
-            pool.add_extra(type_ann)
-            flags = flags + (type_extra + 1) * 2
-        let binding = pool.add_node(NodeKind.NK_LET_BINDING, start, prev_end(), name_sym, value, flags)
+        let binding = emit_local_let_binding(start, name_sym, value, type_ann, false)
         // A local `const` is a const as a module one is (§9.1b): Sema asks
         // is_const_decl_node whether a name is a compile-time constant (a
         // `[v; N]` count, #1478); the comptime wrapper alone is folded away.
@@ -9712,17 +8958,11 @@ impl Parser:
         advance()  // consume 'with'
         skip_newlines()
 
-        let fields: List[i32] = []
+        let fields = []
         var field_count: i32 = 0
         while peek() != TokenKind.TK_R_BRACE and peek() != TokenKind.TK_EOF:
             let fname = expect_field_name()
-            var val = 0 as NodeId
-            if peek() == TokenKind.TK_COLON:
-                advance()
-                skip_newlines()
-                val = parse_expr()
-            else:
-                val = pool.add_node(NodeKind.NK_IDENT, start, prev_end(), fname, 0, 0)
+            let val = parse_field_init_value(start, fname)
             fields.push(fname)
             fields.push(val as i32)
             field_count = field_count + 1
@@ -10147,7 +9387,7 @@ impl Parser:
             // (not a newline). Check column to decide if it's still in this block.
             if cur != TokenKind.TK_NEWLINE and cur != TokenKind.TK_SEMICOLON:
                 let cur_col = column_of(source, current_start())
-                if cur_col >= block_col and (cur == TokenKind.TK_KW_LET or cur == TokenKind.TK_KW_VAR or cur == TokenKind.TK_KW_RETURN or cur == TokenKind.TK_KW_IF or cur == TokenKind.TK_KW_FOR or cur == TokenKind.TK_KW_WHILE or cur == TokenKind.TK_KW_DO or cur == TokenKind.TK_KW_MATCH or cur == TokenKind.TK_KW_BREAK or cur == TokenKind.TK_KW_CONTINUE or cur == TokenKind.TK_KW_GOTO or cur == TokenKind.TK_LABEL or cur == TokenKind.TK_KW_DEFER or cur == TokenKind.TK_KW_NO_SUSPEND):
+                if cur_col >= block_col and parser_is_stmt_sync_token(cur):
                     stmts.push(last_expr as i32)
                     last_expr = parse_expr()
                     continue
@@ -10316,6 +9556,25 @@ impl Parser:
         advance()
         true
 
+    // Parses `extern "C" fn(...) -> T` after consuming `extern`, marking unsafe when requested.
+    mut fn parse_extern_fn_type(start: i32, is_unsafe: bool) -> NodeId:
+        advance()  // consume 'extern'
+        if peek() != TokenKind.TK_STRING_LIT:
+            let example = if is_unsafe: "unsafe extern \"C\" fn(...) -> T" else: "extern \"C\" fn(...) -> T"
+            emit_error("expected ABI string in extern function pointer type, e.g. " ++ example)
+            return poisoned_expr()
+        let abi = strip_string_token_text(current_text())
+        if abi != "C":
+            emit_error("only extern \"C\" function pointer types are supported")
+        advance()
+        if peek() != TokenKind.TK_KW_FN:
+            emit_error("expected fn after extern ABI string in function pointer type")
+            return poisoned_expr()
+        let enode = parse_fn_type_node(start, NodeKind.NK_TYPE_EXTERN_FN)
+        if is_unsafe:
+            pool.mark_unsafe_fn_type(enode)
+        enode
+
     mut fn parse_type_expr() -> NodeId:
         let t = peek()
         let start = current_start()
@@ -10358,37 +9617,12 @@ impl Parser:
                 pool.mark_unsafe_fn_type(node)
                 return node
             if peek() == TokenKind.TK_KW_EXTERN:
-                advance()
-                if peek() != TokenKind.TK_STRING_LIT:
-                    emit_error("expected ABI string in extern function pointer type, e.g. unsafe extern \"C\" fn(...) -> T")
-                    return poisoned_expr()
-                let uabi = strip_string_token_text(source.slice(current_start(), current_end()))
-                if uabi != "C":
-                    emit_error("only extern \"C\" function pointer types are supported")
-                advance()
-                if peek() != TokenKind.TK_KW_FN:
-                    emit_error("expected fn after extern ABI string in function pointer type")
-                    return poisoned_expr()
-                let enode = parse_fn_type_node(start, NodeKind.NK_TYPE_EXTERN_FN)
-                pool.mark_unsafe_fn_type(enode)
-                return enode
+                return parse_extern_fn_type(start, true)
             emit_error("expected 'fn' or 'extern' after 'unsafe' in type position")
             return poisoned_expr()
 
         if t == TokenKind.TK_KW_EXTERN:
-            advance()
-            if peek() != TokenKind.TK_STRING_LIT:
-                emit_error("expected ABI string in extern function pointer type, e.g. extern \"C\" fn(...) -> T")
-                return poisoned_expr()
-            let abi_raw = source.slice(current_start(), current_end())
-            let abi = strip_string_token_text(abi_raw)
-            if abi != "C":
-                emit_error("only extern \"C\" function pointer types are supported")
-            advance()
-            if peek() != TokenKind.TK_KW_FN:
-                emit_error("expected fn after extern ABI string in function pointer type")
-                return poisoned_expr()
-            return parse_fn_type_node(start, NodeKind.NK_TYPE_EXTERN_FN)
+            return parse_extern_fn_type(start, false)
 
         if t == TokenKind.TK_L_PAREN:
             advance()
@@ -10613,32 +9847,7 @@ impl Parser:
         pos = saved_pos
         next != TokenKind.TK_COMMA and next != TokenKind.TK_R_PAREN and next != TokenKind.TK_EQ and next != TokenKind.TK_NEWLINE and next != TokenKind.TK_EOF
 
-    mut fn param_binding_should_parse_pattern() -> bool:
-        let t = peek()
-        if t == TokenKind.TK_L_PAREN or t == TokenKind.TK_L_BRACE or t == TokenKind.TK_L_BRACKET or
-           t == TokenKind.TK_DOT_IDENT or t == TokenKind.TK_DOT_DOT or t == TokenKind.TK_INT_LIT or t == TokenKind.TK_CHAR_LIT or
-           t == TokenKind.TK_TRUE or t == TokenKind.TK_FALSE or t == TokenKind.TK_STRING_LIT or
-           t == TokenKind.TK_REGEX_LIT or t == TokenKind.TK_MINUS:
-            return true
-        if t != TokenKind.TK_IDENT:
-            return true
-
-        let start = current_start()
-        let end = current_end()
-        let text = source.slice(start, end)
-        if text == "_":
-            return true
-        if text.len() > 0:
-            let first = text[0]
-            if first >= 65 and first <= 90:
-                return true
-
-        let saved_pos = pos
-        advance()
-        let next = peek()
-        pos = saved_pos
-        next == TokenKind.TK_DOT or next == TokenKind.TK_DOT_IDENT or
-        next == TokenKind.TK_L_PAREN or next == TokenKind.TK_L_BRACE or next == TokenKind.TK_AT
+    mut fn param_binding_should_parse_pattern() -> bool: binding_should_parse_pattern(false)
 
     // D7 eliminate-self: build the synthetic receiver type node for `mode`
     // (1 = read `&Self`, 2 = `mut Self`, 3 = `move Self`), stash it in
