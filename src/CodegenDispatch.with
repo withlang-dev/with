@@ -14137,58 +14137,65 @@ impl Codegen:
             with_eprint("error: LLVM function verification failed for @[ffi_stack] wrapper " ++ name_str ++ "\n")
             had_error = 1
 
-    mut fn gen_function_mir(fn_node: i32, body: &MirBody):
-        let name_sym = body.fn_sym
-        let resolved_name = intern.resolve(name_sym as Symbol)
-        let sema_name = sema_symbol_text(name_sym)
-        let name_str = if resolved_name.len() > 0: with_str_clone_ref(resolved_name) else: if sema_name.len() > 0: sema_name else: fn_decl_name_from_node(fn_node)
-        if name_sym == 0:
-            return
-        generated_mir_body_syms.insert(name_sym, 1)
-        let fv = fn_values.get(name_sym)
-        if not fv.is_some():
-            with_eprint("error: no fn_value for MIR function: " ++ name_str)
-            return
-        var function = fv.unwrap() as i64
-        let ft = fn_fn_types.get(name_sym)
-        if not ft.is_some():
-            with_eprint("error: no fn_type for MIR function: " ++ name_str)
-            return
-        let fn_type = ft.unwrap() as i64
-        let is_ffi_stack = fn_node > 0 and pool.is_ffi_stack_fn_node(fn_node as NodeId)
-        if is_ffi_stack and target_spec_is_wasm():
-            with_eprint("error: @[ffi_stack] is not supported on WebAssembly targets (function " ++ name_str ++ ")\n")
-            had_error = 1
-            return
-        let outer_fn = function
-        if is_ffi_stack:
-            function = prepare_ffi_stack_impl_fn(outer_fn, fn_type, name_str)
-        if debug_mir_codegen_enabled():
-            with_eprint(f"[mir-cg] fn={name_str} blocks={body.block_count()}")
+    fn mir_resolve_param_sema_type(body: &MirBody, pi: i32, p_type_node: i32, is_mono: bool) -> i32:
+        let local_sema = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[pi + 1] else: 0
+        if p_type_node == 0:
+            return local_sema
+        if is_mono:
+            if local_sema != 0:
+                return local_sema
+        else:
+            let is_impl_trait = pool.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL
+            if is_impl_trait:
+                return local_sema
+        let resolved = sema.resolve_type_expr_frozen(p_type_node)
+        if resolved != 0: resolved as i32 else: local_sema
 
-        current_function = function
-        current_function_name_sym = name_sym
-        current_function_node = fn_node
-        current_function_tier_node = fn_node
+    mut fn mir_record_param_ast_metadata(p_name: i32, p_type_node: i32, method_owner_sym: i32):
+        if p_type_node == 0:
+            return
+        let pk = pool.kind(p_type_node as NodeId)
+        if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
+            let pointee_node = pool.get_data0(p_type_node as NodeId)
+            if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+                let ps = pool.get_data0(pointee_node as NodeId)
+                if struct_type_map.get(ps).is_some():
+                    record_local_pointee_struct(p_name, ps)
+        if pk == NodeKind.NK_TYPE_NAMED:
+            check_self_owner_recorded(method_owner_sym, p_name, pool.get_data0(p_type_node as NodeId))
+
+    mut fn mir_mark_receiver_indirect_local(body: &MirBody, fn_sym: i32, pi: i32, p_name: i32, param_type: i64, method_owner_sym: i32):
+        if method_owner_sym == 0 or method_owner_sym == sym_str:
+            return
+        record_local_pointee_struct(p_name, method_owner_sym)
+        var owner_ty: i64 = 0
+        if pi + 1 < body.local_type_ids.len():
+            let local_sema_ty = body.local_type_ids[pi + 1]
+            if local_sema_ty > 0:
+                owner_ty = mir_sema_type_to_llvm(local_sema_ty)
+        if owner_ty == 0:
+            owner_ty = resolve_named_type(method_owner_sym)
+        // The receiver is the caller's receiver PLACE whatever Sema types the
+        // local (`&Self` for a read receiver, D21): FnAbi passing it by
+        // address decides alone.
+        if owner_ty != 0 and mode_decide(MODE_SITE_PARAM_BY_ADDRESS, fn_abi_param_by_address(fn_sym, pi), wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
+            mir_indirect_value_local_types.insert(pi + 1, owner_ty)
+
+    // Single canonical MIR function-body emitter shared by top-level functions
+    // (`gen_function_mir`) and re-entrant monomorphizations (`gen_function_mir_mono`).
+    mut fn gen_function_mir_body(fn_sym: i32, fn_node: i32, body: &MirBody, name_str: &str, function: i64, fn_type: i64, outer_fn: i64, is_ffi_stack: bool, is_mono: bool):
         current_ret_type = wl_get_return_type(fn_type)
-        let saved_tb_syms = move self.type_binding_syms
-        let saved_tb_tys = move self.type_binding_types
-        let saved_tb_sema = move self.type_binding_sema
-        let saved_tb_len = type_bindings_len
-        let saved_body_owner_sym = current_body_owner_sym
-        current_body_owner_sym = name_sym
-        set_mono_type_bindings(name_sym)
-        let fn_has_sret_opt = fn_abi_has_sret(name_sym)
+        current_body_owner_sym = fn_sym
+        set_mono_type_bindings(fn_sym)
+        let fn_has_sret_opt = fn_abi_has_sret(fn_sym)
         let fn_has_sret = if fn_has_sret_opt.is_some(): fn_has_sret_opt.unwrap() else: 0
         if fn_has_sret != 0:
-            let fn_sret_ty_opt = fn_abi_sret_type(name_sym)
+            let fn_sret_ty_opt = fn_abi_sret_type(fn_sym)
             if fn_sret_ty_opt.is_some():
-                let fn_sret_ty: i64 = fn_sret_ty_opt.unwrap()
-                current_ret_type = fn_sret_ty
-        let fn_direct_ret_ty_opt = fn_abi_direct_ret_type(name_sym)
+                current_ret_type = fn_sret_ty_opt.unwrap()
+        let fn_direct_ret_ty_opt = fn_abi_direct_ret_type(fn_sym)
         if fn_direct_ret_ty_opt.is_some():
-            let fn_direct_ret_ty: i64 = fn_direct_ret_ty_opt.unwrap()
-            current_ret_type = fn_direct_ret_ty
+            current_ret_type = fn_direct_ret_ty_opt.unwrap()
         current_method_owner_sym = 0
 
         let fresh_local_allocas: HashMap[i32, i64, Minted] = [:]
@@ -14214,19 +14221,11 @@ impl Codegen:
         trait_local_concrete_types = fresh_trait_local_concrete_types
         enum_local_types = fresh_enum_local_types
         scope_local_count = 0
-
-        let saved_expected = expected_type
-        let saved_expected_node = expected_type_node
         expected_type = current_ret_type
         expected_type_node = 0
-        let saved_result_err = current_result_err_symbol
-        let saved_returns_result = current_fn_returns_result
-        let saved_saw_return = current_fn_saw_explicit_return
         current_result_err_symbol = 0
         current_fn_returns_result = false
         current_fn_saw_explicit_return = false
-        let saved_tailrec_bb = tailrec_body_bb
-        let saved_tailrec_sym = tailrec_fn_sym
         tailrec_body_bb = 0
         tailrec_fn_sym = 0
 
@@ -14255,131 +14254,83 @@ impl Codegen:
         mir_local_ptrs.insert(0, ret_alloca)
         mir_local_types.insert(0, ret_store_ty)
         mir_scan_memory_locals(body)
-
         mir_bind_global_locals(body)
 
-        let meta = pool.find_fn_meta(fn_node as NodeId)
-        var param_start: i32 = 0
-        var param_count: i32 = 0
-        var has_ast_params = 0
-        if meta >= 0:
-            param_start = pool.fn_meta_param_start(meta)
-            param_count = pool.fn_meta_param_count(meta)
-            has_ast_params = 1
-        else:
-            param_count = body.n_params
+        let meta = if fn_node > 0: pool.find_fn_meta(fn_node as NodeId) else: -1
+        let param_start: i32 = if meta >= 0: pool.fn_meta_param_start(meta) else: 0
+        let param_count: i32 = if meta >= 0: pool.fn_meta_param_count(meta) else: body.n_params
         var fn_byval_types: List[i64] = []
-        let fn_byval_types_opt = fn_abi_symbol_byval_types(name_sym)
+        let fn_byval_types_opt = fn_abi_symbol_byval_types(fn_sym)
         if fn_byval_types_opt.is_some():
             fn_byval_types = list_copy_i64(fn_byval_types_opt.unwrap())
         var fn_direct_types: List[i64] = []
-        let fn_direct_types_opt = fn_abi_direct_param_types(name_sym)
+        let fn_direct_types_opt = fn_abi_direct_param_types(fn_sym)
         if fn_direct_types_opt.is_some():
             fn_direct_types = list_copy_i64(fn_direct_types_opt.unwrap())
 
         // The method owner Sema recorded for this function (#2043).
-        let method_owner_sym = fn_method_owner_cg_sym(name_sym)
+        let method_owner_sym = fn_method_owner_cg_sym(fn_sym)
         current_method_owner_sym = method_owner_sym
 
-        let max_params = param_count
-        for pi in 0..max_params:
+        let body_sig = sema.get_sig(fn_sym)
+        for pi in 0..param_count:
             let p_name =
-                if has_ast_params != 0:
+                if meta >= 0:
                     pool.fn_param_name(param_start, pi)
-                else:
-                    if pi + 1 < body.local_names.len(): body.local_names[(pi + 1)] else: intern.intern(f"__param_{pi}")
-            let p_type_node =
-                if has_ast_params != 0:
-                    pool.fn_param_type(param_start, pi)
-                else:
+                else if pi + 1 < body.local_names.len():
+                    body.local_names[pi + 1]
+                else if is_mono:
                     0
+                else:
+                    intern.intern(f"__param_{pi}") as i32
+            let p_type_node = if meta >= 0: pool.fn_param_type(param_start, pi) else: 0
             let actual_pi = pi + ((fn_has_sret != 0) as i32)
             let param_val = wl_get_param(function, actual_pi)
             var param_type = wl_type_of(param_val)
-            if bind_fn_abi_owned_place(body, name_sym, pi, p_name, param_val): continue
-            let body_sig = sema.get_sig(name_sym)
+            if bind_fn_abi_owned_place(body, fn_sym, pi, p_name, param_val): continue
             let sema_share = body_sig >= 0 and pi < sema.sig_get_param_count(body_sig) and sema.sig_param_uses_value_ref_abi(body_sig, pi) != 0
-            let place_param_fact = (sema_share or is_ref_param(name_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF)
-            if mode_decide(MODE_SITE_PARAM_PLACE_ALIAS, place_param_fact, (sema_share or is_ref_param(name_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF) and wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
-                var value_ref_ty = mir_sema_type_to_llvm(if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0)
+            let place_param_fact = (sema_share or is_ref_param(fn_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF)
+            if mode_decide(MODE_SITE_PARAM_PLACE_ALIAS, place_param_fact, place_param_fact and wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
+                let local_sema_tid = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[pi + 1] else: 0
+                var value_ref_ty = mir_sema_type_to_llvm(local_sema_tid)
                 if value_ref_ty == 0 and body_sig >= 0 and pi < sema.sig_get_param_count(body_sig):
                     // #2043: Sema's signature types a parameter its MIR local does not.
                     let sig_fact = mir_sema_type_to_llvm(sema.sig_param_type(body_sig, pi))
                     value_ref_ty = verify_ast_type(MODE_SITE_BODY_TYPE_NODE, sig_fact, p_type_node, body.fn_sym, pi)
                 if value_ref_ty != 0 and wl_get_type_kind(value_ref_ty) != wl_pointer_type_kind():
                     record_local(p_name, param_val, value_ref_ty, 1)
-                    record_local_sema_type(p_name, if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0)
+                    record_local_sema_type(p_name, local_sema_tid)
                     mir_local_ptrs.insert(pi + 1, param_val)
                     mir_local_types.insert(pi + 1, value_ref_ty)
                     if p_name == sym_self and method_owner_sym != 0:
                         record_local_pointee_struct(p_name, method_owner_sym)
-                    record_codegen_param_binding(body, name_sym, pi, AnalysisMarshalStrategy.CalleePlaceAlias, param_val, param_val)
+                    record_codegen_param_binding(body, fn_sym, pi, AnalysisMarshalStrategy.CalleePlaceAlias, param_val, param_val)
                     continue
             if pi < fn_direct_types.len() and fn_direct_types[pi] != 0:
-                if pi < fn_direct_types.len() and fn_direct_types[pi] != 0:
-                    param_type = fn_direct_types[pi]
+                param_type = fn_direct_types[pi]
                 let direct_alloca = create_entry_alloca(param_type)
                 let unpacked = c_abi_unpack_direct_value(param_val, param_type)
                 wl_build_store(builder, unpacked, direct_alloca)
                 record_local(p_name, direct_alloca, param_type, 1)
-                var p_sema_ty_direct = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-                let p_direct_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL
-                if p_type_node != 0 and not p_direct_is_impl_trait:
-                    let resolved_p_sema_direct = sema.resolve_type_expr_frozen(p_type_node)
-                    if resolved_p_sema_direct != 0:
-                        p_sema_ty_direct = resolved_p_sema_direct as i32
-                record_local_sema_type(p_name, p_sema_ty_direct)
+                record_local_sema_type(p_name, mir_resolve_param_sema_type(body, pi, p_type_node, is_mono))
                 mir_local_ptrs.insert(pi + 1, direct_alloca)
                 mir_local_types.insert(pi + 1, param_type)
-                if p_type_node != 0:
-                    let pk = pool.kind(p_type_node as NodeId)
-                    if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                        let pointee_node = pool.get_data0(p_type_node as NodeId)
-                        if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
-                            let ps = pool.get_data0(pointee_node as NodeId)
-                            if struct_type_map.get(ps).is_some():
-                                record_local_pointee_struct(p_name, ps)
-                    if pk == NodeKind.NK_TYPE_NAMED:
-                        let p_sym = pool.get_data0(p_type_node as NodeId)
-                        check_self_owner_recorded(method_owner_sym, p_name, p_sym)
-                record_codegen_param_binding(body, name_sym, pi, AnalysisMarshalStrategy.CalleeDirectValue, param_val, direct_alloca)
+                mir_record_param_ast_metadata(p_name, p_type_node, method_owner_sym)
+                record_codegen_param_binding(body, fn_sym, pi, AnalysisMarshalStrategy.CalleeDirectValue, param_val, direct_alloca)
                 continue
             if pi < fn_byval_types.len() and fn_byval_types[pi] != 0:
-                if pi < fn_byval_types.len() and fn_byval_types[pi] != 0:
-                    param_type = fn_byval_types[pi]
+                param_type = fn_byval_types[pi]
                 let byval_alloca = create_entry_alloca(param_type)
                 let loaded = wl_build_load(builder, param_type, param_val)
                 wl_build_store(builder, loaded, byval_alloca)
                 record_local(p_name, byval_alloca, param_type, 1)
-                var p_sema_ty = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-                let p_byval_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL
-                if p_type_node != 0 and not p_byval_is_impl_trait:
-                    let resolved_p_sema = sema.resolve_type_expr_frozen(p_type_node)
-                    if resolved_p_sema != 0:
-                        p_sema_ty = resolved_p_sema as i32
-                record_local_sema_type(p_name, p_sema_ty)
+                record_local_sema_type(p_name, mir_resolve_param_sema_type(body, pi, p_type_node, is_mono))
                 mir_local_ptrs.insert(pi + 1, byval_alloca)
                 mir_local_types.insert(pi + 1, param_type)
-                if p_type_node != 0:
-                    let pk = pool.kind(p_type_node as NodeId)
-                    if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                        let pointee_node = pool.get_data0(p_type_node as NodeId)
-                        if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
-                            let ps = pool.get_data0(pointee_node as NodeId)
-                            if struct_type_map.get(ps).is_some():
-                                record_local_pointee_struct(p_name, ps)
-                    if pk == NodeKind.NK_TYPE_NAMED:
-                        let p_sym = pool.get_data0(p_type_node as NodeId)
-                        check_self_owner_recorded(method_owner_sym, p_name, p_sym)
-                record_codegen_param_binding(body, name_sym, pi, AnalysisMarshalStrategy.CalleeOwnedCopy, param_val, byval_alloca)
+                mir_record_param_ast_metadata(p_name, p_type_node, method_owner_sym)
+                record_codegen_param_binding(body, fn_sym, pi, AnalysisMarshalStrategy.CalleeOwnedCopy, param_val, byval_alloca)
                 continue
-            var p_sema_ty2 = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-            let p_plain_is_impl_trait = p_type_node != 0 and pool.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and pool.get_data1(p_type_node as NodeId) == TYPE_TRAIT_OBJECT_IMPL
-            if p_type_node != 0 and not p_plain_is_impl_trait:
-                let resolved_p_sema2 = sema.resolve_type_expr_frozen(p_type_node)
-                if resolved_p_sema2 != 0:
-                    p_sema_ty2 = resolved_p_sema2 as i32
-            record_local_sema_type(p_name, p_sema_ty2)
+            record_local_sema_type(p_name, mir_resolve_param_sema_type(body, pi, p_type_node, is_mono))
 
             mir_local_types.insert(pi + 1, param_type)
             if mir_local_is_memory(pi + 1):
@@ -14390,64 +14341,27 @@ impl Codegen:
             else:
                 mir_local_values.insert(pi + 1, param_val)
             let plain_storage = if mir_local_ptrs.get(pi + 1).is_some(): mir_local_ptrs.get(pi + 1).unwrap() as i64 else: param_val
-            record_codegen_param_binding(body, name_sym, pi, AnalysisMarshalStrategy.CalleeDirectValue, param_val, plain_storage)
+            record_codegen_param_binding(body, fn_sym, pi, AnalysisMarshalStrategy.CalleeDirectValue, param_val, plain_storage)
             // FnAbi decides whether the parameter arrives as an address (D6,
             // D65): then the slot holds the address of the value.
-            if pi + 1 < body.local_type_ids.len() and body.local_type_ids[(pi + 1)] > 0:
-                let semantic_ty = mir_sema_type_to_llvm(body.local_type_ids[(pi + 1)])
-                if semantic_ty != 0 and mode_decide(MODE_SITE_PARAM_BY_ADDRESS, mir_param_slot_holds_address(body, name_sym, pi), wl_get_type_kind(param_type) == wl_pointer_type_kind() and wl_get_type_kind(semantic_ty) != wl_pointer_type_kind(), body.fn_sym, pi):
+            if pi + 1 < body.local_type_ids.len() and body.local_type_ids[pi + 1] > 0:
+                let semantic_ty = mir_sema_type_to_llvm(body.local_type_ids[pi + 1])
+                if semantic_ty != 0 and mode_decide(MODE_SITE_PARAM_BY_ADDRESS, mir_param_slot_holds_address(body, fn_sym, pi), wl_get_type_kind(param_type) == wl_pointer_type_kind() and wl_get_type_kind(semantic_ty) != wl_pointer_type_kind(), body.fn_sym, pi):
                     mir_indirect_value_local_types.insert(pi + 1, semantic_ty)
 
             if p_type_node != 0:
+                mir_record_param_ast_metadata(p_name, p_type_node, method_owner_sym)
                 let pk = pool.kind(p_type_node as NodeId)
-                if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                    let pointee_node = pool.get_data0(p_type_node as NodeId)
-                    if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
-                        let ps = pool.get_data0(pointee_node as NodeId)
-                        if struct_type_map.get(ps).is_some():
-                            record_local_pointee_struct(p_name, ps)
-                if pk == NodeKind.NK_TYPE_NAMED:
-                    let p_sym = pool.get_data0(p_type_node as NodeId)
-                    check_self_owner_recorded(method_owner_sym, p_name, p_sym)
-                    if method_owner_sym != 0 and (p_sym == sym_Self or p_sym == method_owner_sym):
-                        if method_owner_sym != sym_str:
-                            record_local_pointee_struct(p_name, method_owner_sym)
-                            var owner_ty: i64 = 0
-                            if pi + 1 < body.local_type_ids.len():
-                                let local_sema_ty = body.local_type_ids[(pi + 1)]
-                                if local_sema_ty > 0:
-                                    owner_ty = mir_sema_type_to_llvm(local_sema_ty)
-                            if owner_ty == 0:
-                                owner_ty = resolve_named_type(method_owner_sym)
-                            // The receiver is the caller's receiver PLACE whatever
-                            // Sema types the local (`&Self` for a read receiver,
-                            // D21): FnAbi passing it by address decides alone.
-                            if owner_ty != 0 and mode_decide(MODE_SITE_PARAM_BY_ADDRESS, fn_abi_param_by_address(name_sym, pi), wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
-                                mir_indirect_value_local_types.insert(pi + 1, owner_ty)
-                if method_owner_sym != 0:
-                    if p_name == sym_self:
-                        if method_owner_sym != sym_str:
-                            record_local_pointee_struct(p_name, method_owner_sym)
-                            var owner_ty: i64 = 0
-                            if pi + 1 < body.local_type_ids.len():
-                                let local_sema_ty = body.local_type_ids[(pi + 1)]
-                                if local_sema_ty > 0:
-                                    owner_ty = mir_sema_type_to_llvm(local_sema_ty)
-                            if owner_ty == 0:
-                                owner_ty = resolve_named_type(method_owner_sym)
-                            // The receiver is the caller's receiver PLACE whatever
-                            // Sema types the local (`&Self` for a read receiver,
-                            // D21): FnAbi passing it by address decides alone.
-                            if owner_ty != 0 and mode_decide(MODE_SITE_PARAM_BY_ADDRESS, fn_abi_param_by_address(name_sym, pi), wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
-                                mir_indirect_value_local_types.insert(pi + 1, owner_ty)
+                let is_owner_named = pk == NodeKind.NK_TYPE_NAMED and method_owner_sym != 0 and (pool.get_data0(p_type_node as NodeId) == sym_Self or pool.get_data0(p_type_node as NodeId) == method_owner_sym)
+                if is_owner_named or p_name == sym_self:
+                    mir_mark_receiver_indirect_local(body, fn_sym, pi, p_name, param_type, method_owner_sym)
                 let trait_sym = dyn_trait_from_type_node(p_type_node)
                 if trait_sym != 0:
                     record_trait_local(p_name, trait_sym)
 
         audit_codegen_place_types(body)
         for bb in 0..body.block_count():
-            let bb_name = f"mir.bb{bb}"
-            let llbb = wl_append_bb(context, function, bb_name)
+            let llbb = wl_append_bb(context, function, f"mir.bb{bb}")
             mir_bb_values.push(llbb)
 
         if mir_bb_values.len() > 0:
@@ -14507,21 +14421,64 @@ impl Codegen:
                     debug_set_location(term_span)
                 let ok = mir_emit_term(body, bb)
                 if debug_mir_codegen_enabled():
-                    var ok_i = 0
-                    if ok:
-                        ok_i = 1
-                    with_eprint(f"[mir-cg] fn={name_str} bb={bb} term_ok={ok_i}")
+                    with_eprint(f"[mir-cg] fn={name_str} bb={bb} term_ok={ok as i32}")
                 if not ok:
                     mir_emit_failed(f"the terminator of bb{bb}", name_str, fn_node, term_span)
 
         di_current_scope = saved_fn_scope
-
         mir_terminate_default_unreachable()
-
         debug_declare_mir_locals(body, function, 1, param_count)
         run_mir_cleanup_passes(function, name_str)
         if is_ffi_stack:
             emit_ffi_stack_wrapper(outer_fn, function, fn_type, name_str)
+
+    mut fn gen_function_mir(fn_node: i32, body: &MirBody):
+        let name_sym = body.fn_sym
+        let resolved_name = intern.resolve(name_sym as Symbol)
+        let sema_name = sema_symbol_text(name_sym)
+        let name_str = if resolved_name.len() > 0: with_str_clone_ref(resolved_name) else: if sema_name.len() > 0: sema_name else: fn_decl_name_from_node(fn_node)
+        if name_sym == 0:
+            return
+        generated_mir_body_syms.insert(name_sym, 1)
+        let fv = fn_values.get(name_sym)
+        if not fv.is_some():
+            with_eprint("error: no fn_value for MIR function: " ++ name_str)
+            return
+        var function = fv.unwrap() as i64
+        let ft = fn_fn_types.get(name_sym)
+        if not ft.is_some():
+            with_eprint("error: no fn_type for MIR function: " ++ name_str)
+            return
+        let fn_type = ft.unwrap() as i64
+        let is_ffi_stack = fn_node > 0 and pool.is_ffi_stack_fn_node(fn_node as NodeId)
+        if is_ffi_stack and target_spec_is_wasm():
+            with_eprint("error: @[ffi_stack] is not supported on WebAssembly targets (function " ++ name_str ++ ")\n")
+            had_error = 1
+            return
+        let outer_fn = function
+        if is_ffi_stack:
+            function = prepare_ffi_stack_impl_fn(outer_fn, fn_type, name_str)
+        if debug_mir_codegen_enabled():
+            with_eprint(f"[mir-cg] fn={name_str} blocks={body.block_count()}")
+
+        current_function = function
+        current_function_name_sym = name_sym
+        current_function_node = fn_node
+        current_function_tier_node = fn_node
+        let saved_tb_syms = move self.type_binding_syms
+        let saved_tb_tys = move self.type_binding_types
+        let saved_tb_sema = move self.type_binding_sema
+        let saved_tb_len = type_bindings_len
+        let saved_body_owner_sym = current_body_owner_sym
+        let saved_expected = expected_type
+        let saved_expected_node = expected_type_node
+        let saved_result_err = current_result_err_symbol
+        let saved_returns_result = current_fn_returns_result
+        let saved_saw_return = current_fn_saw_explicit_return
+        let saved_tailrec_bb = tailrec_body_bb
+        let saved_tailrec_sym = tailrec_fn_sym
+
+        gen_function_mir_body(name_sym, fn_node, body, name_str, function, fn_type, outer_fn, is_ffi_stack, false)
 
         expected_type = saved_expected
         expected_type_node = saved_expected_node
@@ -14568,7 +14525,9 @@ impl Codegen:
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
         let saved_fn_node = current_function_node
+        let saved_tier_node = current_function_tier_node
         let saved_ret = current_ret_type
+        let saved_stmt_span = cur_stmt_span
         let saved_async_rbuf = async_block_rbuf
         let saved_async_fn = async_block_fn
         async_block_rbuf = 0
@@ -14597,6 +14556,19 @@ impl Codegen:
         let saved_tail_bb = tailrec_body_bb
         let saved_tail_sym = tailrec_fn_sym
         let saved_tail_allocas = move self.tailrec_param_allocas
+        let saved_tb_syms = move self.type_binding_syms
+        let saved_tb_tys = move self.type_binding_types
+        let saved_tb_sema = move self.type_binding_sema
+        let saved_tb_len = type_bindings_len
+        let saved_body_owner_sym = current_body_owner_sym
+        let saved_mir_locals = move self.mir_local_ptrs
+        let saved_mir_values = move self.mir_local_values
+        let saved_mir_memory_locals = move self.mir_memory_locals
+        let saved_mir_local_types = move self.mir_local_types
+        let saved_mir_indirect_value_local_types = move self.mir_indirect_value_local_types
+        let saved_mir_ref_capture_local_types = move self.mir_ref_capture_local_types
+        let saved_mir_bbs = move self.mir_bb_values
+        let saved_mir_default_unreachable_bbs = move self.mir_default_unreachable_bbs
         let saved_loops = capture_loop_state()
         let saved_bb = wl_get_insert_block(builder)
         let saved_debug = debug_save_state()
@@ -14605,7 +14577,6 @@ impl Codegen:
         current_function = function
         current_function_name_sym = mono_sym
         current_function_node = fn_node
-        let saved_tier_node = current_function_tier_node
         var tier_node = if fn_node > 0: fn_node else: debug_decl_node_for(body.fn_sym)
         if tier_node <= 0: tier_node = debug_decl_node_for(mono_sym)
         current_function_tier_node = tier_node
@@ -14620,336 +14591,15 @@ impl Codegen:
                 debug_enter_named(decl_node, mono_sym, name_str, function)
                 debug_set_location(pool.get_start(decl_node as NodeId))
             else:
-                // No declaration to name its lines: no subprogram, and no
-                // location borrowed from the enclosing function.
                 di_current_scope = 0
                 debug_clear_location()
-        current_ret_type = wl_get_return_type(fn_type)
-        let saved_tb_syms = move self.type_binding_syms
-        let saved_tb_tys = move self.type_binding_types
-        let saved_tb_sema = move self.type_binding_sema
-        let saved_tb_len = type_bindings_len
-        let saved_body_owner_sym = current_body_owner_sym
-        current_body_owner_sym = mono_sym
-        set_mono_type_bindings(mono_sym)
-        let fn_has_sret_opt = fn_abi_has_sret(mono_sym)
-        let fn_has_sret = if fn_has_sret_opt.is_some(): fn_has_sret_opt.unwrap() else: 0
-        if fn_has_sret != 0:
-            let fn_sret_ty_opt = fn_abi_sret_type(mono_sym)
-            if fn_sret_ty_opt.is_some():
-                let fn_sret_ty: i64 = fn_sret_ty_opt.unwrap()
-                current_ret_type = fn_sret_ty
-        let fn_direct_ret_ty_opt = fn_abi_direct_ret_type(mono_sym)
-        if fn_direct_ret_ty_opt.is_some():
-            let fn_direct_ret_ty: i64 = fn_direct_ret_ty_opt.unwrap()
-            current_ret_type = fn_direct_ret_ty
-        current_method_owner_sym = saved_owner
-
-        let fresh_local_allocas: HashMap[i32, i64, Minted] = [:]
-        let fresh_local_types: HashMap[i32, i64, Minted] = [:]
-        let fresh_local_muts: HashMap[i32, i32, Minted] = [:]
-        let fresh_local_pointee_structs: HashMap[i32, i32, Minted] = [:]
-        let fresh_local_sema_types: HashMap[i32, i32, Minted] = [:]
-        let fresh_task_locals: HashMap[i32, i32, Minted] = [:]
-        let fresh_defer_stack: List[i32] = []
-        let fresh_errdefer_stack: List[i32] = []
-        let fresh_trait_locals: HashMap[i32, i32, Minted] = [:]
-        let fresh_trait_local_concrete_types: HashMap[i32, i32, Minted] = [:]
-        let fresh_enum_local_types: HashMap[i32, i32, Minted] = [:]
-        let fresh_scope_syms: List[i32] = []
-        let fresh_scope_allocas: List[i64] = []
-        let fresh_scope_types: List[i64] = []
-        let fresh_tail_allocas: List[i64] = []
-        local_allocas = fresh_local_allocas
-        local_types = fresh_local_types
-        local_muts = fresh_local_muts
-        local_pointee_structs = fresh_local_pointee_structs
-        local_sema_types = fresh_local_sema_types
-        task_locals = fresh_task_locals
-        defer_stack = fresh_defer_stack
-        errdefer_stack = fresh_errdefer_stack
-        trait_locals = fresh_trait_locals
-        trait_local_concrete_types = fresh_trait_local_concrete_types
-        enum_local_types = fresh_enum_local_types
-        scope_local_syms = fresh_scope_syms
-        scope_local_allocas = fresh_scope_allocas
-        scope_local_types = fresh_scope_types
-        scope_local_count = 0
-        expected_type = current_ret_type
-        expected_type_node = 0
-        current_result_err_symbol = 0
-        current_fn_returns_result = false
-        current_fn_saw_explicit_return = false
-        tailrec_body_bb = 0
-        tailrec_fn_sym = 0
-        tailrec_param_allocas = fresh_tail_allocas
+        scope_local_syms = []
+        scope_local_allocas = []
+        scope_local_types = []
+        tailrec_param_allocas = []
         reset_loop_state()
 
-        let saved_mir_locals = move self.mir_local_ptrs
-        let saved_mir_values = move self.mir_local_values
-        let saved_mir_memory_locals = move self.mir_memory_locals
-        let saved_mir_local_types = move self.mir_local_types
-        let saved_mir_indirect_value_local_types = move self.mir_indirect_value_local_types
-        let saved_mir_ref_capture_local_types = move self.mir_ref_capture_local_types
-        let saved_mir_bbs = move self.mir_bb_values
-        let saved_mir_default_unreachable_bbs = move self.mir_default_unreachable_bbs
-        let fresh_mir_locals: HashMap[i32, i64, Minted] = [:]
-        let fresh_mir_values: HashMap[i32, i64, Minted] = [:]
-        let fresh_mir_memory_locals: HashMap[i32, i32, Minted] = [:]
-        let fresh_mir_local_types: HashMap[i32, i64, Minted] = [:]
-        let fresh_mir_indirect_value_local_types: HashMap[i32, i64, Minted] = [:]
-        let fresh_mir_ref_capture_local_types: HashMap[i32, i64, Minted] = [:]
-        let fresh_mir_bbs: List[i64] = []
-        let fresh_mir_default_unreachable_bbs: List[i64] = []
-        mir_local_ptrs = fresh_mir_locals
-        mir_local_values = fresh_mir_values
-        mir_memory_locals = fresh_mir_memory_locals
-        mir_local_types = fresh_mir_local_types
-        mir_indirect_value_local_types = fresh_mir_indirect_value_local_types
-        mir_ref_capture_local_types = fresh_mir_ref_capture_local_types
-        mir_bb_values = fresh_mir_bbs
-        mir_default_unreachable_bbs = fresh_mir_default_unreachable_bbs
-
-        let entry = wl_append_bb(context, function, "entry")
-        wl_position_at_end(builder, entry)
-
-        let ret_store_ty = if current_ret_type != wl_void_type(context): current_ret_type else: wl_i32_type(context)
-        let ret_alloca = create_entry_alloca(ret_store_ty)
-        mir_local_ptrs.insert(0, ret_alloca)
-        mir_local_types.insert(0, ret_store_ty)
-        mir_scan_memory_locals(body)
-        mir_bind_global_locals(body)
-
-        let meta = if fn_node > 0: pool.find_fn_meta(fn_node as NodeId) else: -1
-        var param_start: i32 = 0
-        var param_count: i32 = 0
-        if meta >= 0:
-            param_start = pool.fn_meta_param_start(meta)
-            param_count = pool.fn_meta_param_count(meta)
-        else:
-            param_count = body.n_params
-        var fn_byval_types: List[i64] = []
-        let fn_byval_types_opt = fn_abi_symbol_byval_types(mono_sym)
-        if fn_byval_types_opt.is_some():
-            fn_byval_types = list_copy_i64(fn_byval_types_opt.unwrap())
-        var fn_direct_types: List[i64] = []
-        let fn_direct_types_opt = fn_abi_direct_param_types(mono_sym)
-        if fn_direct_types_opt.is_some():
-            fn_direct_types = list_copy_i64(fn_direct_types_opt.unwrap())
-
-        // The method owner Sema recorded for this function (#2043).
-        let method_owner_sym = fn_method_owner_cg_sym(mono_sym)
-        current_method_owner_sym = method_owner_sym
-
-        let max_params = param_count
-        for pi in 0..max_params:
-            let p_name =
-                if meta >= 0:
-                    pool.fn_param_name(param_start, pi)
-                else if pi + 1 < body.local_names.len():
-                    body.local_names[(pi + 1)]
-                else:
-                    0
-            let p_type_node =
-                if meta >= 0:
-                    pool.fn_param_type(param_start, pi)
-                else:
-                    0
-            let actual_pi = pi + ((fn_has_sret != 0) as i32)
-            let param_val = wl_get_param(function, actual_pi)
-            var param_type = wl_type_of(param_val)
-            if bind_fn_abi_owned_place(body, mono_sym, pi, p_name, param_val): continue
-            let body_sig = sema.get_sig(mono_sym)
-            let sema_share = body_sig >= 0 and pi < sema.sig_get_param_count(body_sig) and sema.sig_param_uses_value_ref_abi(body_sig, pi) != 0
-            let place_param_fact = (sema_share or is_ref_param(mono_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF)
-            if mode_decide(MODE_SITE_PARAM_PLACE_ALIAS, place_param_fact, (sema_share or is_ref_param(mono_sym, pi)) and (p_type_node == 0 or pool.kind(p_type_node as NodeId) != NodeKind.NK_TYPE_REF) and wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
-                var value_ref_ty = mir_sema_type_to_llvm(if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0)
-                if value_ref_ty == 0 and body_sig >= 0 and pi < sema.sig_get_param_count(body_sig):
-                    // #2043: Sema's signature types a parameter its MIR local does not.
-                    let sig_fact = mir_sema_type_to_llvm(sema.sig_param_type(body_sig, pi))
-                    value_ref_ty = verify_ast_type(MODE_SITE_BODY_TYPE_NODE, sig_fact, p_type_node, body.fn_sym, pi)
-                if value_ref_ty != 0 and wl_get_type_kind(value_ref_ty) != wl_pointer_type_kind():
-                    record_local(p_name, param_val, value_ref_ty, 1)
-                    record_local_sema_type(p_name, if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0)
-                    mir_local_ptrs.insert(pi + 1, param_val)
-                    mir_local_types.insert(pi + 1, value_ref_ty)
-                    if p_name == sym_self and method_owner_sym != 0:
-                        record_local_pointee_struct(p_name, method_owner_sym)
-                    record_codegen_param_binding(body, mono_sym, pi, AnalysisMarshalStrategy.CalleePlaceAlias, param_val, param_val)
-                    continue
-            if pi < fn_direct_types.len() and fn_direct_types[pi] != 0:
-                if pi < fn_direct_types.len() and fn_direct_types[pi] != 0:
-                    param_type = fn_direct_types[pi]
-                let direct_alloca = create_entry_alloca(param_type)
-                let unpacked = c_abi_unpack_direct_value(param_val, param_type)
-                wl_build_store(builder, unpacked, direct_alloca)
-                record_local(p_name, direct_alloca, param_type, 1)
-                var p_sema_ty_direct = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-                if p_sema_ty_direct == 0 and p_type_node != 0:
-                    let resolved_p_sema_direct = sema.resolve_type_expr_frozen(p_type_node)
-                    if resolved_p_sema_direct != 0:
-                        p_sema_ty_direct = resolved_p_sema_direct as i32
-                record_local_sema_type(p_name, p_sema_ty_direct)
-                mir_local_ptrs.insert(pi + 1, direct_alloca)
-                mir_local_types.insert(pi + 1, param_type)
-                if p_type_node != 0:
-                    let pk = pool.kind(p_type_node as NodeId)
-                    if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                        let pointee_node = pool.get_data0(p_type_node as NodeId)
-                        if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
-                            let ps = pool.get_data0(pointee_node as NodeId)
-                            if struct_type_map.get(ps).is_some():
-                                record_local_pointee_struct(p_name, ps)
-                    if pk == NodeKind.NK_TYPE_NAMED:
-                        let p_sym = pool.get_data0(p_type_node as NodeId)
-                        check_self_owner_recorded(method_owner_sym, p_name, p_sym)
-                record_codegen_param_binding(body, mono_sym, pi, AnalysisMarshalStrategy.CalleeDirectValue, param_val, direct_alloca)
-                continue
-            if pi < fn_byval_types.len() and fn_byval_types[pi] != 0:
-                if pi < fn_byval_types.len() and fn_byval_types[pi] != 0:
-                    param_type = fn_byval_types[pi]
-                let byval_alloca = create_entry_alloca(param_type)
-                let loaded = wl_build_load(builder, param_type, param_val)
-                wl_build_store(builder, loaded, byval_alloca)
-                record_local(p_name, byval_alloca, param_type, 1)
-                var p_sema_ty = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-                if p_sema_ty == 0 and p_type_node != 0:
-                    let resolved_p_sema = sema.resolve_type_expr_frozen(p_type_node)
-                    if resolved_p_sema != 0:
-                        p_sema_ty = resolved_p_sema as i32
-                record_local_sema_type(p_name, p_sema_ty)
-                mir_local_ptrs.insert(pi + 1, byval_alloca)
-                mir_local_types.insert(pi + 1, param_type)
-                if p_type_node != 0:
-                    let pk = pool.kind(p_type_node as NodeId)
-                    if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                        let pointee_node = pool.get_data0(p_type_node as NodeId)
-                        if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
-                            let ps = pool.get_data0(pointee_node as NodeId)
-                            if struct_type_map.get(ps).is_some():
-                                record_local_pointee_struct(p_name, ps)
-                    if pk == NodeKind.NK_TYPE_NAMED:
-                        let p_sym = pool.get_data0(p_type_node as NodeId)
-                        check_self_owner_recorded(method_owner_sym, p_name, p_sym)
-                record_codegen_param_binding(body, mono_sym, pi, AnalysisMarshalStrategy.CalleeOwnedCopy, param_val, byval_alloca)
-                continue
-            var p_sema_ty2 = if pi + 1 < body.local_type_ids.len(): body.local_type_ids[(pi + 1)] else: 0
-            if p_sema_ty2 == 0 and p_type_node != 0:
-                let resolved_p_sema2 = sema.resolve_type_expr_frozen(p_type_node)
-                if resolved_p_sema2 != 0:
-                    p_sema_ty2 = resolved_p_sema2 as i32
-            record_local_sema_type(p_name, p_sema_ty2)
-
-            mir_local_types.insert(pi + 1, param_type)
-            if mir_local_is_memory(pi + 1):
-                let alloca = create_entry_alloca(param_type)
-                wl_build_store(builder, param_val, alloca)
-                record_local(p_name, alloca, param_type, 1)
-                mir_local_ptrs.insert(pi + 1, alloca)
-            else:
-                mir_local_values.insert(pi + 1, param_val)
-            let plain_storage = if mir_local_ptrs.get(pi + 1).is_some(): mir_local_ptrs.get(pi + 1).unwrap() as i64 else: param_val
-            record_codegen_param_binding(body, mono_sym, pi, AnalysisMarshalStrategy.CalleeDirectValue, param_val, plain_storage)
-            // FnAbi decides whether the parameter arrives as an address (D6,
-            // D65): then the slot holds the address of the value.
-            if pi + 1 < body.local_type_ids.len() and body.local_type_ids[(pi + 1)] > 0:
-                let semantic_ty = mir_sema_type_to_llvm(body.local_type_ids[(pi + 1)])
-                if semantic_ty != 0 and mode_decide(MODE_SITE_PARAM_BY_ADDRESS, mir_param_slot_holds_address(body, mono_sym, pi), wl_get_type_kind(param_type) == wl_pointer_type_kind() and wl_get_type_kind(semantic_ty) != wl_pointer_type_kind(), body.fn_sym, pi):
-                    mir_indirect_value_local_types.insert(pi + 1, semantic_ty)
-
-            if p_type_node != 0:
-                let pk = pool.kind(p_type_node as NodeId)
-                if pk == NodeKind.NK_TYPE_PTR or pk == NodeKind.NK_TYPE_REF:
-                    let pointee_node = pool.get_data0(p_type_node as NodeId)
-                    if pool.kind(pointee_node as NodeId) == NodeKind.NK_TYPE_NAMED:
-                        let ps = pool.get_data0(pointee_node as NodeId)
-                        if struct_type_map.get(ps).is_some():
-                            record_local_pointee_struct(p_name, ps)
-                if pk == NodeKind.NK_TYPE_NAMED:
-                    let p_sym = pool.get_data0(p_type_node as NodeId)
-                    check_self_owner_recorded(method_owner_sym, p_name, p_sym)
-                    if method_owner_sym != 0 and (p_sym == sym_Self or p_sym == method_owner_sym):
-                        if method_owner_sym != sym_str:
-                            record_local_pointee_struct(p_name, method_owner_sym)
-                            var owner_ty: i64 = 0
-                            if pi + 1 < body.local_type_ids.len():
-                                let local_sema_ty = body.local_type_ids[(pi + 1)]
-                                if local_sema_ty > 0:
-                                    owner_ty = mir_sema_type_to_llvm(local_sema_ty)
-                            if owner_ty == 0:
-                                owner_ty = resolve_named_type(method_owner_sym)
-                            // The receiver is the caller's receiver PLACE whatever
-                            // Sema types the local (`&Self` for a read receiver,
-                            // D21): FnAbi passing it by address decides alone.
-                            if owner_ty != 0 and mode_decide(MODE_SITE_PARAM_BY_ADDRESS, fn_abi_param_by_address(mono_sym, pi), wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
-                                mir_indirect_value_local_types.insert(pi + 1, owner_ty)
-                if method_owner_sym != 0:
-                    if p_name == sym_self:
-                        if method_owner_sym != sym_str:
-                            record_local_pointee_struct(p_name, method_owner_sym)
-                            var owner_ty: i64 = 0
-                            if pi + 1 < body.local_type_ids.len():
-                                let local_sema_ty = body.local_type_ids[(pi + 1)]
-                                if local_sema_ty > 0:
-                                    owner_ty = mir_sema_type_to_llvm(local_sema_ty)
-                            if owner_ty == 0:
-                                owner_ty = resolve_named_type(method_owner_sym)
-                            // The receiver is the caller's receiver PLACE whatever
-                            // Sema types the local (`&Self` for a read receiver,
-                            // D21): FnAbi passing it by address decides alone.
-                            if owner_ty != 0 and mode_decide(MODE_SITE_PARAM_BY_ADDRESS, fn_abi_param_by_address(mono_sym, pi), wl_get_type_kind(param_type) == wl_pointer_type_kind(), body.fn_sym, pi):
-                                mir_indirect_value_local_types.insert(pi + 1, owner_ty)
-                let trait_sym = dyn_trait_from_type_node(p_type_node)
-                if trait_sym != 0:
-                    record_trait_local(p_name, trait_sym)
-
-        audit_codegen_place_types(body)
-        for bb in 0..body.block_count():
-            let bb_name = f"mir.bb{bb}"
-            let llbb = wl_append_bb(context, function, bb_name)
-            mir_bb_values.push(llbb)
-
-        if mir_bb_values.len() > 0:
-            wl_build_br(builder, mir_bb_values[0])
-        else:
-            // Unreachable: see gen_function_mir (MirBuilder.init makes the
-            // entry block).
-            mir_emit_failed("a body with no block", name_str, fn_node, 0)
-
-        let reachable_bbs = mir_reachable_blocks(body)
-        let mono_fn_scope = di_current_scope
-        for bb in mir_emit_order(body):
-            if bb < 0 or bb >= mir_bb_values.len():
-                continue
-            let llbb = mir_bb_values[bb]
-            wl_position_at_end(builder, llbb)
-            if reachable_bbs[bb] == 0:
-                wl_build_unreachable(builder)
-                continue
-            let stmt_start = body.bb_stmt_starts[bb]
-            let stmt_count = body.bb_stmt_counts[bb]
-            debug_enter_mir_block(body, bb, mono_fn_scope)
-            for si in 0..stmt_count:
-                let stmt_id = stmt_start + si
-                if body.stmt_spans[stmt_id] > 0:
-                    debug_set_location(body.stmt_spans[stmt_id])
-                if not mir_emit_stmt(body, stmt_id):
-                    mir_emit_failed(f"statement {stmt_id} in bb{bb}", name_str, fn_node, body.stmt_spans[stmt_id])
-                    break
-            let term_bb = wl_get_insert_block(builder)
-            if term_bb != 0 and wl_get_bb_terminator(term_bb) == 0:
-                if body.bb_term_spans[bb] > 0:
-                    debug_set_location(body.bb_term_spans[bb])
-                if not mir_emit_term(body, bb):
-                    mir_emit_failed(f"the terminator of bb{bb}", name_str, fn_node, body.bb_term_spans[bb])
-        di_current_scope = mono_fn_scope
-
-        mir_terminate_default_unreachable()
-
-        debug_declare_mir_locals(body, function, 1, param_count)
-        run_mir_cleanup_passes(function, name_str)
-        if is_ffi_stack:
-            emit_ffi_stack_wrapper(outer_fn, function, fn_type, name_str)
+        gen_function_mir_body(mono_sym, fn_node, body, name_str, function, fn_type, outer_fn, is_ffi_stack, true)
 
         // Restore all codegen state
         debug_restore_state(saved_debug)
@@ -14958,6 +14608,7 @@ impl Codegen:
         current_function_node = saved_fn_node
         current_function_tier_node = saved_tier_node
         current_ret_type = saved_ret
+        cur_stmt_span = saved_stmt_span
         async_block_rbuf = saved_async_rbuf
         async_block_fn = saved_async_fn
         current_method_owner_sym = saved_owner
