@@ -14,6 +14,7 @@ use compiler.foundation.Ids.Symbol
 use Ast
 use InternPool
 use compiler.AbiStamp
+use compiler.BundleInterfaces
 use compiler.Runtime
 use TargetSpec
 use std.collections.HashMap
@@ -101,7 +102,6 @@ fn ResolvePreludeCache.empty -> ResolvePreludeCache:
     ResolvePreludeCache { modules: [], by_key: [:] }
 
 type PreludePrefixData {
-    ast: AstPool,
     prelude_prefix_decls: i32,
     prelude_prefix_non_use: i32,
     next_file_id: i32,
@@ -126,7 +126,6 @@ fn snap_i32(n: isize) -> i32: n as i32
 
 fn prelude_prefix_data_empty() -> PreludePrefixData:
     PreludePrefixData {
-        ast: AstPool.new(),
         prelude_prefix_decls: 0,
         prelude_prefix_non_use: 0,
         next_file_id: 1,
@@ -168,7 +167,8 @@ fn prelude_snapshot_fingerprint_with_id(compiler_id: &str, prelude_mode: i32, in
     if compiler_id.len() == 0:
         return ""
     let rt_flag = include_rt as i32
-    prelude_snapshot_sha256_text(f"prelude-snapshot\tv{PRELUDE_SNAPSHOT_FORMAT_VERSION}\tcompiler:{compiler_id}\tmode:{prelude_mode}\trt:{rt_flag}\ttarget:{target_name}\n")
+    let bundle_fp = bundle_interfaces_fingerprint()
+    prelude_snapshot_sha256_text(f"prelude-snapshot\tv{PRELUDE_SNAPSHOT_FORMAT_VERSION}\tcompiler:{compiler_id}\tmode:{prelude_mode}\trt:{rt_flag}\ttarget:{target_name}\tbundles:{bundle_fp}\n")
 
 fn prelude_snapshot_fingerprint(prelude_mode: i32, include_rt: bool) -> str:
     prelude_snapshot_fingerprint_with_id(prelude_snapshot_compiler_identity(), prelude_mode, include_rt, target_spec_resolved_name())
@@ -592,12 +592,11 @@ impl SnapReader:
     mut fn read_intern_symbols() -> List[str]:
         read_str_list()
 
-    mut fn read_ast_pool() -> AstPool:
-        let out = AstPool.new()
+    mut fn read_ast_pool_into(mut out: AstPool):
         let node_count = read_i32()
         if not ok or node_count < 1:
             ok = false
-            return out
+            return
         let kinds = read_i32_list()
         let starts = read_i32_list()
         let ends = read_i32_list()
@@ -615,10 +614,10 @@ impl SnapReader:
         let decls = read_i32_list()
         let strings = read_str_list()
         if not ok:
-            return out
+            return
         if kinds.len() != node_count or starts.len() != node_count or ends.len() != node_count or data0.len() != node_count or data1.len() != node_count or data2.len() != node_count or literal_suffixes.len() != node_count or int_literal_digit_idxs.len() != node_count or int_literal_radices.len() != node_count or files.len() != node_count:
             ok = false
-            return out
+            return
 
         let st = out.state
         st.kinds = kinds
@@ -641,7 +640,7 @@ impl SnapReader:
         let fn_meta = read_i32_list()
         if not ok or fn_meta.len() % 7 != 0:
             ok = false
-            return out
+            return
         var fmi: i32 = 0
         while fmi < fn_meta.len():
             out.add_fn_meta(fn_meta[fmi] as NodeId, fn_meta[fmi + 1], fn_meta[fmi + 2], fn_meta[fmi + 3], fn_meta[fmi + 4], fn_meta[fmi + 5], fn_meta[fmi + 6])
@@ -652,14 +651,14 @@ impl SnapReader:
         let default_node = read_i32_list()
         if not ok or default_ps.len() != default_pi.len() or default_ps.len() != default_node.len():
             ok = false
-            return out
+            return
         for (di, ps) in default_ps.enumerate():
             out.set_fn_param_default(ps, default_pi[di], default_node[di])
 
         let type_meta = read_i32_list()
         if not ok or type_meta.len() % 3 != 0:
             ok = false
-            return out
+            return
         var tmi: i32 = 0
         while tmi < type_meta.len():
             out.add_type_meta(type_meta[tmi] as NodeId, type_meta[tmi + 1], type_meta[tmi + 2])
@@ -668,7 +667,7 @@ impl SnapReader:
         let pattern_qualifiers = read_i32_list()
         if not ok or pattern_qualifiers.len() % 2 != 0:
             ok = false
-            return out
+            return
         var pqi: i32 = 0
         while pqi < pattern_qualifiers.len():
             out.add_pattern_qualifier(pattern_qualifiers[pqi] as NodeId, pattern_qualifiers[pqi + 1])
@@ -685,7 +684,7 @@ impl SnapReader:
         let fn_param_pattern_meta = read_i32_list()
         if not ok or fn_param_pattern_meta.len() % 3 != 0:
             ok = false
-            return out
+            return
         var pmi: i32 = 0
         while pmi < fn_param_pattern_meta.len():
             out.add_fn_param_pattern_meta(fn_param_pattern_meta[pmi] as NodeId, fn_param_pattern_meta[pmi + 1], fn_param_pattern_meta[pmi + 2])
@@ -694,7 +693,7 @@ impl SnapReader:
         let for_meta = read_i32_list()
         if not ok or for_meta.len() % 3 != 0:
             ok = false
-            return out
+            return
         var frmi: i32 = 0
         while frmi < for_meta.len():
             out.add_for_meta(for_meta[frmi] as NodeId, for_meta[frmi + 1], for_meta[frmi + 2])
@@ -703,7 +702,7 @@ impl SnapReader:
         let for_carrier_alts = read_i32_list()
         if not ok or for_carrier_alts.len() % 2 != 0:
             ok = false
-            return out
+            return
         var cai: i32 = 0
         while cai < for_carrier_alts.len():
             out.add_for_carrier_alt(for_carrier_alts[cai] as NodeId, for_carrier_alts[cai + 1] as NodeId)
@@ -716,7 +715,7 @@ impl SnapReader:
         let block_meta = read_i32_list()
         if not ok or block_meta.len() % 2 != 0:
             ok = false
-            return out
+            return
         var bmi: i32 = 0
         while bmi < block_meta.len():
             out.add_block_meta(block_meta[bmi] as NodeId, block_meta[bmi + 1])
@@ -739,7 +738,7 @@ impl SnapReader:
         let closure_ret = read_i32_list()
         if not ok or closure_ret.len() % 2 != 0:
             ok = false
-            return out
+            return
         var cri: i32 = 0
         while cri < closure_ret.len():
             out.set_closure_ret_type(closure_ret[cri] as NodeId, closure_ret[cri + 1])
@@ -749,7 +748,7 @@ impl SnapReader:
         let hook_phases = read_i32_list()
         if not ok or hook_nodes.len() != hook_phases.len():
             ok = false
-            return out
+            return
         for (hi, hnode) in hook_nodes.enumerate():
             out.mark_compiler_hook_fn(hnode as NodeId, hook_phases[hi])
 
@@ -758,7 +757,7 @@ impl SnapReader:
         let where_meta = read_i32_list()
         if not ok or where_meta.len() % 3 != 0:
             ok = false
-            return out
+            return
         var wmi: i32 = 0
         while wmi < where_meta.len():
             out.add_where_meta(where_meta[wmi] as NodeId, where_meta[wmi + 1], where_meta[wmi + 2])
@@ -767,7 +766,7 @@ impl SnapReader:
         let impl_tp = read_i32_list()
         if not ok or impl_tp.len() % 3 != 0:
             ok = false
-            return out
+            return
         var itpi: i32 = 0
         while itpi < impl_tp.len():
             out.add_impl_type_params(impl_tp[itpi] as NodeId, impl_tp[itpi + 1], impl_tp[itpi + 2])
@@ -776,7 +775,7 @@ impl SnapReader:
         let impl_targets = read_i32_list()
         if not ok or impl_targets.len() % 2 != 0:
             ok = false
-            return out
+            return
         var iti: i32 = 0
         while iti < impl_targets.len():
             out.add_impl_target_type_node(impl_targets[iti] as NodeId, impl_targets[iti + 1] as NodeId)
@@ -785,7 +784,7 @@ impl SnapReader:
         let impl_trait_args = read_i32_list()
         if not ok or impl_trait_args.len() % 3 != 0:
             ok = false
-            return out
+            return
         var itai: i32 = 0
         while itai < impl_trait_args.len():
             out.add_impl_trait_type_args(impl_trait_args[itai] as NodeId, impl_trait_args[itai + 1], impl_trait_args[itai + 2])
@@ -795,14 +794,14 @@ impl SnapReader:
         let type_bound_arg_nodes = read_i32_list()
         if not ok or type_bound_args.len() % 3 != 0:
             ok = false
-            return out
+            return
         var tbi: i32 = 0
         while tbi < type_bound_args.len():
             let start = type_bound_args[tbi + 1]
             let count = type_bound_args[tbi + 2]
             if start < 0 or count < 0 or start + count > type_bound_arg_nodes.len():
                 ok = false
-                return out
+                return
             var args = []
             for ai in 0..count:
                 args.push(type_bound_arg_nodes[start + ai])
@@ -813,7 +812,7 @@ impl SnapReader:
         let sb_nodes = read_i32_list()
         if not ok or sb_syms.len() != sb_nodes.len():
             ok = false
-            return out
+            return
         for (sbi, ssym) in sb_syms.enumerate():
             out.mark_script_binding(ssym, sb_nodes[sbi] as NodeId)
 
@@ -824,7 +823,7 @@ impl SnapReader:
         let mh_names = read_i32_list()
         if not ok or mh_files.len() != mh_names.len():
             ok = false
-            return out
+            return
         for (mhi, mf) in mh_files.enumerate():
             out.record_module_header(mf, mh_names[mhi])
 
@@ -832,7 +831,7 @@ impl SnapReader:
         let membership_pairs = read_i32_list()
         if not ok or membership_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var mi: i32 = 0
         while mi < membership_pairs.len():
             out.set_membership_arg(membership_pairs[mi] as NodeId, membership_pairs[mi + 1])
@@ -841,7 +840,7 @@ impl SnapReader:
         let untyped_const_pairs = read_i32_list()
         if not ok or untyped_const_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var uci: i32 = 0
         while uci < untyped_const_pairs.len():
             out.set_untyped_const_init(untyped_const_pairs[uci] as NodeId, untyped_const_pairs[uci + 1] as NodeId)
@@ -850,7 +849,7 @@ impl SnapReader:
         let call_named_pairs = read_i32_list()
         if not ok or call_named_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var cni: i32 = 0
         while cni < call_named_pairs.len():
             out.set_call_named_args(call_named_pairs[cni] as NodeId, call_named_pairs[cni + 1])
@@ -859,7 +858,7 @@ impl SnapReader:
         let it_slot_pairs = read_i32_list()
         if not ok or it_slot_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var isi: i32 = 0
         while isi < it_slot_pairs.len():
             out.set_implicit_it_slot(it_slot_pairs[isi], it_slot_pairs[isi + 1])
@@ -868,7 +867,7 @@ impl SnapReader:
         let it_parent_pairs = read_i32_list()
         if not ok or it_parent_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var ipi: i32 = 0
         while ipi < it_parent_pairs.len():
             out.set_implicit_it_parent(it_parent_pairs[ipi], it_parent_pairs[ipi + 1])
@@ -877,7 +876,7 @@ impl SnapReader:
         let fn_stack_pairs = read_i32_list()
         if not ok or fn_stack_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var fsi: i32 = 0
         while fsi < fn_stack_pairs.len():
             st.fn_stack_sizes.insert(fn_stack_pairs[fsi], fn_stack_pairs[fsi + 1])
@@ -886,7 +885,7 @@ impl SnapReader:
         let fn_weak_pairs = read_i32_list()
         if not ok or fn_weak_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var fwi: i32 = 0
         while fwi < fn_weak_pairs.len():
             st.fn_weak_flags.insert(fn_weak_pairs[fwi], fn_weak_pairs[fwi + 1])
@@ -895,7 +894,7 @@ impl SnapReader:
         let extern_link_pairs = read_i32_list()
         if not ok or extern_link_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var eli: i32 = 0
         while eli < extern_link_pairs.len():
             st.extern_var_link_names.insert(extern_link_pairs[eli], extern_link_pairs[eli + 1])
@@ -904,7 +903,7 @@ impl SnapReader:
         let fn_target_arch_pairs = read_i32_list()
         if not ok or fn_target_arch_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var fti: i32 = 0
         while fti < fn_target_arch_pairs.len():
             out.mark_fn_target_arch(fn_target_arch_pairs[fti] as NodeId, fn_target_arch_pairs[fti + 1])
@@ -916,7 +915,7 @@ impl SnapReader:
         let fn_mut_mask_pairs = read_i32_list()
         if not ok or fn_mut_mask_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var fmmi: i32 = 0
         while fmmi < fn_mut_mask_pairs.len():
             st.fn_type_mut_masks.insert(fn_mut_mask_pairs[fmmi], fn_mut_mask_pairs[fmmi + 1])
@@ -925,7 +924,7 @@ impl SnapReader:
         let use_alias_pairs = read_i32_list()
         if not ok or use_alias_pairs.len() % 2 != 0:
             ok = false
-            return out
+            return
         var uai: i32 = 0
         while uai < use_alias_pairs.len():
             out.set_use_alias(use_alias_pairs[uai] as NodeId, use_alias_pairs[uai + 1])
@@ -936,13 +935,13 @@ impl SnapReader:
         while epi < effect_pin_records.len():
             if epi + 2 > effect_pin_records.len():
                 ok = false
-                return out
+                return
             let node = effect_pin_records[epi] as NodeId
             let cnt = effect_pin_records[epi + 1]
             epi = epi + 2
             if cnt < 0 or epi + cnt * 2 > effect_pin_records.len():
                 ok = false
-                return out
+                return
             for _ in 0..cnt:
                 out.add_fn_effect_pin(node, effect_pin_records[epi], effect_pin_records[epi + 1])
                 epi = epi + 2
@@ -952,13 +951,13 @@ impl SnapReader:
         while gwi < global_write_records.len():
             if gwi + 2 > global_write_records.len():
                 ok = false
-                return out
+                return
             let node = global_write_records[gwi] as NodeId
             let cnt = global_write_records[gwi + 1]
             gwi = gwi + 2
             if cnt < 0 or gwi + cnt * 2 > global_write_records.len():
                 ok = false
-                return out
+                return
             for _ in 0..cnt:
                 out.add_fn_global_write(node, global_write_records[gwi], global_write_records[gwi + 1])
                 gwi = gwi + 2
@@ -968,18 +967,16 @@ impl SnapReader:
         while voi < view_origin_records.len():
             if voi + 2 > view_origin_records.len():
                 ok = false
-                return out
+                return
             let node = view_origin_records[voi] as NodeId
             let cnt = view_origin_records[voi + 1]
             voi = voi + 2
             if cnt < 0 or voi + cnt * 2 > view_origin_records.len():
                 ok = false
-                return out
+                return
             for _ in 0..cnt:
                 out.add_fn_view_origin(node, view_origin_records[voi], view_origin_records[voi + 1])
                 voi = voi + 2
-
-        out
 
     mut fn read_resolve_cache() -> ResolvePreludeCache:
         var cache = ResolvePreludeCache.empty()
@@ -1123,7 +1120,7 @@ fn prelude_snapshot_encode(fingerprint: &str, intern: &InternPool, ast: &AstPool
     hw.sb.push_str(payload)
     hw.finish()
 
-fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &InternPool, root_path: &str, root_file_id: FileId) -> PreludeSnapshotLoadResult:
+fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &InternPool, mut ast: AstPool, root_path: &str, root_file_id: FileId) -> PreludeSnapshotLoadResult:
     if bytes.len() < 32 or not bytes.starts_with(PRELUDE_SNAPSHOT_MAGIC):
         return prelude_snapshot_miss()
     var r = SnapReader.new(bytes)
@@ -1145,7 +1142,7 @@ fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &Int
     if intern.symbol_count() != 0 or intern.type_count() != 0 or intern.value_count() != 0:
         return prelude_snapshot_miss()
     let intern_symbols = r.read_intern_symbols()
-    let ast = r.read_ast_pool()
+    r.read_ast_pool_into(ast)
     let prelude_prefix_decls = r.read_i32()
     let prelude_prefix_non_use = r.read_i32()
     let next_file_id = r.read_i32()
@@ -1193,7 +1190,6 @@ fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &Int
     PreludeSnapshotLoadResult {
         hit: true,
         data: PreludePrefixData {
-            ast,
             prelude_prefix_decls,
             prelude_prefix_non_use,
             next_file_id,
@@ -1225,7 +1221,7 @@ fn prelude_snapshot_write_atomic(dir: &str, snap_path: &str, bytes: &str) -> boo
         return false
     true
 
-fn prelude_snapshot_load_from_path(snap_path: &str, expected_fingerprint: &str, intern: &InternPool, root_path: &str, root_file_id: FileId) -> PreludeSnapshotLoadResult:
+fn prelude_snapshot_load_from_path(snap_path: &str, expected_fingerprint: &str, intern: &InternPool, mut ast: AstPool, root_path: &str, root_file_id: FileId) -> PreludeSnapshotLoadResult:
     if snap_path.len() == 0 or expected_fingerprint.len() == 0:
         return prelude_snapshot_miss()
     if runtime_file_exists(snap_path) == 0:
@@ -1233,4 +1229,4 @@ fn prelude_snapshot_load_from_path(snap_path: &str, expected_fingerprint: &str, 
     let bytes = runtime_read_file(snap_path)
     if bytes.len() == 0:
         return prelude_snapshot_miss()
-    prelude_snapshot_decode(bytes, expected_fingerprint, intern, root_path, root_file_id)
+    prelude_snapshot_decode(bytes, expected_fingerprint, intern, ast, root_path, root_file_id)

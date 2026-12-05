@@ -2246,9 +2246,8 @@ impl Zcu:
             var loaded_from_snap = false
             let t_snap = if do_profile: runtime_clock_nanos() else: 0
             if snap_path.len() > 0:
-                let loaded = prelude_snapshot_load_from_path(snap_path, snap_fp, self.pool, name, file_id)
+                let loaded = prelude_snapshot_load_from_path(snap_path, snap_fp, self.pool, pool, name, file_id)
                 if loaded.hit:
-                    pool = loaded.data.ast
                     prelude_prefix_decls = loaded.data.prelude_prefix_decls
                     prelude_prefix_non_use = loaded.data.prelude_prefix_non_use
                     next_file_id = loaded.data.next_file_id

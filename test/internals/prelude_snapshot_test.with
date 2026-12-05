@@ -9,6 +9,7 @@ use Lexer
 use Parser
 use Diagnostic
 use compiler.Compilation.Config
+use compiler.BundleInterfaces
 use compiler.PreludeSnapshot
 use compiler.Runtime
 
@@ -225,10 +226,11 @@ fn main:
     let snap_path = prelude_snapshot_path(tmp, fp)
     assert(prelude_snapshot_write_atomic(tmp, snap_path, encoded))
 
-    // 3. Reload into a fresh InternPool with a DIFFERENT caller root path.
+    // 3. Reload into a fresh InternPool + AstPool with a DIFFERENT caller root path.
     let reloaded_intern = InternPool.init()
+    var reloaded_ast = AstPool.new()
     let other_root = "examples/hello.with"
-    let loaded = prelude_snapshot_load_from_path(snap_path, fp, reloaded_intern, other_root, FileId(0))
+    let loaded = prelude_snapshot_load_from_path(snap_path, fp, reloaded_intern, reloaded_ast, other_root, FileId(0))
     assert(loaded.hit)
 
     // Verify InternPool symbol-for-symbol equivalence.
@@ -237,7 +239,7 @@ fn main:
         assert(reloaded_intern.resolve_symbol(si as Symbol) == fresh_intern.resolve_symbol(si as Symbol))
 
     // Verify AstPool equivalence.
-    assert_ast_eq(fresh_ast, loaded.data.ast)
+    assert_ast_eq(fresh_ast, reloaded_ast)
 
     // Verify prefix metadata equivalence (with caller's root path at decl 0).
     assert(loaded.data.prelude_prefix_decls == prefix_decls)
@@ -264,26 +266,29 @@ fn main:
     let full_fresh = up1.parse_module()
 
     let ul2 = Lexer.init(user_src, FileId(0))
-    var up2 = Parser.init_with_pool(ul2.tokenize(), user_src, FileId(0), reloaded_intern, DiagnosticList.init(), loaded.data.ast.clone())
+    var up2 = Parser.init_with_pool(ul2.tokenize(), user_src, FileId(0), reloaded_intern, DiagnosticList.init(), reloaded_ast)
     let full_loaded = up2.parse_module()
     assert_ast_eq(full_fresh, full_loaded)
 
     // 5. Fingerprint mismatch rejection (InternPool must remain untouched).
     let mismatch_intern = InternPool.init()
-    let mismatch = prelude_snapshot_load_from_path(snap_path, other_fp, mismatch_intern, other_root, FileId(0))
+    var mismatch_ast = AstPool.new()
+    let mismatch = prelude_snapshot_load_from_path(snap_path, other_fp, mismatch_intern, mismatch_ast, other_root, FileId(0))
     assert(not mismatch.hit)
     assert(mismatch_intern.symbol_count() == 0)
 
     // 6. Version mismatch rejection.
     let bad_ver = encoded.slice(0, 8) ++ "\x99\x00\x00\x00" ++ encoded.slice(12, encoded.len())
     let ver_intern = InternPool.init()
-    let ver_res = prelude_snapshot_decode(bad_ver, fp, ver_intern, other_root, FileId(0))
+    var ver_ast = AstPool.new()
+    let ver_res = prelude_snapshot_decode(bad_ver, fp, ver_intern, ver_ast, other_root, FileId(0))
     assert(not ver_res.hit)
     assert(ver_intern.symbol_count() == 0)
 
     // 7. Truncated & corrupted payload rejection.
     let trunc_intern = InternPool.init()
-    let trunc_res = prelude_snapshot_decode(encoded.slice(0, encoded.len() / 2), fp, trunc_intern, other_root, FileId(0))
+    var trunc_ast = AstPool.new()
+    let trunc_res = prelude_snapshot_decode(encoded.slice(0, encoded.len() / 2), fp, trunc_intern, trunc_ast, other_root, FileId(0))
     assert(not trunc_res.hit)
     assert(trunc_intern.symbol_count() == 0)
 
@@ -291,12 +296,21 @@ fn main:
     let flipped_byte = if encoded[mid] == 65: "B" else: "A"
     let corrupt = encoded.slice(0, mid) ++ flipped_byte ++ encoded.slice(mid + 1, encoded.len())
     let corrupt_intern = InternPool.init()
-    let corrupt_res = prelude_snapshot_decode(corrupt, fp, corrupt_intern, other_root, FileId(0))
+    var corrupt_ast = AstPool.new()
+    let corrupt_res = prelude_snapshot_decode(corrupt, fp, corrupt_intern, corrupt_ast, other_root, FileId(0))
     assert(not corrupt_res.hit)
     assert(corrupt_intern.symbol_count() == 0)
 
+    // 7b. Bundle-interface registry changes must change the snapshot fingerprint
+    // so native bundled runs and `--emit-c` (rt-only) never share a snapshot.
+    let fp_before_bundle = prelude_snapshot_fingerprint_with_id("test-compiler-v1", PRELUDE_FULL(), true, "test-target")
+    bundle_interfaces_register_section("<embedded-std>/std/engines/demo/fp_probe.with", "pub fn fp_probe() -> i32\n")
+    let fp_after_bundle = prelude_snapshot_fingerprint_with_id("test-compiler-v1", PRELUDE_FULL(), true, "test-target")
+    assert(fp_after_bundle != fp_before_bundle)
+
     // 8. End-to-end subprocess check with the compiler under test (cold save,
-    // warm hit, corruption recovery, and equivalence vs disabled snapshot).
+    // warm hit, corruption recovery, equivalence vs disabled snapshot, and
+    // warm-snapshot `--emit-c` isolation).
     let compiler = runtime_getenv("WITH_TEST_COMPILER")
     if compiler.len() > 0:
         let e2e_dir = tmp ++ "/e2e-snaps"
@@ -335,6 +349,20 @@ fn main:
         let rc_off = runtime_exec_argv_capture(argv, tmp ++ "/off.out", tmp ++ "/off.err", 60000)
         assert(rc_off == 0)
         assert(runtime_read_file(tmp ++ "/off.out") == cold_out)
+
+        // Warm native full-prelude snapshot must NOT poison `--emit-c` (which
+        // omits corpus bundle interfaces so corpus modules compile in-unit).
+        runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "")
+        let hello = tmp ++ "/hello_emit_c.with"
+        assert(runtime_write_file(hello, "print(\"hello\")\n") == 0)
+        let check_argv = compiler ++ "\0check\0" ++ hello ++ "\0"
+        let rc_warm_full = runtime_exec_argv_capture(check_argv, tmp ++ "/warm_full.out", tmp ++ "/warm_full.err", 60000)
+        assert(rc_warm_full == 0)
+        let out_c = tmp ++ "/hello_emit_c.c"
+        let emit_c_argv = compiler ++ "\0build\0" ++ hello ++ "\0--emit-c\0-o\0" ++ out_c ++ "\0"
+        let rc_emit_c = runtime_exec_argv_capture(emit_c_argv, tmp ++ "/emitc.out", tmp ++ "/emitc.err", 60000)
+        assert(rc_emit_c == 0)
+        assert(runtime_read_file(out_c).len() > 0)
 
     runtime_remove_tree(tmp)
     print("ok")
