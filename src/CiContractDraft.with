@@ -33,8 +33,74 @@ use CImport
 use CiGir
 use CiFacts
 use std.string.parse
+use std.string.StringBuilder
 use rt.rt_core
 
+
+// Per-draft/report caches built in one pass over `symbols` and torn down when
+// `facade_draft` / `facade_report` returns, eliminating O(N^2) symbol scans.
+var g_fd_idx_active: bool = false
+var g_fd_modeled_active: bool = false
+var g_fd_reprs: List[str] = []
+var g_fd_reprs_set: HashMap[str, bool] = [:]
+var g_fd_producers: HashMap[str, List[i32]] = [:]
+var g_fd_destroyers_unary: HashMap[str, List[i32]] = [:]
+var g_fd_destroyers_nonunary: HashMap[str, List[i32]] = [:]
+var g_fd_drop_of: HashMap[str, i32] = [:]
+var g_fd_ambiguous: HashMap[str, bool] = [:]
+var g_fd_borrow_by_rec: HashMap[str, List[i32]] = [:]
+var g_fd_inplace_inits: HashMap[str, List[str]] = [:]
+var g_fd_inplace_ends: HashMap[str, List[str]] = [:]
+var g_fd_inplace_funcs: HashMap[str, List[i32]] = [:]
+var g_fd_inplace_pairs: HashMap[str, List[i32]] = [:]
+var g_fd_inplace_fields: HashMap[str, str] = [:]
+var g_fd_inplace_records: List[str] = []
+var g_fd_inplace_role_by_si: HashMap[i32, str] = [:]
+var g_fd_modeled_set: HashMap[str, bool] = [:]
+
+fn fd_map_push_i32(mut map: HashMap[str, List[i32]], key: &str, val: i32):
+    match map.get(key):
+        Some(existing) =>
+            var next = [x for x in existing]
+            next.push(val)
+            map.insert(key.to_owned(), next)
+        None => map.insert(key.to_owned(), [val])
+
+fn fd_map_push_str(mut map: HashMap[str, List[str]], key: &str, val: &str):
+    match map.get(key):
+        Some(existing) =>
+            var next = [with_str_clone_ref(x) for x in existing]
+            next.push(val.to_owned())
+            map.insert(key.to_owned(), next)
+        None => map.insert(key.to_owned(), [val.to_owned()])
+
+fn fd_end_draft_index():
+    g_fd_idx_active = false
+    g_fd_modeled_active = false
+    g_fd_reprs = []
+    g_fd_reprs_set = [:]
+    g_fd_producers = [:]
+    g_fd_destroyers_unary = [:]
+    g_fd_destroyers_nonunary = [:]
+    g_fd_drop_of = [:]
+    g_fd_ambiguous = [:]
+    g_fd_borrow_by_rec = [:]
+    g_fd_inplace_inits = [:]
+    g_fd_inplace_ends = [:]
+    g_fd_inplace_funcs = [:]
+    g_fd_inplace_pairs = [:]
+    g_fd_inplace_fields = [:]
+    g_fd_inplace_records = []
+    g_fd_inplace_role_by_si = [:]
+    g_fd_modeled_set = [:]
+
+fn fd_set_modeled_cache(modeled: &List[str]):
+    g_fd_modeled_set = [:]
+    for r in modeled: g_fd_modeled_set.insert(r.to_owned(), true)
+    g_fd_modeled_active = true
+
+fn fd_modeled_has(modeled: &List[str], rec: &str) -> bool:
+    if g_fd_modeled_active: g_fd_modeled_set.contains(rec) else: modeled.contains(rec)
 
 // `R` for `*mut R` / `*const R` when R is a record; "" for anything else
 // (a pointer to a pointer, to a scalar, to `c_void`, a function pointer).
@@ -509,7 +575,7 @@ impl CiProject:
     // and contradicts nothing; an annotation and a registry line are not
     // proofs.
     fn facade_proofs() -> str:
-        var out = ""
+        let out = StringBuilder.new()
         var si = -1
         for symbol in symbols:
             si += 1
@@ -519,17 +585,17 @@ impl CiProject:
                 pi += 1
                 if ended == 0: continue
                 let why = fd_destroy_reason(si, f"param {pi}")
-                if why.starts_with("proof: "): out = out ++ f"{symbol.name}\tfrees\t{pi}\t{why.slice(7, why.len())}\n"
+                if why.starts_with("proof: "): out.push_str(f"{symbol.name}\tfrees\t{pi}\t{why.slice(7, why.len())}\n")
             pi = -1
             for kept in symbol.param_stores:
                 pi += 1
                 if kept == 0 or (pi < symbol.param_destroys.len() and symbol.param_destroys[pi] != 0): continue
                 let why = fd_retain_reason(si, pi, 0, false)
-                if why.ends_with("stored in a field") or why.ends_with("stored in a global") or why.ends_with("stored") or why.contains("stored through local "): out = out ++ f"{symbol.name}\tstores\t{pi}\t{why}\n"
+                if why.ends_with("stored in a field") or why.ends_with("stored in a global") or why.ends_with("stored") or why.contains("stored through local "): out.push_str(f"{symbol.name}\tstores\t{pi}\t{why}\n")
             if symbol.borrow_from.len() > 0 and symbol.own_reason.starts_with("proof: "):
-                for origin in symbol.borrow_from: out = out ++ f"{symbol.name}\treturns-part\t{origin}\t{symbol.own_reason.slice(7, symbol.own_reason.len())}\n"
+                for origin in symbol.borrow_from: out.push_str(f"{symbol.name}\treturns-part\t{origin}\t{symbol.own_reason.slice(7, symbol.own_reason.len())}\n")
             // §31.8.6: the third column is the global, not a parameter.
-            for assigned in symbol.assigned_globals: out = out ++ f"{symbol.name}\tassigns\t{assigned}\tthe body of {symbol.name} assigns {assigned}\n"
+            for assigned in symbol.assigned_globals: out.push_str(f"{symbol.name}\tassigns\t{assigned}\tthe body of {symbol.name} assigns {assigned}\n")
         // A function that reaches an assigner assigns (#3338). The walk goes
         // from each assigner back through its callers, by name: functions a
         // unit defines and static definitions (two units' statics of one name
@@ -552,7 +618,7 @@ impl CiProject:
             sti += 1
             for assigned in static_assigns[sti]: assigners.push(f"{name}\t{assigned}")
             for callee in static_callees[sti]: edges.push(f"{name}\t{callee}")
-        if assigners.len() == 0: return out
+        if assigners.len() == 0: return out.to_str()
         let callers_index: HashMap[str, isize] = [:]
         let callers: List[List[str]] = []
         for edge in edges:
@@ -588,8 +654,8 @@ impl CiProject:
                     let key = f"{caller}\t{assigned}"
                     if ci < 0 or symbols[ci].has_definition == 0 or said.contains(key): continue
                     said.insert(key, 1)
-                    out = out ++ f"{caller}\tassigns\t{assigned}\t{caller} reaches {assigner}, whose body assigns {assigned}\n"
-        out
+                    out.push_str(f"{caller}\tassigns\t{assigned}\t{caller} reaches {assigner}, whose body assigns {assigned}\n")
+        out.to_str()
 
     // What the registry says about `si`, for the report.
     fn fd_registry_summary(si: i32) -> str:
@@ -820,7 +886,7 @@ impl CiProject:
     fn fd_takes_modeled_resource(si: i32, modeled: &List[str]) -> bool:
         for p in symbols[si].param_ty:
             let record = fd_record_pointee(p)
-            if record.len() > 0 and modeled.contains(record): return true
+            if record.len() > 0 and fd_modeled_has(modeled, record): return true
         false
 
     // Whether parameter `pi` of `si` is one the facade language presents
@@ -849,6 +915,7 @@ impl CiProject:
         out
 
     fn fd_is_ambiguous_record(record: &str) -> bool:
+        if g_fd_idx_active: return g_fd_ambiguous.contains(record)
         var count: isize = 0
         if fd_drop_of(record) >= 0: count = 1
         var first = ""
@@ -868,14 +935,14 @@ impl CiProject:
         // a contract models it. A clause on such a function is refused by
         // the compiler (raylib's DrawMeshInstanced: `Mesh` by value beside
         // a record pointer the proofs could describe).
-        if pointer_records.contains(p) and not modeled.contains(p): return false
+        if pointer_records.contains(p) and not fd_modeled_has(modeled, p): return false
         if not (p.starts_with("*") or p.starts_with("&") or p.starts_with("[") or p.starts_with("fn(") or p.starts_with("extern") or p.starts_with("unsafe ") or p.starts_with("Option[")): return true
         if p == "*const i8" or p == "*const c_char": return true
         if fd_is_char_pointer(p) and fd_registry_names_param(si, "text_param", pi): return true
         // D198 (§16.2b.5): a value record the proofs can describe.
         if fd_value_record_word(si, pi, 0).len() > 0: return true
         let rec = fd_record_pointee(p)
-        rec.len() > 0 and modeled.contains(rec) and not fd_is_ambiguous_record(rec)
+        rec.len() > 0 and fd_modeled_has(modeled, rec) and not fd_is_ambiguous_record(rec)
 
     // The first parameter of `si` the facade language cannot present, or
     // -1 (`repr_param` is the resource's own, handed by the rendering).
@@ -1115,14 +1182,34 @@ impl CiProject:
     // point over the corpus.
     mut fn fd_propagate_destruction():
         let n = symbols.len()
+        let sink_fns = []
+        let ev_fns = []
+        let ev_lines = []
+        for si in 0..n:
+            if not fd_subject(si as i32): continue
+            var has_sink = false
+            for ps in symbols[si].param_sinks:
+                if ps.contains(":"):
+                    has_sink = true
+                    break
+            if has_sink: sink_fns.push(si as i32)
+            let ev = symbols[si].own_evidence
+            if ev.contains("localsink:") or ev.contains("localaddr:"):
+                let kept = []
+                for line in ev.split("\n"):
+                    if line.starts_with("localsink:") or line.starts_with("localaddr:"):
+                        kept.push(line)
+                if kept.len() > 0:
+                    ev_fns.push(si as i32)
+                    ev_lines.push(kept)
         var changed = true
         while changed:
             changed = false
-            for si in 0..n:
-                if not fd_subject(si as i32): continue
+            for si in sink_fns:
                 let count = symbols[si].param_sinks.len()
                 for pi in 0..count:
-                    if symbols[si].param_destroys[pi] != 0 or not fd_param_is_pointer(si as i32, pi as i32): continue
+                    if symbols[si].param_destroys[pi] != 0 or not fd_param_is_pointer(si, pi as i32): continue
+                    if symbols[si].param_sinks[pi].len() == 0: continue
                     for sink in symbols[si].param_sinks[pi].split(";"):
                         if not sink.contains(":"): continue
                         let kv = sink.split(":")
@@ -1130,19 +1217,19 @@ impl CiProject:
                             symbols[si].param_destroys[pi] = 1
                             changed = true
                             break
-                for line in symbols[si].own_evidence.split("\n"):
+            for (ei, si) in ev_fns.enumerate():
+                for line in ev_lines[ei]:
                     let is_sink = line.starts_with("localsink:")
-                    let is_addr = not is_sink and line.starts_with("localaddr:")
-                    if not is_sink and not is_addr: continue
                     let parts = line.split(":")
                     if parts.len() != 4: continue
-                    let pi = fd_local_alias_param(si as i32, parts[1])
-                    if pi < 0 or symbols[si].param_destroys[pi] != 0: continue
-                    // #3123: `close(&local)` frees what the slot holds.
+                    // Check callee destruction before scanning local aliases:
+                    // almost all callees are non-destroyers.
                     let destroys = if is_sink: fd_callee_destroys(parts[2], fd_i32(parts[3])) else: fd_slot_destroys(parts[2], fd_i32(parts[3]))
-                    if destroys:
-                        symbols[si].param_destroys[pi] = 1
-                        changed = true
+                    if not destroys: continue
+                    let pi = fd_local_alias_param(si, parts[1])
+                    if pi < 0 or symbols[si].param_destroys[pi] != 0: continue
+                    symbols[si].param_destroys[pi] = 1
+                    changed = true
 
     // #3175: whether `callee`'s parameter `slot` is a pure direct write-only
     // out-return slot (never stored, never read via `*slot`, only written via
@@ -1358,23 +1445,47 @@ impl CiProject:
     mut fn fd_propagate_retention_with_out(mut local_params: HashMap[str, str], mut local_derived: HashMap[str, str], mut param_aliases: HashMap[str, str]):
         let n = symbols.len()
         let use_3124 = owned_subrecord_fields.len() > 0
+        let active_fns = []
+        let active_ev = []
+        let active_slot_ev = []
+        for si in 0..n:
+            if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
+            var has_work = false
+            for ps in symbols[si].param_sinks:
+                if ps.contains(":"):
+                    has_work = true
+                    break
+            let kept = []
+            let slot_ev = []
+            let ev = symbols[si].own_evidence
+            if ev.len() > 0:
+                for line in ev.split("\n"):
+                    if line.starts_with("localsrc:") or line.starts_with("outstore:") or line.starts_with("localstore:") or line.starts_with("localsink:") or line.starts_with("localslot:") or line.starts_with("outcall:"):
+                        kept.push(line)
+                    if line.starts_with("localstore:") or line.starts_with("localsink:"):
+                        slot_ev.push(line)
+            if has_work or kept.len() > 0 or symbols[si].param_sinks.len() > 0:
+                active_fns.push(si as i32)
+                active_ev.push(kept)
+                active_slot_ev.push(slot_ev)
+        let alias_cache: HashMap[str, i32] = [:]
         var changed = true
         while changed:
             changed = false
-            for si in 0..n:
-                if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
+            for (ai, si) in active_fns.enumerate():
                 let count = symbols[si].param_sinks.len()
                 for pi in 0..count:
-                    if symbols[si].param_stores[pi] != 0 or not fd_param_is_pointer(si as i32, pi as i32): continue
+                    if symbols[si].param_stores[pi] != 0 or not fd_param_is_pointer(si, pi as i32): continue
+                    if symbols[si].param_sinks[pi].len() == 0: continue
                     for sink in symbols[si].param_sinks[pi].split(";"):
                         if not sink.contains(":"): continue
                         let kv = sink.split(":")
                         if fd_callee_retains(kv[0], fd_i32(kv[1])):
-                            if use_3124 and fd_3124_param_sink_is_self_owned(si as i32, pi as i32, kv[0], fd_i32(kv[1])): continue
+                            if use_3124 and fd_3124_param_sink_is_self_owned(si, pi as i32, kv[0], fd_i32(kv[1])): continue
                             symbols[si].param_stores[pi] = 1
                             changed = true
                             break
-                for line in symbols[si].own_evidence.split("\n"):
+                for line in active_ev[ai]:
                     if line.starts_with("localsrc:"):
                         let rest = line.slice(9, line.len())
                         let colon = rest.find(":")
@@ -1406,7 +1517,7 @@ impl CiProject:
                                     if fd_add_out_return(si, pi, slot): changed = true
                     else if line.starts_with("localstore:"):
                         let loc = line.slice(11, line.len())
-                        if use_3124 and fd_3124_local_stores_all_self_owned(si as i32, loc): continue
+                        if use_3124 and fd_3124_local_stores_all_self_owned(si, loc): continue
                         for pi in fd_copy_i32_map(local_params, f"{si}:" ++ loc):
                             if symbols[si].param_stores[pi] == 0:
                                 symbols[si].param_stores[pi] = 1
@@ -1415,8 +1526,14 @@ impl CiProject:
                         let parts = line.split(":")
                         if parts.len() != 4: continue
                         if not fd_callee_retains(parts[2], fd_i32(parts[3])): continue
-                        if use_3124 and fd_3124_local_sink_is_self_owned(si as i32, parts[1], parts[2], fd_i32(parts[3])): continue
-                        let alias_pi = fd_local_alias_param(si as i32, parts[1])
+                        if use_3124 and fd_3124_local_sink_is_self_owned(si, parts[1], parts[2], fd_i32(parts[3])): continue
+                        let akey = f"{si}:" ++ parts[1]
+                        var alias_pi = -2
+                        match alias_cache.get(akey):
+                            Some(v) => alias_pi = *v
+                            None =>
+                                alias_pi = fd_local_alias_param(si, parts[1])
+                                alias_cache.insert(akey, alias_pi)
                         if alias_pi >= 0 and symbols[si].param_stores[alias_pi] == 0:
                             symbols[si].param_stores[alias_pi] = 1
                             changed = true
@@ -1433,7 +1550,7 @@ impl CiProject:
                         let loc = parts[1]
                         let slot = fd_i32(parts[2])
                         if slot < 0 or slot >= symbols[si].param_stores.len() or symbols[si].param_stores[slot] != 0: continue
-                        for ev in symbols[si].own_evidence.split("\n"):
+                        for ev in active_slot_ev[ai]:
                             if ev == "localstore:" ++ loc:
                                 symbols[si].param_stores[slot] = 1
                                 changed = true
@@ -1462,7 +1579,7 @@ impl CiProject:
                             let src_params = []
                             if val_arg.starts_with("p"):
                                 let k = fd_i32(val_arg.slice(1, val_arg.len()))
-                                if fd_param_is_pointer(si as i32, k): src_params.push(k)
+                                if fd_param_is_pointer(si, k): src_params.push(k)
                                 for ak in fd_copy_i32_map(param_aliases, f"{si}:{k}"):
                                     if not src_params.contains(ak): src_params.push(ak)
                             else if val_arg.starts_with("l"):
@@ -1492,12 +1609,13 @@ impl CiProject:
                                             symbols[si].param_stores[k] = 1
                                             changed = true
                 // If param m is stored and param k flowed into `&param_m`, k is stored too.
-                for m in 0..count:
-                    if symbols[si].param_stores[m] == 0: continue
-                    for k in fd_copy_i32_map(param_aliases, f"{si}:{m}"):
-                        if symbols[si].param_stores[k] == 0:
-                            symbols[si].param_stores[k] = 1
-                            changed = true
+                if param_aliases.len() > 0:
+                    for m in 0..count:
+                        if symbols[si].param_stores[m] == 0: continue
+                        for k in fd_copy_i32_map(param_aliases, f"{si}:{m}"):
+                            if symbols[si].param_stores[k] == 0:
+                                symbols[si].param_stores[k] = 1
+                                changed = true
 
     // The seeds of destruction that are not body proofs, then returns.
     mut fn resolve_ownership_after_retention(skip_destruction_seeds: bool):
@@ -1525,15 +1643,19 @@ impl CiProject:
                     break
             if seeded: fd_propagate_destruction()
         // 3. Returns.
+        let ret_fns = []
+        for si in 0..n:
+            if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
+            if symbols[si].owns_return != 0 or symbols[si].borrow_from.len() > 0: continue
+            if fd_record_pointee(symbols[si].ret_ty).len() == 0:
+                symbols[si].own_reason = "returns no pointer to a record"
+                continue
+            ret_fns.push(si as i32)
         var changed = true
         while changed:
             changed = false
-            for si in 0..n:
-                if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
+            for si in ret_fns:
                 if symbols[si].owns_return != 0 or symbols[si].borrow_from.len() > 0: continue
-                if fd_record_pointee(symbols[si].ret_ty).len() == 0:
-                    symbols[si].own_reason = "returns no pointer to a record"
-                    continue
                 var verdict = "null"
                 var reason = ""
                 var returns = 0
@@ -1541,7 +1663,7 @@ impl CiProject:
                     if not line.starts_with("ret:"): continue
                     returns = returns + 1
                     let src = line.slice(4, line.len())
-                    let v = fd_source_verdict(si as i32, src, 0, -1)
+                    let v = fd_source_verdict(si, src, 0, -1)
                     if v == "null": continue
                     if v.starts_with("unknown:"):
                         verdict = v
@@ -1568,7 +1690,7 @@ impl CiProject:
                 // return is a fresh allocation the caller owns. Below a proof,
                 // above the registry; a proof that contradicts it (a part of
                 // a parameter is returned) wins.
-                if verdict.starts_with("unknown:") and fd_has_attr(si as i32, "malloc"):
+                if verdict.starts_with("unknown:") and fd_has_attr(si, "malloc"):
                     verdict = "owned"
                     reason = "annotation: __attribute__((malloc)), the return is a fresh allocation the caller owns"
                 // The introspection file's transfer on the return: `full`
@@ -1583,7 +1705,7 @@ impl CiProject:
                         reason = "annotation: gir transfer-ownership=\"full\", the caller owns the return"
                     else if transfer == "none":
                         let inst = fd_i32(gir_fact(gir, "inst"))
-                        let origin = if inst >= 0: inst else: fd_sole_pointer_param(si as i32)
+                        let origin = if inst >= 0: inst else: fd_sole_pointer_param(si)
                         if origin >= 0:
                             verdict = f"borrow:{origin}"
                             reason = "annotation: gir transfer-ownership=\"none\", " ++ (if inst >= 0: "a part of the instance parameter" else: "a part of its one pointer parameter")
@@ -1599,7 +1721,7 @@ impl CiProject:
                         reason = "registry: " ++ facts_cite(registry)
                     else if kind.starts_with("borrow:"):
                         let origin = fd_i32(kind.slice(7, kind.len()))
-                        if fd_param_is_pointer(si as i32, origin):
+                        if fd_param_is_pointer(si, origin):
                             verdict = kind
                             reason = "registry: " ++ facts_cite(registry)
                         else: verdict = f"unknown:the registry's borrow origin, param {origin}, is not a pointer parameter"
@@ -1676,9 +1798,151 @@ impl CiProject:
             if fresh and not other: out.push(parts[0].to_owned())
         out
 
+    // Builds one-pass lookup tables over `symbols` for `facade_draft` and
+    // `facade_report`, eliminating repeated O(|symbols|) scans per function/record.
+    fn fd_begin_draft_index():
+        fd_end_draft_index()
+        let reg_val_res_set: HashMap[str, bool] = [:]
+        for name in registry_value_res_fns: reg_val_res_set.insert(name.to_owned(), true)
+        let has_inst_ptr = installed_pointer_records.len() > 0
+        for (si, _) in symbols.enumerate():
+            if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
+            if symbols[si].owns_return != 0:
+                let r = fd_record_pointee(symbols[si].ret_ty)
+                if r.len() > 0 and not g_fd_reprs_set.contains(r):
+                    g_fd_reprs_set.insert(r.to_owned(), true)
+                    g_fd_reprs.push(r)
+            for (pi, d) in symbols[si].param_destroys.enumerate():
+                if d == 0: continue
+                let r = fd_record_pointee(symbols[si].param_ty[pi])
+                if r.len() > 0 and not g_fd_reprs_set.contains(r):
+                    g_fd_reprs_set.insert(r.to_owned(), true)
+                    g_fd_reprs.push(r)
+            if symbols[si].header_declared == 0: continue
+            let not_reg_val = not reg_val_res_set.contains(symbols[si].name)
+            if symbols[si].owns_return != 0 and not_reg_val:
+                let r = fd_record_pointee(symbols[si].ret_ty)
+                if r.len() > 0 and fd_copy_source_param(si as i32) < 0:
+                    fd_map_push_i32(g_fd_producers, r, si as i32)
+            if not_reg_val:
+                let count = symbols[si].param_destroys.len()
+                for pi in 0..count:
+                    if symbols[si].param_destroys[pi] != 0:
+                        let r = fd_record_pointee(symbols[si].param_ty[pi])
+                        if r.len() > 0:
+                            if count == 1 and pi == 0: fd_map_push_i32(g_fd_destroyers_unary, r, si as i32)
+                            else: fd_map_push_i32(g_fd_destroyers_nonunary, r, si as i32)
+                            break
+            if symbols[si].borrow_from.len() > 0 and not fd_retains_any(si as i32) and symbols[si].ret_ty.trim().starts_with("*mut "):
+                let r = fd_record_pointee(symbols[si].ret_ty)
+                if r.len() > 0: fd_map_push_i32(g_fd_borrow_by_rec, r, si as i32)
+            if has_inst_ptr and symbols[si].has_definition != 0 and symbols[si].variadic == 0 and symbols[si].unanalyzable == 0:
+                let ev = symbols[si].own_evidence
+                let has_set = ev.contains("fieldset:")
+                let has_sink = ev.contains("fieldsink:")
+                if has_set or has_sink:
+                    var pi = 0
+                    for ty in symbols[si].param_ty:
+                        if ty.starts_with("*mut "):
+                            let rec = ty.slice(5, ty.len())
+                            if installed_pointer_records.contains(rec):
+                                if has_set:
+                                    for field in fd_inplace_fields(si as i32, pi, true):
+                                        fd_map_push_str(g_fd_inplace_inits, rec, f"{si}:{pi}:" ++ field)
+                                if has_sink:
+                                    for field in fd_inplace_fields(si as i32, pi, false):
+                                        fd_map_push_str(g_fd_inplace_ends, rec, f"{si}:{pi}:" ++ field)
+                        pi += 1
+        // Precompute drop_of for every record that has unary destroyers.
+        for (rec, unary) in g_fd_destroyers_unary:
+            var drop_si = -1
+            if unary.len() == 1:
+                drop_si = unary[0]
+            else:
+                var named = -1
+                var dup = false
+                for si in unary:
+                    if not symbols[si].gir.contains("drop=1"): continue
+                    if named >= 0:
+                        dup = true
+                        break
+                    named = si
+                if dup: named = -1
+                else if named < 0:
+                    for si in unary:
+                        if facts_kind(symbols[si].registry) != "drop": continue
+                        if named >= 0:
+                            named = -1
+                            break
+                        named = si
+                drop_si = named
+            if drop_si >= 0: g_fd_drop_of.insert(rec.to_owned(), drop_si)
+        // Precompute ambiguous_records (same condition as fd_is_ambiguous_record).
+        let amb_first: HashMap[str, str] = [:]
+        let amb_count: HashMap[str, i32] = [:]
+        for (rec, _) in g_fd_drop_of:
+            amb_count.insert(rec.to_owned(), 1)
+        for (rec, rname) in registry_value_record_names:
+            let prev = amb_count.get(rec).copied() ?? 0
+            match amb_first.get(rec):
+                Some(f) =>
+                    if *f != rname: amb_count.insert(rec.to_owned(), prev + 1)
+                None =>
+                    amb_first.insert(rec.to_owned(), rname.to_owned())
+                    amb_count.insert(rec.to_owned(), prev + 1)
+        for (rec, cnt) in amb_count:
+            if cnt > 1: g_fd_ambiguous.insert(rec.to_owned(), true)
+        // Precompute inplace functions/pairs/records when every unit was read.
+        if unread.len() == 0 and has_inst_ptr:
+            let seen_ip: HashMap[str, bool] = [:]
+            for symbol in symbols:
+                if symbol.kind != CiProjectSymbolKind.CIPS_FN or symbol.header_declared == 0: continue
+                for ty in symbol.param_ty:
+                    if not ty.starts_with("*mut "): continue
+                    let rec = ty.slice(5, ty.len())
+                    if seen_ip.contains(rec) or not installed_pointer_records.contains(rec): continue
+                    seen_ip.insert(rec.to_owned(), true)
+                    if g_fd_reprs_set.contains(rec): continue
+                    let inits: List[str] = match g_fd_inplace_inits.get(rec):
+                        Some(v) => [with_str_clone_ref(x) for x in v]
+                        None => []
+                    let ends: List[str] = match g_fd_inplace_ends.get(rec):
+                        Some(v) => [with_str_clone_ref(x) for x in v]
+                        None => []
+                    if inits.len() != 1 or ends.len() != 1: continue
+                    let i = inits[0].split(":")
+                    let e = ends[0].split(":")
+                    if i[2] != e[2] or fd_i32(i[1]) != 0 or fd_i32(e[1]) != 0 or symbols[fd_i32(e[0])].param_ty.len() != 1: continue
+                    let pair = [fd_i32(i[0]), fd_i32(i[1]), fd_i32(e[0]), fd_i32(e[1])]
+                    let field = i[2].to_owned()
+                    g_fd_inplace_funcs.insert(rec.to_owned(), [x for x in pair])
+                    g_fd_inplace_fields.insert(rec.to_owned(), field.to_owned())
+                    let status = fd_inplace_status(pair[0], field)
+                    // Inline end_accepts_null check against `pair` + `field`.
+                    var end_callee = ""
+                    let fhead = f"fieldsink:{pair[3]}:" ++ field ++ ":"
+                    for line in symbols[pair[2]].own_evidence.split("\n"):
+                        if line.starts_with(fhead):
+                            let parts = line.slice(fhead.len(), line.len()).split(":")
+                            if parts.len() == 2:
+                                end_callee = parts[0].to_owned()
+                                break
+                    let end_ok = end_callee.len() > 0 and (ci_own_is_libc_free(end_callee) or free_aliases.contains(end_callee))
+                    if status.len() > 0 and end_ok:
+                        g_fd_inplace_pairs.insert(rec.to_owned(), [x for x in pair])
+                        g_fd_inplace_records.push(rec.to_owned())
+                        if not g_fd_inplace_role_by_si.contains(pair[0]): g_fd_inplace_role_by_si.insert(pair[0], "init:" ++ rec)
+                        if not g_fd_inplace_role_by_si.contains(pair[2]): g_fd_inplace_role_by_si.insert(pair[2], "end:" ++ rec)
+        g_fd_idx_active = true
+
     // `si:pi:field` for every function that is an init (`want_init`) or an
     // end of an in-place `record`.
     fn fd_inplace_candidates(record: &str, want_init: bool) -> List[str]:
+        if g_fd_idx_active:
+            let found = if want_init: g_fd_inplace_inits.get(record) else: g_fd_inplace_ends.get(record)
+            return match found:
+                Some(v) => [with_str_clone_ref(x) for x in v]
+                None => []
         let out = []
         var si = -1
         for symbol in symbols:
@@ -1695,6 +1959,10 @@ impl CiProject:
     // proven over one field, as `[init si, init pi, end si, end pi]`; an
     // empty list otherwise.
     fn fd_inplace_functions(record: &str) -> List[i32]:
+        if g_fd_idx_active:
+            return match g_fd_inplace_funcs.get(record):
+                Some(v) => [x for x in v]
+                None => []
         if unread.len() > 0 or not installed_pointer_records.contains(record) or fd_representations().contains(record): return []
         let inits = fd_inplace_candidates(record, true)
         let ends = fd_inplace_candidates(record, false)
@@ -1721,7 +1989,7 @@ impl CiProject:
     // drafted: its success status is unproven, or is a literal an `ok`
     // clause cannot name. "" for any other function.
     fn fd_inplace_unstated_status(si: i32) -> str:
-        if symbols[si].header_declared == 0 or symbols[si].param_ty.len() == 0 or not symbols[si].param_ty[0].starts_with("*mut "): return ""
+        if unread.len() > 0 or symbols[si].header_declared == 0 or symbols[si].param_ty.len() == 0 or not symbols[si].param_ty[0].starts_with("*mut "): return ""
         let record = symbols[si].param_ty[0].slice(5, symbols[si].param_ty[0].len())
         let pair = fd_inplace_functions(record)
         if pair.len() != 4 or pair[0] != si: return ""
@@ -1757,7 +2025,9 @@ impl CiProject:
     // was drafted: it fills or frees a field of a caller-allocated record,
     // and how many functions do each. "" when it does neither.
     fn fd_inplace_partial(si: i32) -> str:
-        if symbols[si].header_declared == 0 or symbols[si].has_definition == 0: return ""
+        if installed_pointer_records.len() == 0 or symbols[si].header_declared == 0 or symbols[si].has_definition == 0: return ""
+        let ev = symbols[si].own_evidence
+        if not ev.contains("fieldset:") and not ev.contains("fieldsink:"): return ""
         var pi = 0
         for ty in symbols[si].param_ty:
             if ty.starts_with("*mut ") and installed_pointer_records.contains(ty.slice(5, ty.len())):
@@ -1775,6 +2045,10 @@ impl CiProject:
     // `ok` the resource would be live after a failed init, and its end
     // function would run on storage the init never filled.
     fn fd_inplace_pair(record: &str) -> List[i32]:
+        if g_fd_idx_active:
+            return match g_fd_inplace_pairs.get(record):
+                Some(v) => [x for x in v]
+                None => []
         let pair = fd_inplace_functions(record)
         if pair.len() != 4: return pair
         let status = fd_inplace_status(pair[0], fd_inplace_field(record))
@@ -1783,6 +2057,10 @@ impl CiProject:
 
     // The field an in-place `record`'s proven pair shares.
     fn fd_inplace_field(record: &str) -> str:
+        if g_fd_idx_active:
+            match g_fd_inplace_fields.get(record):
+                Some(f) => return f.to_owned()
+                None => {}
         let inits = fd_inplace_candidates(record, true)
         if inits.len() != 1: "" else: inits[0].split(":")[2].to_owned()
 
@@ -1792,6 +2070,7 @@ impl CiProject:
     // an operation whose C name ends in a field's name (case and
     // underscores apart) may clash; the draft leaves it raw and says so.
     fn fd_inplace_field_clash(si: i32, inplace: &List[str]) -> str:
+        if inplace.len() == 0: return ""
         let cname = symbols[si].name.to_lower().replace("_", "")
         for ty in symbols[si].param_ty:
             let record = fd_record_pointee(ty)
@@ -1803,6 +2082,7 @@ impl CiProject:
     // The records proven in-place resources, in the order the functions
     // that take them are declared.
     fn fd_inplace_records() -> List[str]:
+        if g_fd_idx_active: return [with_str_clone_ref(r) for r in g_fd_inplace_records]
         let out = []
         let seen = []
         for symbol in symbols:
@@ -1818,6 +2098,8 @@ impl CiProject:
     // `init:<record>` or `end:<record>` when `si` is the proven init or
     // end function of an in-place record; "" otherwise.
     fn fd_inplace_role(si: i32, inplace: &List[str]) -> str:
+        if inplace.len() == 0: return ""
+        if g_fd_idx_active: return g_fd_inplace_role_by_si.get(si).cloned() ?? ""
         for record in inplace:
             let pair = fd_inplace_pair(record)
             if pair.len() == 4 and pair[0] == si: return "init:" ++ record
@@ -1825,7 +2107,8 @@ impl CiProject:
         ""
 
     fn fd_representations() -> List[str]:
-        let out: List[str] = []
+        if g_fd_idx_active: return [with_str_clone_ref(r) for r in g_fd_reprs]
+        let out = []
         for si in 0..symbols.len():
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
             if symbols[si].owns_return != 0:
@@ -1838,7 +2121,11 @@ impl CiProject:
         out
 
     fn fd_producers_of(record: &str) -> List[i32]:
-        let out: List[i32] = []
+        if g_fd_idx_active:
+            return match g_fd_producers.get(record):
+                Some(v) => [x for x in v]
+                None => []
+        let out = []
         for si in 0..symbols.len():
             if symbols[si].kind == CiProjectSymbolKind.CIPS_FN and fd_subject(si as i32) and symbols[si].header_declared != 0 and symbols[si].owns_return != 0 and not registry_value_res_fns.contains(symbols[si].name) and fd_record_pointee(symbols[si].ret_ty) == record and fd_copy_source_param(si as i32) < 0: out.push(si as i32)
         out
@@ -1861,6 +2148,11 @@ impl CiProject:
     // The functions destroying a parameter of `record`; `unary` keeps those
     // whose only parameter it is.
     fn fd_destroyers_of(record: &str, unary: bool) -> List[i32]:
+        if g_fd_idx_active:
+            let found = if unary: g_fd_destroyers_unary.get(record) else: g_fd_destroyers_nonunary.get(record)
+            return match found:
+                Some(v) => [x for x in v]
+                None => []
         let out: List[i32] = []
         for si in 0..symbols.len():
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32) or symbols[si].header_declared == 0 or registry_value_res_fns.contains(symbols[si].name): continue
@@ -1876,6 +2168,7 @@ impl CiProject:
     // one the introspection file names as the record's free function
     // (D121 step 3); -1 when neither settles it (the registry's question).
     fn fd_drop_of(record: &str) -> i32:
+        if g_fd_idx_active: return g_fd_drop_of.get(record).copied() ?? -1
         let unary = fd_destroyers_of(record, true)
         if unary.len() == 1: return unary[0]
         var named = -1
@@ -1902,6 +2195,19 @@ impl CiProject:
     // caller holds.
     fn fd_borrow_candidates_from(record: &str, origins: &List[str]) -> List[i32]:
         let out: List[i32] = []
+        if g_fd_idx_active:
+            let candidates = match g_fd_borrow_by_rec.get(record):
+                Some(v) => [x for x in v]
+                None => return out
+            for si in candidates:
+                var all_modeled = true
+                for origin in symbols[si].borrow_from:
+                    if not fd_modeled_has(origins, fd_record_pointee(symbols[si].param_ty[origin])):
+                        all_modeled = false
+                        break
+                if not all_modeled: continue
+                if fd_presentable(si, -1, true, origins): out.push(si)
+            return out
         for si in 0..symbols.len():
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32) or symbols[si].header_declared == 0 or symbols[si].borrow_from.len() == 0: continue
             if fd_record_pointee(symbols[si].ret_ty) != record or fd_retains_any(si as i32): continue
@@ -1992,18 +2298,23 @@ impl CiProject:
     mut fn facade_draft(name: &str) -> str:
         // D198: which records have identity, before any parameter is judged.
         fd_draw_identity_records()
+        fd_begin_draft_index()
         let modeled = fd_modeled_records()
+        fd_set_modeled_cache(modeled)
+        let reg_val_fns_set: HashMap[str, bool] = [:]
+        for fn_name in registry_value_fns: reg_val_fns_set.insert(fn_name.to_owned(), true)
         presented = []
-        var text = "// Facade draft for " ++ name ++ ", proven from the package's own source (§16.2b.15, D121).\n// Every clause records its proof; a project may override any single fact.\n"
+        let text = StringBuilder.new()
+        text.push_str("// Facade draft for " ++ name ++ ", proven from the package's own source (§16.2b.15, D121).\n// Every clause records its proof; a project may override any single fact.\n")
         // §16.2b.15: the roles the registry states for function-pointer
         // fields; a proof below that says "a fresh allocation" or "frees"
         // over a call through one rests on these.
-        if field_role_text.len() > 0: text = text ++ "// Function-pointer fields, as the registry states them:\n" ++ field_role_text
+        if field_role_text.len() > 0: text.push_str("// Function-pointer fields, as the registry states them:\n" ++ field_role_text)
         let contract_ident = name.replace("-", "_")
         let header = "contract " ++ contract_ident ++ (if registry_error_name.len() > 0: " error " ++ registry_error_name else: "") ++ ":\n"
-        text = text ++ header
-        if registry_utf8.len() > 0: text = text ++ "    text utf8    // registry: " ++ registry_utf8 ++ "\n"
-        if registry_threads.len() > 0: text = text ++ "    runs threads    // registry: " ++ registry_threads ++ "\n"
+        text.push_str(header)
+        if registry_utf8.len() > 0: text.push_str("    text utf8    // registry: " ++ registry_utf8 ++ "\n")
+        if registry_threads.len() > 0: text.push_str("    runs threads    // registry: " ++ registry_threads ++ "\n")
         draft_name = name
         let inplace = fd_inplace_records()
         for record in modeled:
@@ -2017,39 +2328,39 @@ impl CiProject:
                 presented.push(pair[2])
                 let status = fd_inplace_status(pair[0], field)
                 let ok_line = if status == "void": "" else: "        ok " ++ (if status.starts_with("literal:"): status.slice(8, status.len()) else: status) ++ "    // proof: returned only after the " ++ field ++ " field is filled; every return before that is another constant\n"
-                text = text ++ "    resource " ++ fd_resource_name(record) ++ " wraps " ++ record ++ "\n        init " ++ symbols[pair[0]].name ++ "(self)    // proof: gives the record's " ++ field ++ " field a fresh allocation nothing else keeps\n" ++ ok_line ++ "        drop " ++ symbols[pair[2]].name ++ "    // proof: frees the " ++ field ++ " field " ++ symbols[pair[0]].name ++ " filled\n"
+                text.push_str("    resource " ++ fd_resource_name(record) ++ " wraps " ++ record ++ "\n        init " ++ symbols[pair[0]].name ++ "(self)    // proof: gives the record's " ++ field ++ " field a fresh allocation nothing else keeps\n" ++ ok_line ++ "        drop " ++ symbols[pair[2]].name ++ "    // proof: frees the " ++ field ++ " field " ++ symbols[pair[0]].name ++ " filled\n")
                 continue
             let drop = fd_drop_of(record)
             if drop < 0: continue
             let producers = fd_presentable_producers_of(record, modeled)
             if producers.len() == 0 and fd_borrow_candidates_from(record, modeled).len() == 0: continue
-            text = text ++ "    resource " ++ fd_resource_name(record) ++ " wraps *mut " ++ record ++ "\n"
+            text.push_str("    resource " ++ fd_resource_name(record) ++ " wraps *mut " ++ record ++ "\n")
             for si in producers:
                 presented.push(si)
-                text = text ++ "        from " ++ symbols[si].name ++ "    // " ++ symbols[si].own_reason ++ "\n"
+                text.push_str("        from " ++ symbols[si].name ++ "    // " ++ symbols[si].own_reason ++ "\n")
             presented.push(drop)
-            text = text ++ "        drop " ++ symbols[drop].name ++ "    // " ++ fd_destroy_reason(drop, "param 0") ++ "\n"
+            text.push_str("        drop " ++ symbols[drop].name ++ "    // " ++ fd_destroy_reason(drop, "param 0") ++ "\n")
             for si in fd_presentable_destroyers_of(record, true, modeled):
                 if si != drop:
                     presented.push(si)
-                    text = text ++ "        destroys " ++ symbols[si].name ++ "    // " ++ fd_destroy_reason(si, "its " ++ record ++ " parameter") ++ "\n"
+                    text.push_str("        destroys " ++ symbols[si].name ++ "    // " ++ fd_destroy_reason(si, "its " ++ record ++ " parameter") ++ "\n")
             for si in fd_presentable_destroyers_of(record, false, modeled):
                 presented.push(si)
-                text = text ++ "        destroys " ++ symbols[si].name ++ "    // " ++ fd_destroy_reason(si, "its " ++ record ++ " parameter") ++ "\n"
+                text.push_str("        destroys " ++ symbols[si].name ++ "    // " ++ fd_destroy_reason(si, "its " ++ record ++ " parameter") ++ "\n")
         // Borrows: a function that retains a pointer argument is not a lend
         // (fd_borrow_candidates). A borrowed value's origin is bound at each
         // call (D134, §16.2b.6), so one representation may be borrowed from
         // several origins.
         // Each fn block carries the registry's presentation facts for its
         // function (D121 step 6); `blocks` keeps one block per function.
-        let blocks: List[i32] = []
+        let blocks: HashMap[i32, bool] = [:]
         for record in modeled:
-            let candidates = fd_borrow_candidates(record)
+            let candidates = fd_borrow_candidates_from(record, modeled)
             for si in candidates:
-                if registry_value_fns.contains(symbols[si].name): continue
+                if reg_val_fns_set.contains(symbols[si].name): continue
                 presented.push(si)
-                blocks.push(si)
-                text = text ++ "    fn " ++ symbols[si].name ++ "\n        returns borrow " ++ fd_named_resource(record) ++ " from " ++ fd_borrow_origin_text(si) ++ "    // " ++ symbols[si].own_reason ++ "\n" ++ fd_registry_presentation_lines(si)
+                blocks.insert(si, true)
+                text.push_str("    fn " ++ symbols[si].name ++ "\n        returns borrow " ++ fd_named_resource(record) ++ " from " ++ fd_borrow_origin_text(si) ++ "    // " ++ symbols[si].own_reason ++ "\n" ++ fd_registry_presentation_lines(si))
         // Lends are the default (§16.2b.5); stating each records the proof
         // and presents the operation on its resource.
         for si in 0..symbols.len():
@@ -2058,7 +2369,7 @@ impl CiProject:
             if fd_inplace_role(si as i32, inplace).len() > 0 or fd_inplace_field_clash(si as i32, inplace).len() > 0: continue
             // D198: an operation the registry states on a by-value resource
             // is that resource's; its block is the registry's.
-            if registry_value_fns.contains(symbols[si].name):
+            if reg_val_fns_set.contains(symbols[si].name):
                 if symbols[si].header_declared != 0: presented.push(si as i32)
                 continue
             if symbols[si].header_declared == 0: continue
@@ -2067,56 +2378,62 @@ impl CiProject:
             let cb_lines = fd_callback_lines(si as i32)
             if no_rec_ret and verdict.starts_with("lend"):
                 presented.push(si as i32)
-                blocks.push(si as i32)
+                blocks.insert(si as i32, true)
                 // D198: an operation over value records alone lends no
                 // resource; its clauses are its item.
                 let lends = fd_takes_modeled_resource(si as i32, modeled)
-                text = text ++ "    fn " ++ symbols[si].name ++ "\n" ++ fd_void_typedef_of(si as i32, modeled) ++ (if lends: "        lend    // " ++ verdict.slice(verdict.find("(") + 1, verdict.len() - 1) ++ "\n" else: "") ++ cb_lines ++ fd_registry_presentation_lines(si as i32)
+                text.push_str("    fn " ++ symbols[si].name ++ "\n" ++ fd_void_typedef_of(si as i32, modeled) ++ (if lends: "        lend    // " ++ verdict.slice(verdict.find("(") + 1, verdict.len() - 1) ++ "\n" else: "") ++ cb_lines ++ fd_registry_presentation_lines(si as i32))
             else if cb_lines.len() > 0 and verdict == "value-only call":
                 // #3178: a call that takes only values and a callback it
                 // proves it only calls. The clause is its whole item.
                 presented.push(si as i32)
-                blocks.push(si as i32)
-                text = text ++ "    fn " ++ symbols[si].name ++ "\n" ++ cb_lines
+                blocks.insert(si as i32, true)
+                text.push_str("    fn " ++ symbols[si].name ++ "\n" ++ cb_lines)
             else if no_rec_ret and verdict.starts_with("consumes param "):
                 presented.push(si as i32)
-                blocks.push(si as i32)
+                blocks.insert(si as i32, true)
                 let consumed = fd_consumed_param(si as i32, modeled)
-                text = text ++ "    fn " ++ symbols[si].name ++ f"\n        consumes param {consumed}    // " ++ fd_consumed_reason(si as i32, consumed) ++ "\n" ++ fd_registry_presentation_lines(si as i32)
+                text.push_str("    fn " ++ symbols[si].name ++ f"\n        consumes param {consumed}    // " ++ fd_consumed_reason(si as i32, consumed) ++ "\n" ++ fd_registry_presentation_lines(si as i32))
             else if verdict == "value-only call" and (fd_returns_literal_text(si as i32, 0) or fd_returns_own_static_buffer(si as i32, 0) or symbols[si].registry_more.len() > 0):
                 // #3127 / #3158: a value-only call that returns static text or
                 // carries registry presentation clauses (e.g. a stateless global
                 // callback setter) emits its presentation lines.
                 presented.push(si as i32)
-                blocks.push(si as i32)
-                text = text ++ "    fn " ++ symbols[si].name ++ "\n" ++ fd_registry_presentation_lines(si as i32)
+                blocks.insert(si as i32, true)
+                text.push_str("    fn " ++ symbols[si].name ++ "\n" ++ fd_registry_presentation_lines(si as i32))
         // A producer or a destroyer has no fn block above; the registry's
         // presentation facts on one (`xmlReadFile`'s nullable encoding) get
         // their own.
         for si in presented:
             if blocks.contains(si) or symbols[si].registry_more.len() == 0: continue
-            blocks.push(si)
-            text = text ++ "    fn " ++ symbols[si].name ++ "\n" ++ fd_registry_presentation_lines(si)
+            blocks.insert(si, true)
+            text.push_str("    fn " ++ symbols[si].name ++ "\n" ++ fd_registry_presentation_lines(si))
         // #3127: a function presented as a view of the library's own static
         // buffer needs the domain that view borrows from declared.
         // Each is a domain of its own, written only by its function: a
         // static array of a body is named nowhere else.
+        var rendered = text.to_str()
         var domains = ""
-        for line in text.split("\n"):
+        for line in rendered.split("\n"):
             let at = line.find("returns borrow CStr from domain ")
             if at < 0 or not line.contains("own static array"): continue
             let rest = line.slice(at + 32, line.len())
             let writer = rest.slice(0, rest.find(" "))
             domains = domains ++ "    domain " ++ writer ++ " process written by " ++ writer ++ "    // proof: a static array of " ++ writer ++ "'s body, rewritten by each call of it\n"
-        if domains.len() > 0: text = text.replace(header, header ++ domains)
-        text ++ registry_value_text
+        if domains.len() > 0: rendered = rendered.replace(header, header ++ domains)
+        fd_end_draft_index()
+        rendered ++ registry_value_text
 
     // One line per function: how the draft presents it, or why it stays
     // raw; a summary first.
     fn facade_report(name: &str) -> str:
+        fd_begin_draft_index()
         let modeled = fd_modeled_records()
+        fd_set_modeled_cache(modeled)
         let inplace = fd_inplace_records()
-        var lines = ""
+        let reg_val_fns_set: HashMap[str, bool] = [:]
+        for fn_name in registry_value_fns: reg_val_fns_set.insert(fn_name.to_owned(), true)
+        let lines = StringBuilder.new()
         var safe = 0
         var raw = 0
         var total = 0
@@ -2130,11 +2447,11 @@ impl CiProject:
             let fname = with_str_clone_ref(symbols[si].name)
             let ret = fd_record_pointee(symbols[si].ret_ty)
             var verdict = ""
-            let unpresentable = if symbols[si].owns_return != 0 and modeled.contains(ret): fd_unpresentable_param(si as i32, -1, modeled) else: -1
+            let unpresentable = if symbols[si].owns_return != 0 and fd_modeled_has(modeled, ret): fd_unpresentable_param(si as i32, -1, modeled) else: -1
             let inplace_role = fd_inplace_role(si as i32, inplace)
             let unstated = fd_inplace_unstated_status(si as i32)
             let field_clash = if inplace_role.len() == 0: fd_inplace_field_clash(si as i32, inplace) else: ""
-            if registry_value_fns.contains(symbols[si].name):
+            if reg_val_fns_set.contains(symbols[si].name):
                 // The registry's by-value resource names this function: its
                 // stanza presents it, whatever the draft's own proof found.
                 verdict = "stated by the registry's resource"
@@ -2146,13 +2463,13 @@ impl CiProject:
                 verdict = "in-place initializer of " ++ fd_resource_name(inplace_role.slice(5, inplace_role.len())) ++ " (proof: gives the record's " ++ fd_inplace_field(inplace_role.slice(5, inplace_role.len())) ++ " field a fresh allocation nothing else keeps)"
             else if inplace_role.starts_with("end:"):
                 verdict = "destroyer of the in-place " ++ fd_resource_name(inplace_role.slice(4, inplace_role.len())) ++ " (proof: frees the " ++ fd_inplace_field(inplace_role.slice(4, inplace_role.len())) ++ " field its initializer filled)"
-            else if symbols[si].owns_return != 0 and modeled.contains(ret) and fd_copy_source_param(si as i32) >= 0:
+            else if symbols[si].owns_return != 0 and fd_modeled_has(modeled, ret) and fd_copy_source_param(si as i32) >= 0:
                 verdict = "raw: owned producer of " ++ fd_resource_name(ret) ++ f", but param {fd_copy_source_param(si as i32)} is another " ++ fd_resource_name(ret) ++ ": that the copy shares nothing with its source is not proven; a contract states 'independent' on the resource (§16.2b.6)"
-            else if symbols[si].owns_return != 0 and modeled.contains(ret) and symbols[si].variadic != 0:
+            else if symbols[si].owns_return != 0 and fd_modeled_has(modeled, ret) and symbols[si].variadic != 0:
                 verdict = "raw: owned producer of " ++ fd_resource_name(ret) ++ ", but variadic, which the facade does not describe"
             else if unpresentable >= 0:
                 verdict = "raw: owned producer of " ++ fd_resource_name(ret) ++ f", but param {unpresentable} is " ++ symbols[si].param_ty[unpresentable] ++ ", which the facade does not describe"
-            else if symbols[si].owns_return != 0 and modeled.contains(ret):
+            else if symbols[si].owns_return != 0 and fd_modeled_has(modeled, ret):
                 verdict = "owned producer of " ++ fd_resource_name(ret) ++ " (" ++ symbols[si].own_reason ++ ")"
                 // The proofs' unproven retention of a parameter, which a
                 // registry producer's fact covers, is still said.
@@ -2197,10 +2514,10 @@ impl CiProject:
             else if symbols[si].borrow_from.len() > 0:
                 var origins_modeled = true
                 for o in symbols[si].borrow_from:
-                    if not modeled.contains(fd_record_pointee(symbols[si].param_ty[o])):
+                    if not fd_modeled_has(modeled, fd_record_pointee(symbols[si].param_ty[o])):
                         origins_modeled = false
                         break
-                if modeled.contains(ret) and origins_modeled: verdict = "borrows " ++ fd_resource_name(ret) ++ " from " ++ fd_borrow_origin_text(si as i32) ++ " (" ++ symbols[si].own_reason ++ ")"
+                if fd_modeled_has(modeled, ret) and origins_modeled: verdict = "borrows " ++ fd_resource_name(ret) ++ " from " ++ fd_borrow_origin_text(si as i32) ++ " (" ++ symbols[si].own_reason ++ ")"
                 else: verdict = "raw: " ++ symbols[si].own_reason ++ ", but " ++ fd_borrow_origin_text(si as i32) ++ " or the return is not a modeled resource"
             else if ret.len() > 0:
                 verdict = "raw: returns " ++ symbols[si].ret_ty ++ " unproven: " ++ symbols[si].own_reason
@@ -2216,22 +2533,23 @@ impl CiProject:
             verdict = verdict ++ fd_gir_summary(si as i32) ++ fd_registry_summary(si as i32)
             // #3173: what was found of an in-place resource when none is drafted.
             let partial = if verdict.starts_with("raw:"): fd_inplace_partial(si as i32) else: ""
-            lines = lines ++ "  " ++ fname ++ ": " ++ verdict ++ (if partial.len() > 0: " [in place: " ++ partial ++ "]" else: "") ++ "\n"
-        var head = "facade " ++ name ++ f": {total} functions, {safe} presented safely, {raw} raw" ++ (if internal > 0: f"; {internal} internal (no prototype declares them)" else: "") ++ "\n"
+            lines.push_str("  " ++ fname ++ ": " ++ verdict ++ (if partial.len() > 0: " [in place: " ++ partial ++ "]" else: "") ++ "\n")
+        let head = StringBuilder.new()
+        head.push_str("facade " ++ name ++ f": {total} functions, {safe} presented safely, {raw} raw" ++ (if internal > 0: f"; {internal} internal (no prototype declares them)" else: "") ++ "\n")
         // A registry line is never dropped without a word: a presentation
         // fact (`text param`, `nullable param`, `text return`) is written
         // into a function's block, and a function nothing else presents has
         // none.
-        let presented_names = []
-        for si in presented: presented_names.push(with_str_clone_ref(symbols[si].name))
+        let presented_names: HashMap[str, bool] = [:]
+        for si in presented: presented_names.insert(with_str_clone_ref(symbols[si].name), true)
         for symbol in symbols:
             if symbol.kind != CiProjectSymbolKind.CIPS_FN or symbol.registry_more.len() == 0 or presented_names.contains(symbol.name): continue
-            head = head ++ "  " ++ symbol.name ++ ": the registry's presentation lines are not applied: nothing presents the function (the registry states `lend`, or what it does with its pointers)\n"
+            head.push_str("  " ++ symbol.name ++ ": the registry's presentation lines are not applied: nothing presents the function (the registry states `lend`, or what it does with its pointers)\n")
         // A stated fact that was not applied is said here, not only beside
         // its clause.
-        head = head ++ facts_not_applied
+        head.push_str(facts_not_applied)
         for record in fd_representations():
-            if modeled.contains(record): continue
+            if fd_modeled_has(modeled, record): continue
             let producers = fd_producers_of(record).len()
             let unary = fd_destroyers_of(record, true).len()
             // #3176: each line says what a person would state. The record's
@@ -2239,20 +2557,21 @@ impl CiProject:
             var drops = ""
             for only in [true, false]:
                 for di in fd_destroyers_of(record, only): drops = drops ++ (if drops.len() > 0: ", " else: "") ++ symbols[di].name
-            if producers == 0: head = head ++ "  " ++ record ++ ": destroyed but never produced here; no resource (destroyed by " ++ drops ++ "; a contract states 'resource <Name> wraps *mut " ++ record ++ "' with 'from <fn>' naming what produces it, or, where the caller allocates the record and a function fills it, 'resource <Name> wraps " ++ record ++ "' with 'init <fn>(self)' (§16.2b.3))\n"
-            else if unary == 0: head = head ++ "  " ++ record ++ f": {producers} producer(s) and no unary destroyer in the package; a registry fact names the drop\n"
+            if producers == 0: head.push_str("  " ++ record ++ ": destroyed but never produced here; no resource (destroyed by " ++ drops ++ "; a contract states 'resource <Name> wraps *mut " ++ record ++ "' with 'from <fn>' naming what produces it, or, where the caller allocates the record and a function fills it, 'resource <Name> wraps " ++ record ++ "' with 'init <fn>(self)' (§16.2b.3))\n")
+            else if unary == 0: head.push_str("  " ++ record ++ f": {producers} producer(s) and no unary destroyer in the package; a registry fact names the drop\n")
             else if unary == 1:
                 // #3176: produced and dropped, yet not a resource: every
                 // producer takes a parameter the facade does not describe.
                 let first = fd_producers_of(record)[0]
                 let bad = fd_unpresentable_param(first, -1, modeled)
                 let why = if bad >= 0: f"param {bad} of " ++ symbols[first].name ++ " is " ++ symbols[first].param_ty[bad] else: "its producers are not presentable"
-                head = head ++ "  " ++ record ++ f": {producers} producer(s) and a destroyer, but no resource: " ++ why ++ ", which the facade does not describe\n"
+                head.push_str("  " ++ record ++ f": {producers} producer(s) and a destroyer, but no resource: " ++ why ++ ", which the facade does not describe\n")
             else:
                 var unaries = ""
                 for di in fd_destroyers_of(record, true): unaries = unaries ++ (if unaries.len() > 0: ", " else: "") ++ symbols[di].name
-                head = head ++ "  " ++ record ++ f": {producers} producer(s) and {unary} unary destroyers ({unaries}); a registry fact names which one is the drop (§16.2b.3)\n"
-        head ++ lines
+                head.push_str("  " ++ record ++ f": {producers} producer(s) and {unary} unary destroyers ({unaries}); a registry fact names which one is the drop (§16.2b.3)\n")
+        fd_end_draft_index()
+        head.to_str() ++ lines.to_str()
 
     // #3124 (Eric's ruling, 2026-11-25): proof of exclusively owned sub-record
     // fields `R.F -> S` and exemption of stores of a resource's pointer into its
@@ -2522,6 +2841,7 @@ impl CiProject:
         let rf_seen: HashMap[str, bool] = [:]
         for sym in symbols:
             if sym.kind != CiProjectSymbolKind.CIPS_FN or sym.has_definition == 0: continue
+            if not sym.own_evidence.contains("rfset:"): continue
             for line in sym.own_evidence.split("\n"):
                 if not line.starts_with("rfset:"): continue
                 let parts = line.split(":")
@@ -2534,78 +2854,156 @@ impl CiProject:
         // Condition 2: fixed point of functions destroying `R.F` of parameter `pi`.
         var destroys_rf: HashMap[str, bool] = [:]
         var slot_destroys_rf: HashMap[str, bool] = [:]
+        var destroys_rf_by_param: HashMap[str, List[str]] = [:]
+        var slot_destroys_rf_by_param: HashMap[str, List[str]] = [:]
+        var rf_fns: HashMap[str, List[i32]] = [:]
+        let rf_prop_sinks = []
+        let rf_prop_ev_fns = []
+        let rf_prop_ev_lines = []
+        let rf_prop_slot_ev = []
         for si in 0..n:
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or symbols[si].has_definition == 0: continue
+            var has_sink = false
+            for ps in symbols[si].param_sinks:
+                if ps.contains(":"):
+                    has_sink = true
+                    break
+            if has_sink: rf_prop_sinks.push(si as i32)
             let ev = symbols[si].own_evidence
-            if not ev.contains("rfsink:") and not ev.contains("rfaddr:") and not ev.contains("rfload:"): continue
+            if ev.contains("localsink:") or ev.contains("localaddr:") or ev.contains("localslot:"):
+                let kept = []
+                let sinks_only = []
+                for line in ev.split("\n"):
+                    if line.starts_with("localsink:") or line.starts_with("localaddr:") or line.starts_with("localslot:"):
+                        kept.push(line)
+                    if line.starts_with("localsink:"):
+                        sinks_only.push(line)
+                if kept.len() > 0:
+                    rf_prop_ev_fns.push(si as i32)
+                    rf_prop_ev_lines.push(kept)
+                    rf_prop_slot_ev.push(sinks_only)
+            if not ev.contains("rf"): continue
+            // Single pass over `ev` to find only the `rf` names this function
+            // actually touches (instead of scanning all `all_rfs` per function).
+            let fn_destroy_rfs = []
+            let fn_destroy_rf_seen: HashMap[str, bool] = [:]
+            let fn_cond_rf_seen: HashMap[str, bool] = [:]
+            let fn_localsrc_locs = []
+            let fn_localslots = []
+            for line in ev.split("\n"):
+                if line.starts_with("rfsink:") or line.starts_with("rfaddr:"):
+                    let sp = line.split(":")
+                    if sp.len() >= 2 and rf_seen.contains(sp[1]):
+                        if not fn_destroy_rf_seen.contains(sp[1]):
+                            fn_destroy_rf_seen.insert(sp[1].to_owned(), true)
+                            fn_destroy_rfs.push(sp[1].to_owned())
+                        if not fn_cond_rf_seen.contains(sp[1]):
+                            fn_cond_rf_seen.insert(sp[1].to_owned(), true)
+                            fd_map_push_i32(rf_fns, sp[1], si as i32)
+                else if line.starts_with("rfload:"):
+                    let sp = line.split(":")
+                    if sp.len() >= 3 and rf_seen.contains(sp[2]):
+                        if not fn_destroy_rf_seen.contains(sp[2]):
+                            fn_destroy_rf_seen.insert(sp[2].to_owned(), true)
+                            fn_destroy_rfs.push(sp[2].to_owned())
+                        if not fn_cond_rf_seen.contains(sp[2]):
+                            fn_cond_rf_seen.insert(sp[2].to_owned(), true)
+                            fd_map_push_i32(rf_fns, sp[2], si as i32)
+                else if line.starts_with("rfescape:") or line.starts_with("rfsubsink:") or line.starts_with("rfset:"):
+                    let sp = line.split(":")
+                    if sp.len() >= 2 and rf_seen.contains(sp[1]) and not fn_cond_rf_seen.contains(sp[1]):
+                        fn_cond_rf_seen.insert(sp[1].to_owned(), true)
+                        fd_map_push_i32(rf_fns, sp[1], si as i32)
+                else if line.starts_with("localsrc:"):
+                    fn_localsrc_locs.push(line.slice(9, line.len()).split(":")[0])
+                else if line.starts_with("localslot:"):
+                    fn_localslots.push(line)
+            if fn_destroy_rfs.len() == 0: continue
             let pcount = symbols[si].param_ty.len()
-            for rf in all_rfs:
-                if not ev.contains(rf): continue
+            let alias_locs = []
+            let alias_pis = []
+            for loc in fn_localsrc_locs:
+                let api = fd_local_alias_param(si as i32, loc)
+                if api >= 0:
+                    alias_locs.push(loc)
+                    alias_pis.push(api)
+            for rf in fn_destroy_rfs:
                 for pi in 0..pcount:
                     if not fd_param_is_pointer(si as i32, pi as i32): continue
                     if fd_3124_fn_destroys_rf_on_root(si as i32, f"param:{pi}", rf):
-                        destroys_rf.insert(f"{si}:{pi}:" ++ rf, true)
-                for line in ev.split("\n"):
-                    if line.starts_with("localsrc:"):
-                        let loc = line.slice(9, line.len()).split(":")[0]
-                        let api = fd_local_alias_param(si as i32, loc)
-                        if api >= 0 and fd_3124_fn_destroys_rf_on_root(si as i32, "local:" ++ loc, rf):
-                            destroys_rf.insert(f"{si}:{api}:" ++ rf, true)
-                    else if line.starts_with("localslot:"):
-                        let sp = line.split(":")
-                        if sp.len() == 3 and fd_3124_fn_destroys_rf_on_root(si as i32, "local:" ++ sp[1], rf):
-                            slot_destroys_rf.insert(f"{si}:{sp[2]}:" ++ rf, true)
+                        fd_3124_rf_insert(destroys_rf, destroys_rf_by_param, f"{si}:{pi}", rf)
+                for (ai, loc) in alias_locs.enumerate():
+                    if fd_3124_fn_destroys_rf_on_root(si as i32, "local:" ++ loc, rf):
+                        fd_3124_rf_insert(destroys_rf, destroys_rf_by_param, f"{si}:{alias_pis[ai]}", rf)
+                for line in fn_localslots:
+                    let sp = line.split(":")
+                    if sp.len() == 3 and fd_3124_fn_destroys_rf_on_root(si as i32, "local:" ++ sp[1], rf):
+                        fd_3124_rf_insert(slot_destroys_rf, slot_destroys_rf_by_param, f"{si}:{sp[2]}", rf)
         var dchanged = true
         while dchanged:
             dchanged = false
-            for si in 0..n:
-                if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or symbols[si].has_definition == 0: continue
+            for si in rf_prop_sinks:
                 let pcount = symbols[si].param_sinks.len()
                 for pi in 0..pcount:
-                    if not fd_param_is_pointer(si as i32, pi as i32): continue
+                    if not fd_param_is_pointer(si, pi as i32): continue
+                    if symbols[si].param_sinks[pi].len() == 0: continue
                     for sink in symbols[si].param_sinks[pi].split(";"):
                         if not sink.contains(":"): continue
                         let kv = sink.split(":")
                         let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, kv[0])
                         if ci < 0: continue
-                        if fd_3124_propagate_rf_self(all_rfs, destroys_rf, f"{si}:{pi}:", f"{ci}:{fd_i32(kv[1])}:"): dchanged = true
-                for line in symbols[si].own_evidence.split("\n"):
+                        if fd_3124_propagate_rf_self(destroys_rf, destroys_rf_by_param, f"{si}:{pi}", f"{ci}:{fd_i32(kv[1])}"): dchanged = true
+            for (ei, si) in rf_prop_ev_fns.enumerate():
+                for line in rf_prop_ev_lines[ei]:
                     if line.starts_with("localsink:") or line.starts_with("localaddr:"):
                         let is_sink = line.starts_with("localsink:")
                         let sp = line.split(":")
                         if sp.len() != 4: continue
                         let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, sp[2])
                         if ci < 0: continue
-                        let api = fd_local_alias_param(si as i32, sp[1])
+                        let src_key = f"{ci}:{fd_i32(sp[3])}"
+                        let has_src = if is_sink: destroys_rf_by_param.contains(src_key) else: slot_destroys_rf_by_param.contains(src_key)
+                        if not has_src: continue
+                        let api = fd_local_alias_param(si, sp[1])
                         if api < 0: continue
-                        let src_prefix = f"{ci}:{fd_i32(sp[3])}:"
-                        let added = if is_sink: fd_3124_propagate_rf_self(all_rfs, destroys_rf, f"{si}:{api}:", src_prefix) else: fd_3124_propagate_rf_set(all_rfs, destroys_rf, f"{si}:{api}:", slot_destroys_rf, src_prefix)
+                        let added = if is_sink: fd_3124_propagate_rf_self(destroys_rf, destroys_rf_by_param, f"{si}:{api}", src_key) else: fd_3124_propagate_rf_indexed(destroys_rf, destroys_rf_by_param, f"{si}:{api}", slot_destroys_rf_by_param, src_key)
                         if added: dchanged = true
                     else if line.starts_with("localslot:"):
                         let sp = line.split(":")
                         if sp.len() != 3: continue
                         let loc = sp[1]
                         let slot = fd_i32(sp[2])
-                        for other in symbols[si].own_evidence.split("\n"):
+                        for other in rf_prop_slot_ev[ei]:
                             if not other.starts_with("localsink:" ++ loc ++ ":"): continue
                             let osp = other.split(":")
                             if osp.len() != 4: continue
                             let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, osp[2])
                             if ci < 0: continue
-                            if fd_3124_propagate_rf_set(all_rfs, slot_destroys_rf, f"{si}:{slot}:", destroys_rf, f"{ci}:{fd_i32(osp[3])}:"): dchanged = true
+                            let src_key = f"{ci}:{fd_i32(osp[3])}"
+                            if not destroys_rf_by_param.contains(src_key): continue
+                            if fd_3124_propagate_rf_indexed(slot_destroys_rf, slot_destroys_rf_by_param, f"{si}:{slot}", destroys_rf_by_param, src_key): dchanged = true
+        // Pre-index public unary destroyers by record and void-typedef destroyers once.
+        var unary_destroyers_by_rec: HashMap[str, List[i32]] = [:]
+        let void_typedef_destroyers = []
+        for si in 0..n:
+            if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or symbols[si].header_declared == 0: continue
+            if symbols[si].param_ty.len() == 1 and symbols[si].param_destroys[0] != 0:
+                let pt = fd_record_pointee(symbols[si].param_ty[0])
+                if pt.len() > 0:
+                    fd_map_push_i32(unary_destroyers_by_rec, pt, si as i32)
+                    if void_typedefs.contains(pt): void_typedef_destroyers.push(si as i32)
         for rf in all_rfs:
             let dot = rf.find(".")
             if dot <= 0: continue
             let rec = rf.slice(0, dot)
             // Condition 2: every public unary destroyer of `rec` destroys `rf`.
-            let destroyers = fd_destroyers_of(rec, true)
+            let destroyers: List[i32] = match unary_destroyers_by_rec.get(rec):
+                Some(v) => [x for x in v]
+                None => []
             if destroyers.len() == 0:
-                for si in 0..n:
-                    if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or symbols[si].header_declared == 0: continue
-                    if symbols[si].param_ty.len() == 1 and symbols[si].param_destroys[0] != 0:
-                        let pt = fd_record_pointee(symbols[si].param_ty[0])
-                        if void_typedefs.contains(pt) and destroys_rf.contains(f"{si}:0:" ++ rf):
-                            destroyers.push(si as i32)
+                for si in void_typedef_destroyers:
+                    if destroys_rf.contains(f"{si}:0:" ++ rf):
+                        destroyers.push(si)
             if destroyers.len() == 0: continue
             var c2_ok = true
             for di in destroyers:
@@ -2615,11 +3013,12 @@ impl CiProject:
             if not c2_ok: continue
             // Conditions 3 (no escape) & 4 (exclusivity).
             var ok = true
-            for si in 0..n:
+            let cand_fns: List[i32] = match rf_fns.get(rf):
+                Some(v) => [x for x in v]
+                None => []
+            for si in cand_fns:
                 if not ok: break
-                if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or symbols[si].has_definition == 0: continue
                 let ev = symbols[si].own_evidence
-                if not ev.contains(rf): continue
                 let rf_locs = []
                 let rf_loc_base: HashMap[str, str] = [:]
                 for line in ev.split("\n"):
@@ -2742,22 +3141,34 @@ fn fd_field_of(record_field: &str) -> str:
     let dot = record_field.rfind(".")
     if dot >= 0: record_field.slice(dot + 1, record_field.len()) else: record_field.to_owned()
 
-fn fd_3124_propagate_rf_self(all_rfs: &List[str], mut map: HashMap[str, bool], dst_prefix: &str, src_prefix: &str) -> bool:
+fn fd_3124_rf_insert(mut map: HashMap[str, bool], mut by_param: HashMap[str, List[str]], param_key: &str, rf: &str) -> bool:
+    let full = param_key ++ ":" ++ rf
+    if map.contains(full): return false
+    map.insert(full, true)
+    match by_param.get(param_key):
+        Some(existing) =>
+            var next = [with_str_clone_ref(x) for x in existing]
+            next.push(rf.to_owned())
+            by_param.insert(param_key.to_owned(), next)
+        None => by_param.insert(param_key.to_owned(), [rf.to_owned()])
+    true
+
+fn fd_3124_propagate_rf_indexed(mut dst: HashMap[str, bool], mut dst_by_param: HashMap[str, List[str]], dst_param: &str, src_by_param: &HashMap[str, List[str]], src_param: &str) -> bool:
+    let rfs = match src_by_param.get(src_param):
+        Some(items) => [with_str_clone_ref(x) for x in items]
+        None => return false
     var added = false
-    for rf in all_rfs:
-        let key = dst_prefix ++ rf
-        if not map.contains(key) and map.contains(src_prefix ++ rf):
-            map.insert(key, true)
-            added = true
+    for rf in rfs:
+        if fd_3124_rf_insert(dst, dst_by_param, dst_param, rf): added = true
     added
 
-fn fd_3124_propagate_rf_set(all_rfs: &List[str], mut dst: HashMap[str, bool], dst_prefix: &str, src: &HashMap[str, bool], src_prefix: &str) -> bool:
+fn fd_3124_propagate_rf_self(mut dst: HashMap[str, bool], mut by_param: HashMap[str, List[str]], dst_param: &str, src_param: &str) -> bool:
+    let rfs = match by_param.get(src_param):
+        Some(items) => [with_str_clone_ref(x) for x in items]
+        None => return false
     var added = false
-    for rf in all_rfs:
-        let key = dst_prefix ++ rf
-        if not dst.contains(key) and src.contains(src_prefix ++ rf):
-            dst.insert(key, true)
-            added = true
+    for rf in rfs:
+        if fd_3124_rf_insert(dst, by_param, dst_param, rf): added = true
     added
 
 fn fd_add_i32_map(mut map: HashMap[str, str], key: &str, value: i32) -> bool:

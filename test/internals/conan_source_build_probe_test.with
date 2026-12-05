@@ -1,0 +1,77 @@
+//! expect-stdout: ok
+// Verifies the pre-requirement buildability probe for non-CMake/non-Autotools
+// Conan recipes (e.g. Meson-only glib) and its content-addressed probe cache.
+use compiler.ConanClient
+use compiler.ConanRecipe
+use compiler.Runtime
+use std.process
+
+fn main:
+    let empty_src = ConanSource { urls: [], sha256: "abc123" }
+    let meson_recipe = ConanFetchedRecipe {
+        folder: "all",
+        data: "sources:\n  \"2.90.1\":\n    sha256: abc123\n",
+        recipe: "class GlibConan(ConanFile):\n    def build(self):\n        meson = Meson(self)\n        meson.configure()\n",
+        recipe_cmake: "",
+        source: ConanSource { urls: [], sha256: "abc123" },
+        problem: "",
+    }
+    let cmake_recipe = ConanFetchedRecipe {
+        folder: "all",
+        data: "",
+        recipe: "class FooConan(ConanFile):\n    def build(self):\n        cmake = CMake(self)\n        cmake.configure()\n",
+        recipe_cmake: "",
+        source: ConanSource { urls: [], sha256: "def456" },
+        problem: "",
+    }
+    let autotools_recipe = ConanFetchedRecipe {
+        folder: "all",
+        data: "",
+        recipe: "class BarConan(ConanFile):\n    def build(self):\n        autotools = Autotools(self)\n        autotools.configure()\n",
+        recipe_cmake: "",
+        source: ConanSource { urls: [], sha256: "ghi789" },
+        problem: "",
+    }
+    let openssl_recipe = ConanFetchedRecipe {
+        folder: "4.x.x",
+        data: "",
+        recipe: "class OpenSSLConan(ConanFile):\n    def build(self):\n        self.run('perl Configure ...')\n",
+        recipe_cmake: "",
+        source: ConanSource { urls: [], sha256: "jkl012" },
+        problem: "",
+    }
+    let bundled_cmake = ConanFetchedRecipe {
+        folder: "all",
+        data: "",
+        recipe: "class BazConan(ConanFile):\n    pass\n",
+        recipe_cmake: "cmake_minimum_required(VERSION 3.15)\n",
+        source: empty_src,
+        problem: "",
+    }
+
+    assert(conan_recipe_needs_build_probe(&meson_recipe))
+    assert(not conan_recipe_needs_build_probe(&cmake_recipe))
+    assert(not conan_recipe_needs_build_probe(&autotools_recipe))
+    assert(not conan_recipe_needs_build_probe(&openssl_recipe))
+    assert(not conan_recipe_needs_build_probe(&bundled_cmake))
+
+    // Probe cache hit short-circuits before any download/unpack.
+    let tmp = runtime_temp_dir() ++ f"/with-probe-cache-test-{runtime_getpid()}"
+    let _rm0 = runtime_remove_tree(tmp)
+    assert(runtime_mkdir_p(tmp) == 0)
+    assert(set_env("WITH_C_BUILD_CACHE_DIR", tmp) == 0)
+    let probe_dir = conan_build_probe_cache_dir()
+    assert(probe_dir == tmp ++ "/.build-probes")
+    let cache_path = conan_build_probe_cache_path(probe_dir, "glib", "2.90.1", &meson_recipe)
+    assert(runtime_mkdir_p(probe_dir) == 0)
+    assert(runtime_write_file(cache_path, "unbuildable:glib/2.90.1 builds with Meson\n") == 0)
+    let (pre_work, prob) = conan_probe_source_buildable("glib", "2.90.1", &meson_recipe, tmp ++ "/work")
+    assert(pre_work.len() == 0)
+    assert(prob == "glib/2.90.1 builds with Meson")
+
+    assert(runtime_write_file(cache_path, "buildable\n") == 0)
+    let (pre_work2, prob2) = conan_probe_source_buildable("glib", "2.90.1", &meson_recipe, tmp ++ "/work")
+    assert(pre_work2.len() == 0 and prob2.len() == 0)
+
+    let _rm1 = runtime_remove_tree(tmp)
+    print("ok")

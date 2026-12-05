@@ -336,6 +336,8 @@ let UO_EXTENSION: i32 = 11
 let UO_REAL: i32 = 12
 let UO_IMAG: i32 = 13
 
+var g_ci_cached_clang_resource_dir: str = ""
+
 // Process a c_import header spec and return synthetic .w source text.
 // Returns "" if the bridge is unavailable or parsing fails.
 fn ci_prepare_clang_resource_dir():
@@ -343,7 +345,12 @@ fn ci_prepare_clang_resource_dir():
     // build/clang_resource.with and ClangBridge.with (needed e.g. when
     // cross-checking an x86_64 Windows header from an aarch64 host).
     let explicit = with_getenv_str("WITH_CLANG_RESOURCE_DIR")
-    let dir = if explicit.len() > 0: explicit else: ensure_clang_resource_dir()
+    let dir = if explicit.len() > 0:
+        explicit
+    else:
+        if g_ci_cached_clang_resource_dir.len() == 0:
+            g_ci_cached_clang_resource_dir = ensure_clang_resource_dir()
+        with_str_clone_ref(g_ci_cached_clang_resource_dir)
     if dir.len() > 0:
         with_cimport_set_resource_dir(dir)
     // #1915: the libc headers are the embedded sysroot's (macOS, and
@@ -972,6 +979,20 @@ fn ci_try_translate_compound_literal_macro(session: i64, value: &str) -> str:
         return ""
     ci_translate_c_initializer_for_type(session, t.slice(brace, t.len()), ty)
 
+// Returns the newline-separated list of files included when libclang parses
+// `header_spec` under `import_dirs` and `defines` (empty on parse error).
+fn ci_header_included_files(header_spec: &str, import_dirs: &List[str], defines: &List[str]) -> str:
+    if with_cimport_available() == 0: return ""
+    ci_set_include_paths(import_dirs)
+    ci_prepare_clang_resource_dir()
+    let include_text = ci_build_define_prefix(defines) ++ ci_build_include_text(header_spec)
+    let session = with_cimport_parse(include_text, false)
+    if session == 0: return ""
+    let err_msg = with_cimport_error(session)
+    let included = if err_msg.len() == 0: with_cimport_included_files(session) else: ""
+    with_cimport_dispose(session)
+    included
+
 fn process_c_import(header_spec: &str):
     let defines: List[str] = []
     process_c_import_with_defines(header_spec, defines)
@@ -1144,8 +1165,10 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
     // Strong names (functions, variables, typedefs) get priority.
     // Weak names (structs, unions, enums) can be overridden by typedefs.
     // This prevents collisions in the common C pattern: typedef struct Foo { ... } Foo;
+    let translated_structs_sb = StringBuilder.new()
     var translated_structs = ""
-    let typedef_shadowed = ci_prepopulate_names(session, count)
+    var translated_structs_dirty = false
+    let typedef_shadowed = ci_prepopulate_names_set(session, count)
     g_macro_type_names = ci_collect_macro_type_names(session)
     g_macro_type_aliases = ci_collect_macro_type_aliases(session)
 
@@ -1153,17 +1176,26 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
     while i < count:
         let kind = with_cimport_decl_kind(session, i)
         if kind == CK_FUNCTION:
+            if translated_structs_dirty:
+                translated_structs = translated_structs_sb.to_str()
+                translated_structs_dirty = false
             output.push_str(ci_translate_function(session, i, translated_structs, demoted_types))
         else if kind == CK_STRUCT or kind == CK_UNION:
+            if translated_structs_dirty:
+                translated_structs = translated_structs_sb.to_str()
+                translated_structs_dirty = false
             let struct_result = ci_translate_struct(session, i, kind == CK_UNION, translated_structs, demoted_types, count)
             output.push_str(struct_result)
             // Track struct name for typedef resolution (only if actually translated)
             if struct_result.len() > 0:
                 let sname = with_cimport_decl_name(session, i)
                 if sname.len() > 0 and sname[0] != 95:
-                    translated_structs = translated_structs ++ "|" ++ sname ++ "|"
+                    translated_structs_sb.push_byte('|')
+                    translated_structs_sb.push_str(sname)
+                    translated_structs_sb.push_byte('|')
+                    translated_structs_dirty = true
                     // Emit struct_Foo alias when Foo has a typedef twin
-                    if ci_str_contains(typedef_shadowed, "|" ++ sname ++ "|"):
+                    if typedef_shadowed.contains(sname):
                         let alias_name = "struct_" ++ sname
                         if not ci_type_name_is_emitted(alias_name):
                             ci_mark_type_name_emitted(alias_name)
@@ -1171,6 +1203,9 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
         else if kind == CK_ENUM:
             output.push_str(ci_translate_enum(session, i))
         else if kind == CK_VAR:
+            if translated_structs_dirty:
+                translated_structs = translated_structs_sb.to_str()
+                translated_structs_dirty = false
             output.push_str(ci_translate_var(session, i, translated_structs))
         else if kind == CK_TYPEDEF:
             let td_result = ci_translate_typedef(session, i, count)
@@ -1179,13 +1214,18 @@ fn process_c_import_with_defines(header_spec: &str, defines: &List[str], cxx: bo
             if td_result.len() > 0:
                 let td_name = with_cimport_decl_name(session, i)
                 if td_name.len() > 0 and td_name[0] != 95:
-                    translated_structs = translated_structs ++ "|" ++ td_name ++ "|"
+                    translated_structs_sb.push_byte('|')
+                    translated_structs_sb.push_str(td_name)
+                    translated_structs_sb.push_byte('|')
+                    translated_structs_dirty = true
         else if kind == CK_STATIC_ASSERT:
             let sa_name = with_cimport_decl_name(session, i)
             if sa_name.len() > 0:
                 output.push_str("// static_assert: " ++ sa_name ++ "\n")
         i = i + 1
 
+    if translated_structs_dirty:
+        translated_structs = translated_structs_sb.to_str()
     // Member function detection (Zig-style): attach C functions whose first
     // parameter is *StructType as methods of that struct.
     output.push_str(ci_detect_member_functions(session, count, translated_structs))
@@ -1309,17 +1349,27 @@ fn ci_decl_name_has(session: i64, name: &str, bits: i32) -> bool:
     let have: i32 = g_ci_decl_name_flags.get(name) ?? 0
     (have & bits) != 0
 
-fn ci_prepopulate_names(session: i64, count: i32):
+fn ci_prepopulate_names_set(session: i64, count: i32) -> HashMap[str, bool]:
     // For the common C pattern: typedef struct Foo { ... } Foo;
     // The struct "Foo" should be skipped so the typedef "Foo" wins.
-    var shadowed = ""
+    let shadowed: HashMap[str, bool] = [:]
     for i in 0..count:
         let name = with_cimport_decl_name(session, i)
         if name.len() == 0 or name[0] == '_': continue
         let kind = with_cimport_decl_kind(session, i)
         if (kind == CK_STRUCT or kind == CK_UNION) and ci_decl_name_has(session, name, CI_NAME_TYPEDEF):
-            shadowed = shadowed ++ "|" ++ name ++ "|"
+            if not shadowed.contains(name):
+                shadowed.insert(ci_ir_owned_text(name), true)
     shadowed
+
+fn ci_prepopulate_names(session: i64, count: i32) -> str:
+    let shadowed = ci_prepopulate_names_set(session, count)
+    let sb = StringBuilder.new()
+    for (name, _) in shadowed:
+        sb.push_byte('|')
+        sb.push_str(name)
+        sb.push_byte('|')
+    sb.to_str()
 
 fn ci_record_definition_exists(session: i64, name: &str, is_union: bool):
     ci_decl_name_has(session, name, if is_union: CI_NAME_UNION_DEF else: CI_NAME_STRUCT_DEF)
@@ -1405,18 +1455,20 @@ fn ci_pointer_pointee_name(translated_type: &str) -> str:
         return ""
     t
 
-fn ci_missing_pointer_opaque_add(session: i64, count: i32, names: &str, translated_type: &str) -> str:
+fn ci_missing_pointer_opaque_add(session: i64, mut seen: HashMap[str, bool], mut order: List[str], translated_type: &str):
     let name = ci_pointer_pointee_name(translated_type)
     if name.len() == 0:
-        return with_str_clone_ref(names)
+        return
     if ci_type_decl_name_exists(session, name):
-        return with_str_clone_ref(names)
-    if ci_str_contains(names, "|" ++ name ++ "|"):
-        return with_str_clone_ref(names)
-    names ++ "|" ++ name ++ "|"
+        return
+    if seen.contains(name):
+        return
+    seen.insert(ci_ir_owned_text(name), true)
+    order.push(ci_ir_owned_text(name))
 
-fn ci_collect_missing_pointer_opaques(session: i64, count: i32):
-    var names = ""
+fn ci_collect_missing_pointer_opaques(session: i64, count: i32) -> List[str]:
+    var seen: HashMap[str, bool] = [:]
+    var order = []
     var i: i32 = 0
     while i < count:
         let kind = with_cimport_decl_kind(session, i)
@@ -1424,37 +1476,32 @@ fn ci_collect_missing_pointer_opaques(session: i64, count: i32):
             let field_count = with_cimport_struct_field_count(session, i)
             var fi = 0
             while fi < field_count:
-                names = ci_missing_pointer_opaque_add(session, count, names, with_cimport_struct_field_type_translated(session, i, fi))
+                ci_missing_pointer_opaque_add(session, seen, order, with_cimport_struct_field_type_translated(session, i, fi))
                 fi = fi + 1
         else if kind == CK_FUNCTION:
-            names = ci_missing_pointer_opaque_add(session, count, names, with_cimport_fn_return_type_translated(session, i))
+            ci_missing_pointer_opaque_add(session, seen, order, with_cimport_fn_return_type_translated(session, i))
             let param_count = with_cimport_fn_param_count(session, i)
             var pi = 0
             while pi < param_count:
-                names = ci_missing_pointer_opaque_add(session, count, names, with_cimport_fn_param_type_translated(session, i, pi))
+                ci_missing_pointer_opaque_add(session, seen, order, with_cimport_fn_param_type_translated(session, i, pi))
                 pi = pi + 1
         else if kind == CK_VAR:
-            names = ci_missing_pointer_opaque_add(session, count, names, with_cimport_var_type_translated(session, i))
+            ci_missing_pointer_opaque_add(session, seen, order, with_cimport_var_type_translated(session, i))
         i = i + 1
-    names
+    order
 
 fn ci_render_missing_pointer_opaques(session: i64, count: i32) -> str:
     let names = ci_collect_missing_pointer_opaques(session, count)
     if names.len() == 0:
         return ""
-    var out = ""
-    var start = 0
-    var i = 0
-    while i <= names.len():
-        if i == names.len() or names[i] == 124:
-            if i > start:
-                let name = names.slice(start, i)
-                if name.len() > 0 and not ci_type_name_is_emitted(name):
-                    ci_mark_type_name_emitted(name)
-                    out = out ++ "type " ++ ci_escape_type_name(name) ++ " = opaque\n"
-            start = i + 1
-        i = i + 1
-    out
+    let out = StringBuilder.new()
+    for name in names:
+        if name.len() > 0 and not ci_type_name_is_emitted(name):
+            ci_mark_type_name_emitted(name)
+            out.push_str("type ")
+            out.push_str(ci_escape_type_name(name))
+            out.push_str(" = opaque\n")
+    out.to_str()
 
 fn ci_find_decl_cursor(session: i64, kind: i32, name: &str) -> i32:
     if name.len() == 0:
@@ -3738,11 +3785,33 @@ fn ci_collect_object_macro_type_map(session: i64, macro_source: &str, cxx: bool 
     ci_prepare_clang_resource_dir()
     with_cimport_collect_object_macro_types(macro_source, names.to_str(), cxx)
 
+// Parses a "name=value|name2=value2|..." table once into a HashMap, preserving
+// first-entry-wins semantics so lookups are O(1) instead of scanning per macro.
+fn ci_parse_kv_pipe_map(raw: &str) -> HashMap[str, str]:
+    let out: HashMap[str, str] = [:]
+    var pos = 0
+    let n = raw.len()
+    while pos < n:
+        var eq = -1
+        var end = pos
+        while end < n and raw[end] != 124:
+            if eq < 0 and raw[end] == 61: eq = end
+            end += 1
+        if eq > pos:
+            let key = raw.slice(pos, eq)
+            if not out.contains(key):
+                out.insert(ci_ir_owned_text(key), ci_ir_owned_text(raw.slice(eq + 1, end)))
+        pos = end + 1
+    out
+
 // A macro its file `#undef`s (BearSSL's `#define M ...` around one statement,
 // `#undef M` after it) is not a name of the import: C code after the
 // `#include` cannot spell it, so no constant and no function is emitted for
 // it. Its uses were expanded where they stood.
-fn ci_macro_is_undefined(name: &str, object_macro_types: &str): ci_lookup_known(name, object_macro_types) == "#undef"
+fn ci_macro_is_undefined_map(name: &str, object_macro_types: &HashMap[str, str]) -> bool:
+    match object_macro_types.get(name):
+        Some(v) => *v == "#undef"
+        None => false
 
 fn ci_collect_object_macro_values(session: i64):
     let count = with_cimport_macro_count(session)
@@ -4339,14 +4408,15 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
     let indices: HashMap[str, i32] = [:]
     for i in 0..count:
         indices.insert(with_cimport_macro_name(session, i), i)
-    var output = ""
-    var known_values = ""
-    var known_macro_returns = ""
-    // NAME=value for every macro emitted as an integer literal by the
-    // semantic path, which does not extend known_values (#1417's fold).
-    var literal_values = ""
-    var blank_macros = ""
-    let object_macro_types = ci_collect_object_macro_type_map(session, macro_source, cxx)
+    let output = StringBuilder.new()
+    let known_values = "\x01kv"
+    let known_values_with_lits = "\x01kvl"
+    let known_macro_returns = "\x01mr"
+    g_ci_known_values_map = [:]
+    g_ci_literal_values_map = [:]
+    g_ci_macro_returns_map = [:]
+    var blank_macros: HashMap[str, bool] = [:]
+    let object_macro_types = ci_parse_kv_pipe_map(ci_collect_object_macro_type_map(session, macro_source, cxx))
     let unit_vars = ci_unit_var_names(type_session)
     g_migrate_macro_session = session
     let probes = CiMacroProbes.new()
@@ -4364,7 +4434,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
         if ci_translate_in_migrate_mode() and ci_macro_is_migration_private(session, i):
             continue
 
-        if ci_macro_is_undefined(name, object_macro_types): continue
+        if ci_macro_is_undefined_map(name, object_macro_types): continue
 
         // Skip self-defined macros: #define FOO FOO (common feature-test pattern)
         if fn_like == 0 and value == name:
@@ -4444,7 +4514,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                         let r = ci_render_generated_fn_body("fn " ++ safe_name ++ "(" ++ empty_params ++ ")", "    return")
                         with_cimport_mark_name_emitted(name)
                         if not ci_migrate_shared_decl_add("fn", safe_name, r):
-                            output = output ++ r ++ "\n"
+                            output.push_str(r)
+                            output.push_byte('\n')
                         continue
                     // Build pipe-delimited param string: "|a|b|c|"
                     var param_names = ""
@@ -4483,7 +4554,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                             let r = ci_render_generated_fn_body("fn " ++ safe_name ++ "[T](" ++ safe_param ++ ": T) -> T", "    " ++ safe_param)
                             with_cimport_mark_name_emitted(name)
                             if not ci_migrate_shared_decl_add("fn", safe_name, r):
-                                output = output ++ r ++ "\n"
+                                output.push_str(r)
+                                output.push_byte('\n')
                             continue
 
                     // DISCARD pattern: (void)(X) or ((void)(X)) — discard value
@@ -4504,7 +4576,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                                 let r = ci_render_generated_fn_body("fn " ++ safe_name ++ "(x: str) -> str", "    x")
                                 with_cimport_mark_name_emitted(name)
                                 if not ci_migrate_shared_decl_add("fn", safe_name, r):
-                                    output = output ++ r ++ "\n"
+                                    output.push_str(r)
+                                    output.push_byte('\n')
                                 continue
                         ci_record_untranslated_fn_macro(session, i, name, "untranslated macro: stringification (`#param`)")
                         continue
@@ -4568,15 +4641,16 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                         let r = ci_render_generated_fn_body(fn_kw ++ safe_name ++ type_params ++ "(" ++ param_decl ++ ")" ++ ci_ret_suffix(inferred_ret), "    " ++ translated)
                         with_cimport_mark_name_emitted(name)
                         if ci_migrate_text_names_unit_own(type_session, r) or not ci_migrate_shared_decl_add("fn", safe_name, r):
-                            output = output ++ r ++ "\n"
-                        known_macro_returns = known_macro_returns ++ safe_name ++ "=" ++ inferred_ret ++ "|"
+                            output.push_str(r)
+                            output.push_byte('\n')
+                        ci_known_map_put_first(g_ci_macro_returns_map, safe_name, inferred_ret)
                     else:
                         ci_record_untranslated_fn_macro(session, i, name, ci_untranslated_fn_macro_reason(work_value))
             continue
 
         // Skip empty macros (flag defines) and track as blank
         if value.len() == 0:
-            blank_macros = blank_macros ++ "|" ++ name ++ "|"
+            if not blank_macros.contains(name): blank_macros.insert(ci_ir_owned_text(name), true)
             continue
 
         // Skip internal names
@@ -4586,8 +4660,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
             continue
 
         // Detect macros whose value only references other blank macros
-        if ci_is_blank_macro_ref(value, blank_macros):
-            blank_macros = blank_macros ++ "|" ++ name ++ "|"
+        if ci_is_blank_macro_ref_map(value, blank_macros):
+            if not blank_macros.contains(name): blank_macros.insert(ci_ir_owned_text(name), true)
             continue
 
         // Skip already-emitted names (dedup across c_import calls) — except
@@ -4595,7 +4669,6 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
         // own value (#1753; D70, §18.2: the later import shadows the
         // earlier, and each stays reachable through its namespace).
         // A macro the header redefines is one constant of this import.
-        let macro_key = "|" ++ name ++ "|"
         if g_ci_current_macro_consts.contains(name) or (with_cimport_is_name_emitted(name) != 0 and not g_ci_prior_macro_consts.contains(name)):
             continue
 
@@ -4615,7 +4688,7 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
             let int_ty = ci_int_type_from_suffix(stripped)
             let clean_value = ci_strip_int_suffix(stripped)
             ci_mark_macro_const_emitted(name)
-            known_values = known_values ++ name ++ "=" ++ clean_value ++ "|"
+            ci_known_map_put_first(g_ci_known_values_map, name, clean_value)
             // #775: the bridge hands over macro values pre-folded and often
             // suffix-less (UINT_MAX arrives as bare 0xffffffff), so the
             // suffix-derived type can be narrower than the value. Widen the
@@ -4627,16 +4700,18 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
             ci_record_int_const_type(name, lit_ann)
             let let_line = "let " ++ safe_name ++ ": " ++ lit_ann ++ " = " ++ ci_render_int_value(clean_value)
             if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
-                output = output ++ let_line ++ "\n"
+                output.push_str(let_line)
+                output.push_byte('\n')
         else if ci_is_char_literal(stripped):
             let char_val = ci_char_to_int(stripped)
             if char_val.len() > 0:
                 let safe_name = ci_escape_reserved(name)
                 ci_mark_macro_const_emitted(name)
-                known_values = known_values ++ name ++ "=" ++ char_val ++ "|"
+                ci_known_map_put_first(g_ci_known_values_map, name, char_val)
                 let let_line = "let " ++ safe_name ++ ": i32 = " ++ char_val
                 if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
-                    output = output ++ let_line ++ "\n"
+                    output.push_str(let_line)
+                    output.push_byte('\n')
         else if ci_is_float_literal(stripped) and ci_float_type_from_suffix(stripped) == "c_longdouble" and not ci_c_long_double_representable(with_cimport_target_triple()):
             // #2176: an `L` literal is a long double, which this target has
             // no With float for (the alias is not emitted); omit it as a
@@ -4649,14 +4724,16 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
             ci_mark_macro_const_emitted(name)
             let let_line = "let " ++ safe_name ++ ": " ++ float_ty ++ " = " ++ clean_value
             if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
-                output = output ++ let_line ++ "\n"
+                output.push_str(let_line)
+                output.push_byte('\n')
         else if ci_is_concatenated_string(stripped) or ci_is_string_literal(stripped):
             let safe_name = ci_escape_reserved(name)
             let concat_value = ci_concat_strings(stripped)
             ci_mark_macro_const_emitted(name)
             let let_line = "let " ++ safe_name ++ " = " ++ concat_value
             if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
-                output = output ++ let_line ++ "\n"
+                output.push_str(let_line)
+                output.push_byte('\n')
         else:
             // A macro naming a declared type is a type alias, not a value:
             // MSVC's <stdlib.h> `#define onexit_t _onexit_t` must not become
@@ -4672,7 +4749,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     let safe_name = ci_escape_reserved(name)
                     let type_line = "type " ++ safe_name ++ " = " ++ ci_escape_reserved(alias_target)
                     if not ci_migrate_shared_decl_add("type", safe_name, type_line):
-                        output = output ++ type_line ++ "\n"
+                        output.push_str(type_line)
+                        output.push_byte('\n')
                     with_cimport_mark_name_emitted(name)
                     ci_mark_type_name_emitted(name)
                 else:
@@ -4700,7 +4778,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     ci_mark_macro_const_emitted(name)
                     ci_record_int_const_type(name, ci_let_line_type(probe_result))
                     if not ci_macro_shared_let_add(unit_vars, ci_escape_reserved(name), probe_result):
-                        output = output ++ probe_result ++ "\n"
+                        output.push_str(probe_result)
+                        output.push_byte('\n')
                     continue
             // Give constant macro invocations and offsetof their semantic
             // translation before rejecting calls with no constant value.
@@ -4716,7 +4795,9 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
             g_ci_sizeof_as_size_t = not ci_translate_in_migrate_mode()
             let cast_expr_result = if offsetof_result.len() > 0: offsetof_result else: ci_translate_c_expr(stripped, "", known_values)
             g_ci_sizeof_as_size_t = false
-            let semantic_expr_ty = ci_lookup_known(name, object_macro_types)
+            let semantic_expr_ty = match object_macro_types.get(name):
+                Some(v) => ci_ir_owned_text(v)
+                None => ci_lookup_simple_literal_macro_value(name)
             var cast_expr_ty = ""
             if compound_literal_result.len() > 0:
                 cast_expr_ty = compound_literal_ty
@@ -4762,7 +4843,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     ci_record_int_const_type(name, ci_translated_int_type(ref))
                     let ref_line = "let " ++ safe_name ++ " = " ++ ref
                     if not ci_macro_shared_let_add(unit_vars, safe_name, ref_line):
-                        output = output ++ ref_line ++ "\n"
+                        output.push_str(ref_line)
+                        output.push_byte('\n')
                     continue
                 ci_mark_macro_const_emitted(name)
                 // A C comparison or logical operator yields an int 0 or 1;
@@ -4773,11 +4855,11 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                 // follows the C type: folded to 0 or 1 over the constants
                 // emitted so far, else the bool converted to it.
                 if ci_int_type_is_c_integer(cast_expr_ty) and ci_translation_is_bool_valued(macro_expr_result):
-                    let folded = ci_fold_c_predicate(stripped, known_values ++ literal_values)
+                    let folded = ci_fold_c_predicate(stripped, known_values_with_lits)
                     macro_expr_result = if folded.len() > 0: folded else: "((" ++ ci_strip_parens(ci_trim(macro_expr_result)) ++ ") as " ++ cast_expr_ty ++ ")"
                 // Only this fold reads it, so no other translation changes.
                 if ci_is_int_literal(macro_expr_result):
-                    literal_values = literal_values ++ name ++ "=" ++ ci_strip_int_suffix(macro_expr_result) ++ "|"
+                    ci_known_map_put_first(g_ci_literal_values_map, name, ci_strip_int_suffix(macro_expr_result))
                 // #775: clang's semantic type for a folded macro can be
                 // narrower than the folded VALUE (UINT_MAX's (__INT_MAX__
                 // *2U +1U) reports int but folds to 0xffffffff). When the
@@ -4790,7 +4872,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                 if not ci_translate_in_migrate_mode() and ci_is_string_literal(ci_trim(macro_expr_result)) and ci_array_text_elem(cast_expr_ty) == "c_char":
                     let str_line = "let " ++ safe_name ++ " = " ++ ci_trim(macro_expr_result)
                     if not ci_macro_shared_let_add(unit_vars, safe_name, str_line):
-                        output = output ++ str_line ++ "\n"
+                        output.push_str(str_line)
+                        output.push_byte('\n')
                     continue
                 var mac_ann = cast_expr_ty ++ ""
                 if ci_is_int_literal(macro_expr_result) and ci_int_type_is_c_integer(cast_expr_ty):
@@ -4809,13 +4892,14 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                 ci_record_int_const_type(name, mac_ann)
                 let let_line = "let " ++ safe_name ++ ": " ++ mac_ann ++ " = " ++ mac_value
                 if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
-                    output = output ++ let_line ++ "\n"
+                    output.push_str(let_line)
+                    output.push_byte('\n')
             else:
                 let eval_result = ci_eval_const_expr_ctx(stripped, known_values)
                 if eval_result.len() > 0:
                     let safe_name = ci_escape_reserved(name)
                     ci_mark_macro_const_emitted(name)
-                    known_values = known_values ++ name ++ "=" ++ eval_result ++ "|"
+                    ci_known_map_put_first(g_ci_known_values_map, name, eval_result)
                     // #775: the evaluated constant's TYPE follows its value's
                     // range, not a hardcoded c_int — UINT_MAX evaluates to
                     // 4294967295 via (__INT_MAX__ * 2U + 1U) and is unsigned
@@ -4824,7 +4908,8 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
                     ci_record_int_const_type(name, ci_int_annotation_for_value(eval_result))
                     let let_line = "let " ++ safe_name ++ ": " ++ ci_int_annotation_for_value(eval_result) ++ " = " ++ ci_render_int_value(eval_result)
                     if not ci_macro_shared_let_add(unit_vars, safe_name, let_line):
-                        output = output ++ let_line ++ "\n"
+                        output.push_str(let_line)
+                        output.push_byte('\n')
                 else:
                     // No typed translation and no constant value: the macro
                     // has no standalone With spelling (§16.2). A fallback here
@@ -4838,7 +4923,10 @@ fn ci_translate_macros(session: i64, type_session: i64, macro_source: &str) -> s
     g_ci_expr_subject = ""
     g_macro_type_names = [:]
     g_macro_type_aliases = [:]
-    output
+    g_ci_known_values_map = [:]
+    g_ci_literal_values_map = [:]
+    g_ci_macro_returns_map = [:]
+    output.to_str()
 
 // ── C expression → With source translator ────────────────────
 // Translates a C macro body to With source code.
@@ -6482,7 +6570,36 @@ fn ci_lookup_macro_type_alias(name: &str) -> str:
         return macro_value
     ""
 
+var g_ci_known_values_map: HashMap[str, str] = [:]
+var g_ci_literal_values_map: HashMap[str, str] = [:]
+var g_ci_macro_returns_map: HashMap[str, str] = [:]
+
+fn ci_known_map_put_first(mut map: HashMap[str, str], key: &str, val: &str):
+    if not map.contains(key):
+        map.insert(ci_ir_owned_text(key), ci_ir_owned_text(val))
+
 fn ci_lookup_known(name: &str, known: &str) -> str:
+    if known == "\x01kv":
+        match g_ci_known_values_map.get(name):
+            Some(v) => return ci_ir_owned_text(v)
+            None =>
+                let macro_value = ci_lookup_simple_literal_macro_value(name)
+                return if macro_value.len() > 0: macro_value else: ""
+    if known == "\x01kvl":
+        match g_ci_known_values_map.get(name):
+            Some(v) => return ci_ir_owned_text(v)
+            None => {}
+        match g_ci_literal_values_map.get(name):
+            Some(v) => return ci_ir_owned_text(v)
+            None =>
+                let macro_value = ci_lookup_simple_literal_macro_value(name)
+                return if macro_value.len() > 0: macro_value else: ""
+    if known == "\x01mr":
+        match g_ci_macro_returns_map.get(name):
+            Some(v) => return ci_ir_owned_text(v)
+            None =>
+                let macro_value = ci_lookup_simple_literal_macro_value(name)
+                return if macro_value.len() > 0: macro_value else: ""
     // Search "name=value|name2=value2|..." for name
     // #747: match in place. Under owned str every .slice() is an owned
     // copy, so the old `ci_starts_with(known.slice(pos, len), key)` spelling
@@ -16069,9 +16186,8 @@ fn ci_indent_block(text: &str, indent: i32) -> str:
         start = end + 1
     parts.join("")
 
-// Check if a macro value only references other blank macros.
 // Check if a macro value only references other blank macros (multi-token aware).
-fn ci_is_blank_macro_ref(value: &str, blank_macros: &str) -> bool:
+fn ci_is_blank_macro_ref_map(value: &str, blank_macros: &HashMap[str, bool]) -> bool:
     let trimmed = ci_trim(value)
     if trimmed.len() == 0:
         return true
@@ -16092,7 +16208,7 @@ fn ci_is_blank_macro_ref(value: &str, blank_macros: &str) -> bool:
         if pos == tok_start:
             return false
         let tok = trimmed.slice(tok_start, pos)
-        if not ci_str_contains(blank_macros, "|" ++ tok ++ "|"):
+        if not blank_macros.contains(tok):
             return false
         found_any = true
     found_any
