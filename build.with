@@ -196,16 +196,6 @@ fn carried_bundle_tags() -> List[str]:
         if tag != wo_host_target(): tags.push(build_owned_text(tag))
     tags
 
-// D269: PR builds embed host + wasm32 corpus bundles only; release builds
-// (which set WITH_VERSION, or WITH_CARRIED_BUNDLES=all) embed the full
-// 6-target cross-OS corpus bundle matrix. Both stage2 and link-compiler
-// (stage3) follow this helper so stage2 == stage3 fixpoint holds.
-fn carried_bundle_embed_all(ctx: &BuildCtx) -> bool:
-    let explicit = ctx.env_input("WITH_CARRIED_BUNDLES")
-    if explicit == "all" or explicit == "full": return true
-    if explicit == "host" or explicit == "wasm32" or explicit == "pr": return false
-    ctx.env_input("WITH_VERSION").len() > 0
-
 fn tag_rt_bundle_modules(tag: &str) -> str:
     if tag == "wasm32": wasm32_rt_bundle_modules() else: cross_rt_bundle_modules(tag)
 
@@ -601,20 +591,12 @@ fn add_stage1_runtime_targets(out0: Build, ctx: &BuildCtx, host_runtime: &HostRu
     // and the wasm32 runtime objects stage1 compiles beside the native ones.
     for pi in 0..wasm_plans.len():
         embedded = target_with_wo_blobs_as(embedded, wasm_plans[pi], wasm_plans[pi].name ++ "_wasm32")
-    // #2703, D269: cross-OS carried bundles are embedded in release builds
-    // (WITH_VERSION or WITH_CARRIED_BUNDLES=all); PR builds carry empty slots
-    // for the 4 non-wasm cross-OS tags so stage2/stage3 stay fast and match.
-    let embed_all_carried = carried_bundle_embed_all(ctx)
+    // #2703: and every other carried target's, stage1's too: a link carries
+    // what its compiler embeds, so the release's come from here.
     for carried in carried_bundle_tags():
         if carried == "wasm32": continue
-        if embed_all_carried:
-            for plan in cross_wo_plans(ctx, corpus_plans, carried):
-                embedded = target_with_wo_blobs_as(embedded, plan, plan.name ++ "_" ++ carried)
-        else:
-            for plan in corpus_plans:
-                let slot = plan.name ++ "_" ++ carried
-                out = add_empty_wo_blob_targets(out, "stage-", "out/stage/lib", slot)
-                embedded = target_with_empty_wo_blobs(embedded, "stage-", "out/stage/lib", slot)
+        for plan in cross_wo_plans(ctx, corpus_plans, carried):
+            embedded = target_with_wo_blobs_as(embedded, plan, plan.name ++ "_" ++ carried)
     embedded = target_with_darwin_sysroot_blob(embedded)
     let embedded_obj = embedded_objects_object("stage-embedded-objects-object", &embedded, "")
     out = out.add_target(embedded)
@@ -4399,20 +4381,12 @@ pub fn build(ctx: BuildCtx) -> Build:
         embedded_objects = target_with_wo_blobs(embedded_objects, corpus_plans[pi])
     for pi in 0..corpus_plans_wasm32.len():
         embedded_objects = target_with_wo_blobs_as(embedded_objects, corpus_plans_wasm32[pi], corpus_plans_wasm32[pi].name ++ "_wasm32")
-    // #2703, D269: cross-OS carried bundles are embedded in release builds
-    // (WITH_VERSION or WITH_CARRIED_BUNDLES=all); PR builds carry empty slots
-    // for the 4 non-wasm cross-OS tags so stage2 and link-compiler match.
-    let embed_all_carried = carried_bundle_embed_all(ctx)
+    // #2703: and every other carried target's, so a release binary checks and
+    // builds cross targets outside the checkout too.
     for carried in carried_bundle_tags():
         if carried == "wasm32": continue
-        if embed_all_carried:
-            for plan in cross_wo_plans(ctx, &corpus_plans, carried):
-                embedded_objects = target_with_wo_blobs_as(embedded_objects, plan, plan.name ++ "_" ++ carried)
-        else:
-            for plan in corpus_plans:
-                let slot = plan.name ++ "_" ++ carried
-                out = add_empty_wo_blob_targets(out, "lib-", "out/lib", slot)
-                embedded_objects = target_with_empty_wo_blobs(embedded_objects, "lib-", "out/lib", slot)
+        for plan in cross_wo_plans(ctx, &corpus_plans, carried):
+            embedded_objects = target_with_wo_blobs_as(embedded_objects, plan, plan.name ++ "_" ++ carried)
     // ...and the wasm32 runtime objects (`:cross-rt-wasm`, compiled by
     // stage2), so `--target wasm32` links outside the repository (#2131).
     embedded_objects = target_with_darwin_sysroot_blob(embedded_objects)
@@ -4580,14 +4554,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     cross_rt_windows_aarch64 = cross_rt_windows_aarch64.dep("cross-winarm-clang-bridge-object")
     cross_rt_windows_aarch64 = cross_rt_windows_aarch64.dep("cross-winarm-llvm-link-metadata")
     out = out.add_target(cross_rt_windows_aarch64)
-
-    // D269: full 6-target cross-OS corpus .wo bundle matrix (built in
-    // :release-checks and release builds; PR :battery builds host + wasm32).
-    var cross_wo_bundles = target_new(.Group, "cross-wo-bundles", "")
-    for carried in carried_bundle_tags():
-        for plan in cross_wo_plans(ctx, &corpus_plans, carried):
-            cross_wo_bundles = cross_wo_bundles.dep(wo_build_target_name(plan))
-    out = out.add_target(cross_wo_bundles)
 
     // The windows-aarch64 release asset is cross-built here, the way
     // seed-windows-aarch64.yml cross-builds its seed: the rebuilt native
@@ -5504,10 +5470,13 @@ pub fn build(ctx: BuildCtx) -> Build:
     // windows-x86_64).
     tests = tests.dep("selfcheck")
     tests = tests.dep("reseed-check-build-w")
+    // Longest non-UAT lanes first so cold-cache tie-breaking starts them
+    // immediately after `build` (internals-tests also pulls compiler-bundle).
     tests = tests.dep("behavior-tests")
+    tests = tests.dep("native-compile-error-tests")
+    tests = tests.dep("internals-tests")
     tests = tests.dep("runtime-tests")
     tests = tests.dep("d-acceptance-tests")
-    tests = tests.dep("native-compile-error-tests")
     tests = tests.dep("native-codegen-tests")
     tests = tests.dep("native-spec-tests")
     tests = tests.dep("native-phase-tests")
@@ -5519,7 +5488,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("debug-alloc-tests")
     // #2011: the async/cancel/defer corpus under `check --validate-all`.
     tests = tests.dep("validate-all-tests")
-    tests = tests.dep("internals-tests")
     tests = tests.dep("package-interface-check")
     tests = tests.dep("standalone-objects-check")
     tests = tests.dep("internals-compiler-tests")
@@ -5647,13 +5615,17 @@ pub fn build(ctx: BuildCtx) -> Build:
     battery_checks = battery_checks.dep("last-green")
     out = out.add_target(battery_checks)
 
-    // The battery's one graph run (tools/battery.with): the gate, the uat
-    // scenarios and the survey under one name, so a driver that builds only
-    // the first of several `:target` selectors (#2330) still runs all three.
+    // The battery's one graph run (tools/battery.with): battery-checks, gate,
+    // and battery-uat under one name, so a driver that builds only the first
+    // of several `:target` selectors (#2330) still runs all three.
+    // Order `battery-checks` before `gate` and `battery-uat` so post-order
+    // DFS places `self-audit`, `behavior-tests`, `native-compile-error-tests`,
+    // and `compiler-bundle` ahead of the 38 parallel `battery-uat-*` targets
+    // and starts the long critical-path lanes immediately after `build`.
     var battery = target_new(.Group, "battery", "")
+    battery = battery.dep("battery-checks")
     battery = battery.dep("gate")
     battery = battery.dep("battery-uat")
-    battery = battery.dep("battery-checks")
     out = out.add_target(battery)
 
     // D131 (Eric, 2026-10-14): validation is scoped to what each tier must
@@ -5677,7 +5649,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     release_checks = release_checks.dep("emit-c-fixpoint")
     // D269 (extends D131): full release/nightly verification suites.
     release_checks = release_checks.dep("battery-uat-full")
-    release_checks = release_checks.dep("cross-wo-bundles")
     release_checks = release_checks.dep("sema-order-check-full")
     release_checks = release_checks.dep("validate-all-tests-full")
     release_checks = release_checks.dep("d-acceptance-tests-full")

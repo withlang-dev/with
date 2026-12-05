@@ -34,17 +34,16 @@ giving up real fidelity, validation is further tiered between ordinary PR
      `:release-checks` (nightly / seed cuts) and run directly for PRs touching
      `ConanClient`, `RecipeInterp`, `Uat`, `registry/`, or SDK/build tooling.
 
-3. **Cross-target engine `.wo` bundle PR-vs-nightly split.**
-   - Ordinary PR builds (`stage2`, `link-compiler`, `build`, `:gate`,
-     `:battery`) build and embed host + `wasm32` corpus `.wo` bundles, carrying
-     empty slots for the four unused non-wasm cross-OS targets (`linux_x86_64`,
-     `linux_aarch64`, `windows_x86_64`, `windows_aarch64`). Both `stage2` and
-     `link-compiler` (stage3) embed the identical bundle set so `stage2 ==
-     stage3` fixpoint always holds, and all six `rt@<tag>` runtime bundles stay
-     embedded so `every-target-check` remains green.
-   - Release builds (whenever `WITH_VERSION` or `WITH_CARRIED_BUNDLES=all` is
-     set), `:release-checks` (via `:cross-wo-bundles`), and `:cross-*` targets
-     keep the full 6-target cross-OS bundle matrix intact.
+3. **Cross-target engine `.wo` bundles (measured finding — kept embedded).**
+   - Splitting out the four non-wasm cross-OS corpus `.wo` bundles (`linux_x86_64`,
+     `linux_aarch64`, `windows_x86_64`, `windows_aarch64`) was measured on the
+     PR battery and reverted: all six target corpus `.wo` bundles build in
+     parallel across free cores in ~76 s versus ~69 s for host + `wasm32` alone
+     (saving only ~6 s of wall time), while leaving those slots empty breaks
+     `test/behavior/behav_2703_cross_target_outside_checkout.with` and
+     out-of-checkout cross-compilation on `:install-user` compilers.
+   - All six target corpus `.wo` bundles remain embedded in `stage2` and
+     `link-compiler` by default.
 
 4. **Tiered whole-tree and heavy test passes.**
    - `sema-order-check`: deterministic 96-fixture sample (all allowlisted
@@ -71,10 +70,14 @@ giving up real fidelity, validation is further tiered between ordinary PR
 
 Before D269, an ordinary PR `:battery` spent ~26 min in a single serial
 `battery-uat` process rebuilding all 34 C/C++ libraries from source twice, plus
-420+ CPU-s building unused cross-OS `.wo` bundles (`bearssl`, `pcre2`, `lexbor`,
-`stc`, `tommyds` across four non-host OS targets), plus ~25 CPU-min across
-redundant whole-tree sweeps (`emit-c-smoke` 511 s, `validate-all-tests` 481 s,
-`tools-tests` 431 s, `d-acceptance` 221 s, `sema-order-check` 120 s,
-`c-migrator-*` 129 s). Keeping fast, deterministic high-signal smokes on every
-PR and full exhaustive suites in `:release-checks` preserves nightly and release
-guarantees while restoring rapid PR iteration.
+~25 CPU-min across redundant whole-tree sweeps (`emit-c-smoke` 511 s,
+`validate-all-tests` 481 s, `tools-tests` 431 s, `d-acceptance` 221 s,
+`sema-order-check` 120 s, `c-migrator-*` 129 s). Parallelizing `battery-uat`,
+ordering `battery-checks` ahead of `battery-uat` so long lanes (`self-audit`,
+`behavior-tests`, `native-compile-error-tests`, `compiler-bundle`) start
+immediately after `build`, keeping fast, deterministic high-signal smokes on
+every PR, and keeping full exhaustive suites in `:release-checks` preserves
+nightly and release guarantees while restoring rapid PR iteration. All six
+target corpus `.wo` bundles remain embedded by default because parallelizing
+them across free cores adds only ~6 s of wall time (~76 s vs ~69 s) while
+keeping out-of-checkout cross-compilation (`#2703` and `:install-user`) intact.
