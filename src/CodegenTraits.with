@@ -97,32 +97,19 @@ impl Codegen:
         trait_idx_syms.push(name_sym)
         trait_decl_nodes.insert(name_sym, trait_node)
 
+    mut fn audit_trait_method_field(trait_name: &str, trait_idx: i32, method_idx: i32, label: &str, collected: i32, ast_val: i32):
+        if collected != ast_val:
+            analysis_fail(f"trait table {trait_name} index={trait_idx} method={method_idx}: {label}={collected} AST={ast_val}")
+
     mut fn audit_trait_method_row(trait_name: &str, trait_node: i32, trait_idx: i32, method_start: i32, method_idx: i32):
         let row = method_start + method_idx
-        let ast_name = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_NAME)
-        let ast_flags = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_FLAGS)
-        let ast_param_start = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_PARAM_START)
-        let ast_param_count = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_PARAM_COUNT)
-        let ast_ret_node = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_RETURN_TYPE)
-        let ast_default_body = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_DEFAULT_BODY)
-        let collected_name = trait_method_names[row]
-        let collected_flags = trait_method_flags[row]
-        let collected_param_start = trait_method_param_starts[row]
-        let collected_param_count = trait_method_param_counts[row]
-        let collected_ret_node = trait_method_ret_nodes[row]
-        let collected_default_body = trait_method_default_bodies[row]
-        if collected_name != ast_name:
-            analysis_fail(f"trait table {trait_name} index={trait_idx} method={method_idx}: name={collected_name} AST={ast_name}")
-        if collected_flags != ast_flags:
-            analysis_fail(f"trait table {trait_name} index={trait_idx} method={method_idx}: flags={collected_flags} AST={ast_flags}")
-        if collected_param_start != ast_param_start:
-            analysis_fail(f"trait table {trait_name} index={trait_idx} method={method_idx}: param-start={collected_param_start} AST={ast_param_start}")
-        if collected_param_count != ast_param_count:
-            analysis_fail(f"trait table {trait_name} index={trait_idx} method={method_idx}: param-count={collected_param_count} AST={ast_param_count}")
-        if collected_ret_node != ast_ret_node:
-            analysis_fail(f"trait table {trait_name} index={trait_idx} method={method_idx}: return-node={collected_ret_node} AST={ast_ret_node}")
-        if collected_default_body != ast_default_body:
-            analysis_fail(f"trait table {trait_name} index={trait_idx} method={method_idx}: default-body={collected_default_body} AST={ast_default_body}")
+        let nid = trait_node as NodeId
+        audit_trait_method_field(trait_name, trait_idx, method_idx, "name", trait_method_names[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_NAME))
+        audit_trait_method_field(trait_name, trait_idx, method_idx, "flags", trait_method_flags[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_FLAGS))
+        audit_trait_method_field(trait_name, trait_idx, method_idx, "param-start", trait_method_param_starts[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_PARAM_START))
+        audit_trait_method_field(trait_name, trait_idx, method_idx, "param-count", trait_method_param_counts[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_PARAM_COUNT))
+        audit_trait_method_field(trait_name, trait_idx, method_idx, "return-node", trait_method_ret_nodes[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_RETURN_TYPE))
+        audit_trait_method_field(trait_name, trait_idx, method_idx, "default-body", trait_method_default_bodies[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_DEFAULT_BODY))
 
     // Prove that codegen's denormalized trait metadata is an exact projection of
     // the canonical AST records. This permanently catches record-stride drift:
@@ -224,42 +211,12 @@ impl Codegen:
                 return i
         -1
 
-fn codegen_type_node_mentions_self(pool: &AstPool, self_sym: i32, type_node: i32) -> bool:
-    if type_node == 0:
-        return false
-    let kind = pool.kind(type_node as NodeId)
-    if kind == NodeKind.NK_TYPE_NAMED:
-        return pool.get_data0(type_node as NodeId) == self_sym
-    if kind == NodeKind.NK_TYPE_ASSOC:
-        return pool.get_data0(type_node as NodeId) == self_sym
-    if kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_OPTIONAL:
-        return codegen_type_node_mentions_self(pool, self_sym, pool.get_data0(type_node as NodeId))
-    if kind == NodeKind.NK_TYPE_TUPLE:
-        let extra_start = pool.get_data0(type_node as NodeId)
-        let elem_count = pool.get_data1(type_node as NodeId)
-        for ei in 0..elem_count:
-            if codegen_type_node_mentions_self(pool, self_sym, pool.get_extra(extra_start + ei)):
-                return true
-        return false
-    if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
-        let extra_start = pool.get_data0(type_node as NodeId)
-        let param_count = pool.get_data1(type_node as NodeId)
-        let ret_node = pool.get_data2(type_node as NodeId)
-        for pi in 0..param_count:
-            if codegen_type_node_mentions_self(pool, self_sym, pool.get_extra(extra_start + pi)):
-                return true
-        return codegen_type_node_mentions_self(pool, self_sym, ret_node)
-    if kind == NodeKind.NK_TYPE_GENERIC:
-        if pool.get_data0(type_node as NodeId) == self_sym:
-            return true
-        let extra_start = pool.get_data1(type_node as NodeId)
-        let arg_count = pool.get_data2(type_node as NodeId)
-        for ai in 0..arg_count:
-            if codegen_type_node_mentions_self(pool, self_sym, pool.get_extra(extra_start + ai)):
-                return true
-    false
+    mut fn dyn_trait_method_fail(report_errors: bool, message: &str) -> i64:
+        if report_errors:
+            with_eprint(message)
+            had_error = 1
+        0
 
-impl Codegen:
     // report_errors=false makes the skippable cases (a method whose signature
     // mentions Self, or an unresolvable type) return 0 WITHOUT setting had_error
     // or printing — so a vtable-build caller can fall back to the real method's
@@ -270,19 +227,12 @@ impl Codegen:
         dyn_trait_method_fn_type_reporting(trait_sym, method_sym, true)
 
     mut fn dyn_trait_method_fn_type_reporting(trait_sym: i32, method_sym: i32, report_errors: bool) -> i64:
-        let trait_idx_opt = trait_map.get(trait_sym)
-        if not trait_idx_opt.is_some():
-            if report_errors:
-                with_eprint("error: missing trait metadata for dyn dispatch on '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
-                had_error = 1
-            return 0
-        let trait_idx = trait_idx_opt.unwrap()
+        let trait_idx = trait_map.get(trait_sym) ?? -1
+        if trait_idx < 0:
+            return dyn_trait_method_fail(report_errors, "error: missing trait metadata for dyn dispatch on '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
         let method_offset = find_trait_method_offset(trait_idx, method_sym)
         if method_offset < 0:
-            if report_errors:
-                with_eprint("error: missing trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' in dyn trait '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
-                had_error = 1
-            return 0
+            return dyn_trait_method_fail(report_errors, "error: missing trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' in dyn trait '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
         let method_idx = trait_method_starts[trait_idx] + method_offset
         let method_flags: i32 = trait_method_flags[method_idx]
         let param_start: i32 = trait_method_param_starts[method_idx]
@@ -290,61 +240,41 @@ impl Codegen:
         let ret_node: i32 = trait_method_ret_nodes[method_idx]
 
         let ptr_ty = wl_ptr_type(context)
-        let param_types: List[i64] = []
-        param_types.push(ptr_ty)
+        let param_types = [ptr_ty]
         var pi: i32 = 1
         while pi < param_count:
             let p_type_node = pool.fn_param_type(param_start, pi)
-            if codegen_type_node_mentions_self(pool, sym_Self, p_type_node):
-                if report_errors:
-                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because a non-receiver parameter mentions Self")
-                    had_error = 1
-                return 0
+            if sema.type_node_mentions_self(p_type_node):
+                return dyn_trait_method_fail(report_errors, "error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because a non-receiver parameter mentions Self")
             // #2043: Sema's type for the declared parameter, as for the return.
             let p_fact = sema_type_to_llvm(sema.resolve_type_expr_frozen(p_type_node) as i32)
             let p_ty = verify_ast_type(MODE_SITE_DECL_TYPE_NODE, p_fact, p_type_node, trait_sym, pi)
             if p_ty == 0:
-                if report_errors:
-                    with_eprint("error: cannot resolve parameter type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
-                    had_error = 1
-                return 0
+                return dyn_trait_method_fail(report_errors, "error: cannot resolve parameter type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
             param_types.push(p_ty)
             pi = pi + 1
 
         var ret_sema_ty = sema.ty_void as i32
         if ret_node != 0:
-            if codegen_type_node_mentions_self(pool, sym_Self, ret_node):
-                if report_errors:
-                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because its return type mentions Self")
-                    had_error = 1
-                return 0
+            if sema.type_node_mentions_self(ret_node):
+                return dyn_trait_method_fail(report_errors, "error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because its return type mentions Self")
             ret_sema_ty = sema.resolve_type_expr_frozen(ret_node) as i32
             if ret_sema_ty == 0:
-                if report_errors:
-                    with_eprint("error: cannot resolve return type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
-                    had_error = 1
-                return 0
+                return dyn_trait_method_fail(report_errors, "error: cannot resolve return type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
         if (method_flags / FnFlags.ASYNC) % 2 == 1:
-            let task_args: List[i32] = []
-            task_args.push(ret_sema_ty)
+            let task_args = [ret_sema_ty]
             ret_sema_ty = sema.find_generic_inst_type(sema.syms.task, task_args, 1) as i32
         let ret_ty = sema_type_to_llvm(ret_sema_ty)
         if ret_ty == 0:
-            if report_errors:
-                with_eprint("error: cannot lower return type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
-                had_error = 1
-            return 0
+            return dyn_trait_method_fail(report_errors, "error: cannot lower return type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
 
-        let places: List[i32] = []
+        let places = []
         for api in 0..param_types.len(): places.push((api == 0) as i32)
         let abi_index = compute_fn_abi(ret_ty, param_types, places, FN_ABI_WITH, 0)
         fn_abis[abi_index].llvm_ty
 
     fn find_decl_index(node: i32) -> i32:
-        for i in 0..pool.decl_count():
-            if pool.get_decl(i) == node:
-                return i
-        -1
+        sema.find_decl_index(node)
 
     fn lookup_impl_method_symbol_by_slot(impl_node: i32, slot: i32) -> i32:
         if slot < 0:
@@ -606,84 +536,7 @@ impl Codegen:
         // every unit emitted it and all but unit 0 deleted theirs.)
         if not unit_owns(fn_sym): return
 
-        let saved_fn = current_function
-        let saved_fn_name_sym = current_function_name_sym
-        let saved_ret = current_ret_type
-        let saved_owner = current_method_owner_sym
-        let saved_allocas = move self.local_allocas
-        let saved_types = move self.local_types
-        let saved_muts = move self.local_muts
-        let saved_pointees = move self.local_pointee_structs
-        let saved_task_locals = move self.task_locals
-        let saved_trait_locals = move self.trait_locals
-        let saved_trait_concrete = move self.trait_local_concrete_types
-        let saved_scope_syms = move self.scope_local_syms
-        let saved_scope_allocas = move self.scope_local_allocas
-        let saved_scope_types = move self.scope_local_types
-        let saved_scope_count = scope_local_count
-        let saved_defer = move self.defer_stack
-        let saved_errdefer = move self.errdefer_stack
-        let saved_enum_local_types = move self.enum_local_types
-        let saved_sema_local_types = move self.local_sema_types
-        let saved_expected = expected_type
-        let saved_expected_node = expected_type_node
-        let saved_result_err = current_result_err_symbol
-        let saved_returns_result = current_fn_returns_result
-        let saved_saw_return = current_fn_saw_explicit_return
-        let saved_tail_bb = tailrec_body_bb
-        let saved_tail_sym = tailrec_fn_sym
-        let saved_tail_allocas = move self.tailrec_param_allocas
-        let saved_loops = capture_loop_state()
-        let saved_bb = wl_get_insert_block(builder)
-
-        current_function = function
-        current_function_name_sym = fn_sym
-        current_ret_type = final_ret_ty
-        current_method_owner_sym = impl_type_sym
-        let fresh_local_allocas: HashMap[i32, i64, Minted] = [:]
-        let fresh_local_types: HashMap[i32, i64, Minted] = [:]
-        let fresh_local_muts: HashMap[i32, i32, Minted] = [:]
-        let fresh_local_pointees: HashMap[i32, i32, Minted] = [:]
-        let fresh_task_locals: HashMap[i32, i32, Minted] = [:]
-        let fresh_trait_locals: HashMap[i32, i32, Minted] = [:]
-        let fresh_trait_concrete: HashMap[i32, i32, Minted] = [:]
-        let fresh_enum_local_types: HashMap[i32, i32, Minted] = [:]
-        let fresh_scope_syms: List[i32] = []
-        let fresh_scope_allocas: List[i64] = []
-        let fresh_scope_types: List[i64] = []
-        let fresh_defer_stack: List[i32] = []
-        let fresh_errdefer_stack: List[i32] = []
-        let fresh_tail_allocas: List[i64] = []
-        local_allocas = fresh_local_allocas
-        local_types = fresh_local_types
-        local_muts = fresh_local_muts
-        local_pointee_structs = fresh_local_pointees
-        task_locals = fresh_task_locals
-        trait_locals = fresh_trait_locals
-        trait_local_concrete_types = fresh_trait_concrete
-        enum_local_types = fresh_enum_local_types
-        // The save above moves the map out (blank handle); the body reads it
-        // via sema_type_of_node, so a fresh map must be installed like every
-        // other saved container (the _ext twin already does).
-        local_sema_types = [:]
-        scope_local_syms = fresh_scope_syms
-        scope_local_allocas = fresh_scope_allocas
-        scope_local_types = fresh_scope_types
-        scope_local_count = 0
-        defer_stack = fresh_defer_stack
-        errdefer_stack = fresh_errdefer_stack
-        expected_type = final_ret_ty
-        expected_type_node = 0
-        current_result_err_symbol = 0
-        current_fn_returns_result = false
-        current_fn_saw_explicit_return = false
-        tailrec_body_bb = 0
-        tailrec_fn_sym = 0
-        tailrec_param_allocas = fresh_tail_allocas
-        reset_loop_state()
-
-        let entry = wl_append_bb(context, function, "entry")
-        wl_position_at_end(builder, entry)
+        let saved = enter_synthesized_fn_state(function, fn_sym, final_ret_ty, impl_type_sym)
         for pi in 0..param_count:
             let p_name = pool.fn_param_name(param_start, pi)
             let p_val = wl_get_param(function, pi + param_offset)
@@ -700,29 +553,6 @@ impl Codegen:
             record_local_sema_type(p_name, sema.sig_param_type(sig_idx, pi))
             if pi == 0 and arg.reference:
                 record_local_pointee_struct(p_name, impl_type_sym)
-
-        // ── MIR-based default trait method body compilation ──
-        let saved_mir_locals = move self.mir_local_ptrs
-        let saved_mir_local_types = move self.mir_local_types
-        let saved_mir_memory_locals = move self.mir_memory_locals
-        let saved_mir_bbs = move self.mir_bb_values
-        let saved_mir_unreachable = move self.mir_default_unreachable_bbs
-        // #2049: a synthesized body has its own locals; the by-address and
-        // by-place-capture facts of the function emitted before it are not
-        // its facts (see emit_module_runtime_init_fn).
-        let saved_mir_indirect_locals = move self.mir_indirect_value_local_types
-        let saved_mir_ref_capture_locals = move self.mir_ref_capture_local_types
-        mir_indirect_value_local_types = [:]
-        mir_ref_capture_local_types = [:]
-        let dtm_fresh_mir_locals: HashMap[i32, i64, Minted] = [:]
-        let dtm_fresh_mir_types: HashMap[i32, i64, Minted] = [:]
-        let dtm_fresh_mir_bbs: List[i64] = []
-        let dtm_fresh_mir_unr: List[i64] = []
-        mir_local_ptrs = dtm_fresh_mir_locals
-        mir_local_types = dtm_fresh_mir_types
-        mir_memory_locals = [:]
-        mir_bb_values = dtm_fresh_mir_bbs
-        mir_default_unreachable_bbs = dtm_fresh_mir_unr
 
         // #3343: the body is the module's, lowered and checked with every
         // other function (lower_default_trait_method_bodies).
@@ -752,77 +582,12 @@ impl Codegen:
                     mir_local_types.insert(dtm_m_local_id, dtm_m_ty)
 
         mir_scan_memory_locals(dtm_body)
-
-        mir_bind_global_locals(dtm_body)
-
-        // Create LLVM basic blocks
-        for dtm_bb in 0..dtm_body.block_count():
-            let dtm_bb_name = f"mir.bb{dtm_bb}"
-            let dtm_llbb = wl_append_bb(context, function, dtm_bb_name)
-            mir_bb_values.push(dtm_llbb)
-
-        // Branch from entry to first MIR BB
-        if mir_bb_values.len() > 0:
-            wl_build_br(builder, mir_bb_values[0])
-        else:
-            // Unreachable: dtm_builder came from MirBuilder.init above, which
-            // creates the entry block.
-            mir_emit_failed("a body with no block", mangled, body_node, 0)
-
-        // Emit MIR statements and terminators: a failure is a reported BUG
-        // (#2006), never a `ret 0`; the terminator goes where the builder
-        // stands, after a statement that ends in a block of its own.
-        for dtm_bb in 0..dtm_body.block_count():
-            if dtm_bb < 0 or dtm_bb >= mir_bb_values.len():
-                continue
-            wl_position_at_end(builder, mir_bb_values[dtm_bb])
-            mir_emit_block_or_report(dtm_body, dtm_bb, mangled, body_node)
-
-        mir_terminate_default_unreachable()
+        emit_mir_body_blocks(function, dtm_body, mangled, body_node)
         // Synthesized bodies must pass the same cleanup + verification as
         // every other function — an invalid synthesized default method
         // previously shipped silently and crashed at runtime (spec_ss11_6).
         run_mir_cleanup_passes(function, mangled)
-
-        // Restore MIR state
-        mir_local_ptrs = saved_mir_locals
-        mir_local_types = saved_mir_local_types
-        mir_memory_locals = saved_mir_memory_locals
-        mir_bb_values = saved_mir_bbs
-        mir_default_unreachable_bbs = saved_mir_unreachable
-        mir_indirect_value_local_types = saved_mir_indirect_locals
-        mir_ref_capture_local_types = saved_mir_ref_capture_locals
-
-        current_function = saved_fn
-        current_function_name_sym = saved_fn_name_sym
-        current_ret_type = saved_ret
-        current_method_owner_sym = saved_owner
-        local_allocas = saved_allocas
-        local_types = saved_types
-        local_muts = saved_muts
-        local_pointee_structs = saved_pointees
-        task_locals = saved_task_locals
-        trait_locals = saved_trait_locals
-        trait_local_concrete_types = saved_trait_concrete
-        enum_local_types = saved_enum_local_types
-        local_sema_types = saved_sema_local_types
-        scope_local_syms = saved_scope_syms
-        scope_local_allocas = saved_scope_allocas
-        scope_local_types = saved_scope_types
-        scope_local_count = saved_scope_count
-        defer_stack = saved_defer
-        errdefer_stack = saved_errdefer
-        expected_type = saved_expected
-        expected_type_node = saved_expected_node
-        current_result_err_symbol = saved_result_err
-        current_fn_returns_result = saved_returns_result
-        current_fn_saw_explicit_return = saved_saw_return
-        tailrec_body_bb = saved_tail_bb
-        tailrec_fn_sym = saved_tail_sym
-        tailrec_param_allocas = saved_tail_allocas
-        restore_loop_state(saved_loops)
-        if saved_bb != 0:
-            wl_position_at_end(builder, saved_bb)
+        saved.restore_into(self)
 
     mut fn generate_default_trait_methods_for_impl(impl_node: i32):
         let impl_type_sym = impl_cg_type_sym(impl_node)
@@ -851,6 +616,33 @@ impl Codegen:
             if pool.kind(decl) == NodeKind.NK_IMPL_DECL:
                 generate_default_trait_methods_for_impl(decl)
 
+    fn trait_method_consumes_self(trait_method_idx: i32) -> i32:
+        let param_start = trait_method_param_starts[trait_method_idx]
+        let param_count = trait_method_param_counts[trait_method_idx]
+        (param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0) as i32
+
+    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: i32, impl_fn_sym: i32, fv: i64, ft: i64) -> i64:
+        // D6: the vtable slot type is dyn_trait_method_fn_type — the SAME
+        // descriptor the call site (mir_emit_dyn_trait_call) reads. The
+        // wrapper must be declared with it so producer and consumer agree,
+        // including the win64 sret lowering of an aggregate (>8B) return.
+        // Non-dispatchable slots (signature mentions Self, e.g. `Ord.cmp`)
+        // fall back to the real method's by-value type.
+        var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
+        if dyn_ft == 0:
+            dyn_ft = ft
+        create_dyn_wrapper(impl_type_sym, impl_fn_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx))
+
+    mut fn finalize_trait_vtable_global(impl_type_sym: i32, trait_sym: i32, vtable_ty: i64, entries: &List[i64], method_count: i32):
+        let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
+        let global_name = "__vtable_" ++ intern.resolve(impl_type_sym as Symbol) ++ "_" ++ intern.resolve(trait_sym as Symbol)
+        let vg = wl_add_global(llmod, vtable_ty, global_name)
+        let vconst = wl_const_named_struct(vtable_ty, list_data_i64(entries), method_count + 1)
+        wl_set_initializer(vg, vconst)
+        wl_set_global_constant(vg, 1)
+        wl_set_linkage(vg, wl_internal_linkage())
+        vtable_globals.insert(key, vg)
+
     mut fn generate_trait_vtable_for_impl(impl_node: i32):
         let impl_type_sym = impl_cg_type_sym(impl_node)
         let trait_sym = cg_trait_key_for_impl(impl_node)
@@ -865,16 +657,10 @@ impl Codegen:
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
 
-        let entries: List[i64] = []
+        let entries = []
         for mi in 0..method_count:
-            let method_sym: i32 = trait_method_names[(method_start + mi)]
-            let method_flags = trait_method_flags[(method_start + mi)]
             let trait_method_idx = method_start + mi
-            let param_start = trait_method_param_starts[trait_method_idx]
-            let param_count = trait_method_param_counts[trait_method_idx]
-            let consumes_self: i32 =
-                if param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0: 1
-                else: 0
+            let method_sym: i32 = trait_method_names[trait_method_idx]
             // The impl's method is the one Sema registered for this impl's
             // owner key (#1457), by name only where the registry has no row.
             let registered = sema.lookup_method_fn(sema.impl_owner_key_symbol(impl_node), codegen_sema_sym_for(method_sym))
@@ -893,22 +679,7 @@ impl Codegen:
                 // self.dyn_trait_method_fn_type.
                 let fv_val = fv.unwrap() as i64
                 let ft_val = ft.unwrap() as i64
-                // D6: the vtable slot type is dyn_trait_method_fn_type — the SAME
-                // descriptor the call site (mir_emit_dyn_trait_call) reads. The
-                // wrapper must be declared with it so producer and consumer agree,
-                // including the win64 sret lowering of an aggregate (>8B) return.
-                // Gating this on async only (the old code) left a non-async
-                // aggregate return — e.g. `source() -> Option[&dyn Error]` — with a
-                // by-value wrapper against an sret call site: the exact divergence.
-                var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
-                if dyn_ft == 0:
-                    // Non-dispatchable slot (signature mentions Self, e.g.
-                    // `Ord.cmp`): fall back to the real method's by-value type.
-                    // The slot is never dynamically dispatched, so it can't
-                    // diverge from a call site — reproducing the old behavior.
-                    dyn_ft = ft_val
-                let wrapper = create_dyn_wrapper(impl_type_sym, impl_fn_sym, method_sym, fv_val, ft_val, dyn_ft, consumes_self)
-                entries.push(wrapper)
+                entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, impl_fn_sym, fv_val, ft_val))
             else:
                 entries.push(wl_const_null(wl_ptr_type(context)))
 
@@ -917,16 +688,7 @@ impl Codegen:
             return
         let impl_target_tid = sema.impl_decl_target_types.get(impl_node) ?? 0
         entries.push(dyn_drop_slot(impl_type_sym, impl_target_tid))
-
-        let trait_name = intern.resolve(trait_sym as Symbol)
-        let type_name = intern.resolve(impl_type_sym as Symbol)
-        let global_name = "__vtable_" ++ type_name ++ "_" ++ trait_name
-        let vg = wl_add_global(llmod, vtable_ty, global_name)
-        let vconst = wl_const_named_struct(vtable_ty, list_data_i64(entries), method_count + 1)
-        wl_set_initializer(vg, vconst)
-        wl_set_global_constant(vg, 1)
-        wl_set_linkage(vg, wl_internal_linkage())
-        vtable_globals.insert(key, vg)
+        finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
     fn trait_vtable_global_name(impl_type_sym: i32, trait_sym: i32) -> str:
         var type_name = with_str_clone_ref(intern.resolve(impl_type_sym as Symbol))
@@ -953,7 +715,6 @@ impl Codegen:
         0
 
     mut fn ensure_monomorphized_trait_vtable(impl_type_sym: i32, trait_sym: i32):
-        let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
         if lookup_trait_vtable_global(impl_type_sym, trait_sym) != 0:
             return
         let base_opt = mono_struct_base.get(impl_type_sym)
@@ -973,16 +734,10 @@ impl Codegen:
         let type_name = intern.resolve(impl_type_sym as Symbol)
         let trait_name = intern.resolve(trait_sym as Symbol)
 
-        let entries: List[i64] = []
+        let entries = []
         for mi in 0..method_count:
-            let method_sym: i32 = trait_method_names[(method_start + mi)]
-            let method_flags = trait_method_flags[(method_start + mi)]
             let trait_method_idx = method_start + mi
-            let param_start = trait_method_param_starts[trait_method_idx]
-            let param_count = trait_method_param_counts[trait_method_idx]
-            let consumes_self: i32 =
-                if param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0: 1
-                else: 0
+            let method_sym: i32 = trait_method_names[trait_method_idx]
             let method_name = intern.resolve(method_sym as Symbol)
             let concrete_sym = intern.intern(type_name ++ "." ++ method_name) as i32
             let fv = fn_values.get(concrete_sym)
@@ -993,20 +748,9 @@ impl Codegen:
                 return
             let fv_val = fv.unwrap() as i64
             let ft_val = ft.unwrap() as i64
-            var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
-            if dyn_ft == 0:
-                dyn_ft = ft_val
-            let wrapper = create_dyn_wrapper(impl_type_sym, concrete_sym, method_sym, fv_val, ft_val, dyn_ft, consumes_self)
-            entries.push(wrapper)
+            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, concrete_sym, fv_val, ft_val))
         entries.push(dyn_drop_slot(impl_type_sym, 0))
-
-        let global_name = "__vtable_" ++ type_name ++ "_" ++ trait_name
-        let vg = wl_add_global(llmod, vtable_ty, global_name)
-        let vconst = wl_const_named_struct(vtable_ty, list_data_i64(entries), method_count + 1)
-        wl_set_initializer(vg, vconst)
-        wl_set_global_constant(vg, 1)
-        wl_set_linkage(vg, wl_internal_linkage())
-        vtable_globals.insert(key, vg)
+        finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
     // Vtable for a dyn-erased generic inst (blanket impls like
     // `impl[E: Error] Error for ContextError[E]`): resolve each trait method
@@ -1026,17 +770,11 @@ impl Codegen:
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
         let type_name = with_str_clone_ref(intern.resolve(impl_type_sym as Symbol))
-        let entries: List[i64] = []
+        let entries = []
         var used_row = 0
         for mi in 0..method_count:
-            let method_sym: i32 = trait_method_names[(method_start + mi)]
-            let method_flags = trait_method_flags[(method_start + mi)]
             let trait_method_idx = method_start + mi
-            let param_start = trait_method_param_starts[trait_method_idx]
-            let param_count = trait_method_param_counts[trait_method_idx]
-            let consumes_self: i32 =
-                if param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0: 1
-                else: 0
+            let method_sym: i32 = trait_method_names[trait_method_idx]
             let method_text = with_str_clone_ref(intern.resolve(method_sym as Symbol))
             let row = sema.dyn_impl_method_row(concrete_sema_ty, trait_text, method_text)
             var fv: i64 = 0
@@ -1060,22 +798,11 @@ impl Codegen:
                 with_eprint("error: missing monomorphized trait method '" ++ type_name ++ "." ++ method_text ++ "' for trait '" ++ trait_text ++ "' (dyn generic inst)")
                 had_error = 1
                 return
-            var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
-            if dyn_ft == 0:
-                dyn_ft = ft
-            let wrapper = create_dyn_wrapper(impl_type_sym, wrapper_fn_sym, method_sym, fv, ft, dyn_ft, consumes_self)
-            entries.push(wrapper)
+            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, wrapper_fn_sym, fv, ft))
         if used_row == 0:
             return
         entries.push(dyn_drop_slot(impl_type_sym, concrete_sema_ty))
-        let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
-        let global_name = "__vtable_" ++ type_name ++ "_" ++ trait_text
-        let vg = wl_add_global(llmod, vtable_ty, global_name)
-        let vconst = wl_const_named_struct(vtable_ty, list_data_i64(entries), method_count + 1)
-        wl_set_initializer(vg, vconst)
-        wl_set_global_constant(vg, 1)
-        wl_set_linkage(vg, wl_internal_linkage())
-        vtable_globals.insert(key, vg)
+        finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
     // #1847: the vtable's drop slot for the concrete type behind a `dyn`: a
     // `void(ptr)` that drops the value in place, null for a type with no
@@ -1211,14 +938,15 @@ impl Codegen:
         if current_decl_source_file.len() > 0:
             sema.current_module_path = with_str_clone_ref(current_decl_source_file)
 
-    fn find_module_fn_decl_index(sym: i32) -> i32:
+    fn find_module_decl_index_by_kind(kind: i32, sym: i32) -> i32:
         for di in 0..pool.decl_count():
             let decl = pool.get_decl(di)
-            if pool.kind(decl) != NodeKind.NK_FN_DECL:
-                continue
-            if pool.get_data0(decl) == sym:
+            if pool.kind(decl) == kind and pool.get_data0(decl) == sym:
                 return di
         -1
+
+    fn find_module_fn_decl_index(sym: i32) -> i32:
+        find_module_decl_index_by_kind(NodeKind.NK_FN_DECL, sym)
 
     fn function_link_name_for_sym(sym: i32) -> str:
         let name = function_symbol_name(sym)
@@ -1271,13 +999,7 @@ impl Codegen:
         path_is_imported_module_fn(current_decl_source_file)
 
     fn find_module_let_decl_index(sym: i32) -> i32:
-        for di in 0..pool.decl_count():
-            let decl = pool.get_decl(di)
-            if pool.kind(decl) != NodeKind.NK_LET_DECL:
-                continue
-            if pool.get_data0(decl) == sym:
-                return di
-        -1
+        find_module_decl_index_by_kind(NodeKind.NK_LET_DECL, sym)
 
     mut fn try_resolve_list_new_global_type(value_node: i32, flags: i32) -> i32:
         if value_node == 0 or pool.kind(value_node as NodeId) != NodeKind.NK_CALL:
@@ -1353,6 +1075,23 @@ impl Codegen:
     // to the elements (module_list_elems). Before, every such table was
     // rebuilt by an init function at startup, on the heap, and the pointer
     // folded to the header.
+    mut fn eval_const_array_elements(extra_start: i32, count: i32, elem_tid: i32, elem_llvm: i64) -> i64:
+        let elems = []
+        var all_match = true
+        for i in 0..count:
+            let elem_val = try_eval_const_llvm(pool.get_extra(extra_start + i), elem_tid)
+            if elem_val == 0:
+                return 0
+            if wl_type_of(elem_val) != elem_llvm:
+                all_match = false
+            elems.push(elem_val)
+        if all_match: wl_const_array(elem_llvm, list_data_i64(elems), count) else: wl_const_struct(context, list_data_i64(elems), count, 1)
+
+    mut fn apply_min_type_alignment(gv: i64, ty: i64):
+        let abi_align = abi_align_of(ty)
+        let decl_align = declared_align_of(ty)
+        wl_set_alignment(gv, if decl_align > abi_align: decl_align else: abi_align)
+
     mut fn emit_const_list_global(name_sym: i32, list_tid: i32, value_node: i32, is_mut: i32) -> bool:
         if list_tid <= 0 or current_decl_is_imported_module_symbol():
             return false
@@ -1369,36 +1108,22 @@ impl Codegen:
         let list_llvm = sema_type_to_llvm(resolved)
         if elem_llvm == 0 or list_llvm == 0:
             return false
-        let extra_start = pool.get_data0(lit as NodeId)
         let count = pool.get_data1(lit as NodeId)
-        let elems = []
-        var all_match = true
-        for i in 0..count:
-            let elem_val = try_eval_const_llvm(pool.get_extra(extra_start + i), elem_tid as i32)
-            if elem_val == 0:
-                return false
-            if wl_type_of(elem_val) != elem_llvm:
-                all_match = false
-            elems.push(elem_val)
-        let data = if all_match: wl_const_array(elem_llvm, list_data_i64(elems), count) else: wl_const_struct(context, list_data_i64(elems), count, 1)
-        let data_ty = if all_match: wl_array_type(elem_llvm, count) else: wl_type_of(data)
+        let data = eval_const_array_elements(pool.get_data0(lit as NodeId), count, elem_tid as i32, elem_llvm)
+        if data == 0:
+            return false
+        let data_ty = wl_type_of(data)
         let elems_gv = wl_add_global(llmod, data_ty, current_decl_module_link_name(intern.resolve(name_sym as Symbol)) ++ ".elems")
         wl_set_initializer(elems_gv, data)
-        if not all_match:
-            let elem_align = abi_align_of(elem_llvm)
-            let decl_align = declared_align_of(elem_llvm)
-            wl_set_alignment(elems_gv, if decl_align > elem_align: decl_align else: elem_align)
+        if data_ty != wl_array_type(elem_llvm, count):
+            apply_min_type_alignment(elems_gv, elem_llvm)
         // §9.1c: a stable binding's elements may still be written in place,
         // so the elements are writable static data even when the binding
         // cannot be rebound (is_mut == 0) — never an LLVM constant.
         wl_set_linkage(elems_gv, wl_private_linkage())
         module_list_elems.insert(name_sym, elems_gv)
         let i64_ty = wl_i64_type(context)
-        let fields: List[i64] = []
-        fields.push(elems_gv)
-        fields.push(wl_const_int(i64_ty, count, 0))
-        fields.push(wl_const_int(i64_ty, 0, 0))
-        fields.push(wl_const_int(i64_ty, 0, 0))
+        let fields = [elems_gv, wl_const_int(i64_ty, count, 0), wl_const_int(i64_ty, 0, 0), wl_const_int(i64_ty, 0, 0)]
         let init = wl_const_named_struct(list_llvm, list_data_i64(fields), 4)
         record_module_binding_global(name_sym, list_llvm, init, is_mut)
         true
@@ -1441,9 +1166,7 @@ impl Codegen:
                 wl_add_global(llmod, init_ty, name_str)
         wl_set_initializer(gv, init)
         if existing == 0 and init_ty != global_ty:
-            let abi_align = abi_align_of(global_ty)
-            let decl_align = declared_align_of(global_ty)
-            wl_set_alignment(gv, if decl_align > abi_align: decl_align else: abi_align)
+            apply_min_type_alignment(gv, global_ty)
         finalize_module_binding_global(gv, is_mut)
         module_constants.insert(name_sym, gv)
         gv
@@ -1498,6 +1221,189 @@ impl Codegen:
         module_runtime_init_type_ids.push(result_tid)
         true
 
+type SavedSynthFnState {
+    fn_val: i64,
+    fn_name_sym: i32,
+    ret_type: i64,
+    method_owner_sym: i32,
+    local_allocas: HashMap[i32, i64, Minted],
+    local_types: HashMap[i32, i64, Minted],
+    local_muts: HashMap[i32, i32, Minted],
+    local_pointee_structs: HashMap[i32, i32, Minted],
+    task_locals: HashMap[i32, i32, Minted],
+    trait_locals: HashMap[i32, i32, Minted],
+    trait_local_concrete_types: HashMap[i32, i32, Minted],
+    scope_local_syms: List[i32],
+    scope_local_allocas: List[i64],
+    scope_local_types: List[i64],
+    scope_local_count: i32,
+    defer_stack: List[i32],
+    errdefer_stack: List[i32],
+    enum_local_types: HashMap[i32, i32, Minted],
+    local_sema_types: HashMap[i32, i32, Minted],
+    expected_type: i64,
+    expected_type_node: i32,
+    result_err_symbol: i32,
+    returns_result: bool,
+    saw_explicit_return: bool,
+    tailrec_body_bb: i64,
+    tailrec_fn_sym: i32,
+    tailrec_param_allocas: List[i64],
+    loops: LoopState,
+    bb: i64,
+    mir_local_ptrs: HashMap[i32, i64, Minted],
+    mir_local_values: HashMap[i32, i64, Minted],
+    mir_memory_locals: HashMap[i32, i32, Minted],
+    mir_local_types: HashMap[i32, i64, Minted],
+    mir_bb_values: List[i64],
+    mir_default_unreachable_bbs: List[i64],
+    mir_indirect_value_local_types: HashMap[i32, i64, Minted],
+    mir_ref_capture_local_types: HashMap[i32, i64, Minted],
+}
+
+impl SavedSynthFnState:
+    move fn restore_into(mut cg: Codegen):
+        cg.mir_local_ptrs = mir_local_ptrs
+        cg.mir_local_values = mir_local_values
+        cg.mir_memory_locals = mir_memory_locals
+        cg.mir_local_types = mir_local_types
+        cg.mir_bb_values = mir_bb_values
+        cg.mir_default_unreachable_bbs = mir_default_unreachable_bbs
+        cg.mir_indirect_value_local_types = mir_indirect_value_local_types
+        cg.mir_ref_capture_local_types = mir_ref_capture_local_types
+        cg.current_function = fn_val
+        cg.current_function_name_sym = fn_name_sym
+        cg.current_ret_type = ret_type
+        cg.current_method_owner_sym = method_owner_sym
+        cg.local_allocas = local_allocas
+        cg.local_types = local_types
+        cg.local_muts = local_muts
+        cg.local_pointee_structs = local_pointee_structs
+        cg.task_locals = task_locals
+        cg.trait_locals = trait_locals
+        cg.trait_local_concrete_types = trait_local_concrete_types
+        cg.enum_local_types = enum_local_types
+        cg.local_sema_types = local_sema_types
+        cg.scope_local_syms = scope_local_syms
+        cg.scope_local_allocas = scope_local_allocas
+        cg.scope_local_types = scope_local_types
+        cg.scope_local_count = scope_local_count
+        cg.defer_stack = defer_stack
+        cg.errdefer_stack = errdefer_stack
+        cg.expected_type = expected_type
+        cg.expected_type_node = expected_type_node
+        cg.current_result_err_symbol = result_err_symbol
+        cg.current_fn_returns_result = returns_result
+        cg.current_fn_saw_explicit_return = saw_explicit_return
+        cg.tailrec_body_bb = tailrec_body_bb
+        cg.tailrec_fn_sym = tailrec_fn_sym
+        cg.tailrec_param_allocas = tailrec_param_allocas
+        cg.restore_loop_state(loops)
+        if bb != 0:
+            wl_position_at_end(cg.builder, bb)
+
+impl Codegen:
+    // Save per-function + MIR emitter state, install clean containers, and
+    // position the builder at a fresh `entry` block for a synthesized body
+    // (default trait methods, runtime global initializers).
+    // #2049: a synthesized body's locals and sret identity are its own; leaving
+    // the previously-emitted function's maps or name sym in place corrupts both.
+    mut fn enter_synthesized_fn_state(function: i64, fn_name_sym: i32, ret_ty: i64, owner_sym: i32) -> SavedSynthFnState:
+        let saved = SavedSynthFnState {
+            fn_val: current_function,
+            fn_name_sym: current_function_name_sym,
+            ret_type: current_ret_type,
+            method_owner_sym: current_method_owner_sym,
+            local_allocas: move self.local_allocas,
+            local_types: move self.local_types,
+            local_muts: move self.local_muts,
+            local_pointee_structs: move self.local_pointee_structs,
+            task_locals: move self.task_locals,
+            trait_locals: move self.trait_locals,
+            trait_local_concrete_types: move self.trait_local_concrete_types,
+            scope_local_syms: move self.scope_local_syms,
+            scope_local_allocas: move self.scope_local_allocas,
+            scope_local_types: move self.scope_local_types,
+            scope_local_count: scope_local_count,
+            defer_stack: move self.defer_stack,
+            errdefer_stack: move self.errdefer_stack,
+            enum_local_types: move self.enum_local_types,
+            local_sema_types: move self.local_sema_types,
+            expected_type: expected_type,
+            expected_type_node: expected_type_node,
+            result_err_symbol: current_result_err_symbol,
+            returns_result: current_fn_returns_result,
+            saw_explicit_return: current_fn_saw_explicit_return,
+            tailrec_body_bb: tailrec_body_bb,
+            tailrec_fn_sym: tailrec_fn_sym,
+            tailrec_param_allocas: move self.tailrec_param_allocas,
+            loops: capture_loop_state(),
+            bb: wl_get_insert_block(builder),
+            mir_local_ptrs: move self.mir_local_ptrs,
+            mir_local_values: move self.mir_local_values,
+            mir_memory_locals: move self.mir_memory_locals,
+            mir_local_types: move self.mir_local_types,
+            mir_bb_values: move self.mir_bb_values,
+            mir_default_unreachable_bbs: move self.mir_default_unreachable_bbs,
+            mir_indirect_value_local_types: move self.mir_indirect_value_local_types,
+            mir_ref_capture_local_types: move self.mir_ref_capture_local_types,
+        }
+        current_function = function
+        current_function_name_sym = fn_name_sym
+        current_ret_type = ret_ty
+        current_method_owner_sym = owner_sym
+        local_allocas = [:]
+        local_types = [:]
+        local_muts = [:]
+        local_pointee_structs = [:]
+        task_locals = [:]
+        trait_locals = [:]
+        trait_local_concrete_types = [:]
+        enum_local_types = [:]
+        local_sema_types = [:]
+        scope_local_syms = []
+        scope_local_allocas = []
+        scope_local_types = []
+        scope_local_count = 0
+        defer_stack = []
+        errdefer_stack = []
+        expected_type = ret_ty
+        expected_type_node = 0
+        current_result_err_symbol = 0
+        current_fn_returns_result = false
+        current_fn_saw_explicit_return = false
+        tailrec_body_bb = 0
+        tailrec_fn_sym = 0
+        tailrec_param_allocas = []
+        reset_loop_state()
+        mir_local_ptrs = [:]
+        mir_local_values = [:]
+        mir_memory_locals = [:]
+        mir_local_types = [:]
+        mir_bb_values = []
+        mir_default_unreachable_bbs = []
+        mir_indirect_value_local_types = [:]
+        mir_ref_capture_local_types = [:]
+        let entry = wl_append_bb(context, function, "entry")
+        wl_position_at_end(builder, entry)
+        saved
+
+    mut fn emit_mir_body_blocks(function: i64, mir_body: &MirBody, label: &str, node: i32):
+        mir_bind_global_locals(mir_body)
+        for bb in 0..mir_body.block_count():
+            mir_bb_values.push(wl_append_bb(context, function, f"mir.bb{bb}"))
+        if mir_bb_values.len() > 0:
+            wl_build_br(builder, mir_bb_values[0])
+        else:
+            mir_emit_failed("a body with no block", label, node, 0)
+        // A failure is a reported BUG (#2006), never a `ret 0` / `ret null`.
+        for bb in 0..mir_body.block_count():
+            if bb < 0 or bb >= mir_bb_values.len():
+                continue
+            wl_position_at_end(builder, mir_bb_values[bb])
+            mir_emit_block_or_report(mir_body, bb, label, node)
+        mir_terminate_default_unreachable()
+
     mut fn emit_module_runtime_init_fn(name_sym: i32, value_node: i32, result_tid: i32) -> i64:
         let ret_ty = sema_type_to_llvm(result_tid)
         if ret_ty == 0:
@@ -1510,116 +1416,12 @@ impl Codegen:
         let ft = wl_function_type(ret_ty, 0, 0, 0)
         let function = wl_add_function(llmod, init_name, ft)
         wl_set_linkage(function, wl_internal_linkage())
-
-        let saved_fn = current_function
-        let saved_ret = current_ret_type
-        let saved_owner = current_method_owner_sym
-        let saved_allocas = move self.local_allocas
-        let saved_types = move self.local_types
-        let saved_muts = move self.local_muts
-        let saved_pointees = move self.local_pointee_structs
-        let saved_tasks = move self.task_locals
-        let saved_trait_locals = move self.trait_locals
-        let saved_trait_concrete = move self.trait_local_concrete_types
-        let saved_scope_syms = move self.scope_local_syms
-        let saved_scope_allocas = move self.scope_local_allocas
-        let saved_scope_types = move self.scope_local_types
-        let saved_scope_count = scope_local_count
-        let saved_defer = move self.defer_stack
-        let saved_errdefer = move self.errdefer_stack
-        let saved_enum_local_types = move self.enum_local_types
-        let saved_sema_local_types = move self.local_sema_types
-        let saved_expected = expected_type
-        let saved_expected_node = expected_type_node
-        let saved_result_err = current_result_err_symbol
-        let saved_returns_result = current_fn_returns_result
-        let saved_saw_return = current_fn_saw_explicit_return
-        let saved_tail_bb = tailrec_body_bb
-        let saved_tail_sym = tailrec_fn_sym
-        let saved_tail_allocas = move self.tailrec_param_allocas
-        let saved_loops = capture_loop_state()
-        let saved_bb = wl_get_insert_block(builder)
-        let saved_mir_values = move self.mir_local_values
-        let saved_mir_memory_locals = move self.mir_memory_locals
-        // The return terminator lowering reads current_function_name_sym to look
-        // up this function's sret ABI (extern_fn_has_sret). If we leave the
-        // previously-emitted function's sym here, an init fn inherits that
-        // function's sret decision — on windows that means storing to a null
-        // sret param (there is none) and `ret void` against a value return.
-        let saved_fn_name_sym = current_function_name_sym
-
-        let fresh_local_allocas: HashMap[i32, i64, Minted] = [:]
-        let fresh_local_types: HashMap[i32, i64, Minted] = [:]
-        let fresh_local_muts: HashMap[i32, i32, Minted] = [:]
-        let fresh_local_pointees: HashMap[i32, i32, Minted] = [:]
-        let fresh_task_locals: HashMap[i32, i32, Minted] = [:]
-        let fresh_trait_locals: HashMap[i32, i32, Minted] = [:]
-        let fresh_trait_concrete: HashMap[i32, i32, Minted] = [:]
-        let fresh_enum_local_types: HashMap[i32, i32, Minted] = [:]
-        let fresh_scope_syms: List[i32] = []
-        let fresh_scope_allocas: List[i64] = []
-        let fresh_scope_types: List[i64] = []
-        let fresh_defer_stack: List[i32] = []
-        let fresh_errdefer_stack: List[i32] = []
-        let fresh_tail_allocas: List[i64] = []
-
-        current_function = function
-        current_ret_type = ret_ty
-        current_method_owner_sym = 0
-        local_allocas = fresh_local_allocas
-        local_types = fresh_local_types
-        local_muts = fresh_local_muts
-        local_pointee_structs = fresh_local_pointees
-        task_locals = fresh_task_locals
-        trait_locals = fresh_trait_locals
-        trait_local_concrete_types = fresh_trait_concrete
-        enum_local_types = fresh_enum_local_types
-        scope_local_syms = fresh_scope_syms
-        scope_local_allocas = fresh_scope_allocas
-        scope_local_types = fresh_scope_types
-        scope_local_count = 0
-        defer_stack = fresh_defer_stack
-        errdefer_stack = fresh_errdefer_stack
-        local_sema_types = [:]
-        expected_type = ret_ty
-        expected_type_node = 0
-        current_result_err_symbol = 0
-        current_fn_returns_result = false
-        current_fn_saw_explicit_return = false
-        tailrec_body_bb = 0
-        tailrec_fn_sym = 0
-        tailrec_param_allocas = fresh_tail_allocas
-        reset_loop_state()
-
-        let entry = wl_append_bb(context, function, "entry")
-        wl_position_at_end(builder, entry)
-
-        let saved_mir_locals = move self.mir_local_ptrs
-        let saved_mir_local_types = move self.mir_local_types
-        let saved_mir_bbs = move self.mir_bb_values
-        let saved_mir_unreachable = move self.mir_default_unreachable_bbs
-        // #2049: an initializer's locals are its own. Left in place, the
-        // by-address map of the function emitted before it named this
-        // body's local of the same number: `audit:all` reported the
-        // disagreement ("operand read of an indirect local ... fact=true
-        // llvm-pointer=false"), and a pointer-typed local there would have
-        // been read through the address it does not hold.
-        let saved_mir_indirect_locals = move self.mir_indirect_value_local_types
-        let saved_mir_ref_capture_locals = move self.mir_ref_capture_local_types
-        mir_indirect_value_local_types = [:]
-        mir_ref_capture_local_types = [:]
-        mir_local_ptrs = [:]
-        mir_local_values = [:]
-        mir_memory_locals = [:]
-        mir_local_types = [:]
-        mir_bb_values = []
-        mir_default_unreachable_bbs = []
-
         let init_sym = intern.intern(init_name) as i32
         // This function is declared with a direct value return (no sret param),
         // so its return-lowering must read its own (absent) sret status, not the
         // stale predecessor's.
-        current_function_name_sym = init_sym
+        let saved = enter_synthesized_fn_state(function, init_sym, ret_ty, 0)
+
         // An initializer that creates closures was lowered with the module,
         // its closures beside it (MirModule.global_init_body_syms); any other
         // is lowered here.
@@ -1632,46 +1434,7 @@ impl Codegen:
             init_builder.lower_global_initializer(value_node, result_tid)
             emit_runtime_init_blocks(function, ret_ty, init_builder.body, name_sym, value_node)
 
-        mir_local_ptrs = saved_mir_locals
-        mir_local_values = saved_mir_values
-        mir_memory_locals = saved_mir_memory_locals
-        mir_local_types = saved_mir_local_types
-        mir_bb_values = saved_mir_bbs
-        mir_default_unreachable_bbs = saved_mir_unreachable
-        mir_indirect_value_local_types = saved_mir_indirect_locals
-        mir_ref_capture_local_types = saved_mir_ref_capture_locals
-
-        current_function = saved_fn
-        current_ret_type = saved_ret
-        current_function_name_sym = saved_fn_name_sym
-        current_method_owner_sym = saved_owner
-        local_allocas = saved_allocas
-        local_types = saved_types
-        local_muts = saved_muts
-        local_pointee_structs = saved_pointees
-        task_locals = saved_tasks
-        trait_locals = saved_trait_locals
-        trait_local_concrete_types = saved_trait_concrete
-        enum_local_types = saved_enum_local_types
-        scope_local_syms = saved_scope_syms
-        scope_local_allocas = saved_scope_allocas
-        scope_local_types = saved_scope_types
-        scope_local_count = saved_scope_count
-        defer_stack = saved_defer
-        errdefer_stack = saved_errdefer
-        local_sema_types = saved_sema_local_types
-        expected_type = saved_expected
-        expected_type_node = saved_expected_node
-        current_result_err_symbol = saved_result_err
-        current_fn_returns_result = saved_returns_result
-        current_fn_saw_explicit_return = saved_saw_return
-        tailrec_body_bb = saved_tail_bb
-        tailrec_fn_sym = saved_tail_sym
-        tailrec_param_allocas = saved_tail_allocas
-        restore_loop_state(saved_loops)
-        if saved_bb != 0:
-            wl_position_at_end(builder, saved_bb)
-
+        saved.restore_into(self)
         function
 
     // The blocks of a runtime initializer function, from its MIR body: the
@@ -1698,29 +1461,9 @@ impl Codegen:
         mir_local_ptrs.insert(0, ret_alloca)
         mir_local_types.insert(0, ret_ty)
 
-        mir_bind_global_locals(init_body)
+        emit_mir_body_blocks(function, init_body, f"initializer of {intern.resolve(name_sym as Symbol)}", value_node)
 
-        for bb in 0..init_body.block_count():
-            let llbb = wl_append_bb(context, function, f"mir.bb{bb}")
-            mir_bb_values.push(llbb)
-
-        let init_label = f"initializer of {intern.resolve(name_sym as Symbol)}"
-        if mir_bb_values.len() > 0:
-            wl_build_br(builder, mir_bb_values[0])
-        else:
-            // Unreachable: every initializer body comes from a MirBuilder,
-            // whose init creates the entry block.
-            mir_emit_failed("a body with no block", init_label, value_node, 0)
-
-        // A failure is a reported BUG (#2006), never a `ret null`.
-        for bb in 0..init_body.block_count():
-            if bb < 0 or bb >= mir_bb_values.len():
-                continue
-            wl_position_at_end(builder, mir_bb_values[bb])
-            mir_emit_block_or_report(init_body, bb, init_label, value_node)
-        mir_terminate_default_unreachable()
-
-    mut fn emit_module_runtime_init_helpers() -> Unit:
+    mut fn emit_module_runtime_init_helpers():
         // §9.1c (D175): the wrapper runs the initializers in Sema's
         // dependency order, each after every global it may read.
         let ranks: List[isize] = []
@@ -1762,87 +1505,6 @@ impl Codegen:
             module_runtime_init_globals.push(if unit_binding: 0 else: global_val)
             module_runtime_init_fns.push(init_fn)
             module_runtime_init_types.push(init_ty)
-
-    fn is_collection_runtime_intrinsic(intrinsic: MirIntrinsic) -> bool:
-        if intrinsic == MirIntrinsic.LIST_MAKE_UNIQUE or intrinsic == MirIntrinsic.MAP_MAKE_UNIQUE or intrinsic == MirIntrinsic.LIST_NEW or intrinsic == MirIntrinsic.LIST_WITH_CAPACITY or intrinsic == MirIntrinsic.LIST_NEW_IN or intrinsic == MirIntrinsic.LIST_PUSH or intrinsic == MirIntrinsic.LIST_GET or intrinsic == MirIntrinsic.LIST_LEN or intrinsic == MirIntrinsic.LIST_SET or intrinsic == MirIntrinsic.LIST_REMOVE:
-            return true
-        if intrinsic == MirIntrinsic.MAP_CAPACITY or intrinsic == MirIntrinsic.MAP_SLOT_OCCUPIED or intrinsic == MirIntrinsic.MAP_KEY_AT or intrinsic == MirIntrinsic.MAP_VALUE_AT:
-            return true
-        if intrinsic == MirIntrinsic.MAP_NEW or intrinsic == MirIntrinsic.MAP_INSERT:
-            return true
-        if intrinsic == MirIntrinsic.SLOTMAP_NEW:
-            return true
-        false
-
-    mut fn module_const_contains_runtime_collection(node: i32) -> bool:
-        if node == 0:
-            return false
-        let kind = pool.kind(node as NodeId)
-        if kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN:
-            return module_const_contains_runtime_collection(pool.get_data0(node as NodeId))
-        if kind == NodeKind.NK_LABEL:
-            return module_const_contains_runtime_collection(pool.get_data1(node as NodeId))
-        if kind == NodeKind.NK_GOTO:
-            return false
-        if kind == NodeKind.NK_UNARY:
-            return module_const_contains_runtime_collection(pool.get_data1(node as NodeId))
-        if kind == NodeKind.NK_BINARY or kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_INDEX:
-            if module_const_contains_runtime_collection(pool.get_data0(node as NodeId)):
-                return true
-            if module_const_contains_runtime_collection(pool.get_data1(node as NodeId)):
-                return true
-            return module_const_contains_runtime_collection(pool.get_data2(node as NodeId))
-        if kind == NodeKind.NK_FIELD_ACCESS:
-            return module_const_contains_runtime_collection(pool.get_data0(node as NodeId))
-        if kind == NodeKind.NK_CALL:
-            let callee = pool.get_data0(node as NodeId)
-            if pool.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
-                let recv = pool.get_data0(callee as NodeId)
-                let method_sym = pool.get_data1(callee as NodeId)
-                let intrinsic = sema.method_intrinsic_in_body(0, node)
-                if is_collection_runtime_intrinsic(intrinsic):
-                    return true
-                if module_const_contains_runtime_collection(recv):
-                    return true
-            else if module_const_contains_runtime_collection(callee):
-                return true
-            let extra_start = pool.get_data1(node as NodeId)
-            let arg_count = pool.get_data2(node as NodeId)
-            for i in 0..arg_count:
-                if module_const_contains_runtime_collection(pool.get_extra(extra_start + i)):
-                    return true
-            return false
-        if kind == NodeKind.NK_LET_BINDING:
-            return module_const_contains_runtime_collection(pool.get_data1(node as NodeId))
-        if kind == NodeKind.NK_BLOCK:
-            let stmt_start = pool.get_data0(node as NodeId)
-            let stmt_count = pool.get_data1(node as NodeId)
-            for i in 0..stmt_count:
-                if module_const_contains_runtime_collection(pool.get_extra(stmt_start + i)):
-                    return true
-            return module_const_contains_runtime_collection(pool.get_data2(node as NodeId))
-        if kind == NodeKind.NK_STRUCT_LIT:
-            let field_start = pool.get_data1(node as NodeId)
-            let field_count = pool.get_data2(node as NodeId)
-            for i in 0..field_count:
-                let value_node = pool.get_extra(field_start + i * 2 + 1)
-                if module_const_contains_runtime_collection(value_node):
-                    return true
-            return false
-        if kind == NodeKind.NK_ARRAY_LIT or kind == NodeKind.NK_TUPLE:
-            let extra_start = pool.get_data1(node as NodeId)
-            let item_count = pool.get_data2(node as NodeId)
-            for i in 0..item_count:
-                if module_const_contains_runtime_collection(pool.get_extra(extra_start + i)):
-                    return true
-            return false
-        if kind == NodeKind.NK_IF_EXPR:
-            if module_const_contains_runtime_collection(pool.get_data0(node as NodeId)):
-                return true
-            if module_const_contains_runtime_collection(pool.get_data1(node as NodeId)):
-                return true
-            return module_const_contains_runtime_collection(pool.get_data2(node as NodeId))
-        false
 
     fn module_const_value_node(sym: i32) -> i32:
         for di in 0..pool.decl_count():
@@ -1926,33 +1588,26 @@ impl Codegen:
         coerce_const_value_to_type(bytes_global, ptr_ty)
 
     // The constant of an `Option` over a pointer-like payload (D102):
-    // `None`/`null` is the null pointer; `Some(p)` is `p` folded as the
-    // payload's pointer constant. 0 when the expression is not one of these.
+    // `None`/`null` is the null pointer; `Some(p)` (or bare `p`, D103) is
+    // `p` folded as the payload's pointer constant. 0 otherwise.
     mut fn try_eval_const_option_pointer_llvm(node: i32, option_tid: i32) -> i64:
         let cur = self.unwrap_const_expr_node(node)
         if cur == 0:
             return 0
-        let ptr_ty = sema_type_to_llvm(sema.resolve_alias(option_tid as TypeId))
+        let resolved = sema.resolve_alias(option_tid as TypeId)
+        let ptr_ty = sema_type_to_llvm(resolved)
         if ptr_ty == 0:
             return 0
         let kind = pool.kind(cur as NodeId)
-        if kind == NodeKind.NK_NULL_LIT:
+        if kind == NodeKind.NK_NULL_LIT or (kind == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(cur as NodeId) as Symbol) == "None"):
             return wl_const_null(ptr_ty)
-        if kind == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(cur as NodeId) as Symbol) == "None":
-            return wl_const_null(ptr_ty)
+        var inner_node = cur
         if kind == NodeKind.NK_CALL and pool.get_data2(cur as NodeId) == 1:
             let callee = pool.get_data0(cur as NodeId)
             if pool.kind(callee as NodeId) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee as NodeId) as Symbol) == "Some":
-                let payload_tid = sema.get_generic_inst_arg(sema.resolve_alias(option_tid as TypeId) as i32, 0)
-                let payload = try_eval_const_pointer_llvm(pool.get_extra(pool.get_data1(cur as NodeId)), payload_tid)
-                if payload == 0:
-                    return 0
-                return coerce_const_value_to_type(payload, ptr_ty)
-        // D103: a value where the Option is demanded is `Some(value)`
-        // (`start: on_start` in a record of nullable callbacks), so it folds
-        // as the payload does.
-        let value_tid = sema.get_generic_inst_arg(sema.resolve_alias(option_tid as TypeId) as i32, 0)
-        let value = try_eval_const_pointer_llvm(cur, value_tid)
+                inner_node = pool.get_extra(pool.get_data1(cur as NodeId))
+        let payload_tid = sema.get_generic_inst_arg(resolved as i32, 0)
+        let value = try_eval_const_pointer_llvm(inner_node, payload_tid)
         if value == 0: 0 else: coerce_const_value_to_type(value, ptr_ty)
 
     mut fn try_eval_const_pointer_llvm(node: i32, expected_tid: i32) -> i64:
@@ -2192,11 +1847,7 @@ impl Codegen:
             if fast.ok == 0:
                 return const_int_fail()
             return const_int_ok(fast.value)
-        if kind == NodeKind.NK_COMPTIME:
-            return try_eval_const_int(pool.get_data0(node as NodeId))
-        if kind == NodeKind.NK_GROUPED:
-            return try_eval_const_int(pool.get_data0(node as NodeId))
-        if kind == NodeKind.NK_CAST:
+        if kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST:
             return try_eval_const_int(pool.get_data0(node as NodeId))
         if kind == NodeKind.NK_BOOL_LIT:
             return const_int_ok(pool.get_data0(node as NodeId))
@@ -2327,6 +1978,23 @@ impl Codegen:
             const_fold_unfolded_node = node
         out
 
+    fn extract_const_float_text(node: i32) -> str:
+        var float_node = node
+        var float_negate = false
+        if pool.kind(float_node as NodeId) == NodeKind.NK_UNARY and pool.get_data0(float_node as NodeId) == UnaryOp.UOP_NEGATE:
+            float_node = pool.get_data1(float_node as NodeId)
+            float_negate = true
+        if pool.kind(float_node as NodeId) != NodeKind.NK_FLOAT_LIT:
+            return ""
+        let str_idx = pool.get_data0(float_node as NodeId)
+        if str_idx < 0 or str_idx >= pool.state.strings.len():
+            return ""
+        let raw = pool.get_string(str_idx)
+        if raw.len() == 0:
+            return ""
+        let text = float_literal_value_text(raw)
+        if float_negate: "-" ++ text else: text
+
     mut fn try_eval_const_llvm_inner(node: i32, expected_tid: i32) -> i64:
         if node == 0 or expected_tid <= 0:
             return 0
@@ -2359,23 +2027,10 @@ impl Codegen:
             let elem_llvm = sema_type_to_llvm(elem_tid)
             if elem_llvm == 0:
                 return 0
-            let extra_start = pool.get_data0(cur as NodeId)
             let elem_count = pool.get_data1(cur as NodeId)
             if elem_count != sema.get_type_d1(resolved):
                 return 0
-            let elems = []
-            var all_match = true
-            for i in 0..elem_count:
-                let elem_node = pool.get_extra(extra_start + i)
-                let elem_val = try_eval_const_llvm(elem_node, elem_tid as i32)
-                if elem_val == 0:
-                    return 0
-                if wl_type_of(elem_val) != elem_llvm:
-                    all_match = false
-                elems.push(elem_val)
-            if all_match:
-                return wl_const_array(elem_llvm, list_data_i64(elems), elem_count)
-            return wl_const_struct(context, list_data_i64(elems), elem_count, 1)
+            return eval_const_array_elements(pool.get_data0(cur as NodeId), elem_count, elem_tid as i32, elem_llvm)
 
         if tk == TypeKind.TY_STRUCT:
             return try_eval_const_struct_llvm(cur, resolved as i32)
@@ -2385,15 +2040,9 @@ impl Codegen:
         if tk == TypeKind.TY_VECTOR:
             return try_eval_const_vector_llvm(cur, resolved as i32)
 
-        if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
-            return try_eval_const_pointer_llvm(cur, resolved as i32)
-
         // #880: a function-typed field (extern "C" callback slots in migrated C
-        // structs) is physically a pointer; without this case a `null` or named
-        // function in ONE field silently demoted the WHOLE global to runtime
-        // init — zero data in a standalone runtime object whose init never runs
-        // (pcre2's default match context lost heap_limit → every match -63).
-        if tk == TypeKind.TY_EXTERN_FN or tk == TypeKind.TY_FN:
+        // structs) is physically a pointer and folds the same as TY_PTR/TY_REF.
+        if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF or tk == TypeKind.TY_EXTERN_FN or tk == TypeKind.TY_FN:
             return try_eval_const_pointer_llvm(cur, resolved as i32)
 
         // D102 (with-abi.md §3): `Option` of a pointer-like payload is the
@@ -2424,19 +2073,9 @@ impl Codegen:
                 if llvm_ty == 0:
                     return 0
                 return wl_const_real(llvm_ty, exact_int_expr_to_f64(cur))
-            var float_node = cur
-            var float_negate = false
-            if pool.kind(float_node as NodeId) == NodeKind.NK_UNARY and pool.get_data0(float_node as NodeId) == UnaryOp.UOP_NEGATE:
-                float_node = pool.get_data1(float_node as NodeId)
-                float_negate = true
-            if pool.kind(float_node as NodeId) != NodeKind.NK_FLOAT_LIT:
+            let float_text = extract_const_float_text(cur)
+            if float_text.len() == 0:
                 return 0
-            let str_idx = pool.get_data0(float_node as NodeId)
-            if str_idx < 0 or str_idx >= pool.state.strings.len():
-                return 0
-            var float_text = float_literal_value_text(pool.get_string(str_idx))
-            if float_negate:
-                float_text = "-" ++ float_text
             let llvm_ty = sema_type_to_llvm(resolved)
             if llvm_ty == 0:
                 return 0
@@ -2669,21 +2308,8 @@ impl Codegen:
                 return
 
         // Float constant: NodeKind.NK_FLOAT_LIT or unary negate of one
-        var float_node = value_node
-        var float_negate = false
-        if pool.kind(float_node as NodeId) == NodeKind.NK_UNARY:
-            if pool.get_data0(float_node as NodeId) == UnaryOp.UOP_NEGATE:
-                float_node = pool.get_data1(float_node as NodeId)
-                float_negate = true
-        if pool.kind(float_node as NodeId) == NodeKind.NK_FLOAT_LIT:
-            let str_idx = pool.get_data0(float_node as NodeId)
-            var value_text = "0.0"
-            if str_idx >= 0 and str_idx < pool.state.strings.len():
-                let float_text = pool.get_string(str_idx)
-                if float_text.len() > 0:
-                    value_text = float_literal_value_text(float_text)
-            if float_negate:
-                value_text = "-" ++ value_text
+        let value_text = extract_const_float_text(value_node)
+        if value_text.len() > 0:
             var global_ty = wl_f64_type(context)
             if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty as TypeId) == TypeKind.TY_FLOAT:
                 let inferred_llvm = sema_type_to_llvm(resolved_binding_ty)
