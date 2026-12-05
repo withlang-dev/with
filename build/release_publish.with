@@ -34,6 +34,7 @@ module build.release_publish
 use std.build
 use std.process
 use std.time
+use build.retention
 
 fn rp_join(left: &str, right: &str) -> str:
     if left.len() == 0: return right ++ ""
@@ -172,13 +173,8 @@ pub fn run_publish_release_asset_action(ctx: ActionCtx) -> i32:
         return rp_fail(&ctx, f"gh does not run on this host (exit {probe.rc}); install the GitHub CLI to publish")
 
     if source_sha.len() == 0:
-        var argv: List[str] = List.new()
-        argv.push("git")
-        argv.push("rev-parse")
-        argv.push("HEAD")
-        let head = ctx.process_runner().run_capture(argv, rp_join(root, rp_join(scratch, "head.stdout")), rp_join(root, rp_join(scratch, "head.stderr")), 60000)
-        if head.rc != 0: return rp_fail(&ctx, "RELEASE_SOURCE_SHA is not set and `git rev-parse HEAD` failed")
-        source_sha = head.stdout.trim()
+        source_sha = ret_git_commit(&ctx)
+        if source_sha.len() == 0: return rp_fail(&ctx, "RELEASE_SOURCE_SHA is not set and HEAD could not be read from .git or `git rev-parse HEAD`")
     if source_sha.len() < 12:
         return rp_fail(&ctx, "the source commit must have at least 12 hex characters: '" ++ source_sha ++ "'")
     // A release can only point at a commit the repository has; a local

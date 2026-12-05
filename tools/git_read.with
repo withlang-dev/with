@@ -1,0 +1,81 @@
+// Pure-With git repository inspector (#1915): answers the read-only git
+// queries needed by build/retention.with and tools/ without spawning `git`.
+//
+// Usage:
+//   with run tools/git_read.with head
+//   with run tools/git_read.with rev-parse <ref>
+//   with run tools/git_read.with ls-tree <ref[:subpath]>
+//   with run tools/git_read.with hash-object <file>
+//   with run tools/git_read.with is-clean
+//   with run tools/git_read.with source-identity <driver-sha256>
+
+use std.fs
+use std.process
+use git.read
+
+fn usage() -> Never:
+    eprint("usage: with run tools/git_read.with <head|rev-parse|ls-tree|hash-object|is-clean|source-identity> [arg]")
+    exit_code(2)
+
+fn open_repo() -> GitRepo:
+    match GitRepo.open("."):
+        Some(r) => r
+        None =>
+            eprint("git_read: no .git repository found")
+            exit_code(2)
+
+fn main:
+    let argv = args()
+    if argv.len() < 2: usage()
+    let cmd = argv[1]
+    if cmd == "head":
+        let repo = open_repo()
+        match repo.resolve_ref("HEAD"):
+            Some(sha) => print(sha)
+            None =>
+                eprint("git_read: could not resolve HEAD")
+                exit_code(1)
+    else if cmd == "rev-parse":
+        if argv.len() != 3: usage()
+        let repo = open_repo()
+        match repo.resolve_ref(argv[2]):
+            Some(sha) => print(sha)
+            None =>
+                eprint("git_read: could not resolve ref: " ++ argv[2])
+                exit_code(1)
+    else if cmd == "ls-tree":
+        if argv.len() != 3: usage()
+        let repo = open_repo()
+        match repo.ls_tree(argv[2]):
+            Some(out) =>
+                if out.ends_with("\n"): print(out.slice(0, out.len() - 1))
+                else if out.len() > 0: print(out)
+            None =>
+                eprint("git_read: could not read tree: " ++ argv[2])
+                exit_code(1)
+    else if cmd == "hash-object":
+        if argv.len() != 3: usage()
+        match read_file(argv[2]):
+            Ok(data) => print(git_blob_sha1(data))
+            Err(e) =>
+                eprint("git_read: could not read " ++ argv[2] ++ ": " ++ e.message())
+                exit_code(1)
+    else if cmd == "is-clean":
+        let repo = open_repo()
+        match repo.is_clean_for_build():
+            Ok(clean) =>
+                if clean: print("clean")
+                else: exit_code(1)
+            Err(msg) =>
+                eprint("git_read: " ++ msg)
+                exit_code(2)
+    else if cmd == "source-identity":
+        if argv.len() != 3: usage()
+        let repo = open_repo()
+        match repo.source_identity(argv[2]):
+            Ok(id) => print(id)
+            Err(msg) =>
+                eprint("git_read: " ++ msg)
+                exit_code(1)
+    else:
+        usage()
