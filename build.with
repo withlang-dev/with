@@ -3768,6 +3768,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     libc_surface = libc_surface.write_scope("out/.build-state")
     libc_surface = libc_surface.input("lib/std/libc.with")
     libc_surface = libc_surface.input("src/CImport.with")
+    libc_surface = libc_surface.input("src/compiler/LibcSymbols.with")
     libc_surface = libc_surface.input("src/CiMigrate.with")
     out = out.add_target(libc_surface)
 
@@ -3963,6 +3964,25 @@ pub fn build(ctx: BuildCtx) -> Build:
     // #1815: the runtime stage1 links its programs with (out/bootstrap/lib).
     dev = dev.dep("stage1-runtime")
     out = out.add_target(dev)
+
+    // #2363: standalone C-only bootstrap seed compiled to wasm32-wasi.
+    // Built on demand via `with build :with1-wasm` (not in default :dev/:gate).
+    var with1_wasm = target_new(.Action, "with1-wasm", "").output("out/bootstrap/with1.wasm")
+    with1_wasm.action = run_with_compiler_build_action
+    with1_wasm = with1_wasm.compiler(bootstrap_compiler_bin("with-stage1"))
+    with1_wasm = with1_wasm.input("out/gen/bootstrap_main.with")
+    with1_wasm = target_with_compiler_source_inputs(with1_wasm, ctx)
+    with1_wasm = with1_wasm.arg("--target=wasm32")
+    with1_wasm = with1_wasm.arg("-O1")
+    with1_wasm = with1_wasm.arg("runtime-root=out/bootstrap/lib")
+    with1_wasm = with1_wasm.extra_output("out/command/with1-wasm")
+    with1_wasm = with1_wasm.write_scope("out/bootstrap")
+    with1_wasm = with1_wasm.timeout(1800000)
+    with1_wasm = with1_wasm.dep("stage1")
+    with1_wasm = with1_wasm.dep("stage1-runtime")
+    with1_wasm = with1_wasm.dep("compiler-version-sources")
+    with1_wasm = with1_wasm.dep("compat-runtime-source")
+    out = out.add_target(with1_wasm)
 
     var stage2 = target_new(.Action, "stage2", "").output(stage_compiler_bin("with-stage2"))
     stage2 = target_with_dsym(stage2, &ctx, stage_compiler_bin("with-stage2"))

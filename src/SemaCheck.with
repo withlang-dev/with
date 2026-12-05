@@ -11319,23 +11319,31 @@ impl Sema:
             out.mismatch = 1
             out.mismatch_node = node
             return out
+        // D22 §6.2 / D144: a Copy view beside an owned value joins to the
+        // owned value (`return x` of `&i32` beside `return -1`, #2325); the
+        // view materializes at the return once the type is inferred. Check
+        // this before `types_compatible`, whose `T -> &T` auto-ref rule would
+        // otherwise keep the view whenever the owned value does not narrow
+        // the pointee (`&i64` beside `isize` on 64-bit, `&i32` beside `isize`
+        // on 32-bit wasm32, or `&i32` beside `i32`).
+        let have_is_ref = get_type_kind(resolve_alias(out.value_type as TypeId)) == TypeKind.TY_REF
+        let want_is_ref = get_type_kind(resolve_alias(actual as TypeId)) == TypeKind.TY_REF
+        if have_is_ref and not want_is_ref:
+            let have_value = shared_copy_pointee(out.value_type)
+            if have_value != 0 and types_compatible(have_value as TypeId, actual as TypeId):
+                out.value_type = preferred_compatible_type(have_value as TypeId, actual as TypeId) as i32
+                return out
+        if want_is_ref and not have_is_ref:
+            let want_value = shared_copy_pointee(actual)
+            if want_value != 0 and types_compatible(out.value_type as TypeId, want_value as TypeId):
+                out.value_type = preferred_compatible_type(out.value_type as TypeId, want_value as TypeId) as i32
+                return out
         if types_compatible(out.value_type as TypeId, actual as TypeId):
             out.value_type = preferred_compatible_type(out.value_type as TypeId, actual as TypeId) as i32
             return out
         let arith = arithmetic_result_type(out.value_type as TypeId, actual as TypeId)
         if arith != 0:
             out.value_type = arith as i32
-            return out
-        // D22 §6.2 / D144: a Copy view beside its value joins to the value
-        // (`return x` of `&i32` beside `return -1`, #2325); the view
-        // materializes at the return once the type is inferred.
-        let have_value = shared_copy_pointee(out.value_type)
-        let want_value = shared_copy_pointee(actual)
-        if have_value != 0 and types_compatible(have_value as TypeId, actual as TypeId):
-            out.value_type = preferred_compatible_type(have_value as TypeId, actual as TypeId) as i32
-            return out
-        if want_value != 0 and types_compatible(out.value_type as TypeId, want_value as TypeId):
-            out.value_type = preferred_compatible_type(out.value_type as TypeId, want_value as TypeId) as i32
             return out
         out.mismatch = 1
         out.mismatch_node = node
@@ -11803,7 +11811,9 @@ impl Sema:
             // (`if c: return 0` beside an `i32` tail is i32, not isize), and
             // are checked again at it.
             let tail_ty = if falls_off or body_ty == ty_never: 0 else: body_ty as i32
-            let anchor = if info.value_type != 0: info.value_type else: tail_ty
+            let anchor_raw = if info.value_type != 0: info.value_type else: tail_ty
+            let anchor_pointee = shared_copy_pointee(anchor_raw)
+            let anchor = if anchor_pointee != 0: anchor_pointee else: anchor_raw
             if anchor == 0 or not is_plain_numeric_type(anchor) or not is_plain_numeric_type(info.literal_type):
                 if info.value_type == 0:
                     return info.literal_type

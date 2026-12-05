@@ -3770,7 +3770,10 @@ pub fn with_arg_at(idx: isize) -> str:
         return ""
     // Target-width pointer stride (4 bytes on wasm32, 8 bytes on 64-bit hosts).
     let s = unsafe (saved_argv_raw as *const *const c_char)[idx]
-    make_str(s as *const u8, cstr_len(s))
+    // An owned copy: on wasm32 (and Windows UTF-8 argv), saved_argv_raw points
+    // into heap memory inside rt_core's allocator; returning an unowned view
+    // would let str drop free the argv slab and corrupt later args.
+    with_str_from_cstr(s)
 
 pub fn with_getenv_str(name: &str) -> str:
     let cname = str_to_cstr(name)

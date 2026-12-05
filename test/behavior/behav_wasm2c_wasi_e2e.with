@@ -24,8 +24,18 @@ fn main:
         "use std.fs\n" ++
         "use std.process\n" ++
         "use std.sysinfo\n\n" ++
+        "fn touch_args_and_drop:\n" ++
+        "    let tmp = args()\n" ++
+        "    assert(tmp.len() == 3)\n\n" ++
         "fn main:\n" ++
+        "    touch_args_and_drop()\n" ++
+        "    var churn: List[str] = []\n" ++
+        "    var k: i64 = 0\n" ++
+        "    while k < 200:\n" ++
+        "        churn.push(f\"heap-churn-payload-{k}-padding-bytes-0123456789\")\n" ++
+        "        k = k + 1\n" ++
         "    let argv = args()\n" ++
+        "    assert(argv[1] == \"first-arg\" and argv[2] == \"second-arg\")\n" ++
         "    print(f\"argc={argv.len()} a1={argv[1]} a2={argv[2]}\")\n" ++
         "    print(f\"env={env(\\\"WASM2C_E2E_ENV\\\")} os={os()} arch={arch()}\")\n" ++
         "    let scratch = \"wasi_e2e_file.txt\"\n" ++

@@ -7,7 +7,7 @@
 // ci_translate_macros, the C expression parser, the statement translator,
 // goto elimination, etc.) remain in CImport.with and are called from here.
 
-use compiler.ClangBridge.ci_escape_reserved
+use compiler.CNameEscape.ci_escape_reserved
 use compiler.ClangDriver.migrate_parse_c_as_c_import
 use compiler.Runtime.with_self_exe
 use compiler.Runtime.runtime_temp_dir

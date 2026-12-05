@@ -2,6 +2,7 @@
 
 use compiler.EmbeddedClangResourceData
 use compiler.Link
+use compiler.LinkCommand
 use std.fs
 use std.process
 

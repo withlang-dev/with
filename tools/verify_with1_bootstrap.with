@@ -1,0 +1,164 @@
+// End-to-end verification of the #2363 standalone wasm32 bootstrap chain:
+//   src/bootstrap_main.with
+//     --(--target=wasm32 -O1)--> with1.wasm
+//     --(tools/wasm2c.with --standalone)--> with1.c
+//     --(with cc -O1 -std=c99)--> with1-native
+//     --(with1-native build --emit-c)--> demo.c
+//     --(with cc + rt.o)--> demo
+//     --(execute)--> exact verified output
+//
+// Usage:
+//   with run tools/verify_with1_bootstrap.with [--compiler <path>] [--out-dir <dir>]
+
+use std.fs
+use std.process
+use std.sysinfo
+use std.time
+
+fn host_target_tag() -> str:
+    let host_os = os()
+    let host_arch = arch()
+    if host_os == "macOS":
+        return if host_arch == "aarch64": "darwin_aarch64" else: "darwin_x86_64"
+    if host_os == "Linux":
+        return if host_arch == "aarch64": "linux_aarch64" else: "linux_x86_64"
+    if host_os == "Windows":
+        return if host_arch == "aarch64": "windows_aarch64" else: "windows_x86_64"
+    "linux_x86_64"
+
+fn host_fiber_asm() -> str:
+    if arch() == "aarch64": "runtime/fiber_asm_aarch64.s" else: "runtime/fiber_asm_x86_64.s"
+
+fn run_step(label: &str, argv: &List[str], out_dir: &str) -> i64:
+    let t0 = Instant.now()
+    let stdout_path = f"{out_dir}/{label}.stdout"
+    let stderr_path = f"{out_dir}/{label}.stderr"
+    let res = run_to_files_in(".", argv, stdout_path, stderr_path)
+    let ms = t0.elapsed().as_millis()
+    if res.code != 0:
+        let so = read_file(stdout_path) ?? ""
+        let se = read_file(stderr_path) ?? ""
+        eprint(f"[FAIL] {label} exited with code {res.code} ({ms} ms)")
+        if so.len() > 0: eprint("stdout:\n" ++ so)
+        if se.len() > 0: eprint("stderr:\n" ++ se)
+        exit_code(1)
+    print(f"[ok] {label}: {ms} ms")
+    ms
+
+fn main:
+    var compiler = "out/bootstrap/bin/with-stage1"
+    var out_dir = "out/bootstrap/with1-verify"
+    let argv = args()
+    var i: i64 = 1
+    while i < argv.len():
+        let a = argv[i]
+        if a == "--compiler" and i + 1 < argv.len():
+            compiler = argv[i + 1]
+            i = i + 2
+        else if a == "--out-dir" and i + 1 < argv.len():
+            out_dir = argv[i + 1]
+            i = i + 2
+        else:
+            eprint("usage: with run tools/verify_with1_bootstrap.with [--compiler <path>] [--out-dir <dir>]")
+            exit_code(1)
+
+    if not file_exists(compiler):
+        eprint(f"error: compiler not found: {compiler} (run `with build :dev` first)")
+        exit_code(1)
+    assert(mkdir_p(out_dir) == 0)
+
+    let target_tag = host_target_tag()
+    let with1_wasm = f"{out_dir}/with1.wasm"
+    let wasm2c_bin = f"{out_dir}/wasm2c"
+    let with1_c = f"{out_dir}/with1.c"
+    let with1_native = f"{out_dir}/with1-native"
+    let rt_obj = "out/bootstrap/lib/rt.o"
+    if not file_exists(rt_obj):
+        eprint(f"error: runtime object not found: {rt_obj} (run `with build :dev` first)")
+        exit_code(1)
+
+    // 1. Compile src/bootstrap_main.with -> with1.wasm (pure wasm32-wasi, zero native bridges).
+    let _t_wasm = run_step("build-with1-wasm", &[compiler, "build", "--target=wasm32", "src/bootstrap_main.with", "-O1", "-o", with1_wasm], out_dir)
+    let wasm_bytes = (read_file(with1_wasm) ?? "").len()
+    print(f"     with1.wasm size: {wasm_bytes} bytes")
+
+    // 2. Build tools/wasm2c.with natively and check + translate with1.wasm -> with1.c.
+    let _t_w2c_build = run_step("build-wasm2c", &[compiler, "build", "tools/wasm2c.with", "-O1", "-o", wasm2c_bin], out_dir)
+    let _t_w2c_check = run_step("wasm2c-check", &[wasm2c_bin, with1_wasm, "--check"], out_dir)
+    let check_out = read_file(f"{out_dir}/wasm2c-check.stdout") ?? ""
+    if check_out.len() > 0:
+        print("     " ++ check_out.trim())
+    let _t_w2c = run_step("wasm2c-translate", &[wasm2c_bin, with1_wasm, with1_c, "--standalone"], out_dir)
+    let c_bytes = (read_file(with1_c) ?? "").len()
+    print(f"     with1.c size: {c_bytes} bytes")
+
+    // 3. Compile portable C99 with1.c -> native with1-native executable.
+    let _t_cc = run_step("cc-with1-native", &[compiler, "cc", "-O1", "-std=c99", "-Wno-unused-label", with1_c, "-lm", "-o", with1_native], out_dir)
+    let native_bytes = (read_file(with1_native) ?? "").len()
+    print(f"     with1-native size: {native_bytes} bytes")
+
+    // 4. Verify `with1-native version`.
+    let _t_ver = run_step("with1-version", &[with1_native, "version"], out_dir)
+    let ver_out = (read_file(f"{out_dir}/with1-version.stdout") ?? "").trim()
+    assert(ver_out.starts_with("with "))
+    print(f"     version: {ver_out}")
+
+    // 5. Verify freestanding `--no-prelude --emit-c` -> native execution.
+    let tiny_src =
+        "extern \"C\" fn putchar(c: i32) -> i32\n\n" ++
+        "fn main -> i32:\n" ++
+        "    let p = c\"NO_PRELUDE_OK\".ptr\n" ++
+        "    var i: isize = 0\n" ++
+        "    while unsafe { *(p + i) } != 0:\n" ++
+        "        let _c = unsafe { putchar(*(p + i) as i32) }\n" ++
+        "        i = i + 1\n" ++
+        "    let _nl = unsafe { putchar(10) }\n" ++
+        "    0\n"
+    let tiny_with = f"{out_dir}/tiny_noprelude.with"
+    let tiny_c = f"{out_dir}/tiny_noprelude.c"
+    let tiny_bin = f"{out_dir}/tiny_noprelude"
+    assert(write_file(tiny_with, tiny_src) == 0)
+    let _t_tiny_emit = run_step("with1-emit-c-noprelude", &[with1_native, "build", "--target=" ++ target_tag, "--no-prelude", "--emit-c", tiny_with, "-o", tiny_c], out_dir)
+    let _t_tiny_cc = run_step("cc-tiny-noprelude", &[compiler, "cc", "-O1", "-I", "runtime", tiny_c, rt_obj, host_fiber_asm(), "-lm", "-o", tiny_bin], out_dir)
+    let _t_tiny_run = run_step("run-tiny-noprelude", &[tiny_bin], out_dir)
+    let tiny_out = (read_file(f"{out_dir}/run-tiny-noprelude.stdout") ?? "").trim()
+    assert(tiny_out == "NO_PRELUDE_OK")
+
+    // 6. Verify full prelude `--emit-c` (with NO --rt-interface; uses auto-synthesized rt.wi)
+    //    on a multi-function program with generics, List, HashMap, recursion, and formatting.
+    let demo_src =
+        "use std.collections.HashMap\n\n" ++
+        "type Pair[T] { a: T, b: T }\n\n" ++
+        "impl[T] Pair[T]:\n" ++
+        "    fn first() -> &T: &self.a\n" ++
+        "    fn second() -> &T: &self.b\n\n" ++
+        "fn fib(n: i64) -> i64:\n" ++
+        "    if n <= 1: return n\n" ++
+        "    fib(n - 1) + fib(n - 2)\n\n" ++
+        "fn main:\n" ++
+        "    var xs: List[i64] = []\n" ++
+        "    for i in 0..8:\n" ++
+        "        xs.push(fib(i))\n" ++
+        "    var m: HashMap[str, i64] = HashMap.new()\n" ++
+        "    m.insert(\"f6\", xs[6])\n" ++
+        "    m.insert(\"f7\", xs[7])\n" ++
+        "    let p = Pair { a: m.get(\"f6\") ?? -1, b: m.get(\"f7\") ?? -1 }\n" ++
+        "    print(f\"with1-ok fib6={p.first()} fib7={p.second()} len={xs.len()}\")\n"
+    let demo_with = f"{out_dir}/demo.with"
+    let demo_c = f"{out_dir}/demo.c"
+    let demo_bin = f"{out_dir}/demo"
+    assert(write_file(demo_with, demo_src) == 0)
+
+    let _t_demo_emit = run_step("with1-emit-c-demo", &[with1_native, "build", "--target=" ++ target_tag, "--emit-c", demo_with, "-o", demo_c], out_dir)
+    let _t_demo_cc = run_step("cc-demo", &[compiler, "cc", "-O1", "-I", "runtime", demo_c, rt_obj, host_fiber_asm(), "-lm", "-o", demo_bin], out_dir)
+    let _t_demo_run = run_step("run-demo", &[demo_bin], out_dir)
+    let demo_out = (read_file(f"{out_dir}/run-demo.stdout") ?? "").trim()
+    assert(demo_out == "with1-ok fib6=8 fib7=13 len=8")
+    print(f"     demo stdout: {demo_out}")
+
+    // 7. Verify `with1-native check` on the same program.
+    let _t_demo_check = run_step("with1-check-demo", &[with1_native, "check", "--target=" ++ target_tag, demo_with], out_dir)
+    let check_demo_out = (read_file(f"{out_dir}/with1-check-demo.stdout") ?? "").trim()
+    assert(check_demo_out == "ok")
+
+    print("PASS: full #2363 with1.wasm -> wasm2c -> native -> --emit-c -> native chain verified")

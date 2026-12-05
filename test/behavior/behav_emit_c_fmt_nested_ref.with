@@ -1,0 +1,41 @@
+//! expect-stdout: ok
+// #2363: `--emit-c` formatting a nested reference (e.g. `&&i64` returned from a
+// generic method like `Pair[&i64].first()`) must dereference every `TY_REF`
+// layer before calling `with_i64_to_str` instead of casting a pointer to int64_t.
+
+use pre_d_build_runner
+use std.fs
+use std.process
+use std.sysinfo
+
+fn main:
+    let case_dir = p7_prepare_case("emit_c_fmt_nested_ref", "emitcfmtnestedref")
+    p7_write(case_dir, "src/prog.with", """type Pair[T] { a: T, b: T }
+
+impl[T] Pair[T]:
+    fn first() -> &T: &self.a
+    fn second() -> &T: &self.b
+
+fn main:
+    let x: i64 = 42
+    let y: i64 = 99
+    let p = Pair { a: &x, b: &y }
+    print(f"a={p.first()} b={p.second()}")
+""")
+    let emitted = p7_run(case_dir, "emit-c prog", "build\0src/prog.with\0--emit-c\0-o\0out/prog.c\0")
+    p7_assert_success(emitted, "emit-c prog")
+    let rt_inc = p7_join(p7_repo_root(), "runtime")
+    let migrated = p7_run(case_dir, "migrate prog.c", "migrate\0out/prog.c\0-I\0" ++ rt_inc ++ "\0--no-c-export\0--no-prelude\0-o\0out/prog_rt.with\0")
+    p7_assert_success(migrated, "migrate prog.c")
+    let exe_rel = if os() == "Windows": "out/prog_rt.exe" else: "out/prog_rt"
+    let built = p7_run(case_dir, "build prog_rt.with", "build\0out/prog_rt.with\0--no-prelude\0-O1\0-o\0" ++ exe_rel ++ "\0")
+    p7_assert_success(built, "build prog_rt.with")
+    let out_path = p7_join(case_dir, "out/run.out")
+    let err_path = p7_join(case_dir, "out/run.err")
+    let ran = run_to_files_in(case_dir, &[p7_join(case_dir, exe_rel)], out_path, err_path)
+    assert(ran.code == 0)
+    let out_text = read_file(out_path) ?? ""
+    if not out_text.contains("a=42 b=99"):
+        eprint("unexpected output: " ++ out_text)
+        assert(false)
+    print("ok")

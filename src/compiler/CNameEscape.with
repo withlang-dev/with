@@ -1,0 +1,152 @@
+// Pure-With C-to-With identifier escaping and prefix helpers (depends only
+// on rt.rt_core so ClangBridge.with can compile standalone with --no-prelude,
+// and ContractRender.with / CImport.with share one owner without libclang).
+
+use rt.rt_core
+
+fn ci_escape_reserved(name: &str) -> str:
+    if name == "print" or name == "eprint" or name == "write" or name == "ewrite": return name ++ "_"
+    if name == "print_i32" or name == "print_i64" or name == "print_bool": return name ++ "_"
+    if name == "assert" or name == "require" or name == "check": return name ++ "_"
+    if name == "assert_eq" or name == "assert_ne" or name == "assert_matches_failed": return name ++ "_"
+    if name == "panic" or name == "unreachable" or name == "todo": return name ++ "_"
+    if name == "int_to_string": return name ++ "_"
+    if name == "and": return "and_"
+    if name == "as": return "as_"
+    if name == "asm": return "asm_"
+    if name == "async": return "async_"
+    if name == "await": return "await_"
+    if name == "break": return "break_"
+    if name == "comptime": return "comptime_"
+    if name == "const": return "const_"
+    if name == "continue": return "continue_"
+    if name == "copy": return "copy_"
+    if name == "defer": return "defer_"
+    if name == "do": return "do_"
+    if name == "else": return "else_"
+    if name == "enum": return "enum_"
+    if name == "errdefer": return "errdefer_"
+    if name == "error": return "error_"
+    if name == "extern": return "extern_"
+    if name == "false": return "false_"
+    if name == "fn": return "fn_"
+    if name == "for": return "for_"
+    if name == "goto": return "goto_"
+    if name == "if": return "if_"
+    if name == "impl": return "impl_"
+    if name == "in": return "in_"
+    if name == "import": return "import_"
+    if name == "is": return "is_"
+    if name == "it": return "it_"
+    if name == "let": return "let_"
+    if name == "loop": return "loop_"
+    if name == "match": return "match_"
+    if name == "move": return "move_"
+    if name == "mut": return "mut_"
+    if name == "no_suspend": return "no_suspend_"
+    if name == "not": return "not_"
+    if name == "null": return "null_"
+    if name == "or": return "or_"
+    if name == "pub": return "pub_"
+    if name == "return": return "return_"
+    if name == "select": return "select_"
+    if name == "self": return "self_"
+    if name == "struct": return "struct_"
+    if name == "trait": return "trait_"
+    if name == "true": return "true_"
+    if name == "type": return "type_"
+    if name == "unsafe": return "unsafe_"
+    if name == "use": return "use_"
+    if name == "var": return "var_"
+    if name == "while": return "while_"
+    if name == "with": return "with_"
+    if name == "yield": return "yield_"
+    with_str_clone_ref(name)
+
+fn ci_char_lower(ch: i32) -> str:
+    if ch >= 65 and ch <= 90:
+        return with_str_from_byte(ch + 32)
+    with_str_from_byte(ch)
+
+// GHashTable -> "g_hash_table_", sqlite3 -> "sqlite3_", SDL_Window -> "sdl_window_"
+fn ci_compute_snake_prefix(name: &str) -> str:
+    let len = with_str_len(name)
+    if len == 0:
+        return ""
+    var result = ""
+    var prev_lower = false
+    var prev_upper = false
+    var i: i64 = 0
+    while i < len:
+        let ch = with_str_byte_at_ref(name, i)
+        let is_upper = ch >= 65 and ch <= 90
+        let is_lower_ch = ch >= 97 and ch <= 122
+        let is_digit = ch >= 48 and ch <= 57
+        if is_upper:
+            if prev_lower:
+                result = result ++ "_"
+            else if prev_upper and i + 1 < len:
+                let next = with_str_byte_at_ref(name, i + 1)
+                if next >= 97 and next <= 122:
+                    if with_str_len(result) > 0:
+                        result = result ++ "_"
+            result = result ++ ci_char_lower(ch)
+            prev_upper = true
+            prev_lower = false
+        else if is_lower_ch:
+            result = result ++ with_str_slice_ref(name, i, i + 1)
+            prev_upper = false
+            prev_lower = true
+        else if is_digit:
+            result = result ++ with_str_slice_ref(name, i, i + 1)
+            prev_upper = false
+            prev_lower = false
+        else if ch == 95:
+            result = result ++ "_"
+            prev_upper = false
+            prev_lower = false
+        else:
+            result = result ++ with_str_slice_ref(name, i, i + 1)
+            prev_upper = false
+            prev_lower = false
+        i = i + 1
+    result ++ "_"
+
+fn ci_strip_snake_prefix(fn_name: &str, prefix: &str) -> str:
+    let plen = with_str_len(prefix)
+    let flen = with_str_len(fn_name)
+    if flen <= plen:
+        return ""
+    if with_str_slice_ref(fn_name, 0, plen) == prefix:
+        return with_str_slice_ref(fn_name, plen, flen)
+    ""
+
+fn ci_strip_struct_prefix(fn_name: &str, struct_name: &str) -> str:
+    let slen = with_str_len(struct_name)
+    let flen = with_str_len(fn_name)
+    if flen <= slen + 1:
+        return ""
+    if with_str_slice_ref(fn_name, 0, slen) == struct_name and with_str_byte_at_ref(fn_name, slen) == 95:
+        return with_str_slice_ref(fn_name, slen + 1, flen)
+    var matches = true
+    var ci: i64 = 0
+    while ci < slen:
+        let fc = with_str_byte_at_ref(fn_name, ci)
+        let sc = with_str_byte_at_ref(struct_name, ci)
+        let fc_lower = if fc >= 65 and fc <= 90: fc + 32 else: fc
+        let sc_lower = if sc >= 65 and sc <= 90: sc + 32 else: sc
+        if fc_lower != sc_lower:
+            matches = false
+            break
+        ci = ci + 1
+    if matches and with_str_byte_at_ref(fn_name, slen) == 95:
+        return with_str_slice_ref(fn_name, slen + 1, flen)
+    ""
+
+fn ci_escape_param_name(pname: &str) -> str:
+    let escaped = ci_escape_reserved(pname)
+    if with_str_len(escaped) > 0:
+        let ch = with_str_byte_at_ref(escaped, 0)
+        if ch >= 65 and ch <= 90:
+            return "p_" ++ escaped
+    escaped

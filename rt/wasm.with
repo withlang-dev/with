@@ -1382,6 +1382,108 @@ pub fn __multi3(a: i128, b: i128) -> i128:
     hi = hi +% (alo *% bhi) +% (ahi *% blo)
     ((hi as i128) << 64) | (lo as i128)
 
+// ── compiler-rt: 128-bit shifts and division ──────────────────────────
+// wasm has no native 128-bit shift or divide instructions, so LLVM lowers
+// variable 128-bit shifts and 128-bit division/remainder to these libcalls.
+// Only 64-bit operations and constant 64-bit halves appear inside so LLVM
+// cannot fold any helper back into a recursive libcall.
+
+pub fn __ashlti3(a: u128, b: i32) -> u128:
+    let shift = b & 127
+    if shift == 0:
+        return a
+    let alo = a as u64
+    let ahi = (a >> 64) as u64
+    if shift >= 64:
+        let rhi = alo << ((shift - 64) as u64)
+        return (rhi as u128) << 64
+    let rlo = alo << (shift as u64)
+    let rhi = (ahi << (shift as u64)) | (alo >> ((64 - shift) as u64))
+    ((rhi as u128) << 64) | (rlo as u128)
+
+pub fn __lshrti3(a: u128, b: i32) -> u128:
+    let shift = b & 127
+    if shift == 0:
+        return a
+    let alo = a as u64
+    let ahi = (a >> 64) as u64
+    if shift >= 64:
+        return (ahi >> ((shift - 64) as u64)) as u128
+    let rlo = (alo >> (shift as u64)) | (ahi << ((64 - shift) as u64))
+    let rhi = ahi >> (shift as u64)
+    ((rhi as u128) << 64) | (rlo as u128)
+
+pub fn __ashrti3(a: i128, b: i32) -> i128:
+    let shift = b & 127
+    if shift == 0:
+        return a
+    let alo = a as u64
+    let ahi = (a >> 64) as i64
+    if shift >= 64:
+        let rlo = (ahi >> ((shift - 64) as i64)) as u64
+        let rhi: u64 = if ahi < 0: 0xFFFFFFFFFFFFFFFF else: 0
+        return ((rhi as i128) << 64) | (rlo as i128)
+    let rlo = (alo >> (shift as u64)) | ((ahi as u64) << ((64 - shift) as u64))
+    let rhi = (ahi >> (shift as i64)) as u64
+    ((rhi as i128) << 64) | (rlo as i128)
+
+fn wasm_udivmod_u128(n: u128, d: u128, rem_out: *mut u128) -> u128:
+    let nlo = n as u64
+    let nhi = (n >> 64) as u64
+    let dlo = d as u64
+    let dhi = (d >> 64) as u64
+    if dhi == 0 and nhi == 0:
+        if rem_out as i64 != 0:
+            unsafe *rem_out = (nlo % dlo) as u128
+        return (nlo / dlo) as u128
+    var qlo: u64 = 0
+    var qhi: u64 = 0
+    var rlo: u64 = 0
+    var rhi: u64 = 0
+    var bit: i32 = 127
+    while bit >= 0:
+        let nbit = if bit >= 64: (nhi >> ((bit - 64) as u64)) & 1 else: (nlo >> (bit as u64)) & 1
+        rhi = (rhi << 1) | (rlo >> 63)
+        rlo = (rlo << 1) | nbit
+        let ge = rhi > dhi or (rhi == dhi and rlo >= dlo)
+        if ge:
+            let borrow: u64 = (rlo < dlo) as u64
+            rlo = rlo -% dlo
+            rhi = rhi -% dhi -% borrow
+            if bit >= 64:
+                qhi = qhi | ((1 as u64) << ((bit - 64) as u64))
+            else:
+                qlo = qlo | ((1 as u64) << (bit as u64))
+        bit = bit - 1
+    if rem_out as i64 != 0:
+        unsafe *rem_out = ((rhi as u128) << 64) | (rlo as u128)
+    ((qhi as u128) << 64) | (qlo as u128)
+
+pub fn __udivti3(a: u128, b: u128) -> u128:
+    wasm_udivmod_u128(a, b, 0 as *mut u128)
+
+pub fn __umodti3(a: u128, b: u128) -> u128:
+    var rem: u128 = 0
+    let _q = wasm_udivmod_u128(a, b, &raw mut rem)
+    rem
+
+pub fn __divti3(a: i128, b: i128) -> i128:
+    let neg_a = a < 0
+    let neg_b = b < 0
+    let ua = if neg_a: (0 as u128) -% (a as u128) else: a as u128
+    let ub = if neg_b: (0 as u128) -% (b as u128) else: b as u128
+    let q = wasm_udivmod_u128(ua, ub, 0 as *mut u128)
+    if neg_a != neg_b: ((0 as u128) -% q) as i128 else: q as i128
+
+pub fn __modti3(a: i128, b: i128) -> i128:
+    let neg_a = a < 0
+    let neg_b = b < 0
+    let ua = if neg_a: (0 as u128) -% (a as u128) else: a as u128
+    let ub = if neg_b: (0 as u128) -% (b as u128) else: b as u128
+    var rem: u128 = 0
+    let _q = wasm_udivmod_u128(ua, ub, &raw mut rem)
+    if neg_a: ((0 as u128) -% rem) as i128 else: rem as i128
+
 pub fn memcmp(a: *const u8, b: *const u8, n: i32) -> i32:
     var i: i64 = 0
     while i < n as i64:
@@ -1448,6 +1550,13 @@ pub fn memchr(s: *const u8, c: i32, n: i64) -> *mut u8:
             return (base + i) as *mut u8
         i = i + 1
     0 as *mut u8
+
+// LLVM's wasm32 TargetLibraryInfo lowers C-string loops to `strlen(ptr) -> i32`
+// (32-bit `size_t` on wasm32), matching `memcmp`/`memcpy`/`memset`.
+// Iterating in checked i64 keeps LLVM from folding `strlen` itself into a
+// recursive call.
+pub fn strlen(s: *const u8) -> i32:
+    wasm_cstr_len(s) as i32
 
 // ── Foreign-state domain rows (ruling §52, spec §16.2b.14) ────────────────
 // Every WASI import above is described here; the `runtime-domain-audit`

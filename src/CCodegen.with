@@ -17,7 +17,7 @@ use render
 use compiler.EmbeddedStdlib
 use Overflow
 use ConstLiteral
-use CImport
+use compiler.LibcSymbols
 use std.collections.HashMap
 use std.string.StringBuilder
 use MathBuiltins
@@ -7408,11 +7408,14 @@ impl CCodegen:
                 fail("fmt.to_str expects one argument")
                 return "    abort();"
             let val_operand = call_arg_operand(body, args_id, 0)
-            let val_text = operand_text(body, val_operand)
+            var val_text = operand_text(body, val_operand)
             var val_tid = operand_tid(body, val_operand)
             if val_tid == 0 or is_void_tid(val_tid):
                 val_tid = sema.ty_i64 as i32
-            let resolved = sema.resolve_alias(val_tid as TypeId)
+            var resolved = sema.resolve_alias(val_tid as TypeId)
+            while sema.get_type_kind(resolved) == TypeKind.TY_REF and not sema.type_layout_is_str_view(resolved as i32):
+                val_text = "(*(" ++ val_text ++ "))"
+                resolved = sema.resolve_alias(sema.get_type_d0(resolved) as TypeId)
             let tk = fmt_value_kind(resolved as i32)
             // A payload enum — a declared one or a generic instance such as
             // Option[&str] — formats its variant and payload, as

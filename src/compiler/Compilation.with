@@ -20,7 +20,9 @@ use compiler.Compilation.Config
 use compiler.Backend
 use compiler.CodegenUnits
 use compiler.Frontend
+use compiler.FrontendCore
 use compiler.Link
+use compiler.LinkCommand
 use compiler.ProjectConfig
 use compiler.DriverOptions
 use compiler.AbiStamp
@@ -649,6 +651,7 @@ impl Compilation:
                 if embedded_bundle_name(bi) != "rt": missing.push(embedded_bundle_name(bi))
                 continue
             let name = embedded_bundle_name(bi)
+            bundle_interfaces_record_embedded_providers(name, embedded_bundle_interface_text(bi))
             // The emit-C lane compiles every module in-unit and links no
             // corpus bundle (--emit-c refuses --link-bundle), so a corpus
             // interface would make its modules declared-only; the runtime's
@@ -2137,6 +2140,11 @@ impl Compilation:
 
     fn print_warnings():
         zcu.print_warnings()
+
+    mut fn take_zcu() -> Zcu:
+        let taken = move self.zcu
+        zcu = Zcu.init()
+        taken
 
     fn tracked_input_paths() -> List[str]:
         let out: List[str] = []

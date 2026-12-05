@@ -1283,7 +1283,7 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
             return session_strdup(s, str_to_cstr(renamed) as *const u8)
         // A tag that is a With keyword is declared escaped; references follow.
         let tag = session_make_str(s, bare)
-        let escaped = ci_escape_reserved(tag)
+        let escaped = clang_bridge_escape_reserved(tag)
         if escaped != tag:
             clang_disposeString(spelling)
             return session_strdup(s, str_to_cstr(escaped) as *const u8)
@@ -6223,15 +6223,9 @@ fn with_cimport_typedef_anon_field_is_bitfield(session: i64, idx: i32, field: i3
     0
 
 // The With name of a C identifier that is a With keyword or collides with
-// the prelude: one list, read where a name is declared (CImport) and where
-// a type refers to it (the record branch above). A struct tagged `it` was
-// declared `it_` and referred to as `it` (#3487).
-fn ci_escape_reserved(name: &str) -> str:
-    // #749: names that collide with the With prelude surface rename the
-    // same way keywords do; extern declarations preserve C linkage via
-    // @[link_name] at their emission sites (a main-file C declaration of
-    // POSIX `write` must become `write_` or it shadows the prelude).
-    // `c_void` is deliberately absent — it is a type spelling.
+// the prelude: kept local here so clang_bridge.o stays standalone (runtime
+// calls alone; matches compiler.CNameEscape.ci_escape_reserved).
+fn clang_bridge_escape_reserved(name: &str) -> str:
     if name == "print" or name == "eprint" or name == "write" or name == "ewrite": return name ++ "_"
     if name == "print_i32" or name == "print_i64" or name == "print_bool": return name ++ "_"
     if name == "assert" or name == "require" or name == "check": return name ++ "_"
@@ -6289,4 +6283,5 @@ fn ci_escape_reserved(name: &str) -> str:
     if name == "with": return "with_"
     if name == "yield": return "yield_"
     with_str_clone_ref(name)
+
 
