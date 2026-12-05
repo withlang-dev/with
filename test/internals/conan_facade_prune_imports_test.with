@@ -1,0 +1,47 @@
+//! expect-stdout: ok
+// Verifies contract.with import pruning (dropping headers already transitively
+// included by a kept header) and umbrella-header consolidation when multiple
+// independent headers share identical c_import link clauses.
+use compiler.ConanClient
+use compiler.Runtime
+
+fn main:
+    let tmp = runtime_temp_dir() ++ f"/with-prune-imports-test-{runtime_getpid()}"
+    let _rm0 = runtime_remove_tree(tmp)
+
+    // Case 1: `top.h` transitively includes `sub.h` -> `sub.h` is pruned,
+    // leaving a single direct `use c_import("top.h", link: "demo")` with no
+    // umbrella file created.
+    let inc1 = tmp ++ "/case1/include"
+    assert(runtime_mkdir_p(inc1) == 0)
+    assert(runtime_write_file(inc1 ++ "/sub.h", "#ifndef SUB_H\n#define SUB_H\nint sub_fn(int x);\n#endif\n") == 0)
+    assert(runtime_write_file(inc1 ++ "/top.h", "#ifndef TOP_H\n#define TOP_H\n#include \"sub.h\"\nint top_fn(int x);\n#endif\n") == 0)
+    let c1 = tmp ++ "/case1/contract.with"
+    assert(runtime_write_file(c1, "use c_import(\"sub.h\", link: \"demo\")\nuse c_import(\"top.h\", link: \"demo\")\n\ncontract demo:\n    fn top_fn\n") == 0)
+    conan_prune_redundant_contract_imports("demo", c1, &[inc1], &[])
+    let out1 = runtime_read_file(c1)
+    assert(out1.contains("use c_import(\"top.h\", link: \"demo\")"))
+    assert(not out1.contains("use c_import(\"sub.h\""))
+    assert(runtime_file_exists(inc1 ++ "/__with_facade_demo.h") == 0)
+
+    // Case 2: `a.h` and `b.h` both include `common.h` and are independent ->
+    // `common.h` is pruned and `a.h` + `b.h` consolidate into one verified
+    // `__with_facade_multi_pkg.h` umbrella header.
+    let inc2 = tmp ++ "/case2/include"
+    assert(runtime_mkdir_p(inc2) == 0)
+    assert(runtime_write_file(inc2 ++ "/common.h", "#ifndef COMMON_H\n#define COMMON_H\ntypedef int common_t;\n#endif\n") == 0)
+    assert(runtime_write_file(inc2 ++ "/a.h", "#ifndef A_H\n#define A_H\n#include \"common.h\"\ncommon_t a_fn(common_t x);\n#endif\n") == 0)
+    assert(runtime_write_file(inc2 ++ "/b.h", "#ifndef B_H\n#define B_H\n#include \"common.h\"\ncommon_t b_fn(common_t x);\n#endif\n") == 0)
+    let c2 = tmp ++ "/case2/contract.with"
+    assert(runtime_write_file(c2, "use c_import(\"common.h\", link: \"multi\")\nuse c_import(\"a.h\", link: \"multi\")\nuse c_import(\"b.h\", link: \"multi\")\n\ncontract multi_pkg:\n    fn a_fn\n") == 0)
+    conan_prune_redundant_contract_imports("multi-pkg", c2, &[inc2], &[])
+    let out2 = runtime_read_file(c2)
+    assert(out2.contains("use c_import(\"__with_facade_multi_pkg.h\", link: \"multi\")"))
+    assert(not out2.contains("use c_import(\"common.h\""))
+    assert(not out2.contains("use c_import(\"a.h\""))
+    assert(not out2.contains("use c_import(\"b.h\""))
+    let umb = runtime_read_file(inc2 ++ "/__with_facade_multi_pkg.h")
+    assert(umb.contains("#include \"a.h\"") and umb.contains("#include \"b.h\"") and not umb.contains("common.h"))
+
+    let _rm1 = runtime_remove_tree(tmp)
+    print("ok")
