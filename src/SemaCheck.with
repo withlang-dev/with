@@ -13790,7 +13790,7 @@ impl Sema:
             di = displaced_fn_prev[di]
         if lookup_named_type_visible(sym) != 0 and is_ci_visible(sym) and declared_or_imported_here(sym):
             return f"the type `{name}`"
-        if variant_lookup.contains(sym) and is_ci_visible(sym):
+        if variant_lookup.contains(sym) and is_ci_visible(sym) and variant_declared_or_imported_here(sym):
             return f"the variant `{name}`"
         let cur = module_index_by_path.get(with_str_clone_ref(current_module_path)) ?? -1
         for ni in 0..ns_names.len():
@@ -13806,6 +13806,22 @@ impl Sema:
             let path = with_str_clone_ref(decl_visibility_paths[i])
             if not sema_path_is_std_builtins(path) and (path == current_module_path or module_is_visible_from_current(path) != 0): return true
             i = decl_visibility_prev[i]
+        false
+
+    // Whether any enum declaring bare variant `sym` is declared in or visible
+    // from the current module (§9.5, D260).
+    fn variant_declared_or_imported_here(sym: i32) -> bool:
+        let owners = variant_owner_tids.get(sym)
+        if owners.is_none():
+            return false
+        for tid in owners.unwrap():
+            let owner_resolved = resolve_alias(tid as TypeId) as i32
+            let owner_sym = get_type_name(owner_resolved as TypeId)
+            let decl = type_decl_nodes_by_tid.get(owner_resolved) ?? (type_decl_nodes.get(owner_sym) ?? 0)
+            if decl == 0: continue
+            let path = node_module_path_view(decl)
+            if not sema_path_is_std_builtins(path) and (path == current_module_path or module_is_visible_from_current(path) != 0):
+                return true
         false
 
     // §9.5 (D260): a method declared outside its type's package reaches the

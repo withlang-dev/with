@@ -11343,7 +11343,7 @@ impl Sema:
                 i += 6
                 if footprint_is_whole(caller_sig, caller_pi):
                     continue
-                let callee_opaque = callee_sig < 0 or footprint_is_whole(callee_sig, callee_pi) or sig_package(callee_sig) != sig_package(caller_sig)
+                let callee_opaque = callee_sig < 0 or footprint_is_whole(callee_sig, callee_pi) or sig_is_bodiless(callee_sig) or sig_package(callee_sig) != sig_package(caller_sig)
                 if callee_opaque:
                     if prefix_count == 0:
                         changed = footprint_set_whole_why(caller_sig, caller_pi, "opaque callee") or changed

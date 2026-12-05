@@ -190,5 +190,120 @@ fn main:
             failures += 1
         line_no += 1
 
+    // 4. #684 Phase 2: verify `build/compiler_layers.with` accounts for every
+    //    `src/` module in the compiler graph cleanly with zero cross-layer
+    //    cycles, zero undeclared layer dependencies, and zero missing files.
+    let layers_src = read_file("build/compiler_layers.with") ?? ""
+    assert(layers_src.len() > 0)
+    var layer_names: List[str] = []
+    var layer_roots: List[str] = []
+    var layer_mods: List[List[str]] = []
+    var layer_deps: List[List[str]] = []
+    var layer_idx_by_name: HashMap[str, i32] = HashMap.new()
+    var non_driver_rels: List[str] = []
+    let cl_lines = layers_src.split("\n")
+    var li: isize = 0
+    while li < cl_lines.len():
+        let trimmed = cl_lines[li].trim()
+        if trimmed == "layers.push(cl_layer(" and li + 4 < cl_lines.len():
+            let raw_name = cl_lines[li + 1].trim()
+            let raw_root = cl_lines[li + 2].trim()
+            let raw_mods = cl_lines[li + 3].trim()
+            let raw_deps = cl_lines[li + 4].trim()
+            let lname = raw_name.slice(1, raw_name.len() - 2)
+            let lroot = raw_root.slice(1, raw_root.len() - 2)
+            let lmods_csv = raw_mods.slice(1, raw_mods.len() - 2)
+            let ldeps_csv = raw_deps.slice(1, raw_deps.len() - 2)
+            let idx = layer_names.len() as i32
+            layer_names.push(lname.to_owned())
+            layer_roots.push(lroot.to_owned())
+            layer_idx_by_name.insert(lname.to_owned(), idx)
+            var mods: List[str] = []
+            for m in lmods_csv.split(","):
+                let mt = m.trim()
+                if mt.len() > 0:
+                    mods.push(mt.to_owned())
+            layer_mods.push(mods)
+            var deps: List[str] = []
+            for d in ldeps_csv.split(","):
+                let dt = d.trim()
+                if dt.len() > 0:
+                    deps.push(dt.to_owned())
+            layer_deps.push(deps)
+            li += 5
+            continue
+        if trimmed.starts_with("cl_split_csv(\"") and trimmed.ends_with("\")"):
+            let csv = trimmed.slice(14, trimmed.len() - 2)
+            for m in csv.split(","):
+                let mt = m.trim()
+                if mt.len() > 0:
+                    non_driver_rels.push(mt.to_owned())
+        li += 1
+    assert(layer_names.len() >= 10)
+
+    var src_rel_to_layer: HashMap[str, i32] = HashMap.new()
+    var mod_to_layer: HashMap[str, i32] = HashMap.new()
+    for idx in 0..layer_names.len():
+        if layer_mods[idx].len() == 0:
+            print(f"FAIL: compiler layer '{layer_names[idx]}' has no modules")
+            failures += 1
+        for dep in layer_deps[idx]:
+            let dep_idx = lookup_module_id(layer_idx_by_name, dep)
+            if dep_idx < 0 or dep_idx >= (idx as i32):
+                print(f"FAIL: compiler layer '{layer_names[idx]}' depends on non-earlier layer '{dep}'")
+                failures += 1
+        for rel in layer_mods[idx]:
+            if not rel.ends_with(".with"):
+                print(f"FAIL: compiler layer '{layer_names[idx]}' module '{rel}' does not end with .with")
+                failures += 1
+                continue
+            let dotted = rel.slice(0, rel.len() - 5).replace("/", ".")
+            if mod_to_layer.contains(dotted):
+                print(f"FAIL: duplicate compiler layer module '{dotted}'")
+                failures += 1
+            mod_to_layer.insert(dotted, idx as i32)
+            if layer_roots[idx] == "src":
+                src_rel_to_layer.insert(rel.to_owned(), idx as i32)
+
+    let main_id = require_module_id(module_ids, "main")
+    for rel in non_driver_rels:
+        if src_rel_to_layer.contains(rel):
+            print(f"FAIL: src/{rel} listed in both a compiler layer and non-driver list")
+            failures += 1
+        let dotted = rel.slice(0, rel.len() - 5).replace("/", ".")
+        let mid = lookup_module_id(module_ids, dotted)
+        if mid >= 0 and can_reach(edges, main_id, mid):
+            print(f"FAIL: src/{rel} is reachable from src/main.with but listed as non-driver")
+            failures += 1
+
+    // Every `.with` file in `src/` must be `main.with`, in a layer, or in non_driver_rels.
+    for p in paths:
+        let rel = p.slice(4, p.len())
+        if rel == "main.with":
+            continue
+        if not src_rel_to_layer.contains(rel) and not non_driver_rels.contains(rel):
+            print(f"FAIL: src/{rel} is missing from build/compiler_layers.with")
+            failures += 1
+
+    // Every cross-layer import inside `src/` must target a declared earlier layer.
+    for idx in 0..layer_names.len():
+        if layer_roots[idx] != "src":
+            continue
+        for rel in layer_mods[idx]:
+            let dotted = rel.slice(0, rel.len() - 5).replace("/", ".")
+            let mid = lookup_module_id(module_ids, dotted)
+            if mid < 0:
+                print(f"FAIL: build/compiler_layers.with names missing file src/{rel}")
+                failures += 1
+                continue
+            for dst_mid in edges[mid]:
+                let dst_layer = lookup_module_id(mod_to_layer, names[dst_mid])
+                if dst_layer < 0:
+                    print(f"FAIL: src/{rel} imports unlayered module {names[dst_mid]}")
+                    failures += 1
+                else if dst_layer != (idx as i32) and not layer_deps[idx].contains(layer_names[dst_layer]):
+                    print(f"FAIL: layer '{layer_names[idx]}' ({rel}) imports '{names[dst_mid]}' from layer '{layer_names[dst_layer]}', which is not in its deps")
+                    failures += 1
+
     assert(failures == 0)
     print("ok")

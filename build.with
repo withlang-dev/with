@@ -18,6 +18,7 @@ use build.source_fetch
 use build.wo
 use build.rt_bundle
 use build.compiler_bundle
+use build.compiler_layers
 use build.examples
 use build.sema_order
 use build.tools_lane
@@ -146,6 +147,101 @@ fn compiler_bundle_target() -> Target:
 // A test lane whose files import the compiler's modules links their bundle.
 fn links_compiler_bundle(lane: Target) -> Target:
     lane.arg("--link-bundle").arg(COMPILER_BUNDLE_DIR ++ "/compiler").input(COMPILER_BUNDLE_DIR ++ "/compiler.o").dep("compiler-bundle")
+
+fn compiler_layer_roots_target() -> Target:
+    var t = target_new(.Action, "compiler-layer-roots", "").output("out/gen/compiler-layers/.ready")
+    t.action = run_compiler_layer_roots_action
+    t = t.input("build/compiler_layers.with")
+    for layer in compiler_layers():
+        t = t.extra_output(compiler_layer_root_path(layer.name))
+    t.write_scope("out/gen/compiler-layers")
+
+// #684 Phase 2: per-layer separate compilation targets for stage2 (by
+// with-stage1) and stage3/link-compiler (by with-stage2). Each layer builds
+// `<dir>/<name>/<name>.{o,wi,manifest}` in parallel with sibling waves, then a
+// tiny `-iface` target hashes ONLY `.wi` + `.manifest` so BuildGraph `[cutoff]`
+// skips downstream layers whenever a body edit leaves the interface unchanged.
+fn add_compiler_layer_targets(out0: Build, ctx: &BuildCtx, stage_name: &str, compiler_bin: &str, compiler_dep: &str, runtime_root: &str, runtime_dep: &str, corpus_plans: &List[WoBundle]) -> Build:
+    var out = out0
+    let layers = compiler_layers()
+    for layer in layers:
+        let subdir = compiler_layer_subdir(stage_name, layer.name)
+        let prefix = compiler_layer_prefix(stage_name, layer.name)
+        let root_path = compiler_layer_root_path(layer.name)
+        let tname = compiler_layer_target_name(stage_name, layer.name)
+        let iname = compiler_layer_iface_target_name(stage_name, layer.name)
+        var t = target_new(.Action, build_owned_text(tname), "").output(prefix ++ ".o")
+        t.action = run_compiler_layer_build_action
+        t = t.compiler(compiler_bin)
+        t = t.input(build_owned_text(compiler_bin))
+        t = t.dep(build_owned_text(compiler_dep))
+        t = t.dep(build_owned_text(runtime_dep))
+        t = t.dep("compiler-layer-roots")
+        t = t.input(build_owned_text(root_path))
+        t = t.input(runtime_root ++ "/.producer")
+        t = t.input(runtime_root ++ "/rt.wi").input(runtime_root ++ "/rt.manifest")
+        t = t.arg("compiler=" ++ compiler_bin)
+        t = t.arg("name=" ++ layer.name)
+        t = t.arg("tree-root=" ++ layer.root)
+        t = t.arg("root=" ++ root_path)
+        t = t.arg("dir=" ++ subdir)
+        t = t.arg("runtime-root=" ++ runtime_root)
+        t = t.arg("modules=" ++ compiler_layer_modules_csv(layer))
+        t = t.arg("rss-limit-bytes=2147483648")
+        t = t.input("docs/with-abi.sha256")
+        t = t.input("build/compiler_layers.with")
+        if layer.root == "out/gen":
+            t = t.dep("compat-runtime-source").dep("embedded-clang-resource-source")
+        for mod_rel in layer.modules:
+            t = t.input(layer.root ++ "/" ++ mod_rel)
+        for dep_name in layer.deps:
+            let dep_idx = compiler_layer_find(&layers, dep_name)
+            if dep_idx >= 0:
+                let dep_layer = &layers[dep_idx]
+                let dep_prefix = compiler_layer_prefix(stage_name, dep_name)
+                t = t.arg("link-bundle=" ++ dep_layer.root ++ "=" ++ dep_prefix)
+                // Early cutoff (D50): downstream layers depend on the upstream
+                // `-iface` gate and its `.wi` + `.manifest` ONLY — never `.o`.
+                t = t.dep(compiler_layer_iface_target_name(stage_name, dep_name))
+                t = t.input(dep_prefix ++ ".wi")
+                t = t.input(dep_prefix ++ ".manifest")
+                t = t.input(dep_prefix ++ ".iface")
+        for plan in corpus_plans:
+            let wo_p = wo_prefix(plan)
+            t = t.arg("link-wo=" ++ wo_p)
+            t = t.input(wo_p ++ ".wi").input(wo_p ++ ".manifest")
+            t = t.dep(wo_build_target_name(plan))
+        t = t.extra_output(prefix ++ ".wi")
+        t = t.extra_output(prefix ++ ".manifest")
+        t = t.write_scope(build_owned_text(subdir))
+        t = t.write_scope("out/command/" ++ tname)
+        t = t.timeout(1800000)
+        t = t.allow_parallel()
+        out = out.add_target(t)
+
+        var iface = target_new(.Action, build_owned_text(iname), "").output(prefix ++ ".iface")
+        iface.action = run_compiler_layer_iface_action
+        iface = iface.arg("dir=" ++ subdir)
+        iface = iface.arg("name=" ++ layer.name)
+        iface = iface.input(prefix ++ ".wi").input(prefix ++ ".manifest")
+        iface = iface.input("tools/with-sha256.with")
+        iface = iface.dep(build_owned_text(tname)).dep("with-sha256")
+        iface = iface.write_scope(build_owned_text(subdir))
+        iface = iface.write_scope("out/command/" ++ iname)
+        iface = iface.allow_parallel()
+        out = out.add_target(iface)
+    out
+
+fn target_with_compiler_layer_bundles(target: Target, ctx: &BuildCtx, stage_name: &str) -> Target:
+    var out = target.arg("rss-limit-bytes=2147483648")
+    let root = ctx.project_info().project_root()
+    for layer in compiler_layers():
+        let prefix = compiler_layer_prefix(stage_name, layer.name)
+        out = out.arg("--link-bundle")
+        out = out.arg(build_project_abs(root, layer.root) ++ "=" ++ build_project_abs(root, prefix))
+        out = out.input(prefix ++ ".o").input(prefix ++ ".wi").input(prefix ++ ".manifest")
+        out = out.dep(compiler_layer_target_name(stage_name, layer.name))
+    out
 
 // The runtime bundle as the `wo_rt_*` blobs of an embed target.
 fn target_with_rt_bundle_blobs(target: Target, dir: &str, dep: &str) -> Target:
@@ -4151,13 +4247,19 @@ pub fn build(ctx: BuildCtx) -> Build:
     with1_wasm = with1_wasm.dep("compat-runtime-source")
     out = out.add_target(with1_wasm)
 
+    // #684 Phase 2: per-layer separate compilation for stage2 (by with-stage1)
+    // and stage3/link-compiler (by with-stage2).
+    out = out.add_target(compiler_layer_roots_target())
+    out = add_compiler_layer_targets(out, &ctx, "stage2", bootstrap_compiler_bin("with-stage1"), "stage1", "out/bootstrap/lib", "stage1-runtime", &corpus_plans)
+    out = add_compiler_layer_targets(out, &ctx, "stage3", stage_compiler_bin("with-stage2"), "stage2", "out/lib", "runtime-producer", &corpus_plans)
+
     var stage2 = target_new(.Action, "stage2", "").output(stage_compiler_bin("with-stage2"))
     stage2 = target_with_dsym(stage2, &ctx, stage_compiler_bin("with-stage2"))
     stage2 = target_with_pdb(stage2, stage_compiler_bin("with-stage2"))
     stage2.action = run_with_compiler_build_action
     stage2 = stage2.compiler(bootstrap_compiler_bin("with-stage1"))
     stage2 = stage2.input("out/gen/main.with")
-    stage2 = target_with_compiler_source_inputs(stage2, ctx)
+    stage2 = target_with_compiler_layer_bundles(stage2, &ctx, "stage2")
     stage2 = stage2.arg("-O1")
     stage2 = stage2.extra_output("out/command/stage2")
     stage2 = stage2.timeout(1800000)
@@ -4191,7 +4293,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     stage3.action = run_with_compiler_build_action
     stage3 = stage3.compiler(stage_compiler_bin("with-stage2"))
     stage3 = stage3.input("out/gen/main.with")
-    stage3 = target_with_compiler_source_inputs(stage3, ctx)
+    stage3 = target_with_compiler_layer_bundles(stage3, &ctx, "stage3")
     stage3 = stage3.arg("-O1")
     stage3 = stage3.extra_output("out/command/stage3")
     stage3 = stage3.timeout(1800000)
@@ -4273,8 +4375,21 @@ pub fn build(ctx: BuildCtx) -> Build:
     var fixpoint_compare = target_new(.Action, "fixpoint-compare", "").output("out/.build-state/fixpoint-compare.txt")
     fixpoint_compare.action = run_fixpoint_compare_units_action
     fixpoint_compare = fixpoint_compare.input(build_owned_text(FIXPOINT_STAGE2_UNITS)).input(build_owned_text(FIXPOINT_STAGE3_UNITS))
+    fixpoint_compare = fixpoint_compare.input(host_bin("out/bin/with-sha256"))
+    fixpoint_compare = fixpoint_compare.arg("left-dir=" ++ compiler_layer_dir("stage2"))
+    fixpoint_compare = fixpoint_compare.arg("right-dir=" ++ compiler_layer_dir("stage3"))
+    for fl in compiler_layers():
+        let fl_name = fl.name
+        let s2_p = compiler_layer_prefix("stage2", fl_name)
+        let s3_p = compiler_layer_prefix("stage3", fl_name)
+        fixpoint_compare = fixpoint_compare.arg("layer=" ++ fl_name)
+        fixpoint_compare = fixpoint_compare.input(s2_p ++ ".o").input(s2_p ++ ".wi").input(s2_p ++ ".manifest")
+        fixpoint_compare = fixpoint_compare.input(s3_p ++ ".o").input(s3_p ++ ".wi").input(s3_p ++ ".manifest")
+        fixpoint_compare = fixpoint_compare.dep(compiler_layer_target_name("stage2", fl_name))
+        fixpoint_compare = fixpoint_compare.dep(compiler_layer_target_name("stage3", fl_name))
     fixpoint_compare = fixpoint_compare.write_scope("out/.build-state")
-    fixpoint_compare = fixpoint_compare.dep("stage2").dep("link-compiler")
+    fixpoint_compare = fixpoint_compare.write_scope("out/command/fixpoint-compare")
+    fixpoint_compare = fixpoint_compare.dep("stage2").dep("link-compiler").dep("with-sha256")
     out = out.add_target(fixpoint_compare)
 
     var bless_manifest = target_new(.Action, "bless-manifest", "").output("out/.build-state/blessed-manifest")
@@ -4610,7 +4725,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     compiler.action = run_with_compiler_build_action
     compiler = compiler.compiler(stage_compiler_bin("with-stage2"))
     compiler = compiler.input("out/gen/main.with")
-    compiler = target_with_compiler_source_inputs(compiler, ctx)
+    compiler = target_with_compiler_layer_bundles(compiler, &ctx, "stage3")
     compiler = compiler.arg("-O1")
     // stage2's compile of the compiler, unit by unit (see fixpoint-compare).
     compiler = compiler.arg("unit-digests=" ++ FIXPOINT_STAGE3_UNITS).extra_output(build_owned_text(FIXPOINT_STAGE3_UNITS))

@@ -645,13 +645,15 @@ impl BundleEmitter:
         // A private global is printed only as a returned view's origin (or when
         // referenced by a carried generic/comptime body).
         let is_pub = (flags / 2) % 2 != 0
-        // An internal tree bundle (not a package) prints every constant so its
-        // own package's tests can name them. A package bundle prints `pub`
-        // constants plus any private constant a carried generic/comptime body uses.
+        // An internal tree bundle (not a package or stdpkg) prints every
+        // constant and global binding so sibling layers/tests of its own
+        // package can name them (D100). A package or stdpkg bundle prints
+        // `pub` bindings plus any private origin or carried binding.
+        let intra_tree = tree and not is_package and not is_stdpkg
         if is_const:
             if not is_pub and not (tree and not is_package) and not carried_needed_syms.contains(name_sym):
                 return
-        else if not is_pub and not origin_global_names.contains(name) and not carried_needed_syms.contains(name_sym):
+        else if not is_pub and not intra_tree and not origin_global_names.contains(name) and not carried_needed_syms.contains(name_sym):
             return
         let mod_path = with_str_clone_ref(decl_modules[di])
         context = mod_path ++ ": " ++ (if is_const: "const " else: "global ") ++ name
@@ -1216,6 +1218,7 @@ impl BundleEmitter:
                 // the tree's own tests, which reach such a global only by
                 // importing that engine raw.
                 if tree and not corpus_global_names.contains(name): continue
+                if tree and not is_package and not is_stdpkg and not global_is_pub_export(name) and not origin_global_names.contains(name): continue
                 if not declared.contains(entrie):
                     let fix = if has_clause: "add '" ++ name ++ "' to " ++ fn_name ++ "'s `writes` clause" else: "add 'writes " ++ name ++ "' to " ++ fn_name ++ "'s declaration"
                     let what = if origin_global_names.contains(name) and not global_is_pub_export(name): "global `" ++ name ++ "`, an origin of an exported function's returned view," else: "exported global `" ++ name ++ "`"

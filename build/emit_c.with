@@ -4,6 +4,7 @@ use std.build
 use std.process
 use std.sysinfo
 use build.compiler
+use build.compiler_layers
 use build.budget
 fn emit_c_owned_text(s: &str): s ++ ""
 
@@ -628,7 +629,7 @@ fn emitc_migrate_compiler_c(ctx: &ActionCtx, compiler_path: &str, main_c: &str, 
     // Measured ~520 s on M-series Mac; 2700 s fits the 3x CI runner budget (#3700).
     emitc_run_capture(ctx, "migrate-compiler-c", argv, 2700000)
 
-fn emitc_build_with_compiler(ctx: &ActionCtx, compiler_path: &str, source_w: &str, output_path: &str, label: &str, no_prelude: bool = false, unit_digests: &str = "") -> i32:
+fn emitc_build_with_compiler(ctx: &ActionCtx, compiler_path: &str, source_w: &str, output_path: &str, label: &str, no_prelude: bool = false, unit_digests: &str = "", link_stage2_layers: bool = false) -> i32:
     let root = ctx.project_info().project_root()
     var argv: List[str] = List.new()
     argv |> push(emitc_abs(root, compiler_path))
@@ -636,6 +637,11 @@ fn emitc_build_with_compiler(ctx: &ActionCtx, compiler_path: &str, source_w: &st
     argv |> push(emitc_abs(root, source_w))
     if no_prelude:
         argv |> push("--no-prelude")
+    if link_stage2_layers:
+        for layer in compiler_layers():
+            let prefix = compiler_layer_prefix("stage2", layer.name)
+            argv |> push("--link-bundle")
+            argv |> push(emitc_abs(root, layer.root) ++ "=" ++ emitc_abs(root, prefix))
     argv |> push("-O1")
     argv |> push("-o")
     argv |> push(emitc_abs(root, output_path))
@@ -906,7 +912,7 @@ pub fn run_emit_c_roundtrip_action(ctx: ActionCtx) -> i32:
     if rc != 0: return rc
     rc = emitc_run_compiler_test_suite(ctx, with_roundtrip, "with-roundtrip")
     if rc != 0: return rc
-    rc = emitc_build_with_compiler(ctx, with_roundtrip, "out/gen/main.with", with_rebuilt_by_roundtrip, "build-compiler-with-roundtrip", false, roundtrip_units)
+    rc = emitc_build_with_compiler(ctx, with_roundtrip, "out/gen/main.with", with_rebuilt_by_roundtrip, "build-compiler-with-roundtrip", false, roundtrip_units, true)
     if rc != 0: return rc
     let version = emitc_trim(fs.read_text("out/gen/version.txt"))
     if version.len() == 0:
