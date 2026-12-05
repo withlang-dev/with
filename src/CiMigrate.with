@@ -809,8 +809,19 @@ fn ci_migrate_preamble_text():
     p = p ++ "extern fn strncmp(a: *const c_char, b: *const c_char, n: i64) -> i32\n"
     p = p ++ "extern fn strchr(s: *const c_char, c: i32) -> *mut c_char\n"
     p = p ++ "extern fn memchr(s: *const c_void, c: i32, n: i64) -> *mut c_void\n"
-    for name in ["isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isxdigit", "isprint", "isgraph", "ispunct", "iscntrl", "tolower", "toupper"]:
-        p = p ++ "extern fn " ++ name ++ "(c: i32) -> i32\n"
+    p = p ++ "extern fn isalpha(c: i32) -> i32\n"
+    p = p ++ "extern fn isdigit(c: i32) -> i32\n"
+    p = p ++ "extern fn isalnum(c: i32) -> i32\n"
+    p = p ++ "extern fn isspace(c: i32) -> i32\n"
+    p = p ++ "extern fn isupper(c: i32) -> i32\n"
+    p = p ++ "extern fn islower(c: i32) -> i32\n"
+    p = p ++ "extern fn isxdigit(c: i32) -> i32\n"
+    p = p ++ "extern fn isprint(c: i32) -> i32\n"
+    p = p ++ "extern fn isgraph(c: i32) -> i32\n"
+    p = p ++ "extern fn ispunct(c: i32) -> i32\n"
+    p = p ++ "extern fn iscntrl(c: i32) -> i32\n"
+    p = p ++ "extern fn tolower(c: i32) -> i32\n"
+    p = p ++ "extern fn toupper(c: i32) -> i32\n"
     // c_void comes from the prelude's builtins; re-declaring it here would
     // shadow the foundation module out of the program (#750).
     //
