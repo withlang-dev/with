@@ -3,6 +3,8 @@
 // Speaks JSON-RPC 2.0 over stdio using Content-Length framing.
 // Reuses the compiler frontend for diagnostics.
 
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use Ast
 use Lexer
@@ -740,7 +742,7 @@ impl LspState:
                 let decl = slow_pool.get_decl(di)
                 let kind = slow_pool.kind(decl)
                 if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_TRAIT_DECL or kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_EXTERN_FN:
-                    let name = slow_intern.resolve(slow_pool.get_data0(decl))
+                    let name = slow_intern.resolve(slow_pool.get_data0(decl) as Symbol)
                     if name == token_text:
                         let ds = slow_pool.get_start(decl)
                         var def_uri = with_str_clone_ref(uri)
@@ -766,7 +768,7 @@ impl LspState:
             let decl = parsed.pool.get_decl(di)
             let kind = parsed.pool.kind(decl)
             if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_TRAIT_DECL or kind == NodeKind.NK_LET_DECL:
-                let name = parsed.intern.resolve(parsed.pool.get_data0(decl))
+                let name = parsed.intern.resolve(parsed.pool.get_data0(decl) as Symbol)
                 if name == token_text:
                     let ds = parsed.pool.get_start(decl)
                     let dl = lsp_offset_to_line(text, ds)
@@ -848,22 +850,22 @@ impl LspState:
             let decl = pool.get_decl(di)
             let kind = pool.kind(decl)
             if kind == NodeKind.NK_FN_DECL:
-                if intern.resolve(pool.get_data0(decl)) == token_text:
+                if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
                     hover = "fn " ++ token_text
                     decl_start = pool.get_start(decl)
                     break
             if kind == NodeKind.NK_TYPE_DECL:
-                if intern.resolve(pool.get_data0(decl)) == token_text:
+                if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
                     hover = "type " ++ token_text
                     decl_start = pool.get_start(decl)
                     break
             if kind == NodeKind.NK_TRAIT_DECL:
-                if intern.resolve(pool.get_data0(decl)) == token_text:
+                if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
                     hover = "trait " ++ token_text
                     decl_start = pool.get_start(decl)
                     break
             if kind == NodeKind.NK_LET_DECL:
-                if intern.resolve(pool.get_data0(decl)) == token_text:
+                if intern.resolve(pool.get_data0(decl) as Symbol) == token_text:
                     hover = "let " ++ token_text
                     decl_start = pool.get_start(decl)
                     break
@@ -952,7 +954,7 @@ impl LspState:
                 let decl = parsed.pool.get_decl(di)
                 if parsed.pool.kind(decl) != NodeKind.NK_TYPE_DECL:
                     continue
-                let dname = parsed.intern.resolve(parsed.pool.get_data0(decl))
+                let dname = parsed.intern.resolve(parsed.pool.get_data0(decl) as Symbol)
                 if dname != type_name:
                     continue
                 let sub = type_decl_sub_kind(parsed.pool.get_data2(decl))
@@ -964,7 +966,7 @@ impl LspState:
                 for fi in 0..fc:
                     let field_name_node = parsed.pool.get_extra(es + 1 + fi * 3)
                     if field_name_node != 0:
-                        let fname = parsed.intern.resolve(field_name_node)
+                        let fname = parsed.intern.resolve(field_name_node as Symbol)
                         if fname.len() > 0:
                             if not first: items = items ++ ","
                             first = false
@@ -977,7 +979,7 @@ impl LspState:
                 let decl = parsed.pool.get_decl(di)
                 if parsed.pool.kind(decl) != NodeKind.NK_FN_DECL:
                     continue
-                let dname = parsed.intern.resolve(parsed.pool.get_data0(decl))
+                let dname = parsed.intern.resolve(parsed.pool.get_data0(decl) as Symbol)
                 if dname.starts_with(prefix) and dname.len() > prefix.len():
                     let method_name = dname.slice(prefix.len(), dname.len())
                     if not first: items = items ++ ","
@@ -988,23 +990,23 @@ impl LspState:
                 let decl = parsed.pool.get_decl(di)
                 if parsed.pool.kind(decl) != NodeKind.NK_IMPL_DECL:
                     continue
-                let impl_type = parsed.intern.resolve(parsed.pool.get_data0(decl))
+                let impl_type = parsed.intern.resolve(parsed.pool.get_data0(decl) as Symbol)
                 if impl_type != type_name:
                     continue
                 let trait_sym = parsed.pool.get_data2(decl)
                 if trait_sym == 0:
                     continue
                 // Find the trait declaration and extract its method names
-                let trait_name = parsed.intern.resolve(trait_sym)
+                let trait_name = parsed.intern.resolve(trait_sym as Symbol)
                 for ti in 0..parsed.pool.decl_count():
                     let tdecl = parsed.pool.get_decl(ti)
                     if parsed.pool.kind(tdecl) != NodeKind.NK_TRAIT_DECL:
                         continue
-                    if parsed.intern.resolve(parsed.pool.get_data0(tdecl)) != trait_name:
+                    if parsed.intern.resolve(parsed.pool.get_data0(tdecl) as Symbol) != trait_name:
                         continue
                     let method_count = parsed.pool.trait_method_count(tdecl)
                     for mi in 0..method_count:
-                        let mname = parsed.intern.resolve(parsed.pool.trait_method_field(tdecl, mi, TRAIT_METHOD_NAME))
+                        let mname = parsed.intern.resolve((parsed.pool.trait_method_field(tdecl, mi, TRAIT_METHOD_NAME)) as Symbol)
                         if mname.len() > 0:
                             if not first: items = items ++ ","
                             first = false
@@ -1041,7 +1043,7 @@ fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str
         let param_start = pool.fn_meta_param_start(meta)
         let param_count = pool.fn_meta_param_count(meta)
         for pi in 0..param_count:
-            let pname = intern.resolve(pool.fn_param_name(param_start, pi))
+            let pname = intern.resolve((pool.fn_param_name(param_start, pi)) as Symbol)
             if pname == receiver:
                 let ptype_node = pool.fn_param_type(param_start, pi)
                 if ptype_node > 0:
@@ -1060,7 +1062,7 @@ fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str
             if pool.kind(stmt as NodeId) != NodeKind.NK_LET_BINDING:
                 continue
             let sym = pool.get_data0(stmt as NodeId)
-            if sym != 0 and intern.resolve(sym) == receiver:
+            if sym != 0 and intern.resolve(sym as Symbol) == receiver:
                 // Check for type annotation — data2 has flags, but the
                 // value expression (data1) might give type info
                 // For now, check if there's a struct literal as value
@@ -1070,7 +1072,7 @@ fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str
                     if vk == NodeKind.NK_STRUCT_LIT:
                         let struct_sym = pool.get_data0(value as NodeId)
                         if struct_sym != 0:
-                            return with_str_clone_ref(intern.resolve(struct_sym))
+                            return with_str_clone_ref(intern.resolve(struct_sym as Symbol))
                     if vk == NodeKind.NK_STRING_LIT or vk == NodeKind.NK_FSTRING:
                         return "str"
                     if vk == NodeKind.NK_CALL:
@@ -1081,10 +1083,10 @@ fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str
                             if ck == NodeKind.NK_FIELD_ACCESS:
                                 let base = pool.get_data0(callee as NodeId)
                                 if base != 0 and pool.kind(base as NodeId) == NodeKind.NK_IDENT:
-                                    return with_str_clone_ref(intern.resolve(pool.get_data0(base as NodeId)))
+                                    return with_str_clone_ref(intern.resolve((pool.get_data0(base as NodeId)) as Symbol))
                             // fn_name() — look up function return type
                             if ck == NodeKind.NK_IDENT:
-                                let call_name = intern.resolve(pool.get_data0(callee as NodeId))
+                                let call_name = intern.resolve((pool.get_data0(callee as NodeId)) as Symbol)
                                 let ret_type = lsp_fn_return_type(pool, intern, call_name)
                                 if ret_type.len() > 0:
                                     return ret_type
@@ -1095,7 +1097,7 @@ fn lsp_fn_return_type(pool: &AstPool, intern: &InternPool, fn_name: &str) -> str
         let decl = pool.get_decl(di)
         if pool.kind(decl) != NodeKind.NK_FN_DECL:
             continue
-        if intern.resolve(pool.get_data0(decl)) != fn_name:
+        if intern.resolve(pool.get_data0(decl) as Symbol) != fn_name:
             continue
         let meta = pool.find_fn_meta(decl)
         if meta >= 0:
@@ -1108,7 +1110,7 @@ fn lsp_fn_return_type(pool: &AstPool, intern: &InternPool, fn_name: &str) -> str
 fn lsp_type_node_to_name(pool: &AstPool, intern: &InternPool, type_node: i32) -> str:
     let tk = pool.kind(type_node as NodeId)
     if tk == NodeKind.NK_TYPE_NAMED:
-        return with_str_clone_ref(intern.resolve(pool.get_data0(type_node as NodeId)))
+        return with_str_clone_ref(intern.resolve((pool.get_data0(type_node as NodeId)) as Symbol))
     if tk == NodeKind.NK_TYPE_REF:
         let inner = pool.get_data0(type_node as NodeId)
         if inner > 0:
@@ -1116,7 +1118,7 @@ fn lsp_type_node_to_name(pool: &AstPool, intern: &InternPool, type_node: i32) ->
     if tk == NodeKind.NK_TYPE_GENERIC or tk == NodeKind.NK_INDEX:
         let base = pool.get_data0(type_node as NodeId)
         if base > 0 and pool.kind(base as NodeId) == NodeKind.NK_IDENT:
-            return with_str_clone_ref(intern.resolve(pool.get_data0(base as NodeId)))
+            return with_str_clone_ref(intern.resolve((pool.get_data0(base as NodeId)) as Symbol))
     ""
 
 // (helpers removed — items built inline due to pass-by-value)
@@ -1223,16 +1225,16 @@ impl LspState:
             var label = ""
             var ck: i32 = 0
             if kind == NodeKind.NK_FN_DECL:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 ck = 3
             else if kind == NodeKind.NK_TYPE_DECL:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 ck = 22
             else if kind == NodeKind.NK_TRAIT_DECL:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 ck = 8
             else if kind == NodeKind.NK_LET_DECL:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 ck = 6
             if label.len() > 0:
                 if not first:
@@ -1323,7 +1325,7 @@ fn lsp_collect_fn_params(pool: &AstPool, intern: &InternPool, fn_node: NodeId) -
     for pi in 0..param_count:
         let psym = pool.fn_param_name(param_start, pi)
         if psym != 0:
-            let pname = intern.resolve(psym)
+            let pname = intern.resolve(psym as Symbol)
             if pname != "self" and pname.len() > 0:
                 names.push(with_str_clone_ref(pname))
     names
@@ -1341,7 +1343,7 @@ fn lsp_collect_bindings_rec(pool: &AstPool, intern: &InternPool, node: i32, offs
         if node_start < offset:
             let sym = pool.get_data0(nid)
             if sym != 0:
-                let name = intern.resolve(sym)
+                let name = intern.resolve(sym as Symbol)
                 if name.len() > 0:
                     let result: List[str] = []
                     result.push(with_str_clone_ref(name))
@@ -1359,7 +1361,7 @@ fn lsp_collect_bindings_rec(pool: &AstPool, intern: &InternPool, node: i32, offs
         if node_start < offset and offset <= node_end and not pool.for_binding_is_pattern(nid):
             let sym = pool.get_data0(nid)
             if sym != 0:
-                let name = intern.resolve(sym)
+                let name = intern.resolve(sym as Symbol)
                 if name.len() > 0 and name != "_":
                     result.push(with_str_clone_ref(name))
         let for_body = pool.get_data2(nid)
@@ -1544,7 +1546,7 @@ impl LspState:
             let decl = parsed.pool.get_decl(di)
             if parsed.pool.kind(decl) != NodeKind.NK_FN_DECL:
                 continue
-            let name = parsed.intern.resolve(parsed.pool.get_data0(decl))
+            let name = parsed.intern.resolve(parsed.pool.get_data0(decl) as Symbol)
             if name != fn_name:
                 continue
             // Found the function. Build signature label from parameters.
@@ -1555,17 +1557,17 @@ impl LspState:
             let param_count = parsed.pool.fn_meta_param_count(meta)
             var label = "fn " ++ fn_name ++ "("
             for pi in 0..param_count:
-                let pname = parsed.intern.resolve(parsed.pool.fn_param_name(param_start, pi))
+                let pname = parsed.intern.resolve((parsed.pool.fn_param_name(param_start, pi)) as Symbol)
                 let ptype_node = parsed.pool.fn_param_type(param_start, pi)
                 var ptype_str = ""
                 if ptype_node > 0:
                     let ptk = parsed.pool.kind(ptype_node as NodeId)
                     if ptk == NodeKind.NK_TYPE_NAMED:
-                        ptype_str = with_str_clone_ref(parsed.intern.resolve(parsed.pool.get_data0(ptype_node as NodeId)))
+                        ptype_str = with_str_clone_ref(parsed.intern.resolve((parsed.pool.get_data0(ptype_node as NodeId)) as Symbol))
                     else if ptk == NodeKind.NK_TYPE_REF:
                         let inner = parsed.pool.get_data0(ptype_node as NodeId)
                         if inner > 0 and parsed.pool.kind(inner as NodeId) == NodeKind.NK_TYPE_NAMED:
-                            ptype_str = "&" ++ parsed.intern.resolve(parsed.pool.get_data0(inner as NodeId))
+                            ptype_str = "&" ++ parsed.intern.resolve((parsed.pool.get_data0(inner as NodeId)) as Symbol)
                 let param_text = if ptype_str.len() > 0: pname ++ ": " ++ ptype_str else: with_str_clone_ref(pname)
                 if pi > 0:
                     label = label ++ ", "
@@ -1620,7 +1622,7 @@ impl LspState:
             let decl = parsed.pool.get_decl(di)
             let kind = parsed.pool.kind(decl)
             if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_TRAIT_DECL or kind == NodeKind.NK_EXTERN_FN:
-                if parsed.intern.resolve(parsed.pool.get_data0(decl)) == target:
+                if parsed.intern.resolve(parsed.pool.get_data0(decl) as Symbol) == target:
                     is_top_level = true
                     break
         if not is_top_level:
@@ -1728,19 +1730,19 @@ impl LspState:
             var label = ""
             var sk: i32 = 0
             if kind == NodeKind.NK_FN_DECL:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 sk = 12
             else if kind == NodeKind.NK_TYPE_DECL:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 sk = 23
             else if kind == NodeKind.NK_TRAIT_DECL:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 sk = 11
             else if kind == NodeKind.NK_LET_DECL:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 sk = 13
             else if kind == NodeKind.NK_EXTERN_FN:
-                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+                label = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
                 sk = 12
             if label.len() > 0:
                 let ds = pool.get_start(decl)

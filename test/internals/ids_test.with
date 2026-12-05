@@ -19,6 +19,7 @@ fn main:
     let t = type_id_from_raw(23)
     let v = value_id_from_raw(24)
     let s = symbol_from_raw(25)
+    let n = node_id_from_raw(27)
     let a = arena_id_from_raw(26)
 
     assert(def_id_raw(d) == 21)
@@ -26,6 +27,7 @@ fn main:
     assert(type_id_raw(t) == 23)
     assert(value_id_raw(v) == 24)
     assert(symbol_raw(s) == 25)
+    assert(node_id_raw(n) == 27)
     assert(arena_id_raw(a) == 26)
 
     assert(def_id_is_valid(d))
@@ -33,6 +35,8 @@ fn main:
     assert(type_id_is_valid(t))
     assert(value_id_is_valid(v))
     assert(symbol_is_valid(s))
+    assert(node_id_is_valid(n))
+    assert(not node_id_is_valid(node_id_invalid()))
     assert(arena_id_is_valid(a))
 
     print("ok")

@@ -1,3 +1,5 @@
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.TypeId
 // MirVector — MIR lowering of §4.3d SIMD vectors (D78, #1874).
 //
 // Sema decided every vector fact (Sema.vector_ops, vector_swizzles,
@@ -40,13 +42,13 @@ impl MirBuilder:
     mut fn lower_vector_splat_node(node: i32) -> i32:
         let vec_ty: i32 = sema.vector_splats.get(node).unwrap()
         let scalar = lower_vector_raw(node)
-        lower_vector_splat(scalar, vec_ty, ast.get_start(node))
+        lower_vector_splat(scalar, vec_ty, ast.get_start(node as NodeId))
 
     mut fn lower_vector_conversion_node(node: i32) -> i32:
         let target: i32 = sema.vector_conversions.get(node).unwrap()
         let op = lower_vector_raw(node)
         let src_ty = operand_type(op)
-        lower_value_cast(op, src_ty, target, ast.get_start(node))
+        lower_value_cast(op, src_ty, target, ast.get_start(node as NodeId))
 
     // `scalar` as a lane of `vec_ty`: converted to the lane type when Sema
     // accepted a lossless widening of it (§4.2.6).
@@ -101,16 +103,16 @@ impl MirBuilder:
     // The receiver of `v.bits()`, `m.all()`, `v.reduce_add()`: the call's
     // callee is the field access and its base the receiver.
     mut fn lower_vector_receiver(call_node: i32) -> i32:
-        lower_expr(ast.get_data0(ast.get_data0(call_node)))
+        lower_expr(ast.get_data0((ast.get_data0(call_node as NodeId)) as NodeId))
 
     mut fn lower_vector_op(node: i32) -> i32:
         let op: i32 = sema.vector_ops.get(node).unwrap()
         let ty = expr_type(node)
-        let span = ast.get_start(node)
+        let span = ast.get_start(node as NodeId)
         if op == VectorOp.SWIZZLE as i32:
             return lower_vector_swizzle(node, ty, span)
-        let extra_start = ast.get_data1(node)
-        let arg_count = ast.get_data2(node)
+        let extra_start = ast.get_data1(node as NodeId)
+        let arg_count = ast.get_data2(node as NodeId)
         if op == VectorOp.CONSTRUCT as i32:
             let lane = sema.vector_element_type(ty)
             let lanes: List[i32] = []
@@ -134,8 +136,8 @@ impl MirBuilder:
             kind = MirIntrinsic.SIMD_SELECT
         else if op == VectorOp.MASK_LANE as i32:
             // `m[i]`: the mask (node d0) and the index (node d1).
-            args.push(lower_expr(ast.get_data0(node)))
-            args.push(lower_expr(ast.get_data1(node)))
+            args.push(lower_expr(ast.get_data0(node as NodeId)))
+            args.push(lower_expr(ast.get_data1(node as NodeId)))
             kind = MirIntrinsic.SIMD_MASK_LANE
         else:
             args.push(lower_vector_receiver(node))
@@ -161,7 +163,7 @@ impl MirBuilder:
         let lanes_text = if sema.vector_swizzles.contains(node): sema.vector_swizzles.get(node).unwrap() else: ""
         if lanes_text.len() != 1:
             return -1
-        let base_expr = ast.get_data0(node)
+        let base_expr = ast.get_data0(node as NodeId)
         var base = lower_expr_place(base_expr)
         var base_ty = expr_type(base_expr)
         let physical_ty = place_local_type(base)
@@ -171,14 +173,14 @@ impl MirBuilder:
             base = new_deref_place(base)
             base_ty = sema.get_type_d0(sema.resolve_alias(base_ty as TypeId))
         let lane = (lanes_text[0] - '0') as i32
-        vector_lane_place(base, lane, sema.vector_lane_type(base_ty), ast.get_start(node))
+        vector_lane_place(base, lane, sema.vector_lane_type(base_ty), ast.get_start(node as NodeId))
 
     // `m[i] = b`: the mask place gets the mask with lane i set to b. A mask
     // lane is W bits holding a bool, so it is written as a whole-mask
     // store, not through a lane place.
     mut fn lower_mask_lane_write(place_expr: i32, rhs_expr: i32, read_back: i32) -> i32:
-        let span = ast.get_start(place_expr)
-        let base_expr = ast.get_data0(place_expr)
+        let span = ast.get_start(place_expr as NodeId)
+        let base_expr = ast.get_data0(place_expr as NodeId)
         var base = lower_expr_place(base_expr)
         var base_ty = expr_type(base_expr)
         let physical_ty = place_local_type(base)
@@ -188,7 +190,7 @@ impl MirBuilder:
             base = new_deref_place(base)
             base_ty = sema.get_type_d0(sema.resolve_alias(base_ty as TypeId))
         let args: List[i32] = []
-        let idx = lower_expr(ast.get_data1(place_expr))
+        let idx = lower_expr(ast.get_data1(place_expr as NodeId))
         let value = lower_expr(rhs_expr)
         args.push(body.new_operand(OperandKind.OK_COPY, base))
         args.push(idx)
@@ -204,7 +206,7 @@ impl MirBuilder:
     // `v.x` reads lane 0; `v.wzyx` builds the vector of the named lanes.
     mut fn lower_vector_swizzle(node: i32, ty: i32, span: i32) -> i32:
         let lanes_text = sema.vector_swizzles.get(node).unwrap()
-        let base = lower_expr(ast.get_data0(node))
+        let base = lower_expr(ast.get_data0(node as NodeId))
         let base_ty = operand_type(base)
         let base_place = materialize_operand(base, base_ty, span)
         let lane_ty = sema.vector_lane_type(base_ty)

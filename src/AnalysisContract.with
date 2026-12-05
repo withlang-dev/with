@@ -20,10 +20,12 @@
 // on a subject row, so the `contract` view is the same rows printed in
 // order and a `select:kind=foreign-contract` query reads the same text.
 
+use compiler.foundation.Ids.NodeId
 use AnalysisTypes
 use Ast
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use InternPool
 use Sema
 use SemaContract
@@ -77,7 +79,7 @@ fn contract_column(source: &str, offset: i32):
 
 fn contract_node_line(sema: &Sema, site: &ContractSite, node: i32) -> i32:
     if node <= 0 or node >= sema.ast.node_count(): return 0
-    contract_line(site.source, sema.ast.get_start(node))
+    contract_line(site.source, sema.ast.get_start(node as NodeId))
 
 // §31.6.3: the provenance of a fact row, `<word>@<path>:<line>`, the word
 // being `stated`, `proof`, `annotation`, `registry` or `evidence`; or
@@ -145,21 +147,21 @@ fn contract_stale_override_notes(mut report: AnalysisReport, sema: &Sema, source
     var stale = 0
     for di in 0..sema.ast.decl_count():
         let block = sema.ast.get_decl(di) as i32
-        if sema.ast.kind(block) != NodeKind.NK_CONTRACT: continue
+        if sema.ast.kind(block as NodeId) != NodeKind.NK_CONTRACT: continue
         let site = contract_site(sema, di as i32, source_path, source_text)
-        for i in 0..sema.ast.get_data2(block):
-            let item = sema.ast.get_extra(sema.ast.get_data1(block) + i)
-            let kind = sema.ast.kind(item)
+        for i in 0..sema.ast.get_data2(block as NodeId):
+            let item = sema.ast.get_extra(sema.ast.get_data1(block as NodeId) + i)
+            let kind = sema.ast.kind(item as NodeId)
             if kind == NodeKind.NK_CONTRACT_CLAUSE and sema.ast.facade_overridden(item):
                 stale += 1
-                report.note(f"contract-audit: stale override at {site.path}:{contract_node_line(sema, site, item)}: `{facade_clause_name(sema.ast.get_data0(item))}`; no proof contradicts it, so `override` can be deleted")
+                report.note(f"contract-audit: stale override at {site.path}:{contract_node_line(sema, site, item)}: `{facade_clause_name(sema.ast.get_data0(item as NodeId))}`; no proof contradicts it, so `override` can be deleted")
             if kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_RESOURCE: continue
-            let first = sema.ast.get_data1(item) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
-            for k in 0..sema.ast.get_data2(item):
+            let first = sema.ast.get_data1(item as NodeId) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
+            for k in 0..sema.ast.get_data2(item as NodeId):
                 let clause = sema.ast.get_extra(first + k)
                 if not sema.ast.facade_overridden(clause) or sema.facade_override_against.contains(clause): continue
                 stale += 1
-                report.note(f"contract-audit: stale override at {site.path}:{contract_node_line(sema, site, clause)}: `{facade_clause_name(sema.ast.get_data0(clause))}` on `{sema.pool_resolve(sema.ast.get_data0(item))}`; no proof contradicts it, so `override` can be deleted")
+                report.note(f"contract-audit: stale override at {site.path}:{contract_node_line(sema, site, clause)}: `{facade_clause_name(sema.ast.get_data0(clause as NodeId))}` on `{sema.pool_resolve(sema.ast.get_data0(item as NodeId))}`; no proof contradicts it, so `override` can be deleted")
     stale
 
 fn contract_provenance(sema: &Sema, site: &ContractSite, node: i32, grants: bool) -> str:
@@ -183,9 +185,9 @@ fn contract_provenance(sema: &Sema, site: &ContractSite, node: i32, grants: bool
 // a claim is never printed as a proof).
 fn contract_drafted_word(sema: &Sema, site: &ContractSite, node: i32) -> str:
     if node <= 0 or node >= sema.ast.node_count() or not site.path.ends_with("/contract.with") or not site.path.contains(".with/deps/"): return ""
-    var end = sema.ast.get_start(node)
+    var end = sema.ast.get_start(node as NodeId)
     while end < site.source.len() and site.source[end] != '\n': end = end + 1
-    let line = site.source.slice(sema.ast.get_start(node), end)
+    let line = site.source.slice(sema.ast.get_start(node as NodeId), end)
     let at = line.find("// ")
     if at < 0: return ""
     let said = line.slice(at + 3, line.len())
@@ -209,8 +211,8 @@ fn contract_rule_at(sema: &Sema, rule: i32):
 // The rule that stated an fn item (every clause of a profile's item carries
 // it), or 0 for an item the facade wrote.
 fn contract_item_profile_rule(sema: &Sema, item: i32) -> i32:
-    if sema.ast.kind(item) != NodeKind.NK_CONTRACT_FN or sema.ast.get_data2(item) == 0: return 0
-    facade_clause_profile_rule(sema.ast, sema.ast.get_extra(sema.ast.get_data1(item)))
+    if sema.ast.kind(item as NodeId) != NodeKind.NK_CONTRACT_FN or sema.ast.get_data2(item as NodeId) == 0: return 0
+    facade_clause_profile_rule(sema.ast, sema.ast.get_extra(sema.ast.get_data1(item as NodeId)))
 
 fn contract_item_at(sema: &Sema, site: &ContractSite, what: &str, item: i32):
     f"clause:{what}@{site.path}:{contract_node_line(sema, site, item)}"
@@ -250,11 +252,11 @@ fn contract_destroy_clause_of(sema: &Sema, f: i32) -> i32:
     0
 
 fn contract_clause(sema: &Sema, item: i32, kind: i32, nth: i32) -> i32:
-    let start = sema.ast.get_data1(item) + ((sema.ast.kind(item) == NodeKind.NK_CONTRACT_RESOURCE) as i32)
+    let start = sema.ast.get_data1(item as NodeId) + ((sema.ast.kind(item as NodeId) == NodeKind.NK_CONTRACT_RESOURCE) as i32)
     var seen = 0
-    for k in 0..sema.ast.get_data2(item):
+    for k in 0..sema.ast.get_data2(item as NodeId):
         let clause = sema.ast.get_extra(start + k)
-        if sema.ast.get_data0(clause) != kind: continue
+        if sema.ast.get_data0(clause as NodeId) != kind: continue
         if seen == nth: return clause
         seen = seen + 1
     0
@@ -276,8 +278,8 @@ fn contract_fact(mut report: AnalysisReport, sema: &Sema, site: &ContractSite, p
     fact.name = with_str_clone_ref(name)
     fact.detail = with_str_clone_ref(detail)
     if node > 0 and node < sema.ast.node_count():
-        fact.start = sema.ast.get_start(node)
-        fact.end = sema.ast.get_end(node)
+        fact.start = sema.ast.get_start(node as NodeId)
+        fact.end = sema.ast.get_end(node as NodeId)
         fact.line = contract_line(site.source, fact.start)
         fact.column = contract_column(site.source, fact.start)
     let id = fact.id
@@ -773,9 +775,9 @@ fn contract_collect_conventions(mut report: AnalysisReport, sema: &Sema, source_
     for k in 0..sema.facade_convention_nodes.len():
         let node = sema.facade_convention_nodes[k]
         let site = contract_convention_site(sema, node, source_path, source_text)
-        let start = sema.ast.get_data0(node)
+        let start = sema.ast.get_data0(node as NodeId)
         let parts: List[str] = []
-        for i in 0..sema.ast.get_data1(node): parts.push(sema.safe_symbol_text(sema.ast.get_extra(start + i)))
+        for i in 0..sema.ast.get_data1(node as NodeId): parts.push(sema.safe_symbol_text(sema.ast.get_extra(start + i)))
         let path = contract_join(parts, ".")
         let at = contract_item_at(sema, site, "use convention", node)
         let subject = contract_fact(report, sema, site, -1, CONTRACT_CONVENTION, node, 0, 0, -1, path, f"use convention {path}; {at}")
@@ -797,7 +799,7 @@ fn contract_collect_conventions(mut report: AnalysisReport, sema: &Sema, source_
                 let who = if sema.facade_rule_is_fn(rule): f"rules {sema.facade_profile_names(cands)} all match {what}" else: f"{rname} ({template}) matches {cands.len()} candidates for {what}: {sema.facade_profile_names(cands)}"
                 contract_row(report, sema, site, subject, CONTRACT_CONVENTION, rec, rule, 0, -1, "rule", f"{who}; ambiguous, contributes nothing (§16.2b.12)", prov)
             else if status == CONTRACT_PROFILE_SHADOWED:
-                let by = if sema.facade_rule_is_fn(rule): "an fn item" else: "clause `" ++ facade_clause_name(sema.ast.get_data0(cands[1])) ++ "`"
+                let by = if sema.facade_rule_is_fn(rule): "an fn item" else: "clause `" ++ facade_clause_name(sema.ast.get_data0((*cands[1]) as NodeId)) ++ "`"
                 let matched = if sema.facade_rule_is_fn(rule): what else: f"{sema.safe_symbol_text(cands[0])} for {what}"
                 contract_row(report, sema, site, subject, CONTRACT_CONVENTION, rec, rule, 0, -1, "rule", f"{rname} ({template}) matched {matched}; shadowed by {by} at {contract_where(site, sema, cands[1])}, the facade's explicit statement wins (§16.2b.2)", prov)
             else:
@@ -993,11 +995,11 @@ fn analysis_audit_contract(mut report: AnalysisReport, sema: &Sema, source_path:
                 if sema.facade_rule_is_fn(rule):
                     report.fail(f"contract: ambiguous profile match: profile {profile} rules {sema.facade_profile_names(cands)} all match {what} ({rat}); a profile fact must resolve uniquely, so none applies; resolve: describe '{sema.safe_symbol_text(subject_node)}' with an fn item stating its contract (§63, §16.2b.12)")
                 else:
-                    let kind = sema.ast.get_data0(sema.ast.get_extra(sema.ast.get_data1(rule) + 1))
+                    let kind = sema.ast.get_data0((sema.ast.get_extra(sema.ast.get_data1(rule as NodeId) + 1)) as NodeId)
                     report.fail(f"contract: ambiguous profile match: profile {profile} rule {rname} ({template}, {rat}) matches {cands.len()} candidates for {what}: {sema.facade_profile_names(cands)}; a profile fact must resolve uniquely, so the rule contributes nothing; resolve: state `{facade_clause_name(kind)} <fn>` on the resource to choose (§63, §16.2b.12)")
             else if status == CONTRACT_PROFILE_SHADOWED:
                 shadowed = shadowed + 1
-                let by = if sema.facade_rule_is_fn(rule): "the fn item" else: "`" ++ facade_clause_name(sema.ast.get_data0(cands[1])) ++ "`"
+                let by = if sema.facade_rule_is_fn(rule): "the fn item" else: "`" ++ facade_clause_name(sema.ast.get_data0((*cands[1]) as NodeId)) ++ "`"
                 let matched = if sema.facade_rule_is_fn(rule): what else: f"{sema.safe_symbol_text(cands[0])} for {what}"
                 report.note(f"contract-audit: profile fact shadowed: profile {profile} rule {rname} ({template}, {rat}) matched {matched}, and {by} at {contract_where(site, sema, cands[1])} states the fact explicitly; the facade's statement wins (§16.2b.2)")
     // §31.6.2: with no default grant, the two clauses that state the
@@ -1030,21 +1032,21 @@ fn analysis_audit_contract(mut report: AnalysisReport, sema: &Sema, source_path:
     // cites it (a `buffer` pairing and an fn item's `ok` print none).
     for di in 0..sema.ast.decl_count():
         let block = sema.ast.get_decl(di) as i32
-        if sema.ast.kind(block) != NodeKind.NK_CONTRACT: continue
+        if sema.ast.kind(block as NodeId) != NodeKind.NK_CONTRACT: continue
         let site = contract_site(sema, di as i32, source_path, source_text)
-        for i in 0..sema.ast.get_data2(block):
-            let item = sema.ast.get_extra(sema.ast.get_data1(block) + i)
-            let kind = sema.ast.kind(item)
+        for i in 0..sema.ast.get_data2(block as NodeId):
+            let item = sema.ast.get_extra(sema.ast.get_data1(block as NodeId) + i)
+            let kind = sema.ast.kind(item as NodeId)
             if kind == NodeKind.NK_CONTRACT_CLAUSE and sema.facade_clause_grants(item):
                 let prov = contract_clause_at(sema, site, item)
                 if not seen.contains(prov): seen.push(prov)
             if kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_RESOURCE: continue
-            let first = sema.ast.get_data1(item) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
-            for k in 0..sema.ast.get_data2(item):
+            let first = sema.ast.get_data1(item as NodeId) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
+            for k in 0..sema.ast.get_data2(item as NodeId):
                 let clause = sema.ast.get_extra(first + k)
                 // A `lend` is a claim only where a parameter receives a resource:
                 // its rows say which (§31.8.1).
-                if not sema.facade_clause_grants(clause) or sema.ast.get_data0(clause) == CONTRACT_CLAUSE_LEND: continue
+                if not sema.facade_clause_grants(clause) or sema.ast.get_data0(clause as NodeId) == CONTRACT_CLAUSE_LEND: continue
                 let prov = contract_clause_at(sema, site, clause)
                 if not seen.contains(prov): seen.push(prov)
     var proven = 0

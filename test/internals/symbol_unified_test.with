@@ -1,0 +1,27 @@
+//! expect-stdout: ok
+// #666 stage 3: compiler.foundation.Ids.Symbol is the one enforced-distinct
+// symbol id across Ids and InternPool.
+use compiler.foundation.Ids
+use InternPool
+
+fn main:
+    let sym = symbol_from_raw(11)
+    assert(symbol_is_valid(sym))
+    assert(symbol_raw(sym) == 11)
+    assert(not symbol_is_valid(symbol_invalid()))
+
+    let pool = InternPool.init()
+    let s1: Symbol = pool.intern("alpha")
+    let s2: Symbol = pool.intern_str("alpha")
+    let s3: Symbol = pool.intern("beta")
+    assert(s1 == s2)
+    assert(s1 != s3)
+    assert(pool.resolve(s1) == "alpha")
+    assert(pool.resolve_symbol(s3) == "beta")
+    assert(pool.lookup_symbol("alpha") == s1)
+    assert(pool.lookup_symbol("missing") == 0)
+
+    let roundtrip: Symbol = symbol_from_raw(symbol_raw(s1))
+    assert(roundtrip == s1)
+
+    print("ok")

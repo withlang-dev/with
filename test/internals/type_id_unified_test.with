@@ -1,0 +1,35 @@
+//! expect-stdout: ok
+// #666 stage 2: compiler.foundation.Ids.TypeId is the one enforced-distinct
+// type id across Ids, Types, Values, InternPool, and SemaTypes.
+use compiler.foundation.Ids
+use compiler.foundation.Types
+use compiler.foundation.Values
+use InternPool
+use SemaTypes
+
+fn main:
+    let tid = type_id_from_raw(17)
+    assert(type_id_is_valid(tid))
+    assert(type_id_raw(tid) == 17)
+    assert(not type_id_is_valid(type_id_invalid()))
+
+    var pool = InternPool.init()
+    let t_i32: TypeId = pool.intern_type(type_key_named("i32"))
+    let t_ptr: TypeId = pool.intern_type(type_key_ptr(t_i32, false))
+    let t_ptr2: TypeId = pool.intern_type(type_key_ptr(t_i32, false))
+    assert(t_ptr == t_ptr2)
+    assert(t_ptr != t_i32)
+
+    let resolved_ptr = pool.resolve_type(t_ptr)
+    assert(resolved_ptr.tag == TYPE_KEY_PTR())
+    assert(resolved_ptr.arg0 == type_id_raw(t_i32))
+
+    let vk = value_key_type_marker(t_ptr)
+    assert(vk.type_ref == type_id_raw(t_ptr))
+
+    // TypeId is shared directly across Ids, Types, Values, and InternPool
+    // (no duplicate TypeId aliases in InternPool or SemaTypes).
+    let roundtrip: TypeId = type_id_from_raw(type_id_raw(t_ptr))
+    assert(roundtrip == t_ptr)
+
+    print("ok")

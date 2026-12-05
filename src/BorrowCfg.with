@@ -28,6 +28,7 @@
 // return / break / goto. Match and for are not yet built; they would
 // be needed for the more advanced analyses above.
 
+use compiler.foundation.Ids.NodeId
 use Ast
 use Span
 use rt.rt_core
@@ -136,8 +137,8 @@ impl CfgGraph:
 fn build_cfg(pool: &AstPool, expr_node: i32):
     let graph = CfgGraph.init()
 
-    let start = pool.get_start(expr_node)
-    let end = pool.get_end(expr_node)
+    let start = pool.get_start(expr_node as NodeId)
+    let end = pool.get_end(expr_node as NodeId)
 
     graph.set_entry(graph.add_node(CfgNodeKind.Entry, start, end))
     graph.set_exit(graph.add_node(CfgNodeKind.Exit, start, end))
@@ -146,22 +147,22 @@ fn build_cfg(pool: &AstPool, expr_node: i32):
     graph.add_edge(graph.entry_node(), result)
 
     // Connect to exit
-    let kind = pool.kind(expr_node)
+    let kind = pool.kind(expr_node as NodeId)
     if kind != NodeKind.NK_RETURN and kind != NodeKind.NK_BREAK and kind != NodeKind.NK_GOTO:
         graph.add_edge(result, graph.exit_node())
 
     graph
 
 fn build_expr(graph: CfgGraph, pool: &AstPool, node: i32) -> i32:
-    let kind = pool.kind(node)
-    let start = pool.get_start(node)
-    let end = pool.get_end(node)
+    let kind = pool.kind(node as NodeId)
+    let start = pool.get_start(node as NodeId)
+    let end = pool.get_end(node as NodeId)
 
     if kind == NodeKind.NK_BLOCK:
         return build_block(graph, pool, node)
 
     if kind == NodeKind.NK_LABEL:
-        return build_expr(graph, pool, pool.get_data1(node))
+        return build_expr(graph, pool, pool.get_data1(node as NodeId))
 
     if kind == NodeKind.NK_IF_EXPR:
         return build_if(graph, pool, node)
@@ -184,11 +185,11 @@ fn build_expr(graph: CfgGraph, pool: &AstPool, node: i32) -> i32:
     graph.add_node(CfgNodeKind.Expr, start, end)
 
 fn build_block(graph: CfgGraph, pool: &AstPool, node: i32) -> i32:
-    let extra_start = pool.get_data0(node)
-    let stmt_count = pool.get_data1(node)
-    let tail = pool.get_data2(node)
-    let start = pool.get_start(node)
-    let end = pool.get_end(node)
+    let extra_start = pool.get_data0(node as NodeId)
+    let stmt_count = pool.get_data1(node as NodeId)
+    let tail = pool.get_data2(node as NodeId)
+    let start = pool.get_start(node as NodeId)
+    let end = pool.get_end(node as NodeId)
 
     if stmt_count == 0 and tail == 0:
         return graph.add_node(CfgNodeKind.Expr, start, end)
@@ -217,11 +218,11 @@ fn build_block(graph: CfgGraph, pool: &AstPool, node: i32) -> i32:
     first
 
 fn build_if(graph: CfgGraph, pool: &AstPool, node: i32):
-    let cond_node_idx = pool.get_data0(node)
-    let then_node_idx = pool.get_data1(node)
-    let else_node_idx = pool.get_data2(node)
-    let start = pool.get_start(node)
-    let end = pool.get_end(node)
+    let cond_node_idx = pool.get_data0(node as NodeId)
+    let then_node_idx = pool.get_data1(node as NodeId)
+    let else_node_idx = pool.get_data2(node as NodeId)
+    let start = pool.get_start(node as NodeId)
+    let end = pool.get_end(node as NodeId)
 
     let branch = graph.add_node(CfgNodeKind.Branch, start, end)
 
@@ -238,10 +239,10 @@ fn build_if(graph: CfgGraph, pool: &AstPool, node: i32):
     branch
 
 fn build_while(graph: CfgGraph, pool: &AstPool, node: i32):
-    let cond_node_idx = pool.get_data0(node)
-    let body_node_idx = pool.get_data1(node)
-    let start = pool.get_start(node)
-    let end = pool.get_end(node)
+    let cond_node_idx = pool.get_data0(node as NodeId)
+    let body_node_idx = pool.get_data1(node as NodeId)
+    let start = pool.get_start(node as NodeId)
+    let end = pool.get_end(node as NodeId)
 
     let cond = graph.add_node(CfgNodeKind.LoopCond, start, end)
     let body_n = build_expr(graph, pool, body_node_idx)
@@ -254,10 +255,10 @@ fn build_while(graph: CfgGraph, pool: &AstPool, node: i32):
     cond
 
 fn build_do_while(graph: CfgGraph, pool: &AstPool, node: i32):
-    let body_node_idx = pool.get_data0(node)
-    let cond_node_idx = pool.get_data1(node)
-    let start = pool.get_start(node)
-    let end = pool.get_end(node)
+    let body_node_idx = pool.get_data0(node as NodeId)
+    let cond_node_idx = pool.get_data1(node as NodeId)
+    let start = pool.get_start(node as NodeId)
+    let end = pool.get_end(node as NodeId)
 
     let body_n = build_expr(graph, pool, body_node_idx)
     let cond = graph.add_node(CfgNodeKind.LoopCond, start, end)
@@ -270,9 +271,9 @@ fn build_do_while(graph: CfgGraph, pool: &AstPool, node: i32):
     body_n
 
 fn build_loop(graph: CfgGraph, pool: &AstPool, node: i32):
-    let body_node_idx = pool.get_data0(node)
-    let start = pool.get_start(node)
-    let end = pool.get_end(node)
+    let body_node_idx = pool.get_data0(node as NodeId)
+    let start = pool.get_start(node as NodeId)
+    let end = pool.get_end(node as NodeId)
 
     let cond = graph.add_node(CfgNodeKind.LoopCond, start, end)
     let body_n = build_expr(graph, pool, body_node_idx)

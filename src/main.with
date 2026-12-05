@@ -1,5 +1,6 @@
 // CLI entry point for With compiler.
 
+use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use Lexer
 use Token
@@ -4636,7 +4637,7 @@ fn discover_test_functions(text: &str) -> TestDiscovery:
         let decl = pool.get_decl(di)
         if pool.kind(decl) != NodeKind.NK_FN_DECL:
             continue
-        let fn_name = intern.resolve(pool.get_data0(decl))
+        let fn_name = intern.resolve(pool.get_data0(decl) as Symbol)
         if fn_name == "main":
             has_main = true
         if fn_name.starts_with("test_"):
@@ -4666,7 +4667,7 @@ fn discover_bench_functions(text: &str) -> BenchDiscovery:
         let decl = pool.get_decl(di)
         if pool.kind(decl) != NodeKind.NK_FN_DECL:
             continue
-        let fn_name = intern.resolve(pool.get_data0(decl))
+        let fn_name = intern.resolve(pool.get_data0(decl) as Symbol)
         if fn_name == "main":
             has_main = true
         if fn_name.starts_with("bench_"):

@@ -1,3 +1,5 @@
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use Ast
 use Diagnostic
@@ -161,7 +163,7 @@ fn compilation_dump_type_names(stage: &str, pool: &AstPool, intern: &InternPool)
         else if sub_kind == TypeDeclKind.Distinct:
             kind_name = "distinct"
         let name_sym = pool.get_data0(decl)
-        let name = intern.resolve(name_sym)
+        let name = intern.resolve(name_sym as Symbol)
         let msg = f"[type-names] {stage} decl={di} node={decl as i32} kind={kind_name} name_sym={name_sym} name={name}"
         runtime_eprint(msg)
 
@@ -885,7 +887,7 @@ impl Compilation:
             let kind = pool.kind(decl)
             let path = taken_zcu.decl_source_path_frontend(di)
             if kind == NodeKind.NK_FN_DECL:
-                let name = taken_zcu.pool.resolve(pool.get_data0(decl))
+                let name = taken_zcu.pool.resolve(pool.get_data0(decl) as Symbol)
                 let flags = pool.get_data2(decl)
                 let is_pub = (flags / FnFlags.PUB) % 2 == 1
                 let meta = pool.find_fn_meta(decl)
@@ -898,7 +900,7 @@ impl Compilation:
                         return_type = render_type_expr(pool, taken_zcu.pool, ret_node as NodeId)
                 out = out ++ f"function path={path} name={name} pub={compilation_bool_digit(is_pub)} params={param_count} return={return_type} span={pool.get_start(decl)}..{pool.get_end(decl)}\n"
             else if kind == NodeKind.NK_TYPE_DECL:
-                let name = taken_zcu.pool.resolve(pool.get_data0(decl))
+                let name = taken_zcu.pool.resolve(pool.get_data0(decl) as Symbol)
                 let packed = pool.get_data2(decl)
                 let sub_kind = type_decl_sub_kind(packed)
                 let is_pub = compilation_type_decl_is_pub(pool, pool.get_data1(decl), sub_kind)
@@ -922,7 +924,7 @@ impl Compilation:
             let module_name = compilation_module_import_name(taken_zcu.project_config.root_dir, path)
             let loc = "SourceLocation.new(\"" ++ compilation_escape_with_string(path) ++ "\", " ++ f"{pool.get_start(decl)}" ++ ", " ++ f"{pool.get_end(decl)}" ++ ")"
             if kind == NodeKind.NK_FN_DECL:
-                let name = taken_zcu.pool.resolve(pool.get_data0(decl))
+                let name = taken_zcu.pool.resolve(pool.get_data0(decl) as Symbol)
                 let flags = pool.get_data2(decl)
                 let is_pub = (flags / FnFlags.PUB) % 2 == 1
                 let meta = pool.find_fn_meta(decl)
@@ -935,7 +937,7 @@ impl Compilation:
                         return_type = render_type_expr(pool, taken_zcu.pool, ret_node as NodeId)
                 out = out ++ "    project = project.add_function(FunctionInfo.new(\"" ++ compilation_escape_with_string(module_name) ++ "\", \"" ++ compilation_escape_with_string(name) ++ "\", " ++ (if is_pub: "true" else: "false") ++ ", false, " ++ f"{param_count}" ++ ", \"" ++ compilation_escape_with_string(return_type) ++ "\", " ++ loc ++ "))\n"
             else if kind == NodeKind.NK_TYPE_DECL:
-                let name = taken_zcu.pool.resolve(pool.get_data0(decl))
+                let name = taken_zcu.pool.resolve(pool.get_data0(decl) as Symbol)
                 let packed = pool.get_data2(decl)
                 let sub_kind = type_decl_sub_kind(packed)
                 let is_pub = compilation_type_decl_is_pub(pool, pool.get_data1(decl), sub_kind)
@@ -1002,10 +1004,10 @@ impl Compilation:
         let emitter_ctor = "SourceEmitter.__driver_new(\"" ++ compilation_escape_with_string(token) ++ "\", \"" ++ compilation_escape_with_string(emitted_source_path) ++ "\")"
         for hi2 in 0..hook_count:
             let hook_node = pool.compiler_hook_node(hi2)
-            let phase_name = taken_zcu.pool.resolve(pool.compiler_hook_phase_at(hi2))
+            let phase_name = taken_zcu.pool.resolve(pool.compiler_hook_phase_at(hi2) as Symbol)
             if phase_name != "after_typecheck":
                 continue
-            let hook_name = taken_zcu.pool.resolve(pool.get_data0(hook_node))
+            let hook_name = taken_zcu.pool.resolve(pool.get_data0(hook_node) as Symbol)
             var call_args = compilation_compiler_hook_call_args(pool, taken_zcu.pool, hook_node)
             call_args = call_args.replace("source_emitter", emitter_ctor)
             call_args = call_args.replace("diagnostics", diag_ctor)
@@ -2242,8 +2244,8 @@ impl Compilation:
             if tailrec_violations.len() > 0:
                 for tailrec_violation in tailrec_violations:
                     let violation = tailrec_violation
-                    let start = active_pool.get_start(violation.node)
-                    let end_raw = active_pool.get_end(violation.node)
+                    let start = active_pool.get_start(violation.node as NodeId)
+                    let end_raw = active_pool.get_end(violation.node as NodeId)
                     let end = if end_raw > start: end_raw else: start + 1
                     let span = Span { file: sema.local_file_id, start, end }
                     sema.diags.emit(Diagnostic.err(violation.message, span))

@@ -3,6 +3,7 @@
 // Async-MIR is a deterministic, explicit view of async lowering
 // boundaries produced after MIR/borrow phases.
 
+use compiler.foundation.Ids.Symbol
 use InternPool
 use rt.rt_core
 
@@ -136,7 +137,7 @@ fn dump_async_mir_module(mod: &AsyncMirModule, pool: &InternPool):
         if bi > 0:
             out = out ++ "\n"
 
-        let fn_name = if body.fn_sym != 0: with_str_clone_ref(pool.resolve(body.fn_sym)) else: "<anon>"
+        let fn_name = if body.fn_sym != 0: with_str_clone_ref(pool.resolve(body.fn_sym as Symbol)) else: "<anon>"
         out = out ++ "fn " ++ fn_name
         out = out ++ " flavor=" ++ async_body_flavor_name(body.flavor)
         out = out ++ f" states={body.state_count}"

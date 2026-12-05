@@ -1,4 +1,5 @@
 use Sema
+use compiler.foundation.Ids.TypeId
 use CapabilityRegistry
 use SemaTypes
 use rt.rt_core
@@ -324,7 +325,7 @@ fn comptime_value_format(value: &ComptimeValue, extras: &List[ComptimeValue], se
             out = out ++ comptime_value_format(extras[(value.extra_start + i)], extras, sema)
         return out ++ close
     if value.kind == ComptimeValueKind.CV_STRUCT:
-        let resolved = sema.resolve_alias(value.type_id)
+        let resolved = sema.resolve_alias(value.type_id as TypeId)
         if sema.get_type_kind(resolved) == TypeKind.TY_STRUCT:
             let te_start = sema.get_type_d1(resolved)
             let field_count = sema.get_type_d2(resolved)

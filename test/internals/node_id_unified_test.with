@@ -1,0 +1,37 @@
+//! expect-stdout: ok
+// #666 stage 4: compiler.foundation.Ids.NodeId is the one enforced-distinct
+// node id across Ids, AstPool, and Parser.
+use compiler.foundation.Ids
+use Lexer
+use Parser
+use InternPool
+use Diagnostic
+use Ast
+
+fn main:
+    let nid = node_id_from_raw(19)
+    assert(node_id_is_valid(nid))
+    assert(node_id_raw(nid) == 19)
+    assert(not node_id_is_valid(node_id_invalid()))
+
+    let fid = file_id_from_raw(3)
+    let text = "fn answer() -> i32:\n    42\n"
+    let lexer = Lexer.init(text, fid)
+    let tokens = lexer.tokenize()
+    let intern = InternPool.init()
+    let diags = DiagnosticList.init()
+    var parser = Parser.init(tokens, text, fid, intern, diags)
+    let pool = parser.parse_module()
+    assert(pool.decl_count() == 1)
+
+    let decl: NodeId = pool.get_decl(0)
+    assert(pool.kind(decl) == NodeKind.NK_FN_DECL)
+    assert(pool.file(decl) == fid)
+
+    let name_sym: Symbol = pool.get_data0(decl) as Symbol
+    assert(intern.resolve(name_sym) == "answer")
+
+    let roundtrip: NodeId = node_id_from_raw(node_id_raw(decl))
+    assert(roundtrip == decl)
+
+    print("ok")

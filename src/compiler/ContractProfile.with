@@ -27,6 +27,8 @@
 // it or fills an out parameter pointing at it. Sema verifies the stated
 // clause again afterwards as it verifies any clause.
 
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
 use Ast
 use InternPool
 use render
@@ -56,7 +58,7 @@ fn facade_profile_find(pool: &AstPool, intern: &InternPool, dotted: &str) -> i32
     for di in 0..pool.decl_count():
         let decl = pool.get_decl(di)
         if pool.kind(decl) != NodeKind.NK_CONVENTION: continue
-        let have = intern.resolve(pool.get_data0(decl))
+        let have = intern.resolve(pool.get_data0(decl) as Symbol)
         if have == dotted: return decl as i32
     0
 
@@ -65,7 +67,7 @@ fn facade_profile_dotted(pool: &AstPool, intern: &InternPool, item: i32):
     var dotted = ""
     for i in 0..pool.get_data1(item as NodeId):
         if i > 0: dotted = dotted ++ "."
-        dotted = dotted ++ intern.resolve(pool.get_extra(start + i))
+        dotted = dotted ++ intern.resolve((pool.get_extra(start + i)) as Symbol)
     dotted
 
 // The imported C functions in the pool, one declaring node per name (a
@@ -80,7 +82,7 @@ fn facade_profile_imported_fns(pool: &AstPool, intern: &InternPool, ci: &List[i3
         let kind = pool.kind(decl)
         if kind != NodeKind.NK_EXTERN_FN and kind != NodeKind.NK_FN_DECL: continue
         if pool.find_fn_meta(decl) < 0: continue
-        let name = with_str_clone_ref(intern.resolve(pool.get_data0(decl)))
+        let name = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
         // The translation's own support declarations (libc's allocator under a
         // private name, #3292) are not functions of the header.
         if name.starts_with("__with_ci_"): continue
@@ -141,7 +143,7 @@ fn facade_profile_shadowing_clause(pool: &AstPool, intern: &InternPool, resource
         if kind == CONTRACT_CLAUSE_RETAIN and have == CONTRACT_CLAUSE_RETAIN: return clause
         if (kind == CONTRACT_CLAUSE_FROM or kind == CONTRACT_CLAUSE_INIT) and (have == CONTRACT_CLAUSE_FROM or have == CONTRACT_CLAUSE_INIT): return clause
         if kind == CONTRACT_CLAUSE_DESTROYS and (have == CONTRACT_CLAUSE_DROP or have == CONTRACT_CLAUSE_DESTROYS):
-            let named = intern.resolve(pool.get_extra(pool.get_data1(clause as NodeId)))
+            let named = intern.resolve((pool.get_extra(pool.get_data1(clause as NodeId))) as Symbol)
             if named == fn_name: return clause
     0
 
@@ -150,7 +152,7 @@ fn facade_profile_shadowing_clause(pool: &AstPool, intern: &InternPool, resource
 fn facade_profile_explicit_fn_item(pool: &AstPool, intern: &InternPool, fn_name: &str) -> i32:
     let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
-        let have = intern.resolve(pool.get_data0(item as NodeId))
+        let have = intern.resolve((pool.get_data0(item as NodeId)) as Symbol)
         if have == fn_name: return item
     0
 
@@ -202,7 +204,7 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
             let rule = p.get_extra(rule_start + ri)
             let rx = p.get_data1(rule as NodeId)
             if p.get_extra(rx + 2) != 0: continue
-            let pattern = with_str_clone_ref(intern.resolve(p.get_extra(rx)))
+            let pattern = with_str_clone_ref(intern.resolve(p.get_extra(rx) as Symbol))
             let template = p.get_extra(rx + 1)
             let kind = p.get_data0(template as NodeId)
             let out_ref = if kind == CONTRACT_CLAUSE_FROM: p.get_extra(p.get_data1(template as NodeId) + 1) else: 0
@@ -217,7 +219,7 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
             if candidates.len() > 1:
                 records.push(facade_profile_record(p, at, rule, CONTRACT_PROFILE_AMBIGUOUS, resource, candidates))
                 continue
-            let fn_name = with_str_clone_ref(intern.resolve(candidates[0]))
+            let fn_name = with_str_clone_ref(intern.resolve((*candidates[0]) as Symbol))
             let shadow = facade_profile_shadowing_clause(p, intern, resource, kind, fn_name)
             if shadow != 0:
                 let by: List[i32] = []
@@ -255,7 +257,7 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
             let rule = p.get_extra(rule_start + ri)
             let rx = p.get_data1(rule as NodeId)
             if p.get_extra(rx + 2) == 0: continue
-            let pattern = with_str_clone_ref(intern.resolve(p.get_extra(rx)))
+            let pattern = with_str_clone_ref(intern.resolve(p.get_extra(rx) as Symbol))
             if not facade_profile_glob(pattern, names[k]): continue
             candidates.push(p.get_data0(rule as NodeId))
             rule_of = rule

@@ -1,3 +1,5 @@
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.TypeId
 // SemaVector — §4.3d SIMD vector types (D78, #1874): the facts Sema owns
 // about `Vector[T, N]` and `Mask[N, W]`.
 //
@@ -156,7 +158,7 @@ impl Sema:
     fn vector_count_node_value(node: i32, subst: i32) -> i64:
         let value = int_literal_i64_value(node)
         if value.ok != 0: return value.value
-        let kind = ast.kind(node)
+        let kind = ast.kind(node as NodeId)
         if subst != 0 and (kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_IDENT):
             let bound = const_int_value(subst)
             if bound >= 0: return bound
@@ -164,9 +166,9 @@ impl Sema:
 
     // The generic substitution a bare lane-count name has in scope, or 0.
     fn vector_count_subst(node: i32) -> i32:
-        let kind = ast.kind(node)
+        let kind = ast.kind(node as NodeId)
         if kind != NodeKind.NK_TYPE_NAMED and kind != NodeKind.NK_IDENT: return 0
-        lookup_generic_subst(ast.get_data0(node))
+        lookup_generic_subst(ast.get_data0(node as NodeId))
 
     // The name a diagnostic prints: the alias where one exists.
     fn vector_type_name(tid: i32) -> str:
@@ -264,21 +266,21 @@ impl Sema:
     // name is a value, not the type.
     mut fn vector_type_named_by(node: i32) -> i32:
         if node <= 0: return 0
-        let kind = ast.kind(node)
+        let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_NAMED:
-            let sym = ast.get_data0(node)
+            let sym = ast.get_data0(node as NodeId)
             if scope_lookup(sym) >= 0: return 0
             let tid = lookup_named_type_visible(sym)
             if is_vector_or_mask_type(tid): return tid
             return 0
         if kind == NodeKind.NK_INDEX:
-            let base = ast.get_data0(node)
-            if ast.kind(base) != NodeKind.NK_IDENT: return 0
-            let base_sym = ast.get_data0(base)
+            let base = ast.get_data0(node as NodeId)
+            if ast.kind(base as NodeId) != NodeKind.NK_IDENT: return 0
+            let base_sym = ast.get_data0(base as NodeId)
             if not is_vector_symbol(base_sym) and not is_mask_symbol(base_sym): return 0
             return resolve_type_level_arg_expr(node)
         if kind == NodeKind.NK_TYPE_GENERIC:
-            let gsym = ast.get_data0(node)
+            let gsym = ast.get_data0(node as NodeId)
             if not is_vector_symbol(gsym) and not is_mask_symbol(gsym): return 0
             return resolve_generic_type(node)
         0
@@ -286,18 +288,18 @@ impl Sema:
     // A call Sema lowers as a vector or mask construction, `splat` or
     // `from_bits`. -1 when `callee` is none of them.
     mut fn check_vector_call(node: i32, callee: i32, extra_start: i32, arg_count: i32) -> i32:
-        let ck = ast.kind(callee)
+        let ck = ast.kind(callee as NodeId)
         if ck == NodeKind.NK_IDENT or ck == NodeKind.NK_INDEX or ck == NodeKind.NK_TYPE_GENERIC:
             let ctor_ty = vector_type_named_by(callee)
             if ctor_ty == 0: return -1
             return check_vector_construct(node, ctor_ty, extra_start, arg_count)
         if ck == NodeKind.NK_FIELD_ACCESS:
-            let base = ast.get_data0(callee)
-            let bk = ast.kind(base)
+            let base = ast.get_data0(callee as NodeId)
+            let bk = ast.kind(base as NodeId)
             if bk != NodeKind.NK_IDENT and bk != NodeKind.NK_INDEX: return -1
             let base_ty = vector_type_named_by(base)
             if base_ty == 0: return -1
-            let method = pool_resolve_symbol(ast.get_data1(callee))
+            let method = pool_resolve_symbol(ast.get_data1(callee as NodeId))
             let type_text = type_name(base_ty)
             if method == "splat":
                 if arg_count != 1:
@@ -420,7 +422,7 @@ impl Sema:
         let type_text = type_name(recv_ty)
         var op: i32 = 0
         if is_mask_type(recv_ty):
-            if name == "select": return check_vector_select(node, recv_ty, ast.get_data1(node), arg_count)
+            if name == "select": return check_vector_select(node, recv_ty, ast.get_data1(node as NodeId), arg_count)
             if name == "all": op = VectorOp.ALL as i32
             else if name == "any": op = VectorOp.ANY as i32
             else if name == "bits":

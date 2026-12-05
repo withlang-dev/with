@@ -1,5 +1,6 @@
 // Type tags shared by semantic analysis and the frozen MIR type tables.
 // Keep this vocabulary independent of the semantic-analysis driver.
+use compiler.foundation.Ids.TypeId
 enum TypeKind: i32:
     TY_ERR = 0
     TY_INT = 1
@@ -43,8 +44,6 @@ enum TypeKind: i32:
     // TypeLayout). Opaque to With code; Copy; zero-valid; passed by pointer
     // (`*mut c_jmp_buf`) to `setjmp` and `longjmp`.
     TY_JMP_BUF = 25
-
-pub type TypeId = i32
 
 // §4.3d (D78): the vector operation Sema decided for a node
 // (Sema.vector_ops); MirLower lowers it and never re-derives it.

@@ -1,3 +1,5 @@
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.TypeId
 // `with fix-ceremony` — remove ceremony the compiler can prove unnecessary
 // (#3061; CLAUDE.md "Ceremony is a design defect"). The census counts; this
 // rewrites. Every rewrite rests on a fact Sema recorded while it checked the
@@ -56,12 +58,12 @@ impl Ord for CeremonyEdit:
 // the annotation may be what types them; they are left alone.
 fn cf_demand_free(sema: &Sema, pool: &AstPool, node: i32) -> bool:
     if node == 0: return false
-    let kind = pool.kind(node)
+    let kind = pool.kind(node as NodeId)
     // A bare `None` (an ident that names a variant) takes its enum from the demand.
-    if kind == NodeKind.NK_IDENT: return not sema.variant_lookup.contains(pool.get_data0(node))
+    if kind == NodeKind.NK_IDENT: return not sema.variant_lookup.contains(pool.get_data0(node as NodeId))
     if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_INDEX or kind == NodeKind.NK_CAST or kind == NodeKind.NK_STRING_LIT or kind == NodeKind.NK_FSTRING: return true
-    if kind == NodeKind.NK_UNARY: return cf_demand_free(sema, pool, pool.get_data1(node))
-    if kind == NodeKind.NK_BINARY: return cf_demand_free(sema, pool, pool.get_data1(node)) and cf_demand_free(sema, pool, pool.get_data2(node))
+    if kind == NodeKind.NK_UNARY: return cf_demand_free(sema, pool, pool.get_data1(node as NodeId))
+    if kind == NodeKind.NK_BINARY: return cf_demand_free(sema, pool, pool.get_data1(node as NodeId)) and cf_demand_free(sema, pool, pool.get_data2(node as NodeId))
     if kind == NodeKind.NK_CALL:
         let callee = sema.comp_resolved.get(node) ?? 0
         if callee == 0: return false
@@ -227,29 +229,29 @@ fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool, 
         if sema.ceremony_sites.contains(node):
             let pattern = sema.ceremony_sites.get(node).unwrap()
             if pattern == 6:
-                let base = pool.get_data0(node)
-                let base_start = pool.get_start(base)
-                let base_end = pool.get_end(base)
+                let base = pool.get_data0(node as NodeId)
+                let base_start = pool.get_start(base as NodeId)
+                let base_end = pool.get_end(base as NodeId)
                 var dot_end = base_end
                 while dot_end < text.len() and (text[dot_end] == ' ' or text[dot_end] == '\t'): dot_end = dot_end + 1
                 if dot_end < text.len() and text[dot_end] == '.':
                     dot_end = dot_end + 1
                     while dot_end < text.len() and (text[dot_end] == ' ' or text[dot_end] == '\t'): dot_end = dot_end + 1
-                    let member = sema.pool_resolve(pool.get_data1(node))
+                    let member = sema.pool_resolve(pool.get_data1(node as NodeId))
                     if base_start >= 0 and base_end <= text.len() and text.slice(base_start, base_end) == "self" and dot_end + member.len() <= text.len() and text.slice(dot_end, dot_end + member.len()) == member and not cf_named_unchecked(text, ranges, member):
                         edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: base_start, end: dot_end, replacement: "", what: f"`self.{member}`: receiver member is in scope bare (§9.5, D260)" })
                 continue
             if only_self_member: continue
             if pattern == 1:
-                let recv = pool.get_data0(pool.get_data0(node))
-                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_end(recv), end: pool.get_end(node), replacement: "", what: "`.clone()` on a str: a str is a value (D111)" })
+                let recv = pool.get_data0((pool.get_data0(node as NodeId)) as NodeId)
+                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_end(recv as NodeId), end: pool.get_end(node as NodeId), replacement: "", what: "`.clone()` on a str: a str is a value (D111)" })
             else if pattern == 2:
-                let inner = pool.get_data1(node)
-                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(node), end: pool.get_start(inner), replacement: "", what: "`&x` at a `&T` parameter auto-references (§3.8)" })
+                let inner = pool.get_data1(node as NodeId)
+                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(node as NodeId), end: pool.get_start(inner as NodeId), replacement: "", what: "`&x` at a `&T` parameter auto-references (§3.8)" })
             else if pattern == 3:
-                let arg = pool.get_extra(pool.get_data1(node))
-                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(node), end: pool.get_start(arg), replacement: "", what: "`Some(x)` where an Option is demanded: the demand converts (D103)" })
-                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_end(arg), end: pool.get_end(node), replacement: "", what: "the closing paren" })
+                let arg = pool.get_extra(pool.get_data1(node as NodeId))
+                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(node as NodeId), end: pool.get_start(arg as NodeId), replacement: "", what: "`Some(x)` where an Option is demanded: the demand converts (D103)" })
+                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_end(arg as NodeId), end: pool.get_end(node as NodeId), replacement: "", what: "the closing paren" })
             continue
         if only_self_member: continue
         // `for i in 0..xs.len():` whose every use of `i` is `xs[i]` read: the
@@ -257,30 +259,30 @@ fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool, 
         if sema.ceremony_index_loop_bases.contains(node):
             let uses = sema.ceremony_loop_uses.get(node) ?? 0
             let index_uses = sema.ceremony_loop_index_uses.get(node) ?? 0
-            if uses > 0 and uses == index_uses and not sema.ceremony_loop_written.contains(node) and not cf_spans_unchecked(ranges, pool.get_start(node), pool.get_end(node)):
+            if uses > 0 and uses == index_uses and not sema.ceremony_loop_written.contains(node) and not cf_spans_unchecked(ranges, pool.get_start(node as NodeId), pool.get_end(node as NodeId)):
                 let base = sema.ceremony_index_loop_bases.get(node).unwrap()
-                let list_name = sema.pool_resolve(pool.get_data0(base))
+                let list_name = sema.pool_resolve(pool.get_data0(base as NodeId))
                 let elem = sema.pool_resolve(sema.ceremony_loop_elem_syms.get(node).unwrap())
-                let iterable = pool.get_data1(node)
+                let iterable = pool.get_data1(node as NodeId)
                 // `i in 0..xs.len()`: from the counter's name to the range's end.
-                var counter_start = pool.get_start(node) + 3
+                var counter_start = pool.get_start(node as NodeId) + 3
                 while counter_start < text.len() and text[counter_start] == ' ': counter_start = counter_start + 1
-                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: counter_start, end: pool.get_end(iterable), replacement: elem ++ " in " ++ list_name, what: "`for i in 0..xs.len()` indexes only `xs`: it iterates the list" })
+                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: counter_start, end: pool.get_end(iterable as NodeId), replacement: elem ++ " in " ++ list_name, what: "`for i in 0..xs.len()` indexes only `xs`: it iterates the list" })
                 for (index_node, owner) in sema.ceremony_loop_index_nodes:
-                    if owner == node: edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(index_node), end: pool.get_end(index_node), replacement: with_str_clone_ref(elem), what: "the element" })
+                    if owner == node: edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(index_node as NodeId), end: pool.get_end(index_node as NodeId), replacement: with_str_clone_ref(elem), what: "the element" })
             continue
         // A widening `as` under a demand of its target: the cast goes, the
         // source stays (`x as i64` where an i64 is demanded → `x`).
         if sema.ceremony_widening_casts.contains(node):
             let src = sema.ceremony_widening_casts.get(node).unwrap()
-            let cast_start = pool.get_start(node)
-            let cast_end = pool.get_end(node)
+            let cast_start = pool.get_start(node as NodeId)
+            let cast_end = pool.get_end(node as NodeId)
             // `(x as u32)` written as a shift count or an operand: the parens held
             // the cast, and go with it.
             let wrapped = cast_start > 0 and cast_end < text.len() and text[cast_start - 1] == '(' and text[cast_end] == ')' and cf_paren_is_grouping(text, cast_start - 1)
             let what = "`as " ++ sema.type_name(sema.typed_expr_types.get(node) ?? 0) ++ "` widens where the context already does (§4.2.6)"
             if wrapped: edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: cast_start - 1, end: cast_start, replacement: "", what: with_str_clone_ref(what) })
-            edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_end(src), end: if wrapped: cast_end + 1 else: cast_end, replacement: "", what: what })
+            edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_end(src as NodeId), end: if wrapped: cast_end + 1 else: cast_end, replacement: "", what: what })
             continue
         // A private function's return type is cf_collect_fn_rets's: it is
         // kept only if the function then infers the same type.
@@ -288,29 +290,29 @@ fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool, 
         // A trait impl method's return type that restates the trait's: the
         // arrow and the type go.
         if sema.ceremony_contract_rets.contains(node):
-            let arrow = cf_arrow_before(text, pool.get_start(node))
+            let arrow = cf_arrow_before(text, pool.get_start(node as NodeId))
             if arrow >= 0:
-                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: arrow, end: pool.get_end(node), replacement: "", what: "return type `-> " ++ text.slice(pool.get_start(node), pool.get_end(node)) ++ "` restates the trait's" })
+                edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: arrow, end: pool.get_end(node as NodeId), replacement: "", what: "return type `-> " ++ text.slice(pool.get_start(node as NodeId), pool.get_end(node as NodeId)) ++ "` restates the trait's" })
             continue
         // The same constructor where a field, an argument, an assignment
         // or a return demands its type.
         if sema.ceremony_demanded_news.contains(node):
             // The initializer of a let with its type written is that let's edit.
             if let_news.contains(node): continue
-            let name = sema.pool_resolve(pool.get_data0(pool.get_data0(pool.get_data0(node))))
+            let name = sema.pool_resolve(pool.get_data0(pool.get_data0((pool.get_data0(node as NodeId)) as NodeId) as NodeId))
             let literal = if name == "HashMap": "[:]" else: "[]"
-            edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(node), end: pool.get_end(node), replacement: literal, what: "`" ++ name ++ ".new()` where its type is demanded is `" ++ literal ++ "` (D93)" })
+            edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(node as NodeId), end: pool.get_end(node as NodeId), replacement: literal, what: "`" ++ name ++ ".new()` where its type is demanded is `" ++ literal ++ "` (D93)" })
             continue
         // `List.new()` / `HashMap.new()` / `HashSet.new()` as a let's
         // initializer with its type written: the empty literal (D93).
         if sema.ceremony_list_news.contains(node):
             let value = sema.ceremony_let_values.get(node).unwrap()
-            let callee = pool.get_data0(value)
-            let owner = pool.get_data0(callee)
-            let name = sema.pool_resolve(pool.get_data0(owner))
+            let callee = pool.get_data0(value as NodeId)
+            let owner = pool.get_data0(callee as NodeId)
+            let name = sema.pool_resolve(pool.get_data0(owner as NodeId))
             let literal = if name == "HashMap": "[:]" else: "[]"
-            edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(value), end: pool.get_end(value), replacement: literal, what: "`" ++ name ++ ".new()` under a written type is `" ++ literal ++ "` (D93)" })
-        let flags = pool.get_data2(node)
+            edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: pool.get_start(value as NodeId), end: pool.get_end(value as NodeId), replacement: literal, what: "`" ++ name ++ ".new()` under a written type is `" ++ literal ++ "` (D93)" })
+        let flags = pool.get_data2(node as NodeId)
         // The annotation: the type node's span, and the colon before it. A cast
         // initializer whose cast goes keeps the annotation: it is the demand
         // the cast removal relies on (`var h: i64 = base as i64` → `var h: i64 = base`).
@@ -320,13 +322,13 @@ fn cf_collect(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too: bool, 
             let value_ty = sema.resolve_alias((sema.typed_expr_types.get(value) ?? 0) as TypeId) as i32
             if value_ty != 0 and value_ty == ann and cf_demand_free(sema, pool, value) and not sema.ceremony_widening_casts.contains(value):
                 let type_node = sema.ceremony_let_type_nodes.get(node).unwrap()
-                let type_start = pool.get_start(type_node)
+                let type_start = pool.get_start(type_node as NodeId)
                 let colon = cf_colon_before(text, type_start)
                 if colon >= 0:
-                    edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: colon, end: pool.get_end(type_node), replacement: "", what: "annotation `: " ++ sema.type_name(ann) ++ "` restates the initializer's type" })
+                    edits.push(CeremonyEdit { path: with_str_clone_ref(path), start: colon, end: pool.get_end(type_node as NodeId), replacement: "", what: "annotation `: " ++ sema.type_name(ann) ++ "` restates the initializer's type" })
         // `var` never rebound: the keyword at the statement's start.
-        if flags % 2 == 1 and not sema.ceremony_rebound_lets.contains(node) and not cf_named_unchecked(text, ranges, sema.pool_resolve(pool.get_data0(node))):
-            let start = pool.get_start(node)
+        if flags % 2 == 1 and not sema.ceremony_rebound_lets.contains(node) and not cf_named_unchecked(text, ranges, sema.pool_resolve(pool.get_data0(node as NodeId))):
+            let start = pool.get_start(node as NodeId)
             if start + 3 <= text.len() and text.slice(start, start + 3) == "var":
                 edits.push(CeremonyEdit { path: with_str_clone_ref(path), start, end: start + 3, replacement: "let", what: "`var` is never rebound: `let`" })
     edits
@@ -349,7 +351,7 @@ fn cf_len_cast_notes(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too:
         if not texts.contains(path): texts.insert(with_str_clone_ref(path), with_fs_read_file(path))
         let text = texts.get(path).unwrap()
         let target = sema.type_name(sema.typed_expr_types.get(node) ?? 0)
-        let line = cf_line_of(text, pool.get_start(node))
+        let line = cf_line_of(text, pool.get_start(node as NodeId))
         if (sema.ceremony_len_casts.get(node) ?? 0) == 1:
             demanded = demanded + 1
             notes.push(f"{path}:{line}: len cast: an `{target}` declaration demands it; that declaration is what to widen (D183)")
@@ -493,15 +495,15 @@ fn cf_collect_fn_rets(sema: &Sema, pool: &AstPool, excludes: &List[str], std_too
         let path = sema.ceremony_let_paths.get(node) ?? ""
         if not cf_rewritable(path, excludes, std_too) or not cf_demand_free(sema, pool, tail): continue
         let text = with_fs_read_file(path)
-        let arrow = cf_arrow_before(text, pool.get_start(node))
+        let arrow = cf_arrow_before(text, pool.get_start(node as NodeId))
         if arrow < 0: continue
         let fn_name = sema.pool_resolve(sema.ceremony_fn_ret_names.get(node) ?? 0)
         let parts = fn_name.split(".")
         let bare = parts[parts.len() - 1]
-        let body = text.slice(pool.get_end(node), pool.get_end(tail))
+        let body = text.slice(pool.get_end(node as NodeId), pool.get_end(tail as NodeId))
         if cf_has_word(body, "return") or cf_has_word(body, bare): continue
-        let written = text.slice(pool.get_start(node), pool.get_end(node))
-        found.push(CeremonyFnRet { edit: CeremonyEdit { path: with_str_clone_ref(path), start: arrow, end: pool.get_end(node), replacement: "", what: "return type `-> " ++ written ++ "` restates the body's type" }, fn_name: with_str_clone_ref(fn_name), type_name: sema.type_name(sema.typed_expr_types.get(tail) ?? 0), first_line: cf_line_of(text, arrow) })
+        let written = text.slice(pool.get_start(node as NodeId), pool.get_end(node as NodeId))
+        found.push(CeremonyFnRet { edit: CeremonyEdit { path: with_str_clone_ref(path), start: arrow, end: pool.get_end(node as NodeId), replacement: "", what: "return type `-> " ++ written ++ "` restates the body's type" }, fn_name: with_str_clone_ref(fn_name), type_name: sema.type_name(sema.typed_expr_types.get(tail) ?? 0), first_line: cf_line_of(text, arrow) })
     found
 
 // The return type the function named `fn_name` has in `sema`, by name; ""

@@ -11,6 +11,7 @@
 // `retains … by` writes the same retained-parameter mask the `retains:`
 // c_import option writes, so both spellings are one fact.
 
+use compiler.foundation.Ids.NodeId
 use Sema
 use Resolve
 use Ast
@@ -22,6 +23,7 @@ use render
 use SemaTypes
 use Span
 use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.TypeId
 use std.string.parse
 
 impl Sema:
@@ -237,7 +239,7 @@ impl Sema:
                     let dn = pool_resolve(drop_fn)
                     let n = sig_get_param_count(dsig)
                     let shown = facade_param_display(drop_fn, dsig, pi)
-                    emit_error_with_help(f"resource '{rname}': 'drop {dn}' takes {n} parameters, and Drop has only the representation to pass: {shown} is neither fixed nor discarded (§16.2b.3, §31)", node, f"under 'fn {dn}' write " ++ (if get_type_kind(resolve_alias(sig_param_type(dsig, pi) as TypeId)) != TypeKind.TY_PTR: f"'param {pi} fixed <literal>'" else if get_type_d1(resolve_alias(sig_param_type(dsig, pi) as TypeId) as i32) != 0: f"'param {pi} discarded' for an out-pointer or 'param {pi} fixed null'" else: f"'param {pi} fixed null'") ++ f", or write 'destroys {dn}' and name another function as 'drop'")
+                    emit_error_with_help(f"resource '{rname}': 'drop {dn}' takes {n} parameters, and Drop has only the representation to pass: {shown} is neither fixed nor discarded (§16.2b.3, §31)", node, f"under 'fn {dn}' write " ++ (if get_type_kind(resolve_alias(sig_param_type(dsig, pi) as TypeId)) != TypeKind.TY_PTR: f"'param {pi} fixed <literal>'" else if get_type_d1(resolve_alias(sig_param_type(dsig, pi) as TypeId) as TypeId) != 0: f"'param {pi} discarded' for an out-pointer or 'param {pi} fixed null'" else: f"'param {pi} fixed null'") ++ f", or write 'destroys {dn}' and name another function as 'drop'")
                     return false
             if not verify_facade_destroyer(ri, drop_fn):
                 return false
@@ -355,7 +357,7 @@ impl Sema:
             if void_ret:
                 shapes = shapes ++ (if shapes.len() > 0: ", " else: "") ++ f"'{pn}' returns nothing"
                 continue
-            if get_type_kind(numeric_operand_type(ret)) != TypeKind.TY_INT:
+            if get_type_kind(numeric_operand_type(ret) as TypeId) != TypeKind.TY_INT:
                 let rt = type_name(ret)
                 emit_error_with_help(f"resource '{rname}': 'ok {cn}' compares an integer status, but producer '{pn}' returns {rt} (§16.2b.4)", node, "delete 'ok': a producer that returns the pointer reports failure as NULL")
                 return false
@@ -477,7 +479,7 @@ impl Sema:
             let path = decl_visibility_paths[i]
             let is_pub = decl_visibility_pub[i]
             i = decl_visibility_prev[i]
-            if node == 0 or ast.kind(node) != NodeKind.NK_TYPE_DECL:
+            if node == 0 or ast.kind(node as NodeId) != NodeKind.NK_TYPE_DECL:
                 continue
             let same_module = path == current_module_path
             let imported = not same_module and (sema_tier_path_is_std_implementation(path) == false or module_visible_no_prelude(path) != 0) and decl_visible_from_current_gated(path, is_pub, sym) != 0
@@ -540,7 +542,7 @@ impl Sema:
         for di in 0..ast.decl_count():
             if di >= decl_is_c_import.len() or decl_is_c_import[di] == 0: continue
             let decl = ast.get_decl(di)
-            if ast.kind(decl) == NodeKind.NK_LET_DECL and ast.get_data2(decl) % 2 == 0 and safe_symbol_text(ast.get_data0(decl)) == want: return decl
+            if ast.kind(decl) == NodeKind.NK_LET_DECL and ast.get_data2(decl) % 2 == 0 and safe_symbol_text(ast.get_data0(decl)) == want: return decl as i32
         0
 
     // The type a c_import declares under the name of `sym`, or 0.
@@ -596,7 +598,7 @@ impl Sema:
         // The text of the declaration's own file: `node` may be a node inside
         // it (a facade block's resource), which no decl-index lookup finds.
         let text = if di >= 0 and di < decl_source_file_ids.len(): source_text_view_for_file_id(decl_source_file_ids[di]) else: source_text_for_decl_node(node)
-        let start = ast.get_start(node)
+        let start = ast.get_start(node as NodeId)
         var line = 1
         var col = 1
         var k = 0
@@ -711,7 +713,7 @@ impl Sema:
             let cn = facade_ok_text(ri)
             emit_error_with_help(f"resource '{rname}': 'ok {cn}' names a status but 'init {iname}' returns nothing to compare it with (§16.2b.4)", node, "delete 'ok'")
             return false
-        if states_ok and get_type_kind(resolve_alias(sig_return_type(isig) as TypeId)) != TypeKind.TY_VOID and get_type_kind(numeric_operand_type(sig_return_type(isig))) != TypeKind.TY_INT:
+        if states_ok and get_type_kind(resolve_alias(sig_return_type(isig) as TypeId)) != TypeKind.TY_VOID and get_type_kind(numeric_operand_type(sig_return_type(isig)) as TypeId) != TypeKind.TY_INT:
             let cn = facade_ok_text(ri)
             let rt = type_name(sig_return_type(isig))
             emit_error_with_help(f"resource '{rname}': 'ok {cn}' compares an integer status, but 'init {iname}' returns {rt} (§16.2b.4)", node, "delete 'ok': it compares the integer an initializer returns")
@@ -801,13 +803,13 @@ impl Sema:
     // The restrictions and the presentations are the few; every other clause
     // grants.
     fn facade_clause_grants(clause: i32) -> bool:
-        if clause <= 0 or clause >= ast.node_count() or ast.kind(clause) != NodeKind.NK_CONTRACT_CLAUSE: return false
-        let kind = ast.get_data0(clause)
-        let ops = ast.get_data1(clause)
+        if clause <= 0 or clause >= ast.node_count() or ast.kind(clause as NodeId) != NodeKind.NK_CONTRACT_CLAUSE: return false
+        let kind = ast.get_data0(clause as NodeId)
+        let ops = ast.get_data1(clause as NodeId)
         if kind == CONTRACT_CLAUSE_BORROWS or kind == CONTRACT_CLAUSE_OF or kind == CONTRACT_CLAUSE_RENAME or kind == CONTRACT_CLAUSE_FIXED or kind == CONTRACT_CLAUSE_TEXT_BYTES or kind == CONTRACT_CLAUSE_RUNS_THREADS or kind == CONTRACT_CLAUSE_HANDLE: return false
         if kind == CONTRACT_CLAUSE_CALLBACK_THREAD: return pool_resolve(ast.get_extra(ops)) == "registering"
         if kind == CONTRACT_CLAUSE_THREAD:
-            for i in 0..ast.get_data2(clause):
+            for i in 0..ast.get_data2(clause as NodeId):
                 if pool_resolve(ast.get_extra(ops + i)) != "creator": return true
             return false
         true
@@ -821,18 +823,18 @@ impl Sema:
         if drawn:
             emit_error_with_help("`override` in a contract drawn for a fetched package: only a contract a person states may override, and no tool writes one (§31.7)", clause, "delete the word `override`; state the override in a contract of your own beside your program")
         else if not facade_clause_grants(clause):
-            emit_error_with_help(f"`override` marks a grant, and `{facade_clause_name(ast.get_data0(clause))}` grants nothing: no proof can contradict it (§31.7)", clause, "delete the word `override`")
+            emit_error_with_help(f"`override` marks a grant, and `{facade_clause_name(ast.get_data0(clause as NodeId))}` grants nothing: no proof can contradict it (§31.7)", clause, "delete the word `override`")
 
     mut fn check_facade_overrides(di: i32, node: i32):
         let path = decl_source_path_for_index(di)
         let drawn = path.ends_with("/contract.with") and path.contains(".with/deps/")
-        for i in 0..ast.get_data2(node):
-            let item = ast.get_extra(ast.get_data1(node) + i)
-            let kind = ast.kind(item)
+        for i in 0..ast.get_data2(node as NodeId):
+            let item = ast.get_extra(ast.get_data1(node as NodeId) + i)
+            let kind = ast.kind(item as NodeId)
             if kind == NodeKind.NK_CONTRACT_CLAUSE: check_facade_override(drawn, item)
             if kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_RESOURCE: continue
-            let first = ast.get_data1(item) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
-            for k in 0..ast.get_data2(item): check_facade_override(drawn, ast.get_extra(first + k))
+            let first = ast.get_data1(item as NodeId) + ((kind == NodeKind.NK_CONTRACT_RESOURCE) as i32)
+            for k in 0..ast.get_data2(item as NodeId): check_facade_override(drawn, ast.get_extra(first + k))
 
     // §31.7: a proof that contradicts a stated grant is an error, unless
     // the clause is marked `override`; then the grant stands and the view
@@ -854,18 +856,18 @@ impl Sema:
         let hooks = []
         // The functions the contract describes.
         let described = []
-        for i in 0..ast.get_data2(node):
-            let item = ast.get_extra(ast.get_data1(node) + i)
-            let kind = ast.kind(item)
+        for i in 0..ast.get_data2(node as NodeId):
+            let item = ast.get_extra(ast.get_data1(node as NodeId) + i)
+            let kind = ast.kind(item as NodeId)
             if kind != NodeKind.NK_CONTRACT_RESOURCE and kind != NodeKind.NK_CONTRACT_FN: continue
             let first = (kind == NodeKind.NK_CONTRACT_RESOURCE) as i32
-            if kind == NodeKind.NK_CONTRACT_FN: described.push(ast.get_data0(item))
-            for k in 0..ast.get_data2(item):
-                let clause = ast.get_extra(ast.get_data1(item) + first + k)
-                let what = ast.get_data0(clause)
+            if kind == NodeKind.NK_CONTRACT_FN: described.push(ast.get_data0(item as NodeId))
+            for k in 0..ast.get_data2(item as NodeId):
+                let clause = ast.get_extra(ast.get_data1(item as NodeId) + first + k)
+                let what = ast.get_data0(clause as NodeId)
                 let names_fn = what == CONTRACT_CLAUSE_FROM or what == CONTRACT_CLAUSE_INIT or what == CONTRACT_CLAUSE_PREINIT or what == CONTRACT_CLAUSE_DROP or what == CONTRACT_CLAUSE_DESTROYS or what == CONTRACT_CLAUSE_RETAIN or what == CONTRACT_CLAUSE_ABANDON or what == CONTRACT_CLAUSE_TEXT_RETURN
                 if not names_fn: continue
-                let named = ast.get_extra(ast.get_data1(clause))
+                let named = ast.get_extra(ast.get_data1(clause as NodeId))
                 if named == 0: continue
                 let destroyer = what == CONTRACT_CLAUSE_DROP or what == CONTRACT_CLAUSE_DESTROYS or what == CONTRACT_CLAUSE_TEXT_RETURN
                 if destroyer and get_sig(named) < 0: hooks.push((named, clause))
@@ -890,27 +892,27 @@ impl Sema:
         let proofs = resolve_stated_contract_proofs(decl_source_path_for_index(di))
         if proofs.len() == 0: return
         check_facade_assigner_proofs(node, proofs)
-        for i in 0..ast.get_data2(node):
-            let item = ast.get_extra(ast.get_data1(node) + i)
-            let kind = ast.kind(item)
-            let name = pool_resolve(ast.get_data0(item))
+        for i in 0..ast.get_data2(node as NodeId):
+            let item = ast.get_extra(ast.get_data1(node as NodeId) + i)
+            let kind = ast.kind(item as NodeId)
+            let name = pool_resolve(ast.get_data0(item as NodeId))
             if kind == NodeKind.NK_CONTRACT_RESOURCE:
-                for k in 0..ast.get_data2(item):
-                    let clause = ast.get_extra(ast.get_data1(item) + 1 + k)
-                    if ast.get_data0(clause) != CONTRACT_CLAUSE_FROM: continue
-                    let producer = pool_resolve(ast.get_extra(ast.get_data1(clause)))
+                for k in 0..ast.get_data2(item as NodeId):
+                    let clause = ast.get_extra(ast.get_data1(item as NodeId) + 1 + k)
+                    if ast.get_data0(clause as NodeId) != CONTRACT_CLAUSE_FROM: continue
+                    let producer = pool_resolve(ast.get_extra(ast.get_data1(clause as NodeId)))
                     for line in proofs.split("\n"):
                         let fact = line.split("\t")
                         if fact.len() == 4 and fact[0] == producer and fact[1] == "returns-part":
                             report_facade_contradiction(clause, f"`from {producer}` on `{name}` contradicts a proof: every pointer the function returns is a part of param {fact[2]}", fact[3])
-            if kind != NodeKind.NK_CONTRACT_FN or not foreign_contract_index.contains(ast.get_data0(item)): continue
-            let fn_sym = ast.get_data0(item)
+            if kind != NodeKind.NK_CONTRACT_FN or not foreign_contract_index.contains(ast.get_data0(item as NodeId)): continue
+            let fn_sym = ast.get_data0(item as NodeId)
             let ci: i32 = foreign_contract_index.get(fn_sym).unwrap()
             if foreign_contracts[ci].node != item or foreign_contracts[ci].destroys != 0 or foreign_contracts[ci].close_release_get != 0 or foreign_contracts[ci].read_pair_alloc >= 0 or facade_fn_is_init(fn_sym): continue
             var lend = item
-            for k in 0..ast.get_data2(item):
-                let clause = ast.get_extra(ast.get_data1(item) + k)
-                if ast.get_data0(clause) == CONTRACT_CLAUSE_LEND: lend = clause
+            for k in 0..ast.get_data2(item as NodeId):
+                let clause = ast.get_extra(ast.get_data1(item as NodeId) + k)
+                if ast.get_data0(clause as NodeId) == CONTRACT_CLAUSE_LEND: lend = clause
             for line in proofs.split("\n"):
                 let fact = line.split("\t")
                 if fact.len() != 4 or fact[0] != name or fact[1] == "returns-part" or fact[1] == "assigns": continue
@@ -920,9 +922,9 @@ impl Sema:
                     report_facade_contradiction(lend, f"{said} contradicts a proof: the function {fact[1]} param {pi}", fact[3])
 
     mut fn collect_c_facade(di: i32, node: i32):
-        let facade = ast.get_data0(node)
-        let extra_start = ast.get_data1(node)
-        let count = ast.get_data2(node)
+        let facade = ast.get_data0(node as NodeId)
+        let extra_start = ast.get_data1(node as NodeId)
+        let count = ast.get_data2(node as NodeId)
         current_facade_sym = facade
         current_facade_node = node
         check_facade_overrides(di, node)
@@ -931,20 +933,20 @@ impl Sema:
             contract_names.push(facade)
         for i in 0..count:
             let item = ast.get_extra(extra_start + i)
-            let kind = ast.kind(item)
+            let kind = ast.kind(item as NodeId)
             if kind == NodeKind.NK_CONTRACT_DOMAIN:
                 collect_facade_domain(item, source_name_for_file_id(decl_source_file_id_for_index(di)).starts_with("<toolchain facade "))
             else if kind == NodeKind.NK_CONTRACT_MESSAGE:
                 // D216: verified in verify_facade_polled_messages. What a
                 // `match` on its sum is held to is known from the item alone.
                 facade_message_nodes.push(item)
-                let sum = pool_resolve(ast.get_data0(item))
+                let sum = pool_resolve(ast.get_data0(item as NodeId))
                 facade_message_sums.push(sum)
-                let mex = ast.get_data1(item)
-                for mk in 0..ast.get_data2(item):
+                let mex = ast.get_data1(item as NodeId)
+                for mk in 0..ast.get_data2(item as NodeId):
                     let mline = ast.get_extra(mex + 1 + mk)
-                    if ast.get_data0(mline) != ContractMessageLine.Case: continue
-                    let mops = ast.get_data1(mline)
+                    if ast.get_data0(mline as NodeId) != ContractMessageLine.Case: continue
+                    let mops = ast.get_data1(mline as NodeId)
                     // A range's ends are named; what lies between has no name to compare with.
                     for which in 1..3:
                         let csym = ast.get_extra(mops + which)
@@ -952,10 +954,10 @@ impl Sema:
             else if kind == NodeKind.NK_CONTRACT_CONVENTION:
                 facade_convention_nodes.push(item)
                 warn_facade_profile_ambiguities(item)
-            else if kind == NodeKind.NK_CONTRACT_CLAUSE and (ast.get_data0(item) == CONTRACT_CLAUSE_RUNS_THREADS or ast.get_data0(item) == CONTRACT_CLAUSE_RUNS_NO_THREADS):
+            else if kind == NodeKind.NK_CONTRACT_CLAUSE and (ast.get_data0(item as NodeId) == CONTRACT_CLAUSE_RUNS_THREADS or ast.get_data0(item as NodeId) == CONTRACT_CLAUSE_RUNS_NO_THREADS):
                 // §16.3, §31.8.1: the library is the headers this facade's module
                 // imports; 1 for `runs threads`, 2 for `runs no threads`.
-                let said = if ast.get_data0(item) == CONTRACT_CLAUSE_RUNS_NO_THREADS: 2 else: 1
+                let said = if ast.get_data0(item as NodeId) == CONTRACT_CLAUSE_RUNS_NO_THREADS: 2 else: 1
                 // D208: what the contract says, by its name. Two blocks of
                 // one name that disagree leave the stronger claim unsaid.
                 let was = contract_said.get(facade).copied() ?? 0
@@ -972,19 +974,19 @@ impl Sema:
         // read once the block's own domains are declared.
         for i in 0..count:
             let item = ast.get_extra(extra_start + i)
-            if ast.kind(item) != NodeKind.NK_CONTRACT_CLAUSE or ast.get_data0(item) != CONTRACT_CLAUSE_CONTRACT_PRESERVES: continue
-            let d = ast.get_extra(ast.get_data1(item))
+            if ast.kind(item as NodeId) != NodeKind.NK_CONTRACT_CLAUSE or ast.get_data0(item as NodeId) != CONTRACT_CLAUSE_CONTRACT_PRESERVES: continue
+            let d = ast.get_extra(ast.get_data1(item as NodeId))
             if facade_domain_visible(d): contract_preserves.push(ContractPreserve { facade, domain: d })
             else:
                 let dn = pool_resolve(d)
                 emit_error_with_help(f"contract '{pool_resolve(facade)}': 'preserves domain {dn}' names no domain in scope (§16.2b.7)", item, f"name a domain a contract of this program declares, or add 'domain {dn} <scope>' to the contract that owns the state")
         for i in 0..count:
             let item = ast.get_extra(extra_start + i)
-            if ast.kind(item) == NodeKind.NK_CONTRACT_RESOURCE:
+            if ast.kind(item as NodeId) == NodeKind.NK_CONTRACT_RESOURCE:
                 collect_facade_resource(di, facade, item)
         for i in 0..count:
             let item = ast.get_extra(extra_start + i)
-            if ast.kind(item) == NodeKind.NK_CONTRACT_FN:
+            if ast.kind(item as NodeId) == NodeKind.NK_CONTRACT_FN:
                 collect_facade_fn(di, facade, item)
         check_facade_proofs(di, node)
 
@@ -1025,43 +1027,43 @@ impl Sema:
         if di < 0: return "?"
         safe_symbol_text(ast.get_data0(ast.get_decl(di)))
 
-    fn facade_rule_name(rule: i32) -> str: safe_symbol_text(ast.get_data0(rule))
+    fn facade_rule_name(rule: i32) -> str: safe_symbol_text(ast.get_data0(rule as NodeId))
 
     // The rule's template as the profile spells it: `drop *_unref`,
     // `from *_open(out param 1)`, `fn *_get lend`.
     fn facade_rule_template_text(rule: i32) -> str:
-        let rx = ast.get_data1(rule)
+        let rx = ast.get_data1(rule as NodeId)
         let pattern = safe_symbol_text(ast.get_extra(rx))
         let template = ast.get_extra(rx + 1)
-        let kind = ast.get_data0(template)
+        let kind = ast.get_data0(template as NodeId)
         if ast.get_extra(rx + 2) != 0: return f"fn {pattern} " ++ facade_clause_name(kind)
         var text = facade_clause_name(kind) ++ " " ++ pattern
-        if kind == CONTRACT_CLAUSE_FROM and ast.get_extra(ast.get_data1(template) + 1) != 0: text = text ++ "(out param …)"
+        if kind == CONTRACT_CLAUSE_FROM and ast.get_extra(ast.get_data1(template as NodeId) + 1) != 0: text = text ++ "(out param …)"
         if kind == CONTRACT_CLAUSE_INIT: text = text ++ "(self)"
         text
 
-    fn facade_rule_is_fn(rule: i32) -> bool: ast.get_extra(ast.get_data1(rule) + 2) != 0
+    fn facade_rule_is_fn(rule: i32) -> bool: ast.get_extra(ast.get_data1(rule as NodeId) + 2) != 0
 
     // A match record's parts: (rule, status, subject, candidate syms). The
     // subject is the resource item for a resource rule and the function's
     // name symbol for an fn rule (0 when the rule matched nothing).
     fn facade_profile_match(rec: i32) -> (i32, i32, i32, List[i32]):
-        let rx = ast.get_data2(rec)
+        let rx = ast.get_data2(rec as NodeId)
         let cands: List[i32] = []
         for i in 0..ast.get_extra(rx + 1): cands.push(ast.get_extra(rx + 2 + i))
-        (ast.get_data0(rec), ast.get_data1(rec), ast.get_extra(rx), cands)
+        (ast.get_data0(rec as NodeId), ast.get_data1(rec as NodeId), ast.get_extra(rx), cands)
 
     fn facade_profile_matches(item: i32) -> List[i32]:
         let out: List[i32] = []
-        let start = ast.get_data0(item)
-        let path_count = ast.get_data1(item)
-        for m in 0..ast.get_data2(item): out.push(ast.get_extra(start + path_count + m))
+        let start = ast.get_data0(item as NodeId)
+        let path_count = ast.get_data1(item as NodeId)
+        for m in 0..ast.get_data2(item as NodeId): out.push(ast.get_extra(start + path_count + m))
         out
 
     fn facade_profile_subject_text(rule: i32, subject: i32) -> str:
         if subject == 0: return "no declaration"
         if facade_rule_is_fn(rule): return "'" ++ safe_symbol_text(subject) ++ "'"
-        "resource '" ++ safe_symbol_text(ast.get_data0(subject)) ++ "'"
+        "resource '" ++ safe_symbol_text(ast.get_data0(subject as NodeId)) ++ "'"
 
     fn facade_profile_names(syms: &List[i32]) -> str:
         var out = ""
@@ -1081,7 +1083,7 @@ impl Sema:
             if facade_rule_is_fn(rule):
                 emit_warning(f"use convention {profile}: rules {facade_profile_names(cands)} all match {what}; a profile fact must resolve uniquely, so none of them applies (§16.2b.12) — describe '{safe_symbol_text(subject)}' with an fn item to state its contract", item)
             else:
-                let kind = ast.get_data0(ast.get_extra(ast.get_data1(rule) + 1))
+                let kind = ast.get_data0((ast.get_extra(ast.get_data1(rule as NodeId) + 1)) as NodeId)
                 emit_warning(f"use convention {profile}: rule {rname} ({template}) matches {cands.len()} candidates for {what}: {facade_profile_names(cands)}; a profile fact must resolve uniquely, so the rule contributes nothing (§16.2b.12) — state '{facade_clause_name(kind)} <fn>' on the resource to choose", item)
 
     // The process-global C state the ruling names (spec §16.2b.14, D76):
@@ -1117,10 +1119,10 @@ impl Sema:
     // `written by`, and whether it says `any`. A process domain that says
     // neither is an error: it would have no race check.
     mut fn facade_domain_writers(item: i32, toolchain: bool) -> (List[str], bool):
-        let dn = pool_resolve(ast.get_data0(item))
+        let dn = pool_resolve(ast.get_data0(item as NodeId))
         let writers = []
-        let at = ast.get_data2(item)
-        let process = pool_resolve(ast.get_data1(item)) == "process"
+        let at = ast.get_data2(item as NodeId)
+        let process = pool_resolve(ast.get_data1(item as NodeId)) == "process"
         if at == 0:
             if process: emit_error_with_help(f"domain '{dn}': a process domain says who rewrites it (§16.2b.7)", item, f"write 'domain {dn} process written by <fn>, <fn>', naming the functions that rewrite this state, or 'domain {dn} process written by any' when they are not known")
             return (writers, true)
@@ -1135,7 +1137,7 @@ impl Sema:
         (writers, false)
 
     mut fn collect_facade_domain(item: i32, toolchain: bool):
-        let name = ast.get_data0(item)
+        let name = ast.get_data0(item as NodeId)
         if not current_facade_is_runtime():
             facade_program_domains.insert(name, 1)
         let (writers, any_writer) = facade_domain_writers(item, toolchain)
@@ -1149,9 +1151,9 @@ impl Sema:
             // either facade describes touches the one domain. The same
             // facade declaring it twice, or a different scope, is an error.
             let di: i32 = facade_domain_index.get(name).unwrap()
-            if facade_domain_list[di].kind != ast.get_data1(item):
+            if facade_domain_list[di].kind != ast.get_data1(item as NodeId):
                 let have = pool_resolve(facade_domain_list[di].kind)
-                let want = pool_resolve(ast.get_data1(item))
+                let want = pool_resolve(ast.get_data1(item as NodeId))
                 emit_error_with_help(f"domain '{dn}' is '{have}' in facade '{pool_resolve(facade_domain_list[di].facade)}' and '{want}' here; one state has one scope (§16.2b.7)", item, f"use '{have}' here, or name a second domain for the other scope")
                 return
             // Identity is the block, not the name: the runtime's files each
@@ -1172,7 +1174,7 @@ impl Sema:
             for writer in writers:
                 if not facade_domain_list[di].writers.contains(writer): facade_domain_list[di].writers.push(writer)
             return
-        facade_domains.insert(name, ast.get_data1(item))
+        facade_domains.insert(name, ast.get_data1(item as NodeId))
         // The domain's origin symbol: what a view borrowed from it depends
         // on, the way a view of a binding depends on the binding's symbol
         // (spelled so no binding can be named it).
@@ -1184,18 +1186,18 @@ impl Sema:
         facades.push(current_facade_sym)
         let blocks: List[i32] = []
         blocks.push(current_facade_node)
-        facade_domain_list.push(FacadeDomain { name, kind: ast.get_data1(item), facade: current_facade_sym, facades, blocks, node: item, origin_sym, files: [], writers, any_writer })
+        facade_domain_list.push(FacadeDomain { name, kind: ast.get_data1(item as NodeId), facade: current_facade_sym, facades, blocks, node: item, origin_sym, files: [], writers, any_writer })
 
     // ── resources ────────────────────────────────────────────────────────
 
     mut fn collect_facade_resource(decl: i32, facade: i32, item: i32):
-        let name = ast.get_data0(item)
+        let name = ast.get_data0(item as NodeId)
         let rname = pool_resolve(name)
         if facade_resource_index.contains(name):
             emit_error_with_help(f"resource '{rname}' is declared twice (§16.2b.3)", item, "delete one of the two declarations; a second wrapper of the same record takes another name")
             return
-        let extra_start = ast.get_data1(item)
-        let clause_count = ast.get_data2(item)
+        let extra_start = ast.get_data1(item as NodeId)
+        let clause_count = ast.get_data2(item as NodeId)
         let repr_node = ast.get_extra(extra_start)
         let repr_tid = resolve_type_expr(repr_node) as i32
         if repr_tid == 0:
@@ -1209,8 +1211,8 @@ impl Sema:
 
     mut fn collect_resource_clause(rname: &str, r0: FacadeResource, clause: i32) -> FacadeResource:
         let r = r0
-        let kind = ast.get_data0(clause)
-        let ops = ast.get_data1(clause)
+        let kind = ast.get_data0(clause as NodeId)
+        let ops = ast.get_data1(clause as NodeId)
         if kind == CONTRACT_CLAUSE_FROM:
             let producer = ast.get_extra(ops)
             let sig = facade_fn_sig(producer, clause)
@@ -1262,7 +1264,7 @@ impl Sema:
             let pn = pool_resolve(producer)
             let word = pool_resolve(ast.get_extra(ops + 1))
             if r.producers.len() == 0 or r.producers[r.producers.len() - 1] != producer: return r
-            if ast.get_data2(clause) == 2:
+            if ast.get_data2(clause as NodeId) == 2:
                 // §31.8.2: `from F, nonnull` — a pointer producer that never
                 // returns NULL. Only a returned pointer has that NULL.
                 if r.out_params[r.out_params.len() - 1] >= 0: emit_error_with_help(f"resource '{rname}': 'from {pn}, nonnull': {pn} produces through an out parameter, and its status says whether anything was produced (§31.8.2)", clause, f"delete ', nonnull': write 'from {pn}(out param N)' and state the success status with 'ok <CONST>'")
@@ -1277,7 +1279,7 @@ impl Sema:
                 emit_error_with_help(f"resource '{rname}': 'from {pn}, {word} field' names a field of a record passed by value; '{rname}' wraps {rt}, whose NULL is the representation's own (§16.2b.4)", clause, f"write 'from {pn}, {word}': the returned pointer is the one that may be NULL")
                 return r
             var path = ""
-            for k in 2..ast.get_data2(clause):
+            for k in 2..ast.get_data2(clause as NodeId):
                 let seg = ast.get_extra(ops + k)
                 path = path ++ (if k > 2: "." else: "") ++ pool_resolve(seg)
                 let next = if get_type_kind(ty as TypeId) == TypeKind.TY_STRUCT: struct_field_type(ty, seg) else: 0
@@ -1346,7 +1348,7 @@ impl Sema:
             // `destroys f(param N)` names the parameter that receives the
             // resource; the first otherwise.
             var at = 0
-            if ast.get_data2(clause) > 1 and ast.get_extra(ops + 1) != 0:
+            if ast.get_data2(clause as NodeId) > 1 and ast.get_extra(ops + 1) != 0:
                 at = facade_resolve_param(ast.get_extra(ops + 1), f, sig)
                 if at < 0: return r
                 if not facade_accepts_repr_at(sig, at, r.repr_tid):
@@ -1373,13 +1375,13 @@ impl Sema:
                 r.init_params.push(at)
                 // `init f(self), ok K` / `init f(param N), ok K`: its own
                 // success statuses, verified as the resource's are.
-                for k in 2..ast.get_data2(clause):
+                for k in 2..ast.get_data2(clause as NodeId):
                     let c = ast.get_extra(ops + k)
                     if not facade_status_constant_ok(c):
                         let cn = pool_resolve(c)
                         emit_error_with_help(f"resource '{rname}': '{cn}' is not an imported compile-time constant (§16.2b.4, §16.2b.13)", clause, "after 'ok' write the status constant as the header names it: 'ok SQLITE_OK'")
                         return r
-                r.init_ok.push(ast.get_data2(clause) - 2)
+                r.init_ok.push(ast.get_data2(clause as NodeId) - 2)
             else if kind == CONTRACT_CLAUSE_DROP: r.drop = f
             else: r.destroyers.push(f)
             return r
@@ -1391,7 +1393,7 @@ impl Sema:
                 emit_error_with_help(f"resource '{rname}': 'ok' is stated twice; list every success status in one clause: 'ok C1, C2' (§16.2b.4)", clause, "merge the two lines into one: 'ok C1, C2'")
                 return r
             let listed: List[i32] = []
-            for k in 0..ast.get_data2(clause):
+            for k in 0..ast.get_data2(clause as NodeId):
                 let c = ast.get_extra(ops + k)
                 let cn = pool_resolve(c)
                 if not facade_status_constant_ok(c):
@@ -1450,7 +1452,7 @@ impl Sema:
             // D209 (§31): `drop f(param N)` / `destroys f(param N)` names
             // the parameter that receives the resource; the first otherwise.
             var at = 0
-            if kind != CONTRACT_CLAUSE_INIT and ast.get_data2(clause) > 1 and ast.get_extra(ops + 1) != 0:
+            if kind != CONTRACT_CLAUSE_INIT and ast.get_data2(clause as NodeId) > 1 and ast.get_extra(ops + 1) != 0:
                 at = facade_resolve_param(ast.get_extra(ops + 1), f, sig)
                 if at < 0: return r
                 if not facade_accepts_repr_at(sig, at, r.repr_tid):
@@ -1501,7 +1503,7 @@ impl Sema:
             r.async_close_check = check_fn
             return r
         if kind == CONTRACT_CLAUSE_THREAD:
-            let cap_count = ast.get_data2(clause)
+            let cap_count = ast.get_data2(clause as NodeId)
             for i in 0..cap_count:
                 let cap = pool_resolve(ast.get_extra(ops + i))
                 if cap == "creator": r.thread_caps = r.thread_caps | 1
@@ -1518,7 +1520,7 @@ impl Sema:
     // ── fn items ─────────────────────────────────────────────────────────
 
     mut fn collect_facade_fn(decl: i32, facade: i32, item: i32):
-        let fn_sym = ast.get_data0(item)
+        let fn_sym = ast.get_data0(item as NodeId)
         let fname = pool_resolve(fn_sym)
         let sig = facade_fn_sig(fn_sym, item)
         if sig < 0:
@@ -1526,11 +1528,11 @@ impl Sema:
         // D256 (§16.2b.11): check if this item carries a `rename` so multiple
         // renamed operations can present one command-dispatched C function.
         var item_rename: i32 = 0
-        let pre_start = ast.get_data1(item)
-        for pk in 0..ast.get_data2(item):
+        let pre_start = ast.get_data1(item as NodeId)
+        for pk in 0..ast.get_data2(item as NodeId):
             let pcl = ast.get_extra(pre_start + pk)
-            if ast.get_data0(pcl) == CONTRACT_CLAUSE_RENAME:
-                item_rename = ast.get_extra(ast.get_data1(pcl))
+            if ast.get_data0(pcl as NodeId) == CONTRACT_CLAUSE_RENAME:
+                item_rename = ast.get_extra(ast.get_data1(pcl as NodeId))
         var is_multi_rename = false
         if foreign_contract_index.contains(fn_sym):
             let prev: i32 = foreign_contract_index.get(fn_sym).unwrap()
@@ -1555,8 +1557,8 @@ impl Sema:
                 emit_error_with_help(f"fn '{fname}' is described by two facade blocks with different clauses; one function has one contract — restate it word for word or describe it once (§16.2b)", item, f"delete one of the two 'fn {fname}' items, or make their clauses identical")
                 return
         var c = ForeignContract { fn_sym, decl, facade, node: item, lend: 0, destroys: 0, consumes: [], consumes_destroyed_by: [], retains: [], retains_by: [], returns_borrow_resource: 0, returns_borrow_from: [], returns_borrow_domain: 0, returns_borrow_parent: 0, returns_static_tid: 0, returns_static_resource: 0, nv_slice_ptr: [], nv_slice_len: [], nv_outs: [], preserves_params: [], preserves_domains: [], of_resource: 0, of_param: 0, rename: 0, callback_thread_said: 0, callbacks_none: 0, callback_consumes: [], bare_callbacks: [], discarded_params: [], field_buffer_ptrs: [], field_buffer_counts: [], field_buffer_reads: [], callback_userdata_cb: [], callback_userdata_of: [], valid_on_failed: 0, nullable_params: [], value_records: [], value_record_words: [], value_record_lens: [], async_req_param: -1, async_req_set: 0, async_req_get: 0, read_pair_alloc: -1, read_pair_buf_init: 0, read_pair_read: -1, read_pair_set: 0, read_pair_get: 0, close_release_get: 0, close_release_set: 0, text_params: [], text_return_free: 0, bridged: 0, buffer_ptr: [], buffer_len: [], buffer_inout: [], buffer_elements: [], fixed_params: [], fixed_literals: [], ok_const: 0, ok_count: 0, null_status_const: 0, null_status_node: 0, variadic_node: 0, variadic_selector: -1, variadic_case_syms: [], variadic_case_values: [], variadic_case_tids: [], variadic_case_kinds: [], variadic_slots: [], present_cases_node: 0, present_cases_prefix: 0, returns_borrow_record: 0, argv_cb: [], argv_index: [], argc_index: [], argv_handle: [], argv_nodes: [], user_data_fn: 0, user_data_handle: -1, user_data_node: 0, text_bytes: 0, detaches: -1 }
-        let extra_start = ast.get_data1(item)
-        let clause_count = ast.get_data2(item)
+        let extra_start = ast.get_data1(item as NodeId)
+        let clause_count = ast.get_data2(item as NodeId)
         for ci in 0..clause_count:
             let clause = ast.get_extra(extra_start + ci)
             c = collect_fn_clause(fname, c, sig, clause)
@@ -1663,7 +1665,7 @@ impl Sema:
     // diagnostic. A C function pointer's parameters have no names the
     // import keeps, so only the index form resolves.
     mut fn facade_resolve_callback_param(ref_node: i32, fname: &str, cb_shown: &str, callable: i32, what: &str) -> i32:
-        let count = get_type_d1(callable)
+        let count = get_type_d1(callable as TypeId)
         let idx = facade_ref_index_only(ref_node)
         if idx < 0:
             emit_error_with_help(f"fn '{fname}': '{what} param …' names a parameter of the callback {cb_shown}, whose parameters C does not name; refer to it by position, counted from zero ('{what} param 2') (§16.2b.9)", ref_node, f"write '{what} param N', with N the callback parameter's position counted from zero")
@@ -1677,17 +1679,17 @@ impl Sema:
     // `&[H]` (a view of the slice, the ruling's spelling) or `[]H`.
     fn facade_type_node_is_handle_slice(node: i32, hname: &str) -> bool:
         var n = node
-        if n != 0 and ast.kind(n) == NodeKind.NK_TYPE_REF and ast.get_data1(n) == 0:
-            n = ast.get_data0(n)
-        if n == 0 or ast.kind(n) != NodeKind.NK_TYPE_SLICE or ast.get_data1(n) != 0:
+        if n != 0 and ast.kind(n as NodeId) == NodeKind.NK_TYPE_REF and ast.get_data1(n as NodeId) == 0:
+            n = ast.get_data0(n as NodeId)
+        if n == 0 or ast.kind(n as NodeId) != NodeKind.NK_TYPE_SLICE or ast.get_data1(n as NodeId) != 0:
             return false
-        let elem = ast.get_data0(n)
-        elem != 0 and ast.kind(elem) == NodeKind.NK_TYPE_NAMED and pool_resolve(ast.get_data0(elem)) == hname
+        let elem = ast.get_data0(n as NodeId)
+        elem != 0 and ast.kind(elem as NodeId) == NodeKind.NK_TYPE_NAMED and pool_resolve(ast.get_data0(elem as NodeId)) == hname
 
     mut fn collect_argv_clause(fname: &str, c0: ForeignContract, sig: i32, clause: i32) -> ForeignContract:
         let c = c0
         let fn_sym = c.fn_sym
-        let ops = ast.get_data1(clause)
+        let ops = ast.get_data1(clause as NodeId)
         let cb = facade_resolve_param(ast.get_extra(ops), fn_sym, sig)
         if cb < 0:
             return c
@@ -1705,8 +1707,8 @@ impl Sema:
         if a == n:
             emit_error_with_help(f"fn '{fname}': argv and argc name the same parameter {a} of the callback {cb_shown}; the vector and its count are two (§16.2b.9)", clause, "name the 'T **' parameter after 'argv' and the integer count after 'argc'")
             return c
-        let argv_tid = resolve_alias(type_extra[get_type_d0(callable) + a] as TypeId)
-        let argc_tid = resolve_alias(type_extra[get_type_d0(callable) + n] as TypeId)
+        let argv_tid = resolve_alias(type_extra[get_type_d0(callable as TypeId) + a] as TypeId)
+        let argc_tid = resolve_alias(type_extra[get_type_d0(callable as TypeId) + n] as TypeId)
         let argv_tn = type_name(argv_tid as i32)
         let elem = if get_type_kind(argv_tid) == TypeKind.TY_PTR: resolve_alias(get_type_d0(argv_tid) as TypeId) as i32 else: 0
         if elem == 0 or get_type_kind(elem as TypeId) != TypeKind.TY_PTR:
@@ -1738,7 +1740,7 @@ impl Sema:
 
     mut fn collect_user_data_clause(fname: &str, c0: ForeignContract, clause: i32) -> ForeignContract:
         let c = c0
-        let ops = ast.get_data1(clause)
+        let ops = ast.get_data1(clause as NodeId)
         if c.user_data_node != 0:
             emit_error_with_help(f"fn '{fname}': 'user_data' is stated twice; a registration has one userdata (§16.2b.9)", clause, "delete one of the two 'user_data' clauses")
             return c
@@ -1761,9 +1763,9 @@ impl Sema:
             return c
         let ty = ast.get_extra(ops + 1)
         var spelled_u = false
-        if ty != 0 and ast.kind(ty) == NodeKind.NK_TYPE_REF and ast.get_data1(ty) == 0:
-            let inner = ast.get_data0(ty)
-            spelled_u = inner != 0 and ast.kind(inner) == NodeKind.NK_TYPE_NAMED and pool_resolve(ast.get_data0(inner)) == "U"
+        if ty != 0 and ast.kind(ty as NodeId) == NodeKind.NK_TYPE_REF and ast.get_data1(ty as NodeId) == 0:
+            let inner = ast.get_data0(ty as NodeId)
+            spelled_u = inner != 0 and ast.kind(inner as NodeId) == NodeKind.NK_TYPE_NAMED and pool_resolve(ast.get_data0(inner as NodeId)) == "U"
         if not spelled_u:
             emit_error_with_help(f"fn '{fname}': registered user data is presented as a view of the value the facade boxed, 'user_data from {aname} as &U' (§16.2b.9)", clause, f"write 'user_data from {aname} as &U'")
             return c
@@ -1802,14 +1804,14 @@ impl Sema:
             emit_error_with_help(f"{said} holds from {package} {floor}, and this project pins {package} {pinned} (§16.2b.11)", clause, f"pin {package} {floor} or later in with.toml, or drop the presentation that needs it")
 
     mut fn collect_fn_clause(fname: &str, c0: ForeignContract, sig: i32, clause: i32) -> ForeignContract:
-        if ast.get_data0(clause) == CONTRACT_CLAUSE_CALLBACK_ARGV:
+        if ast.get_data0(clause as NodeId) == CONTRACT_CLAUSE_CALLBACK_ARGV:
             return collect_argv_clause(fname, c0, sig, clause)
-        if ast.get_data0(clause) == CONTRACT_CLAUSE_USER_DATA:
+        if ast.get_data0(clause as NodeId) == CONTRACT_CLAUSE_USER_DATA:
             return collect_user_data_clause(fname, c0, clause)
         let c = c0
         let fn_sym = c.fn_sym
-        let kind = ast.get_data0(clause)
-        let ops = ast.get_data1(clause)
+        let kind = ast.get_data0(clause as NodeId)
+        let ops = ast.get_data1(clause as NodeId)
         // #2223: the one decision whether this function renders through a
         // bridge; the renderer's lend item reads the same predicate.
         if facade_clause_bridges(kind): c.bridged = 1
@@ -1956,7 +1958,7 @@ impl Sema:
             let domain = ast.get_extra(ops + 2)
             let parent = ast.get_extra(ops + 3)
             // D187 (§16.2b.6): `from params N, M` carries a second origin.
-            let from2_ref = if ast.get_data2(clause) > 4: ast.get_extra(ops + 4) else: 0
+            let from2_ref = if ast.get_data2(clause as NodeId) > 4: ast.get_extra(ops + 4) else: 0
             // `returns borrow T from parent T of param N` (D85, spec
             // §16.2b.6): a borrow of the parent of the resource param N
             // receives. Only a resource has a parent; that the argument's
@@ -2088,8 +2090,8 @@ impl Sema:
             let ty_node = ast.get_extra(ops)
             // D256: `returns static <Resource>` for borrow-only `*const T` singletons
             // (e.g. `EVP_sha256()`, `EVP_aes_256_gcm()`, `TLS_client_method()`).
-            if ast.kind(ty_node) == NodeKind.NK_TYPE_NAMED:
-                let rsym = ast.get_data0(ty_node)
+            if ast.kind(ty_node as NodeId) == NodeKind.NK_TYPE_NAMED:
+                let rsym = ast.get_data0(ty_node as NodeId)
                 if facade_resource_index.contains(rsym):
                     let ri: i32 = facade_resource_index.get(rsym).unwrap()
                     let r = &facade_resources[ri]
@@ -2142,7 +2144,7 @@ impl Sema:
                 emit_error_with_help(f"fn '{fname}': unknown resource '{rn}' (§16.2b.3)", clause, f"declare it above this item ('resource {rn} wraps *mut T'), or name a resource the contract declares")
                 return c
             c.of_resource = res
-            if ast.get_data2(clause) >= 2:
+            if ast.get_data2(clause as NodeId) >= 2:
                 let pi = facade_resolve_param(ast.get_extra(ops + 1), fn_sym, sig)
                 if pi >= 0: c.of_param = pi
             return c
@@ -2161,7 +2163,7 @@ impl Sema:
                 let shown = facade_param_display(fn_sym, sig, p)
                 emit_error_with_help(f"fn '{fname}': 'nv_slice param {p}' names {shown}, which is not a pointer to a name-value struct with name/value/namelen/valuelen/flags fields (D256)", clause, "name the `const nghttp2_nv *` header array parameter")
                 return c
-            if get_type_kind(numeric_operand_type(sig_param_type(sig, l))) != TypeKind.TY_INT:
+            if get_type_kind((numeric_operand_type(sig_param_type(sig, l))) as TypeId) != TypeKind.TY_INT:
                 let shown = facade_param_display(fn_sym, sig, l)
                 emit_error_with_help(f"fn '{fname}': 'nv_slice ... len param {l}' names {shown}, which is not an integer (D256)", clause, "name the header array length parameter")
                 return c
@@ -2231,8 +2233,8 @@ impl Sema:
             if pi < 0: return c
             let shown = facade_param_display(fn_sym, sig, pi)
             let pt = resolve_alias(sig_param_type(sig, pi) as TypeId)
-            let pointee = if get_type_kind(pt) == TypeKind.TY_PTR: get_type_kind(resolve_alias(numeric_operand_type(get_type_d0(pt as i32)) as TypeId)) else: TypeKind.TY_VOID
-            if get_type_kind(pt) != TypeKind.TY_PTR or get_type_d1(pt as i32) == 0 or (pointee != TypeKind.TY_INT and pointee != TypeKind.TY_FLOAT and pointee != TypeKind.TY_BOOL and pointee != TypeKind.TY_PTR):
+            let pointee = if get_type_kind(pt) == TypeKind.TY_PTR: get_type_kind(resolve_alias(numeric_operand_type(get_type_d0(pt as TypeId)) as TypeId)) else: TypeKind.TY_VOID
+            if get_type_kind(pt) != TypeKind.TY_PTR or get_type_d1(pt as TypeId) == 0 or (pointee != TypeKind.TY_INT and pointee != TypeKind.TY_FLOAT and pointee != TypeKind.TY_BOOL and pointee != TypeKind.TY_PTR):
                 emit_error_with_help(f"fn '{fname}': 'param {pi} discarded' names {shown}, which is not a pointer C writes a number, a flag or a pointer through (§16.2b.11)", clause, "discard an out-pointer to a scalar; a value the function reads is 'fixed', and a record it fills is 'fills'")
                 return c
             if c.fixed_params.contains(pi) or c.discarded_params.contains(pi) or facade_param_receives(fn_sym, pi).len() > 0:
@@ -2318,7 +2320,7 @@ impl Sema:
                 let var_tid: i32 = if var_node != 0: resolve_type_expr(facade_render_global_type_node(ast, var_node)) as i32 else: 0
                 let fn_tid = if is_option_pointer_type(var_tid): callable_any_fn_type(option_pointer_payload_type(var_tid) as TypeId) else: callable_any_fn_type(var_tid as TypeId)
                 if fn_tid != 0 and get_type_d1(fn_tid as TypeId) == 1 and get_type_kind(resolve_alias(fn_type_param_type(fn_tid, 0) as TypeId)) == TypeKind.TY_PTR:
-                    free_sym = ast.get_data0(var_node)
+                    free_sym = ast.get_data0(var_node as NodeId)
                     releases = true
             if not releases:
                 emit_error_with_help(f"fn '{fname}': 'freed by {named}' names no imported function, or global holding one, that takes one pointer, the text to release (§16.2b.8)", clause, "name the library's release function for this text, declared in the imported header: 'text return, owned, freed by sqlite3_free'")
@@ -2341,19 +2343,19 @@ impl Sema:
             let shown = facade_param_display(fn_sym, sig, pi)
             let ptype = resolve_alias(sig_param_type(sig, pi) as TypeId)
             let c_record = if get_type_kind(ptype) == TypeKind.TY_PTR: resolve_alias(get_type_d0(ptype) as TypeId) as i32 else: 0
-            let has_as = ast.get_data2(clause) >= 3
+            let has_as = ast.get_data2(clause as NodeId) >= 3
             let record = if has_as: resolve_alias(resolve_type_expr(ast.get_extra(ops + 2))) as i32 else: c_record
-            let rk = if record != 0: get_type_kind(numeric_operand_type(record)) else: TypeKind.TY_VOID
+            let rk = if record != 0: get_type_kind(numeric_operand_type(record) as TypeId) else: TypeKind.TY_VOID
             let is_flat_scalar = not has_as and (rk == TypeKind.TY_INT or rk == TypeKind.TY_FLOAT or rk == TypeKind.TY_BOOL)
             let is_complete_record = record != 0 and get_type_kind(record as TypeId) == TypeKind.TY_STRUCT and not is_opaque_value_type(record)
             if (has_as and (get_type_kind(ptype) != TypeKind.TY_PTR or c_record == 0 or get_type_kind(c_record as TypeId) != TypeKind.TY_STRUCT)) or (not is_complete_record and not is_flat_scalar):
                 emit_error_with_help(f"fn '{fname}': {word} {shown}: a value parameter is a pointer to one complete record or scalar; this is not one (§16.2b.5)", clause, "a pointer with a count is 'buffer param P len param L'; text is 'text param P'; an opaque record is a resource ('resource Name wraps *mut T')")
                 return c
-            if ast.get_data2(clause) >= 4:
+            if ast.get_data2(clause as NodeId) >= 4:
                 let lpi = facade_resolve_param(ast.get_extra(ops + 3), fn_sym, sig)
                 if lpi < 0: return c
                 let lpt = resolve_alias(sig_param_type(sig, lpi) as TypeId)
-                if get_type_kind(lpt) != TypeKind.TY_PTR or get_type_d1(lpt) == 0 or get_type_kind(numeric_operand_type(get_type_d0(lpt))) != TypeKind.TY_INT:
+                if get_type_kind(lpt) != TypeKind.TY_PTR or get_type_d1(lpt) == 0 or get_type_kind(numeric_operand_type(get_type_d0(lpt)) as TypeId) != TypeKind.TY_INT:
                     let lshown = facade_param_display(fn_sym, sig, lpi)
                     emit_error_with_help(f"fn '{fname}': 'len param {lpi}' names {lshown}, which is not a mutable pointer to an integer (D255)", clause, "name the mutable integer inout-length parameter after 'len'")
                     return c
@@ -2459,7 +2461,7 @@ impl Sema:
                     emit_error_with_help(f"fn '{fname}': 'buffer {kind_text} param {p}' names {shown}, which is not a mutable pointer to a byte pointer ('unsigned char **' / 'char **') (§16.2b.8)", clause, "name the 'T **' output/row-array buffer parameter")
                     return c
                 if is_out_ret:
-                    if get_type_kind(numeric_operand_type(sig_return_type(sig))) != TypeKind.TY_INT:
+                    if get_type_kind(numeric_operand_type(sig_return_type(sig)) as TypeId) != TypeKind.TY_INT:
                         emit_error_with_help(f"fn '{fname}': 'buffer out param {p} len return' requires an integer return type carrying the byte length (D256)", clause, "use 'buffer out param P len param L freed by F' when the length is written to an out parameter")
                         return c
                 if is_out_alloc:
@@ -2494,7 +2496,7 @@ impl Sema:
                 let min_fn = ast.get_extra(ops + 4)
                 let msig = facade_fn_sig(min_fn, clause)
                 if msig < 0: return c
-                if sig_get_param_count(msig) != 1 or get_type_kind(numeric_operand_type(sig_return_type(msig))) != TypeKind.TY_INT:
+                if sig_get_param_count(msig) != 1 or get_type_kind(numeric_operand_type(sig_return_type(msig)) as TypeId) != TypeKind.TY_INT:
                     let mname = pool_resolve(min_fn)
                     emit_error_with_help(f"fn '{fname}': 'min {mname}(...)' must name a 1-parameter C function returning an integer size (§16.2b.8)", clause, "name the C size-query function after 'min'")
                     return c
@@ -2503,7 +2505,7 @@ impl Sema:
                 let h = facade_resolve_param(ast.get_extra(ops + 6), fn_sym, sig)
                 let f = facade_resolve_param(ast.get_extra(ops + 7), fn_sym, sig)
                 if w < 0 or h < 0 or f < 0: return c
-                if get_type_kind(numeric_operand_type(sig_param_type(sig, l))) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_param_type(sig, w))) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_param_type(sig, h))) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_param_type(sig, f))) != TypeKind.TY_INT:
+                if get_type_kind((numeric_operand_type(sig_param_type(sig, l))) as TypeId) != TypeKind.TY_INT or get_type_kind((numeric_operand_type(sig_param_type(sig, w))) as TypeId) != TypeKind.TY_INT or get_type_kind((numeric_operand_type(sig_param_type(sig, h))) as TypeId) != TypeKind.TY_INT or get_type_kind((numeric_operand_type(sig_param_type(sig, f))) as TypeId) != TypeKind.TY_INT:
                     emit_error_with_help(f"fn '{fname}': stride/width/height/format parameters of a strided buffer must all be integers (§16.2b.8)", clause, "name integer parameters for stride, width, height, and pixel format")
                     return c
             else if is_rows:
@@ -2513,7 +2515,7 @@ impl Sema:
                 let hsig = facade_fn_sig(h_fn, clause)
                 let rbsig = facade_fn_sig(rb_fn, clause)
                 if hsig < 0 or rbsig < 0: return c
-                if sig_get_param_count(hsig) != 2 or sig_get_param_count(rbsig) != 2 or get_type_kind(numeric_operand_type(sig_return_type(hsig))) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_return_type(rbsig))) != TypeKind.TY_INT:
+                if sig_get_param_count(hsig) != 2 or sig_get_param_count(rbsig) != 2 or get_type_kind(numeric_operand_type(sig_return_type(hsig)) as TypeId) != TypeKind.TY_INT or get_type_kind(numeric_operand_type(sig_return_type(rbsig)) as TypeId) != TypeKind.TY_INT:
                     emit_error_with_help(f"fn '{fname}': rows height/rowbytes functions must be 2-parameter C functions returning integers (§16.2b.8)", clause, "name the 2-parameter height and rowbytes query functions")
                     return c
                 if not facade_resource_index.contains(info_res):
@@ -2527,12 +2529,12 @@ impl Sema:
                     return c
                 let ltype = resolve_alias(sig_param_type(sig, l) as TypeId)
                 if not is_ptr_len:
-                    if get_type_kind(numeric_operand_type(ltype as i32)) != TypeKind.TY_INT:
+                    if get_type_kind((numeric_operand_type(ltype as i32)) as TypeId) != TypeKind.TY_INT:
                         let shown = facade_param_display(fn_sym, sig, l)
                         let label = if is_capacity: "capacity" else: "len"
                         emit_error_with_help(f"fn '{fname}': '{label} param {l}' names {shown}, which is not an integer; the count parameter carries the byte count C reads (§16.2b.8)", clause, f"name the integer parameter after '{label}'; when C reads the capacity through a pointer and writes the length back, write 'capacity param {l} inout'")
                         return c
-                else if get_type_kind(ltype) != TypeKind.TY_PTR or get_type_d1(ltype) == 0 or get_type_kind(numeric_operand_type(get_type_d0(ltype))) != TypeKind.TY_INT:
+                else if get_type_kind(ltype) != TypeKind.TY_PTR or get_type_d1(ltype) == 0 or get_type_kind(numeric_operand_type(get_type_d0(ltype)) as TypeId) != TypeKind.TY_INT:
                     let shown = facade_param_display(fn_sym, sig, l)
                     let spell = if is_inout: f"capacity param {l} inout" else if is_out_alloc: f"out len param {l}" else if mode == 4: f"capacity param {l} updates" else: f"len param {l} updates"
                     emit_error_with_help(f"fn '{fname}': '{spell}' names {shown}, which is not a pointer to an integer; C reads the count through it and writes the updated count back (§16.2b.8)", clause, f"when the count is passed by value, write 'capacity param {l}' or 'len param {l}'")
@@ -2563,11 +2565,11 @@ impl Sema:
             if pi < 0:
                 return c
             let lit = ast.get_extra(ops + 1)
-            if ast.get_data2(clause) > 2: facade_check_release_floor(fname, c.facade, pi, ast.get_extra(ops + 2), clause)
+            if ast.get_data2(clause as NodeId) > 2: facade_check_release_floor(fname, c.facade, pi, ast.get_extra(ops + 2), clause)
             let ptype = resolve_alias(sig_param_type(sig, pi) as TypeId)
             let shown = facade_param_display(fn_sym, sig, pi)
-            let lk = ast.kind(lit)
-            let is_int = lk == NodeKind.NK_INT_LIT or (lk == NodeKind.NK_UNARY and ast.get_data0(lit) == UnaryOp.UOP_NEGATE)
+            let lk = ast.kind(lit as NodeId)
+            let is_int = lk == NodeKind.NK_INT_LIT or (lk == NodeKind.NK_UNARY and ast.get_data0(lit as NodeId) == UnaryOp.UOP_NEGATE)
             if lk == NodeKind.NK_NULL_LIT:
                 // A callback parameter is a C function pointer: NULL is the
                 // presentation that passes none (ruling Amendment 3).
@@ -2579,10 +2581,10 @@ impl Sema:
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed' binds a boolean to {shown}, which is not a bool (§16.2b.11)", clause, f"fix an integer with its literal ('param {pi} fixed 1'), a pointer with 'null'")
                     return c
             else if is_int:
-                if get_type_kind(numeric_operand_type(ptype as i32)) != TypeKind.TY_INT:
+                if get_type_kind((numeric_operand_type(ptype as i32)) as TypeId) != TypeKind.TY_INT:
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed' binds an integer to {shown}, which is not an integer (§16.2b.11)", clause, f"fix a pointer with 'null' ('param {pi} fixed null'), a bool with 'true' or 'false'")
                     return c
-                let negative = lk == NodeKind.NK_UNARY or ast.int_lit_value(lit) < 0
+                let negative = lk == NodeKind.NK_UNARY or ast.int_lit_value(lit as NodeId) < 0
                 if negative and is_unsigned_int_type(numeric_operand_type(ptype as i32)):
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed' binds a negative literal to {shown}, an unsigned integer (§16.2b.11)", clause, "write the value the parameter receives as a literal of its own range, zero or above")
                     return c
@@ -2590,26 +2592,26 @@ impl Sema:
                 // `fixed NAME`: a constant the header defines, a value of
                 // the parameter's type. The wrapper passes the constant, so
                 // a new release of the library is a new value with no edit.
-                let cname = pool_resolve(ast.get_data0(lit))
-                let cdecl = facade_imported_constant(ast.get_data0(lit))
+                let cname = pool_resolve(ast.get_data0(lit as NodeId))
+                let cdecl = facade_imported_constant(ast.get_data0(lit as NodeId))
                 if cdecl == 0:
                     emit_error_with_help(f"fn '{fname}': a fixed argument is an integer literal, 'null', 'true', 'false', a constant the header defines or 'sizeof(T)'; '{cname}' is not a constant the header defines (§16.2b.11)", clause, "name a constant of the imported header, or write the literal")
                     return c
                 // A header's constant is a literal. Text goes to a C text
                 // parameter and an integer to an integer one that holds it;
                 // any other constant is checked by the rendered call.
-                let cvalue = ast.get_data1(cdecl)
-                let ck = ast.kind(cvalue)
+                let cvalue = ast.get_data1(cdecl as NodeId)
+                let ck = ast.kind(cvalue as NodeId)
                 if ck == NodeKind.NK_STRING_LIT and not facade_type_is_c_text(ptype as i32):
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed {cname}' binds text to {shown}, which is not a C string (§16.2b.11)", clause, "fix the parameter with a constant of its own type")
                     return c
-                if ck == NodeKind.NK_INT_LIT and (get_type_kind(numeric_operand_type(ptype as i32)) != TypeKind.TY_INT or not int_literal_fits_type(cvalue, numeric_operand_type(ptype as i32))):
+                if ck == NodeKind.NK_INT_LIT and (get_type_kind((numeric_operand_type(ptype as i32)) as TypeId) != TypeKind.TY_INT or not int_literal_fits_type(cvalue, numeric_operand_type(ptype as i32))):
                     emit_error_with_help(f"fn '{fname}': 'param {pi} fixed {cname}' binds an integer to {shown}, which does not hold it (§16.2b.11)", clause, "fix the parameter with a constant of its own type")
                     return c
             else if lk == NodeKind.NK_GROUPED:
                 // `fixed sizeof(T)`: the size of an imported type, which
                 // must fit the integer parameter that receives it.
-                let tsym = ast.get_data0(ast.get_data0(lit))
+                let tsym = ast.get_data0((ast.get_data0(lit as NodeId)) as NodeId)
                 let tname = pool_resolve(tsym)
                 let sized = facade_imported_type(tsym)
                 if sized == 0:
@@ -2668,19 +2670,19 @@ impl Sema:
             if p < 0:
                 return c
             let ptype = resolve_alias(sig_param_type(sig, p) as TypeId)
-            if get_type_kind(numeric_operand_type(ptype as i32)) != TypeKind.TY_INT:
+            if get_type_kind((numeric_operand_type(ptype as i32)) as TypeId) != TypeKind.TY_INT:
                 let shown = facade_param_display(fn_sym, sig, p)
                 emit_error_with_help(f"fn '{fname}': 'selected by param {p}' names {shown}, which is not an integer or enum; the selector is the parameter whose compile-time value picks the case (§16.2b.5)", clause, "after 'selected by' name the integer or enum parameter the header's option constants are passed in")
                 return c
             if c.variadic_node != 0:
                 emit_error_with_help(f"fn '{fname}': 'variadic param …' is stated twice; one variadic function has one closed set of cases (§16.2b.5)", clause, "put every case under one 'variadic param … selected by param …:' clause")
                 return c
-            let case_count = ast.get_data2(clause) - 2
+            let case_count = ast.get_data2(clause as NodeId) - 2
             // The place the next case takes in the contract's case lists.
             var next_case: i32 = 0
             for k in 0..case_count:
                 let case_node = ast.get_extra(ops + 2 + k)
-                let cops = ast.get_data1(case_node)
+                let cops = ast.get_data1(case_node as NodeId)
                 let sel = ast.get_extra(cops)
                 let sn = pool_resolve(sel)
                 let cdecl = facade_const_decl(sel)
@@ -2693,12 +2695,12 @@ impl Sema:
                 // as C's `int` (`CURLoption option: c_int`), so the two are
                 // compared as integers, never as one exact type.
                 let ctid = facade_const_decl_type(cdecl)
-                if ctid != 0 and get_type_kind(numeric_operand_type(resolve_alias(ctid as TypeId) as i32)) != TypeKind.TY_INT:
+                if ctid != 0 and get_type_kind((numeric_operand_type(resolve_alias(ctid as TypeId) as i32)) as TypeId) != TypeKind.TY_INT:
                     let shown = facade_param_display(fn_sym, sig, p)
                     let ctn = type_name(ctid)
                     emit_error_with_help(f"fn '{fname}': 'case {sn}' is a {ctn}, not an integer value of the selector {shown} (§16.2b.5, §16.2b.13)", case_node, "a case selector is one of the selector parameter's own integer or enum constants")
                     return c
-                let value = facade_const_int_value(ast.get_data1(cdecl))
+                let value = facade_const_int_value(ast.get_data1(cdecl as NodeId))
                 for j in 0..c.variadic_case_syms.len():
                     if c.variadic_case_syms[j] == sel or c.variadic_case_values[j] == value:
                         let on = pool_resolve(c.variadic_case_syms[j])
@@ -2726,7 +2728,7 @@ impl Sema:
                     // D235 (§16.2b.5): `T` obeys the rule for `fills` on a fixed
                     // parameter: an integer, a float, or a record whose
                     // all-zero bytes are a value.
-                    let fk = get_type_kind(numeric_operand_type(rt as i32))
+                    let fk = get_type_kind((numeric_operand_type(rt as i32)) as TypeId)
                     let culprit = if fk == TypeKind.TY_INT or fk == TypeKind.TY_FLOAT: "" else if type_is_c_record(rt as i32): zero_invalid_part(rt as i32, "") else: "it"
                     if culprit.len() > 0:
                         let tn = source_spelling(ast.get_extra(cops + 1))
@@ -2734,7 +2736,7 @@ impl Sema:
                         return c
                     ckind = .Fills
                 else if rt == ty_str: ckind = .Str
-                else if get_type_kind(numeric_operand_type(rt as i32)) == TypeKind.TY_INT: ckind = .Scalar
+                else if get_type_kind((numeric_operand_type(rt as i32)) as TypeId) == TypeKind.TY_INT: ckind = .Scalar
                 let Some(case_kind) = ckind else:
                     let tn = source_spelling(ast.get_extra(cops + 1))
                     let hint = if get_type_kind(rt) == TypeKind.TY_PTR: "; a pointer the callee keeps states its retention ('&CString retains by param N', D194), and a callback its userdata pairing ('callback param N as T userdata param CONST retains by param N')" else: ""
@@ -2799,14 +2801,14 @@ impl Sema:
             // every clause is collected.
             let const_sym = ast.get_extra(ops)
             let cn = pool_resolve(const_sym)
-            for oi in 0..ast.get_data2(clause):
+            for oi in 0..ast.get_data2(clause as NodeId):
                 let listed = ast.get_extra(ops + oi)
                 if not facade_status_constant_ok(listed):
                     let ln = pool_resolve(listed)
                     emit_error_with_help(f"fn '{fname}': 'ok {ln}' names no imported integer constant; a status is compared with a compile-time constant the header declares (§16.2b.4)", clause, "after 'ok' write the status constant as the header names it: 'ok CURLE_OK'")
                     return c
             let ret = sig_return_type(sig)
-            if ret == 0 or get_type_kind(numeric_operand_type(ret)) != TypeKind.TY_INT:
+            if ret == 0 or get_type_kind(numeric_operand_type(ret) as TypeId) != TypeKind.TY_INT:
                 let rt: str = if ret == 0: "nothing" else: type_name(ret)
                 emit_error_with_help(f"fn '{fname}': 'ok {cn}' compares an integer status, but the function returns {rt} (§16.2b.4)", clause, "delete 'ok': it applies to a function that returns an integer status")
                 return c
@@ -2814,7 +2816,7 @@ impl Sema:
                 emit_error_with_help(f"fn '{fname}': 'ok' is stated twice (§16.2b.4)", clause, "merge the two lines into one: 'ok C1, C2'")
                 return c
             c.ok_const = const_sym
-            c.ok_count = ast.get_data2(clause)
+            c.ok_count = ast.get_data2(clause as NodeId)
             return c
         if kind == ContractStatusClause.NullStatus as i32:
             // `null status CONST` (#3121, §16.2b.4): status value carried in
@@ -2842,8 +2844,8 @@ impl Sema:
     // statements of the same item compare as facts and not as layout.
     fn facade_item_words(decl: i32, node: i32) -> str:
         let source = source_text_for_file_id(decl_source_file_id_for_index(decl))
-        let start = ast.get_start(node)
-        let end = ast.get_end(node)
+        let start = ast.get_start(node as NodeId)
+        let end = ast.get_end(node as NodeId)
         if start < 0 or end > source.len() or start >= end: return ""
         var out = ""
         var space = false
@@ -2875,7 +2877,7 @@ impl Sema:
         let decl = facade_fn_decl_node(fn_sym)
         if decl == 0:
             return 0
-        let meta = ast.find_fn_meta(decl)
+        let meta = ast.find_fn_meta(decl as NodeId)
         if meta < 0:
             return 0
         ast.fn_param_name(ast.fn_meta_param_start(meta), pi)
@@ -2893,7 +2895,7 @@ impl Sema:
             if di >= decl_source_paths.len() or decl_source_paths[di] != current_module_path: continue
             let decl = ast.get_decl(di)
             if ast.kind(decl) == NodeKind.NK_EXTERN_FN and safe_symbol_text(ast.get_data0(decl)) == want:
-                return decl
+                return decl as i32
         let direct = fn_symbol_decl_node(fn_sym)
         if direct != 0:
             return direct
@@ -2903,7 +2905,7 @@ impl Sema:
             if kind != NodeKind.NK_EXTERN_FN and kind != NodeKind.NK_FN_DECL:
                 continue
             if safe_symbol_text(ast.get_data0(decl)) == want:
-                return decl
+                return decl as i32
         0
 
     // The C spelling of a parameter name: c_import declares `p` as
@@ -2930,7 +2932,7 @@ impl Sema:
 
     // A resource's wrapped type as its item spells it (§57, as a parameter's:
     // `*mut c_char`, never the target's width).
-    fn facade_item_spelling(item: i32) -> str: render_type_expr(ast, pool, ast.get_extra(ast.get_data1(item)))
+    fn facade_item_spelling(item: i32) -> str: render_type_expr(ast, pool, (ast.get_extra(ast.get_data1(item as NodeId))) as NodeId)
 
     fn facade_resource_spelling(ri: isize) -> str: facade_item_spelling(facade_resources[ri].node)
 
@@ -2939,20 +2941,20 @@ impl Sema:
     fn facade_param_spelling(fn_sym: i32, sig: i32, pi: i32) -> str:
         let decl = facade_fn_decl_node(fn_sym)
         if decl != 0:
-            let meta = ast.find_fn_meta(decl)
+            let meta = ast.find_fn_meta(decl as NodeId)
             if meta >= 0:
                 let tnode = ast.fn_param_type(ast.fn_meta_param_start(meta), pi)
-                if tnode != 0: return render_type_expr(ast, pool, tnode)
+                if tnode != 0: return render_type_expr(ast, pool, tnode as NodeId)
         type_name(sig_param_type(sig, pi))
 
     // `param name`, `param N` (zero-based) or `param type T`: one parameter,
     // or -1 after the diagnostic.
     mut fn facade_resolve_param(ref_node: i32, fn_sym: i32, sig: i32) -> i32:
-        let rk = ast.get_data0(ref_node)
+        let rk = ast.get_data0(ref_node as NodeId)
         let count = sig_get_param_count(sig)
         let fname = pool_resolve(fn_sym)
         if rk == CONTRACT_PARAM_REF_INDEX:
-            let digits = pool_resolve(ast.get_data1(ref_node))
+            let digits = pool_resolve(ast.get_data1(ref_node as NodeId))
             var idx: i32 = 0
             for i in 0..digits.len():
                 idx = idx * 10 + ((digits[i] as i32) - 48)
@@ -2961,7 +2963,7 @@ impl Sema:
                 return -1
             return idx
         if rk == CONTRACT_PARAM_REF_NAME:
-            let want = ast.get_data1(ref_node)
+            let want = ast.get_data1(ref_node as NodeId)
             let wn = pool_resolve(want)
             var names = ""
             for pi in 0..count:
@@ -2971,7 +2973,7 @@ impl Sema:
                 names = names ++ (if pi > 0: ", " else: "") ++ f"{pi}: {cn}"
             emit_error_with_help(f"'{fname}' has no parameter named '{wn}'; its parameters are {names} (§16.2b.5)", ref_node, "use one of those names, or the position: 'param 0'")
             return -1
-        let tid = resolve_type_expr(ast.get_data1(ref_node)) as i32
+        let tid = resolve_type_expr(ast.get_data1(ref_node as NodeId)) as i32
         if tid == 0:
             return -1
         var found: i32 = -1
@@ -3019,11 +3021,11 @@ impl Sema:
         facade_same_type(get_type_d0(ra), get_type_d0(rb))
 
     fn facade_void_ptr_accepts(p0: i32, repr: i32) -> bool:
-        if get_type_kind(p0) != TypeKind.TY_PTR or is_c_void_like_type(get_type_d0(p0)) == false:
+        if get_type_kind(p0 as TypeId) != TypeKind.TY_PTR or is_c_void_like_type(get_type_d0(p0 as TypeId)) == false:
             return false
-        if get_type_kind(repr) != TypeKind.TY_PTR:
+        if get_type_kind(repr as TypeId) != TypeKind.TY_PTR:
             return false
-        let pointee = resolve_alias(get_type_d0(repr) as TypeId)
+        let pointee = resolve_alias(get_type_d0(repr as TypeId) as TypeId)
         let k = get_type_kind(pointee)
         k != TypeKind.TY_FN and k != TypeKind.TY_EXTERN_FN
 
@@ -3034,9 +3036,9 @@ impl Sema:
     // parameter `pi` first, under the destroyer rule (facade_accepts_repr).
     fn facade_callable_accepts(sig: i32, by: i32, pi: i32) -> bool:
         let callable = callable_type_resolved(sig_param_type(sig, by))
-        if get_type_d1(callable) == 0:
+        if get_type_d1(callable as TypeId) == 0:
             return false
-        let p0 = resolve_alias(type_extra[get_type_d0(callable)] as TypeId)
+        let p0 = resolve_alias(type_extra[get_type_d0(callable as TypeId)] as TypeId)
         let consumed = resolve_alias(sig_param_type(sig, pi) as TypeId)
         p0 == consumed or facade_void_ptr_accepts(p0, consumed)
 
@@ -3056,16 +3058,16 @@ impl Sema:
         if facade_callable_userdata_slot_count(sig, pi) != 1:
             return -1
         let callable = callable_type_resolved(sig_param_type(sig, pi))
-        for k in 0..get_type_d1(callable):
-            if facade_type_is_void_ptr(type_extra[get_type_d0(callable) + k]):
+        for k in 0..get_type_d1(callable as TypeId):
+            if facade_type_is_void_ptr(type_extra[get_type_d0(callable as TypeId) + k]):
                 return k
         -1
 
     fn facade_callable_userdata_slot_count(sig: i32, pi: i32) -> i32:
         let callable = callable_type_resolved(sig_param_type(sig, pi))
         var n: i32 = 0
-        for k in 0..get_type_d1(callable):
-            if facade_type_is_void_ptr(type_extra[get_type_d0(callable) + k]):
+        for k in 0..get_type_d1(callable as TypeId):
+            if facade_type_is_void_ptr(type_extra[get_type_d0(callable as TypeId) + k]):
                 n = n + 1
         n
 
@@ -3088,11 +3090,11 @@ impl Sema:
             else if decl_sym != sym:
                 continue
             var value = ast.get_data1(decl)
-            if value != 0 and ast.kind(value) == NodeKind.NK_COMPTIME:
-                value = ast.get_data0(value)
-            if value != 0 and ast.kind(value) == NodeKind.NK_UNARY:
-                value = ast.get_data1(value)
-            return value != 0 and ast.kind(value) == NodeKind.NK_INT_LIT
+            if value != 0 and ast.kind(value as NodeId) == NodeKind.NK_COMPTIME:
+                value = ast.get_data0(value as NodeId)
+            if value != 0 and ast.kind(value as NodeId) == NodeKind.NK_UNARY:
+                value = ast.get_data1(value as NodeId)
+            return value != 0 and ast.kind(value as NodeId) == NodeKind.NK_INT_LIT
         false
 
     // A resource's success statuses as its `ok` clause states them, for a
@@ -3110,7 +3112,7 @@ impl Sema:
     // checked. A case name cannot supply a callback ABI or retaining owner.
     mut fn facade_resolve_variadic_slot(fn_sym: i32, sig: i32, node: i32, tid: i32, case_index: i32, of_res: i32, of_param: i32) -> ForeignVariadicSlot:
         let result = ForeignVariadicSlot { case_index, clause: node, resource: -1, retainer_param: -1, callback_type: 0, callback_userdata: -1, userdata_selector: 0, userdata_value: 0, retained_form: .Callback, length_selector: 0, length_value: 0, length_tid: 0, until_syms: [] }
-        let ops = ast.get_data1(node)
+        let ops = ast.get_data1(node as NodeId)
         let callback_ref = ast.get_extra(ops + 2)
         let retainer_ref = ast.get_extra(ops + 4)
         let owner = if retainer_ref == 0: 0 else: facade_resolve_param(retainer_ref, fn_sym, sig)
@@ -3120,35 +3122,35 @@ impl Sema:
                 emit_error_with_help("a variadic callback names the variadic argument position, not a fixed parameter (§16.2b.5)", node, "after 'callback param' write the variadic position, the function's parameter count: 'callback param 2 as T userdata param CONST retains by param 0'")
                 return result
             let callable = callable_type_resolved(tid)
-            if callable == 0 or get_type_kind(callable) != TypeKind.TY_EXTERN_FN:
+            if callable == 0 or get_type_kind(callable as TypeId) != TypeKind.TY_EXTERN_FN:
                 emit_error_with_help("a variadic callback's explicit 'as' type must be a C function pointer (§16.2b.5)", node, "after 'as' name the header's function-pointer typedef for this callback")
                 return result
             var slots = 0
-            for pi in 0..get_type_d1(callable):
-                if facade_type_is_void_ptr(type_extra[get_type_d0(callable) + pi]):
+            for pi in 0..get_type_d1(callable as TypeId):
+                if facade_type_is_void_ptr(type_extra[get_type_d0(callable as TypeId) + pi]):
                     slots = slots + 1
                     result.callback_userdata = pi
             if slots != 1:
                 emit_error_with_help("a variadic callback's C signature must have exactly one 'void *' userdata parameter (§16.2b.9)", node, "leave this case out: a callback with no 'void *' parameter, or several, has no form (#3178)")
                 return result
             let paired_ref = ast.get_extra(ops + 3)
-            if ast.get_data0(paired_ref) != CONTRACT_PARAM_REF_NAME:
+            if ast.get_data0(paired_ref as NodeId) != CONTRACT_PARAM_REF_NAME:
                 emit_error_with_help("a variadic callback's userdata names an imported selector constant, not a parameter index (§16.2b.5)", node, "after 'userdata param' write the option constant that sets the userdata (CURLOPT_WRITEDATA)")
                 return result
-            let paired_sym = ast.get_data1(paired_ref)
+            let paired_sym = ast.get_data1(paired_ref as NodeId)
             let paired_decl = facade_const_decl(paired_sym)
             if paired_decl == 0:
                 emit_error_with_help("a variadic callback's userdata selector names no imported integer constant (§16.2b.5)", node, "after 'userdata param' write the option constant as the header names it (CURLOPT_WRITEDATA)")
                 return result
             let paired_tid = facade_const_decl_type(paired_decl)
-            if paired_tid == 0 or get_type_kind(numeric_operand_type(resolve_alias(paired_tid))) != TypeKind.TY_INT:
+            if paired_tid == 0 or get_type_kind(numeric_operand_type(resolve_alias(paired_tid as TypeId)) as TypeId) != TypeKind.TY_INT:
                 emit_error_with_help("a variadic callback's userdata selector must be an imported integer constant (§16.2b.5)", node, "after 'userdata param' write an integer option constant of the selector's type")
                 return result
             result.callback_type = callable
             result.userdata_selector = paired_sym
-            result.userdata_value = facade_const_int_value(ast.get_data1(paired_decl))
+            result.userdata_value = facade_const_int_value(ast.get_data1(paired_decl as NodeId))
             let selector_decl = facade_const_decl(ast.get_extra(ops))
-            if result.userdata_value == facade_const_int_value(ast.get_data1(selector_decl)):
+            if result.userdata_value == facade_const_int_value(ast.get_data1(selector_decl as NodeId)):
                 emit_error_with_help("a variadic callback and its userdata need distinct selector values (§16.2b.5)", node, "name the option that sets the userdata, which differs from the one that sets the callback")
                 return result
         else:
@@ -3158,7 +3160,7 @@ impl Sema:
             // length the case sets through a second option (`&[u8]`,
             // `&str` with `length param CONST as T`). A `str` by value is
             // a call-scoped C string: refused, with its fix.
-            let resolved = resolve_alias(tid)
+            let resolved = resolve_alias(tid as TypeId)
             let length_ref = ast.get_extra(ops + 5)
             if resolved == ty_str:
                 emit_error_with_help("a retained pointer case keeps the caller's storage past the call, and a 'str' is copied to a C string that dies at the return (§16.2b.5, §16.3c)", node, "state '&CString' (an owned C string the caller binds to a local that outlives the retention: 'let body = s.to_cstring()?'), '&CStr', or '&[u8]' / '&str' with 'length param CONST as T' when C reads the bytes to a length")
@@ -3184,27 +3186,27 @@ impl Sema:
                 return result
             result.retained_form = if text_form: .Text else if resource_form: .Resource else: .Sized
             if length_ref != 0:
-                if ast.get_data0(length_ref) != CONTRACT_PARAM_REF_NAME:
+                if ast.get_data0(length_ref as NodeId) != CONTRACT_PARAM_REF_NAME:
                     emit_error_with_help("a retained case's length option names an imported selector constant, not a parameter index (§16.2b.5)", node, "after 'length param' write the option constant that sets the length (CURLOPT_POSTFIELDSIZE_LARGE)")
                     return result
-                let length_sym = ast.get_data1(length_ref)
+                let length_sym = ast.get_data1(length_ref as NodeId)
                 let length_decl = facade_const_decl(length_sym)
                 if length_decl == 0:
                     emit_error_with_help("a retained case's length option names no imported integer constant (§16.2b.5)", node, "after 'length param' write the option constant as the header names it")
                     return result
                 let length_tid = resolve_type_expr(ast.get_extra(ops + 6)) as i32
                 if length_tid == 0: return result
-                if get_type_kind(numeric_operand_type(resolve_alias(length_tid as TypeId) as i32)) != TypeKind.TY_INT:
+                if get_type_kind((numeric_operand_type(resolve_alias(length_tid as TypeId) as i32)) as TypeId) != TypeKind.TY_INT:
                     emit_error_with_help("a retained case's length option takes an integer C type ('c_long', 'curl_off_t') (§16.2b.5)", node, "after the length option write its C integer type: 'length param CONST as curl_off_t'")
                     return result
                 result.length_selector = length_sym
-                result.length_value = facade_const_int_value(ast.get_data1(length_decl))
+                result.length_value = facade_const_int_value(ast.get_data1(length_decl as NodeId))
                 result.length_tid = length_tid
                 let selector_decl = facade_const_decl(ast.get_extra(ops))
-                if result.length_value == facade_const_int_value(ast.get_data1(selector_decl)):
+                if result.length_value == facade_const_int_value(ast.get_data1(selector_decl as NodeId)):
                     emit_error_with_help("a retained case and its length option need distinct selector values (§16.2b.5)", node, "name the option that sets the length, which differs from the one that sets the pointer")
                     return result
-            for ui in 8..ast.get_data2(node): result.until_syms.push(ast.get_extra(ops + ui))
+            for ui in 8..ast.get_data2(node as NodeId): result.until_syms.push(ast.get_extra(ops + ui))
         var resources = facade_param_receives(fn_sym, owner)
         if resources.len() != 1 and of_res != 0 and owner == of_param and facade_resource_index.contains(of_res):
             let of_ri: i32 = facade_resource_index.get(of_res).unwrap()
@@ -3219,9 +3221,9 @@ impl Sema:
     // A `param N` reference's index, or -1 for a reference by name or type:
     // the variadic position has no name to resolve against the signature.
     fn facade_ref_index_only(ref_node: i32) -> i32:
-        if ref_node == 0 or ast.get_data0(ref_node) != CONTRACT_PARAM_REF_INDEX:
+        if ref_node == 0 or ast.get_data0(ref_node as NodeId) != CONTRACT_PARAM_REF_INDEX:
             return -1
-        let digits = pool_resolve(ast.get_data1(ref_node))
+        let digits = pool_resolve(ast.get_data1(ref_node as NodeId))
         var idx: i32 = 0
         for i in 0..digits.len():
             idx = idx * 10 + (digits[i] - '0') as i32
@@ -3245,30 +3247,30 @@ impl Sema:
     fn facade_const_literal(value0: i32) -> i32:
         var value = value0
         while value != 0:
-            let k = ast.kind(value)
-            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_GROUPED or k == NodeKind.NK_CAST: value = ast.get_data0(value)
-            else if k == NodeKind.NK_UNARY and ast.get_data0(value) == UnaryOp.UOP_NEGATE: value = ast.get_data1(value)
+            let k = ast.kind(value as NodeId)
+            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_GROUPED or k == NodeKind.NK_CAST: value = ast.get_data0(value as NodeId)
+            else if k == NodeKind.NK_UNARY and ast.get_data0(value as NodeId) == UnaryOp.UOP_NEGATE: value = ast.get_data1(value as NodeId)
             else: break
-        if value != 0 and ast.kind(value) == NodeKind.NK_INT_LIT: value else: 0
+        if value != 0 and ast.kind(value as NodeId) == NodeKind.NK_INT_LIT: value else: 0
 
     fn facade_const_int_value(value0: i32) -> i64:
         var value = value0
         var neg = false
         while value != 0:
-            let k = ast.kind(value)
-            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_GROUPED or k == NodeKind.NK_CAST: value = ast.get_data0(value)
-            else if k == NodeKind.NK_UNARY and ast.get_data0(value) == UnaryOp.UOP_NEGATE:
+            let k = ast.kind(value as NodeId)
+            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_GROUPED or k == NodeKind.NK_CAST: value = ast.get_data0(value as NodeId)
+            else if k == NodeKind.NK_UNARY and ast.get_data0(value as NodeId) == UnaryOp.UOP_NEGATE:
                 neg = not neg
-                value = ast.get_data1(value)
+                value = ast.get_data1(value as NodeId)
             else: break
-        if value == 0 or ast.kind(value) != NodeKind.NK_INT_LIT:
+        if value == 0 or ast.kind(value as NodeId) != NodeKind.NK_INT_LIT:
             return 0
-        let v = ast.int_lit_value(value)
+        let v = ast.int_lit_value(value as NodeId)
         if neg: 0 - v else: v
 
     // The declared type of a top-level constant, or 0 when it states none.
     mut fn facade_const_decl_type(decl: i32) -> i32:
-        let ext = top_level_let_type_ann_extra(ast.get_data2(decl))
+        let ext = top_level_let_type_ann_extra(ast.get_data2(decl as NodeId))
         if ext < 0:
             return 0
         let tnode = ast.get_extra(ext)
@@ -3282,27 +3284,27 @@ impl Sema:
         var node = node0
         var neg = false
         while node != 0:
-            let k = ast.kind(node)
-            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_GROUPED or k == NodeKind.NK_CAST: node = ast.get_data0(node)
-            else if k == NodeKind.NK_UNARY and ast.get_data0(node) == UnaryOp.UOP_NEGATE:
+            let k = ast.kind(node as NodeId)
+            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_GROUPED or k == NodeKind.NK_CAST: node = ast.get_data0(node as NodeId)
+            else if k == NodeKind.NK_UNARY and ast.get_data0(node as NodeId) == UnaryOp.UOP_NEGATE:
                 neg = not neg
-                node = ast.get_data1(node)
+                node = ast.get_data1(node as NodeId)
             else: break
         if node == 0:
             return (false, 0)
-        let k = ast.kind(node)
+        let k = ast.kind(node as NodeId)
         if k == NodeKind.NK_INT_LIT:
-            let v = ast.int_lit_value(node)
+            let v = ast.int_lit_value(node as NodeId)
             return (true, if neg: 0 - v else: v)
         if k != NodeKind.NK_IDENT:
             return (false, 0)
-        let sym = ast.get_data0(node)
+        let sym = ast.get_data0(node as NodeId)
         if scope_binding_is_local(sym):
             return (false, 0)
         let decl = facade_const_decl(sym)
         if decl == 0:
             return (false, 0)
-        let v = facade_const_int_value(ast.get_data1(decl))
+        let v = facade_const_int_value(ast.get_data1(decl as NodeId))
         (true, if neg: 0 - v else: v)
 
     // The selector as the diagnostic names it: the constant's name, or the
@@ -3310,11 +3312,11 @@ impl Sema:
     fn facade_selector_text(node0: i32) -> str:
         var node = node0
         while node != 0:
-            let k = ast.kind(node)
-            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_GROUPED or k == NodeKind.NK_CAST: node = ast.get_data0(node)
+            let k = ast.kind(node as NodeId)
+            if k == NodeKind.NK_COMPTIME or k == NodeKind.NK_GROUPED or k == NodeKind.NK_CAST: node = ast.get_data0(node as NodeId)
             else: break
-        if node != 0 and ast.kind(node) == NodeKind.NK_IDENT:
-            let t = pool_resolve(ast.get_data0(node))
+        if node != 0 and ast.kind(node as NodeId) == NodeKind.NK_IDENT:
+            let t = pool_resolve(ast.get_data0(node as NodeId))
             return t
         let (known, v) = facade_selector_value(node0)
         if known: f"{v}" else: "the selector"
@@ -3586,7 +3588,7 @@ impl Sema:
         let ci: i32 = facade_variadic_ops.get(key).unwrap()
         let p = foreign_contracts[ci].variadic_selector
         // The receiver is C's param 0: the selector is argument p - 1.
-        if arg_count < p or ast.has_call_named_args(node):
+        if arg_count < p or ast.has_call_named_args(node as NodeId):
             return field
         facade_variadic_pick(ci, with_str_clone_ref(pool_resolve(field)), ast.get_extra(extra_start + p - 1), node)
 
@@ -3607,7 +3609,7 @@ impl Sema:
         if facade_method_host(foreign_contracts[ci].fn_sym).len() == 1:
             return fn_sym
         let p = foreign_contracts[ci].variadic_selector
-        if arg_count <= p or ast.has_call_named_args(node):
+        if arg_count <= p or ast.has_call_named_args(node as NodeId):
             return fn_sym
         let base = if foreign_contracts[ci].rename != 0: name else: facade_render_bridge_name(name)
         let target = facade_variadic_pick(ci, base, ast.get_extra(extra_start + p), node)
@@ -4217,7 +4219,7 @@ impl Sema:
     fn facade_message_tag_value(sym: i32) -> (bool, i64):
         let decl = facade_const_decl(sym)
         if decl == 0: return (false, 0)
-        (true, facade_const_int_value(ast.get_data1(decl)))
+        (true, facade_const_int_value(ast.get_data1(decl as NodeId)))
 
     mut fn verify_facade_polled_messages():
         for item in facade_message_nodes: verify_facade_polled_message(item)
@@ -4228,8 +4230,8 @@ impl Sema:
     // that does not hold is an error naming it; nothing is presented from a
     // message that has one.
     mut fn verify_facade_polled_message(item: i32):
-        let mname = pool_resolve(ast.get_data0(item))
-        let ex = ast.get_data1(item)
+        let mname = pool_resolve(ast.get_data0(item as NodeId))
+        let ex = ast.get_data1(item as NodeId)
         let record = resolve_alias(resolve_type_expr(ast.get_extra(ex))) as i32
         if record == 0: return
         var from_line = 0
@@ -4237,9 +4239,9 @@ impl Sema:
         var payload_line = 0
         var release_line = 0
         let cases = []
-        for k in 0..ast.get_data2(item):
+        for k in 0..ast.get_data2(item as NodeId):
             let line = ast.get_extra(ex + 1 + k)
-            let kind = ast.get_data0(line)
+            let kind = ast.get_data0(line as NodeId)
             var again = ""
             if kind == ContractMessageLine.From:
                 if from_line != 0: again = "from"
@@ -4260,7 +4262,7 @@ impl Sema:
             emit_error_with_help(f"message '{mname}' states no {missing} (D216)", item, "a message states its producer, its tag and at least one case")
             return
         // The tag: an integer field of the record.
-        let tag_c = ast.get_extra(ast.get_data1(tag_line))
+        let tag_c = ast.get_extra(ast.get_data1(tag_line as NodeId))
         let tag_field = facade_message_field(record, tag_c)
         if tag_field == 0:
             emit_error_with_help(f"message '{mname}': 'tag {pool_resolve(tag_c)}' names no field of {type_name(record)} (D216)", tag_line, "after 'tag' name the record's field that says which case holds")
@@ -4269,7 +4271,7 @@ impl Sema:
         if get_type_kind(resolve_alias(numeric_operand_type(tag_ty) as TypeId)) != TypeKind.TY_INT:
             emit_error_with_help(f"message '{mname}': 'tag {pool_resolve(tag_c)}' names a field of type {type_name(tag_ty)}, not an integer (D216)", tag_line, "a tag is an integer or a C enum")
         // The producer: it fills a pointer to the record and says `bool`.
-        let from_ops = ast.get_data1(from_line)
+        let from_ops = ast.get_data1(from_line as NodeId)
         let producer = ast.get_extra(from_ops)
         let pname = pool_resolve(producer)
         let sig = facade_fn_sig(producer, from_line)
@@ -4277,14 +4279,14 @@ impl Sema:
         let filled = facade_resolve_param(ast.get_extra(from_ops + 1), producer, sig)
         if filled < 0: return
         let filled_ty = resolve_alias(sig_param_type(sig, filled) as TypeId)
-        let fills_record = get_type_kind(filled_ty) == TypeKind.TY_PTR and get_type_d1(filled_ty as i32) != 0 and resolve_alias(get_type_d0(filled_ty as i32) as TypeId) as i32 == record
+        let fills_record = get_type_kind(filled_ty) == TypeKind.TY_PTR and get_type_d1(filled_ty as TypeId) != 0 and resolve_alias(get_type_d0(filled_ty as TypeId) as TypeId) as i32 == record
         if not fills_record:
             emit_error_with_help(f"message '{mname}': 'from {pname}(out param {filled})' names {facade_param_display(producer, sig, filled)}, which is not a writable pointer to {type_name(record)} (D216)", from_line, "name the parameter the call fills with the message")
         if resolve_alias(sig_return_type(sig) as TypeId) != ty_bool:
             emit_error_with_help(f"message '{mname}': '{pname}' returns {type_name(sig_return_type(sig))}; a message's producer returns bool, true when it produced one (D216)", from_line, "a poll that reports another way is not yet a message producer")
         // The payload pair, when the message is the pointer form.
         if payload_line != 0:
-            let pops = ast.get_data1(payload_line)
+            let pops = ast.get_data1(payload_line as NodeId)
             let ptr_c = ast.get_extra(pops)
             let size_c = ast.get_extra(pops + 1)
             let ptr_field = facade_message_field(record, ptr_c)
@@ -4300,7 +4302,7 @@ impl Sema:
                 else if get_type_kind(resolve_alias(numeric_operand_type(st) as TypeId)) != TypeKind.TY_INT:
                     emit_error_with_help(f"message '{mname}': 'size {pool_resolve(size_c)}' names a field of type {type_name(st)}, not an integer (D216)", payload_line, "after 'size' name the field holding the payload's size in bytes")
         if release_line != 0:
-            let releaser = ast.get_extra(ast.get_data1(release_line))
+            let releaser = ast.get_extra(ast.get_data1(release_line as NodeId))
             let rsig = facade_fn_sig(releaser, release_line)
             if rsig >= 0 and payload_line == 0:
                 emit_error_with_help(f"message '{mname}': 'release {pool_resolve(releaser)}' ends the life of a payload, and the message states none (D216)", release_line, "state 'payload P size N', or delete 'release'")
@@ -4310,7 +4312,7 @@ impl Sema:
         let lows = []
         let highs = []
         for line in cases:
-            let ops = ast.get_data1(line)
+            let ops = ast.get_data1(line as NodeId)
             let cname = ast.get_extra(ops)
             let shown = pool_resolve(cname)
             let low_sym = ast.get_extra(ops + 1)
@@ -4367,7 +4369,7 @@ impl Sema:
         // `release f` runs after each body with what the producer was given,
         // the record aside: it takes exactly those parameters, in order.
         if release_line != 0 and payload_line != 0:
-            let releaser = ast.get_extra(ast.get_data1(release_line))
+            let releaser = ast.get_extra(ast.get_data1(release_line as NodeId))
             let rsig = get_sig(releaser)
             if rsig >= 0:
                 var same = sig_get_param_count(rsig) == sig_get_param_count(sig) - 1
@@ -4399,10 +4401,10 @@ impl Sema:
             return
         let rname = pool_resolve(facade_resources[hosts[0]].name)
         let first = resolve_alias(sig_param_type(sig, 0) as TypeId)
-        if get_type_kind(first) != TypeKind.TY_PTR or get_type_d1(first as i32) == 0:
+        if get_type_kind(first) != TypeKind.TY_PTR or get_type_d1(first as TypeId) == 0:
             emit_error_with_help(f"fn '{fname}': 'buffer field' stores the slice in {rname}'s record before the call, and {facade_param_display(fn_sym, sig, 0)} is not a pointer the wrapper may write through (§16.2b.8)", node, "leave the function raw: an operation that takes the record by a const pointer does not read a buffer the caller sets for the call")
             return
-        let record = resolve_alias(get_type_d0(first as i32) as TypeId)
+        let record = resolve_alias(get_type_d0(first as TypeId) as TypeId)
         var k = 0
         for pointer in foreign_contracts[ci].field_buffer_ptrs:
             let count = foreign_contracts[ci].field_buffer_counts[k]
@@ -4416,15 +4418,15 @@ impl Sema:
                 emit_error_with_help(f"fn '{fname}': 'buffer field {pn} remaining field {cn}' names '{missing}', which is no field of the record {rname} wraps (§16.2b.8)", node, "name the pointer field and the count field as the header declares them")
                 continue
             let pr = resolve_alias(pt as TypeId)
-            let pointee = if get_type_kind(pr) == TypeKind.TY_PTR: resolve_alias(get_type_d0(pr as i32) as TypeId) else: pr
-            if get_type_kind(pr) != TypeKind.TY_PTR or get_type_kind(pointee) != TypeKind.TY_INT or get_type_d0(pointee as i32) != 8:
+            let pointee = if get_type_kind(pr) == TypeKind.TY_PTR: resolve_alias(get_type_d0(pr as TypeId) as TypeId) else: pr
+            if get_type_kind(pr) != TypeKind.TY_PTR or get_type_kind(pointee) != TypeKind.TY_INT or get_type_d0(pointee as TypeId) != 8:
                 emit_error_with_help(f"fn '{fname}': 'buffer field {pn}' names a field of type {type_name(pt)}, not a pointer to bytes (§16.2b.8)", node, "after 'buffer field' name the field that points at the bytes; its count follows 'remaining field'")
                 continue
             if get_type_kind(resolve_alias(numeric_operand_type(ct) as TypeId)) != TypeKind.TY_INT:
                 emit_error_with_help(f"fn '{fname}': 'remaining field {cn}' names a field of type {type_name(ct)}, not an integer count (§16.2b.8)", node, "after 'remaining field' name the integer field that holds how many bytes are left")
             // The header already says it: `reads` is for a pointer the
             // header leaves writable.
-            if foreign_contracts[ci].field_buffer_reads[k - 1] and get_type_d1(pr as i32) == 0:
+            if foreign_contracts[ci].field_buffer_reads[k - 1] and get_type_d1(pr as TypeId) == 0:
                 emit_error_with_help(f"fn '{fname}': 'buffer field {pn} … reads' states what the header already declares: {pn} points at const bytes (§16.2b.8)", node, "remove 'reads'")
 
     fn facade_contract_presented(ci: i32) -> bool:
@@ -5066,9 +5068,9 @@ impl Sema:
     // A facade `param` reference as written: `param 0`, `param db`,
     // `param type *mut sqlite3`.
     fn facade_param_ref_text(ref_node: i32, f: i32, pi: i32) -> str:
-        let rk = ast.get_data0(ref_node)
+        let rk = ast.get_data0(ref_node as NodeId)
         if rk == CONTRACT_PARAM_REF_INDEX or rk == CONTRACT_PARAM_REF_NAME:
-            let t = pool_resolve(ast.get_data1(ref_node))
+            let t = pool_resolve(ast.get_data1(ref_node as NodeId))
             return "param " ++ t
         "param type " ++ type_name(sig_param_type(get_sig(f), pi))
 
@@ -5097,7 +5099,7 @@ impl Sema:
                 let parent = pool_resolve(facade_resources[recv[0]].name)
                 let shown = facade_param_display(f, sig, pi)
                 let clause = facade_borrows_clause(ri, owner, pi)
-                let evidence = if clause != 0: "stated by 'borrows " ++ facade_param_ref_text(ast.get_extra(ast.get_data1(clause)), f, pi) ++ f"' in facade {fname}" else: f"conservative default of facade {fname}: unknown independence means dependency"
+                let evidence = if clause != 0: "stated by 'borrows " ++ facade_param_ref_text(ast.get_extra(ast.get_data1(clause as NodeId)), f, pi) ++ f"' in facade {fname}" else: f"conservative default of facade {fname}: unknown independence means dependency"
                 out.push(f"dependency: '{rname}' depends on '{parent}', which producer '{pn}' receives as {shown} — {evidence} (§16.2b.6)")
         out
 
@@ -5185,7 +5187,7 @@ impl Sema:
         let hi = facade_handle_in(tid, 0)
         if hi >= 0:
             let hname = pool_resolve(facade_resources[hi].name)
-            let hdiag = Diagnostic.err(f"{msg}: '{hname}' is a callback-scope handle, borrowed for the callback's invocation, and cannot outlive it (§16.2b.9)", Span { file: local_file_id, start: ast.get_start(node), end: ast.get_end(node) })
+            let hdiag = Diagnostic.err(f"{msg}: '{hname}' is a callback-scope handle, borrowed for the callback's invocation, and cannot outlive it (§16.2b.9)", Span { file: local_file_id, start: ast.get_start(node as NodeId), end: ast.get_end(node as NodeId) })
             hdiag.add_help(f"use the '{hname}' inside the callback C passes it to; copy out what must outlive it (the values its operations return)")
             diags.emit(hdiag)
             return
@@ -5200,9 +5202,9 @@ impl Sema:
         var cname = ""
         var fix = ""
         var holds_parent = false
-        if container != 0 and ast.kind(container) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(ast.get_data2(container)) == TypeDeclKind.Struct as i32:
-            cname = with_str_clone_ref(pool_resolve(ast.get_data0(container)))
-            let extra_start = ast.get_data1(container)
+        if container != 0 and ast.kind(container as NodeId) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(ast.get_data2(container as NodeId)) == TypeDeclKind.Struct as i32:
+            cname = with_str_clone_ref(pool_resolve(ast.get_data0(container as NodeId)))
+            let extra_start = ast.get_data1(container as NodeId)
             let field_count = ast.get_extra(extra_start)
             var fields = ""
             for fi in 0..field_count:
@@ -5220,7 +5222,7 @@ impl Sema:
             fix = f"type {cname} ephemeral {{ {fields} }}"
         let what = if cname.len() > 0: f"'{cname}' stores" else: "this stores"
         let layout = if holds_parent: f"; a type holding a {parents} and a '{rname}' that depends on it is a self-referential layout" else: ""
-        let diag = Diagnostic.err(f"{what} a '{rname}', which depends on its {parents} and cannot be stored in a non-ephemeral type{layout} (§16.2b.6)", Span { file: local_file_id, start: ast.get_start(node), end: ast.get_end(node) })
+        let diag = Diagnostic.err(f"{what} a '{rname}', which depends on its {parents} and cannot be stored in a non-ephemeral type{layout} (§16.2b.6)", Span { file: local_file_id, start: ast.get_start(node as NodeId), end: ast.get_end(node as NodeId) })
         let notes = facade_dependency_notes(ri)
         for note in notes:
             diag.add_note(note)
@@ -6529,8 +6531,8 @@ impl Sema:
     fn facade_callable_handle_slots(sig: i32, pi: i32, h: i32) -> i32:
         let callable = callable_type_resolved(sig_param_type(sig, pi))
         var n: i32 = 0
-        for k in 0..get_type_d1(callable):
-            if facade_same_type(type_extra[get_type_d0(callable) + k], facade_resources[h].repr_tid): n = n + 1
+        for k in 0..get_type_d1(callable as TypeId):
+            if facade_same_type(type_extra[get_type_d0(callable as TypeId) + k], facade_resources[h].repr_tid): n = n + 1
         n
 
     // D76 (§16.2b.9): the wrapper the compiler generates reaches the
@@ -6982,7 +6984,7 @@ impl Sema:
         let ok_sym = foreign_contracts[ci].ok_const
         if ok_sym == 0: return -1
         let decl = facade_const_decl(ok_sym)
-        if decl == 0: -1 else: facade_const_int_value(ast.get_data1(decl))
+        if decl == 0: -1 else: facade_const_int_value(ast.get_data1(decl as NodeId))
 
     // D194 (§16.2b.5): each name a retained case lists after `until` is a
     // case of the same variadic operation, or a modeled operation of the
@@ -7073,8 +7075,8 @@ impl Sema:
         else:
             let callable = callable_type_resolved(last as i32)
             let ud = foreign_contracts[ci].variadic_slots[slot].callback_userdata
-            if callable != 0 and ud >= 0 and ud < get_type_d1(callable):
-                let pt = resolve_alias(type_extra[get_type_d0(callable) + ud] as TypeId)
+            if callable != 0 and ud >= 0 and ud < get_type_d1(callable as TypeId):
+                let pt = resolve_alias(type_extra[get_type_d0(callable as TypeId) + ud] as TypeId)
                 if get_type_kind(pt) == TypeKind.TY_REF: u_tid = resolve_alias(get_type_d0(pt) as TypeId) as i32
         if u_tid == 0:
             return
@@ -7087,7 +7089,7 @@ impl Sema:
         let ok_sym = foreign_contracts[ci].ok_const
         if ok_sym != 0:
             let decl = facade_const_decl(ok_sym)
-            if decl != 0: guard_ok = facade_const_int_value(ast.get_data1(decl))
+            if decl != 0: guard_ok = facade_const_int_value(ast.get_data1(decl as NodeId))
         let invokes = (not (foreign_contracts[ci].callbacks_none != 0)) as i32
         let action = if kind == .Callback: FOREIGN_PAIR_CALLBACK else: FOREIGN_PAIR_USERDATA
         facade_add_pair_op(sig, ci, foreign_contracts[ci].variadic_slots[slot].resource, action, slot, u_tid, guard_ok, invokes)
@@ -7114,9 +7116,9 @@ impl Sema:
             return
         let callable = callable_type_resolved(arg_types[arg_count - 1])
         let ud = foreign_contracts[ci].variadic_slots[slot].callback_userdata
-        if callable == 0 or ud < 0 or ud >= get_type_d1(callable):
+        if callable == 0 or ud < 0 or ud >= get_type_d1(callable as TypeId):
             return
-        let pt = resolve_alias(type_extra[get_type_d0(callable) + ud] as TypeId)
+        let pt = resolve_alias(type_extra[get_type_d0(callable as TypeId) + ud] as TypeId)
         if get_type_kind(pt) != TypeKind.TY_REF:
             return
         let u = resolve_alias(get_type_d0(pt) as TypeId) as i32
@@ -7172,13 +7174,13 @@ impl Sema:
     // retention).
     mut fn facade_note_pair_retention(recv_expr: i32, arg_node: i32):
         var recv = recv_expr
-        while recv != 0 and ast.kind(recv) == NodeKind.NK_GROUPED: recv = ast.get_data0(recv)
+        while recv != 0 and ast.kind(recv as NodeId) == NodeKind.NK_GROUPED: recv = ast.get_data0(recv as NodeId)
         var arg = arg_node
-        while arg != 0 and ast.kind(arg) == NodeKind.NK_GROUPED: arg = ast.get_data0(arg)
-        if recv == 0 or arg == 0 or ast.kind(recv) != NodeKind.NK_IDENT or ast.kind(arg) != NodeKind.NK_IDENT:
+        while arg != 0 and ast.kind(arg as NodeId) == NodeKind.NK_GROUPED: arg = ast.get_data0(arg as NodeId)
+        if recv == 0 or arg == 0 or ast.kind(recv as NodeId) != NodeKind.NK_IDENT or ast.kind(arg as NodeId) != NodeKind.NK_IDENT:
             return
-        let recv_sym = ast.get_data0(recv)
-        let arg_sym = ast.get_data0(arg)
+        let recv_sym = ast.get_data0(recv as NodeId)
+        let arg_sym = ast.get_data0(arg as NodeId)
         if recv_sym == 0 or arg_sym == 0 or recv_sym == arg_sym or not scope_binding_is_local(arg_sym) or not scope_binding_is_local(recv_sym):
             return
         facade_pair_retainers.insert(arg_sym, recv_sym)
@@ -7190,9 +7192,9 @@ impl Sema:
     // closure has no signature of its own to read here; it is checked
     // without an expected type and reported.
     mut fn facade_pair_callback_expected_type(arg_node: i32) -> i32:
-        if ast.kind(arg_node) != NodeKind.NK_IDENT:
+        if ast.kind(arg_node as NodeId) != NodeKind.NK_IDENT:
             return 0
-        let sig = get_visible_sig(ast.get_data0(arg_node))
+        let sig = get_visible_sig(ast.get_data0(arg_node as NodeId))
         if sig < 0:
             return 0
         let params: List[i32] = []
@@ -7310,8 +7312,8 @@ impl Sema:
 
     // Whether a call argument spells an absent Option: the `None` variant.
     fn facade_arg_is_none(node: i32) -> bool:
-        let kind = ast.kind(node)
-        (kind == NodeKind.NK_VARIANT_SHORTHAND or kind == NodeKind.NK_IDENT) and ast.get_data0(node) == syms.none
+        let kind = ast.kind(node as NodeId)
+        (kind == NodeKind.NK_VARIANT_SHORTHAND or kind == NodeKind.NK_IDENT) and ast.get_data0(node as NodeId) == syms.none
 
     // Law 2: a closure literal passed as the userdata takes the type the
     // callback argument receives it as. The facade's rendered callback type
@@ -7335,9 +7337,9 @@ impl Sema:
         0
 
     mut fn facade_userdata_expected_at(mi: i32, fn_sym: i32, self_type: i32, cb_node: i32, r: i32) -> i32:
-        if cb_node <= 0 or ast.kind(cb_node) != NodeKind.NK_IDENT:
+        if cb_node <= 0 or ast.kind(cb_node as NodeId) != NodeKind.NK_IDENT:
             return 0
-        let cb_sig = get_visible_sig(ast.get_data0(cb_node))
+        let cb_sig = get_visible_sig(ast.get_data0(cb_node as NodeId))
         if cb_sig < 0:
             return 0
         let marker = ty_never as i32
@@ -7345,8 +7347,8 @@ impl Sema:
         let callable = if rendered != 0: callable_type_resolved(rendered) else: 0
         if callable == 0:
             return 0
-        for pi in 0..get_type_d1(callable):
-            let rp = resolve_alias(type_extra[get_type_d0(callable) + pi] as TypeId)
+        for pi in 0..get_type_d1(callable as TypeId):
+            let rp = resolve_alias(type_extra[get_type_d0(callable as TypeId) + pi] as TypeId)
             if get_type_kind(rp) != TypeKind.TY_REF or resolve_alias(get_type_d0(rp) as TypeId) != resolve_alias(marker as TypeId) or pi >= sig_get_param_count(cb_sig):
                 continue
             let p = resolve_alias(sig_param_type(cb_sig, pi) as TypeId)
@@ -7389,10 +7391,10 @@ impl Sema:
                 let saved_ctor = facade_userdata_ctor
                 if context.nullable:
                     facade_userdata_ctor = ud_node
-                if context.nullable and ast.kind(ud_node) == NodeKind.NK_VARIANT_SHORTHAND:
+                if context.nullable and ast.kind(ud_node as NodeId) == NodeKind.NK_VARIANT_SHORTHAND:
                     context.userdata_type = facade_check_userdata_shorthand(ud_node)
                 else:
-                    let ud_expected = if ast.kind(ud_node) == NodeKind.NK_CLOSURE: facade_userdata_expected_from_callback(mi, fn_sym, self_type, node, extra_start, arg_count) else: 0
+                    let ud_expected = if ast.kind(ud_node as NodeId) == NodeKind.NK_CLOSURE: facade_userdata_expected_from_callback(mi, fn_sym, self_type, node, extra_start, arg_count) else: 0
                     context.userdata_type = if ud_expected != 0: check_expr_with_expected(ud_node, ud_expected as TypeId) as i32 else: check_expr_value_context(ud_node) as i32
                 facade_userdata_ctor = saved_ctor
         context
@@ -7404,10 +7406,10 @@ impl Sema:
     // type (it binds `U`), and borrowed for the call as the call form's is
     // (payload_arg_auto_refs with this constructor as the userdata's).
     mut fn facade_check_userdata_shorthand(node: i32) -> i32:
-        let name = ast.get_data0(node)
-        if name != syms.some or ast.get_data2(node) != 1:
+        let name = ast.get_data0(node as NodeId)
+        if name != syms.some or ast.get_data2(node as NodeId) != 1:
             return check_expr_value_context(node) as i32
-        let payload = ast.get_extra(ast.get_data1(node))
+        let payload = ast.get_extra(ast.get_data1(node as NodeId))
         let payload_ty = check_expr_value_context(payload) as i32
         if payload_ty == 0:
             return 0
@@ -7467,7 +7469,7 @@ impl Sema:
         let fn_node = generic_fn_node_for_symbol(fn_sym)
         if fn_node == 0:
             return 0
-        let meta = ast.find_fn_meta(fn_node)
+        let meta = ast.find_fn_meta(fn_node as NodeId)
         if meta < 0 or ast.fn_meta_tp_count(meta) != 1:
             return 0
         let u_sym = ast.get_extra(ast.fn_meta_tp_start(meta))
@@ -7616,7 +7618,7 @@ impl Sema:
         if fn_tid == 0 or get_type_d1(fn_tid as TypeId) != 1: return 0
         let p0 = resolve_alias(fn_type_param_type(fn_tid, 0) as TypeId)
         let takes = facade_same_type(p0 as i32, repr_tid) or facade_void_ptr_accepts(p0, resolve_alias(repr_tid as TypeId)) or facade_param_matches_repr(p0 as i32, repr_tid)
-        if takes: ast.get_data0(var_node) else: 0
+        if takes: ast.get_data0(var_node as NodeId) else: 0
 
     fn facade_extern_var_named(name: &str) -> i32:
         for di in 0..ast.decl_count():
@@ -7625,7 +7627,7 @@ impl Sema:
             // translation's module `var`, in the header's own file.
             let defined = ast.kind(decl) == NodeKind.NK_LET_DECL and di < decl_is_c_import.len() and decl_is_c_import[di] != 0
             if ast.kind(decl) != NodeKind.NK_EXTERN_VAR and not defined: continue
-            if facade_render_global_type_node(ast, decl) != 0 and safe_symbol_text(ast.get_data0(decl)) == name: return decl
+            if facade_render_global_type_node(ast, decl) != 0 and safe_symbol_text(ast.get_data0(decl)) == name: return decl as i32
         0
 
 // Whether a status after `ok` is an integer literal, as the parser interned

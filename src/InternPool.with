@@ -9,6 +9,8 @@
 // keeps a handle stores a clone, and one owner per compilation holds the
 // original. Nothing leaks: the last handle out frees the block.
 
+use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.Symbol
 use compiler.foundation.Types
 use compiler.foundation.Values
 use std.collections.HashMap
@@ -26,8 +28,6 @@ fn intern_debug_init(msg: &str):
         return
     with_eprint("[intern-init] " ++ msg)
 
-type Symbol = i32
-pub type TypeId = i32
 type ValueId = i32
 
 // ── String arena ──────────────────────────────────────────────────
@@ -158,7 +158,7 @@ impl InternPool:
         let st = state
         let existing = st.symbol_map.get(s)
         if existing.is_some():
-            return existing.unwrap()
+            return existing.unwrap() as Symbol
 
         // symbol_map is authoritative: every symbol_texts entry is inserted
         // into symbol_map at this same site, so a map miss means the symbol is
@@ -167,12 +167,13 @@ impl InternPool:
         let owned = st.strings.store(s)
         st.symbol_map.insert(with_str_clone_ref(owned), id)
         st.symbol_texts.push(owned)
-        id
+        id as Symbol
 
     fn resolve_symbol(sym: Symbol) -> &str:
-        if sym <= 0 or sym >= state.symbol_texts.len():
+        let raw = sym as i32
+        if raw <= 0 or raw >= state.symbol_texts.len():
             return ""
-        state.symbol_texts[sym]
+        state.symbol_texts[raw]
 
     fn intern_type(key: TypeKey) -> TypeId:
         let st = state
@@ -227,7 +228,7 @@ impl InternPool:
     // interface merge asks whether the source could spell a name at all.
     fn lookup_symbol(s: &str) -> Symbol:
         let existing = state.symbol_map.get(s)
-        if existing.is_some(): existing.unwrap() else: 0
+        if existing.is_some(): existing.unwrap() as Symbol else: 0
 
     fn resolve(sym: Symbol) -> &str:
         resolve_symbol(sym)

@@ -1,3 +1,6 @@
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
+use compiler.foundation.Ids.TypeId
 use Codegen
 use FnAbi
 use compiler.CodegenUnitsPolicy
@@ -28,15 +31,15 @@ impl Codegen:
     // one file (#2520).
     fn cg_trait_key_for_decl(trait_node: i32):
         let ti = sema.trait_idx_for_decl_node(trait_node)
-        if ti < 0: pool.get_data0(trait_node) else: sema_sym_to_codegen_sym(sema.trait_identity_symbol(ti))
+        if ti < 0: pool.get_data0(trait_node as NodeId) else: sema_sym_to_codegen_sym(sema.trait_identity_symbol(ti))
 
     fn cg_trait_key_for_impl(impl_node: i32):
         let ti = sema.trait_idx_for_impl(impl_node)
-        if ti < 0: pool.get_data2(impl_node) else: sema_sym_to_codegen_sym(sema.trait_identity_symbol(ti))
+        if ti < 0: pool.get_data2(impl_node as NodeId) else: sema_sym_to_codegen_sym(sema.trait_identity_symbol(ti))
 
     mut fn collect_trait_info(trait_node: i32):
         let name_sym = cg_trait_key_for_decl(trait_node)
-        let extra_start = pool.get_data1(trait_node)
+        let extra_start = pool.get_data1(trait_node as NodeId)
         if trait_map.get(name_sym).is_some():
             return
 
@@ -56,19 +59,19 @@ impl Codegen:
         // canonical AstPool accessors. A hand-rolled walk here silently drifted
         // when the record gained parser-owned source spans (6 → 8 slots),
         // corrupting every method after the first.
-        let method_count = pool.trait_method_count(trait_node)
+        let method_count = pool.trait_method_count(trait_node as NodeId)
 
         let method_start = trait_method_names.len() as i32
         let ptr_ty = wl_ptr_type(context)
         let vtable_fields: List[i64] = []
 
         for mi in 0..method_count:
-            let method_sym = pool.trait_method_field(trait_node, mi, TRAIT_METHOD_NAME)
-            let method_flags = pool.trait_method_field(trait_node, mi, TRAIT_METHOD_FLAGS)
-            let method_param_start = pool.trait_method_field(trait_node, mi, TRAIT_METHOD_PARAM_START)
-            let method_param_count = pool.trait_method_field(trait_node, mi, TRAIT_METHOD_PARAM_COUNT)
-            let method_ret_node = pool.trait_method_field(trait_node, mi, TRAIT_METHOD_RETURN_TYPE)
-            let method_default_body = pool.trait_method_field(trait_node, mi, TRAIT_METHOD_DEFAULT_BODY)
+            let method_sym = pool.trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_NAME)
+            let method_flags = pool.trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_FLAGS)
+            let method_param_start = pool.trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_PARAM_START)
+            let method_param_count = pool.trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_PARAM_COUNT)
+            let method_ret_node = pool.trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_RETURN_TYPE)
+            let method_default_body = pool.trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_DEFAULT_BODY)
 
             trait_method_names.push(method_sym)
             trait_method_flags.push(method_flags)
@@ -96,12 +99,12 @@ impl Codegen:
 
     mut fn audit_trait_method_row(trait_name: &str, trait_node: i32, trait_idx: i32, method_start: i32, method_idx: i32):
         let row = method_start + method_idx
-        let ast_name = pool.trait_method_field(trait_node, method_idx, TRAIT_METHOD_NAME)
-        let ast_flags = pool.trait_method_field(trait_node, method_idx, TRAIT_METHOD_FLAGS)
-        let ast_param_start = pool.trait_method_field(trait_node, method_idx, TRAIT_METHOD_PARAM_START)
-        let ast_param_count = pool.trait_method_field(trait_node, method_idx, TRAIT_METHOD_PARAM_COUNT)
-        let ast_ret_node = pool.trait_method_field(trait_node, method_idx, TRAIT_METHOD_RETURN_TYPE)
-        let ast_default_body = pool.trait_method_field(trait_node, method_idx, TRAIT_METHOD_DEFAULT_BODY)
+        let ast_name = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_NAME)
+        let ast_flags = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_FLAGS)
+        let ast_param_start = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_PARAM_START)
+        let ast_param_count = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_PARAM_COUNT)
+        let ast_ret_node = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_RETURN_TYPE)
+        let ast_default_body = pool.trait_method_field(trait_node as NodeId, method_idx, TRAIT_METHOD_DEFAULT_BODY)
         let collected_name = trait_method_names[row]
         let collected_flags = trait_method_flags[row]
         let collected_param_start = trait_method_param_starts[row]
@@ -159,7 +162,7 @@ impl Codegen:
         var canonical_method_start = 0
         for trait_idx in 0..trait_count:
             let trait_sym = trait_idx_syms[trait_idx]
-            let trait_name = intern.resolve(trait_sym)
+            let trait_name = intern.resolve(trait_sym as Symbol)
             let mapped_idx = trait_map.get(trait_sym)
             if not mapped_idx.is_some():
                 analysis_fail(f"trait index={trait_idx} symbol={trait_sym}: missing inverse map entry")
@@ -172,12 +175,12 @@ impl Codegen:
                 analysis_fail(f"trait table {trait_name} index={trait_idx}: missing AST declaration")
                 continue
             let trait_node: i32 = decl.unwrap()
-            if pool.kind(trait_node) != NodeKind.NK_TRAIT_DECL:
+            if pool.kind(trait_node as NodeId) != NodeKind.NK_TRAIT_DECL:
                 analysis_fail(f"trait table {trait_name} index={trait_idx}: node={trait_node} is not a trait declaration")
                 continue
             if cg_trait_key_for_decl(trait_node) != trait_sym:
-                analysis_fail(f"trait table {trait_name} index={trait_idx}: declaration symbol={pool.get_data0(trait_node)} expected={trait_sym}")
-            let ast_method_count = pool.trait_method_count(trait_node)
+                analysis_fail(f"trait table {trait_name} index={trait_idx}: declaration symbol={pool.get_data0(trait_node as NodeId)} expected={trait_sym}")
+            let ast_method_count = pool.trait_method_count(trait_node as NodeId)
             let collected_start = trait_method_starts[trait_idx]
             let collected_count = trait_method_counts[trait_idx]
             if collected_start != canonical_method_start:
@@ -224,33 +227,33 @@ impl Codegen:
 fn codegen_type_node_mentions_self(pool: &AstPool, self_sym: i32, type_node: i32) -> bool:
     if type_node == 0:
         return false
-    let kind = pool.kind(type_node)
+    let kind = pool.kind(type_node as NodeId)
     if kind == NodeKind.NK_TYPE_NAMED:
-        return pool.get_data0(type_node) == self_sym
+        return pool.get_data0(type_node as NodeId) == self_sym
     if kind == NodeKind.NK_TYPE_ASSOC:
-        return pool.get_data0(type_node) == self_sym
+        return pool.get_data0(type_node as NodeId) == self_sym
     if kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_OPTIONAL:
-        return codegen_type_node_mentions_self(pool, self_sym, pool.get_data0(type_node))
+        return codegen_type_node_mentions_self(pool, self_sym, pool.get_data0(type_node as NodeId))
     if kind == NodeKind.NK_TYPE_TUPLE:
-        let extra_start = pool.get_data0(type_node)
-        let elem_count = pool.get_data1(type_node)
+        let extra_start = pool.get_data0(type_node as NodeId)
+        let elem_count = pool.get_data1(type_node as NodeId)
         for ei in 0..elem_count:
             if codegen_type_node_mentions_self(pool, self_sym, pool.get_extra(extra_start + ei)):
                 return true
         return false
     if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
-        let extra_start = pool.get_data0(type_node)
-        let param_count = pool.get_data1(type_node)
-        let ret_node = pool.get_data2(type_node)
+        let extra_start = pool.get_data0(type_node as NodeId)
+        let param_count = pool.get_data1(type_node as NodeId)
+        let ret_node = pool.get_data2(type_node as NodeId)
         for pi in 0..param_count:
             if codegen_type_node_mentions_self(pool, self_sym, pool.get_extra(extra_start + pi)):
                 return true
         return codegen_type_node_mentions_self(pool, self_sym, ret_node)
     if kind == NodeKind.NK_TYPE_GENERIC:
-        if pool.get_data0(type_node) == self_sym:
+        if pool.get_data0(type_node as NodeId) == self_sym:
             return true
-        let extra_start = pool.get_data1(type_node)
-        let arg_count = pool.get_data2(type_node)
+        let extra_start = pool.get_data1(type_node as NodeId)
+        let arg_count = pool.get_data2(type_node as NodeId)
         for ai in 0..arg_count:
             if codegen_type_node_mentions_self(pool, self_sym, pool.get_extra(extra_start + ai)):
                 return true
@@ -270,14 +273,14 @@ impl Codegen:
         let trait_idx_opt = trait_map.get(trait_sym)
         if not trait_idx_opt.is_some():
             if report_errors:
-                with_eprint("error: missing trait metadata for dyn dispatch on '" ++ intern.resolve(trait_sym) ++ "'")
+                with_eprint("error: missing trait metadata for dyn dispatch on '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
                 had_error = 1
             return 0
         let trait_idx = trait_idx_opt.unwrap()
         let method_offset = find_trait_method_offset(trait_idx, method_sym)
         if method_offset < 0:
             if report_errors:
-                with_eprint("error: missing trait method '" ++ intern.resolve(method_sym) ++ "' in dyn trait '" ++ intern.resolve(trait_sym) ++ "'")
+                with_eprint("error: missing trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' in dyn trait '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
                 had_error = 1
             return 0
         let method_idx = trait_method_starts[trait_idx] + method_offset
@@ -294,7 +297,7 @@ impl Codegen:
             let p_type_node = pool.fn_param_type(param_start, pi)
             if codegen_type_node_mentions_self(pool, sym_Self, p_type_node):
                 if report_errors:
-                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym) ++ "' because a non-receiver parameter mentions Self")
+                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because a non-receiver parameter mentions Self")
                     had_error = 1
                 return 0
             // #2043: Sema's type for the declared parameter, as for the return.
@@ -302,7 +305,7 @@ impl Codegen:
             let p_ty = verify_ast_type(MODE_SITE_DECL_TYPE_NODE, p_fact, p_type_node, trait_sym, pi)
             if p_ty == 0:
                 if report_errors:
-                    with_eprint("error: cannot resolve parameter type for dyn trait method '" ++ intern.resolve(method_sym) ++ "'")
+                    with_eprint("error: cannot resolve parameter type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
                     had_error = 1
                 return 0
             param_types.push(p_ty)
@@ -312,13 +315,13 @@ impl Codegen:
         if ret_node != 0:
             if codegen_type_node_mentions_self(pool, sym_Self, ret_node):
                 if report_errors:
-                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym) ++ "' because its return type mentions Self")
+                    with_eprint("error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because its return type mentions Self")
                     had_error = 1
                 return 0
             ret_sema_ty = sema.resolve_type_expr_frozen(ret_node) as i32
             if ret_sema_ty == 0:
                 if report_errors:
-                    with_eprint("error: cannot resolve return type for dyn trait method '" ++ intern.resolve(method_sym) ++ "'")
+                    with_eprint("error: cannot resolve return type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
                     had_error = 1
                 return 0
         if (method_flags / FnFlags.ASYNC) % 2 == 1:
@@ -328,7 +331,7 @@ impl Codegen:
         let ret_ty = sema_type_to_llvm(ret_sema_ty)
         if ret_ty == 0:
             if report_errors:
-                with_eprint("error: cannot lower return type for dyn trait method '" ++ intern.resolve(method_sym) ++ "'")
+                with_eprint("error: cannot lower return type for dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "'")
                 had_error = 1
             return 0
 
@@ -346,7 +349,7 @@ impl Codegen:
     fn lookup_impl_method_symbol_by_slot(impl_node: i32, slot: i32) -> i32:
         if slot < 0:
             return 0
-        let impl_extra = pool.get_data1(impl_node)
+        let impl_extra = pool.get_data1(impl_node as NodeId)
         if impl_extra < 0 or impl_extra >= pool.extra_len():
             return 0
         // Skip past associated type entries: [assoc_count, [name, type]*, method_count]
@@ -379,12 +382,12 @@ impl Codegen:
             if pool.kind(decl) != NodeKind.NK_IMPL_DECL:
                 continue
             if pool.get_data0(decl) == impl_type_sym and cg_trait_key_for_impl(decl) == trait_sym:
-                return decl
+                return decl as i32
         0
 
     mut fn create_dyn_wrapper(impl_type_sym: i32, impl_fn_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32) -> i64:
-        let type_name = intern.resolve(impl_type_sym)
-        let method_name = intern.resolve(method_sym)
+        let type_name = intern.resolve(impl_type_sym as Symbol)
+        let method_name = intern.resolve(method_sym as Symbol)
         let wrapper_name = "__dynwrap_" ++ type_name ++ "_" ++ method_name
         let existing = wl_get_named_function(llmod, wrapper_name)
         if existing != 0:
@@ -511,7 +514,7 @@ impl Codegen:
                 let tp_count: i32 = tp_count_opt.unwrap()
                 let tp_start: i32 = trait_tp_starts.get(trait_sym).unwrap()
                 // Try to bind from explicit trait type args (impl Trait[i32] for Type)
-                let tta_idx = pool.find_impl_trait_type_args(impl_node)
+                let tta_idx = pool.find_impl_trait_type_args(impl_node as NodeId)
                 if tta_idx >= 0:
                     let arg_start: i32 = pool.state.impl_trait_type_args[(tta_idx + 1)]
                     let arg_count: i32 = pool.state.impl_trait_type_args[(tta_idx + 2)]
@@ -547,9 +550,9 @@ impl Codegen:
         let body_node = pool.impl_default_body(impl_node, trait_body_node)
 
         let method_sym = trait_method_names[method_idx]
-        let method_name = intern.resolve(method_sym)
+        let method_name = intern.resolve(method_sym as Symbol)
         let mangled = impl_method_name_text(impl_node, method_name)
-        let fn_sym = intern.intern(mangled)
+        let fn_sym = intern.intern(mangled) as i32
         if fn_values.get(fn_sym).is_some():
             return
 
@@ -875,7 +878,7 @@ impl Codegen:
             // The impl's method is the one Sema registered for this impl's
             // owner key (#1457), by name only where the registry has no row.
             let registered = sema.lookup_method_fn(sema.impl_owner_key_symbol(impl_node), codegen_sema_sym_for(method_sym))
-            var impl_fn_sym = if registered != 0: codegen_sym_for_sema_sym(registered) else: intern.intern(impl_method_name_text(impl_node, intern.resolve(method_sym)))
+            var impl_fn_sym = if registered != 0: codegen_sym_for_sema_sym(registered) else: intern.intern(impl_method_name_text(impl_node, intern.resolve(method_sym as Symbol)))
             var fv = fn_values.get(impl_fn_sym)
             var ft = fn_fn_types.get(impl_fn_sym)
             if not fv.is_some() or not ft.is_some():
@@ -914,8 +917,8 @@ impl Codegen:
             return
         entries.push(dyn_drop_slot(impl_type_sym, 0))
 
-        let trait_name = intern.resolve(trait_sym)
-        let type_name = intern.resolve(impl_type_sym)
+        let trait_name = intern.resolve(trait_sym as Symbol)
+        let type_name = intern.resolve(impl_type_sym as Symbol)
         let global_name = "__vtable_" ++ type_name ++ "_" ++ trait_name
         let vg = wl_add_global(llmod, vtable_ty, global_name)
         let vconst = wl_const_named_struct(vtable_ty, list_data_i64(entries), method_count + 1)
@@ -925,10 +928,10 @@ impl Codegen:
         vtable_globals.insert(key, vg)
 
     fn trait_vtable_global_name(impl_type_sym: i32, trait_sym: i32) -> str:
-        var type_name = with_str_clone_ref(intern.resolve(impl_type_sym))
+        var type_name = with_str_clone_ref(intern.resolve(impl_type_sym as Symbol))
         if type_name.len() == 0:
             type_name = sema_symbol_text(impl_type_sym)
-        var trait_name = with_str_clone_ref(intern.resolve(trait_sym))
+        var trait_name = with_str_clone_ref(intern.resolve(trait_sym as Symbol))
         if trait_name.len() == 0:
             trait_name = sema_symbol_text(trait_sym)
         if type_name.len() == 0 or trait_name.len() == 0:
@@ -966,8 +969,8 @@ impl Codegen:
         let method_start: i32 = trait_method_starts[trait_idx]
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
-        let type_name = intern.resolve(impl_type_sym)
-        let trait_name = intern.resolve(trait_sym)
+        let type_name = intern.resolve(impl_type_sym as Symbol)
+        let trait_name = intern.resolve(trait_sym as Symbol)
 
         let entries: List[i64] = []
         for mi in 0..method_count:
@@ -979,8 +982,8 @@ impl Codegen:
             let consumes_self: i32 =
                 if param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0: 1
                 else: 0
-            let method_name = intern.resolve(method_sym)
-            let concrete_sym = intern.intern(type_name ++ "." ++ method_name)
+            let method_name = intern.resolve(method_sym as Symbol)
+            let concrete_sym = intern.intern(type_name ++ "." ++ method_name) as i32
             let fv = fn_values.get(concrete_sym)
             let ft = fn_fn_types.get(concrete_sym)
             if not fv.is_some() or not ft.is_some():
@@ -1017,11 +1020,11 @@ impl Codegen:
         if not trait_idx_opt.is_some():
             return
         let trait_idx = trait_idx_opt.unwrap()
-        let trait_text = intern.resolve(trait_sym)
+        let trait_text = intern.resolve(trait_sym as Symbol)
         let method_start: i32 = trait_method_starts[trait_idx]
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
-        let type_name = with_str_clone_ref(intern.resolve(impl_type_sym))
+        let type_name = with_str_clone_ref(intern.resolve(impl_type_sym as Symbol))
         let entries: List[i64] = []
         var used_row = 0
         for mi in 0..method_count:
@@ -1033,7 +1036,7 @@ impl Codegen:
             let consumes_self: i32 =
                 if param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0: 1
                 else: 0
-            let method_text = with_str_clone_ref(intern.resolve(method_sym))
+            let method_text = with_str_clone_ref(intern.resolve(method_sym as Symbol))
             let row = sema.dyn_impl_method_row(concrete_sema_ty, trait_text, method_text)
             var fv: i64 = 0
             var ft: i64 = 0
@@ -1045,7 +1048,7 @@ impl Codegen:
                 wrapper_fn_sym = cmf.sym
                 used_row = 1
             else:
-                let concrete_sym = intern.intern(type_name ++ "." ++ method_text)
+                let concrete_sym = intern.intern(type_name ++ "." ++ method_text) as i32
                 let ofv = fn_values.get(concrete_sym)
                 let oft = fn_fn_types.get(concrete_sym)
                 if ofv.is_some() and oft.is_some():
@@ -1274,25 +1277,25 @@ impl Codegen:
         -1
 
     mut fn try_resolve_list_new_global_type(value_node: i32, flags: i32) -> i32:
-        if value_node == 0 or pool.kind(value_node) != NodeKind.NK_CALL:
+        if value_node == 0 or pool.kind(value_node as NodeId) != NodeKind.NK_CALL:
             return 0
-        if pool.get_data2(value_node) != 0:
+        if pool.get_data2(value_node as NodeId) != 0:
             return 0
-        let callee = pool.get_data0(value_node)
-        if pool.kind(callee) != NodeKind.NK_FIELD_ACCESS:
+        let callee = pool.get_data0(value_node as NodeId)
+        if pool.kind(callee as NodeId) != NodeKind.NK_FIELD_ACCESS:
             return 0
-        let recv = pool.get_data0(callee)
-        let method_sym = pool.get_data1(callee)
+        let recv = pool.get_data0(callee as NodeId)
+        let method_sym = pool.get_data1(callee as NodeId)
         if method_sym != sym_new:
             return 0
 
         var recv_is_list = false
-        if pool.kind(recv) == NodeKind.NK_IDENT:
-            recv_is_list = pool.get_data0(recv) == sym_list
-        else if pool.kind(recv) == NodeKind.NK_INDEX:
-            let recv_base = pool.get_data0(recv)
-            if pool.kind(recv_base) == NodeKind.NK_IDENT:
-                recv_is_list = pool.get_data0(recv_base) == sym_list
+        if pool.kind(recv as NodeId) == NodeKind.NK_IDENT:
+            recv_is_list = pool.get_data0(recv as NodeId) == sym_list
+        else if pool.kind(recv as NodeId) == NodeKind.NK_INDEX:
+            let recv_base = pool.get_data0(recv as NodeId)
+            if pool.kind(recv_base as NodeId) == NodeKind.NK_IDENT:
+                recv_is_list = pool.get_data0(recv_base as NodeId) == sym_list
         if not recv_is_list:
             return 0
 
@@ -1309,7 +1312,7 @@ impl Codegen:
         0
 
     mut fn emit_list_new_global(name_sym: i32, list_tid: i32, is_mut: i32) -> bool:
-        let resolved = sema.resolve_alias(list_tid)
+        let resolved = sema.resolve_alias(list_tid as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return false
         let base_sym = sema.get_type_d0(resolved)
@@ -1354,7 +1357,7 @@ impl Codegen:
         if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST or sema.get_type_d0(resolved) != sym_list or sema.get_type_d2(resolved) != 1:
             return false
         let lit = self.unwrap_const_expr_node(value_node)
-        if lit == 0 or pool.kind(lit) != NodeKind.NK_ARRAY_LIT or pool.get_data2(lit) != 0:
+        if lit == 0 or pool.kind(lit as NodeId) != NodeKind.NK_ARRAY_LIT or pool.get_data2(lit as NodeId) != 0:
             return false
         let elem_tid = sema.get_generic_inst_arg(resolved as i32, 0)
         if sema.is_copy_frozen(elem_tid as TypeId) == 0 or sema.type_needs_drop_frozen(elem_tid) != 0:
@@ -1363,8 +1366,8 @@ impl Codegen:
         let list_llvm = sema_type_to_llvm(resolved)
         if elem_llvm == 0 or list_llvm == 0:
             return false
-        let extra_start = pool.get_data0(lit)
-        let count = pool.get_data1(lit)
+        let extra_start = pool.get_data0(lit as NodeId)
+        let count = pool.get_data1(lit as NodeId)
         let elems = []
         var all_match = true
         for i in 0..count:
@@ -1376,7 +1379,7 @@ impl Codegen:
             elems.push(elem_val)
         let data = if all_match: wl_const_array(elem_llvm, list_data_i64(elems), count) else: wl_const_struct(context, list_data_i64(elems), count, 1)
         let data_ty = if all_match: wl_array_type(elem_llvm, count) else: wl_type_of(data)
-        let elems_gv = wl_add_global(llmod, data_ty, current_decl_module_link_name(intern.resolve(name_sym)) ++ ".elems")
+        let elems_gv = wl_add_global(llmod, data_ty, current_decl_module_link_name(intern.resolve(name_sym as Symbol)) ++ ".elems")
         wl_set_initializer(elems_gv, data)
         if not all_match:
             let elem_align = abi_align_of(elem_llvm)
@@ -1411,7 +1414,7 @@ impl Codegen:
         wl_set_linkage(gv, 0)
 
     mut fn declare_module_binding_global(name_sym: i32, global_ty: i64, is_mut: i32) -> i64:
-        let name_str = current_decl_module_link_name(intern.resolve(name_sym))
+        let name_str = current_decl_module_link_name(intern.resolve(name_sym as Symbol))
         let existing = wl_get_named_global(llmod, name_str)
         let gv =
             if existing != 0:
@@ -1425,7 +1428,7 @@ impl Codegen:
         gv
 
     mut fn define_module_binding_global(name_sym: i32, global_ty: i64, init: i64, is_mut: i32) -> i64:
-        let name_str = current_decl_module_link_name(intern.resolve(name_sym))
+        let name_str = current_decl_module_link_name(intern.resolve(name_sym as Symbol))
         let existing = wl_get_named_global(llmod, name_str)
         let init_ty = if init != 0: wl_type_of(init) else: global_ty
         let gv =
@@ -1496,7 +1499,7 @@ impl Codegen:
         let ret_ty = sema_type_to_llvm(result_tid)
         if ret_ty == 0:
             return 0
-        let init_name = "__with_init_const_" ++ intern.resolve(name_sym)
+        let init_name = "__with_init_const_" ++ intern.resolve(name_sym as Symbol)
         let existing = wl_get_named_function(llmod, init_name)
         if existing != 0:
             return existing
@@ -1609,7 +1612,7 @@ impl Codegen:
         mir_bb_values = []
         mir_default_unreachable_bbs = []
 
-        let init_sym = intern.intern(init_name)
+        let init_sym = intern.intern(init_name) as i32
         // This function is declared with a direct value return (no sret param),
         // so its return-lowering must read its own (absent) sret status, not the
         // stale predecessor's.
@@ -1698,7 +1701,7 @@ impl Codegen:
             let llbb = wl_append_bb(context, function, f"mir.bb{bb}")
             mir_bb_values.push(llbb)
 
-        let init_label = f"initializer of {intern.resolve(name_sym)}"
+        let init_label = f"initializer of {intern.resolve(name_sym as Symbol)}"
         if mir_bb_values.len() > 0:
             wl_build_br(builder, mir_bb_values[0])
         else:
@@ -1721,7 +1724,7 @@ impl Codegen:
         for i in 0..module_runtime_init_nodes.len():
             let rank = sema.global_init_rank.get(module_runtime_init_nodes[i])
             if rank.is_none():
-                with_eprint("error: BUG: the runtime initializer of '" ++ intern.resolve(module_runtime_init_syms[i]) ++ "' has no place in Sema's initialization order (D175)")
+                with_eprint("error: BUG: the runtime initializer of '" ++ intern.resolve((*module_runtime_init_syms[i]) as Symbol) ++ "' has no place in Sema's initialization order (D175)")
                 had_error = 1
                 return
             ranks.push(rank.unwrap())
@@ -1745,12 +1748,12 @@ impl Codegen:
             // its initializer runs for its effects and nothing is stored.
             let unit_binding = init_ty != 0 and init_ty == wl_void_type(context)
             if global_val == 0 and not unit_binding:
-                with_eprint("error: missing global storage for runtime-initialized module constant '" ++ intern.resolve(name_sym) ++ "'")
+                with_eprint("error: missing global storage for runtime-initialized module constant '" ++ intern.resolve(name_sym as Symbol) ++ "'")
                 had_error = 1
                 return
             let init_fn = emit_module_runtime_init_fn(name_sym, value_node, result_tid)
             if init_fn == 0 or init_ty == 0:
-                with_eprint("error: failed to emit runtime initializer for module constant '" ++ intern.resolve(name_sym) ++ "'")
+                with_eprint("error: failed to emit runtime initializer for module constant '" ++ intern.resolve(name_sym as Symbol) ++ "'")
                 had_error = 1
                 return
             module_runtime_init_globals.push(if unit_binding: 0 else: global_val)
@@ -1771,28 +1774,28 @@ impl Codegen:
     mut fn module_const_contains_runtime_collection(node: i32) -> bool:
         if node == 0:
             return false
-        let kind = pool.kind(node)
+        let kind = pool.kind(node as NodeId)
         if kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN:
-            return module_const_contains_runtime_collection(pool.get_data0(node))
+            return module_const_contains_runtime_collection(pool.get_data0(node as NodeId))
         if kind == NodeKind.NK_LABEL:
-            return module_const_contains_runtime_collection(pool.get_data1(node))
+            return module_const_contains_runtime_collection(pool.get_data1(node as NodeId))
         if kind == NodeKind.NK_GOTO:
             return false
         if kind == NodeKind.NK_UNARY:
-            return module_const_contains_runtime_collection(pool.get_data1(node))
+            return module_const_contains_runtime_collection(pool.get_data1(node as NodeId))
         if kind == NodeKind.NK_BINARY or kind == NodeKind.NK_ASSIGN or kind == NodeKind.NK_INDEX:
-            if module_const_contains_runtime_collection(pool.get_data0(node)):
+            if module_const_contains_runtime_collection(pool.get_data0(node as NodeId)):
                 return true
-            if module_const_contains_runtime_collection(pool.get_data1(node)):
+            if module_const_contains_runtime_collection(pool.get_data1(node as NodeId)):
                 return true
-            return module_const_contains_runtime_collection(pool.get_data2(node))
+            return module_const_contains_runtime_collection(pool.get_data2(node as NodeId))
         if kind == NodeKind.NK_FIELD_ACCESS:
-            return module_const_contains_runtime_collection(pool.get_data0(node))
+            return module_const_contains_runtime_collection(pool.get_data0(node as NodeId))
         if kind == NodeKind.NK_CALL:
-            let callee = pool.get_data0(node)
-            if pool.kind(callee) == NodeKind.NK_FIELD_ACCESS:
-                let recv = pool.get_data0(callee)
-                let method_sym = pool.get_data1(callee)
+            let callee = pool.get_data0(node as NodeId)
+            if pool.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                let recv = pool.get_data0(callee as NodeId)
+                let method_sym = pool.get_data1(callee as NodeId)
                 let intrinsic = sema.method_intrinsic_in_body(0, node)
                 if is_collection_runtime_intrinsic(intrinsic):
                     return true
@@ -1800,42 +1803,42 @@ impl Codegen:
                     return true
             else if module_const_contains_runtime_collection(callee):
                 return true
-            let extra_start = pool.get_data1(node)
-            let arg_count = pool.get_data2(node)
+            let extra_start = pool.get_data1(node as NodeId)
+            let arg_count = pool.get_data2(node as NodeId)
             for i in 0..arg_count:
                 if module_const_contains_runtime_collection(pool.get_extra(extra_start + i)):
                     return true
             return false
         if kind == NodeKind.NK_LET_BINDING:
-            return module_const_contains_runtime_collection(pool.get_data1(node))
+            return module_const_contains_runtime_collection(pool.get_data1(node as NodeId))
         if kind == NodeKind.NK_BLOCK:
-            let stmt_start = pool.get_data0(node)
-            let stmt_count = pool.get_data1(node)
+            let stmt_start = pool.get_data0(node as NodeId)
+            let stmt_count = pool.get_data1(node as NodeId)
             for i in 0..stmt_count:
                 if module_const_contains_runtime_collection(pool.get_extra(stmt_start + i)):
                     return true
-            return module_const_contains_runtime_collection(pool.get_data2(node))
+            return module_const_contains_runtime_collection(pool.get_data2(node as NodeId))
         if kind == NodeKind.NK_STRUCT_LIT:
-            let field_start = pool.get_data1(node)
-            let field_count = pool.get_data2(node)
+            let field_start = pool.get_data1(node as NodeId)
+            let field_count = pool.get_data2(node as NodeId)
             for i in 0..field_count:
                 let value_node = pool.get_extra(field_start + i * 2 + 1)
                 if module_const_contains_runtime_collection(value_node):
                     return true
             return false
         if kind == NodeKind.NK_ARRAY_LIT or kind == NodeKind.NK_TUPLE:
-            let extra_start = pool.get_data1(node)
-            let item_count = pool.get_data2(node)
+            let extra_start = pool.get_data1(node as NodeId)
+            let item_count = pool.get_data2(node as NodeId)
             for i in 0..item_count:
                 if module_const_contains_runtime_collection(pool.get_extra(extra_start + i)):
                     return true
             return false
         if kind == NodeKind.NK_IF_EXPR:
-            if module_const_contains_runtime_collection(pool.get_data0(node)):
+            if module_const_contains_runtime_collection(pool.get_data0(node as NodeId)):
                 return true
-            if module_const_contains_runtime_collection(pool.get_data1(node)):
+            if module_const_contains_runtime_collection(pool.get_data1(node as NodeId)):
                 return true
-            return module_const_contains_runtime_collection(pool.get_data2(node))
+            return module_const_contains_runtime_collection(pool.get_data2(node as NodeId))
         false
 
     fn module_const_value_node(sym: i32) -> i32:
@@ -1852,8 +1855,8 @@ impl Codegen:
             var value_node = pool.get_data1(decl)
             if value_node == 0:
                 continue
-            if pool.kind(value_node) == NodeKind.NK_COMPTIME:
-                value_node = pool.get_data0(value_node)
+            if pool.kind(value_node as NodeId) == NodeKind.NK_COMPTIME:
+                value_node = pool.get_data0(value_node as NodeId)
             return value_node
         0
 
@@ -1889,9 +1892,9 @@ impl Codegen:
     fn unwrap_const_expr_node(node: i32) -> i32:
         var cur = node
         while cur != 0:
-            let kind = pool.kind(cur)
+            let kind = pool.kind(cur as NodeId)
             if kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST:
-                cur = pool.get_data0(cur)
+                cur = pool.get_data0(cur as NodeId)
                 continue
             break
         cur
@@ -1929,16 +1932,16 @@ impl Codegen:
         let ptr_ty = sema_type_to_llvm(sema.resolve_alias(option_tid as TypeId))
         if ptr_ty == 0:
             return 0
-        let kind = pool.kind(cur)
+        let kind = pool.kind(cur as NodeId)
         if kind == NodeKind.NK_NULL_LIT:
             return wl_const_null(ptr_ty)
-        if kind == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(cur)) == "None":
+        if kind == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(cur as NodeId) as Symbol) == "None":
             return wl_const_null(ptr_ty)
-        if kind == NodeKind.NK_CALL and pool.get_data2(cur) == 1:
-            let callee = pool.get_data0(cur)
-            if pool.kind(callee) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee)) == "Some":
+        if kind == NodeKind.NK_CALL and pool.get_data2(cur as NodeId) == 1:
+            let callee = pool.get_data0(cur as NodeId)
+            if pool.kind(callee as NodeId) == NodeKind.NK_IDENT and intern.resolve(pool.get_data0(callee as NodeId) as Symbol) == "Some":
                 let payload_tid = sema.get_generic_inst_arg(sema.resolve_alias(option_tid as TypeId) as i32, 0)
-                let payload = try_eval_const_pointer_llvm(pool.get_extra(pool.get_data1(cur)), payload_tid)
+                let payload = try_eval_const_pointer_llvm(pool.get_extra(pool.get_data1(cur as NodeId)), payload_tid)
                 if payload == 0:
                     return 0
                 return coerce_const_value_to_type(payload, ptr_ty)
@@ -1960,7 +1963,7 @@ impl Codegen:
         let cur = self.unwrap_const_expr_node(node)
         if cur == 0:
             return 0
-        let kind = pool.kind(cur)
+        let kind = pool.kind(cur as NodeId)
         if kind == NodeKind.NK_NULL_LIT:
             return wl_const_null(ptr_ty)
 
@@ -1970,41 +1973,41 @@ impl Codegen:
             return const_c_string_pointer(str_value.unwrap(), ptr_ty)
         // `c"…".ptr` (a migrated C string constant, `as *const i8` stripped
         // above) is the same address constant.
-        if kind == NodeKind.NK_FIELD_ACCESS and intern.resolve(pool.get_data1(cur)) == "ptr":
-            let base = self.unwrap_const_expr_node(pool.get_data0(cur))
-            if base != 0 and pool.kind(base) == NodeKind.NK_C_STRING_LIT:
+        if kind == NodeKind.NK_FIELD_ACCESS and intern.resolve(pool.get_data1(cur as NodeId) as Symbol) == "ptr":
+            let base = self.unwrap_const_expr_node(pool.get_data0(cur as NodeId))
+            if base != 0 and pool.kind(base as NodeId) == NodeKind.NK_C_STRING_LIT:
                 let base_value = sema.const_string_value(base)
                 if base_value.is_some():
                     return const_c_string_pointer(base_value.unwrap(), ptr_ty)
 
         if kind == NodeKind.NK_IDENT:
-            let sym = pool.get_data0(cur)
+            let sym = pool.get_data0(cur as NodeId)
             let fn_val = fn_values.get(sym)
             if fn_val.is_some():
                 return coerce_const_value_to_type(fn_val.unwrap() as i64, ptr_ty)
             return 0
 
         if kind == NodeKind.NK_UNARY:
-            let uop = pool.get_data0(cur)
+            let uop = pool.get_data0(cur as NodeId)
             if uop == UnaryOp.UOP_REF or uop == UnaryOp.UOP_RAW_REF_CONST or uop == UnaryOp.UOP_RAW_REF_MUT:
-                let target = self.unwrap_const_expr_node(pool.get_data1(cur))
+                let target = self.unwrap_const_expr_node(pool.get_data1(cur as NodeId))
                 if target == 0:
                     return 0
-                if pool.kind(target) == NodeKind.NK_IDENT:
-                    let target_sym = pool.get_data0(target)
+                if pool.kind(target as NodeId) == NodeKind.NK_IDENT:
+                    let target_sym = pool.get_data0(target as NodeId)
                     ensure_module_constant_generated(target_sym)
                     let gv = module_constants.get(target_sym)
                     if gv.is_some():
                         return coerce_const_value_to_type(gv.unwrap() as i64, ptr_ty)
                     return 0
-                if pool.kind(target) == NodeKind.NK_INDEX:
-                    let base = self.unwrap_const_expr_node(pool.get_data0(target))
-                    let idx_node = pool.get_data1(target)
+                if pool.kind(target as NodeId) == NodeKind.NK_INDEX:
+                    let base = self.unwrap_const_expr_node(pool.get_data0(target as NodeId))
+                    let idx_node = pool.get_data1(target as NodeId)
                     let idx_val = try_eval_const_int(idx_node)
                     if not idx_val.ok or idx_val.value < 0:
                         return 0
-                    if base != 0 and pool.kind(base) == NodeKind.NK_IDENT:
-                        let base_sym = pool.get_data0(base)
+                    if base != 0 and pool.kind(base as NodeId) == NodeKind.NK_IDENT:
+                        let base_sym = pool.get_data0(base as NodeId)
                         ensure_module_constant_generated(base_sym)
                         // D119: `&raw const table[k]` of a List laid out as
                         // static data addresses its elements, never its header.
@@ -2040,11 +2043,11 @@ impl Codegen:
         0
 
     fn struct_literal_field_value_node(lit_node: i32, field_name: i32, field_index: i32) -> i32:
-        if lit_node == 0 or pool.kind(lit_node) != NodeKind.NK_STRUCT_LIT:
+        if lit_node == 0 or pool.kind(lit_node as NodeId) != NodeKind.NK_STRUCT_LIT:
             return 0
-        let field_start = pool.get_data1(lit_node)
-        let lit_field_count = pool.get_data2(lit_node)
-        let want_text = intern.resolve(field_name)
+        let field_start = pool.get_data1(lit_node as NodeId)
+        let lit_field_count = pool.get_data2(lit_node as NodeId)
+        let want_text = intern.resolve(field_name as Symbol)
         for li in 0..lit_field_count:
             let lit_name = pool.get_extra(field_start + li * 2)
             let lit_value = pool.get_extra(field_start + li * 2 + 1)
@@ -2053,7 +2056,7 @@ impl Codegen:
                     return lit_value
             else if lit_name == field_name:
                 return lit_value
-            else if want_text.len() > 0 and intern.resolve(lit_name) == want_text:
+            else if want_text.len() > 0 and intern.resolve(lit_name as Symbol) == want_text:
                 return lit_value
         0
 
@@ -2061,7 +2064,7 @@ impl Codegen:
         if node == 0 or expected_tid <= 0:
             return 0
         let cur = self.unwrap_const_expr_node(node)
-        if cur == 0 or pool.kind(cur) != NodeKind.NK_STRUCT_LIT:
+        if cur == 0 or pool.kind(cur as NodeId) != NodeKind.NK_STRUCT_LIT:
             return 0
         let resolved = sema.resolve_alias(expected_tid as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_STRUCT:
@@ -2180,23 +2183,23 @@ impl Codegen:
     // body panics at u32 (§4.2.3, §9.1c), and unsuffixed literal
     // arithmetic has its context's type from Sema (#1820).
     mut fn try_eval_const_int(node: i32) -> ConstIntEval:
-        let kind = pool.kind(node)
+        let kind = pool.kind(node as NodeId)
         if kind == NodeKind.NK_INT_LIT:
             let fast = pool.int_literal_fast_i64(node as NodeId)
             if fast.ok == 0:
                 return const_int_fail()
             return const_int_ok(fast.value)
         if kind == NodeKind.NK_COMPTIME:
-            return try_eval_const_int(pool.get_data0(node))
+            return try_eval_const_int(pool.get_data0(node as NodeId))
         if kind == NodeKind.NK_GROUPED:
-            return try_eval_const_int(pool.get_data0(node))
+            return try_eval_const_int(pool.get_data0(node as NodeId))
         if kind == NodeKind.NK_CAST:
-            return try_eval_const_int(pool.get_data0(node))
+            return try_eval_const_int(pool.get_data0(node as NodeId))
         if kind == NodeKind.NK_BOOL_LIT:
-            return const_int_ok(pool.get_data0(node))
+            return const_int_ok(pool.get_data0(node as NodeId))
         if kind == NodeKind.NK_UNARY:
-            let op = pool.get_data0(node)
-            let inner = try_eval_const_int(pool.get_data1(node))
+            let op = pool.get_data0(node as NodeId)
+            let inner = try_eval_const_int(pool.get_data1(node as NodeId))
             if not inner.ok: return inner
             let inner_val = inner.value
             if op == UnaryOp.UOP_NEGATE:
@@ -2209,10 +2212,10 @@ impl Codegen:
                 return const_int_ok((inner_val == 0) as i32)
             return const_int_fail()
         if kind == NodeKind.NK_BINARY:
-            let op = pool.get_data0(node)
-            let left = try_eval_const_int(pool.get_data1(node))
+            let op = pool.get_data0(node as NodeId)
+            let left = try_eval_const_int(pool.get_data1(node as NodeId))
             if not left.ok: return left
-            let right = try_eval_const_int(pool.get_data2(node))
+            let right = try_eval_const_int(pool.get_data2(node as NodeId))
             if not right.ok: return right
             let lv = left.value
             let rv = right.value
@@ -2263,20 +2266,20 @@ impl Codegen:
             let offset_owner = sema.offsetof_owner_types.get(node) ?? 0
             if offset_field >= 0 and offset_owner > 0:
                 return const_int_ok(sema.type_layout_struct_field_offset_frozen(offset_owner, offset_field))
-            let callee = pool.get_data0(node)
-            let callee_kind = pool.kind(callee)
+            let callee = pool.get_data0(node as NodeId)
+            let callee_kind = pool.kind(callee as NodeId)
             if callee_kind == NodeKind.NK_TYPE_GENERIC or callee_kind == NodeKind.NK_INDEX:
-                let base = pool.get_data0(callee)
-                if pool.kind(base) == NodeKind.NK_IDENT:
-                    let name_sym = pool.get_data0(base)
+                let base = pool.get_data0(callee as NodeId)
+                if pool.kind(base as NodeId) == NodeKind.NK_IDENT:
+                    let name_sym = pool.get_data0(base as NodeId)
                     if name_sym == sym_sizeof or name_sym == sym_size_of or name_sym == sym_alignof or name_sym == sym_align_of:
                         let tp_node = if callee_kind == NodeKind.NK_TYPE_GENERIC:
-                            let tp_start = pool.get_data1(callee)
-                            let tp_count = pool.get_data2(callee)
+                            let tp_start = pool.get_data1(callee as NodeId)
+                            let tp_count = pool.get_data2(callee as NodeId)
                             if tp_count == 0: return const_int_fail()
                             pool.get_extra(tp_start)
                         else:
-                            pool.get_data1(callee)
+                            pool.get_data1(callee as NodeId)
                         let type_val = sema_type_level_arg_llvm(sema_type_level_arg(tp_node), tp_node)
                         if type_val != 0:
                             if name_sym == sym_sizeof or name_sym == sym_size_of:
@@ -2294,7 +2297,7 @@ impl Codegen:
             if count >= 0: return const_int_ok(count)
             return const_int_fail()
         if kind == NodeKind.NK_IDENT:
-            let sym = pool.get_data0(node)
+            let sym = pool.get_data0(node as NodeId)
             // Linear search for known constant
             for ci in 0..const_int_syms.len():
                 if const_int_syms[ci] == sym:
@@ -2341,20 +2344,20 @@ impl Codegen:
             if zero_ty != 0:
                 return build_default_value(zero_ty)
 
-        if pool.kind(cur) == NodeKind.NK_IDENT:
-            let value_node = self.module_const_value_node(pool.get_data0(cur))
+        if pool.kind(cur as NodeId) == NodeKind.NK_IDENT:
+            let value_node = self.module_const_value_node(pool.get_data0(cur as NodeId))
             if value_node != 0 and value_node != cur:
                 return try_eval_const_llvm(value_node, expected_tid)
 
         if tk == TypeKind.TY_ARRAY:
-            if pool.kind(cur) != NodeKind.NK_ARRAY_LIT:
+            if pool.kind(cur as NodeId) != NodeKind.NK_ARRAY_LIT:
                 return 0
             let elem_tid = sema.get_type_d0(resolved)
             let elem_llvm = sema_type_to_llvm(elem_tid)
             if elem_llvm == 0:
                 return 0
-            let extra_start = pool.get_data0(cur)
-            let elem_count = pool.get_data1(cur)
+            let extra_start = pool.get_data0(cur as NodeId)
+            let elem_count = pool.get_data1(cur as NodeId)
             if elem_count != sema.get_type_d1(resolved):
                 return 0
             let elems = []
@@ -2420,12 +2423,12 @@ impl Codegen:
                 return wl_const_real(llvm_ty, exact_int_expr_to_f64(cur))
             var float_node = cur
             var float_negate = false
-            if pool.kind(float_node) == NodeKind.NK_UNARY and pool.get_data0(float_node) == UnaryOp.UOP_NEGATE:
-                float_node = pool.get_data1(float_node)
+            if pool.kind(float_node as NodeId) == NodeKind.NK_UNARY and pool.get_data0(float_node as NodeId) == UnaryOp.UOP_NEGATE:
+                float_node = pool.get_data1(float_node as NodeId)
                 float_negate = true
-            if pool.kind(float_node) != NodeKind.NK_FLOAT_LIT:
+            if pool.kind(float_node as NodeId) != NodeKind.NK_FLOAT_LIT:
                 return 0
-            let str_idx = pool.get_data0(float_node)
+            let str_idx = pool.get_data0(float_node as NodeId)
             if str_idx < 0 or str_idx >= pool.state.strings.len():
                 return 0
             var float_text = float_literal_value_text(pool.get_string(str_idx))
@@ -2463,7 +2466,7 @@ impl Codegen:
         if module_constants.contains(sym): return
         for di in 0..pool.decl_count():
             let decl = pool.get_decl(di)
-            if pool.kind(decl) != NodeKind.NK_LET_DECL or pool.get_data0(decl) != sym or module_consts_generated.contains(decl) or sema.decl_is_lazy_skipped(di): continue
+            if pool.kind(decl) != NodeKind.NK_LET_DECL or pool.get_data0(decl) != sym or module_consts_generated.contains(decl as i32) or sema.decl_is_lazy_skipped(di): continue
             let outer_decl = current_decl_index
             let outer_unfolded = const_fold_unfolded_node
             sync_decl_context(di)
@@ -2475,9 +2478,9 @@ impl Codegen:
     mut fn gen_module_constant(let_node: i32):
         if module_consts_generated.contains(let_node): return
         module_consts_generated.insert(let_node, 1)
-        let name_sym = pool.get_data0(let_node)
-        var value_node = pool.get_data1(let_node)
-        let flags = pool.get_data2(let_node)
+        let name_sym = pool.get_data0(let_node as NodeId)
+        var value_node = pool.get_data1(let_node as NodeId)
+        let flags = pool.get_data2(let_node as NodeId)
         const_fold_unfolded_node = 0
         let is_mut = flags % 2
         var binding_ty = if sema.typed_binding_types.contains(let_node):
@@ -2491,10 +2494,10 @@ impl Codegen:
                 let ann_ty = sema.resolve_type_expr_frozen(ann_node)
                 if ann_ty != 0:
                     binding_ty = ann_ty as i32
-        let resolved_binding_ty = if binding_ty != 0: sema.resolve_alias(binding_ty) else: 0
+        let resolved_binding_ty: i32 = if binding_ty != 0: sema.resolve_alias(binding_ty as TypeId) as i32 else: 0
         // D39: interface-provided storage — declare the external (module-
         // prefixed) global; the bundle's object defines it and owns its drop.
-        if pool.let_decl_is_interface_provided(let_node):
+        if pool.let_decl_is_interface_provided(let_node as NodeId):
             if resolved_binding_ty == 0:
                 return
             let global_ty = sema_type_to_llvm(resolved_binding_ty)
@@ -2518,33 +2521,33 @@ impl Codegen:
 
         // NK_COMPTIME wrapper is already removed by ComptimeTransform.
         // Unwrap only as a fallback for cases the transform didn't handle.
-        if pool.kind(value_node) == NodeKind.NK_COMPTIME:
-            let ct_inner = pool.get_data0(value_node)
+        if pool.kind(value_node as NodeId) == NodeKind.NK_COMPTIME:
+            let ct_inner = pool.get_data0(value_node as NodeId)
             if ct_inner != 0:
                 value_node = ct_inner
 
-        let inferred_value_ty =
+        let inferred_value_ty: i32 =
             if sema.typed_expr_types.contains(value_node):
-                sema.resolve_alias(sema.typed_expr_types.get(value_node).unwrap() as TypeId)
+                sema.resolve_alias(sema.typed_expr_types.get(value_node).unwrap() as TypeId) as i32
             else:
                 0
         var const_binding_ty = if resolved_binding_ty != 0: resolved_binding_ty else: inferred_value_ty
         if is_mut != 0 or not current_decl_is_imported_module_symbol():
             register_module_global_drop(name_sym, const_binding_ty)
-        if const_binding_ty == 0 and pool.kind(value_node) == NodeKind.NK_STRUCT_LIT:
-            let lit_sym = pool.get_data0(value_node)
-            let lit_name = if lit_sym != 0: with_str_clone_ref(intern.resolve(lit_sym)) else: ""
+        if const_binding_ty == 0 and pool.kind(value_node as NodeId) == NodeKind.NK_STRUCT_LIT:
+            let lit_sym = pool.get_data0(value_node as NodeId)
+            let lit_name = if lit_sym != 0: with_str_clone_ref(intern.resolve(lit_sym as Symbol)) else: ""
             let sema_lit_sym = if lit_name.len() > 0: sema.pool_lookup_symbol(lit_name) else: 0
             if sema_lit_sym != 0 and sema.named_types.contains(sema_lit_sym):
-                const_binding_ty = sema.resolve_alias(sema.named_types.get(sema_lit_sym).unwrap() as TypeId)
+                const_binding_ty = sema.resolve_alias(sema.named_types.get(sema_lit_sym).unwrap() as TypeId) as i32
 
-        if pool.kind(value_node) == NodeKind.NK_NULL_LIT:
+        if pool.kind(value_node as NodeId) == NodeKind.NK_NULL_LIT:
             var null_ty = resolved_binding_ty
             if null_ty == 0 and sema.typed_expr_types.contains(value_node):
                 let inferred_null_ty = sema.typed_expr_types.get(value_node).unwrap()
                 if inferred_null_ty != 0:
-                    null_ty = sema.resolve_alias(inferred_null_ty)
-            let null_tk = if null_ty != 0: sema.get_type_kind(null_ty) else: 0
+                    null_ty = sema.resolve_alias(inferred_null_ty as TypeId) as i32
+            let null_tk = if null_ty != 0: sema.get_type_kind(null_ty as TypeId) else: 0
             if null_tk == TypeKind.TY_PTR or null_tk == TypeKind.TY_REF:
                 let global_ty = sema_type_to_llvm(null_ty)
                 if global_ty != 0:
@@ -2553,7 +2556,7 @@ impl Codegen:
         // §4.3d: a vector global is its constant vector when Sema's splat or
         // construction folds, else storage the main wrapper initializes —
         // never the scalar a literal initializer names.
-        if const_binding_ty != 0 and (sema.get_type_kind(const_binding_ty) == TypeKind.TY_VECTOR or sema.get_type_kind(const_binding_ty) == TypeKind.TY_MASK):
+        if const_binding_ty != 0 and (sema.get_type_kind(const_binding_ty as TypeId) == TypeKind.TY_VECTOR or sema.get_type_kind(const_binding_ty as TypeId) == TypeKind.TY_MASK):
             let vector_init = try_eval_const_llvm(value_node, const_binding_ty as i32)
             if vector_init != 0:
                 let vector_global_ty = sema_type_to_llvm(const_binding_ty)
@@ -2561,14 +2564,14 @@ impl Codegen:
                 return
             if queue_module_runtime_init(name_sym, value_node, const_binding_ty as i32, is_mut):
                 return
-            with_eprint("error: global '" ++ intern.resolve(name_sym) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")
+            with_eprint("error: global '" ++ intern.resolve(name_sym as Symbol) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")
             had_error = 1
             return
         let eval = try_eval_const_int(value_node)
         if eval.ok:
             let val = eval.value
             if resolved_binding_ty != 0:
-                let binding_kind = sema.get_type_kind(resolved_binding_ty)
+                let binding_kind = sema.get_type_kind(resolved_binding_ty as TypeId)
                 if binding_kind == TypeKind.TY_PTR or binding_kind == TypeKind.TY_REF:
                     let global_ty = sema_type_to_llvm(resolved_binding_ty)
                     if global_ty != 0 and val == 0:
@@ -2583,7 +2586,7 @@ impl Codegen:
                 if pointer_ty != 0 and wl_get_type_kind(pointer_ty) == wl_pointer_type_kind():
                     record_module_binding_global(name_sym, pointer_ty, const_int_address(val, pointer_ty), is_mut)
                     return
-            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty) == TypeKind.TY_FLOAT:
+            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty as TypeId) == TypeKind.TY_FLOAT:
                 let global_ty = sema_type_to_llvm(resolved_binding_ty)
                 record_module_binding_global(name_sym, global_ty, wl_const_real(global_ty, val as f64), is_mut)
                 return
@@ -2592,7 +2595,7 @@ impl Codegen:
                 const_int_vals.push(val)
             // Respect the sema-resolved binding type when available.
             var global_ty = if val < -2147483648 or val > 2147483647: wl_i64_type(context) else: wl_i32_type(context)
-            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty) == TypeKind.TY_INT:
+            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty as TypeId) == TypeKind.TY_INT:
                 let inferred_llvm = sema_type_to_llvm(resolved_binding_ty)
                 if inferred_llvm != 0:
                     global_ty = inferred_llvm
@@ -2600,7 +2603,7 @@ impl Codegen:
             return
 
         if const_binding_ty != 0:
-            let binding_kind = sema.get_type_kind(const_binding_ty)
+            let binding_kind = sema.get_type_kind(const_binding_ty as TypeId)
             if binding_kind == TypeKind.TY_INT or binding_kind == TypeKind.TY_BOOL or binding_kind == TypeKind.TY_FLOAT or binding_kind == TypeKind.TY_STRUCT or binding_kind == TypeKind.TY_ARRAY or binding_kind == TypeKind.TY_PTR or binding_kind == TypeKind.TY_REF:
                 let init = try_eval_const_llvm(value_node, const_binding_ty as i32)
                 if init != 0:
@@ -2608,8 +2611,8 @@ impl Codegen:
                     if global_ty != 0:
                         // An exactly-folded 64-bit integer (SIZE_MAX, say) is a
                         // known constant for the initializers that read it.
-                        if binding_kind == TypeKind.TY_INT and is_mut == 0 and sema.get_type_d0(const_binding_ty) <= 64:
-                            let words = pool.int_literal_expr_bits(value_node, sema.get_type_d0(const_binding_ty), sema.get_type_d1(const_binding_ty))
+                        if binding_kind == TypeKind.TY_INT and is_mut == 0 and sema.get_type_d0(const_binding_ty as TypeId) <= 64:
+                            let words = pool.int_literal_expr_bits(value_node, sema.get_type_d0(const_binding_ty as TypeId), sema.get_type_d1(const_binding_ty as TypeId))
                             if words.ok != 0 and words.overflow == 0:
                                 const_int_syms.push(name_sym)
                                 const_int_vals.push(words.lo as i64)
@@ -2628,7 +2631,7 @@ impl Codegen:
             if current_decl_is_imported_module_symbol():
                 declare_module_binding_global(name_sym, str_ty, is_mut)
                 return
-            let name_str = intern.resolve(name_sym)
+            let name_str = intern.resolve(name_sym as Symbol)
             let bytes_name = name_str ++ ".__bytes"
             let bytes_ty = wl_array_type(wl_i8_type(context), text.len() + 1)
             let bytes_global = wl_add_global(llmod, bytes_ty, bytes_name)
@@ -2663,12 +2666,12 @@ impl Codegen:
         // Float constant: NodeKind.NK_FLOAT_LIT or unary negate of one
         var float_node = value_node
         var float_negate = false
-        if pool.kind(float_node) == NodeKind.NK_UNARY:
-            if pool.get_data0(float_node) == UnaryOp.UOP_NEGATE:
-                float_node = pool.get_data1(float_node)
+        if pool.kind(float_node as NodeId) == NodeKind.NK_UNARY:
+            if pool.get_data0(float_node as NodeId) == UnaryOp.UOP_NEGATE:
+                float_node = pool.get_data1(float_node as NodeId)
                 float_negate = true
-        if pool.kind(float_node) == NodeKind.NK_FLOAT_LIT:
-            let str_idx = pool.get_data0(float_node)
+        if pool.kind(float_node as NodeId) == NodeKind.NK_FLOAT_LIT:
+            let str_idx = pool.get_data0(float_node as NodeId)
             var value_text = "0.0"
             if str_idx >= 0 and str_idx < pool.state.strings.len():
                 let float_text = pool.get_string(str_idx)
@@ -2677,7 +2680,7 @@ impl Codegen:
             if float_negate:
                 value_text = "-" ++ value_text
             var global_ty = wl_f64_type(context)
-            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty) == TypeKind.TY_FLOAT:
+            if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty as TypeId) == TypeKind.TY_FLOAT:
                 let inferred_llvm = sema_type_to_llvm(resolved_binding_ty)
                 if inferred_llvm != 0:
                     global_ty = inferred_llvm
@@ -2698,7 +2701,7 @@ impl Codegen:
             // A `Unit` binding whose value the comptime transform already
             // evaluated (an empty block, D147's layout assertion) has no
             // storage and nothing to run: it is done.
-            if sema.get_type_kind(resolved_runtime) == TypeKind.TY_VOID and pool.kind(value_node) == NodeKind.NK_BLOCK and pool.get_data1(value_node) == 0 and pool.get_data2(value_node) == 0:
+            if sema.get_type_kind(resolved_runtime) == TypeKind.TY_VOID and pool.kind(value_node as NodeId) == NodeKind.NK_BLOCK and pool.get_data1(value_node as NodeId) == 0 and pool.get_data2(value_node as NodeId) == 0:
                 return
             // #880's rule for the whole global, not only a struct field: an
             // address constant — a C string's `.ptr`, a global's address, a
@@ -2721,7 +2724,7 @@ impl Codegen:
             // link loudly. (Sema folds every use of such a global; codegen
             // meets one only through `pub let` storage of migrated macros.)
             if module_object_mode != 0 and decl_path_is_bundle_owned(current_decl_source_file) and not bundle_corpus_is_tree(bundle_corpus):
-                bundle_unlowered_globals.push(codegen_canonical_module_path(current_decl_source_file) ++ "\t" ++ intern.resolve(name_sym))
+                bundle_unlowered_globals.push(codegen_canonical_module_path(current_decl_source_file) ++ "\t" ++ intern.resolve(name_sym as Symbol))
                 // #2219: the part that did not fold, for the refusal a body
                 // reading this global gets (mir_bind_global_locals).
                 let stopped_at = if const_fold_unfolded_node != 0: const_fold_unfolded_node else: value_node
@@ -2733,5 +2736,5 @@ impl Codegen:
             // silently and read as garbage).
             if queue_module_runtime_init(name_sym, value_node, runtime_tid, is_mut):
                 return
-        with_eprint("error: global '" ++ intern.resolve(name_sym) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")
+        with_eprint("error: global '" ++ intern.resolve(name_sym as Symbol) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")
         had_error = 1
