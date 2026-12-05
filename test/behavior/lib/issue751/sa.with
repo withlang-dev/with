@@ -1,0 +1,15 @@
+@[sealed]
+pub trait Gate:
+    fn gate_val(self: &Self) -> i32
+
+pub type Door {
+    k: i32,
+}
+
+impl Gate for Door:
+    fn gate_val() -> i32:
+        self.k
+
+pub fn run_door(k: i32) -> i32:
+    let d = Door { k }
+    d.gate_val()

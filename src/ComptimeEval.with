@@ -3264,7 +3264,8 @@ impl ComptimeEvaluator:
             // the program. Same create-on-demand this evaluator already uses for
             // TypeInfo type args; no diagnostics (this probe is speculative —
             // value receivers legitimately return 0 and fall through).
-            return sema.ensure_generic_inst_type(base_sym, args, arg_count) as i32
+            let base_tid = sema.lookup_named_type_visible(base_sym)
+            return sema.ensure_generic_inst_type_for_template(base_sym, base_tid, args, arg_count) as i32
         0
 
     mut fn static_receiver_type(node: i32) -> i32:
@@ -7002,7 +7003,8 @@ impl ComptimeEvaluator:
         var type_id = node_type_or(node, 0)
         if type_id == 0:
             let name = ast.get_data0(node as NodeId)
-            if sema.named_types.contains(name):
+            type_id = sema.lookup_named_type_visible(name)
+            if type_id == 0 and sema.named_types.contains(name):
                 type_id = sema.named_types.get(name).unwrap()
         if type_id == 0:
             return fail(node, "comptime struct literal is missing type information")

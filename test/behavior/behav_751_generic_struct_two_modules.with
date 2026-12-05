@@ -1,0 +1,18 @@
+//! expect-stdout: a=10 b=20/7
+//! expect-stdout: sa=hi sb=yo/3
+//! expect-stdout: ea=42 eb=15
+
+// #751: two modules each declare generic `Wrap[T]` and generic `Boxed[T]`
+// with different shapes and methods. Generic instantiations carry canonical
+// template identity, never colliding on bare base name.
+use issue751.ga
+use issue751.gb
+
+fn main:
+    let wa = make_i32(10)
+    let wb = make_b_i32(20, 7)
+    print(f"a={wa.get()} b={wb.get()}/{wb.get_tag()}")
+    let sa = make_str("hi")
+    let sb = make_b_str("yo", 3)
+    print(f"sa={sa.get()} sb={sb.get()}/{sb.get_tag()}")
+    print(f"ea={read_boxed(boxed_val(42))} eb={read_boxed_b(boxed_pair(10, 5))}")

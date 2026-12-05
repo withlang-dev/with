@@ -1,0 +1,7 @@
+pub type Wrap[T] {
+    b: T,
+    tag: i32,
+}
+
+pub fn take_b(w: Wrap[i32]) -> i32:
+    w.b + w.tag

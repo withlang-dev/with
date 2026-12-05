@@ -1,0 +1,25 @@
+pub type Wrap[T] {
+    a: T,
+}
+
+impl[T] Wrap[T]:
+    pub fn get() -> T:
+        self.a
+
+pub fn make_i32(v: i32) -> Wrap[i32]:
+    Wrap { a: v }
+
+pub fn make_str(v: str) -> Wrap[str]:
+    Wrap { a: v }
+
+pub enum Boxed[T]:
+    One(T)
+    Empty
+
+pub fn boxed_val(v: i32) -> Boxed[i32]:
+    Boxed.One(v)
+
+pub fn read_boxed(b: Boxed[i32]) -> i32:
+    match b:
+        Boxed.One(x) => x
+        Boxed.Empty => -1

@@ -323,11 +323,11 @@ fn analysis_collect_types(mut report: AnalysisReport, sema: &Sema):
         fact.symbol = if kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_ENUM or kind == TypeKind.TY_ALIAS: d0 else: 0
         fact.name = with_str_clone_ref(type_name)
         fact.detail = f"kind={kind} d0={d0} d1={d1} d2={d2}"
-        // #2211: a declared type names its declaration node, module and start
-        // byte, as a function declaration fact does, so a tool can find the
-        // declaration (pub_lint reads its `pub`).
-        if fact.symbol != 0 and sema.type_decl_nodes.contains(fact.symbol):
-            let decl_node: i32 = sema.type_decl_nodes.get(fact.symbol).unwrap()
+        // #2211 / #751: a declared type names its declaration node by tid
+        // identity first, falling back to the flat symbol map only for entries
+        // without a tid record (aliases).
+        let decl_node = sema.type_decl_nodes_by_tid.get(tid as i32) ?? (if fact.symbol != 0: sema.type_decl_nodes.get(fact.symbol) ?? 0 else: 0)
+        if decl_node != 0:
             fact.node = decl_node
             fact.start = sema.ast.get_start(decl_node as NodeId)
             fact.end = sema.ast.get_end(decl_node as NodeId)

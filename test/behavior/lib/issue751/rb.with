@@ -1,0 +1,33 @@
+pub type Token {
+    x: i32,
+}
+
+impl Copy for Token
+
+pub type Guard {
+    n: i32,
+}
+
+impl Copy for Guard
+
+pub type View {
+    v: i32,
+}
+
+pub type Holder {
+    view: View,
+}
+
+pub fn use_token_b() -> i32:
+    let a = Token { x: 4 }
+    let b = a
+    a.x + b.x
+
+pub fn use_guard_b() -> i32:
+    let a = Guard { n: 9 }
+    let b = a
+    a.n + b.n
+
+pub fn use_holder_b() -> i32:
+    let h = Holder { view: View { v: 11 } }
+    h.view.v

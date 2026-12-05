@@ -411,16 +411,15 @@ impl Sema:
         let pointee_kind = get_type_kind(pointee_resolved)
         let actual_kind = get_type_kind(actual_resolved)
         if pointee_kind == TypeKind.TY_STRUCT and actual_kind == TypeKind.TY_STRUCT:
-            return if get_type_d0(pointee_resolved) == get_type_d0(actual_resolved): true else: false
+            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32)
         if pointee_kind == TypeKind.TY_ENUM and actual_kind == TypeKind.TY_ENUM:
-            return if get_type_d0(pointee_resolved) == get_type_d0(actual_resolved): true else: false
+            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32)
         // §3.9: a value whose type implements the trait auto-references
         // into a `&dyn T` parameter as it would into a `&T` one. Without
         // this the argument went by value: codegen built the fat pointer
         // from the moved value's address and nothing ever dropped it.
         if pointee_kind == TypeKind.TY_TRAIT_OBJ and actual_kind != TypeKind.TY_REF and actual_kind != TypeKind.TY_PTR and actual_kind != TypeKind.TY_TRAIT_OBJ:
-            let impl_sym = type_symbol_for_bounds(actual_resolved as i32)
-            return if impl_sym != 0 and select_trait_impl(impl_sym, get_type_d0(pointee_resolved)) != 0: true else: false
+            return select_trait_impl_for_type(actual_resolved as i32, trait_object_identity_symbol(pointee_resolved as i32)) != 0
         // A `str` value meets a `&&str` parameter (e.g. `HashMap[&str, V].get("a")`):
         // `&str` and `str` share the `{ ptr, len }` representation, so referencing
         // the `str` place yields a valid `&&str` pointer.
@@ -472,16 +471,15 @@ impl Sema:
         let pointee_kind = get_type_kind(pointee_resolved)
         let actual_kind = get_type_kind(actual_resolved)
         if pointee_kind == TypeKind.TY_STRUCT and actual_kind == TypeKind.TY_STRUCT:
-            return if get_type_d0(pointee_resolved) == get_type_d0(actual_resolved): true else: false
+            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32)
         if pointee_kind == TypeKind.TY_ENUM and actual_kind == TypeKind.TY_ENUM:
-            return if get_type_d0(pointee_resolved) == get_type_d0(actual_resolved): true else: false
+            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32)
         // §3.9: a value whose type implements the trait auto-references
         // into a `&dyn T` parameter as it would into a `&T` one. Without
         // this the argument went by value: codegen built the fat pointer
         // from the moved value's address and nothing ever dropped it.
         if pointee_kind == TypeKind.TY_TRAIT_OBJ and actual_kind != TypeKind.TY_REF and actual_kind != TypeKind.TY_PTR and actual_kind != TypeKind.TY_TRAIT_OBJ:
-            let impl_sym = type_symbol_for_bounds(actual_resolved as i32)
-            return if impl_sym != 0 and select_trait_impl(impl_sym, get_type_d0(pointee_resolved)) != 0: true else: false
+            return select_trait_impl_for_type(actual_resolved as i32, trait_object_identity_symbol(pointee_resolved as i32)) != 0
         if pointee_kind == TypeKind.TY_REF and get_type_d1(pointee_resolved) == 0 and get_type_kind(resolve_alias(get_type_d0(pointee_resolved) as TypeId)) == TypeKind.TY_STR and actual_kind == TypeKind.TY_STR:
             return true
         if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
@@ -2428,7 +2426,7 @@ impl Sema:
                         for ai in 0..at_count_t:
                             if trait_assoc_names[(at_start_t + ai)] == assoc_sym:
                                 let trait_sym_t: i32 = trait_name_syms[ti]
-                                if select_trait_impl(concrete_sym, trait_sym_t) != 0:
+                                if select_trait_impl_for_type(concrete, trait_identity_symbol(ti as i32)) != 0:
                                     let resolved_at = resolve_impl_assoc_type(concrete_sym, trait_sym_t, assoc_sym)
                                     if resolved_at != 0:
                                         return resolved_at as TypeId
@@ -2644,7 +2642,7 @@ impl Sema:
                 args.push(arg_ty)
             if not validate_generic_arity(base_sym, base_tid, args, node): return 0
             // `as i32`: the pinned seed predates D183's range-checked narrowing.
-            return ensure_generic_inst_type(base_sym, args, args.len() as i32) as i32
+            return ensure_generic_inst_type_for_template(base_sym, base_tid, args, args.len() as i32) as i32
         if kind == NodeKind.NK_INDEX:
             let base = ast.get_data0(node as NodeId)
             if ast.kind(base as NodeId) != NodeKind.NK_IDENT:
@@ -2682,7 +2680,7 @@ impl Sema:
                     return 0
                 args.push(arg2_ty)
                 arg_count = 2
-            return ensure_generic_inst_type(base_sym, args, arg_count) as i32
+            return ensure_generic_inst_type_for_template(base_sym, base_tid, args, arg_count) as i32
         resolve_type_expr(node) as i32
 
     fn fixed_string_type_from_length_node_frozen(length_node: i32) -> i32:
@@ -2747,7 +2745,7 @@ impl Sema:
                 sema_phase_bug("BUG: frozen Atomic type has wrong arg count")
             if atomic_payload_type_is_valid(gi_args[0]) == false:
                 sema_phase_bug("BUG: frozen Atomic type has invalid payload")
-        let inst = find_generic_inst_type(gi_base_sym, gi_args, gi_arg_count) as i32
+        let inst = find_generic_inst_type_for_template(gi_base_sym, gi_base_tid, gi_args, gi_arg_count) as i32
         if let Some(expanded) = generic_alias_inst_targets.get(inst):
             return expanded
         inst
@@ -6425,7 +6423,7 @@ impl Sema:
         // non-generic owner binds here.
         let body_owner_sym = method_decl_owner_symbol(node, ast.get_data0(node as NodeId))
         var body_self_tid = if body_owner_sym != 0: lookup_named_type_visible(body_owner_sym) else: 0
-        if body_self_tid != 0 and type_decl_nodes.contains(body_owner_sym) and type_decl_tp_count(type_decl_nodes.get(body_owner_sym).unwrap()) != 0:
+        if body_self_tid != 0 and type_tid_decl_tp_count(body_self_tid) != 0:
             body_self_tid = 0
         if body_self_tid != 0:
             named_types.insert(syms.self_type, body_self_tid)
@@ -14982,6 +14980,7 @@ impl Sema:
             return vector_type_from_args(vs_a1, vs_lane, vs_a0, vs_count_subst)
         if kind == NodeKind.NK_TYPE_GENERIC:
             let base_sym = canonical_symbol_by_text(ast.get_data0(type_node as NodeId))
+            let base_tid = lookup_named_type_visible(base_sym)
             let extra_start2 = ast.get_data1(type_node as NodeId)
             let arg_count = ast.get_data2(type_node as NodeId)
             let args: List[i32] = []
@@ -14990,7 +14989,7 @@ impl Sema:
                 if arg_ty == 0:
                     return 0
                 args.push(arg_ty)
-            return ensure_generic_inst_type(base_sym, args, arg_count) as i32
+            return ensure_generic_inst_type_for_template(base_sym, base_tid, args, arg_count) as i32
         if kind == NodeKind.NK_TYPE_OPTIONAL:
             let inner3 = resolve_type_node_with_subst(ast.get_data0(type_node as NodeId), self_ty, subst_names, subst_types)
             let opt_args: List[i32] = []
@@ -15058,6 +15057,7 @@ impl Sema:
             return find_exact_type(TypeKind.TY_VECTOR, vs_lane, vs_count as i32, 0) as i32
         if kind == NodeKind.NK_TYPE_GENERIC:
             let base_sym = canonical_symbol_by_text(ast.get_data0(type_node as NodeId))
+            let base_tid = lookup_named_type_visible(base_sym)
             let extra_start2 = ast.get_data1(type_node as NodeId)
             let arg_count = ast.get_data2(type_node as NodeId)
             let args: List[i32] = []
@@ -15066,7 +15066,7 @@ impl Sema:
                 if arg_ty == 0:
                     return 0
                 args.push(arg_ty)
-            return find_generic_inst_type(base_sym, args, arg_count) as i32
+            return find_generic_inst_type_for_template(base_sym, base_tid, args, arg_count) as i32
         if kind == NodeKind.NK_TYPE_OPTIONAL:
             let inner3 = resolve_type_node_with_subst_frozen(ast.get_data0(type_node as NodeId), self_ty, subst_names, subst_types)
             return find_option_type_for(inner3)
@@ -15089,8 +15089,14 @@ impl Sema:
         let carrier_base = type_base_symbol(carrier_ty)
         if carrier_base == 0:
             return sema_impl_target_no_match()
+        let impl_target_tid = impl_decl_target_types.get(impl_node) ?? 0
         let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
         if target_node == 0:
+            if impl_target_tid != 0:
+                let resolved_impl_target = resolve_alias(impl_target_tid as TypeId) as i32
+                if nominal_tids_same_decl(resolved_impl_target, carrier_resolved as i32):
+                    return SemaImplTargetMatch { 1, subst_names, subst_types }
+                return sema_impl_target_no_match()
             let impl_type_sym = canonical_symbol_by_text(ast.get_data0(impl_node as NodeId))
             if impl_type_sym == carrier_base:
                 return SemaImplTargetMatch { 1, subst_names, subst_types }
@@ -15103,6 +15109,10 @@ impl Sema:
             let pattern_base = canonical_symbol_by_text(ast.get_data0(target_node))
             if pattern_base != carrier_base:
                 return sema_impl_target_no_match()
+            if impl_target_tid != 0:
+                let carrier_tpl = generic_inst_template_tid(carrier_resolved as i32)
+                if carrier_tpl != 0 and not nominal_tids_same_decl(resolve_alias(impl_target_tid as TypeId) as i32, resolve_alias(carrier_tpl as TypeId) as i32):
+                    return sema_impl_target_no_match()
             let pattern_arg_count = ast.get_data2(target_node)
             if pattern_arg_count != get_generic_inst_arg_count(carrier_resolved as i32):
                 return sema_impl_target_no_match()
@@ -15143,8 +15153,14 @@ impl Sema:
         let carrier_base = type_base_symbol(carrier_ty)
         if carrier_base == 0:
             return sema_impl_target_no_match()
+        let impl_target_tid = impl_decl_target_types.get(impl_node) ?? 0
         let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
         if target_node == 0:
+            if impl_target_tid != 0:
+                let resolved_impl_target = resolve_alias(impl_target_tid as TypeId) as i32
+                if nominal_tids_same_decl(resolved_impl_target, carrier_resolved as i32):
+                    return SemaImplTargetMatch { 1, subst_names, subst_types }
+                return sema_impl_target_no_match()
             let impl_type_sym = canonical_symbol_by_text(ast.get_data0(impl_node as NodeId))
             if impl_type_sym == carrier_base:
                 return SemaImplTargetMatch { 1, subst_names, subst_types }
@@ -15157,6 +15173,10 @@ impl Sema:
             let pattern_base = canonical_symbol_by_text(ast.get_data0(target_node))
             if pattern_base != carrier_base:
                 return sema_impl_target_no_match()
+            if impl_target_tid != 0:
+                let carrier_tpl = generic_inst_template_tid(carrier_resolved as i32)
+                if carrier_tpl != 0 and not nominal_tids_same_decl(resolve_alias(impl_target_tid as TypeId) as i32, resolve_alias(carrier_tpl as TypeId) as i32):
+                    return sema_impl_target_no_match()
             let pattern_arg_count = ast.get_data2(target_node)
             if pattern_arg_count != get_generic_inst_arg_count(carrier_resolved as i32):
                 return sema_impl_target_no_match()
@@ -19157,10 +19177,13 @@ impl Sema:
     // comptime pipelines. Allow exactly the evaluator's surface.
     fn fn_symbol_is_builtin_list_comptime_allowed(fn_sym: i32) -> bool:
         let name = pool_resolve(fn_sym)
-        if not name.starts_with("List."):
+        if not name.starts_with("List.") and not name.starts_with("List$m$"):
             return false
-        let m = name.slice(4, name.len())
-        if m.starts_with("push") or m.starts_with("pop") or m.starts_with("get") or m.starts_with("set") or m.starts_with("clear") or m.starts_with("len") or m.starts_with("is_empty"): true else: false
+        let dot = name.index_of(".")
+        if dot < 0:
+            return false
+        let m = name.slice(dot, name.len())
+        if m.starts_with(".push") or m.starts_with(".pop") or m.starts_with(".get") or m.starts_with(".set") or m.starts_with(".clear") or m.starts_with(".len") or m.starts_with(".is_empty"): true else: false
 
     // A runtime ABI function (`with_*`, `rt_*`) whose body the runtime
     // compiled in-unit (D30) is, to compile-time code, what the
@@ -23626,7 +23649,8 @@ impl Sema:
                             ci_arg_count = 2
                         // #2000: the instance by identity (ensure verifies its
                         // memo hit); a bare memo hit is a hash, not a type.
-                        let ci_tid = ensure_generic_inst_type(ci_base_sym, ci_args, ci_arg_count)
+                        let ci_base_tid = lookup_named_type_visible(ci_base_sym)
+                        let ci_tid = ensure_generic_inst_type_for_template(ci_base_sym, ci_base_tid, ci_args, ci_arg_count)
                         typed_expr_types.insert(node, ci_tid as i32)
                         return ci_tid as i32
         if index_expr_is_type_level(expr):
@@ -24390,7 +24414,7 @@ impl Sema:
         if (value_kind == NodeKind.NK_ARRAY_LIT and is_sequence) or (value_kind == NodeKind.NK_MAP_LIT and is_map):
             collection_literal_hints.insert(value, base)
 
-    mut fn infer_struct_literal_generic_type(node: i32, name: i32, td_extra: i32, tp_start: i32, tp_count: i32, extra_start: i32, field_count: i32, val_types: &List[i32]) -> i32:
+    mut fn infer_struct_literal_generic_type(node: i32, name: i32, template_tid: i32, td_extra: i32, tp_start: i32, tp_count: i32, extra_start: i32, field_count: i32, val_types: &List[i32]) -> i32:
         let declared_count = ast.get_extra(td_extra)
         let positional = if field_count > 0: ast.get_extra(extra_start) == 0 else: false
         let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
@@ -24432,7 +24456,7 @@ impl Sema:
         generic_subst_type_ids = saved_types
         if not complete:
             return 0
-        let inferred = ensure_generic_inst_type(name, args, tp_count) as i32
+        let inferred = ensure_generic_inst_type_for_template(name, template_tid, args, tp_count) as i32
         for li in 0..field_count:
             var declared = if positional: li else: -1
             let literal_name = ast.get_extra(extra_start + li * 2)
@@ -24621,7 +24645,7 @@ impl Sema:
                                     emit_error_with_help("type mismatch in struct literal field " ++ f_label ++ ": expected " ++ type_name(field_expected) ++ ", got lazy iterator " ++ type_name(val_ty as i32) ++ " (§13.5)", f_value, "materialize the iterator with `.collect[List]()`")
                                 else:
                                     emit_error("type mismatch in struct literal field " ++ f_label ++ ": expected " ++ type_name(field_expected) ++ ", got " ++ type_name(val_ty as i32), f_value)
-                    if not ephemeral_types.contains(name):
+                    if not type_is_ephemeral_decl_tid(tid):
                         check_ephemeral_task_storage(f_value, "non-ephemeral struct")
                         if field_expected != 0:
                             let fe_kind = get_type_kind(resolve_alias(field_expected as TypeId))
@@ -24744,7 +24768,7 @@ impl Sema:
                                     if defaults_di >= 0:
                                         update_decl_source_context(defaults_di)
                                     let default_ty = if default_expected != 0: check_expr_with_owned_demand(decl_default, default_expected as TypeId) else: check_expr(decl_default)
-                                    if not ephemeral_types.contains(name):
+                                    if not type_is_ephemeral_decl_tid(tid):
                                         check_ephemeral_task_storage(decl_default, "non-ephemeral struct")
                                     local_file_id = saved_default_file_id
                                     current_module_path = saved_default_module_path
@@ -24764,7 +24788,8 @@ impl Sema:
                         let tp_start = ast.get_extra(after + 1)
                         let tp_count = ast.get_extra(after + 2)
                         if tp_count > 0:
-                            let gi = infer_struct_literal_generic_type(node, name, td_extra, tp_start, tp_count, extra_start, field_count, val_types)
+                            let td_tid = type_decl_tids.get(td_node) ?? 0
+                            let gi = infer_struct_literal_generic_type(node, name, td_tid, td_extra, tp_start, tp_count, extra_start, field_count, val_types)
                             if gi != 0:
                                 typed_expr_types.insert(node, gi as i32)
                                 return gi as i32
@@ -25233,16 +25258,19 @@ impl Sema:
             if require_exhaustive == 0 and warn_partial_statement_match == 0:
                 return
             let trait_sym = get_type_d0(obj_shape as TypeId)
-            if not sealed_traits.contains(trait_sym):
+            let recorded_ti = get_type_d1(obj_shape as TypeId) - 1
+            let obj_ti = if recorded_ti >= 0: recorded_ti else: lookup_trait_named(trait_sym)
+            if not trait_is_sealed_idx(obj_ti):
                 let trait_name = with_str_clone_ref(pool_resolve(trait_sym))
                 if require_exhaustive != 0:
                     emit_error_with_help("non-exhaustive match on `dyn " ++ trait_name ++ "`: `" ++ trait_name ++ "` is not @[sealed], so its implementors are open", node, "add a `_` arm")
                 else:
                     emit_partial_statement_match_warning("partial statement-position match on `dyn " ++ trait_name ++ "`: the trait is not @[sealed]", node)
                 return
-            if sealed_impl_counts.contains(trait_sym):
-                let si_count: i32 = sealed_impl_counts.get(trait_sym).unwrap()
-                let si_start = sealed_impl_starts.get(trait_sym).unwrap()
+            let sealed_key = if obj_ti >= 0: trait_identity_symbol(obj_ti) else: trait_sym
+            if sealed_impl_counts.contains(sealed_key):
+                let si_count: i32 = sealed_impl_counts.get(sealed_key).unwrap()
+                let si_start = sealed_impl_starts.get(sealed_key).unwrap()
                 // Check that each implementor is covered by an arm
                 for si in 0..si_count:
                     let impl_sym = sealed_impl_types[(si_start + si)]
@@ -26011,7 +26039,7 @@ impl Sema:
                 for ai in 0..tp_count:
                     if inferred_args[ai] == 0:
                         return 0
-                return ensure_generic_inst_type(base_sym, inferred_args, tp_count) as i32
+                return ensure_generic_inst_type_for_template(base_sym, enum_tid, inferred_args, tp_count) as i32
             pos = pos + payload_count
         0
 
@@ -26804,7 +26832,7 @@ impl Sema:
         // A generic owner's methods (`impl[T] List[T]`) live in the generic table.
         let base = auto_deref_ref_ptr_type(resolve_alias(recv_ty as TypeId))
         if get_type_kind(base) != TypeKind.TY_GENERIC_INST: return false
-        lookup_generic_method_fn(get_generic_inst_base(base as i32), method_sym) != 0
+        lookup_generic_method_fn(method_owner_symbol_for_type(base as i32), method_sym) != 0
 
     // observes; a by-value subject is owned when the expression is a
     // temporary or a place moved with `move`, and observed when it names a
@@ -27048,7 +27076,8 @@ impl Sema:
                 emit_error(unknown_type_message(type_sym), node)
                 return
             let tb_trait_sym = get_type_d0(tb_object)
-            if select_trait_impl(type_sym, tb_trait_sym) == 0:
+            let tb_trait_key = trait_object_identity_symbol(tb_object as i32)
+            if select_trait_impl_for_type(concrete_type, tb_trait_key) == 0:
                 emit_error("type '" ++ pool_resolve(type_sym) ++ "' does not implement trait '" ++ pool_resolve(tb_trait_sym) ++ "'; a downcast pattern names an implementor", node)
                 return
             let tb_view_ty = ensure_exact_type(TypeKind.TY_REF, concrete_type, tb_ref_mut, 0) as i32
@@ -33064,7 +33093,11 @@ impl Sema:
                 emit_error("argument cannot be converted to dyn trait object", ast.get_extra(call_extra_start + ai))
                 continue
 
-            if select_trait_impl(concrete_sym, trait_sym) == 0:
+            var concrete_tid = resolve_alias(impl_ty as TypeId) as i32
+            while get_type_kind(concrete_tid as TypeId) == TypeKind.TY_REF or get_type_kind(concrete_tid as TypeId) == TypeKind.TY_PTR:
+                concrete_tid = resolve_alias(get_type_d0(concrete_tid as TypeId) as TypeId) as i32
+            let param_trait_key = trait_identity_key_for_query(trait_sym)
+            if select_trait_impl_for_type(concrete_tid, param_trait_key) == 0:
                 let type_str = with_str_clone_ref(pool_resolve(concrete_sym))
                 let trait_str = with_str_clone_ref(pool_resolve(trait_sym))
                 emit_error("type '" ++ type_str ++ "' does not implement trait '" ++ trait_str ++ "' required for dyn parameter", ast.get_extra(call_extra_start + ai))
@@ -34300,6 +34333,7 @@ impl Sema:
                     return 0
                 return ensure_exact_type(TypeKind.TY_RANGE, elem_ty, range_inclusive, 0) as i32
             let final_base = canonical_symbol_by_text(gi_base)
+            let final_base_tid = lookup_named_type_visible(final_base)
             let gi_args: List[i32] = []
             for gi in 0..gi_argc:
                 let ga_node = ast.get_extra(gi_extra + gi)
@@ -34307,7 +34341,7 @@ impl Sema:
                 if ga_tid == 0:
                     return 0
                 gi_args.push(ga_tid)
-            return ensure_generic_inst_type(final_base, gi_args, gi_argc) as i32
+            return ensure_generic_inst_type_for_template(final_base, final_base_tid, gi_args, gi_argc) as i32
 
         if kind == NodeKind.NK_TYPE_OPTIONAL:
             let inner = resolve_generic_return_type_node(ast.get_data0(ret_node as NodeId), tp_start, tp_count)
@@ -34425,6 +34459,82 @@ impl Sema:
         selection_cache.insert(key, found)
         found
 
+    // #751: trait selection keyed by the concrete type's canonical declaration
+    // identity (`owner_key = method_owner_symbol_for_type(resolved)`) and the
+    // trait's canonical identity (`trait_key = trait_identity_key_for_query`).
+    // Works uniformly across arbitrary N modules — never conflates same-named
+    // types or same-named traits across modules.
+    fn select_trait_impl_for_type(tid: i32, trait_sym: i32) -> i32:
+        if tid <= 0 or trait_sym == 0:
+            return 0
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let tk = get_type_kind(resolved as TypeId)
+        if tk == TypeKind.TY_GENERIC_INST:
+            let trait_key_g = trait_identity_key_for_query(trait_sym)
+            if impl_generic_inst.contains(sema_pair_key(resolved, trait_key_g)):
+                return 1
+            return 0
+        let trait_key = trait_identity_key_for_query(trait_sym)
+        if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
+            let ptr_sym = pool_lookup_symbol(type_name(resolved))
+            if ptr_sym == 0:
+                return 0
+            if impl_identity_traits.contains(sema_pair_key(ptr_sym, trait_key)):
+                return 1
+            if not colliding_trait_names.contains(trait_sym):
+                return select_trait_impl(ptr_sym, trait_sym)
+            return 0
+        var bare_name: i32 = 0
+        var eff_owner: i32 = 0
+        if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM:
+            bare_name = get_type_d0(resolved as TypeId)
+            eff_owner = type_identity_symbol_for_tid(bare_name, resolved)
+        else:
+            bare_name = pool_lookup_symbol(type_name(resolved))
+            eff_owner = bare_name
+        if bare_name == 0:
+            return 0
+        if eff_owner == 0:
+            eff_owner = bare_name
+        if impl_identity_traits.contains(sema_pair_key(eff_owner, trait_key)):
+            return 1
+        let is_colliding = colliding_type_names.contains(bare_name) or colliding_trait_names.contains(trait_sym)
+        if not is_colliding:
+            if impl_lookup.contains(bare_name):
+                let idx = impl_lookup.get(bare_name).unwrap()
+                let start = impl_starts[idx]
+                let count = impl_counts[idx]
+                for i in 0..count:
+                    if impl_extra[(start + i)] == trait_sym:
+                        return 1
+        let guard_key = sema_pair_key(eff_owner, trait_key)
+        if blanket_guard_contains(guard_key):
+            return 0
+        var found: i32 = 0
+        blanket_guard.insert(guard_key, true)
+        for (bi, b_trait_id) in blanket_trait_identities.enumerate():
+            if b_trait_id != trait_key:
+                continue
+            let target_base = blanket_target_base_syms[bi]
+            if target_base != 0 and target_base != bare_name:
+                continue
+            let b_tpl = blanket_target_template_tids[bi]
+            if b_tpl != 0 and not nominal_tids_same_decl(resolve_alias(b_tpl as TypeId) as i32, resolved):
+                continue
+            if target_base != 0 and type_tid_decl_tp_count(resolved) == 0:
+                continue
+            let b_start = blanket_bound_starts[bi]
+            let b_count = blanket_bound_counts[bi]
+            var all_satisfied = 1
+            for bj in 0..b_count:
+                let bound_trait = blanket_bound_syms[(b_start + bj)]
+                if select_trait_impl_for_type(resolved, bound_trait) == 0:
+                    all_satisfied = 0
+            if all_satisfied != 0:
+                found = 1
+        blanket_guard.remove(guard_key)
+        found
+
     fn subst_list_lookup(names: &List[i32], types: &List[i32], name: i32) -> i32:
         for i in 0..names.len():
             if names[i] == name:
@@ -34495,8 +34605,10 @@ impl Sema:
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return 0
         let base_sym = get_generic_inst_base(resolved as i32)
-        for bi in 0..blanket_trait_syms.len():
-            if blanket_trait_syms[bi] != trait_sym:
+        let inst_tpl = generic_inst_template_tid(resolved as i32)
+        let trait_key = trait_identity_key_for_query(trait_sym)
+        for (bi, b_trait_id) in blanket_trait_identities.enumerate():
+            if b_trait_id != trait_key:
                 continue
             let target_base = blanket_target_base_syms[bi]
             let impl_node: i32 = blanket_impl_nodes[bi]
@@ -34516,6 +34628,9 @@ impl Sema:
             if target_node == 0:
                 continue
             if target_base != base_sym:
+                continue
+            let b_tpl = blanket_target_template_tids[bi]
+            if b_tpl != 0 and inst_tpl != 0 and not nominal_tids_same_decl(resolve_alias(b_tpl as TypeId) as i32, resolve_alias(inst_tpl as TypeId) as i32):
                 continue
             if ast.kind(target_node) != NodeKind.NK_TYPE_GENERIC:
                 continue
@@ -34560,7 +34675,8 @@ impl Sema:
     // Check if a TypeKind.TY_GENERIC_INST type implements a trait via exact-match
     // impls or generic blanket impls whose target pattern matches its type args.
     mut fn select_trait_impl_for_generic_inst(tid: i32, trait_sym: i32) -> i32:
-        let gi_key = sema_pair_key(tid, trait_sym)
+        let trait_key = trait_identity_key_for_query(trait_sym)
+        let gi_key = sema_pair_key(tid, trait_key)
         if impl_generic_inst.contains(gi_key):
             return 1
         select_blanket_impl_for_generic_inst(tid, trait_sym)
@@ -34594,10 +34710,7 @@ impl Sema:
         if trait_sym == syms.drop:
             if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
                 return select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0
-            let drop_name = get_type_name(resolved)
-            if drop_name != 0:
-                return select_trait_impl(drop_name, trait_sym) != 0
-            return false
+            return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
         if trait_sym == syms.send_trait:
             return type_is_send(resolved as i32)
         if trait_sym == syms.sync_trait:
@@ -34620,7 +34733,7 @@ impl Sema:
             return false
         // A derive validation in progress assumes its own (type, trait).
         if derives_assumed.contains(sema_pair_key(type_sym, trait_sym)): return true
-        select_trait_impl(type_sym, trait_sym) != 0
+        select_trait_impl_for_type(resolved as i32, trait_sym) != 0
 
     // Frozen read twin for codegen compatibility checks. Exact/direct trait answers are
     // read-only; generic blanket impl selection still depends on type-node resolution, so
@@ -34635,25 +34748,17 @@ impl Sema:
             return true
         if trait_sym == syms.drop:
             if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-                let gi_key = sema_pair_key(resolved as i32, trait_sym)
+                let gi_key = sema_pair_key(resolved as i32, trait_identity_key_for_query(trait_sym))
                 return if impl_generic_inst.contains(gi_key): true else: false
-            let drop_name = get_type_name(resolved)
-            if drop_name != 0:
-                return select_trait_impl(drop_name, trait_sym) != 0
-            return false
+            return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
         if formatting_trait_through_reference(resolved, trait_sym):
             return type_implements_trait_frozen(get_type_d0(resolved), trait_sym)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-            let gi_key2 = sema_pair_key(resolved as i32, trait_sym)
+            let gi_key2 = sema_pair_key(resolved as i32, trait_identity_key_for_query(trait_sym))
             if impl_generic_inst.contains(gi_key2):
                 return true
             sema_phase_bug("BUG: type_implements_trait_frozen generic blanket path needs preregistered answer")
-        var type_sym = get_type_name(resolved)
-        if type_sym == 0:
-            type_sym = pool_lookup_symbol(type_name(resolved as i32))
-        if type_sym == 0:
-            return false
-        select_trait_impl(type_sym, trait_sym) != 0
+        select_trait_impl_for_type(resolved as i32, trait_sym) != 0
 
     mut fn type_struct_fields_satisfy_thread_trait(struct_tid: i32, trait_sym: i32) -> bool:
         let resolved = resolve_alias(struct_tid as TypeId)
@@ -34785,7 +34890,7 @@ impl Sema:
             return true
         if tk == TypeKind.TY_STRUCT:
             let name = get_type_d0(resolved)
-            if ephemeral_types.contains(name):
+            if type_is_ephemeral_decl_tid(resolved as i32):
                 return if trait_sym == syms.scoped_send_trait: true else: false
             // A modeled foreign resource is thread-bound unless its facade
             // grants `send` / `share` (spec §16.2b.10, ruling §48): the
@@ -34926,7 +35031,11 @@ impl Sema:
     fn method_owner_symbol_for_type(tid: i32) -> i32:
         var resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-            return get_generic_inst_base(resolved as i32)
+            let base = get_generic_inst_base(resolved as i32)
+            let tpl = generic_inst_template_tid(resolved as i32)
+            if tpl != 0:
+                return type_identity_symbol_for_tid(base, resolve_alias(tpl as TypeId) as i32)
+            return base
         let named = get_type_name(resolved)
         if named != 0:
             while get_type_kind(resolved) == TypeKind.TY_REF or get_type_kind(resolved) == TypeKind.TY_PTR:
@@ -34963,8 +35072,10 @@ impl Sema:
         0
 
     mut fn owner_inst_from_current_subst(owner_sym: i32, tp_start: i32, tp_count: i32) -> i32:
+        let bare_owner = if type_identity_names.contains(owner_sym): type_identity_names.get(owner_sym).unwrap() else: owner_sym
+        let owner_tid = if type_identity_tids.contains(owner_sym): type_identity_tids.get(owner_sym).unwrap() else: lookup_named_type_visible(bare_owner)
         if tp_count == 0:
-            return lookup_named_type_visible(owner_sym)
+            return owner_tid
         let args: List[i32] = []
         var pos = tp_start
         for ti in 0..tp_count:
@@ -34975,7 +35086,7 @@ impl Sema:
                 return 0
             args.push(subst)
             pos = pos + 2 + bound_count
-        ensure_generic_inst_type(owner_sym, args, tp_count) as i32
+        ensure_generic_inst_type_for_template(bare_owner, owner_tid, args, tp_count) as i32
 
     mut fn resolve_type_node_with_current_subst(type_node: i32, self_ty: i32) -> i32:
         if type_node == 0:
@@ -35022,13 +35133,14 @@ impl Sema:
                     return 0
                 return ensure_exact_type(TypeKind.TY_RANGE, elem_ty, range_inclusive, 0) as i32
             let final_base = canonical_symbol_by_text(base_sym)
+            let final_base_tid = lookup_named_type_visible(final_base)
             let args: List[i32] = []
             for ai in 0..arg_count:
                 let arg_ty = resolve_type_node_with_current_subst(ast.get_extra(extra_start + ai), self_ty)
                 if arg_ty == 0:
                     return 0
                 args.push(arg_ty)
-            return ensure_generic_inst_type(final_base, args, arg_count) as i32
+            return ensure_generic_inst_type_for_template(final_base, final_base_tid, args, arg_count) as i32
         if kind == NodeKind.NK_TYPE_OPTIONAL:
             let inner = resolve_type_node_with_current_subst(ast.get_data0(type_node as NodeId), self_ty)
             let args: List[i32] = []
@@ -35042,13 +35154,13 @@ impl Sema:
         let expected = resolve_alias(expected_expr_type)
         if get_type_kind(expected) != TypeKind.TY_GENERIC_INST:
             return 0
-        if get_generic_inst_base(expected as i32) != owner_sym:
+        if method_owner_symbol_for_type(expected as i32) != owner_sym and get_generic_inst_base(expected as i32) != owner_sym:
             return 0
-        if type_symbol_is_std_box(owner_sym) and get_generic_inst_arg_count(expected as i32) == 1:
+        if type_is_std_box_inst(expected as i32):
             let expected_arg = get_generic_inst_arg(expected as i32, 0)
             if get_type_kind(resolve_alias(expected_arg as TypeId)) == TypeKind.TY_TRAIT_OBJ:
                 return 0
-        setup_generic_inst_substitution(expected as i32, owner_sym)
+        setup_generic_inst_substitution(expected as i32, get_generic_inst_base(expected as i32))
 
     // Whether a type expression names `sym` anywhere. A kind this walk does
     // not know (fn types, trait objects, @TypeOf) counts as naming it, so a
@@ -35106,7 +35218,8 @@ impl Sema:
             let sig_param = sig_param_type(sig_idx, pi)
             return if get_type_kind(resolve_alias(sig_param as TypeId)) == TypeKind.TY_FN: sig_param else: 0
         let owner_sym = method_owner_symbol_for_type(owner_type)
-        if owner_sym == 0 or not type_decl_nodes.contains(owner_sym):
+        let td_node = owner_decl_node_for_type(owner_sym, owner_type)
+        if owner_sym == 0 or td_node == 0:
             return 0
         let method_fn = lookup_generic_method_fn(owner_sym, field)
         let fn_node = if method_fn != 0: generic_fn_node_for_symbol(method_fn) else: 0
@@ -35116,7 +35229,6 @@ impl Sema:
         let param_node = ast.fn_param_type(ast.fn_meta_param_start(meta), pi)
         if param_node == 0 or ast.kind(param_node as NodeId) != NodeKind.NK_TYPE_FN:
             return 0
-        let td_node: i32 = type_decl_nodes.get(owner_sym).unwrap()
         let owner_tp_start = type_decl_tp_start(td_node)
         let owner_tp_count = type_decl_tp_count(td_node)
         let fn_tp_start = ast.fn_meta_tp_start(meta)
@@ -35125,8 +35237,8 @@ impl Sema:
         let saved_tys = sema_clone_i32_list(generic_subst_type_ids)
         clear_generic_substitution()
         let owner_resolved = resolve_alias(owner_type as TypeId)
-        if owner_tp_count > 0 and get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(owner_resolved as i32) == owner_sym:
-            setup_generic_inst_substitution(owner_resolved as i32, owner_sym)
+        if owner_tp_count > 0 and get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and method_owner_symbol_for_type(owner_resolved as i32) == owner_sym:
+            setup_generic_inst_substitution(owner_resolved as i32, get_generic_inst_base(owner_resolved as i32))
         let fp_start = ast.get_data0(param_node as NodeId)
         let fp_count = ast.get_data1(param_node as NodeId)
         let ret_node = ast.get_data2(param_node as NodeId)
@@ -35149,7 +35261,8 @@ impl Sema:
 
     mut fn static_generic_method_expected_arg_type(owner_type: i32, field: i32, arg_index: i32) -> i32:
         let owner_sym = method_owner_symbol_for_type(owner_type)
-        if owner_sym == 0 or not type_decl_nodes.contains(owner_sym):
+        let td_node = owner_decl_node_for_type(owner_sym, owner_type)
+        if owner_sym == 0 or td_node == 0:
             return 0
         let method_fn = lookup_generic_method_fn(owner_sym, field)
         if method_fn == 0:
@@ -35160,7 +35273,6 @@ impl Sema:
         let meta = ast.find_fn_meta(fn_node as NodeId)
         if meta < 0 or arg_index >= ast.fn_meta_param_count(meta):
             return 0
-        let td_node: i32 = type_decl_nodes.get(owner_sym).unwrap()
         let owner_tp_start = type_decl_tp_start(td_node)
         let owner_tp_count = type_decl_tp_count(td_node)
         if owner_tp_count == 0:
@@ -35169,8 +35281,8 @@ impl Sema:
         let saved_tys = sema_clone_i32_list(generic_subst_type_ids)
         clear_generic_substitution()
         let owner_resolved = resolve_alias(owner_type as TypeId)
-        let bound = if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(owner_resolved as i32) == owner_sym:
-            setup_generic_inst_substitution(owner_resolved as i32, owner_sym)
+        let bound = if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and method_owner_symbol_for_type(owner_resolved as i32) == owner_sym:
+            setup_generic_inst_substitution(owner_resolved as i32, get_generic_inst_base(owner_resolved as i32))
         else:
             generic_method_bind_owner_from_expected(owner_sym)
         let param_node = ast.fn_param_type(ast.fn_meta_param_start(meta), arg_index)
@@ -35191,10 +35303,9 @@ impl Sema:
             resolved = resolve_alias(get_type_d0(resolved) as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return
-        let owner_sym = get_generic_inst_base(resolved as i32)
-        if owner_sym == 0 or not type_decl_nodes.contains(owner_sym):
+        let owner_node = generic_inst_decl_node(resolved as i32)
+        if owner_node == 0:
             return
-        let owner_node: i32 = type_decl_nodes.get(owner_sym).unwrap()
         let owner_tp_start = type_decl_tp_start(owner_node)
         let owner_tp_count = type_decl_tp_count(owner_node)
         let arg_count = get_generic_inst_arg_count(resolved as i32)
@@ -35352,9 +35463,8 @@ impl Sema:
         for si in 0..matched_subst_names.len():
             subst.push(matched_subst_names[si], matched_subst_types[si])
 
-        let owner_sym = get_generic_inst_base(resolved)
-        if type_decl_nodes.contains(owner_sym):
-            let owner_decl = type_decl_nodes.get(owner_sym).unwrap()
+        let owner_decl = generic_inst_decl_node(resolved)
+        if owner_decl != 0:
             var tp_pos = type_decl_tp_start(owner_decl)
             let owner_tp_count = type_decl_tp_count(owner_decl)
             if owner_tp_count != get_generic_inst_arg_count(resolved):
@@ -35418,7 +35528,7 @@ impl Sema:
             // A generic type's `eq` is its impl's template, which has no
             // signature until it is specialized (ensure_eq_contract).
             let projected = method == "key"
-            let generic_eq = not projected and tk == TypeKind.TY_GENERIC_INST and lookup_generic_method_fn(get_generic_inst_base(t), eq_sym) != 0
+            let generic_eq = not projected and tk == TypeKind.TY_GENERIC_INST and lookup_generic_method_fn(method_owner_symbol_for_type(t), eq_sym) != 0
             let has_method = if projected: declared and type_has_key_projection(t) else: generic_eq or (declared and type_has_operator_method(t, eq_sym))
             if has_method:
                 ensure_eq_contract(t, eq_sym, node)
@@ -35572,9 +35682,8 @@ impl Sema:
             let subst = ConcreteSubst.init()
             for si in 0..matched_subst_names.len():
                 subst.push(matched_subst_names[si], matched_subst_types[si])
-            let owner_sym = get_generic_inst_base(resolved)
-            if type_decl_nodes.contains(owner_sym):
-                let owner_decl = type_decl_nodes.get(owner_sym).unwrap()
+            let owner_decl = generic_inst_decl_node(resolved)
+            if owner_decl != 0:
                 var tp_pos = type_decl_tp_start(owner_decl)
                 let owner_tp_count = type_decl_tp_count(owner_decl)
                 if owner_tp_count == get_generic_inst_arg_count(resolved):
@@ -35644,9 +35753,8 @@ impl Sema:
         let subst = ConcreteSubst.init()
         for si in 0..target.subst_names.len():
             subst.push(target.subst_names[si], target.subst_types[si])
-        let owner_sym = get_generic_inst_base(resolved)
-        if type_decl_nodes.contains(owner_sym):
-            let owner_decl = type_decl_nodes.get(owner_sym).unwrap()
+        let owner_decl = generic_inst_decl_node(resolved)
+        if owner_decl != 0:
             var tp_pos = type_decl_tp_start(owner_decl)
             let owner_tp_count = type_decl_tp_count(owner_decl)
             if owner_tp_count == get_generic_inst_arg_count(resolved):
@@ -35696,8 +35804,8 @@ impl Sema:
         clear_generic_substitution()
         let owner_resolved = resolve_alias(owner_type as TypeId)
         if owner_tp_count > 0:
-            if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(owner_resolved as i32) == owner_sym:
-                setup_generic_inst_substitution(owner_resolved as i32, owner_sym)
+            if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and (method_owner_symbol_for_type(owner_resolved as i32) == owner_sym or get_generic_inst_base(owner_resolved as i32) == owner_sym):
+                setup_generic_inst_substitution(owner_resolved as i32, get_generic_inst_base(owner_resolved as i32))
             else if is_static != 0:
                 generic_method_bind_owner_from_expected(owner_sym)
         if owner_tp_count > 0:
@@ -35955,7 +36063,7 @@ impl Sema:
         if has_expected_type != 0 and expected_expr_type != 0:
             let expected = resolve_alias(expected_expr_type)
             if get_type_kind(expected) == TypeKind.TY_GENERIC_INST:
-                if get_generic_inst_base(expected as i32) == owner_sym:
+                if method_owner_symbol_for_type(expected as i32) == owner_sym or get_generic_inst_base(expected as i32) == owner_sym:
                     return expected as i32
         recv_type
 
@@ -36188,7 +36296,7 @@ impl Sema:
         for ai in 0..tp_count:
             if args[ai] == 0:
                 return 0
-        let inst = ensure_generic_inst_type(base_sym, args, tp_count) as i32
+        let inst = ensure_generic_inst_type_for_template(base_sym, owner_tid, args, tp_count) as i32
         if inst == 0:
             return 0
         settle_pending_generic_binding(sym, inst, 0)
@@ -36311,7 +36419,9 @@ impl Sema:
         let base_sym = static_receiver_base_sym(recv)
         if base_sym == 0:
             return
-        let gfn = lookup_generic_method_fn(base_sym, field)
+        let owner_key = method_owner_symbol_for_type(concrete_type)
+        let lookup_owner = if owner_key != 0: owner_key else: base_sym
+        let gfn = lookup_generic_method_fn(lookup_owner, field)
         if gfn == 0:
             return
         let extra_start = ast.get_data1(call_node as NodeId)
@@ -36321,7 +36431,7 @@ impl Sema:
             let an = ast.get_extra(extra_start + ai)
             let cached = typed_expr_types.get(an)
             arg_types.push(if cached.is_some(): cached.unwrap() else: check_expr(an) as i32)
-        check_generic_method_call(base_sym, concrete_type, gfn, 1, recv, arg_types, extra_start, arg_count, call_node)
+        check_generic_method_call(lookup_owner, concrete_type, gfn, 1, recv, arg_types, extra_start, arg_count, call_node)
 
     mut fn settle_pending_generic_value_from_expected(value: i32, val_type: i32, expected: i32) -> i32:
         let base_sym = pending_generic_constructor_base(value, val_type)
@@ -38093,9 +38203,10 @@ impl Sema:
         if td_tp_count == 0:
             return 0
         let gi_arg_count = get_generic_inst_arg_count(gi_tid)
+        let gi_base = get_generic_inst_base(gi_tid)
         // D196: a map or set's trailing `Minted` hasher argument binds no
         // parameter of `impl[K, V] HashMap[K, V]`; the declared ones bind.
-        if gi_arg_count != td_tp_count and not (gi_arg_count == td_tp_count + 1 and (type_sym == syms.hashmap or type_sym == syms.hashset)):
+        if gi_arg_count != td_tp_count and not (gi_arg_count == td_tp_count + 1 and (gi_base == syms.hashmap or gi_base == syms.hashset or type_sym == syms.hashmap or type_sym == syms.hashset)):
             return 0
         clear_generic_substitution()
         var tp_pos = td_tp_start
@@ -38134,8 +38245,9 @@ impl Sema:
                 if meta >= 0:
                     let ret_node = ast.fn_meta_ret(meta)
                     if ret_node != 0:
-                        let td_node: i32 = type_decl_nodes.get(type_sym).unwrap()
-                        out = resolve_generic_return_type_node(ret_node, type_decl_tp_start(td_node), type_decl_tp_count(td_node))
+                        let td_node = generic_inst_decl_node(gi_tid)
+                        if td_node != 0:
+                            out = resolve_generic_return_type_node(ret_node, type_decl_tp_start(td_node), type_decl_tp_count(td_node))
         generic_subst_param_syms = saved_subst_syms
         generic_subst_type_ids = saved_subst_tys
         out
@@ -38633,6 +38745,13 @@ impl Sema:
     fn std_generic_of_base(base: i32, tid: i32) -> StdGeneric:
         if base == 0:
             return StdGeneric.None
+        // #751: a user generic declaration sharing a std generic name (`type Option[T]`,
+        // `type List[T]`, `type Sender[T]`) is never classified as std's generic.
+        if tid > 0:
+            let template = generic_inst_template_tid(tid)
+            let template_tid = if template != 0: resolve_alias(template as TypeId) as i32 else: 0
+            if template_tid != 0 and type_decl_nodes_by_tid.contains(template_tid) and not type_tid_std_tier(template_tid):
+                return StdGeneric.None
         if base == syms.list: return StdGeneric.List
         if base == syms.hashmap: return StdGeneric.HashMap
         if base == syms.hashset: return StdGeneric.HashSet
@@ -38644,15 +38763,9 @@ impl Sema:
         let name = pool_resolve(base)
         if name.starts_with("BTreeMap"): return StdGeneric.BTreeMap
         if name.starts_with("BTreeSet"): return StdGeneric.BTreeSet
-        if name == "Sender" or name == "Receiver" or name == "Atomic":
-            if tid > 0:
-                let template = generic_inst_template_tid(tid)
-                let template_tid = if template != 0: resolve_alias(template as TypeId) as i32 else: 0
-                if template_tid != 0 and type_decl_nodes_by_tid.contains(template_tid) and type_tid_std_tier(template_tid) == false:
-                    return StdGeneric.None
-            if name == "Sender": return StdGeneric.Sender
-            if name == "Receiver": return StdGeneric.Receiver
-            return StdGeneric.Atomic
+        if name == "Sender": return StdGeneric.Sender
+        if name == "Receiver": return StdGeneric.Receiver
+        if name == "Atomic": return StdGeneric.Atomic
         StdGeneric.None
 
     // The std generic a type is (through aliases, not through references).
@@ -38860,7 +38973,7 @@ impl Sema:
         // facade_callback_param_expected_type).
         let facade_mi = facade_callback_method_for_call(obj_type as i32, field)
         let facade_recv = auto_deref_ref_ptr_type(resolve_alias(obj_type))
-        let facade_fn = if facade_mi >= 0: lookup_generic_method_fn(get_type_name(facade_recv), field) else: 0
+        let facade_fn = if facade_mi >= 0: lookup_generic_method_fn(method_owner_symbol_for_type(facade_recv as i32), field) else: 0
         let facade_context = facade_prepare_callback_call(facade_mi, node, extra_start, mc_resolved_arg_count, facade_fn, facade_recv as i32)
         if not facade_context.valid:
             return 0
@@ -43052,8 +43165,7 @@ impl Sema:
                     return true
             return false
         if tk == TypeKind.TY_GENERIC_INST:
-            let base_sym = get_type_d0(resolved)
-            if ephemeral_types.contains(base_sym):
+            if type_is_ephemeral_decl_tid(resolved as i32):
                 return true
             let arg_count = get_type_d2(resolved)
             let arg_start = get_type_d1(resolved)
@@ -43062,10 +43174,7 @@ impl Sema:
                     return true
             return false
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM:
-            let type_name = get_type_d0(resolved)
-            if ephemeral_types.contains(type_name):
-                return true
-            return false
+            return type_is_ephemeral_decl_tid(resolved as i32)
         false
 
     // ── Helper functions ─────────────────────────────────────────────

@@ -1,0 +1,10 @@
+//! expect-check-fail: wrong argument type
+
+// #751: two modules declaring `type Point` produce two distinct nominal types;
+// passing `ma.Point` to a function expecting `mb.Point` must be rejected.
+use issue751.ma
+use issue751.mb
+
+fn main:
+    let p = make_a()
+    print(f"{take_b(p)}")

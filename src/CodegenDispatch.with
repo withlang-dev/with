@@ -2261,7 +2261,7 @@ impl Codegen:
         let source_resolved = mir_resolve_alias_at(mir_operand_sema_type(body, operand_id))
         if mir_type_kind_at(source_resolved) != TypeKind.TY_GENERIC_INST or mir_type_d2_at(source_resolved) != 1:
             return 0
-        if sema.type_symbol_is_std_box(mir_type_d0_at(source_resolved)) == false:
+        if not sema.type_is_std_box_inst(source_resolved):
             return 0
         let payload_info = mir_dyn_arg_info_from_sema_type(mir_type_extra_at(mir_type_d1_at(source_resolved)), 1)
         if payload_info.type_sym == 0 or wl_get_type_kind(wl_type_of(val)) != wl_pointer_type_kind():
@@ -2613,7 +2613,7 @@ impl Codegen:
         struct_idx >= 0 and not is_union_struct_index(struct_idx) and not is_bitpacked_struct(ty)
 
     fn mir_eq_type_is_box(resolved: i32) -> bool:
-        sema.get_type_kind(resolved as TypeId) == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_arg_count(resolved) == 1 and sema.type_symbol_is_std_box(sema.get_generic_inst_base(resolved))
+        sema.type_is_std_box_inst(resolved)
 
     // Continue only where `equal` holds: the walk returns false at the first
     // part that differs.
@@ -3944,9 +3944,9 @@ impl Codegen:
                 return mir_type_extra_at(field_start + field_idx * 3 + 1)
             return 0
         if tk == TypeKind.TY_GENERIC_INST:
-            let base_sym = mir_type_d0_at(resolved)
-            if base_sym > 0 and sema.named_types.contains(base_sym):
-                let base_tid = sema.named_types.get(base_sym).unwrap()
+            let base_tid_raw = sema.generic_inst_template_tid(resolved)
+            if base_tid_raw > 0:
+                let base_tid = sema.resolve_alias(base_tid_raw as TypeId) as i32
                 if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_STRUCT:
                     let field_start = sema.get_type_d1(base_tid as TypeId)
                     let field_count = sema.get_type_d2(base_tid as TypeId)
@@ -3962,9 +3962,9 @@ impl Codegen:
         if tk == TypeKind.TY_ENUM:
             return mir_type_d2_at(resolved)
         if tk == TypeKind.TY_GENERIC_INST:
-            let base_sym = mir_type_d0_at(resolved)
-            if base_sym > 0 and sema.named_types.contains(base_sym):
-                let base_tid = sema.named_types.get(base_sym).unwrap()
+            let base_tid_raw = sema.generic_inst_template_tid(resolved)
+            if base_tid_raw > 0:
+                let base_tid = sema.resolve_alias(base_tid_raw as TypeId) as i32
                 if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
                     return sema.get_type_d2(base_tid as TypeId)
         0
@@ -3986,9 +3986,9 @@ impl Codegen:
                 pos = pos + 2 + payload_count
             return "<invalid>"
         if tk == TypeKind.TY_GENERIC_INST:
-            let base_sym = mir_type_d0_at(resolved)
-            if base_sym > 0 and sema.named_types.contains(base_sym):
-                let base_tid = sema.named_types.get(base_sym).unwrap()
+            let base_tid_raw = sema.generic_inst_template_tid(resolved)
+            if base_tid_raw > 0:
+                let base_tid = sema.resolve_alias(base_tid_raw as TypeId) as i32
                 if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
                     let te_start = sema.get_type_d1(base_tid as TypeId)
                     let variant_count = sema.get_type_d2(base_tid as TypeId)
@@ -4017,9 +4017,9 @@ impl Codegen:
                 pos = pos + 2 + payload_count
             return 0
         if tk == TypeKind.TY_GENERIC_INST:
-            let base_sym = mir_type_d0_at(resolved)
-            if base_sym > 0 and sema.named_types.contains(base_sym):
-                let base_tid = sema.named_types.get(base_sym).unwrap()
+            let base_tid_raw = sema.generic_inst_template_tid(resolved)
+            if base_tid_raw > 0:
+                let base_tid = sema.resolve_alias(base_tid_raw as TypeId) as i32
                 if sema.get_type_kind(base_tid as TypeId) == TypeKind.TY_ENUM:
                     let te_start = sema.get_type_d1(base_tid as TypeId)
                     let variant_count = sema.get_type_d2(base_tid as TypeId)
@@ -8711,9 +8711,10 @@ impl Codegen:
 
         if tk == TypeKind.TY_GENERIC_INST:
             let base_sym = mir_type_d0_at(resolved)
-            if not sema.named_types.contains(base_sym):
+            let base_tid_raw = sema.generic_inst_template_tid(resolved)
+            if base_tid_raw <= 0:
                 return 0
-            let base_tid = sema.named_types.get(base_sym).unwrap()
+            let base_tid = sema.resolve_alias(base_tid_raw as TypeId) as i32
             if sema.get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
                 return 0
             let te_start = sema.get_type_d1(base_tid as TypeId)
@@ -9209,8 +9210,7 @@ impl Codegen:
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
             return mir_dyn_trait_symbol_from_sema_type(mir_type_d0_at(resolved))
         if tk == TypeKind.TY_GENERIC_INST:
-            let base_sym = mir_type_d0_at(resolved)
-            if sema.type_symbol_is_std_box(base_sym) and mir_type_d2_at(resolved) == 1:
+            if sema.type_is_std_box_inst(resolved):
                 let extra_start = mir_type_d1_at(resolved)
                 return mir_dyn_trait_symbol_from_sema_type(mir_type_extra_at(extra_start))
         0
@@ -9865,8 +9865,7 @@ impl Codegen:
         let box_resolved = mir_resolve_alias_at(box_sema_ty)
         if mir_type_kind_at(box_resolved) != TypeKind.TY_GENERIC_INST:
             return false
-        let box_base = mir_type_d0_at(box_resolved)
-        if sema.type_symbol_is_std_box(box_base) == false or mir_type_d2_at(box_resolved) != 1:
+        if not sema.type_is_std_box_inst(box_resolved):
             return false
         let arg_extra = mir_type_d1_at(box_resolved)
         let payload_sema_ty = mir_type_extra_at(arg_extra)

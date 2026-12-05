@@ -1,0 +1,6 @@
+pub type Point {
+    x: i32,
+}
+
+pub fn make_a() -> Point:
+    Point { x: 1 }

@@ -1,0 +1,13 @@
+//! expect-check-fail: does not implement
+
+// #751: `impl Marker for ta.Item` attaches only to `ta.Item`, never to
+// `tb.Item` even though both share the bare short name `Item`.
+use issue751.ta.Marker
+use issue751.tb
+
+fn need[T: Marker](v: T) -> i32:
+    v.mark()
+
+fn main:
+    let b = make_item_b()
+    print(f"{need(b)}")

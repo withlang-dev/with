@@ -1,0 +1,7 @@
+pub type Point {
+    a: i64,
+    b: i64,
+}
+
+pub fn take_b(p: Point) -> i64:
+    p.a + p.b

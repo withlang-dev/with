@@ -2204,7 +2204,8 @@ impl MirBuilder:
         if ast.kind(base as NodeId) != NodeKind.NK_IDENT:
             return 0
         let base_sym = ast.get_data0(base as NodeId)
-        if not sema.named_types.contains(base_sym):
+        let base_tid = sema.lookup_named_type_visible(base_sym)
+        if base_tid == 0 and not sema.named_types.contains(base_sym):
             return 0
         // Resolve the first type argument (d1 of NodeKind.NK_INDEX)
         let type_arg_node = ast.get_data1(node as NodeId)
@@ -2218,13 +2219,12 @@ impl MirBuilder:
         var arg2_type: i32 = 0
         if type_arg2_node != 0:
             arg2_type = resolve_type_arg_node(type_arg2_node)
-        // The instance Sema.check_index created. #2000: by identity, not by
-        // the memo's hash alone (a comptime evaluation empties the memo, and
-        // a hash names no type on its own).
+        // The instance Sema.check_index created. #2000 / #751: by template
+        // identity, not by the memo's hash alone.
         let args: List[i32] = []
         args.push(arg_type)
         if arg2_type > 0: args.push(arg2_type)
-        sema.find_generic_inst_type(base_sym, args, args.len()) as i32
+        sema.find_generic_inst_type_for_template(base_sym, base_tid, args, args.len()) as i32
 
     mut fn resolve_type_arg_node(type_arg_node: i32) -> i32:
         sema.resolve_type_level_arg_expr_frozen(type_arg_node)
@@ -2477,14 +2477,14 @@ impl MirBuilder:
             return 0
 
         if tk == TypeKind.TY_GENERIC_INST:
-            let base_sym = sema.get_generic_inst_base(resolved)
-            if not sema.named_types.contains(base_sym):
+            let base_tid = sema.generic_inst_template_tid(resolved)
+            if base_tid == 0:
                 return 0
-            let base_tid = sema.named_types.get(base_sym).unwrap()
-            if sema.get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
+            let base_resolved = sema.resolve_alias(base_tid as TypeId)
+            if sema.get_type_kind(base_resolved) != TypeKind.TY_ENUM:
                 return 0
-            let te_start = sema.get_type_d1(base_tid as TypeId)
-            let variant_count = sema.get_type_d2(base_tid as TypeId)
+            let te_start = sema.get_type_d1(base_resolved)
+            let variant_count = sema.get_type_d2(base_resolved)
             var pos = te_start
             for vi in 0..variant_count:
                 let variant_name = sema.type_extra[pos]
@@ -3369,7 +3369,8 @@ impl MirBuilder:
 
     mut fn lower_regex_method_bool(regex_place: i32, text_place: i32, method_name: &str) -> i32:
         let method_sym = sema.pool_lookup_symbol(method_name)
-        let fn_sym = sema.lookup_method_fn(sema.syms.regex, method_sym)
+        let regex_owner = sema.method_owner_symbol_for_type(place_local_type(regex_place))
+        let fn_sym = sema.lookup_method_fn(if regex_owner != 0: regex_owner else: sema.syms.regex, method_sym)
         let fn_op = lower_var(fn_sym, 0, 0)
         let args: List[i32] = []
         args.push(regex_ref_operand(regex_place))
@@ -3387,7 +3388,8 @@ impl MirBuilder:
 
     mut fn lower_regex_captures_places(regex_place: i32, text_place: i32) -> i32:
         let method_sym = sema.pool_lookup_symbol("captures_match_op")
-        let fn_sym = sema.lookup_method_fn(sema.syms.regex, method_sym)
+        let regex_owner = sema.method_owner_symbol_for_type(place_local_type(regex_place))
+        let fn_sym = sema.lookup_method_fn(if regex_owner != 0: regex_owner else: sema.syms.regex, method_sym)
         let fn_op = lower_var(fn_sym, 0, 0)
         let args: List[i32] = []
         args.push(regex_ref_operand(regex_place))
@@ -6453,7 +6455,8 @@ impl MirBuilder:
 
     mut fn emit_btree_set_insert(set_place: i32, elem_op: i32, node: i32):
         let insert_sym = sema.pool_lookup_symbol("insert")
-        let fn_sym = if insert_sym != 0: sema.lookup_generic_method_fn(sema.syms.btreeset, insert_sym) else: 0
+        let owner = sema.method_owner_symbol_for_type(place_local_type(set_place))
+        let fn_sym = if insert_sym != 0: sema.lookup_generic_method_fn(if owner != 0: owner else: sema.syms.btreeset, insert_sym) else: 0
         if fn_sym == 0:
             mark_unsupported()
             return
@@ -6466,7 +6469,8 @@ impl MirBuilder:
 
     mut fn emit_btree_map_insert(map_place: i32, key_op: i32, val_op: i32, node: i32):
         let insert_sym = sema.pool_lookup_symbol("insert")
-        let fn_sym = if insert_sym != 0: sema.lookup_generic_method_fn(sema.syms.btreemap, insert_sym) else: 0
+        let owner = sema.method_owner_symbol_for_type(place_local_type(map_place))
+        let fn_sym = if insert_sym != 0: sema.lookup_generic_method_fn(if owner != 0: owner else: sema.syms.btreemap, insert_sym) else: 0
         if fn_sym == 0:
             mark_unsupported()
             return
@@ -10803,7 +10807,7 @@ impl MirBuilder:
         unit_operand()
 
     // The enum type `ty` names: itself, or the base enum of a generic
-    // instance (`E[i64]`, #1768); 0 for any other type.
+    // instance (`E[i64]`, #1768 / #751 by template identity); 0 for any other type.
     fn enum_type_of(ty: i32) -> i32:
         let resolved = sema.resolve_alias(ty as TypeId)
         let tk = sema.get_type_kind(resolved)
@@ -10811,11 +10815,11 @@ impl MirBuilder:
             return resolved as i32
         if tk != TypeKind.TY_GENERIC_INST:
             return 0
-        let base_sym = sema.get_generic_inst_base(resolved as i32)
-        if not sema.named_types.contains(base_sym):
+        let base_tid = sema.generic_inst_template_tid(resolved as i32)
+        if base_tid == 0:
             return 0
-        let base_tid: i32 = sema.named_types.get(base_sym).unwrap()
-        if sema.get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM: 0 else: base_tid
+        let base_resolved = sema.resolve_alias(base_tid as TypeId)
+        if sema.get_type_kind(base_resolved) != TypeKind.TY_ENUM: 0 else: base_resolved as i32
 
     // #1444 (§4.4a): a discriminant enum's discriminant is its repr value
     // (`u8` … `u64`); every other enum's tag is i32.

@@ -1,0 +1,21 @@
+pub resource type Token {
+    id: i32,
+}
+
+pub type Guard {
+    id: i32,
+}
+
+impl Drop for Guard:
+    move fn drop():
+        print(f"drop-a:{self.id}")
+
+pub type View ephemeral {
+    r: &i32,
+}
+
+pub fn make_token_a(id: i32) -> Token:
+    Token { id }
+
+pub fn make_guard_a(id: i32) -> Guard:
+    Guard { id }

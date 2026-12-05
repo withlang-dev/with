@@ -1,0 +1,11 @@
+//! expect-stdout: same=true
+// #751: two modules in the same package each declare a same-named union with
+// `impl Copy`; each module's impl attaches to its own union without E1102.
+
+use lib.issue751.ua
+use lib.issue751.ub
+
+fn main():
+    let a = ua.from_f64_a(1.5)
+    let b = ub.from_f64_b(1.5)
+    print(f"same={a == b and a != 0}")

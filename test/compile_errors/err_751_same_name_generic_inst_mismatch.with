@@ -1,0 +1,10 @@
+//! expect-check-fail: wrong argument type
+
+// #751: two modules declaring generic `type Wrap[T]` produce distinct generic
+// instantiations; `ga.Wrap[i32]` is not assignable to `gb.Wrap[i32]`.
+use issue751.ga
+use issue751.gb
+
+fn main:
+    let w = wrap_a(1)
+    print(f"{take_b(w)}")
