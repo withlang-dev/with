@@ -74,47 +74,61 @@ fn sema_path_is_contract_module(path: &str) -> bool:
     let stem = if p.ends_with(".with"): p.slice(0, p.len() - 5) else if p.ends_with(".w"): p.slice(0, p.len() - 2) else: p
     p.contains("/contracts/") or (stem.ends_with("/contract") and p.contains("/.with/deps/c/"))
 
+type CollidingDeclNames {
+    colliding: HashMap[i32, i32, Minted],
+    identities: HashMap[i64, i32, Minted],
+    first: HashMap[i32, i32, Minted],
+}
+
 impl Sema:
-    // #1457: the type names more than one source file declares. Runs before
-    // any type is registered (collect_declarations) and reads only the decl
-    // table, so the method symbols minted here, in collect_fn_decl and the
-    // receiver-side method_owner_symbol_for_type all take the same answer.
-    // Every declaration counts, demanded or not: over-approximating only
-    // changes the spelling of that name's method symbols, under-approximating
-    // would let two modules' methods share one symbol again.
-    mut fn compute_colliding_type_names():
-        colliding_type_names = sema_new_map_i32_i32()
-        type_identity_syms = sema_new_map_i64_i32()
-        impl_identity_traits = sema_new_map_i64_i32()
+    // #1457 / #2520: canonical multi-file collision scan for declarations of
+    // `decl_kind` (`NK_TYPE_DECL` or `NK_TRAIT_DECL`). Runs on AST decls only,
+    // before any registration, so every pass mints `Name$m$<path hash>` alike.
+    mut fn compute_colliding_decl_identities(decl_kind: NodeKind) -> CollidingDeclNames:
+        let colliding = sema_new_map_i32_i32()
+        let identities = sema_new_map_i64_i32()
+        let first = sema_new_map_i32_i32()
         let first_paths: HashMap[i32, i32, Minted] = [:]
         let dc = ast.decl_count()
         for di in 0..dc:
             let decl = ast.get_decl(di)
-            // #751: both non-generic and generic type declarations declared in
-            // more than one file receive canonical module-qualified identity
-            // symbols (`Name$m$<hash>`), so methods and impls of same-named
-            // types never collide across modules.
-            if ast.kind(decl) != NodeKind.NK_TYPE_DECL:
+            if ast.kind(decl) != decl_kind:
                 continue
             let name = ast.get_data0(decl)
             let path_sym = pool_intern(decl_source_path_for_index(di))
             if first_paths.contains(name):
                 if first_paths.get(name).unwrap() != path_sym:
-                    colliding_type_names.insert(name, 1)
+                    colliding.insert(name, 1)
             else:
                 first_paths.insert(name, path_sym)
         for di in 0..dc:
             let decl = ast.get_decl(di)
-            if ast.kind(decl) != NodeKind.NK_TYPE_DECL:
+            if ast.kind(decl) != decl_kind:
                 continue
             let name = ast.get_data0(decl)
-            if not colliding_type_names.contains(name):
+            if not colliding.contains(name):
                 continue
             let path = decl_source_path_for_index(di)
             let key = sema_pair_key(name, pool_intern(path))
-            if not type_identity_syms.contains(key):
+            if not identities.contains(key):
                 let identity = pool_intern(pool_resolve(name) ++ "$m$" ++ f"{sema_extension_path_hash(path)}")
-                type_identity_syms.insert(key, identity)
+                identities.insert(key, identity)
+                if not first.contains(name):
+                    first.insert(name, identity)
+        CollidingDeclNames { colliding, identities, first }
+
+    // #1457 / #751: the type names more than one source file declares. Runs
+    // before any type is registered (collect_declarations) and reads only the
+    // decl table, so the method symbols minted here, in collect_fn_decl and the
+    // receiver-side method_owner_symbol_for_type all take the same answer.
+    // Every declaration counts, demanded or not: over-approximating only
+    // changes the spelling of that name's method symbols, under-approximating
+    // would let two modules' methods share one symbol again.
+    mut fn compute_colliding_type_names():
+        impl_identity_traits = sema_new_map_i64_i32()
+        let scanned = compute_colliding_decl_identities(NodeKind.NK_TYPE_DECL)
+        colliding_type_names = scanned.colliding
+        type_identity_syms = scanned.identities
         // An impl in a file other than the one declaring the colliding name
         // keys its methods to that name's declaration in the impl's own
         // package (mlib's facade_shapes.with impls defs.with's `m_serial_read_s`
@@ -123,6 +137,7 @@ impl Sema:
         // after: without the entry the lookup fell to visibility, found a
         // different key once the type was registered, and registered the
         // method's signature without a name.
+        let dc = ast.decl_count()
         let package_identity: HashMap[i64, i32, Minted] = [:]
         for di in 0..dc:
             let decl = ast.get_decl(di)
@@ -146,39 +161,12 @@ impl Sema:
 
     // #2520: the trait-name mirror — trait identity is (module, name), so
     // a trait name declared in more than one file mints its impl methods
-    // under `Trait$m$<path hash>`. Same discipline as the type scan: AST
-    // only, before any registration, so every pass mints alike.
+    // under `Trait$m$<path hash>`.
     mut fn compute_colliding_trait_names():
-        colliding_trait_names = sema_new_map_i32_i32()
-        trait_identity_syms = sema_new_map_i64_i32()
-        trait_identity_first = sema_new_map_i32_i32()
-        let first_paths: HashMap[i32, i32, Minted] = [:]
-        let dc = ast.decl_count()
-        for di in 0..dc:
-            let decl = ast.get_decl(di)
-            if ast.kind(decl) != NodeKind.NK_TRAIT_DECL:
-                continue
-            let name = ast.get_data0(decl)
-            let path_sym = pool_intern(decl_source_path_for_index(di))
-            if first_paths.contains(name):
-                if first_paths.get(name).unwrap() != path_sym:
-                    colliding_trait_names.insert(name, 1)
-            else:
-                first_paths.insert(name, path_sym)
-        for di in 0..dc:
-            let decl = ast.get_decl(di)
-            if ast.kind(decl) != NodeKind.NK_TRAIT_DECL:
-                continue
-            let name = ast.get_data0(decl)
-            if not colliding_trait_names.contains(name):
-                continue
-            let path = decl_source_path_for_index(di)
-            let key = sema_pair_key(name, pool_intern(path))
-            if not trait_identity_syms.contains(key):
-                let identity = pool_intern(pool_resolve(name) ++ "$m$" ++ f"{sema_extension_path_hash(path)}")
-                trait_identity_syms.insert(key, identity)
-                if not trait_identity_first.contains(name):
-                    trait_identity_first.insert(name, identity)
+        let scanned = compute_colliding_decl_identities(NodeKind.NK_TRAIT_DECL)
+        colliding_trait_names = scanned.colliding
+        trait_identity_syms = scanned.identities
+        trait_identity_first = scanned.first
 
     // The symbol trait `trait_idx` is keyed under downstream (vtables,
     // dyn dispatch): its name, or its identity symbol when the name is
@@ -788,6 +776,27 @@ impl Sema:
                 emit_error(opaque_message, type_node)
             type_extra[slot] = resolved as i32
 
+    mut fn resolve_deferred_enum_payloads(decl: i32, resolved: TypeId, extra_start: i32, is_disc: bool, is_ephemeral: i32):
+        let te_start = get_type_d1(resolved)
+        let variant_count = ast.get_extra(if is_disc: extra_start + 1 else: extra_start)
+        var ast_pos = if is_disc: extra_start + 2 else: extra_start + 1
+        var type_pos = te_start
+        let variant_header = if is_disc: 2 else: 1
+        for _ in 0..variant_count:
+            ast_pos = ast_pos + variant_header
+            let payload_count = ast.get_extra(ast_pos)
+            ast_pos = ast_pos + 1
+            type_pos = type_pos + 2
+            for pi in 0..payload_count:
+                let payload_slot = type_pos + pi
+                let payload_type_node = ast.get_extra(ast_pos + pi)
+                resolve_deferred_value_type_slot(payload_slot, payload_type_node, "opaque types cannot be stored in enum payloads by value; use a pointer or reference")
+                let payload_tid: i32 = type_extra[payload_slot]
+                if is_ephemeral == 0 and payload_tid != 0 and type_is_ephemeral_value(payload_tid):
+                    emit_ephemeral_storage_error("ephemeral values cannot be stored in enum payloads", payload_type_node, payload_tid, decl)
+            ast_pos = ast_pos + payload_count
+            type_pos = type_pos + payload_count
+
     mut fn resolve_deferred_non_generic_type_decl(decl: i32):
         let name = ast.get_data0(decl as NodeId)
         let tid = if type_decl_tids.contains(decl): type_decl_tids.get(decl).unwrap() else: lookup_named_type_visible(name)
@@ -831,56 +840,18 @@ impl Sema:
                                 emit_error("bitpacked fields must be integer, bool, or bitpacked struct type", bp_field_type_node)
             return
 
-        if sub_kind == TypeDeclKind.Enum:
+        if sub_kind == TypeDeclKind.Enum or sub_kind == TypeDeclKind.DiscEnum:
             if get_type_kind(resolved) != TypeKind.TY_ENUM:
                 return
-            let te_start = get_type_d1(resolved)
-            let variant_count = ast.get_extra(extra_start)
-            var ast_pos = extra_start + 1
-            var type_pos = te_start
-            for _ in 0..variant_count:
-                ast_pos = ast_pos + 1
-                let payload_count = ast.get_extra(ast_pos)
-                ast_pos = ast_pos + 1
-                type_pos = type_pos + 2
-                for pi in 0..payload_count:
-                    let payload_slot = type_pos + pi
-                    let payload_type_node = ast.get_extra(ast_pos + pi)
-                    resolve_deferred_value_type_slot(payload_slot, payload_type_node, "opaque types cannot be stored in enum payloads by value; use a pointer or reference")
-                    let payload_tid: i32 = type_extra[payload_slot]
-                    if is_ephemeral == 0 and payload_tid != 0 and type_is_ephemeral_value(payload_tid):
-                        emit_ephemeral_storage_error("ephemeral values cannot be stored in enum payloads", payload_type_node, payload_tid, decl)
-                ast_pos = ast_pos + payload_count
-                type_pos = type_pos + payload_count
-            return
-
-        if sub_kind == TypeDeclKind.DiscEnum:
-            if get_type_kind(resolved) != TypeKind.TY_ENUM:
-                return
-            let repr_type_node = ast.get_extra(extra_start)
-            let repr_opt = disc_repr_types.get(tid)
-            if not repr_opt.is_some() or repr_opt.unwrap() == 0:
-                let repr_tid = resolve_type_expr(repr_type_node)
-                if repr_tid != 0:
-                    disc_repr_types.insert(tid, repr_tid as i32)
-            let te_start = get_type_d1(resolved)
-            let variant_count = ast.get_extra(extra_start + 1)
-            var ast_pos = extra_start + 2
-            var type_pos = te_start
-            for _ in 0..variant_count:
-                ast_pos = ast_pos + 2
-                let payload_count = ast.get_extra(ast_pos)
-                ast_pos = ast_pos + 1
-                type_pos = type_pos + 2
-                for pi in 0..payload_count:
-                    let payload_slot = type_pos + pi
-                    let payload_type_node = ast.get_extra(ast_pos + pi)
-                    resolve_deferred_value_type_slot(payload_slot, payload_type_node, "opaque types cannot be stored in enum payloads by value; use a pointer or reference")
-                    let payload_tid: i32 = type_extra[payload_slot]
-                    if is_ephemeral == 0 and payload_tid != 0 and type_is_ephemeral_value(payload_tid):
-                        emit_ephemeral_storage_error("ephemeral values cannot be stored in enum payloads", payload_type_node, payload_tid, decl)
-                ast_pos = ast_pos + payload_count
-                type_pos = type_pos + payload_count
+            let is_disc = sub_kind == TypeDeclKind.DiscEnum
+            if is_disc:
+                let repr_type_node = ast.get_extra(extra_start)
+                let repr_opt = disc_repr_types.get(tid)
+                if not repr_opt.is_some() or repr_opt.unwrap() == 0:
+                    let repr_tid = resolve_type_expr(repr_type_node)
+                    if repr_tid != 0:
+                        disc_repr_types.insert(tid, repr_tid as i32)
+            resolve_deferred_enum_payloads(decl, resolved, extra_start, is_disc, is_ephemeral)
             return
 
         if sub_kind == TypeDeclKind.Alias:
@@ -1254,6 +1225,54 @@ impl Sema:
                     let width = if get_type_d1(f_tid) != 0: "i" else: "u"
                     emit_warning(f"field `{pool_resolve(type_extra[te_start + fi * 3])}` of {layout} struct `{pool_resolve(name)}` is `{type_name(f_tid as i32)}`, whose width is the target's; a value that leaves the process has a fixed width, such as `{width}64` (§4.1, D114)", decl)
 
+    mut fn commit_record_type_decl(node: i32, name: i32, extra_start: i32, decl_is_pub: i32, field_names: &List[i32], field_tids: &List[i32], field_defaults: &List[i32]) -> i32:
+        let field_count = field_names.len() as i32
+        let te_start = type_extra.len() as i32
+        for fi in 0..field_count:
+            type_extra.push(field_names[fi])
+            type_extra.push(field_tids[fi])
+            type_extra.push(field_defaults[fi])
+        let align_base = extra_start + 1 + field_count * 3
+        for fi in 0..field_count:
+            type_extra.push(field_align_value(ast.get_extra(align_base + fi)))
+        let tid = add_type(TypeKind.TY_STRUCT, name, te_start, field_count) as i32
+        record_named_type_with_pub(name, tid, decl_is_pub, node)
+        record_type_decl_tid(node, tid)
+        record_pub_fields(node, extra_start, field_count, field_names)
+        tid
+
+    mut fn commit_enum_type_decl(node: i32, name: i32, decl_is_pub: i32, variant_names: &List[i32], payload_counts: &List[i32], payload_tids: &List[i32]) -> i32:
+        let variant_count = variant_names.len() as i32
+        let te_start = type_extra.len() as i32
+        var payload_cursor = 0
+        for vi in 0..variant_count:
+            type_extra.push(variant_names[vi])
+            let payload_count = payload_counts[vi]
+            type_extra.push(payload_count)
+            for _ in 0..payload_count:
+                type_extra.push(payload_tids[payload_cursor])
+                payload_cursor = payload_cursor + 1
+        let tid = add_type(TypeKind.TY_ENUM, name, te_start, variant_count) as i32
+        record_named_type_with_pub(name, tid, decl_is_pub, node)
+        record_type_decl_tid(node, tid)
+        // Re-register variants with actual enum TypeId (bare + qualified "TypeName.Variant").
+        let type_name_str = with_str_clone_ref(pool_resolve(name))
+        var vpos = te_start
+        for vi in 0..variant_count:
+            let v_name: i32 = type_extra[vpos]
+            variant_lookup.insert(v_name, vi)
+            variant_type_ids.insert(v_name, tid)
+            var owners = []
+            if variant_owner_tids.contains(v_name): owners = variant_owner_tids.remove(v_name).unwrap()
+            owners.push(tid)
+            variant_owner_tids.insert(v_name, owners)
+            let qual_sym = pool_intern(type_name_str ++ "." ++ pool_resolve(v_name))
+            variant_lookup.insert(qual_sym, vi)
+            variant_type_ids.insert(qual_sym, tid)
+            let pc = type_extra[(vpos + 1)]
+            vpos = vpos + 2 + pc
+        tid
+
     mut fn collect_type_decl(node: i32, is_local: bool):
         let name = ast.get_data0(node as NodeId)
         if is_local:
@@ -1290,7 +1309,8 @@ impl Sema:
             resource_type_names.insert(name, 1)
             resource_type_decls.insert(node)
 
-        if sub_kind == TypeDeclKind.Struct:
+        if sub_kind == TypeDeclKind.Struct or sub_kind == TypeDeclKind.Union:
+            let is_union = sub_kind == TypeDeclKind.Union
             let field_count = ast.get_extra(extra_start)
             // Resolve all field types first — resolve_type_expr can push to type_extra
             // (e.g. for generic instances), so we must capture te_start AFTER resolving.
@@ -1302,63 +1322,55 @@ impl Sema:
                 let f_name = ast.get_extra(base)
                 let f_type_node = ast.get_extra(base + 1)
                 let f_default = ast.get_extra(base + 2)
-                if not is_ephemeral:
+                if not is_union and not is_ephemeral:
                     if type_expr_contains_ref(f_type_node) != 0:
                         emit_error("ephemeral references cannot be stored in structs", f_type_node)
                     if type_expr_is_collection_with_ref(f_type_node) != 0:
                         emit_error("ephemeral references cannot be stored in generic containers", f_type_node)
                 let f_tid = resolve_type_expr(f_type_node)
-                if not is_ephemeral and f_tid != 0 and type_is_ephemeral_decl_tid(f_tid as i32):
+                if not is_union and not is_ephemeral and f_tid != 0 and type_is_ephemeral_decl_tid(f_tid as i32):
                     let f_ephem_name = if ast.kind(f_type_node as NodeId) == NodeKind.NK_IDENT or ast.kind(f_type_node as NodeId) == NodeKind.NK_TYPE_NAMED: pool_resolve(ast.get_data0(f_type_node as NodeId)) else: type_name(f_tid as i32)
                     emit_ephemeral_storage_error("ephemeral type '" ++ f_ephem_name ++ "' cannot be stored in non-ephemeral struct", f_type_node, f_tid as i32, node)
                 if is_opaque_value_type(f_tid):
-                    emit_error("opaque types cannot be stored in struct fields; use a pointer or reference", f_type_node)
+                    let kind_word = if is_union: "union" else: "struct"
+                    emit_error(f"opaque types cannot be stored in {kind_word} fields; use a pointer or reference", f_type_node)
                 if is_generic_decl and not is_ephemeral and f_tid != 0 and type_is_ephemeral_value(f_tid as i32):
-                    emit_ephemeral_storage_error("ephemeral values cannot be stored in non-ephemeral structs", f_type_node, f_tid as i32, node)
+                    let plural_word = if is_union: "unions" else: "structs"
+                    emit_ephemeral_storage_error(f"ephemeral values cannot be stored in non-ephemeral {plural_word}", f_type_node, f_tid as i32, node)
                 check_duplicate_field(name, field_names, f_name, f_type_node)
                 field_names.push(f_name)
                 field_tids.push(f_tid as i32)
                 field_defaults.push(f_default)
-            let te_start = type_extra.len() as i32
-            for fi in 0..field_count:
-                type_extra.push(field_names[fi])
-                type_extra.push(field_tids[fi])
-                type_extra.push(field_defaults[fi])
-            // Alignment array: stored after field triples in AST
-            let align_base = extra_start + 1 + field_count * 3
-            for fi in 0..field_count:
-                type_extra.push(field_align_value(ast.get_extra(align_base + fi)))
-            let tid = add_type(TypeKind.TY_STRUCT, name, te_start, field_count)
-            record_named_type_with_pub(name, tid as i32, decl_is_pub, node)
-            record_type_decl_tid(node, tid as i32)
-            record_pub_fields(node, extra_start, field_count, field_names)
-            if type_decl_is_bitpacked(packed_kind) != 0:
-                bitpacked_types.insert(tid as i32, 1)
-            if type_decl_is_packed(packed_kind) != 0:
-                packed_types.insert(tid as i32, 1)
-            // §16.4 @[repr(packed(N))]: every field's alignment capped at N.
-            // It is a layout of its own, not one to combine with another.
-            let pack_cap = type_decl_pack_cap(packed_kind)
-            if pack_cap != 0:
-                if type_decl_is_packed(packed_kind) != 0 or type_decl_is_bitpacked(packed_kind) != 0:
-                    emit_error("@[repr(packed(N))] is a layout of its own; it does not combine with @[packed] or @[bitpacked] (§16.4)", node)
-                else:
-                    packed_caps.insert(tid as i32, pack_cap)
-            if type_decl_is_repr_c(packed_kind) != 0:
-                repr_c_types.insert(tid as i32, 1)
-            // §16.4 @[align(N)] validation: power of two, ≤ 65536, ≥ natural.
-            for fi in 0..field_count:
-                let f_align = field_align_value(ast.get_extra(align_base + fi))
-                if f_align != 0:
-                    let f_loc_node = ast.get_extra(extra_start + 1 + fi * 3 + 1)
-                    if f_align < 0 or (f_align & (f_align - 1)) != 0:
-                        emit_error("alignment must be a power of two", f_loc_node)
-                    else if f_align > 65536:
-                        emit_error("alignment exceeds maximum 65536", f_loc_node)
+            let tid = commit_record_type_decl(node, name, extra_start, decl_is_pub, field_names, field_tids, field_defaults)
+            if not is_union:
+                if type_decl_is_bitpacked(packed_kind) != 0:
+                    bitpacked_types.insert(tid, 1)
+                if type_decl_is_packed(packed_kind) != 0:
+                    packed_types.insert(tid, 1)
+                // §16.4 @[repr(packed(N))]: every field's alignment capped at N.
+                // It is a layout of its own, not one to combine with another.
+                let pack_cap = type_decl_pack_cap(packed_kind)
+                if pack_cap != 0:
+                    if type_decl_is_packed(packed_kind) != 0 or type_decl_is_bitpacked(packed_kind) != 0:
+                        emit_error("@[repr(packed(N))] is a layout of its own; it does not combine with @[packed] or @[bitpacked] (§16.4)", node)
                     else:
-                        let natural = type_layout_align_of(field_tids[fi]) as i32
-                        if natural > 0 and f_align < natural:
-                            emit_error("alignment is less than natural alignment of type", f_loc_node)
+                        packed_caps.insert(tid, pack_cap)
+                if type_decl_is_repr_c(packed_kind) != 0:
+                    repr_c_types.insert(tid, 1)
+                // §16.4 @[align(N)] validation: power of two, ≤ 65536, ≥ natural.
+                let align_base = extra_start + 1 + field_count * 3
+                for fi in 0..field_count:
+                    let f_align = field_align_value(ast.get_extra(align_base + fi))
+                    if f_align != 0:
+                        let f_loc_node = ast.get_extra(extra_start + 1 + fi * 3 + 1)
+                        if f_align < 0 or (f_align & (f_align - 1)) != 0:
+                            emit_error("alignment must be a power of two", f_loc_node)
+                        else if f_align > 65536:
+                            emit_error("alignment exceeds maximum 65536", f_loc_node)
+                        else:
+                            let natural = type_layout_align_of(field_tids[fi]) as i32
+                            if natural > 0 and f_align < natural:
+                                emit_error("alignment is less than natural alignment of type", f_loc_node)
 
         if sub_kind == TypeDeclKind.Enum:
             let variant_count = ast.get_extra(extra_start)
@@ -1383,36 +1395,7 @@ impl Sema:
                     if is_generic_decl and not is_ephemeral and pt_tid != 0 and type_is_ephemeral_value(pt_tid as i32):
                         emit_ephemeral_storage_error("ephemeral values cannot be stored in enum payloads", pt_node, pt_tid as i32, node)
                     payload_tids.push(pt_tid as i32)
-            let te_start = type_extra.len() as i32
-            var payload_cursor = 0
-            for vi in 0..variant_count:
-                type_extra.push(variant_names[vi])
-                let payload_count = payload_counts[vi]
-                type_extra.push(payload_count)
-                for pi in 0..payload_count:
-                    type_extra.push(payload_tids[payload_cursor])
-                    payload_cursor = payload_cursor + 1
-            let tid = add_type(TypeKind.TY_ENUM, name, te_start, variant_count)
-            record_named_type_with_pub(name, tid as i32, decl_is_pub, node)
-            record_type_decl_tid(node, tid as i32)
-            // Re-register variants with actual enum TypeId (bare + qualified names)
-            let plain_type_name_str = with_str_clone_ref(pool_resolve(name))
-            var vpos = te_start
-            for vi in 0..variant_count:
-                let v_name: i32 = type_extra[vpos]
-                variant_lookup.insert(v_name, vi)
-                variant_type_ids.insert(v_name, tid as i32)
-                var owners = []
-                if variant_owner_tids.contains(v_name): owners = variant_owner_tids.remove(v_name).unwrap()
-                owners.push(tid as i32)
-                variant_owner_tids.insert(v_name, owners)
-                let v_name_str = pool_resolve(v_name)
-                let qual_name = plain_type_name_str ++ "." ++ v_name_str
-                let qual_sym = pool_intern(qual_name)
-                variant_lookup.insert(qual_sym, vi)
-                variant_type_ids.insert(qual_sym, tid as i32)
-                let pc = type_extra[(vpos + 1)]
-                vpos = vpos + 2 + pc
+            let _enum_tid = commit_enum_type_decl(node, name, decl_is_pub, variant_names, payload_counts, payload_tids)
 
         if sub_kind == TypeDeclKind.DiscEnum:
             let repr_type_node = ast.get_extra(extra_start)
@@ -1432,6 +1415,7 @@ impl Sema:
             let repr_bits = if repr_is_int: get_type_d0(repr_resolved) else: 64
             let repr_signed = not repr_is_int or get_type_d1(repr_resolved) != 0
             let disc_vals: List[i64] = []
+            var any_payload = false
             for vi in 0..variant_count:
                 let v_name = ast.get_extra(epos)
                 epos = epos + 1
@@ -1442,6 +1426,8 @@ impl Sema:
                 check_duplicate_variant(name, variant_names, v_name, node)
                 variant_names.push(v_name)
                 payload_counts.push(payload_count)
+                if payload_count > 0:
+                    any_payload = true
                 var disc_value: i64 = (doubling) as i32
                 var disc_ok = true
                 if disc_node != 0:
@@ -1485,54 +1471,13 @@ impl Sema:
                     if is_opaque_value_type(pt_tid):
                         emit_error("opaque types cannot be stored in enum payloads by value; use a pointer or reference", pt_node)
                     payload_tids.push(pt_tid as i32)
-            let te_start = type_extra.len() as i32
-            var payload_cursor = 0
-            for vi in 0..variant_count:
-                type_extra.push(variant_names[vi])
-                let payload_count = payload_counts[vi]
-                type_extra.push(payload_count)
-                for pi in 0..payload_count:
-                    type_extra.push(payload_tids[payload_cursor])
-                    payload_cursor = payload_cursor + 1
-            let tid = add_type(TypeKind.TY_ENUM, name, te_start, variant_count)
-            record_named_type_with_pub(name, tid as i32, decl_is_pub, node)
-            record_type_decl_tid(node, tid as i32)
-            disc_repr_types.insert(tid as i32, repr_type_tid as i32)
-            disc_value_starts.insert(tid as i32, disc_value_list.len() as i32)
+            let tid = commit_enum_type_decl(node, name, decl_is_pub, variant_names, payload_counts, payload_tids)
+            disc_repr_types.insert(tid, repr_type_tid as i32)
+            disc_value_starts.insert(tid, disc_value_list.len() as i32)
             for disc in disc_vals:
                 disc_value_list.push(disc)
-            // Check if any variant has payloads
-            var any_payload = 0
-            var check_pos = te_start
-            for cv in 0..variant_count:
-                check_pos = check_pos + 1  // v_name
-                let pc = type_extra[check_pos]
-                check_pos = check_pos + 1 + pc
-                if pc > 0:
-                    any_payload = 1
-            if any_payload != 0:
-                disc_has_payload.insert(tid as i32, 1)
-            // Re-register variants with actual enum TypeId.
-            // Register BOTH bare name (for unqualified pattern matching) and
-            // qualified name "TypeName.Variant" (for explicit EnumType.Variant access).
-            let type_name_str = with_str_clone_ref(pool_resolve(name))
-            var vpos = te_start
-            for vi in 0..variant_count:
-                let v_name: i32 = type_extra[vpos]
-                variant_lookup.insert(v_name, vi)
-                variant_type_ids.insert(v_name, tid as i32)
-                var owners = []
-                if variant_owner_tids.contains(v_name): owners = variant_owner_tids.remove(v_name).unwrap()
-                owners.push(tid as i32)
-                variant_owner_tids.insert(v_name, owners)
-                // Also register qualified name for EnumType.Variant lookup
-                let v_name_str = pool_resolve(v_name)
-                let qual_name = type_name_str ++ "." ++ v_name_str
-                let qual_sym = pool_intern(qual_name)
-                variant_lookup.insert(qual_sym, vi)
-                variant_type_ids.insert(qual_sym, tid as i32)
-                let pc = type_extra[(vpos + 1)]
-                vpos = vpos + 2 + pc
+            if any_payload:
+                disc_has_payload.insert(tid, 1)
 
         if sub_kind == TypeDeclKind.Alias:
             let aliased_node = ast.get_extra(extra_start)
@@ -1565,40 +1510,6 @@ impl Sema:
             let tid = add_type(TypeKind.TY_STRUCT, name, te_start, 0)
             record_named_type_with_pub(name, tid as i32, decl_is_pub, node)
             record_type_decl_tid(node, tid as i32)
-
-        if sub_kind == TypeDeclKind.Union:
-            // Union type: register fields like a struct (codegen handles layout)
-            let field_count = ast.get_extra(extra_start)
-            let field_names: List[i32] = []
-            let field_tids: List[i32] = []
-            let field_defaults: List[i32] = []
-            for fi in 0..field_count:
-                let base = extra_start + 1 + fi * 3
-                let f_name = ast.get_extra(base)
-                let f_type_node = ast.get_extra(base + 1)
-                let f_default = ast.get_extra(base + 2)
-                let f_tid = resolve_type_expr(f_type_node)
-                if is_opaque_value_type(f_tid):
-                    emit_error("opaque types cannot be stored in union fields; use a pointer or reference", f_type_node)
-                if is_generic_decl and not is_ephemeral and f_tid != 0 and type_is_ephemeral_value(f_tid as i32):
-                    emit_ephemeral_storage_error("ephemeral values cannot be stored in non-ephemeral unions", f_type_node, f_tid as i32, node)
-                check_duplicate_field(name, field_names, f_name, f_type_node)
-                field_names.push(f_name)
-                field_tids.push(f_tid as i32)
-                field_defaults.push(f_default)
-            let te_start = type_extra.len() as i32
-            for fi in 0..field_count:
-                type_extra.push(field_names[fi])
-                type_extra.push(field_tids[fi])
-                type_extra.push(field_defaults[fi])
-            // Alignment array for unions
-            let align_base = extra_start + 1 + field_count * 3
-            for fi in 0..field_count:
-                type_extra.push(field_align_value(ast.get_extra(align_base + fi)))
-            let tid = add_type(TypeKind.TY_STRUCT, name, te_start, field_count)
-            record_named_type_with_pub(name, tid as i32, decl_is_pub, node)
-            record_type_decl_tid(node, tid as i32)
-            record_pub_fields(node, extra_start, field_count, field_names)
 
         if ast.is_must_use_type_node(node as NodeId):
             must_use_types.insert(name, 1)
@@ -2160,6 +2071,29 @@ impl Sema:
         let task_ty = ensure_generic_inst_type(pool_intern("Task"), task_args, 1)
         if task_ty != 0: task_ty else: declared_ret_type
 
+    fn impl_concrete_generic_target_node(impl_node: i32) -> NodeId:
+        if ast.find_impl_type_params(impl_node as NodeId) >= 0:
+            return 0 as NodeId
+        let target = ast.find_impl_target_type_node(impl_node as NodeId)
+        if target == 0:
+            return 0 as NodeId
+        let kind = ast.kind(target)
+        if kind == NodeKind.NK_INDEX or kind == NodeKind.NK_TYPE_GENERIC: target else: 0 as NodeId
+
+    mut fn register_generic_fn_template(node: i32, fn_name: i32, parsed_fn_name: i32, decl_index: i32):
+        register_generic_fn_node(fn_name, node)
+        fn_decl_source_paths.insert(fn_name, with_str_clone_ref(current_module_path))
+        register_extension_method_candidate(node, fn_name, parsed_fn_name, -1, decl_index)
+        register_generic_method_fn(node, fn_name, parsed_fn_name)
+
+    mut fn record_extern_fn_sig(node: i32, name: i32, sig_idx: i32):
+        extern_decl_sigs.insert(node, sig_idx)
+        extern_fn_names.insert(name, 1)
+        extern_decl_sites.insert(current_module_path ++ "\n" ++ pool_resolve(name), sig_idx)
+        extern_sig_modules.insert(sig_idx, with_str_clone_ref(current_module_path))
+        extern_fn_texts.insert(sema_owned_text(pool_resolve(name)), 1)
+        extern_chain_link(sig_idx, with_str_clone_ref(pool_resolve(name)))
+
     mut fn record_fn_behavior_metadata(fn_name: i32, node: i32, flags: i32):
         if (flags / FnFlags.MUST_USE) % 2 == 1:
             must_use_fns.insert(fn_name, 1)
@@ -2302,15 +2236,12 @@ impl Sema:
         // reading concrete fields returned ABI garbage).
         if self_type_id != 0 and method_impl_nodes.contains(fn_name):
             let sb_impl: i32 = method_impl_nodes.get(fn_name).unwrap()
-            if ast.find_impl_type_params(sb_impl as NodeId) < 0 and impl_target_has_bare_type_params(sb_impl) == false:
-                let sb_target = ast.find_impl_target_type_node(sb_impl as NodeId)
-                if sb_target != 0:
-                    let sb_kind = ast.kind(sb_target)
-                    if sb_kind == NodeKind.NK_INDEX or sb_kind == NodeKind.NK_TYPE_GENERIC:
-                        let sb_inst_tid = resolve_type_expr(sb_target)
-                        if sb_inst_tid != 0 and get_type_kind(resolve_alias(sb_inst_tid)) == TypeKind.TY_GENERIC_INST:
-                            self_type_id = sb_inst_tid as i32
-                            named_types.insert(self_sym, self_type_id)
+            let sb_target = if impl_target_has_bare_type_params(sb_impl): 0 as NodeId else: impl_concrete_generic_target_node(sb_impl)
+            if sb_target != 0:
+                let sb_inst_tid = resolve_type_expr(sb_target)
+                if sb_inst_tid != 0 and get_type_kind(resolve_alias(sb_inst_tid)) == TypeKind.TY_GENERIC_INST:
+                    self_type_id = sb_inst_tid as i32
+                    named_types.insert(self_sym, self_type_id)
 
         // Set up associated type bindings if inside a trait impl
         assoc_type_bindings.clear()
@@ -2329,53 +2260,28 @@ impl Sema:
         if tp_count == 0 and method_impl_nodes.contains(fn_name):
             let bi_impl: i32 = method_impl_nodes.get(fn_name).unwrap()
             let bi_tp_meta = ast.find_impl_type_params(bi_impl as NodeId)
-            if bi_tp_meta >= 0:
-                let bi_tp_count: i32 = ast.state.impl_type_params[(bi_tp_meta + 2)]
-                if bi_tp_count > 0:
-                    register_generic_fn_node(fn_name, node)
-                    fn_decl_source_paths.insert(fn_name, with_str_clone_ref(current_module_path))
-                    register_extension_method_candidate(node, fn_name, parsed_fn_name, -1, decl_index)
-                    register_generic_method_fn(node, fn_name, parsed_fn_name)
-                    for pi in 0..param_count:
-                        validate_type_expr_with_impl_type_params(ast.fn_param_type(param_start, pi), ast.state.impl_type_params[(bi_tp_meta + 1)], bi_tp_count, bi_impl)
-                    validate_type_expr_with_impl_type_params(ret_node, ast.state.impl_type_params[(bi_tp_meta + 1)], bi_tp_count, bi_impl)
-                    if self_type_id != 0:
-                        named_types.remove(self_sym)
-                    return
-            else if impl_target_has_bare_type_params(bi_impl):
-                register_generic_fn_node(fn_name, node)
-                fn_decl_source_paths.insert(fn_name, with_str_clone_ref(current_module_path))
-                register_extension_method_candidate(node, fn_name, parsed_fn_name, -1, decl_index)
-                register_generic_method_fn(node, fn_name, parsed_fn_name)
-                for pi2 in 0..param_count:
-                    validate_type_expr_with_impl_type_params(ast.fn_param_type(param_start, pi2), 0, 0, bi_impl)
-                validate_type_expr_with_impl_type_params(ret_node, 0, 0, bi_impl)
+            let bi_tp_count: i32 = if bi_tp_meta >= 0: ast.state.impl_type_params[(bi_tp_meta + 2)] else: 0
+            if bi_tp_count > 0 or (bi_tp_meta < 0 and impl_target_has_bare_type_params(bi_impl)):
+                let bi_tp_start = if bi_tp_count > 0: ast.state.impl_type_params[(bi_tp_meta + 1)] else: 0
+                register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
+                for pi in 0..param_count:
+                    validate_type_expr_with_impl_type_params(ast.fn_param_type(param_start, pi), bi_tp_start, bi_tp_count, bi_impl)
+                validate_type_expr_with_impl_type_params(ret_node, bi_tp_start, bi_tp_count, bi_impl)
                 if self_type_id != 0:
                     named_types.remove(self_sym)
                 return
 
         // Methods on generic structs: treat as generic (type params come from struct)
         if tp_count == 0 and self_type_id != 0:
-            var concrete_inst_impl_method = false
-            if method_impl_nodes.contains(fn_name):
-                let inst_impl = method_impl_nodes.get(fn_name).unwrap()
-                if ast.find_impl_type_params(inst_impl as NodeId) < 0:
-                    let inst_target = ast.find_impl_target_type_node(inst_impl as NodeId)
-                    if inst_target != 0:
-                        let inst_target_kind = ast.kind(inst_target)
-                        if inst_target_kind == NodeKind.NK_INDEX or inst_target_kind == NodeKind.NK_TYPE_GENERIC:
-                            concrete_inst_impl_method = true
+            let concrete_inst_impl_method = method_impl_nodes.contains(fn_name) and impl_concrete_generic_target_node(method_impl_nodes.get(fn_name).unwrap()) != 0
             for cfi in 0..fn_name_str.len():
                 if fn_name_str[cfi] == 46:
                     // The owner's generic-ness is Self's own declaration
                     // (#750 follow-up), not the flat decl-node map: std's
                     // generic `Handle[T]` keeps that entry, which made a
                     // user's `Handle` methods generic templates.
-                    if concrete_inst_impl_method == 0 and type_tid_decl_tp_count(self_type_id) > 0:
-                        register_generic_fn_node(fn_name, node)
-                        fn_decl_source_paths.insert(fn_name, with_str_clone_ref(current_module_path))
-                        register_extension_method_candidate(node, fn_name, parsed_fn_name, -1, decl_index)
-                        register_generic_method_fn(node, fn_name, parsed_fn_name)
+                    if not concrete_inst_impl_method and type_tid_decl_tp_count(self_type_id) > 0:
+                        register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
                         named_types.remove(self_sym)
                         return
                     break
@@ -2386,10 +2292,7 @@ impl Sema:
             emit_error("a function defined with `...` has the C calling convention, so it cannot be generic", node)
         // Generic functions: store for later monomorphization
         if tp_count > 0:
-            register_generic_fn_node(fn_name, node)
-            fn_decl_source_paths.insert(fn_name, with_str_clone_ref(current_module_path))
-            register_extension_method_candidate(node, fn_name, parsed_fn_name, -1, decl_index)
-            register_generic_method_fn(node, fn_name, parsed_fn_name)
+            register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
             // A method's own type parameters join its impl's: `impl[T]
             // Box[T]: fn conv[U](f: fn(&T) -> U)` names both. Validated
             // against its own alone, the impl's `T` was "unknown type".
@@ -2611,12 +2514,7 @@ impl Sema:
         if meta < 0:
             let fn_tid = add_type(TypeKind.TY_FN, 0, 0, ty_void)
             add_sig(name, fn_tid, ty_void, 0, 0, is_variadic)
-            extern_decl_sigs.insert(node, get_sig(name))
-            extern_fn_names.insert(name, 1)
-            extern_decl_sites.insert(current_module_path ++ "\n" ++ pool_resolve(name), get_sig(name))
-            extern_sig_modules.insert(get_sig(name), with_str_clone_ref(current_module_path))
-            extern_fn_texts.insert(sema_owned_text(pool_resolve(name)), 1)
-            extern_chain_link(get_sig(name), with_str_clone_ref(pool_resolve(name)))
+            record_extern_fn_sig(node, name, get_sig(name))
             return
 
         let ret_node = ast.fn_meta_ret(meta)
@@ -2663,17 +2561,11 @@ impl Sema:
             // Flag bit 1: c_import declared it without a prototype (#1831).
             if (flags / 2) % 2 != 0:
                 unprototyped_sigs.insert(sig_idx, 1)
-            extern_decl_sigs.insert(node, sig_idx)
             apply_declared_effects_to_extern_sig(node, sig_idx, param_start, param_count)
             for pi in 0..param_count:
                 if sig_param_is_c_va_list_by_place(sig_idx, pi) != 0:
                     set_sig_param_value_ref_abi(sig_idx, pi, 1)
-        extern_fn_names.insert(name, 1)
-        // The module's own view of the symbol (Sema.get_sig).
-        extern_decl_sites.insert(current_module_path ++ "\n" ++ pool_resolve(name), sig_idx)
-        extern_sig_modules.insert(sig_idx, with_str_clone_ref(current_module_path))
-        extern_fn_texts.insert(sema_owned_text(pool_resolve(name)), 1)
-        extern_chain_link(sig_idx, with_str_clone_ref(pool_resolve(name)))
+        record_extern_fn_sig(node, name, sig_idx)
 
     // Links an extern declaration's signature into the view chain of its text.
     mut fn extern_chain_link(sig_idx: i32, text: &str):
@@ -2742,33 +2634,30 @@ impl Sema:
     // (#2520) — two traits giving one type the same method name previously
     // minted one symbol and collided in the body map.
     // The two spellings below differ only in whether the text is interned.
-    fn method_decl_base_symbol(decl: i32, parsed_fn_sym: i32) -> i32:
-        let in_impl = impl_owner_type_sym_for_decl(decl) != 0
-        let owner = method_decl_owner_symbol(decl, parsed_fn_sym)
-        let key = method_decl_owner_key_symbol(decl, parsed_fn_sym)
-        if not in_impl and key == owner:
-            return parsed_fn_sym
+    // Canonical spelling of an impl/colliding method's base symbol, or "" when
+    // either owner key or method name is missing.
+    fn method_decl_base_spelling(decl: i32, key: i32, parsed_fn_sym: i32) -> str:
         let method = method_decl_name_symbol(parsed_fn_sym)
         if key == 0 or method == 0:
-            return 0
+            return ""
         let segment = method_decl_trait_segment(decl)
         if segment.len() > 0:
-            return pool_lookup_symbol(pool_resolve(key) ++ "." ++ segment ++ "." ++ pool_resolve(method))
-        pool_lookup_symbol(pool_resolve(key) ++ "." ++ pool_resolve(method))
+            return pool_resolve(key) ++ "." ++ segment ++ "." ++ pool_resolve(method)
+        pool_resolve(key) ++ "." ++ pool_resolve(method)
+
+    fn method_decl_base_symbol(decl: i32, parsed_fn_sym: i32) -> i32:
+        let key = method_decl_owner_key_symbol(decl, parsed_fn_sym)
+        if impl_owner_type_sym_for_decl(decl) == 0 and key == method_decl_owner_symbol(decl, parsed_fn_sym):
+            return parsed_fn_sym
+        let text = method_decl_base_spelling(decl, key, parsed_fn_sym)
+        if text.len() == 0: 0 else: pool_lookup_symbol(text)
 
     mut fn intern_method_decl_base_symbol(decl: i32, parsed_fn_sym: i32) -> i32:
-        let in_impl = impl_owner_type_sym_for_decl(decl) != 0
-        let owner = method_decl_owner_symbol(decl, parsed_fn_sym)
         let key = method_decl_owner_key_symbol(decl, parsed_fn_sym)
-        if not in_impl and key == owner:
+        if impl_owner_type_sym_for_decl(decl) == 0 and key == method_decl_owner_symbol(decl, parsed_fn_sym):
             return parsed_fn_sym
-        let method = method_decl_name_symbol(parsed_fn_sym)
-        if key == 0 or method == 0:
-            return 0
-        let segment = method_decl_trait_segment(decl)
-        if segment.len() > 0:
-            return pool_intern(pool_resolve(key) ++ "." ++ segment ++ "." ++ pool_resolve(method))
-        pool_intern(pool_resolve(key) ++ "." ++ pool_resolve(method))
+        let text = method_decl_base_spelling(decl, key, parsed_fn_sym)
+        if text.len() == 0: 0 else: pool_intern(text)
 
     fn impl_node_for_method_decl(decl: i32) -> i32:
         let decl_index = find_decl_index(decl)
@@ -2877,6 +2766,13 @@ impl Sema:
         register_method_slot(node, fn_sym, parsed_fn_sym, sig_idx, 0)
         method_symbol_flags.insert(fn_sym, 1)
 
+    mut fn set_bare_method_slot(key: i64, fn_sym: i32, sig_idx: i32, is_generic: i32):
+        if is_generic != 0:
+            method_lookup.generic_fn_lookup.insert(key, fn_sym)
+        else:
+            method_lookup.sig_lookup.insert(key, sig_idx)
+            method_lookup.fn_lookup.insert(key, fn_sym)
+
     // #2520: the (owner, trait, method) row and the bare (owner, method)
     // slot for one method. The bare slot holds the inherent method when
     // there is one, else the first trait's, with amb_* naming every
@@ -2897,11 +2793,7 @@ impl Sema:
         method_lookup.trait_fn_lookup.insert(tkey, fn_sym)
         let key = sema_pair_key(owner_sym, method_sym)
         if trait_idx < 0:
-            if is_generic != 0:
-                method_lookup.generic_fn_lookup.insert(key, fn_sym)
-            else:
-                method_lookup.sig_lookup.insert(key, sig_idx)
-                method_lookup.fn_lookup.insert(key, fn_sym)
+            set_bare_method_slot(key, fn_sym, sig_idx, is_generic)
             if method_lookup.amb_heads.contains(key):
                 method_lookup.amb_heads.remove(key)
             return
@@ -2909,11 +2801,7 @@ impl Sema:
         if existing_fn == 0:
             existing_fn = method_lookup.generic_fn_lookup.get(key) ?? 0
         if existing_fn == 0:
-            if is_generic != 0:
-                method_lookup.generic_fn_lookup.insert(key, fn_sym)
-            else:
-                method_lookup.sig_lookup.insert(key, sig_idx)
-                method_lookup.fn_lookup.insert(key, fn_sym)
+            set_bare_method_slot(key, fn_sym, sig_idx, is_generic)
         else if existing_fn != fn_sym:
             let inherent_fn: i32 = method_lookup.trait_fn_lookup.get(sema_trait_method_key(owner_sym, -1, method_sym)) ?? 0
             if inherent_fn == 0:
@@ -3475,6 +3363,15 @@ impl Sema:
             let name = pool_resolve(type_name)
             emit_warning(f"large Copy type '{name}' is {size} bytes; implicit copies may be expensive (copy_warn_threshold={threshold})", node)
 
+    mut fn first_non_copy_struct_field_index(resolved: TypeId, reject_unresolved: bool) -> i32:
+        let te_start = get_type_d1(resolved)
+        let field_count = get_type_d2(resolved)
+        for fi in 0..field_count:
+            let ft: i32 = type_extra[(te_start + fi * 3 + 1)]
+            if (reject_unresolved and ft == 0) or is_copy(ft as TypeId) == 0:
+                return fi
+        -1
+
     fn impl_and_type_share_a_file(impl_node: i32, type_tid: i32) -> bool:
         if type_tid <= 0 or not type_decl_nodes_by_tid.contains(type_tid): return false
         let impl_di = find_decl_index(impl_node)
@@ -3562,17 +3459,13 @@ impl Sema:
                 return
             let type_tid = declared_target
             if type_tid > 0:
-                let tk = get_type_kind(resolve_alias(type_tid as TypeId))
-                if tk == TypeKind.TY_STRUCT:
-                    let resolved = resolve_alias(type_tid as TypeId)
-                    let te_start = get_type_d1(resolved)
-                    let field_count = get_type_d2(resolved)
-                    for fi in 0..field_count:
-                        let ft: i32 = type_extra[(te_start + fi * 3 + 1)]
-                        if is_copy(ft as TypeId) == 0:
-                            let field_name: i32 = type_extra[(te_start + fi * 3)]
-                            emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Copy: field '" ++ pool_resolve(field_name) ++ "' is not Copy", node)
-                            return
+                let resolved = resolve_alias(type_tid as TypeId)
+                if get_type_kind(resolved) == TypeKind.TY_STRUCT:
+                    let bad_fi = first_non_copy_struct_field_index(resolved, false)
+                    if bad_fi >= 0:
+                        let field_name: i32 = type_extra[(get_type_d1(resolved) + bad_fi * 3)]
+                        emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Copy: field '" ++ pool_resolve(field_name) ++ "' is not Copy", node)
+                        return
                     warn_large_copy_type(type_name, type_tid, node)
 
         if trait_name == "Drop":
@@ -3800,40 +3693,54 @@ impl Sema:
         let method_name = with_str_clone_ref(pool_resolve(method_sym))
         emit_error("trait '" ++ trait_name ++ "' is not object-safe: method '" ++ method_name ++ "' " ++ reason, node)
 
-    fn type_node_mentions_self(type_node: i32) -> bool:
+    fn type_node_mentions_symbol(type_node: i32, target_sym: i32, include_assoc: bool, include_array_len: bool) -> bool:
         if type_node == 0:
             return false
         let kind = ast.kind(type_node as NodeId)
         if kind == NodeKind.NK_TYPE_NAMED:
-            return ast.get_data0(type_node as NodeId) == syms.self_type
-        if kind == NodeKind.NK_TYPE_ASSOC:
-            return ast.get_data0(type_node as NodeId) == syms.self_type
-        if kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_OPTIONAL or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_ARRAY:
-            return type_node_mentions_self(ast.get_data0(type_node as NodeId))
+            return ast.get_data0(type_node as NodeId) == target_sym
+        if include_assoc and kind == NodeKind.NK_TYPE_ASSOC:
+            return ast.get_data0(type_node as NodeId) == target_sym
+        if kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_OPTIONAL or kind == NodeKind.NK_TYPE_SLICE:
+            return type_node_mentions_symbol(ast.get_data0(type_node as NodeId), target_sym, include_assoc, include_array_len)
+        if kind == NodeKind.NK_TYPE_ARRAY:
+            if type_node_mentions_symbol(ast.get_data0(type_node as NodeId), target_sym, include_assoc, include_array_len):
+                return true
+            if include_array_len:
+                // D119 Amendment 1 (#2311): a generic length (`[T; N]`) is a
+                // mention of N. Without this the walk called `[i32; N]` fixed by
+                // the signature alone, and the expected-type probe resolved it
+                // with N unbound — erroring and consuming the length node before
+                // call inference could bind N from the argument.
+                let len_node = ast.get_data2(type_node as NodeId)
+                if len_node != 0:
+                    let len_kind = ast.kind(len_node as NodeId)
+                    if (len_kind == NodeKind.NK_TYPE_NAMED or len_kind == NodeKind.NK_IDENT) and ast.get_data0(len_node as NodeId) == target_sym:
+                        return true
+            return false
         if kind == NodeKind.NK_TYPE_TUPLE:
             let extra_start = ast.get_data0(type_node as NodeId)
-            let elem_count = ast.get_data1(type_node as NodeId)
-            for ei in 0..elem_count:
-                if type_node_mentions_self(ast.get_extra(extra_start + ei)):
+            for ei in 0..ast.get_data1(type_node as NodeId):
+                if type_node_mentions_symbol(ast.get_extra(extra_start + ei), target_sym, include_assoc, include_array_len):
                     return true
             return false
         if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
             let extra_start = ast.get_data0(type_node as NodeId)
-            let param_count = ast.get_data1(type_node as NodeId)
-            let ret_node = ast.get_data2(type_node as NodeId)
-            for pi in 0..param_count:
-                if type_node_mentions_self(ast.get_extra(extra_start + pi)):
+            for pi in 0..ast.get_data1(type_node as NodeId):
+                if type_node_mentions_symbol(ast.get_extra(extra_start + pi), target_sym, include_assoc, include_array_len):
                     return true
-            return type_node_mentions_self(ret_node)
+            return type_node_mentions_symbol(ast.get_data2(type_node as NodeId), target_sym, include_assoc, include_array_len)
         if kind == NodeKind.NK_TYPE_GENERIC:
-            if ast.get_data0(type_node as NodeId) == syms.self_type:
+            if ast.get_data0(type_node as NodeId) == target_sym:
                 return true
             let extra_start = ast.get_data1(type_node as NodeId)
-            let arg_count = ast.get_data2(type_node as NodeId)
-            for ai in 0..arg_count:
-                if type_node_mentions_self(ast.get_extra(extra_start + ai)):
+            for ai in 0..ast.get_data2(type_node as NodeId):
+                if type_node_mentions_symbol(ast.get_extra(extra_start + ai), target_sym, include_assoc, include_array_len):
                     return true
         false
+
+    fn type_node_mentions_self(type_node: i32) -> bool:
+        type_node_mentions_symbol(type_node, syms.self_type, true, false)
 
     mut fn ensure_trait_object_safe(trait_sym: i32, node: i32) -> bool:
         // #2520: the trait `dyn Name` names from this module, not the last
@@ -4050,26 +3957,30 @@ impl Sema:
                     emit_error("where clause references unknown trait '" ++ trait_name ++ "'", fn_node)
             pos = pos + 2 + bound_count
 
-    fn type_decl_enum_tail_index(extra_start: i32) -> i32:
-        var pos = extra_start
+    fn type_decl_enum_tail(extra_start: i32, is_disc: bool) -> i32:
+        var pos = if is_disc: extra_start + 1 else: extra_start
         let variant_count = ast.get_extra(pos)
         pos = pos + 1
-        for vi in 0..variant_count:
-            pos = pos + 1 // variant name
+        let variant_header = if is_disc: 2 else: 1
+        for _ in 0..variant_count:
+            pos = pos + variant_header
             let payload_count = ast.get_extra(pos)
             pos = pos + 1 + payload_count
         pos
 
-    fn type_decl_disc_enum_tail_index(extra_start: i32) -> i32:
-        var pos = extra_start + 1 // skip repr_type_node
-        let variant_count = ast.get_extra(pos)
-        pos = pos + 1
-        for vi in 0..variant_count:
-            pos = pos + 1 // variant name
-            pos = pos + 1 // discriminant node (0 = auto)
-            let payload_count = ast.get_extra(pos)
-            pos = pos + 1 + payload_count
-        pos
+    // Extra index holding a type declaration's `tp_start` (`tp_count` sits at
+    // `+ 1`), or -1 for declarations that carry no type-parameter header.
+    fn type_decl_tp_header_index(node: i32) -> i32:
+        let extra_start = ast.get_data1(node as NodeId)
+        let sub_kind = type_decl_sub_kind(ast.get_data2(node as NodeId))
+        if sub_kind == TypeDeclKind.Struct:
+            let field_count = ast.get_extra(extra_start)
+            return extra_start + 1 + field_count * 4 + 1
+        if sub_kind == TypeDeclKind.Enum or sub_kind == TypeDeclKind.DiscEnum:
+            return type_decl_enum_tail(extra_start, sub_kind == TypeDeclKind.DiscEnum) + 1
+        if sub_kind == TypeDeclKind.Alias or sub_kind == TypeDeclKind.Distinct:
+            return extra_start + 2
+        -1
 
     // §2.4 (#2571): every bound an `impl[...] Drop for G[...]` places on a
     // type parameter is one `G`'s declaration places on the parameter at
@@ -4114,36 +4025,12 @@ impl Sema:
         false
 
     fn type_decl_tp_start(node: i32) -> i32:
-        let extra_start = ast.get_data1(node as NodeId)
-        let sub_kind = type_decl_sub_kind(ast.get_data2(node as NodeId))
-        if sub_kind == TypeDeclKind.Struct:
-            let field_count = ast.get_extra(extra_start)
-            return ast.get_extra(extra_start + 1 + field_count * 4 + 1)
-        if sub_kind == TypeDeclKind.Enum:
-            let tail = type_decl_enum_tail_index(extra_start)
-            return ast.get_extra(tail + 1)
-        if sub_kind == TypeDeclKind.DiscEnum:
-            let tail = type_decl_disc_enum_tail_index(extra_start)
-            return ast.get_extra(tail + 1)
-        if sub_kind == TypeDeclKind.Alias or sub_kind == TypeDeclKind.Distinct:
-            return ast.get_extra(extra_start + 2)
-        0
+        let slot = type_decl_tp_header_index(node)
+        if slot < 0: 0 else: ast.get_extra(slot)
 
     fn type_decl_tp_count(node: i32) -> i32:
-        let extra_start = ast.get_data1(node as NodeId)
-        let sub_kind = type_decl_sub_kind(ast.get_data2(node as NodeId))
-        if sub_kind == TypeDeclKind.Struct:
-            let field_count = ast.get_extra(extra_start)
-            return ast.get_extra(extra_start + 1 + field_count * 4 + 2)
-        if sub_kind == TypeDeclKind.Enum:
-            let tail = type_decl_enum_tail_index(extra_start)
-            return ast.get_extra(tail + 2)
-        if sub_kind == TypeDeclKind.DiscEnum:
-            let tail = type_decl_disc_enum_tail_index(extra_start)
-            return ast.get_extra(tail + 2)
-        if sub_kind == TypeDeclKind.Alias or sub_kind == TypeDeclKind.Distinct:
-            return ast.get_extra(extra_start + 3)
-        0
+        let slot = type_decl_tp_header_index(node)
+        if slot < 0: 0 else: ast.get_extra(slot + 1)
 
     fn type_decl_has_derive(node: i32, trait_sym: i32) -> bool:
         let meta = ast.find_type_meta(node as NodeId)
@@ -4179,15 +4066,7 @@ impl Sema:
             if get_type_kind(resolved) != TypeKind.TY_STRUCT:
                 continue
 
-            let te_start = get_type_d1(resolved)
-            let field_count = get_type_d2(resolved)
-            var has_noncopy_field = 0
-            for fi in 0..field_count:
-                let field_tid: i32 = type_extra[(te_start + fi * 3 + 1)]
-                if field_tid == 0 or is_copy(field_tid as TypeId) == 0:
-                    has_noncopy_field = 1
-                    break
-            if has_noncopy_field != 0:
+            if first_non_copy_struct_field_index(resolved, true) >= 0:
                 emit_error("cannot derive Copy for a type with non-Copy fields", decl)
             else:
                 warn_large_copy_type(type_name, tid, decl)
@@ -4243,98 +4122,15 @@ impl Sema:
             // including during this generic-template validation pass.
             update_decl_source_context(di)
             let tp_start = type_decl_tp_start(decl)
-            let extra_start = ast.get_data1(decl)
-            let sub_kind = type_decl_sub_kind(ast.get_data2(decl))
-
-            if sub_kind == TypeDeclKind.Struct:
-                let field_count = ast.get_extra(extra_start)
-                for fi in 0..field_count:
-                    let field_type = ast.get_extra(extra_start + 1 + fi * 3 + 1)
-                    validate_type_expr_with_type_params(field_type, tp_start, tp_count)
-                continue
-
-            if sub_kind == TypeDeclKind.Enum:
-                var pos = extra_start
-                let variant_count = ast.get_extra(pos)
-                pos = pos + 1
-                for vi in 0..variant_count:
-                    pos = pos + 1 // variant name
-                    let payload_count = ast.get_extra(pos)
-                    pos = pos + 1
-                    for pi in 0..payload_count:
-                        let payload_ty = ast.get_extra(pos + pi)
-                        validate_type_expr_with_type_params(payload_ty, tp_start, tp_count)
-                    pos = pos + payload_count
-                continue
-
-            if sub_kind == TypeDeclKind.DiscEnum:
-                var pos = extra_start + 1 // skip repr_type_node
-                let variant_count = ast.get_extra(pos)
-                pos = pos + 1
-                for vi in 0..variant_count:
-                    pos = pos + 1 // variant name
-                    pos = pos + 1 // discriminant node (0 = auto)
-                    let payload_count = ast.get_extra(pos)
-                    pos = pos + 1
-                    for pi in 0..payload_count:
-                        let payload_ty = ast.get_extra(pos + pi)
-                        validate_type_expr_with_type_params(payload_ty, tp_start, tp_count)
-                    pos = pos + payload_count
-                continue
-
-            if sub_kind == TypeDeclKind.Alias or sub_kind == TypeDeclKind.Distinct:
-                validate_type_expr_with_type_params(ast.get_extra(extra_start), tp_start, tp_count)
+            for value_node in type_decl_value_type_nodes(decl):
+                validate_type_expr_with_type_params(value_node, tp_start, tp_count)
 
         local_file_id = saved_file_id
         current_module_path = saved_module_path
         current_module_has_ci = saved_module_has_ci
 
     fn type_expr_mentions_type_param(type_node: i32, tp_sym: i32) -> bool:
-        if type_node == 0:
-            return false
-        let kind = ast.kind(type_node as NodeId)
-        if kind == NodeKind.NK_TYPE_NAMED:
-            return ast.get_data0(type_node as NodeId) == tp_sym
-        if kind == NodeKind.NK_TYPE_GENERIC:
-            if ast.get_data0(type_node as NodeId) == tp_sym:
-                return true
-            let extra_start = ast.get_data1(type_node as NodeId)
-            let arg_count = ast.get_data2(type_node as NodeId)
-            for ai in 0..arg_count:
-                if type_expr_mentions_type_param(ast.get_extra(extra_start + ai), tp_sym):
-                    return true
-            return false
-        if kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_OPTIONAL or kind == NodeKind.NK_TYPE_SLICE:
-            return type_expr_mentions_type_param(ast.get_data0(type_node as NodeId), tp_sym)
-        if kind == NodeKind.NK_TYPE_ARRAY:
-            if type_expr_mentions_type_param(ast.get_data0(type_node as NodeId), tp_sym):
-                return true
-            // D119 Amendment 1 (#2311): a generic length (`[T; N]`) is a
-            // mention of N. Without this the walk called `[i32; N]` fixed by
-            // the signature alone, and the expected-type probe resolved it
-            // with N unbound — erroring and consuming the length node before
-            // call inference could bind N from the argument.
-            let len_node = ast.get_data2(type_node as NodeId)
-            if len_node != 0:
-                let len_kind = ast.kind(len_node as NodeId)
-                if (len_kind == NodeKind.NK_TYPE_NAMED or len_kind == NodeKind.NK_IDENT) and ast.get_data0(len_node as NodeId) == tp_sym:
-                    return true
-            return false
-        if kind == NodeKind.NK_TYPE_TUPLE:
-            let extra_start = ast.get_data0(type_node as NodeId)
-            let elem_count = ast.get_data1(type_node as NodeId)
-            for ei in 0..elem_count:
-                if type_expr_mentions_type_param(ast.get_extra(extra_start + ei), tp_sym):
-                    return true
-            return false
-        if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
-            let extra_start = ast.get_data0(type_node as NodeId)
-            let param_count = ast.get_data1(type_node as NodeId)
-            for pi in 0..param_count:
-                if type_expr_mentions_type_param(ast.get_extra(extra_start + pi), tp_sym):
-                    return true
-            return type_expr_mentions_type_param(ast.get_data2(type_node as NodeId), tp_sym)
-        false
+        type_node_mentions_symbol(type_node, tp_sym, false, true)
 
     fn type_param_mentions_any_param_type(tp_sym: i32, param_start: i32, param_count: i32) -> bool:
         for pi in 0..param_count:
@@ -4459,20 +4255,29 @@ impl Sema:
             return lookup_named_type_visible(order_sym)
         0
 
+    fn sig_receiver_deref_type(sig_idx: i32) -> i32:
+        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
+        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
+            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        recv_ty
+
+    fn fn_node_short_name(fn_node: i32) -> str:
+        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node as NodeId))
+        let dot = raw_name.rfind(".")
+        if dot >= 0: raw_name.slice(dot + 1, raw_name.len()) else: with_str_clone_ref(raw_name)
+
     // Which hardware atomic intrinsic an `impl[T] Atomic[T]` method lowers to
     // (#3483, D65). Sema owns the name classification; MirLower reads it.
     fn atomic_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
         if sig_idx < 0 or sig_get_param_count(sig_idx) < 2:
             return MirIntrinsic.NONE
-        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
-        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
-            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        let recv_ty = sig_receiver_deref_type(sig_idx)
         if get_type_kind(recv_ty as TypeId) != TypeKind.TY_GENERIC_INST:
             return MirIntrinsic.NONE
         if pool_resolve_symbol(get_type_d0(recv_ty as TypeId)) != "Atomic":
             return MirIntrinsic.NONE
         let raw_name = pool_resolve_symbol(ast.get_data0(fn_node as NodeId))
-        let name = if raw_name.starts_with("Atomic."): raw_name.slice(7, raw_name.len()) else: raw_name
+        let name = if raw_name.starts_with("Atomic."): raw_name.slice(7, raw_name.len()) else: with_str_clone_ref(raw_name)
         if name == "load": return MirIntrinsic.ATOMIC_LOAD
         if name == "store": return MirIntrinsic.ATOMIC_STORE
         if name == "swap": return MirIntrinsic.ATOMIC_SWAP
@@ -4492,9 +4297,7 @@ impl Sema:
     fn channel_endpoint_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
         if sig_idx < 0 or sig_get_param_count(sig_idx) < 1:
             return MirIntrinsic.NONE
-        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
-        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
-            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        let recv_ty = sig_receiver_deref_type(sig_idx)
         if get_type_kind(recv_ty as TypeId) != TypeKind.TY_GENERIC_INST:
             return MirIntrinsic.NONE
         let owner = pool_resolve_symbol(get_type_d0(recv_ty as TypeId))
@@ -4511,9 +4314,7 @@ impl Sema:
     fn primitive_unary_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
         if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.Read or sig_get_param_count(sig_idx) != 1:
             return MirIntrinsic.NONE
-        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
-        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
-            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        let recv_ty = sig_receiver_deref_type(sig_idx)
         let tk = get_type_kind(recv_ty as TypeId)
         if tk != TypeKind.TY_STR and tk != TypeKind.TY_INT:
             return MirIntrinsic.NONE
@@ -4541,16 +4342,13 @@ impl Sema:
     fn primitive_float_math_method_id(fn_node: i32, sig_idx: i32) -> i32:
         if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.Read or sig_get_param_count(sig_idx) < 1:
             return -1
-        var recv_ty = resolve_alias(sig_param_type(sig_idx, 0) as TypeId) as i32
-        if get_type_kind(recv_ty as TypeId) == TypeKind.TY_REF:
-            recv_ty = resolve_alias(get_type_d0(recv_ty as TypeId) as TypeId) as i32
+        let recv_ty = sig_receiver_deref_type(sig_idx)
         if get_type_kind(recv_ty as TypeId) != TypeKind.TY_FLOAT:
             return -1
         let raw_name = pool_resolve_symbol(ast.get_data0(fn_node as NodeId))
         if not (raw_name.starts_with("f32.") or raw_name.starts_with("f64.")):
             return -1
-        let dot = raw_name.rfind(".")
-        let name = raw_name.slice(dot + 1, raw_name.len())
+        let name = fn_node_short_name(fn_node)
         let mapped = if name == "abs": "fabs" else if name == "mul_add": "fma" else: name
         math_fn_lookup(mapped)
 
@@ -4565,9 +4363,7 @@ impl Sema:
         if get_type_kind(ret_ty as TypeId) != TypeKind.TY_GENERIC_INST:
             return MirIntrinsic.NONE
         let owner = pool_resolve_symbol(get_type_d0(ret_ty as TypeId))
-        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node as NodeId))
-        let dot = raw_name.rfind(".")
-        let name = if dot >= 0: raw_name.slice(dot + 1, raw_name.len()) else: raw_name
+        let name = fn_node_short_name(fn_node)
         if owner == "List":
             if name == "with_capacity": return MirIntrinsic.LIST_WITH_CAPACITY
             if name == "new_in": return MirIntrinsic.LIST_NEW_IN
@@ -4590,9 +4386,7 @@ impl Sema:
         let base_sym = get_type_d0(recv_ty as TypeId)
         if base_sym != syms.option and base_sym != syms.result:
             return MirIntrinsic.NONE
-        let raw_name = pool_resolve_symbol(ast.get_data0(fn_node as NodeId))
-        let dot = raw_name.rfind(".")
-        let name = if dot >= 0: raw_name.slice(dot + 1, raw_name.len()) else: raw_name
+        let name = fn_node_short_name(fn_node)
         if name == "unwrap": return MirIntrinsic.OPT_UNWRAP
         if name == "expect": return MirIntrinsic.OPT_EXPECT
         MirIntrinsic.NONE
@@ -4603,27 +4397,20 @@ impl Sema:
         let method_name = pool_resolve_symbol(method_sym)
         if method_name == "load" and arg_index == 0: return order_type
         if method_name == "store" and arg_index == 1: return order_type
-        if method_name == "compare_exchange" and (arg_index == 2 or arg_index == 3): return order_type
-        if method_name == "compare_exchange_weak" and (arg_index == 2 or arg_index == 3): return order_type
+        if (method_name == "compare_exchange" or method_name == "compare_exchange_weak") and (arg_index == 2 or arg_index == 3): return order_type
         // swap, fetch_add, fetch_sub, etc.: arg 1 is the ordering
         if arg_index == 1 and method_name != "load" and method_name != "store" and method_name != "compare_exchange" and method_name != "compare_exchange_weak":
             return order_type
         0
 
+    fn atomic_order_rank(order: i32) -> i32:
+        if order == 0: 0
+        else if order == 1 or order == 2: 1
+        else if order == 3: 2
+        else: 3
+
     fn atomic_order_stronger_than(left: i32, right: i32) -> bool:
-        if left < 0 or right < 0:
-            return false
-        let left_rank =
-            if left == 0: 0
-            else if left == 1 or left == 2: 1
-            else if left == 3: 2
-            else: 3
-        let right_rank =
-            if right == 0: 0
-            else if right == 1 or right == 2: 1
-            else if right == 3: 2
-            else: 3
-        if left_rank > right_rank: true else: false
+        left >= 0 and right >= 0 and atomic_order_rank(left) > atomic_order_rank(right)
 
     // Validate ordering constraints for Atomic methods.
     // Checks disc enum variant value at sema time.
@@ -4656,22 +4443,14 @@ impl Sema:
     fn try_resolve_disc_enum_value(node: i32) -> i32:
         if node == 0: return -1
         let kind = ast.kind(node as NodeId)
-        // Order.Acquire → NK_FIELD_ACCESS on Order type
-        if kind == NodeKind.NK_FIELD_ACCESS:
-            let field_sym = ast.get_data1(node as NodeId)
-            let field_name = pool_resolve_symbol(field_sym)
-            if field_name == "Relaxed": return 0
-            if field_name == "Acquire": return 1
-            if field_name == "Release": return 2
-            if field_name == "AcqRel": return 3
-            if field_name == "SeqCst": return 4
-        // .Acquire → NK_VARIANT_SHORTHAND
-        if kind == NodeKind.NK_VARIANT_SHORTHAND:
-            let var_sym = ast.get_data0(node as NodeId)
-            let var_name = pool_resolve_symbol(var_sym)
-            if var_name == "Relaxed": return 0
-            if var_name == "Acquire": return 1
-            if var_name == "Release": return 2
-            if var_name == "AcqRel": return 3
-            if var_name == "SeqCst": return 4
+        let variant_sym =
+            if kind == NodeKind.NK_FIELD_ACCESS: ast.get_data1(node as NodeId)
+            else if kind == NodeKind.NK_VARIANT_SHORTHAND: ast.get_data0(node as NodeId)
+            else: return -1
+        let name = pool_resolve_symbol(variant_sym)
+        if name == "Relaxed": return 0
+        if name == "Acquire": return 1
+        if name == "Release": return 2
+        if name == "AcqRel": return 3
+        if name == "SeqCst": return 4
         -1
