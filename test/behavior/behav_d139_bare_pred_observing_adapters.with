@@ -1,0 +1,77 @@
+//! expect-stdout: str 2 1 2 true false true 5 1
+//! expect-stdout: str-pipe 2 1 2 true false true 5 1
+//! expect-stdout: res 2 1 2 true false false 20 1 2
+//! expect-stdout: res-pipe 2 1 2 true false false 20 1 2
+//! expect-stdout: drops 3
+
+// Bare named predicates (`fn(&U) -> bool` and `Type.method` values) across all
+// 8 observing iterator adapters over `Iter[&str]` and `Iter[&Res]`, pinning
+// current behavior before any twin-elimination change.
+
+var DROPS: i32 = 0
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop():
+        DROPS += 1
+
+impl Res:
+    fn is_big() -> bool: self.id >= 20
+
+fn is_big(r: &Res) -> bool: r.id >= 20
+fn is_small(r: &Res) -> bool: r.id < 20
+fn is_long(s: &str) -> bool: s.len() > 3
+fn is_short(s: &str) -> bool: s.len() <= 3
+fn is_empty_str(s: &str) -> bool: s.is_empty()
+
+fn main:
+    let words: List[str] = ["hi", "hello", "world"]
+    let sf = words.iter().filter(is_long).count()
+    let stw = words.iter().take_while(is_short).count()
+    let ssw = words.iter().skip_while(is_short).count()
+    let sany = words.iter().any(is_long)
+    let sall = words.iter().all(is_long)
+    let snone = words.iter().none(is_empty_str)
+    let sfind = words.iter().find(is_long).unwrap().len()
+    let spos = words.iter().position(is_long).unwrap()
+    print(f"str {sf} {stw} {ssw} {sany} {sall} {snone} {sfind} {spos}")
+
+    let pf = words |> filter(is_long) |> count()
+    let ptw = words |> take_while(is_short) |> count()
+    let psw = words |> skip_while(is_short) |> count()
+    let pany = words |> any(is_long)
+    let pall = words |> all(is_long)
+    let pnone = words |> none(is_empty_str)
+    let pfind = (words |> find(is_long)).unwrap().len()
+    let ppos = (words |> position(is_long)).unwrap()
+    print(f"str-pipe {pf} {ptw} {psw} {pany} {pall} {pnone} {pfind} {ppos}")
+
+    {
+        var items: List[Res] = []
+        items.push(Res { id: 10 })
+        items.push(Res { id: 20 })
+        items.push(Res { id: 30 })
+
+        let rf = items.iter().filter(is_big).count()
+        let rtw = items.iter().take_while(is_small).count()
+        let rsw = items.iter().skip_while(is_small).count()
+        let rany = items.iter().any(is_big)
+        let rall = items.iter().all(is_big)
+        let rnone = items.iter().none(is_small)
+        let rfind = items.iter().find(is_big).unwrap().id
+        let rpos = items.iter().position(is_big).unwrap()
+        let rmethod = items.iter().filter(Res.is_big).count()
+        print(f"res {rf} {rtw} {rsw} {rany} {rall} {rnone} {rfind} {rpos} {rmethod}")
+
+        let prf = items.iter() |> filter(is_big) |> count()
+        let prtw = items.iter() |> take_while(is_small) |> count()
+        let prsw = items.iter() |> skip_while(is_small) |> count()
+        let prany = items.iter() |> any(is_big)
+        let prall = items.iter() |> all(is_big)
+        let prnone = items.iter() |> none(is_small)
+        let prfind = (items.iter() |> find(is_big)).unwrap().id
+        let prpos = (items.iter() |> position(is_big)).unwrap()
+        let prmethod = items.iter() |> filter(Res.is_big) |> count()
+        print(f"res-pipe {prf} {prtw} {prsw} {prany} {prall} {prnone} {prfind} {prpos} {prmethod}")
+    }
+    print(f"drops {DROPS}")

@@ -1,0 +1,18 @@
+//! expect-error: cannot mutate `owner` while `v` is a live view into it
+//! expect-check-fail-not: type mismatch
+// D139 with T := &U (Rule 0): copying `&Res` out of `&&Res` preserves the
+// original origin, so mutating `owner` while `v` is live is refused.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn observe(r: &Res): print(f"{r.id}")
+
+fn main:
+    var owner = Res { id: 10 }
+    let r = &owner
+    let rr = &r
+    let v: &Res = rr
+    owner.id = 20
+    observe(v)
