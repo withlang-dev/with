@@ -133,6 +133,13 @@ pub fn run_package_interface_check_action(ctx: ActionCtx) -> i32:
     let built = cb_run(ctx, "build", &[cb_abs(root, compiler), "build", cb_abs(root, root_path), "--emit-obj", "--bundle-corpus", corpus, "--emit-bundle-interface", cb_abs(root, prefix ++ ".wi"), "--emit-bundle-manifest", cb_abs(root, prefix ++ ".manifest"), "--bundle-fingerprint", cb_abs(root, prefix ++ ".fp"), "-O1", "-o", cb_abs(root, prefix ++ ".o")])
     if built.rc != 0:
         return cb_fail(ctx, f"the package's bundle build failed with exit code {built.rc}\n" ++ built.stderr)
+    if built.stderr.contains("warning: bundle interface:"):
+        return cb_fail(ctx, "package bundle build emitted unexpected D39 warnings:\n" ++ built.stderr)
+    let wi_text = fs.read_text(prefix ++ ".wi")
+    if wi_text.contains("private_helper") or wi_text.contains("park_privately"):
+        return cb_fail(ctx, "package bundle interface leaked an unreferenced private function:\n" ++ wi_text)
+    if not wi_text.contains("@[suspends]") or not wi_text.contains("from DEFAULT_TAG"):
+        return cb_fail(ctx, "package bundle interface did not record inferred `@[suspends]` or `from DEFAULT_TAG`:\n" ++ wi_text)
     let checked = cb_run(ctx, "check-wi", &[cb_abs(root, compiler), "check", cb_abs(root, prefix ++ ".wi"), "--bundle-corpus", corpus, "--bundle-fingerprint", cb_abs(root, prefix ++ ".wi.fp")])
     if checked.rc != 0:
         return cb_fail(ctx, f"check of the package's interface failed with exit code {checked.rc}\n" ++ checked.stderr)
@@ -141,6 +148,8 @@ pub fn run_package_interface_check_action(ctx: ActionCtx) -> i32:
     if source_fp.len() != 64 or source_fp != wi_fp:
         return cb_fail(ctx, "the interface's fingerprint (" ++ wi_fp ++ ") differs from the source's (" ++ source_fp ++ "); diff " ++ prefix ++ ".fp.tsv against " ++ prefix ++ ".wi.fp.tsv")
     var wrong = 0
+    let run_labels = ["ok_inferred_return_and_origins", "ok_generic_function_instantiated", "ok_generic_type_and_methods", "ok_comptime_function_reaches_a_private_one", "ok_suspends_allowed", "ok_inferred_global_origin_read"]
+    let source_run_outputs = []
     for rel in programs:
         let path = dir ++ "/" ++ rel
         let first = cb_first_line(fs.read_text(path))
@@ -154,7 +163,14 @@ pub fn run_package_interface_check_action(ctx: ActionCtx) -> i32:
         if not source_right:
             wrong = wrong + 1
             eprint("package-interface-check: " ++ rel ++ " against the package's source: expected " ++ (if wants_ok: "ok" else: "an error containing `" ++ fragment ++ "`") ++ "\n" ++ from_source.stderr)
-    // The package's source is removed before anything is checked against
+    for rlabel in run_labels:
+        let rpath = dir ++ "/app/" ++ rlabel ++ ".with"
+        let srun = cb_run(ctx, rlabel ++ ".source.run", &[cb_abs(root, compiler), "run", cb_abs(root, rpath)])
+        if srun.rc != 0:
+            wrong = wrong + 1
+            eprint("package-interface-check: `run` of " ++ rlabel ++ " against source failed\n" ++ srun.stderr)
+        source_run_outputs.push(srun.stdout)
+    // The package's source is removed before anything is checked or run against
     // the bundle: a bundled module resolves from its interface, so the
     // source need not exist, and nothing can be read from it.
     let package_source = fs.read_text(dir ++ "/lib/shapes.with")
@@ -170,6 +186,24 @@ pub fn run_package_interface_check_action(ctx: ActionCtx) -> i32:
         if not interface_right:
             wrong = wrong + 1
             eprint("package-interface-check: " ++ rel ++ " against the package's interface: expected " ++ (if wants_ok: "ok" else: "an error containing `" ++ fragment ++ "`") ++ "\n" ++ from_interface.stderr)
+    var ri = 0
+    for rlabel in run_labels:
+        let rpath = dir ++ "/app/" ++ rlabel ++ ".with"
+        let irun = cb_run(ctx, rlabel ++ ".interface.run", &[cb_abs(root, compiler), "run", "--link-bundle", cb_abs(root, prefix), cb_abs(root, rpath)])
+        if irun.rc != 0 or irun.stdout != source_run_outputs[ri]:
+            wrong = wrong + 1
+            eprint("package-interface-check: `run --link-bundle` of " ++ rlabel ++ " differed from source (rc=" ++ f"{irun.rc}" ++ ")\nexpected: " ++ source_run_outputs[ri] ++ "\ngot: " ++ irun.stdout ++ irun.stderr)
+        ri += 1
+    let built_bin = dir ++ "/bundle/hidden_source_app"
+    let ibuild = cb_run(ctx, "hidden.build", &[cb_abs(root, compiler), "build", cb_abs(root, dir ++ "/app/ok_generic_function_instantiated.with"), "--link-bundle", cb_abs(root, prefix), "-O1", "-o", cb_abs(root, built_bin)])
+    if ibuild.rc != 0:
+        wrong = wrong + 1
+        eprint("package-interface-check: `build --link-bundle` with hidden source failed\n" ++ ibuild.stderr)
+    else:
+        let brun = cb_run(ctx, "hidden.build.run", &[cb_abs(root, built_bin)])
+        if brun.rc != 0 or brun.stdout != source_run_outputs[1]:
+            wrong = wrong + 1
+            eprint("package-interface-check: binary built with `build --link-bundle` differed from source\n" ++ brun.stdout ++ brun.stderr)
     // The importer reads the interface, never the body: a function added to
     // the package's source after its bundle was built is not there, for
     // `check` and for `run` alike. (`run` once dropped `--link-bundle` and

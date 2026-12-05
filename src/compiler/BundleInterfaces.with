@@ -56,6 +56,16 @@ fn bundle_corpus_base(corpus: &str) -> str:
 // (a migrated corpus's object runs none, D38 Level 0).
 fn bundle_corpus_is_tree(corpus: &str): corpus.starts_with("tree:")
 
+// #3401: a tree bundle whose root directory holds a `with.toml` is a package
+// bundle (`pub` boundary, plus only the private helpers carried generics,
+// `comptime fn`s, types or view origins reach). A tree bundle without
+// `with.toml` (such as `compiler-bundle` for `internals-tests`) is
+// intra-package and exports every declaration.
+fn bundle_corpus_is_package(corpus: &str) -> bool:
+    if not bundle_corpus_is_tree(corpus): return false
+    let first_dir = bundle_corpus_base(corpus).split(",")[0]
+    with_fs_read_file(first_dir ++ "/with.toml").len() > 0
+
 // The initializers of the tree bundles this compile links (`init <symbol>`
 // in each manifest), in `--link-bundle` order.
 var g_bundle_init_symbols: List[str] = []

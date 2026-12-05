@@ -1,4 +1,4 @@
-//! expect-error: this closure consumes its capture and may be invoked once
+//! expect-error: invokes its parameter more than once
 
 // #3401: each invokes its callable parameter twice.
 use shapes

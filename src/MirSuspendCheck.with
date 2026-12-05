@@ -293,11 +293,14 @@ fn suspend_callee_sym(body: &MirBody, operand_id: i32) -> i32:
         return 0
     body.const_d0[const_id]
 
-fn suspend_term_directly_yields(body: &MirBody, bb: i32) -> bool:
+fn suspend_term_directly_yields(sema: &Sema, body: &MirBody, bb: i32) -> bool:
     if body.term_kind(bb) != TermKind.TK_CALL:
         return false
     let call_id = body.term_data1(bb)
-    suspend_is_scheduler_yield_intrinsic(body.call_intrinsic(call_id))
+    if suspend_is_scheduler_yield_intrinsic(body.call_intrinsic(call_id)):
+        return true
+    let callee = suspend_callee_sym(body, body.term_data0(bb))
+    callee != 0 and sema.suspending_fns.contains(callee) and sema.pool_resolve(callee) != "Condvar.wait"
 
 fn suspend_build_body_index(mir_mod: &MirModule):
     let body_by_fn: HashMap[i32, i32, Minted] = [:]
@@ -314,9 +317,9 @@ fn suspend_body_index_for_sym(body_by_fn: &HashMap[i32, i32, Minted], fn_sym: i3
         return -1
     body_by_fn.get(fn_sym).unwrap()
 
-fn suspend_body_has_direct_yield(body: &MirBody) -> bool:
+fn suspend_body_has_direct_yield(sema: &Sema, body: &MirBody) -> bool:
     for bb in 0..body.block_count():
-        if suspend_term_directly_yields(body, bb):
+        if suspend_term_directly_yields(sema, body, bb):
             return true
     false
 
@@ -456,13 +459,13 @@ fn suspend_body_calls_may_suspend(body: &MirBody, body_by_fn: &HashMap[i32, i32,
             return true
     false
 
-fn suspend_compute_may_suspend(mir_mod: &MirModule, body_by_fn: &HashMap[i32, i32, Minted]):
+fn suspend_compute_may_suspend(sema: &Sema, mir_mod: &MirModule, body_by_fn: &HashMap[i32, i32, Minted]):
     let body_count = mir_mod.bodies.len()
     let body_may_suspend = suspend_bits_fill(body_count, 0)
     var any_direct_yield = false
     for bi in 0..body_count:
         let body = &mir_mod.bodies[bi]
-        if suspend_body_has_direct_yield(body):
+        if suspend_body_has_direct_yield(sema, body):
             body_may_suspend.vset(bi as i32, 1)
             any_direct_yield = true
     if not any_direct_yield:
@@ -480,10 +483,10 @@ fn suspend_compute_may_suspend(mir_mod: &MirModule, body_by_fn: &HashMap[i32, i3
                 changed = 1
     body_may_suspend
 
-fn suspend_term_may_suspend(body: &MirBody, body_by_fn: &HashMap[i32, i32, Minted], body_may_suspend: SuspendBits, bb: i32) -> i32:
+fn suspend_term_may_suspend(sema: &Sema, body: &MirBody, body_by_fn: &HashMap[i32, i32, Minted], body_may_suspend: SuspendBits, bb: i32) -> i32:
     if body.term_kind(bb) != TermKind.TK_CALL:
         return 0
-    if suspend_term_directly_yields(body, bb):
+    if suspend_term_directly_yields(sema, body, bb):
         return 1
     if suspend_call_passes_suspending_closure(body, body_by_fn, body_may_suspend, bb):
         return 1
@@ -516,9 +519,9 @@ fn suspend_body_has_guard_local(sema: &Sema, body: &MirBody) -> bool:
             return true
     false
 
-fn suspend_body_has_may_suspend_term(body: &MirBody, body_by_fn: &HashMap[i32, i32, Minted], body_may_suspend: SuspendBits) -> bool:
+fn suspend_body_has_may_suspend_term(sema: &Sema, body: &MirBody, body_by_fn: &HashMap[i32, i32, Minted], body_may_suspend: SuspendBits) -> bool:
     for bb in 0..body.block_count():
-        if suspend_term_may_suspend(body, body_by_fn, body_may_suspend, bb) != 0:
+        if suspend_term_may_suspend(sema, body, body_by_fn, body_may_suspend, bb) != 0:
             return true
     false
 
@@ -865,7 +868,8 @@ fn suspend_emit_no_suspend_error(diags: DiagnosticList, sema: &Sema, body: &MirB
     else:
         let callee = suspend_callee_sym(body, body.term_data0(bb))
         let callee_idx = suspend_body_index_for_sym(body_by_fn, callee)
-        if callee != 0 and callee_idx >= 0 and callee_idx < body_may_suspend.vlen() as i32 and body_may_suspend.vget(callee_idx) != 0:
+        let callee_suspends = callee != 0 and ((callee_idx >= 0 and callee_idx < body_may_suspend.vlen() as i32 and body_may_suspend.vget(callee_idx) != 0) or sema.suspending_fns.contains(callee))
+        if callee_suspends:
             // D69: the loop over a generator runs the generator's body.
             if sema.generator_mir_only_fns.contains(callee):
                 let gen_fn: i32 = sema.generator_mir_only_fns.get(callee).unwrap()
@@ -925,7 +929,7 @@ fn suspend_check_body(ast: &AstPool, sema: &Sema, body_by_fn: &HashMap[i32, i32,
     let guard_count = guard_locals.len() as i32
     if guard_count == 0:
         return out
-    if suspend_body_has_may_suspend_term(body, body_by_fn, body_may_suspend) == false:
+    if suspend_body_has_may_suspend_term(sema, body, body_by_fn, body_may_suspend) == false:
         return out
 
     let liveness = suspend_liveness(sema, body)
@@ -937,7 +941,7 @@ fn suspend_check_body(ast: &AstPool, sema: &Sema, body_by_fn: &HashMap[i32, i32,
     let reported_origins: List[i32] = []
 
     for bb in 0..bb_count:
-        if suspend_term_may_suspend(body, body_by_fn, body_may_suspend, bb) == 0:
+        if suspend_term_may_suspend(sema, body, body_by_fn, body_may_suspend, bb) == 0:
             continue
         let bits = suspend_copy_block_bits(live_out, local_count, bb)
         suspend_transfer_term(bits, sema, body, bb)
@@ -992,7 +996,7 @@ fn suspend_check_no_suspend_body(ast: &AstPool, sema: &Sema, body_by_fn: &HashMa
         let no_suspend_node = body.term_no_suspend_node(bb)
         if no_suspend_node == 0:
             continue
-        if suspend_term_may_suspend(body, body_by_fn, body_may_suspend, bb) == 0:
+        if suspend_term_may_suspend(sema, body, body_by_fn, body_may_suspend, bb) == 0:
             continue
         let site = suspend_no_suspend_site_span(ast, body, bb, no_suspend_node)
         if suspend_reported_no_suspend_site(reported_starts, reported_ends, reported_nodes, site, no_suspend_node):
@@ -1530,7 +1534,7 @@ fn mir_mark_last_use_holds(sema: &Sema, body: MirBody) -> MirBody:
 fn check_no_await_guard_suspends(mir_mod: &MirModule, ast: &AstPool, sema: &Sema, diags: DiagnosticList):
     var out = diags
     let body_by_fn = suspend_build_body_index(mir_mod)
-    let body_may_suspend = suspend_compute_may_suspend(mir_mod, body_by_fn)
+    let body_may_suspend = suspend_compute_may_suspend(sema, mir_mod, body_by_fn)
     for bi in 0..mir_mod.bodies.len():
         let body = &mir_mod.bodies[bi]
         out = suspend_check_no_suspend_body(ast, sema, body_by_fn, body_may_suspend, body, out)

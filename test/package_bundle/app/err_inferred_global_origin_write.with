@@ -1,0 +1,10 @@
+//! expect-error: mutates global `DEFAULT_TAG` while `r` is a live view into it
+
+// #3401: default_tag returns a view of a private global without writing `from`;
+// the interface infers `from DEFAULT_TAG` so writing it while `r` is live fails.
+use shapes
+
+fn main:
+    let r: &i32 = default_tag()
+    reset_default_tag()
+    print(*r)

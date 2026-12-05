@@ -1,0 +1,13 @@
+//! expect-error: E0701
+
+// #3401: wait_step may suspend; holding a `@[no_await_guard]` value across it
+// is refused against source and bundle alike.
+use shapes
+
+@[no_await_guard]
+type Guard { value: i32 }
+
+fn main:
+    let held = Guard { value: 1 }
+    let _ = wait_step(1)
+    assert(held.value == 1)

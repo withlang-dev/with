@@ -1,0 +1,7 @@
+//! expect: ok
+
+// #3401: calling a suspending package function outside `no_suspend` / guards.
+use shapes
+
+fn main:
+    print(wait_step(41))
