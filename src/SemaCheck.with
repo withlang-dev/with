@@ -185,11 +185,7 @@ fn sema_regex_compile_options(flags: &str) -> i32:
     options
 
 fn sema_path_is_std_implementation(path: &str) -> bool:
-    if path.starts_with("lib/std/") or path.starts_with("<embedded-std>/"):
-        return true
-    if path.contains("/lib/std/") or path.contains("\\lib\\std\\"):
-        return true
-    false
+    sema_tier_path_is_std_implementation(path)
 
 // The source path of std module `name` (lib/std/<name>.with), in the tree or
 // embedded.
@@ -200,25 +196,15 @@ fn sema_path_is_std_module(path: &str, name: &str) -> bool:
 
 // The resolver owns the judgment (Resolve.resolve_path_is_runtime): the same
 // paths it lets import the runtime are the ones Sema treats as its own.
-fn sema_path_is_runtime_implementation(path: &str) -> bool:
-    if resolve_path_is_runtime(path): true else: false
+fn sema_path_is_runtime_implementation(path: &str) -> bool: resolve_path_is_runtime(path)
 
 fn sema_path_is_migrated_regex_implementation(path: &str) -> bool:
-    if path.starts_with("lib/std/engines/pcre2/") or path.starts_with("<embedded-std>/std/engines/pcre2/"):
-        return true
-    if path.contains("/lib/std/engines/pcre2/") or path.contains("\\lib\\std\\engines\\pcre2\\"):
-        return true
-    false
+    path.starts_with("lib/std/engines/pcre2/") or path.starts_with("<embedded-std>/std/engines/pcre2/") or path.contains("/lib/std/engines/pcre2/") or path.contains("\\lib\\std\\engines\\pcre2\\")
 
 fn sema_name_is_compiler_abi_extern(name: &str) -> bool:
-    if name.starts_with("with_") or name.starts_with("wl_") or name.starts_with("rt_"):
-        return true
-    if name == "str_from_byte" or name == "i64_to_string" or name == "exit":
-        return true
-    false
+    name.starts_with("with_") or name.starts_with("wl_") or name.starts_with("rt_") or name == "str_from_byte" or name == "i64_to_string" or name == "exit"
 
-fn sema_path_is_compiler_source_implementation(path: &str) -> bool:
-    if resolve_path_is_compiler_source(path): true else: false
+fn sema_path_is_compiler_source_implementation(path: &str) -> bool: resolve_path_is_compiler_source(path)
 
 fn sema_path_is_user_lint_source(path: &str) -> bool:
     if path.len() == 0:
@@ -380,119 +366,83 @@ impl Sema:
             i = i + 1
         false
 
-    mut fn can_auto_ref_arg(expected: i32, actual: i32) -> bool:
+    // Single source of truth for non-generic auto-ref eligibility shared by
+    // can_auto_ref_arg and can_auto_ref_arg_frozen: returns 1 (eligible),
+    // 0 (ineligible), or -1 (both pointee and actual are TY_GENERIC_INST).
+    fn can_auto_ref_arg_leaf(expected: i32, actual: i32) -> i32:
         if expected == 0 or actual == 0:
-            return false
+            return 0
         let expected_resolved = resolve_alias(expected as TypeId)
-        if get_type_kind(expected_resolved) != TypeKind.TY_REF:
-            return false
-        if get_type_d1(expected_resolved) != 0:
-            return false
+        if get_type_kind(expected_resolved) != TypeKind.TY_REF or get_type_d1(expected_resolved) != 0:
+            return 0
         let pointee = get_type_d0(expected_resolved)
         if pointee == 0:
-            return false
+            return 0
         let pointee_resolved = resolve_alias(pointee as TypeId)
         let actual_resolved = resolve_alias(actual as TypeId)
         if pointee_resolved == actual_resolved:
-            return true
-        // §4.2.6 (#2336): a narrower integer widens into the pointee, the
-        // rule types_compatible accepted; the reference is then of the
-        // widened temporary MIR materializes (lower_auto_ref_call_arg). The
-        // value went by value before, and an `&i64` read an `i32` place
-        // eight bytes wide.
+            return 1
+        // §4.2.6 (#2336): a narrower integer widens into the pointee.
         if is_plain_numeric_type(pointee_resolved as i32) and is_plain_numeric_type(actual_resolved as i32):
-            return if auto_ref_narrows(pointee_resolved as i32, actual_resolved as i32): false else: true
-        // §4.4a (#2774): a discriminant enum is its integer value and is
-        // referenced as a temporary of the pointee's type, as a narrower
-        // integer is. Unreferenced it went by value, and an `&i64` read the
-        // enum's four bytes and the next field's.
+            return (not auto_ref_narrows(pointee_resolved as i32, actual_resolved as i32)) as i32
+        // §4.4a (#2774): a discriminant enum converts as its integer repr.
         if enum_repr_type(actual_resolved as i32) != 0 and get_type_kind(pointee_resolved) == TypeKind.TY_INT:
-            return if auto_ref_narrows(pointee_resolved as i32, actual_resolved as i32): false else: true
+            return (not auto_ref_narrows(pointee_resolved as i32, actual_resolved as i32)) as i32
         let pointee_kind = get_type_kind(pointee_resolved)
         let actual_kind = get_type_kind(actual_resolved)
-        if pointee_kind == TypeKind.TY_STRUCT and actual_kind == TypeKind.TY_STRUCT:
-            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32)
-        if pointee_kind == TypeKind.TY_ENUM and actual_kind == TypeKind.TY_ENUM:
-            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32)
-        // §3.9: a value whose type implements the trait auto-references
-        // into a `&dyn T` parameter as it would into a `&T` one. Without
-        // this the argument went by value: codegen built the fat pointer
-        // from the moved value's address and nothing ever dropped it.
+        if (pointee_kind == TypeKind.TY_STRUCT and actual_kind == TypeKind.TY_STRUCT) or (pointee_kind == TypeKind.TY_ENUM and actual_kind == TypeKind.TY_ENUM):
+            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32) as i32
+        // §3.9: a value whose type implements the trait auto-references into &dyn T.
         if pointee_kind == TypeKind.TY_TRAIT_OBJ and actual_kind != TypeKind.TY_REF and actual_kind != TypeKind.TY_PTR and actual_kind != TypeKind.TY_TRAIT_OBJ:
-            return select_trait_impl_for_type(actual_resolved as i32, trait_object_identity_symbol(pointee_resolved as i32)) != 0
-        // A `str` value meets a `&&str` parameter (e.g. `HashMap[&str, V].get("a")`):
-        // `&str` and `str` share the `{ ptr, len }` representation, so referencing
-        // the `str` place yields a valid `&&str` pointer.
+            return (select_trait_impl_for_type(actual_resolved as i32, trait_object_identity_symbol(pointee_resolved as i32)) != 0) as i32
+        // `str` meets `&&str` (`HashMap[&str, V].get("a")`).
         if pointee_kind == TypeKind.TY_REF and get_type_d1(pointee_resolved) == 0 and get_type_kind(resolve_alias(get_type_d0(pointee_resolved) as TypeId)) == TypeKind.TY_STR and actual_kind == TypeKind.TY_STR:
-            return true
+            return 1
         if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
-            if types_compatible(pointee as TypeId, actual as TypeId):
-                return true
-            // D196: `HashMap[K, V, Minted]` / `HashSet[T, Minted]` receivers auto-ref
-            // to `&HashMap[K, V]` / `&HashSet[T]` methods on `impl[K, V] HashMap[K, V]`.
-            let base = get_type_d0(pointee_resolved)
-            if base == get_type_d0(actual_resolved) and (base == syms.hashmap or base == syms.hashset):
-                let ec = get_type_d2(pointee_resolved)
-                if get_type_d2(actual_resolved) == ec + 1:
-                    for gi_i in 0..ec:
-                        if not types_compatible((get_generic_inst_arg(pointee_resolved, gi_i)) as TypeId, (get_generic_inst_arg(actual_resolved, gi_i)) as TypeId):
-                            return false
-                    return true
+            return -1
+        0
+
+    // D196: `HashMap[K, V, Minted]` / `HashSet[T, Minted]` receivers auto-ref
+    // to `&HashMap[K, V]` / `&HashSet[T]`. Returns the shared arg count when
+    // eligible, else 0.
+    fn minted_hash_auto_ref_arg_count(pointee_resolved: TypeId, actual_resolved: TypeId) -> i32:
+        let base = get_type_d0(pointee_resolved)
+        if base == get_type_d0(actual_resolved) and (base == syms.hashmap or base == syms.hashset):
+            let ec = get_type_d2(pointee_resolved)
+            if get_type_d2(actual_resolved) == ec + 1:
+                return ec
+        0
+
+    mut fn can_auto_ref_arg(expected: i32, actual: i32) -> bool:
+        let leaf = can_auto_ref_arg_leaf(expected, actual)
+        if leaf >= 0: return leaf != 0
+        let pointee = get_type_d0(resolve_alias(expected as TypeId))
+        if types_compatible(pointee as TypeId, actual as TypeId):
+            return true
+        let pointee_resolved = resolve_alias(pointee as TypeId)
+        let actual_resolved = resolve_alias(actual as TypeId)
+        let ec = minted_hash_auto_ref_arg_count(pointee_resolved, actual_resolved)
+        if ec > 0:
+            for gi_i in 0..ec:
+                if not types_compatible(get_generic_inst_arg(pointee_resolved, gi_i) as TypeId, get_generic_inst_arg(actual_resolved, gi_i) as TypeId):
+                    return false
+            return true
         false
 
     fn can_auto_ref_arg_frozen(expected: i32, actual: i32) -> bool:
-        if expected == 0 or actual == 0:
-            return false
-        let expected_resolved = resolve_alias(expected as TypeId)
-        if get_type_kind(expected_resolved) != TypeKind.TY_REF:
-            return false
-        if get_type_d1(expected_resolved) != 0:
-            return false
-        let pointee = get_type_d0(expected_resolved)
-        if pointee == 0:
-            return false
+        let leaf = can_auto_ref_arg_leaf(expected, actual)
+        if leaf >= 0: return leaf != 0
+        let pointee = get_type_d0(resolve_alias(expected as TypeId))
+        if types_compatible_frozen(pointee as TypeId, actual as TypeId):
+            return true
         let pointee_resolved = resolve_alias(pointee as TypeId)
         let actual_resolved = resolve_alias(actual as TypeId)
-        if pointee_resolved == actual_resolved:
+        let ec = minted_hash_auto_ref_arg_count(pointee_resolved, actual_resolved)
+        if ec > 0:
+            for gi_i in 0..ec:
+                if not types_compatible_frozen(get_generic_inst_arg(pointee_resolved, gi_i) as TypeId, get_generic_inst_arg(actual_resolved, gi_i) as TypeId):
+                    return false
             return true
-        // §4.2.6 (#2336): a narrower integer widens into the pointee, the
-        // rule types_compatible accepted; the reference is then of the
-        // widened temporary MIR materializes (lower_auto_ref_call_arg). The
-        // value went by value before, and an `&i64` read an `i32` place
-        // eight bytes wide.
-        if is_plain_numeric_type(pointee_resolved as i32) and is_plain_numeric_type(actual_resolved as i32):
-            return if auto_ref_narrows(pointee_resolved as i32, actual_resolved as i32): false else: true
-        // §4.4a (#2774): a discriminant enum is its integer value and is
-        // referenced as a temporary of the pointee's type, as a narrower
-        // integer is. Unreferenced it went by value, and an `&i64` read the
-        // enum's four bytes and the next field's.
-        if enum_repr_type(actual_resolved as i32) != 0 and get_type_kind(pointee_resolved) == TypeKind.TY_INT:
-            return if auto_ref_narrows(pointee_resolved as i32, actual_resolved as i32): false else: true
-        let pointee_kind = get_type_kind(pointee_resolved)
-        let actual_kind = get_type_kind(actual_resolved)
-        if pointee_kind == TypeKind.TY_STRUCT and actual_kind == TypeKind.TY_STRUCT:
-            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32)
-        if pointee_kind == TypeKind.TY_ENUM and actual_kind == TypeKind.TY_ENUM:
-            return nominal_tids_same_decl(pointee_resolved as i32, actual_resolved as i32)
-        // §3.9: a value whose type implements the trait auto-references
-        // into a `&dyn T` parameter as it would into a `&T` one. Without
-        // this the argument went by value: codegen built the fat pointer
-        // from the moved value's address and nothing ever dropped it.
-        if pointee_kind == TypeKind.TY_TRAIT_OBJ and actual_kind != TypeKind.TY_REF and actual_kind != TypeKind.TY_PTR and actual_kind != TypeKind.TY_TRAIT_OBJ:
-            return select_trait_impl_for_type(actual_resolved as i32, trait_object_identity_symbol(pointee_resolved as i32)) != 0
-        if pointee_kind == TypeKind.TY_REF and get_type_d1(pointee_resolved) == 0 and get_type_kind(resolve_alias(get_type_d0(pointee_resolved) as TypeId)) == TypeKind.TY_STR and actual_kind == TypeKind.TY_STR:
-            return true
-        if pointee_kind == TypeKind.TY_GENERIC_INST and actual_kind == TypeKind.TY_GENERIC_INST:
-            if types_compatible_frozen(pointee as TypeId, actual as TypeId):
-                return true
-            let base = get_type_d0(pointee_resolved)
-            if base == get_type_d0(actual_resolved) and (base == syms.hashmap or base == syms.hashset):
-                let ec = get_type_d2(pointee_resolved)
-                if get_type_d2(actual_resolved) == ec + 1:
-                    for gi_i in 0..ec:
-                        if not types_compatible_frozen((get_generic_inst_arg(pointee_resolved, gi_i)) as TypeId, (get_generic_inst_arg(actual_resolved, gi_i)) as TypeId):
-                            return false
-                    return true
         false
 
     // D22 Stage 2: decide only whether an already-established owned target can
@@ -8776,43 +8726,37 @@ impl Sema:
             return expr_is_tuple_of_tasks(node)
         false
 
+    fn type_is_generic_inst_of(ty: i32, base_sym: i32) -> bool:
+        if ty <= 0: return false
+        let resolved = resolve_alias(ty as TypeId)
+        get_type_kind(resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(resolved as i32) == base_sym
+
+    fn generic_inst_arg_of_base(tid: i32, base_sym: i32, want_argc: i32, arg_idx: isize) -> i32:
+        if tid <= 0: return 0
+        let resolved = resolve_alias(tid as TypeId)
+        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST or get_generic_inst_base(resolved as i32) != base_sym:
+            return 0
+        let argc = get_generic_inst_arg_count(resolved as i32)
+        if want_argc > 0 and argc != want_argc: return 0
+        if arg_idx < 0 or arg_idx >= argc: return 0
+        get_generic_inst_arg(resolved as i32, arg_idx)
+
     fn unwrap_task_type(ty: TypeId) -> TypeId:
         let resolved = resolve_alias(ty)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let base_sym = get_generic_inst_base(resolved as i32)
-            if base_sym == syms.task or base_sym == syms.scoped_task:
-                let arg_count = get_generic_inst_arg_count(resolved as i32)
-                if arg_count > 0:
-                    return get_generic_inst_arg(resolved as i32, 0) as TypeId
+            if (base_sym == syms.task or base_sym == syms.scoped_task) and get_generic_inst_arg_count(resolved as i32) > 0:
+                return get_generic_inst_arg(resolved as i32, 0) as TypeId
         ty
 
-    fn type_is_task(ty: i32) -> bool:
-        let resolved = resolve_alias(ty as TypeId)
-        if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-            let base_sym = get_generic_inst_base(resolved as i32)
-            if base_sym == syms.task:
-                return true
-        false
+    fn type_is_task(ty: i32) -> bool: type_is_generic_inst_of(ty, syms.task)
 
-    fn type_is_scoped_task(ty: i32) -> bool:
-        let resolved = resolve_alias(ty as TypeId)
-        if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-            let base_sym = get_generic_inst_base(resolved as i32)
-            if base_sym == syms.scoped_task:
-                return true
-        false
+    fn type_is_scoped_task(ty: i32) -> bool: type_is_generic_inst_of(ty, syms.scoped_task)
 
-    fn type_is_awaitable_task(ty: i32) -> bool:
-        if type_is_task(ty) != 0:
-            return true
-        type_is_scoped_task(ty)
+    fn type_is_awaitable_task(ty: i32) -> bool: type_is_task(ty) or type_is_scoped_task(ty)
 
     fn type_is_scoped_join_handle(ty: i32) -> bool:
-        let resolved = resolve_alias(ty as TypeId)
-        let type_name = get_type_name(resolved)
-        if type_name == syms.scoped_join_handle:
-            return true
-        false
+        get_type_name(resolve_alias(ty as TypeId)) == syms.scoped_join_handle
 
     mut fn expr_is_awaitable_task_value(node: i32) -> bool:
         if expr_is_task_value(node) != 0:
@@ -10205,17 +10149,11 @@ impl Sema:
                 return binding_closure_nodes.get(sym).unwrap()
         0
 
-    mut fn check_callable_captures_thread_trait(node: i32, trait_sym: i32, context: &str):
-        let closure = callable_expr_closure_node(node)
-        if closure == 0:
-            return
+    mut fn callable_failing_thread_trait_capture(closure: i32, trait_sym: i32) -> i32:
         let body = ast.get_data0(closure as NodeId)
-        let trait_name = with_str_clone_ref(pool_resolve_symbol(trait_sym))
         for bi in 0..bind_names.len():
             let cap_sym: i32 = bind_names[bi]
-            if cap_sym == 0:
-                continue
-            if expr_uses_symbol(body, cap_sym) == 0:
+            if cap_sym == 0 or expr_uses_symbol(body, cap_sym) == 0:
                 continue
             let cap_ty = scope_lookup(cap_sym)
             let ok = if trait_sym == syms.scoped_send_trait:
@@ -10228,38 +10166,37 @@ impl Sema:
                 else:
                     type_is_send(cap_ty)
             if not ok:
-                let cap_msg = context ++ " captures non-" ++ trait_name ++ " value `" ++ pool_resolve(cap_sym) ++ "`"
-                // A modeled foreign resource: name the facade's thread
-                // clause and the one to state (§8, §57; spec §16.2b.10).
-                let cap_name = get_type_name(resolve_alias(cap_ty as TypeId))
-                if facade_thread_caps_for(cap_name) >= 0 and suppress_errors == 0:
-                    let diag = Diagnostic.err(cap_msg, Span { file: local_file_id, start: ast.get_start(closure as NodeId), end: ast.get_end(closure as NodeId) })
-                    diag.add_note(facade_thread_note(cap_name, trait_name))
-                    diags.emit(diag)
-                else:
-                    emit_error(cap_msg, closure)
-                return
+                return cap_sym
+        0
+
+    mut fn check_callable_captures_thread_trait(node: i32, trait_sym: i32, context: &str):
+        let closure = callable_expr_closure_node(node)
+        if closure == 0:
+            return
+        let cap_sym = callable_failing_thread_trait_capture(closure, trait_sym)
+        if cap_sym == 0:
+            return
+        let trait_name = with_str_clone_ref(pool_resolve_symbol(trait_sym))
+        let cap_ty = scope_lookup(cap_sym)
+        let cap_msg = context ++ " captures non-" ++ trait_name ++ " value `" ++ pool_resolve(cap_sym) ++ "`"
+        // A modeled foreign resource: name the facade's thread
+        // clause and the one to state (§8, §57; spec §16.2b.10).
+        let cap_name = get_type_name(resolve_alias(cap_ty as TypeId))
+        if facade_thread_caps_for(cap_name) >= 0 and suppress_errors == 0:
+            let diag = Diagnostic.err(cap_msg, Span { file: local_file_id, start: ast.get_start(closure as NodeId), end: ast.get_end(closure as NodeId) })
+            diag.add_note(facade_thread_note(cap_name, trait_name))
+            diags.emit(diag)
+        else:
+            emit_error(cap_msg, closure)
 
     mut fn callable_non_send_capture_symbol(node: i32) -> i32:
         let closure = callable_expr_closure_node(node)
         if closure == 0:
             return 0
-        let body = ast.get_data0(closure as NodeId)
-        for bi in 0..bind_names.len():
-            let cap_sym: i32 = bind_names[bi]
-            if cap_sym == 0:
-                continue
-            if expr_uses_symbol(body, cap_sym) == 0:
-                continue
-            let cap_ty = scope_lookup(cap_sym)
-            if scope_lookup_is_ephemeral_value(cap_sym) or scope_lookup_is_ephemeral_task(cap_sym) or scope_lookup_is_non_send_task(cap_sym):
-                return cap_sym
-            if type_is_send(cap_ty) == false:
-                return cap_sym
-        0
+        callable_failing_thread_trait_capture(closure, syms.send_trait)
 
     mut fn callable_captures_non_send(node: i32) -> bool:
-        if callable_non_send_capture_symbol(node) != 0: true else: false
+        callable_non_send_capture_symbol(node) != 0
 
     mut fn task_expr_non_send_capture_symbol(node: i32) -> i32:
         if node == 0:
@@ -15169,6 +15106,23 @@ fn sema_impl_target_no_match -> SemaImplTargetMatch:
     SemaImplTargetMatch { 0, [], [] }
 
 impl Sema:
+    fn impl_target_nominal_matches(impl_node: i32, carrier_resolved: TypeId, carrier_base: i32, impl_target_tid: i32) -> bool:
+        if impl_target_tid != 0:
+            return nominal_tids_same_decl(resolve_alias(impl_target_tid as TypeId) as i32, carrier_resolved as i32)
+        let impl_type_sym = canonical_symbol_by_text(ast.get_data0(impl_node as NodeId))
+        impl_type_sym == carrier_base or pool_resolve(impl_type_sym) == pool_resolve(carrier_base)
+
+    fn impl_target_generic_header_matches(target_node: NodeId, carrier_resolved: TypeId, carrier_base: i32, impl_target_tid: i32) -> bool:
+        if get_type_kind(carrier_resolved) != TypeKind.TY_GENERIC_INST:
+            return false
+        if canonical_symbol_by_text(ast.get_data0(target_node)) != carrier_base:
+            return false
+        if impl_target_tid != 0:
+            let carrier_tpl = generic_inst_template_tid(carrier_resolved as i32)
+            if carrier_tpl != 0 and not nominal_tids_same_decl(resolve_alias(impl_target_tid as TypeId) as i32, resolve_alias(carrier_tpl as TypeId) as i32):
+                return false
+        ast.get_data2(target_node) == get_generic_inst_arg_count(carrier_resolved as i32)
+
     mut fn impl_target_match(impl_node: i32, carrier_ty: i32) -> SemaImplTargetMatch:
         let subst_names: List[i32] = []
         let subst_types: List[i32] = []
@@ -15179,30 +15133,13 @@ impl Sema:
         let impl_target_tid = impl_decl_target_types.get(impl_node) ?? 0
         let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
         if target_node == 0:
-            if impl_target_tid != 0:
-                let resolved_impl_target = resolve_alias(impl_target_tid as TypeId) as i32
-                if nominal_tids_same_decl(resolved_impl_target, carrier_resolved as i32):
-                    return SemaImplTargetMatch { 1, subst_names, subst_types }
-                return sema_impl_target_no_match()
-            let impl_type_sym = canonical_symbol_by_text(ast.get_data0(impl_node as NodeId))
-            if impl_type_sym == carrier_base:
-                return SemaImplTargetMatch { 1, subst_names, subst_types }
-            if pool_resolve(impl_type_sym) == pool_resolve(carrier_base):
+            if impl_target_nominal_matches(impl_node, carrier_resolved, carrier_base, impl_target_tid):
                 return SemaImplTargetMatch { 1, subst_names, subst_types }
             return sema_impl_target_no_match()
         if ast.kind(target_node) == NodeKind.NK_TYPE_GENERIC:
-            if get_type_kind(carrier_resolved) != TypeKind.TY_GENERIC_INST:
+            if not impl_target_generic_header_matches(target_node, carrier_resolved, carrier_base, impl_target_tid):
                 return sema_impl_target_no_match()
-            let pattern_base = canonical_symbol_by_text(ast.get_data0(target_node))
-            if pattern_base != carrier_base:
-                return sema_impl_target_no_match()
-            if impl_target_tid != 0:
-                let carrier_tpl = generic_inst_template_tid(carrier_resolved as i32)
-                if carrier_tpl != 0 and not nominal_tids_same_decl(resolve_alias(impl_target_tid as TypeId) as i32, resolve_alias(carrier_tpl as TypeId) as i32):
-                    return sema_impl_target_no_match()
             let pattern_arg_count = ast.get_data2(target_node)
-            if pattern_arg_count != get_generic_inst_arg_count(carrier_resolved as i32):
-                return sema_impl_target_no_match()
             let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
             let tp_start = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 1)] else: 0
             let tp_count = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 2)] else: 0
@@ -15243,30 +15180,13 @@ impl Sema:
         let impl_target_tid = impl_decl_target_types.get(impl_node) ?? 0
         let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
         if target_node == 0:
-            if impl_target_tid != 0:
-                let resolved_impl_target = resolve_alias(impl_target_tid as TypeId) as i32
-                if nominal_tids_same_decl(resolved_impl_target, carrier_resolved as i32):
-                    return SemaImplTargetMatch { 1, subst_names, subst_types }
-                return sema_impl_target_no_match()
-            let impl_type_sym = canonical_symbol_by_text(ast.get_data0(impl_node as NodeId))
-            if impl_type_sym == carrier_base:
-                return SemaImplTargetMatch { 1, subst_names, subst_types }
-            if pool_resolve(impl_type_sym) == pool_resolve(carrier_base):
+            if impl_target_nominal_matches(impl_node, carrier_resolved, carrier_base, impl_target_tid):
                 return SemaImplTargetMatch { 1, subst_names, subst_types }
             return sema_impl_target_no_match()
         if ast.kind(target_node) == NodeKind.NK_TYPE_GENERIC:
-            if get_type_kind(carrier_resolved) != TypeKind.TY_GENERIC_INST:
+            if not impl_target_generic_header_matches(target_node, carrier_resolved, carrier_base, impl_target_tid):
                 return sema_impl_target_no_match()
-            let pattern_base = canonical_symbol_by_text(ast.get_data0(target_node))
-            if pattern_base != carrier_base:
-                return sema_impl_target_no_match()
-            if impl_target_tid != 0:
-                let carrier_tpl = generic_inst_template_tid(carrier_resolved as i32)
-                if carrier_tpl != 0 and not nominal_tids_same_decl(resolve_alias(impl_target_tid as TypeId) as i32, resolve_alias(carrier_tpl as TypeId) as i32):
-                    return sema_impl_target_no_match()
             let pattern_arg_count = ast.get_data2(target_node)
-            if pattern_arg_count != get_generic_inst_arg_count(carrier_resolved as i32):
-                return sema_impl_target_no_match()
             let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
             let tp_start = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 1)] else: 0
             let tp_count = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 2)] else: 0
@@ -15307,13 +15227,7 @@ impl Sema:
         lookup_generic_method_fn(owner_sym, method_sym)
 
     fn deref_method_fn(source_ty: i32) -> i32:
-        let owner_sym = method_owner_symbol_for_type(source_ty)
-        if owner_sym == 0:
-            return 0
-        let direct = lookup_method_fn(owner_sym, syms.deref_method)
-        if direct != 0:
-            return direct
-        lookup_generic_method_fn(owner_sym, syms.deref_method)
+        try_method_fn(source_ty, syms.deref_method)
 
     fn impl_target_actual_for_type_param(impl_node: i32, source_ty: i32, param_sym: i32) -> i32:
         let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
@@ -15338,28 +15252,24 @@ impl Sema:
                     return get_generic_inst_arg(source_resolved as i32, ai)
         0
 
-    mut fn resolve_impl_trait_arg_for_source(impl_node: i32, source_ty: i32, arg_node: i32, subst_names: &List[i32], subst_types: &List[i32]) -> i32:
+    fn impl_trait_arg_direct_subst(impl_node: i32, source_ty: i32, arg_node: i32, subst_names: &List[i32], subst_types: &List[i32]) -> i32:
         let arg_kind = ast.kind(arg_node as NodeId)
         if arg_kind == NodeKind.NK_TYPE_NAMED or arg_kind == NodeKind.NK_IDENT:
             let arg_sym = ast.get_data0(arg_node as NodeId)
             let subst = subst_list_lookup(subst_names, subst_types, arg_sym)
             if subst != 0:
                 return subst
-            let target_actual = impl_target_actual_for_type_param(impl_node, source_ty, arg_sym)
-            if target_actual != 0:
-                return target_actual
+            return impl_target_actual_for_type_param(impl_node, source_ty, arg_sym)
+        0
+
+    mut fn resolve_impl_trait_arg_for_source(impl_node: i32, source_ty: i32, arg_node: i32, subst_names: &List[i32], subst_types: &List[i32]) -> i32:
+        let direct = impl_trait_arg_direct_subst(impl_node, source_ty, arg_node, subst_names, subst_types)
+        if direct != 0: return direct
         resolve_type_node_with_subst(arg_node, source_ty, subst_names, subst_types)
 
     fn resolve_impl_trait_arg_for_source_frozen(impl_node: i32, source_ty: i32, arg_node: i32, subst_names: &List[i32], subst_types: &List[i32]) -> i32:
-        let arg_kind = ast.kind(arg_node as NodeId)
-        if arg_kind == NodeKind.NK_TYPE_NAMED or arg_kind == NodeKind.NK_IDENT:
-            let arg_sym = ast.get_data0(arg_node as NodeId)
-            let subst = subst_list_lookup(subst_names, subst_types, arg_sym)
-            if subst != 0:
-                return subst
-            let target_actual = impl_target_actual_for_type_param(impl_node, source_ty, arg_sym)
-            if target_actual != 0:
-                return target_actual
+        let direct = impl_trait_arg_direct_subst(impl_node, source_ty, arg_node, subst_names, subst_types)
+        if direct != 0: return direct
         resolve_type_node_with_subst_frozen(arg_node, source_ty, subst_names, subst_types)
 
     mut fn resolve_user_deref_info(source_ty: i32, node: i32) -> SemaDerefInfo:
@@ -22578,55 +22488,24 @@ impl Sema:
     // `Result[U, E]` for Result) flattens, while ordinary fields wrap in the
     // same carrier. Result chains preserve the original Err type.
     fn optional_chain_payload_type(base: i32) -> i32:
-        if base == 0:
-            return 0
-        let resolved = resolve_alias(base as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if get_type_d0(resolved) != syms.option:
-            return 0
-        get_generic_inst_arg(resolved as i32, 0)
+        generic_inst_arg_of_base(base, syms.option, 0, 0)
 
     fn optional_chain_result_ok_type(base: i32) -> i32:
-        if base == 0:
-            return 0
-        let resolved = resolve_alias(base as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if get_type_d0(resolved) != syms.result:
-            return 0
-        if get_generic_inst_arg_count(resolved as i32) != 2:
-            return 0
-        get_generic_inst_arg(resolved as i32, 0)
+        generic_inst_arg_of_base(base, syms.result, 2, 0)
 
     fn optional_chain_result_err_type(base: i32) -> i32:
-        if base == 0:
-            return 0
-        let resolved = resolve_alias(base as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if get_type_d0(resolved) != syms.result:
-            return 0
-        if get_generic_inst_arg_count(resolved as i32) != 2:
-            return 0
-        get_generic_inst_arg(resolved as i32, 1)
+        generic_inst_arg_of_base(base, syms.result, 2, 1)
 
     mut fn optional_chain_wrap_result_for_error_type(raw_ret: i32, err_ty: i32) -> i32:
-        let rr = resolve_alias(raw_ret as TypeId)
-        if get_type_kind(rr) == TypeKind.TY_GENERIC_INST and get_type_d0(rr) == syms.result:
-            if get_generic_inst_arg_count(rr as i32) == 2:
-                let raw_err = get_generic_inst_arg(rr as i32, 1)
-                if types_compatible(raw_err as TypeId, err_ty as TypeId):
-                    return raw_ret
+        let raw_err = optional_chain_result_err_type(raw_ret)
+        if raw_err != 0 and types_compatible(raw_err as TypeId, err_ty as TypeId):
+            return raw_ret
         ensure_result_type_for(raw_ret, err_ty)
 
     fn optional_chain_wrap_result_for_error_type_frozen(raw_ret: i32, err_ty: i32) -> i32:
-        let rr = resolve_alias(raw_ret as TypeId)
-        if get_type_kind(rr) == TypeKind.TY_GENERIC_INST and get_type_d0(rr) == syms.result:
-            if get_generic_inst_arg_count(rr as i32) == 2:
-                let raw_err = get_generic_inst_arg(rr as i32, 1)
-                if types_compatible_frozen(raw_err as TypeId, err_ty as TypeId):
-                    return raw_ret
+        let raw_err = optional_chain_result_err_type(raw_ret)
+        if raw_err != 0 and types_compatible_frozen(raw_err as TypeId, err_ty as TypeId):
+            return raw_ret
         let found = find_result_type_for(raw_ret, err_ty)
         if found == 0:
             sema_phase_bug("BUG: optional_chain_wrap_result_for_error_type_frozen miss — Result type not preregistered")
@@ -22641,11 +22520,7 @@ impl Sema:
             if f == 0:
                 // Not a field (e.g. a method-call form) — keep the receiver type.
                 return base
-            let fr = resolve_alias(f as TypeId)
-            if get_type_kind(fr) == TypeKind.TY_GENERIC_INST:
-                if get_type_d0(fr) == syms.option:
-                    return f
-            return ensure_option_type_for(f)
+            return optional_chain_wrap_result_type(f)
 
         let result_payload = optional_chain_result_ok_type(base)
         if result_payload == 0:
@@ -22667,14 +22542,7 @@ impl Sema:
             let f = field_access_type_direct_frozen(resolve_alias(payload as TypeId), member)
             if f == 0:
                 return base
-            let fr = resolve_alias(f as TypeId)
-            if get_type_kind(fr) == TypeKind.TY_GENERIC_INST:
-                if get_type_d0(fr) == syms.option:
-                    return f
-            let opt = find_option_type_for(f)
-            if opt == 0:
-                sema_phase_bug("BUG: optional_chain_result_type_frozen miss — Option type not preregistered")
-            return opt
+            return optional_chain_wrap_result_type_frozen(f)
 
         let result_payload = optional_chain_result_ok_type(base)
         if result_payload == 0:
@@ -23023,27 +22891,7 @@ impl Sema:
         let field_base = auto_deref_ref_ptr_type(obj_type)
         field_access_type_direct(field_base, field)
 
-    mut fn field_access_type_direct(field_base: TypeId, field: i32) -> i32:
-        let ftk = get_type_kind(field_base)
-        if ftk == TypeKind.TY_STRUCT or ftk == TypeKind.TY_GENERIC_INST:
-            let direct_ty = struct_field_type(field_base as i32, field)
-            if direct_ty != 0:
-                return direct_ty
-            // Transparent std Box: payload fields are visible on the box
-            // itself — sema types them directly and the autoderef walk stops
-            // AT the box with ZERO recorded steps (MirLower's manual walk
-            // emits the typed deref projection). Without this the walk steps
-            // through the GENERIC Deref impl and records a user-deref step
-            // that lowers as a call with no specialization contract
-            // (behav_box_drop's validator abort — exposed only by correctly
-            // self-hosted builds; the dirty bridge compiler accidentally
-            // produced the intended stop-at-box). The frozen twin
-            // deliberately lacks this case: it serves MirLower's walk, which
-            // must keep walking INTO the box to emit the deref itself.
-            if type_is_std_box_inst(field_base as i32):
-                let box_payload = get_generic_inst_arg(resolve_alias(field_base) as i32, 0)
-                return field_access_type_direct(box_payload as TypeId, field)
-            return 0
+    fn field_access_non_struct_type(field_base: TypeId, ftk: i32, field: i32) -> i32:
         if ftk == TypeKind.TY_TUPLE:
             let te_start = get_type_d0(field_base)
             let elem_count = get_type_d1(field_base)
@@ -23060,25 +22908,27 @@ impl Sema:
                 return ty_i64 as i32
         0
 
+    mut fn field_access_type_direct(field_base: TypeId, field: i32) -> i32:
+        let ftk = get_type_kind(field_base)
+        if ftk == TypeKind.TY_STRUCT or ftk == TypeKind.TY_GENERIC_INST:
+            let direct_ty = struct_field_type(field_base as i32, field)
+            if direct_ty != 0:
+                return direct_ty
+            // Transparent std Box: payload fields are visible on the box
+            // itself — sema types them directly and the autoderef walk stops
+            // AT the box with ZERO recorded steps. The frozen twin
+            // deliberately lacks this case: it serves MirLower's walk.
+            if type_is_std_box_inst(field_base as i32):
+                let box_payload = get_generic_inst_arg(resolve_alias(field_base) as i32, 0)
+                return field_access_type_direct(box_payload as TypeId, field)
+            return 0
+        field_access_non_struct_type(field_base, ftk, field)
+
     fn field_access_type_direct_frozen(field_base: TypeId, field: i32) -> i32:
         let ftk = get_type_kind(field_base)
         if ftk == TypeKind.TY_STRUCT or ftk == TypeKind.TY_GENERIC_INST:
             return struct_field_type_frozen(field_base as i32, field)
-        if ftk == TypeKind.TY_TUPLE:
-            let te_start = get_type_d0(field_base)
-            let elem_count = get_type_d1(field_base)
-            let field_name = pool_resolve(field)
-            var idx = 0
-            for vi in 0..field_name.len():
-                let ch = field_name[vi]
-                if ch >= 48 and ch <= 57:
-                    idx = idx * 10 + ch - 48
-            if idx < elem_count:
-                return type_extra[(te_start + idx)]
-        if ftk == TypeKind.TY_ARRAY or ftk == TypeKind.TY_SLICE or ftk == TypeKind.TY_STR:
-            if pool_resolve(field) == "len":
-                return ty_i64 as i32
-        0
+        field_access_non_struct_type(field_base, ftk, field)
 
     // Whether the field lookup on `expr` took a step through a user
     // `Deref` implementation (a step with a function; `&T` and `*T` steps
@@ -23125,42 +22975,37 @@ impl Sema:
             return true
         false
 
-    mut fn autoderef_type_has_method(ty: TypeId, method: i32) -> bool:
+    // Read-only method existence precheck shared by autoderef_type_has_method
+    // and autoderef_type_has_method_frozen: returns 1 (present), 0 (absent),
+    // or -1 (check builtin/pipeline methods on `method_owner_symbol_for_type`).
+    fn autoderef_type_has_declared_method(ty: TypeId, method: i32) -> i32:
         if get_type_kind(ty) == TypeKind.TY_REF:
-            return false
+            return 0
         if enum_accessor_variant_for_method(ty as i32, method) != 0:
-            return true
+            return 1
         let owner = method_owner_symbol_for_type(ty as i32)
         if owner == 0:
-            return false
-        if lookup_generic_method_fn(owner, method) != 0:
-            return true
-        if lookup_method_sig(owner, method) >= 0:
-            return true
+            return 0
+        if lookup_generic_method_fn(owner, method) != 0 or lookup_method_sig(owner, method) >= 0:
+            return 1
+        -1
+
+    mut fn autoderef_type_has_method(ty: TypeId, method: i32) -> bool:
+        let pre = autoderef_type_has_declared_method(ty, method)
+        if pre >= 0: return pre != 0
+        let owner = method_owner_symbol_for_type(ty as i32)
         if builtin_intrinsic_method_return_type(ty as i32, owner, method) != 0:
             return true
-        if get_type_kind(ty) == TypeKind.TY_GENERIC_INST:
-            return pipeline_generic_builtin_method_exists(owner, method)
-        false
+        get_type_kind(ty) == TypeKind.TY_GENERIC_INST and pipeline_generic_builtin_method_exists(owner, method)
 
     // autoderef_type_has_method after the types are frozen.
     fn autoderef_type_has_method_frozen(ty: TypeId, method: i32) -> bool:
-        if get_type_kind(ty) == TypeKind.TY_REF:
-            return false
-        if enum_accessor_variant_for_method(ty as i32, method) != 0:
-            return true
+        let pre = autoderef_type_has_declared_method(ty, method)
+        if pre >= 0: return pre != 0
         let owner = method_owner_symbol_for_type(ty as i32)
-        if owner == 0:
-            return false
-        if lookup_generic_method_fn(owner, method) != 0:
-            return true
-        if lookup_method_sig(owner, method) >= 0:
-            return true
         if builtin_method_exists_frozen(ty as i32, owner, method):
             return true
-        if get_type_kind(ty) == TypeKind.TY_GENERIC_INST:
-            return pipeline_generic_builtin_method_exists(owner, method)
-        false
+        get_type_kind(ty) == TypeKind.TY_GENERIC_INST and pipeline_generic_builtin_method_exists(owner, method)
 
     // Whether a builtin method exists on a type, asked after the freeze: the
     // answer checking remembered when it asked this, else the builtin's
@@ -26198,16 +26043,7 @@ impl Sema:
         result
 
     fn result_error_type(result_tid: i32) -> i32:
-        if result_tid <= 0:
-            return 0
-        let resolved = resolve_alias(result_tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if get_generic_inst_base(resolved as i32) != syms.result:
-            return 0
-        if get_generic_inst_arg_count(resolved as i32) != 2:
-            return 0
-        get_generic_inst_arg(resolved as i32, 1)
+        generic_inst_arg_of_base(result_tid, syms.result, 2, 1)
 
     mut fn tuple_await_question_type(await_node: i32, question_node: i32) -> i32:
         if await_node == 0 or ast.kind(await_node as NodeId) != NodeKind.NK_AWAIT:
@@ -26247,16 +26083,7 @@ impl Sema:
         tuple_ty
 
     fn option_payload_type_for_try(option_tid: i32) -> i32:
-        if option_tid <= 0:
-            return 0
-        let resolved = resolve_alias(option_tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if get_generic_inst_base(resolved as i32) != syms.option:
-            return 0
-        if get_generic_inst_arg_count(resolved as i32) != 1:
-            return 0
-        get_generic_inst_arg(resolved as i32, 0)
+        generic_inst_arg_of_base(option_tid, syms.option, 1, 0)
 
 type ErrorConversionChain {
     found: i32
@@ -26273,6 +26100,69 @@ fn error_conversion_chain_not_found -> ErrorConversionChain:
 fn error_conversion_chain_empty -> ErrorConversionChain:
     ErrorConversionChain { 1, 0, 0, 0, [], [] }
 
+type ErrorChainBfs {
+    queue_types: List[i32]
+    queue_starts: List[i32]
+    queue_counts: List[i32]
+    queue_first_variants: List[i32]
+    path_types: List[i32]
+    path_variants: List[i32]
+    best_start: i32
+    best_count: i32
+    best_first_variant: i32
+    ambiguous: i32
+    other_first_variant: i32
+}
+
+fn error_chain_bfs_init(target_err_ty: i32) -> ErrorChainBfs:
+    ErrorChainBfs {
+        queue_types: [target_err_ty],
+        queue_starts: [0],
+        queue_counts: [0],
+        queue_first_variants: [0],
+        path_types: [],
+        path_variants: [],
+        best_start: -1,
+        best_count: -1,
+        best_first_variant: 0,
+        ambiguous: 0,
+        other_first_variant: 0,
+    }
+
+impl ErrorChainBfs:
+    mut fn record_edge(current_ty: i32, current_start: i32, current_count: i32, current_first: i32, variant_sym: i32, payload_ty: i32, direct_match: bool):
+        let new_count = current_count + 1
+        let new_start = path_types.len() as i32
+        for pi in 0..current_count:
+            path_types.push(path_types[(current_start + pi)])
+            path_variants.push(path_variants[(current_start + pi)])
+        path_types.push(current_ty)
+        path_variants.push(variant_sym)
+        let first_variant = if current_count == 0: variant_sym else: current_first
+        if direct_match:
+            if best_count < 0:
+                best_start = new_start
+                best_count = new_count
+                best_first_variant = first_variant
+            else if new_count == best_count:
+                ambiguous = 1
+                other_first_variant = first_variant
+        else:
+            queue_types.push(payload_ty)
+            queue_starts.push(new_start)
+            queue_counts.push(new_count)
+            queue_first_variants.push(first_variant)
+
+    fn finish() -> ErrorConversionChain:
+        if best_count < 0:
+            return error_conversion_chain_not_found()
+        let out_types: List[i32] = []
+        let out_variants: List[i32] = []
+        for pi in 0..best_count:
+            out_types.push(path_types[(best_start + pi)])
+            out_variants.push(path_variants[(best_start + pi)])
+        ErrorConversionChain { 1, ambiguous, best_first_variant, other_first_variant, out_types, out_variants }
+
 impl Sema:
     fn error_conversion_type_matches(left: i32, right: i32) -> bool:
         if left == right:
@@ -26286,183 +26176,77 @@ impl Sema:
             return true
         false
 
+    fn error_conversion_enum_decl_matches(decl: NodeId, current_ty: i32) -> bool:
+        if ast.kind(decl) != NodeKind.NK_TYPE_DECL or type_decl_sub_kind(ast.get_data2(decl)) != TypeDeclKind.Enum:
+            return false
+        let decl_ty = if type_decl_tids.contains(decl as i32): type_decl_tids.get(decl as i32).unwrap() else: lookup_named_type_visible(ast.get_data0(decl))
+        decl_ty != 0 and error_conversion_type_matches(decl_ty, current_ty)
+
     mut fn error_conversion_chain(target_err_ty: i32, source_err_ty: i32) -> ErrorConversionChain:
         if target_err_ty <= 0 or source_err_ty <= 0:
             return error_conversion_chain_not_found()
         if error_conversion_type_matches(target_err_ty, source_err_ty):
             return error_conversion_chain_empty()
-
-        let queue_types: List[i32] = []
-        let queue_starts: List[i32] = []
-        let queue_counts: List[i32] = []
-        let queue_first_variants: List[i32] = []
-        let path_types: List[i32] = []
-        let path_variants: List[i32] = []
-        queue_types.push(target_err_ty)
-        queue_starts.push(0)
-        queue_counts.push(0)
-        queue_first_variants.push(0)
-
-        var best_start = -1
-        var best_count = -1
-        var best_first_variant: i32 = 0
-        var ambiguous: i32 = 0
-        var other_first_variant: i32 = 0
+        var bfs = error_chain_bfs_init(target_err_ty)
         var qi = 0
-        while qi < queue_types.len():
-            let current_ty: i32 = queue_types[qi]
-            let current_start: i32 = queue_starts[qi]
-            let current_count: i32 = queue_counts[qi]
-            let current_first: i32 = queue_first_variants[qi]
+        while qi < bfs.queue_types.len():
+            let current_ty: i32 = bfs.queue_types[qi]
+            let current_start: i32 = bfs.queue_starts[qi]
+            let current_count: i32 = bfs.queue_counts[qi]
+            let current_first: i32 = bfs.queue_first_variants[qi]
             qi = qi + 1
-            if best_count >= 0 and current_count >= best_count:
-                continue
-            if current_count >= 8:
+            if (bfs.best_count >= 0 and current_count >= bfs.best_count) or current_count >= 8:
                 continue
             for di in 0..ast.decl_count():
                 let decl = ast.get_decl(di)
-                if ast.kind(decl) != NodeKind.NK_TYPE_DECL:
-                    continue
-                let packed_kind = ast.get_data2(decl)
-                if type_decl_sub_kind(packed_kind) != TypeDeclKind.Enum:
-                    continue
-                let decl_ty = if type_decl_tids.contains(decl as i32): type_decl_tids.get(decl as i32).unwrap() else: lookup_named_type_visible(ast.get_data0(decl))
-                if decl_ty == 0 or error_conversion_type_matches(decl_ty, current_ty) == false:
+                if not error_conversion_enum_decl_matches(decl, current_ty):
                     continue
                 let extra_start = ast.get_data1(decl)
                 let variant_count = ast.get_extra(extra_start)
                 var pos = extra_start + 1
                 for _ in 0..variant_count:
                     let variant_sym = ast.get_extra(pos)
-                    pos = pos + 1
-                    let payload_count = ast.get_extra(pos)
-                    pos = pos + 1
+                    let payload_count = ast.get_extra(pos + 1)
+                    pos = pos + 2
                     if payload_count == 1:
                         let payload_ty = resolve_type_expr(ast.get_extra(pos)) as i32
                         if payload_ty != 0:
-                            let direct_match = error_conversion_type_matches(payload_ty, source_err_ty)
-                            let new_count = current_count + 1
-                            let new_start = path_types.len() as i32
-                            for pi in 0..current_count:
-                                let existing_ty: i32 = path_types[(current_start + pi)]
-                                let existing_variant: i32 = path_variants[(current_start + pi)]
-                                path_types.push(existing_ty)
-                                path_variants.push(existing_variant)
-                            path_types.push(current_ty)
-                            path_variants.push(variant_sym)
-                            let first_variant = if current_count == 0: variant_sym else: current_first
-                            if direct_match != 0:
-                                if best_count < 0:
-                                    best_start = new_start
-                                    best_count = new_count
-                                    best_first_variant = first_variant
-                                else if new_count == best_count:
-                                    ambiguous = 1
-                                    other_first_variant = first_variant
-                            if direct_match == 0:
-                                queue_types.push(payload_ty)
-                                queue_starts.push(new_start)
-                                queue_counts.push(new_count)
-                                queue_first_variants.push(first_variant)
+                            bfs.record_edge(current_ty, current_start, current_count, current_first, variant_sym, payload_ty, error_conversion_type_matches(payload_ty, source_err_ty))
                     pos = pos + payload_count
-
-        if best_count < 0:
-            return error_conversion_chain_not_found()
-        let out_types: List[i32] = []
-        let out_variants: List[i32] = []
-        for pi in 0..best_count:
-            out_types.push(path_types[(best_start + pi)])
-            out_variants.push(path_variants[(best_start + pi)])
-        ErrorConversionChain { 1, ambiguous, best_first_variant, other_first_variant, out_types, out_variants }
+        bfs.finish()
 
     fn error_conversion_chain_frozen(target_err_ty: i32, source_err_ty: i32) -> ErrorConversionChain:
         if target_err_ty <= 0 or source_err_ty <= 0:
             return error_conversion_chain_not_found()
         if error_conversion_type_matches(target_err_ty, source_err_ty):
             return error_conversion_chain_empty()
-
-        let queue_types: List[i32] = []
-        let queue_starts: List[i32] = []
-        let queue_counts: List[i32] = []
-        let queue_first_variants: List[i32] = []
-        let path_types: List[i32] = []
-        let path_variants: List[i32] = []
-        queue_types.push(target_err_ty)
-        queue_starts.push(0)
-        queue_counts.push(0)
-        queue_first_variants.push(0)
-
-        var best_start = -1
-        var best_count = -1
-        var best_first_variant: i32 = 0
-        var ambiguous: i32 = 0
-        var other_first_variant: i32 = 0
+        var bfs = error_chain_bfs_init(target_err_ty)
         var qi = 0
-        while qi < queue_types.len():
-            let current_ty: i32 = queue_types[qi]
-            let current_start: i32 = queue_starts[qi]
-            let current_count: i32 = queue_counts[qi]
-            let current_first: i32 = queue_first_variants[qi]
+        while qi < bfs.queue_types.len():
+            let current_ty: i32 = bfs.queue_types[qi]
+            let current_start: i32 = bfs.queue_starts[qi]
+            let current_count: i32 = bfs.queue_counts[qi]
+            let current_first: i32 = bfs.queue_first_variants[qi]
             qi = qi + 1
-            if best_count >= 0 and current_count >= best_count:
-                continue
-            if current_count >= 8:
+            if (bfs.best_count >= 0 and current_count >= bfs.best_count) or current_count >= 8:
                 continue
             for di in 0..ast.decl_count():
                 let decl = ast.get_decl(di)
-                if ast.kind(decl) != NodeKind.NK_TYPE_DECL:
-                    continue
-                let packed_kind = ast.get_data2(decl)
-                if type_decl_sub_kind(packed_kind) != TypeDeclKind.Enum:
-                    continue
-                let decl_ty = if type_decl_tids.contains(decl as i32): type_decl_tids.get(decl as i32).unwrap() else: lookup_named_type_visible(ast.get_data0(decl))
-                if decl_ty == 0 or error_conversion_type_matches(decl_ty, current_ty) == false:
+                if not error_conversion_enum_decl_matches(decl, current_ty):
                     continue
                 let extra_start = ast.get_data1(decl)
                 let variant_count = ast.get_extra(extra_start)
                 var pos = extra_start + 1
                 for _ in 0..variant_count:
                     let variant_sym = ast.get_extra(pos)
-                    pos = pos + 1
-                    let payload_count = ast.get_extra(pos)
-                    pos = pos + 1
+                    let payload_count = ast.get_extra(pos + 1)
+                    pos = pos + 2
                     if payload_count == 1:
                         let payload_ty = resolve_type_expr_frozen(ast.get_extra(pos)) as i32
                         if payload_ty != 0:
-                            let direct_match = error_conversion_type_matches(payload_ty, source_err_ty)
-                            let new_count = current_count + 1
-                            let new_start = path_types.len() as i32
-                            for pi in 0..current_count:
-                                let existing_ty: i32 = path_types[(current_start + pi)]
-                                let existing_variant: i32 = path_variants[(current_start + pi)]
-                                path_types.push(existing_ty)
-                                path_variants.push(existing_variant)
-                            path_types.push(current_ty)
-                            path_variants.push(variant_sym)
-                            let first_variant = if current_count == 0: variant_sym else: current_first
-                            if direct_match != 0:
-                                if best_count < 0:
-                                    best_start = new_start
-                                    best_count = new_count
-                                    best_first_variant = first_variant
-                                else if new_count == best_count:
-                                    ambiguous = 1
-                                    other_first_variant = first_variant
-                            if direct_match == 0:
-                                queue_types.push(payload_ty)
-                                queue_starts.push(new_start)
-                                queue_counts.push(new_count)
-                                queue_first_variants.push(first_variant)
+                            bfs.record_edge(current_ty, current_start, current_count, current_first, variant_sym, payload_ty, error_conversion_type_matches(payload_ty, source_err_ty))
                     pos = pos + payload_count
-
-        if best_count < 0:
-            return error_conversion_chain_not_found()
-        let out_types: List[i32] = []
-        let out_variants: List[i32] = []
-        for pi in 0..best_count:
-            out_types.push(path_types[(best_start + pi)])
-            out_variants.push(path_variants[(best_start + pi)])
-        ErrorConversionChain { 1, ambiguous, best_first_variant, other_first_variant, out_types, out_variants }
+        bfs.finish()
 
     // Returns 0 when no wrapper is needed, a variant symbol when target_err wraps
     // source_err directly, and -1 when `?` cannot convert source_err to target_err.
@@ -26476,81 +26260,72 @@ impl Sema:
             return chain.variant_syms[0]
         -1
 
-    mut fn enum_variant_payload_types(enum_tid: i32, variant_name: i32) -> List[i32]:
+    fn enum_direct_variant_payload_types(enum_tid: TypeId, variant_name: i32, bare_variant_name: i32) -> List[i32]:
         let result: List[i32] = []
+        let te_start = get_type_d1(enum_tid)
+        let variant_count = get_type_d2(enum_tid)
+        var pos = te_start
+        for _ in 0..variant_count:
+            let name_sym = type_extra[pos]
+            let payload_count = type_extra[(pos + 1)]
+            if name_sym == variant_name or name_sym == bare_variant_name:
+                for pi in 0..payload_count:
+                    result.push(type_extra[(pos + 2 + pi)])
+                return result
+            pos = pos + 2 + payload_count
+        result
+
+    fn cached_generic_enum_payload(tid: i32, variant_sym: i32) -> Option[List[i32]]:
+        let key = sema_pair_key(tid, variant_sym)
+        if not generic_enum_payload_cache_starts.contains(key):
+            return None
+        let result: List[i32] = []
+        let start = generic_enum_payload_cache_starts.get(key).unwrap()
+        let count = generic_enum_payload_cache_counts.get(key).unwrap()
+        for pi in 0..count:
+            result.push(generic_enum_payload_cache_values[(start + pi)])
+        result
+
+    mut fn enum_variant_payload_types(enum_tid: i32, variant_name: i32) -> List[i32]:
         let bare_variant_name = unqualified_enum_variant_sym(variant_name)
         let resolved = resolve_alias(enum_tid as TypeId)
         let kind = get_type_kind(resolved)
         if kind == TypeKind.TY_ENUM:
-            let te_start = get_type_d1(resolved)
-            let variant_count = get_type_d2(resolved)
-            var pos = te_start
-            for vi in 0..variant_count:
-                let name_sym = type_extra[pos]
-                let payload_count = type_extra[(pos + 1)]
-                if name_sym == variant_name or name_sym == bare_variant_name:
-                    for pi in 0..payload_count:
-                        result.push(type_extra[(pos + 2 + pi)])
-                    return result
-                pos = pos + 2 + payload_count
-            return result
+            return enum_direct_variant_payload_types(resolved, variant_name, bare_variant_name)
         if kind == TypeKind.TY_GENERIC_INST:
             let base_sym = get_generic_inst_base(resolved)
             let base_tid = generic_inst_template_tid(resolved)
-            if base_tid == 0:
-                return result
-            if get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
-                return result
+            if base_tid == 0 or get_type_kind(base_tid as TypeId) != TypeKind.TY_ENUM:
+                return []
             let te_start = get_type_d1(base_tid as TypeId)
             let variant_count = get_type_d2(base_tid as TypeId)
             var pos = te_start
-            for vi in 0..variant_count:
+            for _ in 0..variant_count:
                 let name_sym = type_extra[pos]
                 let payload_count: i32 = type_extra[(pos + 1)]
                 if name_sym == variant_name or name_sym == bare_variant_name:
                     let generic_payloads = resolve_generic_enum_payload(resolved, base_sym, bare_variant_name, payload_count)
                     if generic_payloads.len() > 0:
                         return generic_payloads
+                    let result: List[i32] = []
                     for pi in 0..payload_count:
                         result.push(type_extra[(pos + 2 + pi)])
                     return result
                 pos = pos + 2 + payload_count
-        result
+        []
 
     fn enum_variant_payload_types_frozen(enum_tid: i32, variant_name: i32) -> List[i32]:
-        let result: List[i32] = []
         let bare_variant_name = unqualified_enum_variant_sym(variant_name)
         let resolved = resolve_alias(enum_tid as TypeId)
         let kind = get_type_kind(resolved)
         if kind == TypeKind.TY_ENUM:
-            let te_start = get_type_d1(resolved)
-            let variant_count = get_type_d2(resolved)
-            var pos = te_start
-            for vi in 0..variant_count:
-                let name_sym = type_extra[pos]
-                let payload_count = type_extra[(pos + 1)]
-                if name_sym == variant_name or name_sym == bare_variant_name:
-                    for pi in 0..payload_count:
-                        result.push(type_extra[(pos + 2 + pi)])
-                    return result
-                pos = pos + 2 + payload_count
-            return result
+            return enum_direct_variant_payload_types(resolved, variant_name, bare_variant_name)
         if kind == TypeKind.TY_GENERIC_INST:
-            let key = sema_pair_key(resolved as i32, bare_variant_name)
-            if generic_enum_payload_cache_starts.contains(key):
-                let start = generic_enum_payload_cache_starts.get(key).unwrap()
-                let count = generic_enum_payload_cache_counts.get(key).unwrap()
-                for pi in 0..count:
-                    result.push(generic_enum_payload_cache_values[(start + pi)])
-                return result
+            if let Some(cached) = cached_generic_enum_payload(resolved as i32, bare_variant_name):
+                return cached
             if variant_name != bare_variant_name:
-                let direct_key = sema_pair_key(resolved as i32, variant_name)
-                if generic_enum_payload_cache_starts.contains(direct_key):
-                    let start = generic_enum_payload_cache_starts.get(direct_key).unwrap()
-                    let count = generic_enum_payload_cache_counts.get(direct_key).unwrap()
-                    for pi in 0..count:
-                        result.push(generic_enum_payload_cache_values[(start + pi)])
-                    return result
+                if let Some(direct) = cached_generic_enum_payload(resolved as i32, variant_name):
+                    return direct
             var variant_exists = false
             let variant_count = type_reflection_variant_count(resolved as i32)
             for vi in 0..variant_count:
@@ -26558,9 +26333,9 @@ impl Sema:
                 if v_name == variant_name or v_name == bare_variant_name:
                     variant_exists = true
             if not variant_exists:
-                return result
+                return []
             sema_phase_bug("BUG: enum_variant_payload_types_frozen generic-inst payload miss")
-        result
+        []
 
 fn sema_accessor_char_lower(ch: i32) -> str:
     if ch >= 65 and ch <= 90:
@@ -34957,9 +34732,7 @@ impl Sema:
             if get_generic_inst_arg_count(resolved as i32) != 1:
                 return false
             let arg = get_generic_inst_arg(resolved as i32, 0)
-            if trait_sym == syms.sync_trait:
-                return if type_is_send(arg) and type_is_sync(arg): true else: false
-            return if type_is_send(arg) and type_is_sync(arg): true else: false
+            return type_is_send(arg) and type_is_sync(arg)
         if type_is_std_box_inst(resolved as i32):
             return type_satisfies_thread_trait(get_generic_inst_arg(resolved as i32, 0), trait_sym)
         if base == syms.task:
@@ -34971,19 +34744,13 @@ impl Sema:
                 return false
             return type_is_send(get_generic_inst_arg(resolved as i32, 0))
         if base == syms.scoped_task:
-            return if trait_sym == syms.scoped_send_trait: true else: false
+            return trait_sym == syms.scoped_send_trait
         if base == syms.handle:
             return true
-        if base == syms.list or base == syms.option or base == syms.hashset or base_name == "Sender" or base_name == "Receiver":
+        if base == syms.list or base == syms.option or base == syms.hashset or base == syms.result or base == syms.hashmap or base_name == "Sender" or base_name == "Receiver":
             let arg_count = get_generic_inst_arg_count(resolved as i32)
             for ai in 0..arg_count:
                 if type_satisfies_thread_trait(get_generic_inst_arg(resolved as i32, ai), trait_sym) == false:
-                    return false
-            return true
-        if base == syms.result or base == syms.hashmap:
-            let arg_count2 = get_generic_inst_arg_count(resolved as i32)
-            for ai2 in 0..arg_count2:
-                if type_satisfies_thread_trait(get_generic_inst_arg(resolved as i32, ai2), trait_sym) == false:
                     return false
             return true
         if select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0:
@@ -35051,11 +34818,8 @@ impl Sema:
         type_satisfies_thread_trait(tid, syms.scoped_send_trait)
 
     fn type_is_result_of_unit(tid: i32) -> bool:
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST: return false
-        if get_generic_inst_base(resolved as i32) != syms.result or get_generic_inst_arg_count(resolved as i32) != 2: return false
-        let ok = resolve_alias(get_generic_inst_arg(resolved as i32, 0) as TypeId)
-        if get_type_kind(ok) == TypeKind.TY_VOID: true else: false
+        let ok = optional_chain_result_ok_type(tid)
+        ok != 0 and get_type_kind(resolve_alias(ok as TypeId)) == TypeKind.TY_VOID
 
     mut fn type_has_default_value(tid: i32) -> i32:
         if tid == 0:
@@ -37297,70 +37061,53 @@ impl Sema:
         let base_sym = get_generic_inst_base(target_resolved as i32)
         let base_name = pool_resolve(base_sym)
         if base_sym == syms.list:
-            let elem_ty = get_generic_inst_arg(target_resolved as i32, 0)
-            if types_compatible(elem_ty as TypeId, iter_elem_ty as TypeId) == false:
-                if not collect_copies_elements(elem_ty, iter_elem_ty, node):
-                    emit_error("collect[List[T]] element type does not match iterator element type", node)
-                    return 0
-            return target_ty
+            return check_collect_seq_target(target_resolved, target_ty, iter_elem_ty, "List[T]", false, node)
         if base_sym == syms.hashset:
-            let elem_ty2 = get_generic_inst_arg(target_resolved as i32, 0)
-            if types_compatible(elem_ty2 as TypeId, iter_elem_ty as TypeId) == false:
-                if not collect_copies_elements(elem_ty2, iter_elem_ty, node):
-                    emit_error("collect[HashSet[T]] element type does not match iterator element type", node)
-                    return 0
-            return target_ty
+            return check_collect_seq_target(target_resolved, target_ty, iter_elem_ty, "HashSet[T]", false, node)
         if base_sym == syms.btreeset:
-            let elem_ty_b = get_generic_inst_arg(target_resolved as i32, 0)
-            if types_compatible(elem_ty_b as TypeId, iter_elem_ty as TypeId) == false:
-                if not collect_copies_elements(elem_ty_b, iter_elem_ty, node):
-                    emit_error("collect[BTreeSet[T]] element type does not match iterator element type", node)
-                    return 0
-            let ord_trait_b = pool_lookup_symbol("Ord")
-            if ord_trait_b != 0 and type_implements_trait(elem_ty_b, ord_trait_b) == false:
-                emit_error("collect[BTreeSet[T]] element type must implement Ord", node)
-                return 0
-            return target_ty
+            return check_collect_seq_target(target_resolved, target_ty, iter_elem_ty, "BTreeSet[T]", true, node)
         if base_sym == syms.hashmap:
-            let pair_resolved = resolve_alias(iter_elem_ty as TypeId)
-            if get_type_kind(pair_resolved) != TypeKind.TY_TUPLE or get_type_d1(pair_resolved) != 2:
-                emit_error("collect[HashMap[K, V]] requires iterator elements of type (K, V)", node)
-                return 0
-            let pair_start = get_type_d0(pair_resolved)
-            let key_ty: i32 = type_extra[pair_start]
-            let val_ty: i32 = type_extra[(pair_start + 1)]
-            let want_key_ty = get_generic_inst_arg(target_resolved as i32, 0)
-            let want_val_ty = get_generic_inst_arg(target_resolved as i32, 1)
-            if types_compatible(want_key_ty as TypeId, key_ty as TypeId) == false:
-                emit_error("collect[HashMap[K, V]] key type does not match iterator pair key", node)
-                return 0
-            if types_compatible(want_val_ty as TypeId, val_ty as TypeId) == false:
-                emit_error("collect[HashMap[K, V]] value type does not match iterator pair value", node)
-                return 0
-            return target_ty
+            return check_collect_map_target(target_resolved, target_ty, iter_elem_ty, "HashMap[K, V]", false, node)
         if base_sym == syms.btreemap:
-            let pair_resolved_b = resolve_alias(iter_elem_ty as TypeId)
-            if get_type_kind(pair_resolved_b) != TypeKind.TY_TUPLE or get_type_d1(pair_resolved_b) != 2:
-                emit_error("collect[BTreeMap[K, V]] requires iterator elements of type (K, V)", node)
-                return 0
-            let pair_start_b = get_type_d0(pair_resolved_b)
-            let key_ty_b: i32 = type_extra[pair_start_b]
-            let val_ty_b: i32 = type_extra[(pair_start_b + 1)]
-            let want_key_ty_b = get_generic_inst_arg(target_resolved as i32, 0)
-            let want_val_ty_b = get_generic_inst_arg(target_resolved as i32, 1)
-            if types_compatible(want_key_ty_b as TypeId, key_ty_b as TypeId) == false:
-                emit_error("collect[BTreeMap[K, V]] key type does not match iterator pair key", node)
-                return 0
-            if types_compatible(want_val_ty_b as TypeId, val_ty_b as TypeId) == false:
-                emit_error("collect[BTreeMap[K, V]] value type does not match iterator pair value", node)
-                return 0
-            let ord_trait_bm = pool_lookup_symbol("Ord")
-            if ord_trait_bm != 0 and type_implements_trait(want_key_ty_b, ord_trait_bm) == false:
-                emit_error("collect[BTreeMap[K, V]] key type must implement Ord", node)
-                return 0
-            return target_ty
+            return check_collect_map_target(target_resolved, target_ty, iter_elem_ty, "BTreeMap[K, V]", true, node)
         emit_error("unsupported collect target '" ++ type_name(target_ty) ++ "'", node)
         0
+
+    mut fn check_collect_seq_target(target_resolved: TypeId, target_ty: i32, iter_elem_ty: i32, label: &str, require_ord: bool, node: i32) -> i32:
+        let elem_ty = get_generic_inst_arg(target_resolved as i32, 0)
+        if types_compatible(elem_ty as TypeId, iter_elem_ty as TypeId) == false:
+            if not collect_copies_elements(elem_ty, iter_elem_ty, node):
+                emit_error("collect[" ++ label ++ "] element type does not match iterator element type", node)
+                return 0
+        if require_ord:
+            let ord_trait = pool_lookup_symbol("Ord")
+            if ord_trait != 0 and type_implements_trait(elem_ty, ord_trait) == false:
+                emit_error("collect[" ++ label ++ "] element type must implement Ord", node)
+                return 0
+        target_ty
+
+    mut fn check_collect_map_target(target_resolved: TypeId, target_ty: i32, iter_elem_ty: i32, label: &str, require_ord: bool, node: i32) -> i32:
+        let pair_resolved = resolve_alias(iter_elem_ty as TypeId)
+        if get_type_kind(pair_resolved) != TypeKind.TY_TUPLE or get_type_d1(pair_resolved) != 2:
+            emit_error("collect[" ++ label ++ "] requires iterator elements of type (K, V)", node)
+            return 0
+        let pair_start = get_type_d0(pair_resolved)
+        let key_ty: i32 = type_extra[pair_start]
+        let val_ty: i32 = type_extra[(pair_start + 1)]
+        let want_key_ty = get_generic_inst_arg(target_resolved as i32, 0)
+        let want_val_ty = get_generic_inst_arg(target_resolved as i32, 1)
+        if types_compatible(want_key_ty as TypeId, key_ty as TypeId) == false:
+            emit_error("collect[" ++ label ++ "] key type does not match iterator pair key", node)
+            return 0
+        if types_compatible(want_val_ty as TypeId, val_ty as TypeId) == false:
+            emit_error("collect[" ++ label ++ "] value type does not match iterator pair value", node)
+            return 0
+        if require_ord:
+            let ord_trait = pool_lookup_symbol("Ord")
+            if ord_trait != 0 and type_implements_trait(want_key_ty, ord_trait) == false:
+                emit_error("collect[" ++ label ++ "] key type must implement Ord", node)
+                return 0
+        target_ty
 
     // A builtin method's return type, built (an Option of the element, a
     // tuple of Lists) and remembered: a read path asks it again after the
@@ -40423,17 +40170,22 @@ impl Sema:
             return true
         false
 
-    fn type_reflection_field_count(tid: i32) -> i32:
+    fn type_reflection_struct_base(tid: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
-            return get_type_d2(resolved)
+            return resolved as i32
         if tk == TypeKind.TY_GENERIC_INST:
             let base_tid = generic_inst_template_tid(resolved as i32)
             if base_tid != 0:
-                if get_type_kind(resolve_alias(base_tid as TypeId)) == TypeKind.TY_STRUCT:
-                    return get_type_d2(resolve_alias(base_tid as TypeId))
+                let base_resolved = resolve_alias(base_tid as TypeId)
+                if get_type_kind(base_resolved) == TypeKind.TY_STRUCT:
+                    return base_resolved as i32
         0
+
+    fn type_reflection_field_count(tid: i32) -> i32:
+        let base_tid = type_reflection_struct_base(tid)
+        if base_tid == 0: 0 else: get_type_d2(base_tid as TypeId)
 
     // Reflection on an existing inst is a compiler-demand resolution, not a
     // user-spelled name: the D29 prelude gate must not hide the template
@@ -40464,25 +40216,14 @@ impl Sema:
         only
 
     fn type_reflection_field_name(tid: i32, field_index: isize) -> i32:
-        let resolved = resolve_alias(tid as TypeId)
-        let tk = get_type_kind(resolved)
-        if tk == TypeKind.TY_STRUCT:
-            let te_start = get_type_d1(resolved)
-            let field_count = get_type_d2(resolved)
-            if field_index < 0 or field_index >= field_count:
-                return 0
-            return type_extra[(te_start + field_index * 3)]
-        if tk == TypeKind.TY_GENERIC_INST:
-            let base_tid = generic_inst_template_tid(resolved as i32)
-            if base_tid != 0:
-                let base_resolved = resolve_alias(base_tid as TypeId)
-                if get_type_kind(base_resolved) == TypeKind.TY_STRUCT:
-                    let te_start = get_type_d1(base_resolved)
-                    let field_count = get_type_d2(base_resolved)
-                    if field_index < 0 or field_index >= field_count:
-                        return 0
-                    return type_extra[(te_start + field_index * 3)]
-        0
+        let base_tid = type_reflection_struct_base(tid)
+        if base_tid == 0:
+            return 0
+        let te_start = get_type_d1(base_tid as TypeId)
+        let field_count = get_type_d2(base_tid as TypeId)
+        if field_index < 0 or field_index >= field_count:
+            return 0
+        type_extra[(te_start + field_index * 3)]
 
     // #1647 (D65): the position of field `field` (a Sema symbol) in the
     // struct declaration `owner` names, through references and pointers;
@@ -40628,15 +40369,18 @@ impl Sema:
             field_access_decl_indexes.insert(key, index)
             field_access_owners.insert(key, owner)
 
+    fn struct_field_type_by_index(resolved: TypeId, field_index: i32) -> i32:
+        let te_start = get_type_d1(resolved)
+        let field_count = get_type_d2(resolved)
+        if field_index < 0 or field_index >= field_count:
+            return 0
+        type_extra[(te_start + field_index * 3 + 1)]
+
     mut fn type_reflection_field_type(tid: i32, field_index: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
-            let te_start = get_type_d1(resolved)
-            let field_count = get_type_d2(resolved)
-            if field_index < 0 or field_index >= field_count:
-                return 0
-            return type_extra[(te_start + field_index * 3 + 1)]
+            return struct_field_type_by_index(resolved, field_index)
         if tk == TypeKind.TY_GENERIC_INST:
             return type_layout_generic_struct_field_type(resolved as i32, field_index)
         0
@@ -40673,11 +40417,7 @@ impl Sema:
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STRUCT:
-            let te_start = get_type_d1(resolved)
-            let field_count = get_type_d2(resolved)
-            if field_index < 0 or field_index >= field_count:
-                return 0
-            return type_extra[(te_start + field_index * 3 + 1)]
+            return struct_field_type_by_index(resolved, field_index)
         if tk == TypeKind.TY_GENERIC_INST:
             let field_count = type_reflection_field_count(resolved as i32)
             if field_index < 0 or field_index >= field_count:
@@ -41164,7 +40904,7 @@ impl Sema:
             return true
         false
 
-    mut fn check_borrow_create(operand_node: i32, kind: i32, err_node: i32) -> Unit:
+    mut fn check_borrow_create(operand_node: i32, kind: i32, err_node: i32):
         let place = borrow_root_place(operand_node)
         if place == 0:
             return
@@ -41175,62 +40915,7 @@ impl Sema:
         let new_field = borrow_field(operand_node)
         let path_start = borrow_path_mark()
         let path_count = borrow_collect_path(operand_node)
-        expire_dead_or_reborrowed_borrows(place, err_node)
-        let cur_grp = split_at_mut_group(err_node)
-
-        var i = 0
-        while i < borrow_kinds.len():
-            let existing_place = borrow_places[i]
-            if existing_place != place:
-                i = i + 1
-                continue
-            // §4.8a (#604): disjoint halves from the same split_at_mut lineage coexist.
-            let ex_grp = split_at_mut_group(borrow_creation_nodes[i])
-            if ex_grp != 0 and ex_grp == cur_grp and not expr_reborrows_view_sym(err_node, borrow_refs[i]):
-                i = i + 1
-                continue
-
-            // Check disjointness using full field paths
-            let ex_path_start = borrow_path_starts[i]
-            let ex_path_count = borrow_path_counts[i]
-            if are_borrows_disjoint_paths(path_start, path_count, ex_path_start, ex_path_count):
-                i = i + 1
-                continue
-
-            let existing_kind = borrow_kinds[i]
-            if kind == BorrowKind.SHARED:
-                if existing_kind == BorrowKind.EXCLUSIVE:
-                    // A generator that took the place `mut` hands the loop
-                    // body views of it (`for t in toks(mut b)`, where `t`
-                    // views `b`). Reading through such a view is the
-                    // generator's own lend; naming the place itself is not.
-                    if for_view_binding_is_gen_loop(borrow_refs[i]) and place_root_sym(operand_node) != place:
-                        i = i + 1
-                        continue
-                    emit_error("cannot borrow: already mutably borrowed", err_node)
-                    return
-                i = i + 1
-                continue
-
-            // New exclusive borrow conflicts with any existing borrow.
-            // Allow reborrowing: when the same place is reborrowed exclusively
-            // for a nested call (e.g., &mut self passed to a helper taking &mut Self),
-            // suppress the conflict. The original borrow is suspended during the call.
-            if existing_kind == BorrowKind.EXCLUSIVE:
-                // Reborrow: same place, both exclusive → allow (suspend original)
-                i = i + 1
-                continue
-            emit_error("cannot borrow mutably: already borrowed", err_node)
-            return
-
-        borrow_kinds.push(kind)
-        borrow_places.push(place)
-        borrow_fields.push(new_field)
-        borrow_refs.push(0)
-        borrow_path_starts.push(path_start)
-        borrow_path_counts.push(path_count)
-        borrow_scope_depths.push(scope_starts.len() as i32)
-        borrow_creation_nodes.push(err_node)
+        check_borrow_create_inner(place, kind, new_field, path_start, path_count, err_node, true, place_root_sym(operand_node) != place)
 
     // Whether the expression a binding is initialized from is a non-`move`
     // closure whose body writes the captured place `sym` (its capture
@@ -41896,16 +41581,16 @@ impl Sema:
                 continue
             i = i + 1
 
-    // Register a borrow with pre-computed place/kind/field/path.
-    // Used by closure capture and view binding registration.
+    // Single source of truth for borrow conflict checking and row insertion,
+    // powering both `check_borrow_create` (which permits nested exclusive
+    // reborrows) and `check_borrow_create_direct` (closure capture / view bind).
     // Returns the pushed row index, or -1 if a conflict prevented creation.
-    mut fn check_borrow_create_direct(place: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32) -> isize:
+    mut fn check_borrow_create_inner(place: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32, allow_exclusive_reborrow: bool, through_yielded_view: bool) -> isize:
         expire_dead_or_reborrowed_borrows(place, err_node)
         let cur_grp = split_at_mut_group(err_node)
         var i = 0
         while i < borrow_kinds.len():
-            let existing_place = borrow_places[i]
-            if existing_place != place:
+            if borrow_places[i] != place:
                 i = i + 1
                 continue
             // §4.8a (#604): disjoint halves from the same split_at_mut lineage coexist.
@@ -41913,19 +41598,16 @@ impl Sema:
             if ex_grp != 0 and ex_grp == cur_grp and not expr_reborrows_view_sym(err_node, borrow_refs[i]):
                 i = i + 1
                 continue
-            let ex_path_start = borrow_path_starts[i]
-            let ex_path_count = borrow_path_counts[i]
-            if are_borrows_disjoint_paths(path_start, path_count, ex_path_start, ex_path_count):
+            if are_borrows_disjoint_paths(path_start, path_count, borrow_path_starts[i], borrow_path_counts[i]):
                 i = i + 1
                 continue
             let existing_kind = borrow_kinds[i]
             if kind == BorrowKind.SHARED:
                 if existing_kind == BorrowKind.EXCLUSIVE:
-                    // The same lend as in check_borrow_create: a view derived
-                    // from one the generator handed out (the loop's element,
-                    // a binding a pattern takes from it) reads the place the
-                    // generator holds; a view that names the place does not.
-                    if borrow_through_yielded_view and for_view_binding_is_gen_loop(borrow_refs[i]):
+                    // A generator that took the place `mut` hands the loop body
+                    // views of it; reading through such a view is the
+                    // generator's own lend, while naming the place itself is not.
+                    if through_yielded_view and for_view_binding_is_gen_loop(borrow_refs[i]):
                         i = i + 1
                         continue
                     emit_error("cannot borrow: already mutably borrowed", err_node)
@@ -41933,8 +41615,11 @@ impl Sema:
                 i = i + 1
                 continue
             if existing_kind == BorrowKind.EXCLUSIVE:
+                if allow_exclusive_reborrow:
+                    i = i + 1
+                    continue
                 emit_error("cannot borrow mutably: already mutably borrowed", err_node)
-            else if borrow_refs[i] == -1:
+            else if not allow_exclusive_reborrow and borrow_refs[i] == -1:
                 let place_name = with_str_clone_ref(pool_resolve(place))
                 emit_error("iterator over `" ++ place_name ++ "` retains access; cannot also mutably capture `" ++ place_name ++ "` (§15.8)", err_node)
             else:
@@ -41950,6 +41635,12 @@ impl Sema:
         borrow_scope_depths.push(scope_starts.len() as i32)
         borrow_creation_nodes.push(err_node)
         row
+
+    // Register a borrow with pre-computed place/kind/field/path.
+    // Used by closure capture and view binding registration.
+    // Returns the pushed row index, or -1 if a conflict prevented creation.
+    mut fn check_borrow_create_direct(place: i32, kind: i32, field: i32, path_start: i32, path_count: i32, err_node: i32) -> isize:
+        check_borrow_create_inner(place, kind, field, path_start, path_count, err_node, false, borrow_through_yielded_view)
 
     fn validate_borrow_rows():
         let count = borrow_refs.len()
@@ -42745,6 +42436,12 @@ fn unpack_place_mut(packed: i64):
     (packed % 4294967296) as i32
 
 impl Sema:
+    fn strip_ref_types(tid: i32) -> TypeId:
+        var resolved = resolve_alias(tid as TypeId)
+        while get_type_kind(resolved) == TypeKind.TY_REF:
+            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
+        resolved
+
     // §11.7 (#3046): a type a subscript reads through — one with an
     // `IndexPlace` impl (read and write) or an `IndexGet` impl (read only).
     // classify_place keeps asking type_is_index_place: only `IndexPlace`
@@ -42754,11 +42451,8 @@ impl Sema:
             return true
         if tid == 0:
             return false
-        var resolved = resolve_alias(tid as TypeId)
-        var tk = get_type_kind(resolved)
-        while tk == TypeKind.TY_REF:
-            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
-            tk = get_type_kind(resolved)
+        let resolved = strip_ref_types(tid)
+        let tk = get_type_kind(resolved)
         let ig_sym = pool_lookup_symbol("IndexGet")
         if ig_sym <= 0:
             return false
@@ -42774,15 +42468,10 @@ impl Sema:
     fn type_is_index_place(tid: i32) -> bool:
         if tid == 0:
             return false
-        var resolved = resolve_alias(tid as TypeId)
-        var tk = get_type_kind(resolved)
         // Nested D27 projections carry the inner subscript's exact &T type
-        // even though the place path has already landed on T. Follow that
-        // semantic view here; classify_place separately preserves read-only
-        // bases, so this does not make indexing through an ordinary &T mutable.
-        while tk == TypeKind.TY_REF:
-            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
-            tk = get_type_kind(resolved)
+        // even though the place path has already landed on T.
+        let resolved = strip_ref_types(tid)
+        let tk = get_type_kind(resolved)
         // §4.3d: `v[i] = x` and (v7.16) `m[i] = b` write lane i.
         if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE or tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK:
             return true
@@ -42794,15 +42483,13 @@ impl Sema:
             if index_place_insts.contains(resolved as i32):
                 return true
             let ip_sym = pool_lookup_symbol("IndexPlace")
-            if ip_sym > 0:
-                if select_trait_impl(base_sym, ip_sym) != 0:
-                    return true
+            if ip_sym > 0 and select_trait_impl(base_sym, ip_sym) != 0:
+                return true
         if tk == TypeKind.TY_STRUCT:
             let struct_sym = get_type_d0(resolved)
             let ip_sym = pool_lookup_symbol("IndexPlace")
-            if ip_sym > 0 and struct_sym != 0:
-                if select_trait_impl(struct_sym, ip_sym) != 0:
-                    return true
+            if ip_sym > 0 and struct_sym != 0 and select_trait_impl(struct_sym, ip_sym) != 0:
+                return true
         false
 
     // Returns 1 when the base expression has a type that auto-derefs to a
@@ -43087,6 +42774,15 @@ impl Sema:
             return capture_is_field_only(ast.get_data0(node as NodeId), sym)
         1
 
+    mut fn record_capture_field(field_sym: i32, kind: i32):
+        for fi in 0..capture_field_syms.len():
+            if capture_field_syms[fi] == field_sym:
+                if kind == BorrowKind.EXCLUSIVE:
+                    capture_field_kinds[fi] = BorrowKind.EXCLUSIVE
+                return
+        capture_field_syms.push(field_sym)
+        capture_field_kinds.push(kind)
+
     // Collect top-level field syms accessed on a captured variable in a closure body.
     // Pushes (field_sym, borrow_kind) pairs into capture_field_syms/capture_field_kinds.
     // These are parallel Vecs used transiently during closure checking.
@@ -43097,18 +42793,7 @@ impl Sema:
         if kind == NodeKind.NK_FIELD_ACCESS:
             let base = ast.get_data0(node as NodeId)
             if ast.kind(base as NodeId) == NodeKind.NK_IDENT and ast.get_data0(base as NodeId) == sym:
-                let field_sym = ast.get_data1(node as NodeId)
-                // Check if this field is already collected
-                var found = 0
-                var fi = 0
-                while fi < capture_field_syms.len():
-                    if capture_field_syms[fi] == field_sym:
-                        found = 1
-                        break
-                    fi = fi + 1
-                if found == 0:
-                    capture_field_syms.push(field_sym)
-                    capture_field_kinds.push(BorrowKind.SHARED)
+                record_capture_field(ast.get_data1(node as NodeId), BorrowKind.SHARED)
                 return
             collect_capture_fields(base, sym)
             return
@@ -43122,18 +42807,7 @@ impl Sema:
             if ast.kind(target as NodeId) == NodeKind.NK_FIELD_ACCESS:
                 let tbase = ast.get_data0(target as NodeId)
                 if ast.kind(tbase as NodeId) == NodeKind.NK_IDENT and ast.get_data0(tbase as NodeId) == sym:
-                    let field_sym = ast.get_data1(target as NodeId)
-                    var found = 0
-                    var fi = 0
-                    while fi < capture_field_syms.len():
-                        if capture_field_syms[fi] == field_sym:
-                            found = 1
-                            capture_field_kinds[fi] = BorrowKind.EXCLUSIVE
-                            break
-                        fi = fi + 1
-                    if found == 0:
-                        capture_field_syms.push(field_sym)
-                        capture_field_kinds.push(BorrowKind.EXCLUSIVE)
+                    record_capture_field(ast.get_data1(target as NodeId), BorrowKind.EXCLUSIVE)
             collect_capture_fields(ast.get_data0(node as NodeId), sym)
             collect_capture_fields(ast.get_data1(node as NodeId), sym)
             return
@@ -43145,18 +42819,7 @@ impl Sema:
                 if ast.kind(operand as NodeId) == NodeKind.NK_FIELD_ACCESS:
                     let fbase = ast.get_data0(operand as NodeId)
                     if ast.kind(fbase as NodeId) == NodeKind.NK_IDENT and ast.get_data0(fbase as NodeId) == sym:
-                        let field_sym = ast.get_data1(operand as NodeId)
-                        var found = 0
-                        var fi = 0
-                        while fi < capture_field_syms.len():
-                            if capture_field_syms[fi] == field_sym:
-                                found = 1
-                                capture_field_kinds[fi] = BorrowKind.EXCLUSIVE
-                                break
-                            fi = fi + 1
-                        if found == 0:
-                            capture_field_syms.push(field_sym)
-                            capture_field_kinds.push(BorrowKind.EXCLUSIVE)
+                        record_capture_field(ast.get_data1(operand as NodeId), BorrowKind.EXCLUSIVE)
                         return
             collect_capture_fields(operand, sym)
             return
