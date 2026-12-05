@@ -1039,26 +1039,37 @@ fn c_import_fs_cache_store(cache_key: &str, value: &str, warnings: &str):
 // `unsafe fn name(`, `extern fn name(`, with or without `pub`). A declared
 // omission is a stub: the body was given up on, yet a declaration binds the
 // name and a call reaches nothing.
-fn c_import_declared_and_omitted(synthetic: &str):
-    let out: List[str] = []
+fn c_import_declared_and_omitted(synthetic: &str) -> List[str]:
+    let out = []
     let prefix = "// @with-cimport-omitted|"
+    if not synthetic.contains(prefix): return out
+    let omitted = []
+    let omitted_seen: HashMap[str, bool] = [:]
+    let declared: HashMap[str, bool] = [:]
     for line in synthetic.split("\n"):
-        if not c_import_starts_with(line, prefix): continue
-        let rest = line.slice(prefix.len(), line.len())
-        let sep = rest.find("|")
-        let name = if sep > 0: rest.slice(0, sep) else: with_str_clone_ref(rest)
-        if name.len() == 0 or out.contains(name): continue
-        let needle = "fn " ++ name ++ "("
-        for decl_line in synthetic.split("\n"):
-            if c_import_starts_with(decl_line, "//"): continue
-            let at = decl_line.find(needle)
-            if at < 0: continue
-            // A declaration starts the line (any `pub`/`unsafe`/`extern`
-            // prefix), never a call inside a body.
-            let head = decl_line.slice(0, at)
-            if head.len() == 0 or head == "pub " or head == "unsafe " or head == "pub unsafe " or head == "extern " or head == "pub extern " or c_import_starts_with(head, "extern \"C\" ") or c_import_starts_with(head, "pub extern \"C\" "):
-                out.push(name)
-                break
+        if c_import_starts_with(line, prefix):
+            let rest = line.slice(prefix.len(), line.len())
+            let sep = rest.find("|")
+            let name = if sep > 0: rest.slice(0, sep) else: with_str_clone_ref(rest)
+            if name.len() > 0 and not omitted_seen.contains(name):
+                omitted_seen.insert(name.to_owned(), true)
+                omitted.push(name)
+            continue
+        if c_import_starts_with(line, "//"): continue
+        let at = line.find("fn ")
+        if at < 0: continue
+        // A declaration starts the line (any `pub`/`unsafe`/`extern`
+        // prefix), never a call inside a body.
+        let head = line.slice(0, at)
+        if head.len() == 0 or head == "pub " or head == "unsafe " or head == "pub unsafe " or head == "extern " or head == "pub extern " or c_import_starts_with(head, "extern \"C\" ") or c_import_starts_with(head, "pub extern \"C\" "):
+            let after_fn = line.slice(at + 3, line.len())
+            let lp = after_fn.find("(")
+            if lp > 0:
+                let decl_name = after_fn.slice(0, lp)
+                if decl_name.len() > 0 and not declared.contains(decl_name):
+                    declared.insert(decl_name.to_owned(), true)
+    for name in omitted:
+        if declared.contains(name): out.push(name)
     out
 
 impl Zcu:
