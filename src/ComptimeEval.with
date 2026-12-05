@@ -408,17 +408,8 @@ fn comptime_configured_string_budget(default_budget: i64) -> i64:
     default_budget
 
 fn comptime_source_loc(text: &str, offset: i32) -> ComptimeSourceLoc:
-    var line: i32 = 1
-    var col: i32 = 1
-    var i = 0
-    while i < offset and i < text.len():
-        if text[i] == 10:
-            line = line + 1
-            col = 1
-        else:
-            col = col + 1
-        i = i + 1
-    ComptimeSourceLoc { line: line, col: col }
+    let loc = comptime_line_column_for_offset(text, offset)
+    ComptimeSourceLoc { line: loc.line + 1, col: loc.column + 1 }
 
 fn comptime_type_name_has_base(type_name: &str, base_name: &str) -> bool:
     if type_name == base_name:
@@ -751,76 +742,10 @@ fn comptime_tar_build_header(name: &str, mode: i32, size: i64, kind: i32, link_n
         return ""
     header
 
-fn comptime_tar_block_is_zero(data: &str, offset: i64) -> bool:
-    if offset + 512 > data.len():
-        return false
-    var i: i64 = 0
-    while i < 512:
-        if data[offset + i] != 0:
-            return false
-        i = i + 1
-    true
-
-fn comptime_tar_field_str(data: &str, offset: i64, width: i64) -> str:
-    let out = StringBuilder.new()
-    var i: i64 = 0
-    while i < width:
-        let b = data[offset + i]
-        if b == 0:
-            return out.to_str()
-        out.push_byte(b as u8)
-        i = i + 1
-    out.to_str()
-
-fn comptime_tar_parse_octal(data: &str, offset: i64, width: i64) -> i64:
-    var value: i64 = 0
-    var i: i64 = 0
-    while i < width:
-        let b = data[offset + i]
-        if b != 0 and b != 32:
-            if b < 48 or b > 55:
-                return -1
-            value = value * 8 + (b as i64 - 48)
-        i = i + 1
-    value
-
-fn comptime_tar_header_checksum(data: &str, offset: i64):
-    var sum: i64 = 0
-    var i: i64 = 0
-    while i < 512:
-        if i >= 148 and i < 156:
-            sum = sum + 32
-        else:
-            sum = sum + data[offset + i] as i64
-        i = i + 1
-    sum
-
-fn comptime_tar_magic_ok(data: &str, offset: i64) -> bool:
-    let ustar = data[offset + 257] == 117 and
-        data[offset + 258] == 115 and
-        data[offset + 259] == 116 and
-        data[offset + 260] == 97 and
-        data[offset + 261] == 114
-    if ustar:
-        return true
-    var i: i64 = 257
-    while i < 265:
-        if data[offset + i] != 0:
-            return false
-        i = i + 1
-    true
-
 fn comptime_tar_archive_name_safe(name: &str) -> bool:
     if name.len() == 0:
         return false
     comptime_tool_path_is_project_relative(name)
-
-fn comptime_tar_header_name(data: &str, offset: i64) -> str:
-    let name = comptime_tar_field_str(data, offset, 100)
-    let prefix = comptime_tar_field_str(data, offset + 345, 155)
-    if prefix.len() == 0:
-        return name
-    prefix ++ "/" ++ name
 
 fn comptime_tar_trim_payload_name(text: &str):
     var end = text.len()
@@ -1096,30 +1021,13 @@ fn comptime_glob_segments_match(pat_segs: &List[str], pi: i32, file_segs: &List[
         return false
     comptime_glob_segments_match(pat_segs, pi + 1, file_segs, fi + 1)
 
-fn comptime_glob_str_compare(a: &str, b: &str) -> i32:
-    let min_len = if a.len() < b.len(): a.len() else: b.len()
-    var i = 0
-    while i < min_len as i32:
-        let ac = a[i] as i32
-        let bc = b[i] as i32
-        if ac != bc:
-            return ac - bc
-        i = i + 1
-    if a.len() == b.len():
-        return 0
-    if a.len() < b.len():
-        return -1
-    1
-
 fn comptime_glob_sort(items: &List[str]):
     var sorted: List[str] = []
-    for i in 0..items.len():
-        let item = items[i]
+    for item in items:
         var inserted = false
         let out: List[str] = []
-        for sorted_item in sorted:
-            let existing = sorted_item
-            if not inserted and comptime_glob_str_compare(item, existing) < 0:
+        for existing in sorted:
+            if not inserted and item < existing:
                 out.push(with_str_clone_ref(item))
                 inserted = true
             out.push(with_str_clone_ref(existing))
@@ -1570,73 +1478,103 @@ fn comptime_ws_msg_prelink(cmd: &LinkStageCommand) -> str:
 fn comptime_ws_msg_linked(cmd: &LinkStageCommand, rc: i32) -> str:
     cpp_put_int(comptime_ws_put_link_command(cpp_put_int("", 7), cmd), rc)
 
+type ComptimeDeclSummary:
+    valid: bool,
+    decl_kind: i32,
+    path: str,
+    source_text: str,
+    module_name: str,
+    name: str,
+    is_pub: bool,
+    type_text: str,
+    return_type: str,
+    param_count: i32,
+    generic_param_count: i32,
+    start: i32,
+    end: i32,
+
+fn comptime_extract_decl_summary(zcu: &Zcu, ast_pool: &AstPool, decl: NodeId, di: i32) -> ComptimeDeclSummary:
+    let kind = ast_pool.kind(decl)
+    if kind != NodeKind.NK_FN_DECL and kind != NodeKind.NK_TYPE_DECL:
+        return ComptimeDeclSummary { valid: false, decl_kind: 0, path: "", source_text: "", module_name: "", name: "", is_pub: false, type_text: "", return_type: "", param_count: 0, generic_param_count: 0, start: 0, end: 0 }
+    let path = zcu.decl_source_path_frontend(di)
+    let file_id = zcu.decl_source_file_id_frontend(di)
+    let source = zcu.source_for_file_id_frontend(file_id)
+    let module_name = comptime_module_name_for_path(zcu.project_config.root_dir, path)
+    let name = with_str_clone_ref(zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol))
+    let start = ast_pool.get_start(decl)
+    let end = ast_pool.get_end(decl)
+    if kind == NodeKind.NK_FN_DECL:
+        let is_pub = (ast_pool.get_data2(decl) / FnFlags.PUB) % 2 == 1
+        let meta = ast_pool.find_fn_meta(decl)
+        var param_count = 0
+        var generic_param_count = 0
+        var return_type = "void"
+        if meta >= 0:
+            param_count = ast_pool.fn_meta_param_count(meta)
+            generic_param_count = ast_pool.fn_meta_tp_count(meta)
+            let ret_node = ast_pool.fn_meta_ret(meta)
+            if ret_node != 0:
+                return_type = render_type_expr(ast_pool, zcu.pool, ret_node as NodeId)
+        return ComptimeDeclSummary {
+            valid: true,
+            decl_kind: comptime_decl_kind_for_function(name),
+            path,
+            source_text: with_str_clone_ref(source.text),
+            module_name,
+            name,
+            is_pub,
+            type_text: "fn",
+            return_type,
+            param_count,
+            generic_param_count,
+            start,
+            end,
+        }
+    let sub_kind = type_decl_sub_kind(ast_pool.get_data2(decl))
+    let is_pub = type_decl_is_pub(ast_pool, ast_pool.get_data1(decl), sub_kind)
+    let type_text =
+        if sub_kind == TypeDeclKind.Enum: "enum"
+        else if sub_kind == TypeDeclKind.DiscEnum: "disc_enum"
+        else if sub_kind == TypeDeclKind.Union: "union"
+        else: "type"
+    ComptimeDeclSummary {
+        valid: true,
+        decl_kind: 1,
+        path,
+        source_text: with_str_clone_ref(source.text),
+        module_name,
+        name,
+        is_pub,
+        type_text,
+        return_type: "",
+        param_count: 0,
+        generic_param_count: 0,
+        start,
+        end,
+    }
+
 fn comptime_ws_msg_typechecked(zcu: &Zcu, ast_pool: &AstPool) -> str:
     let encoded = []
     for di in 0..ast_pool.decl_count():
-        let decl = ast_pool.get_decl(di)
-        let kind = ast_pool.kind(decl)
-        if kind == NodeKind.NK_FN_DECL:
-            let path = zcu.decl_source_path_frontend(di)
-            let file_id = zcu.decl_source_file_id_frontend(di)
-            let source = zcu.source_for_file_id_frontend(file_id)
-            let module_name = comptime_module_name_for_path(zcu.project_config.root_dir, path)
-            let name = zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol)
-            let flags = ast_pool.get_data2(decl)
-            let is_pub = (flags / FnFlags.PUB) % 2 == 1
-            let meta = ast_pool.find_fn_meta(decl)
-            var param_count = 0
-            var generic_param_count = 0
-            var return_type = "void"
-            if meta >= 0:
-                param_count = ast_pool.fn_meta_param_count(meta)
-                generic_param_count = ast_pool.fn_meta_tp_count(meta)
-                let ret_node = ast_pool.fn_meta_ret(meta)
-                if ret_node != 0:
-                    return_type = render_type_expr(ast_pool, zcu.pool, ret_node as NodeId)
-            var d = cpp_put_int("", 1)
-            d = cpp_put_int(d, comptime_decl_kind_for_function(name))
-            d = cpp_put_str(d, module_name)
-            d = cpp_put_str(d, name)
-            d = cpp_put_str(d, module_name ++ "." ++ name)
-            d = cpp_put_bool(d, is_pub)
-            d = cpp_put_str(d, "")
-            d = cpp_put_str(d, "fn")
-            d = cpp_put_str(d, return_type)
-            d = cpp_put_int(d, param_count)
-            d = cpp_put_int(d, generic_param_count)
-            d = cpp_put_str(d, "")
-            d = comptime_ws_put_span(d, path, source.text, ast_pool.get_start(decl), ast_pool.get_end(decl))
-            d = cpp_put_int(d, 0)
-            encoded.push(d)
-        else if kind == NodeKind.NK_TYPE_DECL:
-            let path = zcu.decl_source_path_frontend(di)
-            let file_id = zcu.decl_source_file_id_frontend(di)
-            let source = zcu.source_for_file_id_frontend(file_id)
-            let module_name = comptime_module_name_for_path(zcu.project_config.root_dir, path)
-            let name = zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol)
-            let packed = ast_pool.get_data2(decl)
-            let sub_kind = type_decl_sub_kind(packed)
-            let is_pub = type_decl_is_pub(ast_pool, ast_pool.get_data1(decl), sub_kind)
-            let type_text =
-                if sub_kind == TypeDeclKind.Enum: "enum"
-                else if sub_kind == TypeDeclKind.DiscEnum: "disc_enum"
-                else if sub_kind == TypeDeclKind.Union: "union"
-                else: "type"
-            var d = cpp_put_int("", 1)
-            d = cpp_put_int(d, 1)
-            d = cpp_put_str(d, module_name)
-            d = cpp_put_str(d, name)
-            d = cpp_put_str(d, module_name ++ "." ++ name)
-            d = cpp_put_bool(d, is_pub)
-            d = cpp_put_str(d, "")
-            d = cpp_put_str(d, type_text)
-            d = cpp_put_str(d, "")
-            d = cpp_put_int(d, 0)
-            d = cpp_put_int(d, 0)
-            d = cpp_put_str(d, "")
-            d = comptime_ws_put_span(d, path, source.text, ast_pool.get_start(decl), ast_pool.get_end(decl))
-            d = cpp_put_int(d, 0)
-            encoded.push(d)
+        let s = comptime_extract_decl_summary(zcu, ast_pool, ast_pool.get_decl(di), di)
+        if not s.valid:
+            continue
+        var d = cpp_put_int("", 1)
+        d = cpp_put_int(d, s.decl_kind)
+        d = cpp_put_str(d, s.module_name)
+        d = cpp_put_str(d, s.name)
+        d = cpp_put_str(d, s.module_name ++ "." ++ s.name)
+        d = cpp_put_bool(d, s.is_pub)
+        d = cpp_put_str(d, "")
+        d = cpp_put_str(d, s.type_text)
+        d = cpp_put_str(d, s.return_type)
+        d = cpp_put_int(d, s.param_count)
+        d = cpp_put_int(d, s.generic_param_count)
+        d = cpp_put_str(d, "")
+        d = comptime_ws_put_span(d, s.path, s.source_text, s.start, s.end)
+        d = cpp_put_int(d, 0)
+        encoded.push(d)
     var acc = cpp_put_int(cpp_put_int("", 3), encoded.len64() as i32)
     for item in encoded:
         acc = acc ++ item
@@ -1714,13 +1652,6 @@ impl ComptimeEvaluator:
     fn extra_value_at(index: i64) -> ComptimeValue:
         comptime_value_share(extra_values[index])
 
-    // A persistent snapshot retains ComptimeValues, whose Drop keeps shared
-    // immutable text alive. Deep-cloning an unchanged field on every cursor
-    // update retains input_size * update_count bytes (#1944). The copied
-    // header also survives arena reallocation; no view into the vec escapes.
-    fn extra_snapshot_value_at(index: i64) -> ComptimeValue:
-        comptime_value_share(extra_values[index])
-
     mut fn cleanup_workspace_pending_links():
         for wi in 0..workspace_records.len():
             let record = ce_clone_workspace_record(workspace_records[wi])
@@ -1767,19 +1698,18 @@ unsafe fn comptime_take_sema(sema_ptr: *mut Sema, ast: &AstPool):
     taken.ast = ast.clone()
     taken
 
-unsafe fn comptime_try_eval_expr_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32):
+unsafe fn comptime_eval_expr_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32, require_success: i32):
     var sema = comptime_take_sema(sema_ptr, ast)
     sema = sema.prepare_comptime_eval_copy()
-    var evaluator = ComptimeEvaluator.init(sema, ast, pool, 0)
+    var evaluator = ComptimeEvaluator.init(sema, ast, pool, require_success)
     let value = evaluator.eval_root(node)
     evaluator.finish(sema_ptr, value)
 
+unsafe fn comptime_try_eval_expr_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32):
+    comptime_eval_expr_result(sema_ptr, ast, pool, node, 0)
+
 unsafe fn comptime_force_eval_expr_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32):
-    var sema = comptime_take_sema(sema_ptr, ast)
-    sema = sema.prepare_comptime_eval_copy()
-    var evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
-    let value = evaluator.eval_root(node)
-    evaluator.finish(sema_ptr, value)
+    comptime_eval_expr_result(sema_ptr, ast, pool, node, 1)
 
 unsafe fn comptime_try_eval_expr(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, node: i32) -> ComptimeValue:
     var result = comptime_try_eval_expr_result(sema_ptr, ast, pool, node)
@@ -1789,7 +1719,7 @@ unsafe fn comptime_force_eval_expr(sema_ptr: *mut Sema, ast: &AstPool, pool: &In
     var result = comptime_force_eval_expr_result(sema_ptr, ast, pool, node)
     return move result.value
 
-unsafe fn comptime_eval_tool_build_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32, package_name: &str, package_version: &str, project_root: &str, strict_effects: i32, suppress_side_effects: i32) -> ComptimeEvalResult:
+unsafe fn comptime_eval_tool_call_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32, cap_kind: i32, ctx_record: ComptimeCapabilityRecord, strict_effects: i32, suppress_side_effects: i32) -> ComptimeEvalResult:
     var sema = comptime_take_sema(sema_ptr, ast)
     sema = sema.prepare_comptime_eval_copy()
     var evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
@@ -1799,10 +1729,9 @@ unsafe fn comptime_eval_tool_build_result(sema_ptr: *mut Sema, ast: &AstPool, po
     evaluator.step_budget = COMPTIME_TOOL_STEP_LIMIT
     evaluator.string_byte_budget = comptime_configured_string_budget(COMPTIME_TOOL_STRING_BYTE_BUDGET)
     let call_node: i32 = if ast.decl_count() > 0: ast.get_decl(0) as i32 else: 0
-    let ctx_type = evaluator.capability_type_id(CapabilityKind.CK_BUILD_CTX, call_node)
+    let ctx_type = evaluator.capability_type_id(cap_kind, call_node)
     if ctx_type == 0:
         return evaluator.finish(sema_ptr, comptime_value_invalid())
-    let ctx_record = comptime_capability_record(CapabilityKind.CK_BUILD_CTX, package_name, package_version, project_root)
     let ctx_value = evaluator.mint_capability(ctx_type, ctx_record)
     let args: List[ComptimeValue] = []
     args.push(ctx_value)
@@ -1816,31 +1745,13 @@ unsafe fn comptime_eval_tool_build_result(sema_ptr: *mut Sema, ast: &AstPool, po
             comptime_value_invalid()
     evaluator.finish(sema_ptr, value)
 
+unsafe fn comptime_eval_tool_build_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32, package_name: &str, package_version: &str, project_root: &str, strict_effects: i32, suppress_side_effects: i32) -> ComptimeEvalResult:
+    let ctx_record = comptime_capability_record(CapabilityKind.CK_BUILD_CTX, package_name, package_version, project_root)
+    comptime_eval_tool_call_result(sema_ptr, ast, pool, fn_sym, CapabilityKind.CK_BUILD_CTX, ctx_record, strict_effects, suppress_side_effects)
+
 unsafe fn comptime_eval_tool_action_result(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32, package_name: &str, package_version: &str, project_root: &str, target_name: &str, inputs: List[str], output: &str, extra_outputs: &List[str], args_values: List[str], write_scopes: &List[str], timeout_ms: i32, cwd: &str, env: List[str], network: i32, strict_effects: i32) -> ComptimeEvalResult:
-    var sema = comptime_take_sema(sema_ptr, ast)
-    sema = sema.prepare_comptime_eval_copy()
-    var evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
-    evaluator.allow_runtime_calls = 1
-    evaluator.strict_effects = strict_effects
-    evaluator.step_budget = COMPTIME_TOOL_STEP_LIMIT
-    evaluator.string_byte_budget = comptime_configured_string_budget(COMPTIME_TOOL_STRING_BYTE_BUDGET)
-    let call_node: i32 = if ast.decl_count() > 0: ast.get_decl(0) as i32 else: 0
-    let ctx_type = evaluator.capability_type_id(CapabilityKind.CK_BUILD_ACTION_CTX, call_node)
-    if ctx_type == 0:
-        return evaluator.finish(sema_ptr, comptime_value_invalid())
     let ctx_record = comptime_action_capability_record(package_name, package_version, project_root, target_name, inputs, output, extra_outputs, args_values, write_scopes, timeout_ms, cwd, env, network)
-    let ctx_value = evaluator.mint_capability(ctx_type, ctx_record)
-    let args: List[ComptimeValue] = []
-    args.push(ctx_value)
-    var signal = evaluator.eval_fn_symbol_call_values(fn_sym, args, call_node)
-    evaluator.check_workspace_intercepts_finished()
-    evaluator.restore_runtime_env()
-    let value =
-        if evaluator.had_error == 0 and (signal.kind == ComptimeControlKind.CTL_VALUE or signal.kind == ComptimeControlKind.CTL_RETURN):
-            move signal.value
-        else:
-            comptime_value_invalid()
-    evaluator.finish(sema_ptr, value)
+    comptime_eval_tool_call_result(sema_ptr, ast, pool, fn_sym, CapabilityKind.CK_BUILD_ACTION_CTX, ctx_record, strict_effects, 0)
 
 impl ComptimeEvaluator:
     mut fn eval_root(node: i32) -> ComptimeValue:
@@ -2343,18 +2254,12 @@ impl ComptimeEvaluator:
         tool_identity_values.push(with_str_clone_ref(identity))
         identity
 
-fn comptime_effect_contains_slash(text: &str) -> bool:
-    for i in 0..text.len():
-        if text[i] == 47:
-            return true
-    false
-
 fn comptime_effect_resolve_executable(exe: &str) -> str:
     if exe.len() == 0:
         return ""
     if with_fs_file_exists(exe) != 0:
         return with_str_clone_ref(exe)
-    if comptime_effect_contains_slash(exe):
+    if exe.contains("/"):
         return ""
     let path = with_getenv_str("PATH")
     var start = 0
@@ -2459,31 +2364,6 @@ impl ComptimeEvaluator:
         if note.len() > 0: return "'" ++ name ++ "' requires an explicit import (§18.1)" ++ note
         "symbol '" ++ name ++ "' is not visible from this module"
 
-    mut fn lookup_value(sym: i32, node: i32) -> ComptimeControl:
-        let idx = lookup_slot_index(sym)
-        if idx >= 0:
-            return comptime_control_value(comptime_value_share(slot_values[idx]))
-        let decl = find_module_let_decl(sym)
-        if decl == 0:
-            // #2949: a std constant this unit never loaded (`Target` without
-            // `use std.os.Target` on the release compiler, which serves std
-            // as interfaces) is the import gate's case, not a runtime value.
-            let gated = invisible_name_message(sym)
-            if gated.contains("requires an explicit import"):
-                return fail(node, gated)
-            // The unit holds no declaration of the name at all (the release
-            // compiler never parsed the std module that declares it): say
-            // so, instead of calling a name a runtime value.
-            if lookup_slot_index(sym) < 0 and find_fn_decl_node(sym) == 0:
-                let name = pool.resolve(sym as Symbol)
-                return fail(node, "'" ++ name ++ "' is not a declaration this unit can see at comptime; a standard-library name needs its import, `use std.<module>." ++ name ++ "` (§18.1)")
-            return fail(node, "runtime value is not available at comptime")
-        if module_let_visible(decl) == 0:
-            return fail(node, invisible_name_message(sym))
-        if ast.get_data2(decl as NodeId) % 2 != 0:
-            return fail(node, "mutable global access is not allowed in comptime")
-        eval_module_let_decl(decl, node)
-
     mut fn assign_value(sym: i32, value: ComptimeValue, node: i32) -> ComptimeControl:
         let idx = lookup_slot_index(sym)
         if idx < 0:
@@ -2516,7 +2396,7 @@ impl ComptimeEvaluator:
             if fi == field_index:
                 extra_values.push(comptime_value_clone(value))
             else:
-                extra_values.push(extra_snapshot_value_at((base_value.extra_start + fi)))
+                extra_values.push(extra_value_at((base_value.extra_start + fi)))
         let updated = comptime_value_struct(base_value.type_id, new_start, base_value.extra_count)
         update_slot_value(idx, updated)
         comptime_control_value(comptime_value_void(sema.ty_void as i32))
@@ -2543,19 +2423,6 @@ impl ComptimeEvaluator:
                 return decl as i32
             di = di - 1
         0
-
-    fn fn_decl_node_is_comptime(fn_node: i32) -> bool:
-        if fn_node == 0:
-            return false
-        if ast.is_comptime_decl_node(fn_node as NodeId):
-            return true
-        let meta = ast.find_fn_meta(fn_node as NodeId)
-        if meta < 0:
-            return false
-        let flags = ast.fn_meta_flags(meta)
-        if (flags / FnFlags.COMPTIME) % 2 == 1:
-            return true
-        false
 
     fn find_decl_index(decl_node: i32) -> i32:
         let cached = decl_index_by_node.get(decl_node)
@@ -2621,7 +2488,7 @@ impl ComptimeEvaluator:
     mut fn copy_extra_slice(start: i32, count: i32) -> i32:
         let new_start = extra_values.len() as i32
         for i in 0..count:
-            extra_values.push(extra_snapshot_value_at((start + i)))
+            extra_values.push(extra_value_at((start + i)))
         new_start
 
     mut fn copy_list_snapshot(value: &ComptimeValue) -> i32:
@@ -3612,34 +3479,28 @@ impl ComptimeEvaluator:
 
         fail(node, "HashMap method is not comptime-evaluable yet")
 
-    mut fn list_option_result_tid(recv_value: &ComptimeValue, node: i32) -> i32:
-        let typed = node_type_or(node, 0)
-        if typed != 0:
-            return typed
-        let recv_resolved = sema.resolve_alias(recv_value.type_id as TypeId)
-        if sema.get_type_kind(recv_resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if sema.get_generic_inst_arg_count(recv_resolved as i32) < 1:
-            return 0
-        let elem_tid = sema.get_generic_inst_arg(recv_resolved as i32, 0)
-        sema.ensure_option_type_for(elem_tid)
-
-    mut fn map_option_result_tid(recv_value: &ComptimeValue, node: i32, borrowed: i32) -> i32:
+    mut fn collection_option_result_tid(recv_value: &ComptimeValue, node: i32, arg_index: i32, borrowed: i32) -> i32:
         // Comptime fn bodies are evaluated before sema types their
         // expressions, so the call node often has no type; derive
-        // get's Option[&V] or remove's Option[V] from the receiver instead.
+        // Option[T] / Option[&V] / Option[V] from the receiver instead.
         let typed = node_type_or(node, 0)
         if typed != 0:
             return typed
         let recv_resolved = sema.resolve_alias(recv_value.type_id as TypeId)
         if sema.get_type_kind(recv_resolved) != TypeKind.TY_GENERIC_INST:
             return 0
-        if sema.get_generic_inst_arg_count(recv_resolved as i32) < 2:
+        if sema.get_generic_inst_arg_count(recv_resolved as i32) <= arg_index:
             return 0
-        let val_tid = sema.get_generic_inst_arg(recv_resolved as i32, 1)
+        let elem_tid = sema.get_generic_inst_arg(recv_resolved as i32, arg_index)
         if borrowed != 0:
-            return sema.ensure_option_ref_type_for(val_tid)
-        sema.ensure_option_type_for(val_tid)
+            return sema.ensure_option_ref_type_for(elem_tid)
+        sema.ensure_option_type_for(elem_tid)
+
+    mut fn list_option_result_tid(recv_value: &ComptimeValue, node: i32) -> i32:
+        collection_option_result_tid(recv_value, node, 0, 0)
+
+    mut fn map_option_result_tid(recv_value: &ComptimeValue, node: i32, borrowed: i32) -> i32:
+        collection_option_result_tid(recv_value, node, 1, borrowed)
 
     fn is_option_enum_value(value: &ComptimeValue) -> bool:
         sema.std_generic_of(value.type_id) == StdGeneric.Option
@@ -3686,22 +3547,6 @@ impl ComptimeEvaluator:
                 return comptime_control_value(move default_signal.value)
             return comptime_control_value(extra_value_at(recv_value.extra_start))
         fail(node, "Option method '" ++ method ++ "' is not comptime-evaluable yet")
-
-fn comptime_str_find(haystack: &str, needle: &str) -> i32:
-    if needle.len() == 0:
-        return 0
-    if haystack.len() < needle.len():
-        return -1
-    let last = haystack.len() - needle.len()
-    for i in 0..(last + 1):
-        var matched = true
-        for j in 0..needle.len():
-            if haystack[(i + j)] != needle[j]:
-                matched = false
-                break
-        if matched:
-            return i as i32
-    -1
 
 impl ComptimeEvaluator:
     mut fn eval_str_method_call(recv_value: &ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
@@ -3754,7 +3599,7 @@ impl ComptimeEvaluator:
                 return fail(node, "str." ++ method ++ "() argument must be a string")
             let needle = with_str_clone_ref(needle_signal.value.text)
             if method == "contains":
-                return comptime_control_value(comptime_value_bool(comptime_str_find(text, needle) >= 0))
+                return comptime_control_value(comptime_value_bool(text.contains(needle)))
             if method == "starts_with":
                 return comptime_control_value(comptime_value_bool(text.starts_with(needle)))
             if method == "ends_with":
@@ -3784,9 +3629,9 @@ impl ComptimeEvaluator:
             for piece in pieces:
                 extra_values.push(comptime_value_str(piece))
             return comptime_control_value(comptime_value_list(node_type_or(node, 0), start, pieces.len() as i32))
-        if method == "clone" or method == "to_owned":
+        if method == "clone":
             if arg_count != 0:
-                return fail(node, "str." ++ method ++ "() takes no arguments")
+                return fail(node, "str.clone() takes no arguments")
             return comptime_control_value(comptime_value_str(with_str_clone_ref(text)))
         // The rest of MirLower's str intrinsic set (#1866): the build layer
         // runs here whenever the native runner cannot be linked yet, and
@@ -4003,30 +3848,31 @@ impl ComptimeEvaluator:
         if threads_receiver != 0:
             pipeline_receiver_carrier_depth = pipeline_receiver_carrier_depth + 1
         let recv_node = if threads_receiver != 0: pipeline_receiver_root_node(lhs) else: lhs
-        let result = if recv.kind == ComptimeValueKind.CV_LIST or recv.kind == ComptimeValueKind.CV_BYTES:
-            if recv.kind == ComptimeValueKind.CV_BYTES:
-                eval_bytes_method_call(recv_node, recv, method, extra_start, arg_count, node)
-            else:
-                eval_list_method_call(recv_node, recv, method, extra_start, arg_count, node)
-        else if recv.kind == ComptimeValueKind.CV_MAP:
-            eval_map_method_call(recv_node, recv, method, extra_start, arg_count, node)
-        else if is_string_builder_value(recv):
-            eval_string_builder_method_call(recv_node, recv, method, extra_start, arg_count, node)
-        else if recv.kind == ComptimeValueKind.CV_STR:
-            eval_str_method_call(recv, method, extra_start, arg_count, node)
-        // §4.2.4 / #565: pipeline is method-call sugar, so integer receivers get the
-        // same intrinsic evaluation as the direct-method form.
-        else if recv.kind == ComptimeValueKind.CV_INT:
-            eval_int_method_call(recv, node_type_or(lhs, recv.type_id), method, extra_start, arg_count, node)
-        else if recv.kind == ComptimeValueKind.CV_ENUM and is_option_enum_value(recv):
-            eval_option_method_call(recv, method, extra_start, arg_count, node)
-        else:
-            fail(node, "pipeline method '" ++ pool.resolve(method as Symbol) ++ "' is not comptime-evaluable yet")
+        let result = eval_builtin_value_method_call(recv_node, recv, lhs, method, extra_start, arg_count, node, "pipeline method")
         if threads_receiver != 0:
             pipeline_receiver_carrier_depth = pipeline_receiver_carrier_depth - 1
             if result.kind == ComptimeControlKind.CTL_VALUE:
                 pipeline_receiver_carrier_roots.insert(node, recv_node)
         result
+
+    mut fn eval_builtin_value_method_call(recv_node: i32, recv: ComptimeValue, int_type_node: i32, method: i32, extra_start: i32, arg_count: i32, node: i32, fallback_prefix: &str) -> ComptimeControl:
+        if recv.kind == ComptimeValueKind.CV_BYTES:
+            return eval_bytes_method_call(recv_node, recv, method, extra_start, arg_count, node)
+        if recv.kind == ComptimeValueKind.CV_LIST:
+            return eval_list_method_call(recv_node, recv, method, extra_start, arg_count, node)
+        if recv.kind == ComptimeValueKind.CV_MAP:
+            return eval_map_method_call(recv_node, recv, method, extra_start, arg_count, node)
+        if is_string_builder_value(recv):
+            return eval_string_builder_method_call(recv_node, recv, method, extra_start, arg_count, node)
+        if recv.kind == ComptimeValueKind.CV_STR:
+            return eval_str_method_call(recv, method, extra_start, arg_count, node)
+        // §4.2.4 / #565: pipeline is method-call sugar, so integer receivers get the
+        // same intrinsic evaluation as the direct-method form.
+        if recv.kind == ComptimeValueKind.CV_INT:
+            return eval_int_method_call(recv, node_type_or(int_type_node, recv.type_id), method, extra_start, arg_count, node)
+        if recv.kind == ComptimeValueKind.CV_ENUM and is_option_enum_value(recv):
+            return eval_option_method_call(recv, method, extra_start, arg_count, node)
+        fail(node, fallback_prefix ++ " '" ++ pool.resolve(method as Symbol) ++ "' is not comptime-evaluable yet")
 
     mut fn eval_pipeline(node: i32) -> ComptimeControl:
         let lhs = ast.get_data0(node as NodeId)
@@ -4208,42 +4054,32 @@ impl ComptimeEvaluator:
             return ""
         comptime_tool_join(record.project_root, rel)
 
-    fn capability_write_file_allowed(record: &ComptimeCapabilityRecord, path: &str) -> bool:
+    fn capability_path_allowed(record: &ComptimeCapabilityRecord, path: &str, allow_parent: bool) -> bool:
         if record.write_scoped == 0:
             return true
-        for i in 0..record.write_scope.len():
-            if comptime_tool_path_is_same_or_child(path, record.write_scope[i]):
+        for allowed in record.write_scope:
+            if comptime_tool_path_is_same_or_child(path, allowed) or (allow_parent and comptime_tool_path_is_parent_of(path, allowed)):
                 return true
         false
 
-    fn capability_mkdir_allowed(record: &ComptimeCapabilityRecord, path: &str) -> bool:
-        if record.write_scoped == 0:
-            return true
-        for i in 0..record.write_scope.len():
-            let allowed = record.write_scope[i]
-            if comptime_tool_path_is_same_or_child(path, allowed) or comptime_tool_path_is_parent_of(path, allowed):
-                return true
-        false
+    fn capability_write_file_allowed(record: &ComptimeCapabilityRecord, path: &str) -> bool:
+        capability_path_allowed(record, path, false)
+
+    mut fn capability_require_path_allowed(record: &ComptimeCapabilityRecord, path: &str, allow_parent: bool, kind_label: &str, method: &str, node: i32) -> bool:
+        let rel = capability_project_relative_path(record, path)
+        if not comptime_tool_path_is_project_relative(rel):
+            fail(node, "ToolFs path escapes project root in " ++ method ++ ": " ++ path)
+            return false
+        if not capability_path_allowed(record, rel, allow_parent):
+            fail(node, "ToolFs " ++ kind_label ++ " path is not a declared action output in " ++ method ++ ": " ++ path)
+            return false
+        true
 
     mut fn capability_require_write_file_allowed(record: &ComptimeCapabilityRecord, path: &str, method: &str, node: i32) -> bool:
-        let rel = capability_project_relative_path(record, path)
-        if not comptime_tool_path_is_project_relative(rel):
-            fail(node, "ToolFs path escapes project root in " ++ method ++ ": " ++ path)
-            return false
-        if not capability_write_file_allowed(record, rel):
-            fail(node, "ToolFs write path is not a declared action output in " ++ method ++ ": " ++ path)
-            return false
-        true
+        capability_require_path_allowed(record, path, false, "write", method, node)
 
     mut fn capability_require_mkdir_allowed(record: &ComptimeCapabilityRecord, path: &str, method: &str, node: i32) -> bool:
-        let rel = capability_project_relative_path(record, path)
-        if not comptime_tool_path_is_project_relative(rel):
-            fail(node, "ToolFs path escapes project root in " ++ method ++ ": " ++ path)
-            return false
-        if not capability_mkdir_allowed(record, rel):
-            fail(node, "ToolFs mkdir path is not a declared action output in " ++ method ++ ": " ++ path)
-            return false
-        true
+        capability_require_path_allowed(record, path, true, "mkdir", method, node)
 
     fn capability_project_relative_path(record: &ComptimeCapabilityRecord, path: &str) -> str:
         let normalized = comptime_tool_path_normalize(path)
@@ -4413,8 +4249,7 @@ impl ComptimeEvaluator:
             return value.text
         ""
 
-    fn workspace_i32_option(options: &ComptimeValue, field_name: &str, default_value: i32) -> i32:
-        let value = struct_field_value_by_name(options, field_name)
+    fn try_int_or_disc_enum(value: &ComptimeValue) -> Option[i32]:
         if comptime_value_is_intlike(value):
             return value.data0 as i32
         if value.kind == ComptimeValueKind.CV_ENUM:
@@ -4424,7 +4259,10 @@ impl ComptimeEvaluator:
                 let enum_resolved = sema.resolve_alias(enum_tid as TypeId)
                 if sema.disc_repr_types.contains(enum_resolved as i32) and not sema.disc_has_payload.contains(enum_resolved as i32):
                     return sema.enum_variant_discriminant_for_type(enum_resolved as i32, sym) as i32
-        default_value
+        None
+
+    fn workspace_i32_option(options: &ComptimeValue, field_name: &str, default_value: i32) -> i32:
+        try_int_or_disc_enum(struct_field_value_by_name(options, field_name)) ?? default_value
 
     fn workspace_bool_option(options: &ComptimeValue, field_name: &str, default_value: bool) -> bool:
         let value = struct_field_value_by_name(options, field_name)
@@ -4553,29 +4391,12 @@ fn comptime_decl_kind_for_function(name: &str) -> i32:
     0
 
 impl ComptimeEvaluator:
-    mut fn function_decl_summary_value(zcu: &Zcu, ast_pool: &AstPool, decl: NodeId, decl_index: i32, node: i32) -> ComptimeValue:
+    mut fn decl_summary_value(s: &ComptimeDeclSummary, node: i32) -> ComptimeValue:
         let decl_type = named_type_id("DeclSummary", node)
         let kind_type = named_type_id("DeclKind", node)
         if decl_type == 0 or kind_type == 0:
             return comptime_value_invalid()
-        let path = zcu.decl_source_path_frontend(decl_index)
-        let file_id = zcu.decl_source_file_id_frontend(decl_index)
-        let source = zcu.source_for_file_id_frontend(file_id)
-        let module_name = comptime_module_name_for_path(zcu.project_config.root_dir, path)
-        let name = zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol)
-        let flags = ast_pool.get_data2(decl)
-        let is_pub = (flags / FnFlags.PUB) % 2 == 1
-        let meta = ast_pool.find_fn_meta(decl)
-        var param_count = 0
-        var generic_param_count = 0
-        var return_type = "void"
-        if meta >= 0:
-            param_count = ast_pool.fn_meta_param_count(meta)
-            generic_param_count = ast_pool.fn_meta_tp_count(meta)
-            let ret_node = ast_pool.fn_meta_ret(meta)
-            if ret_node != 0:
-                return_type = render_type_expr(ast_pool, zcu.pool, ret_node as NodeId)
-        let summary_source = source_span_value(path, source.text, ast_pool.get_start(decl), ast_pool.get_end(decl), node)
+        let summary_source = source_span_value(s.path, s.source_text, s.start, s.end, node)
         if summary_source.kind == ComptimeValueKind.CV_INVALID:
             return summary_source
         let notes = empty_list_for_field(decl_type, "notes", node)
@@ -4583,61 +4404,16 @@ impl ComptimeEvaluator:
             return notes
         let start = extra_values.len() as i32
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, 1))
-        extra_values.push(comptime_value_int(kind_type, comptime_decl_kind_for_function(name)))
-        extra_values.push(comptime_value_str(module_name))
-        extra_values.push(comptime_value_str(name))
-        extra_values.push(comptime_value_str(module_name ++ "." ++ name))
-        extra_values.push(comptime_value_bool(is_pub))
+        extra_values.push(comptime_value_int(kind_type, s.decl_kind))
+        extra_values.push(comptime_value_str(s.module_name))
+        extra_values.push(comptime_value_str(s.name))
+        extra_values.push(comptime_value_str(s.module_name ++ "." ++ s.name))
+        extra_values.push(comptime_value_bool(s.is_pub))
         extra_values.push(comptime_value_str(""))
-        extra_values.push(comptime_value_str("fn"))
-        extra_values.push(comptime_value_str(return_type))
-        extra_values.push(comptime_value_int(sema.ty_i32 as i32, param_count))
-        extra_values.push(comptime_value_int(sema.ty_i32 as i32, generic_param_count))
-        extra_values.push(comptime_value_str(""))
-        extra_values.push(summary_source)
-        extra_values.push(notes)
-        comptime_value_struct(decl_type, start, 14)
-
-    mut fn type_decl_summary_value(zcu: &Zcu, ast_pool: &AstPool, decl: NodeId, decl_index: i32, node: i32) -> ComptimeValue:
-        let decl_type = named_type_id("DeclSummary", node)
-        let kind_type = named_type_id("DeclKind", node)
-        if decl_type == 0 or kind_type == 0:
-            return comptime_value_invalid()
-        let path = zcu.decl_source_path_frontend(decl_index)
-        let file_id = zcu.decl_source_file_id_frontend(decl_index)
-        let source = zcu.source_for_file_id_frontend(file_id)
-        let module_name = comptime_module_name_for_path(zcu.project_config.root_dir, path)
-        let name = zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol)
-        let packed = ast_pool.get_data2(decl)
-        let sub_kind = type_decl_sub_kind(packed)
-        let is_pub = type_decl_is_pub(ast_pool, ast_pool.get_data1(decl), sub_kind)
-        let summary_source = source_span_value(path, source.text, ast_pool.get_start(decl), ast_pool.get_end(decl), node)
-        if summary_source.kind == ComptimeValueKind.CV_INVALID:
-            return summary_source
-        let notes = empty_list_for_field(decl_type, "notes", node)
-        if notes.kind == ComptimeValueKind.CV_INVALID:
-            return notes
-        let type_text =
-            if sub_kind == TypeDeclKind.Enum:
-                "enum"
-            else if sub_kind == TypeDeclKind.DiscEnum:
-                "disc_enum"
-            else if sub_kind == TypeDeclKind.Union:
-                "union"
-            else:
-                "type"
-        let start = extra_values.len() as i32
-        extra_values.push(comptime_value_int(sema.ty_i32 as i32, 1))
-        extra_values.push(comptime_value_int(kind_type, 1))
-        extra_values.push(comptime_value_str(module_name))
-        extra_values.push(comptime_value_str(name))
-        extra_values.push(comptime_value_str(module_name ++ "." ++ name))
-        extra_values.push(comptime_value_bool(is_pub))
-        extra_values.push(comptime_value_str(""))
-        extra_values.push(comptime_value_str(type_text))
-        extra_values.push(comptime_value_str(""))
-        extra_values.push(comptime_value_int(sema.ty_i32 as i32, 0))
-        extra_values.push(comptime_value_int(sema.ty_i32 as i32, 0))
+        extra_values.push(comptime_value_str(s.type_text))
+        extra_values.push(comptime_value_str(s.return_type))
+        extra_values.push(comptime_value_int(sema.ty_i32 as i32, s.param_count))
+        extra_values.push(comptime_value_int(sema.ty_i32 as i32, s.generic_param_count))
         extra_values.push(comptime_value_str(""))
         extra_values.push(summary_source)
         extra_values.push(notes)
@@ -4649,18 +4425,13 @@ impl ComptimeEvaluator:
             return comptime_value_invalid()
         let summaries: List[ComptimeValue] = []
         for di in 0..ast_pool.decl_count():
-            let decl = ast_pool.get_decl(di)
-            let kind = ast_pool.kind(decl)
-            if kind == NodeKind.NK_FN_DECL:
-                let summary = function_decl_summary_value(zcu, ast_pool, decl, di, node)
-                if summary.kind == ComptimeValueKind.CV_INVALID:
-                    return summary
-                summaries.push(summary)
-            else if kind == NodeKind.NK_TYPE_DECL:
-                let summary = type_decl_summary_value(zcu, ast_pool, decl, di, node)
-                if summary.kind == ComptimeValueKind.CV_INVALID:
-                    return summary
-                summaries.push(summary)
+            let extracted = comptime_extract_decl_summary(zcu, ast_pool, ast_pool.get_decl(di), di)
+            if not extracted.valid:
+                continue
+            let summary = decl_summary_value(extracted, node)
+            if summary.kind == ComptimeValueKind.CV_INVALID:
+                return summary
+            summaries.push(summary)
         let start = extra_values.len() as i32
         for summarie in summaries:
             extra_values.push(comptime_value_clone(summarie))
@@ -5041,6 +4812,69 @@ fn comptime_register_workspace_hooks(
     g_comptime_ws_link_hook = link_hook
 
 impl ComptimeEvaluator:
+    mut fn build_native_compile_plan(record: &ComptimeWorkspaceRecord, options: &ComptimeValue, capability: &ComptimeCapabilityRecord, op_label: &str, binary_only: bool, node: i32) -> ComptimeWorkspaceCompilePlan:
+        var source_path = workspace_str_option(options, "source_path")
+        if source_path.len() == 0 and record.files.len() > 0:
+            source_path = with_str_clone_ref(record.files[0])
+        let output_kind = workspace_i32_option(options, "output_kind", 0)
+        if workspace_i32_option(options, "target", 0) != 0:
+            fail(node, op_label ++ " currently supports only the native target")
+            return comptime_workspace_compile_plan_invalid()
+        if binary_only and output_kind != 0:
+            fail(node, op_label ++ " currently supports binary output only")
+            return comptime_workspace_compile_plan_invalid()
+        if source_path.len() == 0 and record.string_names.len() == 0:
+            fail(node, op_label ++ " requires at least one source file or source string")
+            return comptime_workspace_compile_plan_invalid()
+        var final_output = workspace_str_option(options, "output_path")
+        if final_output.len() == 0:
+            final_output = runtime_program_path("out/bin/" ++ record.name)
+            if output_kind == 1:
+                final_output = "out/obj/" ++ record.name ++ ".o"
+            else if output_kind == 2:
+                final_output = "out/gen/" ++ record.name ++ ".c"
+            else if output_kind == 4:
+                final_output = "out/lib/lib" ++ record.name ++ ".a"
+        let source_paths: List[str] = []
+        let source_texts: List[str] = []
+        var absolute_source = ""
+        var has_strings: i32 = 0
+        if record.string_names.len() > 0:
+            if not binary_only and output_kind != 0 and output_kind != 5:
+                fail(node, op_label ++ " source strings currently support binary or check output only")
+                return comptime_workspace_compile_plan_invalid()
+            for si in 0..record.string_names.len():
+                source_paths.push(workspace_path(capability.project_root, record.string_names[si]))
+                source_texts.push(with_str_clone_ref(record.string_sources[si]))
+            has_strings = 1
+        else:
+            if not binary_only and not comptime_workspace_output_kind_supported(output_kind):
+                fail(node, op_label ++ " output kind is not implemented yet")
+                return comptime_workspace_compile_plan_invalid()
+            absolute_source = workspace_path(capability.project_root, source_path)
+        var plan = comptime_workspace_compile_plan_invalid()
+        plan.valid = 1
+        plan.name = with_str_clone_ref(record.name)
+        plan.output_kind = output_kind
+        plan.absolute_output = workspace_path(capability.project_root, final_output)
+        plan.final_output = final_output
+        plan.has_strings = has_strings
+        plan.source_paths = source_paths
+        plan.source_texts = source_texts
+        plan.absolute_source = absolute_source
+        plan.include_paths = workspace_str_list_field(options, "include_paths")
+        plan.defines = workspace_str_list_field(options, "defines")
+        plan.link_libs = workspace_str_list_field(options, "link_libs")
+        plan.opt_level = workspace_i32_option(options, "opt_level", 1)
+        plan.no_std = workspace_bool_option(options, "no_std", false)
+        plan.alloc_mode = workspace_bool_option(options, "alloc_mode", false)
+        plan.runtime_available = workspace_bool_option(options, "runtime_available", true)
+        plan.debug_info = workspace_bool_option(options, "debug_info", true)
+        plan.compiler_hooks_enabled = workspace_bool_option(options, "compiler_hooks_enabled", true)
+        plan.prelude_mode = workspace_i32_option(options, "prelude_mode", 0)
+        plan.overflow_mode = workspace_i32_option(options, "overflow_mode", -1)
+        plan
+
     mut fn workspace_compile_plan(record: &ComptimeWorkspaceRecord, capability: &ComptimeCapabilityRecord, node: i32) -> ComptimeWorkspaceCompilePlan:
         let options = record.options
         let migrate_options = record.migrate_options
@@ -5062,127 +4896,32 @@ impl ComptimeEvaluator:
                     migrate_output = migrate_source_option.slice(0, migrate_source_option.len() - 2) ++ ".with"
                 else:
                     migrate_output = migrate_source_option ++ ".with"
-            let absolute_migrate_output = workspace_path(capability.project_root, migrate_output)
-            return ComptimeWorkspaceCompilePlan {
-                valid: 1,
-                name: with_str_clone_ref(record.name),
-                is_migrate: 1,
-                final_output: migrate_output,
-                absolute_output: absolute_migrate_output,
-                output_kind: 0,
-                has_strings: 0,
-                source_paths: [],
-                source_texts: [],
-                absolute_source: "",
-                include_paths: [],
-                defines: [],
-                link_libs: [],
-                opt_level: 0,
-                no_std: false,
-                alloc_mode: false,
-                runtime_available: true,
-                debug_info: false,
-                compiler_hooks_enabled: false,
-                // The migration honors the workspace's prelude mode: a
-                // .wo corpus is migrated for a --no-prelude compile.
-                prelude_mode: workspace_i32_option(options, "prelude_mode", 0),
-                overflow_mode: -1,
-                migrate_is_dir,
-                migrate_source,
-                migrate_include_paths: workspace_path_list_field(capability.project_root, migrate_options, "include_paths"),
-                migrate_forced_includes: workspace_path_list_field(capability.project_root, migrate_options, "forced_includes"),
-                migrate_defines: workspace_str_list_field(migrate_options, "defines"),
-                migrate_exclude_basenames: workspace_exclude_basenames_field(migrate_options),
-                migrate_no_c_export: workspace_bool_option(migrate_options, "no_c_export", true),
-                migrate_c_export_functions: workspace_bool_option(migrate_options, "c_export_functions", false),
-                migrate_convert_goto_to_structured: workspace_bool_option(migrate_options, "convert_goto_to_structured", false),
-                migrate_block_style: workspace_i32_option(migrate_options, "block_style", 0),
-                migrate_width_slice: workspace_i32_option(migrate_options, "width_slice", 8),
-                migrate_shared_defs: workspace_str_option(migrate_options, "shared_defs"),
-                migrate_one: workspace_str_option(migrate_options, "migrate_one"),
-                migrate_shared_fragment: workspace_str_option(migrate_options, "shared_fragment"),
-            }
+            var plan = comptime_workspace_compile_plan_invalid()
+            plan.valid = 1
+            plan.name = with_str_clone_ref(record.name)
+            plan.is_migrate = 1
+            plan.absolute_output = workspace_path(capability.project_root, migrate_output)
+            plan.final_output = migrate_output
+            // The migration honors the workspace's prelude mode: a
+            // .wo corpus is migrated for a --no-prelude compile.
+            plan.prelude_mode = workspace_i32_option(options, "prelude_mode", 0)
+            plan.migrate_is_dir = migrate_is_dir
+            plan.migrate_source = migrate_source
+            plan.migrate_include_paths = workspace_path_list_field(capability.project_root, migrate_options, "include_paths")
+            plan.migrate_forced_includes = workspace_path_list_field(capability.project_root, migrate_options, "forced_includes")
+            plan.migrate_defines = workspace_str_list_field(migrate_options, "defines")
+            plan.migrate_exclude_basenames = workspace_exclude_basenames_field(migrate_options)
+            plan.migrate_no_c_export = workspace_bool_option(migrate_options, "no_c_export", true)
+            plan.migrate_c_export_functions = workspace_bool_option(migrate_options, "c_export_functions", false)
+            plan.migrate_convert_goto_to_structured = workspace_bool_option(migrate_options, "convert_goto_to_structured", false)
+            plan.migrate_block_style = workspace_i32_option(migrate_options, "block_style", 0)
+            plan.migrate_width_slice = workspace_i32_option(migrate_options, "width_slice", 8)
+            plan.migrate_shared_defs = workspace_str_option(migrate_options, "shared_defs")
+            plan.migrate_one = workspace_str_option(migrate_options, "migrate_one")
+            plan.migrate_shared_fragment = workspace_str_option(migrate_options, "shared_fragment")
+            return plan
 
-        let option_source = workspace_str_option(options, "source_path")
-        var source_path = option_source
-        if source_path.len() == 0 and record.files.len() > 0:
-            source_path = with_str_clone_ref(record.files[0])
-        let output_path = workspace_str_option(options, "output_path")
-        let output_kind = workspace_i32_option(options, "output_kind", 0)
-        let target_kind = workspace_i32_option(options, "target", 0)
-        if target_kind != 0:
-            fail(node, "Workspace.compile currently supports only the native target")
-            return comptime_workspace_compile_plan_invalid()
-        if source_path.len() == 0 and record.string_names.len() == 0:
-            fail(node, "Workspace.compile requires at least one source file or source string")
-            return comptime_workspace_compile_plan_invalid()
-        var final_output = output_path
-        if final_output.len() == 0:
-            final_output = runtime_program_path("out/bin/" ++ record.name)
-            if output_kind == 1:
-                final_output = "out/obj/" ++ record.name ++ ".o"
-            else if output_kind == 2:
-                final_output = "out/gen/" ++ record.name ++ ".c"
-            else if output_kind == 4:
-                final_output = "out/lib/lib" ++ record.name ++ ".a"
-        let absolute_output = workspace_path(capability.project_root, final_output)
-        let include_paths = workspace_str_list_field(options, "include_paths")
-        let defines = workspace_str_list_field(options, "defines")
-        let link_libs = workspace_str_list_field(options, "link_libs")
-        let source_paths: List[str] = []
-        let source_texts: List[str] = []
-        var absolute_source = ""
-        var has_strings: i32 = 0
-        if record.string_names.len() > 0:
-            if output_kind != 0 and output_kind != 5:
-                fail(node, "Workspace.compile source strings currently support binary or check output only")
-                return comptime_workspace_compile_plan_invalid()
-            for si in 0..record.string_names.len():
-                source_paths.push(workspace_path(capability.project_root, record.string_names[si]))
-                source_texts.push(with_str_clone_ref(record.string_sources[si]))
-            has_strings = 1
-        else:
-            if not comptime_workspace_output_kind_supported(output_kind):
-                fail(node, "Workspace.compile output kind is not implemented yet")
-                return comptime_workspace_compile_plan_invalid()
-            absolute_source = workspace_path(capability.project_root, source_path)
-        ComptimeWorkspaceCompilePlan {
-            valid: 1,
-            name: with_str_clone_ref(record.name),
-            is_migrate: 0,
-            final_output,
-            absolute_output,
-            output_kind,
-            has_strings,
-            source_paths,
-            source_texts,
-            absolute_source,
-            include_paths,
-            defines,
-            link_libs,
-            opt_level: workspace_i32_option(options, "opt_level", 1),
-            no_std: workspace_bool_option(options, "no_std", false),
-            alloc_mode: workspace_bool_option(options, "alloc_mode", false),
-            runtime_available: workspace_bool_option(options, "runtime_available", true),
-            debug_info: workspace_bool_option(options, "debug_info", true),
-            compiler_hooks_enabled: workspace_bool_option(options, "compiler_hooks_enabled", true),
-            prelude_mode: workspace_i32_option(options, "prelude_mode", 0),
-            overflow_mode: workspace_i32_option(options, "overflow_mode", -1),
-            migrate_is_dir: 0,
-            migrate_source: "",
-            migrate_include_paths: [],
-            migrate_forced_includes: [],
-            migrate_defines: [],
-            migrate_exclude_basenames: "",
-            migrate_no_c_export: false,
-            migrate_c_export_functions: false,
-            migrate_convert_goto_to_structured: false,
-            migrate_block_style: 0,
-            migrate_width_slice: 0,
-            migrate_shared_defs: "",
-            migrate_one: "",
-            migrate_shared_fragment: "",
-        }
+        build_native_compile_plan(record, options, capability, "Workspace.compile", false, node)
 
 fn comptime_execute_workspace_compile_plan(plan: &ComptimeWorkspaceCompilePlan) -> ComptimeWorkspaceNativeCompileResult:
     if plan.valid == 0:
@@ -5221,76 +4960,12 @@ impl ComptimeEvaluator:
         if workspace_str_option(out.migrate_options, "source_path").len() > 0:
             fail(node, "Workspace.intercept does not support MigrateOptions in Phase D")
             return out
-        let options = move out.options
-        let option_source = workspace_str_option(options, "source_path")
-        var source_path = option_source
-        if source_path.len() == 0 and out.files.len() > 0:
-            source_path = with_str_clone_ref(out.files[0])
-        let output_path = workspace_str_option(options, "output_path")
-        let output_kind = workspace_i32_option(options, "output_kind", 0)
-        let target_kind = workspace_i32_option(options, "target", 0)
-        if target_kind != 0:
-            fail(node, "Workspace.intercept currently supports only the native target")
+        let pre_plan = build_native_compile_plan(out, out.options, capability, "Workspace.intercept", true, node)
+        if pre_plan.valid == 0:
             return out
-        if output_kind != 0:
-            fail(node, "Workspace.intercept currently supports binary output only")
-            return out
-        if source_path.len() == 0 and out.string_names.len() == 0:
-            fail(node, "Workspace.intercept requires at least one source file or source string")
-            return out
-
-        var final_output = output_path
-        if final_output.len() == 0:
-            final_output = runtime_program_path("out/bin/" ++ out.name)
-        let absolute_output = workspace_path(capability.project_root, final_output)
-        let include_paths = workspace_str_list_field(options, "include_paths")
-        let defines = workspace_str_list_field(options, "defines")
-        let link_libs = workspace_str_list_field(options, "link_libs")
-        let source_paths: List[str] = []
-        let source_texts: List[str] = []
-        let has_strings = (out.string_names.len() > 0) as i32
-        if has_strings != 0:
-            for si in 0..out.string_names.len():
-                source_paths.push(workspace_path(capability.project_root, out.string_names[si]))
-                source_texts.push(with_str_clone_ref(out.string_sources[si]))
-        let absolute_source = if has_strings == 0: workspace_path(capability.project_root, source_path) else: ""
-        let pre_plan = ComptimeWorkspaceCompilePlan {
-            valid: 1,
-            name: with_str_clone_ref(out.name),
-            output_kind,
-            final_output: with_str_clone_ref(final_output),
-            absolute_output,
-            opt_level: workspace_i32_option(options, "opt_level", 1),
-            no_std: workspace_bool_option(options, "no_std", false),
-            alloc_mode: workspace_bool_option(options, "alloc_mode", false),
-            runtime_available: workspace_bool_option(options, "runtime_available", true),
-            overflow_mode: workspace_i32_option(options, "overflow_mode", -1),
-            debug_info: workspace_bool_option(options, "debug_info", true),
-            compiler_hooks_enabled: workspace_bool_option(options, "compiler_hooks_enabled", true),
-            prelude_mode: workspace_i32_option(options, "prelude_mode", 0),
-            include_paths,
-            defines,
-            link_libs,
-            has_strings,
-            source_paths,
-            source_texts,
-            absolute_source,
-            is_migrate: 0,
-            migrate_is_dir: 0,
-            migrate_source: "",
-            migrate_include_paths: [],
-            migrate_forced_includes: [],
-            migrate_defines: [],
-            migrate_exclude_basenames: "",
-            migrate_no_c_export: false,
-            migrate_c_export_functions: false,
-            migrate_convert_goto_to_structured: false,
-            migrate_block_style: 0,
-            migrate_width_slice: 0,
-            migrate_shared_defs: "",
-            migrate_one: "",
-            migrate_shared_fragment: "",
-        }
+        let final_output = with_str_clone_ref(pre_plan.final_output)
+        let output_kind = pre_plan.output_kind
+        let debug_info = pre_plan.debug_info as i32
         var pre = g_comptime_ws_prelink_hook(pre_plan)
         if not pre.ok or pre.zcu as i64 == 0:
             fail(node, "Workspace.intercept failed before PRE_LINK")
@@ -5313,7 +4988,7 @@ impl ComptimeEvaluator:
         out.pending_link_bin_path = move pre.bin_path
         out.pending_link_output_path = final_output
         out.pending_link_output_kind = output_kind
-        out.pending_link_debug_info = (workspace_bool_option(options, "debug_info", true)) as i32
+        out.pending_link_debug_info = debug_info
         out.pending_link_command = move pre.command
         out
 
@@ -5403,26 +5078,16 @@ impl ComptimeEvaluator:
             if build_value.kind == ComptimeValueKind.CV_INVALID:
                 return comptime_control_error()
             return comptime_control_value(build_value)
-        if method == "project_info":
-            if not capability_expect_arg_count(arg_count, 0, method, node):
-                return comptime_control_error()
-            let handle = validate_capability(recv_value, CapabilityKind.CK_BUILD_CTX, method, node)
-            if handle < 0:
-                return comptime_control_error()
-            let record = ce_clone_capability_record(capability_records[handle])
-            let project_info_type = capability_type_id(CapabilityKind.CK_BUILD_PROJECT_INFO, node)
-            if project_info_type == 0:
-                return comptime_control_error()
-            let child = comptime_capability_record(CapabilityKind.CK_BUILD_PROJECT_INFO, record.package_name, record.package_version, record.project_root)
-            return comptime_control_value(mint_capability(project_info_type, child))
-        if method == "diagnostics" or method == "source_emitter" or method == "fs" or method == "process_runner":
+        if method == "project_info" or method == "diagnostics" or method == "source_emitter" or method == "fs" or method == "process_runner":
             if not capability_expect_arg_count(arg_count, 0, method, node):
                 return comptime_control_error()
             let handle = validate_capability(recv_value, CapabilityKind.CK_BUILD_CTX, method, node)
             if handle < 0:
                 return comptime_control_error()
             let child_kind =
-                if method == "diagnostics":
+                if method == "project_info":
+                    CapabilityKind.CK_BUILD_PROJECT_INFO as i32
+                else if method == "diagnostics":
                     CapabilityKind.CK_BUILD_DIAGNOSTICS as i32
                 else if method == "source_emitter":
                     CapabilityKind.CK_BUILD_SOURCE_EMITTER as i32
@@ -5497,15 +5162,9 @@ impl ComptimeEvaluator:
         comptime_control_value(comptime_value_struct(source_type, start, 2))
 
     mut fn archive_entry_kind_value(value: &ComptimeValue, node: i32) -> i32:
-        if comptime_value_is_intlike(value):
-            return value.data0 as i32
-        if value.kind == ComptimeValueKind.CV_ENUM:
-            let sym = value.data0 as i32
-            if sema.variant_type_ids.contains(sym):
-                let enum_tid = sema.variant_type_ids.get(sym).unwrap()
-                let enum_resolved = sema.resolve_alias(enum_tid as TypeId)
-                if sema.disc_repr_types.contains(enum_resolved as i32) and not sema.disc_has_payload.contains(enum_resolved as i32):
-                    return sema.enum_variant_discriminant_for_type(enum_resolved as i32, sym) as i32
+        let found = try_int_or_disc_enum(value)
+        if found.is_some():
+            return found.unwrap()
         fail(node, "ArchiveEntry.kind must be ArchiveEntryKind")
         -1
 
@@ -5586,53 +5245,78 @@ impl ComptimeEvaluator:
             return with_fs_write_file(resolved_output, gz)
         with_fs_write_file(resolved_output, tar)
 
-    mut fn toolfs_extract_tar_contents(record: &ComptimeCapabilityRecord, archive: &str, output_dir: &str, method: &str, node: i32) -> i32:
-        if not capability_require_mkdir_allowed(record, output_dir, method, node):
-            return 1
-        let resolved_output_dir = capability_resolve_project_path(record, output_dir, method, node)
+    mut fn toolfs_prepare_extract_target(record: &ComptimeCapabilityRecord, output_path: &str, kind_label: &str, method: &str, node: i32) -> str:
+        if not capability_require_write_file_allowed(record, output_path, method, node):
+            return ""
+        let output_parent = comptime_tool_path_dirname(output_path)
+        if output_parent != ".":
+            if not capability_require_mkdir_allowed(record, output_parent, method, node):
+                return ""
+            let resolved_parent = capability_resolve_project_path(record, output_parent, method, node)
+            if had_error != 0:
+                return ""
+            if with_fs_mkdir_p(resolved_parent) != 0:
+                let _fail = comptime_tar_extract_fail("could not create parent directory for " ++ kind_label ++ ": " ++ output_parent)
+                return ""
+        let resolved = capability_resolve_project_path(record, output_path, method, node)
         if had_error != 0:
-            return 1
-        if with_fs_mkdir_p(resolved_output_dir) != 0:
-            return comptime_tar_extract_fail("could not create output directory: " ++ output_dir)
+            return ""
+        resolved
+
+    mut fn toolfs_extract_tar_fd(record: &ComptimeCapabilityRecord, fd: i32, output_dir: &str, method: &str, node: i32) -> i32:
         var offset: i64 = 0
         var pending_path = ""
         var pending_link = ""
-        while offset + 512 <= archive.len():
-            if comptime_tar_block_is_zero(archive, offset):
+        let header: [512]u8 = [0 as u8; 512]
+        let header_ptr = &raw mut header as *mut [512]u8 as *mut u8
+        while true:
+            if not unsafe { comptime_read_exact(fd, header_ptr, 512) }:
+                return comptime_tar_extract_fail("archive ended without two zero blocks")
+            if unsafe { comptime_tar_ptr_block_is_zero(header_ptr as *const u8) }:
                 return 0
-            if not comptime_tar_magic_ok(archive, offset):
+            if not unsafe { comptime_tar_ptr_magic_ok(header_ptr as *const u8) }:
                 return comptime_tar_extract_fail(f"invalid tar magic at offset {offset}")
-            let stored_checksum = comptime_tar_parse_octal(archive, offset + 148, 8)
-            if stored_checksum < 0 or stored_checksum != comptime_tar_header_checksum(archive, offset):
+            let stored_checksum = unsafe { comptime_tar_ptr_parse_octal(header_ptr as *const u8, 148, 8) }
+            if stored_checksum < 0 or stored_checksum != unsafe { comptime_tar_ptr_header_checksum(header_ptr as *const u8) }:
                 return comptime_tar_extract_fail(f"invalid header checksum at offset {offset}")
-            let mode = comptime_tar_parse_octal(archive, offset + 100, 8)
-            let size = comptime_tar_parse_octal(archive, offset + 124, 12)
+            let mode = unsafe { comptime_tar_ptr_parse_octal(header_ptr as *const u8, 100, 8) }
+            let size = unsafe { comptime_tar_ptr_parse_octal(header_ptr as *const u8, 124, 12) }
             if mode < 0 or size < 0:
                 return comptime_tar_extract_fail(f"invalid numeric field at offset {offset}")
-            let typeflag = archive[offset + 156]
-            let content_start = offset + 512
-            if content_start + size > archive.len():
-                return comptime_tar_extract_fail(f"entry payload extends past archive at offset {offset}")
+            let typeflag = unsafe { comptime_tar_ptr_byte(header_ptr as *const u8, 156) }
             let padded = ((size + 511) / 512) * 512
             if typeflag == 120:
-                let pax = archive.slice(content_start, content_start + size)
-                let pax_path = comptime_pax_value(pax, "path")
-                let pax_link = comptime_pax_value(pax, "linkpath")
+                let payload = unsafe { comptime_tar_read_payload_text(fd, size) }
+                if not payload.ok:
+                    return comptime_tar_extract_fail(f"could not read PAX header payload at offset {offset}")
+                let pax_path = comptime_pax_value(payload.text, "path")
+                let pax_link = comptime_pax_value(payload.text, "linkpath")
                 if pax_path.len() > 0:
                     pending_path = pax_path
                 if pax_link.len() > 0:
                     pending_link = pax_link
+                if not unsafe { comptime_skip_exact(fd, padded - size) }:
+                    return comptime_tar_extract_fail(f"PAX header padding is truncated at offset {offset}")
                 offset = offset + 512 + padded
                 continue
             if typeflag == 103:
+                if not unsafe { comptime_skip_exact(fd, padded) }:
+                    return comptime_tar_extract_fail(f"global PAX payload is truncated at offset {offset}")
                 offset = offset + 512 + padded
                 continue
             if typeflag == 76:
-                pending_path = comptime_tar_trim_payload_name(archive.slice(content_start, content_start + size))
+                let payload = unsafe { comptime_tar_read_payload_text(fd, size) }
+                if not payload.ok:
+                    return comptime_tar_extract_fail(f"could not read GNU long name payload at offset {offset}")
+                pending_path = comptime_tar_trim_payload_name(payload.text)
+                if not unsafe { comptime_skip_exact(fd, padded - size) }:
+                    return comptime_tar_extract_fail(f"GNU long name padding is truncated at offset {offset}")
                 offset = offset + 512 + padded
                 continue
-            let raw_name = if pending_path.len() > 0: pending_path else: comptime_tar_header_name(archive, offset)
+            let raw_name = if pending_path.len() > 0: pending_path else: unsafe { comptime_tar_ptr_header_name(header_ptr as *const u8) }
+            let raw_link = pending_link
             pending_path = ""
+            pending_link = ""
             if not comptime_tar_archive_name_safe(raw_name):
                 return comptime_tar_extract_fail("unsafe archive path: " ++ raw_name)
             let name = comptime_tool_path_normalize(raw_name)
@@ -5647,50 +5331,33 @@ impl ComptimeEvaluator:
                     return comptime_tar_extract_fail("could not create directory entry: " ++ output_path)
                 if mode > 0:
                     with_fs_chmod(resolved_dir, mode as i32)
+                if not unsafe { comptime_skip_exact(fd, padded) }:
+                    return comptime_tar_extract_fail("directory payload is truncated for " ++ output_path)
             else if typeflag == 50:
-                let link_name = if pending_link.len() > 0: pending_link else: comptime_tar_field_str(archive, offset + 157, 100)
-                pending_link = ""
+                let link_name = if raw_link.len() > 0: raw_link else: unsafe { comptime_tar_ptr_field_str(header_ptr as *const u8, 157, 100) }
                 if not comptime_tar_link_target_safe(output_dir, output_path, link_name):
                     return comptime_tar_extract_fail("unsafe symlink target for " ++ output_path ++ ": " ++ link_name)
-                if not capability_require_write_file_allowed(record, output_path, method, node):
-                    return 1
-                let output_parent = comptime_tool_path_dirname(output_path)
-                if output_parent != ".":
-                    if not capability_require_mkdir_allowed(record, output_parent, method, node):
-                        return 1
-                    let resolved_parent = capability_resolve_project_path(record, output_parent, method, node)
-                    if had_error != 0:
-                        return 1
-                    if with_fs_mkdir_p(resolved_parent) != 0:
-                        return comptime_tar_extract_fail("could not create parent directory for symlink: " ++ output_parent)
-                let resolved_link = capability_resolve_project_path(record, output_path, method, node)
-                if had_error != 0:
+                let resolved_link = toolfs_prepare_extract_target(record, output_path, "symlink", method, node)
+                if resolved_link.len() == 0:
                     return 1
                 if with_fs_symlink(link_name, resolved_link) != 0:
                     return comptime_tar_extract_fail("could not create symlink: " ++ output_path)
+                if not unsafe { comptime_skip_exact(fd, padded) }:
+                    return comptime_tar_extract_fail("symlink payload is truncated for " ++ output_path)
             else if typeflag == 48 or typeflag == 0:
-                if not capability_require_write_file_allowed(record, output_path, method, node):
+                let resolved_file = toolfs_prepare_extract_target(record, output_path, "file", method, node)
+                if resolved_file.len() == 0:
                     return 1
-                let output_parent = comptime_tool_path_dirname(output_path)
-                if output_parent != ".":
-                    if not capability_require_mkdir_allowed(record, output_parent, method, node):
-                        return 1
-                    let resolved_parent = capability_resolve_project_path(record, output_parent, method, node)
-                    if had_error != 0:
-                        return 1
-                    if with_fs_mkdir_p(resolved_parent) != 0:
-                        return comptime_tar_extract_fail("could not create parent directory for file: " ++ output_parent)
-                let resolved_file = capability_resolve_project_path(record, output_path, method, node)
-                if had_error != 0:
-                    return 1
-                if with_fs_write_file(resolved_file, archive.slice(content_start, content_start + size)) != 0:
-                    return comptime_tar_extract_fail("could not write file entry: " ++ output_path)
+                let extract_rc = unsafe { comptime_tar_extract_file_payload(fd, resolved_file, output_path, size) }
+                if extract_rc != 0:
+                    return extract_rc
                 if mode > 0:
                     with_fs_chmod(resolved_file, mode as i32)
+                if not unsafe { comptime_skip_exact(fd, padded - size) }:
+                    return comptime_tar_extract_fail("file padding is truncated for " ++ output_path)
             else:
                 return comptime_tar_extract_fail(f"unsupported tar entry type {typeflag} for " ++ raw_name)
             offset = offset + 512 + padded
-        comptime_tar_extract_fail("archive ended without two zero blocks")
 
     mut fn toolfs_extract_tar(record: &ComptimeCapabilityRecord, archive_path: &str, output_dir: &str, method: &str, node: i32) -> i32:
         let resolved_archive = capability_resolve_project_path(record, archive_path, method, node)
@@ -5707,153 +5374,9 @@ impl ComptimeEvaluator:
         let fd = unsafe { comptime_open_path(resolved_archive, COMPTIME_O_RDONLY, 0) }
         if fd < 0:
             return comptime_tar_extract_fail("could not open archive: " ++ archive_path)
-        var offset: i64 = 0
-        var pending_path = ""
-        var pending_link = ""
-        let header: [512]u8 = [0 as u8; 512]
-        let header_ptr = &raw mut header as *mut [512]u8 as *mut u8
-        while true:
-            if not unsafe { comptime_read_exact(fd, header_ptr, 512) }:
-                let _close = rt_close(fd)
-                return comptime_tar_extract_fail("archive ended without two zero blocks")
-            if unsafe { comptime_tar_ptr_block_is_zero(header_ptr as *const u8) }:
-                let _close = rt_close(fd)
-                return 0
-            if not unsafe { comptime_tar_ptr_magic_ok(header_ptr as *const u8) }:
-                let _close = rt_close(fd)
-                return comptime_tar_extract_fail(f"invalid tar magic at offset {offset}")
-            let stored_checksum = unsafe { comptime_tar_ptr_parse_octal(header_ptr as *const u8, 148, 8) }
-            if stored_checksum < 0 or stored_checksum != unsafe { comptime_tar_ptr_header_checksum(header_ptr as *const u8) }:
-                let _close = rt_close(fd)
-                return comptime_tar_extract_fail(f"invalid header checksum at offset {offset}")
-            let mode = unsafe { comptime_tar_ptr_parse_octal(header_ptr as *const u8, 100, 8) }
-            let size = unsafe { comptime_tar_ptr_parse_octal(header_ptr as *const u8, 124, 12) }
-            if mode < 0 or size < 0:
-                let _close = rt_close(fd)
-                return comptime_tar_extract_fail(f"invalid numeric field at offset {offset}")
-            let typeflag = unsafe { comptime_tar_ptr_byte(header_ptr as *const u8, 156) }
-            let padded = ((size + 511) / 512) * 512
-            if typeflag == 120:
-                let payload = unsafe { comptime_tar_read_payload_text(fd, size) }
-                if not payload.ok:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail(f"could not read PAX header payload at offset {offset}")
-                let pax_path = comptime_pax_value(payload.text, "path")
-                let pax_link = comptime_pax_value(payload.text, "linkpath")
-                if pax_path.len() > 0:
-                    pending_path = pax_path
-                if pax_link.len() > 0:
-                    pending_link = pax_link
-                if not unsafe { comptime_skip_exact(fd, padded - size) }:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail(f"PAX header padding is truncated at offset {offset}")
-                offset = offset + 512 + padded
-                continue
-            if typeflag == 103:
-                if not unsafe { comptime_skip_exact(fd, padded) }:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail(f"global PAX payload is truncated at offset {offset}")
-                offset = offset + 512 + padded
-                continue
-            if typeflag == 76:
-                let payload = unsafe { comptime_tar_read_payload_text(fd, size) }
-                if not payload.ok:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail(f"could not read GNU long name payload at offset {offset}")
-                pending_path = comptime_tar_trim_payload_name(payload.text)
-                if not unsafe { comptime_skip_exact(fd, padded - size) }:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail(f"GNU long name padding is truncated at offset {offset}")
-                offset = offset + 512 + padded
-                continue
-            let raw_name = if pending_path.len() > 0: pending_path else: unsafe { comptime_tar_ptr_header_name(header_ptr as *const u8) }
-            let raw_link = pending_link
-            pending_path = ""
-            pending_link = ""
-            if not comptime_tar_archive_name_safe(raw_name):
-                let _close = rt_close(fd)
-                return comptime_tar_extract_fail("unsafe archive path: " ++ raw_name)
-            let name = comptime_tool_path_normalize(raw_name)
-            let output_path = if output_dir.ends_with("/"): output_dir ++ name else: output_dir ++ "/" ++ name
-            if typeflag == 53:
-                if not capability_require_mkdir_allowed(record, output_path, method, node):
-                    let _close = rt_close(fd)
-                    return 1
-                let resolved_dir = capability_resolve_project_path(record, output_path, method, node)
-                if had_error != 0:
-                    let _close = rt_close(fd)
-                    return 1
-                if with_fs_mkdir_p(resolved_dir) != 0:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail("could not create directory entry: " ++ output_path)
-                if mode > 0:
-                    with_fs_chmod(resolved_dir, mode as i32)
-                if not unsafe { comptime_skip_exact(fd, padded) }:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail("directory payload is truncated for " ++ output_path)
-            else if typeflag == 50:
-                let link_name = if raw_link.len() > 0: raw_link else: unsafe { comptime_tar_ptr_field_str(header_ptr as *const u8, 157, 100) }
-                if not comptime_tar_link_target_safe(output_dir, output_path, link_name):
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail("unsafe symlink target for " ++ output_path ++ ": " ++ link_name)
-                if not capability_require_write_file_allowed(record, output_path, method, node):
-                    let _close = rt_close(fd)
-                    return 1
-                let output_parent = comptime_tool_path_dirname(output_path)
-                if output_parent != ".":
-                    if not capability_require_mkdir_allowed(record, output_parent, method, node):
-                        let _close = rt_close(fd)
-                        return 1
-                    let resolved_parent = capability_resolve_project_path(record, output_parent, method, node)
-                    if had_error != 0:
-                        let _close = rt_close(fd)
-                        return 1
-                    if with_fs_mkdir_p(resolved_parent) != 0:
-                        let _close = rt_close(fd)
-                        return comptime_tar_extract_fail("could not create parent directory for symlink: " ++ output_parent)
-                let resolved_link = capability_resolve_project_path(record, output_path, method, node)
-                if had_error != 0:
-                    let _close = rt_close(fd)
-                    return 1
-                if with_fs_symlink(link_name, resolved_link) != 0:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail("could not create symlink: " ++ output_path)
-                if not unsafe { comptime_skip_exact(fd, padded) }:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail("symlink payload is truncated for " ++ output_path)
-            else if typeflag == 48 or typeflag == 0:
-                if not capability_require_write_file_allowed(record, output_path, method, node):
-                    let _close = rt_close(fd)
-                    return 1
-                let output_parent = comptime_tool_path_dirname(output_path)
-                if output_parent != ".":
-                    if not capability_require_mkdir_allowed(record, output_parent, method, node):
-                        let _close = rt_close(fd)
-                        return 1
-                    let resolved_parent = capability_resolve_project_path(record, output_parent, method, node)
-                    if had_error != 0:
-                        let _close = rt_close(fd)
-                        return 1
-                    if with_fs_mkdir_p(resolved_parent) != 0:
-                        let _close = rt_close(fd)
-                        return comptime_tar_extract_fail("could not create parent directory for file: " ++ output_parent)
-                let resolved_file = capability_resolve_project_path(record, output_path, method, node)
-                if had_error != 0:
-                    let _close = rt_close(fd)
-                    return 1
-                let extract_rc = unsafe { comptime_tar_extract_file_payload(fd, resolved_file, output_path, size) }
-                if extract_rc != 0:
-                    let _close = rt_close(fd)
-                    return extract_rc
-                if mode > 0:
-                    with_fs_chmod(resolved_file, mode as i32)
-                if not unsafe { comptime_skip_exact(fd, padded - size) }:
-                    let _close = rt_close(fd)
-                    return comptime_tar_extract_fail("file padding is truncated for " ++ output_path)
-            else:
-                let _close = rt_close(fd)
-                return comptime_tar_extract_fail(f"unsupported tar entry type {typeflag} for " ++ raw_name)
-            offset = offset + 512 + padded
+        let rc = toolfs_extract_tar_fd(record, fd, output_dir, method, node)
+        let _close = rt_close(fd)
+        rc
 
 // ToolFs methods that mutate the filesystem (all return i32, 0 == success).
 // Worker-mode build(ctx) re-evaluation skips these; read/query/path methods
@@ -5863,6 +5386,27 @@ fn comptime_toolfs_method_is_mutating(method: &str):
     method == "write_text" or method == "write_binary" or method == "copy_file" or method == "chmod" or method == "rename" or method == "copy_tree" or method == "symlink" or method == "write_tar" or method == "write_tar_gz" or method == "extract_tar" or method == "mkdir_all" or method == "remove_file" or method == "remove_tree"
 
 impl ComptimeEvaluator:
+    mut fn toolfs_str_list_control(values: &List[str], method: &str, node: i32) -> ComptimeControl:
+        let list_type = node_type_or(node, 0)
+        if list_type == 0:
+            return fail(node, "ToolFs." ++ method ++ " result type is unknown")
+        comptime_control_value(str_list_value_with_type(list_type, values))
+
+    mut fn exec_captured_process(record: &ComptimeCapabilityRecord, method: &str, argv: &str, argv_parts: &List[str], cwd: &str, stdin_path: &str, stdout_path: &str, stderr_path: &str, timeout_ms: i32, has_env: bool, env_value: &ComptimeValue, node: i32) -> ComptimeControl:
+        let effect_env = if has_env: effect_env_text_from_process_env_value(env_value) else: ""
+        record_process_effect(record, method, argv_parts, cwd, timeout_ms, stdin_path, stdout_path, stderr_path, effect_env)
+        if had_error != 0:
+            return comptime_control_error()
+        let saved_env = if has_env: process_env_apply(env_value, node) else: process_driver_env_clear(node)
+        if had_error != 0:
+            return comptime_control_error()
+        let rc =
+            if cwd.len() > 0: with_exec_argv_capture_cwd(argv, stdout_path, stderr_path, timeout_ms, cwd)
+            else if stdin_path.len() > 0: with_exec_argv_capture_input(argv, stdout_path, stderr_path, timeout_ms, stdin_path)
+            else: with_exec_argv_capture(argv, stdout_path, stderr_path, timeout_ms)
+        process_env_restore(saved_env)
+        tool_process_result(rc, stdout_path, stderr_path, node)
+
     mut fn eval_toolfs_capability_method(recv_value: &ComptimeValue, method: &str, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         let handle = validate_capability(recv_value, CapabilityKind.CK_BUILD_TOOL_FS, method, node)
         if handle < 0:
@@ -5949,13 +5493,7 @@ impl ComptimeEvaluator:
             if results.len() == 0:
                 return fail(node, "glob pattern matched no files: " ++ pattern)
             let sorted = comptime_glob_sort(results)
-            let list_type = node_type_or(node, 0)
-            if list_type == 0:
-                return fail(node, "ToolFs.glob result type is unknown")
-            let gstart = extra_values.len() as i32
-            for sorted_item in sorted:
-                extra_values.push(comptime_value_str(sorted_item))
-            return comptime_control_value(comptime_value_list(list_type, gstart, sorted.len() as i32))
+            return toolfs_str_list_control(sorted, method, node)
         if method == "exists" or method == "is_dir" or method == "read_text" or method == "read_text_opt" or method == "read_binary" or method == "list_files" or method == "sha256_file" or method == "mkdir_all" or method == "remove_file" or method == "remove_tree":
             if not capability_expect_arg_count(arg_count, 1, method, node):
                 return comptime_control_error()
@@ -6010,13 +5548,10 @@ impl ComptimeEvaluator:
             if method == "list_files":
                 record_listing_effect(record, resolved)
                 let raw_files = comptime_tool_split_nonempty_lines(with_fs_list_files(resolved))
-                let list_type = node_type_or(node, 0)
-                if list_type == 0:
-                    return fail(node, "ToolFs.list_files result type is unknown")
-                let start = extra_values.len() as i32
+                let rel_files: List[str] = []
                 for raw_file in raw_files:
-                    extra_values.push(comptime_value_str(capability_project_relative_path(record, raw_file)))
-                return comptime_control_value(comptime_value_list(list_type, start, raw_files.len() as i32))
+                    rel_files.push(capability_project_relative_path(record, raw_file))
+                return toolfs_str_list_control(rel_files, method, node)
             if method == "mkdir_all":
                 if not capability_require_mkdir_allowed(record, path, method, node):
                     return comptime_control_error()
@@ -6054,20 +5589,9 @@ impl ComptimeEvaluator:
             record_read_effect(record, path)
             record_listing_effect(record, path)
             let raw_files = comptime_tool_split_nonempty_lines(with_fs_list_files(path))
-            let list_type = node_type_or(node, 0)
-            if list_type == 0:
-                return fail(node, "ToolFs.host_list_files result type is unknown")
-            let start = extra_values.len() as i32
-            for raw_file in raw_files:
-                extra_values.push(comptime_value_str(raw_file))
-            return comptime_control_value(comptime_value_list(list_type, start, raw_files.len() as i32))
+            return toolfs_str_list_control(raw_files, method, node)
         if method == "write_text" or method == "copy_file" or method == "chmod" or method == "rename" or method == "copy_tree" or method == "symlink":
-            let expected: i32 =
-                if method == "chmod":
-                    2
-                else:
-                    2
-            if not capability_expect_arg_count(arg_count, expected, method, node):
+            if not capability_expect_arg_count(arg_count, 2, method, node):
                 return comptime_control_error()
             let args_signal = capability_args(extra_start, arg_count)
             if args_signal.kind != ComptimeControlKind.CTL_VALUE:
@@ -6270,27 +5794,11 @@ impl ComptimeEvaluator:
             let has_stdin = spec_stdin.text.len() > 0
             if has_stdin and (has_cwd or has_env):
                 return fail(node, "ProcessRunner.run_spec: stdin cannot yet be combined with cwd or env")
-            let effect_env = if has_env: effect_env_text_from_process_env_value(spec_env) else: ""
             if require_network_tool_allowed(record, method, argv_parts, node):
                 return comptime_control_error()
             if require_process_capture_allowed(record, stdout_path, stderr_path, method, node):
                 return comptime_control_error()
-            record_process_effect(record, method, argv_parts, spec_cwd.text, timeout_ms, spec_stdin.text, stdout_path, stderr_path, effect_env)
-            if had_error != 0:
-                return comptime_control_error()
-            if has_env:
-                let saved_env = process_env_apply(spec_env, node)
-                if had_error != 0:
-                    return comptime_control_error()
-                let rc = if has_cwd: with_exec_argv_capture_cwd(argv, stdout_path, stderr_path, timeout_ms, spec_cwd.text) else: with_exec_argv_capture(argv, stdout_path, stderr_path, timeout_ms)
-                process_env_restore(saved_env)
-                return tool_process_result(rc, stdout_path, stderr_path, node)
-            let saved_env = process_driver_env_clear(node)
-            if had_error != 0:
-                return comptime_control_error()
-            let rc = if has_cwd: with_exec_argv_capture_cwd(argv, stdout_path, stderr_path, timeout_ms, spec_cwd.text) else if has_stdin: with_exec_argv_capture_input(argv, stdout_path, stderr_path, timeout_ms, spec_stdin.text) else: with_exec_argv_capture(argv, stdout_path, stderr_path, timeout_ms)
-            process_env_restore(saved_env)
-            return tool_process_result(rc, stdout_path, stderr_path, node)
+            return exec_captured_process(record, method, argv, argv_parts, spec_cwd.text, spec_stdin.text, stdout_path, stderr_path, timeout_ms, has_env, spec_env, node)
         let expected: i32 =
             if method == "run":
                 1
@@ -6363,56 +5871,27 @@ impl ComptimeEvaluator:
         if require_process_capture_allowed(record, stdout_path, stderr_path, method, node):
             return comptime_control_error()
 
+        let no_env = comptime_value_invalid()
         if method == "run_capture":
-            record_process_effect(record, method, argv_parts, "", timeout_ms, "", stdout_path, stderr_path, "")
-            let saved_env = process_driver_env_clear(node)
-            if had_error != 0:
-                return comptime_control_error()
-            let rc = with_exec_argv_capture(argv, stdout_path, stderr_path, timeout_ms)
-            process_env_restore(saved_env)
-            return tool_process_result(rc, stdout_path, stderr_path, node)
+            return exec_captured_process(record, method, argv, argv_parts, "", "", stdout_path, stderr_path, timeout_ms, false, no_env, node)
         if method == "run_capture_cwd":
             let cwd = capability_arg_str(args_signal.value, 4, method, node)
             if had_error != 0:
                 return comptime_control_error()
-            record_process_effect(record, method, argv_parts, cwd, timeout_ms, "", stdout_path, stderr_path, "")
-            let saved_env = process_driver_env_clear(node)
-            if had_error != 0:
-                return comptime_control_error()
-            let rc = with_exec_argv_capture_cwd(argv, stdout_path, stderr_path, timeout_ms, cwd)
-            process_env_restore(saved_env)
-            return tool_process_result(rc, stdout_path, stderr_path, node)
+            return exec_captured_process(record, method, argv, argv_parts, cwd, "", stdout_path, stderr_path, timeout_ms, false, no_env, node)
         if method == "run_capture_input":
             let stdin_path = capability_arg_str(args_signal.value, 4, method, node)
             if had_error != 0:
                 return comptime_control_error()
-            record_process_effect(record, method, argv_parts, "", timeout_ms, stdin_path, stdout_path, stderr_path, "")
-            let saved_env = process_driver_env_clear(node)
-            if had_error != 0:
-                return comptime_control_error()
-            let rc = with_exec_argv_capture_input(argv, stdout_path, stderr_path, timeout_ms, stdin_path)
-            process_env_restore(saved_env)
-            return tool_process_result(rc, stdout_path, stderr_path, node)
+            return exec_captured_process(record, method, argv, argv_parts, "", stdin_path, stdout_path, stderr_path, timeout_ms, false, no_env, node)
         if method == "run_capture_with_env":
             let process_env = extra_value_at((args_signal.value.extra_start + 4))
-            record_process_effect(record, method, argv_parts, "", timeout_ms, "", stdout_path, stderr_path, effect_env_text_from_process_env_value(process_env))
-            let saved_env = process_env_apply(process_env, node)
-            if had_error != 0:
-                return comptime_control_error()
-            let rc = with_exec_argv_capture(argv, stdout_path, stderr_path, timeout_ms)
-            process_env_restore(saved_env)
-            return tool_process_result(rc, stdout_path, stderr_path, node)
+            return exec_captured_process(record, method, argv, argv_parts, "", "", stdout_path, stderr_path, timeout_ms, true, process_env, node)
         let cwd = capability_arg_str(args_signal.value, 4, method, node)
         if had_error != 0:
             return comptime_control_error()
         let process_env = extra_value_at((args_signal.value.extra_start + 5))
-        record_process_effect(record, method, argv_parts, cwd, timeout_ms, "", stdout_path, stderr_path, effect_env_text_from_process_env_value(process_env))
-        let saved_env = process_env_apply(process_env, node)
-        if had_error != 0:
-            return comptime_control_error()
-        let rc = with_exec_argv_capture_cwd(argv, stdout_path, stderr_path, timeout_ms, cwd)
-        process_env_restore(saved_env)
-        tool_process_result(rc, stdout_path, stderr_path, node)
+        exec_captured_process(record, method, argv, argv_parts, cwd, "", stdout_path, stderr_path, timeout_ms, true, process_env, node)
 
     mut fn eval_actionctx_capability_method(recv_value: &ComptimeValue, method: &str, arg_count: i32, node: i32) -> ComptimeControl:
         let handle = validate_capability(recv_value, CapabilityKind.CK_BUILD_ACTION_CTX, method, node)
@@ -7264,6 +6743,19 @@ impl ComptimeEvaluator:
                 return fail(node, "invalid comptime f-string segment")
         concat_comptime_string_parts(node, parts)
 
+    mut fn eval_exact_negated_int_literal(node: i32, target_ty: i32) -> Option[ComptimeControl]:
+        let width = comptime_int_width(target_ty)
+        if width <= 64 and not comptime_int_is_unsigned(target_ty):
+            let exact = ast.int_literal_exact_expr(node)
+            if exact.ok != 0 and exact.overflow == 0:
+                let words = ast.int_literal_expr_bits(node, width, 1)
+                if words.ok == 0 or words.overflow != 0:
+                    return fail(node, "integer overflow in comptime")
+                // int_literal_expr_bits returns the two's-complement pattern
+                // *within* width, so sign-extend it into the i64 payload.
+                return comptime_control_value(checked_int_value(target_ty, int_truncate_to_width(words.lo, width, false)))
+        None
+
     mut fn eval_unary(node: i32) -> ComptimeControl:
         let op = ast.get_data0(node as NodeId)
         // #943: check negated signed integer literals (`-128i8`, `-2147483648i32`)
@@ -7272,14 +6764,9 @@ impl ComptimeEvaluator:
         if op == UnaryOp.UOP_NEGATE:
             let pre_ty = node_type_or(node, 0)
             if pre_ty != 0 and sema.get_type_kind(sema.resolve_alias(pre_ty as TypeId)) == TypeKind.TY_INT:
-                let pre_width = comptime_int_width(pre_ty)
-                if pre_width <= 64 and not comptime_int_is_unsigned(pre_ty):
-                    let pre_expr = ast.int_literal_exact_expr(node)
-                    if pre_expr.ok != 0 and pre_expr.overflow == 0:
-                        let pre_words = ast.int_literal_expr_bits(node, pre_width, 1)
-                        if pre_words.ok == 0 or pre_words.overflow != 0:
-                            return fail(node, "integer overflow in comptime")
-                        return comptime_control_value(checked_int_value(pre_ty, int_truncate_to_width(pre_words.lo, pre_width, false)))
+                let exact = eval_exact_negated_int_literal(node, pre_ty)
+                if exact.is_some():
+                    return exact.unwrap()
         var inner = eval_expr(ast.get_data1(node as NodeId))
         if inner.kind != ComptimeControlKind.CTL_VALUE:
             return inner
@@ -7289,37 +6776,11 @@ impl ComptimeEvaluator:
         if op == UnaryOp.UOP_NEGATE:
             if comptime_value_is_intlike(inner.value) == false:
                 return fail(node, "unary '-' requires integer comptime values")
-            // #943: `-2147483648i32` is i32::MIN and must evaluate. Negating the
-            // *operand* cannot express it: int_eval_unary_neg narrows the
-            // operand to the target width first, and 2147483648 is 2^31, whose
-            // low 32 bits read as signed are -2147483648 — so the operand
-            // becomes MIN and the "negating MIN is unrepresentable" guard fires
-            // on a MIN the source never contained.
-            //
-            // The magnitude and the sign have to stay apart until the width is
-            // applied. int_literal_exact_expr already keeps them apart across
-            // UOP_NEGATE, and int_literal_expr_bits applies the width once via
-            // exact_int_fits_signed_negative_bits, which accepts magnitude
-            // 2^(bits-1) when it is negative and rejects it when it is not.
-            // Both codegens already lower negated literals through this path.
-            //
-            // Only for signed types at 64 bits or narrower: the 128-bit case
-            // needs the high word too (#914), and unsigned negation keeps its
-            // existing diagnostic.
-            let neg_width = comptime_int_width(result_ty)
-            if neg_width <= 64 and not comptime_int_is_unsigned(result_ty):
-                let neg_expr = ast.int_literal_exact_expr(node)
-                if neg_expr.ok != 0 and neg_expr.overflow == 0:
-                    let neg_words = ast.int_literal_expr_bits(node, neg_width, 1)
-                    if neg_words.ok == 0 or neg_words.overflow != 0:
-                        return fail(node, "integer overflow in comptime")
-                    // int_literal_expr_bits returns the two's-complement pattern
-                    // *within* neg_width, so at 32 bits -2147483647 comes back as
-                    // 0x80000001 = +2147483649. Sign-extend it into the i64
-                    // payload so the stored value is canonical for its type —
-                    // otherwise every later operation reads a large positive
-                    // number (-2147483647i32 / 3 returned +715827883).
-                    return comptime_control_value(checked_int_value(result_ty, int_truncate_to_width(neg_words.lo, neg_width, false)))
+            // #943: `-2147483648i32` is i32::MIN and must evaluate without
+            // overflowing the positive operand first (only <= 64-bit signed).
+            let exact = eval_exact_negated_int_literal(node, result_ty)
+            if exact.is_some():
+                return exact.unwrap()
             let arith = int_eval_unary_neg(comptime_value_intlike(inner.value), comptime_int_width(result_ty), sema.overflow_mode)
             if arith.ok == 0:
                 return fail(node, "integer arithmetic is not comptime-evaluable")
@@ -7525,21 +6986,7 @@ impl ComptimeEvaluator:
         let lv = comptime_value_intlike(lhs)
         let rv = comptime_value_intlike(rhs)
         let result_ty = node_type_or(node, if lhs.type_id != 0: lhs.type_id else: rhs.type_id)
-        if op == BinaryOp.OP_ADD or op == BinaryOp.OP_ADD_WRAP or op == BinaryOp.OP_ADD_SAT:
-            let arith = int_eval_binary_arithmetic(op, lv, rv, comptime_int_width(result_ty), comptime_int_is_unsigned(result_ty), sema.overflow_mode)
-            if arith.ok == 0:
-                return fail(node, "integer arithmetic is not comptime-evaluable")
-            if arith.overflow != 0:
-                return fail(node, "integer overflow in comptime")
-            return comptime_control_value(checked_int_value(result_ty, arith.value))
-        if op == BinaryOp.OP_SUB or op == BinaryOp.OP_SUB_WRAP or op == BinaryOp.OP_SUB_SAT:
-            let arith = int_eval_binary_arithmetic(op, lv, rv, comptime_int_width(result_ty), comptime_int_is_unsigned(result_ty), sema.overflow_mode)
-            if arith.ok == 0:
-                return fail(node, "integer arithmetic is not comptime-evaluable")
-            if arith.overflow != 0:
-                return fail(node, "integer overflow in comptime")
-            return comptime_control_value(checked_int_value(result_ty, arith.value))
-        if op == BinaryOp.OP_MUL or op == BinaryOp.OP_MUL_WRAP or op == BinaryOp.OP_MUL_SAT:
+        if op == BinaryOp.OP_ADD or op == BinaryOp.OP_ADD_WRAP or op == BinaryOp.OP_ADD_SAT or op == BinaryOp.OP_SUB or op == BinaryOp.OP_SUB_WRAP or op == BinaryOp.OP_SUB_SAT or op == BinaryOp.OP_MUL or op == BinaryOp.OP_MUL_WRAP or op == BinaryOp.OP_MUL_SAT:
             let arith = int_eval_binary_arithmetic(op, lv, rv, comptime_int_width(result_ty), comptime_int_is_unsigned(result_ty), sema.overflow_mode)
             if arith.ok == 0:
                 return fail(node, "integer arithmetic is not comptime-evaluable")
@@ -7571,9 +7018,7 @@ impl ComptimeEvaluator:
             if comptime_int_is_unsigned(result_ty):
                 return comptime_control_value(checked_int_value(result_ty, ((lv as u64) % (rv as u64)) as i64))
             return comptime_control_value(checked_int_value(result_ty, lv % rv))
-        if op == BinaryOp.OP_SHL:
-            return comptime_control_value(checked_int_value(result_ty, eval_shift_value(op, result_ty, lv, rv)))
-        if op == BinaryOp.OP_SHR:
+        if op == BinaryOp.OP_SHL or op == BinaryOp.OP_SHR:
             return comptime_control_value(checked_int_value(result_ty, eval_shift_value(op, result_ty, lv, rv)))
         if op == BinaryOp.OP_BIT_AND:
             return comptime_control_value(checked_int_value(result_ty, lv & rv))
@@ -7990,6 +7435,26 @@ impl ComptimeEvaluator:
             push_extra_value(elem)
         comptime_control_value(comptime_value_list(0, start, count))
 
+fn comptime_iterable_count(value: &ComptimeValue, allow_bytes: bool, allow_map: bool) -> isize:
+    if value.kind == ComptimeValueKind.CV_ARRAY or value.kind == ComptimeValueKind.CV_TUPLE or value.kind == ComptimeValueKind.CV_LIST or (allow_map and value.kind == ComptimeValueKind.CV_MAP):
+        return value.extra_count
+    if allow_bytes and value.kind == ComptimeValueKind.CV_BYTES:
+        return value.text.len()
+    if value.kind == ComptimeValueKind.CV_RANGE:
+        let span = if value.extra_start != 0: (value.data1 - value.data0 + 1) else: (value.data1 - value.data0)
+        return if span < 0: 0 else: span
+    -1
+
+impl ComptimeEvaluator:
+    fn iterable_item_at(source: &ComptimeValue, i: isize) -> ComptimeValue:
+        if source.kind == ComptimeValueKind.CV_RANGE:
+            return comptime_value_int(sema.ty_i64 as i32, source.data0 + i as i64)
+        if source.kind == ComptimeValueKind.CV_BYTES:
+            return comptime_value_int(sema.ty_u8 as i32, (source.text[i] as i64) & 255)
+        if source.kind == ComptimeValueKind.CV_MAP:
+            return comptime_value_tuple(0, source.extra_start + i as i32 * 2, 2)
+        extra_value_at((source.extra_start + i as i32))
+
     mut fn eval_for(node: i32) -> ComptimeControl:
         var iterable_signal = eval_expr(ast.get_data1(node as NodeId))
         if iterable_signal.kind != ComptimeControlKind.CTL_VALUE:
@@ -8000,21 +7465,10 @@ impl ComptimeEvaluator:
                 return iterable_signal
         let binding = ast.get_data0(node as NodeId)
         let body = ast.get_data2(node as NodeId)
-        var count: isize = 0
         // #2220: a map iterates its entries as (key, value) tuples, D44's
         // `for (k, v) in map`; the entries sit in extra_values as pairs.
-        let is_map = iterable_signal.value.kind == ComptimeValueKind.CV_MAP
-        if iterable_signal.value.kind == ComptimeValueKind.CV_ARRAY or iterable_signal.value.kind == ComptimeValueKind.CV_TUPLE or iterable_signal.value.kind == ComptimeValueKind.CV_LIST or is_map:
-            count = iterable_signal.value.extra_count
-        else if iterable_signal.value.kind == ComptimeValueKind.CV_BYTES:
-            count = iterable_signal.value.text.len()
-        else if iterable_signal.value.kind == ComptimeValueKind.CV_RANGE:
-            let start_value = iterable_signal.value.data0
-            let end_value = iterable_signal.value.data1
-            count = if iterable_signal.value.extra_start != 0: (end_value - start_value + 1) else: (end_value - start_value)
-            if count < 0:
-                count = 0
-        else:
+        let count = comptime_iterable_count(iterable_signal.value, true, true)
+        if count < 0:
             return fail(node, "comptime for requires an array, tuple, vec, map, or range")
 
         // `for (k, v) in …`: the binding is a pattern the parser marked.
@@ -8024,20 +7478,15 @@ impl ComptimeEvaluator:
         let loop_label = if for_meta >= 0: ast.for_meta_label(for_meta) else: 0
         loop_labels.push(loop_label)
         for i in 0..count:
-            let idx = i as i32
             push_scope()
-            if iterable_signal.value.kind == ComptimeValueKind.CV_RANGE:
-                let step_value = iterable_signal.value.data0 + i as i64
-                bind_value(binding, comptime_value_int(sema.ty_i64 as i32, step_value), 0)
+            let elem = iterable_item_at(iterable_signal.value, i)
+            if iterable_signal.value.kind != ComptimeValueKind.CV_RANGE and binds_pattern:
+                if match_pattern(binding, elem, node) == false:
+                    pop_scope()
+                    loop_labels.pop()
+                    return fail(node, "comptime for pattern does not match the element")
             else:
-                let elem = if iterable_signal.value.kind == ComptimeValueKind.CV_BYTES: comptime_value_int(sema.ty_u8 as i32, (iterable_signal.value.text[i] as i64) & 255) else if is_map: comptime_value_tuple(0, iterable_signal.value.extra_start + idx * 2, 2) else: extra_value_at((iterable_signal.value.extra_start + idx))
-                if binds_pattern:
-                    if match_pattern(binding, elem, node) == false:
-                        pop_scope()
-                        loop_labels.pop()
-                        return fail(node, "comptime for pattern does not match the element")
-                else:
-                    bind_value(binding, elem, 0)
+                bind_value(binding, elem, 0)
             if index_binding != 0:
                 bind_value(index_binding, comptime_value_int(sema.ty_i64 as i32, i), 0)
             let body_signal = eval_expr(body)
@@ -8094,21 +7543,13 @@ impl ComptimeEvaluator:
                 state.signal = iterable_signal
                 return state
         let source = move iterable_signal.value
-        var count: isize = 0
-        if source.kind == ComptimeValueKind.CV_ARRAY or source.kind == ComptimeValueKind.CV_TUPLE or source.kind == ComptimeValueKind.CV_LIST:
-            count = source.extra_count
-        else if source.kind == ComptimeValueKind.CV_BYTES:
-            count = source.text.len()
-        else if source.kind == ComptimeValueKind.CV_RANGE:
-            count = if source.extra_start != 0: (source.data1 - source.data0 + 1) else: (source.data1 - source.data0)
-            if count < 0: count = 0
-        else:
+        let count = comptime_iterable_count(source, true, false)
+        if count < 0:
             state.signal = fail(node, "a comptime comprehension iterates an array, tuple, vec, or range")
             return state
         for i in 0..count:
-            let idx = i as i32
             push_scope()
-            let item = if source.kind == ComptimeValueKind.CV_RANGE: comptime_value_int(sema.ty_i64 as i32, source.data0 + i as i64) else if source.kind == ComptimeValueKind.CV_BYTES: comptime_value_int(sema.ty_u8 as i32, (source.text[i] as i64) & 255) else: extra_value_at((source.extra_start + idx))
+            let item = iterable_item_at(source, i)
             var keep = match_pattern(pattern, item, node) > 0
             if keep and filter != 0:
                 let filter_signal = eval_expr(filter)
@@ -8225,6 +7666,23 @@ impl ComptimeEvaluator:
             tp_pos = tp_pos + 2 + bound_count
         ComptimeGenericResolvedArgs { ok: 1, tp_syms: out_syms, tp_tys: out_tys }
 
+    mut fn resolve_string_builder_result_type(node: i32) -> i32:
+        var result_type = node_type_or(node, 0)
+        if result_type == 0:
+            result_type = named_type_id("StringBuilder", node)
+        result_type
+
+    mut fn eval_string_builder_ctor_values(result_type: i32, method: &str, arg_values: &List[ComptimeValue], node: i32) -> ComptimeControl:
+        if method == "new":
+            if arg_values.len() != 0:
+                return fail(node, "StringBuilder.new() takes no arguments in comptime")
+            return comptime_control_value(empty_string_builder_value(result_type, 0))
+        if arg_values.len() != 1:
+            return fail(node, "StringBuilder.with_capacity() expects exactly one argument in comptime")
+        if comptime_value_is_intlike(arg_values[0]) == false:
+            return fail(node, "StringBuilder.with_capacity() expects an integer capacity")
+        comptime_control_value(empty_string_builder_value(result_type, comptime_value_intlike(arg_values[0])))
+
     mut fn eval_call(node: i32) -> ComptimeControl:
         let callee = ast.get_data0(node as NodeId)
         let arg_count = ast.get_data2(node as NodeId)
@@ -8260,9 +7718,7 @@ impl ComptimeEvaluator:
                     if field_index < 0 and arg_count == 1:
                         let field_node = ast.get_extra(ast.get_data1(node as NodeId))
                         if ast.kind(field_node as NodeId) == NodeKind.NK_IDENT:
-                            let field_sym = ast.get_data0(field_node as NodeId)
-                            for fi in 0..sema.type_reflection_field_count(tid):
-                                if sema.type_reflection_field_name(tid, fi) == field_sym: field_index = fi
+                            field_index = struct_field_index(tid, ast.get_data0(field_node as NodeId))
                     if field_index < 0:
                         return fail(node, "offsetof's field is not a field of " ++ sema.type_name(tid))
                     fact = sema.type_layout_struct_field_offset(tid, field_index)
@@ -8274,9 +7730,7 @@ impl ComptimeEvaluator:
             let field = ast.get_data1(callee as NodeId)
             let method_name = with_str_clone_ref(pool.resolve(field as Symbol))
             if ast.kind(recv_node as NodeId) == NodeKind.NK_IDENT and pool.resolve(ast.get_data0(recv_node as NodeId) as Symbol) == "StringBuilder" and (method_name == "new" or method_name == "with_capacity"):
-                var result_type = node_type_or(node, 0)
-                if result_type == 0:
-                    result_type = named_type_id("StringBuilder", node)
+                let result_type = resolve_string_builder_result_type(node)
                 if result_type == 0:
                     return comptime_control_error()
                 return eval_static_string_builder_method_call(result_type, method_name, ast.get_data1(node as NodeId), arg_count, node)
@@ -8322,11 +7776,7 @@ impl ComptimeEvaluator:
                 return recv_signal
             if recv_signal.value.kind == ComptimeValueKind.CV_CAPABILITY:
                 return eval_capability_method_call(recv_signal.value, field, ast.get_data1(node as NodeId), arg_count, node)
-            if recv_signal.value.kind == ComptimeValueKind.CV_INT:
-                return eval_int_method_call(recv_signal.value, node_type_or(recv_node, recv_signal.value.type_id), field, ast.get_data1(node as NodeId), arg_count, node)
-            if is_string_builder_value(recv_signal.value):
-                return eval_string_builder_method_call(recv_node, move recv_signal.value, field, ast.get_data1(node as NodeId), arg_count, node)
-            if recv_signal.value.kind == ComptimeValueKind.CV_STRUCT:
+            if recv_signal.value.kind == ComptimeValueKind.CV_STRUCT and not is_string_builder_value(recv_signal.value):
                 let field_index = struct_field_index(recv_signal.value.type_id, field)
                 if field_index >= 0:
                     let field_value = extra_value_at((recv_signal.value.extra_start + field_index))
@@ -8334,19 +7784,9 @@ impl ComptimeEvaluator:
                         return eval_fn_value_call(field_value, ast.get_data1(node as NodeId), arg_count, node)
                 if sema.pipeline_method_exists(recv_signal.value.type_id, field):
                     return eval_user_method_value(recv_node, recv_signal.value, field, ast.get_data1(node as NodeId), arg_count, node, 0)
-            if recv_signal.value.kind == ComptimeValueKind.CV_LIST or recv_signal.value.kind == ComptimeValueKind.CV_BYTES:
-                if recv_signal.value.kind == ComptimeValueKind.CV_BYTES:
-                    return eval_bytes_method_call(recv_node, recv_signal.value, field, ast.get_data1(node as NodeId), arg_count, node)
-                return eval_list_method_call(recv_node, recv_signal.value, field, ast.get_data1(node as NodeId), arg_count, node)
-            if recv_signal.value.kind == ComptimeValueKind.CV_MAP:
-                return eval_map_method_call(recv_node, recv_signal.value, field, ast.get_data1(node as NodeId), arg_count, node)
-            if recv_signal.value.kind == ComptimeValueKind.CV_STR:
-                return eval_str_method_call(recv_signal.value, field, ast.get_data1(node as NodeId), arg_count, node)
-            if recv_signal.value.kind == ComptimeValueKind.CV_ENUM and is_option_enum_value(recv_signal.value):
-                return eval_option_method_call(recv_signal.value, field, ast.get_data1(node as NodeId), arg_count, node)
             if recv_signal.value.kind == ComptimeValueKind.CV_ARRAY:
                 return eval_array_view_method_call(recv_signal.value, field, arg_count, node)
-            return fail(node, "method '" ++ pool.resolve(field as Symbol) ++ "' is not comptime-evaluable yet")
+            return eval_builtin_value_method_call(recv_node, move recv_signal.value, recv_node, field, ast.get_data1(node as NodeId), arg_count, node, "method")
         let generic_fn_sym = generic_callee_symbol(callee)
         if generic_fn_sym != 0:
             let fn_node = find_fn_decl_node(generic_fn_sym)
@@ -8366,16 +7806,12 @@ impl ComptimeEvaluator:
         let fn_sym = ast.get_data0(callee as NodeId)
         let direct_string_builder_constructor = comptime_string_builder_constructor_method(pool.resolve(fn_sym as Symbol))
         if direct_string_builder_constructor.len() > 0:
-            var result_type = node_type_or(node, 0)
-            if result_type == 0:
-                result_type = named_type_id("StringBuilder", node)
+            let result_type = resolve_string_builder_result_type(node)
             if result_type == 0:
                 return comptime_control_error()
             return eval_static_string_builder_method_call(result_type, direct_string_builder_constructor, ast.get_data1(node as NodeId), arg_count, node)
         if pool.resolve(fn_sym as Symbol) == "StringBuilder" and arg_count == 0:
-            var result_type2 = node_type_or(node, 0)
-            if result_type2 == 0:
-                result_type2 = named_type_id("StringBuilder", node)
+            let result_type2 = resolve_string_builder_result_type(node)
             if result_type2 == 0:
                 return comptime_control_error()
             return comptime_control_value(empty_string_builder_value(result_type2, 0))
@@ -8635,6 +8071,15 @@ impl ComptimeEvaluator:
             return ComptimeGenericResolvedArgs { ok: 0, tp_syms: [], tp_tys: [] }
         concrete_method_comptime_type_args(fn_sym, concrete_sig, node)
 
+    mut fn leave_fn_call_frame(saved_file: FileId, switch_ctx: bool, saved_path: str, has_generic_subst: bool, generic_snapshot: ComptimeGenericSubstSnapshot):
+        pop_scope()
+        active_fn_syms.pop()
+        sema.local_file_id = saved_file
+        if switch_ctx:
+            sema.current_module_path = saved_path
+        if has_generic_subst:
+            restore_generic_substitutions(generic_snapshot)
+
     mut fn eval_fn_symbol_call_values_with_resolved_type_args(fn_sym: i32, arg_values: &List[ComptimeValue], node: i32, tp_syms: &List[i32], tp_tys: &List[i32]) -> ComptimeControl:
         last_call_has_mut_receiver = 0
         last_call_mut_receiver = comptime_value_invalid()
@@ -8650,20 +8095,10 @@ impl ComptimeEvaluator:
             return comptime_control_value(comptime_value_str(receiver.text))
         let string_builder_constructor = comptime_string_builder_constructor_method(fn_name)
         if string_builder_constructor.len() > 0:
-            var result_type = node_type_or(node, 0)
-            if result_type == 0:
-                result_type = named_type_id("StringBuilder", node)
+            let result_type = resolve_string_builder_result_type(node)
             if result_type == 0:
                 return fail(node, "StringBuilder constructor result type is unknown in comptime")
-            if string_builder_constructor == "new":
-                if arg_values.len() != 0:
-                    return fail(node, "StringBuilder.new() takes no arguments in comptime")
-                return comptime_control_value(empty_string_builder_value(result_type, 0))
-            if arg_values.len() != 1:
-                return fail(node, "StringBuilder.with_capacity() expects exactly one argument in comptime")
-            if comptime_value_is_intlike(arg_values[0]) == false:
-                return fail(node, "StringBuilder.with_capacity() expects an integer capacity")
-            return comptime_control_value(empty_string_builder_value(result_type, comptime_value_intlike(arg_values[0])))
+            return eval_string_builder_ctor_values(result_type, string_builder_constructor, arg_values, node)
         let fn_node = find_fn_decl_node(fn_sym)
         // A compile-time call that crosses a package boundary reaches only a
         // `comptime fn`: the marker is the author's promise to importers
@@ -8701,29 +8136,18 @@ impl ComptimeEvaluator:
             return fail(node, "cannot evaluate '" ++ fn_name ++ "' at comptime: an interface declaration has no body (D39)")
         if fn_node != 0:
             let fn_decl_path = decl_path(fn_node)
-            if fn_decl_path.ends_with("string.with") and (fn_name == "new" or fn_name == "with_capacity"):
-                var result_type_from_node = node_type_or(node, 0)
-                if result_type_from_node == 0:
-                    result_type_from_node = named_type_id("StringBuilder", node)
-                if result_type_from_node == 0:
-                    return comptime_control_error()
-                if fn_name == "new":
-                    if arg_values.len() != 0:
-                        return fail(node, "StringBuilder.new() takes no arguments in comptime")
-                    return comptime_control_value(empty_string_builder_value(result_type_from_node, 0))
-                if arg_values.len() != 1:
-                    return fail(node, "StringBuilder.with_capacity() expects exactly one argument in comptime")
-                if comptime_value_is_intlike(arg_values[0]) == false:
-                    return fail(node, "StringBuilder.with_capacity() expects an integer capacity")
-                return comptime_control_value(empty_string_builder_value(result_type_from_node, comptime_value_intlike(arg_values[0])))
-            let ret_type_for_constructor = comptime_fn_return_type(fn_sym, tp_syms, tp_tys)
-            if is_string_builder_type(ret_type_for_constructor) and decl_path(fn_node).ends_with("string.with"):
-                if arg_values.len() == 0:
-                    return comptime_control_value(empty_string_builder_value(ret_type_for_constructor, 0))
-                if arg_values.len() == 1:
-                    if comptime_value_is_intlike(arg_values[0]) == false:
-                        return fail(node, "StringBuilder.with_capacity() expects an integer capacity")
-                    return comptime_control_value(empty_string_builder_value(ret_type_for_constructor, comptime_value_intlike(arg_values[0])))
+            if fn_decl_path.ends_with("string.with"):
+                if fn_name == "new" or fn_name == "with_capacity":
+                    let result_type_from_node = resolve_string_builder_result_type(node)
+                    if result_type_from_node == 0:
+                        return comptime_control_error()
+                    return eval_string_builder_ctor_values(result_type_from_node, fn_name, arg_values, node)
+                let ret_type_for_constructor = comptime_fn_return_type(fn_sym, tp_syms, tp_tys)
+                if is_string_builder_type(ret_type_for_constructor):
+                    if arg_values.len() == 0:
+                        return comptime_control_value(empty_string_builder_value(ret_type_for_constructor, 0))
+                    if arg_values.len() == 1:
+                        return eval_string_builder_ctor_values(ret_type_for_constructor, "with_capacity", arg_values, node)
         // A runtime ABI function compiled in-unit (D30) has, to the
         // evaluator, the body the object-linked runtime gives it: none. Its
         // in-unit body is the runtime's (raw memory, syscalls), and walking
@@ -8806,24 +8230,14 @@ impl ComptimeEvaluator:
             else:
                 let default_node = ast.get_fn_param_default(param_start, i)
                 if default_node == 0:
-                    pop_scope()
-                    active_fn_syms.pop()
-                    sema.local_file_id = saved_file
-                    if switch_ctx: sema.current_module_path = saved_path
-                    if has_generic_subst:
-                        restore_generic_substitutions(generic_snapshot)
+                    leave_fn_call_frame(saved_file, switch_ctx, saved_path, has_generic_subst, generic_snapshot)
                     return fail(node, "wrong argument count in comptime call")
                 var default_signal = if default_arg_uses_call_site(default_node):
                     eval_call_site_default_arg(default_node, node, caller_path, caller_fn_sym)
                 else:
                     eval_expr(default_node)
                 if default_signal.kind != ComptimeControlKind.CTL_VALUE:
-                    pop_scope()
-                    active_fn_syms.pop()
-                    sema.local_file_id = saved_file
-                    if switch_ctx: sema.current_module_path = saved_path
-                    if has_generic_subst:
-                        restore_generic_substitutions(generic_snapshot)
+                    leave_fn_call_frame(saved_file, switch_ctx, saved_path, has_generic_subst, generic_snapshot)
                     return default_signal
                 bind_value(param_name, move default_signal.value, param_mut)
 
@@ -8840,12 +8254,7 @@ impl ComptimeEvaluator:
                     if param_idx >= 0:
                         let param_value = comptime_value_clone(slot_values[param_idx])
                         if match_pattern(ppat, param_value, ppat) == false:
-                            pop_scope()
-                            active_fn_syms.pop()
-                            sema.local_file_id = saved_file
-                            if switch_ctx: sema.current_module_path = saved_path
-                            if has_generic_subst:
-                                restore_generic_substitutions(generic_snapshot)
+                            leave_fn_call_frame(saved_file, switch_ctx, saved_path, has_generic_subst, generic_snapshot)
                             return fail(ppat, "comptime argument did not match parameter pattern")
 
         body_fn_nodes.push(fn_node)
@@ -8860,12 +8269,7 @@ impl ComptimeEvaluator:
                 has_mut_receiver = 1
                 final_mut_receiver = comptime_value_clone(slot_values[receiver_slot])
         let ret_type = comptime_fn_return_type(fn_sym, tp_syms, tp_tys)
-        pop_scope()
-        active_fn_syms.pop()
-        sema.local_file_id = saved_file
-        if switch_ctx: sema.current_module_path = saved_path
-        if has_generic_subst:
-            restore_generic_substitutions(generic_snapshot)
+        leave_fn_call_frame(saved_file, switch_ctx, saved_path, has_generic_subst, generic_snapshot)
         last_call_has_mut_receiver = has_mut_receiver
         last_call_mut_receiver = final_mut_receiver
         if body_signal.kind == ComptimeControlKind.CTL_RETURN or body_signal.kind == ComptimeControlKind.CTL_VALUE:
