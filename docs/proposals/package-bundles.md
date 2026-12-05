@@ -1,7 +1,7 @@
 # Package bundles: a program that imports a package does not recheck it (#3401)
 
-**Status:** ruled design, in implementation (Step 1 complete; Steps 2–6 not yet
-implemented).
+**Status:** ruled design, in implementation (Steps 1–3 complete; Steps 4–6 not
+yet implemented).
 
 **Controlling decisions (all settled; do not reopen without new evidence):**
 - **2026-11-20 rulings** (Eric, `#3497`, `#3401` comments): this design — the
@@ -33,12 +33,20 @@ implemented).
   disk; `package-interface-check` removes the fixture source before checking.
 - `#3522`, `#3529`: D227 (`pub comptime fn` and transitively reached package
   functions/methods carried as source in `.wi`).
-- Step 1 completion (this work): `pub`-only package bundle interfaces (keeping
+- Step 1 completion (`#3770`): `pub`-only package bundle interfaces (keeping
   private callees of generics and `comptime fn`s, while preserving full private
   output for internal tree bundles), inferred suspension (`@[suspends]`),
   inferred global view origins (`from`), callable-invoked-twice diagnostic
   parity, silence of D39 effect-disagreement noise for package bundles, and
   end-to-end `build`/`run` verification against hidden-source bundles.
+- Steps 2 & 3 completion (this work): automatic workspace-member package bundle
+  discovery, per-user content-addressed cache (`$WITH_PACKAGE_BUNDLE_DIR`, else
+  `<user-cache>/with/package-bundles`), relocatable `<pkg:<name>>` canonical
+  paths and keys with no timestamps or checkout paths (D49/D50/D132), early
+  cutoff on unchanged `.wi` interface digests, manifest-backed private-symbol
+  diagnostic parity, D235 build-file source hash verification, internal linkage
+  for carried async functions across multiple bundles, and topological
+  dependency-order multi-bundle initializers (`dep-init`).
 
 **The rule (Eric).** An importer reads the interface, never the body; the
 interface records what was inferred.
@@ -233,16 +241,22 @@ depend on it is a breaking change nobody saw.
 
 ## Order of work
 
-1. **Done (`#3501`, `#3503`, `#3505`, `#3506`, `#3512`, `#3522`, `#3529`, and
-   this PR):** The interface printer for a user package: `pub` declarations
+1. **Done (`#3501`, `#3503`, `#3505`, `#3506`, `#3512`, `#3522`, `#3529`,
+   `#3770`):** The interface printer for a user package: `pub` declarations
    with their inferred facts, generics and `comptime fn`s (plus reached
    callees) as source, hidden-source module resolution. Checked by compiling
    and running importers against the `.wi` + `.o` alone (source removed) and
    comparing with from-source checks: the same programs accepted, the same
    diagnostics.
-2. **Next:** The package bundle build and its key, for a workspace member.
-3. Initializers for more than one bundle, in dependency order.
-4. The inferred-change note (item 7), against the previous local build.
+2. **Done (this PR):** The package bundle build and its key, for a workspace
+   member (automatic discovery, per-user content-addressed cache keyed on
+   sources + `with.toml` + compiler generation/ABI + target + dependency `.wi`
+   digests, relocatable `<pkg:<name>>` paths, D235 build-file source hash
+   check).
+3. **Done (this PR):** Initializers for more than one bundle, in topological
+   dependency order (`dep-init` manifest edges, once per bundle before the
+   program's own globals and `main`).
+4. **Next:** The inferred-change note (item 7), against the previous local build.
 5. Fetched dependencies (`with get`), after D212: they are built from
    source, so the same build produces their bundle; package distribution
    always includes source and build-file evaluation hash-checks it against the

@@ -2206,7 +2206,7 @@ impl Zcu:
         // runtime bundle's sections for non-tree corpus bundles) whole, and
         // other imported corpus interfaces on demand so colliding names
         // displace cleanly (#3013).
-        let canonical = codegen_canonical_module_path(path)
+        let canonical = bundle_canonical_module_path(path)
         let read_whole = if bundle_corpus_is_tree(bundle_corpus): interface_eager and bundle_corpus_contains(bundle_corpus, canonical) else if bundle_corpus.len() > 0: bundle_corpus_contains(bundle_corpus, canonical) or bundle_corpus_contains("rt", canonical) else: interface_eager
         let on_demand = src.interface and not read_whole
         if on_demand:

@@ -15715,6 +15715,9 @@ impl Codegen:
                 existing_spawn
             else:
                 wl_add_function(llmod, effective_name, spawn_fn_type)
+        if decl_path_is_bundle_carried(current_decl_source_file) and not fn_node_is_declared_only(fn_node):
+            wl_set_linkage(spawn_fn, wl_internal_linkage())
+            note_bundle_carried_path()
         apply_noalias_param_attrs(spawn_fn, param_start, param_count)
         fn_values.insert(name_sym, spawn_fn)
         fn_fn_types.insert(name_sym, spawn_fn_type)

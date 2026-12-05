@@ -1,0 +1,167 @@
+//! expect-stdout: ok
+
+// #3401 Steps 2 & 3 (package-bundles.md §1, §2, §5, §6):
+// Multi-member workspace (`app` -> `mid`, `mid_b` -> `leaf`) verifying:
+// 1. Automatic workspace-member bundle build & per-user cache (zero flags,
+//    never bundling `app`, no checkout paths in `.wi`/`.manifest`).
+// 2. Cache hit on rebuild with no edits.
+// 3. Private body edit in `leaf` (unchanged `.wi`) rebuilds `leaf` only,
+//    hits cache for `mid` and `mid_b`, and relinks `app`.
+// 4. `pub` inferred-return-type change in `leaf` invalidates `mid` and `mid_b`.
+// 5. Relocatability (D49/D50): copying the workspace to a new path hits cache.
+// 6. Multi-bundle dependency-order initializers run `leaf` once before `mid`
+//    and `mid_b` before `app` (including when linked in reverse order).
+use std.fs
+use std.process
+use pre_d_build_runner
+
+fn write_workspace(ws: &str, leaf_src: &str, mid_src: &str, mid_b_src: &str, app_src: &str):
+    p7_write(ws, "lib/leaf/with.toml", "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "lib/leaf/leaf.with", leaf_src)
+    p7_write(ws, "lib/mid/with.toml", "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "lib/mid/mid.with", mid_src)
+    p7_write(ws, "lib/mid_b/with.toml", "[package]\nname = \"mid_b\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "lib/mid_b/mid_b.with", mid_b_src)
+    p7_write(ws, "app/with.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+    p7_write(ws, "app/main.with", app_src)
+
+fn trace_key_for(stderr: &str, action: &str, pkg: &str) -> str:
+    let needle = "[package-bundle] " ++ action ++ " " ++ pkg ++ " "
+    for line in stderr.split("\n"):
+        let at = line.find(needle)
+        if at >= 0:
+            return line.slice(at + needle.len(), line.len()).trim().to_owned()
+    ""
+
+fn main:
+    let base = p7_case_dir("pkg_bundles_3401")
+    let _rm = remove_tree(base)
+    let ws = p7_join(base, "ws_one")
+    let ws2 = p7_join(base, "ws_relocated")
+    let cache_dir = p7_join(base, "pkg_cache")
+    assert(mkdir_p(cache_dir) == 0)
+
+    let leaf_v1 = "pub var LEAF_INIT_COUNT: i32 = 0\npub var INIT_LOG: str = init_leaf()\nvar PRIVATE_CALLS: i32 = 0\n\nfn init_leaf() -> str:\n    LEAF_INIT_COUNT += 1\n    \"leaf\"\n\nfn secret_scale() -> i32: 10\n\npub fn leaf_record(tag: &str) writes INIT_LOG:\n    INIT_LOG = INIT_LOG ++ \",\" ++ tag\n\npub fn leaf_tag(n: i32) -> i32: n * secret_scale()\n\npub fn leaf_value(x: i32):\n    PRIVATE_CALLS += 1\n    x * secret_scale()\n"
+    let leaf_v2_private = "pub var LEAF_INIT_COUNT: i32 = 0\npub var INIT_LOG: str = init_leaf()\nvar PRIVATE_CALLS: i32 = 0\n\nfn init_leaf() -> str:\n    LEAF_INIT_COUNT += 1\n    \"leaf\"\n\nfn secret_scale() -> i32: 20\n\npub fn leaf_record(tag: &str) writes INIT_LOG:\n    INIT_LOG = INIT_LOG ++ \",\" ++ tag\n\npub fn leaf_tag(n: i32) -> i32: n * secret_scale()\n\npub fn leaf_value(x: i32):\n    PRIVATE_CALLS += 1\n    x * secret_scale()\n"
+    let leaf_v3_inferred_i64 = "pub var LEAF_INIT_COUNT: i32 = 0\npub var INIT_LOG: str = init_leaf()\nvar PRIVATE_CALLS: i32 = 0\n\nfn init_leaf() -> str:\n    LEAF_INIT_COUNT += 1\n    \"leaf\"\n\nfn secret_scale() -> i32: 20\n\npub fn leaf_record(tag: &str) writes INIT_LOG:\n    INIT_LOG = INIT_LOG ++ \",\" ++ tag\n\npub fn leaf_tag(n: i32) -> i32: n * secret_scale()\n\npub fn leaf_value(x: i32):\n    PRIVATE_CALLS += 1\n    (x as i64) * (secret_scale() as i64) + 5000000000\n"
+
+    let mid_src = "use leaf.leaf\n\npub let MID_READY: i32 = init_mid()\n\nfn init_mid() -> i32:\n    leaf_record(\"mid\")\n    LEAF_INIT_COUNT\n\npub fn mid_compute(x: i32): leaf_value(x) + MID_READY\n"
+    let mid_b_src = "use leaf.leaf\n\npub let MID_B_READY: i32 = init_mid_b()\n\nfn init_mid_b() -> i32:\n    leaf_record(\"mid_b\")\n    LEAF_INIT_COUNT\n\npub fn mid_b_bonus() -> i32: MID_B_READY * 100\n"
+    let app_src = "use leaf.leaf\nuse mid.mid\nuse mid_b.mid_b\n\nlet APP_READY: i32 = init_app()\n\nfn init_app() -> i32:\n    leaf_record(\"app\")\n    LEAF_INIT_COUNT\n\nfn main:\n    print(f\"{mid_compute(3)} {mid_b_bonus()} {LEAF_INIT_COUNT} {INIT_LOG} {APP_READY}\")\n"
+
+    write_workspace(ws, leaf_v1, mid_src, mid_b_src, app_src)
+
+    let prev_cache = env("WITH_PACKAGE_BUNDLE_DIR")
+    let prev_trace = env("WITH_TRACE_PACKAGE_BUNDLES")
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", cache_dir) == 0)
+    assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", "1") == 0)
+
+    // 1. Cold build: builds leaf, mid, mid_b automatically; never bundles app.
+    let r1 = p7_run_without_out_dir(ws, "cold-run", "run\0app/main.with\0")
+    p7_assert_success(r1, "cold with run")
+    assert(r1.stdout.trim() == "31 100 1 leaf,mid,mid_b,app 1")
+    let leaf_k1 = trace_key_for(r1.stderr, "build", "leaf")
+    let mid_k1 = trace_key_for(r1.stderr, "build", "mid")
+    let mid_b_k1 = trace_key_for(r1.stderr, "build", "mid_b")
+    assert(leaf_k1.len() == 64)
+    assert(mid_k1.len() == 64)
+    assert(mid_b_k1.len() == 64)
+    assert(not r1.stderr.contains(" app "))
+    assert(list_dir_text(p7_join(cache_dir, "app")).len() == 0)
+    assert(file_exists(p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.o")))
+    assert(file_exists(p7_join(cache_dir, "mid/" ++ mid_k1 ++ "/bundle.o")))
+    assert(file_exists(p7_join(cache_dir, "mid_b/" ++ mid_b_k1 ++ "/bundle.o")))
+    // D49/D50: cached bundle artifacts carry no checkout paths.
+    let leaf_wi1 = read_file(p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.wi")).unwrap()
+    let leaf_man1 = read_file(p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.manifest")).unwrap()
+    assert(not leaf_wi1.contains(ws))
+    assert(not leaf_man1.contains(ws))
+
+    // 2. Warm rebuild with no edits: hits cache for all three dependencies.
+    let r2 = p7_run_without_out_dir(ws, "warm-run", "run\0app/main.with\0")
+    p7_assert_success(r2, "warm with run")
+    assert(r2.stdout.trim() == "31 100 1 leaf,mid,mid_b,app 1")
+    assert(trace_key_for(r2.stderr, "hit", "leaf") == leaf_k1)
+    assert(trace_key_for(r2.stderr, "hit", "mid") == mid_k1)
+    assert(trace_key_for(r2.stderr, "hit", "mid_b") == mid_b_k1)
+    assert(not r2.stderr.contains("[package-bundle] build "))
+
+    // 3. Edit a private implementation detail of `leaf` (`.wi` unchanged):
+    //    `leaf` rebuilds, `mid` and `mid_b` hit cache, and `app` relinks.
+    p7_write(ws, "lib/leaf/leaf.with", leaf_v2_private)
+    let r3 = p7_run_without_out_dir(ws, "private-edit", "run\0app/main.with\0")
+    p7_assert_success(r3, "private-edit with run")
+    assert(r3.stdout.trim() == "61 100 1 leaf,mid,mid_b,app 1")
+    let leaf_k2 = trace_key_for(r3.stderr, "build", "leaf")
+    assert(leaf_k2.len() == 64 and leaf_k2 != leaf_k1)
+    assert(trace_key_for(r3.stderr, "hit", "mid") == mid_k1)
+    assert(trace_key_for(r3.stderr, "hit", "mid_b") == mid_b_k1)
+    assert(not r3.stderr.contains("[package-bundle] build mid"))
+
+    // 4. Edit inferred return type of `pub fn leaf_value` (`i32` -> `i64`):
+    //    `leaf.wi` changes, invalidating and rebuilding `mid` and `mid_b`.
+    p7_write(ws, "lib/leaf/leaf.with", leaf_v3_inferred_i64)
+    let r4 = p7_run_without_out_dir(ws, "pub-edit", "run\0app/main.with\0")
+    p7_assert_success(r4, "pub-edit with run")
+    assert(r4.stdout.trim() == "5000000061 100 1 leaf,mid,mid_b,app 1")
+    let leaf_k3 = trace_key_for(r4.stderr, "build", "leaf")
+    let mid_k2 = trace_key_for(r4.stderr, "build", "mid")
+    let mid_b_k2 = trace_key_for(r4.stderr, "build", "mid_b")
+    assert(leaf_k3.len() == 64 and leaf_k3 != leaf_k2)
+    assert(mid_k2.len() == 64 and mid_k2 != mid_k1)
+    assert(mid_b_k2.len() == 64 and mid_b_k2 != mid_b_k1)
+
+    // 5. Relocatability (D49/D50): identical workspace at a different path
+    //    hits every cached bundle with zero rebuilds.
+    write_workspace(ws2, leaf_v3_inferred_i64, mid_src, mid_b_src, app_src)
+    let r5 = p7_run_without_out_dir(ws2, "relocated-run", "run\0app/main.with\0")
+    p7_assert_success(r5, "relocated with run")
+    assert(r5.stdout.trim() == "5000000061 100 1 leaf,mid,mid_b,app 1")
+    assert(trace_key_for(r5.stderr, "hit", "leaf") == leaf_k3)
+    assert(trace_key_for(r5.stderr, "hit", "mid") == mid_k2)
+    assert(trace_key_for(r5.stderr, "hit", "mid_b") == mid_b_k2)
+    assert(not r5.stderr.contains("[package-bundle] build "))
+
+    // 6. Reverse-order explicit `--link-package-bundle`: topological `dep-init`
+    //    ordering still runs `leaf` before `mid` and `mid_b`, before `app`.
+    let rev_bin = p7_join(ws2, "app_rev")
+    let prev_no = env("WITH_NO_PACKAGE_BUNDLES")
+    assert(set_env("WITH_NO_PACKAGE_BUNDLES", "1") == 0)
+    let rev_args = "build\0app/main.with\0--link-package-bundle\0" ++ p7_join(ws2, "lib/mid_b") ++ "=" ++ p7_join(cache_dir, "mid_b/" ++ mid_b_k2 ++ "/bundle") ++ "\0--link-package-bundle\0" ++ p7_join(ws2, "lib/mid") ++ "=" ++ p7_join(cache_dir, "mid/" ++ mid_k2 ++ "/bundle") ++ "\0--link-package-bundle\0" ++ p7_join(ws2, "lib/leaf") ++ "=" ++ p7_join(cache_dir, "leaf/" ++ leaf_k3 ++ "/bundle") ++ "\0-O1\0-o\0" ++ rev_bin ++ "\0"
+    let r6_build = p7_run_without_out_dir(ws2, "rev-link-build", rev_args)
+    assert(set_env("WITH_NO_PACKAGE_BUNDLES", prev_no) == 0)
+    p7_assert_success(r6_build, "reverse-order link build")
+    let r6_run = p7_run_with_compiler(rev_bin, ws2, "rev-link-run", "")
+    p7_assert_success(r6_run, "reverse-order binary run")
+    assert(r6_run.stdout.trim() == "5000000061 100 1 leaf,mid_b,mid,app 1")
+
+    // 7. D235: `build.with` reads dependencies from source (can call ordinary
+    //    non-`comptime` functions) and hash-checks source against any matching
+    //    cached bundle's recorded `source-sha`.
+    p7_write(ws2, "with.toml", "[package]\nname = \"ws_root\"\nversion = \"0.1.0\"\n")
+    p7_write(ws2, "build.with", "use std.build\nuse leaf.leaf\n\ncomptime with BuildCtx as ctx:\npub fn build -> Build:\n    let tag = f\"v{leaf_tag(2)}\"\n    var out = ctx.new_build().executable(tag, \"app/main.with\")\n    out.default(tag)\n")
+    let r7_ok = p7_run_without_out_dir(ws2, "d235-build-graph-ok", "build\0--graph\0")
+    p7_assert_success(r7_ok, "D235 build.with --graph")
+    assert(r7_ok.stdout.contains("v40"))
+
+    // Tampering with the cached bundle's recorded `source-sha` must make
+    // `build.with` evaluation fail loudly (D235 invariant 2).
+    let leaf_man_path = p7_join(cache_dir, "leaf/" ++ leaf_k3 ++ "/bundle.manifest")
+    let orig_man = read_file(leaf_man_path).unwrap()
+    var tampered = ""
+    for line in orig_man.split("\n"):
+        if line.starts_with("source-sha "):
+            tampered = tampered ++ "source-sha 0000000000000000000000000000000000000000000000000000000000000000\n"
+        else if line.len() > 0:
+            tampered = tampered ++ line ++ "\n"
+    assert(write_file(leaf_man_path, tampered) == 0)
+    // Remove build-graph cache so `build.with` re-evaluates.
+    let _rm_bg = remove_tree(p7_join(ws2, "out/.build-state"))
+    let r7_bad = p7_run_without_out_dir(ws2, "d235-build-graph-mismatch", "build\0--graph\0")
+    assert(r7_bad.rc != 0)
+    assert(r7_bad.stderr.contains("D235 source hash mismatch"))
+
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", prev_cache) == 0)
+    assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", prev_trace) == 0)
+    let _cleanup = remove_tree(base)
+    print("ok")

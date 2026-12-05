@@ -22,11 +22,15 @@ fn cb_fail(ctx: &ActionCtx, message: &str) -> i32:
 fn cb_abs(root: &str, path: &str) -> str:
     if path.len() > 0 and path[0] == '/': path ++ "" else: root ++ "/" ++ path
 
-fn cb_run(ctx: &ActionCtx, label: &str, argv: &List[str]) -> ToolProcessResult:
+fn cb_run_env(ctx: &ActionCtx, label: &str, argv: &List[str], no_pkg_bundles: bool) -> ToolProcessResult:
     let root = ctx.project_info().project_root()
     let capture_dir = "out/command/" ++ ctx.target_name()
-    let env = process_env().set("WITH_OUT_DIR", cb_abs(root, "out"))
+    var env = process_env().set("WITH_OUT_DIR", cb_abs(root, "out"))
+    if no_pkg_bundles: env = env.set("WITH_NO_PACKAGE_BUNDLES", "1")
     ctx.process_runner().run_capture_with_env(argv, cb_abs(root, capture_dir ++ "/" ++ label ++ ".stdout"), cb_abs(root, capture_dir ++ "/" ++ label ++ ".stderr"), ctx.timeout(), env)
+
+fn cb_run(ctx: &ActionCtx, label: &str, argv: &List[str]) -> ToolProcessResult:
+    cb_run_env(ctx, label, argv, false)
 
 fn cb_first_line(text: &str) -> str:
     var end: i64 = 0
@@ -158,14 +162,14 @@ pub fn run_package_interface_check_action(ctx: ActionCtx) -> i32:
         if not wants_ok and fragment.len() == 0:
             return cb_fail(ctx, rel ++ ": its first line is neither `//! expect: ok` nor `//! expect-error: <text>`")
         let label = rel.slice(4, rel.len() - 5)
-        let from_source = cb_run(ctx, label ++ ".source", &[cb_abs(root, compiler), "check", cb_abs(root, path)])
+        let from_source = cb_run_env(ctx, label ++ ".source", &[cb_abs(root, compiler), "check", cb_abs(root, path)], true)
         let source_right = if wants_ok: from_source.rc == 0 else: from_source.rc != 0 and from_source.stderr.contains(fragment)
         if not source_right:
             wrong = wrong + 1
             eprint("package-interface-check: " ++ rel ++ " against the package's source: expected " ++ (if wants_ok: "ok" else: "an error containing `" ++ fragment ++ "`") ++ "\n" ++ from_source.stderr)
     for rlabel in run_labels:
         let rpath = dir ++ "/app/" ++ rlabel ++ ".with"
-        let srun = cb_run(ctx, rlabel ++ ".source.run", &[cb_abs(root, compiler), "run", cb_abs(root, rpath)])
+        let srun = cb_run_env(ctx, rlabel ++ ".source.run", &[cb_abs(root, compiler), "run", cb_abs(root, rpath)], true)
         if srun.rc != 0:
             wrong = wrong + 1
             eprint("package-interface-check: `run` of " ++ rlabel ++ " against source failed\n" ++ srun.stderr)

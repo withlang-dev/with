@@ -6020,7 +6020,7 @@ impl Sema:
         0
 
     fn module_in_bundle_corpus(module_idx: i32) -> bool:
-        bundle_corpus.len() > 0 and module_idx >= 0 and module_idx < module_paths.len() and bundle_corpus_contains(bundle_corpus, codegen_canonical_module_path(module_paths[module_idx]))
+        bundle_corpus.len() > 0 and module_idx >= 0 and module_idx < module_paths.len() and bundle_corpus_contains(bundle_corpus, bundle_canonical_module_path(module_paths[module_idx]))
 
     fn symbol_visible_without_fallback(sym: i32) -> bool:
         let symbol_name = pool_resolve(sym)
@@ -8184,6 +8184,8 @@ impl Sema:
                 if collecting_types != 0:
                     return 0
                 let gi_name = with_str_clone_ref(pool_resolve_symbol(gi_base_sym))
+                if emit_bundled_private_symbol_error(gi_name, node):
+                    return 0
                 emit_error(if gi_name == "Vec": vec_is_list_message() else: "unknown type: " ++ gi_name, node)
                 return 0
         if require_alloc_tier_for_symbol(gi_base_sym, node) == false:

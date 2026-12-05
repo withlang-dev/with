@@ -5518,7 +5518,8 @@ impl Codegen:
 
     fn module_link_name_for_path(source_path: &str, base_name: &str) -> str:
         let mode = (path_uses_module_link_names(source_path)) as i32
-        fn_abi_module_link_name(mode, source_path, if mode != 0: bundle_name_without_module_identity(base_name) else: base_name ++ "")
+        let link_source = if mode != 0: bundle_canonical_module_path(source_path) else: source_path ++ ""
+        fn_abi_module_link_name(mode, link_source, if mode != 0: bundle_name_without_module_identity(base_name) else: base_name ++ "")
 
     // D39: the prefixes of `--link-bundle` manifests join the embedded ones,
     // so a compiler with an empty embedded index (stage1) compiles exactly
@@ -5538,7 +5539,7 @@ impl Codegen:
     // and by path_is_bundle_provided (a compiler that embeds the bundle can
     // still rebuild it from source, the wo-drift lane).
     fn decl_path_is_bundle_owned(source_path: &str) -> bool:
-        bundle_corpus.len() > 0 and bundle_corpus_contains(bundle_corpus, codegen_canonical_module_path(source_path))
+        bundle_corpus.len() > 0 and bundle_corpus_contains(bundle_corpus, bundle_canonical_module_path(source_path))
 
     // A bundle build CARRIES the functions of a non-corpus With module its
     // corpus reaches (std.libc's open/read/write/close/lseek wrappers, which
@@ -5557,7 +5558,7 @@ impl Codegen:
 
     // D138: the current declaration's module is carried in this object.
     mut fn note_bundle_carried_path():
-        let canonical = codegen_canonical_module_path(current_decl_source_file)
+        let canonical = bundle_canonical_module_path(current_decl_source_file)
         if not bundle_carried_paths.contains(canonical):
             bundle_carried_paths.push(canonical)
 
@@ -5566,7 +5567,7 @@ impl Codegen:
     fn path_is_bundle_provided(source_path: &str) -> bool:
         if bundle_prefixes.len() == 0 or decl_path_is_bundle_owned(source_path):
             return false
-        let prefix = fn_abi_module_link_prefix(source_path)
+        let prefix = fn_abi_module_link_prefix(bundle_canonical_module_path(source_path))
         prefix.len() > 0 and bundle_prefixes.contains(prefix)
 
     // A function this unit declares and never defines: an interface

@@ -14203,6 +14203,8 @@ impl Sema:
         let target_name = pool_resolve(sym)
         if emit_ci_omitted_symbol_error(sym, node):
             return 0
+        if emit_bundled_private_symbol_error(target_name, node):
+            return 0
 
         // Unknown identifier — an import-gated std name gets its exact use
         // line (D29 #750); otherwise suggest close matches.
@@ -24629,6 +24631,9 @@ impl Sema:
         if tid == 0:
             if private_symbol_path_from_current(name).len() > 0:
                 emit_private_symbol_error(name, node)
+                return 0
+            let priv_name = with_str_clone_ref(pool_resolve(name))
+            if emit_bundled_private_symbol_error(priv_name, node):
                 return 0
             if pool_resolve(name) != "Self":
                 let lit_gate_note = std_gated_import_note(name)
@@ -40075,6 +40080,8 @@ impl Sema:
             if path.ends_with("std/string.with"): string_module_loaded = true
         if get_type_kind(auto_deref_ref_ptr_type(seq_resolved)) == TypeKind.TY_STR and not string_module_loaded:
             emit_error_with_help("unknown method '" ++ method_name ++ "' for type '" ++ receiver_name ++ "'", node, "`str` methods are declared in std.string, which this unit does not import (it is compiled without the prelude): add `use std.string`")
+            return 0
+        if emit_bundled_private_method_error(receiver_name, method_name, node):
             return 0
         let meant = suggest_method_name(receiver_name, method_name)
         if meant.len() > 0:

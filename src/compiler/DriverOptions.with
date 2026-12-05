@@ -53,6 +53,10 @@ type BuildCommandOptions {
     // `<prefix>.wi` is the interface the resolver reads for them — how a
     // compiler with an empty embedded index (stage1) links a bundle.
     link_bundles: List[str],
+    // #3401: `--link-package-bundle <pkg_dir>=<prefix>` (repeatable) and
+    // `--import-root-dir <dir>` for child package bundle builds.
+    link_package_bundles: List[str],
+    import_root_dir: str,
     // D38: with --emit-obj, also write the .wo bundle manifest here
     // (`--emit-bundle-manifest <path>`): the compiler's abi-sha, the target,
     // and one link-name prefix per module compiled into the object.
@@ -149,6 +153,8 @@ fn build_command_options_default -> BuildCommandOptions:
         link_rpaths: [],
         link_objects: [],
         link_bundles: [],
+        link_package_bundles: [],
+        import_root_dir: "",
         bundle_manifest_path: "",
         bundle_interface_path: "",
         bundle_fingerprint_path: "",
@@ -192,6 +198,8 @@ fn build_command_options_clone(base: &BuildCommandOptions) -> BuildCommandOption
         link_rpaths: driver_clone_str_list(base.link_rpaths),
         link_objects: driver_clone_str_list(base.link_objects),
         link_bundles: driver_clone_str_list(base.link_bundles),
+        link_package_bundles: driver_clone_str_list(base.link_package_bundles),
+        import_root_dir: driver_clone_str(base.import_root_dir),
         bundle_manifest_path: with_str_clone_ref(base.bundle_manifest_path),
         bundle_interface_path: with_str_clone_ref(base.bundle_interface_path),
         bundle_fingerprint_path: with_str_clone_ref(base.bundle_fingerprint_path),
@@ -265,6 +273,12 @@ fn driver_flag_values(argc: i32, flag: &str):
 fn driver_link_bundle_args(argc: i32):
     driver_flag_values(argc, "--link-bundle")
 
+fn driver_link_package_bundle_args(argc: i32):
+    driver_flag_values(argc, "--link-package-bundle")
+
+fn driver_import_root_dir_arg(argc: i32):
+    driver_first_flag_value(argc, "--import-root-dir")
+
 fn driver_first_flag_value(argc: i32, flag: &str) -> str:
     let values = driver_flag_values(argc, flag)
     if values.len() == 0: "" else: with_str_clone_ref(values[0])
@@ -287,7 +301,7 @@ fn driver_build_source_arg(argc: i32) -> str:
         if arg == "-o":
             step = 2
             skip = true
-        if not skip and (arg == "--output" or arg == "--filter" or arg == "-f" or arg == "--explain" or arg == "--target" or arg == "--link-object" or arg == "--link-bundle" or arg == "--emit-bundle-manifest" or arg == "--emit-bundle-interface" or arg == "--bundle-fingerprint" or arg == "--bundle-corpus"):
+        if not skip and (arg == "--output" or arg == "--filter" or arg == "-f" or arg == "--explain" or arg == "--target" or arg == "--link-object" or arg == "--link-bundle" or arg == "--link-package-bundle" or arg == "--import-root-dir" or arg == "--emit-bundle-manifest" or arg == "--emit-bundle-interface" or arg == "--bundle-fingerprint" or arg == "--bundle-corpus"):
             step = 2
             skip = true
         if not skip and driver_has_output_prefix(arg):
@@ -528,6 +542,8 @@ fn parse_build_command_options(argc: i32) -> BuildCommandParseResult:
         build.output_kind = BuildOutputKind.Object
     build.link_objects = driver_flag_values(argc, "--link-object")
     build.link_bundles = driver_link_bundle_args(argc)
+    build.link_package_bundles = driver_link_package_bundle_args(argc)
+    build.import_root_dir = driver_import_root_dir_arg(argc)
     let manifest_paths = driver_flag_values(argc, "--emit-bundle-manifest")
     if manifest_paths.len() > 0:
         if not emit_obj:
