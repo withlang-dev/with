@@ -35160,7 +35160,7 @@ impl Sema:
             let expected_arg = get_generic_inst_arg(expected as i32, 0)
             if get_type_kind(resolve_alias(expected_arg as TypeId)) == TypeKind.TY_TRAIT_OBJ:
                 return 0
-        setup_generic_inst_substitution(expected as i32, owner_sym)
+        setup_generic_inst_substitution(expected as i32, get_generic_inst_base(expected as i32))
 
     // Whether a type expression names `sym` anywhere. A kind this walk does
     // not know (fn types, trait objects, @TypeOf) counts as naming it, so a
@@ -35804,8 +35804,8 @@ impl Sema:
         clear_generic_substitution()
         let owner_resolved = resolve_alias(owner_type as TypeId)
         if owner_tp_count > 0:
-            if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and get_generic_inst_base(owner_resolved as i32) == owner_sym:
-                setup_generic_inst_substitution(owner_resolved as i32, owner_sym)
+            if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and (method_owner_symbol_for_type(owner_resolved as i32) == owner_sym or get_generic_inst_base(owner_resolved as i32) == owner_sym):
+                setup_generic_inst_substitution(owner_resolved as i32, get_generic_inst_base(owner_resolved as i32))
             else if is_static != 0:
                 generic_method_bind_owner_from_expected(owner_sym)
         if owner_tp_count > 0:
@@ -36063,7 +36063,7 @@ impl Sema:
         if has_expected_type != 0 and expected_expr_type != 0:
             let expected = resolve_alias(expected_expr_type)
             if get_type_kind(expected) == TypeKind.TY_GENERIC_INST:
-                if get_generic_inst_base(expected as i32) == owner_sym:
+                if method_owner_symbol_for_type(expected as i32) == owner_sym or get_generic_inst_base(expected as i32) == owner_sym:
                     return expected as i32
         recv_type
 
@@ -38203,9 +38203,10 @@ impl Sema:
         if td_tp_count == 0:
             return 0
         let gi_arg_count = get_generic_inst_arg_count(gi_tid)
+        let gi_base = get_generic_inst_base(gi_tid)
         // D196: a map or set's trailing `Minted` hasher argument binds no
         // parameter of `impl[K, V] HashMap[K, V]`; the declared ones bind.
-        if gi_arg_count != td_tp_count and not (gi_arg_count == td_tp_count + 1 and (type_sym == syms.hashmap or type_sym == syms.hashset)):
+        if gi_arg_count != td_tp_count and not (gi_arg_count == td_tp_count + 1 and (gi_base == syms.hashmap or gi_base == syms.hashset or type_sym == syms.hashmap or type_sym == syms.hashset)):
             return 0
         clear_generic_substitution()
         var tp_pos = td_tp_start
@@ -38972,7 +38973,7 @@ impl Sema:
         // facade_callback_param_expected_type).
         let facade_mi = facade_callback_method_for_call(obj_type as i32, field)
         let facade_recv = auto_deref_ref_ptr_type(resolve_alias(obj_type))
-        let facade_fn = if facade_mi >= 0: lookup_generic_method_fn(get_type_name(facade_recv), field) else: 0
+        let facade_fn = if facade_mi >= 0: lookup_generic_method_fn(method_owner_symbol_for_type(facade_recv as i32), field) else: 0
         let facade_context = facade_prepare_callback_call(facade_mi, node, extra_start, mc_resolved_arg_count, facade_fn, facade_recv as i32)
         if not facade_context.valid:
             return 0
