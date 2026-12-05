@@ -1,0 +1,236 @@
+//! expect-stdout: ok
+
+// #3401 Step 5 (package-bundles.md §1, §2, §5, §7, D235):
+// Fetched With dependencies under `.with/deps/<name>/<version>/` (declared in
+// `[deps]` of `with.toml`, matching §18.8) bundled via the same content-
+// addressed package-bundle machinery as workspace members:
+// 1. Cold build of Project A importing fetched `mid@1.0.0` (which transitively
+//    depends on fetched `leaf@2.0.0` and has a submodule `mid.util`) builds and
+//    caches both bundles under `$WITH_PACKAGE_BUNDLE_DIR`, runs initializers in
+//    dependency order (`leaf`, `mid`, `app_a`), embeds no checkout paths, and
+//    emits NO §7 inferred-change note on first build.
+// 2. A completely separate Project B importing the exact same pinned fetched
+//    `mid@1.0.0` + `leaf@2.0.0` hits the SAME per-user bundle cache with zero
+//    rebuilds and NO inferred-change note.
+// 3. Upgrading `leaf` in Project A to `2.1.0` whose `pub fn leaf_value` silently
+//    changes its inferred return type (`i32` -> `i64`) rebuilds `leaf` (printing
+//    the §7 inferred-change note) and invalidates/rebuilds `mid`; meanwhile
+//    Project B (still pinned to `2.0.0`) still hits its cached `2.0.0` bundles
+//    with zero rebuilds.
+// 4. D235: `build.with` importing a fetched dependency reads it from source
+//    (calling ordinary non-`comptime` functions) and hash-checks both direct
+//    and transitive fetched dependencies against their cached bundle manifests.
+// 5. An uninstalled `[deps]` With package (no `.with/deps/<name>/<ver>/with.toml`)
+//    still fails loudly with the registry-unavailable diagnostic.
+use std.fs
+use std.process
+use pre_d_build_runner
+
+fn trace_key_for(stderr: &str, action: &str, pkg: &str) -> str:
+    let needle = "[package-bundle] " ++ action ++ " " ++ pkg ++ " "
+    for line in stderr.split("\n"):
+        let at = line.find(needle)
+        if at >= 0:
+            return line.slice(at + needle.len(), line.len()).trim().to_owned()
+    ""
+
+fn write_fetched_leaf(proj: &str, version: &str, src: &str):
+    let dir = ".with/deps/leaf/" ++ version
+    p7_write(proj, dir ++ "/with.toml", "[package]\nname = \"leaf\"\nversion = \"" ++ version ++ "\"\n")
+    p7_write(proj, dir ++ "/src/leaf.with", src)
+
+fn write_fetched_mid(proj: &str, version: &str, leaf_version: &str, mid_src: &str, util_src: &str):
+    let dir = ".with/deps/mid/" ++ version
+    p7_write(proj, dir ++ "/with.toml", "[package]\nname = \"mid\"\nversion = \"" ++ version ++ "\"\n\n[deps]\nleaf = \"" ++ leaf_version ++ "\"\n")
+    p7_write(proj, dir ++ "/src/mid.with", mid_src)
+    p7_write(proj, dir ++ "/src/util.with", util_src)
+
+fn tamper_manifest_source_sha(man_path: &str) -> str:
+    let orig = read_file(man_path).unwrap()
+    var tampered = ""
+    for line in orig.split("\n"):
+        if line.starts_with("source-sha "):
+            tampered = tampered ++ "source-sha 0000000000000000000000000000000000000000000000000000000000000000\n"
+        else if line.len() > 0:
+            tampered = tampered ++ line ++ "\n"
+    assert(write_file(man_path, tampered) == 0)
+    orig
+
+fn main:
+    let base = p7_case_dir("pkg_bundles_3401_step5")
+    let _rm = remove_tree(base)
+    let proj_a = p7_join(base, "proj_a")
+    let proj_b = p7_join(base, "proj_b")
+    let proj_missing = p7_join(base, "proj_missing")
+    let cache_dir = p7_join(base, "pkg_cache")
+    assert(mkdir_p(cache_dir) == 0)
+
+    let leaf_200 =
+        "pub var LEAF_INIT_COUNT: i32 = 0\n" ++
+        "pub var INIT_LOG: str = init_leaf()\n\n" ++
+        "fn init_leaf() -> str:\n" ++
+        "    LEAF_INIT_COUNT += 1\n" ++
+        "    \"leaf\"\n\n" ++
+        "fn secret_scale() -> i32: 10\n\n" ++
+        "pub fn leaf_record(tag: &str) writes INIT_LOG:\n" ++
+        "    INIT_LOG = INIT_LOG ++ \",\" ++ tag\n\n" ++
+        "pub fn leaf_tag(n: i32) -> i32: n * secret_scale()\n\n" ++
+        "pub fn leaf_value(x: i32): x * secret_scale()\n"
+
+    let leaf_210_i64 =
+        "pub var LEAF_INIT_COUNT: i32 = 0\n" ++
+        "pub var INIT_LOG: str = init_leaf()\n\n" ++
+        "fn init_leaf() -> str:\n" ++
+        "    LEAF_INIT_COUNT += 1\n" ++
+        "    \"leaf\"\n\n" ++
+        "fn secret_scale() -> i32: 10\n\n" ++
+        "pub fn leaf_record(tag: &str) writes INIT_LOG:\n" ++
+        "    INIT_LOG = INIT_LOG ++ \",\" ++ tag\n\n" ++
+        "pub fn leaf_tag(n: i32) -> i32: n * secret_scale()\n\n" ++
+        "pub fn leaf_value(x: i32): (x as i64) * (secret_scale() as i64) + 5000000000\n"
+
+    let mid_util =
+        "pub fn bonus() -> i32: 7\n"
+
+    let mid_src =
+        "use leaf\n" ++
+        "use util\n\n" ++
+        "pub let MID_READY: i32 = init_mid()\n\n" ++
+        "fn init_mid() -> i32:\n" ++
+        "    leaf_record(\"mid\")\n" ++
+        "    LEAF_INIT_COUNT\n\n" ++
+        "pub fn mid_tag(n: i32) -> i32: leaf_tag(n) + bonus()\n\n" ++
+        "pub fn mid_compute(x: i32): leaf_value(x) + MID_READY + bonus()\n"
+
+    // Project A: declares direct dep `mid@1.0.0` (which transitively depends on `leaf@2.0.0`).
+    p7_write(proj_a, "with.toml", "[package]\nname = \"app_a\"\nversion = \"0.1.0\"\n\n[deps]\nmid = \"1.0.0\"\nleaf = \"2.0.0\"\n")
+    write_fetched_leaf(proj_a, "2.0.0", leaf_200)
+    write_fetched_mid(proj_a, "1.0.0", "2.0.0", mid_src, mid_util)
+    p7_write(proj_a, "src/main.with",
+        "use mid\n" ++
+        "use mid.util\n" ++
+        "use leaf\n\n" ++
+        "let APP_READY: i32 = init_app()\n\n" ++
+        "fn init_app() -> i32:\n" ++
+        "    leaf_record(\"app_a\")\n" ++
+        "    LEAF_INIT_COUNT\n\n" ++
+        "fn main:\n" ++
+        "    print(f\"{mid_compute(3)} {bonus()} {LEAF_INIT_COUNT} {INIT_LOG} {APP_READY}\")\n")
+
+    // Project B: completely separate project with different name/entry importing
+    // the exact same pinned fetched `mid@1.0.0` + `leaf@2.0.0`.
+    p7_write(proj_b, "with.toml", "[package]\nname = \"app_b\"\nversion = \"0.2.0\"\n\n[deps]\nmid = \"1.0.0\"\n")
+    write_fetched_leaf(proj_b, "2.0.0", leaf_200)
+    write_fetched_mid(proj_b, "1.0.0", "2.0.0", mid_src, mid_util)
+    p7_write(proj_b, "src/main.with",
+        "use mid\n" ++
+        "use mid.util.bonus\n\n" ++
+        "fn main:\n" ++
+        "    print(f\"b={mid_compute(4)}+{bonus()}\")\n")
+
+    let prev_cache = env("WITH_PACKAGE_BUNDLE_DIR")
+    let prev_trace = env("WITH_TRACE_PACKAGE_BUNDLES")
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", cache_dir) == 0)
+    assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", "1") == 0)
+
+    // 1. Cold build of Project A: builds & caches `leaf` and `mid`, never
+    //    bundles `app_a`, runs initializers in dependency order, no §7 note.
+    let ra1 = p7_run_without_out_dir(proj_a, "proj-a-cold", "run\0src/main.with\0")
+    p7_assert_success(ra1, "Project A cold run")
+    assert(ra1.stdout.trim() == "38 7 1 leaf,mid,app_a 1")
+    let leaf_k1 = trace_key_for(ra1.stderr, "build", "leaf")
+    let mid_k1 = trace_key_for(ra1.stderr, "build", "mid")
+    assert(leaf_k1.len() == 64)
+    assert(mid_k1.len() == 64)
+    assert(not ra1.stderr.contains(" app_a "))
+    assert(not ra1.stderr.contains("note: package"))
+    assert(list_dir_text(p7_join(cache_dir, "app_a")).len() == 0)
+    // D49/D50: cached bundle artifacts carry no checkout paths.
+    let leaf_wi1 = read_file(p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.wi")).unwrap()
+    let leaf_man1 = read_file(p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.manifest")).unwrap()
+    let mid_wi1 = read_file(p7_join(cache_dir, "mid/" ++ mid_k1 ++ "/bundle.wi")).unwrap()
+    assert(not leaf_wi1.contains(proj_a))
+    assert(not leaf_man1.contains(proj_a))
+    assert(not mid_wi1.contains(proj_a))
+
+    // 2. Separate Project B importing the exact same pinned fetched deps hits
+    //    the SAME per-user bundle cache with zero rebuilds and no §7 note.
+    let rb1 = p7_run_without_out_dir(proj_b, "proj-b-shared-hit", "run\0src/main.with\0")
+    p7_assert_success(rb1, "Project B shared cache hit")
+    assert(rb1.stdout.trim() == "b=48+7")
+    assert(trace_key_for(rb1.stderr, "hit", "leaf") == leaf_k1)
+    assert(trace_key_for(rb1.stderr, "hit", "mid") == mid_k1)
+    assert(not rb1.stderr.contains("[package-bundle] build "))
+    assert(not rb1.stderr.contains("note: package"))
+
+    // 3. Upgrade `leaf` in Project A from 2.0.0 -> 2.1.0 with an inferred
+    //    return-type change (`i32` -> `i64`): rebuilds `leaf` + `mid` and
+    //    prints the §7 inferred-change note for `leaf`.
+    p7_write(proj_a, "with.toml", "[package]\nname = \"app_a\"\nversion = \"0.1.0\"\n\n[deps]\nmid = \"1.0.1\"\nleaf = \"2.1.0\"\n")
+    write_fetched_leaf(proj_a, "2.1.0", leaf_210_i64)
+    write_fetched_mid(proj_a, "1.0.1", "2.1.0", mid_src, mid_util)
+    let ra2 = p7_run_without_out_dir(proj_a, "proj-a-upgrade", "run\0src/main.with\0")
+    p7_assert_success(ra2, "Project A upgraded leaf run")
+    assert(ra2.stdout.trim() == "5000000038 7 1 leaf,mid,app_a 1")
+    let leaf_k2 = trace_key_for(ra2.stderr, "build", "leaf")
+    let mid_k2 = trace_key_for(ra2.stderr, "build", "mid")
+    assert(leaf_k2.len() == 64 and leaf_k2 != leaf_k1)
+    assert(mid_k2.len() == 64 and mid_k2 != mid_k1)
+    assert(ra2.stderr.contains("note: package `leaf`: 1 inferred fact in its interface changed"))
+    assert(ra2.stderr.contains("  leaf_value(x: i32): return type i32 -> i64"))
+
+    // Project B (still pinned to 1.0.0 / 2.0.0) still hits its original cache
+    // entries with zero rebuilds and no note.
+    let rb2 = p7_run_without_out_dir(proj_b, "proj-b-still-hit", "run\0src/main.with\0")
+    p7_assert_success(rb2, "Project B still pinned cache hit")
+    assert(rb2.stdout.trim() == "b=48+7")
+    assert(trace_key_for(rb2.stderr, "hit", "leaf") == leaf_k1)
+    assert(trace_key_for(rb2.stderr, "hit", "mid") == mid_k1)
+    assert(not rb2.stderr.contains("[package-bundle] build "))
+    assert(not rb2.stderr.contains("note: package"))
+
+    // 4. D235: `build.with` importing fetched `mid` (which transitively uses
+    //    `leaf`) reads from source and verifies `source-sha` against cached
+    //    bundles for BOTH `leaf` and `mid`.
+    p7_write(proj_b, "build.with",
+        "use std.build\n" ++
+        "use mid\n\n" ++
+        "comptime with BuildCtx as ctx:\n" ++
+        "pub fn build -> Build:\n" ++
+        "    let tag = f\"v{mid_tag(2)}\"\n" ++
+        "    var out = ctx.new_build().executable(tag, \"src/main.with\")\n" ++
+        "    out.default(tag)\n")
+    let r_d235_ok = p7_run_without_out_dir(proj_b, "d235-fetched-ok", "build\0--graph\0")
+    p7_assert_success(r_d235_ok, "D235 build.with with fetched dep --graph")
+    assert(r_d235_ok.stdout.contains("v27"))
+
+    // Tamper with transitive `leaf`'s cached manifest -> must fail loudly.
+    let leaf_man_path = p7_join(cache_dir, "leaf/" ++ leaf_k1 ++ "/bundle.manifest")
+    let orig_leaf_man = tamper_manifest_source_sha(leaf_man_path)
+    let _rm_bg1 = remove_tree(p7_join(proj_b, "out/.build-state"))
+    let r_d235_bad_leaf = p7_run_without_out_dir(proj_b, "d235-fetched-bad-leaf", "build\0--graph\0")
+    assert(r_d235_bad_leaf.rc != 0)
+    assert(r_d235_bad_leaf.stderr.contains("D235 source hash mismatch for package 'leaf'"))
+    assert(write_file(leaf_man_path, orig_leaf_man) == 0)
+
+    // Tamper with direct `mid`'s cached manifest -> must also fail loudly.
+    let mid_man_path = p7_join(cache_dir, "mid/" ++ mid_k1 ++ "/bundle.manifest")
+    let orig_mid_man = tamper_manifest_source_sha(mid_man_path)
+    let _rm_bg2 = remove_tree(p7_join(proj_b, "out/.build-state"))
+    let r_d235_bad_mid = p7_run_without_out_dir(proj_b, "d235-fetched-bad-mid", "build\0--graph\0")
+    assert(r_d235_bad_mid.rc != 0)
+    assert(r_d235_bad_mid.stderr.contains("D235 source hash mismatch for package 'mid'"))
+    assert(write_file(mid_man_path, orig_mid_man) == 0)
+
+    // 5. Uninstalled `[deps]` With package still fails with registry-unavailable.
+    p7_write(proj_missing, "with.toml", "[package]\nname = \"missingdep\"\nversion = \"0.1.0\"\n\n[deps]\njson = \"1.0\"\n")
+    p7_write(proj_missing, "src/main.with", "fn main: print(\"hi\")\n")
+    let r_missing = p7_run_without_out_dir(proj_missing, "uninstalled-with-dep", "build\0src/main.with\0")
+    assert(r_missing.rc != 0)
+    assert(r_missing.stderr.contains("With package dependency 'json'"))
+    assert(r_missing.stderr.contains("registry is not available yet"))
+
+    assert(set_env("WITH_PACKAGE_BUNDLE_DIR", prev_cache) == 0)
+    assert(set_env("WITH_TRACE_PACKAGE_BUNDLES", prev_trace) == 0)
+    let _cleanup = remove_tree(base)
+    print("ok")

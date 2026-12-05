@@ -386,6 +386,7 @@ type Compilation {
     link_bundles: List[str],
     link_bundles_loaded: bool,
     package_bundles_loaded: bool,
+    package_bundle_tracked_inputs: List[str],
     // D38: `--emit-bundle-manifest` path for emit_object_to_path ("" = none).
     bundle_manifest_path: str,
     // D39: `--emit-bundle-interface` / `--bundle-fingerprint` paths ("" =
@@ -431,6 +432,7 @@ fn Compilation.init -> Compilation:
         link_bundles: [],
         link_bundles_loaded: false,
         package_bundles_loaded: false,
+        package_bundle_tracked_inputs: [],
         bundle_manifest_path: "",
         bundle_interface_path: "",
         bundle_fingerprint_path: "",
@@ -668,9 +670,10 @@ impl Compilation:
         true
 
     // #3401: automatically discover, cache-check/build, and load package
-    // bundles for workspace-member dependencies of `entry_path` (never the
-    // program's own package). In tool/build-file mode (D235), dependencies
-    // stay on source and are hash-checked against any matching bundle.
+    // bundles for workspace-member and fetched With dependencies of
+    // `entry_path` (never the program's own package). In tool/build-file mode
+    // (D235), dependencies stay on source and are hash-checked against any
+    // matching bundle.
     mut fn prepare_package_bundles(entry_path: &str, entry_text_override: &str) -> bool:
         if package_bundles_loaded or emit_c_in_unit or bundle_corpus.len() > 0:
             return true
@@ -681,7 +684,16 @@ impl Compilation:
         if not plan.ok:
             runtime_eprint("error: " ++ plan.error_msg)
             return false
+        if plan.entries.len() > 0:
+            let root = resolve_find_project_root(resolve_dirname(resolve_canonical_module_key(entry_path)))
+            if root.len() > 0:
+                let root_manifest = resolve_join(root, "with.toml")
+                if runtime_file_exists(root_manifest) != 0 and not package_bundle_tracked_inputs.contains(root_manifest):
+                    package_bundle_tracked_inputs.push(root_manifest)
         for entry in plan.entries:
+            let dep_manifest = resolve_join(entry.pkg_dir, "with.toml")
+            if runtime_file_exists(dep_manifest) != 0 and not package_bundle_tracked_inputs.contains(dep_manifest):
+                package_bundle_tracked_inputs.push(dep_manifest)
             if not load_one_bundle(entry.prefix, entry.pkg_dir):
                 return false
         true
@@ -2228,6 +2240,9 @@ impl Compilation:
         let out: List[str] = []
         for i in 0..zcu.tracked_input_paths.len():
             out.push(with_str_clone_ref(zcu.tracked_input_paths[i]))
+        for p in package_bundle_tracked_inputs:
+            if not out.contains(p):
+                out.push(with_str_clone_ref(p))
         out
 
     // The tree the stages after the check read: the caller's, which is the
