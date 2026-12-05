@@ -1,0 +1,88 @@
+//! expect-stdout: ok
+
+use compiler.Link
+use std.fs
+use std.process
+
+// #1915: on Linux without gcc, a recipe that names `-latomic` (protobuf on
+// aarch64) must resolve to the With sysroot's compiler-rt builtins rather than
+// escaping to a host `libatomic.so` or failing with `unable to find library
+// -latomic`.
+
+fn put(path: &str, text: &str):
+    assert(write_file(path, text) == 0)
+
+fn has_exact(items: &List[str], want: &str) -> bool:
+    for item in items:
+        if item == want: return true
+    false
+
+fn has_prefix(items: &List[str], prefix: &str) -> bool:
+    for item in items:
+        if item.starts_with(prefix): return true
+    false
+
+fn main:
+    let root = f"out/test-scratch/link-linux-sysroot-atomic-{pid()}"
+    let _ = remove_tree(root)
+    let host_lib = root ++ "/host-lib"
+    assert(mkdir_p(host_lib) == 0)
+    // Simulate a host carrying libatomic and GL (e.g. a build runner with gcc).
+    put(host_lib ++ "/libatomic.so.1", "")
+    put(host_lib ++ "/libatomic.so", "")
+    put(host_lib ++ "/libGL.so.1", "")
+
+    let host_dirs = [host_lib]
+
+    // Case 1: full Linux sysroot carrying both libatomic.a (INPUT(-lclang_rt.builtins))
+    // and libclang_rt.builtins.a. `-latomic` stays symbolic so lld resolves it
+    // from `-L<sysroot>/usr/lib`, never from `host_lib`.
+    let sysroot_full = root ++ "/sysroot-full"
+    let full_lib = sysroot_full ++ "/usr/lib"
+    assert(mkdir_p(full_lib) == 0)
+    put(full_lib ++ "/libclang_rt.builtins.a", "builtins\n")
+    put(full_lib ++ "/libatomic.a", "INPUT(-lclang_rt.builtins)\n")
+
+    let res_full = link_stage_linux_resolve_libs(&host_dirs, &["atomic"], &[full_lib])
+    assert(res_full.dirs.len() == 0)
+    assert(res_full.inputs.len() == 1)
+    assert(res_full.inputs[0] == "-latomic")
+
+    let cmd_full = link_stage_make_linux_own_sysroot_command("ld.lld", sysroot_full, "main.o", "main", &[], &["atomic"], &["-latomic"], false)
+    assert(has_exact(&cmd_full.args, "-L" ++ full_lib))
+    assert(has_exact(&cmd_full.args, "-latomic"))
+    assert(has_exact(&cmd_full.args, full_lib ++ "/libclang_rt.builtins.a"))
+    assert(not has_prefix(&cmd_full.args, host_lib))
+
+    // Case 2: sysroot carrying libclang_rt.builtins.a without libatomic.a.
+    // `atomic` in link_libs and `-latomic` in link_args must still resolve
+    // directly to the sysroot's `libclang_rt.builtins.a`, never to `host_lib`
+    // and never left unresolved as `-latomic`.
+    let sysroot_builtins = root ++ "/sysroot-builtins-only"
+    let builtins_lib = sysroot_builtins ++ "/usr/lib"
+    assert(mkdir_p(builtins_lib) == 0)
+    let builtins_a = builtins_lib ++ "/libclang_rt.builtins.a"
+    put(builtins_a, "builtins\n")
+
+    let res_builtins = link_stage_linux_resolve_libs(&host_dirs, &["atomic"], &[builtins_lib])
+    assert(res_builtins.dirs.len() == 0)
+    assert(res_builtins.inputs.len() == 1)
+    assert(res_builtins.inputs[0] == builtins_a)
+
+    let cmd_builtins = link_stage_make_linux_own_sysroot_command("ld.lld", sysroot_builtins, "main.o", "main", &[], &["atomic"], &["-latomic"], false)
+    assert(has_exact(&cmd_builtins.args, "-L" ++ builtins_lib))
+    assert(has_exact(&cmd_builtins.args, builtins_a))
+    assert(not has_exact(&cmd_builtins.args, "-latomic"))
+    assert(not has_prefix(&cmd_builtins.args, host_lib))
+
+    // Case 3: non-atomic host library absent from the sysroot still resolves
+    // from `host_dirs` as before.
+    let res_mixed = link_stage_linux_resolve_libs(&host_dirs, &["atomic", "GL"], &[builtins_lib])
+    assert(res_mixed.dirs.len() == 1)
+    assert(res_mixed.dirs[0] == host_lib)
+    assert(res_mixed.inputs.len() == 2)
+    assert(res_mixed.inputs[0] == builtins_a)
+    assert(res_mixed.inputs[1] == host_lib ++ "/libGL.so.1")
+
+    let _ = remove_tree(root)
+    print("ok")
