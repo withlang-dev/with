@@ -3,6 +3,8 @@
 // program in ../app against the interface alone and against this source:
 // the two must accept and refuse the same programs.
 
+use std.channel
+
 pub type Shape { pub w: i32, pub h: i32, pub name: str }
 
 pub fn area(s: &Shape): s.w * s.h
@@ -85,8 +87,10 @@ pub fn tripled(n: i32) -> i32: n * 3
 
 /// A private suspending helper stays out of the package interface, while
 /// the `pub` function that calls it carries inferred `@[suspends]`.
-@[suspends]
-fn park_privately(n: i32) -> i32: n + 1
+fn park_privately(n: i32) -> i32:
+    let (tx, rx) = chan[i32](1)
+    tx.send(n + 1)
+    rx.recv() ?? 0
 
 pub fn wait_step(n: i32) -> i32: park_privately(n)
 
