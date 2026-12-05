@@ -3075,6 +3075,9 @@ fn sema_debug_borrows_enabled -> bool:
 // assumed a tag ("Some is 0", "the tag is the index") instead of asking.
 fn sema_permute_tags_enabled -> bool: with_getenv_str("WITH_DEBUG_PERMUTE_TAGS").len() > 0
 
+fn sema_empty_placeholder() -> Sema:
+    Sema.placeholder(InternPool.init(), DiagnosticList.init(), AstPool.new())
+
 impl Sema:
     fn debug_unknown_type(sym: i32, node: i32, context: &str):
         if sema_debug_stage1_enabled() == false:
@@ -3086,6 +3089,11 @@ impl Sema:
 
     fn pool_resolve_symbol(sym: i32) -> &str:
         pool.resolve_symbol(sym as Symbol)
+
+    mut fn take_diags() -> DiagnosticList:
+        let taken = move self.diags
+        diags = DiagnosticList.init()
+        taken
 
     fn pool_resolve(sym: i32) -> &str:
         pool_resolve_symbol(sym)

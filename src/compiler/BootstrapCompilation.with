@@ -1,0 +1,313 @@
+// Standalone C-only compilation driver for the bootstrap seed (`with1.wasm`, #2363).
+//
+// Runs FrontendCore (no libclang / c_import) -> Resolve -> Sema -> MirLower ->
+// MirSuspendCheck -> MirForeignPairs -> MirValidate -> AsyncLower -> CCodegen
+// with zero native C++ bridges (no LlvmBridge, ClangBridge, LldDriver,
+// DsymutilDriver, DlltoolDriver, EmbeddedBundles, or EmbeddedClangResource).
+
+use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.NodeId
+use Ast
+use Diagnostic
+use InternPool
+use Sema
+use Span
+use Mir
+use MirCore
+use MirLower
+use MirSuspendCheck
+use MirForeignPairs
+use AsyncMir
+use AsyncLower
+use CCodegen
+use TargetSpec
+use compiler.BundleInterfaces
+use compiler.BundleInterfaceEmit
+use compiler.Compilation.Config
+use compiler.EmbeddedRuntime
+use compiler.FrontendCore
+use compiler.LinkCommand
+use compiler.ProjectConfig
+use compiler.Runtime
+use compiler.Zcu
+use std.string.StringBuilder
+use rt.rt_core
+
+fn bootstrap_find_fn_decl_index(pool: &AstPool, fn_sym: i32) -> i32:
+    for di in 0..pool.decl_count():
+        let decl = pool.get_decl(di)
+        if pool.kind(decl) != NodeKind.NK_FN_DECL:
+            continue
+        if pool.get_data0(decl) == fn_sym:
+            return di
+    -1
+
+fn bootstrap_mir_error_span(zcu: &Zcu, pool: &AstPool, fn_sym: i32, raw_span: i32) -> Span:
+    let decl_index = bootstrap_find_fn_decl_index(pool, fn_sym)
+    if decl_index >= 0:
+        let decl = pool.get_decl(decl_index)
+        let file_id = zcu.decl_source_file_id_frontend(decl_index)
+        let start = if raw_span > 0: raw_span else: pool.get_start(decl)
+        var end = if raw_span > 0: raw_span + 1 else: pool.get_end(decl)
+        if end <= start:
+            end = start + 1
+        return Span { file: file_id, start, end }
+    let start = if raw_span > 0: raw_span else: 0
+    Span { file: FileId(0), start, end: start + 1 }
+
+fn bootstrap_mir_span_range(zcu: &Zcu, pool: &AstPool, fn_sym: i32, start: i32, end: i32) -> Span:
+    let decl_index = bootstrap_find_fn_decl_index(pool, fn_sym)
+    let file_id = if decl_index >= 0: zcu.decl_source_file_id_frontend(decl_index) else: FileId(0)
+    let s = if start > 0: start else: 0
+    let e = if end > s: end else: s + 1
+    Span { file: file_id, start: s, end: e }
+
+fn bootstrap_ensure_output_dir(path: &str) -> bool:
+    if path.len() == 0 or path == ".":
+        return true
+    if runtime_mkdir_p(path) != 0:
+        runtime_eprint(f"error: failed to create output directory '{path}'")
+        return false
+    true
+
+type BootstrapCompilation {
+    zcu: Zcu,
+    config: CompilationConfig,
+    emit_all: bool,
+    rt_interface_path: str,
+    rt_interface_ready: bool,
+}
+
+fn BootstrapCompilation.init() -> BootstrapCompilation:
+    BootstrapCompilation {
+        zcu: Zcu.init(),
+        config: compilation_config_default(),
+        emit_all: true,
+        rt_interface_path: "",
+        rt_interface_ready: false,
+    }
+
+impl BootstrapCompilation:
+    mut fn configure(opt_level: i32, debug_info: bool, no_prelude: bool, emit_all_fns: bool):
+        config.opt_level = opt_level
+        config.debug_info = debug_info
+        config.prelude_mode = if no_prelude: PRELUDE_NONE() else: PRELUDE_FULL()
+        zcu.set_prelude_mode(config.prelude_mode)
+        emit_all = emit_all_fns
+
+    mut fn set_rt_interface_path(path: &str):
+        rt_interface_path = with_str_clone_ref(path)
+
+    // Register the target runtime's `.wi` interface so normal prelude programs
+    // see the runtime ABI declarations without re-checking rt/*.with bodies
+    // alongside std (D30/D39). Uses `--rt-interface` when provided, otherwise
+    // synthesizes the interface directly from the embedded runtime sources.
+    mut fn ensure_runtime_interface() -> bool:
+        if rt_interface_ready or config.prelude_mode == PRELUDE_NONE():
+            return true
+        if rt_interface_path.len() > 0:
+            let wi_text = runtime_read_file(rt_interface_path)
+            if wi_text.len() == 0:
+                runtime_eprint("error: cannot read runtime interface '" ++ rt_interface_path ++ "'")
+                return false
+            if bundle_interfaces_register_wi(wi_text) == 0:
+                runtime_eprint("error: runtime interface '" ++ rt_interface_path ++ "' has no `module <path>` sections")
+                return false
+            rt_interface_ready = true
+            return true
+        let files = embedded_rt_unit_files()
+        if files.len() == 0:
+            runtime_eprint("error: no embedded runtime unit files for target '" ++ target_spec_resolved_name() ++ "'")
+            return false
+        var root = StringBuilder.new()
+        for rel in files:
+            if rel.ends_with(".with"):
+                root.push_str("use ")
+                root.push_str(rel.slice(0, rel.len() - 5).replace("/", "."))
+                root.push_str("\n")
+        var rt_zcu = Zcu.init()
+        rt_zcu.set_prelude_mode(PRELUDE_NONE())
+        let rt_pool = rt_zcu.compile_source_frontend_no_c_import_mode(root.to_str(), "<embedded-rt>/rt_bundle.with", FileId(0), 0)
+        if rt_pool.decl_count() == 0 or rt_zcu.diagnostics.has_errors():
+            runtime_eprint("error: failed to synthesize runtime interface for target '" ++ target_spec_resolved_name() ++ "'")
+            return false
+        var rt_sema = rt_zcu.take_last_sema()
+        rt_sema.preregister_mir_types()
+        rt_sema.freeze_symbols()
+        rt_sema.freeze_types()
+        let no_unlowered = []
+        let model = bundle_interface_build(rt_sema, "rt", no_unlowered)
+        let rendered = bundle_interface_render(rt_sema, model)
+        if rendered.errors.len() > 0:
+            for err in rendered.errors:
+                runtime_eprint("error: " ++ err)
+            return false
+        if bundle_interfaces_register_wi(rendered.text) == 0:
+            runtime_eprint("error: synthesized runtime interface has no `module <path>` sections")
+            return false
+        rt_interface_ready = true
+        true
+
+    mut fn apply_runtime_config(cfg: ProjectConfig) -> ProjectConfig:
+        var out = cfg
+        if config.no_std:
+            out.no_std = true
+        if config.alloc_mode:
+            out.alloc_mode = true
+        out
+
+    mut fn compile_entry_file(source_path: &str) -> AstPool:
+        if not ensure_runtime_interface():
+            return AstPool.new()
+        let cfg = apply_runtime_config(project_config_load_for_source(source_path))
+        var taken_zcu = move self.zcu
+        let pool = taken_zcu.compile_file_frontend_no_c_import_entry_with_config(source_path, cfg)
+        zcu = taken_zcu
+        pool
+
+    mut fn run_mir_lower(pool: &AstPool):
+        let reuse_checked_sema = zcu.last_sema.ast.decl_count() == pool.decl_count() and pool.decl_count() > 0 and zcu.last_sema.types_frozen == 0
+        var sema = Sema.placeholder(InternPool.init(), DiagnosticList.init(), AstPool.new())
+        if reuse_checked_sema:
+            sema = move self.zcu.last_sema
+            zcu.last_sema = Sema.placeholder(InternPool.init(), DiagnosticList.init(), AstPool.new())
+            sema.diags = move self.zcu.diagnostics
+            sema.set_tracked_input_context(zcu.tracked_input_root(), zcu.tracked_input_paths)
+            sema.emit_config_warnings = 0
+        else:
+            sema = zcu.configure_tracked_input_sema(Sema.init(zcu.pool, move self.zcu.diagnostics, pool))
+            sema.source_text = with_str_clone_ref(zcu.current_source_text)
+            sema.decl_source_paths = sema_clone_str_list(zcu.decl_source_paths)
+            sema.package_keys = zcu.package_key_map()
+            sema.decl_source_file_ids = sema_clone_file_id_list(zcu.decl_source_file_ids)
+            sema.decl_is_c_import = sema_clone_i32_list(zcu.decl_is_c_import)
+            sema.source_text_file_ids = sema_clone_file_id_list(zcu.source_text_file_ids)
+            sema.source_text_names = sema_clone_str_list(zcu.source_text_names)
+            sema.source_texts = sema_clone_str_list(zcu.source_texts)
+            sema.tool_mode_entry_path = with_str_clone_ref(zcu.tool_mode_entry_path)
+            sema.runtime_available = (zcu.project_config.runtime_available) as i32
+            sema.runtime_fiber_stack_size = zcu.project_config.runtime_fiber_stack_size
+            sema.runtime_fiber_pool_size = zcu.project_config.runtime_fiber_pool_size
+            sema.runtime_fiber_worker_count = zcu.project_config.runtime_fiber_worker_count
+            sema.copy_warn_threshold = zcu.project_config.copy_warn_threshold
+            sema.lint_partial_statement_match = (zcu.project_config.lint_partial_statement_match) as i32
+            sema.overflow_mode = zcu.project_config.overflow_mode
+            sema.init_module_graph(zcu.last_resolved)
+            if zcu.project_config.no_std or config.no_std:
+                sema.no_std = 1
+            if zcu.project_config.alloc_mode or config.alloc_mode:
+                sema.alloc = 1
+        if not reuse_checked_sema:
+            sema.check_module()
+        sema.preregister_mir_types()
+
+        if sema.diags.has_errors():
+            zcu.diagnostics = sema.take_diags()
+            zcu.sync_from_sema(sema)
+            zcu.render_current_diagnostics()
+            zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
+            return
+
+        var lowered = lower_module(sema, pool, zcu.pool)
+        sema = lowered.take_sema()
+        let mir_mod = lowered.take_mir_module()
+        sema.freeze_symbols()
+        sema.freeze_types()
+
+        let tailrec_syms = collect_tailrec_fn_syms(sema, pool, zcu.pool)
+        if tailrec_syms.len() > 0:
+            let tailrec_violations = mir_mod.verify_tailrec_contracts(sema, pool, tailrec_syms)
+            if tailrec_violations.len() > 0:
+                for violation in tailrec_violations:
+                    let start = pool.get_start(violation.node as NodeId)
+                    let end_raw = pool.get_end(violation.node as NodeId)
+                    let end = if end_raw > start: end_raw else: start + 1
+                    sema.diags.emit(Diagnostic.err(violation.message, Span { file: sema.local_file_id, start, end }))
+                zcu.diagnostics = sema.take_diags()
+                zcu.sync_from_sema(sema)
+                zcu.render_all_diagnostics_frontend()
+                zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
+                return
+
+        if sema.diags.has_errors():
+            zcu.diagnostics = sema.take_diags()
+            zcu.sync_from_sema(sema)
+            zcu.render_all_diagnostics_frontend()
+            zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
+            return
+
+        let sp_diags = sema.take_diags()
+        sema.diags = check_no_await_guard_suspends(mir_mod, pool, sema, sp_diags)
+
+        let pair_report = check_foreign_pairs(mir_mod, pool, sema)
+        for finding in pair_report.findings:
+            let pair_diag = Diagnostic.err(finding.message, bootstrap_mir_span_range(zcu, pool, finding.fn_sym, finding.start, finding.end))
+            if finding.note.len() > 0: pair_diag.add_note(finding.note)
+            if finding.help.len() > 0: pair_diag.add_help(finding.help)
+            sema.diags.emit(pair_diag)
+
+        if sema.diags.has_errors():
+            zcu.diagnostics = sema.take_diags()
+            zcu.sync_from_sema(sema)
+            zcu.render_all_diagnostics_frontend()
+            zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
+            return
+
+        let mir_err = validate_typed_mir_module(mir_mod)
+        if mir_validation_has_error(mir_err):
+            let diag_span = bootstrap_mir_error_span(zcu, pool, mir_err.fn_sym, mir_err.span)
+            let body_name = sema.safe_symbol_text(mir_err.fn_sym)
+            sema.diags.emit(Diagnostic.err("internal compiler error: invalid MIR before codegen (a bug in the With compiler, not in this program): " ++ mir_err.message ++ f" in `{body_name}`", diag_span))
+            zcu.diagnostics = sema.take_diags()
+            zcu.sync_from_sema(sema)
+            zcu.render_all_diagnostics_frontend()
+            zcu.set_codegen_snapshot(mir_mod, "", AsyncMirModule.init(), "")
+            return
+
+        let async_diags = sema.take_diags()
+        var async_artifacts = lower_async_module(mir_mod, pool, zcu.pool, sema, async_diags)
+        sema.diags = async_artifacts.take_diags()
+        zcu.diagnostics = sema.take_diags()
+        zcu.sync_from_sema(sema)
+        let async_mod = async_artifacts.take_out_mod()
+        zcu.set_codegen_snapshot(mir_mod, "", async_mod, "")
+
+    mut fn check_file(source_path: &str) -> bool:
+        let pool = compile_entry_file(source_path)
+        pool.decl_count() > 0 and not zcu.diagnostics.has_errors()
+
+    mut fn emit_c(source_path: &str, output_path: &str) -> str:
+        if source_path.ends_with(".wi"):
+            runtime_eprint("error: --emit-c needs source bodies; '" ++ source_path ++ "' is an interface (D39)")
+            return ""
+        let pool = compile_entry_file(source_path)
+        if pool.decl_count() == 0:
+            return ""
+        run_mir_lower(pool)
+        if zcu.diagnostics.has_errors() or zcu.last_mir_module.body_count() == 0:
+            runtime_eprint("error: C emission failed during MIR lowering")
+            return ""
+
+        var final_output = with_str_clone_ref(output_path)
+        if final_output.len() == 0:
+            let dir = link_stage_dirname(source_path)
+            let stem = link_stage_source_stem(source_path)
+            final_output = if dir == ".": stem ++ ".c" else: dir ++ "/" ++ stem ++ ".c"
+        if not bootstrap_ensure_output_dir(link_stage_dirname(final_output)):
+            return ""
+
+        if zcu.last_sema.pool.symbol_count() > 0:
+            zcu.pool.require_same_storage(zcu.last_sema.pool, "BootstrapCompilation.emit_c")
+        let emitted = c_emit_module(move self.zcu.last_mir_module, pool, zcu.pool, move self.zcu.last_sema, zcu.current_source_path, zcu.current_source_text, zcu.project_config.overflow_mode, emit_all)
+        if emitted.ok == 0:
+            runtime_eprint("error: C emission failed: " ++ emitted.err_msg)
+            return ""
+
+        if runtime_write_file(final_output, emitted.source) != 0:
+            runtime_eprint("error: failed to write '" ++ final_output ++ "'")
+            return ""
+        final_output
+
+    mut fn print_warnings():
+        if zcu.diagnostics.count() > 0 and not zcu.diagnostics.has_errors():
+            zcu.render_all_diagnostics_frontend()

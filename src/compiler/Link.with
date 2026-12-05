@@ -1,5 +1,6 @@
 use Archive
 use compiler.Runtime
+use compiler.LinkCommand
 use compiler.LinkDiagnostics
 use compiler.HostLibs
 use compiler.EmbeddedBundles
@@ -20,21 +21,6 @@ extern let with_embedded_cimport_stubs_o_end: u8
 extern let with_embedded_fiber_asm_o_start: u8
 extern let with_embedded_fiber_asm_o_end: u8
 
-type LinkStageEnvVar {
-    name: str,
-    value: str,
-}
-
-type LinkStageCommand {
-    linker: str,
-    args: List[str],
-    cwd: str,
-    env: List[LinkStageEnvVar],
-    inputs: List[str],
-    outputs: List[str],
-    cleanup_files: List[str],
-}
-
 type LinkStageResult {
     ok: bool,
     rc: i32,
@@ -45,17 +31,6 @@ type LinkStagePlan {
     ok: bool,
     command: LinkStageCommand,
 }
-
-fn link_stage_empty_command() -> LinkStageCommand:
-    LinkStageCommand {
-        linker: "",
-        args: [],
-        cwd: "",
-        env: [],
-        inputs: [],
-        outputs: [],
-        cleanup_files: [],
-    }
 
 fn link_stage_result_fail() -> LinkStageResult:
     LinkStageResult { ok: false, rc: 1, command: link_stage_empty_command() }
@@ -239,10 +214,6 @@ fn link_stage_collect_cleanup_files(extras: &List[str]):
         if link_stage_is_temp_archive_path(extra):
             cleanup.push(with_str_clone_ref(extra))
     cleanup
-
-fn link_stage_cleanup_files(files: &List[str]):
-    for file in files:
-        let _remove = runtime_remove_file(file)
 
 fn link_stage_basename(path: &str) -> str:
     var last_slash = -1
@@ -2583,32 +2554,6 @@ fn link_stage_undefined_symbols_need_llvm_bridge(undef: &str):
     link_stage_undef_has_symbol_prefix(undef, "wl_") or
         link_stage_undef_has_symbol_prefix(undef, "LLVM") or
         link_stage_undef_has_symbol_prefix(undef, "clang_")
-
-fn link_stage_dirname(path: &str) -> str:
-    var last_slash = -1
-    for i in 0..path.len():
-        if path[i] == 47 or path[i] == 92: // '/' or '\'
-            last_slash = i as i32
-    if last_slash < 0:
-        return "."
-    path.slice(0, last_slash)
-
-fn link_stage_source_stem(source_path: &str) -> str:
-    var last_slash = -1
-    for i in 0..source_path.len():
-        if source_path[i] == 47 or source_path[i] == 92: // '/' or '\'
-            last_slash = i as i32
-    let base = if last_slash >= 0:
-        source_path.slice((last_slash + 1), source_path.len())
-    else:
-        with_str_clone_ref(source_path)
-    // The name up to its last dot: `hello.potato` is `hello`, `a.b.with` is
-    // `a.b`. A name with no dot is the whole name, and a leading dot is not
-    // an extension separator (`.hidden` stays `.hidden`).
-    var last_dot = -1
-    for i in 1..base.len():
-        if base[i] == '.': last_dot = i as i32
-    if last_dot > 0: base.slice(0, last_dot) else: base
 
 fn link_stage_sanitize_relative_dir(path: &str):
     var out = ""

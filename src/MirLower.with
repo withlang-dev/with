@@ -19778,6 +19778,17 @@ type MirLowerResult {
     mir_module: MirModule,
 }
 
+impl MirLowerResult:
+    mut fn take_sema() -> Sema:
+        let taken = move self.sema
+        sema = sema_empty_placeholder()
+        taken
+
+    mut fn take_mir_module() -> MirModule:
+        let taken = move self.mir_module
+        mir_module = MirModule.init()
+        taken
+
 fn emit_atomic_intrinsic_arm(mut builder: MirBuilder, intrinsic: MirIntrinsic, fn_op: i32, base_args: List[i32], order_a: i64, order_b: i64, has_order_b: bool, order_tid: i32, ret_place: i32):
     var call_args = base_args
     call_args.push(builder.int_const_operand(order_a, order_tid))

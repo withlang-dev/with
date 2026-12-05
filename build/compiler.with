@@ -2721,7 +2721,7 @@ pub fn run_print_version_action(ctx: ActionCtx) -> i32:
 // stamped by the commit-tracking `build` target so the expensive link stays
 // cached across commits (#650).
 fn comp_output_is_stamped_compiler(ctx: &ActionCtx, output_path: &str) -> bool:
-    not output_path.ends_with(".unstamped") and not comp_list_contains(ctx.args(), "--emit-obj")
+    not output_path.ends_with(".unstamped") and not output_path.ends_with(".wasm") and not comp_list_contains(ctx.args(), "--emit-obj")
 
 fn comp_stamp_compiler_binary(ctx: &ActionCtx, unstamped: &str, output_path: &str) -> i32:
     let version = comp_resolve_compiler_version(ctx)

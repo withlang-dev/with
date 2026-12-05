@@ -12,6 +12,8 @@ use compiler.ClangBridge.*
 use compiler.EmbeddedClangResource
 use compiler.EmbeddedSysroot
 use compiler.EmbeddedStdlib
+use compiler.CNameEscape
+use compiler.LibcSymbols
 use std.string.StringBuilder
 use std.string.parse
 use TargetSpec
@@ -2620,107 +2622,6 @@ fn ci_extract_struct_name_from_ptr(ty: &str) -> str:
     ""
 
 // Compute snake_case prefix from a CamelCase struct name.
-// GHashTable → "g_hash_table_", sqlite3 → "sqlite3_", SDL_Window → "sdl_window_"
-fn ci_compute_snake_prefix(name: &str) -> str:
-    let len = name.len()
-    if len == 0:
-        return ""
-    var result = ""
-    var prev_lower = false
-    var prev_upper = false
-    var i = 0
-    while i < len:
-        let ch = name[i]
-        let is_upper = ch >= 65 and ch <= 90
-        let is_lower_ch = ch >= 97 and ch <= 122
-        let is_digit = ch >= 48 and ch <= 57
-        if is_upper:
-            if prev_lower:
-                result = result ++ "_"
-            else if prev_upper and i + 1 < len:
-                let next = name[(i + 1)]
-                if next >= 97 and next <= 122:
-                    if result.len() > 0:
-                        result = result ++ "_"
-            result = result ++ ci_char_lower(ch)
-            prev_upper = true
-            prev_lower = false
-        else if is_lower_ch:
-            result = result ++ name.slice(i, (i + 1))
-            prev_upper = false
-            prev_lower = true
-        else if is_digit:
-            result = result ++ name.slice(i, (i + 1))
-            prev_upper = false
-            prev_lower = false
-        else if ch == 95:
-            result = result ++ "_"
-            prev_upper = false
-            prev_lower = false
-        else:
-            result = result ++ name.slice(i, (i + 1))
-            prev_upper = false
-            prev_lower = false
-        i = i + 1
-    result ++ "_"
-
-fn ci_char_lower(ch: i32) -> str:
-    if ch >= 65 and ch <= 90:
-        return str_from_byte(ch + 32)
-    str_from_byte(ch)
-
-// Check if fn_name starts with the given snake_case prefix.
-// Returns the method name (suffix after prefix) or "" if no match.
-fn ci_strip_snake_prefix(fn_name: &str, prefix: &str) -> str:
-    let plen = prefix.len()
-    let flen = fn_name.len()
-    if flen <= plen:
-        return ""
-    if fn_name.slice(0, plen) == prefix:
-        return fn_name.slice(plen, flen)
-    ""
-
-// Strip struct name prefix from function name.
-// "MyStruct_init" with struct "MyStruct" → "init"
-// "mystruct_init" with struct "MyStruct" → "init" (case-insensitive prefix match)
-fn ci_strip_struct_prefix(fn_name: &str, struct_name: &str) -> str:
-    let slen = struct_name.len()
-    let flen = fn_name.len()
-    // Need at least prefix + '_' + one char
-    if flen <= slen + 1:
-        return ""
-    // Check for exact prefix match + '_'
-    if fn_name.slice(0, slen) == struct_name and fn_name[slen] == 95:
-        return fn_name.slice((slen + 1), flen)
-    // Check for lowercase prefix match + '_'
-    var matches = true
-    var ci = 0
-    while ci < slen:
-        let fc = fn_name[ci]
-        let sc = struct_name[ci]
-        // Case-insensitive compare
-        let fc_lower = if fc >= 65 and fc <= 90: fc + 32 else: fc
-        let sc_lower = if sc >= 65 and sc <= 90: sc + 32 else: sc
-        if fc_lower != sc_lower:
-            matches = false
-            break
-        ci = ci + 1
-    if matches and fn_name[slen] == 95:
-        return fn_name.slice((slen + 1), flen)
-    ""
-
-// Emit a method wrapper: fn StructName.method(self: *mut Struct, ...) -> Ret: fn_name(self, ...)
-/// A wrapper parameter's With name. In a parameter list an uppercase-initial
-/// identifier is a unit-variant pattern (`fn value(None: Option[i32])`, §9.7),
-/// so a C parameter named `N`, `Z` or `C` (sqlite3.h) would parse as a
-/// refutable pattern and the wrapper body's `N` as an undefined variable.
-/// Such names get a `p_` prefix; reserved names escape as everywhere else.
-fn ci_escape_param_name(pname: &str) -> str:
-    let escaped = ci_escape_reserved(pname)
-    if escaped.len() > 0 and escaped[0] >= 'A' and escaped[0] <= 'Z':
-        return "p_" ++ escaped
-    escaped
-
 fn ci_emit_member_fn_wrapper(session: i64, idx: i32, struct_name: &str, method_name: &str, first_param_type: &str) -> str:
     let fn_name = with_cimport_decl_name(session, idx)
     let safe_fn_name = ci_migrate_c_function_name(fn_name)
@@ -12764,15 +12665,6 @@ fn ci_migrate_wrap_call_if_needed(name: &str, call_text: &str) -> str:
     if ci_migrate_call_requires_unsafe_wrapper(name):
         return "unsafe { " ++ call_text ++ " }"
     with_str_clone_ref(call_text)
-
-fn ci_migrate_preamble_name_is_modeled_libc(name: &str) -> bool:
-    if name == "strlen" or name == "strcmp" or name == "strncmp" or name == "strchr" or name == "memchr": return true
-    if name == "isalpha" or name == "isdigit" or name == "isalnum" or name == "isspace": return true
-    if name == "isupper" or name == "islower" or name == "isxdigit" or name == "isprint": return true
-    if name == "isgraph" or name == "ispunct" or name == "iscntrl": return true
-    if name == "tolower" or name == "toupper": return true
-    if ci_is_libm_fn(name): return true
-    false
 
 fn ci_migrate_preamble_extern_call_requires_unsafe(name: &str) -> bool:
     // Extern declarations in std modules have the compiler-implementation
@@ -24170,20 +24062,6 @@ fn ci_get_nth_pipe_entry(entries: &str, n: i32) -> str:
 // Check if a source location path is a system header.
 fn ci_is_system_path(loc: &str): cimport_path_is_system(loc)
 
-pub let CI_LIBC_KIND_FN: i32 = 1
-pub let CI_LIBC_KIND_VAR: i32 = 2
-pub let CI_LIBC_KIND_TYPE: i32 = 4
-
-// std.libc exports no host-spelled symbol (Eric, 2026-09-15): a modeled
-// stream, errno accessor or CRT-spelled function is rewritten from the
-// host's spelling to the std.libc name, so the same migrated module links
-// on every target. The stdio globals become calls (`stderr` → `libc_stderr()`).
-fn ci_libc_stream_accessor(name: &str) -> str:
-    if name == "__stdinp" or name == "stdin": return "libc_stdin"
-    if name == "__stdoutp" or name == "stdout": return "libc_stdout"
-    if name == "__stderrp" or name == "stderr": return "libc_stderr"
-    ""
-
 // std.libc's return type for a modeled call, when std declares a
 // fixed-width integer: std spells the width where the host header's
 // follows its data model (`long`, `ssize_t`), so the emitted call's type
@@ -24225,31 +24103,6 @@ fn ci_libc_modeled_return_type(name: &str) -> str:
         return ""
     ""
 
-// The std.libc classification function a host spelling of C's `isnan`,
-// `isinf`, `isfinite` or `signbit` macro names, or "" (#2680). Darwin expands
-// the macros to `__inline_<m>{f,d,l}`, clang and glibc to `__builtin_<m>`,
-// older glibc to `__<m>{,f,l}` (`__finite` for isfinite).
-fn ci_float_class_fn(name: &str) -> str:
-    // glibc's <math.h> spells `isinf(x)` as this builtin, whose value
-    // carries the sign (the c99_math case had no lowering on Linux).
-    if name == "__builtin_isinf_sign": return "isinf_sign"
-    // #3371 (C99 7.12.14): the comparison macros are these builtins on
-    // Darwin, glibc and mingw alike.
-    for m in ["isgreater", "isgreaterequal", "isless", "islessequal", "islessgreater", "isunordered", "isnormal", "isnormalf"]:
-        if name == m or (name == "__builtin_" ++ m and m != "isnormalf"): return m
-    // `isnormal` depends on the width (a float denormal widens to a normal
-    // double): the `f` forms are std.libc's `isnormalf`, and the builtin is
-    // by its operand's type (the caller). mingw's is `fpclassify(x) ==
-    // FP_NORMAL`.
-    if name == "__inline_isnormalf" or name == "__isnormalf": return "isnormalf"
-    if name == "__builtin_isnormal" or name == "__inline_isnormald" or name == "__inline_isnormall" or name == "__isnormal" or name == "__isnormald" or name == "__isnormall": return "isnormal"
-    for m in ["isnan", "isinf", "isfinite", "signbit"]:
-        if name == m: return m
-        for prefix in ["__inline_", "__builtin_", "__"]:
-            let stem = prefix ++ (if prefix == "__" and m == "isfinite": "finite" else: m)
-            if name == stem or name == stem ++ "f" or name == stem ++ "d" or name == stem ++ "l": return m
-    ""
-
 fn ci_libc_portable_callee(name: &str) -> str:
     let float_class = ci_float_class_fn(name)
     if float_class.len() > 0: return float_class
@@ -24284,74 +24137,6 @@ fn ci_builtin_bit_operand_type(name: &str) -> str:
     if name == "__builtin_bswap16": return "u16"
     if name.ends_with("l") or name == "__builtin_bswap64": return "u64"
     "u32"
-
-// D42: the compiler's math builtins (MathBuiltins is the one table Sema,
-// MirLower and codegen read). A C call to one of these names is the builtin
-// call — Sema types it itself and an `extern fn` of the name yields to it
-// (SemaCheck math_extern_yields) — so it is never an unsafe operation (#1876).
-fn ci_is_libm_fn(name: &str) -> bool: math_fn_lookup(name) >= 0
-
-// C99 <math.h> functions std.libc binds by name (#2680): the ones outside
-// the builtin table, each with its `f` form.
-fn ci_is_libc_math_fn(name: &str):
-    let base = if name.ends_with("f") and name != "modf": name.slice(0, name.len() - 1) else: name
-    base == "fma" or base == "fmin" or base == "fmax" or base == "fdim" or base == "nextafter" or base == "remainder" or
-        base == "ldexp" or base == "scalbn" or base == "frexp" or base == "modf" or base == "logb" or base == "ilogb" or
-        base == "llround" or base == "llrint" or base == "lround" or base == "lrint"
-
-fn ci_libc_symbol_kind_mask(name: &str) -> i32:
-    if name == "rlimit": return CI_LIBC_KIND_TYPE
-    if name == "tm": return CI_LIBC_KIND_TYPE
-    if name == "strftime" or name == "mktime": return CI_LIBC_KIND_FN
-    // The stdio globals (Darwin __std*p, glibc stdin/stdout/stderr): allowed
-    // as variables so the reference is not a filtered system symbol, then
-    // lowered as the std.libc accessor call (ci_libc_stream_accessor).
-    if ci_libc_stream_accessor(name).len() > 0: return CI_LIBC_KIND_VAR
-    // The host spellings of modeled functions (ci_libc_portable_callee) and
-    // the std.libc names they lower to: a later pass re-checks the emitted
-    // callee against this allowlist.
-    if name == "__errno_location" or name == "_errno" or name == "_fileno" or name == "_isatty" or name == "__acrt_iob_func": return CI_LIBC_KIND_FN
-    if name == "errno_ptr" or name == "libc_iob" or name == "libc_stdin" or name == "libc_stdout" or name == "libc_stderr": return CI_LIBC_KIND_FN
-    if name == "fprintf" or name == "printf" or name == "snprintf" or name == "sprintf": return CI_LIBC_KIND_FN
-    if name == "vsnprintf" or name == "vfprintf" or name == "vprintf": return CI_LIBC_KIND_FN
-    if name == "fopen" or name == "fclose" or name == "fflush" or name == "fileno" or name == "remove": return CI_LIBC_KIND_FN
-    if name == "fseek" or name == "ftell" or name == "fseeko" or name == "ftello": return CI_LIBC_KIND_FN
-    if name == "fopen64" or name == "fseeko64" or name == "ftello64" or name == "_fseeki64" or name == "_ftelli64": return CI_LIBC_KIND_FN
-    if name == "fgets" or name == "fgetc" or name == "fputc" or name == "fputs": return CI_LIBC_KIND_FN
-    // C's stdio input family (M*LIB's `_in_str` parsers read with them).
-    if name == "ungetc" or name == "fscanf": return CI_LIBC_KIND_FN
-    // C's string scanning family (M*LIB's m-string.h).
-    if name == "strcoll" or name == "strspn" or name == "strcspn" or name == "strpbrk" or name == "strncat": return CI_LIBC_KIND_FN
-    if name == "putc" or name == "perror" or name == "feof" or name == "ferror" or name == "fread" or name == "fwrite": return CI_LIBC_KIND_FN
-    if name == "rewind": return CI_LIBC_KIND_FN
-    if name == "putchar": return CI_LIBC_KIND_FN
-    if name == "strcpy" or name == "strncpy" or name == "strstr" or name == "strrchr" or name == "strerror": return CI_LIBC_KIND_FN
-    if name == "atoi" or name == "strtol" or name == "strtoul" or name == "strtod" or name == "strtoll" or name == "strtoull" or name == "strtof" or name == "strtold" or name == "setlocale": return CI_LIBC_KIND_FN
-    if name == "isalpha" or name == "isdigit" or name == "isalnum" or name == "isspace": return CI_LIBC_KIND_FN
-    if name == "isupper" or name == "islower" or name == "isxdigit" or name == "isprint": return CI_LIBC_KIND_FN
-    if name == "isgraph" or name == "ispunct" or name == "iscntrl": return CI_LIBC_KIND_FN
-    if name == "tolower" or name == "toupper": return CI_LIBC_KIND_FN
-    if ci_is_libm_fn(name) or ci_is_libc_math_fn(name) or ci_float_class_fn(name).len() > 0: return CI_LIBC_KIND_FN
-    // `fpclassify` and the spellings it expands to (ci_libc_portable_callee).
-    if name == "fpclassify" or name == "fpclassifyf" or name == "__fpclassify" or name == "__fpclassifyd" or name == "__fpclassifyf" or name == "__fpclassifyl": return CI_LIBC_KIND_FN
-    if name == "abort" or name == "exit" or name == "setjmp" or name == "_setjmp" or name == "_setjmpex" or name == "__intrinsic_setjmp" or name == "__intrinsic_setjmpex" or name == "__mingw_setjmp" or name == "longjmp" or name == "_longjmp" or name == "_longjmpex" or name == "__mingw_longjmp" or name == "clock" or name == "time" or name == "isatty": return CI_LIBC_KIND_FN
-    if name == "__assert_rtn" or name == "__assert_fail" or name == "_assert": return CI_LIBC_KIND_FN
-    if name == "mkstemp" or name == "realpath": return CI_LIBC_KIND_FN
-    if name == "open" or name == "read" or name == "write" or name == "close": return CI_LIBC_KIND_FN
-    if name == "lseek" or name == "unlink": return CI_LIBC_KIND_FN
-    if name == "fcntl": return CI_LIBC_KIND_FN
-    if name == "getrlimit" or name == "setrlimit" or name == "__error": return CI_LIBC_KIND_FN
-    if name == "qsort" or name == "rand" or name == "srand" or name == "abs": return CI_LIBC_KIND_FN
-    // Darwin's mach clock, modeled portably (std.libc: nanoseconds, 1/1).
-    if name == "mach_absolute_time": return CI_LIBC_KIND_FN
-    if name == "gettimeofday": return CI_LIBC_KIND_FN
-    if name == "timeval": return CI_LIBC_KIND_TYPE
-    // `mach_timebase_info` is both the function and the struct tag.
-    if name == "mach_timebase_info": return CI_LIBC_KIND_FN | CI_LIBC_KIND_TYPE
-    if name == "mach_timebase_info_data_t" or name == "kern_return_t": return CI_LIBC_KIND_TYPE
-    0
-
-pub let CI_LIBC_KIND_CONST: i32 = 8
 
 // The value of a C integer literal (decimal, octal or hex, any `u`/`l`
 // suffix) as the 64-bit pattern libclang evaluates it to; None for any
@@ -24445,17 +24230,6 @@ fn ci_libc_constant_use(session: i64, cursor: i32, kind: i32) -> str:
             g_ci_bail_kind = at_kind
         return ""
     name
-
-// C99 <complex.h> functions provided by std.complex (#2817).
-fn ci_is_complex_fn(name: &str) -> bool:
-    let base = if name.ends_with("f") and name.len() > 1: name.slice(0, name.len() - 1) else: name
-    base == "creal" or base == "cimag" or base == "conj" or
-        base == "cabs" or base == "carg" or base == "cexp" or
-        base == "clog" or base == "csqrt" or base == "cpow"
-
-fn ci_libc_symbol_allowed_as(name: &str, kind: i32) -> bool:
-    if (kind & CI_LIBC_KIND_FN) != 0 and ci_is_complex_fn(name): return true
-    (ci_libc_symbol_kind_mask(name) & kind) != 0
 
 // #884: the spelling to use when CALLING a function. ci_migrate_c_function_name
 // renames a prelude-collision name (write -> write_) so a main-file DEFINITION
@@ -24616,19 +24390,6 @@ fn ci_is_mapped_libc_fn(name: &str) -> bool:
     if name == "qsort" or name == "bsearch" or name == "abs": return true
     if name == "memchr" or name == "strstr" or name == "strcpy" or name == "strncpy" or name == "strcat" or name == "strncat": return true
     false
-
-// Map C standard library function calls to With equivalents.
-// This enables migrated code to be pure With (no c_import needed).
-// Return the structurally-mappable target identifier for a libc
-// callee (e.g. "strlen" → "strlen"). Empty string means the
-// callee isn't handled structurally and the caller should fall
-// through to the text-based ci_map_libc_call.
-fn ci_libc_simple_rename(callee: &str) -> str:
-    if callee == "strlen": return "strlen"
-    if callee == "strcmp": return "strcmp"
-    if callee == "strncmp": return "strncmp"
-    if callee == "strchr": return "strchr"
-    ""
 
 fn ci_has_value_libc_call_mapping(callee: &str) -> bool:
     if ci_libc_simple_rename(callee).len() > 0:

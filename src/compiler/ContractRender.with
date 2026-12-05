@@ -87,7 +87,7 @@ use compiler.foundation.Ids.Symbol
 use Ast
 use InternPool
 use render
-use CImport
+use compiler.CNameEscape
 use TargetSpec
 use Token
 use std.collections.HashMap

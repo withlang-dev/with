@@ -13,6 +13,7 @@ use Diagnostic
 use Source
 use Sema
 use ComptimeEval
+use ComptimeWorkspaceNative
 use ComptimeValue
 use ConanClient
 use LockFile
@@ -57,6 +58,7 @@ use compiler.ProjectConfig
 use compiler.Compilation.Config
 use Archive
 use compiler.Link
+use compiler.LinkCommand
 use std.crypto.sha256.sha256_hash_str
 use std.crypto.sha256.sha256_hex
 use MirCore
@@ -1490,6 +1492,7 @@ fn run_cli(full_argc: i32) -> i32:
 fn main -> Unit:
     with_raise_stack_limit()
     with_install_interrupt_handlers()
+    comptime_workspace_native_register()
     let argc = with_arg_count()
     if argc < 2:
         with_eprint("error: REPL not yet available")

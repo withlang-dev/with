@@ -562,6 +562,11 @@ impl Zcu:
         if last_sema.pool.symbol_count() > 0: pool.require_same_storage(last_sema.pool, "Zcu.backend_intern")
         if last_sema.ast.decl_count() > 0: last_sema.ast.require_same_storage(tree, "Zcu.backend_ast")
 
+    mut fn take_last_sema() -> Sema:
+        let taken = move self.last_sema
+        last_sema = Sema.placeholder(pool, DiagnosticList.init(), AstPool.new())
+        taken
+
     mut fn sync_from_sema(sema: Sema):
         if zcu_debug_pool_flow_enabled():
             runtime_eprint(f"[zcu] sync_from_sema:before zcu.pool={pool.symbol_count()} sema.pool={sema.pool.symbol_count()} sema.ast.decls={sema.ast.decl_count()}")

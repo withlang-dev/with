@@ -25,6 +25,17 @@ type AsyncLowerResult {
     diags: DiagnosticList,
 }
 
+impl AsyncLowerResult:
+    mut fn take_out_mod() -> AsyncMirModule:
+        let taken = move self.out_mod
+        out_mod = AsyncMirModule.init()
+        taken
+
+    mut fn take_diags() -> DiagnosticList:
+        let taken = move self.diags
+        diags = DiagnosticList.init()
+        taken
+
 type AsyncLower ephemeral {
     mir_mod: &MirModule,
     ast: &AstPool,

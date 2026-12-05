@@ -17,7 +17,7 @@ use render
 use compiler.EmbeddedStdlib
 use Overflow
 use ConstLiteral
-use CImport
+use compiler.LibcSymbols
 use std.collections.HashMap
 use std.string.StringBuilder
 use MathBuiltins

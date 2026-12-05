@@ -1,0 +1,118 @@
+// Pure-With C standard library symbol classification tables shared by
+// CImport and CCodegen (no libclang dependency).
+
+use MathBuiltins
+
+let CI_LIBC_KIND_FN: i32 = 1
+let CI_LIBC_KIND_VAR: i32 = 2
+let CI_LIBC_KIND_TYPE: i32 = 4
+let CI_LIBC_KIND_CONST: i32 = 8
+
+// std.libc exports no host-spelled symbol (Eric, 2026-09-15): a modeled
+// stream, errno accessor or CRT-spelled function is rewritten from the
+// host's spelling to the std.libc name, so the same migrated module links
+// on every target. The stdio globals become calls (`stderr` -> `libc_stderr()`).
+fn ci_libc_stream_accessor(name: &str) -> str:
+    if name == "__stdinp" or name == "stdin": return "libc_stdin"
+    if name == "__stdoutp" or name == "stdout": return "libc_stdout"
+    if name == "__stderrp" or name == "stderr": return "libc_stderr"
+    ""
+
+// The std.libc classification function a host spelling of C's `isnan`,
+// `isinf`, `isfinite` or `signbit` macro names, or "" (#2680). Darwin expands
+// the macros to `__inline_<m>{f,d,l}`, clang and glibc to `__builtin_<m>`,
+// older glibc to `__<m>{,f,l}` (`__finite` for isfinite).
+fn ci_float_class_fn(name: &str) -> str:
+    if name == "__builtin_isinf_sign": return "isinf_sign"
+    for m in ["isgreater", "isgreaterequal", "isless", "islessequal", "islessgreater", "isunordered", "isnormal", "isnormalf"]:
+        if name == m or (name == "__builtin_" ++ m and m != "isnormalf"): return m
+    if name == "__inline_isnormalf" or name == "__isnormalf": return "isnormalf"
+    if name == "__builtin_isnormal" or name == "__inline_isnormald" or name == "__inline_isnormall" or name == "__isnormal" or name == "__isnormald" or name == "__isnormall": return "isnormal"
+    for m in ["isnan", "isinf", "isfinite", "signbit"]:
+        if name == m: return m
+        for prefix in ["__inline_", "__builtin_", "__"]:
+            let stem = prefix ++ (if prefix == "__" and m == "isfinite": "finite" else: m)
+            if name == stem or name == stem ++ "f" or name == stem ++ "d" or name == stem ++ "l": return m
+    ""
+
+// D42: the compiler's math builtins (MathBuiltins is the one table Sema,
+// MirLower and codegen read). A C call to one of these names is the builtin
+// call — Sema types it itself and an `extern fn` of the name yields to it
+// (SemaCheck math_extern_yields) — so it is never an unsafe operation (#1876).
+fn ci_is_libm_fn(name: &str) -> bool: math_fn_lookup(name) >= 0
+
+// C99 <math.h> functions std.libc binds by name (#2680): the ones outside
+// the builtin table, each with its `f` form.
+fn ci_is_libc_math_fn(name: &str):
+    let base = if name.ends_with("f") and name != "modf": name.slice(0, name.len() - 1) else: name
+    base == "fma" or base == "fmin" or base == "fmax" or base == "fdim" or base == "nextafter" or base == "remainder" or
+        base == "ldexp" or base == "scalbn" or base == "frexp" or base == "modf" or base == "logb" or base == "ilogb" or
+        base == "llround" or base == "llrint" or base == "lround" or base == "lrint"
+
+// C99 <complex.h> functions provided by std.complex (#2817).
+fn ci_is_complex_fn(name: &str) -> bool:
+    let base = if name.ends_with("f") and name.len() > 1: name.slice(0, name.len() - 1) else: name
+    base == "creal" or base == "cimag" or base == "conj" or
+        base == "cabs" or base == "carg" or base == "cexp" or
+        base == "clog" or base == "csqrt" or base == "cpow"
+
+fn ci_libc_symbol_kind_mask(name: &str) -> i32:
+    if name == "rlimit": return CI_LIBC_KIND_TYPE
+    if name == "tm": return CI_LIBC_KIND_TYPE
+    if name == "strftime" or name == "mktime": return CI_LIBC_KIND_FN
+    if ci_libc_stream_accessor(name).len() > 0: return CI_LIBC_KIND_VAR
+    if name == "__errno_location" or name == "_errno" or name == "_fileno" or name == "_isatty" or name == "__acrt_iob_func": return CI_LIBC_KIND_FN
+    if name == "errno_ptr" or name == "libc_iob" or name == "libc_stdin" or name == "libc_stdout" or name == "libc_stderr": return CI_LIBC_KIND_FN
+    if name == "fprintf" or name == "printf" or name == "snprintf" or name == "sprintf": return CI_LIBC_KIND_FN
+    if name == "vsnprintf" or name == "vfprintf" or name == "vprintf": return CI_LIBC_KIND_FN
+    if name == "fopen" or name == "fclose" or name == "fflush" or name == "fileno" or name == "remove": return CI_LIBC_KIND_FN
+    if name == "fseek" or name == "ftell" or name == "fseeko" or name == "ftello": return CI_LIBC_KIND_FN
+    if name == "fopen64" or name == "fseeko64" or name == "ftello64" or name == "_fseeki64" or name == "_ftelli64": return CI_LIBC_KIND_FN
+    if name == "fgets" or name == "fgetc" or name == "fputc" or name == "fputs": return CI_LIBC_KIND_FN
+    if name == "ungetc" or name == "fscanf": return CI_LIBC_KIND_FN
+    if name == "strcoll" or name == "strspn" or name == "strcspn" or name == "strpbrk" or name == "strncat": return CI_LIBC_KIND_FN
+    if name == "putc" or name == "perror" or name == "feof" or name == "ferror" or name == "fread" or name == "fwrite": return CI_LIBC_KIND_FN
+    if name == "rewind": return CI_LIBC_KIND_FN
+    if name == "putchar": return CI_LIBC_KIND_FN
+    if name == "strcpy" or name == "strncpy" or name == "strstr" or name == "strrchr" or name == "strerror": return CI_LIBC_KIND_FN
+    if name == "atoi" or name == "strtol" or name == "strtoul" or name == "strtod" or name == "strtoll" or name == "strtoull" or name == "strtof" or name == "strtold" or name == "setlocale": return CI_LIBC_KIND_FN
+    if name == "isalpha" or name == "isdigit" or name == "isalnum" or name == "isspace": return CI_LIBC_KIND_FN
+    if name == "isupper" or name == "islower" or name == "isxdigit" or name == "isprint": return CI_LIBC_KIND_FN
+    if name == "isgraph" or name == "ispunct" or name == "iscntrl": return CI_LIBC_KIND_FN
+    if name == "tolower" or name == "toupper": return CI_LIBC_KIND_FN
+    if ci_is_libm_fn(name) or ci_is_libc_math_fn(name) or ci_float_class_fn(name).len() > 0: return CI_LIBC_KIND_FN
+    if name == "fpclassify" or name == "fpclassifyf" or name == "__fpclassify" or name == "__fpclassifyd" or name == "__fpclassifyf" or name == "__fpclassifyl": return CI_LIBC_KIND_FN
+    if name == "abort" or name == "exit" or name == "setjmp" or name == "_setjmp" or name == "_setjmpex" or name == "__intrinsic_setjmp" or name == "__intrinsic_setjmpex" or name == "__mingw_setjmp" or name == "longjmp" or name == "_longjmp" or name == "_longjmpex" or name == "__mingw_longjmp" or name == "clock" or name == "time" or name == "isatty": return CI_LIBC_KIND_FN
+    if name == "__assert_rtn" or name == "__assert_fail" or name == "_assert": return CI_LIBC_KIND_FN
+    if name == "mkstemp" or name == "realpath": return CI_LIBC_KIND_FN
+    if name == "open" or name == "read" or name == "write" or name == "close": return CI_LIBC_KIND_FN
+    if name == "lseek" or name == "unlink": return CI_LIBC_KIND_FN
+    if name == "fcntl": return CI_LIBC_KIND_FN
+    if name == "getrlimit" or name == "setrlimit" or name == "__error": return CI_LIBC_KIND_FN
+    if name == "qsort" or name == "rand" or name == "srand" or name == "abs": return CI_LIBC_KIND_FN
+    if name == "mach_absolute_time": return CI_LIBC_KIND_FN
+    if name == "gettimeofday": return CI_LIBC_KIND_FN
+    if name == "timeval": return CI_LIBC_KIND_TYPE
+    if name == "mach_timebase_info": return CI_LIBC_KIND_FN | CI_LIBC_KIND_TYPE
+    if name == "mach_timebase_info_data_t" or name == "kern_return_t": return CI_LIBC_KIND_TYPE
+    0
+
+fn ci_libc_symbol_allowed_as(name: &str, kind: i32) -> bool:
+    if (kind & CI_LIBC_KIND_FN) != 0 and ci_is_complex_fn(name): return true
+    (ci_libc_symbol_kind_mask(name) & kind) != 0
+
+fn ci_libc_simple_rename(callee: &str) -> str:
+    if callee == "strlen": return "strlen"
+    if callee == "strcmp": return "strcmp"
+    if callee == "strncmp": return "strncmp"
+    if callee == "strchr": return "strchr"
+    ""
+
+fn ci_migrate_preamble_name_is_modeled_libc(name: &str) -> bool:
+    if name == "strlen" or name == "strcmp" or name == "strncmp" or name == "strchr" or name == "memchr": return true
+    if name == "isalpha" or name == "isdigit" or name == "isalnum" or name == "isspace": return true
+    if name == "isupper" or name == "islower" or name == "isxdigit" or name == "isprint": return true
+    if name == "isgraph" or name == "ispunct" or name == "iscntrl": return true
+    if name == "tolower" or name == "toupper": return true
+    if ci_is_libm_fn(name): return true
+    false

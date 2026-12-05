@@ -3,6 +3,7 @@
 use rt.rt_core
 
 use Overflow
+use TargetSpec
 use compiler.EmbeddedClangResourceData
 
 enum BuildOutputKind: i32:
@@ -326,30 +327,7 @@ fn driver_explain_arg(argc: i32) -> str:
 // std.build.BuildTarget kind, or -1 for a triple this compiler
 // cannot represent.
 fn driver_target_triple_kind(triple: &str) -> i32:
-    if triple == "native":
-        return 0
-    if triple == "x86_64-unknown-linux-gnu" or triple == "x86_64-linux-gnu" or triple == "linux_x86_64":
-        return 1
-    if triple == "aarch64-unknown-linux-gnu" or triple == "aarch64-linux-gnu" or triple == "linux_aarch64":
-        return 2
-    if triple == "x86_64-apple-darwin" or triple == "darwin_x86_64":
-        return 3
-    if triple == "aarch64-apple-darwin" or triple == "arm64-apple-darwin" or triple == "darwin_aarch64":
-        return 4
-    // windows-x86_64 is the GNU environment (mingw-w64 UCRT, #1915); the MSVC
-    // spelling is not accepted, since it would name code the compiler does
-    // not emit.
-    if triple == "x86_64-w64-windows-gnu" or triple == "x86_64-w64-mingw32" or triple == "x86_64-pc-windows-gnu" or triple == "windows_x86_64":
-        return 5
-    if triple == "aarch64-pc-windows-msvc" or triple == "arm64-pc-windows-msvc" or triple == "windows_aarch64":
-        return 6
-    // WebAssembly. The import ABI is WASI preview1 whatever the OS field
-    // says, so the wasi/wasip1 spellings map to the same freestanding kind.
-    if triple == "wasm32" or triple == "wasm32-unknown-unknown" or triple == "wasm32-wasi" or triple == "wasm32-wasip1" or triple == "wasm32-unknown-wasi":
-        return 7
-    if triple == "wasm64" or triple == "wasm64-unknown-unknown" or triple == "wasm64-wasi" or triple == "wasm64-wasip1" or triple == "wasm64-unknown-wasi":
-        return 8
-    -1
+    target_spec_parse_kind(triple)
 
 type DriverTargetParseResult {
     ok: bool,

@@ -248,6 +248,11 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: FileId, inter
     }
 
 impl Parser:
+    mut fn take_diags() -> DiagnosticList:
+        let taken = move self.diags
+        diags = DiagnosticList.init()
+        taken
+
     mut fn enable_implicit_main_mode():
         implicit_main_mode = 1
         implicit_main_has_main_hint = has_top_level_main_decl()

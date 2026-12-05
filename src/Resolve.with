@@ -15,7 +15,6 @@ use Span
 use compiler.foundation.Ids.FileId
 use compiler.EmbeddedStdlib
 use compiler.EmbeddedRuntime
-use compiler.EmbeddedBundles
 use compiler.BundleInterfaces
 use compiler.ModuleSource
 use compiler.PreludeSnapshot
@@ -177,6 +176,12 @@ fn resolve_prelude_decode_sym(pool: &InternPool, encoded: i32, extra_texts: &Lis
     if encoded >= 0: return encoded
     let idx = -encoded - 1
     if idx >= 0 and idx < extra_texts.len(): pool.intern(extra_texts[idx]) as i32 else: 0
+
+impl ResolveArtifacts:
+    mut fn take_diags() -> DiagnosticList:
+        let taken = move self.diags
+        diags = DiagnosticList.init()
+        taken
 
 type ResolveState ephemeral {
     pool: &InternPool,
@@ -1666,11 +1671,7 @@ fn resolve_header_namespace(header: &str) -> str:
 
 // The embedded bundle whose interface names module `dotted`, or "".
 fn embedded_bundle_providing(dotted: &str) -> str:
-    for bi in 0..embedded_bundle_count():
-        if not embedded_bundle_present(bi) or not embedded_bundle_for_this_target(bi): continue
-        for path in bundle_interface_section_paths(embedded_bundle_interface_text(bi)):
-            if bundle_module_dotted_name(path) == dotted: return embedded_bundle_name(bi)
-    ""
+    bundle_interface_embedded_provider(dotted)
 
 // §18.3 (D100): a module whose path has a segment named `internal` is
 // importable only by modules inside the tree rooted at that segment's parent.
