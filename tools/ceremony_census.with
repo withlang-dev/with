@@ -281,6 +281,22 @@ fn typed_sites(compiler: &str) -> str:
         exit_code(2)
     read_file("out/ceremony-typed.txt") ?? ""
 
+fn typed_sites_from_file(path: &str) -> str:
+    let raw = read_file(path) ?? ""
+    if not raw.contains("=== ceremony-sites ==="):
+        return raw
+    let out = List[str].with_capacity(0)
+    var in_section = false
+    for line in raw.split("\n"):
+        if line == "=== ceremony-sites ===":
+            in_section = true
+            continue
+        if in_section:
+            if line.starts_with("=== ") and line.ends_with(" ==="):
+                break
+            out.push(line.to_owned())
+    out.join("\n")
+
 // One typed site: its count's key (`pattern<TAB>area`), where it is, and
 // the text of its line.
 type Site { key: str, path: str, line: i64, text: str }
@@ -343,6 +359,7 @@ fn main:
     var sites_of = ""
     var diff_rev = ""
     var compiler = "out/release/bin/with"
+    var typed_sites_file = ""
     var lexical_only = false
     var i = 1
     while i < argv.len():
@@ -357,6 +374,9 @@ fn main:
             diff_rev = argv[i]
         else if argv[i] == "--lexical":
             lexical_only = true
+        else if argv[i] == "--typed-sites" and i + 1 < argv.len():
+            i = i + 1
+            typed_sites_file = argv[i]
         else if argv[i] == "--compiler" and i + 1 < argv.len():
             i = i + 1
             compiler = argv[i]
@@ -385,7 +405,7 @@ fn main:
         if rose > 0: exit_code(1)
         print(f"ceremony-census: diff ok ({files.len()} counted files changed vs {diff_rev}; lexical patterns only)")
         return
-    let typed = if lexical_only: "" else: typed_sites(compiler)
+    let typed = if lexical_only: "" else if typed_sites_file.len() > 0: typed_sites_from_file(typed_sites_file) else: typed_sites(compiler)
     if sites_of.len() > 0:
         for line in typed.split("\n"):
             if line.starts_with(sites_of ++ "\t"): print(line)

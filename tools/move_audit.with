@@ -44,8 +44,14 @@
 // back-edge handling, or type_needs_drop.
 
 use std.process
+use std.string.parse
 
 extern fn with_exec_argv_capture(argv: &str, stdout_path: &str, stderr_path: &str, timeout_ms: i32) -> i32
+extern fn with_exec_argv_capture_spawn(args: &str, stdout_path: &str, stderr_path: &str) -> i32
+extern fn with_exec_try_wait(pid: i32) -> i32
+extern fn with_exec_wait(pid: i32, timeout_ms: i32) -> i32
+extern fn with_usleep(usecs: i32) -> i32
+extern fn with_clock_nanos() -> i64
 extern fn with_fs_read_file(path: &str) -> str
 extern fn with_fs_write_file(path: &str, data: &str) -> i32
 extern fn with_fs_mkdir_p(path: &str) -> i32
@@ -53,6 +59,26 @@ extern fn with_fs_mkdir_p(path: &str) -> i32
 fn exec_capture(argv: &str, outp: &str, errp: &str, timeout: i32) -> i32:
     unsafe:
         with_exec_argv_capture(argv, outp, errp, timeout)
+
+fn exec_spawn(argv: &str, outp: &str, errp: &str) -> i32:
+    unsafe:
+        with_exec_argv_capture_spawn(argv, outp, errp)
+
+fn exec_try_wait(child: i32) -> i32:
+    unsafe:
+        with_exec_try_wait(child)
+
+fn exec_wait(child: i32, timeout: i32) -> i32:
+    unsafe:
+        with_exec_wait(child, timeout)
+
+fn sleep_us(usecs: i32):
+    unsafe:
+        let _r = with_usleep(usecs)
+
+fn clock_ns() -> i64:
+    unsafe:
+        with_clock_nanos()
 
 fn read_file(path: &str) -> str:
     unsafe:
@@ -353,13 +379,7 @@ fn find_sub(s: &str, sub: &str) -> i64:
         i = i + 1
     0 - 1
 
-fn classify(with_bin: &str, dir: &str, idx: i32, source: &str) -> str:
-    let path = dir ++ f"/cell_{idx}.with"
-    write_file(path, source)
-    let outp = dir ++ f"/cell_{idx}.out"
-    let errp = dir ++ f"/cell_{idx}.err"
-    let _rc = exec_capture(argv3(with_bin, "check", path), outp, errp, 60000)
-    let err = read_file(errp)
+fn classify_stderr(err: &str) -> str:
     if find_sub(err, "error:") < 0:
         return "OK"
     // §2.2 D32 / D22 §13.6: an implicit field move, or one through a borrow.
@@ -369,6 +389,79 @@ fn classify(with_bin: &str, dir: &str, idx: i32, source: &str) -> str:
     if find_sub(err, "moved") >= 0 or find_sub(err, "partial move") >= 0:
         return "MOVE-ERR"
     "OTHER-ERR"
+
+fn warmup_prelude(with_bin: &str, dir: &str, tag: &str):
+    let path = dir ++ f"/warmup_{tag}.with"
+    write_file(path, "fn main: ()\n")
+    let _rc = exec_capture(argv3(with_bin, "check", path), dir ++ f"/warmup_{tag}.out", dir ++ f"/warmup_{tag}.err", 120000)
+
+fn worker_limit() -> i32:
+    let raw = env("WITH_BUILD_TEST_JOBS")
+    if raw.len() > 0:
+        let n: i32 = parse(raw)
+        if n >= 1 and n <= 16: return n
+    8
+
+type CellJob {
+    cell_idx: i32,
+    is_baseline: bool,
+    err_path: str,
+    child_pid: i32,
+    started_ns: i64,
+}
+
+fn run_cells_parallel(candidate: &str, baseline: &str, dir: &str, cell_count: isize) -> (List[str], List[str]):
+    let cand_verdicts = List[str].with_capacity(cell_count)
+    let base_verdicts = List[str].with_capacity(cell_count)
+    for _ in 0..cell_count:
+        cand_verdicts.push("")
+        base_verdicts.push("")
+    let total_jobs = if baseline.len() > 0: cell_count * 2 else: cell_count
+    let max_live = worker_limit()
+    let live = List[CellJob].with_capacity(max_live)
+    var next_job: isize = 0
+    var done_jobs: isize = 0
+    let timeout_ns: i64 = 60000 as i64 * 1000000
+    while done_jobs < total_jobs:
+        while next_job < total_jobs and live.len() < max_live:
+            let is_base = baseline.len() > 0 and next_job >= cell_count
+            let idx = (if is_base: next_job - cell_count else: next_job) as i32
+            let bin = if is_base: baseline else: candidate
+            let tag = if is_base: "b" else: "c"
+            let path = dir ++ f"/cell_{idx}.with"
+            let outp = dir ++ f"/cell_{tag}_{idx}.out"
+            let errp = dir ++ f"/cell_{tag}_{idx}.err"
+            let child = exec_spawn(argv3(bin, "check", path), outp, errp)
+            if child <= 0:
+                let _rc = exec_capture(argv3(bin, "check", path), outp, errp, 60000)
+                let v = classify_stderr(read_file(errp))
+                if is_base: base_verdicts[idx] = v else: cand_verdicts[idx] = v
+                done_jobs = done_jobs + 1
+            else:
+                live.push(CellJob { cell_idx: idx, is_baseline: is_base, err_path: errp, child_pid: child, started_ns: clock_ns() })
+            next_job = next_job + 1
+        var reaped = false
+        var li = 0
+        while li < live.len():
+            let job = &live[li]
+            var rc = exec_try_wait(job.child_pid)
+            if rc == -2:
+                if clock_ns() - job.started_ns < timeout_ns:
+                    li = li + 1
+                    continue
+                rc = exec_wait(job.child_pid, 1)
+            let v = classify_stderr(read_file(job.err_path))
+            if job.is_baseline: base_verdicts[job.cell_idx] = v else: cand_verdicts[job.cell_idx] = v
+            let last = live.len() - 1
+            if li != last:
+                live[li] = live.remove(last)
+            else:
+                let _dropped = live.remove(last)
+            done_jobs = done_jobs + 1
+            reaped = true
+        if not reaped and live.len() > 0:
+            sleep_us(2000)
+    (cand_verdicts, base_verdicts)
 
 fn temp_dir() -> str:
     for name in ["TMPDIR", "TEMP", "TMP"]:
@@ -389,19 +482,30 @@ fn main:
     // Per process: two batteries at once shared one cell directory (#2004).
     let dir = f"{temp_dir()}/move-audit-cells-{pid()}"
     mkdirs(dir)
+    if env("WITH_PRELUDE_SNAPSHOT_DIR").len() == 0:
+        let snap_dir = dir ++ "/snaps"
+        mkdirs(snap_dir)
+        let _e = set_env("WITH_PRELUDE_SNAPSHOT_DIR", snap_dir)
     let cells = build_cells()
+    for (ci, c) in cells.enumerate():
+        write_file(dir ++ f"/cell_{ci}.with", c.source)
+    // Pre-warm each compiler's #682 prelude snapshot once so parallel cell
+    // workers all hit the warm snapshot instead of racing to build it.
+    warmup_prelude(candidate, dir, "cand")
+    if baseline.len() > 0:
+        warmup_prelude(baseline, dir, "base")
+    let (cand_verdicts, base_verdicts) = run_cells_parallel(candidate, baseline, dir, cells.len())
     var failures = 0
     var regressions = 0
     print("cell\texpect\tcandidate\tverdict" ++ (if baseline.len() > 0: "\tbaseline" else: ""))
-    for i in 0..cells.len() as i32:
-        let c = cells[i]
-        let cv = classify(candidate, dir, i, c.source)
+    for (ci, c) in cells.enumerate():
+        let cv = cand_verdicts[ci]
         let ok = cv == c.expect
         if not ok:
             failures = failures + 1
         var row = c.name ++ "\t" ++ c.expect ++ "\t" ++ cv ++ "\t" ++ (if ok: "pass" else: "FAIL")
         if baseline.len() > 0:
-            let bv = classify(baseline, dir, i, c.source)
+            let bv = base_verdicts[ci]
             if bv != cv:
                 regressions = regressions + 1
             row = row ++ "\t" ++ bv ++ (if bv != cv: " (DIFF)" else: "")

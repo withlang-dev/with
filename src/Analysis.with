@@ -2656,6 +2656,7 @@ fn analysis_help():
         "  explain:modules                        why each module is loaded: package, engine, prelude-closure, corpus-private, and its importers\n" ++
         "  explain:origin:<fn>[:<binding>]         the view origins Sema recorded: per parameter and per view binding\n" ++
         "  contract                                the modeled foreign contract (§16.2b): every fact with its provenance, then audit:contract\n" ++
+        "  pub-lint | ceremony-sites               D100 unused-pub lint and typed ceremony census sites (combinable with `+`, e.g. audit:all+pub-lint+ceremony-sites)\n" ++
         "  move-sites | seam-sites | cow           ownership and copy-on-write worklists\n" ++
         "  path:call:<from>:<to>                   shortest live MIR call path\n" ++
         "  closure:call:<root>                     live MIR call closure\n" ++
@@ -2684,17 +2685,125 @@ fn analysis_audit_verdict_title(request: &str) -> str:
     if request == "audit:all": return "compiler-analysis-audit"
     ""
 
-fn compiler_analysis_render(report: &AnalysisReport, request: &str) -> str:
+fn analysis_pub_lint_package_of(path: &str) -> str:
+    if path.starts_with("<embedded-std>/") or path.starts_with("lib/std/") or path.contains("/lib/std/"): "<std>"
+    else if path.starts_with("<embedded-rt>/"): "<rt>"
+    else: "<program>"
+
+fn analysis_detail_field(detail: &str, key: &str) -> str:
+    let prefix = key ++ "="
+    for part in detail.split(" "):
+        if part.starts_with(prefix): return part.slice(prefix.len(), part.len())
+    ""
+
+fn analysis_pub_lint_source_text(mut cache: HashMap[str, str], sema: &Sema, path: &str, node: i32, source_file: i32) -> str:
+    if cache.contains(path):
+        return with_str_clone_ref(cache.get(path).unwrap())
+    var text = ""
+    if source_file > 0:
+        text = sema.source_text_for_file_id(FileId(source_file))
+    if text.len() == 0 and node > 0 and node < sema.ast.node_count():
+        text = sema.source_text_for_file_id(sema.ast.file(node as NodeId))
+    if text.len() == 0:
+        text = with_fs_read_file(path)
+    cache.insert(with_str_clone_ref(path), with_str_clone_ref(text))
+    text
+
+// D100 unused-`pub` lint directly over live analysis facts (exact parity with
+// tools/pub_lint.with, with no TSV round-trip and no second parse/sema).
+fn analysis_run_pub_lint(mut report: AnalysisReport, sema: &Sema) -> str:
+    var used_outside: HashMap[str, i32] = [:]
+    let decl_paths = List[str].with_capacity(0)
+    let decl_names = List[str].with_capacity(0)
+    let decl_starts = List[i32].with_capacity(0)
+    let decl_nodes = List[i32].with_capacity(0)
+    let decl_files = List[i32].with_capacity(0)
+    for fact in report.facts:
+        if fact.stage == AnalysisStage.Ast and fact.kind == AnalysisFactKind.Declaration:
+            if analysis_pub_lint_package_of(fact.path) != "<program>" or fact.path.starts_with("<c_import"): continue
+            if fact.name.contains("$in$"): continue
+            decl_paths.push(with_str_clone_ref(fact.path))
+            decl_names.push(with_str_clone_ref(fact.name))
+            decl_starts.push(fact.start)
+            decl_nodes.push(fact.node)
+            decl_files.push(fact.source_file)
+        else if fact.stage == AnalysisStage.Sema and fact.kind == AnalysisFactKind.Type:
+            if fact.path.len() == 0 or analysis_pub_lint_package_of(fact.path) != "<program>" or fact.path.starts_with("<c_import"): continue
+            if fact.name.contains("$in$") or fact.name.contains("["): continue
+            decl_paths.push(with_str_clone_ref(fact.path))
+            decl_names.push(with_str_clone_ref(fact.name))
+            decl_starts.push(fact.start)
+            decl_nodes.push(fact.node)
+            decl_files.push(fact.source_file)
+        else if fact.kind == AnalysisFactKind.Reference:
+            if analysis_detail_field(fact.detail, "from-package") != analysis_detail_field(fact.detail, "target-package"):
+                used_outside.insert(with_str_clone_ref(fact.name), 1)
+        else if fact.kind == AnalysisFactKind.Call or fact.kind == AnalysisFactKind.MethodResolution:
+            if analysis_pub_lint_package_of(fact.path) != "<program>":
+                used_outside.insert(with_str_clone_ref(fact.name), 1)
+    var file_cache: HashMap[str, str] = [:]
+    let lines = List[str].with_capacity(0)
+    var reported = 0
+    for (di, path) in decl_paths.enumerate():
+        let name = decl_names[di]
+        let start = decl_starts[di]
+        let text = analysis_pub_lint_source_text(file_cache, sema, path, decl_nodes[di], decl_files[di])
+        if text.len() == 0 or start < 0 or start + 4 > text.len(): continue
+        if text.slice(start, start + 4) != "pub ": continue
+        if used_outside.contains(name): continue
+        reported = reported + 1
+        lines.push(f"{path}:{start}: pub {name} is used by nothing outside its package (D100: pub is what another package needs)\n")
+        report.fail(f"pub-lint: {path}:{start}: pub {name} is used by nothing outside its package")
+    lines.push(f"pub_lint: {decl_paths.len()} declarations in the program, {reported} pub used by nothing outside its package\n")
+    lines.join("")
+
+fn analysis_record_section(mut report: AnalysisReport, key: &str, text: &str):
+    let prefix = f"__section__\t{key}\t"
+    for (i, note) in report.notes.enumerate():
+        if note.starts_with(prefix):
+            report.notes[i] = prefix ++ text
+            return
+    report.note(prefix ++ text)
+
+fn analysis_find_section(report: &AnalysisReport, key: &str) -> str:
+    let prefix = f"__section__\t{key}\t"
+    for note in report.notes:
+        if note.starts_with(prefix):
+            return note.slice(prefix.len(), note.len())
+    ""
+
+fn analysis_render_audit_verdict(report: &AnalysisReport, label: &str) -> str:
+    let lines = List[str].with_capacity(0)
+    for note in report.notes:
+        if note.starts_with("__section__\t"): continue
+        lines.push("note: ")
+        lines.push(with_str_clone_ref(note))
+        lines.push("\n")
+    for violation in report.violations:
+        lines.push("violation: ")
+        lines.push(with_str_clone_ref(violation))
+        lines.push("\n")
+    lines.push(with_str_clone_ref(label))
+    lines.push(f": facts={report.facts.len()} violations={report.violations.len()}")
+    lines.push(if report.ok(): " ok\n" else: " FAILED\n")
+    lines.join("")
+
+fn analysis_render_single(report: &AnalysisReport, request: &str) -> str:
     if request == "help": return analysis_help()
+    if request == "pub-lint" or request == "audit:pub-lint": return analysis_find_section(report, "pub-lint")
+    if request == "ceremony-sites": return analysis_find_section(report, "ceremony-sites")
+    if request == "move-sites" or request == "seam-sites" or request == "cow":
+        let sec = analysis_find_section(report, request)
+        if sec.len() > 0: return sec
     if request == "" or request == "facts" or request == "snapshot": return report.render_facts("")
     if request.starts_with("select:"): return report.render_facts(analysis_slice(request, 7, request.len()))
     if request == "summary": return report.render_summary("")
     if request.starts_with("summary:"): return report.render_summary(analysis_slice(request, 8, request.len()))
-    if request.starts_with("matrix:"): return report.render_matrix(analysis_slice(request, 7, request.len())) ++ report.render_verdict("compiler-analysis")
-    if request.starts_with("explain:"): return report.render_facts(analysis_explain_request(request)) ++ report.render_verdict("compiler-analysis")
+    if request.starts_with("matrix:"): return report.render_matrix(analysis_slice(request, 7, request.len())) ++ analysis_render_audit_verdict(report, "compiler-analysis")
+    if request.starts_with("explain:"): return report.render_facts(analysis_explain_request(request)) ++ analysis_render_audit_verdict(report, "compiler-analysis")
     if request == "contract": return contract_view_render(report)
     let audit_title = analysis_audit_verdict_title(request)
-    if audit_title.len() > 0: return report.render_verdict(audit_title)
+    if audit_title.len() > 0: return analysis_render_audit_verdict(report, audit_title)
     if request.starts_with("path:call:"):
         let endpoints = analysis_slice(request, 10, request.len())
         let split = analysis_find_from(endpoints, ":", 0)
@@ -2704,37 +2813,40 @@ fn compiler_analysis_render(report: &AnalysisReport, request: &str) -> str:
     if request.starts_with("lldb:"): return analysis_lldb_recipe(report, analysis_slice(request, 5, request.len()))
     "error: unknown analysis request '" ++ request ++ "'\n"
 
-fn compiler_analysis_run(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str, request: &str, diagnostics: &DiagnosticList) -> CompilerAnalysisResult:
-    var report = AnalysisReport.init()
-    if request == "select:kind=diagnostic":
-        analysis_collect_diagnostics(report, sema, diagnostics)
-        let diag_text = compiler_analysis_render(report, request)
-        let diag_status = (not report.ok()) as i32
-        return CompilerAnalysisResult { text: diag_text, status: diag_status, needs_codegen: false, codegen_query: "", report }
-    analysis_collect_sema(report, sema, source_path, source_text)
-    // The frontend moved the diagnostics out of Sema. Read the current
-    // owner's list, including when compilation failed before MIR (#1945).
-    analysis_collect_diagnostics(report, sema, diagnostics)
-    analysis_collect_requested_node(report, sema, request, source_path, source_text)
-    analysis_collect_mir(report, mir_mod, sema, pool, source_path, source_text)
-    var text = ""
+fn compiler_analysis_render(report: &AnalysisReport, request: &str) -> str:
+    if request.contains("+"):
+        let parts = List[str].with_capacity(0)
+        for sub in request.split("+"):
+            if sub.len() == 0: continue
+            parts.push(f"=== {sub} ===\n")
+            let rendered = analysis_render_single(report, sub)
+            parts.push(rendered)
+            if rendered.len() > 0 and rendered[rendered.len() - 1] != '\n':
+                parts.push("\n")
+        return parts.join("")
+    analysis_render_single(report, request)
+
+type AnalysisSubResult {
+    status: i32,
+    needs_codegen: bool,
+    codegen_query: str,
+}
+
+fn analysis_execute_subrequest(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str, request: &str) -> AnalysisSubResult:
     var status: i32 = 0
     var needs_codegen = false
     var codegen_query = ""
-
-    if request == "move-sites":
-        return CompilerAnalysisResult { text: analysis_move_sites(sema, source_path), status: 0, needs_codegen: false, codegen_query: "", report }
-    if request == "seam-sites":
-        return CompilerAnalysisResult { text: analysis_seam_sites(sema, mir_mod, source_path, source_text), status: 0, needs_codegen: false, codegen_query: "", report }
-    if request == "cow":
-        return CompilerAnalysisResult { text: analysis_cow_sites(sema, mir_mod, source_path, source_text), status: 0, needs_codegen: false, codegen_query: "", report }
-    if request.starts_with("explain:origin:"):
-        let eo_target = analysis_slice(request, 15, request.len())
-        return CompilerAnalysisResult { text: analysis_explain_origin(sema, eo_target, source_path), status: 0, needs_codegen: false, codegen_query: "", report }
-    if request.starts_with("explain:effect:"):
-        let ee_target = analysis_slice(request, 15, request.len())
-        return CompilerAnalysisResult { text: analysis_explain_effect(sema, ee_target, source_path), status: 0, needs_codegen: false, codegen_query: "", report }
-    if request.starts_with("matrix:"):
+    if request == "pub-lint" or request == "audit:pub-lint":
+        analysis_record_section(report, "pub-lint", analysis_run_pub_lint(report, sema))
+    else if request == "ceremony-sites":
+        analysis_record_section(report, "ceremony-sites", sema.ceremony_census_text())
+    else if request == "move-sites":
+        analysis_record_section(report, "move-sites", analysis_move_sites(sema, source_path))
+    else if request == "seam-sites":
+        analysis_record_section(report, "seam-sites", analysis_seam_sites(sema, mir_mod, source_path, source_text))
+    else if request == "cow":
+        analysis_record_section(report, "cow", analysis_cow_sites(sema, mir_mod, source_path, source_text))
+    else if request.starts_with("matrix:"):
         let query = analysis_slice(request, 7, request.len())
         if query.contains("name"):
             needs_codegen = true
@@ -2796,8 +2908,58 @@ fn compiler_analysis_run(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, so
     else if request.starts_with("lldb:"):
         if analysis_lldb_recipe(report, analysis_slice(request, 5, request.len())).contains("No facts matched"):
             status = 1
+    AnalysisSubResult { status, needs_codegen, codegen_query }
+
+fn compiler_analysis_run(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str, request: &str, diagnostics: &DiagnosticList) -> CompilerAnalysisResult:
+    var report = AnalysisReport.init()
+    if request == "select:kind=diagnostic":
+        analysis_collect_diagnostics(report, sema, diagnostics)
+        let diag_text = compiler_analysis_render(report, request)
+        let diag_status = (not report.ok()) as i32
+        return CompilerAnalysisResult { text: diag_text, status: diag_status, needs_codegen: false, codegen_query: "", report }
+    if request == "ceremony-sites":
+        return CompilerAnalysisResult { text: sema.ceremony_census_text(), status: 0, needs_codegen: false, codegen_query: "", report }
+    analysis_collect_sema(report, sema, source_path, source_text)
+    // The frontend moved the diagnostics out of Sema. Read the current
+    // owner's list, including when compilation failed before MIR (#1945).
+    analysis_collect_diagnostics(report, sema, diagnostics)
+    analysis_collect_requested_node(report, sema, request, source_path, source_text)
+    analysis_collect_mir(report, mir_mod, sema, pool, source_path, source_text)
+    var text = ""
+    var status: i32 = 0
+    var needs_codegen = false
+    var codegen_query = ""
+
+    if request == "move-sites":
+        return CompilerAnalysisResult { text: analysis_move_sites(sema, source_path), status: 0, needs_codegen: false, codegen_query: "", report }
+    if request == "seam-sites":
+        return CompilerAnalysisResult { text: analysis_seam_sites(sema, mir_mod, source_path, source_text), status: 0, needs_codegen: false, codegen_query: "", report }
+    if request == "cow":
+        return CompilerAnalysisResult { text: analysis_cow_sites(sema, mir_mod, source_path, source_text), status: 0, needs_codegen: false, codegen_query: "", report }
+    if request.starts_with("explain:origin:"):
+        let eo_target = analysis_slice(request, 15, request.len())
+        return CompilerAnalysisResult { text: analysis_explain_origin(sema, eo_target, source_path), status: 0, needs_codegen: false, codegen_query: "", report }
+    if request.starts_with("explain:effect:"):
+        let ee_target = analysis_slice(request, 15, request.len())
+        return CompilerAnalysisResult { text: analysis_explain_effect(sema, ee_target, source_path), status: 0, needs_codegen: false, codegen_query: "", report }
+
+    if request.contains("+"):
+        for sub in request.split("+"):
+            if sub.len() == 0: continue
+            let sub_res = analysis_execute_subrequest(report, sema, mir_mod, pool, source_path, source_text, sub)
+            if sub_res.status != 0: status = 1
+            if sub_res.needs_codegen:
+                needs_codegen = true
+                if codegen_query.len() == 0 or sub_res.codegen_query == "audit":
+                    codegen_query = sub_res.codegen_query
+    else:
+        let sub_res = analysis_execute_subrequest(report, sema, mir_mod, pool, source_path, source_text, request)
+        status = sub_res.status
+        needs_codegen = sub_res.needs_codegen
+        codegen_query = sub_res.codegen_query
+
     text = compiler_analysis_render(report, request)
-    if not report.ok() or text.starts_with("error: unknown analysis request"):
+    if not report.ok() or text.starts_with("error: unknown analysis request") or text.contains("\nerror: unknown analysis request"):
         status = 1
     CompilerAnalysisResult { text, status, needs_codegen, codegen_query, report }
 

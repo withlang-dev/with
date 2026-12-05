@@ -1,4 +1,5 @@
 use Archive
+use std.collections.HashMap
 use compiler.Runtime
 use compiler.LinkCommand
 use compiler.LinkDiagnostics
@@ -1638,7 +1639,9 @@ fn link_stage_undef_has_exact_symbol(undef: &str, name: &str) -> bool:
 // nm prints them (with Mach-O's leading underscore). "<probe-failed>" when
 // the file is not a 64-bit little-endian Mach-O object this can read.
 fn link_stage_macho_undefined_symbols(path: &str) -> str:
-    let data = runtime_read_file(path)
+    link_stage_macho_undefined_symbols_bytes(runtime_read_file(path))
+
+fn link_stage_macho_undefined_symbols_bytes(data: &str) -> str:
     if data.len() < 32 or link_stage_read_u32_le(data, 0) != 0xfeedfacf:
         return "<probe-failed>"
     let size = data.len()
@@ -1689,7 +1692,9 @@ fn link_stage_read_u16_le(data: &str, offset: i64) -> i64:
 // not define, one per line: storage class EXTERNAL, section 0, value 0 (a
 // nonzero value is a common symbol). "<probe-failed>" when it is not one.
 fn link_stage_coff_undefined_symbols(path: &str) -> str:
-    let data = runtime_read_file(path)
+    link_stage_coff_undefined_symbols_bytes(runtime_read_file(path))
+
+fn link_stage_coff_undefined_symbols_bytes(data: &str) -> str:
     if data.len() < 20:
         return "<probe-failed>"
     let bigobj = link_stage_read_u16_le(data, 0) == 0 and link_stage_read_u16_le(data, 2) == 0xffff
@@ -1832,7 +1837,9 @@ fn link_stage_skip_wasm_limits(data: &str, offset: i64) -> i64:
     after_max
 
 fn link_stage_elf_undefined_symbols(path: &str) -> str:
-    let data = runtime_read_file(path)
+    link_stage_elf_undefined_symbols_bytes(runtime_read_file(path))
+
+fn link_stage_elf_undefined_symbols_bytes(data: &str) -> str:
     if data.len() < 64 or data[0] != 0x7f or data[1] != 'E' or data[2] != 'L' or data[3] != 'F':
         return "<not-elf>"
     // EI_CLASS ELFCLASS64, EI_DATA ELFDATA2LSB.
@@ -1899,6 +1906,78 @@ fn link_stage_object_format(obj_path: &str) -> str:
         return "coff"
     ""
 
+// Undefined symbols of a static archive (`!<arch>\n`), such as a multi-CGU
+// bundle `.o`: the union of every member object's undefined external symbols
+// minus every symbol defined by any member of the archive.
+fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
+    if not data.starts_with("!<arch>\n"):
+        return "<not-archive>"
+    var long_names = ""
+    var at: i64 = 8
+    var defined: HashMap[str, i32] = [:]
+    let all_undefs = List[str].with_capacity(0)
+    var seen_undef: HashMap[str, i32] = [:]
+    while at + 60 <= data.len():
+        var name = data.slice(at, at + 16).trim().to_owned()
+        let size = ar_parse_decimal(data.slice(at + 48, at + 58))
+        var body = at + 60
+        var body_len = size
+        if size < 0 or body + size > data.len():
+            return "<probe-failed>"
+        if name.starts_with("#1/"):
+            let name_len = ar_parse_decimal(name.slice(3, name.len()))
+            if name_len < 0 or name_len > size:
+                return "<probe-failed>"
+            let raw = data.slice(body, body + name_len)
+            let nul = raw.find("\0")
+            name = (if nul >= 0: raw.slice(0, nul) else: raw).to_owned()
+            body = body + name_len
+            body_len = size - name_len
+        else if name == "//":
+            long_names = data.slice(body, body + size).to_owned()
+            name = ""
+        else if name == "/" or name == "/SYM64/":
+            name = ""
+        else if name.starts_with("/"):
+            let offset = ar_parse_decimal(name.slice(1, name.len()))
+            let rest = long_names.slice(offset, long_names.len())
+            let end = rest.find("/\n")
+            name = (if end >= 0: rest.slice(0, end) else: rest.trim()).to_owned()
+        else if name.ends_with("/"):
+            name = name.slice(0, name.len() - 1).to_owned()
+        if name.len() > 0 and not name.starts_with("__.SYMDEF"):
+            let member = data.slice(body, body + body_len)
+            var member_undef = "<probe-failed>"
+            var member_defs = List[str].with_capacity(0)
+            if member.len() >= 4 and link_stage_read_u32_le(member, 0) == 0xfeedfacf:
+                member_undef = link_stage_macho_undefined_symbols_bytes(member)
+                member_defs = extract_macho_symbols(member)
+            else if member.len() >= 4 and member[0] == 0x7f and member[1] == 'E' and member[2] == 'L' and member[3] == 'F':
+                member_undef = link_stage_elf_undefined_symbols_bytes(member)
+                member_defs = extract_elf_symbols(member)
+            else if member.len() >= 20:
+                let machine = link_stage_read_u16_le(member, 0)
+                if machine == 0x8664 or machine == 0xaa64 or machine == 0x14c or (machine == 0 and link_stage_read_u16_le(member, 2) == 0xffff):
+                    member_undef = link_stage_coff_undefined_symbols_bytes(member)
+                    member_defs = extract_coff_symbols(member)
+            if member_undef == "<probe-failed>" or member_undef == "<not-elf>":
+                return "<probe-failed>"
+            for def_sym in member_defs:
+                defined.insert(def_sym, 1)
+            for sym in member_undef.split("\n"):
+                if sym.len() > 0 and not seen_undef.contains(sym):
+                    seen_undef.insert(sym, 1)
+                    all_undefs.push(sym)
+        at = at + 60 + size + (size % 2)
+        while at % 8 != 0 and at + 60 <= data.len() and data.slice(at + 58, at + 60) != "`\n":
+            at = at + 2
+    let out = StringBuilder.new()
+    for sym in all_undefs:
+        if not defined.contains(sym):
+            out.push_str(sym)
+            out.push_str("\n")
+    out.to_str()
+
 fn link_stage_undefined_symbols_for_object(obj_path: &str) -> str:
     // Every object is read in-process by the reader its own header names,
     // on any host (#1915, D81): no nm, the SDK's or the host's. A cross
@@ -1906,6 +1985,12 @@ fn link_stage_undefined_symbols_for_object(obj_path: &str) -> str:
     // x86_64 Windows host) went to a GNU nm that cannot read ARM64 COFF, or
     // to a bare llvm-nm.exe not on PATH, and the bundle could not record
     // the contracts it imports (#2780).
+    let raw = runtime_read_file(obj_path)
+    if raw.starts_with("!<arch>\n"):
+        let ar_syms = link_stage_archive_undefined_symbols_bytes(raw)
+        if ar_syms == "<probe-failed>":
+            with_eprint(f"warning: link: {obj_path} is a static archive this compiler cannot read for undefined symbols; linking every embedded bundle\n")
+        return ar_syms
     let format = link_stage_object_format(obj_path)
     if format == "macho":
         let symbols = link_stage_macho_undefined_symbols(obj_path)
@@ -2518,6 +2603,11 @@ fn link_stage_make_archive(obj_path: &str) -> str:
     ar_path
 
 fn link_stage_make_archive_to_path(obj_path: &str, ar_path: &str) -> str:
+    let existing = runtime_read_file(obj_path)
+    if existing.starts_with("!<arch>\n"):
+        if runtime_write_file(ar_path, existing) == 0:
+            return with_str_clone_ref(ar_path)
+        return ""
     let members: List[str] = []
     members.push(with_str_clone_ref(obj_path))
     let rc = create_static_archive(ar_path, members)

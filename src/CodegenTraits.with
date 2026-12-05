@@ -527,7 +527,10 @@ impl Codegen:
         // its own, and a prelude impl's `Error.source` defined bare and
         // external by every object would never link twice (D38 batch C3).
         if module_object_mode != 0:
-            wl_set_linkage(function, wl_internal_linkage())
+            if unit_total > 1:
+                wl_set_value_name(function, bundle_unit_private_name(mangled))
+            else:
+                wl_set_linkage(function, wl_internal_linkage())
         fn_values.insert(fn_sym, function)
         fn_fn_types.insert(fn_sym, fn_ty)
         bind_fn_abi(fn_sym, abi_index, function)
