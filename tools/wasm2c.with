@@ -1,0 +1,2447 @@
+// tools/wasm2c.with -- Pure-With WebAssembly-to-C99 translator (#2363).
+//
+// Translates a WebAssembly 1.0 binary module (.wasm) — including sign
+// extension, saturating float-to-int conversions, bulk memory operations,
+// and multi-value blocks — into portable C99, following Zig's stage1/wasm2c.c
+// local-reuse translation strategy.
+//
+// Usage:
+//   with run tools/wasm2c.with <in.wasm> <out.c> [options]
+//   with run tools/wasm2c.with <in.wasm> --check
+//
+// Options:
+//   --module=<name>      C symbol prefix (default: "wasm")
+//   --endian=little|big  Host endianness for memory helpers (default: little)
+//   --standalone         Append a portable C99 WASI preview1 host runtime
+//                        and main() so <out.c> compiles directly with cc
+//   --emit-wasi=<path>   Write the portable C99 WASI preview1 host to <path>
+//   --check              Decode & validate <in.wasm>, print section summary
+//
+// No silent fallbacks: any malformed binary, unknown section/opcode, or
+// unsupported construct exits non-zero with an exact diagnostic.
+
+use std.fs
+use std.process
+use std.string
+
+// ── WebAssembly value & module types ───────────────────────────────────────
+
+enum ValType:
+    I32
+    I64
+    F32
+    F64
+    FuncRef
+    ExternRef
+    Empty
+
+enum WasmMut:
+    Const
+    Var
+
+enum BlockKind:
+    Block
+    Loop
+    If
+
+enum ExportKind:
+    Func
+    Table
+    Mem
+    Global
+
+enum DataMode:
+    Active
+    Passive
+
+type FuncType:
+    params: List[ValType]
+    results: List[ValType]
+
+type ImportEntry:
+    mod_name: str
+    field_name: str
+    type_idx: i32
+
+type TableEntry:
+    min: i64
+    max: i64
+    has_max: bool
+
+type MemEntry:
+    min: i64
+    max: i64
+    has_max: bool
+
+type GlobalEntry:
+    val_type: ValType
+    mutability: WasmMut
+    init_c: str
+
+type ExportEntry:
+    name: str
+    kind: ExportKind
+    idx: i32
+
+type ElemSegment:
+    table_idx: i32
+    offset: i64
+    func_indices: List[i32]
+
+type DataSegment:
+    mode: DataMode
+    mem_idx: i32
+    offset: i64
+    start: i64
+    len: i64
+
+type CodeBody:
+    start: i64
+    end: i64
+
+type BlockFrame:
+    kind: BlockKind
+    block_type: i64
+    label: i32
+    stack_i: isize
+    reuse_i: isize
+    param_start: isize
+    result_start: isize
+
+type WasmModule:
+    types: List[FuncType]
+    imports: List[ImportEntry]
+    func_types: List[i32]
+    tables: List[TableEntry]
+    mems: List[MemEntry]
+    globals: List[GlobalEntry]
+    exports: List[ExportEntry]
+    has_start: bool
+    start_func: i32
+    elems: List[ElemSegment]
+    bodies: List[CodeBody]
+    datas: List[DataSegment]
+    has_datacount: bool
+    datacount: i32
+    custom_sections: List[str]
+    max_param_len: isize
+
+// ── Formatting & failure helpers ───────────────────────────────────────────
+
+fn fail(msg: &str) -> Never:
+    eprint("wasm2c: error: " ++ msg)
+    exit_code(1)
+
+fn val_type_eq(a: ValType, b: ValType) -> bool:
+    match a:
+        .I32 => match b:
+            .I32 => true
+            _ => false
+        .I64 => match b:
+            .I64 => true
+            _ => false
+        .F32 => match b:
+            .F32 => true
+            _ => false
+        .F64 => match b:
+            .F64 => true
+            _ => false
+        .FuncRef => match b:
+            .FuncRef => true
+            _ => false
+        .ExternRef => match b:
+            .ExternRef => true
+            _ => false
+        .Empty => match b:
+            .Empty => true
+            _ => false
+
+fn val_type_c(vt: ValType) -> str:
+    match vt:
+        .I32 => "uint32_t"
+        .I64 => "uint64_t"
+        .F32 => "float"
+        .F64 => "double"
+        .FuncRef => "void (*)(void)"
+        .ExternRef => "void *"
+        .Empty => fail("internal: Empty is not a C value type")
+
+fn val_type_from_code(code: i64) -> ValType:
+    if code == -1 or code == 0x7F: return .I32
+    if code == -2 or code == 0x7E: return .I64
+    if code == -3 or code == 0x7D: return .F32
+    if code == -4 or code == 0x7C: return .F64
+    if code == -5 or code == 0x7B: fail("SIMD v128 value type is not supported")
+    if code == -16 or code == 0x70: return .FuncRef
+    if code == -17 or code == 0x6F: return .ExternRef
+    if code == -64 or code == 0x40: return .Empty
+    fail(f"unsupported wasm value type: {code}")
+
+fn hex_u32(v: u32) -> str:
+    let digits = "0123456789ABCDEF"
+    if v == 0: return "0"
+    var sb = StringBuilder.new()
+    var started = false
+    var shift: u32 = 28
+    while true:
+        let nib = ((v >> shift) & 15) as i64
+        if nib != 0 or started:
+            sb.push_byte(digits[nib])
+            started = true
+        if shift == 0: break
+        shift = shift - 4
+    sb.to_str()
+
+fn hex_u64(v: u64) -> str:
+    let digits = "0123456789ABCDEF"
+    if v == 0: return "0"
+    var sb = StringBuilder.new()
+    var started = false
+    var shift: u64 = 60
+    while true:
+        let nib = ((v >> shift) & 15) as i64
+        if nib != 0 or started:
+            sb.push_byte(digits[nib])
+            started = true
+        if shift == 0: break
+        shift = shift - 4
+    sb.to_str()
+
+fn hex_u8(b: i32) -> str:
+    let digits = "0123456789ABCDEF"
+    let hi = ((b >> 4) & 15) as i64
+    let lo = (b & 15) as i64
+    digits.slice(hi, hi + 1) ++ digits.slice(lo, lo + 1)
+
+fn sanitize_c_ident(name: &str) -> str:
+    var sb = StringBuilder.new()
+    var i: i64 = 0
+    while i < name.len():
+        let b = name[i] as i32
+        let is_alpha = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+        let is_digit = b >= 48 and b <= 57
+        if is_alpha or is_digit or b == 95:
+            sb.push_byte(b as u8)
+        else:
+            sb.push_str("_x")
+            sb.push_str(hex_u8(b))
+            sb.push_str("_")
+        i = i + 1
+    sb.to_str()
+
+// ── Binary reader ──────────────────────────────────────────────────────────
+
+type WasmReader:
+    data: str
+    pos: i64
+    end: i64
+
+impl WasmReader:
+    fn at_end() -> bool: pos >= end
+
+    mut fn read_u8() -> i32:
+        if pos >= end:
+            fail(f"unexpected end of wasm input at byte {pos}")
+        let b = data[pos] as i32
+        pos = pos + 1
+        b
+
+    mut fn read_u32_le() -> u32:
+        let b0 = read_u8() as u32
+        let b1 = read_u8() as u32
+        let b2 = read_u8() as u32
+        let b3 = read_u8() as u32
+        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+
+    mut fn read_u64_le() -> u64:
+        let lo = read_u32_le() as u64
+        let hi = read_u32_le() as u64
+        lo | (hi << 32)
+
+    mut fn read_leb_u32() -> u32:
+        var value: u32 = 0
+        var shift: u32 = 0
+        while true:
+            let b = read_u8() as u32
+            if shift >= 35:
+                fail(f"invalid u32 LEB128 (too many bytes) at byte {pos}")
+            if shift == 28 and (b & 0x70) != 0:
+                fail(f"u32 LEB128 overflow at byte {pos}")
+            value = value | ((b & 0x7F) << shift)
+            if (b & 0x80) == 0:
+                return value
+            shift = shift + 7
+        value
+
+    mut fn read_leb_i32() -> i32:
+        var value: u32 = 0
+        var shift: u32 = 0
+        var last: u32 = 0
+        while true:
+            last = read_u8() as u32
+            if shift >= 35:
+                fail(f"invalid i32 LEB128 (too many bytes) at byte {pos}")
+            value = value | ((last & 0x7F) << shift)
+            shift = shift + 7
+            if (last & 0x80) == 0:
+                break
+        if shift < 32 and (last & 0x40) != 0:
+            value = value | (~0u32 << shift)
+        value as i32
+
+    mut fn read_leb_i64() -> i64:
+        var value: u64 = 0
+        var shift: u64 = 0
+        var last: u64 = 0
+        while true:
+            last = read_u8() as u64
+            if shift >= 70:
+                fail(f"invalid i64 LEB128 (too many bytes) at byte {pos}")
+            if shift < 64:
+                value = value | ((last & 0x7F) << shift)
+            shift = shift + 7
+            if (last & 0x80) == 0:
+                break
+        if shift < 64 and (last & 0x40) != 0:
+            value = value | (~0u64 << shift)
+        value as i64
+
+    mut fn read_name() -> str:
+        let len = read_leb_u32() as i64
+        if pos + len > end:
+            fail(f"name length {len} exceeds section bounds at byte {pos}")
+        let s = data.slice(pos, pos + len)
+        pos = pos + len
+        s
+
+    mut fn skip(len: i64):
+        if len < 0 or pos + len > end:
+            fail(f"skip of {len} bytes exceeds bounds at byte {pos}")
+        pos = pos + len
+
+    mut fn read_val_type() -> ValType:
+        let b = read_u8() as i64
+        val_type_from_code(b)
+
+    mut fn read_result_type() -> List[ValType]:
+        let count = read_leb_u32() as i64
+        var out = []
+        var i: i64 = 0
+        while i < count:
+            let vt = read_val_type()
+            match vt:
+                .I32 | .I64 | .F32 | .F64 | .FuncRef | .ExternRef => out.push(vt)
+                .Empty => fail(f"unexpected empty valtype in result type at byte {pos}")
+            i = i + 1
+        out
+
+    mut fn read_limits() -> MemEntry:
+        let flags = read_u8()
+        let min = read_leb_u32() as i64
+        if flags == 0:
+            return MemEntry { min, max: 0, has_max: false }
+        if flags == 1:
+            let max = read_leb_u32() as i64
+            return MemEntry { min, max, has_max: true }
+        fail(f"unsupported limits flags 0x{hex_u8(flags)} at byte {pos}")
+
+    mut fn eval_const_i32_expr() -> i64:
+        var value: i64 = 0
+        var has_val = false
+        while true:
+            let op = read_u8()
+            if op == 0x0B:
+                if not has_val: fail(f"empty constant expression at byte {pos}")
+                return value
+            if op == 0x41:
+                value = (read_leb_i32() as u32) as i64
+                has_val = true
+            else:
+                fail(f"unsupported opcode 0x{hex_u8(op)} in offset constant expression at byte {pos}")
+        value
+
+    mut fn render_const_expr() -> str:
+        var expr = ""
+        while true:
+            let op = read_u8()
+            if op == 0x0B:
+                if expr.len() == 0: fail(f"empty global initializer at byte {pos}")
+                return expr
+            if op == 0x41:
+                let v = read_leb_i32() as u32
+                expr = "UINT32_C(0x" ++ hex_u32(v) ++ ")"
+            else if op == 0x42:
+                let v = read_leb_i64() as u64
+                expr = "UINT64_C(0x" ++ hex_u64(v) ++ ")"
+            else if op == 0x43:
+                let bits = read_u32_le()
+                expr = "f32_reinterpret_i32(UINT32_C(0x" ++ hex_u32(bits) ++ "))"
+            else if op == 0x44:
+                let bits = read_u64_le()
+                expr = "f64_reinterpret_i64(UINT64_C(0x" ++ hex_u64(bits) ++ "))"
+            else if op == 0x23:
+                let gidx = read_leb_u32()
+                expr = f"g{gidx}"
+            else:
+                fail(f"unsupported global init opcode 0x{hex_u8(op)} at byte {pos}")
+        expr
+
+// ── Module decoder ─────────────────────────────────────────────────────────
+
+fn decode_module(bytes: &str) -> WasmModule:
+    if bytes.len() < 8:
+        fail("input is shorter than the 8-byte WebAssembly header")
+    var r = WasmReader { data: bytes, pos: 0, end: bytes.len() }
+    if r.read_u8() != 0x00 or r.read_u8() != 0x61 or r.read_u8() != 0x73 or r.read_u8() != 0x6D:
+        fail("input is not a WebAssembly binary (missing \\0asm magic)")
+    let version = r.read_u32_le()
+    if version != 1:
+        fail(f"unsupported WebAssembly binary version {version} (expected 1)")
+
+    var mod = WasmModule {
+        types: [],
+        imports: [],
+        func_types: [],
+        tables: [],
+        mems: [],
+        globals: [],
+        exports: [],
+        has_start: false,
+        start_func: 0,
+        elems: [],
+        bodies: [],
+        datas: [],
+        has_datacount: false,
+        datacount: 0,
+        custom_sections: [],
+        max_param_len: 0,
+    }
+
+    var last_section_order = 0
+    while not r.at_end():
+        let sec_id = r.read_u8()
+        let sec_size = r.read_leb_u32() as i64
+        if r.pos + sec_size > r.end:
+            fail(f"section {sec_id} size {sec_size} exceeds file length")
+        let sec_end = r.pos + sec_size
+
+        if sec_id == 0:
+            var sr = WasmReader { data: bytes, pos: r.pos, end: sec_end }
+            let cname = sr.read_name()
+            mod.custom_sections.push(cname)
+            r.pos = sec_end
+            continue
+
+        // WebAssembly section ordering: DataCount (12) appears before Code (10).
+        let order = if sec_id == 12: 95 else: sec_id * 10
+        if order <= last_section_order:
+            fail(f"out-of-order or duplicate wasm section id {sec_id}")
+        last_section_order = order
+
+        var sr = WasmReader { data: bytes, pos: r.pos, end: sec_end }
+
+        if sec_id == 1:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                let tag = sr.read_u8()
+                if tag != 0x60:
+                    fail(f"expected functype tag 0x60, got 0x{hex_u8(tag)}")
+                let params = sr.read_result_type()
+                let results = sr.read_result_type()
+                let plen = params.len()
+                if plen > mod.max_param_len:
+                    mod.max_param_len = plen
+                mod.types.push(FuncType { params, results })
+                i = i + 1
+        else if sec_id == 2:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                let mname = sr.read_name()
+                let fname = sr.read_name()
+                let kind = sr.read_u8()
+                if kind == 0x00:
+                    let type_idx = sr.read_leb_u32() as i32
+                    if type_idx < 0 or type_idx >= mod.types.len():
+                        fail(f"import {mname}.{fname} references invalid type index {type_idx}")
+                    mod.imports.push(ImportEntry { mod_name: mname, field_name: fname, type_idx })
+                else:
+                    fail(f"unsupported import kind {kind} for {mname}.{fname} (only function imports are supported)")
+                i = i + 1
+        else if sec_id == 3:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                let tidx = sr.read_leb_u32() as i32
+                if tidx < 0 or tidx >= mod.types.len():
+                    fail(f"function {i} references invalid type index {tidx}")
+                mod.func_types.push(tidx)
+                i = i + 1
+        else if sec_id == 4:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                let rtype = sr.read_u8()
+                if rtype != 0x70:
+                    fail(f"unsupported table element type 0x{hex_u8(rtype)} (only funcref 0x70 supported)")
+                let lim = sr.read_limits()
+                mod.tables.push(TableEntry { min: lim.min, max: lim.max, has_max: lim.has_max })
+                i = i + 1
+        else if sec_id == 5:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                mod.mems.push(sr.read_limits())
+                i = i + 1
+        else if sec_id == 6:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                let vt = sr.read_val_type()
+                let mbyte = sr.read_u8()
+                let mutability: WasmMut = if mbyte == 0: .Const else if mbyte == 1: .Var else: fail(f"invalid global mutability byte {mbyte}")
+                let init_c = sr.render_const_expr()
+                mod.globals.push(GlobalEntry { val_type: vt, mutability, init_c })
+                i = i + 1
+        else if sec_id == 7:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                let ename = sr.read_name()
+                let kbyte = sr.read_u8()
+                let idx = sr.read_leb_u32() as i32
+                let kind: ExportKind = if kbyte == 0: .Func else if kbyte == 1: .Table else if kbyte == 2: .Mem else if kbyte == 3: .Global else: fail(f"unknown export kind {kbyte}")
+                mod.exports.push(ExportEntry { name: ename, kind, idx })
+                i = i + 1
+        else if sec_id == 8:
+            mod.has_start = true
+            mod.start_func = sr.read_leb_u32() as i32
+        else if sec_id == 9:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                let flags = sr.read_leb_u32() as i32
+                var table_idx = 0
+                if flags == 0:
+                    table_idx = 0
+                else if flags == 2:
+                    table_idx = sr.read_leb_u32() as i32
+                else:
+                    fail(f"unsupported elem segment flags {flags}")
+                let offset = sr.eval_const_i32_expr()
+                if flags == 2:
+                    let ekind = sr.read_u8()
+                    if ekind != 0x00:
+                        fail(f"unsupported elemkind 0x{hex_u8(ekind)}")
+                let seg_len = sr.read_leb_u32() as i64
+                var fidxs = []
+                var j: i64 = 0
+                while j < seg_len:
+                    fidxs.push(sr.read_leb_u32() as i32)
+                    j = j + 1
+                mod.elems.push(ElemSegment { table_idx, offset, func_indices: fidxs })
+                i = i + 1
+        else if sec_id == 10:
+            let count = sr.read_leb_u32() as i64
+            if count != mod.func_types.len():
+                fail(f"code section count {count} does not match function section count {mod.func_types.len()}")
+            var i: i64 = 0
+            while i < count:
+                let body_size = sr.read_leb_u32() as i64
+                let bstart = sr.pos
+                let bend = bstart + body_size
+                if bend > sec_end:
+                    fail(f"code body {i} size {body_size} exceeds code section bounds")
+                mod.bodies.push(CodeBody { start: bstart, end: bend })
+                sr.pos = bend
+                i = i + 1
+        else if sec_id == 11:
+            let count = sr.read_leb_u32() as i64
+            var i: i64 = 0
+            while i < count:
+                let flags = sr.read_leb_u32() as i32
+                if flags == 0:
+                    let offset = sr.eval_const_i32_expr()
+                    let dlen = sr.read_leb_u32() as i64
+                    let dstart = sr.pos
+                    sr.skip(dlen)
+                    mod.datas.push(DataSegment { mode: .Active, mem_idx: 0, offset, start: dstart, len: dlen })
+                else if flags == 1:
+                    let dlen = sr.read_leb_u32() as i64
+                    let dstart = sr.pos
+                    sr.skip(dlen)
+                    mod.datas.push(DataSegment { mode: .Passive, mem_idx: 0, offset: 0, start: dstart, len: dlen })
+                else if flags == 2:
+                    let mem_idx = sr.read_leb_u32() as i32
+                    let offset = sr.eval_const_i32_expr()
+                    let dlen = sr.read_leb_u32() as i64
+                    let dstart = sr.pos
+                    sr.skip(dlen)
+                    mod.datas.push(DataSegment { mode: .Active, mem_idx, offset, start: dstart, len: dlen })
+                else:
+                    fail(f"unsupported data segment flags {flags}")
+                i = i + 1
+        else if sec_id == 12:
+            mod.has_datacount = true
+            mod.datacount = sr.read_leb_u32() as i32
+        else:
+            fail(f"unknown wasm section id {sec_id}")
+
+        if sr.pos != sec_end:
+            fail(f"section {sec_id} has {sec_end - sr.pos} trailing unread bytes")
+        r.pos = sec_end
+
+    if mod.has_datacount and mod.datacount != mod.datas.len():
+        fail(f"datacount section ({mod.datacount}) disagrees with data section ({mod.datas.len()})")
+    mod
+
+// ── Function-level C translator (FuncGen) ──────────────────────────────────
+
+type FuncGen:
+    local_types: List[ValType]
+    wasm_local_count: isize
+    reuse: List[isize]
+    stack: List[isize]
+    blocks: List[BlockFrame]
+    next_label: i32
+    body: StringBuilder
+
+fn func_gen_new() -> FuncGen:
+    FuncGen {
+        local_types: [],
+        wasm_local_count: 0,
+        reuse: [],
+        stack: [],
+        blocks: [],
+        next_label: 0,
+        body: StringBuilder.new(),
+    }
+
+impl FuncGen:
+    mut fn emit_indent():
+        var d = blocks.len()
+        if d < 1: d = 1
+        var i: isize = 0
+        while i < d:
+            body.push_str("    ")
+            i = i + 1
+
+    mut fn emit_outdent():
+        var d = blocks.len() - 1
+        if d < 1: d = 1
+        var i: isize = 0
+        while i < d:
+            body.push_str("    ")
+            i = i + 1
+
+    mut fn emit_cont():
+        emit_indent()
+        body.push_str("    ")
+
+    mut fn alloc_local(vt: ValType) -> isize:
+        let idx = local_types.len()
+        local_types.push(vt)
+        idx
+
+    mut fn alloc_label() -> i32:
+        let lbl = next_label
+        next_label = next_label + 1
+        lbl
+
+    fn reuse_top() -> isize:
+        if blocks.len() > 0: blocks[blocks.len() - 1].reuse_i else: 0
+
+    mut fn reuse_reset():
+        let target = reuse_top()
+        while reuse.len() > target:
+            reuse.pop()
+
+    mut fn take_temp(vt: ValType) -> isize:
+        var i = reuse_top()
+        while i < reuse.len():
+            let candidate = reuse[i]
+            if val_type_eq(local_types[candidate], vt):
+                let last = reuse.pop().unwrap()
+                if i < reuse.len():
+                    reuse[i] = last
+                return candidate
+            i = i + 1
+        alloc_local(vt)
+
+    mut fn stack_push(vt: ValType) -> isize:
+        let idx = take_temp(vt)
+        stack.push(idx)
+        emit_indent()
+        body.push_str(f"l{idx} = ")
+        idx
+
+    fn stack_at(depth: isize) -> isize:
+        let pos = stack.len() - 1 - depth
+        if pos < 0:
+            fail(f"wasm operand stack underflow (depth {depth}, height {stack.len()})")
+        stack[pos]
+
+    mut fn stack_pop() -> isize:
+        if stack.len() == 0:
+            fail("wasm operand stack underflow on pop")
+        let idx = stack.pop().unwrap()
+        reuse.push(idx)
+        idx
+
+    mut fn block_begin(kind: BlockKind, block_type: i64, param_start: isize, result_start: isize):
+        let label = alloc_label()
+        let frame = BlockFrame {
+            kind,
+            block_type,
+            label,
+            stack_i: stack.len(),
+            reuse_i: reuse.len(),
+            param_start,
+            result_start,
+        }
+        blocks.push(frame)
+        match kind:
+            .Loop =>
+                emit_outdent()
+                body.push_str(f"lbl_{label}:;\n")
+            _ =>
+                return
+
+    fn block_frame(label_idx: isize) -> BlockFrame:
+        let pos = blocks.len() - 1 - label_idx
+        if pos < 0:
+            fail(f"invalid branch label depth {label_idx} (nesting {blocks.len()})")
+        blocks[pos]
+
+// ── Block type lookup ──────────────────────────────────────────────────────
+
+fn block_param_count(mod: &WasmModule, bt: i64) -> isize:
+    if bt >= 0: mod.types[bt].params.len() else: 0
+
+fn block_param_type(mod: &WasmModule, bt: i64, idx: isize) -> ValType:
+    mod.types[bt].params[idx]
+
+fn block_result_count(mod: &WasmModule, bt: i64) -> isize:
+    if bt >= 0:
+        return mod.types[bt].results.len()
+    let vt = val_type_from_code(bt)
+    match vt:
+        .Empty => 0
+        _ => 1
+
+fn block_result_type(mod: &WasmModule, bt: i64, idx: isize) -> ValType:
+    if bt >= 0:
+        return mod.types[bt].results[idx]
+    val_type_from_code(bt)
+
+// ── Translator driver ──────────────────────────────────────────────────────
+
+type Wasm2C:
+    mod_prefix: str
+    is_big_endian: bool
+    bytes: str
+    mod: WasmModule
+    out: StringBuilder
+
+impl Wasm2C:
+    fn import_c_name(imp: &ImportEntry) -> str:
+        sanitize_c_ident(imp.mod_name) ++ "_" ++ sanitize_c_ident(imp.field_name)
+
+    fn export_c_name(name: &str) -> str:
+        mod_prefix ++ "_" ++ sanitize_c_ident(name)
+
+    fn func_ref_c_name(func_id: i32) -> str:
+        let imp_len = mod.imports.len()
+        if func_id < imp_len:
+            return import_c_name(mod.imports[func_id])
+        f"f{func_id - imp_len}"
+
+    mut fn emit_c_preamble():
+        out.push_str("/* Generated by With tools/wasm2c.with */\n")
+        out.push_str("#include <float.h>\n")
+        out.push_str("#include <math.h>\n")
+        out.push_str("#include <stdint.h>\n")
+        out.push_str("#include <stdlib.h>\n")
+        out.push_str("#include <string.h>\n\n")
+
+        out.push_str("static uint16_t i16_byteswap(uint16_t src) {\n")
+        out.push_str("    return (uint16_t)((uint16_t)(uint8_t)(src >> 0) << 8 |\n")
+        out.push_str("                      (uint16_t)(uint8_t)(src >> 8) << 0);\n")
+        out.push_str("}\n")
+        out.push_str("static uint32_t i32_byteswap(uint32_t src) {\n")
+        out.push_str("    return (uint32_t)i16_byteswap((uint16_t)(src >>  0)) << 16 |\n")
+        out.push_str("           (uint32_t)i16_byteswap((uint16_t)(src >> 16)) <<  0;\n")
+        out.push_str("}\n")
+        out.push_str("static uint64_t i64_byteswap(uint64_t src) {\n")
+        out.push_str("    return (uint64_t)i32_byteswap((uint32_t)(src >>  0)) << 32 |\n")
+        out.push_str("           (uint64_t)i32_byteswap((uint32_t)(src >> 32)) <<  0;\n")
+        out.push_str("}\n\n")
+
+        let bswap16 = if is_big_endian: "    val = i16_byteswap(val);\n" else: ""
+        let bswap32 = if is_big_endian: "    val = i32_byteswap(val);\n" else: ""
+        let bswap64 = if is_big_endian: "    val = i64_byteswap(val);\n" else: ""
+
+        out.push_str("uint16_t load16(const uint8_t *ptr) {\n")
+        out.push_str("    uint16_t val;\n    memcpy(&val, ptr, sizeof(val));\n" ++ bswap16 ++ "    return val;\n}\n")
+        out.push_str("uint32_t load32(const uint8_t *ptr) {\n")
+        out.push_str("    uint32_t val;\n    memcpy(&val, ptr, sizeof(val));\n" ++ bswap32 ++ "    return val;\n}\n")
+        out.push_str("uint64_t load64(const uint8_t *ptr) {\n")
+        out.push_str("    uint64_t val;\n    memcpy(&val, ptr, sizeof(val));\n" ++ bswap64 ++ "    return val;\n}\n")
+        out.push_str("void store16(uint8_t *ptr, uint16_t val) {\n" ++ bswap16 ++ "    memcpy(ptr, &val, sizeof(val));\n}\n")
+        out.push_str("void store32(uint8_t *ptr, uint32_t val) {\n" ++ bswap32 ++ "    memcpy(ptr, &val, sizeof(val));\n}\n")
+        out.push_str("void store64(uint8_t *ptr, uint64_t val) {\n" ++ bswap64 ++ "    memcpy(ptr, &val, sizeof(val));\n}\n\n")
+
+        out.push_str("static uint32_t i32_popcnt(uint32_t lhs) {\n")
+        out.push_str("    lhs = lhs - ((lhs >> 1) & UINT32_C(0x55555555));\n")
+        out.push_str("    lhs = (lhs & UINT32_C(0x33333333)) + ((lhs >> 2) & UINT32_C(0x33333333));\n")
+        out.push_str("    lhs = (lhs + (lhs >> 4)) & UINT32_C(0x0F0F0F0F);\n")
+        out.push_str("    return (lhs * UINT32_C(0x01010101)) >> 24;\n")
+        out.push_str("}\n")
+        out.push_str("static uint32_t i32_ctz(uint32_t lhs) {\n")
+        out.push_str("    return i32_popcnt(~lhs & (lhs - 1));\n")
+        out.push_str("}\n")
+        out.push_str("static uint32_t i32_clz(uint32_t lhs) {\n")
+        out.push_str("    lhs = i32_byteswap(lhs);\n")
+        out.push_str("    lhs = ((lhs & UINT32_C(0x0F0F0F0F)) << 4) | ((lhs & UINT32_C(0xF0F0F0F0)) >> 4);\n")
+        out.push_str("    lhs = ((lhs & UINT32_C(0x33333333)) << 2) | ((lhs & UINT32_C(0xCCCCCCCC)) >> 2);\n")
+        out.push_str("    lhs = ((lhs & UINT32_C(0x55555555)) << 1) | ((lhs & UINT32_C(0xAAAAAAAA)) >> 1);\n")
+        out.push_str("    return i32_ctz(lhs);\n")
+        out.push_str("}\n")
+        out.push_str("static uint64_t i64_popcnt(uint64_t lhs) {\n")
+        out.push_str("    lhs = lhs - ((lhs >> 1) & UINT64_C(0x5555555555555555));\n")
+        out.push_str("    lhs = (lhs & UINT64_C(0x3333333333333333)) + ((lhs >> 2) & UINT64_C(0x3333333333333333));\n")
+        out.push_str("    lhs = (lhs + (lhs >> 4)) & UINT64_C(0x0F0F0F0F0F0F0F0F);\n")
+        out.push_str("    return (lhs * UINT64_C(0x0101010101010101)) >> 56;\n")
+        out.push_str("}\n")
+        out.push_str("static uint64_t i64_ctz(uint64_t lhs) {\n")
+        out.push_str("    return i64_popcnt(~lhs & (lhs - 1));\n")
+        out.push_str("}\n")
+        out.push_str("static uint64_t i64_clz(uint64_t lhs) {\n")
+        out.push_str("    lhs = i64_byteswap(lhs);\n")
+        out.push_str("    lhs = ((lhs & UINT64_C(0x0F0F0F0F0F0F0F0F)) << 4) | ((lhs & UINT64_C(0xF0F0F0F0F0F0F0F0)) >> 4);\n")
+        out.push_str("    lhs = ((lhs & UINT64_C(0x3333333333333333)) << 2) | ((lhs & UINT64_C(0xCCCCCCCCCCCCCCCC)) >> 2);\n")
+        out.push_str("    lhs = ((lhs & UINT64_C(0x5555555555555555)) << 1) | ((lhs & UINT64_C(0xAAAAAAAAAAAAAAAA)) >> 1);\n")
+        out.push_str("    return i64_ctz(lhs);\n")
+        out.push_str("}\n\n")
+
+        out.push_str("static uint32_t i32_div_s(uint32_t a, uint32_t b) {\n")
+        out.push_str("    int32_t sa = (int32_t)a, sb = (int32_t)b;\n")
+        out.push_str("    if (sb == 0 || (sa == INT32_MIN && sb == -1)) abort();\n")
+        out.push_str("    return (uint32_t)(sa / sb);\n}\n")
+        out.push_str("static uint32_t i32_rem_s(uint32_t a, uint32_t b) {\n")
+        out.push_str("    int32_t sa = (int32_t)a, sb = (int32_t)b;\n")
+        out.push_str("    if (sb == 0) abort();\n")
+        out.push_str("    if (sa == INT32_MIN && sb == -1) return 0;\n")
+        out.push_str("    return (uint32_t)(sa % sb);\n}\n")
+        out.push_str("static uint64_t i64_div_s(uint64_t a, uint64_t b) {\n")
+        out.push_str("    int64_t sa = (int64_t)a, sb = (int64_t)b;\n")
+        out.push_str("    if (sb == 0 || (sa == INT64_MIN && sb == -1)) abort();\n")
+        out.push_str("    return (uint64_t)(sa / sb);\n}\n")
+        out.push_str("static uint64_t i64_rem_s(uint64_t a, uint64_t b) {\n")
+        out.push_str("    int64_t sa = (int64_t)a, sb = (int64_t)b;\n")
+        out.push_str("    if (sb == 0) abort();\n")
+        out.push_str("    if (sa == INT64_MIN && sb == -1) return 0;\n")
+        out.push_str("    return (uint64_t)(sa % sb);\n}\n")
+        out.push_str("static uint32_t i32_shr_s(uint32_t a, uint32_t b) {\n")
+        out.push_str("    uint32_t s = b & 31u;\n")
+        out.push_str("    if (s == 0) return a;\n")
+        out.push_str("    uint32_t sign = (a & UINT32_C(0x80000000)) ? (~UINT32_C(0) << (32u - s)) : 0u;\n")
+        out.push_str("    return (a >> s) | sign;\n}\n")
+        out.push_str("static uint64_t i64_shr_s(uint64_t a, uint64_t b) {\n")
+        out.push_str("    uint64_t s = b & 63u;\n")
+        out.push_str("    if (s == 0) return a;\n")
+        out.push_str("    uint64_t sign = (a & UINT64_C(0x8000000000000000)) ? (~UINT64_C(0) << (64u - s)) : 0u;\n")
+        out.push_str("    return (a >> s) | sign;\n}\n\n")
+
+        out.push_str("static uint32_t i32_reinterpret_f32(float src) {\n")
+        out.push_str("    uint32_t dst; memcpy(&dst, &src, sizeof(dst)); return dst;\n}\n")
+        out.push_str("static uint64_t i64_reinterpret_f64(double src) {\n")
+        out.push_str("    uint64_t dst; memcpy(&dst, &src, sizeof(dst)); return dst;\n}\n")
+        out.push_str("static float f32_reinterpret_i32(uint32_t src) {\n")
+        out.push_str("    float dst; memcpy(&dst, &src, sizeof(dst)); return dst;\n}\n")
+        out.push_str("static double f64_reinterpret_i64(uint64_t src) {\n")
+        out.push_str("    double dst; memcpy(&dst, &src, sizeof(dst)); return dst;\n}\n\n")
+
+        out.push_str("static float f32_min(float a, float b) {\n")
+        out.push_str("    if (isnan(a) || isnan(b)) return a + b;\n")
+        out.push_str("    if (a == 0.0f && b == 0.0f) return signbit(a) ? a : b;\n")
+        out.push_str("    return a < b ? a : b;\n}\n")
+        out.push_str("static float f32_max(float a, float b) {\n")
+        out.push_str("    if (isnan(a) || isnan(b)) return a + b;\n")
+        out.push_str("    if (a == 0.0f && b == 0.0f) return signbit(a) ? b : a;\n")
+        out.push_str("    return a > b ? a : b;\n}\n")
+        out.push_str("static double f64_min(double a, double b) {\n")
+        out.push_str("    if (isnan(a) || isnan(b)) return a + b;\n")
+        out.push_str("    if (a == 0.0 && b == 0.0) return signbit(a) ? a : b;\n")
+        out.push_str("    return a < b ? a : b;\n}\n")
+        out.push_str("static double f64_max(double a, double b) {\n")
+        out.push_str("    if (isnan(a) || isnan(b)) return a + b;\n")
+        out.push_str("    if (a == 0.0 && b == 0.0) return signbit(a) ? b : a;\n")
+        out.push_str("    return a > b ? a : b;\n}\n\n")
+
+        out.push_str("static uint32_t i32_trunc_sat_f32(float src) {\n")
+        out.push_str("    if (isnan(src)) return 0;\n")
+        out.push_str("    if (src <= -2147483648.0f) return (uint32_t)INT32_MIN;\n")
+        out.push_str("    if (src >= 2147483648.0f) return (uint32_t)INT32_MAX;\n")
+        out.push_str("    return (uint32_t)(int32_t)src;\n}\n")
+        out.push_str("static uint32_t u32_trunc_sat_f32(float src) {\n")
+        out.push_str("    if (isnan(src) || src <= 0.0f) return 0;\n")
+        out.push_str("    if (src >= 4294967296.0f) return UINT32_MAX;\n")
+        out.push_str("    return (uint32_t)src;\n}\n")
+        out.push_str("static uint32_t i32_trunc_sat_f64(double src) {\n")
+        out.push_str("    if (isnan(src)) return 0;\n")
+        out.push_str("    if (src <= -2147483648.0) return (uint32_t)INT32_MIN;\n")
+        out.push_str("    if (src >= 2147483647.0) return (uint32_t)INT32_MAX;\n")
+        out.push_str("    return (uint32_t)(int32_t)src;\n}\n")
+        out.push_str("static uint32_t u32_trunc_sat_f64(double src) {\n")
+        out.push_str("    if (isnan(src) || src <= 0.0) return 0;\n")
+        out.push_str("    if (src >= 4294967295.0) return UINT32_MAX;\n")
+        out.push_str("    return (uint32_t)src;\n}\n")
+        out.push_str("static uint64_t i64_trunc_sat_f32(float src) {\n")
+        out.push_str("    if (isnan(src)) return 0;\n")
+        out.push_str("    if (src <= -9223372036854775808.0f) return (uint64_t)INT64_MIN;\n")
+        out.push_str("    if (src >= 9223372036854775808.0f) return (uint64_t)INT64_MAX;\n")
+        out.push_str("    return (uint64_t)(int64_t)src;\n}\n")
+        out.push_str("static uint64_t u64_trunc_sat_f32(float src) {\n")
+        out.push_str("    if (isnan(src) || src <= 0.0f) return 0;\n")
+        out.push_str("    if (src >= 18446744073709551616.0f) return UINT64_MAX;\n")
+        out.push_str("    return (uint64_t)src;\n}\n")
+        out.push_str("static uint64_t i64_trunc_sat_f64(double src) {\n")
+        out.push_str("    if (isnan(src)) return 0;\n")
+        out.push_str("    if (src <= -9223372036854775808.0) return (uint64_t)INT64_MIN;\n")
+        out.push_str("    if (src >= 9223372036854775808.0) return (uint64_t)INT64_MAX;\n")
+        out.push_str("    return (uint64_t)(int64_t)src;\n}\n")
+        out.push_str("static uint64_t u64_trunc_sat_f64(double src) {\n")
+        out.push_str("    if (isnan(src) || src <= 0.0) return 0;\n")
+        out.push_str("    if (src >= 18446744073709551616.0) return UINT64_MAX;\n")
+        out.push_str("    return (uint64_t)src;\n}\n\n")
+
+        out.push_str("static uint32_t memory_grow(uint8_t **m, uint32_t *p, uint32_t *c, uint32_t max_p, uint32_t n) {\n")
+        out.push_str("    uint32_t r = *p;\n")
+        out.push_str("    if (n > max_p || r > max_p - n) return UINT32_C(0xFFFFFFFF);\n")
+        out.push_str("    uint32_t new_p = r + n;\n")
+        out.push_str("    uint8_t *new_m = *m;\n")
+        out.push_str("    uint32_t new_c = *c;\n")
+        out.push_str("    if (new_c < new_p) {\n")
+        out.push_str("        do new_c += new_c / 2 + 8; while (new_c < new_p);\n")
+        out.push_str("        if (new_c > max_p) new_c = max_p;\n")
+        out.push_str("        new_m = (uint8_t *)realloc(new_m, (size_t)new_c << 16);\n")
+        out.push_str("        if (new_m == NULL) return UINT32_C(0xFFFFFFFF);\n")
+        out.push_str("        *m = new_m;\n")
+        out.push_str("        *c = new_c;\n")
+        out.push_str("    }\n")
+        out.push_str("    *p = new_p;\n")
+        out.push_str("    memset(&new_m[(size_t)r << 16], 0, (size_t)n << 16);\n")
+        out.push_str("    return r;\n")
+        out.push_str("}\n\n")
+
+    fn fn_sig_c(type_idx: i32, named_params: bool) -> str:
+        let ft = mod.types[type_idx]
+        if ft.params.len() == 0:
+            return "void"
+        var sb = StringBuilder.new()
+        var i: i64 = 0
+        while i < ft.params.len():
+            if i > 0: sb.push_str(", ")
+            sb.push_str(val_type_c(ft.params[i]))
+            if named_params:
+                sb.push_str(f" l{i}")
+            i = i + 1
+        sb.to_str()
+
+    fn fn_return_c(type_idx: i32) -> str:
+        let ft = mod.types[type_idx]
+        if ft.results.len() == 0: return "void"
+        if ft.results.len() == 1: return val_type_c(ft.results[0])
+        fail("functions with multiple return values are not yet supported in C ABI")
+
+    mut fn emit_declarations():
+        // Imported functions
+        var ii: i64 = 0
+        while ii < mod.imports.len():
+            let tidx = mod.imports[ii].type_idx
+            let ret_c = fn_return_c(tidx)
+            let cname = import_c_name(mod.imports[ii])
+            let sig_c = fn_sig_c(tidx, false)
+            out.push_str(ret_c ++ " " ++ cname ++ "(" ++ sig_c ++ ");\n")
+            ii = ii + 1
+        if mod.imports.len() > 0: out.push_str("\n")
+
+        // Defined function forward declarations
+        var fi: i64 = 0
+        while fi < mod.func_types.len():
+            let tidx = mod.func_types[fi]
+            let ret_c = fn_return_c(tidx)
+            let sig_c = fn_sig_c(tidx, false)
+            out.push_str("static " ++ ret_c ++ f" f{fi}(" ++ sig_c ++ ");\n")
+            fi = fi + 1
+        if mod.func_types.len() > 0: out.push_str("\n")
+
+        // Tables (sized to cover both min and any active elem segments)
+        var ti: i64 = 0
+        while ti < mod.tables.len():
+            var sz = mod.tables[ti].min
+            for el in mod.elems:
+                if el.table_idx as i64 == ti:
+                    let end_idx = el.offset + el.func_indices.len()
+                    if end_idx > sz: sz = end_idx
+            if sz < 1: sz = 1
+            out.push_str(f"static void (*t{ti}[UINT32_C({sz})])(void);\n")
+            ti = ti + 1
+        if mod.tables.len() > 0: out.push_str("\n")
+
+        // Memories
+        var mi: i64 = 0
+        while mi < mod.mems.len():
+            let max_p: i64 = if mod.mems[mi].has_max and mod.mems[mi].max < 65536: mod.mems[mi].max else: 65535
+            out.push_str(f"static uint8_t *m{mi};\n")
+            out.push_str(f"static uint32_t p{mi};\n")
+            out.push_str(f"static uint32_t c{mi};\n")
+            out.push_str(f"static const uint32_t max_p{mi} = UINT32_C({max_p});\n")
+            mi = mi + 1
+        if mod.mems.len() > 0: out.push_str("\n")
+
+        // Globals
+        var gi: i64 = 0
+        while gi < mod.globals.len():
+            let qual = match mod.globals[gi].mutability:
+                .Const => "static const "
+                .Var => "static "
+            let tc = val_type_c(mod.globals[gi].val_type)
+            let init_expr = mod.globals[gi].init_c
+            out.push_str(qual ++ tc ++ f" g{gi} = {init_expr};\n")
+            gi = gi + 1
+        if mod.globals.len() > 0: out.push_str("\n")
+
+        // Passive data segments (for memory.init / data.drop)
+        var di: i64 = 0
+        while di < mod.datas.len():
+            let mode = mod.datas[di].mode
+            let dstart = mod.datas[di].start
+            let dlen = mod.datas[di].len
+            match mode:
+                .Passive =>
+                    let arr_len = if dlen > 0: dlen else: 1
+                    out.push_str(f"static const uint8_t d{di}_bytes[UINT32_C({arr_len})] = {{")
+                    if dlen == 0:
+                        out.push_str(" 0")
+                    else:
+                        emit_byte_array_body(dstart, dlen)
+                    out.push_str(" };\n")
+                    out.push_str(f"static uint32_t d{di}_len = UINT32_C({dlen});\n")
+                .Active =>
+                    di = di
+            di = di + 1
+
+        // Module initialization hook
+        out.push_str("static int wasm_inited = 0;\n")
+        out.push_str("static void init_elem(void);\n")
+        out.push_str("static void init_data(void);\n")
+        out.push_str("static void wasm_init(void) {\n")
+        out.push_str("    if (wasm_inited != 0) return;\n")
+        out.push_str("    wasm_inited = 1;\n")
+        out.push_str("    init_elem();\n")
+        out.push_str("    init_data();\n")
+        if mod.has_start:
+            let start_c = func_ref_c_name(mod.start_func)
+            out.push_str("    " ++ start_c ++ "();\n")
+        out.push_str("}\n\n")
+
+        // Exports
+        let imp_len = mod.imports.len()
+        var ei: isize = 0
+        while ei < mod.exports.len():
+            let ename = mod.exports[ei].name
+            let ekind = mod.exports[ei].kind
+            let eidx = mod.exports[ei].idx
+            let cname = export_c_name(ename)
+            match ekind:
+                .Func =>
+                    let tidx = if eidx < imp_len: mod.imports[eidx].type_idx else: mod.func_types[eidx - imp_len]
+                    let ret_c = fn_return_c(tidx)
+                    let sig_c = fn_sig_c(tidx, true)
+                    let has_ret = mod.types[tidx].results.len() > 0
+                    let param_len = mod.types[tidx].params.len()
+                    let target_c = func_ref_c_name(eidx)
+                    out.push_str(ret_c ++ " " ++ cname ++ "(" ++ sig_c ++ ") {\n    wasm_init();\n    ")
+                    if has_ret: out.push_str("return ")
+                    out.push_str(target_c ++ "(")
+                    var pi: i64 = 0
+                    while pi < param_len:
+                        if pi > 0: out.push_str(", ")
+                        out.push_str(f"l{pi}")
+                        pi = pi + 1
+                    out.push_str(");\n}\n")
+                .Mem =>
+                    out.push_str("uint8_t **const " ++ cname ++ f" = &m{eidx};\n")
+                    out.push_str("uint32_t *const " ++ cname ++ f"_pages = &p{eidx};\n")
+                .Global =>
+                    let tc = val_type_c(mod.globals[eidx].val_type)
+                    out.push_str(tc ++ " " ++ cname ++ f"(void) {{ wasm_init(); return g{eidx}; }}\n")
+                .Table =>
+                    out.push_str(f"/* exported table '{ename}' (t{eidx}) */\n")
+            ei = ei + 1
+        out.push_str("\n")
+
+    mut fn emit_byte_array_body(start: i64, len: i64):
+        var i: i64 = 0
+        while i < len:
+            if (i & 31) == 0: out.push_str("\n       ")
+            let b = bytes[start + i] as i32
+            out.push_str(" 0x" ++ hex_u8(b) ++ ",")
+            i = i + 1
+
+    mut fn emit_init_elem():
+        out.push_str("static void init_elem(void) {\n")
+        var ei: i64 = 0
+        while ei < mod.elems.len():
+            let table_idx = mod.elems[ei].table_idx
+            let offset = mod.elems[ei].offset
+            let flen = mod.elems[ei].func_indices.len()
+            var i: i64 = 0
+            while i < flen:
+                let fid = mod.elems[ei].func_indices[i]
+                let slot = offset + i
+                let target_c = func_ref_c_name(fid)
+                out.push_str(f"    t{table_idx}[UINT32_C({slot})] = (void (*)(void))&" ++ target_c ++ ";\n")
+                i = i + 1
+            ei = ei + 1
+        out.push_str("}\n\n")
+
+    mut fn emit_init_data():
+        out.push_str("static void init_data(void) {\n")
+        var mi: i64 = 0
+        while mi < mod.mems.len():
+            let pages = mod.mems[mi].min
+            out.push_str(f"    p{mi} = UINT32_C({pages});\n")
+            out.push_str(f"    c{mi} = p{mi};\n")
+            out.push_str(f"    m{mi} = (uint8_t *)calloc(c{mi} > 0 ? c{mi} : 1u, UINT32_C(1) << 16);\n")
+            out.push_str(f"    if (m{mi} == NULL) abort();\n")
+            mi = mi + 1
+        var di: i64 = 0
+        while di < mod.datas.len():
+            let mode = mod.datas[di].mode
+            let mem_idx = mod.datas[di].mem_idx
+            let offset = mod.datas[di].offset
+            let dstart = mod.datas[di].start
+            let dlen = mod.datas[di].len
+            match mode:
+                .Active =>
+                    if dlen > 0:
+                        out.push_str(f"    static const uint8_t s{di}[UINT32_C({dlen})] = {{")
+                        emit_byte_array_body(dstart, dlen)
+                        out.push_str("\n    };\n")
+                        out.push_str(f"    memcpy(&m{mem_idx}[UINT32_C(0x" ++ hex_u32(offset as u32) ++ f")], s{di}, UINT32_C({dlen}));\n")
+                .Passive =>
+                    di = di
+            di = di + 1
+        out.push_str("}\n\n")
+
+    mut fn translate_function(func_i: i32):
+        let fn_tidx = mod.func_types[func_i]
+        let param_count = mod.types[fn_tidx].params.len()
+        let res_count = mod.types[fn_tidx].results.len()
+        let bstart = mod.bodies[func_i].start
+        let bend = mod.bodies[func_i].end
+        var r = WasmReader { data: bytes, pos: bstart, end: bend }
+        var fg = func_gen_new()
+
+        // 1. Parameters are locals 0..param_count-1.
+        var pinit: isize = 0
+        while pinit < param_count:
+            fg.alloc_local(mod.types[fn_tidx].params[pinit])
+            pinit = pinit + 1
+
+        // 2. Declared wasm locals (zero-initialized).
+        let local_groups = r.read_leb_u32() as i64
+        var gi: i64 = 0
+        while gi < local_groups:
+            let lcount = r.read_leb_u32() as i64
+            let vt = r.read_val_type()
+            var li: i64 = 0
+            while li < lcount:
+                fg.alloc_local(vt)
+                li = li + 1
+            gi = gi + 1
+        fg.wasm_local_count = fg.local_types.len()
+
+        // 3. Allocate function-level result locals and open implicit outer block.
+        let fn_res_start = fg.local_types.len()
+        var rinit: isize = 0
+        while rinit < res_count:
+            fg.alloc_local(mod.types[fn_tidx].results[rinit])
+            rinit = rinit + 1
+        fg.block_begin(.Block, fn_tidx as i64, 0, fn_res_start)
+
+        var unreachable_depth = 0
+        let imp_len = mod.imports.len()
+
+        // 4. Decode and translate instruction stream until outer block ends.
+        while fg.blocks.len() > 0:
+            let op = r.read_u8()
+
+            if op == 0x00: // unreachable
+                if unreachable_depth == 0:
+                    fg.emit_indent()
+                    fg.body.push_str("abort();\n")
+                    unreachable_depth = 1
+            else if op == 0x01: // nop
+                unreachable_depth = unreachable_depth
+            else if op == 0x02 or op == 0x03 or op == 0x04: // block / loop / if
+                let btype = r.read_leb_i64()
+                if unreachable_depth == 0:
+                    let kind: BlockKind = if op == 0x02: .Block else if op == 0x03: .Loop else: .If
+                    var cond_local: isize = -1
+                    if op == 0x04:
+                        cond_local = fg.stack_pop()
+                    let pcount = block_param_count(mod, btype)
+                    var popped_params = []
+                    var pi: isize = 0
+                    while pi < pcount:
+                        popped_params.push(fg.stack_pop())
+                        pi = pi + 1
+                    let pstart = fg.local_types.len()
+                    pi = 0
+                    while pi < pcount:
+                        let pvt = block_param_type(mod, btype, pi)
+                        let dst = fg.alloc_local(pvt)
+                        let src = popped_params[pcount - 1 - pi]
+                        fg.emit_indent()
+                        fg.body.push_str(f"l{dst} = l{src};\n")
+                        pi = pi + 1
+                    let rcount = block_result_count(mod, btype)
+                    let rstart = fg.local_types.len()
+                    var ri: isize = 0
+                    while ri < rcount:
+                        fg.alloc_local(block_result_type(mod, btype, ri))
+                        ri = ri + 1
+                    if op == 0x04:
+                        fg.emit_indent()
+                        fg.body.push_str(f"if (l{cond_local}) {{\n")
+                    fg.block_begin(kind, btype, pstart, rstart)
+                    pi = 0
+                    while pi < pcount:
+                        let pvt = block_param_type(mod, btype, pi)
+                        fg.stack_push(pvt)
+                        fg.body.push_str(f"l{pstart + pi};\n")
+                        pi = pi + 1
+                else:
+                    unreachable_depth = unreachable_depth + 1
+            else if op == 0x05: // else
+                if unreachable_depth <= 1:
+                    let frame = fg.block_frame(0)
+                    let rcount = block_result_count(mod, frame.block_type)
+                    if unreachable_depth == 0:
+                        var ri = rcount - 1
+                        while ri >= 0:
+                            let src = fg.stack_pop()
+                            fg.emit_indent()
+                            fg.body.push_str(f"l{frame.result_start + ri} = l{src};\n")
+                            ri = ri - 1
+                    else:
+                        unreachable_depth = 0
+                    while fg.stack.len() > frame.stack_i:
+                        fg.stack.pop()
+                    fg.reuse_reset()
+                    fg.emit_outdent()
+                    fg.body.push_str("} else {\n")
+                    let pcount = block_param_count(mod, frame.block_type)
+                    var pi: isize = 0
+                    while pi < pcount:
+                        let pvt = block_param_type(mod, frame.block_type, pi)
+                        fg.stack_push(pvt)
+                        fg.body.push_str(f"l{frame.param_start + pi};\n")
+                        pi = pi + 1
+            else if op == 0x0B: // end
+                if unreachable_depth <= 1:
+                    let frame = fg.blocks.pop().unwrap()
+                    let rcount = block_result_count(mod, frame.block_type)
+                    if unreachable_depth == 0:
+                        var ri = rcount - 1
+                        while ri >= 0:
+                            let src = fg.stack_pop()
+                            fg.emit_indent()
+                            fg.body.push_str(f"    l{frame.result_start + ri} = l{src};\n")
+                            ri = ri - 1
+                    else:
+                        unreachable_depth = 0
+                    match frame.kind:
+                        .If =>
+                            fg.emit_indent()
+                            fg.body.push_str("}\n")
+                            fg.emit_indent()
+                            fg.body.push_str(f"lbl_{frame.label}:;\n")
+                        .Block =>
+                            fg.emit_indent()
+                            fg.body.push_str(f"lbl_{frame.label}:;\n")
+                        .Loop =>
+                            unreachable_depth = unreachable_depth
+                    while fg.stack.len() > frame.stack_i:
+                        fg.stack.pop()
+                    while fg.reuse.len() > frame.reuse_i:
+                        fg.reuse.pop()
+                    var ri: isize = 0
+                    while ri < rcount:
+                        let rvt = block_result_type(mod, frame.block_type, ri)
+                        fg.stack_push(rvt)
+                        fg.body.push_str(f"l{frame.result_start + ri};\n")
+                        ri = ri + 1
+                else:
+                    unreachable_depth = unreachable_depth - 1
+            else if op == 0x0C or op == 0x0D: // br / br_if
+                let label_idx = r.read_leb_u32() as i32
+                if unreachable_depth == 0:
+                    let frame = fg.block_frame(label_idx)
+                    let is_loop = match frame.kind:
+                        .Loop => true
+                        _ => false
+                    let arity = if is_loop: block_param_count(mod, frame.block_type) else: block_result_count(mod, frame.block_type)
+                    let dst_base = if is_loop: frame.param_start else: frame.result_start
+                    if op == 0x0D:
+                        let cond = fg.stack_pop()
+                        fg.emit_indent()
+                        fg.body.push_str(f"if (l{cond}) {{\n")
+                        var k: isize = 0
+                        while k < arity:
+                            let src = fg.stack_at(arity - 1 - k)
+                            fg.emit_cont()
+                            fg.body.push_str(f"l{dst_base + k} = l{src};\n")
+                            k = k + 1
+                        fg.emit_cont()
+                        fg.body.push_str(f"goto lbl_{frame.label};\n")
+                        fg.emit_indent()
+                        fg.body.push_str("}\n")
+                    else:
+                        var k = arity - 1
+                        while k >= 0:
+                            let src = fg.stack_pop()
+                            fg.emit_indent()
+                            fg.body.push_str(f"l{dst_base + k} = l{src};\n")
+                            k = k - 1
+                        fg.emit_indent()
+                        fg.body.push_str(f"goto lbl_{frame.label};\n")
+                        unreachable_depth = 1
+            else if op == 0x0E: // br_table
+                let label_count = r.read_leb_u32() as i64
+                var labels = []
+                var li: i64 = 0
+                while li < label_count:
+                    labels.push(r.read_leb_u32() as i32)
+                    li = li + 1
+                let def_label = r.read_leb_u32() as i32
+                if unreachable_depth == 0:
+                    let idx_local = fg.stack_pop()
+                    let def_frame = fg.block_frame(def_label)
+                    let def_is_loop = match def_frame.kind:
+                        .Loop => true
+                        _ => false
+                    let arity = if def_is_loop: block_param_count(mod, def_frame.block_type) else: block_result_count(mod, def_frame.block_type)
+                    var vals = []
+                    var k: isize = 0
+                    while k < arity:
+                        vals.push(fg.stack_pop())
+                        k = k + 1
+                    // Reverse vals so vals[0] is lowest transferred operand.
+                    var ordered = []
+                    k = arity - 1
+                    while k >= 0:
+                        ordered.push(vals[k])
+                        k = k - 1
+                    fg.emit_indent()
+                    fg.body.push_str(f"switch (l{idx_local}) {{\n")
+                    li = 0
+                    while li < label_count:
+                        let tf = fg.block_frame(labels[li])
+                        let tloop = match tf.kind:
+                            .Loop => true
+                            _ => false
+                        let tdst = if tloop: tf.param_start else: tf.result_start
+                        fg.emit_indent()
+                        fg.body.push_str(f"case {li}u: {{\n")
+                        k = 0
+                        while k < arity:
+                            fg.emit_cont()
+                            fg.body.push_str(f"l{tdst + k} = l{ordered[k]};\n")
+                            k = k + 1
+                        fg.emit_cont()
+                        fg.body.push_str(f"goto lbl_{tf.label};\n")
+                        fg.emit_indent()
+                        fg.body.push_str("}\n")
+                        li = li + 1
+                    let ddst = if def_is_loop: def_frame.param_start else: def_frame.result_start
+                    fg.emit_indent()
+                    fg.body.push_str("default: {\n")
+                    k = 0
+                    while k < arity:
+                        fg.emit_cont()
+                        fg.body.push_str(f"l{ddst + k} = l{ordered[k]};\n")
+                        k = k + 1
+                    fg.emit_cont()
+                    fg.body.push_str(f"goto lbl_{def_frame.label};\n")
+                    fg.emit_indent()
+                    fg.body.push_str("}\n")
+                    fg.emit_indent()
+                    fg.body.push_str("}\n")
+                    unreachable_depth = 1
+            else if op == 0x0F: // return
+                if unreachable_depth == 0:
+                    fg.emit_indent()
+                    if res_count == 0:
+                        fg.body.push_str("return;\n")
+                    else if res_count == 1:
+                        let rv = fg.stack_pop()
+                        fg.body.push_str(f"return l{rv};\n")
+                    else:
+                        fail("multiple function return values are not supported")
+                    unreachable_depth = 1
+            else if op == 0x10 or op == 0x11: // call / call_indirect
+                var func_id = 0
+                var type_idx = 0
+                var table_idx = 0
+                if op == 0x10:
+                    func_id = r.read_leb_u32() as i32
+                    type_idx = if func_id < imp_len: mod.imports[func_id].type_idx else: mod.func_types[func_id - imp_len]
+                else:
+                    type_idx = r.read_leb_u32() as i32
+                    table_idx = r.read_leb_u32() as i32
+                if unreachable_depth == 0:
+                    var callee_slot: isize = 0
+                    if op == 0x11:
+                        callee_slot = fg.stack_pop()
+                    let plen = mod.types[type_idx].params.len()
+                    let rlen = mod.types[type_idx].results.len()
+                    var args_rev = []
+                    var pi: isize = 0
+                    while pi < plen:
+                        args_rev.push(fg.stack_pop())
+                        pi = pi + 1
+                    if rlen == 0:
+                        fg.emit_indent()
+                    else if rlen == 1:
+                        fg.stack_push(mod.types[type_idx].results[0])
+                    else:
+                        fail("calls to multi-return functions are not supported")
+                    if op == 0x10:
+                        fg.body.push_str(func_ref_c_name(func_id))
+                    else:
+                        fg.body.push_str("((*(")
+                        fg.body.push_str(fn_return_c(type_idx))
+                        fg.body.push_str(" (*)(")
+                        fg.body.push_str(fn_sig_c(type_idx, false))
+                        fg.body.push_str(f"))t{table_idx}[l{callee_slot}]))")
+                    fg.body.push_str("(")
+                    pi = 0
+                    while pi < plen:
+                        if pi > 0: fg.body.push_str(", ")
+                        fg.body.push_str(f"l{args_rev[plen - 1 - pi]}")
+                        pi = pi + 1
+                    fg.body.push_str(");\n")
+            else if op == 0x1A: // drop
+                if unreachable_depth == 0:
+                    let v = fg.stack_pop()
+                    fg.emit_indent()
+                    fg.body.push_str(f"(void)l{v};\n")
+            else if op == 0x1B or op == 0x1C: // select / select t*
+                if op == 0x1C:
+                    let tcount = r.read_leb_u32() as i64
+                    var ti: i64 = 0
+                    while ti < tcount:
+                        r.read_val_type()
+                        ti = ti + 1
+                if unreachable_depth == 0:
+                    let cond = fg.stack_pop()
+                    let rhs = fg.stack_pop()
+                    let lhs = fg.stack_at(0)
+                    fg.emit_indent()
+                    fg.body.push_str(f"l{lhs} = l{cond} ? l{lhs} : l{rhs};\n")
+            else if op == 0x20: // local.get
+                let lidx = r.read_leb_u32() as i32
+                if unreachable_depth == 0:
+                    fg.stack_push(fg.local_types[lidx])
+                    fg.body.push_str(f"l{lidx};\n")
+            else if op == 0x21: // local.set
+                let lidx = r.read_leb_u32() as i32
+                if unreachable_depth == 0:
+                    let v = fg.stack_pop()
+                    fg.emit_indent()
+                    fg.body.push_str(f"l{lidx} = l{v};\n")
+            else if op == 0x22: // local.tee
+                let lidx = r.read_leb_u32() as i32
+                if unreachable_depth == 0:
+                    let v = fg.stack_at(0)
+                    fg.emit_indent()
+                    fg.body.push_str(f"l{lidx} = l{v};\n")
+            else if op == 0x23: // global.get
+                let gidx = r.read_leb_u32() as i32
+                if unreachable_depth == 0:
+                    fg.stack_push(mod.globals[gidx].val_type)
+                    fg.body.push_str(f"g{gidx};\n")
+            else if op == 0x24: // global.set
+                let gidx = r.read_leb_u32() as i32
+                if unreachable_depth == 0:
+                    let v = fg.stack_pop()
+                    fg.emit_indent()
+                    fg.body.push_str(f"g{gidx} = l{v};\n")
+            else if op >= 0x28 and op <= 0x35: // loads
+                r.read_leb_u32()
+                let offset = r.read_leb_u32()
+                if unreachable_depth == 0:
+                    let base = fg.stack_pop()
+                    let addr = f"&m0[(size_t)l{base} + UINT32_C({offset})]"
+                    if op == 0x28:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"load32({addr});\n")
+                    else if op == 0x29:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"load64({addr});\n")
+                    else if op == 0x2A:
+                        fg.stack_push(.F32)
+                        fg.body.push_str(f"f32_reinterpret_i32(load32({addr}));\n")
+                    else if op == 0x2B:
+                        fg.stack_push(.F64)
+                        fg.body.push_str(f"f64_reinterpret_i64(load64({addr}));\n")
+                    else if op == 0x2C:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)(int32_t)(int8_t)m0[(size_t)l{base} + UINT32_C({offset})];\n")
+                    else if op == 0x2D:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)m0[(size_t)l{base} + UINT32_C({offset})];\n")
+                    else if op == 0x2E:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)(int32_t)(int16_t)load16({addr});\n")
+                    else if op == 0x2F:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)load16({addr});\n")
+                    else if op == 0x30:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)(int64_t)(int8_t)m0[(size_t)l{base} + UINT32_C({offset})];\n")
+                    else if op == 0x31:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)m0[(size_t)l{base} + UINT32_C({offset})];\n")
+                    else if op == 0x32:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)(int64_t)(int16_t)load16({addr});\n")
+                    else if op == 0x33:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)load16({addr});\n")
+                    else if op == 0x34:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)(int64_t)(int32_t)load32({addr});\n")
+                    else:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)load32({addr});\n")
+            else if op >= 0x36 and op <= 0x3E: // stores
+                r.read_leb_u32()
+                let offset = r.read_leb_u32()
+                if unreachable_depth == 0:
+                    let val = fg.stack_pop()
+                    let base = fg.stack_pop()
+                    let addr = f"&m0[(size_t)l{base} + UINT32_C({offset})]"
+                    fg.emit_indent()
+                    if op == 0x36:
+                        fg.body.push_str(f"store32({addr}, l{val});\n")
+                    else if op == 0x37:
+                        fg.body.push_str(f"store64({addr}, l{val});\n")
+                    else if op == 0x38:
+                        fg.body.push_str(f"store32({addr}, i32_reinterpret_f32(l{val}));\n")
+                    else if op == 0x39:
+                        fg.body.push_str(f"store64({addr}, i64_reinterpret_f64(l{val}));\n")
+                    else if op == 0x3A or op == 0x3C:
+                        fg.body.push_str(f"m0[(size_t)l{base} + UINT32_C({offset})] = (uint8_t)l{val};\n")
+                    else if op == 0x3B or op == 0x3D:
+                        fg.body.push_str(f"store16({addr}, (uint16_t)l{val});\n")
+                    else:
+                        fg.body.push_str(f"store32({addr}, (uint32_t)l{val});\n")
+            else if op == 0x3F: // memory.size
+                let mem_idx = r.read_leb_u32()
+                if unreachable_depth == 0:
+                    fg.stack_push(.I32)
+                    fg.body.push_str(f"p{mem_idx};\n")
+            else if op == 0x40: // memory.grow
+                let mem_idx = r.read_leb_u32()
+                if unreachable_depth == 0:
+                    let pages = fg.stack_pop()
+                    fg.stack_push(.I32)
+                    fg.body.push_str(f"memory_grow(&m{mem_idx}, &p{mem_idx}, &c{mem_idx}, max_p{mem_idx}, l{pages});\n")
+            else if op == 0x41: // i32.const
+                let v = r.read_leb_i32() as u32
+                if unreachable_depth == 0:
+                    fg.stack_push(.I32)
+                    fg.body.push_str("UINT32_C(0x" ++ hex_u32(v) ++ ");\n")
+            else if op == 0x42: // i64.const
+                let v = r.read_leb_i64() as u64
+                if unreachable_depth == 0:
+                    fg.stack_push(.I64)
+                    fg.body.push_str("UINT64_C(0x" ++ hex_u64(v) ++ ");\n")
+            else if op == 0x43: // f32.const
+                let bits = r.read_u32_le()
+                if unreachable_depth == 0:
+                    fg.stack_push(.F32)
+                    fg.body.push_str("f32_reinterpret_i32(UINT32_C(0x" ++ hex_u32(bits) ++ "));\n")
+            else if op == 0x44: // f64.const
+                let bits = r.read_u64_le()
+                if unreachable_depth == 0:
+                    fg.stack_push(.F64)
+                    fg.body.push_str("f64_reinterpret_i64(UINT64_C(0x" ++ hex_u64(bits) ++ "));\n")
+            else if op == 0x45: // i32.eqz
+                if unreachable_depth == 0:
+                    let a = fg.stack_at(0)
+                    fg.emit_indent()
+                    fg.body.push_str(f"l{a} = (uint32_t)(l{a} == 0u);\n")
+            else if op >= 0x46 and op <= 0x4F: // i32 comparisons
+                if unreachable_depth == 0:
+                    let rhs = fg.stack_pop()
+                    let lhs = fg.stack_at(0)
+                    fg.emit_indent()
+                    if op == 0x46: fg.body.push_str(f"l{lhs} = (uint32_t)(l{lhs} == l{rhs});\n")
+                    else if op == 0x47: fg.body.push_str(f"l{lhs} = (uint32_t)(l{lhs} != l{rhs});\n")
+                    else if op == 0x48: fg.body.push_str(f"l{lhs} = (uint32_t)((int32_t)l{lhs} < (int32_t)l{rhs});\n")
+                    else if op == 0x49: fg.body.push_str(f"l{lhs} = (uint32_t)(l{lhs} < l{rhs});\n")
+                    else if op == 0x4A: fg.body.push_str(f"l{lhs} = (uint32_t)((int32_t)l{lhs} > (int32_t)l{rhs});\n")
+                    else if op == 0x4B: fg.body.push_str(f"l{lhs} = (uint32_t)(l{lhs} > l{rhs});\n")
+                    else if op == 0x4C: fg.body.push_str(f"l{lhs} = (uint32_t)((int32_t)l{lhs} <= (int32_t)l{rhs});\n")
+                    else if op == 0x4D: fg.body.push_str(f"l{lhs} = (uint32_t)(l{lhs} <= l{rhs});\n")
+                    else if op == 0x4E: fg.body.push_str(f"l{lhs} = (uint32_t)((int32_t)l{lhs} >= (int32_t)l{rhs});\n")
+                    else: fg.body.push_str(f"l{lhs} = (uint32_t)(l{lhs} >= l{rhs});\n")
+            else if op == 0x50: // i64.eqz
+                if unreachable_depth == 0:
+                    let a = fg.stack_pop()
+                    fg.stack_push(.I32)
+                    fg.body.push_str(f"(uint32_t)(l{a} == 0u);\n")
+            else if op >= 0x51 and op <= 0x66: // i64 / f32 / f64 comparisons
+                if unreachable_depth == 0:
+                    let rhs = fg.stack_pop()
+                    let lhs = fg.stack_pop()
+                    fg.stack_push(.I32)
+                    if op == 0x51 or op == 0x5B or op == 0x61: fg.body.push_str(f"(uint32_t)(l{lhs} == l{rhs});\n")
+                    else if op == 0x52 or op == 0x5C or op == 0x62: fg.body.push_str(f"(uint32_t)(l{lhs} != l{rhs});\n")
+                    else if op == 0x53: fg.body.push_str(f"(uint32_t)((int64_t)l{lhs} < (int64_t)l{rhs});\n")
+                    else if op == 0x54 or op == 0x5D or op == 0x63: fg.body.push_str(f"(uint32_t)(l{lhs} < l{rhs});\n")
+                    else if op == 0x55: fg.body.push_str(f"(uint32_t)((int64_t)l{lhs} > (int64_t)l{rhs});\n")
+                    else if op == 0x56 or op == 0x5E or op == 0x64: fg.body.push_str(f"(uint32_t)(l{lhs} > l{rhs});\n")
+                    else if op == 0x57: fg.body.push_str(f"(uint32_t)((int64_t)l{lhs} <= (int64_t)l{rhs});\n")
+                    else if op == 0x58 or op == 0x5F or op == 0x65: fg.body.push_str(f"(uint32_t)(l{lhs} <= l{rhs});\n")
+                    else if op == 0x59: fg.body.push_str(f"(uint32_t)((int64_t)l{lhs} >= (int64_t)l{rhs});\n")
+                    else: fg.body.push_str(f"(uint32_t)(l{lhs} >= l{rhs});\n")
+            else if op >= 0x67 and op <= 0x78: // i32 arithmetic & bitwise
+                if unreachable_depth == 0:
+                    if op == 0x67 or op == 0x68 or op == 0x69:
+                        let a = fg.stack_at(0)
+                        let fn_name = if op == 0x67: "i32_clz" else if op == 0x68: "i32_ctz" else: "i32_popcnt"
+                        fg.emit_indent()
+                        fg.body.push_str(f"l{a} = {fn_name}(l{a});\n")
+                    else:
+                        let rhs = fg.stack_pop()
+                        let lhs = fg.stack_at(0)
+                        fg.emit_indent()
+                        if op == 0x6A: fg.body.push_str(f"l{lhs} += l{rhs};\n")
+                        else if op == 0x6B: fg.body.push_str(f"l{lhs} -= l{rhs};\n")
+                        else if op == 0x6C: fg.body.push_str(f"l{lhs} *= l{rhs};\n")
+                        else if op == 0x6D: fg.body.push_str(f"l{lhs} = i32_div_s(l{lhs}, l{rhs});\n")
+                        else if op == 0x6E: fg.body.push_str(f"if (l{rhs} == 0u) abort(); l{lhs} /= l{rhs};\n")
+                        else if op == 0x6F: fg.body.push_str(f"l{lhs} = i32_rem_s(l{lhs}, l{rhs});\n")
+                        else if op == 0x70: fg.body.push_str(f"if (l{rhs} == 0u) abort(); l{lhs} %= l{rhs};\n")
+                        else if op == 0x71: fg.body.push_str(f"l{lhs} &= l{rhs};\n")
+                        else if op == 0x72: fg.body.push_str(f"l{lhs} |= l{rhs};\n")
+                        else if op == 0x73: fg.body.push_str(f"l{lhs} ^= l{rhs};\n")
+                        else if op == 0x74: fg.body.push_str(f"l{lhs} <<= (l{rhs} & 31u);\n")
+                        else if op == 0x75: fg.body.push_str(f"l{lhs} = i32_shr_s(l{lhs}, l{rhs});\n")
+                        else if op == 0x76: fg.body.push_str(f"l{lhs} >>= (l{rhs} & 31u);\n")
+                        else if op == 0x77: fg.body.push_str(f"l{lhs} = (l{lhs} << (l{rhs} & 31u)) | (l{lhs} >> ((0u - l{rhs}) & 31u));\n")
+                        else: fg.body.push_str(f"l{lhs} = (l{lhs} >> (l{rhs} & 31u)) | (l{lhs} << ((0u - l{rhs}) & 31u));\n")
+            else if op >= 0x79 and op <= 0x8A: // i64 arithmetic & bitwise
+                if unreachable_depth == 0:
+                    if op == 0x79 or op == 0x7A or op == 0x7B:
+                        let a = fg.stack_at(0)
+                        let fn_name = if op == 0x79: "i64_clz" else if op == 0x7A: "i64_ctz" else: "i64_popcnt"
+                        fg.emit_indent()
+                        fg.body.push_str(f"l{a} = {fn_name}(l{a});\n")
+                    else:
+                        let rhs = fg.stack_pop()
+                        let lhs = fg.stack_at(0)
+                        fg.emit_indent()
+                        if op == 0x7C: fg.body.push_str(f"l{lhs} += l{rhs};\n")
+                        else if op == 0x7D: fg.body.push_str(f"l{lhs} -= l{rhs};\n")
+                        else if op == 0x7E: fg.body.push_str(f"l{lhs} *= l{rhs};\n")
+                        else if op == 0x7F: fg.body.push_str(f"l{lhs} = i64_div_s(l{lhs}, l{rhs});\n")
+                        else if op == 0x80: fg.body.push_str(f"if (l{rhs} == 0u) abort(); l{lhs} /= l{rhs};\n")
+                        else if op == 0x81: fg.body.push_str(f"l{lhs} = i64_rem_s(l{lhs}, l{rhs});\n")
+                        else if op == 0x82: fg.body.push_str(f"if (l{rhs} == 0u) abort(); l{lhs} %= l{rhs};\n")
+                        else if op == 0x83: fg.body.push_str(f"l{lhs} &= l{rhs};\n")
+                        else if op == 0x84: fg.body.push_str(f"l{lhs} |= l{rhs};\n")
+                        else if op == 0x85: fg.body.push_str(f"l{lhs} ^= l{rhs};\n")
+                        else if op == 0x86: fg.body.push_str(f"l{lhs} <<= (l{rhs} & 63u);\n")
+                        else if op == 0x87: fg.body.push_str(f"l{lhs} = i64_shr_s(l{lhs}, l{rhs});\n")
+                        else if op == 0x88: fg.body.push_str(f"l{lhs} >>= (l{rhs} & 63u);\n")
+                        else if op == 0x89: fg.body.push_str(f"l{lhs} = (l{lhs} << (l{rhs} & 63u)) | (l{lhs} >> ((0u - l{rhs}) & 63u));\n")
+                        else: fg.body.push_str(f"l{lhs} = (l{lhs} >> (l{rhs} & 63u)) | (l{lhs} << ((0u - l{rhs}) & 63u));\n")
+            else if op >= 0x8B and op <= 0x98: // f32 arithmetic
+                if unreachable_depth == 0:
+                    if op <= 0x91:
+                        let a = fg.stack_at(0)
+                        fg.emit_indent()
+                        if op == 0x8B: fg.body.push_str(f"l{a} = fabsf(l{a});\n")
+                        else if op == 0x8C: fg.body.push_str(f"l{a} = -l{a};\n")
+                        else if op == 0x8D: fg.body.push_str(f"l{a} = ceilf(l{a});\n")
+                        else if op == 0x8E: fg.body.push_str(f"l{a} = floorf(l{a});\n")
+                        else if op == 0x8F: fg.body.push_str(f"l{a} = truncf(l{a});\n")
+                        else if op == 0x90: fg.body.push_str(f"l{a} = nearbyintf(l{a});\n")
+                        else: fg.body.push_str(f"l{a} = sqrtf(l{a});\n")
+                    else:
+                        let rhs = fg.stack_pop()
+                        let lhs = fg.stack_at(0)
+                        fg.emit_indent()
+                        if op == 0x92: fg.body.push_str(f"l{lhs} += l{rhs};\n")
+                        else if op == 0x93: fg.body.push_str(f"l{lhs} -= l{rhs};\n")
+                        else if op == 0x94: fg.body.push_str(f"l{lhs} *= l{rhs};\n")
+                        else if op == 0x95: fg.body.push_str(f"l{lhs} /= l{rhs};\n")
+                        else if op == 0x96: fg.body.push_str(f"l{lhs} = f32_min(l{lhs}, l{rhs});\n")
+                        else if op == 0x97: fg.body.push_str(f"l{lhs} = f32_max(l{lhs}, l{rhs});\n")
+                        else: fg.body.push_str(f"l{lhs} = copysignf(l{lhs}, l{rhs});\n")
+            else if op >= 0x99 and op <= 0xA6: // f64 arithmetic
+                if unreachable_depth == 0:
+                    if op <= 0x9F:
+                        let a = fg.stack_at(0)
+                        fg.emit_indent()
+                        if op == 0x99: fg.body.push_str(f"l{a} = fabs(l{a});\n")
+                        else if op == 0x9A: fg.body.push_str(f"l{a} = -l{a};\n")
+                        else if op == 0x9B: fg.body.push_str(f"l{a} = ceil(l{a});\n")
+                        else if op == 0x9C: fg.body.push_str(f"l{a} = floor(l{a});\n")
+                        else if op == 0x9D: fg.body.push_str(f"l{a} = trunc(l{a});\n")
+                        else if op == 0x9E: fg.body.push_str(f"l{a} = nearbyint(l{a});\n")
+                        else: fg.body.push_str(f"l{a} = sqrt(l{a});\n")
+                    else:
+                        let rhs = fg.stack_pop()
+                        let lhs = fg.stack_at(0)
+                        fg.emit_indent()
+                        if op == 0xA0: fg.body.push_str(f"l{lhs} += l{rhs};\n")
+                        else if op == 0xA1: fg.body.push_str(f"l{lhs} -= l{rhs};\n")
+                        else if op == 0xA2: fg.body.push_str(f"l{lhs} *= l{rhs};\n")
+                        else if op == 0xA3: fg.body.push_str(f"l{lhs} /= l{rhs};\n")
+                        else if op == 0xA4: fg.body.push_str(f"l{lhs} = f64_min(l{lhs}, l{rhs});\n")
+                        else if op == 0xA5: fg.body.push_str(f"l{lhs} = f64_max(l{lhs}, l{rhs});\n")
+                        else: fg.body.push_str(f"l{lhs} = copysign(l{lhs}, l{rhs});\n")
+            else if op >= 0xA7 and op <= 0xC4: // conversions, reinterprets, sign-extensions
+                if unreachable_depth == 0:
+                    let a = fg.stack_pop()
+                    if op == 0xA7:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)l{a};\n")
+                    else if op == 0xA8 or op == 0xAA:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)(int32_t)l{a};\n")
+                    else if op == 0xA9 or op == 0xAB:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)l{a};\n")
+                    else if op == 0xAC:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)(int64_t)(int32_t)l{a};\n")
+                    else if op == 0xAD:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)l{a};\n")
+                    else if op == 0xAE or op == 0xB0:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)(int64_t)l{a};\n")
+                    else if op == 0xAF or op == 0xB1:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)l{a};\n")
+                    else if op == 0xB2:
+                        fg.stack_push(.F32)
+                        fg.body.push_str(f"(float)(int32_t)l{a};\n")
+                    else if op == 0xB3:
+                        fg.stack_push(.F32)
+                        fg.body.push_str(f"(float)l{a};\n")
+                    else if op == 0xB4:
+                        fg.stack_push(.F32)
+                        fg.body.push_str(f"(float)(int64_t)l{a};\n")
+                    else if op == 0xB5:
+                        fg.stack_push(.F32)
+                        fg.body.push_str(f"(float)l{a};\n")
+                    else if op == 0xB6:
+                        fg.stack_push(.F32)
+                        fg.body.push_str(f"(float)l{a};\n")
+                    else if op == 0xB7:
+                        fg.stack_push(.F64)
+                        fg.body.push_str(f"(double)(int32_t)l{a};\n")
+                    else if op == 0xB8:
+                        fg.stack_push(.F64)
+                        fg.body.push_str(f"(double)l{a};\n")
+                    else if op == 0xB9:
+                        fg.stack_push(.F64)
+                        fg.body.push_str(f"(double)(int64_t)l{a};\n")
+                    else if op == 0xBA:
+                        fg.stack_push(.F64)
+                        fg.body.push_str(f"(double)l{a};\n")
+                    else if op == 0xBB:
+                        fg.stack_push(.F64)
+                        fg.body.push_str(f"(double)l{a};\n")
+                    else if op == 0xBC:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"i32_reinterpret_f32(l{a});\n")
+                    else if op == 0xBD:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"i64_reinterpret_f64(l{a});\n")
+                    else if op == 0xBE:
+                        fg.stack_push(.F32)
+                        fg.body.push_str(f"f32_reinterpret_i32(l{a});\n")
+                    else if op == 0xBF:
+                        fg.stack_push(.F64)
+                        fg.body.push_str(f"f64_reinterpret_i64(l{a});\n")
+                    else if op == 0xC0:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)(int32_t)(int8_t)l{a};\n")
+                    else if op == 0xC1:
+                        fg.stack_push(.I32)
+                        fg.body.push_str(f"(uint32_t)(int32_t)(int16_t)l{a};\n")
+                    else if op == 0xC2:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)(int64_t)(int8_t)l{a};\n")
+                    else if op == 0xC3:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)(int64_t)(int16_t)l{a};\n")
+                    else:
+                        fg.stack_push(.I64)
+                        fg.body.push_str(f"(uint64_t)(int64_t)(int32_t)l{a};\n")
+            else if op == 0xFC: // prefixed opcodes (trunc_sat, bulk memory)
+                let sub = r.read_leb_u32() as i32
+                if sub >= 0 and sub <= 7:
+                    if unreachable_depth == 0:
+                        let a = fg.stack_pop()
+                        if sub == 0:
+                            fg.stack_push(.I32)
+                            fg.body.push_str(f"i32_trunc_sat_f32(l{a});\n")
+                        else if sub == 1:
+                            fg.stack_push(.I32)
+                            fg.body.push_str(f"u32_trunc_sat_f32(l{a});\n")
+                        else if sub == 2:
+                            fg.stack_push(.I32)
+                            fg.body.push_str(f"i32_trunc_sat_f64(l{a});\n")
+                        else if sub == 3:
+                            fg.stack_push(.I32)
+                            fg.body.push_str(f"u32_trunc_sat_f64(l{a});\n")
+                        else if sub == 4:
+                            fg.stack_push(.I64)
+                            fg.body.push_str(f"i64_trunc_sat_f32(l{a});\n")
+                        else if sub == 5:
+                            fg.stack_push(.I64)
+                            fg.body.push_str(f"u64_trunc_sat_f32(l{a});\n")
+                        else if sub == 6:
+                            fg.stack_push(.I64)
+                            fg.body.push_str(f"i64_trunc_sat_f64(l{a});\n")
+                        else:
+                            fg.stack_push(.I64)
+                            fg.body.push_str(f"u64_trunc_sat_f64(l{a});\n")
+                else if sub == 8: // memory.init
+                    let data_idx = r.read_leb_u32()
+                    let mem_idx = r.read_leb_u32()
+                    if unreachable_depth == 0:
+                        let n = fg.stack_pop()
+                        let src = fg.stack_pop()
+                        let dst = fg.stack_pop()
+                        fg.emit_indent()
+                        fg.body.push_str(f"if ((uint64_t)l{src} + (uint64_t)l{n} > d{data_idx}_len) abort();\n")
+                        fg.emit_indent()
+                        fg.body.push_str(f"memcpy(&m{mem_idx}[l{dst}], &d{data_idx}_bytes[l{src}], l{n});\n")
+                else if sub == 9: // data.drop
+                    let data_idx = r.read_leb_u32()
+                    if unreachable_depth == 0:
+                        fg.emit_indent()
+                        fg.body.push_str(f"d{data_idx}_len = 0;\n")
+                else if sub == 10: // memory.copy
+                    let dst_mem = r.read_leb_u32()
+                    let src_mem = r.read_leb_u32()
+                    if unreachable_depth == 0:
+                        let n = fg.stack_pop()
+                        let src = fg.stack_pop()
+                        let dst = fg.stack_pop()
+                        fg.emit_indent()
+                        fg.body.push_str(f"memmove(&m{dst_mem}[l{dst}], &m{src_mem}[l{src}], l{n});\n")
+                else if sub == 11: // memory.fill
+                    let mem_idx = r.read_leb_u32()
+                    if unreachable_depth == 0:
+                        let n = fg.stack_pop()
+                        let val = fg.stack_pop()
+                        let dst = fg.stack_pop()
+                        fg.emit_indent()
+                        fg.body.push_str(f"memset(&m{mem_idx}[l{dst}], (int)(l{val} & 0xFFu), l{n});\n")
+                else:
+                    fail(f"unsupported 0xFC prefixed opcode {sub} in function f{func_i}")
+            else:
+                fail(f"unsupported wasm opcode 0x{hex_u8(op)} in function f{func_i} at byte {r.pos - 1}")
+
+        // Emit complete function definition with all locals declared at function top.
+        let ret_c = fn_return_c(fn_tidx)
+        let sig_c = fn_sig_c(fn_tidx, true)
+        out.push_str("static " ++ ret_c ++ f" f{func_i}(" ++ sig_c ++ ") {\n")
+
+        var li = param_count
+        while li < fg.local_types.len():
+            out.push_str("    " ++ val_type_c(fg.local_types[li]) ++ f" l{li} = 0;\n")
+            li = li + 1
+
+        var pi: isize = 0
+        while pi < param_count:
+            out.push_str(f"    (void)l{pi};\n")
+            pi = pi + 1
+
+        out.push_str(fg.body.to_str())
+
+        if res_count == 1:
+            let rv = fg.stack_pop()
+            out.push_str(f"    return l{rv};\n")
+        out.push_str("}\n\n")
+
+    mut fn emit_all_functions():
+        var fi: i64 = 0
+        while fi < mod.bodies.len():
+            translate_function(fi as i32)
+            fi = fi + 1
+
+    mut fn translate_module():
+        emit_c_preamble()
+        emit_declarations()
+        emit_init_elem()
+        emit_init_data()
+        emit_all_functions()
+
+// ── Portable C99 WASI preview1 host runtime emitter ────────────────────────
+//
+// Matches the 25 WASI preview1 imports declared by rt/wasm.with and the
+// WASI ABI contract served by src/compiler/WasmHost.with. Emitted as data
+// by --standalone or --emit-wasi=<path> so translated modules compile and
+// run natively via a C compiler on POSIX hosts.
+
+fn build_wasi_host_c(mod_prefix: &str, standalone: bool) -> str:
+    var sb = StringBuilder.new()
+    sb.push_str("/* Portable POSIX C99 WASI preview1 host runtime (emitted by tools/wasm2c.with) */\n")
+    sb.push_str("#if defined(__APPLE__)\n")
+    sb.push_str("#define _DARWIN_C_SOURCE\n")
+    sb.push_str("#else\n")
+    sb.push_str("#define _POSIX_C_SOURCE 200809L\n")
+    sb.push_str("#define _DEFAULT_SOURCE\n")
+    sb.push_str("#endif\n")
+    sb.push_str("#include <dirent.h>\n")
+    sb.push_str("#include <errno.h>\n")
+    sb.push_str("#include <fcntl.h>\n")
+    sb.push_str("#include <limits.h>\n")
+    sb.push_str("#include <stdint.h>\n")
+    sb.push_str("#include <stdio.h>\n")
+    sb.push_str("#include <stdlib.h>\n")
+    sb.push_str("#include <string.h>\n")
+    sb.push_str("#include <sys/stat.h>\n")
+    sb.push_str("#include <time.h>\n")
+    sb.push_str("#include <unistd.h>\n\n")
+
+    if not standalone:
+        sb.push_str("extern uint16_t load16(const uint8_t *ptr);\n")
+        sb.push_str("extern uint32_t load32(const uint8_t *ptr);\n")
+        sb.push_str("extern uint64_t load64(const uint8_t *ptr);\n")
+        sb.push_str("extern void store16(uint8_t *ptr, uint16_t val);\n")
+        sb.push_str("extern void store32(uint8_t *ptr, uint32_t val);\n")
+        sb.push_str("extern void store64(uint8_t *ptr, uint64_t val);\n")
+        sb.push_str("extern uint8_t **const " ++ mod_prefix ++ "_memory;\n")
+        sb.push_str("extern void " ++ mod_prefix ++ "__start(void);\n\n")
+
+    sb.push_str("extern char **environ;\n")
+    sb.push_str("static int wasi_argc = 0;\n")
+    sb.push_str("static char **wasi_argv = NULL;\n\n")
+
+    sb.push_str("enum { WASI_MAX_FDS = 1024 };\n")
+    sb.push_str("typedef struct {\n")
+    sb.push_str("    int in_use;\n")
+    sb.push_str("    int host_fd;\n")
+    sb.push_str("    int is_preopen;\n")
+    sb.push_str("    int is_dir;\n")
+    sb.push_str("    char *path;\n")
+    sb.push_str("    DIR *dirp;\n")
+    sb.push_str("    uint64_t dir_cookie;\n")
+    sb.push_str("} WasiFd;\n")
+    sb.push_str("static WasiFd wasi_fds[WASI_MAX_FDS];\n\n")
+
+    sb.push_str("static uint32_t wasi_errno_from_posix(int e) {\n")
+    sb.push_str("    switch (e) {\n")
+    sb.push_str("        case 0: return 0;\n")
+    sb.push_str("        case EACCES: return 2;\n")
+    sb.push_str("        case EAGAIN: return 6;\n")
+    sb.push_str("        case EBADF: return 8;\n")
+    sb.push_str("        case EBUSY: return 10;\n")
+    sb.push_str("        case EEXIST: return 20;\n")
+    sb.push_str("        case EINTR: return 27;\n")
+    sb.push_str("        case EINVAL: return 28;\n")
+    sb.push_str("        case EIO: return 29;\n")
+    sb.push_str("        case EISDIR: return 31;\n")
+    sb.push_str("        case ELOOP: return 32;\n")
+    sb.push_str("        case ENAMETOOLONG: return 37;\n")
+    sb.push_str("        case EMFILE: return 41;\n")
+    sb.push_str("        case ENOENT: return 44;\n")
+    sb.push_str("        case ENOSPC: return 51;\n")
+    sb.push_str("        case ENOSYS: return 52;\n")
+    sb.push_str("        case ENOTDIR: return 54;\n")
+    sb.push_str("        case ENOTEMPTY: return 55;\n")
+    sb.push_str("        case EPERM: return 63;\n")
+    sb.push_str("        case EPIPE: return 64;\n")
+    sb.push_str("        case ERANGE: return 68;\n")
+    sb.push_str("        case EROFS: return 69;\n")
+    sb.push_str("        case ESPIPE: return 70;\n")
+    sb.push_str("        default: return 29;\n")
+    sb.push_str("    }\n}\n\n")
+
+    sb.push_str("static uint8_t wasi_filetype_from_mode(mode_t m) {\n")
+    sb.push_str("    if (S_ISDIR(m)) return 3;\n")
+    sb.push_str("    if (S_ISREG(m)) return 4;\n")
+    sb.push_str("    if (S_ISLNK(m)) return 7;\n")
+    sb.push_str("    if (S_ISCHR(m)) return 2;\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("static uint64_t wasi_stat_mtime_ns(const struct stat *st) {\n")
+    sb.push_str("#if defined(__APPLE__)\n")
+    sb.push_str("    return (uint64_t)st->st_mtimespec.tv_sec * UINT64_C(1000000000) + (uint64_t)st->st_mtimespec.tv_nsec;\n")
+    sb.push_str("#else\n")
+    sb.push_str("    return (uint64_t)st->st_mtim.tv_sec * UINT64_C(1000000000) + (uint64_t)st->st_mtim.tv_nsec;\n")
+    sb.push_str("#endif\n}\n\n")
+
+    sb.push_str("static void wasi_write_filestat(uint8_t *buf, const struct stat *st) {\n")
+    sb.push_str("    uint64_t mt = wasi_stat_mtime_ns(st);\n")
+    sb.push_str("    memset(buf, 0, 64);\n")
+    sb.push_str("    store64(buf + 0, (uint64_t)st->st_dev);\n")
+    sb.push_str("    store64(buf + 8, (uint64_t)st->st_ino);\n")
+    sb.push_str("    buf[16] = wasi_filetype_from_mode(st->st_mode);\n")
+    sb.push_str("    store64(buf + 24, (uint64_t)st->st_nlink);\n")
+    sb.push_str("    store64(buf + 32, (uint64_t)st->st_size);\n")
+    sb.push_str("    store64(buf + 40, mt);\n")
+    sb.push_str("    store64(buf + 48, mt);\n")
+    sb.push_str("    store64(buf + 56, mt);\n")
+    sb.push_str("}\n\n")
+
+    sb.push_str("static int wasi_resolve_path(uint32_t dirfd, uint32_t p_ptr, uint32_t p_len, char *out, size_t cap) {\n")
+    sb.push_str("    if (dirfd >= WASI_MAX_FDS || !wasi_fds[dirfd].in_use || !wasi_fds[dirfd].is_dir) return ENOTDIR;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    const char *base = wasi_fds[dirfd].path ? wasi_fds[dirfd].path : \"/\";\n")
+    sb.push_str("    size_t blen = strlen(base);\n")
+    sb.push_str("    if (p_len == 0 || (p_len == 1 && m[p_ptr] == '.')) {\n")
+    sb.push_str("        if (blen + 1 > cap) return ENAMETOOLONG;\n")
+    sb.push_str("        memcpy(out, base, blen + 1);\n")
+    sb.push_str("        return 0;\n    }\n")
+    sb.push_str("    int need_slash = (blen > 0 && base[blen - 1] != '/');\n")
+    sb.push_str("    if (blen + (size_t)need_slash + p_len + 1 > cap) return ENAMETOOLONG;\n")
+    sb.push_str("    memcpy(out, base, blen);\n")
+    sb.push_str("    size_t pos = blen;\n")
+    sb.push_str("    if (need_slash) out[pos++] = '/';\n")
+    sb.push_str("    memcpy(out + pos, &m[p_ptr], p_len);\n")
+    sb.push_str("    out[pos + p_len] = '\\0';\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("static int wasi_alloc_fd(void) {\n")
+    sb.push_str("    for (int i = 4; i < WASI_MAX_FDS; i++) {\n")
+    sb.push_str("        if (!wasi_fds[i].in_use) return i;\n")
+    sb.push_str("    }\n    return -1;\n}\n\n")
+
+    sb.push_str("static void wasi_host_init(int argc, char **argv) {\n")
+    sb.push_str("    wasi_argc = argc;\n")
+    sb.push_str("    wasi_argv = argv;\n")
+    sb.push_str("    memset(wasi_fds, 0, sizeof(wasi_fds));\n")
+    sb.push_str("    wasi_fds[0].in_use = 1; wasi_fds[0].host_fd = 0;\n")
+    sb.push_str("    wasi_fds[1].in_use = 1; wasi_fds[1].host_fd = 1;\n")
+    sb.push_str("    wasi_fds[2].in_use = 1; wasi_fds[2].host_fd = 2;\n")
+    sb.push_str("    wasi_fds[3].in_use = 1; wasi_fds[3].host_fd = -1; wasi_fds[3].is_preopen = 1; wasi_fds[3].is_dir = 1;\n")
+    sb.push_str("    wasi_fds[3].path = (char *)malloc(2); wasi_fds[3].path[0] = '/'; wasi_fds[3].path[1] = '\\0';\n")
+    sb.push_str("    char cwd_buf[4096];\n")
+    sb.push_str("    if (getcwd(cwd_buf, sizeof(cwd_buf)) != NULL) setenv(\"PWD\", cwd_buf, 1);\n")
+    sb.push_str("}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_args_sizes_get(uint32_t argc_ptr, uint32_t buf_size_ptr) {\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    uint32_t total = 0;\n")
+    sb.push_str("    for (int i = 0; i < wasi_argc; i++) total += (uint32_t)strlen(wasi_argv[i]) + 1u;\n")
+    sb.push_str("    store32(&m[argc_ptr], (uint32_t)wasi_argc);\n")
+    sb.push_str("    store32(&m[buf_size_ptr], total);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_args_get(uint32_t argv_ptr, uint32_t argv_buf_ptr) {\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    uint32_t cur = argv_buf_ptr;\n")
+    sb.push_str("    for (int i = 0; i < wasi_argc; i++) {\n")
+    sb.push_str("        size_t len = strlen(wasi_argv[i]) + 1;\n")
+    sb.push_str("        store32(&m[argv_ptr + (uint32_t)i * 4u], cur);\n")
+    sb.push_str("        memcpy(&m[cur], wasi_argv[i], len);\n")
+    sb.push_str("        cur += (uint32_t)len;\n")
+    sb.push_str("    }\n    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_environ_sizes_get(uint32_t count_ptr, uint32_t buf_size_ptr) {\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    uint32_t count = 0, total = 0;\n")
+    sb.push_str("    if (environ != NULL) {\n")
+    sb.push_str("        for (char **e = environ; *e != NULL; e++) { count++; total += (uint32_t)strlen(*e) + 1u; }\n")
+    sb.push_str("    }\n")
+    sb.push_str("    store32(&m[count_ptr], count);\n")
+    sb.push_str("    store32(&m[buf_size_ptr], total);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_environ_get(uint32_t env_ptr, uint32_t env_buf_ptr) {\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    uint32_t cur = env_buf_ptr, i = 0;\n")
+    sb.push_str("    if (environ != NULL) {\n")
+    sb.push_str("        for (char **e = environ; *e != NULL; e++, i++) {\n")
+    sb.push_str("            size_t len = strlen(*e) + 1;\n")
+    sb.push_str("            store32(&m[env_ptr + i * 4u], cur);\n")
+    sb.push_str("            memcpy(&m[cur], *e, len);\n")
+    sb.push_str("            cur += (uint32_t)len;\n")
+    sb.push_str("        }\n    }\n    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_clock_time_get(uint32_t id, uint64_t prec, uint32_t out_ptr) {\n")
+    sb.push_str("    (void)prec;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    struct timespec ts;\n")
+    sb.push_str("    clockid_t cid = (id == 0) ? CLOCK_REALTIME : CLOCK_MONOTONIC;\n")
+    sb.push_str("    if (clock_gettime(cid, &ts) != 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    uint64_t ns = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;\n")
+    sb.push_str("    store64(&m[out_ptr], ns);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_close(uint32_t fd) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use) return 8;\n")
+    sb.push_str("    if (fd < 3 || wasi_fds[fd].is_preopen) return 0;\n")
+    sb.push_str("    if (wasi_fds[fd].dirp != NULL) { closedir(wasi_fds[fd].dirp); wasi_fds[fd].dirp = NULL; }\n")
+    sb.push_str("    if (wasi_fds[fd].host_fd >= 0) close(wasi_fds[fd].host_fd);\n")
+    sb.push_str("    free(wasi_fds[fd].path);\n")
+    sb.push_str("    memset(&wasi_fds[fd], 0, sizeof(WasiFd));\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_fdstat_get(uint32_t fd, uint32_t buf_ptr) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use) return 8;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    memset(&m[buf_ptr], 0, 24);\n")
+    sb.push_str("    uint8_t ft = wasi_fds[fd].is_dir ? 3 : (fd < 3 ? (isatty((int)fd) ? 2 : 0) : 4);\n")
+    sb.push_str("    m[buf_ptr] = ft;\n")
+    sb.push_str("    store64(&m[buf_ptr + 8], UINT64_C(0x0FFFFFFF));\n")
+    sb.push_str("    store64(&m[buf_ptr + 16], UINT64_C(0x0FFFFFFF));\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_filestat_get(uint32_t fd, uint32_t buf_ptr) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use) return 8;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    struct stat st;\n")
+    sb.push_str("    int rc = wasi_fds[fd].host_fd >= 0 ? fstat(wasi_fds[fd].host_fd, &st) : stat(wasi_fds[fd].path, &st);\n")
+    sb.push_str("    if (rc != 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    wasi_write_filestat(&m[buf_ptr], &st);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_prestat_get(uint32_t fd, uint32_t buf_ptr) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use || !wasi_fds[fd].is_preopen) return 8;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    m[buf_ptr] = 0;\n")
+    sb.push_str("    store32(&m[buf_ptr + 4], (uint32_t)strlen(wasi_fds[fd].path));\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_prestat_dir_name(uint32_t fd, uint32_t path_ptr, uint32_t path_len) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use || !wasi_fds[fd].is_preopen) return 8;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    size_t n = strlen(wasi_fds[fd].path);\n")
+    sb.push_str("    if (n > path_len) n = path_len;\n")
+    sb.push_str("    memcpy(&m[path_ptr], wasi_fds[fd].path, n);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_read(uint32_t fd, uint32_t iovs_ptr, uint32_t iovs_len, uint32_t nread_ptr) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use || wasi_fds[fd].host_fd < 0) return 8;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    uint32_t total = 0;\n")
+    sb.push_str("    for (uint32_t i = 0; i < iovs_len; i++) {\n")
+    sb.push_str("        uint32_t p = load32(&m[iovs_ptr + i * 8u]);\n")
+    sb.push_str("        uint32_t n = load32(&m[iovs_ptr + i * 8u + 4u]);\n")
+    sb.push_str("        if (n == 0) continue;\n")
+    sb.push_str("        ssize_t got = read(wasi_fds[fd].host_fd, &m[p], n);\n")
+    sb.push_str("        if (got < 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("        total += (uint32_t)got;\n")
+    sb.push_str("        if ((uint32_t)got < n) break;\n")
+    sb.push_str("    }\n")
+    sb.push_str("    store32(&m[nread_ptr], total);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_readdir(uint32_t fd, uint32_t buf_ptr, uint32_t buf_len, uint64_t cookie, uint32_t used_ptr) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use) return 8;\n")
+    sb.push_str("    if (!wasi_fds[fd].is_dir) return 54;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    if (wasi_fds[fd].dirp == NULL || cookie == 0) {\n")
+    sb.push_str("        if (wasi_fds[fd].dirp != NULL) closedir(wasi_fds[fd].dirp);\n")
+    sb.push_str("        wasi_fds[fd].dirp = opendir(wasi_fds[fd].path);\n")
+    sb.push_str("        if (wasi_fds[fd].dirp == NULL) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("        wasi_fds[fd].dir_cookie = 0;\n    }\n")
+    sb.push_str("    while (wasi_fds[fd].dir_cookie < cookie) {\n")
+    sb.push_str("        if (readdir(wasi_fds[fd].dirp) == NULL) break;\n")
+    sb.push_str("        wasi_fds[fd].dir_cookie++;\n    }\n")
+    sb.push_str("    uint32_t off = 0;\n")
+    sb.push_str("    for (;;) {\n")
+    sb.push_str("        struct dirent *de = readdir(wasi_fds[fd].dirp);\n")
+    sb.push_str("        if (de == NULL) break;\n")
+    sb.push_str("        size_t nlen = strlen(de->d_name);\n")
+    sb.push_str("        if (off + 24u > buf_len) { off = buf_len; break; }\n")
+    sb.push_str("        wasi_fds[fd].dir_cookie++;\n")
+    sb.push_str("        store64(&m[buf_ptr + off], wasi_fds[fd].dir_cookie);\n")
+    sb.push_str("        store64(&m[buf_ptr + off + 8u], (uint64_t)de->d_ino);\n")
+    sb.push_str("        store32(&m[buf_ptr + off + 16u], (uint32_t)nlen);\n")
+    sb.push_str("        m[buf_ptr + off + 20u] = (de->d_type == DT_DIR) ? 3 : (de->d_type == DT_REG ? 4 : (de->d_type == DT_LNK ? 7 : 0));\n")
+    sb.push_str("        uint32_t room = buf_len - off - 24u;\n")
+    sb.push_str("        uint32_t k = (uint32_t)nlen < room ? (uint32_t)nlen : room;\n")
+    sb.push_str("        memcpy(&m[buf_ptr + off + 24u], de->d_name, k);\n")
+    sb.push_str("        if (k < nlen) { off = buf_len; break; }\n")
+    sb.push_str("        off += 24u + (uint32_t)nlen;\n")
+    sb.push_str("    }\n")
+    sb.push_str("    store32(&m[used_ptr], off);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_seek(uint32_t fd, uint64_t offset, uint32_t whence, uint32_t out_ptr) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use || wasi_fds[fd].host_fd < 0) return 8;\n")
+    sb.push_str("    int w = (whence == 0) ? SEEK_SET : (whence == 1 ? SEEK_CUR : SEEK_END);\n")
+    sb.push_str("    off_t r = lseek(wasi_fds[fd].host_fd, (off_t)(int64_t)offset, w);\n")
+    sb.push_str("    if (r < 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    store64(&(*" ++ mod_prefix ++ "_memory)[out_ptr], (uint64_t)r);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_fd_write(uint32_t fd, uint32_t iovs_ptr, uint32_t iovs_len, uint32_t nwritten_ptr) {\n")
+    sb.push_str("    if (fd >= WASI_MAX_FDS || !wasi_fds[fd].in_use || wasi_fds[fd].host_fd < 0) return 8;\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    uint32_t total = 0;\n")
+    sb.push_str("    for (uint32_t i = 0; i < iovs_len; i++) {\n")
+    sb.push_str("        uint32_t p = load32(&m[iovs_ptr + i * 8u]);\n")
+    sb.push_str("        uint32_t n = load32(&m[iovs_ptr + i * 8u + 4u]);\n")
+    sb.push_str("        if (n == 0) continue;\n")
+    sb.push_str("        ssize_t w = write(wasi_fds[fd].host_fd, &m[p], n);\n")
+    sb.push_str("        if (w < 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("        total += (uint32_t)w;\n")
+    sb.push_str("        if ((uint32_t)w < n) break;\n")
+    sb.push_str("    }\n")
+    sb.push_str("    store32(&m[nwritten_ptr], total);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_path_create_directory(uint32_t fd, uint32_t p_ptr, uint32_t p_len) {\n")
+    sb.push_str("    char path[4096];\n")
+    sb.push_str("    int err = wasi_resolve_path(fd, p_ptr, p_len, path, sizeof(path));\n")
+    sb.push_str("    if (err != 0) return wasi_errno_from_posix(err);\n")
+    sb.push_str("    if (mkdir(path, 0755) != 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_path_filestat_get(uint32_t fd, uint32_t flags, uint32_t p_ptr, uint32_t p_len, uint32_t buf_ptr) {\n")
+    sb.push_str("    char path[4096];\n")
+    sb.push_str("    int err = wasi_resolve_path(fd, p_ptr, p_len, path, sizeof(path));\n")
+    sb.push_str("    if (err != 0) return wasi_errno_from_posix(err);\n")
+    sb.push_str("    struct stat st;\n")
+    sb.push_str("    int rc = (flags & 1u) ? stat(path, &st) : lstat(path, &st);\n")
+    sb.push_str("    if (rc != 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    wasi_write_filestat(&(*" ++ mod_prefix ++ "_memory)[buf_ptr], &st);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_path_open(uint32_t dirfd, uint32_t dirflags, uint32_t p_ptr, uint32_t p_len, uint32_t oflags, uint64_t rights_base, uint64_t rights_inh, uint32_t fdflags, uint32_t out_fd_ptr) {\n")
+    sb.push_str("    (void)rights_inh;\n")
+    sb.push_str("    char path[4096];\n")
+    sb.push_str("    int err = wasi_resolve_path(dirfd, p_ptr, p_len, path, sizeof(path));\n")
+    sb.push_str("    if (err != 0) return wasi_errno_from_posix(err);\n")
+    sb.push_str("    int slot = wasi_alloc_fd();\n")
+    sb.push_str("    if (slot < 0) return 41;\n")
+    sb.push_str("    struct stat st;\n")
+    sb.push_str("    int exists = ((dirflags & 1u) ? stat(path, &st) : lstat(path, &st)) == 0;\n")
+    sb.push_str("    if ((oflags & 2u) || (exists && S_ISDIR(st.st_mode))) {\n")
+    sb.push_str("        if (!exists) return 44;\n")
+    sb.push_str("        if (!S_ISDIR(st.st_mode)) return 54;\n")
+    sb.push_str("        wasi_fds[slot].in_use = 1; wasi_fds[slot].host_fd = -1; wasi_fds[slot].is_dir = 1;\n")
+    sb.push_str("        wasi_fds[slot].path = strdup(path);\n")
+    sb.push_str("        store32(&(*" ++ mod_prefix ++ "_memory)[out_fd_ptr], (uint32_t)slot);\n")
+    sb.push_str("        return 0;\n    }\n")
+    sb.push_str("    int want_r = (rights_base & 2u) != 0, want_w = (rights_base & 64u) != 0;\n")
+    sb.push_str("    int fl = want_w ? (want_r ? O_RDWR : O_WRONLY) : O_RDONLY;\n")
+    sb.push_str("    if (oflags & 1u) fl |= O_CREAT;\n")
+    sb.push_str("    if (oflags & 4u) fl |= O_EXCL;\n")
+    sb.push_str("    if (oflags & 8u) fl |= O_TRUNC;\n")
+    sb.push_str("    if (fdflags & 1u) fl |= O_APPEND;\n")
+    sb.push_str("    int hfd = open(path, fl, 0644);\n")
+    sb.push_str("    if (hfd < 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    wasi_fds[slot].in_use = 1; wasi_fds[slot].host_fd = hfd; wasi_fds[slot].is_dir = 0;\n")
+    sb.push_str("    wasi_fds[slot].path = strdup(path);\n")
+    sb.push_str("    store32(&(*" ++ mod_prefix ++ "_memory)[out_fd_ptr], (uint32_t)slot);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_path_readlink(uint32_t fd, uint32_t p_ptr, uint32_t p_len, uint32_t buf_ptr, uint32_t buf_len, uint32_t used_ptr) {\n")
+    sb.push_str("    char path[4096];\n")
+    sb.push_str("    int err = wasi_resolve_path(fd, p_ptr, p_len, path, sizeof(path));\n")
+    sb.push_str("    if (err != 0) return wasi_errno_from_posix(err);\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    ssize_t n = readlink(path, (char *)&m[buf_ptr], buf_len);\n")
+    sb.push_str("    if (n < 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    store32(&m[used_ptr], (uint32_t)n);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_path_remove_directory(uint32_t fd, uint32_t p_ptr, uint32_t p_len) {\n")
+    sb.push_str("    char path[4096];\n")
+    sb.push_str("    int err = wasi_resolve_path(fd, p_ptr, p_len, path, sizeof(path));\n")
+    sb.push_str("    if (err != 0) return wasi_errno_from_posix(err);\n")
+    sb.push_str("    if (rmdir(path) != 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_path_rename(uint32_t fd1, uint32_t p1, uint32_t n1, uint32_t fd2, uint32_t p2, uint32_t n2) {\n")
+    sb.push_str("    char a[4096], b[4096];\n")
+    sb.push_str("    int e1 = wasi_resolve_path(fd1, p1, n1, a, sizeof(a));\n")
+    sb.push_str("    if (e1 != 0) return wasi_errno_from_posix(e1);\n")
+    sb.push_str("    int e2 = wasi_resolve_path(fd2, p2, n2, b, sizeof(b));\n")
+    sb.push_str("    if (e2 != 0) return wasi_errno_from_posix(e2);\n")
+    sb.push_str("    if (rename(a, b) != 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_path_symlink(uint32_t old_ptr, uint32_t old_len, uint32_t fd, uint32_t new_ptr, uint32_t new_len) {\n")
+    sb.push_str("    char target[4096], linkp[4096];\n")
+    sb.push_str("    if (old_len >= sizeof(target)) return 37;\n")
+    sb.push_str("    memcpy(target, &(*" ++ mod_prefix ++ "_memory)[old_ptr], old_len);\n")
+    sb.push_str("    target[old_len] = '\\0';\n")
+    sb.push_str("    int err = wasi_resolve_path(fd, new_ptr, new_len, linkp, sizeof(linkp));\n")
+    sb.push_str("    if (err != 0) return wasi_errno_from_posix(err);\n")
+    sb.push_str("    if (symlink(target, linkp) != 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_path_unlink_file(uint32_t fd, uint32_t p_ptr, uint32_t p_len) {\n")
+    sb.push_str("    char path[4096];\n")
+    sb.push_str("    int err = wasi_resolve_path(fd, p_ptr, p_len, path, sizeof(path));\n")
+    sb.push_str("    if (err != 0) return wasi_errno_from_posix(err);\n")
+    sb.push_str("    if (unlink(path) != 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_poll_oneoff(uint32_t subs_ptr, uint32_t events_ptr, uint32_t nsubs, uint32_t nevents_ptr) {\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    uint32_t count = 0;\n")
+    sb.push_str("    for (uint32_t i = 0; i < nsubs; i++) {\n")
+    sb.push_str("        uint32_t s = subs_ptr + i * 48u;\n")
+    sb.push_str("        uint64_t udata = load64(&m[s]);\n")
+    sb.push_str("        uint8_t tag = m[s + 8u];\n")
+    sb.push_str("        if (tag != 0) return 52;\n")
+    sb.push_str("        uint64_t timeout = load64(&m[s + 24u]);\n")
+    sb.push_str("        uint16_t flags = load16(&m[s + 40u]);\n")
+    sb.push_str("        uint64_t ns = timeout;\n")
+    sb.push_str("        if ((flags & 1u) != 0) {\n")
+    sb.push_str("            struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);\n")
+    sb.push_str("            uint64_t now_ns = (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;\n")
+    sb.push_str("            ns = timeout > now_ns ? timeout - now_ns : 0;\n")
+    sb.push_str("        }\n")
+    sb.push_str("        if (ns > 0) {\n")
+    sb.push_str("            struct timespec req;\n")
+    sb.push_str("            req.tv_sec = (time_t)(ns / UINT64_C(1000000000));\n")
+    sb.push_str("            req.tv_nsec = (long)(ns % UINT64_C(1000000000));\n")
+    sb.push_str("            nanosleep(&req, NULL);\n")
+    sb.push_str("        }\n")
+    sb.push_str("        uint32_t e = events_ptr + count * 32u;\n")
+    sb.push_str("        store64(&m[e], udata);\n")
+    sb.push_str("        store16(&m[e + 8u], 0);\n")
+    sb.push_str("        m[e + 10u] = 0;\n")
+    sb.push_str("        count++;\n")
+    sb.push_str("    }\n")
+    sb.push_str("    store32(&m[nevents_ptr], count);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("void wasi_snapshot_preview1_proc_exit(uint32_t code) {\n")
+    sb.push_str("    exit((int)code);\n}\n\n")
+
+    sb.push_str("uint32_t wasi_snapshot_preview1_random_get(uint32_t buf_ptr, uint32_t buf_len) {\n")
+    sb.push_str("    uint8_t *m = *" ++ mod_prefix ++ "_memory;\n")
+    sb.push_str("    int rfd = open(\"/dev/urandom\", O_RDONLY);\n")
+    sb.push_str("    if (rfd < 0) return wasi_errno_from_posix(errno);\n")
+    sb.push_str("    uint32_t done = 0;\n")
+    sb.push_str("    while (done < buf_len) {\n")
+    sb.push_str("        ssize_t n = read(rfd, &m[buf_ptr + done], buf_len - done);\n")
+    sb.push_str("        if (n <= 0) { close(rfd); return 29; }\n")
+    sb.push_str("        done += (uint32_t)n;\n")
+    sb.push_str("    }\n")
+    sb.push_str("    close(rfd);\n")
+    sb.push_str("    return 0;\n}\n\n")
+
+    sb.push_str("int main(int argc, char **argv) {\n")
+    sb.push_str("    wasi_host_init(argc, argv);\n")
+    sb.push_str("    " ++ mod_prefix ++ "__start();\n")
+    sb.push_str("    return 0;\n}\n")
+    sb.to_str()
+
+// ── CLI entry point ────────────────────────────────────────────────────────
+
+fn print_usage():
+    eprint("Usage: with run tools/wasm2c.with <in.wasm> <out.c> [options]")
+    eprint("       with run tools/wasm2c.with <in.wasm> --check")
+    eprint("Options:")
+    eprint("  --module=<name>      C symbol prefix (default: wasm)")
+    eprint("  --endian=little|big  Target endianness (default: little)")
+    eprint("  --standalone         Append portable C99 WASI preview1 host + main()")
+    eprint("  --emit-wasi=<path>   Write standalone WASI host runtime to <path>")
+    eprint("  --check              Validate and summarize sections without writing C")
+
+fn main:
+    let argv = args()
+    if argv.len() < 2:
+        print_usage()
+        exit_code(1)
+
+    var pos_args = []
+    var mod_prefix = "wasm"
+    var is_big_endian = false
+    var standalone = false
+    var emit_wasi_path = ""
+    var check_only = false
+
+    var i: i64 = 1
+    while i < argv.len():
+        let a = argv[i]
+        if a == "--help" or a == "-h":
+            print_usage()
+            exit_code(0)
+        else if a == "--standalone":
+            standalone = true
+        else if a == "--check":
+            check_only = true
+        else if a == "big" or a == "--endian=big":
+            is_big_endian = true
+        else if a == "little" or a == "--endian=little":
+            is_big_endian = false
+        else if a.starts_with("--module="):
+            mod_prefix = sanitize_c_ident(a.slice(9, a.len()))
+        else if a.starts_with("--emit-wasi="):
+            emit_wasi_path = a.slice(12, a.len())
+        else if a.starts_with("--"):
+            fail("unknown option: " ++ a)
+        else:
+            pos_args.push(a)
+        i = i + 1
+
+    if pos_args.len() < 1:
+        print_usage()
+        exit_code(1)
+
+    let in_path = pos_args[0]
+    let read_res = read_file(in_path)
+    let bytes = match read_res:
+        Ok(b) => b
+        Err(e) => fail("could not read " ++ in_path ++ ": " ++ e.message())
+
+    let mod = decode_module(bytes)
+
+    if check_only:
+        print(f"ok: {in_path}")
+        print(f"  types={mod.types.len()} imports={mod.imports.len()} funcs={mod.func_types.len()} tables={mod.tables.len()} mems={mod.mems.len()} globals={mod.globals.len()}")
+        print(f"  exports={mod.exports.len()} elems={mod.elems.len()} bodies={mod.bodies.len()} datas={mod.datas.len()} custom={mod.custom_sections.len()}")
+        exit_code(0)
+
+    if pos_args.len() < 2:
+        fail("missing output .c path (or pass --check)")
+    let out_path = pos_args[1]
+
+    var tr = Wasm2C {
+        mod_prefix,
+        is_big_endian,
+        bytes,
+        mod,
+        out: StringBuilder.new(),
+    }
+    tr.translate_module()
+    if standalone:
+        tr.out.push_str("\n")
+        tr.out.push_str(build_wasi_host_c(mod_prefix, true))
+
+    if write_file(out_path, tr.out.to_str()) != 0:
+        fail("could not write output file: " ++ out_path)
+
+    if emit_wasi_path.len() > 0:
+        if write_file(emit_wasi_path, build_wasi_host_c(mod_prefix, false)) != 0:
+            fail("could not write WASI host file: " ++ emit_wasi_path)

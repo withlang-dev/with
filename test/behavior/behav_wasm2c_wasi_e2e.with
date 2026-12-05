@@ -1,0 +1,79 @@
+//! expect-stdout: ok
+// #2363: end-to-end With -> wasm32 -> tools/wasm2c.with --standalone ->
+// with cc -> native execution, exercising WASI preview1 stdio, multi-arg
+// argv (rt_core.with target-width pointer stride), env, filesystem I/O,
+// linear-memory heap growth, and process exit codes.
+
+use pre_d_build_runner
+use std.fs
+use std.process
+use std.sysinfo
+
+fn main:
+    let root = p7_repo_root()
+    let tool = p7_join(root, "tools/wasm2c.with")
+    let case_dir = p7_prepare_case("wasm2c_wasi_e2e_2363", "wasm2c_wasi_e2e")
+
+    // 1. Build tools/wasm2c.with with the compiler under test.
+    let tool_bin = p7_join(case_dir, if os() == "Windows": "wasm2c.exe" else: "wasm2c")
+    let built_tool = p7_run(case_dir, "build_wasm2c", "build\0" ++ tool ++ "\0-o\0" ++ tool_bin ++ "\0")
+    p7_assert_success(built_tool, "build tools/wasm2c.with")
+
+    // 2. Compile a real With program to wasm32 covering args, env, fs, heap, exit.
+    let prog_src =
+        "use std.fs\n" ++
+        "use std.process\n" ++
+        "use std.sysinfo\n\n" ++
+        "fn main:\n" ++
+        "    let argv = args()\n" ++
+        "    print(f\"argc={argv.len()} a1={argv[1]} a2={argv[2]}\")\n" ++
+        "    print(f\"env={env(\\\"WASM2C_E2E_ENV\\\")} os={os()} arch={arch()}\")\n" ++
+        "    let scratch = \"wasi_e2e_file.txt\"\n" ++
+        "    assert(write_file(scratch, \"alpha|beta\") == 0)\n" ++
+        "    let got = read_file(scratch) ?? \"\"\n" ++
+        "    print(f\"fs={got}\")\n" ++
+        "    assert(file_exists(scratch))\n" ++
+        "    assert(remove_file(scratch) == 0)\n" ++
+        "    assert(not file_exists(scratch))\n" ++
+        "    var xs: List[i64] = []\n" ++
+        "    var i: i64 = 0\n" ++
+        "    var sum: i64 = 0\n" ++
+        "    while i < 2000:\n" ++
+        "        xs.push(i * 3)\n" ++
+        "        sum = sum + xs[i]\n" ++
+        "        i = i + 1\n" ++
+        "    print(f\"sum={sum}\")\n" ++
+        "    exit_code(5)\n"
+    let prog_path = p7_join(case_dir, "guest.with")
+    let wasm_path = p7_join(case_dir, "guest.wasm")
+    let c_path = p7_join(case_dir, "guest.c")
+    let wasi_path = p7_join(case_dir, "wasi_host.c")
+    assert(write_file(prog_path, prog_src) == 0)
+
+    let built_wasm = p7_run(case_dir, "build_guest_wasm", "build\0--target=wasm32\0" ++ prog_path ++ "\0-o\0" ++ wasm_path ++ "\0")
+    p7_assert_success(built_wasm, "compile guest.with for wasm32")
+
+    // 3. Translate guest.wasm -> guest.c (--standalone) and also test --emit-wasi.
+    let tr = run_to_files_in(case_dir, &[tool_bin, wasm_path, c_path, "--standalone", "--emit-wasi=" ++ wasi_path], p7_join(case_dir, "tr.out"), p7_join(case_dir, "tr.err"))
+    assert(tr.code == 0)
+    assert(file_exists(c_path))
+    assert(file_exists(wasi_path))
+
+    // 4. On POSIX hosts, compile the standalone C with `with cc` and run natively.
+    if os() != "Windows":
+        let native_bin = p7_join(case_dir, "guest_native")
+        let cc_res = p7_run(case_dir, "compile_guest_c", "cc\0-O1\0-std=c99\0-Wno-unused-label\0" ++ c_path ++ "\0-lm\0-o\0" ++ native_bin ++ "\0")
+        p7_assert_success(cc_res, "compile standalone guest.c with with cc")
+
+        let prev_env = env("WASM2C_E2E_ENV")
+        assert(set_env("WASM2C_E2E_ENV", "hello-wasi") == 0)
+        let ran = run_to_files_in(case_dir, &[native_bin, "first-arg", "second-arg"], p7_join(case_dir, "run.out"), p7_join(case_dir, "run.err"))
+        let _restore = set_env("WASM2C_E2E_ENV", prev_env)
+        assert(ran.code == 5)
+        let out_text = read_file(p7_join(case_dir, "run.out")) ?? ""
+        assert(out_text.contains("argc=3 a1=first-arg a2=second-arg\n"))
+        assert(out_text.contains("env=hello-wasi os=Wasi arch=wasm32\n"))
+        assert(out_text.contains("fs=alpha|beta\n"))
+        assert(out_text.contains("sum=5997000\n"))
+
+    print("ok")
