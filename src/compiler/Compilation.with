@@ -482,6 +482,8 @@ impl Compilation:
         taken_zcu.bundle_corpus = with_str_clone_ref(corpus)
         if bundle_corpus_is_pkg(corpus) and taken_zcu.import_root_dir.len() == 0:
             taken_zcu.import_root_dir = bundle_corpus_base(corpus)
+        else if bundle_corpus_is_named_tree(corpus) and taken_zcu.import_root_dir.len() == 0:
+            taken_zcu.import_root_dir = bundle_corpus_tree_root(corpus)
         zcu = taken_zcu
 
     // The exported-declaration model of the corpus in the finalized Sema
@@ -574,6 +576,9 @@ impl Compilation:
     // (#761: never a mixed-ABI link); an unstamped compiler (stage1) carries
     // no identity to compare, so it links on the bootstrap plan's trust.
     mut fn load_one_bundle(prefix_path: &str, pkg_dir_override: &str) -> bool:
+        load_one_bundle_with_tree_dir(prefix_path, pkg_dir_override, "")
+
+    mut fn load_one_bundle_with_tree_dir(prefix_path: &str, pkg_dir_override: &str, fallback_tree_dir: &str) -> bool:
         let obj_path = prefix_path ++ ".o"
         let manifest_path = prefix_path ++ ".manifest"
         let wi_path = prefix_path ++ ".wi"
@@ -635,6 +640,10 @@ impl Compilation:
         let bundled_package = link_stage_bundle_manifest_field(manifest, "package")
         if pkg_dir_override.len() > 0 and bundled_package.len() > 0:
             bundle_register_package_dir(pkg_dir_override, "<pkg:" ++ bundled_package ++ ">")
+        else if bundled_package.len() == 0:
+            let tree_dir = if pkg_dir_override.len() > 0: with_str_clone_ref(pkg_dir_override) else: with_str_clone_ref(fallback_tree_dir)
+            if tree_dir.len() > 0:
+                bundle_register_tree_sections(tree_dir, wi_text)
         if (if bundled_package.len() > 0: bundle_interfaces_register_package_wi(bundled_package, wi_text) else: bundle_interfaces_register_wi(wi_text)) == 0:
             with_eprint("error: --link-bundle: no `module <path>` sections in " ++ wi_path)
             return false
@@ -652,6 +661,9 @@ impl Compilation:
         true
 
     mut fn load_link_bundles() -> bool:
+        load_link_bundles_for("")
+
+    mut fn load_link_bundles_for(entry_path: &str) -> bool:
         if link_bundles_loaded:
             return true
         link_bundles_loaded = true
@@ -659,8 +671,18 @@ impl Compilation:
             bundle_reset_compilation_state()
         if bundle_corpus_is_pkg(bundle_corpus):
             bundle_register_package_dir(bundle_corpus_base(bundle_corpus), bundle_corpus_pkg_prefix(bundle_corpus))
+        else if bundle_corpus_is_named_tree(bundle_corpus):
+            bundle_register_named_tree(bundle_corpus)
         if not register_embedded_bundle_interfaces():
             return false
+        let fallback_tree_dir = if bundle_corpus_is_named_tree(bundle_corpus):
+            bundle_corpus_tree_root(bundle_corpus)
+        else if zcu.import_root_dir.len() > 0:
+            with_str_clone_ref(zcu.import_root_dir)
+        else if entry_path.len() > 0:
+            frontend_dirname(entry_path)
+        else:
+            ""
         for spec in link_bundles:
             var prefix = with_str_clone_ref(spec)
             var pkg_dir = ""
@@ -670,7 +692,7 @@ impl Compilation:
                 if runtime_file_exists(rhs ++ ".manifest") != 0 or runtime_file_exists(spec ++ ".manifest") == 0:
                     pkg_dir = spec.slice(0, eq)
                     prefix = rhs
-            if not load_one_bundle(prefix, pkg_dir):
+            if not load_one_bundle_with_tree_dir(prefix, pkg_dir, fallback_tree_dir):
                 return false
         true
 
@@ -879,7 +901,7 @@ impl Compilation:
 
     mut fn compile_file(path: &str) -> AstPool:
         compilation_debug_init("Compilation.compile_file:start " ++ path)
-        if not load_link_bundles() or not prepare_package_bundles(path, ""):
+        if not load_link_bundles_for(path) or not prepare_package_bundles(path, ""):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let pool = taken_zcu.compile_file_frontend_with_config(path, project_config_for_source(path))
@@ -889,7 +911,7 @@ impl Compilation:
 
     mut fn compile_file_with_config(path: &str, cfg: ProjectConfig) -> AstPool:
         compilation_debug_init("Compilation.compile_file_with_config:start " ++ path)
-        if not load_link_bundles() or not prepare_package_bundles(path, ""):
+        if not load_link_bundles_for(path) or not prepare_package_bundles(path, ""):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let pool = taken_zcu.compile_file_frontend_with_config(path, apply_runtime_config(cfg))
@@ -899,7 +921,7 @@ impl Compilation:
 
     mut fn compile_entry_file(path: &str) -> AstPool:
         compilation_debug_init("Compilation.compile_entry_file:start " ++ path)
-        if not load_link_bundles() or not prepare_package_bundles(path, ""):
+        if not load_link_bundles_for(path) or not prepare_package_bundles(path, ""):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let pool = taken_zcu.compile_file_frontend_entry_with_config(path, project_config_for_source(path))
@@ -909,7 +931,7 @@ impl Compilation:
 
     mut fn compile_entry_file_with_config(path: &str, cfg: ProjectConfig) -> AstPool:
         compilation_debug_init("Compilation.compile_entry_file_with_config:start " ++ path)
-        if not load_link_bundles() or not prepare_package_bundles(path, ""):
+        if not load_link_bundles_for(path) or not prepare_package_bundles(path, ""):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let pool = taken_zcu.compile_file_frontend_entry_with_config(path, apply_runtime_config(cfg))
@@ -1268,7 +1290,7 @@ impl Compilation:
         build_binary_to_path(source_path, output_dir ++ "/" ++ stem)
 
     mut fn compile_source_text(source_path: &str, source_text: &str) -> AstPool:
-        if not load_link_bundles() or not prepare_package_bundles(source_path, source_text):
+        if not load_link_bundles_for(source_path) or not prepare_package_bundles(source_path, source_text):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let source_dir = frontend_dirname(source_path)
@@ -1284,7 +1306,7 @@ impl Compilation:
         pool
 
     mut fn compile_source_text_with_config(source_path: &str, source_text: &str, cfg: ProjectConfig) -> AstPool:
-        if not load_link_bundles() or not prepare_package_bundles(source_path, source_text):
+        if not load_link_bundles_for(source_path) or not prepare_package_bundles(source_path, source_text):
             return AstPool.new()
         let taken_zcu = move self.zcu
         let source_dir = frontend_dirname(source_path)
@@ -1315,7 +1337,7 @@ impl Compilation:
         if source_paths.len() == 0 or source_texts.len() == 0 or source_paths.len() != source_texts.len():
             runtime_eprint("error: compile_entry_source_texts requires matching non-empty source paths and texts")
             return AstPool.new()
-        if not load_link_bundles() or not prepare_package_bundles(source_paths[0], source_texts[0]):
+        if not load_link_bundles_for(source_paths[0]) or not prepare_package_bundles(source_paths[0], source_texts[0]):
             return AstPool.new()
         var taken_zcu = move self.zcu
         let source_path = source_paths[0]
@@ -1514,6 +1536,24 @@ impl Compilation:
         execute_binary_link_plan(link_plan)
 
     mut fn emit_object_to_path(source_path: &str, obj_path: &str) -> str:
+        // #684 (D50): a named intra-package tree bundle (`tree:<name>=<root>...`)
+        // must produce checkout-independent `.o` files even with DWARF debug info.
+        // Scope `WITH_FILE_PREFIX_MAP` to `<root>=/tree/<name>` unless the caller
+        // already provided a prefix map, and restore it on return.
+        let prev_prefix_map = runtime_getenv("WITH_FILE_PREFIX_MAP")
+        var scoped_prefix_map = false
+        if prev_prefix_map.len() == 0 and bundle_corpus_is_named_tree(bundle_corpus):
+            let root = bundle_normalize_dir(bundle_corpus_tree_root(bundle_corpus))
+            let name = bundle_corpus_tree_name(bundle_corpus)
+            if root.len() > 0 and name.len() > 0:
+                runtime_setenv("WITH_FILE_PREFIX_MAP", root ++ "=/tree/" ++ name)
+                scoped_prefix_map = true
+        let out = emit_object_to_path_inner(source_path, obj_path)
+        if scoped_prefix_map:
+            runtime_setenv("WITH_FILE_PREFIX_MAP", prev_prefix_map)
+        out
+
+    mut fn emit_object_to_path_inner(source_path: &str, obj_path: &str) -> str:
         let output_dir = link_stage_dirname(obj_path)
         if not compilation_ensure_output_dir(output_dir):
             return ""
@@ -1602,7 +1642,7 @@ impl Compilation:
         // directories says nothing and stays in the checkout's package.
         if bundle_corpus_is_pkg(bundle_corpus):
             text = text ++ "package " ++ bundle_corpus_pkg_name(bundle_corpus) ++ "\n"
-        else if bundle_corpus_is_tree(bundle_corpus) and not bundle_corpus_is_stdpkg(bundle_corpus):
+        else if bundle_corpus_is_tree(bundle_corpus) and not bundle_corpus_is_stdpkg(bundle_corpus) and not bundle_corpus_is_named_tree(bundle_corpus):
             let first_dir = bundle_corpus_base(bundle_corpus).split(",")[0]
             if runtime_read_file(first_dir ++ "/with.toml").len() > 0: text = text ++ "package " ++ sema_package_display(first_dir) ++ "\n"
         if fingerprint.len() > 0:

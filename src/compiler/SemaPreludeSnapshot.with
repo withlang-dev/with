@@ -19,6 +19,7 @@ use InternPool
 use Sema
 use SemaDecl
 use SemaTypes
+use compiler.BundleInterfaces
 use compiler.PreludeSnapshot
 use compiler.Runtime
 use std.collections.HashMap
@@ -1200,7 +1201,7 @@ fn sema_prelude_can_split(sema: &Sema, prelude_decls: i32) -> bool:
     let dc = sema.ast.decl_count()
     if prelude_decls <= 0 or prelude_decls > dc:
         return false
-    if sema.interface_eager != 0 or sema.bundle_corpus.len() > 0 or sema.allow_legacy_explicit_self != 0:
+    if sema.interface_eager != 0 or bundle_corpus_affects_prelude(sema.bundle_corpus) or sema.allow_legacy_explicit_self != 0:
         return false
     if sema.literal_decisions.len() > 0 or sema.field_decisions.len() > 0 or sema.collect_field_demands != 0:
         return false

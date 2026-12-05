@@ -1,0 +1,277 @@
+//! expect-stdout: ok
+
+// #684 Phase 1: multi-bundle intra-package tree plumbing (G2, G3, G5):
+// - G3: relocatable intra-package `tree:<name>=<root>[:<rels>]` corpus &
+//   stem dotted-name fix (byte-identical `.o`, `.wi`, `.manifest` across dirs).
+// - G2: cross-bundle inherent `impl` for intra-package `tree:` bundles while
+//   preserving orphan-impl refusal for user `pkg:` bundles.
+// - G5: `#682` v2 prelude snapshots enabled for `tree:`/`pkg:`/`stdpkg:` bundles
+//   with 0-diff `.o` and `.wi` parity vs `WITH_NO_PRELUDE_SNAPSHOT=1`.
+
+use compiler.BundleInterfaces
+use compiler.Runtime
+
+fn run_argv(argv: &str, out_path: &str, err_path: &str) -> i32:
+    runtime_exec_argv_capture(argv, out_path, err_path, 120000)
+
+fn argv_push(argv: &str, arg: &str) -> str:
+    argv ++ arg ++ "\0"
+
+fn write_tree_fixture(dir: &str):
+    assert(runtime_mkdir_p(dir) == 0)
+    let a_src = "type Foo {\n    x: i32,\n}\n\nfn make_foo(x: i32) -> Foo:\n    Foo { x }\n"
+    let b_src = "use a\n\nimpl Foo:\n    fn bumped -> i32:\n        x + 1\n"
+    let main_src = "use a\nuse b\n\nfn main:\n    print(f\"{make_foo(41).bumped()}\")\n"
+    assert(runtime_write_file(dir ++ "/a.with", a_src) == 0)
+    assert(runtime_write_file(dir ++ "/b.with", b_src) == 0)
+    assert(runtime_write_file(dir ++ "/main.with", main_src) == 0)
+
+fn build_layer_a(compiler: &str, src_dir: &str, out_dir: &str) -> i32:
+    assert(runtime_mkdir_p(out_dir) == 0)
+    var argv = ""
+    argv = argv_push(argv, compiler)
+    argv = argv_push(argv, "build")
+    argv = argv_push(argv, src_dir ++ "/a.with")
+    argv = argv_push(argv, "--emit-obj")
+    argv = argv_push(argv, "--bundle-corpus")
+    argv = argv_push(argv, "tree:layer_a=" ++ src_dir ++ ":a.with")
+    argv = argv_push(argv, "--emit-bundle-interface")
+    argv = argv_push(argv, out_dir ++ "/layer_a.wi")
+    argv = argv_push(argv, "--emit-bundle-manifest")
+    argv = argv_push(argv, out_dir ++ "/layer_a.manifest")
+    argv = argv_push(argv, "-O1")
+    argv = argv_push(argv, "-o")
+    argv = argv_push(argv, out_dir ++ "/layer_a.o")
+    run_argv(argv, out_dir ++ "/layer_a.stdout", out_dir ++ "/layer_a.stderr")
+
+fn build_layer_b(compiler: &str, src_dir: &str, layer_a_prefix: &str, out_dir: &str) -> i32:
+    assert(runtime_mkdir_p(out_dir) == 0)
+    var argv = ""
+    argv = argv_push(argv, compiler)
+    argv = argv_push(argv, "build")
+    argv = argv_push(argv, src_dir ++ "/b.with")
+    argv = argv_push(argv, "--emit-obj")
+    argv = argv_push(argv, "--bundle-corpus")
+    argv = argv_push(argv, "tree:layer_b=" ++ src_dir ++ ":b.with")
+    argv = argv_push(argv, "--link-bundle")
+    argv = argv_push(argv, layer_a_prefix)
+    argv = argv_push(argv, "--emit-bundle-interface")
+    argv = argv_push(argv, out_dir ++ "/layer_b.wi")
+    argv = argv_push(argv, "--emit-bundle-manifest")
+    argv = argv_push(argv, out_dir ++ "/layer_b.manifest")
+    argv = argv_push(argv, "-O1")
+    argv = argv_push(argv, "-o")
+    argv = argv_push(argv, out_dir ++ "/layer_b.o")
+    run_argv(argv, out_dir ++ "/layer_b.stdout", out_dir ++ "/layer_b.stderr")
+
+fn test_unit_helpers():
+    // Named relocatable tree corpus parsing & containment.
+    let c1 = "tree:layer_a=/tmp/work_one/src:a.with,sub/helper"
+    let c2 = "tree:layer_a=/tmp/other_checkout_dir/src:a.with,sub/helper"
+    assert(bundle_corpus_is_tree(c1))
+    assert(bundle_corpus_is_named_tree(c1))
+    assert(not bundle_corpus_is_package(c1))
+    assert(bundle_corpus_tree_name(c1) == "layer_a")
+    assert(bundle_corpus_tree_prefix(c1) == "<tree:layer_a>")
+    assert(bundle_corpus_tree_root(c1) == "/tmp/work_one/src")
+    assert(bundle_corpus_tree_rels(c1) == "a.with,sub/helper")
+    assert(bundle_corpus_contains(c1, "<tree:layer_a>/a.with"))
+    assert(bundle_corpus_contains(c1, "<tree:layer_a>/sub/helper.with"))
+    assert(bundle_corpus_contains(c1, "<tree:layer_a>/sub/helper/leaf.with"))
+    assert(not bundle_corpus_contains(c1, "<tree:layer_a>/other.with"))
+    assert(not bundle_corpus_contains(c1, "<tree:layer_b>/a.with"))
+
+    // Checkout-independent bundle initializer symbol.
+    assert(bundle_init_symbol(c1) == bundle_init_symbol(c2))
+    assert(bundle_init_symbol(c1) != bundle_init_symbol("tree:layer_b=/tmp/work_one/src:b.with"))
+
+    // Dotted names for named trees and legacy stem entries.
+    assert(bundle_tree_module_dotted_name(c1, "<tree:layer_a>/a.with") == "a")
+    assert(bundle_tree_module_dotted_name(c1, "<tree:layer_a>/sub/helper.with") == "sub.helper")
+    assert(bundle_tree_module_dotted_name(c1, "<tree:layer_a>/sub/helper/leaf.with") == "sub.helper.leaf")
+    assert(bundle_tree_module_dotted_name(c1, "<tree:layer_a>/other.with") == "")
+
+    let stem_corpus = "tree:/tmp/src/Ast,/tmp/src/Span"
+    assert(bundle_corpus_contains(stem_corpus, "/tmp/src/Ast.with"))
+    assert(bundle_tree_module_dotted_name(stem_corpus, "/tmp/src/Ast.with") == "Ast")
+    assert(bundle_tree_module_dotted_name(stem_corpus, "/tmp/src/Span.with") == "Span")
+    assert(bundle_tree_module_dotted_name(stem_corpus, "/tmp/src/Other.with") == "")
+
+    // G5 prelude-snapshot corpus eligibility.
+    assert(not bundle_corpus_affects_prelude(""))
+    assert(not bundle_corpus_affects_prelude(c1))
+    assert(not bundle_corpus_affects_prelude("tree:/tmp/src"))
+    assert(not bundle_corpus_affects_prelude("pkg:demo:/tmp/demo"))
+    assert(not bundle_corpus_affects_prelude("stdpkg:std/json.with"))
+    assert(not bundle_corpus_affects_prelude("stdpkg:std/crypto"))
+    assert(bundle_corpus_affects_prelude("rt"))
+    assert(bundle_corpus_affects_prelude("std/engines/pcre2"))
+    assert(bundle_corpus_affects_prelude("stdpkg:std/prelude.with"))
+    assert(bundle_corpus_affects_prelude("stdpkg:std/string.with"))
+    assert(bundle_corpus_affects_prelude("stdpkg:std/collections"))
+
+fn main:
+    test_unit_helpers()
+
+    let compiler = runtime_getenv("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+
+    let tmp = runtime_temp_dir() ++ f"/with-tree-bundle-p1-{runtime_getpid()}"
+    runtime_remove_tree(tmp)
+    assert(runtime_mkdir_p(tmp) == 0)
+
+    let dir1 = tmp ++ "/checkout_one"
+    let dir2 = tmp ++ "/relocated_checkout_two"
+    let out1 = tmp ++ "/out1"
+    let out2 = tmp ++ "/out2"
+    let out_nosnap = tmp ++ "/out_nosnap"
+    let snap_dir = tmp ++ "/snaps"
+    write_tree_fixture(dir1)
+    write_tree_fixture(dir2)
+
+    let prev_snap_dir = runtime_getenv("WITH_PRELUDE_SNAPSHOT_DIR")
+    let prev_no_snap = runtime_getenv("WITH_NO_PRELUDE_SNAPSHOT")
+    let prev_profile = runtime_getenv("WITH_PROFILE")
+    let prev_no_pkg = runtime_getenv("WITH_NO_PACKAGE_BUNDLES")
+    runtime_setenv("WITH_PRELUDE_SNAPSHOT_DIR", snap_dir)
+    runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "")
+    runtime_setenv("WITH_PROFILE", "1")
+    runtime_setenv("WITH_NO_PACKAGE_BUNDLES", "1")
+
+    // 1. Build Bundle A (cold prelude snapshot) and Bundle B (warm prelude snapshot + cross-bundle inherent impl).
+    let rc_a1 = build_layer_a(compiler, dir1, out1)
+    if rc_a1 != 0:
+        runtime_eprint(runtime_read_file(out1 ++ "/layer_a.stderr"))
+    assert(rc_a1 == 0)
+    let a1_err = runtime_read_file(out1 ++ "/layer_a.stderr")
+    assert(a1_err.contains("frontend.prelude_snapshot  miss+save"))
+    assert(a1_err.contains("sema-bytes="))
+
+    let rc_b1 = build_layer_b(compiler, dir1, out1 ++ "/layer_a", out1)
+    if rc_b1 != 0:
+        runtime_eprint(runtime_read_file(out1 ++ "/layer_b.stderr"))
+    assert(rc_b1 == 0)
+    let b1_err = runtime_read_file(out1 ++ "/layer_b.stderr")
+    assert(b1_err.contains("frontend.prelude_snapshot  hit"))
+    assert(b1_err.contains("sema.prelude_snapshot_restore"))
+
+    let a1_wi = runtime_read_file(out1 ++ "/layer_a.wi")
+    let a1_man = runtime_read_file(out1 ++ "/layer_a.manifest")
+    let a1_obj = runtime_read_file(out1 ++ "/layer_a.o")
+    let b1_wi = runtime_read_file(out1 ++ "/layer_b.wi")
+    let b1_man = runtime_read_file(out1 ++ "/layer_b.manifest")
+    let b1_obj = runtime_read_file(out1 ++ "/layer_b.o")
+
+    assert(a1_wi.contains("module <tree:layer_a>/a.with"))
+    assert(a1_wi.contains("type Foo"))
+    assert(a1_wi.contains("fn make_foo"))
+    assert(not a1_wi.contains(dir1))
+    assert(not a1_man.contains(dir1))
+    assert(not a1_man.contains("\npackage "))
+    assert(b1_wi.contains("module <tree:layer_b>/b.with"))
+    assert(b1_wi.contains("use a"))
+    assert(b1_wi.contains("impl Foo:"))
+    assert(b1_wi.contains("fn bumped"))
+    assert(not b1_wi.contains(dir1))
+    assert(not b1_man.contains(dir1))
+    assert(not b1_man.contains("\npackage "))
+
+    // Verify `.wi` roundtrip check via `bundle_tree_module_dotted_name`.
+    var wi_chk_argv = ""
+    wi_chk_argv = argv_push(wi_chk_argv, compiler)
+    wi_chk_argv = argv_push(wi_chk_argv, "check")
+    wi_chk_argv = argv_push(wi_chk_argv, out1 ++ "/layer_b.wi")
+    wi_chk_argv = argv_push(wi_chk_argv, "--bundle-corpus")
+    wi_chk_argv = argv_push(wi_chk_argv, "tree:layer_b=" ++ dir1 ++ ":b.with")
+    wi_chk_argv = argv_push(wi_chk_argv, "--link-bundle")
+    wi_chk_argv = argv_push(wi_chk_argv, out1 ++ "/layer_a")
+    let rc_wi_chk = run_argv(wi_chk_argv, tmp ++ "/wi_chk.stdout", tmp ++ "/wi_chk.stderr")
+    if rc_wi_chk != 0:
+        runtime_eprint(runtime_read_file(tmp ++ "/wi_chk.stderr"))
+    assert(rc_wi_chk == 0)
+
+    // 2. Consumer C links Bundle A + Bundle B and matches from-source output ("42").
+    runtime_setenv("WITH_PROFILE", "")
+    let consumer_bin = tmp ++ "/consumer_c"
+    var c_argv = ""
+    c_argv = argv_push(c_argv, compiler)
+    c_argv = argv_push(c_argv, "build")
+    c_argv = argv_push(c_argv, dir1 ++ "/main.with")
+    c_argv = argv_push(c_argv, "--link-bundle")
+    c_argv = argv_push(c_argv, out1 ++ "/layer_a")
+    c_argv = argv_push(c_argv, "--link-bundle")
+    c_argv = argv_push(c_argv, out1 ++ "/layer_b")
+    c_argv = argv_push(c_argv, "-O1")
+    c_argv = argv_push(c_argv, "-o")
+    c_argv = argv_push(c_argv, consumer_bin)
+    let rc_c = run_argv(c_argv, tmp ++ "/c.stdout", tmp ++ "/c.stderr")
+    if rc_c != 0:
+        runtime_eprint(runtime_read_file(tmp ++ "/c.stderr"))
+    assert(rc_c == 0)
+    assert(run_argv(argv_push("", consumer_bin), tmp ++ "/c_run.stdout", tmp ++ "/c_run.stderr") == 0)
+    let bundled_out = runtime_read_file(tmp ++ "/c_run.stdout").trim()
+    assert(bundled_out == "42")
+
+    let src_bin = tmp ++ "/consumer_src"
+    var s_argv = ""
+    s_argv = argv_push(s_argv, compiler)
+    s_argv = argv_push(s_argv, "build")
+    s_argv = argv_push(s_argv, dir1 ++ "/main.with")
+    s_argv = argv_push(s_argv, "-O1")
+    s_argv = argv_push(s_argv, "-o")
+    s_argv = argv_push(s_argv, src_bin)
+    assert(run_argv(s_argv, tmp ++ "/s.stdout", tmp ++ "/s.stderr") == 0)
+    assert(run_argv(argv_push("", src_bin), tmp ++ "/s_run.stdout", tmp ++ "/s_run.stderr") == 0)
+    assert(runtime_read_file(tmp ++ "/s_run.stdout").trim() == bundled_out)
+
+    // 3. Relocatability (G3): building Bundle A & B from a different checkout
+    //    path produces byte-for-byte identical `.wi`, `.manifest`, and `.o`.
+    assert(build_layer_a(compiler, dir2, out2) == 0)
+    assert(build_layer_b(compiler, dir2, out2 ++ "/layer_a", out2) == 0)
+    assert(runtime_read_file(out2 ++ "/layer_a.wi") == a1_wi)
+    assert(runtime_read_file(out2 ++ "/layer_a.manifest") == a1_man)
+    assert(runtime_read_file(out2 ++ "/layer_a.o") == a1_obj)
+    assert(runtime_read_file(out2 ++ "/layer_b.wi") == b1_wi)
+    assert(runtime_read_file(out2 ++ "/layer_b.manifest") == b1_man)
+    assert(runtime_read_file(out2 ++ "/layer_b.o") == b1_obj)
+
+    // 4. Snapshot parity (G5): warm prelude snapshot vs `WITH_NO_PRELUDE_SNAPSHOT=1`
+    //    produces byte-for-byte identical `.wi` and `.o` on Bundle B.
+    runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "1")
+    assert(build_layer_b(compiler, dir1, out1 ++ "/layer_a", out_nosnap) == 0)
+    assert(runtime_read_file(out_nosnap ++ "/layer_b.wi") == b1_wi)
+    assert(runtime_read_file(out_nosnap ++ "/layer_b.o") == b1_obj)
+    runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "")
+
+    // 5. User package `pkg:` orphan inherent `impl` is STILL rejected.
+    let pkg_root = tmp ++ "/pkg_orphan"
+    let pkg_src_dir = pkg_root ++ "/src"
+    let pkg_b_dir = pkg_root ++ "/pkg_b"
+    assert(runtime_mkdir_p(pkg_src_dir) == 0)
+    assert(runtime_mkdir_p(pkg_b_dir) == 0)
+    assert(runtime_write_file(pkg_root ++ "/with.toml", "[package]\nname = \"orphan_root\"\nversion = \"0.1.0\"\n") == 0)
+    assert(runtime_write_file(pkg_src_dir ++ "/base_type.with", "pub type ExtType {\n    v: i32,\n}\n") == 0)
+    assert(runtime_write_file(pkg_b_dir ++ "/orphan.with", "use base_type\n\nimpl ExtType:\n    pub fn bad -> i32:\n        v + 1\n") == 0)
+    var p_argv = ""
+    p_argv = argv_push(p_argv, compiler)
+    p_argv = argv_push(p_argv, "build")
+    p_argv = argv_push(p_argv, pkg_b_dir ++ "/orphan.with")
+    p_argv = argv_push(p_argv, "--emit-obj")
+    p_argv = argv_push(p_argv, "--bundle-corpus")
+    p_argv = argv_push(p_argv, "pkg:pkg_b:" ++ pkg_b_dir)
+    p_argv = argv_push(p_argv, "--emit-bundle-interface")
+    p_argv = argv_push(p_argv, tmp ++ "/orphan.wi")
+    p_argv = argv_push(p_argv, "-O1")
+    p_argv = argv_push(p_argv, "-o")
+    p_argv = argv_push(p_argv, tmp ++ "/orphan.o")
+    let rc_orphan = run_argv(p_argv, tmp ++ "/orphan.stdout", tmp ++ "/orphan.stderr")
+    let orphan_err = runtime_read_file(tmp ++ "/orphan.stderr")
+    assert(rc_orphan != 0)
+    assert(orphan_err.contains("targets a type declared outside the corpus; an orphan impl has no interface home"))
+
+    runtime_setenv("WITH_PRELUDE_SNAPSHOT_DIR", prev_snap_dir)
+    runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", prev_no_snap)
+    runtime_setenv("WITH_PROFILE", prev_profile)
+    runtime_setenv("WITH_NO_PACKAGE_BUNDLES", prev_no_pkg)
+    runtime_remove_tree(tmp)
+    print("ok")
