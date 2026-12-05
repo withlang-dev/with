@@ -122,7 +122,16 @@ fn build_graph_eprint_capture_tail(label: &str, path: &str) -> Unit:
     for i in start..n:
         build_graph_rt_eprint("  | " ++ lines[i])
 
+fn build_graph_ensure_prelude_snapshot_dir(root: &str):
+    if build_graph_rt_getenv("WITH_NO_PRELUDE_SNAPSHOT").len() > 0 or build_graph_rt_getenv("WITH_NO_BUILD_CACHE").len() > 0:
+        return
+    if build_graph_rt_getenv("WITH_PRELUDE_SNAPSHOT_DIR").len() > 0:
+        return
+    let dir = resolve_join(resolve_join(root, "out/.build-state"), "prelude-snapshots")
+    build_graph_rt_setenv("WITH_PRELUDE_SNAPSHOT_DIR", dir)
+
 fn build_graph_run_external_test_file(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_path: &str) -> i32:
+    build_graph_ensure_prelude_snapshot_dir(root)
     let capture_dir = resolve_join(resolve_join(root, "out/test-graph"), target.name)
     if build_graph_rt_mkdir_p(capture_dir) != 0:
         build_graph_rt_eprint("error: could not create test output directory for target '" ++ target.name ++ "': " ++ capture_dir)
@@ -167,6 +176,7 @@ fn build_graph_run_external_test_files(root: &str, target: &BuildGraphTarget, co
 // without a forced --quiet and its output is printed as it finishes. A lane
 // keeps the captures to itself and prints only failures.
 fn build_graph_run_test_files_pool(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_files: &List[str], echo: bool) -> i32:
+    build_graph_ensure_prelude_snapshot_dir(root)
     let capture_dir = resolve_join(resolve_join(root, "out/test-graph"), target.name)
     if build_graph_rt_mkdir_p(capture_dir) != 0:
         build_graph_rt_eprint("error: could not create test output directory for target '" ++ target.name ++ "': " ++ capture_dir)

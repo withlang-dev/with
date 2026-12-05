@@ -1,0 +1,340 @@
+//! expect-stdout: ok
+
+use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
+use Ast
+use InternPool
+use Lexer
+use Parser
+use Diagnostic
+use compiler.Compilation.Config
+use compiler.PreludeSnapshot
+use compiler.Runtime
+
+fn assert_i32_list_eq(a: &List[i32], b: &List[i32]):
+    assert(a.len() == b.len())
+    for i in 0..a.len():
+        assert(a[i] == b[i])
+
+fn assert_str_list_eq(a: &List[str], b: &List[str]):
+    assert(a.len() == b.len())
+    for i in 0..a.len():
+        assert(a[i] == b[i])
+
+fn assert_file_id_list_eq(a: &List[FileId], b: &List[FileId]):
+    assert(a.len() == b.len())
+    for i in 0..a.len():
+        assert(a[i] == b[i])
+
+fn assert_ast_eq(a: &AstPool, b: &AstPool):
+    assert(a.node_count() == b.node_count())
+    assert(a.decl_count() == b.decl_count())
+    assert(a.extra_len() == b.extra_len())
+    assert(a.local_decl_count() == b.local_decl_count())
+    assert(a.prelude_decl_count() == b.prelude_decl_count())
+
+    for ei in 0..a.extra_len():
+        assert(a.get_extra(ei) == b.get_extra(ei))
+    for di in 0..a.decl_count():
+        assert(a.get_decl(di) == b.get_decl(di))
+
+    for ni in 1..a.node_count():
+        let node = ni as NodeId
+        assert(a.kind(node) == b.kind(node))
+        assert(a.get_start(node) == b.get_start(node))
+        assert(a.get_end(node) == b.get_end(node))
+        assert(a.get_data0(node) == b.get_data0(node))
+        assert(a.get_data1(node) == b.get_data1(node))
+        assert(a.get_data2(node) == b.get_data2(node))
+        assert(a.literal_suffix(node) == b.literal_suffix(node))
+        assert(a.int_literal_digit_idx(node) == b.int_literal_digit_idx(node))
+        assert(a.int_literal_radix(node) == b.int_literal_radix(node))
+        assert(a.file(node) == b.file(node))
+        if a.has_int_literal_exact(node):
+            assert(a.get_string(a.int_literal_digit_idx(node)) == b.get_string(b.int_literal_digit_idx(node)))
+        assert(a.find_fn_meta(node) == b.find_fn_meta(node))
+        assert(a.find_type_meta(node) == b.find_type_meta(node))
+        assert(a.find_for_meta(node) == b.find_for_meta(node))
+        assert(a.find_where_meta(node) == b.find_where_meta(node))
+        assert(a.find_impl_type_params(node) == b.find_impl_type_params(node))
+        assert(a.find_impl_target_type_node(node) == b.find_impl_target_type_node(node))
+        assert(a.find_impl_trait_type_args(node) == b.find_impl_trait_type_args(node))
+        assert(a.find_membership_arg(node) == b.find_membership_arg(node))
+        assert(a.use_alias(node) == b.use_alias(node))
+        assert(a.fn_target_arch_of(node) == b.fn_target_arch_of(node))
+        assert(a.fn_effect_pin_count(node) == b.fn_effect_pin_count(node))
+        assert(a.fn_global_write_count(node) == b.fn_global_write_count(node))
+        assert(a.fn_view_origin_count(node) == b.fn_view_origin_count(node))
+
+fn assert_resolve_cache_eq(a: &ResolvePreludeCache, b: &ResolvePreludeCache):
+    assert(a.modules.len() == b.modules.len())
+    for i in 0..a.modules.len():
+        let ma = &a.modules[i]
+        let mb = &b.modules[i]
+        assert(ma.canon_key == mb.canon_key)
+        assert(b.by_key.get(ma.canon_key).unwrap() == i as i32)
+        assert(ma.decl_count == mb.decl_count)
+        assert(ma.imports.len() == mb.imports.len())
+        for ii in 0..ma.imports.len():
+            let ia = &ma.imports[ii]
+            let ib = &mb.imports[ii]
+            assert(ia.index_in_module == ib.index_in_module)
+            assert(ia.kind == ib.kind)
+            assert(ia.path_text == ib.path_text)
+            assert(ia.selected == ib.selected)
+            assert(ia.namespace == ib.namespace)
+            assert(ia.module_text == ib.module_text)
+            assert(ia.target_path == ib.target_path)
+            assert(ia.span_start == ib.span_start)
+            assert(ia.span_end == ib.span_end)
+        assert(ma.defs.len() == mb.defs.len())
+        for di in 0..ma.defs.len():
+            let da = ma.defs[di]
+            let db = mb.defs[di]
+            assert(da.def_id == db.def_id and da.parent_def == db.parent_def and da.kind == db.kind and da.name_sym == db.name_sym and da.span_start == db.span_start and da.span_end == db.span_end)
+        assert(ma.scopes.len() == mb.scopes.len())
+        for si in 0..ma.scopes.len():
+            let sa = ma.scopes[si]
+            let sb = mb.scopes[si]
+            assert(sa.scope_id == sb.scope_id and sa.parent_scope == sb.parent_scope and sa.owner_def == sb.owner_def and sa.kind == sb.kind)
+        assert(ma.bindings.len() == mb.bindings.len())
+        for bi in 0..ma.bindings.len():
+            let ba = ma.bindings[bi]
+            let bb = mb.bindings[bi]
+            assert(ba.scope_id == bb.scope_id and ba.symbol == bb.symbol and ba.def_id == bb.def_id)
+        assert(ma.uses.len() == mb.uses.len())
+        for ui in 0..ma.uses.len():
+            let ua = ma.uses[ui]
+            let ub = mb.uses[ui]
+            assert(ua.node_id == ub.node_id and ua.symbol == ub.symbol and ua.def_id == ub.def_id and ua.span_start == ub.span_start and ua.span_end == ub.span_end)
+        assert_i32_list_eq(ma.link_libs, mb.link_libs)
+        assert_str_list_eq(ma.extra_sym_texts, mb.extra_sym_texts)
+        assert_str_list_eq(ma.fb_extra_def_names, mb.fb_extra_def_names)
+
+fn main:
+    let tmp = runtime_temp_dir() ++ f"/with-prelude-snap-test-{runtime_getpid()}"
+    runtime_remove_tree(tmp)
+
+    // 1. Parse the std.prelude_core modules into a fresh AstPool + InternPool.
+    let fresh_intern = InternPool.init()
+    let sentinel_root = "/unique/sentinel/user/path/main.with"
+    let synthetic = "use std.prelude_core\n"
+    let plexer = Lexer.init(synthetic, FileId(0))
+    var pparser = Parser.init(plexer.tokenize(), synthetic, FileId(0), fresh_intern, DiagnosticList.init())
+    var fresh_ast = pparser.parse_module()
+    assert(not pparser.diags.has_errors())
+
+    var imported_paths = []
+    var decl_source_paths = [sentinel_root]
+    var decl_source_file_ids = [FileId(0)]
+    var decl_is_c_import = [0]
+    var source_text_file_ids = []
+    var source_text_names = []
+    var source_texts = []
+    var pending_iface_paths = ["<embedded-std>/std/engines/demo/defs.with"]
+    var pending_iface_texts = ["use std.traits\npub fn demo_fn() -> i32\n"]
+    var next_file_id: i32 = 1
+
+    let rels = ["std/prelude_core.with", "std/builtins.with", "std/numeric.with", "std/fixed_string.with", "std/option.with", "std/result.with", "std/traits.with"]
+    for rel in rels:
+        let display = "<embedded-std>/" ++ rel
+        let text = runtime_read_file("lib/" ++ rel)
+        assert(text.len() > 0)
+        let fid = FileId(next_file_id)
+        next_file_id = next_file_id + 1
+        imported_paths.push(display)
+        source_text_file_ids.push(fid)
+        source_text_names.push(display)
+        source_texts.push(text)
+        let before = fresh_ast.decl_count()
+        let lex = Lexer.init(text, fid)
+        var par = Parser.init_with_pool(lex.tokenize(), text, fid, fresh_intern, DiagnosticList.init(), fresh_ast)
+        par.enable_module_mode(display)
+        fresh_ast = par.parse_module()
+        assert(not par.diags.has_errors())
+        for _ in before..fresh_ast.decl_count():
+            decl_source_paths.push(display)
+            decl_source_file_ids.push(fid)
+            decl_is_c_import.push(0)
+
+    let prefix_decls = fresh_ast.decl_count()
+    var prefix_non_use: i32 = 0
+    for di in 0..prefix_decls:
+        if fresh_ast.kind(fresh_ast.get_decl(di)) != NodeKind.NK_USE_DECL:
+            prefix_non_use = prefix_non_use + 1
+    assert(prefix_decls > 100)
+    assert(fresh_intern.symbol_count() > 100)
+    assert(prelude_snapshot_paths_all_embedded(imported_paths, decl_source_paths, source_text_names, pending_iface_paths))
+
+    // Populate a representative ResolvePreludeCache to exercise full roundtrip.
+    var fresh_resolve_cache = ResolvePreludeCache.empty()
+    let mod_key = "<embedded-std>/std/prelude_core.with"
+    let sample_imp = ResolvePreludeImport {
+        index_in_module: 0,
+        kind: 1,
+        path_text: "std.option",
+        selected: "",
+        namespace: "option",
+        module_text: "std.option",
+        target_path: "<embedded-std>/std/option.with",
+        span_start: 0,
+        span_end: 14,
+    }
+    fresh_resolve_cache.by_key.insert(mod_key, 0)
+    fresh_resolve_cache.modules.push(ResolvePreludeModule {
+        canon_key: mod_key,
+        decl_count: 7,
+        imports: [sample_imp],
+        defs: [ResolvePreludeDef { def_id: 0, parent_def: -1, kind: 1, name_sym: 1, span_start: 15, span_end: 30 }],
+        scopes: [ResolvePreludeScope { scope_id: 0, parent_scope: -1, owner_def: -1, kind: 1 }],
+        bindings: [ResolvePreludeBinding { scope_id: 0, symbol: 1, def_id: 0 }],
+        uses: [ResolvePreludeUse { node_id: 2, symbol: 1, def_id: 0, span_start: 20, span_end: 24 }],
+        link_libs: [-1],
+        extra_sym_texts: ["extra_sym"],
+        fb_extra_def_names: ["demo_fn"],
+    })
+
+    // 2. Encode, verify zero user-path leakage, write atomically, and reload.
+    let fp = prelude_snapshot_fingerprint_with_id("test-compiler-v1", PRELUDE_CORE(), false, "test-target")
+    let other_fp = prelude_snapshot_fingerprint_with_id("test-compiler-v2", PRELUDE_CORE(), false, "test-target")
+    assert(fp.len() == 64)
+    assert(fp != other_fp)
+
+    let encoded = prelude_snapshot_encode(
+        fp,
+        fresh_intern,
+        fresh_ast,
+        prefix_decls,
+        prefix_non_use,
+        next_file_id,
+        imported_paths,
+        decl_source_paths,
+        decl_source_file_ids,
+        decl_is_c_import,
+        source_text_file_ids,
+        source_text_names,
+        source_texts,
+        pending_iface_paths,
+        pending_iface_texts,
+        fresh_resolve_cache
+    )
+    assert(encoded.len() > 1024)
+    assert(not encoded.contains(sentinel_root))
+
+    let snap_path = prelude_snapshot_path(tmp, fp)
+    assert(prelude_snapshot_write_atomic(tmp, snap_path, encoded))
+
+    // 3. Reload into a fresh InternPool with a DIFFERENT caller root path.
+    let reloaded_intern = InternPool.init()
+    let other_root = "examples/hello.with"
+    let loaded = prelude_snapshot_load_from_path(snap_path, fp, reloaded_intern, other_root, FileId(0))
+    assert(loaded.hit)
+
+    // Verify InternPool symbol-for-symbol equivalence.
+    assert(reloaded_intern.symbol_count() == fresh_intern.symbol_count())
+    for si in 1..fresh_intern.symbol_count() + 1:
+        assert(reloaded_intern.resolve_symbol(si as Symbol) == fresh_intern.resolve_symbol(si as Symbol))
+
+    // Verify AstPool equivalence.
+    assert_ast_eq(fresh_ast, loaded.data.ast)
+
+    // Verify prefix metadata equivalence (with caller's root path at decl 0).
+    assert(loaded.data.prelude_prefix_decls == prefix_decls)
+    assert(loaded.data.prelude_prefix_non_use == prefix_non_use)
+    assert(loaded.data.next_file_id == next_file_id)
+    assert_str_list_eq(loaded.data.imported_paths, imported_paths)
+    assert(loaded.data.decl_source_paths.len() == decl_source_paths.len())
+    assert(loaded.data.decl_source_paths[0] == other_root)
+    for di in 1..decl_source_paths.len():
+        assert(loaded.data.decl_source_paths[di] == decl_source_paths[di])
+    assert_file_id_list_eq(loaded.data.decl_source_file_ids, decl_source_file_ids)
+    assert_i32_list_eq(loaded.data.decl_is_c_import, decl_is_c_import)
+    assert_file_id_list_eq(loaded.data.source_text_file_ids, source_text_file_ids)
+    assert_str_list_eq(loaded.data.source_text_names, source_text_names)
+    assert_str_list_eq(loaded.data.source_texts, source_texts)
+    assert_str_list_eq(loaded.data.pending_iface_paths, pending_iface_paths)
+    assert_str_list_eq(loaded.data.pending_iface_texts, pending_iface_texts)
+    assert_resolve_cache_eq(fresh_resolve_cache, loaded.data.resolve_cache)
+
+    // 4. Parse identical user source on top of fresh vs reloaded pools and verify equivalence.
+    let user_src = "fn main:\n    let x: i32 = 42\n    print(f\"{x}\")\n"
+    let ul1 = Lexer.init(user_src, FileId(0))
+    var up1 = Parser.init_with_pool(ul1.tokenize(), user_src, FileId(0), fresh_intern, DiagnosticList.init(), fresh_ast)
+    let full_fresh = up1.parse_module()
+
+    let ul2 = Lexer.init(user_src, FileId(0))
+    var up2 = Parser.init_with_pool(ul2.tokenize(), user_src, FileId(0), reloaded_intern, DiagnosticList.init(), loaded.data.ast.clone())
+    let full_loaded = up2.parse_module()
+    assert_ast_eq(full_fresh, full_loaded)
+
+    // 5. Fingerprint mismatch rejection (InternPool must remain untouched).
+    let mismatch_intern = InternPool.init()
+    let mismatch = prelude_snapshot_load_from_path(snap_path, other_fp, mismatch_intern, other_root, FileId(0))
+    assert(not mismatch.hit)
+    assert(mismatch_intern.symbol_count() == 0)
+
+    // 6. Version mismatch rejection.
+    let bad_ver = encoded.slice(0, 8) ++ "\x99\x00\x00\x00" ++ encoded.slice(12, encoded.len())
+    let ver_intern = InternPool.init()
+    let ver_res = prelude_snapshot_decode(bad_ver, fp, ver_intern, other_root, FileId(0))
+    assert(not ver_res.hit)
+    assert(ver_intern.symbol_count() == 0)
+
+    // 7. Truncated & corrupted payload rejection.
+    let trunc_intern = InternPool.init()
+    let trunc_res = prelude_snapshot_decode(encoded.slice(0, encoded.len() / 2), fp, trunc_intern, other_root, FileId(0))
+    assert(not trunc_res.hit)
+    assert(trunc_intern.symbol_count() == 0)
+
+    let mid = encoded.len() - 16
+    let flipped_byte = if encoded[mid] == 65: "B" else: "A"
+    let corrupt = encoded.slice(0, mid) ++ flipped_byte ++ encoded.slice(mid + 1, encoded.len())
+    let corrupt_intern = InternPool.init()
+    let corrupt_res = prelude_snapshot_decode(corrupt, fp, corrupt_intern, other_root, FileId(0))
+    assert(not corrupt_res.hit)
+    assert(corrupt_intern.symbol_count() == 0)
+
+    // 8. End-to-end subprocess check with the compiler under test (cold save,
+    // warm hit, corruption recovery, and equivalence vs disabled snapshot).
+    let compiler = runtime_getenv("WITH_TEST_COMPILER")
+    if compiler.len() > 0:
+        let e2e_dir = tmp ++ "/e2e-snaps"
+        let sample = tmp ++ "/sample_no_std.with"
+        let sample_src = "@[panic_handler]\nfn my_panic(msg: &str):\n    while true:\n        let x: i32 = 0\n\n@[no_main]\nfn entry() -> i32:\n    42\n"
+        assert(runtime_write_file(sample, sample_src) == 0)
+        runtime_setenv("WITH_PRELUDE_SNAPSHOT_DIR", e2e_dir)
+        runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "")
+
+        let argv = compiler ++ "\0check\0--no-std\0--dump-resolved\0" ++ sample ++ "\0"
+        let rc_cold = runtime_exec_argv_capture(argv, tmp ++ "/cold.out", tmp ++ "/cold.err", 60000)
+        assert(rc_cold == 0)
+        let snaps = runtime_list_files(e2e_dir).trim()
+        assert(snaps.ends_with(".wsnap"))
+
+        let rc_warm = runtime_exec_argv_capture(argv, tmp ++ "/warm.out", tmp ++ "/warm.err", 60000)
+        assert(rc_warm == 0)
+        let cold_out = runtime_read_file(tmp ++ "/cold.out")
+        let warm_out = runtime_read_file(tmp ++ "/warm.out")
+        assert(cold_out.len() > 0)
+        assert(cold_out == warm_out)
+
+        // Snapshot bytes must never contain the user's file path.
+        let snap_bytes = runtime_read_file(snaps)
+        assert(not snap_bytes.contains(sample))
+
+        // Corrupt on-disk snapshot -> must safely regenerate and match output.
+        assert(runtime_write_file(snaps, "WITHPSNPcorrupt") == 0)
+        let rc_regen = runtime_exec_argv_capture(argv, tmp ++ "/regen.out", tmp ++ "/regen.err", 60000)
+        assert(rc_regen == 0)
+        assert(runtime_read_file(tmp ++ "/regen.out") == cold_out)
+        assert(runtime_read_file(snaps).len() > 1024)
+
+        // Compare against snapshot-disabled run.
+        runtime_setenv("WITH_NO_PRELUDE_SNAPSHOT", "1")
+        let rc_off = runtime_exec_argv_capture(argv, tmp ++ "/off.out", tmp ++ "/off.err", 60000)
+        assert(rc_off == 0)
+        assert(runtime_read_file(tmp ++ "/off.out") == cold_out)
+
+    runtime_remove_tree(tmp)
+    print("ok")
