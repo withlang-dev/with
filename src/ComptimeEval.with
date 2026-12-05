@@ -222,9 +222,6 @@ type ComptimeLineColumn {
 }
 
 type ComptimeGenericSubstSnapshot {
-    tp_syms: List[i32],
-    saved_named_had: List[i32],
-    saved_named_tys: List[i32],
     saved_subst_syms: List[i32],
     saved_subst_tys: List[i32],
 }
@@ -1990,15 +1987,15 @@ impl ComptimeEvaluator:
                 extra_values.push(elem_value)
             return comptime_value_tuple(resolved as i32, start, elem_count)
         if kind == TypeKind.TY_GENERIC_INST:
-            let base = sema.get_generic_inst_base(resolved as i32)
-            if base == sema.syms.option:
+            let sg = sema.std_generic_of(resolved as i32)
+            if sg == StdGeneric.Option:
                 return comptime_value_enum(resolved as i32, sema.syms.none, extra_values.len() as i32, 0)
-            if base == sema.syms.list:
+            if sg == StdGeneric.List:
                 return comptime_value_list(resolved as i32, extra_values.len() as i32, 0)
-            if base == sema.syms.hashmap or base == sema.syms.hashset:
+            if sg == StdGeneric.HashMap or sg == StdGeneric.HashSet:
                 return comptime_value_map(resolved as i32, extra_values.len() as i32, 0)
             let arg_count = sema.get_generic_inst_arg_count(resolved as i32)
-            if base == sema.syms.result and arg_count == 2:
+            if sg == StdGeneric.Result and arg_count == 2:
                 let ok_type = sema.get_generic_inst_arg(resolved as i32, 0)
                 let ok_value = default_value_for_type(ok_type, node)
                 if ok_value.kind == ComptimeValueKind.CV_INVALID:
@@ -2696,6 +2693,9 @@ impl ComptimeEvaluator:
     mut fn is_string_builder_type(type_id: i32) -> bool:
         if type_id == 0:
             return false
+        let resolved = sema.resolve_alias(type_id as TypeId) as i32
+        if sema.type_decl_nodes_by_tid.contains(resolved) and not sema.type_tid_std_tier(resolved):
+            return false
         let name = sema.type_name(type_id)
         if comptime_type_name_has_base(name, "StringBuilder"):
             return true
@@ -2708,9 +2708,7 @@ impl ComptimeEvaluator:
         if field_index != 0:
             return false
         let field_type = sema.resolve_alias(sema.type_reflection_field_type(type_id, field_index) as TypeId)
-        if sema.get_type_kind(field_type) != TypeKind.TY_GENERIC_INST:
-            return false
-        if sema.get_generic_inst_base(field_type as i32) != sema.syms.list:
+        if sema.std_generic_of(field_type as i32) != StdGeneric.List:
             return false
         sema.get_generic_inst_arg(field_type as i32, 0) == sema.ty_u8 as i32
 
@@ -3644,10 +3642,7 @@ impl ComptimeEvaluator:
         sema.ensure_option_type_for(val_tid)
 
     fn is_option_enum_value(value: &ComptimeValue) -> bool:
-        let resolved = sema.resolve_alias(value.type_id as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return false
-        sema.get_generic_inst_base(resolved as i32) == sema.syms.option
+        sema.std_generic_of(value.type_id) == StdGeneric.Option
 
     mut fn eval_option_method_call(recv_value: &ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         if native_method_refused("Option", field, node): return comptime_control_error()
@@ -6879,8 +6874,8 @@ impl ComptimeEvaluator:
         if type_id == 0:
             let name = ast.get_data0(node as NodeId)
             type_id = sema.lookup_named_type_visible(name)
-            if type_id == 0 and sema.named_types.contains(name):
-                type_id = sema.named_types.get(name).unwrap()
+            if type_id == 0:
+                type_id = sema.lookup_named_type_ambient(name)
         if type_id == 0:
             return fail(node, "comptime struct literal is missing type information")
 
@@ -8180,33 +8175,19 @@ impl ComptimeEvaluator:
         0
 
     mut fn install_generic_substitutions(tp_syms: &List[i32], tp_tys: &List[i32], node: i32) -> ComptimeGenericSubstSnapshot:
-        let saved_named_had: List[i32] = []
-        let saved_named_tys: List[i32] = []
-        let snapshot_tp_syms: List[i32] = []
         let saved_subst_syms = move self.sema.generic_subst_param_syms
         let saved_subst_tys = move self.sema.generic_subst_type_ids
         sema.generic_subst_param_syms = []
         sema.generic_subst_type_ids = []
         for i in 0..tp_syms.len():
             let tp_sym = tp_syms[i]
-            snapshot_tp_syms.push(tp_sym)
-            if sema.named_types.contains(tp_sym):
-                saved_named_had.push(1)
-                saved_named_tys.push(sema.named_types.get(tp_sym).unwrap())
-            else:
-                saved_named_had.push(0)
-                saved_named_tys.push(0)
             let tp_ty = tp_tys[i]
-            sema.named_types.insert(tp_sym, tp_ty)
             sema.put_generic_subst(tp_sym, tp_ty, node)
             let tp_text = pool.resolve(tp_sym as Symbol)
             let canonical = if tp_text.len() > 0: sema.pool_lookup_symbol(tp_text) else: 0
             if canonical != 0 and canonical != tp_sym:
                 sema.put_generic_subst(canonical, tp_ty, node)
         ComptimeGenericSubstSnapshot {
-            tp_syms: snapshot_tp_syms,
-            saved_named_had: saved_named_had,
-            saved_named_tys: saved_named_tys,
             saved_subst_syms: saved_subst_syms,
             saved_subst_tys: saved_subst_tys,
         }
@@ -8214,16 +8195,6 @@ impl ComptimeEvaluator:
     // Consumes: saved subst vecs move back into sema (see restore_label_registry).
     mut fn restore_generic_substitutions(snapshot: ComptimeGenericSubstSnapshot):
         var owned = snapshot
-        // Last to first: a parameter listed twice was saved twice, and only
-        // the first save is the caller's binding.
-        var i = owned.tp_syms.len() - 1
-        while i >= 0:
-            let tp_sym = owned.tp_syms[i]
-            if owned.saved_named_had[i] == 1:
-                sema.named_types.insert(tp_sym, owned.saved_named_tys[i])
-            else:
-                sema.named_types.remove(tp_sym)
-            i = i - 1
         sema.generic_subst_param_syms = move owned.saved_subst_syms
         sema.generic_subst_type_ids = move owned.saved_subst_tys
 
@@ -8804,9 +8775,6 @@ impl ComptimeEvaluator:
                 install_generic_substitutions(tp_syms, tp_tys, node)
             else:
                 ComptimeGenericSubstSnapshot {
-                    tp_syms: [],
-                    saved_named_had: [],
-                    saved_named_tys: [],
                     saved_subst_syms: [],
                     saved_subst_tys: [],
                 }

@@ -145,6 +145,8 @@ impl Codegen:
         if tk == TypeKind.TY_STR:
             return sema.ty_str as i32
         if tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM:
+            if resolved > 0 and resolved < sema.type_kinds.len() and sema.get_type_kind(resolved as TypeId) == tk:
+                return resolved
             let name_sym = mir_type_d0_at(resolved)
             let name_text = sema_symbol_text(name_sym)
             let live_sym = if name_text.len() > 0: sema.pool_lookup_symbol(name_text) else: name_sym
@@ -183,6 +185,8 @@ impl Codegen:
                 elems.push(elem)
             return sema.find_tuple_type(elems, count) as i32
         if tk == TypeKind.TY_GENERIC_INST:
+            if resolved > 0 and resolved < sema.type_kinds.len() and sema.get_type_kind(resolved as TypeId) == TypeKind.TY_GENERIC_INST:
+                return resolved
             let raw_base = mir_type_d0_at(resolved)
             let base_text = sema_symbol_text(raw_base)
             let live_base = if base_text.len() > 0: sema.pool_lookup_symbol(base_text) else: raw_base
@@ -196,7 +200,7 @@ impl Codegen:
                 if arg == 0:
                     return 0
                 args.push(arg)
-            return sema.find_generic_inst_type(live_base, args, arg_count) as i32
+            return sema.find_generic_inst_type_for_template(live_base, sema.generic_inst_template_tid(resolved), args, arg_count) as i32
         0
 
     mut fn mir_sema_type_to_llvm(sema_ty: i32) -> i64:
@@ -241,7 +245,7 @@ impl Codegen:
             let name_sym = mir_type_d0_at(resolved)
             if name_sym != 0:
                 // Distinct types are transparent at LLVM level — resolve to inner type
-                if tk == TypeKind.TY_STRUCT and sema.distinct_type_names.contains(name_sym):
+                if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
                     let dt_te_start = mir_type_d1_at(resolved)
                     let inner_tid = mir_type_extra_at(dt_te_start + 1)
                     return mir_sema_type_to_llvm(inner_tid)
@@ -377,7 +381,17 @@ impl Codegen:
     // it; a missing one is a loud error, never a fresh declaration.
     mut fn regex_facade_fn(name: &str) -> i64:
         if not sema_codegen_named_fns().contains(name): sema_phase_bug("BUG: codegen names " ++ name ++ ", which sema_codegen_named_fns does not list")
-        let helper_sym = intern.intern(name) as i32
+        var helper_sym = intern.intern(name) as i32
+        if name.starts_with("Regex."):
+            let std_regex = sema.lookup_std_named_type(sema.syms.regex)
+            if std_regex > 0:
+                let owner = sema.method_owner_symbol_for_type(std_regex)
+                let method_sym = sema.pool_lookup_symbol(name.slice(6, name.len()))
+                let sema_fn = if owner != 0 and method_sym != 0: sema.lookup_method_fn(owner, method_sym) else: 0
+                if sema_fn != 0:
+                    let canonical_cg = codegen_sym_for_sema_sym(sema_fn)
+                    if canonical_cg != 0:
+                        helper_sym = canonical_cg
         let fn_opt = fn_values.get(helper_sym)
         if fn_opt.is_some():
             return fn_opt.unwrap() as i64
@@ -2607,7 +2621,7 @@ impl Codegen:
             return true
         if wl_get_type_kind(ty) != wl_struct_type_kind():
             return false
-        if tk == TypeKind.TY_STRUCT and sema.distinct_type_names.contains(sema.get_type_d0(resolved as TypeId)):
+        if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             return true
         let struct_idx = find_struct_index_by_type(ty)
         struct_idx >= 0 and not is_union_struct_index(struct_idx) and not is_bitpacked_struct(ty)
@@ -2693,7 +2707,7 @@ impl Codegen:
         if variant_count > 0:
             mir_emit_eq_enum_walk(lp, rp, ty, resolved, variant_count, differ)
             return
-        if tk == TypeKind.TY_STRUCT and sema.distinct_type_names.contains(sema.get_type_d0(resolved as TypeId)):
+        if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             // §4.5: a distinct type has its underlying type's representation,
             // and its equality.
             let part_equal = mir_emit_eq_ptrs(lp, rp, ty, sema.type_extra[(sema.get_type_d1(resolved as TypeId) + 1)])
@@ -2873,7 +2887,7 @@ impl Codegen:
             let lv = wl_build_load(builder, ty, lp)
             let rv = wl_build_load(builder, ty, rp)
             return mir_three_way(wl_build_fcmp(builder, wl_real_olt(), lv, rv), wl_build_fcmp(builder, wl_real_ogt(), lv, rv))
-        if tk == TypeKind.TY_STRUCT and sema.distinct_type_names.contains(sema.get_type_d0(resolved as TypeId)):
+        if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             // §4.5: a distinct has its inner type's representation and order.
             return mir_emit_cmp_ptrs(lp, rp, ty, sema.type_extra[(sema.get_type_d1(resolved as TypeId) + 1)])
         if (tk == TypeKind.TY_TUPLE or tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST) and not mir_sema_type_is_std_list(resolved):
@@ -2977,7 +2991,7 @@ impl Codegen:
         if variant_count > 0:
             mir_emit_cmp_enum_walk(lp, rp, ty, resolved, variant_count, decided, result_slot)
             return
-        if tk == TypeKind.TY_STRUCT and sema.distinct_type_names.contains(sema.get_type_d0(resolved as TypeId)):
+        if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             let order = mir_emit_cmp_ptrs(lp, rp, ty, sema.type_extra[(sema.get_type_d1(resolved as TypeId) + 1)])
             mir_cmp_require(order, decided, result_slot)
             return
@@ -3096,14 +3110,13 @@ impl Codegen:
     fn map_type_is_minted(map_sema: i32) -> bool:
         if map_sema <= 0: return false
         let resolved = sema.resolve_alias(map_sema as TypeId) as i32
-        if sema.get_type_kind(resolved as TypeId) != TypeKind.TY_GENERIC_INST: return false
-        let base = sema.get_generic_inst_base(resolved)
+        let sg = sema.std_generic_of(resolved)
+        let declared = if sg == StdGeneric.HashMap: 2 else: if sg == StdGeneric.HashSet: 1 else: -1
         let count = sema.get_type_d2(resolved as TypeId)
-        let declared = if base == sema.syms.hashmap: 2 else: if base == sema.syms.hashset: 1 else: -1
         if declared < 0 or count != declared + 1: return false
         let hasher = sema.resolve_alias(sema.get_generic_inst_arg(resolved, declared) as TypeId)
         let name = sema.get_type_name(hasher)
-        name != 0 and sema.pool_resolve(name) == "Minted"
+        name != 0 and sema.pool_resolve(name) == "Minted" and sema.type_tid_std_tier(hasher as i32)
 
     mut fn mir_emit_hashmap_new(key_sema: i32, key_ty: i64, key_size: i64, val_size: i64, minted: bool) -> i64:
         let i64_ty = wl_i64_type(context)
@@ -3348,7 +3361,7 @@ impl Codegen:
         if variant_count > 0:
             mir_emit_hash_enum_walk(p, ty, resolved, variant_count, state)
             return
-        if tk == TypeKind.TY_STRUCT and sema.distinct_type_names.contains(sema.get_type_d0(resolved as TypeId)):
+        if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             let underlying: i32 = sema.type_extra[(sema.get_type_d1(resolved as TypeId) + 1)]
             mir_emit_hash_ptrs(p, ty, underlying, state)
             return
@@ -5838,13 +5851,13 @@ impl Codegen:
     // #606: recognize a std List[T] sema type (one type arg, base symbol == List),
     // using the MIR snapshot when available and falling back to live sema tables.
     fn mir_sema_type_is_std_list(sema_ty: i32) -> bool:
-        let (_, base_sym, arg_count) = mir_generic_inst_info(sema_ty, false)
-        arg_count == 1 and base_sym == sema.syms.list
+        let (resolved, _, arg_count) = mir_generic_inst_info(sema_ty, false)
+        arg_count == 1 and sema.std_generic_of(resolved) == StdGeneric.List
 
     // #606: element sema type of a std List[T] (peeling one ref/ptr), or 0.
     fn mir_list_elem_sema_type_from_sema_type(sema_ty: i32) -> i32:
-        let (resolved, base_sym, arg_count) = mir_generic_inst_info(sema_ty, true)
-        if base_sym != sema.syms.list:
+        let (resolved, _, arg_count) = mir_generic_inst_info(sema_ty, true)
+        if sema.std_generic_of(resolved) != StdGeneric.List:
             return 0
         mir_generic_inst_arg_at(resolved, arg_count, 0)
 
@@ -5968,7 +5981,7 @@ impl Codegen:
             return
         let resolved = sema.resolve_alias(sema_ty as TypeId) as i32
         let tk = sema.get_type_kind(resolved as TypeId)
-        if tk == TypeKind.TY_STRUCT and sema.distinct_type_names.contains(sema.get_type_d0(resolved as TypeId)):
+        if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             mir_emit_copy_glue_ptr(ptr, ty, sema.type_extra[(sema.get_type_d1(resolved as TypeId) + 1)])
             return
         if tk == TypeKind.TY_STR:
@@ -6528,10 +6541,11 @@ impl Codegen:
     // typed objects stored in occupied slots. Return 1 for HashMap, 2 for
     // HashSet, and 0 for every other sema type.
     fn mir_hash_collection_kind(sema_ty: i32) -> i32:
-        let (_, base_sym, _) = mir_generic_inst_info(sema_ty, true)
-        if base_sym == sema.syms.hashmap:
+        let (resolved, _, _) = mir_generic_inst_info(sema_ty, true)
+        let sg = sema.std_generic_of(resolved)
+        if sg == StdGeneric.HashMap:
             return 1
-        if base_sym == sema.syms.hashset:
+        if sg == StdGeneric.HashSet:
             return 2
         0
 
@@ -6676,8 +6690,8 @@ impl Codegen:
         true
 
     fn mir_slotmap_elem_sema_type_from_sema_type(sema_ty: i32) -> i32:
-        let (resolved, base_sym, arg_count) = mir_generic_inst_info(sema_ty, true)
-        if base_sym != sema.syms.slotmap:
+        let (resolved, _, arg_count) = mir_generic_inst_info(sema_ty, true)
+        if sema.std_generic_of(resolved) != StdGeneric.SlotMap:
             return 0
         mir_generic_inst_arg_at(resolved, arg_count, 0)
 
@@ -6785,7 +6799,7 @@ impl Codegen:
         // §4.5 (D75, #1802): a distinct type has its underlying type's
         // destructor — the same representation, so the same glue. It had none:
         // a `Name` over an owned str freed nothing.
-        if tk == TypeKind.TY_STRUCT and sema.distinct_type_names.contains(sema.get_type_d0(resolved as TypeId)):
+        if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             mir_emit_drop_ptr_for_sema_type(ptr, ty, sema.type_extra[(sema.get_type_d1(resolved as TypeId) + 1)])
             return
         // #606: tuples have no named type or drop fn; drop each element in place.
@@ -6829,6 +6843,7 @@ impl Codegen:
         let type_text = sema_symbol_text(type_sym)
         if type_text.len() > 0:
             type_sym = intern.intern(type_text) as i32
+        type_sym = nominal_cg_sym_for_tid(resolved, type_sym)
 
         let dfv = drop_fn_values.get(type_sym)
         let dft = drop_fn_types.get(type_sym)
@@ -7083,13 +7098,13 @@ impl Codegen:
         drop_fn
 
     fn mir_sema_type_is_box(sema_ty: i32) -> bool:
-        let (_, base_sym, arg_count) = mir_generic_inst_info(sema_ty, false)
-        arg_count == 1 and sema.type_symbol_is_std_box(base_sym)
+        let (resolved, _, arg_count) = mir_generic_inst_info(sema_ty, false)
+        arg_count == 1 and sema.type_is_std_box_inst(resolved)
 
     // Returns 1 for Rc[T], 2 for Arc[T], and 0 for other types.
     fn mir_sema_type_refcount_kind(sema_ty: i32) -> i32:
-        let (_, base_sym, arg_count) = mir_generic_inst_info(sema_ty, false)
-        if arg_count != 1 or not sema.type_symbol_is_std_rc_owner(base_sym):
+        let (resolved, base_sym, arg_count) = mir_generic_inst_info(sema_ty, false)
+        if arg_count != 1 or not sema.type_is_std_rc_inst(resolved):
             return 0
         let name = sema_symbol_text(base_sym)
         if name == "Rc":
@@ -8625,19 +8640,21 @@ impl Codegen:
     fn mir_builtin_variant_payload_sema_type(sema_ty: i32, variant_idx: i32) -> i32:
         if sema_ty <= 0 or variant_idx < 0:
             return 0
+        let sg = sema.std_generic_of(sema_ty)
+        if sg != StdGeneric.Option and sg != StdGeneric.Result:
+            return 0
         let resolved = mir_resolve_alias_at(sema_ty)
         let tk = mir_type_kind_at(resolved)
         if tk == 0:
             let live_resolved = sema.resolve_alias(sema_ty as TypeId)
             if sema.get_type_kind(live_resolved) != TypeKind.TY_GENERIC_INST:
                 return 0
-            let live_base_sym = sema_sym_to_codegen_sym(sema.get_generic_inst_base(live_resolved as i32))
             let live_arg_count = sema.get_generic_inst_arg_count(live_resolved as i32)
-            if live_base_sym == sym_option:
+            if sg == StdGeneric.Option:
                 if variant_idx == option_some_index and live_arg_count > 0:
                     return sema.get_generic_inst_arg(live_resolved as i32, 0)
                 return 0
-            if live_base_sym == sym_result:
+            if sg == StdGeneric.Result:
                 if variant_idx == 0 and live_arg_count > 0:
                     return sema.get_generic_inst_arg(live_resolved as i32, 0)
                 if variant_idx == 1 and live_arg_count > 1:
@@ -8645,16 +8662,13 @@ impl Codegen:
             return 0
         if tk != TypeKind.TY_GENERIC_INST:
             return 0
-        let base_sym = sema_sym_to_codegen_sym(mir_type_d0_at(resolved))
-        if base_sym <= 0:
-            return 0
         let arg_count = mir_type_d2_at(resolved)
         let args_start = mir_type_d1_at(resolved)
-        if base_sym == sym_option:
+        if sg == StdGeneric.Option:
             if variant_idx == option_some_index and arg_count > 0:
                 return mir_type_extra_at(args_start)
             return 0
-        if base_sym == sym_result:
+        if sg == StdGeneric.Result:
             if variant_idx == 0 and arg_count > 0:
                 return mir_type_extra_at(args_start)
             if variant_idx == 1 and arg_count > 1:
@@ -8664,15 +8678,12 @@ impl Codegen:
     // The variant that carries a carrier's success value: `Some` where Sema
     // declares it in Option (D97: after `None`), `Ok` (first) otherwise.
     fn mir_success_variant_index(sema_ty: i32) -> i32:
-        let resolved = sema.resolve_alias(sema_ty as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            return 0
-        if sema_sym_to_codegen_sym(sema.get_generic_inst_base(resolved as i32)) == sym_option: option_some_index else: 0
+        if sema.std_generic_of(sema_ty) == StdGeneric.Option: option_some_index else: 0
 
     // The tag of that variant: Option's Some tag, or Ok's discriminant.
     fn mir_success_variant_tag(sema_ty: i32) -> i64:
         let resolved = sema.resolve_alias(sema_ty as TypeId)
-        if sema.get_type_kind(resolved) == TypeKind.TY_GENERIC_INST and sema_sym_to_codegen_sym(sema.get_generic_inst_base(resolved as i32)) == sym_option:
+        if sema.std_generic_of(resolved as i32) == StdGeneric.Option:
             return option_tag(true)
         if sema.enum_variant_index_for_type(resolved as i32, sema.syms.ok) >= 0:
             return sema.enum_variant_discriminant_for_type(resolved as i32, sema.syms.ok)
@@ -8744,7 +8755,7 @@ impl Codegen:
         let tk = mir_type_kind_at(resolved)
         if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
             return mir_distinct_underlying_sema_type(mir_type_d0_at(resolved))
-        if tk != TypeKind.TY_STRUCT or not sema.distinct_type_names.contains(mir_type_d0_at(resolved)):
+        if tk != TypeKind.TY_STRUCT or not sema.type_is_distinct(resolved):
             return 0
         mir_type_extra_at(mir_type_d1_at(resolved) + 1)
 
@@ -8784,8 +8795,7 @@ impl Codegen:
             let generic_field_ty = sema.struct_field_type_frozen(resolved, field_token)
             if generic_field_ty > 0:
                 return generic_field_ty
-            let base_sym = mir_type_d0_at(resolved)
-            let base_tid = mir_find_named_type(base_sym)
+            let base_tid = sema.generic_inst_template_tid(resolved)
             if base_tid > 0:
                 return mir_project_field_sema_type(base_tid, field_token)
             return 0
@@ -9464,13 +9474,18 @@ impl Codegen:
             if typed != 0:
                 return typed
         if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_NAMED:
+            if kind == NodeKind.NK_TYPE_NAMED:
+                let frozen_ty = sema.resolve_type_expr_frozen(node) as i32
+                if frozen_ty != 0:
+                    return frozen_ty
             let sym = pool.get_data0(node as NodeId)
             let prim = sema.primitive_type_by_sym(sym)
             if prim != 0:
                 return prim as i32
-            if sema.named_types.contains(sym):
-                return sema.named_types.get(sym).unwrap() as i32
-            return 0
+            let vis_ty = sema.lookup_named_type_visible(sym)
+            if vis_ty != 0:
+                return vis_ty
+            return sema.lookup_named_type_ambient(sym)
         if kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_ARRAY or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_TUPLE or kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN or kind == NodeKind.NK_TYPE_TRAIT_OBJ:
             return sema.resolve_type_expr_frozen(node) as i32
         if kind == NodeKind.NK_INDEX:
@@ -9494,7 +9509,8 @@ impl Codegen:
                     return 0
                 args.push(arg2)
                 arg_count = 2
-            return sema.find_generic_inst_type(base_sym, args, arg_count) as i32
+            let base_tid = sema.lookup_named_type_visible(base_sym)
+            return sema.find_generic_inst_type_for_template(base_sym, base_tid, args, arg_count) as i32
         0
 
     fn codegen_method_symbol_text(method_sym: i32) -> str:
@@ -14570,10 +14586,12 @@ impl Codegen:
         None
 
     mut fn infer_static_generic_struct_mono_sym(owner_sym: i32, decl: i32, owner_expr_node: i32, arg_tys: &List[i64], arg_nodes: &List[i32], call_sema_ty: i32) -> i32:
-        let owner_decl_opt = generic_structs.get(owner_sym)
-        if not owner_decl_opt.is_some():
-            return 0
-        let owner_decl = owner_decl_opt.unwrap()
+        var owner_decl = if call_sema_ty > 0: sema.generic_inst_decl_node(call_sema_ty) else: 0
+        if owner_decl == 0:
+            let owner_decl_opt = generic_structs.get(owner_sym)
+            if not owner_decl_opt.is_some():
+                return 0
+            owner_decl = owner_decl_opt.unwrap()
         let tp_count = type_decl_tp_count(owner_decl)
         if tp_count <= 0:
             return owner_sym
@@ -14729,7 +14747,8 @@ impl Codegen:
             inst_args.push(arg_sema)
         let owner_text = with_str_clone_ref(intern.resolve(owner_sym as Symbol))
         let sema_owner_sym = if owner_text.len() > 0: sema.pool_lookup_symbol(owner_text) else: 0
-        let inst_tid = sema.find_generic_inst_type(sema_owner_sym, inst_args, tp_syms.len()) as i32
+        let owner_tpl_tid = if call_sema_ty > 0: sema.generic_inst_template_tid(call_sema_ty) else: sema.lookup_named_type_visible(sema_owner_sym)
+        let inst_tid = sema.find_generic_inst_type_for_template(sema_owner_sym, owner_tpl_tid, inst_args, tp_syms.len()) as i32
         if inst_tid <= 0:
             return 0
         let mono_ty = get_or_create_generic_struct_type(inst_tid)

@@ -381,7 +381,7 @@ impl Codegen:
             let decl = pool.get_decl(i)
             if pool.kind(decl) != NodeKind.NK_IMPL_DECL:
                 continue
-            if pool.get_data0(decl) == impl_type_sym and cg_trait_key_for_impl(decl) == trait_sym:
+            if impl_cg_type_sym(decl as i32) == impl_type_sym and cg_trait_key_for_impl(decl) == trait_sym:
                 return decl as i32
         0
 
@@ -915,7 +915,8 @@ impl Codegen:
         let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
         if vtable_globals.get(key).is_some():
             return
-        entries.push(dyn_drop_slot(impl_type_sym, 0))
+        let impl_target_tid = sema.impl_decl_target_types.get(impl_node) ?? 0
+        entries.push(dyn_drop_slot(impl_type_sym, impl_target_tid))
 
         let trait_name = intern.resolve(trait_sym as Symbol)
         let type_name = intern.resolve(impl_type_sym as Symbol)
@@ -1084,6 +1085,8 @@ impl Codegen:
     mut fn dyn_drop_slot(impl_type_sym: i32, concrete_sema_ty: i32) -> i64:
         let null_slot = wl_const_null(wl_ptr_type(context))
         var sema_ty = concrete_sema_ty
+        if sema_ty <= 0:
+            sema_ty = cg_sym_sema_tids.get(impl_type_sym) ?? 0
         if sema_ty <= 0:
             let sema_sym = codegen_sema_sym_for(impl_type_sym)
             if sema_sym != 0:
@@ -2538,8 +2541,10 @@ impl Codegen:
             let lit_sym = pool.get_data0(value_node as NodeId)
             let lit_name = if lit_sym != 0: with_str_clone_ref(intern.resolve(lit_sym as Symbol)) else: ""
             let sema_lit_sym = if lit_name.len() > 0: sema.pool_lookup_symbol(lit_name) else: 0
-            if sema_lit_sym != 0 and sema.named_types.contains(sema_lit_sym):
-                const_binding_ty = sema.resolve_alias(sema.named_types.get(sema_lit_sym).unwrap() as TypeId) as i32
+            if sema_lit_sym != 0:
+                let vis_tid = sema.lookup_named_type_visible(sema_lit_sym)
+                if vis_tid != 0:
+                    const_binding_ty = sema.resolve_alias(vis_tid as TypeId) as i32
 
         if pool.kind(value_node as NodeId) == NodeKind.NK_NULL_LIT:
             var null_ty = resolved_binding_ty

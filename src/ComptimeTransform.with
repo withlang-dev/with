@@ -2050,9 +2050,8 @@ impl Sema:
         if type_implements_trait(tid, trait_sym):
             return 1
         let resolved = resolve_alias(tid as TypeId)
-        let type_sym = get_type_name(resolved)
-        if type_sym != 0 and type_decl_nodes.contains(type_sym):
-            let decl: i32 = type_decl_nodes.get(type_sym).unwrap()
+        let decl = type_decl_node_of(resolved as i32)
+        if decl != 0:
             if type_decl_has_derive(decl, trait_sym):
                 return 1
             if type_decl_has_derive(decl, all_sym) and ct_type_decl_can_derive_trait(out, intern, decl, trait_sym, all_sym):

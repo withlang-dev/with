@@ -1,0 +1,26 @@
+module issue751.db
+
+pub trait Show:
+    fn show(self: &Self) -> i32
+
+pub type Item {
+    a: i64,
+    b: i64,
+}
+
+impl Show for Item:
+    fn show() -> i32:
+        (self.a + self.b) as i32
+
+pub type Pair[T] {
+    first: T,
+    second: T,
+    extra: i32,
+}
+
+pub fn run_b(x: i64) -> i32:
+    let item = Item { a: x, b: 100 }
+    let d: &dyn Show = &item
+    let p: Pair[i64] = Pair { first: 3, second: 4, extra: 5 }
+    let p2 = { p with second: d.show() as i64 }
+    (p2.first + p2.second) as i32 + p2.extra

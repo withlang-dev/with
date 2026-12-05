@@ -103,9 +103,9 @@ impl Sema:
         let lane_bits = if get_type_kind(resolved as TypeId) == TypeKind.TY_MASK: d0 else: get_type_d0(resolve_alias(d0 as TypeId))
         type_layout_vector_bytes(n, lane_bits)
 
-    fn type_layout_struct_sub_kind(name_sym: i32) -> i32:
-        if name_sym != 0 and type_decl_nodes.contains(name_sym):
-            let decl = type_decl_nodes.get(name_sym).unwrap()
+    fn type_layout_struct_sub_kind_tid(tid: i32) -> i32:
+        let decl = type_decl_node_of(tid)
+        if decl != 0:
             return type_decl_sub_kind(ast.get_data2(decl as NodeId))
         TypeDeclKind.Struct
 
@@ -212,10 +212,9 @@ impl Sema:
             return type_layout_align_up(offset, type_layout_generic_struct_field_align(resolved as i32, field_index))
         if tk != TypeKind.TY_STRUCT:
             return 0
-        let name_sym = get_type_d0(resolved)
-        if distinct_type_names.contains(name_sym):
+        if type_is_distinct(resolved as i32):
             return 0
-        if type_layout_struct_sub_kind(name_sym) == TypeDeclKind.Union:
+        if type_layout_struct_sub_kind_tid(resolved as i32) == TypeDeclKind.Union:
             return 0
         var offset: i64 = 0
         for fi in 0..field_index:
@@ -300,8 +299,7 @@ impl Sema:
             return max_align
         if tk != TypeKind.TY_STRUCT:
             return 1
-        let name_sym = get_type_d0(resolved)
-        if distinct_type_names.contains(name_sym):
+        if type_is_distinct(resolved as i32):
             let te_start = get_type_d1(resolved)
             return type_layout_align_of(type_extra[(te_start + 1)])
         let field_count = get_type_d2(resolved)
@@ -351,10 +349,10 @@ impl Sema:
         if tk != TypeKind.TY_STRUCT:
             return 0
         let name_sym = get_type_d0(resolved)
-        if distinct_type_names.contains(name_sym):
+        if type_is_distinct(resolved as i32):
             let te_start = get_type_d1(resolved)
             return type_layout_size_of(type_extra[(te_start + 1)])
-        let sub_kind = type_layout_struct_sub_kind(name_sym)
+        let sub_kind = type_layout_struct_sub_kind_tid(resolved as i32)
         let field_count = get_type_d2(resolved)
         if sub_kind == TypeDeclKind.Union:
             var max_size: i64 = 0
@@ -511,7 +509,7 @@ impl Sema:
         let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return false
-        if get_generic_inst_base(resolved as i32) != syms.option or get_generic_inst_arg_count(resolved as i32) != 1:
+        if std_generic_of(resolved as i32) != StdGeneric.Option or get_generic_inst_arg_count(resolved as i32) != 1:
             return false
         type_layout_is_single_address(get_generic_inst_arg(resolved as i32, 0))
 
@@ -539,7 +537,7 @@ impl Sema:
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_STR:
             return true
-        if tk == TypeKind.TY_STRUCT and distinct_type_names.contains(get_type_d0(resolved)):
+        if tk == TypeKind.TY_STRUCT and type_is_distinct(resolved as i32):
             return type_layout_repr_is_str(type_extra[(get_type_d1(resolved) + 1)])
         false
 

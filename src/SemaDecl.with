@@ -1503,6 +1503,7 @@ impl Sema:
             record_named_type_with_pub(name, tid as i32, decl_is_pub, node)
             record_type_decl_tid(node, tid as i32)
             distinct_type_names.insert(name, tid as i32)
+            distinct_type_tids.insert(tid as i32, 1)
 
         if sub_kind == TypeDeclKind.Opaque:
             // Opaque type: register as struct with 0 fields
@@ -1513,8 +1514,10 @@ impl Sema:
 
         if ast.is_must_use_type_node(node as NodeId):
             must_use_types.insert(name, 1)
+            must_use_type_decls.insert(node)
         if ast.is_no_await_guard_type_node(node as NodeId):
             no_await_guard_types.insert(name, 1)
+            no_await_guard_type_decls.insert(node)
 
         if is_local:
             local_type_names.insert(name, 1)
@@ -3995,12 +3998,15 @@ impl Sema:
     // that position; reports and answers true when one is not.
     mut fn drop_impl_bounds_exceed_type(impl_node: i32, type_name: i32) -> bool:
         let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
-        if tp_meta < 0 or not type_decl_nodes.contains(type_name):
+        if tp_meta < 0:
             return false
         let target = ast.find_impl_target_type_node(impl_node as NodeId)
         if target == 0 or ast.kind(target) != NodeKind.NK_TYPE_GENERIC:
             return false
-        let decl: i32 = type_decl_nodes.get(type_name).unwrap()
+        let vis_tid = lookup_named_type_visible(type_name)
+        let decl = if vis_tid != 0: type_decl_node_of(vis_tid) else: (type_decl_nodes.get(type_name) ?? 0)
+        if decl == 0:
+            return false
         let decl_count = type_decl_tp_count(decl)
         let args_start = ast.get_data1(target)
         let arg_count = ast.get_data2(target)

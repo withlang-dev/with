@@ -1,0 +1,16 @@
+//! expect-stdout: sum=84
+
+// #751 / #750 probe: `impl Copy for CString` attaches to the user's `CString`
+// declaration by canonical identity rather than colliding with std's `CString`.
+type CString {
+    n: i32,
+}
+
+impl Copy for CString {}
+
+fn take(c: CString) -> i32:
+    c.n
+
+fn main:
+    let c = CString { n: 42 }
+    print(f"sum={take(c) + take(c)}")

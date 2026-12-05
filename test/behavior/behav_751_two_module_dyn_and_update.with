@@ -1,0 +1,10 @@
+//! expect-stdout: a=22 b=113
+
+// #751: two user modules declaring colliding `trait Show`, `type Item`, and
+// `type Pair[T]` keep distinct dyn vtable identities and generic struct-update
+// template identities.
+use issue751.da
+use issue751.db
+
+fn main:
+    print(f"a={run_a(11)} b={run_b(5)}")
