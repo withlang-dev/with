@@ -167,6 +167,21 @@ unsafe fn tls_build_anchors(der: *const u8, starts: *const i32, lens: *const i32
     with_free(decoder as *mut c_void)
     TlsAnchors { list, count: kept, bytes }
 
+// Parse PEM-encoded trust roots directly into BearSSL anchors.
+unsafe fn tls_load_anchors_from_pem(pem: &str) -> TlsAnchors:
+    if pem.len() == 0 or pem.len() > TLS_ROOTS_PEM_BYTES:
+        return tls_no_anchors()
+    let der = with_alloc(TLS_ROOTS_BYTES)
+    var starts: [i32; TLS_ROOTS_MAX] = [0; TLS_ROOTS_MAX]
+    var lens: [i32; TLS_ROOTS_MAX] = [0; TLS_ROOTS_MAX]
+    let pem_bytes = str_copy_bytes(pem)
+    let roots = x509_pem_parse_certs(pem_bytes, pem.len(), der, TLS_ROOTS_BYTES, &raw mut starts[0] as *mut i32, &raw mut lens[0] as *mut i32, TLS_ROOTS_MAX)
+    str_free_bytes(pem_bytes)
+    let anchors = tls_build_anchors(der as *const u8, &starts[0] as *const i32, &lens[0] as *const i32, roots)
+    tls_trace(f"{roots} caller trust roots read, {anchors.count} usable as anchors")
+    with_free(der as *mut c_void)
+    anchors
+
 // The trust store's anchors: SSL_CERT_FILE's bundle, else the system's.
 // `count` 0 means no store was found or none of it could be read.
 unsafe fn tls_load_anchors() -> TlsAnchors:
@@ -320,6 +335,10 @@ pub type TlsConn {
 fn TlsConn.new(fd: i32) -> TlsConn:
     TlsConn { fd, client: null, server: null, engine: null, minimal: null, check: null, records: null, anchors: tls_no_anchors(), keys: null, failure: 0 }
 
+/// Construct an inactive (closed) `TlsConn` placeholder.
+pub fn tls_closed() -> TlsConn:
+    TlsConn.new(-1)
+
 impl Drop for TlsConn:
     move fn drop():
         // A connection never closed still gives its socket back.
@@ -367,10 +386,12 @@ unsafe fn tls_engine_setup(conn: *mut TlsConn, engine: *mut br_ssl_engine_contex
     with_fill_random(&raw mut seed[0] as *mut u8, 32)
     br_ssl_engine_inject_entropy(engine, &seed[0] as *const c_void, 32)
 
-// Allocates and configures the engine for `hostname` on `fd`. False when
-// the trust store is empty or the engine refuses the configuration.
-unsafe fn tls_setup(conn: *mut TlsConn, hostname: &str) -> bool:
-    (*conn).anchors = tls_load_anchors()
+// Allocates and configures the engine for `hostname` on `fd`. When `ca_pem`
+// is non-empty, verifies the peer against those PEM trust anchors; otherwise
+// uses the OS / SSL_CERT_FILE trust store. False when no roots exist or the
+// engine refuses the configuration.
+unsafe fn tls_setup_with_pem(conn: *mut TlsConn, hostname: &str, ca_pem: &str) -> bool:
+    (*conn).anchors = if ca_pem.len() > 0: tls_load_anchors_from_pem(ca_pem) else: tls_load_anchors()
     if (*conn).anchors.count == 0:
         tls_trace("no trust anchors: the peer cannot be verified")
         return false
@@ -402,6 +423,9 @@ unsafe fn tls_setup(conn: *mut TlsConn, hostname: &str) -> bool:
     let started = if is_address: br_ssl_client_reset(client, null, 0) else: br_ssl_client_reset(client, host_bytes as *const c_char, 0)
     if not is_address: str_free_bytes(host_bytes)
     started != 0
+
+unsafe fn tls_setup(conn: *mut TlsConn, hostname: &str) -> bool:
+    tls_setup_with_pem(conn, hostname, "")
 
 // Sends the records the engine has ready. False when the socket refused them.
 unsafe fn tls_send_records(fd: i32, engine: *mut br_ssl_engine_context) -> bool:
@@ -437,9 +461,101 @@ unsafe fn tls_run_until(fd: i32, engine: *mut br_ssl_engine_context, want: i32) 
         return -1
     -1
 
+fn tls_empty_frame() -> List[u8]: []
+
+// Moves handshake records through caller-supplied framing callbacks (such as
+// MS-TDS 7.4 PRELOGIN-framed TLS records) until `want` is reached.
+unsafe fn tls_run_until_framed(fd: i32, engine: *mut br_ssl_engine_context, want: i32, send_frame: fn(i32, &List[u8]) -> bool, recv_frame: fn(i32) -> List[u8]) -> i32:
+    var pending = tls_empty_frame()
+    var pending_pos: isize = 0
+    while true:
+        let state = (*engine).br_ssl_engine_current_state() as i32
+        if (state & BR_SSL_CLOSED) != 0: return -1
+        if (state & BR_SSL_SENDREC) != 0:
+            var len: u64 = 0
+            let out_ptr = br_ssl_engine_sendrec_buf(engine as *const br_ssl_engine_context, &raw mut len)
+            let frame = []
+            var fi: u64 = 0
+            while fi < len:
+                frame.push(*(out_ptr + fi))
+                fi = fi + 1
+            (*engine).br_ssl_engine_sendrec_ack(len)
+            if not send_frame(fd, frame): return -1
+            continue
+        if (state & want) != 0: return 0
+        if (state & BR_SSL_RECVREC) != 0:
+            if pending_pos >= pending.len():
+                pending = recv_frame(fd)
+                pending_pos = 0
+                if pending.len() == 0: return -1
+            var room: u64 = 0
+            let into = br_ssl_engine_recvrec_buf(engine as *const br_ssl_engine_context, &raw mut room)
+            let avail = pending.len() - pending_pos
+            let n = if avail < room as isize: avail else: room as isize
+            var ki: isize = 0
+            while ki < n:
+                *(into + ki as u64) = pending[pending_pos + ki]
+                ki = ki + 1
+            pending_pos = pending_pos + n
+            (*engine).br_ssl_engine_recvrec_ack(n as u64)
+            continue
+        return -1
+    -1
+
 impl TlsConn:
     /// Whether the handshake completed and the connection has not been closed.
     pub fn is_open() -> bool: fd >= 0
+
+    /// BearSSL error code from a failed handshake (`0` on success).
+    pub fn failure_code() -> i32: failure
+
+    /// Sends all bytes of `data`. False when the connection ended first.
+    pub mut fn write_bytes(data: &List[u8]) -> bool:
+        if engine as i64 == 0 or fd < 0: return false
+        unsafe:
+            var done: isize = 0
+            var open = true
+            while open and done < data.len():
+                if tls_run_until(fd, engine, BR_SSL_SENDAPP) < 0:
+                    open = false
+                else:
+                    var room: u64 = 0
+                    let into = br_ssl_engine_sendapp_buf(engine as *const br_ssl_engine_context, &raw mut room)
+                    let rem = data.len() - done
+                    let n = if rem < room as isize: rem else: room as isize
+                    var ki: isize = 0
+                    while ki < n:
+                        *(into + ki as u64) = data[done + ki]
+                        ki = ki + 1
+                    (*engine).br_ssl_engine_sendapp_ack(n as u64)
+                    done = done + n
+            if not open: return false
+            (*engine).br_ssl_engine_flush(0)
+            tls_run_until(fd, engine, BR_SSL_SENDAPP) == 0
+
+    /// Reads up to `max` decrypted bytes. Empty when the connection ended.
+    pub mut fn read_bytes(max: isize) -> List[u8]:
+        let out = []
+        if engine as i64 == 0 or fd < 0 or max <= 0: return out
+        unsafe:
+            if tls_run_until(fd, engine, BR_SSL_RECVAPP) < 0: return out
+            var have: u64 = 0
+            let from = br_ssl_engine_recvapp_buf(engine as *const br_ssl_engine_context, &raw mut have)
+            let n = if (have as isize) < max: have as isize else: max
+            var ki: isize = 0
+            while ki < n:
+                out.push(*(from + ki as u64))
+                ki = ki + 1
+            (*engine).br_ssl_engine_recvapp_ack(n as u64)
+            out
+
+    /// Relinquishes ownership of the underlying socket fd without closing it
+    /// (for protocols like MS-TDS login-only encryption that return to
+    /// plaintext on the same TCP connection after an encrypted exchange).
+    pub mut fn detach_fd() -> i32:
+        let taken = fd
+        fd = -1
+        taken
 
     /// Sends all of `text`. False when the connection ended first.
     pub mut fn write(text: &str) -> bool:
@@ -512,6 +628,46 @@ fn tls_connect_attempt(hostname: &str, port: i32, connect_ms: i32, idle_ms: i32)
         tls_trace("handshake complete")
         return conn
     tls_trace(f"the handshake failed (BearSSL error {conn.failure})")
+    socket_close(fd)
+    conn.fd = -1
+    conn
+
+/// Upgrade an already-connected TCP socket `fd` to TLS 1.2 as a client
+/// (e.g. STARTTLS or TDS 8.0 Strict). Takes ownership of `fd`. When `ca_pem`
+/// is non-empty, verifies the peer against those PEM roots; otherwise uses
+/// the system / `SSL_CERT_FILE` trust store.
+pub fn tls_upgrade_client(fd: i32, hostname: &str, ca_pem: &str) -> TlsConn:
+    if fd < 0: return TlsConn.new(-1)
+    var conn = TlsConn.new(fd)
+    let ok = unsafe:
+        let cp = &raw mut conn as *mut TlsConn
+        if tls_setup_with_pem(cp, hostname, ca_pem) and tls_run_until(fd, conn.engine, BR_SSL_SENDAPP) == 0:
+            true
+        else:
+            if conn.engine as i64 != 0: conn.failure = (*conn.engine).err
+            false
+    if ok: return conn
+    tls_trace(f"the client upgrade handshake failed (BearSSL error {conn.failure})")
+    socket_close(fd)
+    conn.fd = -1
+    conn
+
+/// Upgrade an already-connected TCP socket `fd` to TLS 1.2 as a client while
+/// transporting handshake records via `send_frame` / `recv_frame` (used by
+/// MS-TDS 7.4 TLS-in-TDS over PRELOGIN packets). Once the handshake completes,
+/// `TlsConn` carries standard raw TLS records on `fd`. Takes ownership of `fd`.
+pub fn tls_upgrade_client_framed(fd: i32, hostname: &str, ca_pem: &str, send_frame: fn(i32, &List[u8]) -> bool, recv_frame: fn(i32) -> List[u8]) -> TlsConn:
+    if fd < 0: return TlsConn.new(-1)
+    var conn = TlsConn.new(fd)
+    let ok = unsafe:
+        let cp = &raw mut conn as *mut TlsConn
+        if tls_setup_with_pem(cp, hostname, ca_pem) and tls_run_until_framed(fd, conn.engine, BR_SSL_SENDAPP, send_frame, recv_frame) == 0:
+            true
+        else:
+            if conn.engine as i64 != 0: conn.failure = (*conn.engine).err
+            false
+    if ok: return conn
+    tls_trace(f"the framed client handshake failed (BearSSL error {conn.failure})")
     socket_close(fd)
     conn.fd = -1
     conn
@@ -683,6 +839,25 @@ pub fn tls_accept(fd: i32, identity: &TlsIdentity) -> TlsConn:
             false
     if ok: return conn
     tls_trace(f"the server handshake failed (BearSSL error {conn.failure})")
+    socket_close(fd)
+    conn.fd = -1
+    conn
+
+/// The server side of a framed TLS 1.2 handshake (mirroring
+/// `tls_upgrade_client_framed`, e.g. for an MS-TDS 7.4 server wrapping TLS
+/// handshake records in PRELOGIN packets). Takes ownership of `fd`.
+pub fn tls_accept_framed(fd: i32, identity: &TlsIdentity, send_frame: fn(i32, &List[u8]) -> bool, recv_frame: fn(i32) -> List[u8]) -> TlsConn:
+    if fd < 0: return TlsConn.new(-1)
+    var conn = TlsConn.new(fd)
+    let ok = unsafe:
+        let cp = &raw mut conn as *mut TlsConn
+        if tls_serve_setup(cp, identity) and tls_run_until_framed(fd, conn.engine, BR_SSL_SENDAPP, send_frame, recv_frame) == 0:
+            true
+        else:
+            if conn.engine as i64 != 0: conn.failure = (*conn.engine).err
+            false
+    if ok: return conn
+    tls_trace(f"the framed server handshake failed (BearSSL error {conn.failure})")
     socket_close(fd)
     conn.fd = -1
     conn

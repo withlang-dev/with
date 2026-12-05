@@ -1,0 +1,733 @@
+// std.mssql.types — MS-TDS datatypes, TYPE_INFO parsing, value decoding, and
+// RPC parameter encoding (MS-TDS §2.2.5.4 / §2.2.5.5).
+
+use std.collections
+use std.decimal
+use std.guid
+use std.time
+use std.result
+use std.string
+use std.traits
+use std.mssql.packet
+
+// ── MS-TDS Type IDs (§2.2.5.4) ─────────────────────────────────────
+
+// Zero-length
+pub const TDS_TYPE_NULL: u8 = 0x1F
+
+// Fixed-length
+pub const TDS_TYPE_INT1: u8 = 0x30
+pub const TDS_TYPE_BIT: u8 = 0x32
+pub const TDS_TYPE_INT2: u8 = 0x34
+pub const TDS_TYPE_INT4: u8 = 0x38
+pub const TDS_TYPE_DATETIM4: u8 = 0x3A
+pub const TDS_TYPE_FLT4: u8 = 0x3B
+pub const TDS_TYPE_MONEY: u8 = 0x3C
+pub const TDS_TYPE_DATETIME: u8 = 0x3D
+pub const TDS_TYPE_FLT8: u8 = 0x3E
+pub const TDS_TYPE_MONEY4: u8 = 0x7A
+pub const TDS_TYPE_INT8: u8 = 0x7F
+
+// Variable-length (byte length prefix)
+pub const TDS_TYPE_GUID: u8 = 0x24
+pub const TDS_TYPE_INTN: u8 = 0x26
+pub const TDS_TYPE_DECIMAL: u8 = 0x37
+pub const TDS_TYPE_NUMERIC: u8 = 0x3F
+pub const TDS_TYPE_BITN: u8 = 0x68
+pub const TDS_TYPE_DECIMALN: u8 = 0x6A
+pub const TDS_TYPE_NUMERICN: u8 = 0x6C
+pub const TDS_TYPE_FLTN: u8 = 0x6D
+pub const TDS_TYPE_MONEYN: u8 = 0x6E
+pub const TDS_TYPE_DATETIMN: u8 = 0x6F
+pub const TDS_TYPE_DATE: u8 = 0x28
+pub const TDS_TYPE_TIME: u8 = 0x29
+pub const TDS_TYPE_DATETIME2: u8 = 0x2A
+pub const TDS_TYPE_DATETIMEOFFSET: u8 = 0x2B
+
+// Variable-length (2-byte US_VARLEN / PLP MAX)
+pub const TDS_TYPE_BIGVARBIN: u8 = 0xA5
+pub const TDS_TYPE_BIGVARCHAR: u8 = 0xA7
+pub const TDS_TYPE_BIGBINARY: u8 = 0xAD
+pub const TDS_TYPE_BIGCHAR: u8 = 0xAF
+pub const TDS_TYPE_NVARCHAR: u8 = 0xE7
+pub const TDS_TYPE_NCHAR: u8 = 0xEF
+pub const TDS_TYPE_XML: u8 = 0xF1
+pub const TDS_TYPE_UDT: u8 = 0xF0
+
+// Legacy LOB types (textptr + timestamp + 4-byte length)
+pub const TDS_TYPE_IMAGE: u8 = 0x22
+pub const TDS_TYPE_TEXT: u8 = 0x23
+pub const TDS_TYPE_NTEXT: u8 = 0x63
+
+pub const TDS_PLP_NULL: u64 = 0xFFFFFFFFFFFFFFFF
+pub const TDS_PLP_UNKNOWN_LEN: u64 = 0xFFFFFFFFFFFFFFFE
+pub const TDS_MAX_LEN_PLP: u16 = 0xFFFF
+
+const TDS_DAYS_1900_TO_1970: i64 = 25567
+const TDS_NANOS_PER_DAY: i64 = 86400000000000
+
+/// Column type descriptor parsed from a `COLMETADATA` or `RETURNVALUE` token.
+pub type TypeInfo {
+    pub type_id: u8,
+    pub max_len: u32,
+    pub precision: u8,
+    pub scale: u8,
+    pub is_plp: bool,
+    pub collation: [u8; 5],
+}
+
+/// Column metadata from `COLMETADATA` (MS-TDS §2.2.7.4).
+pub type ColumnMeta {
+    pub name: str,
+    pub user_type: u32,
+    pub flags: u16,
+    pub type_info: TypeInfo,
+}
+
+impl ColumnMeta:
+    pub fn is_nullable() -> bool:
+        (self.flags & 0x0001) != 0
+
+    pub fn is_identity() -> bool:
+        (self.flags & 0x0010) != 0
+
+/// Dynamic SQL Server value returned in rows and passed as RPC parameters.
+pub enum SqlValue:
+    Null
+    Bool(bool)
+    U8(u8)
+    I16(i16)
+    I32(i32)
+    I64(i64)
+    F32(f32)
+    F64(f64)
+    Decimal(Decimal)
+    Text(str)
+    Bytes(List[u8])
+    Guid(Guid)
+    Date(Date)
+    Time(Time)
+    DateTime(DateTime)
+    DateTimeOffset(DateTimeOffset)
+    Xml(str)
+
+impl SqlValue:
+    pub fn is_null() -> bool:
+        match self:
+            SqlValue.Null => true
+            _ => false
+
+    pub fn to_bool() -> Option[bool]:
+        match self:
+            SqlValue.Bool(v) => Some(v)
+            _ => None
+
+    pub fn to_i32() -> Option[i32]:
+        match self:
+            SqlValue.I32(v) => Some(v)
+            SqlValue.I16(v) => Some(v as i32)
+            SqlValue.U8(v) => Some(v as i32)
+            _ => None
+
+    pub fn to_i64() -> Option[i64]:
+        match self:
+            SqlValue.I64(v) => Some(v)
+            SqlValue.I32(v) => Some(v as i64)
+            SqlValue.I16(v) => Some(v as i64)
+            SqlValue.U8(v) => Some(v as i64)
+            _ => None
+
+    pub fn to_f64() -> Option[f64]:
+        match self:
+            SqlValue.F64(v) => Some(v)
+            SqlValue.F32(v) => Some(v as f64)
+            _ => None
+
+    pub fn to_text() -> Option[str]:
+        match self:
+            SqlValue.Text(s) => Some(s)
+            SqlValue.Xml(s) => Some(s)
+            _ => None
+
+    pub fn to_decimal() -> Option[Decimal]:
+        match self:
+            SqlValue.Decimal(d) => Some(d)
+            _ => None
+
+    pub fn to_guid() -> Option[Guid]:
+        match self:
+            SqlValue.Guid(g) => Some(g)
+            _ => None
+
+    pub fn to_date() -> Option[Date]:
+        match self:
+            SqlValue.Date(d) => Some(d)
+            _ => None
+
+    pub fn to_time() -> Option[Time]:
+        match self:
+            SqlValue.Time(t) => Some(t)
+            _ => None
+
+    pub fn to_datetime() -> Option[DateTime]:
+        match self:
+            SqlValue.DateTime(dt) => Some(dt)
+            _ => None
+
+    pub fn to_datetime_offset() -> Option[DateTimeOffset]:
+        match self:
+            SqlValue.DateTimeOffset(dto) => Some(dto)
+            _ => None
+
+    pub fn to_bytes() -> Option[List[u8]]:
+        match self:
+            SqlValue.Bytes(b) => Some(b)
+            _ => None
+
+fn default_collation() -> [u8; 5]:
+    // SQL_Latin1_General_CP1_CI_AS: LCID 0x0409, flags 0x00, sort 0x34
+    [0x09 as u8, 0x04 as u8, 0xD0 as u8, 0x00 as u8, 0x34 as u8]
+
+fn read_collation(mut r: TdsReader) -> Result[[u8; 5], TdsPacketError]:
+    let raw = r.read_bytes(5)?
+    Ok([raw[0], raw[1], raw[2], raw[3], raw[4]])
+
+/// Parse a `TYPE_INFO` descriptor from `r` (MS-TDS §2.2.5.4).
+pub fn tds_read_type_info(mut r: TdsReader) -> Result[TypeInfo, TdsPacketError]:
+    let tid = r.read_u8()?
+    var max_len: u32 = 0
+    var precision: u8 = 0
+    var scale: u8 = 0
+    var is_plp = false
+    var collation: [u8; 5] = [0 as u8; 5]
+
+    if tid == TDS_TYPE_NULL:
+        max_len = 0
+    else if tid == TDS_TYPE_INT1 or tid == TDS_TYPE_BIT:
+        max_len = 1
+    else if tid == TDS_TYPE_INT2:
+        max_len = 2
+    else if tid == TDS_TYPE_INT4 or tid == TDS_TYPE_FLT4 or tid == TDS_TYPE_MONEY4 or tid == TDS_TYPE_DATETIM4:
+        max_len = 4
+    else if tid == TDS_TYPE_INT8 or tid == TDS_TYPE_FLT8 or tid == TDS_TYPE_MONEY or tid == TDS_TYPE_DATETIME:
+        max_len = 8
+    else if tid == TDS_TYPE_DATE:
+        max_len = 3
+    else if tid == TDS_TYPE_TIME or tid == TDS_TYPE_DATETIME2 or tid == TDS_TYPE_DATETIMEOFFSET:
+        scale = r.read_u8()?
+    else if tid == TDS_TYPE_GUID or tid == TDS_TYPE_INTN or tid == TDS_TYPE_BITN or tid == TDS_TYPE_FLTN or tid == TDS_TYPE_MONEYN or tid == TDS_TYPE_DATETIMN:
+        max_len = r.read_u8()? as u32
+    else if tid == TDS_TYPE_DECIMAL or tid == TDS_TYPE_NUMERIC or tid == TDS_TYPE_DECIMALN or tid == TDS_TYPE_NUMERICN:
+        max_len = r.read_u8()? as u32
+        precision = r.read_u8()?
+        scale = r.read_u8()?
+    else if tid == TDS_TYPE_BIGVARBIN or tid == TDS_TYPE_BIGBINARY:
+        let ml = r.read_u16_le()?
+        max_len = ml as u32
+        is_plp = ml == TDS_MAX_LEN_PLP
+    else if tid == TDS_TYPE_BIGVARCHAR or tid == TDS_TYPE_BIGCHAR or tid == TDS_TYPE_NVARCHAR or tid == TDS_TYPE_NCHAR:
+        let ml = r.read_u16_le()?
+        max_len = ml as u32
+        is_plp = ml == TDS_MAX_LEN_PLP
+        collation = read_collation(r)?
+    else if tid == TDS_TYPE_XML:
+        is_plp = true
+        let schema_present = r.read_u8()?
+        if schema_present != 0:
+            let _db = r.read_b_varchar()?
+            let _owner = r.read_b_varchar()?
+            let _coll = r.read_us_varchar()?
+    else if tid == TDS_TYPE_TEXT or tid == TDS_TYPE_NTEXT or tid == TDS_TYPE_IMAGE:
+        max_len = r.read_u32_le()?
+        if tid != TDS_TYPE_IMAGE:
+            collation = read_collation(r)?
+        // TDS 7.2+ table name parts: num_parts (u8), each US_VARCHAR
+        let num_parts = r.read_u8()? as i64
+        var pi: i64 = 0
+        while pi < num_parts:
+            let _part = r.read_us_varchar()?
+            pi = pi + 1
+    else:
+        return Err(TdsPacketError.InvalidHeader(f"unsupported MS-TDS type id 0x{tid:x}"))
+
+    Ok(TypeInfo { type_id: tid, max_len, precision, scale, is_plp, collation })
+
+// ── Value decoding helpers ─────────────────────────────────────────
+
+fn tds_pow10_i64(exp: i32) -> i64:
+    var r: i64 = 1
+    var i: i32 = 0
+    while i < exp:
+        r = r * 10
+        i = i + 1
+    r
+
+fn tds_time_byte_len(scale: u8) -> i64:
+    if scale <= 2: 3 else if scale <= 4: 4 else: 5
+
+fn tds_read_u_le(mut r: TdsReader, byte_len: i64) -> Result[u64, TdsPacketError]:
+    let raw = r.read_bytes(byte_len)?
+    var acc: u64 = 0
+    var i: i64 = byte_len - 1
+    while i >= 0:
+        acc = (acc << 8) | (raw[i] as u64)
+        i = i - 1
+    Ok(acc)
+
+fn tds_decode_time_from_units(units: u64, scale: u8) -> Result[Time, TdsPacketError]:
+    let s = if scale > 7: 7 else: scale as i32
+    let mul = tds_pow10_i64(9 - s)
+    let nanos = (units as i64) * mul
+    match Time.from_nanos_since_midnight(nanos):
+        Ok(t) => Ok(t)
+        Err(_) => Err(TdsPacketError.InvalidHeader(f"invalid TDS TIME value (nanos={nanos})"))
+
+fn tds_decode_date_from_u32(days: u32) -> Result[Date, TdsPacketError]:
+    match Date.from_days_since_0001(days as i32):
+        Ok(d) => Ok(d)
+        Err(_) => Err(TdsPacketError.InvalidHeader(f"invalid TDS DATE value (days={days})"))
+
+fn tds_decode_datetime(days_1900: i32, ticks_300: u32) -> Result[DateTime, TdsPacketError]:
+    let d_res = Date.from_days_since_epoch((days_1900 as i64) - TDS_DAYS_1900_TO_1970)
+    let date = match d_res:
+        Ok(d) => d
+        Err(_) => return Err(TdsPacketError.InvalidHeader(f"invalid TDS DATETIME days {days_1900}"))
+    // 1/300 s = 10_000_000 / 3 ns; round to nearest millisecond as SQL Server defines.
+    var nanos = ((ticks_300 as i64) * 10000000 + 1) / 3
+    if nanos >= TDS_NANOS_PER_DAY:
+        nanos = TDS_NANOS_PER_DAY - 1
+    let time = match Time.from_nanos_since_midnight(nanos):
+        Ok(t) => t
+        Err(_) => return Err(TdsPacketError.InvalidHeader(f"invalid TDS DATETIME ticks {ticks_300}"))
+    Ok(DateTime.new(date, time))
+
+fn tds_decode_smalldatetime(days_1900: u16, minutes: u16) -> Result[DateTime, TdsPacketError]:
+    let date = match Date.from_days_since_epoch((days_1900 as i64) - TDS_DAYS_1900_TO_1970):
+        Ok(d) => d
+        Err(_) => return Err(TdsPacketError.InvalidHeader(f"invalid TDS SMALLDATETIME days {days_1900}"))
+    let nanos = (minutes as i64) * 60 * 1000000000
+    let time = match Time.from_nanos_since_midnight(nanos):
+        Ok(t) => t
+        Err(_) => return Err(TdsPacketError.InvalidHeader(f"invalid TDS SMALLDATETIME minutes {minutes}"))
+    Ok(DateTime.new(date, time))
+
+fn tds_decode_money_i64(scaled: i64) -> Result[Decimal, TdsPacketError]:
+    let neg = scaled < 0
+    let mag: u128 = if neg: ((-(scaled + 1)) as u128) + (1 as u128) else: scaled as u128
+    match Decimal.from_parts(mag, 4, neg):
+        Ok(d) => Ok(d)
+        Err(_) => Err(TdsPacketError.InvalidHeader("money decimal overflow"))
+
+fn tds_read_plp(mut r: TdsReader) -> Result[Option[List[u8]], TdsPacketError]:
+    let total_len = r.read_u64_le()?
+    if total_len == TDS_PLP_NULL:
+        return Ok(None)
+    let out = []
+    while true:
+        let chunk_len = r.read_u32_le()? as i64
+        if chunk_len == 0:
+            break
+        let chunk = r.read_bytes(chunk_len)?
+        var i: i64 = 0
+        while i < chunk.len():
+            out.push(chunk[i])
+            i = i + 1
+    Ok(Some(out))
+
+fn tds_ascii_or_latin1_to_str(bytes: &List[u8]) -> str:
+    // Decode single-byte CHAR/VARCHAR bytes: valid UTF-8 / ASCII passes through
+    // verbatim; high bytes outside valid UTF-8 are emitted as UTF-8 codepoints.
+    let sb = StringBuilder.new()
+    var i: i64 = 0
+    while i < bytes.len():
+        let b = bytes[i]
+        if b < 0x80:
+            sb.push_byte(b)
+        else:
+            // Preserve UTF-8 multi-byte sequences when valid, else ISO-8859-1.
+            if (b & 0xE0) == 0xC0 and i + 1 < bytes.len() and (bytes[i + 1] & 0xC0) == 0x80:
+                sb.push_byte(b)
+                sb.push_byte(bytes[i + 1])
+                i = i + 2
+                continue
+            if (b & 0xF0) == 0xE0 and i + 2 < bytes.len() and (bytes[i + 1] & 0xC0) == 0x80 and (bytes[i + 2] & 0xC0) == 0x80:
+                sb.push_byte(b)
+                sb.push_byte(bytes[i + 1])
+                sb.push_byte(bytes[i + 2])
+                i = i + 3
+                continue
+            if (b & 0xF8) == 0xF0 and i + 3 < bytes.len() and (bytes[i + 1] & 0xC0) == 0x80 and (bytes[i + 2] & 0xC0) == 0x80 and (bytes[i + 3] & 0xC0) == 0x80:
+                sb.push_byte(b)
+                sb.push_byte(bytes[i + 1])
+                sb.push_byte(bytes[i + 2])
+                sb.push_byte(bytes[i + 3])
+                i = i + 4
+                continue
+            sb.push_byte((0xC0 | ((b as u32) >> 6)) as u8)
+            sb.push_byte((0x80 | ((b as u32) & 0x3F)) as u8)
+        i = i + 1
+    sb.to_str()
+
+/// Decode one column value described by `ti` from `r`.
+pub fn tds_read_value(mut r: TdsReader, ti: &TypeInfo) -> Result[SqlValue, TdsPacketError]:
+    let tid = ti.type_id
+    if tid == TDS_TYPE_NULL:
+        return Ok(SqlValue.Null)
+    if tid == TDS_TYPE_BIT:
+        let b = r.read_u8()?
+        return Ok(SqlValue.Bool(b != 0))
+    if tid == TDS_TYPE_INT1:
+        return Ok(SqlValue.U8(r.read_u8()?))
+    if tid == TDS_TYPE_INT2:
+        return Ok(SqlValue.I16(r.read_i16_le()?))
+    if tid == TDS_TYPE_INT4:
+        return Ok(SqlValue.I32(r.read_i32_le()?))
+    if tid == TDS_TYPE_INT8:
+        return Ok(SqlValue.I64(r.read_i64_le()?))
+    if tid == TDS_TYPE_FLT4:
+        return Ok(SqlValue.F32(r.read_f32_le()?))
+    if tid == TDS_TYPE_FLT8:
+        return Ok(SqlValue.F64(r.read_f64_le()?))
+    if tid == TDS_TYPE_MONEY4:
+        let raw = r.read_i32_le()?
+        return Ok(SqlValue.Decimal(tds_decode_money_i64(raw as i64)?))
+    if tid == TDS_TYPE_MONEY:
+        let hi = r.read_i32_le()? as i64
+        let lo = r.read_u32_le()? as i64
+        let combined = (hi << 32) | lo
+        return Ok(SqlValue.Decimal(tds_decode_money_i64(combined)?))
+    if tid == TDS_TYPE_DATETIM4:
+        let days = r.read_u16_le()?
+        let mins = r.read_u16_le()?
+        return Ok(SqlValue.DateTime(tds_decode_smalldatetime(days, mins)?))
+    if tid == TDS_TYPE_DATETIME:
+        let days = r.read_i32_le()?
+        let ticks = r.read_u32_le()?
+        return Ok(SqlValue.DateTime(tds_decode_datetime(days, ticks)?))
+
+    if tid == TDS_TYPE_BITN:
+        let len = r.read_u8()?
+        if len == 0: return Ok(SqlValue.Null)
+        if len != 1: return Err(TdsPacketError.InvalidLength(len as i64))
+        return Ok(SqlValue.Bool(r.read_u8()? != 0))
+
+    if tid == TDS_TYPE_INTN:
+        let len = r.read_u8()?
+        if len == 0: return Ok(SqlValue.Null)
+        if len == 1: return Ok(SqlValue.U8(r.read_u8()?))
+        if len == 2: return Ok(SqlValue.I16(r.read_i16_le()?))
+        if len == 4: return Ok(SqlValue.I32(r.read_i32_le()?))
+        if len == 8: return Ok(SqlValue.I64(r.read_i64_le()?))
+        return Err(TdsPacketError.InvalidLength(len as i64))
+
+    if tid == TDS_TYPE_FLTN:
+        let len = r.read_u8()?
+        if len == 0: return Ok(SqlValue.Null)
+        if len == 4: return Ok(SqlValue.F32(r.read_f32_le()?))
+        if len == 8: return Ok(SqlValue.F64(r.read_f64_le()?))
+        return Err(TdsPacketError.InvalidLength(len as i64))
+
+    if tid == TDS_TYPE_MONEYN:
+        let len = r.read_u8()?
+        if len == 0: return Ok(SqlValue.Null)
+        if len == 4:
+            let raw = r.read_i32_le()?
+            return Ok(SqlValue.Decimal(tds_decode_money_i64(raw as i64)?))
+        if len == 8:
+            let hi = r.read_i32_le()? as i64
+            let lo = r.read_u32_le()? as i64
+            return Ok(SqlValue.Decimal(tds_decode_money_i64((hi << 32) | lo)?))
+        return Err(TdsPacketError.InvalidLength(len as i64))
+
+    if tid == TDS_TYPE_DATETIMN:
+        let len = r.read_u8()?
+        if len == 0: return Ok(SqlValue.Null)
+        if len == 4:
+            let days = r.read_u16_le()?
+            let mins = r.read_u16_le()?
+            return Ok(SqlValue.DateTime(tds_decode_smalldatetime(days, mins)?))
+        if len == 8:
+            let days = r.read_i32_le()?
+            let ticks = r.read_u32_le()?
+            return Ok(SqlValue.DateTime(tds_decode_datetime(days, ticks)?))
+        return Err(TdsPacketError.InvalidLength(len as i64))
+
+    if tid == TDS_TYPE_GUID:
+        let len = r.read_u8()?
+        if len == 0: return Ok(SqlValue.Null)
+        if len != 16: return Err(TdsPacketError.InvalidLength(len as i64))
+        let raw = r.read_bytes(16)?
+        match Guid.from_mssql_bytes(raw):
+            Ok(g) => return Ok(SqlValue.Guid(g))
+            Err(_) => return Err(TdsPacketError.InvalidLength(16))
+
+    if tid == TDS_TYPE_DECIMAL or tid == TDS_TYPE_NUMERIC or tid == TDS_TYPE_DECIMALN or tid == TDS_TYPE_NUMERICN:
+        let len = r.read_u8()? as i64
+        if len == 0: return Ok(SqlValue.Null)
+        let raw = r.read_bytes(len)?
+        match Decimal.from_tds_bytes(ti.scale, raw):
+            Ok(d) => return Ok(SqlValue.Decimal(d))
+            Err(_) => return Err(TdsPacketError.InvalidLength(len))
+
+    if tid == TDS_TYPE_DATE:
+        let len = r.read_u8()?
+        if len == 0: return Ok(SqlValue.Null)
+        if len != 3: return Err(TdsPacketError.InvalidLength(len as i64))
+        let days = tds_read_u_le(r, 3)? as u32
+        return Ok(SqlValue.Date(tds_decode_date_from_u32(days)?))
+
+    if tid == TDS_TYPE_TIME:
+        let len = r.read_u8()? as i64
+        if len == 0: return Ok(SqlValue.Null)
+        let units = tds_read_u_le(r, len)?
+        return Ok(SqlValue.Time(tds_decode_time_from_units(units, ti.scale)?))
+
+    if tid == TDS_TYPE_DATETIME2:
+        let len = r.read_u8()? as i64
+        if len == 0: return Ok(SqlValue.Null)
+        if len < 4: return Err(TdsPacketError.InvalidLength(len))
+        let time_len = len - 3
+        let units = tds_read_u_le(r, time_len)?
+        let days = tds_read_u_le(r, 3)? as u32
+        let t = tds_decode_time_from_units(units, ti.scale)?
+        let d = tds_decode_date_from_u32(days)?
+        return Ok(SqlValue.DateTime(DateTime.new(d, t)))
+
+    if tid == TDS_TYPE_DATETIMEOFFSET:
+        let len = r.read_u8()? as i64
+        if len == 0: return Ok(SqlValue.Null)
+        if len < 6: return Err(TdsPacketError.InvalidLength(len))
+        let time_len = len - 5
+        let units = tds_read_u_le(r, time_len)?
+        let days = tds_read_u_le(r, 3)? as u32
+        let offset_mins = r.read_i16_le()?
+        let utc_t = tds_decode_time_from_units(units, ti.scale)?
+        let utc_d = tds_decode_date_from_u32(days)?
+        // MS-TDS §2.2.5.5.1.5 encodes DATETIMEOFFSET in UTC; shift by offset_minutes
+        // to recover local civil wall-clock DateTime for DateTimeOffset.
+        let utc_dt = DateTime.new(utc_d, utc_t)
+        let local_ns = utc_dt.unix_nanos() + (offset_mins as i64) * 60 * 1000000000
+        let local_dt = match DateTime.from_unix_nanos(local_ns):
+            Ok(dt) => dt
+            Err(_) => return Err(TdsPacketError.InvalidHeader("DATETIMEOFFSET out of range"))
+        match DateTimeOffset.new(local_dt, offset_mins):
+            Ok(dto) => return Ok(SqlValue.DateTimeOffset(dto))
+            Err(_) => return Err(TdsPacketError.InvalidHeader(f"invalid DATETIMEOFFSET offset {offset_mins}"))
+
+    if tid == TDS_TYPE_XML:
+        match tds_read_plp(r)?:
+            None => return Ok(SqlValue.Null)
+            Some(raw) => return Ok(SqlValue.Xml(utf16le_to_utf8(raw)?))
+
+    if tid == TDS_TYPE_NVARCHAR or tid == TDS_TYPE_NCHAR:
+        if ti.is_plp:
+            match tds_read_plp(r)?:
+                None => return Ok(SqlValue.Null)
+                Some(raw) => return Ok(SqlValue.Text(utf16le_to_utf8(raw)?))
+        let blen = r.read_u16_le()?
+        if blen == 0xFFFF: return Ok(SqlValue.Null)
+        return Ok(SqlValue.Text(r.read_utf16le_bytes(blen as i64)?))
+
+    if tid == TDS_TYPE_BIGVARCHAR or tid == TDS_TYPE_BIGCHAR:
+        if ti.is_plp:
+            match tds_read_plp(r)?:
+                None => return Ok(SqlValue.Null)
+                Some(raw) => return Ok(SqlValue.Text(tds_ascii_or_latin1_to_str(raw)))
+        let blen = r.read_u16_le()?
+        if blen == 0xFFFF: return Ok(SqlValue.Null)
+        let raw = r.read_bytes(blen as i64)?
+        return Ok(SqlValue.Text(tds_ascii_or_latin1_to_str(raw)))
+
+    if tid == TDS_TYPE_BIGVARBIN or tid == TDS_TYPE_BIGBINARY:
+        if ti.is_plp:
+            match tds_read_plp(r)?:
+                None => return Ok(SqlValue.Null)
+                Some(raw) => return Ok(SqlValue.Bytes(raw))
+        let blen = r.read_u16_le()?
+        if blen == 0xFFFF: return Ok(SqlValue.Null)
+        return Ok(SqlValue.Bytes(r.read_bytes(blen as i64)?))
+
+    if tid == TDS_TYPE_TEXT or tid == TDS_TYPE_NTEXT or tid == TDS_TYPE_IMAGE:
+        let textptr_len = r.read_u8()? as i64
+        if textptr_len == 0:
+            return Ok(SqlValue.Null)
+        r.skip(textptr_len)?
+        r.skip(8)? // 8-byte timestamp
+        let data_len = r.read_i32_le()? as i64
+        if data_len < 0:
+            return Ok(SqlValue.Null)
+        let raw = r.read_bytes(data_len)?
+        if tid == TDS_TYPE_NTEXT:
+            return Ok(SqlValue.Text(utf16le_to_utf8(raw)?))
+        if tid == TDS_TYPE_TEXT:
+            return Ok(SqlValue.Text(tds_ascii_or_latin1_to_str(raw)))
+        return Ok(SqlValue.Bytes(raw))
+
+    Err(TdsPacketError.InvalidHeader(f"unsupported MS-TDS value type 0x{tid:x}"))
+
+// ── RPC parameter encoding (MS-TDS §2.2.6.6) ───────────────────────
+
+fn tds_write_collation(mut w: TdsWriter):
+    let c = default_collation()
+    var i: i64 = 0
+    while i < 5:
+        w.write_u8(c[i])
+        i = i + 1
+
+fn tds_write_plp_bytes(mut w: TdsWriter, data: &List[u8]):
+    let n = data.len()
+    w.write_u64_le(n as u64)
+    if n > 0:
+        w.write_u32_le(n as u32)
+        w.write_bytes(data)
+    w.write_u32_le(0)
+
+fn tds_write_u_le(mut w: TdsWriter, value: u64, byte_len: i64):
+    var v = value
+    var i: i64 = 0
+    while i < byte_len:
+        w.write_u8((v & 0xFF) as u8)
+        v = v >> 8
+        i = i + 1
+
+/// Return the SQL Server T-SQL type declaration string for `value` (used in
+/// `sp_executesql` `@params` declaration lists).
+pub fn tds_sql_type_declaration(value: &SqlValue) -> str:
+    match value:
+        SqlValue.Null => "nvarchar(4000)"
+        SqlValue.Bool(_) => "bit"
+        SqlValue.U8(_) => "tinyint"
+        SqlValue.I16(_) => "smallint"
+        SqlValue.I32(_) => "int"
+        SqlValue.I64(_) => "bigint"
+        SqlValue.F32(_) => "real"
+        SqlValue.F64(_) => "float"
+        SqlValue.Decimal(d) => f"decimal(38,{d.scale})"
+        SqlValue.Text(s) =>
+            if s.len() > 4000: "nvarchar(max)" else: "nvarchar(4000)"
+        SqlValue.Bytes(b) =>
+            if b.len() > 8000: "varbinary(max)" else: "varbinary(8000)"
+        SqlValue.Guid(_) => "uniqueidentifier"
+        SqlValue.Date(_) => "date"
+        SqlValue.Time(_) => "time(7)"
+        SqlValue.DateTime(_) => "datetime2(7)"
+        SqlValue.DateTimeOffset(_) => "datetimeoffset(7)"
+        SqlValue.Xml(_) => "xml"
+
+/// Encode `TYPE_INFO` + value bytes for an RPC parameter (MS-TDS §2.2.6.6).
+pub fn tds_write_param_value(mut w: TdsWriter, value: &SqlValue) -> Result[Unit, TdsPacketError]:
+    match value:
+        SqlValue.Null =>
+            w.write_u8(TDS_TYPE_NVARCHAR)
+            w.write_u16_le(8000)
+            tds_write_collation(w)
+            w.write_u16_le(0xFFFF)
+        SqlValue.Bool(b) =>
+            w.write_u8(TDS_TYPE_BITN)
+            w.write_u8(1)
+            w.write_u8(1)
+            w.write_u8(if b: 1 as u8 else: 0 as u8)
+        SqlValue.U8(v) =>
+            w.write_u8(TDS_TYPE_INTN)
+            w.write_u8(1)
+            w.write_u8(1)
+            w.write_u8(v)
+        SqlValue.I16(v) =>
+            w.write_u8(TDS_TYPE_INTN)
+            w.write_u8(2)
+            w.write_u8(2)
+            w.write_i16_le(v)
+        SqlValue.I32(v) =>
+            w.write_u8(TDS_TYPE_INTN)
+            w.write_u8(4)
+            w.write_u8(4)
+            w.write_i32_le(v)
+        SqlValue.I64(v) =>
+            w.write_u8(TDS_TYPE_INTN)
+            w.write_u8(8)
+            w.write_u8(8)
+            w.write_i64_le(v)
+        SqlValue.F32(v) =>
+            w.write_u8(TDS_TYPE_FLTN)
+            w.write_u8(4)
+            w.write_u8(4)
+            w.write_f32_le(v)
+        SqlValue.F64(v) =>
+            w.write_u8(TDS_TYPE_FLTN)
+            w.write_u8(8)
+            w.write_u8(8)
+            w.write_f64_le(v)
+        SqlValue.Decimal(d) =>
+            let wire = match d.to_tds_bytes(38):
+                Ok(b) => b
+                Err(_) => return Err(TdsPacketError.InvalidHeader("decimal value exceeds precision 38"))
+            let n = wire.len()
+            w.write_u8(TDS_TYPE_DECIMALN)
+            w.write_u8(17)
+            w.write_u8(38)
+            w.write_u8(d.scale)
+            w.write_u8(n as u8)
+            w.write_bytes(wire)
+        SqlValue.Text(s) =>
+            let utf16 = utf8_to_utf16le(s)
+            let n = utf16.len()
+            w.write_u8(TDS_TYPE_NVARCHAR)
+            if n > 8000:
+                w.write_u16_le(TDS_MAX_LEN_PLP)
+                tds_write_collation(w)
+                tds_write_plp_bytes(w, utf16)
+            else:
+                w.write_u16_le(8000)
+                tds_write_collation(w)
+                w.write_u16_le(n as u16)
+                w.write_bytes(utf16)
+        SqlValue.Bytes(b) =>
+            let n = b.len()
+            w.write_u8(TDS_TYPE_BIGVARBIN)
+            if n > 8000:
+                w.write_u16_le(TDS_MAX_LEN_PLP)
+                tds_write_plp_bytes(w, b)
+            else:
+                w.write_u16_le(8000)
+                w.write_u16_le(n as u16)
+                w.write_bytes(b)
+        SqlValue.Guid(g) =>
+            let wire = g.to_mssql_bytes()
+            w.write_u8(TDS_TYPE_GUID)
+            w.write_u8(16)
+            w.write_u8(16)
+            w.write_bytes(wire)
+        SqlValue.Date(d) =>
+            w.write_u8(TDS_TYPE_DATE)
+            w.write_u8(3)
+            tds_write_u_le(w, d.days_since_0001() as u64, 3)
+        SqlValue.Time(t) =>
+            w.write_u8(TDS_TYPE_TIME)
+            w.write_u8(7)
+            w.write_u8(5)
+            let ticks = (t.nanos_since_midnight() / 100) as u64
+            tds_write_u_le(w, ticks, 5)
+        SqlValue.DateTime(dt) =>
+            w.write_u8(TDS_TYPE_DATETIME2)
+            w.write_u8(7)
+            w.write_u8(8)
+            let ticks = (dt.time.nanos_since_midnight() / 100) as u64
+            tds_write_u_le(w, ticks, 5)
+            tds_write_u_le(w, dt.date.days_since_0001() as u64, 3)
+        SqlValue.DateTimeOffset(dto) =>
+            let utc = match dto.to_utc():
+                Ok(u) => u
+                Err(_) => return Err(TdsPacketError.InvalidHeader("DATETIMEOFFSET UTC conversion failed"))
+            w.write_u8(TDS_TYPE_DATETIMEOFFSET)
+            w.write_u8(7)
+            w.write_u8(10)
+            let ticks = (utc.time.nanos_since_midnight() / 100) as u64
+            tds_write_u_le(w, ticks, 5)
+            tds_write_u_le(w, utc.date.days_since_0001() as u64, 3)
+            w.write_i16_le(dto.offset_minutes)
+        SqlValue.Xml(s) =>
+            let utf16 = utf8_to_utf16le(s)
+            w.write_u8(TDS_TYPE_XML)
+            w.write_u8(0) // no XML schema collection
+            tds_write_plp_bytes(w, utf16)
+    Ok(())

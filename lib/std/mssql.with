@@ -1,0 +1,665 @@
+// std.mssql — Native Microsoft SQL Server client (MS-TDS 7.4 / 8.0).
+//
+// Pure-With implementation ported from the MS-TDS specification / mssql-tds
+// architecture over std.net, std.tls (migrated BearSSL 0.6), std.decimal,
+// std.guid, and std.time. Supports:
+//   - TDS 7.4 TLS-in-TDS (PRELOGIN-framed BearSSL TLS 1.2 handshake)
+//   - TDS 7.4 Login-only encryption and plaintext fallback (Encrypt=Off)
+//   - TDS 8.0 Strict encryption (raw TLS 1.2 before PRELOGIN)
+//   - SQL Authentication (LOGIN7) and Microsoft Entra ID (Azure AD) FedAuth JWT
+//   - Azure SQL / AlwaysOn ENVCHANGE routing redirects
+//   - SQL_BATCH, parameterized sp_executesql RPC, stored procedure RPC
+//   - Transaction Manager (BEGIN / COMMIT / ROLLBACK) and ATTENTION cancel
+//   - Full MS-TDS datatype coverage including DECIMAL, GUID, DATE/TIME/DATETIME2/
+//     DATETIMEOFFSET, MONEY, NVARCHAR(MAX)/VARBINARY(MAX) PLP, XML, and NBCROW.
+
+use std.collections
+use std.decimal
+use std.guid
+use std.time
+use std.net
+use std.tls
+use std.result
+use std.string
+use std.mssql.packet
+use std.mssql.types
+use std.mssql.tokens
+use std.mssql.login
+
+pub use std.mssql.types.SqlValue
+pub use std.mssql.types.ColumnMeta
+pub use std.mssql.types.TypeInfo
+pub use std.mssql.tokens.ServerMessage
+pub use std.mssql.tokens.LoginAck
+pub use std.mssql.tokens.ReturnValue
+pub use std.mssql.login.EncryptionMode
+pub use std.mssql.login.Param
+pub use std.mssql.login.ISOLATION_DEFAULT
+pub use std.mssql.login.ISOLATION_READ_UNCOMMITTED
+pub use std.mssql.login.ISOLATION_READ_COMMITTED
+pub use std.mssql.login.ISOLATION_REPEATABLE_READ
+pub use std.mssql.login.ISOLATION_SERIALIZABLE
+pub use std.mssql.login.ISOLATION_SNAPSHOT
+
+/// Errors returned by `std.mssql` operations.
+pub error MssqlError =
+    | ConnectionFailed(detail: str)
+    | TlsFailed(detail: str, code: i32)
+    | ProtocolError(detail: str)
+    | ServerError(number: i32, severity: u8, state: u8, message: str)
+    | InvalidConfig(detail: str)
+    | Closed
+
+/// Connection configuration for Microsoft SQL Server / Azure SQL.
+pub type Config {
+    pub host: str,
+    pub port: i32,
+    pub database: str,
+    pub username: str,
+    pub password: str,
+    /// Optional Microsoft Entra ID (Azure AD) JWT access token for Federated Auth.
+    pub access_token: str,
+    pub app_name: str,
+    pub encryption: EncryptionMode,
+    /// Optional PEM-encoded CA certificate(s) used to verify the server chain
+    /// instead of the system trust store (useful for private CAs / testing).
+    pub ca_cert_pem: str,
+    pub packet_size: i32,
+    pub connect_timeout_ms: i32,
+    pub read_timeout_ms: i32,
+}
+
+pub fn Config.new(host: &str) -> Config:
+    Config {
+        host: host.to_owned(),
+        port: 1433,
+        database: "",
+        username: "",
+        password: "",
+        access_token: "",
+        app_name: "with-std-mssql",
+        encryption: EncryptionMode.Required,
+        ca_cert_pem: "",
+        packet_size: TDS_DEFAULT_PACKET_SIZE,
+        connect_timeout_ms: 0,
+        read_timeout_ms: 0,
+    }
+
+fn parse_port_str(s: &str) -> Option[i32]:
+    let t = s.trim()
+    if t.len() == 0: return None
+    var v: i32 = 0
+    var i: i64 = 0
+    while i < t.len():
+        let b = t[i]
+        if b < '0' or b > '9': return None
+        v = v * 10 + ((b - '0') as i32)
+        i = i + 1
+    if v <= 0 or v > 65535: return None
+    Some(v)
+
+fn ascii_lower(s: &str) -> str:
+    let sb = StringBuilder.new()
+    var i: i64 = 0
+    while i < s.len():
+        let b = s[i]
+        if b >= 'A' and b <= 'Z':
+            sb.push_byte(b + 32)
+        else:
+            sb.push_byte(b)
+        i = i + 1
+    sb.to_str()
+
+/// Parse a standard ADO.NET / ODBC-style SQL Server connection string, e.g.:
+/// `"Server=localhost,1433;Database=app;User Id=sa;Password=secret;Encrypt=True"`.
+pub fn Config.from_connection_string(conn_str: &str) -> Result[Config, MssqlError]:
+    var cfg = Config.new("")
+    let parts = conn_str.split(";")
+    var pi: i64 = 0
+    while pi < parts.len():
+        let seg = parts[pi].trim()
+        pi = pi + 1
+        if seg.len() == 0: continue
+        let eq = seg.find("=")
+        if eq <= 0:
+            return Err(MssqlError.InvalidConfig(f"malformed connection string segment '{seg}'"))
+        let key = ascii_lower(seg.slice(0, eq).trim())
+        let val = seg.slice(eq + 1, seg.len()).trim()
+        if key == "server" or key == "data source" or key == "addr" or key == "address":
+            var host_part = val
+            if host_part.starts_with("tcp:"):
+                host_part = host_part.slice(4, host_part.len())
+            let comma = host_part.find(",")
+            if comma >= 0:
+                cfg.host = host_part.slice(0, comma).trim().to_owned()
+                let port_text = host_part.slice(comma + 1, host_part.len())
+                match parse_port_str(port_text):
+                    Some(p) => cfg.port = p
+                    None => return Err(MssqlError.InvalidConfig(f"invalid port '{port_text}'"))
+            else:
+                cfg.host = host_part.trim().to_owned()
+        else if key == "database" or key == "initial catalog":
+            cfg.database = val.to_owned()
+        else if key == "user id" or key == "uid" or key == "user":
+            cfg.username = val.to_owned()
+        else if key == "password" or key == "pwd":
+            cfg.password = val.to_owned()
+        else if key == "application name" or key == "app":
+            cfg.app_name = val.to_owned()
+        else if key == "encrypt":
+            let lv = ascii_lower(val)
+            if lv == "strict":
+                cfg.encryption = EncryptionMode.Strict
+            else if lv == "true" or lv == "yes" or lv == "mandatory" or lv == "1":
+                cfg.encryption = EncryptionMode.Required
+            else if lv == "false" or lv == "no" or lv == "optional" or lv == "0":
+                cfg.encryption = EncryptionMode.Off
+            else:
+                return Err(MssqlError.InvalidConfig(f"unknown Encrypt value '{val}'"))
+        else if key == "packet size":
+            match parse_port_str(val):
+                Some(sz) => cfg.packet_size = sz
+                None => return Err(MssqlError.InvalidConfig(f"invalid Packet Size '{val}'"))
+        else if key == "connect timeout" or key == "connection timeout":
+            match parse_port_str(val):
+                Some(secs) => cfg.connect_timeout_ms = secs * 1000
+                None => return Err(MssqlError.InvalidConfig(f"invalid Connect Timeout '{val}'"))
+    if cfg.host.len() == 0:
+        return Err(MssqlError.InvalidConfig("connection string missing Server"))
+    Ok(cfg)
+
+// ── Rows & Result Sets ─────────────────────────────────────────────
+
+/// A single row returned by a SQL Server query.
+pub type Row {
+    pub columns: List[str],
+    pub values: List[SqlValue],
+}
+
+impl Row:
+    pub fn len() -> i64:
+        self.values.len()
+
+    pub fn get(index: i64) -> Option[&SqlValue]:
+        if index < 0 or index >= values.len():
+            return None
+        values[index]
+
+    pub fn index_of(name: &str) -> Option[i64]:
+        let target = ascii_lower(name)
+        var i: i64 = 0
+        while i < self.columns.len():
+            if ascii_lower(self.columns[i]) == target:
+                return Some(i)
+            i = i + 1
+        None
+
+    pub fn get_by_name(name: &str) -> Option[&SqlValue]:
+        match self.index_of(name):
+            Some(i) => self.get(i)
+            None => None
+
+    pub fn is_null(index: i64) -> bool:
+        match self.get(index):
+            Some(v) => v.is_null()
+            None => true
+
+    pub fn get_bool(index: i64) -> Option[bool]:
+        match self.get(index):
+            Some(v) => v.to_bool()
+            None => None
+
+    pub fn get_i32(index: i64) -> Option[i32]:
+        match self.get(index):
+            Some(v) => v.to_i32()
+            None => None
+
+    pub fn get_i64(index: i64) -> Option[i64]:
+        match self.get(index):
+            Some(v) => v.to_i64()
+            None => None
+
+    pub fn get_f64(index: i64) -> Option[f64]:
+        match self.get(index):
+            Some(v) => v.to_f64()
+            None => None
+
+    pub fn get_str(index: i64) -> Option[str]:
+        match self.get(index):
+            Some(v) => v.to_text()
+            None => None
+
+    pub fn get_decimal(index: i64) -> Option[Decimal]:
+        match self.get(index):
+            Some(v) => v.to_decimal()
+            None => None
+
+    pub fn get_guid(index: i64) -> Option[Guid]:
+        match self.get(index):
+            Some(v) => v.to_guid()
+            None => None
+
+    pub fn get_date(index: i64) -> Option[Date]:
+        match self.get(index):
+            Some(v) => v.to_date()
+            None => None
+
+    pub fn get_time(index: i64) -> Option[Time]:
+        match self.get(index):
+            Some(v) => v.to_time()
+            None => None
+
+    pub fn get_datetime(index: i64) -> Option[DateTime]:
+        match self.get(index):
+            Some(v) => v.to_datetime()
+            None => None
+
+    pub fn get_datetime_offset(index: i64) -> Option[DateTimeOffset]:
+        match self.get(index):
+            Some(v) => v.to_datetime_offset()
+            None => None
+
+    pub fn get_bytes(index: i64) -> Option[List[u8]]:
+        match self.get(index):
+            Some(v) => v.to_bytes()
+            None => None
+
+/// One tabular result set from a SQL batch or stored procedure.
+pub type ResultSet {
+    pub columns: List[ColumnMeta],
+    pub rows: List[Row],
+}
+
+/// Complete response of an `execute`, `query_params`, or `call_proc` call.
+pub type QueryResult {
+    pub result_sets: List[ResultSet],
+    pub rows_affected: i64,
+    pub return_status: Option[i32],
+    pub return_values: List[ReturnValue],
+    pub info_messages: List[ServerMessage],
+}
+
+impl QueryResult:
+    pub fn first_rows() -> List[Row]:
+        if self.result_sets.len() == 0:
+            return []
+        self.result_sets[0].rows
+
+// ── TLS / TCP transport abstraction ────────────────────────────────
+
+fn tls_send_all(mut tls: TlsConn, data: &List[u8]) -> bool:
+    tls.write_bytes(data)
+
+fn tls_recv_exact(mut tls: TlsConn, count: i64, mut buf: List[u8], mut buf_pos: i64) -> Result[List[u8], MssqlError]:
+    let out = []
+    while out.len() < count:
+        if buf_pos >= buf.len():
+            let chunk = tls.read_bytes(16384)
+            if chunk.len() == 0:
+                return Err(MssqlError.ConnectionFailed("unexpected EOF on TLS stream"))
+            buf = chunk
+            buf_pos = 0
+        let avail: i64 = buf.len() - buf_pos
+        let need: i64 = count - out.len()
+        let take = if avail < need: avail else: need
+        var i: i64 = 0
+        while i < take:
+            out.push(buf[buf_pos + i])
+            i = i + 1
+        buf_pos = buf_pos + take
+    Ok(out)
+
+fn tls_send_tds_message(mut tls: TlsConn, pkt_type: u8, payload: &List[u8], max_packet_size: i32, reset_conn: bool) -> Result[Unit, MssqlError]:
+    let packets = tds_encode_packets(pkt_type, payload, max_packet_size, reset_conn)
+    var i: i64 = 0
+    while i < packets.len():
+        if not tls_send_all(tls, packets[i]):
+            return Err(MssqlError.ConnectionFailed("failed writing TDS packet over TLS"))
+        i = i + 1
+    Ok(())
+
+fn tls_recv_tds_message(mut tls: TlsConn, mut buf: List[u8], mut buf_pos: i64) -> Result[(u8, List[u8]), MssqlError]:
+    var first_type: u8 = 0
+    var have_type = false
+    let payload = []
+    while true:
+        let hdr_bytes = tls_recv_exact(tls, TDS_HEADER_LEN, buf, buf_pos)?
+        let hdr = match TdsPacketHeader.decode(hdr_bytes, 0):
+            Ok(h) => h
+            Err(e) => return Err(MssqlError.ProtocolError(f"{e:?}"))
+        if not have_type:
+            first_type = hdr.pkt_type
+            have_type = true
+        let plen = hdr.payload_len()
+        if plen > 0:
+            let chunk = tls_recv_exact(tls, plen, buf, buf_pos)?
+            var i: i64 = 0
+            while i < chunk.len():
+                payload.push(chunk[i])
+                i = i + 1
+        if hdr.is_eom():
+            return Ok((first_type, payload))
+    Err(MssqlError.ProtocolError("unterminated TLS TDS stream"))
+
+// ── Connection ─────────────────────────────────────────────────────
+
+/// An active MS-TDS connection to Microsoft SQL Server or Azure SQL.
+/// Closes its underlying socket/TLS session automatically when dropped.
+pub type Connection {
+    fd: i32,
+    tls: TlsConn,
+    tls_buf: List[u8],
+    tls_buf_pos: i64,
+    pub database: str,
+    pub packet_size: i32,
+    pub server_version: str,
+    pub encrypted: bool,
+    tx_descriptor: u64,
+}
+
+impl Drop for Connection:
+    move fn drop():
+        if self.tls.is_open():
+            self.tls.close()
+        if self.fd >= 0:
+            socket_close(self.fd)
+            self.fd = -1
+
+fn map_pkt_err(e: TdsPacketError) -> MssqlError:
+    MssqlError.ProtocolError(f"{e:?}")
+
+fn build_query_result(ts: TokenStreamResult) -> Result[QueryResult, MssqlError]:
+    if ts.errors.len() > 0:
+        let e = ts.errors[0]
+        return Err(MssqlError.ServerError(e.number, e.severity, e.state, e.message))
+    let sets = []
+    var si: i64 = 0
+    while si < ts.result_sets.len():
+        let raw_rs = ts.result_sets[si]
+        let col_names = []
+        var ci: i64 = 0
+        while ci < raw_rs.columns.len():
+            col_names.push(raw_rs.columns[ci].name)
+            ci = ci + 1
+        let rows = []
+        var ri: i64 = 0
+        while ri < raw_rs.rows.len():
+            rows.push(Row { columns: col_names, values: raw_rs.rows[ri] })
+            ri = ri + 1
+        sets.push(ResultSet { columns: raw_rs.columns, rows })
+        si = si + 1
+    Ok(QueryResult {
+        result_sets: sets,
+        rows_affected: ts.rows_affected,
+        return_status: ts.return_status,
+        return_values: ts.return_values,
+        info_messages: ts.infos,
+    })
+
+fn connect_once(host: &str, port: i32, cfg: &Config) -> Result[(Connection, Option[RoutingInfo]), MssqlError]:
+    let fd = if cfg.connect_timeout_ms > 0: tcp_connect_timeout(host, port, cfg.connect_timeout_ms) else: tcp_connect(host, port)
+    if fd < 0:
+        return Err(MssqlError.ConnectionFailed(f"TCP connect to {host}:{port} failed (fd={fd})"))
+    if cfg.read_timeout_ms > 0:
+        set_timeout(fd, cfg.read_timeout_ms)
+
+    let fed_opt: Option[u8] = if cfg.access_token.len() > 0: Some(1 as u8) else: None
+    let is_strict = match cfg.encryption:
+        EncryptionMode.Strict => true
+        _ => false
+
+    var active_fd = fd
+    var active_tls = tls_closed()
+    var tls_buf = []
+    var tls_buf_pos: i64 = 0
+    var login_only_tls = false
+    var encrypted = false
+
+    if is_strict:
+        // TDS 8.0 Strict: raw TLS 1.2 handshake before PRELOGIN.
+        active_tls = tls_upgrade_client(active_fd, host, cfg.ca_cert_pem)
+        if not active_tls.is_open():
+            return Err(MssqlError.TlsFailed(f"TDS 8.0 strict TLS handshake to {host}:{port} failed", active_tls.failure_code()))
+        active_fd = -1
+        encrypted = true
+
+    // Step 1: PRELOGIN exchange
+    let prelogin_req = tds_encode_prelogin(cfg.encryption.prelogin_wire_byte(), false, fed_opt)
+    var prelogin_resp_bytes = []
+    if active_tls.is_open():
+        tls_send_tds_message(active_tls, TDS_PKT_PRELOGIN, prelogin_req, cfg.packet_size, false)?
+        let (_, resp_payload) = tls_recv_tds_message(active_tls, tls_buf, tls_buf_pos)?
+        prelogin_resp_bytes = resp_payload
+    else:
+        if not tcp_send_tds_message(active_fd, TDS_PKT_PRELOGIN, prelogin_req, cfg.packet_size, false):
+            socket_close(active_fd)
+            return Err(MssqlError.ConnectionFailed("failed to send PRELOGIN"))
+        match tcp_recv_tds_message(active_fd):
+            Ok((_, resp_payload)) => prelogin_resp_bytes = resp_payload
+            Err(e) =>
+                socket_close(active_fd)
+                return Err(map_pkt_err(e))
+
+    let prelogin_resp = match tds_decode_prelogin(prelogin_resp_bytes):
+        Ok(p) => p
+        Err(e) =>
+            if active_fd >= 0: socket_close(active_fd)
+            return Err(map_pkt_err(e))
+
+    // Step 2: Negotiate TDS 7.4 TLS-in-TDS if not already in Strict TLS
+    if not is_strict:
+        let srv_enc = prelogin_resp.encryption
+        let client_requires = match cfg.encryption:
+            EncryptionMode.Required => true
+            _ => false
+        if srv_enc == ENCRYPT_WIRE_NOT_SUP:
+            if client_requires:
+                socket_close(active_fd)
+                return Err(MssqlError.TlsFailed("server does not support encryption but client requires it", 0))
+            encrypted = false
+        else:
+            // Both Encrypt=Required (srv ENCRYPT_ON/REQ) and Encrypt=Off with
+            // server supporting TLS (srv ENCRYPT_OFF = login-only encryption)
+            // perform a PRELOGIN-framed TLS 1.2 handshake here.
+            active_tls = tls_upgrade_client_framed(active_fd, host, cfg.ca_cert_pem, tds_tls_send_prelogin_frame, tds_tls_recv_prelogin_frame)
+            if not active_tls.is_open():
+                return Err(MssqlError.TlsFailed(f"TDS 7.4 TLS-in-TDS handshake to {host}:{port} failed", active_tls.failure_code()))
+            active_fd = -1
+            if srv_enc == ENCRYPT_WIRE_OFF and not client_requires:
+                login_only_tls = true
+                encrypted = false
+            else:
+                encrypted = true
+
+    // Step 3: LOGIN7 exchange
+    let login_params = Login7Params {
+        tds_version: if is_strict: TDS_VERSION_8_0 else: TDS_VERSION_7_4,
+        packet_size: cfg.packet_size as u32,
+        host_name: "with-client",
+        user_name: cfg.username.to_owned(),
+        password: cfg.password.to_owned(),
+        app_name: cfg.app_name.to_owned(),
+        server_name: host.to_owned(),
+        library_name: "with-std-mssql",
+        language: "",
+        database: cfg.database.to_owned(),
+        access_token: cfg.access_token.to_owned(),
+    }
+    let login_payload = tds_encode_login7(login_params)
+    var login_resp_payload = []
+    if active_tls.is_open():
+        tls_send_tds_message(active_tls, TDS_PKT_LOGIN7, login_payload, cfg.packet_size, false)?
+        let (_, resp_payload) = tls_recv_tds_message(active_tls, tls_buf, tls_buf_pos)?
+        login_resp_payload = resp_payload
+        if login_only_tls:
+            // Downgrade to plaintext TCP after encrypted LOGIN7 exchange.
+            active_fd = active_tls.detach_fd()
+            active_tls = tls_closed()
+            tls_buf = []
+            tls_buf_pos = 0
+    else:
+        if not tcp_send_tds_message(active_fd, TDS_PKT_LOGIN7, login_payload, cfg.packet_size, false):
+            socket_close(active_fd)
+            return Err(MssqlError.ConnectionFailed("failed to send LOGIN7"))
+        match tcp_recv_tds_message(active_fd):
+            Ok((_, resp_payload)) => login_resp_payload = resp_payload
+            Err(e) =>
+                socket_close(active_fd)
+                return Err(map_pkt_err(e))
+
+    let ts = match tds_parse_token_stream(login_resp_payload):
+        Ok(r) => r
+        Err(e) =>
+            if active_fd >= 0: socket_close(active_fd)
+            return Err(map_pkt_err(e))
+
+    if ts.errors.len() > 0:
+        if active_fd >= 0: socket_close(active_fd)
+        let err0 = ts.errors[0]
+        return Err(MssqlError.ServerError(err0.number, err0.severity, err0.state, err0.message))
+
+    let negotiated_db = match ts.database:
+        Some(d) => d
+        None => cfg.database.to_owned()
+    let negotiated_pkt = match ts.packet_size:
+        Some(sz) => sz
+        None => cfg.packet_size
+    let server_ver = match ts.login_ack:
+        Some(ack) => f"{ack.prog_name} {ack.major_ver}.{ack.minor_ver}.{ack.build_hi}.{ack.build_lo}"
+        None => ""
+
+    let conn = Connection {
+        fd: active_fd,
+        tls: active_tls,
+        tls_buf,
+        tls_buf_pos,
+        database: negotiated_db,
+        packet_size: negotiated_pkt,
+        server_version: server_ver,
+        encrypted,
+        tx_descriptor: 0,
+    }
+    Ok((conn, ts.routing))
+
+/// Connect to a Microsoft SQL Server or Azure SQL instance, automatically
+/// following Azure SQL `ENVCHANGE_ROUTING` gateway redirects if returned.
+pub fn Connection.connect(cfg: &Config) -> Result[Connection, MssqlError]:
+    var cur_host = cfg.host.to_owned()
+    var cur_port = cfg.port
+    var hops: i32 = 0
+    while hops < 4:
+        let (conn, routing) = connect_once(cur_host, cur_port, cfg)?
+        match routing:
+            Some(r) =>
+                cur_host = r.host
+                cur_port = r.port as i32
+                hops = hops + 1
+            None =>
+                return Ok(conn)
+    Err(MssqlError.ProtocolError("too many ENVCHANGE routing redirects"))
+
+/// Connect directly from an ADO.NET / ODBC connection string.
+pub fn Connection.connect_str(conn_str: &str) -> Result[Connection, MssqlError]:
+    let cfg = Config.from_connection_string(conn_str)?
+    Connection.connect(cfg)
+
+impl Connection:
+    pub fn is_open() -> bool:
+        self.tls.is_open() or self.fd >= 0
+
+    pub fn in_transaction() -> bool:
+        self.tx_descriptor != 0
+
+    mut fn exchange(pkt_type: u8, payload: &List[u8]) -> Result[TokenStreamResult, MssqlError]:
+        var resp_payload = []
+        if self.tls.is_open():
+            tls_send_tds_message(self.tls, pkt_type, payload, self.packet_size, false)?
+            let (_, rp) = tls_recv_tds_message(self.tls, self.tls_buf, self.tls_buf_pos)?
+            resp_payload = rp
+        else:
+            if self.fd < 0:
+                return Err(MssqlError.Closed)
+            if not tcp_send_tds_message(self.fd, pkt_type, payload, self.packet_size, false):
+                return Err(MssqlError.ConnectionFailed("failed writing TDS request"))
+            match tcp_recv_tds_message(self.fd):
+                Ok((_, rp)) => resp_payload = rp
+                Err(e) => return Err(map_pkt_err(e))
+
+        let ts = match tds_parse_token_stream(resp_payload):
+            Ok(r) => r
+            Err(e) => return Err(map_pkt_err(e))
+
+        match ts.database:
+            Some(d) => self.database = d
+            None => ()
+        match ts.packet_size:
+            Some(sz) => self.packet_size = sz
+            None => ()
+        match ts.tx_descriptor:
+            Some(tx) => self.tx_descriptor = tx
+            None => ()
+        Ok(ts)
+
+    /// Execute a T-SQL batch (`SQL_BATCH`) and return all result sets and counts.
+    pub mut fn execute(sql: &str) -> Result[QueryResult, MssqlError]:
+        let payload = tds_encode_sql_batch(sql, self.tx_descriptor)
+        let ts = self.exchange(TDS_PKT_SQL_BATCH, payload)?
+        build_query_result(ts)
+
+    /// Convenience helper: execute a query and return the rows of the first result set.
+    pub mut fn query(sql: &str) -> Result[List[Row], MssqlError]:
+        let res = self.execute(sql)?
+        Ok(res.first_rows())
+
+    /// Execute a parameterized query via `sp_executesql` RPC (`@p1`, `@p2`, ...).
+    pub mut fn query_params(sql: &str, params: &List[Param]) -> Result[QueryResult, MssqlError]:
+        let payload = match tds_encode_sp_executesql(sql, params, self.tx_descriptor):
+            Ok(p) => p
+            Err(e) => return Err(map_pkt_err(e))
+        let ts = self.exchange(TDS_PKT_RPC, payload)?
+        build_query_result(ts)
+
+    /// Call a stored procedure via MS-TDS `RPC` with optional input/output parameters.
+    pub mut fn call_proc(proc_name: &str, params: &List[Param]) -> Result[QueryResult, MssqlError]:
+        let payload = match tds_encode_rpc_proc(proc_name, params, self.tx_descriptor):
+            Ok(p) => p
+            Err(e) => return Err(map_pkt_err(e))
+        let ts = self.exchange(TDS_PKT_RPC, payload)?
+        build_query_result(ts)
+
+    /// Begin a transaction via MS-TDS Transaction Manager Request (`TM_BEGIN_XACT`).
+    pub mut fn begin_transaction(isolation: u8 = ISOLATION_READ_COMMITTED) -> Result[Unit, MssqlError]:
+        let payload = tds_encode_begin_xact(self.tx_descriptor, isolation)
+        let ts = self.exchange(TDS_PKT_TRANS_MGR, payload)?
+        let _res = build_query_result(ts)?
+        Ok(())
+
+    /// Commit the active transaction (`TM_COMMIT_XACT`).
+    pub mut fn commit() -> Result[Unit, MssqlError]:
+        let payload = tds_encode_commit_xact(self.tx_descriptor)
+        let ts = self.exchange(TDS_PKT_TRANS_MGR, payload)?
+        let _res = build_query_result(ts)?
+        Ok(())
+
+    /// Roll back the active transaction (`TM_ROLLBACK_XACT`).
+    pub mut fn rollback() -> Result[Unit, MssqlError]:
+        let payload = tds_encode_rollback_xact(self.tx_descriptor)
+        let ts = self.exchange(TDS_PKT_TRANS_MGR, payload)?
+        let _res = build_query_result(ts)?
+        Ok(())
+
+    /// Send an MS-TDS `ATTENTION` cancellation packet (`0x06`) and wait for acknowledgement.
+    pub mut fn cancel() -> Result[Unit, MssqlError]:
+        let empty = []
+        let ts = self.exchange(TDS_PKT_ATTENTION, empty)?
+        let _res = build_query_result(ts)?
+        Ok(())
+
+    /// Close the connection cleanly.
+    pub mut fn close():
+        if self.tls.is_open():
+            self.tls.close()
+        if self.fd >= 0:
+            socket_close(self.fd)
+            self.fd = -1
+        self.tx_descriptor = 0
