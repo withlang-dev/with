@@ -1,0 +1,11 @@
+//! expect-check-fail: duplicate implementation of trait for type
+// #751 / E1102: a second `impl Copy` for the same union in the same module must still fail.
+
+@[repr(C)]
+type Bits = union { f: f64 = 0.0, u: u64 = 0 }
+impl Copy for Bits
+impl Copy for Bits
+
+fn main():
+    var b: Bits
+    b.f = 1.0

@@ -3697,7 +3697,12 @@ impl Sema:
         // #751: record every direct impl by canonical (target_key, trait_key)
         // identity. Duplicate detection (E1102) and colliding-type/trait queries
         // read `impl_identity_traits`, never flat bare-name buckets.
-        let impl_key = if declared_target != 0: type_identity_symbol_for_tid(type_name, resolve_alias(declared_target as TypeId) as i32) else: impl_owner_key_symbol(node)
+        let impl_key = if declared_target != 0:
+            let resolved_target = resolve_alias(declared_target as TypeId) as i32
+            let resolved_name = get_type_name(resolved_target as TypeId)
+            let key_name = if resolved_name != 0: resolved_name else: type_name
+            type_identity_symbol_for_tid(key_name, resolved_target)
+        else: impl_owner_key_symbol(node)
         let identity_key = sema_pair_key(impl_key, trait_key)
         if impl_identity_traits.contains(identity_key):
             emit_error_code("duplicate implementation of trait for type", node, "E1102")

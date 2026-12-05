@@ -1,0 +1,14 @@
+use lib.issue751.ua
+
+@[repr(C)]
+pub type Bits = union { f: f64 = 0.0, u: u64 = 0 }
+impl Copy for Bits
+
+fn read_u(b: Bits) -> u64:
+    b.u
+
+pub fn from_f64_b(x: f64) -> u64:
+    var b: Bits
+    b.f = x
+    let c = b
+    read_u(b) + read_u(c) - read_u(b)

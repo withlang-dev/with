@@ -6558,6 +6558,7 @@ impl Sema:
         let scoped = scoped_type_binding(sym, named_tid, saw_recorded, saw_named_tid)
         if scoped != 0:
             return scoped
+        var first_visible_tid: i32 = 0
         i = named_type_candidate_head(sym)
         while i >= 0:
             let candidate_tid = named_type_candidate_tids[i]
@@ -6573,8 +6574,15 @@ impl Sema:
                 if global_tid == 0:
                     global_tid = candidate_tid
             else if candidate_visible != 0:
-                return candidate_tid
+                // §18.1 (#751): a module's own declaration takes precedence over
+                // a same-named declaration in any sibling or imported module.
+                if candidate_path == current_module_path:
+                    return candidate_tid
+                if first_visible_tid == 0:
+                    first_visible_tid = candidate_tid
             i = named_type_candidate_next[i]
+        if first_visible_tid != 0:
+            return first_visible_tid
         // A module that uses c_import shares the program's C declarations,
         // as symbol_visible_from_current already lets it for values
         // (is_ci_visible, "a c_import symbol is visible when the current
