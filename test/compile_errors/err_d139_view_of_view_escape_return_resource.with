@@ -1,0 +1,18 @@
+//! expect-error: returned view may outlive its origin
+//! expect-check-fail-not: return type mismatch
+// D139 with T := &U (Rule 0): returning `&&Res` as `&Res` cannot outlive its
+// local owner or view.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn escape() -> &Res:
+    let owner = Res { id: 10 }
+    let r = &owner
+    let rr = &r
+    rr
+
+fn main:
+    let v = escape()
+    print(f"{v.id}")

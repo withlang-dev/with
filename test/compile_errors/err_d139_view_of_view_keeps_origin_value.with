@@ -1,0 +1,14 @@
+//! expect-error: cannot mutate `owner` while `v` is a live view into it
+//! expect-check-fail-not: type mismatch
+// D139 with T := &U (Rule 0): copying `&i32` out of `&&i32` preserves the
+// original origin, so mutating `owner` while `v` is live is refused.
+
+fn observe(r: &i32): print(f"{*r}")
+
+fn main:
+    var owner: i32 = 10
+    let r = &owner
+    let rr = &r
+    let v: &i32 = rr
+    owner = 20
+    observe(v)

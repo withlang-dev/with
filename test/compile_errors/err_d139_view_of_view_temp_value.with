@@ -1,0 +1,10 @@
+//! expect-error: binds a view into a temporary
+//! expect-check-fail-not: type mismatch
+// D139 with T := &U (Rule 0): copying `&i32` out of `&&i32` into a statement
+// temporary cannot outlive that statement.
+
+fn make_nums() -> List[i32]: [10, 20]
+
+fn main:
+    let v: &i32 = &(&make_nums()[0])
+    print(f"{*v}")

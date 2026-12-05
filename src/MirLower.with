@@ -13387,7 +13387,7 @@ impl MirBuilder:
         if has_contextual_copy_adjustment(arg_node) == 0:
             return -1
         let adjustment = contextual_copy_adjustment(arg_node)
-        if adjustment.target_type != expected_ty:
+        if not sema.types_identical(adjustment.target_type, expected_ty):
             return -1
         lower_contextual_copy_adjustment(arg_node)
 
@@ -13453,17 +13453,23 @@ impl MirBuilder:
         copy_out_adjusted(op, contextual_copy_adjustment(copy_out_adjustment_node), arm_expr)
 
     // The adjustment's copy: `reference_op`, lowered at the exact view type,
-    // is dereferenced (twice through a view of a view) and the Copy pointee
-    // read; then the separately recorded ordinary value cast.
+    // is dereferenced through each layer until the recorded Copy value
+    // (including `&U` from `&&U`, D139) is read; then the separately recorded
+    // ordinary value cast.
     mut fn copy_out_adjusted(reference_op: i32, adjustment: ContextualCopyAdjustment, node: i32) -> i32:
         let reference_place = materialize_operand(reference_op, adjustment.exact_source_type, ast.get_start(node as NodeId))
         var pointee_place = new_deref_place(reference_place)
-        // D111: Sema recorded the value a view of a view reads (`&&str` to
-        // `str`); its intermediate view is copied out and dereferenced again.
-        let first_pointee = sema.get_type_d0(sema.resolve_alias(adjustment.exact_source_type as TypeId))
-        if sema.resolve_alias(first_pointee as TypeId) != sema.resolve_alias(adjustment.owned_value_type as TypeId):
-            let inner_view = materialize_operand(body.new_operand(OperandKind.OK_COPY, pointee_place), first_pointee, ast.get_start(node as NodeId))
+        // D111 / D139: Sema recorded the value a nested view reads (`&&str` to
+        // `str`, `&&U` to `&U`, or deeper); walk through each view layer until
+        // reaching `owned_value_type`.
+        var current_pointee = sema.get_type_d0(sema.resolve_alias(adjustment.exact_source_type as TypeId))
+        let target_pointee = sema.resolve_alias(adjustment.owned_value_type as TypeId)
+        var depth = 0
+        while not sema.types_identical(current_pointee, target_pointee as i32) and depth < 8:
+            let inner_view = materialize_operand(body.new_operand(OperandKind.OK_COPY, pointee_place), current_pointee, ast.get_start(node as NodeId))
             pointee_place = new_deref_place(inner_view)
+            current_pointee = sema.get_type_d0(sema.resolve_alias(current_pointee as TypeId))
+            depth += 1
         // D111: an operand that only reads bytes (a comparison, a concat part)
         // takes the pointee's bits and owns nothing.
         if observing_str_read == node and node != 0 and type_id_is_str(adjustment.owned_value_type):

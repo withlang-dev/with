@@ -1,0 +1,13 @@
+//! expect-error: view may outlive its origin 'r'
+//! expect-check-fail-not: type mismatch
+// D139 with T := &U (Rule 0): a `&i32` copied out of `&&i32` lives no longer
+// than the original view `r`.
+
+fn main:
+    let owner: i32 = 10
+    let v: &i32 = {
+        let r = &owner
+        let rr = &r
+        rr
+    }
+    print(f"{*v}")

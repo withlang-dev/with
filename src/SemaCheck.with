@@ -507,36 +507,41 @@ impl Sema:
     mut fn can_contextually_copy_ref(expected: i32, actual: i32) -> bool:
         if contextual_copy_value_type(expected, actual) != 0: true else: false
 
-    // D22 §6.2: the Copy value an owned demand `expected` reads through the
-    // shared view `actual` — its pointee, or, for a view of a view (`&&str`
-    // in a `match` on `&Option[&str]`), the pointee's pointee (D111). 0 when
-    // the demand is not met by such a copy.
+    // D22 §6.2 / D139: the Copy value an independently established demand
+    // `expected` reads through the shared view `actual` — its pointee, or,
+    // through nested views (`&&str` -> `str`, `&&U` -> `&U` since a view is
+    // Copy), the matching inner layer. 0 when the demand is not met.
     mut fn contextual_copy_value_type(expected: i32, actual: i32) -> i32:
         if expected == 0 or actual == 0:
             return 0
         let expected_resolved = resolve_alias(expected as TypeId)
         let expected_kind = get_type_kind(expected_resolved)
-        if expected_kind == TypeKind.TY_REF:
+        // A shared view never satisfies a mutable reference demand.
+        if expected_kind == TypeKind.TY_REF and get_type_d1(expected_resolved) != 0:
             return 0
         var view = resolve_alias(actual as TypeId)
-        // D22 §7.4 applies at every layer: a view's pointee that is Copy (a
-        // view is Copy, so a view of a view qualifies) may satisfy the
-        // demand, and the read continues through it until the demand is
-        // met or a layer is not Copy. A list iterator that yields `&T`
-        // hands a `filter` predicate `&&i64`, and `it % 2 == 1` reads the
-        // i64 through both layers as `total + x` reads through one (#2220
-        // step 2); `&&str` copies into `str` the same way (D111).
+        // D22 §7.4 / D139 applies at every layer: a view's pointee that is
+        // Copy (a view is Copy, so a view of a view qualifies, including
+        // `&&U` meeting a `&U` demand for both values and non-Copy resources)
+        // may satisfy the demand, and the read continues through it until the
+        // demand is met or a layer is not Copy.
         for level in 0..8:
             if get_type_kind(view) != TypeKind.TY_REF or get_type_d1(view) != 0:
                 return 0
             let pointee = get_type_d0(view)
             if pointee == 0 or is_copy(pointee as TypeId) == 0:
                 return 0
-            // A pointer-typed demand is a strict pointee match: `&*mut u8`
-            // supplies `*mut u8`. builtin_arg_type_compatible's arithmetic
-            // promotion must not apply (`&f64 as *const f64` is an address
-            // cast, not a materialization).
-            let met = if expected_kind == TypeKind.TY_PTR: types_compatible(expected as TypeId, pointee as TypeId) else: builtin_arg_type_compatible(expected, pointee)
+            // A shared-view demand (`&U`) matches strictly against a shared
+            // view pointee without auto-ref; a pointer-typed demand is a
+            // strict pointee match (`&*mut u8` supplies `*mut u8`, never
+            // `&f64 as *const f64`).
+            let met = if expected_kind == TypeKind.TY_REF:
+                let pointee_r = resolve_alias(pointee as TypeId)
+                get_type_kind(pointee_r) == TypeKind.TY_REF and get_type_d1(pointee_r) == 0 and types_identical(expected_resolved as i32, pointee_r as i32)
+            else if expected_kind == TypeKind.TY_PTR:
+                types_compatible(expected as TypeId, pointee as TypeId)
+            else:
+                builtin_arg_type_compatible(expected, pointee)
             if met:
                 return pointee
             view = resolve_alias(pointee as TypeId)
@@ -687,15 +692,20 @@ impl Sema:
             return 0
         // D139: `take_i32(&first)` with `first: &i32` reads the value through
         // both layers; the written `&` adds nothing (Law 1), so it is named.
-        if sk == NodeKind.NK_UNARY and ast.get_data0(source_node as NodeId) == UnaryOp.UOP_REF:
+        // When checking a generic specialization triggered by a user call,
+        // report the warning at the user's call site rather than inside the
+        // generic template or `<embedded-std>`, and do not re-emit it when
+        // MIR lowering re-checks an already-recorded specialization.
+        let context_sig = current_fn_sig_idx
+        let context_key = sema_pair_key(context_sig, source_node)
+        if not contextual_copy_adjustment_indices.contains(context_key) and sk == NodeKind.NK_UNARY and ast.get_data0(source_node as NodeId) == UnaryOp.UOP_REF:
             let operand = unwrap_address_place_expr(ast.get_data1(source_node as NodeId))
             let operand_ty = recorded_expr_type_or_zero(operand)
             if operand_ty != 0 and get_type_kind(resolve_alias(operand_ty as TypeId)) == TypeKind.TY_REF:
-                emit_warning("redundant `&`: the operand is already a view, and the value is read through it", source_node)
-        let context_sig = current_fn_sig_idx
-        let context_key = sema_pair_key(context_sig, source_node)
+                let warn_node = if generic_body_depth > 0 and generic_instantiation_site > 0: generic_instantiation_site else: source_node
+                emit_warning("redundant `&`: the operand is already a view, and the value is read through it", warn_node)
         var post_copy_type: i32 = 0
-        if resolve_alias(expected as TypeId) != resolve_alias(pointee as TypeId):
+        if resolve_alias(expected as TypeId) != resolve_alias(pointee as TypeId) and not types_identical(expected, pointee):
             post_copy_type = expected
         let adjustment = ContextualCopyAdjustment {
             context_sig,
@@ -812,6 +822,33 @@ impl Sema:
     fn contextual_copy_adjustment_for_sig(sig_idx: i32, source_node: i32) -> ContextualCopyAdjustment:
         let index = contextual_copy_adjustment_indices.get(sema_pair_key(sig_idx, source_node)).unwrap()
         contextual_copy_adjustments[index]
+
+    // The leaf expression node where `record_contextual_copy_adjustment`
+    // records an adjustment for `source_node` (peeling grouping, no_suspend,
+    // and block tails).
+    fn contextual_copy_value_leaf(source_node: i32) -> i32:
+        var n = source_node
+        while n > 0:
+            let sk = ast.kind(n as NodeId)
+            if sk == NodeKind.NK_GROUPED or sk == NodeKind.NK_NO_SUSPEND:
+                n = ast.get_data0(n as NodeId)
+            else if sk == NodeKind.NK_BLOCK and ast.get_data2(n as NodeId) != 0:
+                n = ast.get_data2(n as NodeId)
+            else:
+                break
+        n
+
+    // Whether a recorded contextual Copy adjustment detaches from the source
+    // view's origin by producing a non-view value. When the demand is itself
+    // a shared view (`&U` from `&&U`, D139 with `T := &U`), the copied view
+    // keeps its original origin and stays ephemeral.
+    mut fn has_detaching_contextual_copy(source_node: i32) -> bool:
+        let leaf = contextual_copy_value_leaf(source_node)
+        if has_contextual_copy_adjustment(leaf) == 0:
+            return false
+        let adj = contextual_copy_adjustment(leaf)
+        let target = resolve_alias(adj.target_type as TypeId)
+        get_type_kind(target) != TypeKind.TY_REF and not type_carries_view(adj.target_type)
 
     fn has_contextual_join_decision(join_node: i32) -> bool:
         has_contextual_join_decision_for_sig(current_fn_sig_idx, join_node)
@@ -991,6 +1028,12 @@ impl Sema:
         if get_type_kind(lhs_resolved) != TypeKind.TY_REF or get_type_kind(rhs_resolved) != TypeKind.TY_REF:
             return 0
         if types_compatible(lhs as TypeId, rhs as TypeId) == false or types_compatible(rhs as TypeId, lhs as TypeId) == false:
+            // D139 (T := &U): a view of a view (`&&U`) satisfies a `&U` join
+            // arm by reading through the extra shared-reference layer(s).
+            if can_contextually_copy_ref(lhs, rhs):
+                return lhs_resolved as i32
+            if can_contextually_copy_ref(rhs, lhs):
+                return rhs_resolved as i32
             return 0
         if lhs_resolved as i32 <= rhs_resolved as i32: lhs_resolved as i32 else: rhs_resolved as i32
 
@@ -1367,9 +1410,12 @@ impl Sema:
                 else if arm_node > 0 and body_can_fall_through(arm_node) == false:
                     diverging_count = diverging_count + 1
                 else if final_is_ref:
-                    if (get_type_kind(resolved) != TypeKind.TY_REF or types_compatible(final_type as TypeId, arm_ty as TypeId) == false) and not deferred_arms.contains(arm_node):
+                    let arm_view_copy = can_contextually_copy_ref(final_type, arm_ty)
+                    if (get_type_kind(resolved) != TypeKind.TY_REF or (types_compatible(final_type as TypeId, arm_ty as TypeId) == false and not arm_view_copy)) and not deferred_arms.contains(arm_node):
                         emit_contextual_join_mismatch(join_name, final_type, arm_ty, report_node, arm_node)
                         return 0
+                    if arm_view_copy and arm_role == D22_JOIN_ROLE_EXPR and arm_node > 0:
+                        record_contextual_copy_adjustment(arm_node, final_type, arm_ty)
                     arm_kind = D22_JOIN_ARM_VIEW
                     view_count = view_count + 1
                     if origin_node > 0:
@@ -1550,12 +1596,18 @@ impl Sema:
     mut fn shared_copy_pointee(tid: i32) -> i32:
         if tid == 0:
             return 0
-        let resolved = resolve_alias(tid as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_REF or get_type_d1(resolved) != 0:
+        var view = resolve_alias(tid as TypeId)
+        if get_type_kind(view) != TypeKind.TY_REF or get_type_d1(view) != 0:
             return 0
-        let pointee = get_type_d0(resolved)
-        if pointee == 0 or is_copy(pointee as TypeId) == 0:
-            return 0
+        var pointee: i32 = 0
+        for level in 0..8:
+            if get_type_kind(view) != TypeKind.TY_REF or get_type_d1(view) != 0:
+                return pointee
+            let inner = get_type_d0(view)
+            if inner == 0 or is_copy(inner as TypeId) == 0:
+                return 0
+            pointee = inner
+            view = resolve_alias(inner as TypeId)
         pointee
 
     // The type an unsuffixed numeric literal takes from its operator peer: a
@@ -1565,8 +1617,12 @@ impl Sema:
     // (`o.get(h).unwrap() == Some(13)`, `&Option[i32]`) is typed by the
     // viewed type, so its literal payload is an i32, not the isize default.
     fn comparison_value_peer(ty: TypeId) -> TypeId:
-        let resolved = resolve_alias(ty)
-        if get_type_kind(resolved) == TypeKind.TY_REF: get_type_d0(resolved) as TypeId else: ty
+        var resolved = resolve_alias(ty)
+        for level in 0..8:
+            if get_type_kind(resolved) != TypeKind.TY_REF or get_type_d1(resolved) != 0:
+                return resolved
+            resolved = resolve_alias(get_type_d0(resolved) as TypeId)
+        resolved
 
     mut fn literal_peer_type(ty: i32) -> i32:
         let pointee = shared_copy_pointee(ty)
@@ -1592,9 +1648,12 @@ impl Sema:
             lhs = lhs_num_pointee
         else if rhs_num_pointee != rhs and is_numeric_type(lhs) and record_contextual_copy_adjustment(rhs_node, rhs_num_pointee, rhs) != 0:
             rhs = rhs_num_pointee
-        else if record_contextual_copy_adjustment(lhs_node, rhs, lhs) != 0:
+        // Only match a peer directly when that peer is a non-reference value;
+        // two references (`&&isize < &isize`, `&&str == &str`) must both read
+        // through to their Copy values below, never compare pointer addresses.
+        else if get_type_kind(resolve_alias(rhs as TypeId)) != TypeKind.TY_REF and record_contextual_copy_adjustment(lhs_node, rhs, lhs) != 0:
             lhs = rhs
-        else if record_contextual_copy_adjustment(rhs_node, lhs, rhs) != 0:
+        else if get_type_kind(resolve_alias(lhs as TypeId)) != TypeKind.TY_REF and record_contextual_copy_adjustment(rhs_node, lhs, rhs) != 0:
             rhs = lhs
         else:
             let lhs_pointee = shared_copy_pointee(lhs)
@@ -1603,7 +1662,7 @@ impl Sema:
                 var target = preferred_compatible_type(lhs_pointee as TypeId, rhs_pointee as TypeId) as i32
                 if target == 0:
                     target = arithmetic_result_type(lhs_pointee as TypeId, rhs_pointee as TypeId) as i32
-                if target != 0:
+                if target != 0 and can_contextually_copy_ref(target, lhs) and can_contextually_copy_ref(target, rhs):
                     let lhs_ok = record_contextual_copy_adjustment(lhs_node, target, lhs)
                     let rhs_ok = record_contextual_copy_adjustment(rhs_node, target, rhs)
                     if lhs_ok != 0 and rhs_ok != 0:
@@ -2067,10 +2126,11 @@ impl Sema:
     mut fn arg_reaches_place_at_activation(arg: i32, place: i32) -> bool:
         if place_root_sym(place) == 0:
             return false
-        // A view copied out into an owned value while the arguments are
-        // evaluated (D22's contextual copy: an `&i32` into an `i32`
-        // parameter) holds nothing of the place when the call begins.
-        if has_contextual_copy_adjustment(arg) != 0:
+        // A view copied out into an independent non-view value while the
+        // arguments are evaluated (D22's contextual copy: `&i32` into `i32`)
+        // holds nothing of the place when the call begins; copying `&U` out
+        // of `&&U` (D139 with `T := &U`) still views the place.
+        if has_detaching_contextual_copy(arg):
             return false
         // An explicit `&p` is a reference to `p` (§3.2: "a reference to it
         // or one of its fields"), whatever type was recorded for the node.
@@ -5859,20 +5919,21 @@ impl Sema:
         let body_tail = if ast.kind(body as NodeId) == NodeKind.NK_BLOCK and ast.get_data2(body as NodeId) != 0: ast.get_data2(body as NodeId) else: body
         let body_copied_out = body_expected_ret == 0 and not is_entry and copy_out_of_temporary(body_tail, body_ty as i32) != 0
         let body_materializes_copy = body_copied_out or (body_expected_ret != 0 and can_contextually_copy_ref(body_expected_ret as i32, body_ty as i32))
+        let body_detaches_view = body_copied_out or (body_materializes_copy and body_expected_ret != 0 and get_type_kind(resolve_alias(body_expected_ret)) != TypeKind.TY_REF and not type_carries_view(body_expected_ret as i32))
         if body_ty != 0 and body_ty != ty_void and body_ty != ty_never:
             if is_copy(body_ty) == 0:
                 note_returned_place_effect(body, EFF_ESCAPE_VALUE)
             let body_kind = get_type_kind(resolve_alias(body_ty))
-            if body_kind == TypeKind.TY_REF and body_materializes_copy == 0:
+            if body_kind == TypeKind.TY_REF and not body_detaches_view:
                 note_returned_place_effect(body, EFF_ESCAPE_VIEW)
                 note_returned_transparent_view_effects(body)
                 let body_root = place_root_sym(body)
                 if body_root != 0:
                     note_param_view_origin(body_root, compute_expr_view_origin_mask(body), compute_expr_storage_origin_mask(body), body)
                 check_returned_view_origins(body, body)
-            else if has_ret_annotation and body_materializes_copy == 0 and type_is_ephemeral_value(body_ty as i32) == false and expr_is_ephemeral_value(body) == false:
+            else if has_ret_annotation and not body_detaches_view and type_is_ephemeral_value(body_ty as i32) == false and expr_is_ephemeral_value(body) == false:
                 check_returned_owned_as_view(body, body_ty as i32, ret_type, body)
-            else if body_materializes_copy == 0 and (type_is_ephemeral_value(body_ty as i32) or expr_is_ephemeral_value(body)):
+            else if not body_detaches_view and (type_is_ephemeral_value(body_ty as i32) or expr_is_ephemeral_value(body)):
                 note_returned_transparent_view_effects(body)
                 check_returned_ephemeral_value_origins(body, body)
             check_returned_closure_env(body, body)
@@ -8451,13 +8512,17 @@ impl Sema:
     // instance's body check nested inside the last until the compiler's
     // stack ran out (SIGSEGV, no output). Past GENERIC_INSTANTIATION_LIMIT
     // nested bodies the instance is refused by name.
-    mut fn check_fn_body_concrete(fn_node: i32, tp_syms: &List[i32], tp_sema_tys: &List[i32], mono_sym: i32, param_concrete_tys: &List[i32]) -> i32:
+    mut fn check_fn_body_concrete(fn_node: i32, tp_syms: &List[i32], tp_sema_tys: &List[i32], mono_sym: i32, param_concrete_tys: &List[i32], site_node: i32 = 0) -> i32:
         if generic_body_depth >= GENERIC_INSTANTIATION_LIMIT:
             emit_error(f"recursive generic instantiation: `{pool_resolve(ast.get_data0(fn_node as NodeId))}` is instantiated {GENERIC_INSTANTIATION_LIMIT} deep, at a type that grows each time; a generic that calls itself must call itself at the same type parameters", fn_node)
             return -1
+        let saved_inst_site = generic_instantiation_site
+        if generic_instantiation_site == 0 and site_node > 0:
+            generic_instantiation_site = site_node
         generic_body_depth = generic_body_depth + 1
         let sig = check_fn_body_concrete_inner(fn_node, tp_syms, tp_sema_tys, mono_sym, param_concrete_tys)
         generic_body_depth = generic_body_depth - 1
+        generic_instantiation_site = saved_inst_site
         sig
 
     mut fn check_fn_body_concrete_inner(fn_node: i32, tp_syms: &List[i32], tp_sema_tys: &List[i32], mono_sym: i32, param_concrete_tys: &List[i32]) -> i32:
@@ -17608,7 +17673,7 @@ impl Sema:
             // An unannotated body's tail viewing a temporary is returned as
             // the Copy value (infer_unannotated_function_return_type).
             let tail_copied_out = node == body_tail_block and infer_tail_node != 0 and copy_out_of_temporary(tail, tail_type as i32) != 0
-            let tail_materializes = tail_copied_out or has_contextual_copy_adjustment(tail) != 0 or (current_return_type != 0 and can_contextually_copy_ref(current_return_type as i32, tail_type as i32))
+            let tail_materializes = tail_copied_out or has_detaching_contextual_copy(tail) or (current_return_type != 0 and can_contextually_copy_ref(current_return_type as i32, tail_type as i32) and get_type_kind(resolve_alias(current_return_type)) != TypeKind.TY_REF and not type_carries_view(current_return_type as i32))
             let tail_returns_value = tail_is_value or (node == body_tail_block and saved_infer_tail == node and not tail_discarded)
             if tail_kind == TypeKind.TY_REF and tail_materializes == 0:
                 // Only the body block's tail is the return (#1406): an inner
@@ -18002,7 +18067,7 @@ impl Sema:
     mut fn check_binding_annotation(node: i32, value: i32, ann_type: TypeId, val_type: TypeId):
         if val_type == 0 or int_narrowing_requires_cast(ann_type, val_type):
             return
-        if types_compatible(ann_type as TypeId, val_type as TypeId) == false and has_contextual_copy_adjustment(value) == 0:
+        if types_compatible(ann_type as TypeId, val_type as TypeId) == false and has_contextual_copy_adjustment(contextual_copy_value_leaf(value)) == 0:
             // D93: a typed place demands its collection of a literal's binding.
             note_literal_demand(value, ann_type as i32, node)
             let vector_help = vector_scalar_binding_help(ann_type as i32, val_type as i32)
@@ -18663,7 +18728,7 @@ impl Sema:
         scope_set_is_ephemeral_task(name, is_ephemeral_task)
         let is_non_send_task = (is_task_val != 0 and (type_is_send(bind_type as i32) == false or expr_creates_non_send_task(value))) as i32
         scope_set_is_non_send_task(name, is_non_send_task)
-        let is_ephemeral_value = (has_contextual_copy_adjustment(value) == 0 and expr_is_ephemeral_value(value)) or type_is_ephemeral_value(bind_type as i32)
+        let is_ephemeral_value = (not has_detaching_contextual_copy(value) and expr_is_ephemeral_value(value)) or type_is_ephemeral_value(bind_type as i32)
         scope_set_is_ephemeral_value(name, is_ephemeral_value)
         scope_set_effect_dep_sym(name, expr_transmute_source_param_sym(value))
         if is_task_val != 0 and is_ephemeral_task != 0:
@@ -19305,10 +19370,10 @@ impl Sema:
         var out = out0
         if node == 0:
             return out
-        // D22: a recorded contextual Copy is an ownership boundary. The
-        // expression's inferred type remains exact; only the independent
-        // materialized result stops carrying the source view.
-        if has_contextual_copy_adjustment(node) != 0:
+        // D22: a detaching contextual Copy is an ownership boundary. The
+        // expression's inferred type remains exact; only an independent
+        // non-view materialized result stops carrying the source view.
+        if has_detaching_contextual_copy(node):
             return out
         // #1627: an auto-referenced payload is `&place`: the place's storage
         // root is an origin, with every origin reachable through it.
@@ -19515,7 +19580,7 @@ impl Sema:
         if node == 0:
             return 0
         // Same D22 ownership boundary as collect_expr_view_deps.
-        if has_contextual_copy_adjustment(node) != 0:
+        if has_detaching_contextual_copy(node):
             return 0
         let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_IDENT:
@@ -19638,7 +19703,7 @@ impl Sema:
     mut fn compute_expr_storage_origin_mask(node: i32) -> i32:
         if node == 0:
             return 0
-        if has_contextual_copy_adjustment(node) != 0:
+        if has_detaching_contextual_copy(node):
             return 0
         let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_IDENT:
@@ -19802,7 +19867,7 @@ impl Sema:
         compute_expr_storage_origin_mask(peeled)
 
     mut fn record_transparent_view_origins(result_node: i32, source_node: i32):
-        if result_node == 0 or source_node == 0 or has_contextual_copy_adjustment(result_node) != 0:
+        if result_node == 0 or source_node == 0 or has_detaching_contextual_copy(result_node):
             return
         let param_mask = compute_expr_view_origin_mask(source_node)
         var deps: List[i32] = []
@@ -19818,13 +19883,19 @@ impl Sema:
             expr_view_into_temporary.insert(result_node, temp_ty)
 
     // #962: the type of the statement temporary `node` is a view into, after
-    // peeling grouping, or 0.
+    // peeling grouping and nested shared-borrow layers (`&(&tmp[0])`), or 0.
     fn view_into_temporary_type(node: i32) -> i32:
         var peeled = node
-        while peeled != 0 and ast.kind(peeled as NodeId) == NodeKind.NK_GROUPED:
-            peeled = ast.get_data0(peeled as NodeId)
-        if peeled != 0 and expr_view_into_temporary.contains(peeled):
-            return expr_view_into_temporary.get(peeled).unwrap()
+        while peeled != 0:
+            if expr_view_into_temporary.contains(peeled):
+                return expr_view_into_temporary.get(peeled).unwrap()
+            let kind = ast.kind(peeled as NodeId)
+            if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_UNSAFE_BLOCK:
+                peeled = ast.get_data0(peeled as NodeId)
+            else if kind == NodeKind.NK_UNARY and ast.get_data0(peeled as NodeId) == UnaryOp.UOP_REF:
+                peeled = ast.get_data1(peeled as NodeId)
+            else:
+                break
         0
 
     // The Copy type `node` views inside a statement temporary, or 0: such a
@@ -19837,12 +19908,12 @@ impl Sema:
         let view = resolve_alias(view_ty as TypeId)
         if get_type_kind(view) != TypeKind.TY_REF or get_type_d1(view) != 0: return 0
         let viewed = get_type_d0(view)
-        if is_copy(viewed as TypeId) != 0: viewed else: 0
+        if is_copy(viewed as TypeId) != 0 and not type_carries_view(viewed): viewed else: 0
 
     mut fn reject_view_into_temporary(node: i32, what: &str) -> bool:
         let temp_ty = view_into_temporary_type(node)
         // A Copy value copied out of the temporary is no view of it.
-        if temp_ty == 0 or has_contextual_copy_adjustment(node) != 0: return false
+        if temp_ty == 0 or has_detaching_contextual_copy(node): return false
         let temp_name = type_name(temp_ty)
         // A Copy value (an i32, a str under D111) is copied by an owned
         // demand (D22 §6.2): the annotation, never a `.clone()`.
@@ -19861,7 +19932,7 @@ impl Sema:
         false
 
     mut fn record_transparent_view_origins_from_nodes(result_node: i32, source_nodes: &List[i32]):
-        if result_node == 0 or has_contextual_copy_adjustment(result_node) != 0:
+        if result_node == 0 or has_detaching_contextual_copy(result_node):
             return
         var param_mask: i32 = 0
         var storage_mask: i32 = 0
@@ -21047,23 +21118,24 @@ impl Sema:
             if is_copy(val_type) == 0:
                 note_returned_place_effect(value, EFF_ESCAPE_VALUE)
             let val_kind = get_type_kind(resolve_alias(val_type))
-            if val_kind == TypeKind.TY_REF and has_contextual_copy_adjustment(value) == 0:
+            let val_detaches_view = has_detaching_contextual_copy(value)
+            if val_kind == TypeKind.TY_REF and not val_detaches_view:
                 note_returned_place_effect(value, EFF_ESCAPE_VIEW)
                 note_returned_transparent_view_effects(value)
                 let root = place_root_sym(value)
                 if root != 0:
                     note_param_view_origin(root, compute_expr_view_origin_mask(value), compute_expr_storage_origin_mask(value), value)
                 check_returned_view_origins(value, node)
-            else if has_contextual_copy_adjustment(value) == 0 and type_is_ephemeral_value(val_type as i32) == false and expr_is_ephemeral_value(value) == false:
+            else if not val_detaches_view and type_is_ephemeral_value(val_type as i32) == false and expr_is_ephemeral_value(value) == false:
                 check_returned_owned_as_view(value, val_type as i32, current_return_type as i32, node)
-            else if has_contextual_copy_adjustment(value) == 0 and (type_is_ephemeral_value(val_type as i32) or expr_is_ephemeral_value(value)):
+            else if not val_detaches_view and (type_is_ephemeral_value(val_type as i32) or expr_is_ephemeral_value(value)):
                 note_returned_transparent_view_effects(value)
                 check_returned_ephemeral_value_origins(value, node)
             check_returned_closure_env(value, node)
             if current_return_type != 0 and val_type != 0:
                 // #1368: see value_aggregate_repr_differs.
                 let repr_differs = value_aggregate_repr_differs(current_return_type as i32, val_type as i32)
-                let compat = if repr_differs: false else: if has_contextual_copy_adjustment(value) != 0: true else: types_compatible(current_return_type as TypeId, val_type as TypeId)
+                let compat = if repr_differs: false else: if has_contextual_copy_adjustment(contextual_copy_value_leaf(value)) != 0: true else: types_compatible(current_return_type as TypeId, val_type as TypeId)
                 let arith = if compat == 0: arithmetic_result_type(current_return_type, val_type) else: 1 as TypeId
                 if compat == 0:
                     if arith == 0:
@@ -21391,7 +21463,7 @@ impl Sema:
                     emit_error("cannot assign an owned value to a reference-typed binding; annotate the binding's declared type to take an owned copy (e.g. `var x: T = ...`)", node)
             if value_aggregate_repr_differs(target_type as i32, value_type as i32):
                 emit_aggregate_assignment_mismatch(target_type as i32, value_type as i32, node)
-            else if types_compatible(target_type as TypeId, value_type as TypeId) == false and has_contextual_copy_adjustment(value) == 0:
+            else if types_compatible(target_type as TypeId, value_type as TypeId) == false and has_contextual_copy_adjustment(contextual_copy_value_leaf(value)) == 0:
                 if arithmetic_result_type(target_type, value_type) == 0:
                     // D93, as at a projected place above.
                     note_literal_demand(value, target_type as i32, node)
@@ -21416,7 +21488,7 @@ impl Sema:
             scope_set_is_ephemeral_task(target_sym, expr_is_ephemeral_task(value))
             let assigned_non_send_task = (expr_is_task_value(value) != 0 and (type_is_send(target_type as i32) == false or expr_creates_non_send_task(value))) as i32
             scope_set_is_non_send_task(target_sym, assigned_non_send_task)
-            let assigned_ephemeral_value = (has_contextual_copy_adjustment(value) == 0 and expr_is_ephemeral_value(value)) or type_is_ephemeral_value(target_type as i32)
+            let assigned_ephemeral_value = (not has_detaching_contextual_copy(value) and expr_is_ephemeral_value(value)) or type_is_ephemeral_value(target_type as i32)
             scope_set_is_ephemeral_value(target_sym, assigned_ephemeral_value)
             if ast.kind(value as NodeId) == NodeKind.NK_CLOSURE:
                 binding_closure_nodes.insert(target_sym, value)
@@ -24657,7 +24729,7 @@ impl Sema:
                            type_is_union(field_expected) == 0 and
                            type_is_dyn_object(field_expected_resolved) == 0 and
                            (f_repr_differs or (types_compatible(field_expected as TypeId, val_ty as TypeId) == false and
-                           has_contextual_copy_adjustment(f_value) == 0)):
+                           has_contextual_copy_adjustment(contextual_copy_value_leaf(f_value)) == 0)):
                             if not note_int_local_arg_demand(f_value, field_expected, val_ty as i32):
                                 let f_label = if f_name != 0: "'" ++ pool_resolve(f_name) ++ "'" else: f"#{fi}"
                                 if type_is_iterator(val_ty as i32):
@@ -24668,7 +24740,7 @@ impl Sema:
                         check_ephemeral_task_storage(f_value, "non-ephemeral struct")
                         if field_expected != 0:
                             let fe_kind = get_type_kind(resolve_alias(field_expected as TypeId))
-                            if fe_kind != TypeKind.TY_PTR and fe_kind != TypeKind.TY_FN and expr_is_ephemeral_value(f_value) and type_is_ephemeral_value(field_expected) == false and has_contextual_copy_adjustment(f_value) == 0 and type_holds_callable(field_expected, 0) == false:
+                            if fe_kind != TypeKind.TY_PTR and fe_kind != TypeKind.TY_FN and expr_is_ephemeral_value(f_value) and type_is_ephemeral_value(field_expected) == false and not has_detaching_contextual_copy(f_value) and type_holds_callable(field_expected, 0) == false:
                                 if type_is_iterator(val_ty as i32):
                                     emit_error_with_help("cannot store lazy iterator '" ++ type_name(val_ty as i32) ++ "' in non-ephemeral struct '" ++ pool_resolve(name) ++ "': it borrows its source sequence (§5.2, §13.5)", f_value, "materialize it into an owned collection with `.collect[List]()`")
                                 else:
@@ -33467,6 +33539,8 @@ impl Sema:
         // => x)` is T = i32); the literal default is the last resort. Every
         // argument is an operand, so all of them bind before the call's demand
         // fills what remains (law 2).
+        let infer_errors_before = diags.count_by_severity(DiagSeverity.Error)
+        let infer_conflicts_before = generic_subst_conflict_count
         let literal_args: List[i32] = []
         for pi in 0..param_count:
             if pi >= arg_count:
@@ -33490,6 +33564,13 @@ impl Sema:
             for pi in literal_args: literal_arg_types.push(arg_types[pi])
             bind_literal_arg_type_params(literal_args, literal_arg_types, param_start, tp_start, tp_count, ret_node, call_node, task_fns.contains(fn_sym))
         bind_type_params_from_bounds(tp_start, tp_count, call_node)
+        // Stop before checking trait bounds or instantiating the generic body
+        // when type-parameter inference itself conflicted: otherwise the
+        // broken substitution cascades errors inside the template body.
+        if diags.count_by_severity(DiagSeverity.Error) != infer_errors_before or generic_subst_conflict_count != infer_conflicts_before:
+            generic_subst_param_syms = saved_generic_call_subst_syms
+            generic_subst_type_ids = saved_generic_call_subst_tys
+            return 0
 
         // Obligation model: collect and solve trait bounds for each bound type parameter.
         let bounds_errors_before = diags.count_by_severity(DiagSeverity.Error)
@@ -33576,7 +33657,7 @@ impl Sema:
             tp_sema_tys.push(lookup_generic_subst(tp_sym))
             tp_pos = tp_pos + 2 + bound_count
         generic_specializations_in_check.insert(sema_owned_text(spec_key), 1)
-        let concrete_sig = check_fn_body_concrete(fn_node, tp_syms, tp_sema_tys, mono_sym, param_concrete_tys)
+        let concrete_sig = check_fn_body_concrete(fn_node, tp_syms, tp_sema_tys, mono_sym, param_concrete_tys, call_node)
         generic_specializations_in_check.remove(spec_key)
         if concrete_sig >= 0:
             resolved_call_sigs.insert(call_node, concrete_sig)
@@ -33829,6 +33910,35 @@ impl Sema:
         for ui in 0..unbound.len():
             if found[ui] != 0: put_generic_subst(unbound[ui], found[ui], call_node)
 
+    // When generic inference sees both `U` and `&U` for one type parameter,
+    // tell the caller what to write: wrap a bare predicate/function argument
+    // in a closure (`f(it)`), or match the view type across arguments.
+    mut fn view_vs_owned_generic_subst_help(existing: i32, tid: i32, call_node: i32) -> str:
+        let er = resolve_alias(existing as TypeId)
+        let tr = resolve_alias(tid as TypeId)
+        var owned_ty: i32 = 0
+        var view_ty: i32 = 0
+        if get_type_kind(tr) == TypeKind.TY_REF and get_type_d1(tr) == 0 and types_identical(get_type_d0(tr), er as i32):
+            owned_ty = er as i32
+            view_ty = tr as i32
+        else if get_type_kind(er) == TypeKind.TY_REF and get_type_d1(er) == 0 and types_identical(get_type_d0(er), tr as i32):
+            owned_ty = tr as i32
+            view_ty = er as i32
+        if owned_ty == 0:
+            return ""
+        if call_node > 0 and ast.kind(call_node as NodeId) == NodeKind.NK_CALL:
+            let extra = ast.get_data1(call_node as NodeId)
+            let argc = ast.get_data2(call_node as NodeId)
+            for ai in 0..argc:
+                let arg = ast.get_extra(extra + ai)
+                if arg <= 0 or ast.kind(arg as NodeId) == NodeKind.NK_CLOSURE:
+                    continue
+                let aty = recorded_expr_type_or_zero(arg)
+                if aty != 0 and get_type_kind(resolve_alias(aty as TypeId)) == TypeKind.TY_FN:
+                    let fn_text = render_expr(ast, pool, arg as NodeId, 0)
+                    return f"one argument yields views (`{type_name(view_ty)}`) while `{fn_text}` fixes the type parameter to `{type_name(owned_ty)}`; wrap the function in a closure: `{fn_text}(it)`"
+        f"one argument is a view (`{type_name(view_ty)}`) and another is an owned `{type_name(owned_ty)}`; pass views for both or match the view type"
+
     mut fn put_generic_subst(param_sym: i32, tid: i32, node: i32) -> Unit:
         if tid == 0:
             return
@@ -33852,10 +33962,16 @@ impl Sema:
                     if types_identical(inner, existing) or arithmetic_result_type(existing as TypeId, inner as TypeId) != 0:
                         return
                 if arithmetic_result_type(existing as TypeId, tid as TypeId) == 0:
+                    generic_subst_conflict_count = generic_subst_conflict_count + 1
                     let tp_name = with_str_clone_ref(pool_resolve(param_sym))
                     let a = type_name(existing)
                     let b = type_name(tid)
-                    emit_error("cannot infer a single type for '" ++ tp_name ++ "': saw '" ++ a ++ "' and '" ++ b ++ "'", node)
+                    let msg = "cannot infer a single type for '" ++ tp_name ++ "': saw '" ++ a ++ "' and '" ++ b ++ "'"
+                    let help = view_vs_owned_generic_subst_help(existing, tid, node)
+                    if help.len() > 0:
+                        emit_error_with_help(msg, node, help)
+                    else:
+                        emit_error(msg, node)
             else:
                 let existing_r = resolve_alias(existing as TypeId)
                 if get_type_kind(existing_r) == TypeKind.TY_TRAIT_OBJ and type_implements_trait(tid, get_type_d0(existing_r)):
@@ -35378,7 +35494,7 @@ impl Sema:
         let owner = if owner_sym != 0: pool_resolve(owner_sym) else: type_name(recv_ty)
         emit_error_with_help(f"`{pool_resolve(method_sym)}` is a variant of `{owner}` and cannot also be a method of it: `{owner}.{pool_resolve(method_sym)}` would name either (§9.3a)", fn_node, "rename the method")
 
-    mut fn check_generic_method_body_concrete(fn_node: i32, method_fn_sym: i32, concrete_owner: i32, owner_tp_start: i32, owner_tp_count: i32, fn_tp_start: i32, fn_tp_count: i32) -> i32:
+    mut fn check_generic_method_body_concrete(fn_node: i32, method_fn_sym: i32, concrete_owner: i32, owner_tp_start: i32, owner_tp_count: i32, fn_tp_start: i32, fn_tp_count: i32, site_node: i32 = 0) -> i32:
         refuse_method_named_like_variant(fn_node, concrete_owner)
         let tp_syms: List[i32] = []
         let tp_types: List[i32] = []
@@ -35414,7 +35530,7 @@ impl Sema:
         if existing >= 0:
             return existing
         let param_concrete_types: List[i32] = []
-        let made = check_fn_body_concrete(fn_node, tp_syms, tp_types, mono_sym, param_concrete_types)
+        let made = check_fn_body_concrete(fn_node, tp_syms, tp_types, mono_sym, param_concrete_types, site_node)
         // D134: a facade's facts for a method of `BorrowedR[Origin]`, kept
         // by the method's effective name, go on this instantiation.
         facade_replay_generic(with_str_clone_ref(pool_resolve(method_fn_sym)), made)
@@ -35731,7 +35847,7 @@ impl Sema:
             sig_idx = get_sig(mono_sym)
             if sig_idx < 0:
                 let concrete_params: List[i32] = []
-                sig_idx = check_fn_body_concrete(method_node, subst.names, subst.types, mono_sym, concrete_params)
+                sig_idx = check_fn_body_concrete(method_node, subst.names, subst.types, mono_sym, concrete_params, node)
         if sig_idx < 0 or mono_sym == 0:
             return
         let method = pool_resolve(eq_sym)
@@ -35802,7 +35918,7 @@ impl Sema:
         var sig_idx = get_sig(mono_sym)
         if sig_idx < 0:
             let concrete_params: List[i32] = []
-            sig_idx = check_fn_body_concrete(fn_node, subst.names, subst.types, mono_sym, concrete_params)
+            sig_idx = check_fn_body_concrete(fn_node, subst.names, subst.types, mono_sym, concrete_params, expr)
         if sig_idx < 0:
             return
         resolved_call_sigs.insert(expr, sig_idx)
@@ -36028,7 +36144,7 @@ impl Sema:
         if sc_mut_args.len() > 0:
             check_mut_slice_call_exclusivity(sc_mut_args, sc_all_args)
 
-        let concrete_sig = check_generic_method_body_concrete(fn_node, method_fn_sym, concrete_owner, owner_tp_start, owner_tp_count, fn_tp_start, fn_tp_count)
+        let concrete_sig = check_generic_method_body_concrete(fn_node, method_fn_sym, concrete_owner, owner_tp_start, owner_tp_count, fn_tp_start, fn_tp_count, node)
         // A facade callback method's call touches the receiver's views
         // (§16.2b.7) through its concrete signature (SemaContract.with).
         facade_note_callback_method_sig(method_fn_sym, concrete_sig)
