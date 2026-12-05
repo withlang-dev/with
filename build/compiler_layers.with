@@ -1,0 +1,356 @@
+module build.compiler_layers
+
+// #684 Phase 2: compiler separate compilation with relocatable intra-package
+// module interface artifacts (`tree:<layer>=<root>:<rel1>,<rel2>,...`).
+//
+// Partitions the compiler's module graph into strictly acyclic layers built
+// in parallel waves for stage2 (by with-stage1) and stage3/link-compiler (by
+// with-stage2). Both stages compile the same shared `out/gen/compiler-layers/
+// <name>.root.with` so DWARF paths match byte-for-byte between stage2 and
+// stage3. Each layer produces `<dir>/<name>/<name>.{o,wi,manifest}`, followed
+// by a tiny `-iface` target whose sole output is the digest of `.wi` +
+// `.manifest`: when a body edit leaves `.wi` and `.manifest` unchanged, early
+// cutoff (`[cutoff]`) keeps every downstream layer fresh and skips recompilation.
+
+use std.build
+use std.process
+use build.compiler
+use build.wo
+
+pub type CompilerLayer {
+    name: str,
+    root: str,
+    modules: List[str],
+    deps: List[str],
+}
+
+fn cl_owned(s: &str) -> str: s ++ ""
+
+fn cl_fail(ctx: &ActionCtx, message: &str) -> i32:
+    ctx.diagnostics().error(ctx.target_name() ++ ": " ++ message)
+
+fn cl_abs(root: &str, path: &str) -> str:
+    if path.len() > 0 and path[0] == '/': cl_owned(path) else: root ++ "/" ++ path
+
+fn cl_split_csv(csv: &str) -> List[str]:
+    let out = []
+    if csv.len() == 0:
+        return out
+    for raw in csv.split(","):
+        let item = raw.trim()
+        if item.len() > 0:
+            out.push(cl_owned(item))
+    out
+
+fn cl_layer(name: &str, root: &str, modules_csv: &str, deps_csv: &str) -> CompilerLayer:
+    CompilerLayer {
+        name: cl_owned(name),
+        root: cl_owned(root),
+        modules: cl_split_csv(modules_csv),
+        deps: cl_split_csv(deps_csv),
+    }
+
+// Compiler layers in strict topological order (every dep precedes every
+// dependent). Every `.with` file in `src/` reachable from `src/main.with`
+// (except `src/main.with` itself, compiled as the final root binary) belongs
+// to exactly one layer; `out/gen/compiler/Embedded*Data.with` live in their
+// own `gen-embedded` layer so the 170k lines of embedded string literals are
+// parsed once and early-cut off behind a 21-fn `.wi`.
+pub fn compiler_layers() -> List[CompilerLayer]:
+    let layers = []
+    // Wave 0 (parallel): gen-embedded (~2s) || base-core (~3.5s)
+    layers.push(cl_layer(
+        "gen-embedded",
+        "out/gen",
+        "compiler/EmbeddedStdlibData.with,compiler/EmbeddedRuntimeData.with,compiler/EmbeddedBundlesData.with,compiler/EmbeddedClangResourceData.with",
+        "",
+    ))
+    layers.push(cl_layer(
+        "base-core",
+        "src",
+        "Diagnostic.with,DiagnosticRender.with,FnAbi.with,InternPool.with,MathBuiltins.with,SemaTypes.with,Source.with,Span.with,TargetSpec.with,Token.with,compiler/AbiStamp.with,compiler/BundleInterfaces.with,compiler/CNameEscape.with,compiler/LibcSymbols.with,compiler/Runtime.with,compiler/SourceExt.with,compiler/foundation/Ids.with,compiler/foundation/Types.with,compiler/foundation/Values.with",
+        "",
+    ))
+    // Wave 1 (parallel): ast-parse || embedded-std || base-bridges
+    layers.push(cl_layer(
+        "ast-parse",
+        "src",
+        "Ast.with,BorrowCfg.with,ContractRename.with,Fmt.with,Lexer.with,MirCore.with,Overflow.with,Parser.with,compiler/Compilation/Config.with,compiler/ContractProfile.with,compiler/ContractRender.with,compiler/LibcContract.with,compiler/PreludeSnapshot.with,render.with",
+        "base-core",
+    ))
+    layers.push(cl_layer(
+        "embedded-std",
+        "src",
+        "AnalysisTypes.with,Archive.with,AsyncMir.with,BuildGraphKinds.with,BuildGraphModel.with,BuildGraphTools.with,CapabilityRegistry.with,ForeignPairState.with,InitTemplates.with,compiler/CodegenUnitsPolicy.with,compiler/EmbeddedBundles.with,compiler/EmbeddedClangResource.with,compiler/EmbeddedRuntime.with,compiler/EmbeddedStdlib.with,compiler/LinkCommand.with,compiler/LinkDiagnostics.with,compiler/ModuleSource.with,compiler/TrackedInputs.with",
+        "gen-embedded,base-core",
+    ))
+    layers.push(cl_layer(
+        "base-bridges",
+        "src",
+        "BuildGraphRuntime.with,CiFacts.with,CiGir.with,CiIR.with,Uat.with,compiler/Bzip2.with,compiler/ClangBridge.with,compiler/ClangDriver.with,compiler/ConanPatch.with,compiler/ConanRecipe.with,compiler/DlltoolDriver.with,compiler/DsymutilDriver.with,compiler/EmbeddedSysroot.with,compiler/FrameworkStubs.with,compiler/HostLibs.with,compiler/Link.with,compiler/LldDriver.with,compiler/LlvmBridge.with,compiler/PkgConfig.with,compiler/RecipeInterp.with,compiler/TarExtract.with,compiler/WasmHost.with,compiler/WindowsImportLibs.with,compiler/Xz.with",
+        "gen-embedded,base-core,embedded-std",
+    ))
+    // Wave 2 (parallel): resolve-build (starts right after ast-parse) || cimport (starts after base-bridges)
+    layers.push(cl_layer(
+        "resolve-build",
+        "src",
+        "Resolve.with,compiler/DriverOptions.with,compiler/ProjectConfig.with",
+        "gen-embedded,base-core,ast-parse,embedded-std",
+    ))
+    layers.push(cl_layer(
+        "cimport",
+        "src",
+        "CImport.with,CiContractDraft.with,CiContracts.with,CiMigrate.with,CiPrint.with",
+        "gen-embedded,base-core,ast-parse,embedded-std,base-bridges",
+    ))
+    // Wave 3: sema (overlaps base-bridges/cimport; includes SemaContract,
+    // ComptimeTransform and SemaPreludeSnapshot because Sema/SemaCheck/SemaDecl
+    // call inherent `impl Sema:` methods defined in SemaContract and
+    // ComptimeTransform)
+    layers.push(cl_layer(
+        "sema",
+        "src",
+        "ComptimeEval.with,ComptimeTransform.with,ComptimeValue.with,ConstLiteral.with,Sema.with,SemaCheck.with,SemaContract.with,SemaDecl.with,SemaDiag.with,SemaVector.with,TypeLayout.with,compiler/SemaPreludeSnapshot.with",
+        "gen-embedded,base-core,ast-parse,embedded-std,resolve-build",
+    ))
+    // Wave 4 (parallel): mir || sema-ext
+    layers.push(cl_layer(
+        "mir",
+        "src",
+        "AnalysisResolution.with,AsyncLower.with,Mir.with,MirForeignPairs.with,MirLower.with,MirSuspendCheck.with,MirVector.with,compiler/CodegenUnits.with",
+        "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,sema",
+    ))
+    layers.push(cl_layer(
+        "sema-ext",
+        "src",
+        "AnalysisContract.with,BuildGraphCache.with,BuildGraphDispatch.with,BuildGraphMaterialize.with,BuildGraphOps.with,BuildGraphSupport.with,BuildGraphTests.with,compiler/BundleFingerprint.with,compiler/BundleInterfaceEmit.with,compiler/GreenEvidence.with,compiler/PackageBundles.with",
+        "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,sema",
+    ))
+    // Wave 5 (parallel): codegen-llvm || codegen-c || frontend
+    layers.push(cl_layer(
+        "codegen-llvm",
+        "src",
+        "Codegen.with,CodegenDispatch.with,CodegenTraits.with,CodegenVector.with",
+        "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,sema,mir",
+    ))
+    layers.push(cl_layer(
+        "codegen-c",
+        "src",
+        "CCodegen.with",
+        "gen-embedded,base-core,ast-parse,embedded-std,resolve-build,sema,mir",
+    ))
+    layers.push(cl_layer(
+        "frontend",
+        "src",
+        "Analysis.with,ConanClient.with,LockFile.with,compiler/ConanClient.with,compiler/Frontend.with,compiler/FrontendCore.with,compiler/LockFile.with,compiler/Zcu.with",
+        "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,cimport,sema,mir,sema-ext",
+    ))
+    // Wave 6: driver (linked by final root out/gen/main.with)
+    layers.push(cl_layer(
+        "driver",
+        "src",
+        "CeremonyFix.with,ComptimeWorkspaceNative.with,Lsp.with,ReceiverMigration.with,compiler/Backend.with,compiler/Compilation.with",
+        "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,cimport,sema,mir,sema-ext,codegen-llvm,codegen-c,frontend",
+    ))
+    layers
+
+// `src/` modules outside the main compiler driver graph (bootstrap_main for
+// with1-wasm, standalone test/foundation modules). Verified unreachable from
+// `src/main.with` by `test/internals/compiler_layer_dag_test.with`.
+pub fn compiler_layer_non_driver_modules() -> List[str]:
+    cl_split_csv("Check.with,Diag.with,Migrate.with,MirOpt.with,MirValidationTests.with,Scaffold.with,Types.with,UnitReturnReview.with,bootstrap_main.with,compiler/BootstrapCompilation.with,compiler/foundation/Arena.with,compiler/foundation/Diagnostic.with,compiler/foundation/DiagnosticRender.with,compiler/foundation/Mod.with,compiler/foundation/Source.with,compiler/foundation/SourceMap.with,compiler/foundation/Span.with")
+
+pub fn compiler_layer_dir(stage_name: &str) -> str:
+    if stage_name == "stage3": "out/stage/compiler-layers-stage3" else: "out/stage/compiler-layers"
+
+pub fn compiler_layer_subdir(stage_name: &str, layer_name: &str) -> str:
+    compiler_layer_dir(stage_name) ++ "/" ++ layer_name
+
+pub fn compiler_layer_prefix(stage_name: &str, layer_name: &str) -> str:
+    compiler_layer_subdir(stage_name, layer_name) ++ "/" ++ layer_name
+
+pub fn compiler_layer_root_path(layer_name: &str) -> str:
+    "out/gen/compiler-layers/" ++ layer_name ++ ".root.with"
+
+pub fn compiler_layer_target_name(stage_name: &str, layer_name: &str) -> str:
+    stage_name ++ "-layer-" ++ layer_name
+
+pub fn compiler_layer_iface_target_name(stage_name: &str, layer_name: &str) -> str:
+    stage_name ++ "-layer-" ++ layer_name ++ "-iface"
+
+pub fn compiler_layer_find(layers: &List[CompilerLayer], name: &str) -> i32:
+    var idx: i32 = 0
+    for layer in layers:
+        if layer.name == name:
+            return idx
+        idx = idx + 1
+    -1
+
+pub fn compiler_layer_modules_csv(layer: &CompilerLayer) -> str:
+    var out = ""
+    for rel in layer.modules:
+        if out.len() > 0: out = out ++ ","
+        out = out ++ rel
+    out
+
+fn cl_root_text(layer_name: &str, modules: &List[str]) -> str:
+    var out = "// Generated by with build (compiler-layer " ++ layer_name ++ ")\n"
+    for rel in modules:
+        if not rel.ends_with(".with"): continue
+        let dotted = rel.slice(0, rel.len() - 5).replace("/", ".")
+        out = out ++ "use " ++ dotted ++ "\n"
+    out
+
+// Generate the shared root `.with` files under `out/gen/compiler-layers/`
+// once so both stage2 and stage3 compile the exact same root path (keeping
+// DWARF comp_dir/file entries byte-for-byte identical for fixpoint-compare).
+pub fn run_compiler_layer_roots_action(ctx: ActionCtx) -> i32:
+    let fs = ctx.fs()
+    if fs.mkdir_all("out/gen/compiler-layers") != 0:
+        return cl_fail(ctx, "could not create out/gen/compiler-layers")
+    for layer in compiler_layers():
+        let path = compiler_layer_root_path(layer.name)
+        if fs.write_text(path, cl_root_text(layer.name, &layer.modules)) != 0:
+            return cl_fail(ctx, "could not write " ++ path)
+    let stamp = ctx.output()
+    if stamp.len() > 0 and fs.write_text(stamp, "ok\n") != 0:
+        return cl_fail(ctx, "could not write " ++ stamp)
+    0
+
+fn cl_run(ctx: &ActionCtx, label: &str, argv: &List[str], runtime_root: &str) -> ToolProcessResult:
+    let root = ctx.project_info().project_root()
+    let capture_dir = "out/command/" ++ ctx.target_name()
+    var env = process_env()
+    env = env.set("WITH_OUT_DIR", cl_abs(root, "out"))
+    env = env.set("WITH_FILE_PREFIX_MAP", compiler_file_prefix_map(root))
+    env = env.set("WITH_NO_PACKAGE_BUNDLES", "1")
+    if runtime_root.len() > 0:
+        env = env.set("WITH_RUNTIME_ROOT", cl_abs(root, runtime_root))
+    ctx.process_runner().run_capture_cwd_with_env(argv, cl_abs(root, capture_dir ++ "/" ++ label ++ ".stdout"), cl_abs(root, capture_dir ++ "/" ++ label ++ ".stderr"), ctx.timeout(), root, env)
+
+// Build one compiler layer `<dir>/<name>.{o,wi,manifest}`.
+// args:
+//   compiler=<path>
+//   name=<layer>
+//   tree-root=<src|out/gen>
+//   root=<out/gen/compiler-layers/<name>.root.with>
+//   dir=<out/stage/compiler-layers.../<name>>
+//   runtime-root=<out/bootstrap/lib|out/lib>
+//   modules=<rel1,rel2,...>
+//   link-bundle=<tree-root>=<bundle-prefix> (repeatable, for upstream layers)
+//   link-wo=<wo-prefix> (repeatable, for engine .wo bundles)
+pub fn run_compiler_layer_build_action(ctx: ActionCtx) -> i32:
+    let args = ctx.args()
+    let compiler = wo_arg_value(args, "compiler=")
+    let name = wo_arg_value(args, "name=")
+    let tree_root = wo_arg_value(args, "tree-root=")
+    let root_path = wo_arg_value(args, "root=")
+    let dir = wo_arg_value(args, "dir=")
+    let runtime_root = wo_arg_value(args, "runtime-root=")
+    let modules_csv = wo_arg_value(args, "modules=")
+    if compiler.len() == 0 or name.len() == 0 or tree_root.len() == 0 or root_path.len() == 0 or dir.len() == 0 or modules_csv.len() == 0:
+        return cl_fail(ctx, "requires compiler=, name=, tree-root=, root=, dir= and modules= arguments")
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+    let capture_dir = "out/command/" ++ ctx.target_name()
+    if fs.mkdir_all(dir) != 0 or fs.mkdir_all(capture_dir) != 0:
+        return cl_fail(ctx, "could not create " ++ dir ++ " or " ++ capture_dir)
+    if not fs.exists(root_path):
+        return cl_fail(ctx, "missing shared layer root " ++ root_path)
+    let corpus = "tree:" ++ name ++ "=" ++ cl_abs(root, tree_root) ++ ":" ++ modules_csv
+    let tmp_dir = dir ++ "/tmp/" ++ name
+    let _rm_tmp = fs.remove_tree(tmp_dir)
+    if fs.mkdir_all(tmp_dir) != 0:
+        return cl_fail(ctx, "could not create " ++ tmp_dir)
+    let obj = dir ++ "/" ++ name ++ ".o"
+    let wi = dir ++ "/" ++ name ++ ".wi"
+    let manifest = dir ++ "/" ++ name ++ ".manifest"
+    let tmp_obj = tmp_dir ++ "/" ++ name ++ ".o"
+    let tmp_wi = tmp_dir ++ "/" ++ name ++ ".wi"
+    let tmp_manifest = tmp_dir ++ "/" ++ name ++ ".manifest"
+    let argv = [
+        cl_abs(root, compiler),
+        "build",
+        cl_abs(root, root_path),
+        "--emit-obj",
+        "--bundle-corpus",
+        corpus,
+        "--emit-bundle-interface",
+        cl_abs(root, tmp_wi),
+        "--emit-bundle-manifest",
+        cl_abs(root, tmp_manifest),
+    ]
+    for arg in args:
+        if arg.starts_with("link-bundle="):
+            let spec = arg.slice(12, arg.len())
+            let eq = spec.find("=")
+            if eq > 0 and eq + 1 < spec.len():
+                let lhs = spec.slice(0, eq)
+                let rhs = spec.slice(eq + 1, spec.len())
+                argv.push("--link-bundle")
+                argv.push(cl_abs(root, lhs) ++ "=" ++ cl_abs(root, rhs))
+            else:
+                argv.push("--link-bundle")
+                argv.push(cl_abs(root, spec))
+        else if arg.starts_with("link-wo="):
+            argv.push("--link-bundle")
+            argv.push(cl_abs(root, arg.slice(8, arg.len())))
+    argv.push("-O1")
+    argv.push("-o")
+    argv.push(cl_abs(root, tmp_obj))
+    let built = cl_run(ctx, "build", &argv, runtime_root)
+    if built.rc != 0:
+        let _clean = fs.remove_tree(tmp_dir)
+        return cl_fail(ctx, f"layer '{name}' build failed with exit code {built.rc}; captures under {capture_dir}\n" ++ built.stderr)
+    if not fs.exists(tmp_obj) or not fs.exists(tmp_wi) or not fs.exists(tmp_manifest):
+        let _clean = fs.remove_tree(tmp_dir)
+        return cl_fail(ctx, "layer '" ++ name ++ "' build did not produce .o, .wi and .manifest under " ++ dir)
+    let _ro = fs.remove_file(obj)
+    let _rw = fs.remove_file(wi)
+    let _rm = fs.remove_file(manifest)
+    if fs.rename(tmp_obj, obj) != 0 or fs.rename(tmp_wi, wi) != 0 or fs.rename(tmp_manifest, manifest) != 0:
+        let _clean = fs.remove_tree(tmp_dir)
+        return cl_fail(ctx, "could not rename outputs for layer '" ++ name ++ "' under " ++ dir)
+    let _clean = fs.remove_tree(tmp_dir)
+    0
+
+// Early-cutoff gate target (`<stage>-layer-<name>-iface`): reads ONLY `.wi`
+// and `.manifest` (never `.o`) and writes their content hashes to `<name>.iface`.
+// When a body edit leaves `.wi` and `.manifest` byte-identical, this target
+// writes identical bytes, BuildGraph `[cutoff]` fires, and downstream layers
+// skip recompilation.
+// args: dir=<dir> name=<layer>
+pub fn run_compiler_layer_iface_action(ctx: ActionCtx) -> i32:
+    let args = ctx.args()
+    let dir = wo_arg_value(args, "dir=")
+    let name = wo_arg_value(args, "name=")
+    if dir.len() == 0 or name.len() == 0:
+        return cl_fail(ctx, "requires dir= and name= arguments")
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+    let capture_dir = "out/command/" ++ ctx.target_name()
+    if fs.mkdir_all(dir) != 0 or fs.mkdir_all(capture_dir) != 0:
+        return cl_fail(ctx, "could not create " ++ dir ++ " or " ++ capture_dir)
+    let wi = dir ++ "/" ++ name ++ ".wi"
+    let manifest = dir ++ "/" ++ name ++ ".manifest"
+    if not fs.exists(wi) or not fs.exists(manifest):
+        return cl_fail(ctx, "missing " ++ wi ++ " or " ++ manifest)
+    let sha_tool = cl_abs(root, "out/bin/with-sha256" ++ (if os() == "Windows": ".exe" else: ""))
+    let sha_argv = [sha_tool, cl_abs(root, wi), cl_abs(root, manifest)]
+    let hashed = ctx.process_runner().run_capture(&sha_argv, cl_abs(root, capture_dir ++ "/sha.stdout"), cl_abs(root, capture_dir ++ "/sha.stderr"), 60000)
+    if hashed.rc != 0:
+        return cl_fail(ctx, f"with-sha256 failed with exit code {hashed.rc}\n" ++ hashed.stderr)
+    let lines = hashed.stdout.split("\n")
+    var wi_sha = ""
+    var man_sha = ""
+    for line in lines:
+        let t = line.trim()
+        if t.len() >= 64:
+            if wi_sha.len() == 0: wi_sha = t.slice(0, 64)
+            else if man_sha.len() == 0: man_sha = t.slice(0, 64)
+    if wi_sha.len() != 64 or man_sha.len() != 64:
+        return cl_fail(ctx, "unexpected with-sha256 output for layer '" ++ name ++ "'")
+    let out_path = dir ++ "/" ++ name ++ ".iface"
+    if fs.write_text(out_path, "wi " ++ wi_sha ++ "\nmanifest " ++ man_sha ++ "\n") != 0:
+        return cl_fail(ctx, "could not write " ++ out_path)
+    0

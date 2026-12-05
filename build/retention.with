@@ -951,8 +951,11 @@ fn ret_require_test_green(ctx: &ActionCtx, compiler_sha: &str, driver_sha: &str)
     0
 
 /// `fixpoint-compare`: the unit digests of stage1's compile of the compiler
-/// (inputs[0]) equal those of stage2's (inputs[1]). A difference names every
-/// unit that differs: nondeterminism, or a miscompile by one generation.
+/// (inputs[0]) equal those of stage2's (inputs[1]), AND every separately
+/// compiled compiler layer's `{.o, .wi, .manifest}` matches byte-for-byte
+/// between stage2 (`left-dir=`) and stage3 (`right-dir=`). A difference names
+/// the exact layer and file (or root unit): nondeterminism, or a miscompile by
+/// one generation.
 pub fn run_fixpoint_compare_units_action(ctx: ActionCtx) -> i32:
     let fs = ctx.fs()
     let inputs = ctx.inputs()
@@ -973,7 +976,51 @@ pub fn run_fixpoint_compare_units_action(ctx: ActionCtx) -> i32:
         units = units + 1
         if a != b: differing = differing ++ "\n  stage2: " ++ (if a.len() > 0: a else: "(no such unit)") ++ "\n  stage3: " ++ (if b.len() > 0: b else: "(no such unit)")
     if differing.len() > 0:
-        return ret_fail(ctx, "FIXPOINT FAILED: stage2 and stage3 disagree on these units of the compiler" ++ differing ++ "\nrun `with build :fixpoint-diff` for the root module, or rebuild with WITH_KEEP_UNIT_OBJECTS=1 to keep the unit objects")
+        return ret_fail(ctx, "FIXPOINT FAILED: stage2 and stage3 disagree on these root units of the compiler" ++ differing ++ "\nrun `with build :fixpoint-diff` for the root module, or rebuild with WITH_KEEP_UNIT_OBJECTS=1 to keep the unit objects")
+    let args = ctx.args()
+    var left_dir = ""
+    var right_dir = ""
+    let layers = []
+    for arg in args:
+        if arg.starts_with("left-dir="):
+            left_dir = arg.slice(9, arg.len())
+        else if arg.starts_with("right-dir="):
+            right_dir = arg.slice(10, arg.len())
+        else if arg.starts_with("layer="):
+            layers.push(arg.slice(6, arg.len()))
+    if layers.len() > 0:
+        if left_dir.len() == 0 or right_dir.len() == 0:
+            return ret_fail(ctx, "layer fixpoint check requires left-dir= and right-dir= arguments")
+        let kinds = ["o", "wi", "manifest"]
+        let left_files = []
+        let right_files = []
+        let labels = []
+        for lname in layers:
+            for k in kinds:
+                let rel = lname ++ "/" ++ lname ++ "." ++ k
+                let lp = ret_join(left_dir, rel)
+                let rp = ret_join(right_dir, rel)
+                if not fs.exists(lp):
+                    return ret_fail(ctx, "FIXPOINT FAILED: missing stage2 layer artifact " ++ lp)
+                if not fs.exists(rp):
+                    return ret_fail(ctx, "FIXPOINT FAILED: missing stage3 layer artifact " ++ rp)
+                left_files.push(lp)
+                right_files.push(rp)
+                labels.push("layer '" ++ lname ++ "' (" ++ lname ++ "." ++ k ++ ")")
+        let left_shas = ret_sha256_hex_list(ctx, "fixpoint-layers-stage2", &left_files)
+        let right_shas = ret_sha256_hex_list(ctx, "fixpoint-layers-stage3", &right_files)
+        if left_shas.len() != left_files.len() or right_shas.len() != right_files.len():
+            return ret_fail(ctx, "could not hash compiler layer artifacts for fixpoint comparison")
+        var layer_diffs = ""
+        var fi: i64 = 0
+        for label in labels:
+            if left_shas[fi] != right_shas[fi]:
+                layer_diffs = layer_diffs ++ "\n  " ++ label ++ ": stage2=" ++ left_shas[fi] ++ " stage3=" ++ right_shas[fi] ++ " (" ++ left_files[fi] ++ " vs " ++ right_files[fi] ++ ")"
+            fi = fi + 1
+        if layer_diffs.len() > 0:
+            return ret_fail(ctx, "FIXPOINT FAILED: stage2 and stage3 disagree on these compiler layer artifacts:" ++ layer_diffs)
+        print(f"[fixpoint] stage2 == stage3 over all {layers.len()} compiler layers ({labels.len()} artifacts) and {units} root unit(s)")
+        return ret_write_output_stamp(ctx)
     print(f"[fixpoint] stage2 == stage3 over all {units} units of the compiler")
     ret_write_output_stamp(ctx)
 

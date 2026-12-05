@@ -26,6 +26,7 @@ use Ast
 use Diagnostic
 use Mir
 use Sema
+use SemaContract
 use Span
 use ForeignPairState
 use std.collections.HashMap

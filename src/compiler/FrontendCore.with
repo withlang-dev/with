@@ -794,7 +794,7 @@ impl Zcu:
         if prelude_mode != PRELUDE_NONE():
             let prelude_module = if prelude_mode == PRELUDE_CORE(): "std.prelude_core" else if prelude_mode == PRELUDE_ALLOC(): "std.prelude_alloc" else: "std.prelude"
             let include_rt = frontend_rt_in_unit_enabled() != 0 and not project_config.no_std
-            let can_canonical_prefix = self.pool.symbol_count() == 0 and self.pool.type_count() == 0 and self.pool.value_count() == 0 and not module_source_has_override() and not bundle_corpus_affects_prelude(bundle_corpus) and not interface_eager and not bundle_ephemeral_affects_prelude()
+            let can_canonical_prefix = self.pool.symbol_count() == 0 and self.pool.type_count() == 0 and self.pool.value_count() == 0 and not module_source_has_override() and not bundle_corpus_affects_prelude(bundle_corpus) and not interface_eager
             let snap_eligible = not prelude_snapshot_disabled() and can_canonical_prefix
             let snap_dir = if snap_eligible: prelude_snapshot_dir(project_config.root_dir) else: ""
             let snap_fp = if snap_dir.len() > 0: prelude_snapshot_fingerprint(prelude_mode, include_rt) else: ""

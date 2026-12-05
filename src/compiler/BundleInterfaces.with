@@ -507,14 +507,6 @@ fn bundle_path_is_prelude_or_rt(path: &str) -> bool:
     let rel = path.slice(15, path.len())
     rel == "std/prelude.with" or rel == "std/prelude_core.with" or rel == "std/prelude_alloc.with" or rel == "std/string.with" or rel == "std/str.with" or rel == "std/builtins.with" or rel == "std/numeric.with" or rel == "std/fixed_string.with" or rel == "std/collections.with" or rel == "std/collections/mlib_slot.with" or rel == "std/regex.with" or rel == "std/option.with" or rel == "std/result.with" or rel == "std/traits.with" or rel == "std/algorithms.with" or rel == "std/box.with" or rel == "std/rc.with" or rel == "std/task.with" or rel == "std/thread.with" or rel == "std/channel.with" or rel.starts_with("std/engines/")
 
-// True if any per-compilation ephemeral bundle section replaces a module in
-// the prelude or runtime closure (which invalidates the #682 prelude snapshot).
-fn bundle_ephemeral_affects_prelude() -> bool:
-    for p in g_bundle_ephemeral_paths:
-        if bundle_path_is_prelude_or_rt(p):
-            return true
-    false
-
 // True if building `--bundle-corpus <corpus>` can compile a module belonging to
 // the prelude or runtime closure (preventing #682 prelude snapshot reuse).
 // `tree:`, `pkg:`, and non-prelude `stdpkg:` bundles never overlap prelude/rt.

@@ -19,11 +19,15 @@ fn argv_push(argv: &str, arg: &str) -> str:
 
 fn write_tree_fixture(dir: &str):
     assert(runtime_mkdir_p(dir) == 0)
-    let a_src = "type Foo {\n    x: i32,\n}\n\nfn make_foo(x: i32) -> Foo:\n    Foo { x }\n"
-    let b_src = "use a\n\nimpl Foo:\n    fn bumped -> i32:\n        x + 1\n"
-    let main_src = "use a\nuse b\n\nfn main:\n    print(f\"{make_foo(41).bumped()}\")\n"
+    let a_src = "let BASE_STEP: i32 = 1\n\ntype Foo {\n    x: i32,\n}\n\ntype Sink {\n    items: List[i32],\n}\n\nimpl Sink:\n    mut fn record(v: i32):\n        items.push(v)\n\nfn make_foo(x: i32) -> Foo:\n    Foo { x }\n\nfn make_sink() -> Sink:\n    Sink { items: [] }\n"
+    let b_src = "use a\n\nimpl Foo:\n    fn bumped -> i32:\n        x + BASE_STEP\n\ntype Holder {\n    sink: Sink,\n    vals: List[i32],\n}\n\nimpl Holder:\n    mut fn record_one(v: i32):\n        sink.record(v)\n    mut fn copy_all -> i32:\n        for v in vals:\n            record_one(v)\n        sink.items.len() as i32\n"
+    let c_src = "enum UnimportedStatus {\n    | ok\n    | fail\n}\n\nfn status_tag -> i32:\n    match UnimportedStatus.ok:\n        UnimportedStatus.ok => 0\n        UnimportedStatus.fail => 1\n"
+    let d_src = "type Flag {\n    ok: bool,\n}\n\nimpl Flag:\n    mut fn clear:\n        ok = false\n\nfn flag_zero -> i32:\n    var f = Flag { ok: true }\n    f.clear()\n    if f.ok: 1 else: 0\n"
+    let main_src = "use a\nuse b\nuse c\nuse d\n\nfn main:\n    var h = Holder { sink: make_sink(), vals: [1, 2] }\n    let n = h.copy_all()\n    print(f\"{make_foo(39).bumped() + n + status_tag() + flag_zero()}\")\n"
     assert(runtime_write_file(dir ++ "/a.with", a_src) == 0)
     assert(runtime_write_file(dir ++ "/b.with", b_src) == 0)
+    assert(runtime_write_file(dir ++ "/c.with", c_src) == 0)
+    assert(runtime_write_file(dir ++ "/d.with", d_src) == 0)
     assert(runtime_write_file(dir ++ "/main.with", main_src) == 0)
 
 fn build_layer_a(compiler: &str, src_dir: &str, out_dir: &str) -> i32:
