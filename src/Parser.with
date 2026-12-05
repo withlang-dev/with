@@ -355,9 +355,10 @@ impl Parser:
     // so the rest of the file is diagnosed. Generic, async, gen and comptime
     // functions cannot cross a bundle boundary (Level 0, abi_roadmap.md).
     mut fn parse_interface_body(tp_count: i32, is_async: i32, is_gen: i32, is_comptime: i32) -> NodeId:
-        // #3401: a generic function travels as source: the importer
-        // instantiates it, so its interface declaration keeps its body.
-        if (tp_count > 0 or (is_comptime != 0 and is_async == 0 and is_gen == 0)) and (peek() == TokenKind.TK_COLON or peek() == TokenKind.TK_L_BRACE):
+        // #3401: generic, comptime, and async functions travel as source in
+        // package/std bundles: the importer instantiates/lowers them, so their
+        // interface declarations keep their bodies.
+        if (tp_count > 0 or (is_comptime != 0 and is_async == 0 and is_gen == 0) or (is_async != 0 and is_gen == 0)) and (peek() == TokenKind.TK_COLON or peek() == TokenKind.TK_L_BRACE):
             return parse_body()
         if tp_count > 0:
             emit_error("interface declarations cannot be generic (D39: a bundle boundary is Level 0, abi_roadmap.md)")
@@ -3127,6 +3128,13 @@ impl Parser:
         pool.add_extra(is_pub)
         pool.add_extra(0)
         pool.add_extra(0)
+        if interface_mode != 0:
+            // In a `.wi` interface, an `error` type's generated Debug/Display/Error
+            // impls are already printed beside it; mark the type as generated-debug
+            // (D61) without setting TDK_FLAG_ERROR so ComptimeTransform does not
+            // regenerate them in every importer.
+            pool.mark_generated_debug_type(err_name)
+            return pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), err_name, extra_start, pack_type_decl_kind(TypeDeclKind.Enum, 0))
         pool.add_node(NodeKind.NK_TYPE_DECL, start, prev_end(), err_name, extra_start, pack_type_decl_kind(TypeDeclKind.Enum, 0) + TDK_FLAG_ERROR)
 
     // ── trait decl ───────────────────────────────────────────────────
@@ -7630,7 +7638,11 @@ impl Parser:
                             is_rw = true
                             if output_count > 0:
                                 emit_error("read-write asm output '+...' must be the only output")
-                            constraints_str = constraints_str ++ (if first_constraint: "" else: ",") ++ out_reg
+                            // LLVM inline-asm IR spells a read-write operand as an output
+                            // tied to input 0 (`=r,0`), never GCC's raw `+r` (which crashes
+                            // LLVM LiveVariables when emitted with external linkage).
+                            let rw_reg = out_reg.slice(1, out_reg.len())
+                            constraints_str = constraints_str ++ (if first_constraint: "" else: ",") ++ "=" ++ rw_reg ++ ",0"
                             rw_output_sym = out_name_sym
                         else:
                             constraints_str = constraints_str ++ (if first_constraint: "" else: ",") ++ "={" ++ out_reg ++ "}"

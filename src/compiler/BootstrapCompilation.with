@@ -110,7 +110,7 @@ impl BootstrapCompilation:
             if wi_text.len() == 0:
                 runtime_eprint("error: cannot read runtime interface '" ++ rt_interface_path ++ "'")
                 return false
-            if bundle_interfaces_register_wi(wi_text) == 0:
+            if bundle_interfaces_register_embedded_wi(wi_text) == 0:
                 runtime_eprint("error: runtime interface '" ++ rt_interface_path ++ "' has no `module <path>` sections")
                 return false
             rt_interface_ready = true
@@ -142,7 +142,7 @@ impl BootstrapCompilation:
             for err in rendered.errors:
                 runtime_eprint("error: " ++ err)
             return false
-        if bundle_interfaces_register_wi(rendered.text) == 0:
+        if bundle_interfaces_register_embedded_wi(rendered.text) == 0:
             runtime_eprint("error: synthesized runtime interface has no `module <path>` sections")
             return false
         rt_interface_ready = true

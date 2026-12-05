@@ -3290,6 +3290,21 @@ impl Codegen:
                     break
             return wl_i32_type(context)
 
+        if kind == NodeKind.NK_ARRAY_LIT:
+            // `sizeof[[T; N]]()` parses `[T; N]` as a fill literal in type-level
+            // position (matching SemaCheck.resolve_type_level_arg_expr).
+            let elem_count = pool.get_data1(type_node as NodeId)
+            let fill_count = pool.get_data2(type_node as NodeId)
+            if fill_count != 0 and elem_count == 1:
+                let elem_ty = resolve_type(pool.get_extra(pool.get_data0(type_node as NodeId)))
+                let eval_n = try_eval_const_int(fill_count)
+                if elem_ty != 0 and eval_n.ok and eval_n.value >= 0:
+                    return wl_array_type(elem_ty, eval_n.value as i32)
+            if fill_count == 0 and elem_count > 0:
+                let elem_ty = resolve_type(pool.get_extra(pool.get_data0(type_node as NodeId)))
+                if elem_ty != 0:
+                    return wl_array_type(elem_ty, elem_count)
+
         // Fallback — always warn so silent miscompilation is visible. Name the
         // enclosing function and method owner: an out-of-context node id is
         // undiagnosable (this fires for cross-pool id leaks, where the kind is
@@ -5732,8 +5747,13 @@ impl Codegen:
         // declaration order; a declared-only interface declaration of the
         // same name (pcre2's is_alpha beside std.string's) never displaces
         // it — the source body would be emitted into the bundle's symbol and
-        // the source's own function left declared without one.
-        if fn_node_is_declared_only(fn_node) and (fn_values.contains(name_sym) or (alias_sym != 0 and fn_values.contains(alias_sym))):
+        // the source's own function left declared without one. However, when
+        // Sema selected THIS declaration as the winning With function over an
+        // earlier `c_import` extern (e.g. `std.net`'s `send`/`recv` over POSIX
+        // `extern fn send`/`recv`), it must claim the symbol so callers invoke
+        // the bundle function instead of the C extern.
+        let is_sema_selected_decl = sema.fn_decl_nodes.contains(name_sym) and sema.fn_decl_nodes.get(name_sym).unwrap() == fn_node
+        if fn_node_is_declared_only(fn_node) and not is_sema_selected_decl and (fn_values.contains(name_sym) or (alias_sym != 0 and fn_values.contains(alias_sym))):
             return
 
         // A method's owner and its name in the owner's table are Sema's
@@ -6947,7 +6967,9 @@ impl Codegen:
             wl_add_sret_attr(context, function, 0, sret_ty)
         apply_c_abi_byval_attrs(function, byval_types, param_count, (has_sret) as i32)
 
-        bind_fn_abi(name_sym, abi_index, function)
+        let sema_prefers_with_fn = sema.fn_decl_nodes.contains(name_sym) and not sema.extern_fn_names.contains(name_sym)
+        if not (sema_prefers_with_fn and fn_values.contains(name_sym)):
+            bind_fn_abi(name_sym, abi_index, function)
 
         apply_noalias_param_attrs_with_offset(function, param_start, param_count, (has_sret) as i32)
 
@@ -7920,7 +7942,14 @@ impl Codegen:
             sync_decl_context(i)
             let decl = pool.get_decl(i)
             if pool.kind(decl) == NodeKind.NK_LET_DECL:
+                // A bundle-provided module's top-level constants are defined in
+                // the bundle's object under module link names; declare them
+                // external in whole-program consumers instead of redefining them.
+                let saved_mom = module_object_mode
+                if saved_mom == 0 and path_is_bundle_provided(current_decl_source_file):
+                    module_object_mode = 1
                 gen_module_constant(decl)
+                module_object_mode = saved_mom
         // D184 (§29.15): a script binding a helper captures has storage of its
         // own; main's let stores into it and the helper reads it. Zeroed
         // here, assigned where the statement stands, dropped by main's scope.

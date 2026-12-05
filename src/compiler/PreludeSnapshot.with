@@ -177,7 +177,7 @@ fn prelude_snapshot_fingerprint_with_id(compiler_id: &str, prelude_mode: i32, in
     if compiler_id.len() == 0:
         return ""
     let rt_flag = include_rt as i32
-    let bundle_fp = bundle_interfaces_fingerprint()
+    let bundle_fp = bundle_prelude_interfaces_fingerprint()
     prelude_snapshot_sha256_text(f"prelude-snapshot\tv{PRELUDE_SNAPSHOT_FORMAT_VERSION}\tcompiler:{compiler_id}\tmode:{prelude_mode}\trt:{rt_flag}\ttarget:{target_name}\tbundles:{bundle_fp}\n")
 
 fn prelude_snapshot_fingerprint(prelude_mode: i32, include_rt: bool) -> str:

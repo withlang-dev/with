@@ -384,6 +384,7 @@ type Compilation {
     // the first frontend entry (the interface registry must be populated
     // before any import resolves).
     link_bundles: List[str],
+    loaded_bundle_specs: List[str],
     link_bundles_loaded: bool,
     package_bundles_loaded: bool,
     package_bundle_tracked_inputs: List[str],
@@ -430,6 +431,7 @@ fn Compilation.init -> Compilation:
         link_search_paths: [],
         link_rpaths: [],
         link_bundles: [],
+        loaded_bundle_specs: [],
         link_bundles_loaded: false,
         package_bundles_loaded: false,
         package_bundle_tracked_inputs: [],
@@ -638,6 +640,9 @@ impl Compilation:
             return false
         if not link_objects.contains(obj_path):
             link_objects.push(with_str_clone_ref(obj_path))
+        let loaded_spec = if pkg_dir_override.len() > 0: pkg_dir_override ++ "=" ++ prefix_path else: with_str_clone_ref(prefix_path)
+        if not loaded_bundle_specs.contains(loaded_spec):
+            loaded_bundle_specs.push(loaded_spec)
         // The object joins the link explicitly, so on-demand selection
         // must not extract an embedded copy of the same modules.
         link_stage_add_explicit_bundle_prefixes(prefixes)
@@ -691,9 +696,10 @@ impl Compilation:
                 if runtime_file_exists(root_manifest) != 0 and not package_bundle_tracked_inputs.contains(root_manifest):
                     package_bundle_tracked_inputs.push(root_manifest)
         for entry in plan.entries:
-            let dep_manifest = resolve_join(entry.pkg_dir, "with.toml")
-            if runtime_file_exists(dep_manifest) != 0 and not package_bundle_tracked_inputs.contains(dep_manifest):
-                package_bundle_tracked_inputs.push(dep_manifest)
+            if entry.pkg_dir.len() > 0:
+                let dep_manifest = resolve_join(entry.pkg_dir, "with.toml")
+                if runtime_file_exists(dep_manifest) != 0 and not package_bundle_tracked_inputs.contains(dep_manifest):
+                    package_bundle_tracked_inputs.push(dep_manifest)
             if not load_one_bundle(entry.prefix, entry.pkg_dir):
                 return false
         true
@@ -743,7 +749,7 @@ impl Compilation:
             if manifest_wi_sha.len() == 0 or embedded_wi_sha != manifest_wi_sha:
                 with_eprint("error: embedded bundle '" ++ name ++ "': its interface (sha256 " ++ embedded_wi_sha ++ ") is not the one its manifest was built with (" ++ manifest_wi_sha ++ "); this compiler's embedded bundles are corrupt")
                 return false
-            if bundle_interfaces_register_wi(wi_text) == 0:
+            if bundle_interfaces_register_embedded_wi(wi_text) == 0:
                 with_eprint("error: embedded bundle '" ++ name ++ "': no `module <path>` sections in its interface")
                 return false
         // A compiler whose `rt` slot is empty (a `:dev` stage1 builds the
@@ -760,7 +766,7 @@ impl Compilation:
                     if bundle_text_sha256(wi_text) != link_stage_bundle_manifest_field(manifest, "interface-sha"):
                         with_eprint("error: runtime root " ++ root ++ ": rt.wi (sha256 " ++ bundle_text_sha256(wi_text) ++ ") is not the one rt.manifest was built with; rebuild the root (`with build :dev`)")
                         return false
-                    if bundle_interfaces_register_wi(wi_text) == 0:
+                    if bundle_interfaces_register_embedded_wi(wi_text) == 0:
                         with_eprint("error: runtime root " ++ root ++ ": rt.wi has no `module <path>` sections")
                         return false
         // Not while emitting C (every module is in-unit there) or building a
@@ -1159,6 +1165,7 @@ impl Compilation:
         runner_comp.set_compiler_hooks_enabled(false)
         runner_comp.set_tool_mode_entry_path(runner_path)
         runner_comp.set_import_root_dir(root)
+        runner_comp.set_link_bundles(loaded_bundle_specs)
         let built_runner = runner_comp.build_binary_to_path(runner_path, runner_bin)
         if built_runner == "":
             let _cleanup_build_fail = runtime_remove_tree(tmp_dir)
@@ -1595,7 +1602,7 @@ impl Compilation:
         // directories says nothing and stays in the checkout's package.
         if bundle_corpus_is_pkg(bundle_corpus):
             text = text ++ "package " ++ bundle_corpus_pkg_name(bundle_corpus) ++ "\n"
-        else if bundle_corpus_is_tree(bundle_corpus):
+        else if bundle_corpus_is_tree(bundle_corpus) and not bundle_corpus_is_stdpkg(bundle_corpus):
             let first_dir = bundle_corpus_base(bundle_corpus).split(",")[0]
             if runtime_read_file(first_dir ++ "/with.toml").len() > 0: text = text ++ "package " ++ sema_package_display(first_dir) ++ "\n"
         if fingerprint.len() > 0:

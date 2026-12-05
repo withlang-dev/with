@@ -1,7 +1,6 @@
 # Package bundles: a program that imports a package does not recheck it (#3401)
 
-**Status:** ruled design, in implementation (Steps 1–5 complete; Step 6 — `std`
-bundling — not yet implemented).
+**Status:** ruled design, implemented (Steps 1–6 complete).
 
 **Controlling decisions (all settled; do not reopen without new evidence):**
 - **2026-11-20 rulings** (Eric, `#3497`, `#3401` comments): this design — the
@@ -55,7 +54,7 @@ bundling — not yet implemented).
   once per package as a compiler note to stderr (never an error; silent on first
   build, cache hits, unchanged inferred facts, and author-typed signature
   changes).
-- Step 5 completion (this work): fetched With dependencies declared under
+- Step 5 completion (`#3778`): fetched With dependencies declared under
   `[deps]` in `with.toml` and installed at `.with/deps/<name>/<version>/`
   (including transitive fetched dependencies in the enclosing `.with/deps/`
   directory) resolve across `Resolve`, `FrontendCore`, `ProjectConfig`, and
@@ -66,6 +65,19 @@ bundling — not yet implemented).
   transitive fetched dependencies (while fetched C packages under
   `.with/deps/c/` continue through the C/contract path and uninstalled `[deps]`
   With packages still report registry-unavailable).
+- Step 6 completion (this work): cohesive non-prelude standard-library units
+  (`stdpkg:<unit>`: `std.crypto`, `std.mssql`, `std.cfg`, `std.encoding.*`,
+  `std.http`, `std.http.parse`, `std.tls`, `std.json`, `std.time`,
+  `std.decimal`, `std.zip`, `std.complex`, `std.html`, `std.guid`, `std.zlib`,
+  `std.png`, `std.alloc`, `std.compiler`, `std.random`, `std.process`,
+  `std.os`, `std.sys`, `std.fs`, `std.net`, `std.io`, `std.signal`) bundle
+  automatically through the same per-user content-addressed cache under
+  `<cache>/std/<unit>/<key>/` (keyed by compiler generation/ABI, embedded
+  bundle set, target, overflow mode, std sources, and transitive bundle `.wi`
+  digests), preserve `#682` prelude snapshots across bundled compiles,
+  compose cleanly with workspace and fetched package bundles in topological
+  dependency-initializer order, preserve cross-target (`wasm32`) isolation and
+  `--emit-c` source compilation, and verify `source-sha` under D235 tool mode.
 
 **The rule (Eric).** An importer reads the interface, never the body; the
 interface records what was inferred.
@@ -277,9 +289,13 @@ depend on it is a breaking change nobody saw.
    program's own globals and `main`).
 4. **Done (`#3777`):** The inferred-change note (item 7), against the previous
    local build for the same `(package, target)`.
-5. **Done (this PR):** Fetched dependencies (`with get` / `.with/deps/<name>/<version>/`),
+5. **Done (`#3778`):** Fetched dependencies (`with get` / `.with/deps/<name>/<version>/`),
    after D212: pinned fetched With packages build and share the same
    content-addressed per-user bundle cache across projects, report §7 inferred
    interface changes across versions, and pass D235 build-file source hash
    verification (direct and transitive).
-6. **Next:** The standard library.
+6. **Done (this PR):** The standard library (`stdpkg:<unit>` bundles for
+   cohesive non-prelude `std.*` modules cached per-user by content key,
+   target, embedded-bundle set, and ABI, with `#682` prelude-snapshot
+   preservation, workspace/fetched bundle composition, diagnostic parity, and
+   D235 `build.with` source-hash verification).

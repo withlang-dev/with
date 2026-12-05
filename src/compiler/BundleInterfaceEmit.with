@@ -85,6 +85,10 @@ type BundleInterfaceModel {
     // unaffected). Each row is tab-separated:
     //   written_key \t display_sig \t inferred_ret \t inferred_origin \t inferred_suspends \t inferred_param_effects
     inferred_facts: List[str],
+    // #3401 Step 6: canonical module paths in this bundle that emitted at least
+    // one carried source body (generic, comptime, or async); modules with no
+    // carried bodies in a `stdpkg:` bundle prune implementation-only `use` lines.
+    carried_body_modules: List[str],
 }
 
 type BundleEmitter {
@@ -100,6 +104,8 @@ type BundleEmitter {
     // emits `pub` declarations plus only the private helpers carried
     // generics, `comptime fn`s, types or view origins reach.
     is_package: bool,
+    // #3401 Step 6: a standard-library package bundle (`stdpkg:<unit>`).
+    is_stdpkg: bool,
     errors: List[str],
     warnings: List[str],
     // An extern's contract is its symbol's, however many corpus modules
@@ -166,6 +172,7 @@ type BundleEmitter {
     private_symbols: List[str],
     private_methods: List[str],
     inferred_facts: List[str],
+    carried_body_modules: List[str],
 }
 
 type BundleInterfaceText {
@@ -191,6 +198,7 @@ fn bx_new_emitter(corpus: &str, unlowered_globals: &List[str]) -> BundleEmitter:
         unlowered_globals: sema_clone_str_list(unlowered_globals),
         tree: bundle_corpus_is_tree(corpus),
         is_package: bundle_corpus_is_package(corpus),
+        is_stdpkg: bundle_corpus_is_stdpkg(corpus),
         errors: [],
         warnings: [],
         extern_rows: [:],
@@ -223,6 +231,7 @@ fn bx_new_emitter(corpus: &str, unlowered_globals: &List[str]) -> BundleEmitter:
         private_symbols: [],
         private_methods: [],
         inferred_facts: [],
+        carried_body_modules: [],
     }
 
 fn bx_clean_field(s: &str):
@@ -327,6 +336,10 @@ impl BundleEmitter:
     mut fn omit_generic_fn(mod_path: &str, name: &str):
         omitted.push(mod_path ++ "\t" ++ name ++ "\tgeneric-fn")
         push_export(BX_NOTE, mod_path, name, "// not exported at Level 0 (generic): fn " ++ name ++ "\n", "")
+
+    mut fn note_carried_body_module(mod_path: &str):
+        if mod_path.len() > 0 and not carried_body_modules.contains(mod_path):
+            carried_body_modules.push(with_str_clone_ref(mod_path))
 
     mut fn add_module(canonical: &str, source_path: &str):
         if not modules.contains(canonical):
@@ -569,6 +582,32 @@ impl BundleEmitter:
             if kind == NodeKind.NK_TUPLE and count == 1:
                 out = out ++ ","
             return out ++ (if kind == NodeKind.NK_ARRAY_LIT: "]" else: ")")
+        if tree and kind == NodeKind.NK_VARIANT_SHORTHAND:
+            return "." ++ sema.pool_resolve(ast.get_data0(node as NodeId))
+        if tree and kind == NodeKind.NK_FIELD_ACCESS:
+            let base = ast.get_data0(node as NodeId)
+            let field_name = with_str_clone_ref(sema.pool_resolve(ast.get_data1(node as NodeId)))
+            if base != 0 and ast.kind(base as NodeId) == NodeKind.NK_IDENT:
+                let base_sym = ast.get_data0(base as NodeId)
+                note_named_type(base_sym)
+                return sema.pool_resolve(base_sym) ++ "." ++ field_name
+            let base_text = literal_text(sema, base, decoded)
+            return if failed: "" else: base_text ++ "." ++ field_name
+        if tree and kind == NodeKind.NK_STRUCT_LIT:
+            let struct_sym = ast.get_data0(node as NodeId)
+            let extra_start = ast.get_data1(node as NodeId)
+            let field_count = ast.get_data2(node as NodeId)
+            note_named_type(struct_sym)
+            var out = sema.pool_resolve(struct_sym) ++ " { "
+            for fi in 0..field_count:
+                if fi > 0:
+                    out = out ++ ", "
+                let fname = sema.pool_resolve(ast.get_extra(extra_start + fi * 2))
+                let fval = literal_text(sema, ast.get_extra(extra_start + fi * 2 + 1), decoded)
+                if failed:
+                    return ""
+                out = out ++ fname ++ ": " ++ fval
+            return out ++ (if field_count > 0: " }" else: "}")
         refuse("constant does not fold to a literal (" ++ bx_node_kind_name(kind) ++ ")")
         ""
 
@@ -632,8 +671,8 @@ impl BundleEmitter:
             if spelling.starts_with("u") and value.starts_with("-"):
                 refuse("unsigned constant value does not fit an i64 literal")
                 return
-            let const_vis = if is_pub or not is_package: "pub " else: ""
-            let const_vis_row = if is_pub or not is_package: "" else: "\tpriv"
+            let const_vis = if is_pub or (not is_package and not is_stdpkg): "pub " else: ""
+            let const_vis_row = if is_pub or (not is_package and not is_stdpkg): "" else: "\tpriv"
             push_export(BX_CONST, mod_path, name, const_vis ++ "const " ++ name ++ ": " ++ spelling ++ " = " ++ value ++ "\n", "const\t" ++ mod_path ++ "\t" ++ name ++ "\t" ++ spelling ++ "\t" ++ value ++ const_vis_row ++ "\n")
             return
         let is_mut = flags % 2 != 0
@@ -697,7 +736,7 @@ impl BundleEmitter:
                 let needed_by_carried = carried or carried_needed_syms.contains(fn_sym) or (in_impl and method_short_sym != 0 and carried_needed_methods.contains(method_short_sym))
                 if not needed_by_carried:
                     return ""
-        if full.contains("$ext$") or sema.method_decl_is_extension(node) != 0:
+        if (full.contains("$ext$") or sema.method_decl_is_extension(node) != 0) and not (tree and in_impl):
             refuse("is an extension method; extensions do not cross a bundle boundary")
             return ""
         // #3401: a `comptime` function is evaluated by whoever calls it, so
@@ -706,12 +745,25 @@ impl BundleEmitter:
         // A carried method: its source, set at the first column, for the
         // impl block to indent (as a generic method is carried).
         if tree and in_impl and carried and (flags / FnFlags.ASYNC) % 2 == 0 and (flags / FnFlags.GEN) % 2 == 0:
+            note_carried_body_module(mod_path)
             let text = bx_dedent(source_slice(sema, node)) ++ "\n"
             last_fn_row = "comptime\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n"
             return text
         if tree and not in_impl and carried and (flags / FnFlags.ASYNC) % 2 == 0 and (flags / FnFlags.GEN) % 2 == 0:
+            note_carried_body_module(mod_path)
             let text = source_slice(sema, node) ++ "\n"
             push_export(BX_FN, mod_path, full, text, "comptime\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
+            return ""
+        // #3401 Step 6: an `async fn` lowers into a state machine in the
+        // importer's unit, so a package/std bundle carries it as source.
+        if tree and (flags / FnFlags.ASYNC) % 2 != 0 and (flags / FnFlags.GEN) % 2 == 0:
+            note_carried_body_module(mod_path)
+            if in_impl:
+                let text = bx_dedent(source_slice(sema, node)) ++ "\n"
+                last_fn_row = "async\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n"
+                return text
+            let text = source_slice(sema, node) ++ "\n"
+            push_export(BX_FN, mod_path, full, text, "async\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
             return ""
         // A `comptime fn` whose compile-time answer the compiler supplies
         // has no body an importer evaluates: its interface line states
@@ -738,13 +790,16 @@ impl BundleEmitter:
             // so a package's interface carries its declaration as source.
             // Its row is the text: any edit to it is an interface change.
             if tree and not in_impl and ast.fn_meta_tp_count(meta) > 0:
-                let source = render_decl(sema.ast, sema.pool, node as NodeId, 0)
+                note_carried_body_module(mod_path)
+                let sliced = source_slice(sema, node)
+                let source = if sliced.len() > 0: sliced else: render_decl(sema.ast, sema.pool, node as NodeId, 0)
                 let text = if source.ends_with("\n"): source else: source ++ "\n"
                 push_export(BX_FN, mod_path, full, text, "generic\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
                 return ""
             // A generic method of a type that is not generic: its source,
             // set at the first column, for the impl block to indent.
             if tree and in_impl and ast.fn_meta_tp_count(meta) > 0:
+                note_carried_body_module(mod_path)
                 let text = bx_dedent(source_slice(sema, node)) ++ "\n"
                 last_fn_row = "generic\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n"
                 return text
@@ -1002,10 +1057,13 @@ impl BundleEmitter:
         // the section it is printed in is the module.
         var printed_name = bundle_name_without_module_identity(full)
         if in_impl:
-            // A trait method's semantic name is `Type.Trait.method`.
-            let dot = full.rfind(".")
+            // A trait method's semantic name is `Type.Trait.method`, and an
+            // extension method's is `Type.method$ext$<hash>`.
+            let ext_at = full.index_of("$ext$")
+            let base_full = if ext_at >= 0: full.slice(0, ext_at) else: full
+            let dot = base_full.rfind(".")
             if dot >= 0:
-                printed_name = full.slice(dot + 1, full.len())
+                printed_name = base_full.slice(dot + 1, base_full.len())
         // The `writes` clause is the declaration's last clause (§21.1 rule 1).
         let writes_text = if written_clause.len() > 0: " " ++ written_clause else: ""
         let written_pins = bx_effect_pins_text(sema, node)
@@ -1242,89 +1300,127 @@ impl BundleEmitter:
         extern_rows.insert(name ++ "", row ++ "")
         push_export(BX_EXTERN, mod_path, name, text, row)
 
+    mut fn note_type_expr_named_types(ast: &AstPool, node: i32):
+        if node <= 0: return
+        let kind = ast.kind(node as NodeId)
+        if kind == NodeKind.NK_TYPE_NAMED:
+            note_named_type(ast.get_data0(node as NodeId))
+        else if kind == NodeKind.NK_TYPE_GENERIC:
+            note_named_type(ast.get_data0(node as NodeId))
+            let astart = ast.get_data1(node as NodeId)
+            let acount = ast.get_data2(node as NodeId)
+            for ai in 0..acount:
+                note_type_expr_named_types(ast, ast.get_extra(astart + ai))
+        else if kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_ARRAY:
+            note_type_expr_named_types(ast, ast.get_data0(node as NodeId))
+
+    mut fn emit_one_impl(sema: &Sema, idi: i32, type_sym: i32, type_name: &str):
+        let ast = sema.ast
+        let impl_node = ast.get_decl(idi) as i32
+        let mod_path = with_str_clone_ref(decl_modules[idi])
+        let trait_sym = ast.get_data2(impl_node as NodeId)
+        let trait_name = if trait_sym != 0: with_str_clone_ref(sema.pool_resolve(trait_sym)) else: ""
+        let is_extend = ast.is_extend_impl_node(impl_node as NodeId)
+        context = mod_path ++ ": " ++ (if is_extend: "extend " else: "impl ") ++ (if trait_sym != 0: trait_name ++ " for " else: "") ++ type_name
+        failed = false
+        if trait_sym == sema.syms.copy_trait or trait_name == "Copy":
+            // Copy-ness is printed with the type (from is_copy_frozen).
+            return
+        if is_extend and not tree:
+            refuse("is an extension block; extensions do not cross a bundle boundary")
+            return
+        if ast.get_extra(ast.get_data1(impl_node as NodeId)) > 0:
+            refuse("binds associated types; no interface spelling (Level 0)")
+            return
+        let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
+        if tp_meta >= 0 and ast.state.impl_type_params[(tp_meta + 2)] > 0 and tree:
+            // #3401: a generic type's methods travel with it, as source.
+            note_carried_body_module(mod_path)
+            let text = source_slice(sema, impl_node) ++ "\n"
+            push_export(BX_IMPL, mod_path, type_name ++ "#generic-impl", text, "generic-impl\t" ++ mod_path ++ "\t" ++ type_name ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
+            return
+        if tp_meta >= 0 and ast.state.impl_type_params[(tp_meta + 2)] > 0:
+            refuse("is generic; a bundle boundary is Level 0 (abi_roadmap.md)")
+            return
+        if ast.find_impl_target_type_node(impl_node as NodeId) != 0:
+            refuse("targets a generic instantiation; a bundle boundary is Level 0 (abi_roadmap.md)")
+            return
+        if trait_sym != 0:
+            note_named_type(trait_sym)
+        note_named_type(type_sym)
+        var trait_args_text = ""
+        let tta_idx = ast.find_impl_trait_type_args(impl_node as NodeId)
+        if trait_sym != 0 and tta_idx >= 0:
+            let arg_start: i32 = ast.state.impl_trait_type_args[(tta_idx + 1)]
+            let arg_count: i32 = ast.state.impl_trait_type_args[(tta_idx + 2)]
+            if arg_count > 0:
+                trait_args_text = "["
+                for tai in 0..arg_count:
+                    if tai > 0: trait_args_text = trait_args_text ++ ", "
+                    let arg_node = ast.get_extra(arg_start + tai)
+                    note_type_expr_named_types(ast, arg_node)
+                    trait_args_text = trait_args_text ++ render_type_expr(ast, sema.pool, arg_node as NodeId)
+                trait_args_text = trait_args_text ++ "]"
+        // methods: every fn decl Sema associated with this impl, by name
+        let method_names: List[str] = []
+        let method_decls: List[i32] = []
+        for mdi in 0..ast.decl_count():
+            if not sema.method_decl_impl_nodes.contains(mdi):
+                continue
+            let owner: i32 = sema.method_decl_impl_nodes.get(mdi).unwrap()
+            if owner != impl_node:
+                continue
+            let mnode = ast.get_decl(mdi) as i32
+            method_names.push(with_str_clone_ref(sema.pool_resolve(sema.fn_decl_semantic_symbol_at(mnode, ast.get_data0(mnode as NodeId), mdi))))
+            method_decls.push(mdi)
+        let ordered = bx_sorted_strings(method_names)
+        var body = ""
+        var rows = ""
+        var method_count = 0
+        for ordered_item in ordered:
+            for mi in 0..method_names.len():
+                if method_names[mi] != ordered_item:
+                    continue
+                let mdi = method_decls[mi]
+                let text = fn_text(sema, mdi, ast.get_decl(mdi) as i32, true, trait_sym != 0)
+                if text.len() == 0:
+                    continue
+                let row = with_str_clone_ref(last_fn_row)
+                // indent every line of the method (attribute lines too)
+                var start: i64 = 0
+                while start < text.len():
+                    var end = start
+                    while end < text.len() and text[end] != '\n':
+                        end = end + 1
+                    body = body ++ "    " ++ text.slice(start, end) ++ "\n"
+                    start = end + 1
+                rows = rows ++ row
+                method_count = method_count + 1
+        if errors.len() > 0 and failed:
+            return
+        if method_count == 0:
+            if trait_sym == 0:
+                return
+            context = mod_path ++ ": impl " ++ trait_name ++ trait_args_text ++ " for " ++ type_name
+            refuse("has no methods to print; an empty trait impl has no interface spelling")
+            return
+        let trait_full = if trait_sym != 0: trait_name ++ trait_args_text else: ""
+        let head = if is_extend: "extend " ++ type_name ++ ":\n" else: "impl " ++ (if trait_sym != 0: trait_full ++ " for " else: "") ++ type_name ++ ":\n"
+        let export_name = (if is_extend: "extend." else: "") ++ type_name ++ "." ++ trait_full
+        let row_kind = if is_extend: "extend" else: "impl"
+        push_export(BX_IMPL, mod_path, export_name, head ++ body, row_kind ++ "\t" ++ mod_path ++ "\t" ++ type_name ++ "\t" ++ (if trait_sym != 0: trait_full else: "-") ++ "\n" ++ rows)
+
     // The impl blocks of an exported type, printed with their methods nested
     // (impl→method association is span-based in Sema; nesting reproduces it).
     mut fn emit_impls_of(sema: &Sema, type_sym: i32, type_name: &str):
-        let ast = sema.ast
         for ii in 0..impl_type_syms.len():
             if impl_type_syms[ii] != type_sym:
                 continue
             let idi = impl_decl_indices[ii]
-            let impl_node = ast.get_decl(idi) as i32
             let mod_path = with_str_clone_ref(decl_modules[idi])
             // A name two modules declare: each type's impls are its module's.
             if type_twin_syms.contains(type_sym) and mod_path != current_module: continue
-            let trait_sym = ast.get_data2(impl_node as NodeId)
-            let trait_name = if trait_sym != 0: with_str_clone_ref(sema.pool_resolve(trait_sym)) else: ""
-            context = mod_path ++ ": impl " ++ (if trait_sym != 0: trait_name ++ " for " else: "") ++ type_name
-            failed = false
-            if trait_sym == sema.syms.copy_trait or trait_name == "Copy":
-                // Copy-ness is printed with the type (from is_copy_frozen).
-                continue
-            if ast.is_extend_impl_node(impl_node as NodeId):
-                refuse("is an extension block; extensions do not cross a bundle boundary")
-                continue
-            if ast.get_extra(ast.get_data1(impl_node as NodeId)) > 0:
-                refuse("binds associated types; no interface spelling (Level 0)")
-                continue
-            let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
-            if tp_meta >= 0 and ast.state.impl_type_params[(tp_meta + 2)] > 0 and tree:
-                // #3401: a generic type's methods travel with it, as source.
-                let text = source_slice(sema, impl_node) ++ "\n"
-                push_export(BX_IMPL, mod_path, type_name ++ "#generic-impl", text, "generic-impl\t" ++ mod_path ++ "\t" ++ type_name ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
-                continue
-            if tp_meta >= 0 and ast.state.impl_type_params[(tp_meta + 2)] > 0:
-                refuse("is generic; a bundle boundary is Level 0 (abi_roadmap.md)")
-                continue
-            if ast.find_impl_target_type_node(impl_node as NodeId) != 0:
-                refuse("targets a generic instantiation; a bundle boundary is Level 0 (abi_roadmap.md)")
-                continue
-            // methods: every fn decl Sema associated with this impl, by name
-            let method_names: List[str] = []
-            let method_decls: List[i32] = []
-            for mdi in 0..ast.decl_count():
-                if not sema.method_decl_impl_nodes.contains(mdi):
-                    continue
-                let owner: i32 = sema.method_decl_impl_nodes.get(mdi).unwrap()
-                if owner != impl_node:
-                    continue
-                let mnode = ast.get_decl(mdi) as i32
-                method_names.push(with_str_clone_ref(sema.pool_resolve(sema.fn_decl_semantic_symbol_at(mnode, ast.get_data0(mnode as NodeId), mdi))))
-                method_decls.push(mdi)
-            let ordered = bx_sorted_strings(method_names)
-            var body = ""
-            var rows = ""
-            var method_count = 0
-            for ordered_item in ordered:
-                for mi in 0..method_names.len():
-                    if method_names[mi] != ordered_item:
-                        continue
-                    let mdi = method_decls[mi]
-                    let text = fn_text(sema, mdi, ast.get_decl(mdi) as i32, true, trait_sym != 0)
-                    if text.len() == 0:
-                        continue
-                    let row = with_str_clone_ref(last_fn_row)
-                    // indent every line of the method (attribute lines too)
-                    var start: i64 = 0
-                    while start < text.len():
-                        var end = start
-                        while end < text.len() and text[end] != '\n':
-                            end = end + 1
-                        body = body ++ "    " ++ text.slice(start, end) ++ "\n"
-                        start = end + 1
-                    rows = rows ++ row
-                    method_count = method_count + 1
-            if errors.len() > 0 and failed:
-                continue
-            if method_count == 0:
-                if trait_sym == 0:
-                    continue
-                context = mod_path ++ ": impl " ++ trait_name ++ " for " ++ type_name
-                refuse("has no methods to print; an empty trait impl has no interface spelling")
-                continue
-            let head = "impl " ++ (if trait_sym != 0: trait_name ++ " for " else: "") ++ type_name ++ ":\n"
-            let export_name = type_name ++ "." ++ (if trait_sym != 0: trait_name else: "")
-            push_export(BX_IMPL, mod_path, export_name, head ++ body, "impl\t" ++ mod_path ++ "\t" ++ type_name ++ "\t" ++ (if trait_sym != 0: trait_name else: "-") ++ "\n" ++ rows)
+            emit_one_impl(sema, idi, type_sym, type_name)
 
     mut fn emit_type(sema: &Sema, di: i32, node: i32):
         let ast = sema.ast
@@ -1345,6 +1441,7 @@ impl BundleEmitter:
             // package's interface carries its declaration as the source
             // wrote it. Its row is that text.
             let in_module = current_module
+            note_carried_body_module(in_module)
             let text = source_slice(sema, node) ++ "\n"
             push_export(BX_TYPE, in_module, name, text, "generic-type\t" ++ in_module ++ "\t" ++ name ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
             emit_impls_of(sema, name_sym, name)
@@ -1353,7 +1450,7 @@ impl BundleEmitter:
             refuse("is generic; a bundle boundary is Level 0 (abi_roadmap.md)")
             return
         let type_meta = ast.find_type_meta(node as NodeId)
-        if type_meta >= 0:
+        if type_meta >= 0 and not tree:
             let derive_start = ast.type_meta_derive_start(type_meta)
             for dvi in 0..ast.type_meta_derive_count(type_meta):
                 let derive_sym = ast.get_extra(derive_start + dvi)
@@ -1386,6 +1483,12 @@ impl BundleEmitter:
         if type_decl_is_specified(packed) != 0:
             attrs = attrs ++ "@[specified]\n"
             flags_row = flags_row ++ "specified,"
+        if ast.is_no_await_guard_type_node(node as NodeId):
+            attrs = attrs ++ "@[no_await_guard]\n"
+            flags_row = flags_row ++ "no_await_guard,"
+        if ast.is_must_use_type_node(node as NodeId):
+            attrs = attrs ++ "@[must_use]\n"
+            flags_row = flags_row ++ "must_use,"
         let pub_text = if is_pub: "pub " else: ""
         let vis = if is_pub: "pub" else: "priv"
         var decl = ""
@@ -1459,8 +1562,9 @@ impl BundleEmitter:
                 refuse("is not an enum type in Sema")
                 return
             let is_disc = sema.disc_repr_types.contains(resolved as i32)
+            let is_err_decl = not is_disc and type_decl_is_error(packed) != 0
             kind_row = if is_disc: "disc-enum" else: "enum"
-            var head = pub_text ++ "enum " ++ name ++ ":"
+            var head = if is_err_decl: pub_text ++ "error " ++ name ++ " =" else: pub_text ++ "enum " ++ name ++ ":"
             if is_disc:
                 let repr: i32 = sema.disc_repr_types.get(resolved as i32).unwrap()
                 let repr_spelling = spell(sema, repr)
@@ -1473,9 +1577,16 @@ impl BundleEmitter:
                 refuse("has no variants; no interface spelling")
                 return
             var body = ""
+            var any_payload = false
+            var braced_names = ""
             for vi in 0..variant_count:
                 let v_name = with_str_clone_ref(sema.pool_resolve(sema.type_reflection_variant_name(resolved as i32, vi)))
                 let payload_count = sema.type_reflection_variant_payload_count(resolved as i32, vi)
+                if payload_count > 0:
+                    any_payload = true
+                if vi > 0:
+                    braced_names = braced_names ++ ", "
+                braced_names = braced_names ++ v_name
                 let pos = sema.type_reflection_variant_position(resolved as i32, vi)
                 var payloads = ""
                 var payloads_row = ""
@@ -1488,7 +1599,7 @@ impl BundleEmitter:
                         payloads_row = payloads_row ++ ","
                     payloads = payloads ++ p_spelling
                     payloads_row = payloads_row ++ p_spelling
-                var line = "    " ++ v_name
+                var line = (if is_err_decl: "    | " else: "    ") ++ v_name
                 if payload_count > 0:
                     line = line ++ "(" ++ payloads ++ ")"
                 var disc_row = "-"
@@ -1502,7 +1613,12 @@ impl BundleEmitter:
                     disc_row = disc_spelling
                 body = body ++ line ++ "\n"
                 variants_row = variants_row ++ v_name ++ ":" ++ disc_row ++ ":" ++ payloads_row ++ ";"
-            decl = head ++ "\n" ++ body
+            if not is_disc and not is_err_decl and not any_payload:
+                // A fieldless non-discriminant enum (`enum Foo { A, B }`) stays braced
+                // so the parser does not infer an i32 discriminant backing on roundtrip.
+                decl = pub_text ++ "enum " ++ name ++ " { " ++ braced_names ++ " }\n"
+            else:
+                decl = head ++ "\n" ++ body
         else:
             refuse(f"type declaration kind {sub_kind} has no interface spelling")
             return
@@ -1618,7 +1734,7 @@ impl BundleEmitter:
             let canonical = bundle_canonical_module_path(path)
             let decl = ast.get_decl(di) as i32
             let kind = ast.kind(decl as NodeId)
-            if kind == NodeKind.NK_TYPE_DECL and not type_decl_paths.contains(ast.get_data0(decl as NodeId)):
+            if (kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_TRAIT_DECL) and not type_decl_paths.contains(ast.get_data0(decl as NodeId)):
                 type_decl_paths.insert(ast.get_data0(decl as NodeId), with_str_clone_ref(canonical))
             if bundle_corpus_contains(corpus, canonical):
                 decl_modules.push(with_str_clone_ref(canonical))
@@ -1706,6 +1822,11 @@ impl BundleEmitter:
             if kind == NodeKind.NK_IMPL_DECL:
                 let type_sym = ast.get_data0(decl as NodeId)
                 if not type_decl_index.contains(type_sym):
+                    let trait_sym = ast.get_data2(decl as NodeId)
+                    let is_extend = ast.is_extend_impl_node(decl as NodeId)
+                    if tree and (trait_sym != 0 or is_extend or is_stdpkg):
+                        emit_one_impl(sema, di, type_sym, with_str_clone_ref(sema.pool_resolve(type_sym)))
+                        continue
                     context = mod_path ++ ": impl for " ++ sema.pool_resolve(type_sym)
                     refuse("targets a type declared outside the corpus; an orphan impl has no interface home")
                 continue
@@ -1810,6 +1931,7 @@ fn bundle_interface_build(sema: &Sema, corpus: &str, unlowered_globals: &List[st
         private_symbols: bx_sorted_strings(em.private_symbols),
         private_methods: bx_sorted_strings(em.private_methods),
         inferred_facts: bx_sorted_strings(em.inferred_facts),
+        carried_body_modules: bx_sorted_strings(em.carried_body_modules),
     }
 
 // The export indices of one module in canonical order: kind, then name.
@@ -1856,9 +1978,17 @@ fn bundle_interface_render(sema: &Sema, model: &BundleInterfaceModel) -> BundleI
                 continue
             let target_index = sema.module_import_targets[(edge_start + ei) as i64]
             let target = bundle_canonical_module_path(sema.module_paths[target_index])
-            // A tree section keeps every import of its module: its
-            // signatures name what the module's own source names.
-            if not bundle_corpus_is_tree(model.corpus) and not bundle_corpus_contains(model.corpus, target) and not model.needed_imports.contains(mod_path ++ "\t" ++ target):
+            // A tree section keeps every import of its module: its signatures
+            // or carried generic/comptime bodies name what the module's own
+            // source names. A `stdpkg:` module with NO carried bodies prunes
+            // implementation-only imports just like Level 0 (e.g. `std.http`
+            // does not drag `std.tls` or `bearssl` into importers' frontend).
+            let keep_all_uses = bundle_corpus_is_tree(model.corpus) and (not bundle_corpus_is_stdpkg(model.corpus) or model.carried_body_modules.contains(mod_path))
+            // Keep bundled engine-corpus imports (e.g. `std.zlib` -> `std.engines.zlib.defs`):
+            // their `.wi` sections merge on-demand at zero cost when unused, while
+            // preserving §18.1 `requires an explicit import` diagnostics (#1362).
+            let is_bundled_engine_use = bundle_corpus_is_stdpkg(model.corpus) and target.starts_with("<embedded-std>/std/engines/") and bundle_interface_registered(target)
+            if not keep_all_uses and not is_bundled_engine_use and not bundle_corpus_contains(model.corpus, target) and not model.needed_imports.contains(mod_path ++ "\t" ++ target):
                 continue
             out.push_str("use " ++ import_path ++ "\n")
             line_count = line_count + 1
