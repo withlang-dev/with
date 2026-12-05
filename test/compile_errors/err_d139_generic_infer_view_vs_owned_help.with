@@ -1,0 +1,21 @@
+//! expect-error: cannot infer a single type for 'T': saw 'Res' and '&Res'
+//! expect-error: wrap the function in a closure: `is_big(it)`
+//! expect-check-fail-not: <embedded-std>
+
+// When unifying a generic type parameter `T` from an iterator/argument
+// yielding `&U` against a bare `fn(&U) -> ...`, the diagnostic tells the
+// programmer to wrap the function in a closure and does not cascade into
+// `<embedded-std>`.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn is_big(r: &Res) -> bool: r.id >= 20
+
+fn main:
+    var items: List[Res] = []
+    items.push(Res { id: 10 })
+    items.push(Res { id: 20 })
+    let n = iter_filter(items.iter(), is_big).count()
+    print(f"{n}")

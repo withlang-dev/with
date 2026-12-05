@@ -376,6 +376,14 @@ iterator that yields `&T` hands a predicate `&&i64`, and `it % 2 == 1`
 reads the `i64`). The produced value is independent of the reference's
 origin; the source reference remains borrowed if it is used again.
 
+```
+// Example (D139 with T := &U): a view is Copy, so `&&U` satisfies a `&U`
+// demand for values and resources alike; the copied `&U` keeps the original
+// view's origin, grants no mutable access, and lives no longer than it.
+fn is_long(s: &str) -> bool: s.len() > 3
+let kept = words.iter().filter(is_long(it)).count()   // it: &&str meets &str
+```
+
 An owned-value demand is established independently by:
 
 1. an explicit binding, assignment, cast, field, element, or declared return

@@ -1,0 +1,17 @@
+//! expect-error: view may outlive its origin 'r'
+//! expect-check-fail-not: type mismatch
+// D139 with T := &U (Rule 0): a `&Res` copied out of `&&Res` lives no longer
+// than the original view `r`.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn main:
+    let owner = Res { id: 10 }
+    let v: &Res = {
+        let r = &owner
+        let rr = &r
+        rr
+    }
+    print(f"{v.id}")
