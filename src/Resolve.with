@@ -1895,15 +1895,7 @@ fn resolve_module_is_facade_of(path: &str, package: &str) -> bool:
     p.ends_with("/contracts/" ++ package ++ ".with") or (p.ends_with("/contract.with") and p.contains("/.with/deps/c/"))
 
 fn resolve_join(a: &str, b: &str) -> str:
-    if a.len() == 0:
-        return with_str_clone_ref(b)
-    if b.len() == 0:
-        return with_str_clone_ref(a)
-    if a == ".":
-        return with_str_clone_ref(b)
-    if a.ends_with("/"):
-        return resolve_normalize_path(a ++ b)
-    resolve_normalize_path(a ++ "/" ++ b)
+    runtime_path_join(a, b)
 
 fn resolve_dirname(path: &str) -> str:
     var last = -1
@@ -1917,32 +1909,7 @@ fn resolve_dirname(path: &str) -> str:
     path.slice(0, last)
 
 fn resolve_normalize_path(path: &str) -> str:
-    if path.len() == 0:
-        return with_str_clone_ref(path)
-
-    var out = ""
-    var i = 0
-    while i < path.len():
-        let ch = path[i]
-        if ch == 92:
-            out = out ++ "/"
-            i = i + 1
-            continue
-
-        if ch == 47 and i + 1 < path.len() and path[(i + 1)] == 47:
-            i = i + 1
-            continue
-
-        if ch == 47 and i + 2 < path.len() and path[(i + 1)] == 46 and path[(i + 2)] == 47:
-            i = i + 2
-            continue
-
-        out = out ++ path.slice(i, (i + 1))
-        i = i + 1
-
-    if out.len() == 0:
-        return "."
-    out
+    runtime_path_normalize(path)
 
 // #592: module IDENTITY key — every spelling of the same file (`src/X.with`,
 // `./src/X.with`, absolute, `a/../src/X.with`) must collapse to one key, or the

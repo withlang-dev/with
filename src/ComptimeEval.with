@@ -12,13 +12,11 @@ use Diagnostic
 use InternPool
 use TypeLayout
 use CapabilityRegistry
-use compiler.Zcu
 use compiler.LinkCommand
 use compiler.ProjectConfig
 use compiler.TrackedInputs
 use compiler.Runtime
 use std.crypto.sha256
-use render
 use Overflow
 use std.string.StringBuilder
 use std.zlib
@@ -192,7 +190,8 @@ type ComptimeWorkspaceCompilePlan {
 type ComptimeWorkspaceNativeCompileResult {
     rc: i32,
     artifact_path: str,
-    zcu: *mut Zcu,
+    has_typechecked: bool,
+    decl_summaries: List[ComptimeDeclSummary],
     has_link_cmd: i32,
     link_command: LinkStageCommand,
     link_rc: i32,
@@ -202,7 +201,8 @@ type ComptimeWorkspaceNativeCompileResult {
 
 type ComptimeWorkspaceInterceptStartResult {
     ok: bool,
-    zcu: *mut Zcu,
+    has_typechecked: bool,
+    decl_summaries: List[ComptimeDeclSummary],
     has_link_cmd: i32,
     link_command: LinkStageCommand,
     link_rc: i32,
@@ -1435,13 +1435,12 @@ unsafe fn comptime_plan_deserialize(plan_out: *mut ComptimeWorkspaceCompilePlan,
         *plan_out = out
     0
 
-fn comptime_ws_put_span(out: &str, file: &str, text: &str, start: i32, end: i32) -> str:
-    let loc = comptime_line_column_for_offset(text, start)
+fn comptime_ws_put_span(out: &str, file: &str, start: i32, end: i32, line: i32, column: i32) -> str:
     var acc = cpp_put_str(out, file)
     acc = cpp_put_int(acc, start)
     acc = cpp_put_int(acc, end)
-    acc = cpp_put_int(acc, loc.line)
-    cpp_put_int(acc, loc.column)
+    acc = cpp_put_int(acc, line)
+    cpp_put_int(acc, column)
 
 fn comptime_ws_put_link_command(out: &str, cmd: &LinkStageCommand) -> str:
     var acc = cpp_put_str(out, cmd.linker)
@@ -1482,7 +1481,6 @@ type ComptimeDeclSummary:
     valid: bool,
     decl_kind: i32,
     path: str,
-    source_text: str,
     module_name: str,
     name: str,
     is_pub: bool,
@@ -1492,72 +1490,12 @@ type ComptimeDeclSummary:
     generic_param_count: i32,
     start: i32,
     end: i32,
+    line: i32,
+    column: i32,
 
-fn comptime_extract_decl_summary(zcu: &Zcu, ast_pool: &AstPool, decl: NodeId, di: i32) -> ComptimeDeclSummary:
-    let kind = ast_pool.kind(decl)
-    if kind != NodeKind.NK_FN_DECL and kind != NodeKind.NK_TYPE_DECL:
-        return ComptimeDeclSummary { valid: false, decl_kind: 0, path: "", source_text: "", module_name: "", name: "", is_pub: false, type_text: "", return_type: "", param_count: 0, generic_param_count: 0, start: 0, end: 0 }
-    let path = zcu.decl_source_path_frontend(di)
-    let file_id = zcu.decl_source_file_id_frontend(di)
-    let source = zcu.source_for_file_id_frontend(file_id)
-    let module_name = comptime_module_name_for_path(zcu.project_config.root_dir, path)
-    let name = with_str_clone_ref(zcu.pool.resolve(ast_pool.get_data0(decl) as Symbol))
-    let start = ast_pool.get_start(decl)
-    let end = ast_pool.get_end(decl)
-    if kind == NodeKind.NK_FN_DECL:
-        let is_pub = (ast_pool.get_data2(decl) / FnFlags.PUB) % 2 == 1
-        let meta = ast_pool.find_fn_meta(decl)
-        var param_count = 0
-        var generic_param_count = 0
-        var return_type = "void"
-        if meta >= 0:
-            param_count = ast_pool.fn_meta_param_count(meta)
-            generic_param_count = ast_pool.fn_meta_tp_count(meta)
-            let ret_node = ast_pool.fn_meta_ret(meta)
-            if ret_node != 0:
-                return_type = render_type_expr(ast_pool, zcu.pool, ret_node as NodeId)
-        return ComptimeDeclSummary {
-            valid: true,
-            decl_kind: comptime_decl_kind_for_function(name),
-            path,
-            source_text: with_str_clone_ref(source.text),
-            module_name,
-            name,
-            is_pub,
-            type_text: "fn",
-            return_type,
-            param_count,
-            generic_param_count,
-            start,
-            end,
-        }
-    let sub_kind = type_decl_sub_kind(ast_pool.get_data2(decl))
-    let is_pub = type_decl_is_pub(ast_pool, ast_pool.get_data1(decl), sub_kind)
-    let type_text =
-        if sub_kind == TypeDeclKind.Enum: "enum"
-        else if sub_kind == TypeDeclKind.DiscEnum: "disc_enum"
-        else if sub_kind == TypeDeclKind.Union: "union"
-        else: "type"
-    ComptimeDeclSummary {
-        valid: true,
-        decl_kind: 1,
-        path,
-        source_text: with_str_clone_ref(source.text),
-        module_name,
-        name,
-        is_pub,
-        type_text,
-        return_type: "",
-        param_count: 0,
-        generic_param_count: 0,
-        start,
-        end,
-    }
-
-fn comptime_ws_msg_typechecked(zcu: &Zcu, ast_pool: &AstPool) -> str:
+fn comptime_ws_msg_typechecked(decl_summaries: &List[ComptimeDeclSummary]) -> str:
     let encoded = []
-    for di in 0..ast_pool.decl_count():
-        let s = comptime_extract_decl_summary(zcu, ast_pool, ast_pool.get_decl(di), di)
+    for s in decl_summaries:
         if not s.valid:
             continue
         var d = cpp_put_int("", 1)
@@ -1572,7 +1510,7 @@ fn comptime_ws_msg_typechecked(zcu: &Zcu, ast_pool: &AstPool) -> str:
         d = cpp_put_int(d, s.param_count)
         d = cpp_put_int(d, s.generic_param_count)
         d = cpp_put_str(d, "")
-        d = comptime_ws_put_span(d, s.path, s.source_text, s.start, s.end)
+        d = comptime_ws_put_span(d, s.path, s.start, s.end, s.line, s.column)
         d = cpp_put_int(d, 0)
         encoded.push(d)
     var acc = cpp_put_int(cpp_put_int("", 3), encoded.len64() as i32)
@@ -1580,14 +1518,14 @@ fn comptime_ws_msg_typechecked(zcu: &Zcu, ast_pool: &AstPool) -> str:
         acc = acc ++ item
     acc
 
-fn comptime_ws_success_messages_raw(zcu: &Zcu, ast_pool: &AstPool, has_link_cmd: i32, link_command: &LinkStageCommand, link_rc: i32) -> List[str]:
+fn comptime_ws_success_messages_raw(has_typechecked: bool, decl_summaries: &List[ComptimeDeclSummary], has_link_cmd: i32, link_command: &LinkStageCommand, link_rc: i32) -> List[str]:
     let msgs = []
     msgs.push(comptime_ws_msg_phase(0))
     msgs.push(comptime_ws_msg_phase(1))
     msgs.push(comptime_ws_msg_phase(2))
-    if ast_pool.decl_count() > 0:
+    if has_typechecked:
         msgs.push(comptime_ws_msg_phase(3))
-        msgs.push(comptime_ws_msg_typechecked(zcu, ast_pool))
+        msgs.push(comptime_ws_msg_typechecked(decl_summaries))
     msgs.push(comptime_ws_msg_phase(4))
     msgs.push(comptime_ws_msg_phase(5))
     msgs.push(comptime_ws_msg_phase(6))
@@ -4361,17 +4299,16 @@ fn comptime_line_column_for_offset(text: &str, offset: i32) -> ComptimeLineColum
     ComptimeLineColumn { line, column }
 
 impl ComptimeEvaluator:
-    mut fn source_span_value(file: &str, text: &str, start: i32, end: i32, node: i32) -> ComptimeValue:
+    mut fn source_span_value(file: &str, start: i32, end: i32, line: i32, column: i32, node: i32) -> ComptimeValue:
         let span_type = named_type_id("SourceSpan", node)
         if span_type == 0:
             return comptime_value_invalid()
-        let loc = comptime_line_column_for_offset(text, start)
         let span_start = extra_values.len() as i32
         extra_values.push(comptime_value_str(file))
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, start))
         extra_values.push(comptime_value_int(sema.ty_i32 as i32, end))
-        extra_values.push(comptime_value_int(sema.ty_i32 as i32, loc.line))
-        extra_values.push(comptime_value_int(sema.ty_i32 as i32, loc.column))
+        extra_values.push(comptime_value_int(sema.ty_i32 as i32, line))
+        extra_values.push(comptime_value_int(sema.ty_i32 as i32, column))
         comptime_value_struct(span_type, span_start, 5)
 
     mut fn decl_summary_list_type(node: i32) -> i32:
@@ -4396,7 +4333,7 @@ impl ComptimeEvaluator:
         let kind_type = named_type_id("DeclKind", node)
         if decl_type == 0 or kind_type == 0:
             return comptime_value_invalid()
-        let summary_source = source_span_value(s.path, s.source_text, s.start, s.end, node)
+        let summary_source = source_span_value(s.path, s.start, s.end, s.line, s.column, node)
         if summary_source.kind == ComptimeValueKind.CV_INVALID:
             return summary_source
         let notes = empty_list_for_field(decl_type, "notes", node)
@@ -4419,13 +4356,12 @@ impl ComptimeEvaluator:
         extra_values.push(notes)
         comptime_value_struct(decl_type, start, 14)
 
-    mut fn typechecked_message_value(zcu: &Zcu, ast_pool: &AstPool, node: i32) -> ComptimeValue:
+    mut fn typechecked_message_value(decl_summaries: &List[ComptimeDeclSummary], node: i32) -> ComptimeValue:
         let list_type = decl_summary_list_type(node)
         if list_type == 0:
             return comptime_value_invalid()
-        let summaries: List[ComptimeValue] = []
-        for di in 0..ast_pool.decl_count():
-            let extracted = comptime_extract_decl_summary(zcu, ast_pool, ast_pool.get_decl(di), di)
+        let summaries = []
+        for extracted in decl_summaries:
             if not extracted.valid:
                 continue
             let summary = decl_summary_value(extracted, node)
@@ -4436,18 +4372,18 @@ impl ComptimeEvaluator:
         for summarie in summaries:
             extra_values.push(comptime_value_clone(summarie))
         let decls = comptime_value_list(list_type, start, summaries.len() as i32)
-        let payloads: List[ComptimeValue] = []
+        let payloads = []
         payloads.push(decls)
         compiler_message_value("Typechecked", payloads, node)
 
-    mut fn workspace_typechecked_messages(zcu: &Zcu, ast_pool: &AstPool, node: i32) -> List[ComptimeValue]:
-        let messages: List[ComptimeValue] = []
-        if ast_pool.decl_count() == 0:
+    mut fn workspace_typechecked_messages(has_typechecked: bool, decl_summaries: &List[ComptimeDeclSummary], node: i32) -> List[ComptimeValue]:
+        let messages = []
+        if not has_typechecked:
             return messages
         let phase = compiler_message_phase_value(3, node)
         if phase.kind == ComptimeValueKind.CV_INVALID:
             return messages
-        let typechecked = typechecked_message_value(zcu, ast_pool, node)
+        let typechecked = typechecked_message_value(decl_summaries, node)
         if typechecked.kind == ComptimeValueKind.CV_INVALID:
             return messages
         messages.push(phase)
@@ -4461,12 +4397,12 @@ impl ComptimeEvaluator:
         messages.push(phase)
         messages
 
-    mut fn workspace_success_messages(zcu: &Zcu, ast_pool: &AstPool, has_link_cmd: i32, link_command: &LinkStageCommand, link_rc: i32, node: i32) -> List[ComptimeValue]:
-        var messages: List[ComptimeValue] = []
+    mut fn workspace_success_messages(has_typechecked: bool, decl_summaries: &List[ComptimeDeclSummary], has_link_cmd: i32, link_command: &LinkStageCommand, link_rc: i32, node: i32) -> List[ComptimeValue]:
+        var messages = []
         messages = workspace_phase_message_append(messages, 0, node)
         messages = workspace_phase_message_append(messages, 1, node)
         messages = workspace_phase_message_append(messages, 2, node)
-        let typechecked = workspace_typechecked_messages(zcu, ast_pool, node)
+        let typechecked = workspace_typechecked_messages(has_typechecked, decl_summaries, node)
         for typechecked_item in typechecked:
             messages.push(comptime_value_clone(typechecked_item))
         messages = workspace_phase_message_append(messages, 4, node)
@@ -4759,7 +4695,8 @@ fn comptime_workspace_native_compile_invalid() -> ComptimeWorkspaceNativeCompile
     ComptimeWorkspaceNativeCompileResult {
         rc: 1,
         artifact_path: "",
-        zcu: null as *mut Zcu,
+        has_typechecked: false,
+        decl_summaries: [],
         has_link_cmd: 0,
         link_command: link_stage_empty_command(),
         link_rc: 0,
@@ -4770,7 +4707,8 @@ fn comptime_workspace_native_compile_invalid() -> ComptimeWorkspaceNativeCompile
 fn comptime_workspace_intercept_start_invalid() -> ComptimeWorkspaceInterceptStartResult:
     ComptimeWorkspaceInterceptStartResult {
         ok: false,
-        zcu: null as *mut Zcu,
+        has_typechecked: false,
+        decl_summaries: [],
         has_link_cmd: 0,
         link_command: link_stage_empty_command(),
         link_rc: 0,
@@ -4779,14 +4717,10 @@ fn comptime_workspace_intercept_start_invalid() -> ComptimeWorkspaceInterceptSta
         command: link_stage_empty_command(),
     }
 
-fn comptime_workspace_native_compile_result_free(native: &ComptimeWorkspaceNativeCompileResult):
-    if native.zcu as i64 != 0:
-        with_free(native.zcu as *mut u8)
-
 fn comptime_workspace_output_kind_supported(kind: i32) -> bool:
     kind == 0 or kind == 1 or kind == 2 or kind == 4 or kind == 5
 
-fn comptime_ws_exec_unregistered(_plan: &ComptimeWorkspaceCompilePlan) -> ComptimeWorkspaceNativeCompileResult:
+fn comptime_ws_exec_unregistered(_plan: &ComptimeWorkspaceCompilePlan, _want_messages: bool) -> ComptimeWorkspaceNativeCompileResult:
     with_eprint("error: workspace compilation is not available in the standalone bootstrap compiler")
     comptime_workspace_native_compile_invalid()
 
@@ -4798,12 +4732,12 @@ fn comptime_ws_link_unregistered(_debug_info: bool, _obj_path: &str, _bin_path: 
     with_eprint("error: workspace linking is not available in the standalone bootstrap compiler")
     ComptimeWorkspaceLinkExecResult { rc: 1, command }
 
-var g_comptime_ws_exec_hook: fn(&ComptimeWorkspaceCompilePlan) -> ComptimeWorkspaceNativeCompileResult = comptime_ws_exec_unregistered
+var g_comptime_ws_exec_hook: fn(&ComptimeWorkspaceCompilePlan, bool) -> ComptimeWorkspaceNativeCompileResult = comptime_ws_exec_unregistered
 var g_comptime_ws_prelink_hook: fn(&ComptimeWorkspaceCompilePlan) -> ComptimeWorkspaceInterceptStartResult = comptime_ws_prelink_unregistered
 var g_comptime_ws_link_hook: fn(bool, &str, &str, LinkStageCommand) -> ComptimeWorkspaceLinkExecResult = comptime_ws_link_unregistered
 
 fn comptime_register_workspace_hooks(
-    exec_hook: fn(&ComptimeWorkspaceCompilePlan) -> ComptimeWorkspaceNativeCompileResult,
+    exec_hook: fn(&ComptimeWorkspaceCompilePlan, bool) -> ComptimeWorkspaceNativeCompileResult,
     prelink_hook: fn(&ComptimeWorkspaceCompilePlan) -> ComptimeWorkspaceInterceptStartResult,
     link_hook: fn(bool, &str, &str, LinkStageCommand) -> ComptimeWorkspaceLinkExecResult,
 ):
@@ -4923,10 +4857,10 @@ impl ComptimeEvaluator:
 
         build_native_compile_plan(record, options, capability, "Workspace.compile", false, node)
 
-fn comptime_execute_workspace_compile_plan(plan: &ComptimeWorkspaceCompilePlan) -> ComptimeWorkspaceNativeCompileResult:
+fn comptime_execute_workspace_compile_plan(plan: &ComptimeWorkspaceCompilePlan, want_messages: bool) -> ComptimeWorkspaceNativeCompileResult:
     if plan.valid == 0:
         return comptime_workspace_native_compile_invalid()
-    g_comptime_ws_exec_hook(plan)
+    g_comptime_ws_exec_hook(plan, want_messages)
 
 impl ComptimeEvaluator:
     mut fn compile_workspace_record(record: &ComptimeWorkspaceRecord, capability: &ComptimeCapabilityRecord, node: i32, want_messages: i32) -> ComptimeWorkspaceCompileResult:
@@ -4936,20 +4870,17 @@ impl ComptimeEvaluator:
         let artifact_kind = if plan.is_migrate != 0: 7 else: workspace_artifact_kind_for_output(plan.output_kind)
         let result_artifact_path = if plan.output_kind == 5 and plan.is_migrate == 0: "" else: plan.final_output
         let plan_name = plan.name
-        let native = comptime_execute_workspace_compile_plan(plan)
+        let native = comptime_execute_workspace_compile_plan(plan, want_messages != 0)
         let result = workspace_build_result_value(plan_name, native.rc, artifact_kind, result_artifact_path, node)
         if result.kind == ComptimeValueKind.CV_INVALID:
-            comptime_workspace_native_compile_result_free(native)
             return comptime_workspace_compile_invalid()
         let messages =
-            if want_messages != 0 and native.rc == 0 and native.is_migrate == 0 and native.zcu as i64 != 0:
-                unsafe:
-                    workspace_success_messages(*native.zcu, (*native.zcu).last_sema.ast, native.has_link_cmd, native.link_command, native.link_rc, node)
+            if want_messages != 0 and native.rc == 0 and native.is_migrate == 0:
+                workspace_success_messages(native.has_typechecked, native.decl_summaries, native.has_link_cmd, native.link_command, native.link_rc, node)
             else:
-                List.new()
+                []
         if native.rc == 0 and native.is_migrate == 0 and native.tracked_paths.len() > 0:
             sema.merge_tracked_inputs(native.tracked_paths)
-        comptime_workspace_native_compile_result_free(native)
         if had_error != 0:
             return comptime_workspace_compile_invalid()
         comptime_workspace_compile_result(result, messages)
@@ -4967,12 +4898,10 @@ impl ComptimeEvaluator:
         let output_kind = pre_plan.output_kind
         let debug_info = pre_plan.debug_info as i32
         var pre = g_comptime_ws_prelink_hook(pre_plan)
-        if not pre.ok or pre.zcu as i64 == 0:
+        if not pre.ok:
             fail(node, "Workspace.intercept failed before PRE_LINK")
             return out
-        let messages = unsafe:
-            workspace_success_messages(*pre.zcu, (*pre.zcu).last_sema.ast, pre.has_link_cmd, pre.link_command, pre.link_rc, node)
-        with_free(pre.zcu as *mut u8)
+        let messages = workspace_success_messages(pre.has_typechecked, pre.decl_summaries, pre.has_link_cmd, pre.link_command, pre.link_rc, node)
         for message in messages:
             out.messages.push(comptime_value_clone(message))
         let prelink_phase = compiler_message_phase_value(7, node)
@@ -8317,7 +8246,7 @@ impl ComptimeEvaluator:
             intercepted.push((record.intercept_active != 0) as i32)
         let native_results: List[ComptimeWorkspaceNativeCompileResult] = []
         if plans.len() == 1:
-            native_results.push(comptime_execute_workspace_compile_plan(ce_clone_compile_plan(plans[0])))
+            native_results.push(comptime_execute_workspace_compile_plan(ce_clone_compile_plan(plans[0]), intercepted[0] != 0))
         else:
             // D24 (#729, BDFL ruling 2026-07-26): independent builds never
             // share an address space. Each parallel workspace compile runs as
@@ -8357,7 +8286,7 @@ impl ComptimeEvaluator:
                 err_paths.push(err_path)
             for i in 0..plans.len():
                 if pids[i] < 0:
-                    native_results.push(comptime_execute_workspace_compile_plan(ce_clone_compile_plan(plans[i])))
+                    native_results.push(comptime_execute_workspace_compile_plan(ce_clone_compile_plan(plans[i]), true))
                     continue
                 let wait_rc = with_exec_wait(pids[i], 1200000)
                 let result_text = with_fs_read_file(result_paths[i])
@@ -8371,7 +8300,8 @@ impl ComptimeEvaluator:
                         child = ComptimeWorkspaceNativeCompileResult {
                             rc: child_rc,
                             artifact_path: artifact,
-                            zcu: null as *mut Zcu,
+                            has_typechecked: false,
+                            decl_summaries: [],
                             has_link_cmd: 0,
                             link_command: link_stage_empty_command(),
                             link_rc: 0,
@@ -8393,26 +8323,22 @@ impl ComptimeEvaluator:
                 with_eprint(f"error: parallel workspace '{plan.name}' failed with exit code {native.rc}\n")
             let result = workspace_build_result_value(plan.name, native.rc, workspace_artifact_kind_for_output(plan.output_kind), plan.final_output, node)
             if result.kind == ComptimeValueKind.CV_INVALID:
-                comptime_workspace_native_compile_result_free(native)
                 return comptime_control_error()
             if intercepted[i] != 0:
                 var record = ce_clone_workspace_record(workspace_records[workspace_ids[i]])
                 let messages =
-                    if native.rc == 0 and native.zcu as i64 != 0:
-                        unsafe:
-                            workspace_success_messages(*native.zcu, (*native.zcu).last_sema.ast, native.has_link_cmd, native.link_command, native.link_rc, node)
+                    if native.rc == 0 and native.is_migrate == 0:
+                        workspace_success_messages(native.has_typechecked, native.decl_summaries, native.has_link_cmd, native.link_command, native.link_rc, node)
                     else:
-                        List.new()
+                        []
                 record.intercept_started = 1
                 // The enqueue retains the result inside the Complete message;
                 // hand it a clone so the copy pushed into `results` below (the
                 // value returned to the build script) stays valid.
                 record = enqueue_workspace_compile_result(record, comptime_value_clone(result), messages, node)
                 if had_error != 0:
-                    comptime_workspace_native_compile_result_free(native)
                     return comptime_control_error()
                 store_workspace_record(workspace_ids[i], record)
-            comptime_workspace_native_compile_result_free(native)
             results.push(result)
         let start = extra_values.len() as i32
         for result in results:

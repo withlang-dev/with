@@ -2717,7 +2717,7 @@ fn conan_write_facade(name: &str, version: &str, dep_dir: &str, source_dir: &str
     migrate_parse_c_as_c_import()
     let library = conan_library_units(build_dir, libs, corpus)
     if library.note.len() > 0: library.units = corpus.units
-    if library.units.len() == 0 and g_migrate_facade_without_bodies == 0:
+    if library.units.len() == 0 and ci_get_migrate_facade_without_bodies() == 0:
         conan_write_header_only_binary_contract(name, version, dep_dir)
         return
     let summary = migrate_c_facade_for_package(library.units, corpus.include_paths, corpus.defines, source_dir, name, version, registry.path, import_dirs, import_defines, link_lib, dep_dir ++ "/contract.with", report_path)
@@ -2857,9 +2857,9 @@ fn conan_write_header_only_binary_contract(name: &str, version: &str, dep_dir: &
     if runtime_write_file(scratch ++ "/compile_commands.json", "[\n" ++ entries ++ "\n]\n") != 0:
         let _rm2 = runtime_remove_tree(scratch)
         return
-    g_migrate_facade_without_bodies = 1
+    ci_set_migrate_facade_without_bodies(1)
     conan_write_facade(name, version, dep_dir, scratch, scratch)
-    g_migrate_facade_without_bodies = 0
+    ci_set_migrate_facade_without_bodies(0)
     let _rm3 = runtime_remove_tree(scratch)
     let drafted = runtime_read_file(dep_dir ++ "/contract.with")
     if drafted.len() == 0: return
@@ -2874,9 +2874,9 @@ fn conan_write_header_only_binary_contract(name: &str, version: &str, dep_dir: &
 fn conan_write_binary_contract(name: &str, version: &str, dep_dir: &str, source_dir: &str, build_dir: &str):
     conan_write_facade(name, version, dep_dir, source_dir, build_dir)
     let imports = conan_keep_evidence(name, version, dep_dir)
-    g_migrate_facade_without_bodies = 1
+    ci_set_migrate_facade_without_bodies(1)
     conan_write_facade(name, version, dep_dir, source_dir, build_dir)
-    g_migrate_facade_without_bodies = 0
+    ci_set_migrate_facade_without_bodies(0)
     // The draft's head says where its clauses come from, and it imports the
     // headers the first draft found importable.
     let drafted = runtime_read_file(dep_dir ++ "/contract.with")

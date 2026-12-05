@@ -4437,6 +4437,12 @@ var g_migrate_no_c_export: i32 = 0
 // (a prebuilt binary's, §31.6.3).
 var g_migrate_facade_without_bodies: i32 = 0
 
+fn ci_get_migrate_facade_without_bodies() -> i32:
+    g_migrate_facade_without_bodies
+
+fn ci_set_migrate_facade_without_bodies(val: i32):
+    g_migrate_facade_without_bodies = val
+
 // §16.2b.8: the platform C library's facts file, set by whoever drafts a
 // package's contract (`with get`); "" when there is none to consult.
 var g_migrate_platform_facts: str = ""
