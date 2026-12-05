@@ -1,0 +1,1005 @@
+// Pure-With git repository reader (#1915): resolves refs, reads loose and
+// packed git objects (v2 .idx + .pack including OFS_DELTA and REF_DELTA),
+// formats `ls-tree` output, hashes git blobs, and checks worktree cleanliness
+// against `.git/index` and `HEAD` with zero dependency on a `git` executable.
+
+use std.collections
+use std.fs
+use std.libc.fopen
+use std.libc.fseek
+use std.libc.fread
+use std.libc.fclose
+use std.os
+use std.string.StringBuilder
+use std.zlib
+
+pub type GitObject {
+    pub kind: str,
+    pub data: List[u8],
+}
+
+pub type GitTreeEntry {
+    pub mode: str,
+    pub kind: str,
+    pub sha: str,
+    pub name: str,
+}
+
+type GitPackIndex {
+    idx_bytes: str,
+    pack_path: str,
+    obj_count: i64,
+}
+
+pub type GitRepo {
+    pub root: str,
+    pub git_dir: str,
+    pub common_dir: str,
+    packs: List[GitPackIndex],
+}
+
+type GitIndexEntry {
+    path: str,
+    sha: str,
+    stat_size: i64,
+}
+
+fn path_join(a: &str, b: &str) -> str:
+    if a.len() == 0 or a == ".": return b.to_owned()
+    if b.len() == 0: return a.to_owned()
+    if a.ends_with("/") or a.ends_with("\\"): a ++ b else: a ++ "/" ++ b
+
+fn is_abs_path(p: &str) -> bool:
+    if p.len() == 0: return false
+    if p[0] == '/' or p[0] == '\\': return true
+    p.len() >= 3 and p[1] == ':' and (p[2] == '/' or p[2] == '\\')
+
+fn first_trimmed_line(text: &str) -> str:
+    var end = text.len()
+    var i = 0
+    while i < text.len():
+        if text[i] == '\n' or text[i] == '\r':
+            end = i
+            break
+        i += 1
+    text.slice(0, end).trim().to_owned()
+
+fn hex_nibble(n: u32) -> str:
+    let k = (n & 15) as i64
+    "0123456789abcdef".slice(k, k + 1)
+
+fn bytes_to_hex_slice(s: &str, start: i64, count: i64) -> str:
+    var sb = StringBuilder.new()
+    var i = 0
+    while i < count:
+        let b = s[start + i] as u32
+        sb.push_str(hex_nibble(b >> 4))
+        sb.push_str(hex_nibble(b & 15))
+        i += 1
+    sb.to_str()
+
+fn list_bytes_to_hex(bytes: &List[u8], start: i64, count: i64) -> str:
+    var sb = StringBuilder.new()
+    var i = 0
+    while i < count:
+        let b = bytes[start + i] as u32
+        sb.push_str(hex_nibble(b >> 4))
+        sb.push_str(hex_nibble(b & 15))
+        i += 1
+    sb.to_str()
+
+fn hex_val(ch: u8) -> i32:
+    if ch >= '0' and ch <= '9': return (ch - '0') as i32
+    if ch >= 'a' and ch <= 'f': return (ch - 'a') as i32 + 10
+    if ch >= 'A' and ch <= 'F': return (ch - 'A') as i32 + 10
+    -1
+
+pub fn is_hex40(s: &str) -> bool:
+    if s.len() != 40: return false
+    var i = 0
+    while i < 40:
+        if hex_val(s[i]) < 0: return false
+        i += 1
+    true
+
+fn hex40_to_bytes(hex: &str) -> List[u8]:
+    let out = []
+    var i = 0
+    while i < 40:
+        let hi = hex_val(hex[i])
+        let lo = hex_val(hex[i + 1])
+        out.push(((hi << 4) | lo) as u8)
+        i += 2
+    out
+
+fn read_be_u32_str(s: &str, off: i64) -> u32:
+    let b0 = s[off] as u32
+    let b1 = s[off + 1] as u32
+    let b2 = s[off + 2] as u32
+    let b3 = s[off + 3] as u32
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+
+fn read_be_u64_str(s: &str, off: i64) -> i64:
+    let hi = read_be_u32_str(s, off) as i64
+    let lo = read_be_u32_str(s, off + 4) as i64
+    (hi << 32) | lo
+
+fn list_to_str(bytes: &List[u8]) -> str:
+    if bytes.len() == 0: return ""
+    var sb = StringBuilder.with_capacity(bytes.len())
+    for b in bytes: sb.push_byte(b)
+    sb.to_str()
+
+fn str_to_bytes(s: &str) -> List[u8]:
+    let out = []
+    var i = 0
+    while i < s.len():
+        out.push(s[i])
+        i += 1
+    out
+
+// ── SHA-1 (RFC 3174) ────────────────────────────────────────────────────────
+
+type Sha1 {
+    h0: u32,
+    h1: u32,
+    h2: u32,
+    h3: u32,
+    h4: u32,
+    buf: [u8; 64],
+    pos: i64,
+    total: u64,
+}
+
+fn Sha1.new() -> Sha1:
+    Sha1 {
+        h0: 0x67452301 as u32,
+        h1: 0xefcdab89 as u32,
+        h2: 0x98badcfe as u32,
+        h3: 0x10325476 as u32,
+        h4: 0xc3d2e1f0 as u32,
+        buf: [0 as u8; 64],
+        pos: 0,
+        total: 0 as u64,
+    }
+
+impl Sha1:
+    mut fn compress_block():
+        var w: [u32; 80] = [0 as u32; 80]
+        var i = 0
+        while i < 16:
+            let off = i * 4
+            let b0 = buf[off] as u32
+            let b1 = buf[off + 1] as u32
+            let b2 = buf[off + 2] as u32
+            let b3 = buf[off + 3] as u32
+            w[i] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+            i += 1
+        while i < 80:
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1)
+            i += 1
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var r = 0
+        while r < 80:
+            var f: u32 = 0
+            var k: u32 = 0
+            if r < 20:
+                f = (b & c) | ((~b) & d)
+                k = 0x5a827999 as u32
+            else if r < 40:
+                f = b ^ c ^ d
+                k = 0x6ed9eba1 as u32
+            else if r < 60:
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8f1bbcdc as u32
+            else:
+                f = b ^ c ^ d
+                k = 0xca62c1d6 as u32
+            let tmp = a.rotate_left(5) +% f +% e +% k +% w[r]
+            e = d
+            d = c
+            c = b.rotate_left(30)
+            b = a
+            a = tmp
+            r += 1
+        h0 = h0 +% a
+        h1 = h1 +% b
+        h2 = h2 +% c
+        h3 = h3 +% d
+        h4 = h4 +% e
+
+    mut fn update(text: &str):
+        var i = 0
+        while i < text.len():
+            buf[pos] = text[i]
+            pos += 1
+            total += 1
+            if pos == 64:
+                compress_block()
+                pos = 0
+            i += 1
+
+    mut fn finish_hex() -> str:
+        let bits = total * 8
+        buf[pos] = 0x80 as u8
+        pos += 1
+        if pos > 56:
+            while pos < 64:
+                buf[pos] = 0 as u8
+                pos += 1
+            compress_block()
+            pos = 0
+        while pos < 56:
+            buf[pos] = 0 as u8
+            pos += 1
+        var k = 0
+        while k < 8:
+            buf[56 + k] = ((bits >> ((7 - k) * 8) as u64) & 0xff) as u8
+            k += 1
+        compress_block()
+        let words: [u32; 5] = [h0, h1, h2, h3, h4]
+        var sb = StringBuilder.with_capacity(40)
+        var w = 0
+        while w < 5:
+            let word = words[w]
+            var s = 28
+            while s >= 0:
+                sb.push_str(hex_nibble(word >> s as u32))
+                s -= 4
+            w += 1
+        sb.to_str()
+
+pub fn git_blob_sha1(content: &str) -> str:
+    var hasher = Sha1.new()
+    hasher.update(f"blob {content.len()}\0")
+    hasher.update(content)
+    hasher.finish_hex()
+
+// ── File slice reading (for large .pack files) ──────────────────────────────
+
+fn read_file_chunk(path: &str, offset: i64, max_len: i64) -> Option[List[u8]]:
+    let cpath = match path.to_cstring():
+        Ok(c) => c
+        Err(_) => return None
+    let stream = fopen(cpath.as_cstr().ptr(), c"rb".ptr)
+    if stream == null: return None
+    if fseek(stream, offset, 0) != 0:
+        fclose(stream)
+        return None
+    var buf = []
+    var raw: [u8; 4096] = [0 as u8; 4096]
+    var remaining = max_len
+    while remaining > 0:
+        let want = if remaining > 4096: 4096 else: remaining
+        let got = fread(&raw mut raw[0] as *mut c_void, 1, want as u64, stream) as i64
+        if got <= 0: break
+        var i = 0
+        while i < got:
+            buf.push(raw[i])
+            i += 1
+        remaining -= got
+        if got < want: break
+    fclose(stream)
+    buf
+
+// ── Packfile & delta decoding ───────────────────────────────────────────────
+
+fn apply_git_delta(base: &List[u8], delta: &List[u8]) -> Option[List[u8]]:
+    var pos = 0
+    while pos < delta.len():
+        let b = delta[pos]
+        pos += 1
+        if (b & 0x80) == 0: break
+    var result_size: i64 = 0
+    var shift = 0
+    while pos < delta.len():
+        let b = delta[pos]
+        pos += 1
+        result_size = result_size | (((b & 0x7f) as i64) << shift)
+        shift += 7
+        if (b & 0x80) == 0: break
+    let out = []
+    while pos < delta.len():
+        let cmd = delta[pos]
+        pos += 1
+        if (cmd & 0x80) != 0:
+            var cp_off: i64 = 0
+            var cp_size: i64 = 0
+            if (cmd & 0x01) != 0:
+                if pos >= delta.len(): return None
+                cp_off = cp_off | (delta[pos] as i64)
+                pos += 1
+            if (cmd & 0x02) != 0:
+                if pos >= delta.len(): return None
+                cp_off = cp_off | ((delta[pos] as i64) << 8)
+                pos += 1
+            if (cmd & 0x04) != 0:
+                if pos >= delta.len(): return None
+                cp_off = cp_off | ((delta[pos] as i64) << 16)
+                pos += 1
+            if (cmd & 0x08) != 0:
+                if pos >= delta.len(): return None
+                cp_off = cp_off | ((delta[pos] as i64) << 24)
+                pos += 1
+            if (cmd & 0x10) != 0:
+                if pos >= delta.len(): return None
+                cp_size = cp_size | (delta[pos] as i64)
+                pos += 1
+            if (cmd & 0x20) != 0:
+                if pos >= delta.len(): return None
+                cp_size = cp_size | ((delta[pos] as i64) << 8)
+                pos += 1
+            if (cmd & 0x40) != 0:
+                if pos >= delta.len(): return None
+                cp_size = cp_size | ((delta[pos] as i64) << 16)
+                pos += 1
+            if cp_size == 0: cp_size = 0x10000
+            if cp_off < 0 or cp_off + cp_size > base.len(): return None
+            var k = 0
+            while k < cp_size:
+                out.push(base[cp_off + k])
+                k += 1
+        else if cmd != 0:
+            let lit = cmd as i64
+            if pos + lit > delta.len(): return None
+            var k = 0
+            while k < lit:
+                out.push(delta[pos + k])
+                k += 1
+            pos += lit
+        else:
+            return None
+    if out.len() != result_size: return None
+    out
+
+fn compare_sha20(idx: &str, off: i64, target: &List[u8]) -> i32:
+    var i = 0
+    while i < 20:
+        let a = idx[off + i] as i32
+        let b = target[i] as i32
+        if a != b: return a - b
+        i += 1
+    0
+
+fn find_in_pack_idx(pack: &GitPackIndex, target: &List[u8]) -> i64:
+    let idx = &pack.idx_bytes
+    if idx.len() < 1032: return -1
+    let first = target[0] as i64
+    let lo_start = if first == 0: 0 else: read_be_u32_str(idx, 8 + (first - 1) * 4) as i64
+    let hi_end = read_be_u32_str(idx, 8 + first * 4) as i64
+    let sha_table = 8 + 256 * 4
+    var lo = lo_start
+    var hi = hi_end
+    while lo < hi:
+        let mid = lo + (hi - lo) / 2
+        let cmp = compare_sha20(idx, sha_table + mid * 20, target)
+        if cmp == 0:
+            let off_table = sha_table + pack.obj_count * 20 + pack.obj_count * 4
+            let raw_off = read_be_u32_str(idx, off_table + mid * 4)
+            if (raw_off & 0x80000000 as u32) == 0:
+                return raw_off as i64
+            let large_idx = (raw_off & 0x7fffffff as u32) as i64
+            let large_table = off_table + pack.obj_count * 4
+            return read_be_u64_str(idx, large_table + large_idx * 8)
+        else if cmp < 0:
+            lo = mid + 1
+        else:
+            hi = mid
+    -1
+
+fn inflate_from_pack(pack_path: &str, zlib_offset: i64, expected_size: i64) -> Option[List[u8]]:
+    var window: i64 = expected_size + 4096
+    if window < 8192: window = 8192
+    let limit: i64 = if expected_size + 1024 > 64 * 1024 * 1024: expected_size + 1024 else: 64 * 1024 * 1024
+    var attempt = 0
+    while attempt < 8:
+        let chunk = match read_file_chunk(pack_path, zlib_offset, window):
+            Some(c) => c
+            None => return None
+        match decompress_with_limit(chunk, limit):
+            Ok(out) => return out
+            Err(_) =>
+                if chunk.len() < window: return None
+                window = window * 2
+                attempt += 1
+    None
+
+fn pack_type_name(kind_id: i32) -> str:
+    if kind_id == 1: return "commit"
+    if kind_id == 2: return "tree"
+    if kind_id == 3: return "blob"
+    if kind_id == 4: return "tag"
+    ""
+
+// ── GitRepo ─────────────────────────────────────────────────────────────────
+
+fn load_pack_indices(common_dir: &str) -> List[GitPackIndex]:
+    let pack_dir = path_join(common_dir, "objects/pack")
+    let out = []
+    let names = list_dir_text(pack_dir)
+    if names.len() == 0: return out
+    for name in names.split("\n"):
+        if not name.ends_with(".idx"): continue
+        let idx_path = path_join(pack_dir, name)
+        let pack_path = idx_path.slice(0, idx_path.len() - 4) ++ ".pack"
+        if not file_exists(pack_path): continue
+        let idx_bytes = match read_file(idx_path):
+            Ok(b) => b
+            Err(_) => continue
+        if idx_bytes.len() < 1032: continue
+        if idx_bytes[0] != 255 or idx_bytes[1] != 116 or idx_bytes[2] != 79 or idx_bytes[3] != 99: continue
+        if read_be_u32_str(idx_bytes, 4) != 2: continue
+        let obj_count = read_be_u32_str(idx_bytes, 8 + 255 * 4) as i64
+        out.push(GitPackIndex { idx_bytes, pack_path, obj_count })
+    out
+
+pub fn GitRepo.open(root: &str) -> Option[GitRepo]:
+    let dot_git = path_join(root, ".git")
+    var git_dir = ""
+    if file_exists(path_join(dot_git, "HEAD")):
+        git_dir = dot_git
+    else if file_exists(dot_git):
+        match read_file(dot_git):
+            Ok(text) =>
+                let line = first_trimmed_line(text)
+                if not line.starts_with("gitdir: "): return None
+                let raw = line.slice(8, line.len()).trim().to_owned()
+                git_dir = if is_abs_path(raw): raw else: path_join(root, raw)
+            Err(_) => return None
+    else:
+        return None
+    if not file_exists(path_join(git_dir, "HEAD")): return None
+    var common_dir = git_dir.to_owned()
+    let commondir_file = path_join(git_dir, "commondir")
+    if file_exists(commondir_file):
+        match read_file(commondir_file):
+            Ok(text) =>
+                let rel = first_trimmed_line(text)
+                if rel.len() > 0:
+                    common_dir = if is_abs_path(rel): rel else: path_join(git_dir, rel)
+            Err(_) => common_dir = git_dir.to_owned()
+    let packs = load_pack_indices(common_dir)
+    GitRepo {
+        root: root.to_owned(),
+        git_dir,
+        common_dir,
+        packs,
+    }
+
+type BlobMapCollector {
+    blobs: HashMap[str, str],
+}
+
+impl BlobMapCollector:
+    mut fn collect(repo: &GitRepo, tree_sha: &str, prefix: &str, suffix_filter: &str) -> bool:
+        let entries = match repo.read_tree(tree_sha):
+            Some(es) => es
+            None => return false
+        for e in entries:
+            let full = if prefix.len() == 0: e.name else: prefix ++ "/" ++ e.name
+            if e.kind == "tree":
+                if not collect(repo, e.sha, full, suffix_filter): return false
+            else if e.kind == "blob":
+                if suffix_filter.len() == 0 or full.ends_with(suffix_filter):
+                    blobs.insert(full, e.sha)
+        true
+
+impl GitRepo:
+    fn lookup_packed_ref(ref_name: &str) -> Option[str]:
+        let packed_path = path_join(common_dir, "packed-refs")
+        let text = match read_file(packed_path):
+            Ok(t) => t
+            Err(_) => return None
+        for line in text.split("\n"):
+            let trimmed = line.trim()
+            if trimmed.len() <= 41 or trimmed[0] == '#' or trimmed[0] == '^': continue
+            if trimmed[40] == ' ' and trimmed.slice(41, trimmed.len()) == ref_name:
+                let sha = trimmed.slice(0, 40)
+                if is_hex40(sha): return sha
+        None
+
+    fn resolve_ref_file(path: &str, depth: i32) -> Option[str]:
+        if depth > 8 or not file_exists(path): return None
+        let text = match read_file(path):
+            Ok(t) => t
+            Err(_) => return None
+        let line = first_trimmed_line(text)
+        if line.starts_with("ref: "):
+            return resolve_ref_depth(line.slice(5, line.len()).trim().to_owned(), depth + 1)
+        if is_hex40(line): return line
+        None
+
+    fn resolve_ref_depth(name: &str, depth: i32) -> Option[str]:
+        if depth > 8 or name.len() == 0: return None
+        if is_hex40(name): return name.to_owned()
+        let candidates = [
+            path_join(git_dir, name),
+            path_join(common_dir, name),
+            path_join(common_dir, "refs/" ++ name),
+            path_join(common_dir, "refs/heads/" ++ name),
+            path_join(common_dir, "refs/remotes/" ++ name),
+            path_join(common_dir, "refs/tags/" ++ name),
+        ]
+        for cand in candidates:
+            match resolve_ref_file(cand, depth):
+                Some(sha) => return sha
+                None => continue
+        let packed_names = [
+            name.to_owned(),
+            "refs/" ++ name,
+            "refs/heads/" ++ name,
+            "refs/remotes/" ++ name,
+            "refs/tags/" ++ name,
+        ]
+        for pname in packed_names:
+            match lookup_packed_ref(pname):
+                Some(sha) => return sha
+                None => continue
+        None
+
+    pub fn resolve_ref(name: &str) -> Option[str]:
+        resolve_ref_depth(name, 0)
+
+    fn read_pack_at(pack_path: &str, offset: i64, depth: i32) -> Option[GitObject]:
+        if depth > 64: return None
+        let hdr = match read_file_chunk(pack_path, offset, 64):
+            Some(h) => h
+            None => return None
+        if hdr.len() == 0: return None
+        var pos = 0
+        let first = hdr[pos]
+        pos += 1
+        let kind_id = ((first >> 4) & 7) as i32
+        var size: i64 = (first & 0x0f) as i64
+        var shift = 4
+        var cont = (first & 0x80) != 0
+        while cont:
+            if pos >= hdr.len(): return None
+            let b = hdr[pos]
+            pos += 1
+            size = size | (((b & 0x7f) as i64) << shift)
+            shift += 7
+            cont = (b & 0x80) != 0
+        if kind_id >= 1 and kind_id <= 4:
+            let data = match inflate_from_pack(pack_path, offset + pos, size):
+                Some(d) => d
+                None => return None
+            return GitObject { kind: pack_type_name(kind_id), data }
+        if kind_id == 6:
+            if pos >= hdr.len(): return None
+            var b = hdr[pos]
+            pos += 1
+            var neg: i64 = (b & 0x7f) as i64
+            while (b & 0x80) != 0:
+                if pos >= hdr.len(): return None
+                b = hdr[pos]
+                pos += 1
+                neg = ((neg + 1) << 7) | ((b & 0x7f) as i64)
+            let base = match read_pack_at(pack_path, offset - neg, depth + 1):
+                Some(o) => o
+                None => return None
+            let delta = match inflate_from_pack(pack_path, offset + pos, size):
+                Some(d) => d
+                None => return None
+            let patched = match apply_git_delta(base.data, delta):
+                Some(p) => p
+                None => return None
+            return GitObject { kind: base.kind, data: patched }
+        if kind_id == 7:
+            if pos + 20 > hdr.len(): return None
+            let base_sha = list_bytes_to_hex(hdr, pos, 20)
+            pos += 20
+            let base = match read_object_depth(base_sha, depth + 1):
+                Some(o) => o
+                None => return None
+            let delta = match inflate_from_pack(pack_path, offset + pos, size):
+                Some(d) => d
+                None => return None
+            let patched = match apply_git_delta(base.data, delta):
+                Some(p) => p
+                None => return None
+            return GitObject { kind: base.kind, data: patched }
+        None
+
+    fn read_object_depth(sha: &str, depth: i32) -> Option[GitObject]:
+        if depth > 64 or not is_hex40(sha): return None
+        let loose_path = path_join(common_dir, "objects/" ++ sha.slice(0, 2) ++ "/" ++ sha.slice(2, 40))
+        if file_exists(loose_path):
+            let raw = match read_file(loose_path):
+                Ok(r) => r
+                Err(_) => return None
+            let raw_bytes = str_to_bytes(raw)
+            let inflated = match decompress(raw_bytes):
+                Ok(d) => d
+                Err(_) => return None
+            var nul = -1
+            var i = 0
+            while i < inflated.len():
+                if inflated[i] == 0:
+                    nul = i
+                    break
+                i += 1
+            if nul <= 0: return None
+            var sp = -1
+            var j = 0
+            while j < nul:
+                if inflated[j] == ' ':
+                    sp = j
+                    break
+                j += 1
+            if sp <= 0: return None
+            var kind_sb = StringBuilder.with_capacity(sp)
+            var k = 0
+            while k < sp:
+                kind_sb.push_byte(inflated[k])
+                k += 1
+            let body = []
+            var m = nul + 1
+            while m < inflated.len():
+                body.push(inflated[m])
+                m += 1
+            return GitObject { kind: kind_sb.to_str(), data: body }
+        let target = hex40_to_bytes(sha)
+        for pack in packs:
+            let off = find_in_pack_idx(pack, target)
+            if off >= 0:
+                return read_pack_at(pack.pack_path, off, depth + 1)
+        None
+
+    pub fn read_object(sha: &str) -> Option[GitObject]:
+        read_object_depth(sha, 0)
+
+    pub fn read_blob_text(sha: &str) -> Option[str]:
+        match read_object(sha):
+            Some(obj) => if obj.kind == "blob": list_to_str(obj.data) else: None
+            None => None
+
+    pub fn commit_tree(ref_or_sha: &str) -> Option[str]:
+        let sha = match resolve_ref(ref_or_sha):
+            Some(s) => s
+            None => return None
+        var cur = sha
+        var hops = 0
+        while hops < 8:
+            let obj = match read_object(cur):
+                Some(o) => o
+                None => return None
+            if obj.kind == "tree": return cur
+            let text = list_to_str(obj.data)
+            if obj.kind == "commit":
+                for line in text.split("\n"):
+                    if line.starts_with("tree ") and line.len() >= 45:
+                        return line.slice(5, 45)
+                return None
+            if obj.kind == "tag":
+                var next_sha = ""
+                for line in text.split("\n"):
+                    if line.starts_with("object ") and line.len() >= 47:
+                        next_sha = line.slice(7, 47)
+                        break
+                if next_sha.len() != 40: return None
+                cur = next_sha
+                hops += 1
+                continue
+            return None
+        None
+
+    pub fn read_tree(tree_sha: &str) -> Option[List[GitTreeEntry]]:
+        let obj = match read_object(tree_sha):
+            Some(o) => o
+            None => return None
+        if obj.kind != "tree": return None
+        let data = &obj.data
+        let entries = []
+        var pos = 0
+        while pos < data.len():
+            var sp = pos
+            while sp < data.len() and data[sp] != ' ': sp += 1
+            if sp >= data.len(): return None
+            var mode_sb = StringBuilder.with_capacity(6)
+            var m = pos
+            while m < sp:
+                mode_sb.push_byte(data[m])
+                m += 1
+            let raw_mode = mode_sb.to_str()
+            let mode = if raw_mode.len() == 5: "0" ++ raw_mode else: raw_mode
+            var nul = sp + 1
+            while nul < data.len() and data[nul] != 0: nul += 1
+            if nul + 21 > data.len(): return None
+            var name_sb = StringBuilder.with_capacity(nul - sp - 1)
+            var n = sp + 1
+            while n < nul:
+                name_sb.push_byte(data[n])
+                n += 1
+            let entry_sha = list_bytes_to_hex(data, nul + 1, 20)
+            let entry_kind = if mode == "040000": "tree" else if mode == "160000": "commit" else: "blob"
+            entries.push(GitTreeEntry { mode, kind: entry_kind, sha: entry_sha, name: name_sb.to_str() })
+            pos = nul + 21
+        entries
+
+    /// Mirrors `git ls-tree <ref>` and `git ls-tree <ref>:<subpath>`.
+    pub fn ls_tree(spec: &str) -> Option[str]:
+        let colon = spec.find(":")
+        let ref_part = if colon >= 0: spec.slice(0, colon) else: spec.to_owned()
+        let sub_part = if colon >= 0: spec.slice(colon + 1, spec.len()) else: ""
+        var tree_sha = match commit_tree(ref_part):
+            Some(t) => t
+            None => return None
+        if sub_part.len() > 0:
+            for seg in sub_part.split("/"):
+                if seg.len() == 0: continue
+                let entries = match read_tree(tree_sha):
+                    Some(es) => es
+                    None => return None
+                var found = ""
+                for e in entries:
+                    if e.name == seg and e.kind == "tree":
+                        found = e.sha
+                        break
+                if found.len() == 0: return None
+                tree_sha = found
+        let entries = match read_tree(tree_sha):
+            Some(es) => es
+            None => return None
+        var sb = StringBuilder.new()
+        for e in entries:
+            sb.push_str(e.mode)
+            sb.push_str(" ")
+            sb.push_str(e.kind)
+            sb.push_str(" ")
+            sb.push_str(e.sha)
+            sb.push_str("\t")
+            sb.push_str(e.name)
+            sb.push_str("\n")
+        sb.to_str()
+
+    pub fn tree_blobs(ref_or_sha: &str, suffix_filter: &str) -> Option[HashMap[str, str]]:
+        let tree_sha = match commit_tree(ref_or_sha):
+            Some(t) => t
+            None => return None
+        var collector = BlobMapCollector { blobs: HashMap.new() }
+        if not collector.collect(self, tree_sha, "", suffix_filter): return None
+        collector.blobs
+
+    // ── .git/index parsing (v2, v3, v4) ─────────────────────────────────────
+
+    fn read_index_entries() -> Option[List[GitIndexEntry]]:
+        let idx_path = path_join(git_dir, "index")
+        let raw = match read_file(idx_path):
+            Ok(b) => b
+            Err(_) => return None
+        if raw.len() < 12: return None
+        if raw[0] != 'D' or raw[1] != 'I' or raw[2] != 'R' or raw[3] != 'C': return None
+        let version = read_be_u32_str(raw, 4)
+        if version < 2 or version > 4: return None
+        let count = read_be_u32_str(raw, 8) as i64
+        let entries = []
+        var pos: i64 = 12
+        var prev_path = ""
+        var idx = 0
+        while idx < count:
+            let entry_start = pos
+            if pos + 62 > raw.len(): return None
+            let stat_size = read_be_u32_str(raw, pos + 36) as i64
+            let sha = bytes_to_hex_slice(raw, pos + 40, 20)
+            let flags = ((raw[pos + 60] as u32) << 8) | (raw[pos + 61] as u32)
+            let extended = (flags & 0x4000 as u32) != 0
+            pos += 62
+            if extended and version >= 3:
+                if pos + 2 > raw.len(): return None
+                pos += 2
+            var path = ""
+            if version == 4:
+                if pos >= raw.len(): return None
+                var b = raw[pos]
+                pos += 1
+                var strip: i64 = (b & 0x7f) as i64
+                while (b & 0x80) != 0:
+                    if pos >= raw.len(): return None
+                    b = raw[pos]
+                    pos += 1
+                    strip = ((strip + 1) << 7) | ((b & 0x7f) as i64)
+                var nul = pos
+                while nul < raw.len() and raw[nul] != 0: nul += 1
+                if nul >= raw.len(): return None
+                let keep = prev_path.len() - strip
+                if keep < 0: return None
+                path = prev_path.slice(0, keep) ++ raw.slice(pos, nul)
+                pos = nul + 1
+            else:
+                var nul = pos
+                while nul < raw.len() and raw[nul] != 0: nul += 1
+                if nul >= raw.len(): return None
+                path = raw.slice(pos, nul)
+                let entry_len = (nul - entry_start) + 1
+                let rem = entry_len % 8
+                let pad = if rem == 0: 0 else: 8 - rem
+                pos = nul + 1 + pad
+            prev_path = path
+            entries.push(GitIndexEntry { path, sha, stat_size })
+            idx += 1
+        entries
+
+    // ── Worktree cleanliness for build inputs (D49/D50) ─────────────────────
+
+    /// Whether this worktree is clean of all build-input changes. Returns
+    /// `Ok(true)` when clean, `Ok(false)` when dirty, and `Err(msg)` when
+    /// the git state cannot be read (never silently treating error as clean).
+    pub fn is_clean_for_build() -> Result[bool, str]:
+        let head_blobs = match tree_blobs("HEAD", ""):
+            Some(m) => m
+            None => return Err("could not read HEAD tree")
+        let index_entries = match read_index_entries():
+            Some(es) => es
+            None => return Err("could not read .git/index")
+        var index_map: HashMap[str, str] = HashMap.new()
+        let is_win = os() == "Windows"
+        for entry in index_entries:
+            index_map.insert(entry.path, entry.sha)
+            if path_is_non_input(entry.path, false): continue
+            match head_blobs.get(entry.path):
+                Some(hsha) =>
+                    if hsha != entry.sha: return Ok(false)
+                None => return Ok(false)
+            let disk_path = path_join(root, entry.path)
+            let content = match read_file(disk_path):
+                Ok(c) => c
+                Err(_) => return Ok(false)
+            if git_blob_sha1(content) != entry.sha:
+                if is_win and content.len() == entry.stat_size and git_blob_sha1(content.replace("\r\n", "\n")) == entry.sha:
+                    continue
+                return Ok(false)
+        for (hpath, _) in head_blobs:
+            if path_is_non_input(hpath, false): continue
+            if index_map.get(hpath).is_none(): return Ok(false)
+        let ignored = load_gitignore_patterns(root)
+        let disk_files = walk_worktree_files(root, ignored)
+        for rel in disk_files:
+            if index_map.get(rel).is_some(): continue
+            if path_is_non_input(rel, true): continue
+            return Ok(false)
+        Ok(true)
+
+    /// Computes D49/D50 source identity (`<tree>-<driver_sha>-<os>_<arch>`),
+    /// matching `build/retention.with`'s `ret_source_identity` byte-for-byte.
+    pub fn source_identity(driver_sha: &str) -> Result[str, str]:
+        if driver_sha.len() != 64: return Err("driver_sha must be 64 hex chars")
+        match is_clean_for_build():
+            Ok(clean) =>
+                if not clean: return Err("worktree is dirty")
+            Err(msg) => return Err(msg)
+        let top_level = match ls_tree("HEAD"):
+            Some(t) => t
+            None => return Err("could not read HEAD tree")
+        var bench_level = ""
+        if top_level.contains("\tbenchmarks\n"):
+            bench_level = match ls_tree("HEAD:benchmarks"):
+                Some(b) => b
+                None => return Err("could not read HEAD:benchmarks tree")
+        let filtered = green_identity_inputs(top_level, bench_level)
+        let tree_hash = git_blob_sha1(filtered)
+        Ok(tree_hash ++ "-" ++ driver_sha ++ "-" ++ os() ++ "_" ++ arch())
+
+// ── Shared build-input & worktree walking helpers ───────────────────────────
+
+/// Mirrors `build/retention.with` `ret_status_is_not_input`.
+pub fn path_is_non_input(path: &str, untracked: bool) -> bool:
+    if path.starts_with("docs/") or path == "benchmarks/goose" or path.starts_with("benchmarks/goose/"): return true
+    if path.ends_with(".md") and not path.contains("/"): return true
+    untracked and path.starts_with("examples/")
+
+/// Mirrors `build/retention.with` `ret_green_identity_inputs` byte-for-byte.
+pub fn green_identity_inputs(top_level: &str, bench_level: &str) -> str:
+    var sb = StringBuilder.new()
+    for line in top_level.split("\n"):
+        if line.len() == 0: continue
+        let tab = line.find("\t")
+        let path = if tab >= 0: line.slice(tab + 1, line.len()) else: line.to_owned()
+        if path == "docs" or path.ends_with(".md"): continue
+        if path == "benchmarks":
+            for bench_line in bench_level.split("\n"):
+                if bench_line.len() == 0: continue
+                let bench_tab = bench_line.find("\t")
+                if bench_tab >= 0 and bench_line.slice(bench_tab + 1, bench_line.len()) == "goose": continue
+                sb.push_str(bench_line)
+                sb.push_str("\n")
+            continue
+        sb.push_str(line)
+        sb.push_str("\n")
+    sb.to_str()
+
+type IgnoreRule {
+    negated: bool,
+    dir_only: bool,
+    pattern: str,
+}
+
+fn load_gitignore_patterns(root: &str) -> List[IgnoreRule]:
+    let out = []
+    let raw = match read_file(path_join(root, ".gitignore")):
+        Ok(t) => t
+        Err(_) => return out
+    for line in raw.split("\n"):
+        var s = line.trim().to_owned()
+        if s.len() == 0 or s.starts_with("#"): continue
+        var negated = false
+        if s.starts_with("!"):
+            negated = true
+            s = s.slice(1, s.len())
+        var dir_only = false
+        if s.ends_with("/"):
+            dir_only = true
+            s = s.slice(0, s.len() - 1)
+        if s.starts_with("/"): s = s.slice(1, s.len())
+        if s.len() > 0:
+            out.push(IgnoreRule { negated, dir_only, pattern: s })
+    out
+
+fn glob_match_simple(pat: &str, text: &str) -> bool:
+    if pat == "*": return true
+    let star = pat.find("*")
+    if star < 0: return pat == text
+    let prefix = pat.slice(0, star)
+    let suffix = pat.slice(star + 1, pat.len())
+    text.len() >= prefix.len() + suffix.len() and text.starts_with(prefix) and text.ends_with(suffix)
+
+fn path_basename(path: &str) -> str:
+    var end = path.len()
+    while end > 0 and path[end - 1] != '/': end -= 1
+    path.slice(end, path.len())
+
+fn is_ignored_path(rel: &str, is_dir: bool, rules: &List[IgnoreRule]) -> bool:
+    if rel == ".git" or rel.starts_with(".git/"): return true
+    var ignored = false
+    let base = path_basename(rel)
+    for rule in rules:
+        if rule.dir_only and not is_dir: continue
+        let matched = if rule.pattern.contains("/"):
+            glob_match_simple(rule.pattern, rel)
+        else:
+            glob_match_simple(rule.pattern, base)
+        if matched: ignored = not rule.negated
+    ignored
+
+type PathWalker {
+    files: List[str],
+}
+
+impl PathWalker:
+    mut fn walk(root: &str, rel_dir: &str, rules: &List[IgnoreRule], suffix: &str):
+        let full_dir = if rel_dir.len() == 0: root.to_owned() else: path_join(root, rel_dir)
+        let listing = list_dir_text(full_dir)
+        if listing.len() == 0: return
+        for name in listing.split("\n"):
+            if name.len() == 0 or name == "." or name == "..": continue
+            let rel = if rel_dir.len() == 0: name.to_owned() else: rel_dir ++ "/" ++ name
+            let full = path_join(root, rel)
+            let sub = list_dir_text(full)
+            if sub.len() > 0:
+                if is_ignored_path(rel, true, rules): continue
+                walk(root, rel, rules, suffix)
+            else:
+                if is_ignored_path(rel, false, rules): continue
+                if suffix.len() == 0 or rel.ends_with(suffix):
+                    match read_file(full):
+                        Ok(_) => files.push(rel)
+                        Err(_) => continue
+
+fn walk_worktree_files(root: &str, rules: &List[IgnoreRule]) -> List[str]:
+    var walker = PathWalker { files: [] }
+    walker.walk(root, "", rules, "")
+    walker.files
+
+/// Walks all non-ignored `.with` files under `root`, pruning `.git/`, `out/`,
+/// `.deps/`, `.with/`, etc. before descending.
+pub fn walk_worktree_with_files(root: &str) -> List[str]:
+    var rules = load_gitignore_patterns(root)
+    for dir in ["out", ".deps", ".with", ".reference", "zig-out", "zig-cache", "node_modules"]:
+        rules.push(IgnoreRule { negated: false, dir_only: true, pattern: dir.to_owned() })
+    var walker = PathWalker { files: [] }
+    walker.walk(root, "", rules, ".with")
+    walker.files

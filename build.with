@@ -2570,20 +2570,19 @@ fn run_unit_return_review_action(ctx: ActionCtx) -> i32:
     let out_dir = ctx.output()
     if fs.mkdir_all(out_dir) != 0: return 1
     let root = ctx.project_info().project_root()
-    // git diff includes tracked edits and staged new files. Refuse untracked
-    // source rather than silently omit it from this review gate.
-    var untracked_args: List[str] = List.new()
-    untracked_args.push("git")
-    untracked_args.push("ls-files")
-    untracked_args.push("--others")
-    untracked_args.push("--exclude-standard")
-    untracked_args.push("--")
-    untracked_args.push("*.with")
-    let untracked = ctx.process_runner().run_capture_cwd(untracked_args, build_project_abs(root, build_project_join(out_dir, "untracked.stdout")), build_project_abs(root, build_project_join(out_dir, "untracked.stderr")), 60000, root)
-    if untracked.rc != 0:
-        ctx.diagnostics().error(f"unit-return-review: `git ls-files` failed (exit {untracked.rc}); git is required to diff against " ++ ctx.args()[0] ++ "\n" ++ untracked.stderr)
-    if untracked.stdout.trim().len() > 0:
-        ctx.diagnostics().error("unit-return-review: stage new source files so they are included in the review diff\n" ++ untracked.stdout ++ untracked.stderr)
+    // When `git` is installed in a git checkout, refuse untracked source files
+    // so they cannot escape `git diff`. When `git` is absent (or there is no
+    // .git directory), tools/unit_return_review.with walks the working tree
+    // directly and reviews untracked `.with` files too (#1915).
+    if fs.exists(".git"):
+        let git_probe = ctx.process_runner().run_capture_cwd(["git", "--version"], build_project_abs(root, build_project_join(out_dir, "git-version.stdout")), build_project_abs(root, build_project_join(out_dir, "git-version.stderr")), 30000, root)
+        if git_probe.rc == 0:
+            let untracked_args = ["git", "ls-files", "--others", "--exclude-standard", "--", "*.with"]
+            let untracked = ctx.process_runner().run_capture_cwd(untracked_args, build_project_abs(root, build_project_join(out_dir, "untracked.stdout")), build_project_abs(root, build_project_join(out_dir, "untracked.stderr")), 60000, root)
+            if untracked.rc != 0:
+                ctx.diagnostics().error(f"unit-return-review: `git ls-files` failed (exit {untracked.rc})\n" ++ untracked.stderr)
+            if untracked.stdout.trim().len() > 0:
+                ctx.diagnostics().error("unit-return-review: stage new source files so they are included in the review diff\n" ++ untracked.stdout ++ untracked.stderr)
     var args: List[str] = List.new()
     args.push(build_project_abs(root, ctx.inputs()[0]))
     args.push("run")
@@ -4597,6 +4596,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     unit_review.action = run_unit_return_review_action
     unit_review = unit_review.input(release_compiler_bin("with"))
     unit_review = unit_review.input("tools/unit_return_review.with")
+    unit_review = unit_review.input("tools/git/read.with")
     unit_review = unit_review.input("src/UnitReturnReview.with")
     unit_review = unit_review.input("docs/unit-return-reviews.tsv")
     let unit_review_base = env("WITH_UNIT_RETURN_BASE")

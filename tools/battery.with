@@ -46,6 +46,7 @@ use std.os
 use std.process
 use std.thread
 use std.time
+use git.read
 
 fn seed -> str: if os() == "Windows": "src/main.exe" else: "src/main"
 
@@ -132,7 +133,16 @@ fn clear_build_runner_test_scratch():
 // dirties the tree; an untracked path dirties it only if it could be a build
 // input (docs/, examples/ and top-level *.md are not).
 fn tree_is_clean -> bool:
-    if run_to_files(&["git", "status", "--porcelain"], "out/battery/git-status.txt", "out/battery/git-status.err", 0).code != 0: return false
+    let status = run_to_files(&["git", "status", "--porcelain"], "out/battery/git-status.txt", "out/battery/git-status.err", 0)
+    if status.code != 0:
+        if run_to_files(&["git", "--version"], "out/battery/git-version.txt", "out/battery/git-version.err", 0).code == 0:
+            return false
+        match GitRepo.open("."):
+            Some(repo) =>
+                match repo.is_clean_for_build():
+                    Ok(clean) => return clean
+                    Err(_) => return false
+            None => return false
     let text = read_file("out/battery/git-status.txt") ?? ""
     for line in text.split("\n"):
         if line.len() == 0: continue
@@ -141,6 +151,15 @@ fn tree_is_clean -> bool:
         let not_input = path.starts_with("examples/") or path.starts_with("docs/") or (path.ends_with(".md") and not path.contains("/"))
         if not not_input: return false
     true
+
+fn read_head_full -> str:
+    match GitRepo.open("."):
+        Some(repo) =>
+            match repo.resolve_ref("HEAD"):
+                Some(sha) => return sha
+                None => ()
+        None => ()
+    output_line(&["git", "rev-parse", "HEAD"])
 
 fn slot_dir -> str: env("HOME") ++ "/.local/with-green/battery-slots"
 
@@ -312,14 +331,14 @@ if not tree_is_clean():
 clear_runtime_dirs_on_seed_change()
 clear_old_spelling_generated_modules()
 clear_build_runner_test_scratch()
-let head = output_line(&["git", "rev-parse", "--short", "HEAD"])
-assert(head.len() > 0)
+let head_full = read_head_full()
+assert(head_full.len() >= 40)
+let head = head_full.slice(0, 9)
 assert(write_file("out/battery/head.txt", head ++ "\n") == 0)
 // Sources a battery already passed have nothing to bless: the green is keyed
 // on the committed inputs without docs/ and top-level *.md (D49), so a change
 // confined to documents finds its parent's green and costs no run. Asked
 // before a slot is taken; it builds nothing.
-let head_full = output_line(&["git", "rev-parse", "HEAD"])
 assert(write_file("out/battery/head-full.txt", head_full ++ "\n") == 0)
 // The children inherit WITH (the pinned seed drives, never a PATH compiler).
 let cwd = current_dir()

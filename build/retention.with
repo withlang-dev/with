@@ -505,28 +505,80 @@ fn ret_test_green_fingerprint(ctx: &ActionCtx) -> str:
     if combined.len() == 0: return ""
     ret_sha256_text(ctx, "test-green-inputs", combined)
 
-fn ret_read_git_head(fs: &ToolFs) -> str:
-    if not fs.exists(".git/HEAD"): return ""
-    let head = ret_first_line(fs.read_text(".git/HEAD"))
+fn ret_resolve_git_dirs(ctx: &ActionCtx) -> List[str]:
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+    var git_dir = ""
+    if fs.exists(".git/HEAD"):
+        git_dir = ret_abs(root, ".git")
+    else if fs.exists(".git"):
+        let line = ret_first_line(fs.read_text(".git"))
+        if line.starts_with("gitdir: "):
+            let raw = ret_trim(line.slice(8, line.len()))
+            git_dir = ret_abs(root, raw)
+    if git_dir.len() == 0 or not fs.host_exists(ret_join(git_dir, "HEAD")):
+        return []
+    var common_dir = retention_owned_text(git_dir)
+    let commondir_path = ret_join(git_dir, "commondir")
+    if fs.host_exists(commondir_path):
+        let rel = ret_first_line(fs.host_read_text(commondir_path))
+        if rel.len() > 0:
+            common_dir = ret_abs(git_dir, rel)
+    [git_dir, common_dir]
+
+fn ret_read_git_head(ctx: &ActionCtx) -> str:
+    let dirs = ret_resolve_git_dirs(ctx)
+    if dirs.len() < 2: return ""
+    let fs = ctx.fs()
+    let git_dir = dirs[0]
+    let common_dir = dirs[1]
+    let head = ret_first_line(fs.host_read_text(ret_join(git_dir, "HEAD")))
     if head.len() == 0: return ""
     if head.starts_with("ref: "):
         let ref_path = head.slice(5, head.len())
-        let loose_path = ".git/" ++ ref_path
-        if fs.exists(loose_path):
-            let loose = ret_first_line(fs.read_text(loose_path))
+        let local_ref = ret_join(git_dir, ref_path)
+        if fs.host_exists(local_ref):
+            let loose = ret_first_line(fs.host_read_text(local_ref))
             if loose.len() >= 40: return loose.slice(0, 40)
-        if fs.exists(".git/packed-refs"):
-            for line in ret_split_lines(fs.read_text(".git/packed-refs")):
+        let common_ref = ret_join(common_dir, ref_path)
+        if fs.host_exists(common_ref):
+            let loose = ret_first_line(fs.host_read_text(common_ref))
+            if loose.len() >= 40: return loose.slice(0, 40)
+        let packed = ret_join(common_dir, "packed-refs")
+        if fs.host_exists(packed):
+            for line in ret_split_lines(fs.host_read_text(packed)):
                 if line.len() > 41 and line[0] != 35 and line.slice(41, line.len()) == ref_path:
                     return line.slice(0, 40)
         return ""
     if head.len() >= 40: head.slice(0, 40) else: ""
 
-fn ret_git_commit(ctx: &ActionCtx) -> str:
-    let direct = ret_read_git_head(ctx.fs())
+pub fn ret_git_commit(ctx: &ActionCtx) -> str:
+    let direct = ret_read_git_head(ctx)
     if direct.len() >= 40: return direct
     let args = ["git", "rev-parse", "HEAD"]
     ret_run_first_line(ctx, "git-head", args, 30000)
+
+fn ret_git_available(ctx: &ActionCtx) -> bool:
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+    let dir = ret_join("out/command", ctx.target_name())
+    if fs.mkdir_all(dir) != 0: return false
+    let args = ["git", "--version"]
+    let probe = ctx.process_runner().run_capture(args, ret_abs(root, ret_join(dir, "git-version.stdout")), ret_abs(root, ret_join(dir, "git-version.stderr")), 30000)
+    probe.rc == 0
+
+fn ret_run_git_read(ctx: &ActionCtx, label: &str, sub_args: &List[str]) -> str:
+    let fs = ctx.fs()
+    let root = ctx.project_info().project_root()
+    let dir = ret_join("out/command", ctx.target_name())
+    if fs.mkdir_all(dir) != 0: return ""
+    let driver = compiler_resolve_command_file(ctx, dir, compiler_resolve_seed(ctx))
+    if driver.len() == 0: return ""
+    let args = [driver, "run", ret_abs(root, "tools/git_read.with")]
+    for a in sub_args: args.push(retention_owned_text(a))
+    let result = ctx.process_runner().run_capture_cwd(args, ret_abs(root, ret_join(dir, label ++ ".stdout")), ret_abs(root, ret_join(dir, label ++ ".stderr")), 120000, root)
+    if result.rc != 0: return ""
+    ret_first_line(result.stdout)
 
 // ── green evidence is keyed on what was tested (Eric, 2026-09-20) ───────────
 // The compiler binary names a commit (its version ends in -g<hash>) and its
@@ -564,7 +616,9 @@ fn ret_worktree_is_clean(ctx: &ActionCtx) -> bool:
     if fs.mkdir_all(dir) != 0: return false
     let args = ["git", "status", "--porcelain"]
     let result = ctx.process_runner().run_capture(args, ret_abs(root, ret_join(dir, "git-status.stdout")), ret_abs(root, ret_join(dir, "git-status.stderr")), 60000)
-    if result.rc != 0: return false
+    if result.rc != 0:
+        if ret_git_available(ctx): return false
+        return ret_run_git_read(ctx, "git-read-clean", ["is-clean"]) == "clean"
     for line in ret_split_lines(result.stdout):
         if line.len() == 0: continue
         if ret_status_is_not_input(line): continue
@@ -609,25 +663,21 @@ fn ret_run_all(ctx: &ActionCtx, label: &str, args: &List[str], timeout_ms: i32) 
     result.stdout.clone()
 
 pub fn ret_source_identity(ctx: &ActionCtx, driver_sha: &str) -> str:
-    if driver_sha.len() != 64 or not ret_worktree_is_clean(ctx): return ""
-    let top_args: List[str] = List.new()
-    top_args.push("git")
-    top_args.push("ls-tree")
-    top_args.push("HEAD")
+    if driver_sha.len() != 64: return ""
+    if not ret_git_available(ctx):
+        // #1915: compute the exact D49/D50 source identity directly from .git
+        // without spawning a host `git` binary. Returns "" on dirty/missing .git.
+        return ret_run_git_read(ctx, "git-read-identity", ["source-identity", retention_owned_text(driver_sha)])
+    if not ret_worktree_is_clean(ctx): return ""
+    let top_args = ["git", "ls-tree", "HEAD"]
     let top_level = ret_run_all(ctx, "git-ls-tree", top_args, 30000)
     if top_level.len() == 0: return ""
-    let bench_args: List[str] = List.new()
-    bench_args.push("git")
-    bench_args.push("ls-tree")
-    bench_args.push("HEAD:benchmarks")
+    let bench_args = ["git", "ls-tree", "HEAD:benchmarks"]
     let bench_level = ret_run_all(ctx, "git-ls-tree-benchmarks", bench_args, 30000)
     if top_level.contains("\tbenchmarks\n") and bench_level.len() == 0: return ""
     let listing = ret_join(ret_join("out/command", ctx.target_name()), "green-inputs.txt")
     if ctx.fs().write_text(listing, ret_green_identity_inputs(top_level, bench_level)) != 0: return ""
-    let hash_args: List[str] = List.new()
-    hash_args.push("git")
-    hash_args.push("hash-object")
-    hash_args.push(listing)
+    let hash_args = ["git", "hash-object", listing]
     let tree = ret_run_first_line(ctx, "git-hash-object", hash_args, 30000)
     if tree.len() < 40: return ""
     tree ++ "-" ++ driver_sha ++ "-" ++ os() ++ "_" ++ arch()

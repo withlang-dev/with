@@ -1,0 +1,403 @@
+//! expect-stdout: ok
+
+// #1915: verify git-free gate tooling (`tools/git_read.with` and
+// `tools/unit_return_review.with`) runs cleanly with ZERO `git` on PATH,
+// matches real `git` byte-for-byte on this repository, enforces D49/D50
+// dirty-tree refusal, and catches unreviewed `-> Unit` annotations in
+// modified, untracked, and tarball (no-`.git`) files.
+
+use std.fs
+use std.os
+use std.process
+use std.string.StringBuilder
+use std.zlib
+
+fn exe_suffix() -> str:
+    if os() == "Windows": ".exe" else: ""
+
+fn no_git_path() -> str:
+    if os() == "Windows": "C:\\Windows\\System32" else: "/nonexistent"
+
+fn abs_path(cwd: &str, rel: &str) -> str:
+    if rel.len() > 0 and (rel[0] == '/' or rel[0] == '\\'): return rel.to_owned()
+    if rel.len() >= 3 and rel[1] == ':' and (rel[2] == '/' or rel[2] == '\\'): return rel.to_owned()
+    cwd ++ "/" ++ rel
+
+fn find_compiler(cwd: &str) -> str:
+    let explicit = env("WITH")
+    if explicit.len() > 0 and file_exists(explicit): return abs_path(cwd, explicit)
+    for cand in ["out/release/bin/with" ++ exe_suffix(), "out/bootstrap/bin/with-stage1" ++ exe_suffix(), "src/main" ++ exe_suffix()]:
+        if file_exists(cand): return abs_path(cwd, cand)
+    assert(false)
+    ""
+
+fn put(path: &str, text: &str):
+    assert(write_file(path, text) == 0)
+
+type ByteBuf {
+    data: List[u8],
+}
+
+impl ByteBuf:
+    mut fn push_u8(v: u8):
+        data.push(v)
+
+    mut fn push_be_u32(v: u32):
+        data.push(((v >> 24) & 0xff) as u8)
+        data.push(((v >> 16) & 0xff) as u8)
+        data.push(((v >> 8) & 0xff) as u8)
+        data.push((v & 0xff) as u8)
+
+    mut fn push_str(s: &str):
+        var i = 0
+        while i < s.len():
+            data.push(s[i])
+            i += 1
+
+    mut fn push_hex20(hex: &str):
+        var i = 0
+        while i < 40:
+            data.push(((hex_val(hex[i]) << 4) | hex_val(hex[i + 1])) as u8)
+            i += 2
+
+fn hex_val(ch: u8) -> u32:
+    if ch >= '0' and ch <= '9': return (ch - '0') as u32
+    if ch >= 'a' and ch <= 'f': return (ch - 'a') as u32 + 10
+    (ch - 'A') as u32 + 10
+
+fn hex_nibble(n: u32) -> str:
+    let k = (n & 15) as i64
+    "0123456789abcdef".slice(k, k + 1)
+
+fn sha1_hex(data: &List[u8]) -> str:
+    var h0: u32 = 0x67452301 as u32
+    var h1: u32 = 0xefcdab89 as u32
+    var h2: u32 = 0x98badcfe as u32
+    var h3: u32 = 0x10325476 as u32
+    var h4: u32 = 0xc3d2e1f0 as u32
+    var padded = []
+    for b in data: padded.push(b)
+    let bit_len = (data.len() as u64) * 8
+    padded.push(0x80 as u8)
+    while (padded.len() % 64) != 56: padded.push(0 as u8)
+    var k = 0
+    while k < 8:
+        padded.push(((bit_len >> ((7 - k) * 8) as u64) & 0xff) as u8)
+        k += 1
+    var off = 0
+    while off < padded.len():
+        var w: [u32; 80] = [0 as u32; 80]
+        var i = 0
+        while i < 16:
+            let p = off + i * 4
+            w[i] = ((padded[p] as u32) << 24) | ((padded[p + 1] as u32) << 16) | ((padded[p + 2] as u32) << 8) | (padded[p + 3] as u32)
+            i += 1
+        while i < 80:
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1)
+            i += 1
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var r = 0
+        while r < 80:
+            var f: u32 = 0
+            var kk: u32 = 0
+            if r < 20:
+                f = (b & c) | ((~b) & d)
+                kk = 0x5a827999 as u32
+            else if r < 40:
+                f = b ^ c ^ d
+                kk = 0x6ed9eba1 as u32
+            else if r < 60:
+                f = (b & c) | (b & d) | (c & d)
+                kk = 0x8f1bbcdc as u32
+            else:
+                f = b ^ c ^ d
+                kk = 0xca62c1d6 as u32
+            let tmp = a.rotate_left(5) +% f +% e +% kk +% w[r]
+            e = d
+            d = c
+            c = b.rotate_left(30)
+            b = a
+            a = tmp
+            r += 1
+        h0 = h0 +% a
+        h1 = h1 +% b
+        h2 = h2 +% c
+        h3 = h3 +% d
+        h4 = h4 +% e
+        off += 64
+    let words: [u32; 5] = [h0, h1, h2, h3, h4]
+    var sb = StringBuilder.with_capacity(40)
+    for w in words:
+        var s = 28
+        while s >= 0:
+            sb.push_str(hex_nibble(w >> s as u32))
+            s -= 4
+    sb.to_str()
+
+fn bytes_to_str(bytes: &List[u8]) -> str:
+    var sb = StringBuilder.with_capacity(bytes.len())
+    for b in bytes: sb.push_byte(b)
+    sb.to_str()
+
+fn write_loose_object(git_dir: &str, kind: &str, body: &List[u8]) -> str:
+    var full = ByteBuf { data: [] }
+    full.push_str(kind ++ f" {body.len()}\0")
+    for b in body: full.push_u8(b)
+    let sha = sha1_hex(full.data)
+    let compressed = compress(full.data).unwrap()
+    let obj_dir = git_dir ++ "/objects/" ++ sha.slice(0, 2)
+    assert(mkdir_p(obj_dir) == 0)
+    put(obj_dir ++ "/" ++ sha.slice(2, 40), bytes_to_str(compressed))
+    sha
+
+fn write_blob_object(git_dir: &str, text: &str) -> str:
+    var body = ByteBuf { data: [] }
+    body.push_str(text)
+    write_loose_object(git_dir, "blob", body.data)
+
+fn write_tree_object(git_dir: &str, entries: &List[(str, str, str)]) -> str:
+    var body = ByteBuf { data: [] }
+    for (mode, name, sha) in entries:
+        body.push_str(mode ++ " " ++ name ++ "\0")
+        body.push_hex20(sha)
+    write_loose_object(git_dir, "tree", body.data)
+
+fn write_index_v2(git_dir: &str, entries: &List[(str, str, i64)]):
+    var raw = ByteBuf { data: [] }
+    raw.push_str("DIRC")
+    raw.push_be_u32(2 as u32)
+    raw.push_be_u32(entries.len() as u32)
+    for (path, sha, size) in entries:
+        let start = raw.data.len()
+        var z = 0
+        while z < 6:
+            raw.push_be_u32(0 as u32)
+            z += 1
+        raw.push_be_u32(0o100644 as u32)
+        raw.push_be_u32(0 as u32)
+        raw.push_be_u32(0 as u32)
+        raw.push_be_u32(size as u32)
+        raw.push_hex20(sha)
+        let plen = path.len() as u32
+        raw.push_u8(((plen >> 8) & 0x0f) as u8)
+        raw.push_u8((plen & 0xff) as u8)
+        raw.push_str(path)
+        raw.push_u8(0 as u8)
+        while ((raw.data.len() - start) % 8) != 0: raw.push_u8(0 as u8)
+    put(git_dir ++ "/index", bytes_to_str(raw.data))
+
+fn capture(cwd: &str, argv: &List[str], tag: &str, scratch: &str) -> (i32, str, str):
+    let outp = scratch ++ "/" ++ tag ++ ".stdout"
+    let errp = scratch ++ "/" ++ tag ++ ".stderr"
+    let done = run_to_files_in(cwd, argv, outp, errp)
+    (done.code, read_file(outp) ?? "", read_file(errp) ?? "")
+
+fn main:
+    let cwd = current_dir()
+    let compiler = find_compiler(cwd)
+    let scratch = abs_path(cwd, f"out/test-scratch/git-free-gates-{pid()}")
+    remove_tree(scratch)
+    let bin_dir = scratch ++ "/bin"
+    assert(mkdir_p(bin_dir) == 0)
+
+    // Compile the two tools once so all sub-invocations run in milliseconds.
+    let git_read_bin = bin_dir ++ "/git_read" ++ exe_suffix()
+    let review_bin = bin_dir ++ "/unit_return_review" ++ exe_suffix()
+    let (b1, _, e1) = capture(cwd, &[compiler, "build", "tools/git_read.with", "-o", git_read_bin], "build-git-read", scratch)
+    assert(b1 == 0)
+    let (b2, _, e2) = capture(cwd, &[compiler, "build", "tools/unit_return_review.with", "-o", review_bin], "build-review", scratch)
+    assert(b2 == 0)
+
+    // Capture real git ground truth before stripping PATH (when git is present).
+    let orig_path = env("PATH")
+    let (git_probe_rc, _, _) = capture(cwd, &["git", "--version"], "git-probe", scratch)
+    var real_head = ""
+    var real_ls_head = ""
+    var real_ls_bench = ""
+    var real_hash_build = ""
+    if git_probe_rc == 0 and file_exists(".git"):
+        let (r1, o1, _) = capture(cwd, &["git", "rev-parse", "HEAD"], "real-head", scratch)
+        assert(r1 == 0)
+        real_head = o1.trim().to_owned()
+        let (r2, o2, _) = capture(cwd, &["git", "ls-tree", "HEAD"], "real-ls-head", scratch)
+        assert(r2 == 0)
+        real_ls_head = o2
+        let (r3, o3, _) = capture(cwd, &["git", "ls-tree", "HEAD:benchmarks"], "real-ls-bench", scratch)
+        assert(r3 == 0)
+        real_ls_bench = o3
+        let (r4, o4, _) = capture(cwd, &["git", "hash-object", "build.with"], "real-hash", scratch)
+        assert(r4 == 0)
+        real_hash_build = o4.trim().to_owned()
+
+    // Strip `git` from PATH for EVERY assertion below.
+    assert(set_env("PATH", no_git_path()) == 0)
+
+    // 1. Real repository checks (worktree/clone + packfiles) with ZERO git on PATH.
+    if file_exists(".git"):
+        let (h_rc, h_out, _) = capture(cwd, &[git_read_bin, "head"], "no-git-head", scratch)
+        assert(h_rc == 0)
+        assert(h_out.trim().len() == 40)
+        let (lt_rc, lt_out, _) = capture(cwd, &[git_read_bin, "ls-tree", "HEAD"], "no-git-ls-head", scratch)
+        assert(lt_rc == 0)
+        assert(lt_out.contains("\tbuild.with\n"))
+        let (lb_rc, lb_out, _) = capture(cwd, &[git_read_bin, "ls-tree", "HEAD:benchmarks"], "no-git-ls-bench", scratch)
+        assert(lb_rc == 0)
+        assert(lb_out.contains("\trun.with\n"))
+        let (ho_rc, ho_out, _) = capture(cwd, &[git_read_bin, "hash-object", "build.with"], "no-git-hash", scratch)
+        assert(ho_rc == 0)
+        assert(ho_out.trim().len() == 40)
+        if real_head.len() == 40:
+            assert(h_out.trim() == real_head)
+            assert(lt_out == real_ls_head)
+            assert(lb_out == real_ls_bench)
+            assert(ho_out.trim() == real_hash_build)
+        // End-to-end `with run tools/unit_return_review.with HEAD` with no git on PATH.
+        let (ur_rc, ur_out, _) = capture(cwd, &[compiler, "run", "tools/unit_return_review.with", "HEAD"], "no-git-real-review", scratch)
+        assert(ur_rc == 0)
+        assert(ur_out.contains("unit-return-review: ok"))
+
+    // 2. Hermetic synthetic `.git` repository (runs even on a zero-git host!).
+    let repo = scratch ++ "/repo"
+    let git_dir = repo ++ "/.git"
+    assert(mkdir_p(repo ++ "/src") == 0)
+    assert(mkdir_p(repo ++ "/docs") == 0)
+    assert(mkdir_p(repo ++ "/benchmarks/goose") == 0)
+    assert(mkdir_p(git_dir ++ "/refs/heads") == 0)
+    assert(mkdir_p(git_dir ++ "/refs/remotes/origin") == 0)
+
+    let gitignore_txt = "out/\n*.tmp\n"
+    let readme_txt = "readme\n"
+    let app_txt = "pub fn greet(n: i32): print(f\"{n}\")\n"
+    let reviews_txt = "# header\nsrc/app.with\tfn allowed ( ) -> Unit\tdeliberate test reason\n"
+    let bench_run_txt = "fn main: print(\"ok\")\n"
+    let goose_txt = "doc\n"
+
+    put(repo ++ "/.gitignore", gitignore_txt)
+    put(repo ++ "/README.md", readme_txt)
+    put(repo ++ "/src/app.with", app_txt)
+    put(repo ++ "/docs/unit-return-reviews.tsv", reviews_txt)
+    put(repo ++ "/benchmarks/run.with", bench_run_txt)
+    put(repo ++ "/benchmarks/goose/note.md", goose_txt)
+
+    let b_gitignore = write_blob_object(git_dir, gitignore_txt)
+    let b_readme = write_blob_object(git_dir, readme_txt)
+    let b_app = write_blob_object(git_dir, app_txt)
+    let b_reviews = write_blob_object(git_dir, reviews_txt)
+    let b_bench_run = write_blob_object(git_dir, bench_run_txt)
+    let b_goose = write_blob_object(git_dir, goose_txt)
+
+    let t_src = write_tree_object(git_dir, &[("100644", "app.with", b_app)])
+    let t_docs = write_tree_object(git_dir, &[("100644", "unit-return-reviews.tsv", b_reviews)])
+    let t_goose = write_tree_object(git_dir, &[("100644", "note.md", b_goose)])
+    let t_bench = write_tree_object(git_dir, &[("40000", "goose", t_goose), ("100644", "run.with", b_bench_run)])
+    let t_root = write_tree_object(git_dir, &[
+        ("100644", ".gitignore", b_gitignore),
+        ("100644", "README.md", b_readme),
+        ("40000", "benchmarks", t_bench),
+        ("40000", "docs", t_docs),
+        ("40000", "src", t_src),
+    ])
+    var commit_body = ByteBuf { data: [] }
+    commit_body.push_str("tree " ++ t_root ++ "\nauthor T <t@t> 1 +0000\ncommitter T <t@t> 1 +0000\n\ninit\n")
+    let commit_sha = write_loose_object(git_dir, "commit", commit_body.data)
+    put(git_dir ++ "/HEAD", "ref: refs/heads/main\n")
+    put(git_dir ++ "/refs/heads/main", commit_sha ++ "\n")
+    put(git_dir ++ "/refs/remotes/origin/main", commit_sha ++ "\n")
+    write_index_v2(git_dir, &[
+        (".gitignore", b_gitignore, gitignore_txt.len()),
+        ("README.md", b_readme, readme_txt.len()),
+        ("benchmarks/goose/note.md", b_goose, goose_txt.len()),
+        ("benchmarks/run.with", b_bench_run, bench_run_txt.len()),
+        ("docs/unit-return-reviews.tsv", b_reviews, reviews_txt.len()),
+        ("src/app.with", b_app, app_txt.len()),
+    ])
+
+    let fake_driver = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+    // 2a. Clean repo: is-clean ok, source-identity ok, unit-return-review ok.
+    let (c1, co1, _) = capture(repo, &[git_read_bin, "is-clean"], "syn-clean", scratch)
+    assert(c1 == 0)
+    assert(co1.trim() == "clean")
+    let (id1, ido1, _) = capture(repo, &[git_read_bin, "source-identity", fake_driver], "syn-id", scratch)
+    assert(id1 == 0)
+    assert(ido1.trim().ends_with("-" ++ fake_driver ++ "-" ++ os() ++ "_" ++ arch()))
+    let (ur1, uro1, _) = capture(repo, &[review_bin, "origin/main"], "syn-ur-clean", scratch)
+    assert(ur1 == 0)
+    assert(uro1.contains("unit-return-review: ok"))
+
+    // 2b. Non-input changes (README.md, docs/, untracked examples/) keep tree clean (D49/D50).
+    put(repo ++ "/README.md", "edited readme\n")
+    put(repo ++ "/docs/extra.txt", "new doc\n")
+    assert(mkdir_p(repo ++ "/examples") == 0)
+    put(repo ++ "/examples/scratch.with", "fn main: print(\"hi\")\n")
+    let (c2, _, _) = capture(repo, &[git_read_bin, "is-clean"], "syn-docs-clean", scratch)
+    assert(c2 == 0)
+    let (id2, ido2, _) = capture(repo, &[git_read_bin, "source-identity", fake_driver], "syn-docs-id", scratch)
+    assert(id2 == 0)
+    assert(ido2.trim() == ido1.trim())
+    remove_file(repo ++ "/examples/scratch.with")
+
+    // 2c. Untracked build input dirties the worktree; source-identity refuses it.
+    put(repo ++ "/src/new_file.with", "fn helper(): print(\"ok\")\n")
+    let (c3, _, _) = capture(repo, &[git_read_bin, "is-clean"], "syn-untracked-dirty", scratch)
+    assert(c3 != 0)
+    let (id3, _, _) = capture(repo, &[git_read_bin, "source-identity", fake_driver], "syn-untracked-id", scratch)
+    assert(id3 != 0)
+    remove_file(repo ++ "/src/new_file.with")
+
+    // 2d. Modified .with adding unreviewed `-> Unit` fails review loudly.
+    put(repo ++ "/src/app.with", app_txt ++ "pub fn bad() -> Unit: ()\n")
+    let (c4, _, _) = capture(repo, &[git_read_bin, "is-clean"], "syn-mod-dirty", scratch)
+    assert(c4 != 0)
+    let (ur2, _, ure2) = capture(repo, &[review_bin, "origin/main"], "syn-ur-bad", scratch)
+    assert(ur2 == 1)
+    assert(ure2.contains("fn bad ( ) -> Unit"))
+
+    // 2e. Modified .with adding reviewed `-> Unit` passes review.
+    put(repo ++ "/src/app.with", app_txt ++ "fn allowed() -> Unit: ()\n")
+    let (ur3, uro3, _) = capture(repo, &[review_bin, "origin/main"], "syn-ur-reviewed", scratch)
+    assert(ur3 == 0)
+    assert(uro3.contains("reviewed: src/app.with\tfn allowed ( ) -> Unit"))
+
+    // 2f. Untracked .with adding unreviewed `-> Unit` is caught in git-free mode.
+    put(repo ++ "/src/app.with", app_txt)
+    put(repo ++ "/src/untracked_bad.with", "fn sneaky() -> Unit: ()\n")
+    let (ur4, _, ure4) = capture(repo, &[review_bin, "origin/main"], "syn-ur-untracked", scratch)
+    assert(ur4 == 1)
+    assert(ure4.contains("fn sneaky ( ) -> Unit"))
+    remove_file(repo ++ "/src/untracked_bad.with")
+
+    // 2g. Missing base ref fails loudly.
+    let (ur5, _, _) = capture(repo, &[review_bin, "no-such-base-ref"], "syn-ur-missing-base", scratch)
+    assert(ur5 != 0)
+
+    // 3. Tarball directory (NO `.git` at all) with ZERO git on PATH.
+    let tarball = scratch ++ "/tarball"
+    assert(mkdir_p(tarball ++ "/src") == 0)
+    assert(mkdir_p(tarball ++ "/docs") == 0)
+    put(tarball ++ "/docs/unit-return-reviews.tsv", reviews_txt)
+    put(tarball ++ "/src/app.with", "fn allowed() -> Unit: ()\n")
+
+    // Missing `.git` must NEVER be treated as clean.
+    let (tc1, _, _) = capture(tarball, &[git_read_bin, "is-clean"], "tar-clean", scratch)
+    assert(tc1 != 0)
+    let (tid1, _, _) = capture(tarball, &[git_read_bin, "source-identity", fake_driver], "tar-id", scratch)
+    assert(tid1 != 0)
+
+    // Tarball unit-return-review scans all `.with` files directly against reviews.tsv.
+    let (tur1, turo1, _) = capture(tarball, &[review_bin, "origin/main"], "tar-ur-ok", scratch)
+    assert(tur1 == 0)
+    assert(turo1.contains("unit-return-review: ok"))
+
+    put(tarball ++ "/src/app.with", "fn allowed() -> Unit: ()\nfn unreviewed() -> Unit: ()\n")
+    let (tur2, _, ture2) = capture(tarball, &[review_bin, "origin/main"], "tar-ur-bad", scratch)
+    assert(tur2 == 1)
+    assert(ture2.contains("fn unreviewed ( ) -> Unit"))
+
+    assert(set_env("PATH", orig_path) == 0)
+    remove_tree(scratch)
+    print("ok")

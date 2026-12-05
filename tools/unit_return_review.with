@@ -1,14 +1,23 @@
 // Run from the repository root: with run tools/unit_return_review.with BASE
 // BASE must be the target branch (or the explicit pre-change commit).
-// Git emits whole files; the With lexer compares declarations, not diff lines.
+// When `git` is installed in a git checkout, git emits whole files and the
+// With lexer compares declarations, not diff lines. When `git` is absent
+// (#1915), `.git` is read directly in pure With (comparing every working-tree
+// `.with` file, including untracked ones, against BASE); when no `.git`
+// exists (e.g. a clean source tarball), every `.with` file is checked against
+// docs/unit-return-reviews.tsv directly.
 use std.fs
 use std.process
 use UnitReturnReview
+use git.read
 
 fn corpus_dir_of(path: &str) -> str:
     var end = path.len()
     while end > 0 and path[end - 1] != '/': end = end - 1
     if end == 0: "." else: path.slice(0, end - 1)
+
+fn is_corpus_file(path: &str) -> bool:
+    path.starts_with("test/corpora/") or file_exists(corpus_dir_of(path) ++ "/corpus.stamp")
 
 fn review_file(path: &str, before: &str, after: &str, reviews: &str) -> i32:
     var missing: i32 = 0
@@ -16,7 +25,7 @@ fn review_file(path: &str, before: &str, after: &str, reviews: &str) -> i32:
     // A migrated corpus (a directory carrying corpus.stamp, the checked-in
     // test corpora) is the migrator's spelling, reviewed once at the migrator
     // (#1838), never per generated file.
-    if path.starts_with("test/corpora/") or file_exists(corpus_dir_of(path) ++ "/corpus.stamp"): return missing
+    if is_corpus_file(path): return missing
     for signature in added_unit_returns(before, after):
         if unit_return_reviewed(reviews, path, signature):
             print("reviewed: " ++ path ++ "\t" ++ signature)
@@ -25,43 +34,88 @@ fn review_file(path: &str, before: &str, after: &str, reviews: &str) -> i32:
             missing = missing + 1
     missing
 
+fn review_via_git(base_ref: &str, reviews: &str) -> i32:
+    let diff_path = "out/unit-return-review/change.diff"
+    let rc = command("git").arg("diff").arg("--no-ext-diff").arg("--no-textconv").arg("--no-color").arg("--find-renames").arg("--unified=2147483647").arg("--output=" ++ diff_path).arg(base_ref ++ "").arg("--").arg("*.with").arg("*.w").run()
+    if rc != 0: exit_code(rc)
+    let diff = read_file(diff_path).unwrap()
+    var path = ""
+    var before = ""
+    var after = ""
+    var in_hunk = false
+    var missing = 0
+    for line in diff.split("\n"):
+        if line.starts_with("diff --git "):
+            missing = missing + review_file(path, before, after, reviews)
+            path = ""
+            before = ""
+            after = ""
+            in_hunk = false
+        else if not in_hunk and line.starts_with("+++ b/"):
+            path = line.slice(6, line.len())
+        else if not in_hunk and line.starts_with("+++ ") and line != "+++ /dev/null":
+            eprint("unit-return-review: unsupported quoted Git path: " ++ line)
+            exit_code(2)
+        else if line.starts_with("@@ "):
+            in_hunk = true
+        else if in_hunk and line.starts_with(" "):
+            before = before ++ line.slice(1, line.len()) ++ "\n"
+            after = after ++ line.slice(1, line.len()) ++ "\n"
+        else if in_hunk and line.starts_with("-"):
+            before = before ++ line.slice(1, line.len()) ++ "\n"
+        else if in_hunk and line.starts_with("+"):
+            after = after ++ line.slice(1, line.len()) ++ "\n"
+    missing + review_file(path, before, after, reviews)
+
+fn review_via_git_dir(repo: &GitRepo, base_ref: &str, reviews: &str) -> i32:
+    let base_blobs = match repo.tree_blobs(base_ref, ".with"):
+        Some(m) => m
+        None =>
+            eprint("unit-return-review: could not resolve base ref '" ++ base_ref ++ "' from .git")
+            exit_code(2)
+    var missing = 0
+    for path in walk_worktree_with_files("."):
+        if is_corpus_file(path): continue
+        let after = match read_file(path):
+            Ok(text) => text
+            Err(_) => continue
+        match base_blobs.get(path):
+            Some(base_sha) =>
+                if git_blob_sha1(after) == base_sha: continue
+                let before = match repo.read_blob_text(base_sha):
+                    Some(text) => text
+                    None =>
+                        eprint("unit-return-review: could not read base blob " ++ base_sha ++ " for " ++ path)
+                        exit_code(2)
+                missing = missing + review_file(path, before, after, reviews)
+            None =>
+                // New or untracked `.with` file: every `-> Unit` is new.
+                missing = missing + review_file(path, "", after, reviews)
+    missing
+
+fn review_all_files(reviews: &str) -> i32:
+    var missing = 0
+    for path in walk_worktree_with_files("."):
+        if is_corpus_file(path): continue
+        let after = match read_file(path):
+            Ok(text) => text
+            Err(_) => continue
+        missing = missing + review_file(path, "", after, reviews)
+    missing
+
 let argv = args()
 if argv.len() != 2:
     eprint("usage: with run tools/unit_return_review.with BASE")
     exit_code(2)
 assert(mkdir_p("out/unit-return-review") == 0)
-let diff_path = "out/unit-return-review/change.diff"
-let rc = command("git").arg("diff").arg("--no-ext-diff").arg("--no-textconv").arg("--no-color").arg("--find-renames").arg("--unified=2147483647").arg("--output=" ++ diff_path).arg(argv[1] ++ "").arg("--").arg("*.with").arg("*.w").run()
-if rc != 0: exit_code(rc)
-let diff = read_file(diff_path).unwrap()
 let reviews = read_file("docs/unit-return-reviews.tsv").unwrap()
-var path = ""
-var before = ""
-var after = ""
-var in_hunk = false
-var missing = 0
-for line in diff.split("\n"):
-    if line.starts_with("diff --git "):
-        missing = missing + review_file(path, before, after, reviews)
-        path = ""
-        before = ""
-        after = ""
-        in_hunk = false
-    else if not in_hunk and line.starts_with("+++ b/"):
-        path = line.slice(6, line.len())
-    else if not in_hunk and line.starts_with("+++ ") and line != "+++ /dev/null":
-        eprint("unit-return-review: unsupported quoted Git path: " ++ line)
-        exit_code(2)
-    else if line.starts_with("@@ "):
-        in_hunk = true
-    else if in_hunk and line.starts_with(" "):
-        before = before ++ line.slice(1, line.len()) ++ "\n"
-        after = after ++ line.slice(1, line.len()) ++ "\n"
-    else if in_hunk and line.starts_with("-"):
-        before = before ++ line.slice(1, line.len()) ++ "\n"
-    else if in_hunk and line.starts_with("+"):
-        after = after ++ line.slice(1, line.len()) ++ "\n"
-missing = missing + review_file(path, before, after, reviews)
+let git_probe = run_to_files(&["git", "--version"], "out/unit-return-review/git-version.stdout", "out/unit-return-review/git-version.stderr", 10000)
+let missing = if git_probe.code == 0 and file_exists(".git"):
+    review_via_git(argv[1], reviews)
+else:
+    match GitRepo.open("."):
+        Some(repo) => review_via_git_dir(repo, argv[1], reviews)
+        None => review_all_files(reviews)
 if missing > 0:
     eprint("Remove redundant annotations. For a necessary annotation, record its exact path, signature and semantic reason in docs/unit-return-reviews.tsv. A compiler demand is not a reason; investigate it.")
     exit_code(1)
