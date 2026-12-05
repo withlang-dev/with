@@ -35,6 +35,7 @@ use compiler.ProjectConfig
 use compiler.Runtime
 use compiler.TrackedInputs
 use compiler.Zcu
+use compiler.PreludeSnapshot
 use compiler.Link
 use compiler.AbiStamp
 use compiler.LldDriver
@@ -2237,20 +2238,73 @@ impl Zcu:
         let interface_root = name.ends_with(".wi")
         if prelude_mode != PRELUDE_NONE():
             let prelude_module = if prelude_mode == PRELUDE_CORE(): "std.prelude_core" else if prelude_mode == PRELUDE_ALLOC(): "std.prelude_alloc" else: "std.prelude"
-            let synthetic = "use " ++ prelude_module ++ "\n"
-            let plexer = Lexer.init(synthetic, FileId(0))
-            let ptokens = plexer.tokenize()
-            var pparser = Parser.init(ptokens, synthetic, FileId(0), self.pool, move self.diagnostics)
-            pool = pparser.parse_module()
-            diagnostics = move pparser.diags
-            seed_decl_source_paths(pool, name, file_id)
-            pool = expand_prelude_closure_frontend(pool)
-            // The in-unit runtime is written against std: a --no-std program
-            // (core/alloc prelude, its own panic handler and entry) gets none.
-            if frontend_rt_in_unit_enabled() != 0 and not project_config.no_std:
-                pool = parse_runtime_modules_frontend(pool)
-            prelude_prefix_decls = pool.decl_count()
-            prelude_prefix_non_use = count_non_use_decls_frontend(pool)
+            let include_rt = frontend_rt_in_unit_enabled() != 0 and not project_config.no_std
+            let snap_eligible = not prelude_snapshot_disabled() and self.pool.symbol_count() == 0 and self.pool.type_count() == 0 and self.pool.value_count() == 0 and not module_source_has_override() and bundle_corpus.len() == 0 and not interface_eager and link_bundle_prefixes.len() == 0
+            let snap_dir = if snap_eligible: prelude_snapshot_dir(project_config.root_dir) else: ""
+            let snap_fp = if snap_dir.len() > 0: prelude_snapshot_fingerprint(prelude_mode, include_rt) else: ""
+            let snap_path = prelude_snapshot_path(snap_dir, snap_fp)
+            var loaded_from_snap = false
+            let t_snap = if do_profile: runtime_clock_nanos() else: 0
+            if snap_path.len() > 0:
+                let loaded = prelude_snapshot_load_from_path(snap_path, snap_fp, self.pool, pool, name, file_id)
+                if loaded.hit:
+                    prelude_prefix_decls = loaded.data.prelude_prefix_decls
+                    prelude_prefix_non_use = loaded.data.prelude_prefix_non_use
+                    next_file_id = loaded.data.next_file_id
+                    imported_paths = loaded.data.imported_paths
+                    decl_source_paths = loaded.data.decl_source_paths
+                    decl_source_file_ids = loaded.data.decl_source_file_ids
+                    decl_is_c_import = loaded.data.decl_is_c_import
+                    source_text_file_ids = loaded.data.source_text_file_ids
+                    source_text_names = loaded.data.source_text_names
+                    source_texts = loaded.data.source_texts
+                    pending_iface_paths = loaded.data.pending_iface_paths
+                    pending_iface_texts = loaded.data.pending_iface_texts
+                    prelude_resolve_cache = loaded.data.resolve_cache
+                    loaded_from_snap = true
+                    if do_profile:
+                        let snap_ns = runtime_clock_nanos() - t_snap
+                        runtime_eprint(f"[profile] frontend.prelude_snapshot  hit  {snap_ns / 1000000}.{(snap_ns % 1000000) / 1000} ms")
+            if not loaded_from_snap:
+                let synthetic = "use " ++ prelude_module ++ "\n"
+                let plexer = Lexer.init(synthetic, FileId(0))
+                let ptokens = plexer.tokenize()
+                var pparser = Parser.init(ptokens, synthetic, FileId(0), self.pool, move self.diagnostics)
+                pool = pparser.parse_module()
+                diagnostics = move pparser.diags
+                seed_decl_source_paths(pool, name, file_id)
+                pool = expand_prelude_closure_frontend(pool)
+                // The in-unit runtime is written against std: a --no-std program
+                // (core/alloc prelude, its own panic handler and entry) gets none.
+                if include_rt:
+                    pool = parse_runtime_modules_frontend(pool)
+                prelude_prefix_decls = pool.decl_count()
+                prelude_prefix_non_use = count_non_use_decls_frontend(pool)
+                if snap_path.len() > 0 and not diagnostics.has_errors() and tracked_input_paths.len() == 0 and prelude_snapshot_paths_all_embedded(imported_paths, decl_source_paths, source_text_names, pending_iface_paths):
+                    prelude_resolve_cache = resolve_capture_prelude_cache(prelude_module, self.pool)
+                    if prelude_resolve_cache.modules.len() > 0:
+                        let encoded = prelude_snapshot_encode(
+                            snap_fp,
+                            self.pool,
+                            pool,
+                            prelude_prefix_decls,
+                            prelude_prefix_non_use,
+                            next_file_id,
+                            imported_paths,
+                            decl_source_paths,
+                            decl_source_file_ids,
+                            decl_is_c_import,
+                            source_text_file_ids,
+                            source_text_names,
+                            source_texts,
+                            pending_iface_paths,
+                            pending_iface_texts,
+                            prelude_resolve_cache
+                        )
+                        prelude_snapshot_write_atomic(snap_dir, snap_path, encoded)
+                        if do_profile:
+                            let snap_ns = runtime_clock_nanos() - t_snap
+                            runtime_eprint(f"[profile] frontend.prelude_snapshot  miss+save  {snap_ns / 1000000}.{(snap_ns % 1000000) / 1000} ms  bytes={encoded.len()}")
             let before_user = pool.decl_count()
             let ulexer = Lexer.init(normalized_text, file_id)
             let utokens = ulexer.tokenize()
@@ -2306,7 +2360,7 @@ impl Zcu:
         let t_resolve = runtime_clock_nanos()
         let _sp_diag = move self.diagnostics
         let std_fallback_enabled = prelude_mode == PRELUDE_FULL() and not project_config.no_std and not interface_root
-        var artifacts = resolve_from_root_pool_with_prefix(name, normalized_text, file_id, pool, self.pool, _sp_diag, false, prelude_prefix_decls, next_file_id, import_root_dir, std_fallback_enabled)
+        var artifacts = resolve_from_root_pool_with_prefix_cached(name, normalized_text, file_id, pool, self.pool, _sp_diag, false, prelude_prefix_decls, next_file_id, import_root_dir, std_fallback_enabled, prelude_resolve_cache)
         if do_profile:
             let resolve_ns = runtime_clock_nanos() - t_resolve
             runtime_eprint(f"[profile] frontend.resolve  {resolve_ns / 1000000}.{(resolve_ns % 1000000) / 1000} ms")

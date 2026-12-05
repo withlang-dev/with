@@ -26,6 +26,9 @@ fn module_source_override(path: &str, text: &str):
     g_module_source_override_path = path.to_owned()
     g_module_source_override_text = text.to_owned()
 
+fn module_source_has_override() -> bool:
+    g_module_source_override_path.len() > 0
+
 fn module_source_read(path: &str) -> ModuleSource:
     if g_module_source_override_path.len() > 0 and path == g_module_source_override_path:
         return ModuleSource { text: g_module_source_override_text.to_owned(), interface: false }

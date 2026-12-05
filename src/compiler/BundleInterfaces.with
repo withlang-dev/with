@@ -14,11 +14,15 @@
 use compiler.SourceExt
 use std.collections.HashMap
 use std.crypto.sha256
+use std.string.StringBuilder
 use rt.rt_core
 use FnAbi
 
 var g_bundle_interface_texts: HashMap[str, str] = [:]
 var g_bundle_interface_packages: HashMap[str, str] = [:]
+var g_bundle_interface_paths = List[str].with_capacity(0)
+var g_bundle_interface_fp_ready: bool = false
+var g_bundle_interface_fp: str = ""
 var g_bundle_registering_package = ""
 
 // sha256 hex of a text — the manifest's `interface-sha` (the .wi bytes) and
@@ -142,8 +146,40 @@ fn bundle_interface_trim(s: &str):
 
 fn bundle_interfaces_register_section(path: &str, text: &str):
     if not path.starts_with("<"): g_bundle_tree_sections = true
+    if not g_bundle_interface_texts.contains(path):
+        g_bundle_interface_paths.push(path)
     g_bundle_interface_texts.insert(with_str_clone_ref(path), with_str_clone_ref(text))
+    g_bundle_interface_fp_ready = false
     if g_bundle_registering_package.len() > 0: g_bundle_interface_packages.insert(with_str_clone_ref(path), with_str_clone_ref(g_bundle_registering_package))
+
+// Deterministic digest of the active registered bundle interface set (sorted
+// by section path, hashing each section's length and bytes). Lanes that
+// register different subsets (e.g. native bundled vs `--emit-c` rt-only, or
+// a :dev stage1 with/without rt.wi) get distinct fingerprints so prelude
+// snapshots never cross-contaminate across bundle interface configurations.
+fn bundle_interfaces_fingerprint() -> str:
+    if g_bundle_interface_fp_ready:
+        return g_bundle_interface_fp
+    var sorted = List[str].with_capacity(g_bundle_interface_paths.len())
+    for p in g_bundle_interface_paths:
+        var next = List[str].with_capacity(sorted.len() + 1)
+        var inserted = false
+        for existing in sorted:
+            if not inserted and with_str_cmp_ref(p, existing) < 0:
+                next.push(p)
+                inserted = true
+            next.push(existing)
+        if not inserted:
+            next.push(p)
+        sorted = next
+    var sb = StringBuilder.new()
+    for p in sorted:
+        let text = g_bundle_interface_texts.get(p) ?? ""
+        sb.push_str(p)
+        sb.push_str(f"\t{text.len()}\t{with_str_hash(text)}\n")
+    g_bundle_interface_fp = bundle_text_sha256(sb.to_str())
+    g_bundle_interface_fp_ready = true
+    g_bundle_interface_fp
 
 // A package bundle's modules are one package: the bundle's. The source of
 // a bundled package need not exist, so its `with.toml` cannot say so.

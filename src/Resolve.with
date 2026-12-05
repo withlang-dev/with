@@ -18,6 +18,7 @@ use compiler.EmbeddedRuntime
 use compiler.EmbeddedBundles
 use compiler.BundleInterfaces
 use compiler.ModuleSource
+use compiler.PreludeSnapshot
 use compiler.Runtime
 use std.collections.HashMap
 use std.string.StringBuilder
@@ -157,6 +158,26 @@ type ResolveArtifacts {
     result: ResolveResult,
 }
 
+type ResolvePreludeExtraSyms {
+    texts: List[str],
+}
+
+impl ResolvePreludeExtraSyms:
+    mut fn encode(sym: i32, base_sym_count: i32, temp_pool: &InternPool) -> i32:
+        if sym <= 0 or sym <= base_sym_count: return sym
+        let text = temp_pool.resolve(sym as Symbol)
+        for (i, existing) in texts.enumerate():
+            if existing == text: return -(snap_i32(i) + 1)
+        texts.push(text)
+        -snap_i32(texts.len())
+
+    move fn into_texts() -> List[str]: texts
+
+fn resolve_prelude_decode_sym(pool: &InternPool, encoded: i32, extra_texts: &List[str]) -> i32:
+    if encoded >= 0: return encoded
+    let idx = -encoded - 1
+    if idx >= 0 and idx < extra_texts.len(): pool.intern(extra_texts[idx]) as i32 else: 0
+
 type ResolveState ephemeral {
     pool: &InternPool,
     diags: DiagnosticList,
@@ -192,6 +213,8 @@ type ResolveState ephemeral {
     fb_bound_counts: HashMap[i32, i32, Minted],
     fb_bound_stack: List[i32],
     fb_extra_defs: HashMap[i64, i32, Minted],
+    capture_fb_extra: bool,
+    captured_fb_extra_names: List[str],
 }
 
 fn resolve_normalize_source_text(text: &str):
@@ -220,6 +243,10 @@ fn resolve_from_root_pool(root_path: &str, root_text: &str, root_file_id: FileId
 // importing module's directory does not answer resolves: a compiler hook
 // runner is generated into the temp dir but imports the project's modules.
 fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool) -> ResolveArtifacts:
+    let empty_cache = ResolvePreludeCache.empty()
+    resolve_from_root_pool_with_prefix_cached(root_path, root_text, root_file_id, root_pool, pool, diags, emit_resolve_diags, root_prefix_skip, first_file_id, import_root, std_fallback_enabled, empty_cache)
+
+fn resolve_from_root_pool_with_prefix_cached(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool, prelude_cache: &ResolvePreludeCache) -> ResolveArtifacts:
     var state = ResolveState.init(pool, diags, emit_resolve_diags)
     state.root_prefix_skip = root_prefix_skip
     state.next_file_id = first_file_id
@@ -236,10 +263,10 @@ fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_fil
     state.module_paths[root_module] = resolve_owned_text(root_path)
 
     var work: i32 = 0
-    work = state.run_module_worklist(work, root_module, normalized_root_text, root_pool)
+    work = state.run_module_worklist_cached(work, root_module, normalized_root_text, root_pool, prelude_cache)
     if state.std_fallback_enabled and state.fb_ref_syms.len() > 0:
         state.enqueue_fallback_std_modules()
-        work = state.run_module_worklist(work, root_module, normalized_root_text, root_pool)
+        work = state.run_module_worklist_cached(work, root_module, normalized_root_text, root_pool, prelude_cache)
 
     let modules = state.build_module_table()
     ResolveArtifacts {
@@ -255,6 +282,163 @@ fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_fil
             fallback_modules: move state.result.fallback_modules,
         },
     }
+
+// #682-inc2: capture per-module resolve summaries for the prelude closure
+// into a self-contained cache using a temporary InternPool seeded with
+// `base_pool`'s symbols so `base_pool` itself is never mutated before user parse.
+fn resolve_capture_prelude_cache(prelude_module: &str, base_pool: &InternPool) -> ResolvePreludeCache:
+    let base_sym_count = base_pool.symbol_count()
+    let temp_pool = InternPool.init()
+    for si in 1..base_sym_count + 1:
+        temp_pool.intern_str(base_pool.resolve_symbol(si as Symbol))
+
+    let synthetic = "use " ++ prelude_module ++ "\n"
+    let plexer = Lexer.init(synthetic, FileId(0))
+    let ptokens = plexer.tokenize()
+    var pparser = Parser.init(ptokens, synthetic, FileId(0), temp_pool, DiagnosticList.init())
+    let root_pool = pparser.parse_module()
+    if pparser.diags.has_errors(): return ResolvePreludeCache.empty()
+
+    var state = ResolveState.init(temp_pool, DiagnosticList.init(), false)
+    state.capture_fb_extra = true
+    let root_module = state.reserve_module("<prelude-snapshot-root>", ".", FileId(0))
+
+    var cache = ResolvePreludeCache.empty()
+    var work: i32 = 0
+    while work < state.module_paths.len():
+        if state.module_processed[work] != 0:
+            work += 1
+            continue
+        if work == root_module:
+            state.process_module_with_pool(work, synthetic, root_pool)
+            work += 1
+            continue
+
+        let path = state.module_paths[work]
+        if not path.starts_with("<embedded-"): return ResolvePreludeCache.empty()
+        let canon_key = resolve_canonical_module_key(path)
+
+        let imp0 = snap_i32(state.result.imports.len())
+        let def0 = snap_i32(state.result.defs.len())
+        let scp0 = snap_i32(state.result.scopes.len())
+        let bnd0 = snap_i32(state.result.bindings.len())
+        let use0 = snap_i32(state.result.uses.len())
+        let lib0 = snap_i32(state.result.link_libs.len())
+        state.captured_fb_extra_names = []
+
+        let src = module_source_read(path)
+        if src.interface:
+            state.process_interface_module(work, src.text)
+        else:
+            let text = resolve_normalize_source_text(src.text)
+            if text.len() == 0: return ResolvePreludeCache.empty()
+            let file_id = state.module_file_ids[work]
+            let lexer = Lexer.init(text, file_id)
+            let tokens = lexer.tokenize()
+            var parser = Parser.init(tokens, text, file_id, temp_pool, DiagnosticList.init())
+            parser.enable_module_mode(path)
+            let parsed = parser.parse_module()
+            if parser.diags.has_errors(): return ResolvePreludeCache.empty()
+            state.process_module_with_pool(work, text, parsed)
+
+        if state.diags.has_errors(): return ResolvePreludeCache.empty()
+
+        var extra_syms = ResolvePreludeExtraSyms { texts: [] }
+        var mod_imports = []
+        let imp_end = snap_i32(state.result.imports.len())
+        for ii in imp0..imp_end:
+            let imp = &state.result.imports[ii]
+            let target_path = if imp.target_module >= 0: state.module_paths[imp.target_module] else: ""
+            if target_path.len() > 0 and not target_path.starts_with("<embedded-"): return ResolvePreludeCache.empty()
+            mod_imports.push(ResolvePreludeImport {
+                index_in_module: imp.index_in_module,
+                kind: imp.kind,
+                path_text: imp.path_text,
+                selected: imp.selected,
+                namespace: imp.namespace,
+                module_text: imp.module_text,
+                target_path,
+                span_start: imp.span_start,
+                span_end: imp.span_end,
+            })
+
+        var mod_defs = []
+        let def_end = snap_i32(state.result.defs.len())
+        for di in def0..def_end:
+            let d = state.result.defs[di]
+            if d.parent_def >= 0 and d.parent_def < def0: return ResolvePreludeCache.empty()
+            mod_defs.push(ResolvePreludeDef {
+                def_id: d.def_id - def0,
+                parent_def: if d.parent_def >= 0: d.parent_def - def0 else: -1,
+                kind: d.kind,
+                name_sym: extra_syms.encode(d.name_sym, base_sym_count, temp_pool),
+                span_start: d.span_start,
+                span_end: d.span_end,
+            })
+
+        var mod_scopes = []
+        let scp_end = snap_i32(state.result.scopes.len())
+        for si in scp0..scp_end:
+            let s = state.result.scopes[si]
+            if s.parent_scope >= 0 and s.parent_scope < scp0: return ResolvePreludeCache.empty()
+            if s.owner_def >= 0 and s.owner_def < def0: return ResolvePreludeCache.empty()
+            mod_scopes.push(ResolvePreludeScope {
+                scope_id: s.scope_id - scp0,
+                parent_scope: if s.parent_scope >= 0: s.parent_scope - scp0 else: -1,
+                owner_def: if s.owner_def >= 0: s.owner_def - def0 else: -1,
+                kind: s.kind,
+            })
+
+        var mod_bindings = []
+        let bnd_end = snap_i32(state.result.bindings.len())
+        for bi in bnd0..bnd_end:
+            let b = state.result.bindings[bi]
+            if b.scope_id < scp0 or b.def_id < def0: return ResolvePreludeCache.empty()
+            mod_bindings.push(ResolvePreludeBinding {
+                scope_id: b.scope_id - scp0,
+                symbol: extra_syms.encode(b.symbol, base_sym_count, temp_pool),
+                def_id: b.def_id - def0,
+            })
+
+        var mod_uses = []
+        let use_end = snap_i32(state.result.uses.len())
+        for ui in use0..use_end:
+            let u = state.result.uses[ui]
+            if u.def_id >= 0 and u.def_id < def0: return ResolvePreludeCache.empty()
+            mod_uses.push(ResolvePreludeUse {
+                node_id: u.node_id,
+                symbol: extra_syms.encode(u.symbol, base_sym_count, temp_pool),
+                def_id: if u.def_id >= 0: u.def_id - def0 else: -1,
+                span_start: u.span_start,
+                span_end: u.span_end,
+            })
+
+        var mod_libs = []
+        let lib_end = snap_i32(state.result.link_libs.len())
+        for li in lib0..lib_end:
+            mod_libs.push(extra_syms.encode(state.result.link_libs[li], base_sym_count, temp_pool))
+
+        var fb_names = []
+        for fb_name in state.captured_fb_extra_names:
+            fb_names.push(fb_name)
+
+        let idx = snap_i32(cache.modules.len())
+        cache.by_key.insert(canon_key, idx)
+        cache.modules.push(ResolvePreludeModule {
+            canon_key,
+            decl_count: state.module_decl_counts[work],
+            imports: mod_imports,
+            defs: mod_defs,
+            scopes: mod_scopes,
+            bindings: mod_bindings,
+            uses: mod_uses,
+            link_libs: mod_libs,
+            extra_sym_texts: extra_syms.into_texts(),
+            fb_extra_def_names: fb_names,
+        })
+        work += 1
+
+    cache
 
 fn resolve_interface_use_lines(text: &str):
     var out = ""
@@ -291,6 +475,8 @@ fn ResolveState.init(pool: &InternPool, diags: DiagnosticList, emit_resolve_diag
         fb_bound_counts: [:],
         fb_bound_stack: [],
         fb_extra_defs: [:],
+        capture_fb_extra: false,
+        captured_fb_extra_names: [],
     }
 
 fn resolve_node_valid(pool: &AstPool, node: i32) -> bool:
@@ -1191,6 +1377,8 @@ impl ResolveState:
             if line.starts_with("pub "):
                 let pub_name = embedded_std_extract_pub_decl_name(line)
                 if pub_name.len() > 0:
+                    if capture_fb_extra:
+                        captured_fb_extra_names.push(pub_name)
                     let pub_sym = pool.intern(pub_name)
                     if pub_sym > 0:
                         fb_extra_defs.insert(resolve_binding_key(module_id, pub_sym), 1)
@@ -2056,7 +2244,61 @@ fn resolve_is_pipeline_adapter_name(name: &str) -> bool:
     name == "enumerate" or name == "zip" or name == "chain" or name == "flat_map" or name == "position" or name == "for_each" or name == "unzip" or name == "partition" or name == "step_by" or name == "take_while" or name == "skip_while" or name == "filter_map" or name == "zip_with" or name == "none_pred" or name == "sequence" or name == "traverse" or name == "transpose"
 
 impl ResolveState:
-    mut fn run_module_worklist(start_work: i32, root_module: i32, normalized_root_text: &str, root_pool: &AstPool) -> i32:
+    mut fn replay_prelude_module(module_id: i32, cached: &ResolvePreludeModule):
+        module_processed[module_id] = 1
+        module_decl_counts[module_id] = cached.decl_count
+        module_import_starts[module_id] = snap_i32(result.imports.len())
+        let base_scope = snap_i32(result.scopes.len())
+        let base_def = snap_i32(result.defs.len())
+        module_scope_ids[module_id] = base_scope
+        for imp in cached.imports:
+            var target_module: i32 = -1
+            if imp.target_path.len() > 0:
+                target_module = reserve_module(imp.target_path, resolve_dirname(imp.target_path), FileId(-1))
+            result.imports.push(ResolvedImport {
+                module_id,
+                index_in_module: imp.index_in_module,
+                kind: imp.kind,
+                path_text: imp.path_text,
+                selected: imp.selected,
+                namespace: imp.namespace,
+                module_text: imp.module_text,
+                target_module,
+                span_start: imp.span_start,
+                span_end: imp.span_end,
+            })
+        module_import_counts[module_id] = snap_i32(cached.imports.len())
+        for s in cached.scopes:
+            let parent_scope = if s.parent_scope >= 0: base_scope + s.parent_scope else: -1
+            let owner_def = if s.owner_def >= 0: base_def + s.owner_def else: -1
+            add_scope(module_id, parent_scope, owner_def, s.kind)
+        for d in cached.defs:
+            let parent_def = if d.parent_def >= 0: base_def + d.parent_def else: -1
+            let name_sym = resolve_prelude_decode_sym(pool, d.name_sym, cached.extra_sym_texts)
+            add_def(module_id, parent_def, d.kind, name_sym, d.span_start, d.span_end)
+        for b in cached.bindings:
+            let sym = resolve_prelude_decode_sym(pool, b.symbol, cached.extra_sym_texts)
+            add_binding(base_scope + b.scope_id, sym, base_def + b.def_id)
+        for u in cached.uses:
+            let sym = resolve_prelude_decode_sym(pool, u.symbol, cached.extra_sym_texts)
+            let def_id = if u.def_id >= 0: base_def + u.def_id else: -1
+            result.uses.push(ResolvedUse {
+                module_id,
+                node_id: u.node_id,
+                symbol: sym,
+                def_id,
+                span_start: u.span_start,
+                span_end: u.span_end,
+            })
+        for encoded_lib in cached.link_libs:
+            let lib_sym = resolve_prelude_decode_sym(pool, encoded_lib, cached.extra_sym_texts)
+            record_link_lib(lib_sym)
+        for pub_name in cached.fb_extra_def_names:
+            let pub_sym = pool.intern(pub_name) as i32
+            if pub_sym > 0:
+                fb_extra_defs.insert(resolve_binding_key(module_id, pub_sym), 1)
+
+    mut fn run_module_worklist_cached(start_work: i32, root_module: i32, normalized_root_text: &str, root_pool: &AstPool, prelude_cache: &ResolvePreludeCache) -> i32:
         var work = start_work
         while work < module_paths.len():
             if module_processed[work] != 0:
@@ -2066,6 +2308,12 @@ impl ResolveState:
                 process_module_with_pool(work, normalized_root_text, root_pool)
             else:
                 let path = module_paths[work]
+                let canon_key = resolve_canonical_module_key(path)
+                let cached_idx = prelude_cache.by_key.get(canon_key)
+                if cached_idx.is_some():
+                    replay_prelude_module(work, prelude_cache.modules[cached_idx.unwrap()])
+                    work += 1
+                    continue
                 let src = module_source_read(path)
                 // D39: an interface section's imports are its `use` lines, read
                 // as text; its declarations are parsed on demand by the merge.

@@ -1,0 +1,1232 @@
+// #682-inc2: serialized frontend prelude prefix snapshot keyed by compiler
+// fingerprint, prelude mode, runtime-in-unit flag, and active target.
+//
+// Captures the deterministic prefix right after `expand_prelude_closure_frontend`
+// (plus optional `parse_runtime_modules_frontend`): the AstPool SoA tables and
+// parser metadata, InternPool symbols, Zcu prefix attribution/source tables,
+// and per-module Resolve prelude summaries. Every entry is canonical
+// (`<embedded-std>/...` or `<embedded-rt>/...`): no user path, host path, or
+// timestamp ever enters the snapshot bytes.
+
+use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
+use Ast
+use InternPool
+use compiler.AbiStamp
+use compiler.BundleInterfaces
+use compiler.Runtime
+use TargetSpec
+use std.collections.HashMap
+use std.crypto.sha256
+use std.string.StringBuilder
+use rt.rt_core
+
+const PRELUDE_SNAPSHOT_MAGIC: str = "WITHPSNP"
+const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 1
+
+var g_prelude_snapshot_tmp_seq: i32 = 0
+
+// Per-module Resolve summary types live here so PreludeSnapshot has no
+// dependency on Resolve (and its embedded-bundle externs) and can be tested
+// directly in standalone internals binaries.
+type ResolvePreludeImport {
+    index_in_module: i32,
+    kind: i32,
+    path_text: str,
+    selected: str,
+    namespace: str,
+    module_text: str,
+    target_path: str,
+    span_start: i32,
+    span_end: i32,
+}
+
+type ResolvePreludeDef {
+    def_id: i32,
+    parent_def: i32,
+    kind: i32,
+    name_sym: i32,
+    span_start: i32,
+    span_end: i32,
+}
+
+impl Copy for ResolvePreludeDef
+
+type ResolvePreludeScope {
+    scope_id: i32,
+    parent_scope: i32,
+    owner_def: i32,
+    kind: i32,
+}
+
+impl Copy for ResolvePreludeScope
+
+type ResolvePreludeBinding {
+    scope_id: i32,
+    symbol: i32,
+    def_id: i32,
+}
+
+impl Copy for ResolvePreludeBinding
+
+type ResolvePreludeUse {
+    node_id: i32,
+    symbol: i32,
+    def_id: i32,
+    span_start: i32,
+    span_end: i32,
+}
+
+impl Copy for ResolvePreludeUse
+
+type ResolvePreludeModule {
+    canon_key: str,
+    decl_count: i32,
+    imports: List[ResolvePreludeImport],
+    defs: List[ResolvePreludeDef],
+    scopes: List[ResolvePreludeScope],
+    bindings: List[ResolvePreludeBinding],
+    uses: List[ResolvePreludeUse],
+    link_libs: List[i32],
+    extra_sym_texts: List[str],
+    fb_extra_def_names: List[str],
+}
+
+type ResolvePreludeCache {
+    modules: List[ResolvePreludeModule],
+    by_key: HashMap[str, i32],
+}
+
+fn ResolvePreludeCache.empty -> ResolvePreludeCache:
+    ResolvePreludeCache { modules: [], by_key: [:] }
+
+type PreludePrefixData {
+    prelude_prefix_decls: i32,
+    prelude_prefix_non_use: i32,
+    next_file_id: i32,
+    imported_paths: List[str],
+    decl_source_paths: List[str],
+    decl_source_file_ids: List[FileId],
+    decl_is_c_import: List[i32],
+    source_text_file_ids: List[FileId],
+    source_text_names: List[str],
+    source_texts: List[str],
+    pending_iface_paths: List[str],
+    pending_iface_texts: List[str],
+    resolve_cache: ResolvePreludeCache,
+}
+
+type PreludeSnapshotLoadResult {
+    hit: bool,
+    data: PreludePrefixData,
+}
+
+fn snap_i32(n: isize) -> i32: n as i32
+
+fn prelude_prefix_data_empty() -> PreludePrefixData:
+    PreludePrefixData {
+        prelude_prefix_decls: 0,
+        prelude_prefix_non_use: 0,
+        next_file_id: 1,
+        imported_paths: [],
+        decl_source_paths: [],
+        decl_source_file_ids: [],
+        decl_is_c_import: [],
+        source_text_file_ids: [],
+        source_text_names: [],
+        source_texts: [],
+        pending_iface_paths: [],
+        pending_iface_texts: [],
+        resolve_cache: ResolvePreludeCache.empty(),
+    }
+
+fn prelude_snapshot_miss() -> PreludeSnapshotLoadResult:
+    PreludeSnapshotLoadResult { hit: false, data: prelude_prefix_data_empty() }
+
+fn prelude_snapshot_disabled() -> bool:
+    runtime_getenv("WITH_NO_PRELUDE_SNAPSHOT").len() > 0 or runtime_getenv("WITH_NO_BUILD_CACHE").len() > 0
+
+fn prelude_snapshot_compiler_identity() -> str:
+    if compiler_self_id_is_stamped():
+        return compiler_self_id()
+    let exe = with_self_exe()
+    if exe.len() == 0:
+        return ""
+    let stamp = with_fs_file_stamp(exe)
+    if stamp.len() == 0:
+        return ""
+    "unstamped:" ++ stamp
+
+fn prelude_snapshot_sha256_text(text: &str) -> str:
+    let digest: [32]u8 = [0 as u8; 32]
+    sha256_hash_str(text, &raw mut digest[0] as *mut u8)
+    sha256_hex(&digest[0] as *const u8)
+
+fn prelude_snapshot_fingerprint_with_id(compiler_id: &str, prelude_mode: i32, include_rt: bool, target_name: &str) -> str:
+    if compiler_id.len() == 0:
+        return ""
+    let rt_flag = include_rt as i32
+    let bundle_fp = bundle_interfaces_fingerprint()
+    prelude_snapshot_sha256_text(f"prelude-snapshot\tv{PRELUDE_SNAPSHOT_FORMAT_VERSION}\tcompiler:{compiler_id}\tmode:{prelude_mode}\trt:{rt_flag}\ttarget:{target_name}\tbundles:{bundle_fp}\n")
+
+fn prelude_snapshot_fingerprint(prelude_mode: i32, include_rt: bool) -> str:
+    prelude_snapshot_fingerprint_with_id(prelude_snapshot_compiler_identity(), prelude_mode, include_rt, target_spec_resolved_name())
+
+fn prelude_snapshot_dir(project_root: &str) -> str:
+    let env_dir = runtime_getenv("WITH_PRELUDE_SNAPSHOT_DIR")
+    if env_dir.len() > 0:
+        return env_dir
+    let own_tree = runtime_own_tree_root()
+    if own_tree.len() > 0:
+        return own_tree ++ "/out/.build-state/prelude-snapshots"
+    if project_root.len() > 0:
+        if runtime_is_dir(project_root ++ "/out/.build-state") != 0 or runtime_is_dir(project_root ++ "/out") != 0 or runtime_file_exists(project_root ++ "/build.with") != 0 or runtime_file_exists(project_root ++ "/with.toml") != 0:
+            return project_root ++ "/out/.build-state/prelude-snapshots"
+    if runtime_is_dir("out/.build-state") != 0 or runtime_is_dir("out") != 0 or runtime_file_exists("build.with") != 0 or runtime_file_exists("with.toml") != 0:
+        return "out/.build-state/prelude-snapshots"
+    ""
+
+fn prelude_snapshot_path(dir: &str, fingerprint: &str) -> str:
+    if dir.len() == 0 or fingerprint.len() == 0:
+        return ""
+    dir ++ "/" ++ fingerprint ++ ".wsnap"
+
+fn prelude_snapshot_paths_all_embedded(imported: &List[str], decl_paths: &List[str], src_names: &List[str], iface_paths: &List[str]) -> bool:
+    for p in imported:
+        if not p.starts_with("<embedded-"): return false
+    for (i, p) in decl_paths.enumerate():
+        if i > 0 and not p.starts_with("<embedded-"): return false
+    for p in src_names:
+        if not p.starts_with("<embedded-"): return false
+    for p in iface_paths:
+        if not p.starts_with("<embedded-"): return false
+    true
+
+// ── Binary encoder / decoder ──────────────────────────────────────
+
+type SnapWriter {
+    sb: StringBuilder,
+}
+
+fn SnapWriter.with_capacity(cap: i64) -> SnapWriter:
+    SnapWriter { sb: StringBuilder.with_capacity(cap) }
+
+impl SnapWriter:
+    mut fn write_i32(v: i32):
+        sb.push_byte((v & 0xFF) as u8)
+        sb.push_byte(((v >> 8) & 0xFF) as u8)
+        sb.push_byte(((v >> 16) & 0xFF) as u8)
+        sb.push_byte(((v >> 24) & 0xFF) as u8)
+
+    mut fn write_len(n: isize):
+        write_i32(snap_i32(n))
+
+    mut fn write_i64(v: i64):
+        sb.push_byte((v & 0xFF) as u8)
+        sb.push_byte(((v >> 8) & 0xFF) as u8)
+        sb.push_byte(((v >> 16) & 0xFF) as u8)
+        sb.push_byte(((v >> 24) & 0xFF) as u8)
+        sb.push_byte(((v >> 32) & 0xFF) as u8)
+        sb.push_byte(((v >> 40) & 0xFF) as u8)
+        sb.push_byte(((v >> 48) & 0xFF) as u8)
+        sb.push_byte(((v >> 56) & 0xFF) as u8)
+
+    mut fn write_str(s: &str):
+        let n = s.len()
+        write_i32(n as i32)
+        if n > 0:
+            sb.push_str(s)
+
+    mut fn write_i32_list(xs: &List[i32]):
+        write_len(xs.len())
+        for v in xs:
+            write_i32(v)
+
+    mut fn write_i64_list(xs: &List[i64]):
+        write_len(xs.len())
+        for v in xs:
+            write_i64(v)
+
+    mut fn write_str_list(xs: &List[str]):
+        write_len(xs.len())
+        for s in xs:
+            write_str(s)
+
+    mut fn write_file_id_list(xs: &List[FileId]):
+        write_len(xs.len())
+        for fid in xs:
+            write_i32(fid as i32)
+
+    fn finish() -> str:
+        sb.to_str()
+
+type SnapReader {
+    data: str,
+    pos: i64,
+    ok: bool,
+}
+
+fn SnapReader.new(data: &str) -> SnapReader:
+    SnapReader { data, pos: 0, ok: true }
+
+impl SnapReader:
+    mut fn read_i32() -> i32:
+        if not ok or pos + 4 > data.len():
+            ok = false
+            return 0
+        let b0 = data[pos] as i32
+        let b1 = data[pos + 1] as i32
+        let b2 = data[pos + 2] as i32
+        let b3 = data[pos + 3] as i32
+        pos = pos + 4
+        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+
+    mut fn read_i64() -> i64:
+        if not ok or pos + 8 > data.len():
+            ok = false
+            return 0
+        let b0 = data[pos] as i64
+        let b1 = data[pos + 1] as i64
+        let b2 = data[pos + 2] as i64
+        let b3 = data[pos + 3] as i64
+        let b4 = data[pos + 4] as i64
+        let b5 = data[pos + 5] as i64
+        let b6 = data[pos + 6] as i64
+        let b7 = data[pos + 7] as i64
+        pos = pos + 8
+        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56)
+
+    mut fn read_str() -> str:
+        let len = read_i32()
+        if not ok or len < 0 or pos + len > data.len():
+            ok = false
+            return ""
+        if len == 0:
+            return ""
+        let s = data.slice(pos, pos + len)
+        pos = pos + len
+        s
+
+    mut fn read_i32_list() -> List[i32]:
+        let n = read_i32()
+        if not ok or n < 0 or (n as i64) * 4 > data.len() - pos:
+            ok = false
+            return []
+        var out = List[i32].with_capacity(n)
+        for _ in 0..n:
+            out.push(read_i32())
+        out
+
+    mut fn read_i64_list() -> List[i64]:
+        let n = read_i32()
+        if not ok or n < 0 or (n as i64) * 8 > data.len() - pos:
+            ok = false
+            return []
+        var out = List[i64].with_capacity(n)
+        for _ in 0..n:
+            out.push(read_i64())
+        out
+
+    mut fn read_str_list() -> List[str]:
+        let n = read_i32()
+        if not ok or n < 0 or (n as i64) * 4 > data.len() - pos:
+            ok = false
+            return []
+        var out = List[str].with_capacity(n)
+        for _ in 0..n:
+            out.push(read_str())
+        out
+
+    mut fn read_file_id_list() -> List[FileId]:
+        let n = read_i32()
+        if not ok or n < 0 or (n as i64) * 4 > data.len() - pos:
+            ok = false
+            return []
+        var out = List[FileId].with_capacity(n)
+        for _ in 0..n:
+            out.push(FileId(read_i32()))
+        out
+
+// ── Section serializers ───────────────────────────────────────────
+
+impl SnapWriter:
+    mut fn write_intern_pool(intern: &InternPool):
+        let count = intern.symbol_count()
+        write_i32(count)
+        for si in 1..count + 1:
+            write_str(intern.resolve_symbol(si as Symbol))
+
+    mut fn write_ast_pool(ast: &AstPool):
+        let st = ast.state
+        let node_count = ast.node_count()
+        write_i32(node_count)
+        write_i32_list(st.kinds)
+        write_i32_list(st.starts)
+        write_i32_list(st.ends)
+        write_i32_list(st.data0)
+        write_i32_list(st.data1)
+        write_i32_list(st.data2)
+        write_i32_list(st.literal_suffixes)
+        write_i32_list(st.int_literal_digit_idxs)
+        write_i32_list(st.int_literal_radices)
+        write_i32_list(st.files)
+        write_i32(st.current_file_id)
+        write_i32(st.local_decl_count)
+        write_i32(st.prelude_decl_count)
+        write_i32_list(st.extra)
+        write_i32_list(st.decls)
+        write_str_list(st.strings)
+
+        // Metadata vectors whose lookup maps are rebuilt on load.
+        write_i32_list(st.fn_meta)
+        // fn_param_defaults scanned in deterministic fn_meta order.
+        var default_ps = []
+        var default_pi = []
+        var default_node = []
+        var fmi: i32 = 0
+        while fmi < st.fn_meta.len():
+            let ps = ast.fn_meta_param_start(fmi)
+            let pc = ast.fn_meta_param_count(fmi)
+            for pi in 0..pc:
+                let dn = ast.get_fn_param_default(ps, pi)
+                if dn != 0:
+                    default_ps.push(ps)
+                    default_pi.push(pi)
+                    default_node.push(dn)
+            fmi = fmi + 7
+        write_i32_list(default_ps)
+        write_i32_list(default_pi)
+        write_i32_list(default_node)
+
+        write_i32_list(st.type_meta)
+        write_i32_list(st.pattern_qualifiers)
+        write_i32_list(st.facade_overrides)
+        write_i32_list(st.fn_param_patterns)
+        write_i32_list(st.fn_param_pattern_meta)
+        write_i32_list(st.for_meta)
+        write_i32_list(st.for_carrier_alts)
+        write_i64_list(st.pattern_binding_pairs)
+        write_i32_list(st.block_meta)
+        write_i32_list(st.must_use_type_nodes)
+        write_i32_list(st.no_await_guard_type_nodes)
+        write_i32_list(st.no_alloc_fn_nodes)
+        write_i32_list(st.iter_of_self_fn_nodes)
+        write_i32_list(st.ffi_stack_fn_nodes)
+        write_i32_list(st.sealed_trait_nodes)
+        write_i32_list(st.extend_impl_nodes)
+        write_i32_list(st.comptime_decl_nodes)
+        write_i32_list(st.const_decl_nodes)
+        write_i32_list(st.move_closure_nodes)
+        write_i32_list(st.mut_arg_nodes)
+        write_i32_list(st.non_escaping_closure_nodes)
+        write_i32_list(st.by_place_closure_nodes)
+        write_i32_list(st.closure_ret_type_nodes)
+        write_i32_list(st.compiler_hook_fn_nodes)
+        write_i32_list(st.compiler_hook_phase_syms)
+        write_i32_list(st.global_allocator_decl_nodes)
+        write_i32_list(st.where_meta)
+        write_i32_list(st.impl_type_params)
+        write_i32_list(st.impl_target_type_nodes)
+        write_i32_list(st.impl_trait_type_args)
+        write_i32_list(st.type_bound_args)
+        write_i32_list(st.type_bound_arg_nodes)
+        write_i32_list(st.script_binding_syms)
+        write_i32_list(st.script_binding_nodes)
+        write_i32_list(st.script_helper_decls)
+        write_i32_list(st.generated_debug_type_syms)
+        write_i32_list(st.module_header_files)
+        write_i32_list(st.module_header_names)
+
+        // Sparse per-node maps scanned in deterministic 1..node_count order.
+        var membership_pairs = []
+        var untyped_const_pairs = []
+        var call_named_pairs = []
+        var it_slot_pairs = []
+        var it_parent_pairs = []
+        var fn_stack_pairs = []
+        var fn_weak_pairs = []
+        var extern_link_pairs = []
+        var fn_target_arch_pairs = []
+        var unsafe_fn_nodes = []
+        var variadic_fn_nodes = []
+        var fn_mut_mask_pairs = []
+        var use_alias_pairs = []
+        var effect_pin_records = []
+        var global_write_records = []
+        var view_origin_records = []
+
+        for ni in 1..node_count:
+            let node = ni as NodeId
+            let mslot = ast.find_membership_arg(node)
+            if mslot >= 0:
+                membership_pairs.push(ni)
+                membership_pairs.push(mslot)
+            let uci = ast.untyped_const_init_of(node)
+            if uci != 0:
+                untyped_const_pairs.push(ni)
+                untyped_const_pairs.push(uci)
+            if ast.has_call_named_args(node):
+                call_named_pairs.push(ni)
+                call_named_pairs.push(st.call_named_args.get(ni).unwrap())
+            let it_slot = ast.implicit_it_slot(ni)
+            if it_slot >= 0:
+                it_slot_pairs.push(ni)
+                it_slot_pairs.push(it_slot)
+            let it_parent = ast.implicit_it_parent(ni)
+            if it_parent != 0:
+                it_parent_pairs.push(ni)
+                it_parent_pairs.push(it_parent)
+            if st.fn_stack_sizes.contains(ni):
+                fn_stack_pairs.push(ni)
+                fn_stack_pairs.push(st.fn_stack_sizes.get(ni).unwrap())
+            if st.fn_weak_flags.contains(ni):
+                fn_weak_pairs.push(ni)
+                fn_weak_pairs.push(st.fn_weak_flags.get(ni).unwrap())
+            if st.extern_var_link_names.contains(ni):
+                extern_link_pairs.push(ni)
+                extern_link_pairs.push(st.extern_var_link_names.get(ni).unwrap())
+            let arch_sym = ast.fn_target_arch_of(node)
+            if arch_sym != 0:
+                fn_target_arch_pairs.push(ni)
+                fn_target_arch_pairs.push(arch_sym)
+            if st.unsafe_fn_type_nodes.contains(ni):
+                unsafe_fn_nodes.push(ni)
+            if st.variadic_fn_type_nodes.contains(ni):
+                variadic_fn_nodes.push(ni)
+            if st.fn_type_mut_masks.contains(ni):
+                fn_mut_mask_pairs.push(ni)
+                fn_mut_mask_pairs.push(st.fn_type_mut_masks.get(ni).unwrap())
+            let alias_sym = ast.use_alias(node)
+            if alias_sym != 0:
+                use_alias_pairs.push(ni)
+                use_alias_pairs.push(alias_sym)
+            let epc = ast.fn_effect_pin_count(node)
+            if epc > 0:
+                effect_pin_records.push(ni)
+                effect_pin_records.push(epc)
+                for pi in 0..epc:
+                    effect_pin_records.push(ast.fn_effect_pin_param(node, pi))
+                    effect_pin_records.push(ast.fn_effect_pin_bits(node, pi))
+            let gwc = ast.fn_global_write_count(node)
+            if gwc > 0:
+                global_write_records.push(ni)
+                global_write_records.push(gwc)
+                for wi in 0..gwc:
+                    global_write_records.push(ast.fn_global_write_path(node, wi))
+                    global_write_records.push(ast.fn_global_write_name(node, wi))
+            let voc = ast.fn_view_origin_count(node)
+            if voc > 0:
+                view_origin_records.push(ni)
+                view_origin_records.push(voc)
+                for oi in 0..voc:
+                    view_origin_records.push(ast.fn_view_origin_path(node, oi))
+                    view_origin_records.push(ast.fn_view_origin_name(node, oi))
+
+        write_i32_list(membership_pairs)
+        write_i32_list(untyped_const_pairs)
+        write_i32_list(call_named_pairs)
+        write_i32_list(it_slot_pairs)
+        write_i32_list(it_parent_pairs)
+        write_i32_list(fn_stack_pairs)
+        write_i32_list(fn_weak_pairs)
+        write_i32_list(extern_link_pairs)
+        write_i32_list(fn_target_arch_pairs)
+        write_i32_list(unsafe_fn_nodes)
+        write_i32_list(variadic_fn_nodes)
+        write_i32_list(fn_mut_mask_pairs)
+        write_i32_list(use_alias_pairs)
+        write_i32_list(effect_pin_records)
+        write_i32_list(global_write_records)
+        write_i32_list(view_origin_records)
+
+    mut fn write_resolve_cache(cache: &ResolvePreludeCache):
+        write_len(cache.modules.len())
+        for mod in cache.modules:
+            write_str(mod.canon_key)
+            write_i32(mod.decl_count)
+            write_len(mod.imports.len())
+            for imp in mod.imports:
+                write_i32(imp.index_in_module)
+                write_i32(imp.kind)
+                write_str(imp.path_text)
+                write_str(imp.selected)
+                write_str(imp.namespace)
+                write_str(imp.module_text)
+                write_str(imp.target_path)
+                write_i32(imp.span_start)
+                write_i32(imp.span_end)
+            write_len(mod.defs.len())
+            for d in mod.defs:
+                write_i32(d.def_id)
+                write_i32(d.parent_def)
+                write_i32(d.kind)
+                write_i32(d.name_sym)
+                write_i32(d.span_start)
+                write_i32(d.span_end)
+            write_len(mod.scopes.len())
+            for s in mod.scopes:
+                write_i32(s.scope_id)
+                write_i32(s.parent_scope)
+                write_i32(s.owner_def)
+                write_i32(s.kind)
+            write_len(mod.bindings.len())
+            for b in mod.bindings:
+                write_i32(b.scope_id)
+                write_i32(b.symbol)
+                write_i32(b.def_id)
+            write_len(mod.uses.len())
+            for u in mod.uses:
+                write_i32(u.node_id)
+                write_i32(u.symbol)
+                write_i32(u.def_id)
+                write_i32(u.span_start)
+                write_i32(u.span_end)
+            write_i32_list(mod.link_libs)
+            write_str_list(mod.extra_sym_texts)
+            write_str_list(mod.fb_extra_def_names)
+
+// ── Section deserializers ─────────────────────────────────────────
+
+impl SnapReader:
+    mut fn read_intern_symbols() -> List[str]:
+        read_str_list()
+
+    mut fn read_ast_pool_into(mut out: AstPool):
+        let node_count = read_i32()
+        if not ok or node_count < 1:
+            ok = false
+            return
+        let kinds = read_i32_list()
+        let starts = read_i32_list()
+        let ends = read_i32_list()
+        let data0 = read_i32_list()
+        let data1 = read_i32_list()
+        let data2 = read_i32_list()
+        let literal_suffixes = read_i32_list()
+        let int_literal_digit_idxs = read_i32_list()
+        let int_literal_radices = read_i32_list()
+        let files = read_i32_list()
+        let current_file_id = read_i32()
+        let local_decl_count = read_i32()
+        let prelude_decl_count = read_i32()
+        let extra = read_i32_list()
+        let decls = read_i32_list()
+        let strings = read_str_list()
+        if not ok:
+            return
+        if kinds.len() != node_count or starts.len() != node_count or ends.len() != node_count or data0.len() != node_count or data1.len() != node_count or data2.len() != node_count or literal_suffixes.len() != node_count or int_literal_digit_idxs.len() != node_count or int_literal_radices.len() != node_count or files.len() != node_count:
+            ok = false
+            return
+
+        let st = out.state
+        st.kinds = kinds
+        st.starts = starts
+        st.ends = ends
+        st.data0 = data0
+        st.data1 = data1
+        st.data2 = data2
+        st.literal_suffixes = literal_suffixes
+        st.int_literal_digit_idxs = int_literal_digit_idxs
+        st.int_literal_radices = int_literal_radices
+        st.files = files
+        st.current_file_id = current_file_id
+        st.local_decl_count = local_decl_count
+        st.prelude_decl_count = prelude_decl_count
+        st.extra = extra
+        st.decls = decls
+        st.strings = strings
+
+        let fn_meta = read_i32_list()
+        if not ok or fn_meta.len() % 7 != 0:
+            ok = false
+            return
+        var fmi: i32 = 0
+        while fmi < fn_meta.len():
+            out.add_fn_meta(fn_meta[fmi] as NodeId, fn_meta[fmi + 1], fn_meta[fmi + 2], fn_meta[fmi + 3], fn_meta[fmi + 4], fn_meta[fmi + 5], fn_meta[fmi + 6])
+            fmi = fmi + 7
+
+        let default_ps = read_i32_list()
+        let default_pi = read_i32_list()
+        let default_node = read_i32_list()
+        if not ok or default_ps.len() != default_pi.len() or default_ps.len() != default_node.len():
+            ok = false
+            return
+        for (di, ps) in default_ps.enumerate():
+            out.set_fn_param_default(ps, default_pi[di], default_node[di])
+
+        let type_meta = read_i32_list()
+        if not ok or type_meta.len() % 3 != 0:
+            ok = false
+            return
+        var tmi: i32 = 0
+        while tmi < type_meta.len():
+            out.add_type_meta(type_meta[tmi] as NodeId, type_meta[tmi + 1], type_meta[tmi + 2])
+            tmi = tmi + 3
+
+        let pattern_qualifiers = read_i32_list()
+        if not ok or pattern_qualifiers.len() % 2 != 0:
+            ok = false
+            return
+        var pqi: i32 = 0
+        while pqi < pattern_qualifiers.len():
+            out.add_pattern_qualifier(pattern_qualifiers[pqi] as NodeId, pattern_qualifiers[pqi + 1])
+            pqi = pqi + 2
+
+        let facade_overrides = read_i32_list()
+        for clause in facade_overrides:
+            out.add_facade_override(clause as NodeId)
+
+        let fn_param_patterns = read_i32_list()
+        for v in fn_param_patterns:
+            out.add_fn_param_pattern_value(v as NodeId)
+
+        let fn_param_pattern_meta = read_i32_list()
+        if not ok or fn_param_pattern_meta.len() % 3 != 0:
+            ok = false
+            return
+        var pmi: i32 = 0
+        while pmi < fn_param_pattern_meta.len():
+            out.add_fn_param_pattern_meta(fn_param_pattern_meta[pmi] as NodeId, fn_param_pattern_meta[pmi + 1], fn_param_pattern_meta[pmi + 2])
+            pmi = pmi + 3
+
+        let for_meta = read_i32_list()
+        if not ok or for_meta.len() % 3 != 0:
+            ok = false
+            return
+        var frmi: i32 = 0
+        while frmi < for_meta.len():
+            out.add_for_meta(for_meta[frmi] as NodeId, for_meta[frmi + 1], for_meta[frmi + 2])
+            frmi = frmi + 3
+
+        let for_carrier_alts = read_i32_list()
+        if not ok or for_carrier_alts.len() % 2 != 0:
+            ok = false
+            return
+        var cai: i32 = 0
+        while cai < for_carrier_alts.len():
+            out.add_for_carrier_alt(for_carrier_alts[cai] as NodeId, for_carrier_alts[cai + 1] as NodeId)
+            cai = cai + 2
+
+        let pattern_binding_pairs = read_i64_list()
+        for pair in pattern_binding_pairs:
+            out.mark_pattern_binding_pair(pair)
+
+        let block_meta = read_i32_list()
+        if not ok or block_meta.len() % 2 != 0:
+            ok = false
+            return
+        var bmi: i32 = 0
+        while bmi < block_meta.len():
+            out.add_block_meta(block_meta[bmi] as NodeId, block_meta[bmi + 1])
+            bmi = bmi + 2
+
+        for n in read_i32_list(): out.mark_must_use_type(n as NodeId)
+        for n in read_i32_list(): out.mark_no_await_guard_type(n as NodeId)
+        for n in read_i32_list(): out.mark_no_alloc_fn(n as NodeId)
+        for n in read_i32_list(): out.mark_iter_of_self_fn(n as NodeId)
+        for n in read_i32_list(): out.mark_ffi_stack_fn(n as NodeId)
+        for n in read_i32_list(): out.mark_sealed_trait(n as NodeId)
+        for n in read_i32_list(): out.mark_extend_impl(n as NodeId)
+        for n in read_i32_list(): out.mark_comptime_decl(n as NodeId)
+        for n in read_i32_list(): out.mark_const_decl(n as NodeId)
+        for n in read_i32_list(): out.mark_move_closure(n as NodeId)
+        for n in read_i32_list(): out.mark_mut_arg(n as NodeId)
+        for n in read_i32_list(): out.mark_non_escaping_closure(n as NodeId)
+        for n in read_i32_list(): out.mark_by_place_closure(n as NodeId)
+
+        let closure_ret = read_i32_list()
+        if not ok or closure_ret.len() % 2 != 0:
+            ok = false
+            return
+        var cri: i32 = 0
+        while cri < closure_ret.len():
+            out.set_closure_ret_type(closure_ret[cri] as NodeId, closure_ret[cri + 1])
+            cri = cri + 2
+
+        let hook_nodes = read_i32_list()
+        let hook_phases = read_i32_list()
+        if not ok or hook_nodes.len() != hook_phases.len():
+            ok = false
+            return
+        for (hi, hnode) in hook_nodes.enumerate():
+            out.mark_compiler_hook_fn(hnode as NodeId, hook_phases[hi])
+
+        for n in read_i32_list(): out.mark_global_allocator_decl(n as NodeId)
+
+        let where_meta = read_i32_list()
+        if not ok or where_meta.len() % 3 != 0:
+            ok = false
+            return
+        var wmi: i32 = 0
+        while wmi < where_meta.len():
+            out.add_where_meta(where_meta[wmi] as NodeId, where_meta[wmi + 1], where_meta[wmi + 2])
+            wmi = wmi + 3
+
+        let impl_tp = read_i32_list()
+        if not ok or impl_tp.len() % 3 != 0:
+            ok = false
+            return
+        var itpi: i32 = 0
+        while itpi < impl_tp.len():
+            out.add_impl_type_params(impl_tp[itpi] as NodeId, impl_tp[itpi + 1], impl_tp[itpi + 2])
+            itpi = itpi + 3
+
+        let impl_targets = read_i32_list()
+        if not ok or impl_targets.len() % 2 != 0:
+            ok = false
+            return
+        var iti: i32 = 0
+        while iti < impl_targets.len():
+            out.add_impl_target_type_node(impl_targets[iti] as NodeId, impl_targets[iti + 1] as NodeId)
+            iti = iti + 2
+
+        let impl_trait_args = read_i32_list()
+        if not ok or impl_trait_args.len() % 3 != 0:
+            ok = false
+            return
+        var itai: i32 = 0
+        while itai < impl_trait_args.len():
+            out.add_impl_trait_type_args(impl_trait_args[itai] as NodeId, impl_trait_args[itai + 1], impl_trait_args[itai + 2])
+            itai = itai + 3
+
+        let type_bound_args = read_i32_list()
+        let type_bound_arg_nodes = read_i32_list()
+        if not ok or type_bound_args.len() % 3 != 0:
+            ok = false
+            return
+        var tbi: i32 = 0
+        while tbi < type_bound_args.len():
+            let start = type_bound_args[tbi + 1]
+            let count = type_bound_args[tbi + 2]
+            if start < 0 or count < 0 or start + count > type_bound_arg_nodes.len():
+                ok = false
+                return
+            var args = []
+            for ai in 0..count:
+                args.push(type_bound_arg_nodes[start + ai])
+            out.add_type_bound_args(type_bound_args[tbi], args)
+            tbi = tbi + 3
+
+        let sb_syms = read_i32_list()
+        let sb_nodes = read_i32_list()
+        if not ok or sb_syms.len() != sb_nodes.len():
+            ok = false
+            return
+        for (sbi, ssym) in sb_syms.enumerate():
+            out.mark_script_binding(ssym, sb_nodes[sbi] as NodeId)
+
+        for n in read_i32_list(): out.mark_script_helper(n as NodeId)
+        for sym in read_i32_list(): out.mark_generated_debug_type(sym)
+
+        let mh_files = read_i32_list()
+        let mh_names = read_i32_list()
+        if not ok or mh_files.len() != mh_names.len():
+            ok = false
+            return
+        for (mhi, mf) in mh_files.enumerate():
+            out.record_module_header(mf, mh_names[mhi])
+
+        // Sparse per-node maps
+        let membership_pairs = read_i32_list()
+        if not ok or membership_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var mi: i32 = 0
+        while mi < membership_pairs.len():
+            out.set_membership_arg(membership_pairs[mi] as NodeId, membership_pairs[mi + 1])
+            mi = mi + 2
+
+        let untyped_const_pairs = read_i32_list()
+        if not ok or untyped_const_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var uci: i32 = 0
+        while uci < untyped_const_pairs.len():
+            out.set_untyped_const_init(untyped_const_pairs[uci] as NodeId, untyped_const_pairs[uci + 1] as NodeId)
+            uci = uci + 2
+
+        let call_named_pairs = read_i32_list()
+        if not ok or call_named_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var cni: i32 = 0
+        while cni < call_named_pairs.len():
+            out.set_call_named_args(call_named_pairs[cni] as NodeId, call_named_pairs[cni + 1])
+            cni = cni + 2
+
+        let it_slot_pairs = read_i32_list()
+        if not ok or it_slot_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var isi: i32 = 0
+        while isi < it_slot_pairs.len():
+            out.set_implicit_it_slot(it_slot_pairs[isi], it_slot_pairs[isi + 1])
+            isi = isi + 2
+
+        let it_parent_pairs = read_i32_list()
+        if not ok or it_parent_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var ipi: i32 = 0
+        while ipi < it_parent_pairs.len():
+            out.set_implicit_it_parent(it_parent_pairs[ipi], it_parent_pairs[ipi + 1])
+            ipi = ipi + 2
+
+        let fn_stack_pairs = read_i32_list()
+        if not ok or fn_stack_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var fsi: i32 = 0
+        while fsi < fn_stack_pairs.len():
+            st.fn_stack_sizes.insert(fn_stack_pairs[fsi], fn_stack_pairs[fsi + 1])
+            fsi = fsi + 2
+
+        let fn_weak_pairs = read_i32_list()
+        if not ok or fn_weak_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var fwi: i32 = 0
+        while fwi < fn_weak_pairs.len():
+            st.fn_weak_flags.insert(fn_weak_pairs[fwi], fn_weak_pairs[fwi + 1])
+            fwi = fwi + 2
+
+        let extern_link_pairs = read_i32_list()
+        if not ok or extern_link_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var eli: i32 = 0
+        while eli < extern_link_pairs.len():
+            st.extern_var_link_names.insert(extern_link_pairs[eli], extern_link_pairs[eli + 1])
+            eli = eli + 2
+
+        let fn_target_arch_pairs = read_i32_list()
+        if not ok or fn_target_arch_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var fti: i32 = 0
+        while fti < fn_target_arch_pairs.len():
+            out.mark_fn_target_arch(fn_target_arch_pairs[fti] as NodeId, fn_target_arch_pairs[fti + 1])
+            fti = fti + 2
+
+        for n in read_i32_list(): st.unsafe_fn_type_nodes.insert(n, 1)
+        for n in read_i32_list(): st.variadic_fn_type_nodes.insert(n, 1)
+
+        let fn_mut_mask_pairs = read_i32_list()
+        if not ok or fn_mut_mask_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var fmmi: i32 = 0
+        while fmmi < fn_mut_mask_pairs.len():
+            st.fn_type_mut_masks.insert(fn_mut_mask_pairs[fmmi], fn_mut_mask_pairs[fmmi + 1])
+            fmmi = fmmi + 2
+
+        let use_alias_pairs = read_i32_list()
+        if not ok or use_alias_pairs.len() % 2 != 0:
+            ok = false
+            return
+        var uai: i32 = 0
+        while uai < use_alias_pairs.len():
+            out.set_use_alias(use_alias_pairs[uai] as NodeId, use_alias_pairs[uai + 1])
+            uai = uai + 2
+
+        let effect_pin_records = read_i32_list()
+        var epi: i32 = 0
+        while epi < effect_pin_records.len():
+            if epi + 2 > effect_pin_records.len():
+                ok = false
+                return
+            let node = effect_pin_records[epi] as NodeId
+            let cnt = effect_pin_records[epi + 1]
+            epi = epi + 2
+            if cnt < 0 or epi + cnt * 2 > effect_pin_records.len():
+                ok = false
+                return
+            for _ in 0..cnt:
+                out.add_fn_effect_pin(node, effect_pin_records[epi], effect_pin_records[epi + 1])
+                epi = epi + 2
+
+        let global_write_records = read_i32_list()
+        var gwi: i32 = 0
+        while gwi < global_write_records.len():
+            if gwi + 2 > global_write_records.len():
+                ok = false
+                return
+            let node = global_write_records[gwi] as NodeId
+            let cnt = global_write_records[gwi + 1]
+            gwi = gwi + 2
+            if cnt < 0 or gwi + cnt * 2 > global_write_records.len():
+                ok = false
+                return
+            for _ in 0..cnt:
+                out.add_fn_global_write(node, global_write_records[gwi], global_write_records[gwi + 1])
+                gwi = gwi + 2
+
+        let view_origin_records = read_i32_list()
+        var voi: i32 = 0
+        while voi < view_origin_records.len():
+            if voi + 2 > view_origin_records.len():
+                ok = false
+                return
+            let node = view_origin_records[voi] as NodeId
+            let cnt = view_origin_records[voi + 1]
+            voi = voi + 2
+            if cnt < 0 or voi + cnt * 2 > view_origin_records.len():
+                ok = false
+                return
+            for _ in 0..cnt:
+                out.add_fn_view_origin(node, view_origin_records[voi], view_origin_records[voi + 1])
+                voi = voi + 2
+
+    mut fn read_resolve_cache() -> ResolvePreludeCache:
+        var cache = ResolvePreludeCache.empty()
+        let mod_count = read_i32()
+        if not ok or mod_count < 0 or (mod_count as i64) * 4 > data.len() - pos:
+            ok = false
+            return cache
+        for mi in 0..mod_count:
+            let canon_key = read_str()
+            let decl_count = read_i32()
+            let imp_count = read_i32()
+            if not ok or imp_count < 0 or (imp_count as i64) * 16 > data.len() - pos:
+                ok = false
+                return cache
+            var imports = List[ResolvePreludeImport].with_capacity(imp_count)
+            for _ in 0..imp_count:
+                let index_in_module = read_i32()
+                let kind = read_i32()
+                let path_text = read_str()
+                let selected = read_str()
+                let namespace = read_str()
+                let module_text = read_str()
+                let target_path = read_str()
+                let span_start = read_i32()
+                let span_end = read_i32()
+                imports.push(ResolvePreludeImport {
+                    index_in_module,
+                    kind,
+                    path_text,
+                    selected,
+                    namespace,
+                    module_text,
+                    target_path,
+                    span_start,
+                    span_end,
+                })
+            let def_count = read_i32()
+            if not ok or def_count < 0 or (def_count as i64) * 24 > data.len() - pos:
+                ok = false
+                return cache
+            var defs = List[ResolvePreludeDef].with_capacity(def_count)
+            for _ in 0..def_count:
+                let def_id = read_i32()
+                let parent_def = read_i32()
+                let kind = read_i32()
+                let name_sym = read_i32()
+                let span_start = read_i32()
+                let span_end = read_i32()
+                defs.push(ResolvePreludeDef { def_id, parent_def, kind, name_sym, span_start, span_end })
+            let scp_count = read_i32()
+            if not ok or scp_count < 0 or (scp_count as i64) * 16 > data.len() - pos:
+                ok = false
+                return cache
+            var scopes = List[ResolvePreludeScope].with_capacity(scp_count)
+            for _ in 0..scp_count:
+                let scope_id = read_i32()
+                let parent_scope = read_i32()
+                let owner_def = read_i32()
+                let kind = read_i32()
+                scopes.push(ResolvePreludeScope { scope_id, parent_scope, owner_def, kind })
+            let bnd_count = read_i32()
+            if not ok or bnd_count < 0 or (bnd_count as i64) * 12 > data.len() - pos:
+                ok = false
+                return cache
+            var bindings = List[ResolvePreludeBinding].with_capacity(bnd_count)
+            for _ in 0..bnd_count:
+                let scope_id = read_i32()
+                let symbol = read_i32()
+                let def_id = read_i32()
+                bindings.push(ResolvePreludeBinding { scope_id, symbol, def_id })
+            let use_count = read_i32()
+            if not ok or use_count < 0 or (use_count as i64) * 20 > data.len() - pos:
+                ok = false
+                return cache
+            var uses = List[ResolvePreludeUse].with_capacity(use_count)
+            for _ in 0..use_count:
+                let node_id = read_i32()
+                let symbol = read_i32()
+                let def_id = read_i32()
+                let span_start = read_i32()
+                let span_end = read_i32()
+                uses.push(ResolvePreludeUse { node_id, symbol, def_id, span_start, span_end })
+            let link_libs = read_i32_list()
+            let extra_sym_texts = read_str_list()
+            let fb_extra_def_names = read_str_list()
+            if not ok:
+                return cache
+            cache.by_key.insert(canon_key, mi)
+            cache.modules.push(ResolvePreludeModule {
+                canon_key,
+                decl_count,
+                imports,
+                defs,
+                scopes,
+                bindings,
+                uses,
+                link_libs,
+                extra_sym_texts,
+                fb_extra_def_names,
+            })
+        cache
+
+// ── Top-level encode / decode / atomic disk IO ────────────────────
+
+fn prelude_snapshot_encode(fingerprint: &str, intern: &InternPool, ast: &AstPool, prelude_prefix_decls: i32, prelude_prefix_non_use: i32, next_file_id: i32, imported_paths: &List[str], decl_source_paths: &List[str], decl_source_file_ids: &List[FileId], decl_is_c_import: &List[i32], source_text_file_ids: &List[FileId], source_text_names: &List[str], source_texts: &List[str], pending_iface_paths: &List[str], pending_iface_texts: &List[str], resolve_cache: &ResolvePreludeCache) -> str:
+    var pw = SnapWriter.with_capacity(1048576)
+    pw.write_intern_pool(intern)
+    pw.write_ast_pool(ast)
+    pw.write_i32(prelude_prefix_decls)
+    pw.write_i32(prelude_prefix_non_use)
+    pw.write_i32(next_file_id)
+    pw.write_str_list(imported_paths)
+
+    // Decl 0 is the synthetic root `use` whose path/file_id belong to the
+    // caller's file; serialize only [1..N) so no user path ever enters disk.
+    let dlen = decl_source_paths.len()
+    let tail_count = if dlen > 0: snap_i32(dlen - 1) else: 0
+    pw.write_i32(tail_count)
+    for (i, p) in decl_source_paths.enumerate():
+        if i > 0: pw.write_str(p)
+    for (i, fid) in decl_source_file_ids.enumerate():
+        if i > 0: pw.write_i32(fid as i32)
+    for (i, flag) in decl_is_c_import.enumerate():
+        if i > 0: pw.write_i32(flag)
+
+    pw.write_file_id_list(source_text_file_ids)
+    pw.write_str_list(source_text_names)
+    pw.write_str_list(source_texts)
+    pw.write_str_list(pending_iface_paths)
+    pw.write_str_list(pending_iface_texts)
+    pw.write_resolve_cache(resolve_cache)
+    let payload = pw.finish()
+    let payload_hash = runtime_str_hash(payload)
+
+    var hw = SnapWriter.with_capacity(128 + payload.len())
+    hw.sb.push_str(PRELUDE_SNAPSHOT_MAGIC)
+    hw.write_i32(PRELUDE_SNAPSHOT_FORMAT_VERSION)
+    hw.write_str(fingerprint)
+    hw.write_i64(payload.len())
+    hw.write_i64(payload_hash)
+    hw.sb.push_str(payload)
+    hw.finish()
+
+fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &InternPool, mut ast: AstPool, root_path: &str, root_file_id: FileId) -> PreludeSnapshotLoadResult:
+    if bytes.len() < 32 or not bytes.starts_with(PRELUDE_SNAPSHOT_MAGIC):
+        return prelude_snapshot_miss()
+    var r = SnapReader.new(bytes)
+    r.pos = PRELUDE_SNAPSHOT_MAGIC.len()
+    let version = r.read_i32()
+    if not r.ok or version != PRELUDE_SNAPSHOT_FORMAT_VERSION:
+        return prelude_snapshot_miss()
+    let stored_fp = r.read_str()
+    if not r.ok or stored_fp != expected_fingerprint:
+        return prelude_snapshot_miss()
+    let payload_len = r.read_i64()
+    let payload_hash = r.read_i64()
+    if not r.ok or payload_len < 0 or r.pos + payload_len != bytes.len():
+        return prelude_snapshot_miss()
+    let payload_view = bytes.slice(r.pos, bytes.len())
+    if runtime_str_hash(payload_view) != payload_hash:
+        return prelude_snapshot_miss()
+
+    if intern.symbol_count() != 0 or intern.type_count() != 0 or intern.value_count() != 0:
+        return prelude_snapshot_miss()
+    let intern_symbols = r.read_intern_symbols()
+    r.read_ast_pool_into(ast)
+    let prelude_prefix_decls = r.read_i32()
+    let prelude_prefix_non_use = r.read_i32()
+    let next_file_id = r.read_i32()
+    let imported_paths = r.read_str_list()
+
+    let tail_count = r.read_i32()
+    if not r.ok or tail_count < 0 or (tail_count as i64) * 12 > bytes.len() - r.pos:
+        return prelude_snapshot_miss()
+    var decl_source_paths = List[str].with_capacity(tail_count + 1)
+    var decl_source_file_ids = List[FileId].with_capacity(tail_count + 1)
+    var decl_is_c_import = List[i32].with_capacity(tail_count + 1)
+    if prelude_prefix_decls > 0:
+        decl_source_paths.push(root_path)
+        decl_source_file_ids.push(root_file_id)
+        decl_is_c_import.push(0)
+    for _ in 0..tail_count:
+        decl_source_paths.push(r.read_str())
+    for _ in 0..tail_count:
+        decl_source_file_ids.push(FileId(r.read_i32()))
+    for _ in 0..tail_count:
+        decl_is_c_import.push(r.read_i32())
+
+    let source_text_file_ids = r.read_file_id_list()
+    let source_text_names = r.read_str_list()
+    let source_texts = r.read_str_list()
+    let pending_iface_paths = r.read_str_list()
+    let pending_iface_texts = r.read_str_list()
+    let resolve_cache = r.read_resolve_cache()
+
+    if not r.ok or r.pos != bytes.len():
+        return prelude_snapshot_miss()
+    if decl_source_paths.len() != prelude_prefix_decls or decl_source_file_ids.len() != prelude_prefix_decls or decl_is_c_import.len() != prelude_prefix_decls:
+        return prelude_snapshot_miss()
+    if source_text_file_ids.len() != source_text_names.len() or source_text_names.len() != source_texts.len():
+        return prelude_snapshot_miss()
+    if pending_iface_paths.len() != pending_iface_texts.len():
+        return prelude_snapshot_miss()
+
+    // Commit symbols into InternPool only after full validation succeeds.
+    for (si, sym_text) in intern_symbols.enumerate():
+        let id = intern.intern_str(sym_text) as i32
+        if id != snap_i32(si + 1):
+            return prelude_snapshot_miss()
+
+    PreludeSnapshotLoadResult {
+        hit: true,
+        data: PreludePrefixData {
+            prelude_prefix_decls,
+            prelude_prefix_non_use,
+            next_file_id,
+            imported_paths,
+            decl_source_paths,
+            decl_source_file_ids,
+            decl_is_c_import,
+            source_text_file_ids,
+            source_text_names,
+            source_texts,
+            pending_iface_paths,
+            pending_iface_texts,
+            resolve_cache,
+        },
+    }
+
+fn prelude_snapshot_write_atomic(dir: &str, snap_path: &str, bytes: &str) -> bool:
+    if dir.len() == 0 or snap_path.len() == 0 or bytes.len() == 0:
+        return false
+    if runtime_mkdir_p(dir) != 0:
+        return false
+    g_prelude_snapshot_tmp_seq = g_prelude_snapshot_tmp_seq + 1
+    let tmp_path = snap_path ++ f".tmp.{runtime_getpid()}.{g_prelude_snapshot_tmp_seq}"
+    if runtime_write_file(tmp_path, bytes) != 0:
+        runtime_remove_file(tmp_path)
+        return false
+    if runtime_rename(tmp_path, snap_path) != 0:
+        runtime_remove_file(tmp_path)
+        return false
+    true
+
+fn prelude_snapshot_load_from_path(snap_path: &str, expected_fingerprint: &str, intern: &InternPool, mut ast: AstPool, root_path: &str, root_file_id: FileId) -> PreludeSnapshotLoadResult:
+    if snap_path.len() == 0 or expected_fingerprint.len() == 0:
+        return prelude_snapshot_miss()
+    if runtime_file_exists(snap_path) == 0:
+        return prelude_snapshot_miss()
+    let bytes = runtime_read_file(snap_path)
+    if bytes.len() == 0:
+        return prelude_snapshot_miss()
+    prelude_snapshot_decode(bytes, expected_fingerprint, intern, ast, root_path, root_file_id)
