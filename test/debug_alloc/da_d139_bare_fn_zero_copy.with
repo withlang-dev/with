@@ -1,0 +1,116 @@
+//! expect-debug-alloc: leak count=0
+// D139 / D271 (#3772): all 48 observing-adapter combinations (8 ops x
+// {Iter[&str], Iter[&Res]} x {named fn, method value, non-escaping closure var})
+// run with zero leaks and zero heap allocations during iteration.
+
+type Res { id: i32, tag: str }
+impl Drop for Res:
+    move fn drop(): ()
+
+impl Res:
+    fn is_big() -> bool: self.id >= 20
+
+fn is_long(s: &str) -> bool: s.len() > 4
+fn is_short(s: &str) -> bool: s.len() <= 4
+fn is_big(r: &Res) -> bool: r.id >= 20
+fn is_small(r: &Res) -> bool: r.id < 20
+
+fn run_matrix(words: &List[str], empty_words: &List[str], items: &List[Res], big_first: &List[Res]):
+    // Iter[&str] x named fn
+    assert(words.iter().filter(is_long).count() == 2)
+    assert(words.iter().take_while(is_short).count() == 1)
+    assert(words.iter().skip_while(is_short).count() == 2)
+    assert(words.iter().any(is_long))
+    assert(not words.iter().all(is_long))
+    assert(not words.iter().none(is_long))
+    assert(words.iter().find(is_long).unwrap().len() == 7)
+    assert(words.iter().position(is_long).unwrap() == 1)
+
+    // Iter[&str] x method value
+    assert(empty_words.iter().filter(str.is_empty).count() == 2)
+    assert(empty_words.iter().take_while(str.is_empty).count() == 2)
+    assert(empty_words.iter().skip_while(str.is_empty).count() == 2)
+    assert(empty_words.iter().any(str.is_empty))
+    assert(not empty_words.iter().all(str.is_empty))
+    assert(not empty_words.iter().none(str.is_empty))
+    assert(empty_words.iter().find(str.is_empty).unwrap().len() == 0)
+    assert(empty_words.iter().position(str.is_empty).unwrap() == 0)
+
+    // Iter[&str] x non-escaping closure var
+    let min_len: isize = 4
+    let sc_p1: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p2: fn(&str) -> bool = (s: &str) => s.len() <= min_len
+    let sc_p3: fn(&str) -> bool = (s: &str) => s.len() <= min_len
+    let sc_p4: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p5: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p6: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p7: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p8: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    assert(words.iter().filter(sc_p1).count() == 2)
+    assert(words.iter().take_while(sc_p2).count() == 1)
+    assert(words.iter().skip_while(sc_p3).count() == 2)
+    assert(words.iter().any(sc_p4))
+    assert(not words.iter().all(sc_p5))
+    assert(not words.iter().none(sc_p6))
+    assert(words.iter().find(sc_p7).unwrap().len() == 7)
+    assert(words.iter().position(sc_p8).unwrap() == 1)
+
+    // Iter[&Res] x named fn
+    assert(items.iter().filter(is_big).count() == 2)
+    assert(items.iter().take_while(is_small).count() == 1)
+    assert(items.iter().skip_while(is_small).count() == 2)
+    assert(items.iter().any(is_big))
+    assert(not items.iter().all(is_big))
+    assert(not items.iter().none(is_big))
+    assert(items.iter().find(is_big).unwrap().id == 20)
+    assert(items.iter().position(is_big).unwrap() == 1)
+
+    // Iter[&Res] x method value
+    assert(big_first.iter().filter(Res.is_big).count() == 2)
+    assert(big_first.iter().take_while(Res.is_big).count() == 2)
+    assert(big_first.iter().skip_while(Res.is_big).count() == 1)
+    assert(big_first.iter().any(Res.is_big))
+    assert(not big_first.iter().all(Res.is_big))
+    assert(not big_first.iter().none(Res.is_big))
+    assert(big_first.iter().find(Res.is_big).unwrap().id == 20)
+    assert(big_first.iter().position(Res.is_big).unwrap() == 0)
+
+    // Iter[&Res] x non-escaping closure var
+    let thresh: i32 = 20
+    let rc_p1: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+    let rc_p2: fn(&Res) -> bool = (r: &Res) => r.id < thresh
+    let rc_p3: fn(&Res) -> bool = (r: &Res) => r.id < thresh
+    let rc_p4: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+    let rc_p5: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+    let rc_p6: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+    let rc_p7: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+    let rc_p8: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+    assert(items.iter().filter(rc_p1).count() == 2)
+    assert(items.iter().take_while(rc_p2).count() == 1)
+    assert(items.iter().skip_while(rc_p3).count() == 2)
+    assert(items.iter().any(rc_p4))
+    assert(not items.iter().all(rc_p5))
+    assert(not items.iter().none(rc_p6))
+    assert(items.iter().find(rc_p7).unwrap().id == 20)
+    assert(items.iter().position(rc_p8).unwrap() == 1)
+
+    // Pipeline `find` yields `Option[&str]`.
+    let found: Option[&str] = words |> find(is_long)
+    assert(found.unwrap().len() == 7)
+
+fn main:
+    let words: List[str] = [f"hi-{1}", f"hello-{2}", f"world-{3}"]
+    let empty_words: List[str] = ["", "", f"hello-{4}", f"world-{5}"]
+
+    var items: List[Res] = []
+    items.push(Res { id: 10, tag: f"r-{10}" })
+    items.push(Res { id: 20, tag: f"r-{20}" })
+    items.push(Res { id: 30, tag: f"r-{30}" })
+
+    var big_first: List[Res] = []
+    big_first.push(Res { id: 20, tag: f"b-{20}" })
+    big_first.push(Res { id: 30, tag: f"b-{30}" })
+    big_first.push(Res { id: 10, tag: f"b-{10}" })
+
+    for _ in 0..3:
+        run_matrix(&words, &empty_words, &items, &big_first)

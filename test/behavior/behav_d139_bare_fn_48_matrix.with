@@ -1,0 +1,138 @@
+//! expect-stdout: str-fn 2 1 2 true false false 7 1
+//! expect-stdout: str-method 2 2 2 true false false 0 0
+//! expect-stdout: str-closure 2 1 2 true false false 7 1
+//! expect-stdout: res-fn 2 1 2 true false false 20 1
+//! expect-stdout: res-method 2 2 1 true false false 20 0
+//! expect-stdout: res-closure 2 1 2 true false false 20 1
+//! expect-stdout: find-view 7 7
+//! expect-stdout: drops 6
+// D139 / D271 (#3772): full 48-case zero-copy matrix for the 8 observing
+// iterator operations (`filter`, `take_while`, `skip_while`, `any`, `all`,
+// `none`, `find`, `position`) x {Iter[&str], Iter[&Res]} x {named fn, method
+// value, non-escaping closure var} after deleting the 8 `_views` twins.
+
+var DROPS: i32 = 0
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop():
+        DROPS += 1
+
+impl Res:
+    fn is_big() -> bool: self.id >= 20
+
+fn is_long(s: &str) -> bool: s.len() > 4
+fn is_short(s: &str) -> bool: s.len() <= 4
+fn is_big(r: &Res) -> bool: r.id >= 20
+fn is_small(r: &Res) -> bool: r.id < 20
+
+fn expect_opt_str_view(v: Option[&str]) -> isize:
+    match v:
+        Some(s) => s.len()
+        None => -1
+
+fn main:
+    let words: List[str] = [f"hi-{1}", f"hello-{2}", f"world-{3}"]
+    let empty_words: List[str] = ["", "", f"hello-{4}", f"world-{5}"]
+
+    // 1..8: Iter[&str] x named fn
+    let sf_f = words.iter().filter(is_long).count()
+    let sf_tw = words.iter().take_while(is_short).count()
+    let sf_sw = words.iter().skip_while(is_short).count()
+    let sf_any = words.iter().any(is_long)
+    let sf_all = words.iter().all(is_long)
+    let sf_none = words.iter().none(is_long)
+    let sf_find = words.iter().find(is_long).unwrap().len()
+    let sf_pos = words.iter().position(is_long).unwrap()
+    print(f"str-fn {sf_f} {sf_tw} {sf_sw} {sf_any} {sf_all} {sf_none} {sf_find} {sf_pos}")
+
+    // 9..16: Iter[&str] x method value (`str.is_empty`)
+    let sm_f = empty_words.iter().filter(str.is_empty).count()
+    let sm_tw = empty_words.iter().take_while(str.is_empty).count()
+    let sm_sw = empty_words.iter().skip_while(str.is_empty).count()
+    let sm_any = empty_words.iter().any(str.is_empty)
+    let sm_all = empty_words.iter().all(str.is_empty)
+    let sm_none = empty_words.iter().none(str.is_empty)
+    let sm_find = empty_words.iter().find(str.is_empty).unwrap().len()
+    let sm_pos = empty_words.iter().position(str.is_empty).unwrap()
+    print(f"str-method {sm_f} {sm_tw} {sm_sw} {sm_any} {sm_all} {sm_none} {sm_find} {sm_pos}")
+
+    // 17..24: Iter[&str] x non-escaping closure var
+    let min_len: isize = 4
+    let sc_p1: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p2: fn(&str) -> bool = (s: &str) => s.len() <= min_len
+    let sc_p3: fn(&str) -> bool = (s: &str) => s.len() <= min_len
+    let sc_p4: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p5: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p6: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p7: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_p8: fn(&str) -> bool = (s: &str) => s.len() > min_len
+    let sc_f = words.iter().filter(sc_p1).count()
+    let sc_tw = words.iter().take_while(sc_p2).count()
+    let sc_sw = words.iter().skip_while(sc_p3).count()
+    let sc_any = words.iter().any(sc_p4)
+    let sc_all = words.iter().all(sc_p5)
+    let sc_none = words.iter().none(sc_p6)
+    let sc_find = words.iter().find(sc_p7).unwrap().len()
+    let sc_pos = words.iter().position(sc_p8).unwrap()
+    print(f"str-closure {sc_f} {sc_tw} {sc_sw} {sc_any} {sc_all} {sc_none} {sc_find} {sc_pos}")
+
+    {
+        var items: List[Res] = []
+        items.push(Res { id: 10 })
+        items.push(Res { id: 20 })
+        items.push(Res { id: 30 })
+
+        var big_first: List[Res] = []
+        big_first.push(Res { id: 20 })
+        big_first.push(Res { id: 30 })
+        big_first.push(Res { id: 10 })
+
+        // 25..32: Iter[&Res] x named fn
+        let rf_f = items.iter().filter(is_big).count()
+        let rf_tw = items.iter().take_while(is_small).count()
+        let rf_sw = items.iter().skip_while(is_small).count()
+        let rf_any = items.iter().any(is_big)
+        let rf_all = items.iter().all(is_big)
+        let rf_none = items.iter().none(is_big)
+        let rf_find = items.iter().find(is_big).unwrap().id
+        let rf_pos = items.iter().position(is_big).unwrap()
+        print(f"res-fn {rf_f} {rf_tw} {rf_sw} {rf_any} {rf_all} {rf_none} {rf_find} {rf_pos}")
+
+        // 33..40: Iter[&Res] x method value (`Res.is_big`)
+        let rm_f = big_first.iter().filter(Res.is_big).count()
+        let rm_tw = big_first.iter().take_while(Res.is_big).count()
+        let rm_sw = big_first.iter().skip_while(Res.is_big).count()
+        let rm_any = big_first.iter().any(Res.is_big)
+        let rm_all = big_first.iter().all(Res.is_big)
+        let rm_none = big_first.iter().none(Res.is_big)
+        let rm_find = big_first.iter().find(Res.is_big).unwrap().id
+        let rm_pos = big_first.iter().position(Res.is_big).unwrap()
+        print(f"res-method {rm_f} {rm_tw} {rm_sw} {rm_any} {rm_all} {rm_none} {rm_find} {rm_pos}")
+
+        // 41..48: Iter[&Res] x non-escaping closure var
+        let thresh: i32 = 20
+        let rc_p1: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+        let rc_p2: fn(&Res) -> bool = (r: &Res) => r.id < thresh
+        let rc_p3: fn(&Res) -> bool = (r: &Res) => r.id < thresh
+        let rc_p4: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+        let rc_p5: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+        let rc_p6: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+        let rc_p7: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+        let rc_p8: fn(&Res) -> bool = (r: &Res) => r.id >= thresh
+        let rc_f = items.iter().filter(rc_p1).count()
+        let rc_tw = items.iter().take_while(rc_p2).count()
+        let rc_sw = items.iter().skip_while(rc_p3).count()
+        let rc_any = items.iter().any(rc_p4)
+        let rc_all = items.iter().all(rc_p5)
+        let rc_none = items.iter().none(rc_p6)
+        let rc_find = items.iter().find(rc_p7).unwrap().id
+        let rc_pos = items.iter().position(rc_p8).unwrap()
+        print(f"res-closure {rc_f} {rc_tw} {rc_sw} {rc_any} {rc_all} {rc_none} {rc_find} {rc_pos}")
+    }
+
+    // Verify `find` over `List[str]` yields `Option[&str]` without copying.
+    let found_pipe = words |> find(is_long)
+    let found_annot: Option[&str] = words |> find(is_long)
+    print(f"find-view {expect_opt_str_view(found_pipe)} {expect_opt_str_view(found_annot)}")
+    print(f"drops {DROPS}")

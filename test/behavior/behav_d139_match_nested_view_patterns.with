@@ -1,0 +1,26 @@
+//! expect-stdout: enum=2,5 struct=2 tuple=2
+// D139 (#3772): pattern matching through nested shared views (`&&T`, as
+// handed to observing iterator predicates over `Iter[&T]`) peels every
+// reference layer cleanly in Sema and MIR for enum, struct, and tuple
+// patterns without copying payloads.
+
+enum Token:
+    Name(str)
+    End
+
+type Pair { a: i32, b: str }
+
+fn main:
+    let tokens: List[Token] = [.Name(f"alpha"), .End, .Name(f"hello")]
+    let named_count = tokens.iter() |> filter(match it { .Name(_) => true, .End => false }) |> count()
+    let long_name_len = match tokens.iter() |> find(match it { .Name(s) => s.len() == 5, .End => false }):
+        Some(.Name(s)) => s.len()
+        _ => 0
+
+    let pairs: List[Pair] = [Pair { a: 1, b: f"x" }, Pair { a: 10, b: f"hi" }, Pair { a: 20, b: f"ok" }]
+    let big_pairs = pairs.iter() |> filter(match it { Pair { a, b } => a >= 10 and b.len() == 2 }) |> count()
+
+    let tuples: List[(i32, str)] = [(1, f"a"), (2, f"bb"), (3, f"cc")]
+    let big_tuples = tuples.iter() |> filter(match it { (n, s) => n >= 2 and s.len() == 2 }) |> count()
+
+    print(f"enum={named_count},{long_name_len} struct={big_pairs} tuple={big_tuples}")

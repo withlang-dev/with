@@ -27018,12 +27018,13 @@ impl Sema:
         emit_error(msg, node)
 
     fn pattern_subject_shape_type(subject_type: i32) -> i32:
-        if subject_type == 0:
-            return 0
-        let resolved = resolve_alias(subject_type as TypeId)
-        if get_type_kind(resolved) == TypeKind.TY_REF:
-            return get_type_d0(resolved)
-        subject_type
+        var t = subject_type
+        while t != 0:
+            let resolved = resolve_alias(t as TypeId)
+            if get_type_kind(resolved) != TypeKind.TY_REF:
+                return t
+            t = get_type_d0(resolved)
+        0
 
     // The element type of a slice pattern's subject (an array, slice or List,
     // through a reference included), 0 for anything else.
@@ -27066,12 +27067,17 @@ impl Sema:
     // place. A pattern with no subject expression (a parameter, a loop
     // item) owns the value it is given.
     fn pattern_subject_ref_mutability(subject_type: i32) -> i32:
-        if subject_type == 0:
-            return -1
-        let resolved = resolve_alias(subject_type as TypeId)
-        if get_type_kind(resolved) != TypeKind.TY_REF:
-            return -1
-        get_type_d1(resolved)
+        var t = subject_type
+        var ref_mut: i32 = -1
+        while t != 0:
+            let resolved = resolve_alias(t as TypeId)
+            if get_type_kind(resolved) != TypeKind.TY_REF:
+                return ref_mut
+            let layer_mut = get_type_d1(resolved)
+            if ref_mut < 0 or layer_mut == 0:
+                ref_mut = layer_mut
+            t = get_type_d0(resolved)
+        ref_mut
 
     mut fn pattern_child_subject_type(parent_subject_type: i32, child_type: i32) -> i32:
         if child_type == 0:
@@ -27268,10 +27274,7 @@ impl Sema:
             return
 
         if kind == NodeKind.NK_PAT_REGEX:
-            var pr_subj_obs = subject_type
-            let pr_subj_res = resolve_alias(subject_type as TypeId)
-            if get_type_kind(pr_subj_res) == TypeKind.TY_REF:
-                pr_subj_obs = get_type_d0(pr_subj_res)
+            let pr_subj_obs = pattern_subject_shape_type(subject_type)
             if pr_subj_obs != 0 and types_compatible(ty_str as TypeId, pr_subj_obs as TypeId) == false:
                 emit_error("regex pattern requires a str-compatible match subject", node)
             let regex_ty = lookup_std_named_type(syms.regex)
@@ -27289,9 +27292,8 @@ impl Sema:
             // object. A concrete subject has no runtime meaning (#663); a
             // by-value dyn is no subject (#1852, owned matching waits on
             // #724); a type that does not implement the trait never matches.
-            let tb_subject_resolved = resolve_alias(subject_type as TypeId)
             let tb_ref_mut = pattern_subject_ref_mutability(subject_type)
-            let tb_object = if tb_ref_mut >= 0: resolve_alias(get_type_d0(tb_subject_resolved) as TypeId) else: tb_subject_resolved
+            let tb_object = resolve_alias(pattern_subject_shape_type(subject_type) as TypeId)
             if subject_type != 0 and get_type_kind(tb_object) != TypeKind.TY_TRAIT_OBJ:
                 emit_error("type-annotated binding pattern `name: Type` is only valid to downcast a trait object; bind the value with `name` instead", node)
                 return
@@ -28715,16 +28717,6 @@ impl Sema:
         // iterator of views dispatch to their `_views` twin, which reads
         // each Copy element through its view (D22 §6.2, D139).
         let name_text = with_str_clone_ref(pool_resolve(field))
-        // A predicate adapter over an iterator of views hands the predicate
-        // the view itself (`&T`, as the element access does), never a view
-        // of the view: std's `_views` twins over `Iter[&T]`.
-        let predicate_over_views = name_text == "filter" or name_text == "take_while" or name_text == "skip_while" or name_text == "any" or name_text == "all" or name_text == "none" or name_text == "find" or name_text == "position"
-        if predicate_over_views:
-            let pv_elem = user_iter_element_type(recv_type)
-            if pv_elem != 0:
-                let pv_resolved = resolve_alias(pv_elem as TypeId)
-                if get_type_kind(pv_resolved) == TypeKind.TY_REF and get_type_d1(pv_resolved) == 0:
-                    fn_name = fn_name ++ "_views"
         let values_from_views = field == syms.collect or name_text == "sum" or name_text == "product" or name_text == "min" or name_text == "max" or name_text == "min_by" or name_text == "max_by" or name_text == "min_with" or name_text == "max_with" or name_text == "reduce" or name_text == "partition" or name_text == "unzip" or name_text == "chunks" or name_text == "windows" or name_text == "dedup" or name_text == "unique" or name_text == "intersperse" or name_text == "sorted" or name_text == "sorted_by" or name_text == "sorted_with" or name_text == "reversed" or name_text == "shuffled" or name_text == "group_by"
         // §13.3 (#2943): `filter_map` over views of a Copy element hands
         // `f` the value (iter_filter_map_views), so `Some(x)` is a value,
