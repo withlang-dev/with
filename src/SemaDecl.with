@@ -2293,6 +2293,8 @@ impl Sema:
         let fn_name_str = pool_resolve(method_base_sym)
         if method_owner_sym != 0:
             self_type_id = lookup_named_type_visible(method_owner_sym)
+            if self_type_id == 0:
+                self_type_id = primitive_type_by_sym(method_owner_sym)
             if self_type_id != 0:
                 named_types.insert(self_sym, self_type_id)
 
@@ -2310,19 +2312,6 @@ impl Sema:
                     self_type_id = sb_inst_tid as i32
                     named_types.insert(self_sym, self_type_id)
 
-        // Set up associated type bindings if inside a trait impl
-        assoc_type_bindings.clear()
-        if method_impl_nodes.contains(fn_name):
-            let impl_nd: i32 = method_impl_nodes.get(fn_name).unwrap()
-            let impl_ex = ast.get_data1(impl_nd as NodeId)
-            let impl_ac = ast.get_extra(impl_ex)
-            for iai in 0..impl_ac:
-                let at_name = ast.get_extra(impl_ex + 1 + iai * 2)
-                let at_type_nd = ast.get_extra(impl_ex + 1 + iai * 2 + 1)
-                let at_tid = resolve_type_expr(at_type_nd)
-                if at_tid != 0:
-                    assoc_type_bindings.insert(at_name, at_tid as i32)
-
         // Methods in blanket impls and constrained trait extensions: treat as
         // generic (type params and concrete `Self` come from the impl/call site).
         if tp_count == 0 and method_impl_nodes.contains(fn_name):
@@ -2333,8 +2322,8 @@ impl Sema:
                 let bi_tp_start = if bi_tp_count > 0: ast.state.impl_type_params[(bi_tp_meta + 1)] else: 0
                 register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
                 for pi in 0..param_count:
-                    validate_type_expr_with_impl_type_params(ast.fn_param_type(param_start, pi), bi_tp_start, bi_tp_count, bi_impl)
-                validate_type_expr_with_impl_type_params(ret_node, bi_tp_start, bi_tp_count, bi_impl)
+                    validate_type_expr_with_impl_type_params(ast.fn_param_type(param_start, pi), bi_tp_start, bi_tp_count, bi_impl, node)
+                validate_type_expr_with_impl_type_params(ret_node, bi_tp_start, bi_tp_count, bi_impl, node)
                 validate_where_clause(node, bi_tp_start, bi_tp_count)
                 if self_type_id != 0:
                     named_types.remove(self_sym)
@@ -2370,14 +2359,19 @@ impl Sema:
             for pi in 0..param_count:
                 let p_type_node = ast.fn_param_type(param_start, pi)
                 refuse_dyn_by_value_params(p_type_node, true)
-                validate_type_expr_with_impl_type_params(p_type_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node)
+                validate_type_expr_with_impl_type_params(p_type_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node, node)
             refuse_dyn_by_value_params(ret_node, false)
-            validate_type_expr_with_impl_type_params(ret_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node)
+            validate_type_expr_with_impl_type_params(ret_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node, node)
             // Validate where clause references
             validate_where_clause(node, ast.fn_meta_tp_start(meta), tp_count)
             if self_type_id != 0:
                 named_types.remove(self_sym)
             return
+
+        // Set up associated type bindings if inside a concrete trait impl
+        assoc_type_bindings.clear()
+        if method_impl_nodes.contains(fn_name):
+            install_impl_assoc_type_bindings(method_impl_nodes.get(fn_name).unwrap())
 
         if not interface_yields:
             fn_decl_nodes.insert(fn_name, node)
@@ -3088,12 +3082,7 @@ impl Sema:
         if type_node == 0:
             return 0
         let impl_type_sym = ast.get_data0(contract.impl_node as NodeId)
-        var impl_type_tid = lookup_named_type_visible(impl_type_sym)
-        let target_node = ast.find_impl_target_type_node(contract.impl_node as NodeId)
-        if target_node != 0:
-            let target_tid = resolve_type_expr(target_node)
-            if target_tid != 0:
-                impl_type_tid = target_tid as i32
+        let impl_type_tid = resolve_impl_self_type_tid(contract.impl_node)
         resolve_trait_default_method_type(type_node, impl_type_sym, impl_type_tid, contract.trait_sym, contract.impl_node)
 
     mut fn resolve_trait_default_method_type(type_node: i32, impl_type_sym: i32, impl_type_tid: i32, trait_sym: i32, impl_node: i32) -> i32:
@@ -3102,11 +3091,19 @@ impl Sema:
         let saved_self = if named_types.contains(syms.self_type): named_types.get(syms.self_type).unwrap() else: 0
         let saved_subst_syms = move self.generic_subst_param_syms
         let saved_subst_tys = move self.generic_subst_type_ids
+        let saved_assoc = move self.assoc_type_bindings
         generic_subst_param_syms = []
         generic_subst_type_ids = []
+        assoc_type_bindings = sema_new_map_i32_i32()
         if impl_type_tid != 0:
             named_types.insert(syms.self_type, impl_type_tid)
         install_trait_default_type_args(trait_sym, impl_node, saved_subst_syms, saved_subst_tys)
+        if impl_node != 0:
+            if ast.find_impl_type_params(impl_node as NodeId) < 0 and not impl_target_has_bare_type_params(impl_node):
+                install_impl_assoc_type_bindings(impl_node)
+            else if in_concrete_generic_body > 0:
+                for k in saved_assoc.keys():
+                    assoc_type_bindings.insert(k, saved_assoc.get(k).unwrap())
         // The trait's type node resolves in the trait's own module (#3047):
         // its operand types (`IndexSpec` in `MultiIndex`'s signature) are
         // that module's to name, whatever the impl's module imports — an
@@ -3131,6 +3128,7 @@ impl Sema:
                 named_types.insert(syms.self_type, saved_self)
             else:
                 named_types.remove(syms.self_type)
+        assoc_type_bindings = saved_assoc
         generic_subst_param_syms = saved_subst_syms
         generic_subst_type_ids = saved_subst_tys
         resolved
@@ -3162,7 +3160,7 @@ impl Sema:
             return
         let mt_start: i32 = trait_method_starts[trait_idx]
         let mt_count = trait_method_counts[trait_idx]
-        let impl_type_tid = lookup_named_type_visible(impl_type_sym)
+        let impl_type_tid = resolve_impl_self_type_tid(impl_node)
         // The registry key of this impl's methods (#1457): the type's name,
         // or its declaration's identity when two files declare the name.
         let impl_key = impl_owner_key_symbol(impl_node)
@@ -3312,6 +3310,7 @@ impl Sema:
             trait_assoc_bound_counts.push(bound_count)
             for bi in 0..bound_count:
                 trait_assoc_bound_syms.push(ast.get_extra(pos + 2 + bi))
+                trait_assoc_bound_extra_idxs.push(pos + 2 + bi)
             pos = pos + 2 + bound_count
             let default_type = ast.get_extra(pos)
             pos = pos + 1
@@ -3674,32 +3673,9 @@ impl Sema:
                     if found == 0:
                         emit_error("impl missing required associated type '" ++ pool_resolve(required_name) ++ "'", node)
                         return
-                // Validate associated type bounds
-                for ati in 0..at_count:
-                    let at_global_idx = at_start + ati
-                    if at_global_idx < trait_assoc_bound_starts.len():
-                        let ab_start: i32 = trait_assoc_bound_starts[at_global_idx]
-                        let ab_count: i32 = trait_assoc_bound_counts[at_global_idx]
-                        if ab_count > 0:
-                            let at_name_sym: i32 = trait_assoc_names[at_global_idx]
-                            // Find the concrete type from impl's associated type bindings
-                            var impl_at_type_node: i32 = 0
-                            for iai in 0..impl_at_count:
-                                let impl_at_name = ast.get_extra(impl_extra_start + 1 + iai * 2)
-                                if impl_at_name == at_name_sym:
-                                    impl_at_type_node = ast.get_extra(impl_extra_start + 1 + iai * 2 + 1)
-                            if impl_at_type_node != 0:
-                                let impl_at_tid = resolve_type_expr(impl_at_type_node)
-                                if impl_at_tid > 0:
-                                    let impl_at_type_sym = get_type_d0(impl_at_tid)
-                                    if impl_at_type_sym != 0:
-                                        for bi in 0..ab_count:
-                                            let bound_sym = trait_assoc_bound_syms[(ab_start + bi)]
-                                            if select_trait_impl(impl_at_type_sym, bound_sym) == 0:
-                                                let tname = with_str_clone_ref(pool_resolve(at_name_sym))
-                                                let bname = with_str_clone_ref(pool_resolve(bound_sym))
-                                                emit_error("associated type '" ++ tname ++ "' does not satisfy bound '" ++ bname ++ "'", node)
-                                                return
+                // Associated-type bound validation runs in `validate_impl_assoc_type_bounds()`
+                // after all impl declarations are collected (declaration-order independent,
+                // supporting primitives, generic impls, blanket impls, and parameterized bounds).
 
         // Check for blanket impl (impl-level type params)
         let tp_meta_idx = ast.find_impl_type_params(node as NodeId)
@@ -4024,10 +4000,10 @@ impl Sema:
             for ei in 0..ast.get_data1(node as NodeId):
                 check_pub_signature_type(ast.get_extra(extra_start + ei), fn_name, tp_start, tp_count, impl_node)
 
-    mut fn validate_type_expr_with_type_params(node: i32, tp_start: i32, tp_count: i32):
-        validate_type_expr_with_impl_type_params(node, tp_start, tp_count, 0)
+    mut fn validate_type_expr_with_type_params(node: i32, tp_start: i32, tp_count: i32, where_node: i32 = 0):
+        validate_type_expr_with_impl_type_params(node, tp_start, tp_count, 0, where_node)
 
-    mut fn validate_type_expr_with_impl_type_params(node: i32, tp_start: i32, tp_count: i32, impl_node: i32):
+    mut fn validate_type_expr_with_impl_type_params(node: i32, tp_start: i32, tp_count: i32, impl_node: i32, where_node: i32 = 0):
         if node == 0:
             return
 
@@ -4047,8 +4023,45 @@ impl Sema:
             emit_unknown_type_error(sym, node)
             return
 
+        if kind == NodeKind.NK_TYPE_ASSOC:
+            let base_sym = ast.get_data0(node as NodeId)
+            let assoc_sym = ast.get_data1(node as NodeId)
+            if base_sym == syms.self_type:
+                if impl_node != 0:
+                    let ti = trait_idx_for_impl(impl_node)
+                    if ti >= 0 and trait_assoc_index(ti, assoc_sym) < 0:
+                        let an = with_str_clone_ref(pool_resolve(assoc_sym))
+                        let tn = with_str_clone_ref(pool_resolve(trait_name_syms[ti]))
+                        emit_error(f"trait '{tn}' has no associated type '{an}'", node)
+                return
+            if namespace_type_annotation(base_sym, assoc_sym) != 0:
+                return
+            if type_param_exists_in_impl_context(tp_start, tp_count, impl_node, base_sym):
+                var owner_decl = 0
+                if where_node != 0 and ast.kind(where_node as NodeId) == NodeKind.NK_TYPE_DECL:
+                    owner_decl = where_node
+                else if impl_node != 0:
+                    let owner_sym = ast.get_data0(impl_node as NodeId)
+                    let owner_tid = if owner_sym != 0: lookup_named_type_visible(owner_sym) else: 0
+                    if owner_tid != 0:
+                        owner_decl = type_decl_node_of(owner_tid)
+                let matching = collect_assoc_traits_for_param_in_ctx(base_sym, assoc_sym, tp_start, tp_count, where_node, impl_node, owner_decl)
+                let base_text = with_str_clone_ref(pool_resolve(base_sym))
+                let assoc_text = with_str_clone_ref(pool_resolve(assoc_sym))
+                if matching.len() == 0:
+                    emit_error(f"associated type projection '{base_text}.{assoc_text}' requires a trait bound on '{base_text}' declaring 'type {assoc_text}' (§11.6)", node)
+                else if matching.len() > 1:
+                    let t1 = with_str_clone_ref(pool_resolve(trait_name_syms[matching[0]]))
+                    let t2 = with_str_clone_ref(pool_resolve(trait_name_syms[matching[1]]))
+                    emit_error(f"ambiguous associated type projection '{base_text}.{assoc_text}': '{base_text}' is bounded by multiple traits declaring '{assoc_text}' ('{t1}' and '{t2}', §11.6)", node)
+                return
+            let base_text2 = with_str_clone_ref(pool_resolve(base_sym))
+            let assoc_text2 = with_str_clone_ref(pool_resolve(assoc_sym))
+            emit_error(f"associated type projection '{base_text2}.{assoc_text2}' requires a generic type parameter with a trait bound declaring 'type {assoc_text2}' (§11.6)", node)
+            return
+
         if kind == NodeKind.NK_TYPE_PTR or kind == NodeKind.NK_TYPE_REF or kind == NodeKind.NK_TYPE_OPTIONAL or kind == NodeKind.NK_TYPE_SLICE or kind == NodeKind.NK_TYPE_ARRAY:
-            validate_type_expr_with_impl_type_params(ast.get_data0(node as NodeId), tp_start, tp_count, impl_node)
+            validate_type_expr_with_impl_type_params(ast.get_data0(node as NodeId), tp_start, tp_count, impl_node, where_node)
             return
 
         if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
@@ -4056,15 +4069,15 @@ impl Sema:
             let param_count = ast.get_data1(node as NodeId)
             let ret_node = ast.get_data2(node as NodeId)
             for pi in 0..param_count:
-                validate_type_expr_with_impl_type_params(ast.get_extra(extra_start + pi), tp_start, tp_count, impl_node)
-            validate_type_expr_with_impl_type_params(ret_node, tp_start, tp_count, impl_node)
+                validate_type_expr_with_impl_type_params(ast.get_extra(extra_start + pi), tp_start, tp_count, impl_node, where_node)
+            validate_type_expr_with_impl_type_params(ret_node, tp_start, tp_count, impl_node, where_node)
             return
 
         if kind == NodeKind.NK_TYPE_TUPLE:
             let extra_start = ast.get_data0(node as NodeId)
             let elem_count = ast.get_data1(node as NodeId)
             for ei in 0..elem_count:
-                validate_type_expr_with_impl_type_params(ast.get_extra(extra_start + ei), tp_start, tp_count, impl_node)
+                validate_type_expr_with_impl_type_params(ast.get_extra(extra_start + ei), tp_start, tp_count, impl_node, where_node)
             return
 
         if kind == NodeKind.NK_TYPE_GENERIC and (is_vector_symbol(ast.get_data0(node as NodeId)) or is_mask_symbol(ast.get_data0(node as NodeId))) and type_param_exists_in_impl_context(tp_start, tp_count, impl_node, ast.get_data0(node as NodeId)) == false:
@@ -4080,7 +4093,7 @@ impl Sema:
                 if int_literal_i64_value(count_node).ok == 0 and not count_is_param:
                     emit_error("a vector's lane count must be a compile-time integer constant or a generic parameter (`fn dot[N](a: Vector[f32, N])`, §4.3d)", count_node)
             if ast.get_data2(node as NodeId) == 2 and is_vector:
-                validate_type_expr_with_impl_type_params(ast.get_extra(list_extra), tp_start, tp_count, impl_node)
+                validate_type_expr_with_impl_type_params(ast.get_extra(list_extra), tp_start, tp_count, impl_node, where_node)
             return
 
         if kind == NodeKind.NK_TYPE_GENERIC:
@@ -4089,7 +4102,7 @@ impl Sema:
                 if ast.get_data2(node as NodeId) != 1:
                     emit_error("Materialized expects exactly one type argument (§3.8b)", node)
                     return
-                validate_type_expr_with_impl_type_params(ast.get_extra(ast.get_data1(node as NodeId)), tp_start, tp_count, impl_node)
+                validate_type_expr_with_impl_type_params(ast.get_extra(ast.get_data1(node as NodeId)), tp_start, tp_count, impl_node, where_node)
                 return
             let base_prim = primitive_type_by_sym(base_sym)
             // `Range[T]` / `RangeInclusive[T]` are the built-in range
@@ -4100,7 +4113,7 @@ impl Sema:
             let extra_start = ast.get_data1(node as NodeId)
             let arg_count = ast.get_data2(node as NodeId)
             for ai in 0..arg_count:
-                validate_type_expr_with_impl_type_params(ast.get_extra(extra_start + ai), tp_start, tp_count, impl_node)
+                validate_type_expr_with_impl_type_params(ast.get_extra(extra_start + ai), tp_start, tp_count, impl_node, where_node)
             return
 
         if kind == NodeKind.NK_TYPE_TRAIT_OBJ:
@@ -4325,8 +4338,9 @@ impl Sema:
             // including during this generic-template validation pass.
             update_decl_source_context(di)
             let tp_start = type_decl_tp_start(decl)
+            validate_where_clause(decl, tp_start, tp_count)
             for value_node in type_decl_value_type_nodes(decl):
-                validate_type_expr_with_type_params(value_node, tp_start, tp_count)
+                validate_type_expr_with_type_params(value_node, tp_start, tp_count, decl)
 
         local_file_id = saved_file_id
         current_module_path = saved_module_path

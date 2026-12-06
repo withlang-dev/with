@@ -269,28 +269,56 @@ Supported: generic type parameters, optional bounds, multiple bounds,
 default methods, async methods in traits, `where` clauses (including unary
 `where Materialized[T]: Trait`, checked eagerly at call/instantiation sites),
 constrained trait extensions (`extend[T] Trait[T]:`), blanket impls, associated
-types (basic), sealed traits.
+types (with bounds and single-hop projections), sealed traits.
 
-Not supported in v1.0: `Self` type in associated type references,
-associated type bound checking, arbitrary compound type expressions on the
-left-hand side of `where` clauses (beyond bare `T`, concrete types, and unary
-`Materialized[T]`), higher-kinded types, lifetime parameters on traits.
+Not supported in v1.0: multi-hop associated type projections (`T.A.B`),
+associated type equality constraints (`T: Trait[Assoc = U]`), `dyn Trait`
+over traits with unconstrained associated types, arbitrary compound type
+expressions on the left-hand side of `where` clauses (beyond bare `T`,
+concrete types, and unary `Materialized[T]`), higher-kinded types, lifetime
+parameters on traits, specialization, negative trait bounds, impl priorities.
 
-**Associated types (basic):** Traits can declare associated types and impls
-can provide concrete bindings:
+**Associated types:** Traits may declare associated types with optional
+trait bounds (including parameterized trait bounds such as `type Iter: Iter[T]`)
+and optional defaults (`type Item = i32`). Every `impl` of the trait
+(concrete, generic, or blanket) must bind every required associated type, and
+the bound type must satisfy every declared bound on that associated type.
+Missing required associated types and bound violations are compile errors.
 
 ```
-trait Container:
-    type Item
+trait IntoIter[T]:
+    type Iter: Iter[T]
+    move fn into_iter() -> Self.Iter
 
-impl Container for IntVec:
-    type Item = i32
+impl[T] IntoIter[T] for List[T]:
+    type Iter = ListIntoIter[T]
+    move fn into_iter() -> ListIntoIter[T]: ListIntoIter { list: self }
 ```
 
-Default associated types are supported (`type Item = i32` in the trait).
-Missing required associated types produce a compile error. `Self.Item`
-references in type expressions and associated type bound checking
-(`type Item: Eq`) are deferred.
+**Associated type projections (single-hop):**
+
+- `Self.Assoc` is permitted in trait method signatures, default method bodies,
+  and impl method signatures and bodies; it resolves to the impl's binding for
+  `Assoc`.
+- `T.Assoc` is permitted for any generic type parameter `T` constrained by a
+  trait declaring `Assoc` (via an inline bound or `where` clause), in generic
+  function signatures and bodies, generic `impl` headers and bodies, and
+  generic `type` and `enum` field declarations:
+
+```
+pub type Flattened[C, U, I] where C: IntoIter[U], I: Iter[C] {
+    inner: I,
+    pending: Option[C.Iter],
+}
+```
+
+- If `T` is constrained by two distinct traits in scope that both declare an
+  associated type named `Assoc`, bare `T.Assoc` is ambiguous and rejected.
+- **One owner per fact (D65, Law 3):** Semantic analysis owns associated-type
+  binding lookup, bound checking, and projection normalization. Every concrete
+  instantiation records Sema's resolved types; MIR lowering and codegen
+  consume those resolved types directly and never re-derive a projection or
+  substitute a placeholder/default type.
 
 **Sealed traits:** The `@[sealed]` attribute restricts a trait so that only
 the defining module can implement it:

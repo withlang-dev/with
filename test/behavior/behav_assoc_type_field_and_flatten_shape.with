@@ -1,0 +1,87 @@
+//! expect-stdout: ints=1,2,3,4,5
+//! expect-stdout: toks=a,b,c drops=3
+//! expect-stdout: counters=0,1,0,1,2
+// Stage A: full `Flattened`-shaped struct with `pending: Option[C.Iter]`
+// advancing `pending` in place (#2541) over `List[List[i32]]`,
+// `List[List[Tok]]` (`resource type Tok` with `impl Drop`), and
+// `List[Counter]` (via blanket impl `impl[T, I: Iter[T]] MyIntoIter[T] for I`).
+trait MyIntoIter[T]:
+    type Iter: Iter[T]
+    move fn make_iter() -> Self.Iter
+
+impl[T] MyIntoIter[T] for List[T]:
+    type Iter = ListIntoIter[T]
+    move fn make_iter() -> Self.Iter: self.into_iter()
+
+impl[T, I: Iter[T]] MyIntoIter[T] for I:
+    type Iter = I
+    move fn make_iter() -> Self.Iter: self
+
+pub type MyFlat[C, U, I] where C: MyIntoIter[U], I: Iter[C] {
+    inner: I,
+    pending: Option[C.Iter],
+}
+
+impl[C, U, I] Iter[U] for MyFlat[C, U, I] where C: MyIntoIter[U], I: Iter[C]:
+    mut fn next() -> Option[U]:
+        loop:
+            match self.pending:
+                Some(cur) =>
+                    match cur.next():
+                        Some(item) => return Some(item)
+                        None => self.pending = None
+                None =>
+                    match self.inner.next():
+                        Some(next_c) => self.pending = Some(next_c.make_iter())
+                        None => return None
+
+fn make_flat[C, U, I](inner: I) -> MyFlat[C, U, I] where C: MyIntoIter[U], I: Iter[C]:
+    MyFlat { inner, pending: None }
+
+var g_tok_drops: i32 = 0
+
+resource type Tok { label: str }
+
+impl Drop for Tok:
+    move fn drop():
+        g_tok_drops += 1
+
+type Counter { n: i32, limit: i32 }
+impl Iter[i32] for Counter:
+    mut fn next() -> Option[i32]:
+        if self.n >= self.limit: return None
+        let v = self.n
+        self.n += 1
+        Some(v)
+
+fn main:
+    let nested_ints: List[List[i32]] = [[1, 2], [], [3, 4, 5]]
+    var f_ints = make_flat(nested_ints.into_iter())
+    let out_ints: List[str] = []
+    loop:
+        match f_ints.next():
+            Some(v) => out_ints.push(f"{v}")
+            None => break
+    print(f"ints={out_ints[0]},{out_ints[1]},{out_ints[2]},{out_ints[3]},{out_ints[4]}")
+
+    let labels: List[str] = []
+    if true:
+        let g1: List[Tok] = [Tok { label: "a" }, Tok { label: "b" }]
+        let g2: List[Tok] = []
+        let g3: List[Tok] = [Tok { label: "c" }]
+        let nested_toks: List[List[Tok]] = [g1, g2, g3]
+        var f_toks = make_flat(nested_toks.into_iter())
+        loop:
+            match f_toks.next():
+                Some(tok) => labels.push(tok.label.to_owned())
+                None => break
+    print(f"toks={labels[0]},{labels[1]},{labels[2]} drops={g_tok_drops}")
+
+    let cs: List[Counter] = [Counter { n: 0, limit: 2 }, Counter { n: 0, limit: 0 }, Counter { n: 0, limit: 3 }]
+    var f_cs = make_flat(cs.into_iter())
+    let out_cs: List[str] = []
+    loop:
+        match f_cs.next():
+            Some(v) => out_cs.push(f"{v}")
+            None => break
+    print(f"counters={out_cs[0]},{out_cs[1]},{out_cs[2]},{out_cs[3]},{out_cs[4]}")

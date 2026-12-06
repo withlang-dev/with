@@ -1,0 +1,19 @@
+//! expect-check-fail: does not satisfy bound
+// Stage A: impl binding `type Iter = LongIter` (which implements `Iter[i64]`,
+// not `Iter[i32]`) must fail parameterized associated type bound `type Iter: Iter[T]`.
+trait MyIntoIter[T]:
+    type Iter: Iter[T]
+    move fn make_iter() -> Self.Iter
+
+type LongIter { n: i64 }
+impl Iter[i64] for LongIter:
+    mut fn next() -> Option[i64]: None
+
+type Bag { x: i32 }
+impl MyIntoIter[i32] for Bag:
+    type Iter = LongIter
+    move fn make_iter() -> LongIter: LongIter { n: 0 }
+
+fn main:
+    let b = Bag { x: 1 }
+    let _ = b.make_iter()

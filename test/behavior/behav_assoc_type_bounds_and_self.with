@@ -1,0 +1,66 @@
+//! expect-stdout: eq=true prim=20 gen=30 blanket=101 enum=55
+// Stage A: associated type bounds (plain `Eq` and parameterized `Iter[T]`),
+// `Self.Assoc` in trait method signatures, default method bodies, and impl
+// signatures/bodies, over concrete, primitive, generic, and blanket impls,
+// plus `C.Iter` in a generic enum payload.
+trait HasKey:
+    type Key: Eq
+    fn key(self: &Self) -> Self.Key
+    fn same_key(self: &Self, other: Self.Key) -> bool:
+        self.key() == other
+
+type Tag { id: i32 }
+impl HasKey for Tag:
+    type Key = i32
+    fn key() -> Self.Key: self.id
+
+trait MyIntoIter[T]:
+    type Iter: Iter[T]
+    move fn to_it() -> Self.Iter
+
+type OneIter { val: i32, done: bool }
+impl Iter[i32] for OneIter:
+    mut fn next() -> Option[i32]:
+        if self.done: return None
+        self.done = true
+        Some(self.val)
+
+impl MyIntoIter[i32] for i32:
+    type Iter = OneIter
+    move fn to_it() -> Self.Iter: OneIter { val: self, done: false }
+
+impl[T] MyIntoIter[T] for List[T]:
+    type Iter = ListIntoIter[T]
+    move fn to_it() -> Self.Iter: self.into_iter()
+
+impl[T, I: Iter[T]] MyIntoIter[T] for I:
+    type Iter = I
+    move fn to_it() -> Self.Iter: self
+
+fn first_elem[C: MyIntoIter[U], U](c: C) -> U:
+    var iter: C.Iter = c.to_it()
+    iter.next().unwrap()
+
+enum HeldIter[C, U] where C: MyIntoIter[U]:
+    Empty
+    Live(C.Iter)
+
+fn pull_held[C, U](h: HeldIter[C, U]) -> i32 where C: MyIntoIter[i32]:
+    var cur = h
+    match cur:
+        HeldIter.Empty => -1
+        HeldIter.Live(iter) => iter.next().unwrap()
+
+fn main:
+    let t = Tag { id: 7 }
+    let eq_ok = t.same_key(7)
+    let n: i32 = 20
+    let p_val = first_elem(n)
+    let xs: List[i32] = [30, 40]
+    let g_val = first_elem(xs)
+    let oi = OneIter { val: 101, done: false }
+    let b_val = first_elem(oi)
+    let ys: List[i32] = [55, 66]
+    let held: HeldIter[List[i32], i32] = HeldIter.Live(ys.to_it())
+    let e_val = pull_held(held)
+    print(f"eq={eq_ok} prim={p_val} gen={g_val} blanket={b_val} enum={e_val}")

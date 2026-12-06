@@ -1,0 +1,15 @@
+//! expect-check-fail: does not satisfy bound
+// Stage A: generic impl binding `type Iter = NotAnIter` must fail
+// parameterized associated type bound `type Iter: Iter[T]`.
+trait MyIntoIter[T]:
+    type Iter: Iter[T]
+    move fn make_iter() -> Self.Iter
+
+type NotAnIter { n: i32 }
+
+impl[T] MyIntoIter[T] for List[T]:
+    type Iter = NotAnIter
+    move fn make_iter() -> NotAnIter: NotAnIter { n: 0 }
+
+fn main:
+    let _ = 0

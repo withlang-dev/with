@@ -1,0 +1,23 @@
+//! expect-stdout: 42 hello
+// Stage A: associated-type projection `T.Out` on primitive types (`i32`, `str`).
+trait Mat:
+    type Out
+    fn mat(self: &Self) -> Self.Out
+
+impl Mat for i32:
+    type Out = i32
+    fn mat() -> Self.Out: *self
+
+impl Mat for str:
+    type Out = str
+    fn mat() -> Self.Out: self.to_owned()
+
+fn take_mat[T: Mat](x: T) -> T.Out:
+    x.mat()
+
+fn main:
+    let a: i32 = 42
+    let b: str = "hello"
+    let va = take_mat(a)
+    let vb = take_mat(b)
+    print(f"{va} {vb}")
