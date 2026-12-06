@@ -15,15 +15,15 @@ vocabulary, not exotica — and everything funnels through the same
 | `map(fn(T) -> U)` | Transform each element |
 | `filter(fn(&T) -> bool)` | Keep matching elements |
 | `filter_map(fn(T) -> Option[U])` | Transform + filter |
-| `flat_map(fn(T) -> Iter[U])` | Map then flatten |
-| `flatten()` | Flatten nested iterators |
+| `flat_map(fn(T) -> C)` (`C: IntoIter[U]`) | Map then flatten (observes `&Coll`, consumes owned `Coll` or `Iter`) |
+| `flatten()` (`T: IntoIter[U]`) | Flatten nested iterables or iterators |
 | `take(n)` | First n elements |
 | `skip(n)` | Skip first n (D186; `drop` is the prelude's release form) |
 | `take_while(fn(&T) -> bool)` | Take while predicate holds |
 | `skip_while(fn(&T) -> bool)` | Skip while predicate holds |
-| `zip(impl IntoIter[U])` | Pair with another iterable; a `List` needs no `.iter()` (D186) |
+| `zip(R: Iter[U])` | Pair with another iterator or observed sequence (`&Self: IntoIter`, never implicitly consumed; §13.5, D186) |
 | `enumerate()` | Attach index |
-| `chain(impl IntoIter[T])` | Concatenate with another iterable |
+| `chain(R: Iter[T])` | Concatenate with another iterator or observed sequence (`&Self: IntoIter`; §13.5, D186) |
 | `peekable()` | Allow lookahead |
 | `chunks(n)` | Fixed-size groups |
 | `windows(n)` | Sliding window |
@@ -32,7 +32,7 @@ vocabulary, not exotica — and everything funnels through the same
 | `intersperse(sep)` | Insert separator |
 | `scan(init, fn(S, T) -> (S, U))` | Stateful map |
 | `step_by(n)` | Every nth element |
-| `zip_with(impl IntoIter[U], fn(T, U) -> V)` | Zip and transform in one step |
+| `zip_with(R: Iter[U], fn(T, U) -> V)` | Zip and transform in one step (`&Self: IntoIter`; §13.5, D186) |
 
 **Consumers** (eager, produce final value):
 

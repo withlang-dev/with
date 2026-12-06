@@ -82,7 +82,7 @@ impl[V] Trie[V]:
             values.children.push(-1)
         values
 
-    pub fn iter() -> TrieValues[V]: self.iter_prefix("")
+    pub fn iter() -> TrieValues[V]: into_iter()
 
     unsafe fn drop_subtree(node: *mut _TrieNode) -> Unit:
         if node as i64 == 0: return
@@ -93,6 +93,10 @@ impl[V] Trie[V]:
             with_free(slot as *mut u8)
         for child in 0..256:
             unsafe { self.drop_subtree((*node).next[child]) }
+
+impl[V] IntoIter[&V] for &Trie[V]:
+    type Iter = TrieValues[V]
+    move fn into_iter() -> TrieValues[V]: self.iter_prefix("")
 
 impl[V] Drop for Trie[V]:
     move fn drop():

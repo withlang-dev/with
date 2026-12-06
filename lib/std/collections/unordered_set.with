@@ -114,7 +114,11 @@ impl[T: Key] UnorderedSet[T]:
             self.set.clear()
 
     /// Views of the values, in no stated order (D44: traversal observes).
-    pub fn iter() -> UnorderedSetIter[T]:
+    pub fn iter() -> UnorderedSetIter[T]: into_iter()
+
+impl[T] IntoIter[&T] for &UnorderedSet[T]:
+    type Iter = UnorderedSetIter[T]
+    move fn into_iter() -> UnorderedSetIter[T]:
         comptime if stc_is_word[T]():
             UnorderedSetIter { cursor: stc_slot_set_iter.zeroed(), words: self.words.begin() }
         else:

@@ -101,7 +101,11 @@ impl[T] Deque[T]:
             drop(value)
 
     /// Views of the values, front to back (D44: traversal observes).
-    pub fn iter() -> DequeIter[T]:
+    pub fn iter() -> DequeIter[T]: into_iter()
+
+impl[T] IntoIter[&T] for &Deque[T]:
+    type Iter = DequeIter[T]
+    move fn into_iter() -> DequeIter[T]:
         DequeIter { deque: (&raw const *self) as i64, index: 0, len: self.len() }
 
 /// `d[i]` observes the value at `index` (D27's element view, #2560); panics

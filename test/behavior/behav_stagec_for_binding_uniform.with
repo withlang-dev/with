@@ -1,0 +1,118 @@
+//! expect-stdout: ints=6 strs=a,b pts=15 toks=10,20
+//! expect-stdout: hm1=a:1,b:2 hm2=1:x,2:y hm3=1:10,2:20
+//! expect-stdout: ref_list=6 hs=6 bm=a:1,b:2 bs=12 bag=30
+// Stage C (C.3, §13.5): uniform `for` plain-bits element binding rule across
+// List, &List, HashMap, HashSet, BTreeMap, BTreeSet, and user `IntoIter for &MyBag`.
+
+use std.collections.HashMap
+use std.collections.HashSet
+use std.collections.BTreeMap
+use std.collections.BTreeSet
+
+type Pt { x: i32, y: i32 }
+
+resource type Tok { id: i32 }
+impl Drop for Tok:
+    move fn drop(): ()
+
+type MyBag[T] { items: List[T] }
+type MyBagIter[T] ephemeral { bag: &MyBag[T], idx: isize }
+
+impl[T] Iter[&T] for MyBagIter[T]:
+    mut fn next() -> Option[&T]:
+        if self.idx >= self.bag.items.len():
+            return None
+        let i = self.idx
+        self.idx += 1
+        Some(&self.bag.items[i])
+
+impl[T] IntoIter[&T] for &MyBag[T]:
+    type Iter = MyBagIter[T]
+    move fn into_iter() -> MyBagIter[T]: MyBagIter { bag: self, idx: 0 }
+
+fn take_i32(x: i32) -> i32: x
+fn take_str_ref(s: &str) -> &str: s
+fn take_pt(p: Pt) -> i32: p.x + p.y
+fn take_tok_ref(t: &Tok) -> i32: t.id
+
+fn main:
+    let ints = [1, 2, 3]
+    var s_ints = 0
+    for x in ints: s_ints += take_i32(x)
+
+    let strs = ["a", "b"]
+    var s_strs = ""
+    for s in strs:
+        let sr: &str = take_str_ref(s)
+        s_strs = if s_strs.len() == 0: f"{sr}" else: f"{s_strs},{sr}"
+
+    let pts = [Pt { x: 1, y: 2 }, Pt { x: 5, y: 7 }]
+    var s_pts = 0
+    for p in pts: s_pts += take_pt(p)
+
+    let toks = [Tok { id: 10 }, Tok { id: 20 }]
+    var s_toks = ""
+    for t in toks:
+        let id = take_tok_ref(t)
+        s_toks = if s_toks.len() == 0: f"{id}" else: f"{s_toks},{id}"
+    print(f"ints={s_ints} strs={s_strs} pts={s_pts} toks={s_toks}")
+
+    var hm1: HashMap[str, i32] = HashMap.new()
+    hm1.insert("a", 1)
+    hm1.insert("b", 2)
+    var o1 = ""
+    for (k, v) in hm1:
+        let kr: &str = take_str_ref(k)
+        let vv: i32 = take_i32(v)
+        o1 = if o1.len() == 0: f"{kr}:{vv}" else: f"{o1},{kr}:{vv}"
+
+    var hm2: HashMap[i32, str] = HashMap.new()
+    hm2.insert(1, "x")
+    hm2.insert(2, "y")
+    var o2 = ""
+    for (k, v) in hm2:
+        let kv: i32 = take_i32(k)
+        let vr: &str = take_str_ref(v)
+        o2 = if o2.len() == 0: f"{kv}:{vr}" else: f"{o2},{kv}:{vr}"
+
+    var hm3: HashMap[i32, Tok] = HashMap.new()
+    hm3.insert(1, Tok { id: 10 })
+    hm3.insert(2, Tok { id: 20 })
+    var o3 = ""
+    for (k, v) in hm3:
+        let kv: i32 = take_i32(k)
+        let vid: i32 = take_tok_ref(v)
+        o3 = if o3.len() == 0: f"{kv}:{vid}" else: f"{o3},{kv}:{vid}"
+    print(f"hm1={o1} hm2={o2} hm3={o3}")
+
+    let r_ints: &List[i32] = &ints
+    var s_ref = 0
+    for x in r_ints: s_ref += take_i32(x)
+
+    var hs: HashSet[i32] = HashSet.new()
+    hs.insert(1)
+    hs.insert(2)
+    hs.insert(3)
+    var s_hs = 0
+    for x in hs: s_hs += take_i32(x)
+
+    var bm: BTreeMap[str, i32] = BTreeMap.new()
+    bm.insert("a", 1)
+    bm.insert("b", 2)
+    var s_bm = ""
+    for (k, v) in bm:
+        let kr: &str = take_str_ref(k)
+        let vv: i32 = take_i32(v)
+        s_bm = if s_bm.len() == 0: f"{kr}:{vv}" else: f"{s_bm},{kr}:{vv}"
+
+    var bs: BTreeSet[i32] = BTreeSet.new()
+    bs.insert(3)
+    bs.insert(9)
+    var s_bs = 0
+    for x in bs: s_bs += take_i32(x)
+
+    let bag: MyBag[i32] = MyBag { items: [10, 20] }
+    var s_bag = 0
+    for x in bag: s_bag += take_i32(x)
+
+    print(f"ref_list={s_ref} hs={s_hs} bm={s_bm} bs={s_bs} bag={s_bag}")

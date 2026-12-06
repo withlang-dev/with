@@ -4705,11 +4705,13 @@ fn mir_str_payload_is_raw_marked(text: &str) -> bool:
 impl MirBuilder:
     mut fn try_fold_literal_str_concat(node: i32, parts: &List[i32]) -> i32:
         for part in parts:
-            if ast.kind((*part) as NodeId) != NodeKind.NK_STRING_LIT:
+            let part_id: i32 = part
+            if ast.kind(part_id as NodeId) != NodeKind.NK_STRING_LIT:
                 return -1
         var marked_count = 0
         for part in parts:
-            if mir_str_payload_is_raw_marked(pool.resolve(ast.get_data0((*part) as NodeId) as Symbol)):
+            let part_id: i32 = part
+            if mir_str_payload_is_raw_marked(pool.resolve(ast.get_data0(part_id as NodeId) as Symbol)):
                 marked_count = marked_count + 1
         if marked_count != 0 and marked_count != parts.len():
             return -1
@@ -7936,7 +7938,8 @@ impl MirBuilder:
         let elem_ty = sema.fn_type_param_type(sema.resolve_alias(body_ty as TypeId) as i32, 0)
         let saved_expected = expected_type
         expected_type = elem_ty
-        let raw_op = lower_expr(inner)
+        let autoref_op = lower_auto_ref_call_arg(inner, elem_ty)
+        let raw_op = if autoref_op >= 0: autoref_op else: lower_expr(inner)
         expected_type = saved_expected
         let yielded_local = new_temp(elem_ty)
         let yielded_place = place_for_local(yielded_local)
@@ -8529,7 +8532,10 @@ impl MirBuilder:
                 let ref_inner_resolved = sema.resolve_alias(ref_inner_ty as TypeId)
                 let rin_std = sema.std_generic_of(ref_inner_resolved as i32)
                 if rin_std == StdGeneric.List:
-                    return lower_for_iter_ref(for_node, pat_or_sym, ref_inner, body_expr)
+                    let ref_loop_elem = loop_element_type(for_node)
+                    if sema.get_type_kind(sema.resolve_alias(ref_loop_elem as TypeId)) == TypeKind.TY_REF:
+                        return lower_for_iter_ref(for_node, pat_or_sym, ref_inner, body_expr)
+                    return lower_for_list(for_node, pat_or_sym, ref_inner, body_expr)
                 // #1187: `for (k, v) in &m` walks m's table in place.
                 if rin_std == StdGeneric.HashMap:
                     return lower_for_hashmap(for_node, pat_or_sym, ref_inner, body_expr)
@@ -8546,7 +8552,10 @@ impl MirBuilder:
                 let ref_pointee = sema.resolve_alias(sema.get_type_d0(range_resolved) as TypeId)
                 let rp_std = sema.std_generic_of(ref_pointee as i32)
                 if rp_std == StdGeneric.List:
-                    return lower_for_iter_ref(for_node, pat_or_sym, iter_expr, body_expr)
+                    let ref_loop_elem2 = loop_element_type(for_node)
+                    if sema.get_type_kind(sema.resolve_alias(ref_loop_elem2 as TypeId)) == TypeKind.TY_REF:
+                        return lower_for_iter_ref(for_node, pat_or_sym, iter_expr, body_expr)
+                    return lower_for_list(for_node, pat_or_sym, iter_expr, body_expr)
                 // #1187: a `&HashMap` binding (a borrowed parameter)
                 // traverses like the map it views.
                 if rp_std == StdGeneric.HashMap:
@@ -8716,11 +8725,37 @@ impl MirBuilder:
         let iter_mono: i32 = sema.for_iter_monos.get(key_node) ?? 0
         let iterator_ty: i32 = sema.for_iter_types.get(key_node).unwrap()
         var recv_op: i32 = -1
-        if callee_has_move_self(iter_fn):
+        let expected_recv_ty = if iter_sig >= 0 and sema.sig_get_param_count(iter_sig) > 0: sema.sig_param_type(iter_sig, 0) else: 0
+        let exp_recv_r = if expected_recv_ty != 0: sema.resolve_alias(expected_recv_ty as TypeId) else: 0 as TypeId
+        if expected_recv_ty != 0 and sema.get_type_kind(exp_recv_r) == TypeKind.TY_REF:
+            // §13.2a / §13.5 (Stage C): observing `impl IntoIter for &Self` takes
+            // `move self: &Base`. Peel excess `&` layers if `iterable` is already
+            // nested (`&&Base` -> `&Base`), or borrow `&Base` if `iterable` is `Base`.
+            var place = lower_expr_place(iterable)
+            var cur_ty = place_local_type(place)
+            if cur_ty == 0 or cur_ty == sema.ty_void as i32:
+                cur_ty = expr_type(iterable)
+            var depth = 0
+            while cur_ty != 0 and not sema.types_identical(cur_ty, expected_recv_ty) and depth < 32:
+                let cur_r = sema.resolve_alias(cur_ty as TypeId)
+                let cur_k = sema.get_type_kind(cur_r)
+                if cur_k != TypeKind.TY_REF and cur_k != TypeKind.TY_PTR:
+                    break
+                let inner = sema.get_type_d0(cur_r)
+                if inner == 0:
+                    break
+                place = new_deref_place(place)
+                cur_ty = inner
+                depth += 1
+            if cur_ty != 0 and sema.types_identical(cur_ty, expected_recv_ty):
+                recv_op = body.new_operand(OperandKind.OK_COPY, place)
+            else:
+                recv_op = operand_for_place_arg(place, cur_ty, expected_recv_ty, ast.get_start(iterable as NodeId))
+        else if callee_has_move_self(iter_fn):
             recv_op = body.new_operand(OperandKind.OK_MOVE, lower_expr_place(iterable))
             consume_moved_operand(recv_op)
         else:
-            recv_op = lower_generic_receiver_arg(iterable, pool.intern("iter"), iter_sig)
+            recv_op = lower_generic_receiver_arg(iterable, pool.intern("into_iter"), iter_sig)
         let args: List[i32] = []
         args.push(recv_op)
         let args_id = body.new_call_args(args)
@@ -9209,19 +9244,72 @@ impl MirBuilder:
             return ast.for_meta_label(for_meta)
         0
 
-    // Extract the `Some` payload from an unscheduled step `Option[elem_ty]`
-    // temp (`next()` or `CHAN_RECV`) into a fresh plain local place. Plain
-    // bits copy; any payload with drop glue (Drop or RC str) moves out so the
-    // step temp never retains an orphaned hold.
+    // Extract the `Some` payload from an unscheduled step `Option[raw_ty]`
+    // temp (`next()` or `CHAN_RECV`) into a fresh plain local place of type
+    // `elem_ty`. When Sema detached plain-bits views under §13.5 C.3 (`&i32` ->
+    // `i32`, or `(&str, &i32)` -> `(&str, i32)`), dereference the detached
+    // components here while keeping non-detached components untouched.
     mut fn extract_stepped_option_payload(opt_place: i32, some_idx: i32, elem_ty: i32, span: i32) -> i32:
+        let opt_ty = place_local_type(opt_place)
+        var raw_ty = elem_ty
+        if opt_ty != 0:
+            let opt_r = sema.resolve_alias(opt_ty as TypeId)
+            if sema.std_generic_of(opt_r as i32) == StdGeneric.Option and sema.get_generic_inst_arg_count(opt_r as i32) > 0:
+                let arg0 = concrete_type(sema.get_generic_inst_arg(opt_r as i32, 0))
+                if arg0 != 0:
+                    raw_ty = arg0
+        let downcast_place = body.new_downcast_place(opt_place, some_idx)
+        let payload_place = body.new_field_place(downcast_place, 0, raw_ty)
         let item_local = new_temp(elem_ty)
         let item_place = place_for_local(item_local)
-        let downcast_place = body.new_downcast_place(opt_place, some_idx)
-        let payload_place = body.new_field_place(downcast_place, 0, elem_ty)
         let frame = push_stmt_temp_frame()
-        let op_kind = if type_needs_value_drop(elem_ty): OperandKind.OK_MOVE else: OperandKind.OK_COPY
-        let payload_op = body.new_operand(op_kind, payload_place)
-        assign_operand_to_place(item_place, payload_op, span)
+        if sema.types_identical(raw_ty, elem_ty):
+            let op_kind = if type_needs_value_drop(elem_ty): OperandKind.OK_MOVE else: OperandKind.OK_COPY
+            let payload_op = body.new_operand(op_kind, payload_place)
+            assign_operand_to_place(item_place, payload_op, span)
+            finish_stmt_temp_frame(frame)
+            return item_place
+        let raw_r = sema.resolve_alias(raw_ty as TypeId)
+        let elem_r = sema.resolve_alias(elem_ty as TypeId)
+        if sema.get_type_kind(raw_r) == TypeKind.TY_REF and sema.get_type_d1(raw_r) == 0 and sema.types_identical(sema.get_type_d0(raw_r), elem_ty):
+            let raw_local = new_temp(raw_ty)
+            let raw_place = place_for_local(raw_local)
+            assign_operand_to_place(raw_place, body.new_operand(OperandKind.OK_COPY, payload_place), span)
+            let deref_place = new_deref_place(raw_place)
+            assign_operand_to_place(item_place, body.new_operand(OperandKind.OK_COPY, deref_place), span)
+            finish_stmt_temp_frame(frame)
+            return item_place
+        if sema.get_type_kind(raw_r) == TypeKind.TY_TUPLE and sema.get_type_kind(elem_r) == TypeKind.TY_TUPLE and sema.get_type_d1(raw_r) == sema.get_type_d1(elem_r):
+            let raw_local = new_temp(raw_ty)
+            let raw_place = place_for_local(raw_local)
+            assign_operand_to_place(raw_place, body.new_operand(OperandKind.OK_COPY, payload_place), span)
+            let cnt = sema.get_type_d1(elem_r)
+            let rs = sema.get_type_d0(raw_r)
+            let es = sema.get_type_d0(elem_r)
+            let tup_ops = []
+            let tup_names = []
+            for ti in 0..cnt:
+                let r_comp = concrete_type(sema.type_extra[rs + ti])
+                let e_comp = concrete_type(sema.type_extra[es + ti])
+                let comp_place = body.new_field_place(raw_place, ti, r_comp)
+                let rc_r = sema.resolve_alias(r_comp as TypeId)
+                if not sema.types_identical(r_comp, e_comp) and sema.get_type_kind(rc_r) == TypeKind.TY_REF and sema.get_type_d1(rc_r) == 0 and sema.types_identical(sema.get_type_d0(rc_r), e_comp):
+                    let ref_tmp = new_temp(r_comp)
+                    let ref_place = place_for_local(ref_tmp)
+                    assign_operand_to_place(ref_place, body.new_operand(OperandKind.OK_COPY, comp_place), span)
+                    let deref_comp = new_deref_place(ref_place)
+                    tup_ops.push(body.new_operand(OperandKind.OK_COPY, deref_comp))
+                else:
+                    tup_ops.push(body.new_operand(OperandKind.OK_COPY, comp_place))
+                tup_names.push(0)
+            let tup_fid = body.new_agg_fields(tup_ops, tup_names)
+            let tup_rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, tup_fid, 0)
+            body.push_stmt(cur_bb, StmtKind.Assign, item_place, tup_rv, span)
+            finish_stmt_temp_frame(frame)
+            return item_place
+        let op_kind2 = if type_needs_value_drop(elem_ty): OperandKind.OK_MOVE else: OperandKind.OK_COPY
+        let payload_op2 = body.new_operand(op_kind2, payload_place)
+        assign_operand_to_place(item_place, payload_op2, span)
         finish_stmt_temp_frame(frame)
         item_place
 
@@ -10230,6 +10318,15 @@ impl MirBuilder:
         else:
             let iter_op = lower_expr(iter_expr)
             list_place = materialize_operand(iter_op, iter_ty, ast.get_start(iter_expr as NodeId))
+        var lp_ty = place_local_type(list_place)
+        if lp_ty == 0 or lp_ty == sema.ty_void as i32:
+            lp_ty = iter_ty
+        var lp_depth = 0
+        while lp_ty != 0 and sema.get_type_kind(sema.resolve_alias(lp_ty as TypeId)) == TypeKind.TY_REF and lp_depth < 32:
+            let inner_lp = sema.get_type_d0(sema.resolve_alias(lp_ty as TypeId))
+            list_place = new_deref_place(list_place)
+            lp_ty = inner_lp
+            lp_depth += 1
         lower_for_list_place(for_node, pat_or_sym, list_place, elem_ty, ast.get_start(iter_expr as NodeId), body_expr)
 
     // The by-value counter loop over a List PLACE (Copy-class elements read
