@@ -1,0 +1,19 @@
+//! expect-check-fail: cannot dereference non-pointer value
+//! expect-check-fail: observing `for` loops bind plain-bits elements by value (§13.5), so `x` already holds `i32` rather than `&i32`
+//! expect-check-fail: remove `*` to use `x` directly
+// Stage C (C.3, §13.5): dereferencing a `for` loop variable that took a
+// plain-bits value emits the targeted §13.5 diagnostic telling the user to
+// remove `*`.
+
+use std.collections.HashSet
+
+fn main:
+    var hs: HashSet[i32] = HashSet.new()
+    hs.insert(1)
+    var total = 0
+    for x in hs:
+        total += *x
+    let ints = [1, 2]
+    for y in &ints:
+        total += *y
+    print(total)

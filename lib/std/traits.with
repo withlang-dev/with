@@ -183,6 +183,17 @@ pub trait Drop:
 pub trait Iter[T]:
     mut fn next() -> Option[T]
 
+/// Conversion into an iterator (§13.2a).
+/// Consuming collections implement `IntoIter[T] for Coll[T]`;
+/// observing collections implement `IntoIter[&T] for &Coll[T]`.
+pub trait IntoIter[T]:
+    type Iter: Iter[T]
+    move fn into_iter() -> Self.Iter
+
+impl[T, I: Iter[T]] IntoIter[T] for I:
+    type Iter = I
+    move fn into_iter() -> I: self
+
 /// Generation protocol (§13.4). `each` calls `body` once per element, in
 /// order, and stops as soon as `body` returns `false`. Every generator value
 /// implements it, and `for x in g:` consumes `g` through `each`.

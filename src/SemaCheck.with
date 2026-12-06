@@ -18666,11 +18666,17 @@ impl Sema:
         let orig_ty_name = type_name(orig_ty)
         let bind_ty_name = type_name(bind_ty)
         let diag = Diagnostic.err("cannot dereference non-pointer value", diagnostic_node_span(deref_node))
-        if decl != 0:
-            diag.add_label(diagnostic_node_span(decl), f"`{bname}` took `{bind_ty_name}` here (detached from `{orig_ty_name}` under §3.8)")
-        let expr_desc = if direct: f"`{bname}` already holds `{val_ty_name}` rather than `&{val_ty_name}`" else: f"this expression already yields `{val_ty_name}` rather than `&{val_ty_name}`"
-        diag.add_note(f"unannotated `let`/`var` bindings detach views of plain bits and `str` inside `Option`, `Result`, and tuples (§3.8), so {expr_desc}")
-        diag.add_help(f"remove `*` to use the value directly, or annotate the binding with `: {orig_ty_name}` to keep the view")
+        if decl != 0 and ast.kind(decl as NodeId) == NodeKind.NK_FOR:
+            diag.add_label(diagnostic_node_span(decl), f"`{bname}` bound `{bind_ty_name}` by value here (plain-bits element from `{orig_ty_name}` under §13.5)")
+            let expr_desc = if direct: f"`{bname}` already holds `{val_ty_name}` rather than `&{val_ty_name}`" else: f"this expression already yields `{val_ty_name}` rather than `&{val_ty_name}`"
+            diag.add_note(f"observing `for` loops bind plain-bits elements by value (§13.5), so {expr_desc}")
+            diag.add_help(f"remove `*` to use `{bname}` directly")
+        else:
+            if decl != 0:
+                diag.add_label(diagnostic_node_span(decl), f"`{bname}` took `{bind_ty_name}` here (detached from `{orig_ty_name}` under §3.8)")
+            let expr_desc = if direct: f"`{bname}` already holds `{val_ty_name}` rather than `&{val_ty_name}`" else: f"this expression already yields `{val_ty_name}` rather than `&{val_ty_name}`"
+            diag.add_note(f"unannotated `let`/`var` bindings detach views of plain bits and `str` inside `Option`, `Result`, and tuples (§3.8), so {expr_desc}")
+            diag.add_help(f"remove `*` to use the value directly, or annotate the binding with `: {orig_ty_name}` to keep the view")
         diags.emit(diag)
         true
 
@@ -22035,7 +22041,7 @@ impl Sema:
                         propagate_call_param_effect(sig_param_effect(sig_idx, param_i), arg_node)
                         record_effect_edge(sig_idx, param_i, arg_node)
                     continue
-            if arg_node > 0:
+            if arg_node > 0 and not implicit_iter_args.contains(arg_node):
                 propagate_call_param_effect(sig_param_effect(sig_idx, param_i), arg_node)
                 // #D5/P0: record caller-param → callee-param edge (method path).
                 record_effect_edge(sig_idx, param_i, arg_node)
@@ -22764,16 +22770,21 @@ impl Sema:
         // D69 (§13.4): a Gen[T] iterable runs the body as the closure its
         // `each` calls; the generator value is consumed by `each`.
         let gen_elem = resolve_gen_for(node, iterable, iter_type as i32)
-        var elem_type = if gen_elem != 0: gen_elem else: for_loop_element_type(iterable, iter_type as i32)
-        // §13.5 (#1837): no Iter[T], no Gen[T], no built-in traversal — the
-        // compiler inserts `.iter()`, and the loop steps the iterator it
-        // returns.
+        var raw_elem_type = if gen_elem != 0: gen_elem else: for_loop_element_type(iterable, iter_type as i32)
+        // §13.5: no Iter[T], no Gen[T], no built-in traversal — observe via
+        // `(&iterable).into_iter()` (`impl IntoIter for &Self`).
         var stepped_type = iter_type as i32
-        if elem_type == 0 and gen_elem == 0:
+        if raw_elem_type == 0 and gen_elem == 0:
             let implicit_iter_type = resolve_implicit_iter_for(node, iterable, iter_type as i32)
             if implicit_iter_type != 0:
                 stepped_type = implicit_iter_type
-                elem_type = infer_for_element_type(implicit_iter_type)
+                raw_elem_type = infer_for_element_type(implicit_iter_type)
+        // §13.5 (C.3): uniform plain-bits binding rule for observing `for` loops
+        // (preserving explicit `.iter_ref()`, which explicitly asks for `&T`, and
+        // never peeling an element's own `&` on direct-element arrays/slices/Lists).
+        let is_explicit_iter_ref = ast.kind(iterable as NodeId) == NodeKind.NK_CALL and ast.kind((ast.get_data0(iterable as NodeId)) as NodeId) == NodeKind.NK_FIELD_ACCESS and pool_resolve(ast.get_data1((ast.get_data0(iterable as NodeId)) as NodeId)) == "iter_ref"
+        let already_unwrapped = for_raw_elem_is_already_unwrapped(iterable, iter_type as i32, stepped_type)
+        let elem_type = if gen_elem == 0 and raw_elem_type != 0 and not is_explicit_iter_ref and not already_unwrapped: for_element_binding_type(raw_elem_type) else: raw_elem_type
         if elem_type == 0:
             report_not_iterable(iterable, iter_type as i32, node)
         else if gen_elem == 0:
@@ -22811,16 +22822,23 @@ impl Sema:
         if gen_elem != 0:
             register_gen_loop_view_borrows(iterable)
         register_iter_literal_bindings(binding, ast.for_binding_is_pattern(node as NodeId), iterable)
+        var for_detached_syms = []
         if ast.for_binding_is_pattern(node as NodeId):
             check_pattern(binding, elem_type)
             record_pattern_view_bindings(binding, iterable)
             for sym in pattern_binding_syms(binding):
                 if type_is_ephemeral_value(scope_lookup(sym)):
                     register_for_binding_borrow(sym, iterable)
+            if raw_elem_type != 0 and raw_elem_type != elem_type:
+                for_detached_syms = record_for_detached_pattern_bindings(binding, raw_elem_type, elem_type, node, for_detached_syms)
         else:
             scope_put_at(binding, elem_type, 0, node)
             if range_literal and binding != 0: int_local_for_decls.insert(binding, node)
-        if yields_views and binding != 0:
+            if binding != 0 and raw_elem_type != 0 and raw_elem_type != elem_type:
+                d179_detached_bindings.insert(binding, raw_elem_type)
+                d179_detached_decl_nodes.insert(binding, node)
+                for_detached_syms.push(binding)
+        if yields_views and binding != 0 and not ast.for_binding_is_pattern(node as NodeId) and type_is_ephemeral_value(elem_type):
             scope_set_is_view_bound(binding)
         if binding != 0 and not ast.for_binding_is_pattern(node as NodeId) and type_is_ephemeral_value(elem_type):
             record_for_binding_view_origins(binding, iterable, gen_elem != 0 and gen_yields_views_of_its_frame(iter_type as i32))
@@ -22864,6 +22882,9 @@ impl Sema:
                 ceremony_let_paths.insert(node, ceremony_node_path(node))
         push_live_loop(body, for_live_depth)
         let for_body_type = check_expr_statement_context(body)
+        for dsym in for_detached_syms:
+            d179_detached_bindings.remove(dsym)
+            d179_detached_decl_nodes.remove(dsym)
         if range_literal and binding != 0 and not ast.for_binding_is_pattern(node as NodeId): int_local_for_decls.remove(binding)
         if binding != 0 and ceremony_active_index_loops.contains(binding):
             ceremony_active_index_loops.remove(binding)
@@ -23036,9 +23057,9 @@ impl Sema:
         if gen_elem != 0:
             mark_moved_if_consumed(iterable)
             return gen_elem
-        var elem: i32 = 0
+        var raw_elem: i32 = 0
         var stepped_type = iter_ty as i32
-        // D44: a map or set clause is the collection's `iter()`, binding
+        // D44: a map or set clause is the collection's `(&coll).into_iter()`, binding
         // views of its entries; a clause has no in-place table walk.
         // Key comprehension implicit-iter records by a negative key disjoint
         // from positive AST node IDs, so a D142/D266 expression like
@@ -23049,21 +23070,211 @@ impl Sema:
             let map_iter_type = resolve_implicit_iter_for(comp_iter_key, iterable, iter_ty as i32)
             if map_iter_type != 0:
                 stepped_type = map_iter_type
-                elem = infer_for_element_type(map_iter_type)
-        if elem == 0 and stepped_type == iter_ty as i32:
-            elem = for_loop_element_type(iterable, iter_ty as i32)
-        if elem == 0:
-            // §13.5 (#1837): the inserted `.iter()`, keyed by comp_iter_key.
+                raw_elem = infer_for_element_type(map_iter_type)
+        if raw_elem == 0 and stepped_type == iter_ty as i32:
+            raw_elem = for_loop_element_type(iterable, iter_ty as i32)
+        if raw_elem == 0:
+            // §13.5: observing iteration via `&Self: IntoIter`, keyed by comp_iter_key.
             let implicit_iter_type = resolve_implicit_iter_for(comp_iter_key, iterable, iter_ty as i32)
             if implicit_iter_type != 0:
                 stepped_type = implicit_iter_type
-                elem = infer_for_element_type(implicit_iter_type)
+                raw_elem = infer_for_element_type(implicit_iter_type)
+        let is_explicit_iter_ref = ast.kind(iterable as NodeId) == NodeKind.NK_CALL and ast.kind((ast.get_data0(iterable as NodeId)) as NodeId) == NodeKind.NK_FIELD_ACCESS and pool_resolve(ast.get_data1((ast.get_data0(iterable as NodeId)) as NodeId)) == "iter_ref"
+        let already_unwrapped = for_raw_elem_is_already_unwrapped(iterable, iter_ty as i32, stepped_type)
+        let elem = if raw_elem != 0 and not is_explicit_iter_ref and not already_unwrapped: for_element_binding_type(raw_elem) else: raw_elem
         demand_generic_iter_next(stepped_type as TypeId, iterable, iterable)
         if elem == 0:
             report_not_iterable(iterable, iter_ty as i32, comp_iter_key)
         else:
             for_elem_types.insert(iterable, elem)
         elem
+
+    // Whether `for_loop_element_type` / `infer_for_element_type` already
+    // returned the collection's unwrapped element type (so a `&T` result is
+    // the collection's own stored view, e.g. `[1]&i32` or `List[&i32]`, NOT
+    // an observing-iterator borrow wrapper to be peeled by C.3).
+    fn for_raw_elem_is_already_unwrapped(iterable: i32, iter_type: i32, stepped_type: i32) -> bool:
+        if stepped_type != iter_type:
+            return false
+        if for_list_iter_recvs.contains(iterable):
+            return true
+        if iter_type == 0:
+            return false
+        let r = resolve_alias(iter_type as TypeId)
+        let tk = get_type_kind(r)
+        if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE or tk == TypeKind.TY_RANGE:
+            return true
+        if tk == TypeKind.TY_REF:
+            let inner = resolve_alias(get_type_d0(r) as TypeId)
+            let ik = get_type_kind(inner)
+            if ik == TypeKind.TY_ARRAY or ik == TypeKind.TY_SLICE:
+                return true
+            return false
+        if tk == TypeKind.TY_GENERIC_INST:
+            let sg = std_generic_of(r as i32)
+            if sg == StdGeneric.List or sg == StdGeneric.Receiver:
+                return true
+        false
+
+    // §13.5 (C.3): uniform plain-bits element binding rule for observing `for`
+    // loops. Given an iterator's raw yielded element type `E`, plain-bits `&U`
+    // (or plain-bits components of a tuple of views such as `(&K, &V)`) bind by
+    // value `U`, while views of Drop/`str`/view-carrying types stay `&U`.
+    mut fn for_element_binding_type(raw_elem: i32) -> i32:
+        if raw_elem == 0:
+            return 0
+        let r = resolve_alias(raw_elem as TypeId)
+        let tk = get_type_kind(r)
+        if tk == TypeKind.TY_REF and get_type_d1(r) == 0:
+            let pointee = get_type_d0(r)
+            if pointee != 0 and type_is_plain_bits(pointee) and not type_is_ephemeral_value(pointee as TypeId):
+                return pointee
+            return raw_elem
+        if tk == TypeKind.TY_TUPLE:
+            let elems_start = get_type_d0(r)
+            let count = get_type_d1(r)
+            var changed = false
+            let new_elems = []
+            for i in 0..count:
+                let ety = type_extra[elems_start + i]
+                let bty = for_element_binding_type(ety)
+                if bty != ety:
+                    changed = true
+                new_elems.push(bty)
+            if changed:
+                return ensure_tuple_type(new_elems, count) as i32
+        raw_elem
+
+    // Record detached plain-bits bindings in a `for` pattern so `*x` produces
+    // the targeted §13.5 deref diagnostic.
+    mut fn record_for_detached_pattern_bindings(pat: i32, raw_ty: i32, bound_ty: i32, for_node: i32, acc: List[i32]) -> List[i32]:
+        var out = acc
+        if pat == 0 or raw_ty == 0 or bound_ty == 0 or raw_ty == bound_ty:
+            return out
+        let pk = ast.kind(pat as NodeId)
+        if pk == NodeKind.NK_PAT_IDENT:
+            let sym = ast.get_data0(pat as NodeId)
+            if sym != 0:
+                d179_detached_bindings.insert(sym, raw_ty)
+                d179_detached_decl_nodes.insert(sym, for_node)
+                out.push(sym)
+            return out
+        if pk == NodeKind.NK_PAT_TUPLE:
+            let raw_r = resolve_alias(raw_ty as TypeId)
+            let bnd_r = resolve_alias(bound_ty as TypeId)
+            if get_type_kind(raw_r) == TypeKind.TY_TUPLE and get_type_kind(bnd_r) == TypeKind.TY_TUPLE:
+                let start = ast.get_data0(pat as NodeId)
+                let count = ast.get_data1(pat as NodeId)
+                let r_start = get_type_d0(raw_r)
+                let b_start = get_type_d0(bnd_r)
+                let r_count = get_type_d1(raw_r)
+                let b_count = get_type_d1(bnd_r)
+                for pi in 0..count:
+                    if pi < r_count and pi < b_count:
+                        out = record_for_detached_pattern_bindings(ast.get_extra(start + pi), type_extra[r_start + pi], type_extra[b_start + pi], for_node, out)
+        out
+
+    // §13.2a / §13.5 (C.5): return the iterator type returned by a legacy
+    // observing `fn iter() -> It` (where `It: Iter[E]`) on `base_ty`, or 0.
+    mut fn legacy_observing_iter_return_type(base_ty: i32) -> i32:
+        if base_ty == 0:
+            return 0
+        let resolved = resolve_alias(base_ty as TypeId) as i32
+        let owner = method_owner_symbol_for_type(resolved)
+        let iter_sym = pool_lookup_symbol("iter")
+        if owner == 0 or iter_sym <= 0:
+            return 0
+        let sig = lookup_method_sig(owner, iter_sym)
+        if sig >= 0:
+            if sig_get_param_count(sig) == 1 and sig_receiver_mode(sig) == ReceiverMode.Read:
+                let ret = sig_return_type(sig)
+                if ret != 0 and user_iter_element_type(ret) != 0:
+                    return ret
+            return 0
+        if get_type_kind(resolved as TypeId) == TypeKind.TY_GENERIC_INST:
+            var generic_owner = owner
+            if not type_decl_nodes.contains(generic_owner):
+                let canon = canonical_symbol_by_text(generic_owner)
+                if canon != 0 and type_decl_nodes.contains(canon):
+                    generic_owner = canon
+            let gfn = lookup_generic_method_fn(generic_owner, iter_sym)
+            if gfn == 0:
+                return 0
+            let fn_node = generic_fn_node_for_symbol(gfn)
+            let meta = if fn_node != 0: ast.find_fn_meta(fn_node as NodeId) else: -1
+            if meta < 0 or ast.fn_meta_param_count(meta) != 1:
+                return 0
+            if receiver_mode_from_param(ast.fn_meta_param_start(meta), 1) != ReceiverMode.Read:
+                return 0
+            let ret_ty = substitute_method_return_for_generic_inst(resolved, generic_owner, iter_sym, gfn, 0)
+            if ret_ty > 0 and user_iter_element_type(ret_ty) != 0:
+                return ret_ty
+        0
+
+    // §13.2a / §13.5 (C.5): when `&target_ty` does not implement `IntoIter`
+    // but `target_ty` defines an observing `fn iter() -> It` (`It: Iter[E]`),
+    // emit the exact migration diagnostic with a copy-pasteable 3-line impl.
+    mut fn emit_legacy_fn_iter_only_diagnostic(target_ty: i32, node: i32) -> bool:
+        if target_ty == 0:
+            return false
+        var base_ty = resolve_alias(target_ty as TypeId) as i32
+        while get_type_kind(base_ty as TypeId) == TypeKind.TY_REF and get_type_d1(base_ty as TypeId) == 0:
+            base_ty = resolve_alias(get_type_d0(base_ty as TypeId) as TypeId) as i32
+        if base_ty == 0 or get_type_kind(base_ty as TypeId) == TypeKind.TY_ERR:
+            return false
+        let view_ty = ensure_exact_type(TypeKind.TY_REF, base_ty, 0, 0) as i32
+        let into_sym = pool_lookup_symbol("IntoIter")
+        if into_sym != 0 and type_implements_trait(view_ty, into_sym):
+            return false
+        let it_ty = legacy_observing_iter_return_type(base_ty)
+        if it_ty == 0:
+            return false
+        let elem_ty = user_iter_element_type(it_ty)
+        if elem_ty == 0:
+            return false
+        let base_name = type_name(base_ty)
+        let it_name = type_name(it_ty)
+        let elem_name = type_name(elem_ty)
+        let owner_sym = method_owner_symbol_for_type(base_ty)
+        let short_name = if owner_sym != 0: with_str_clone_ref(pool_resolve(owner_sym)) else: base_name
+        var impl_hdr = f"impl IntoIter[{elem_name}] for &{base_name}:"
+        var iter_assoc_str = it_name
+        if get_type_kind(base_ty as TypeId) == TypeKind.TY_GENERIC_INST:
+            var td = generic_inst_decl_node(base_ty)
+            if td == 0 and owner_sym != 0:
+                td = type_decl_nodes.get(owner_sym) ?? 0
+            let tpc = if td != 0: type_decl_tp_count(td) else: 0
+            if td != 0 and tpc > 0:
+                let tps = type_decl_tp_start(td)
+                var pos = tps
+                let tp_names = []
+                var tp_list = ""
+                for ti in 0..tpc:
+                    let tname = with_str_clone_ref(pool_resolve(ast.get_extra(pos)))
+                    tp_names.push(tname)
+                    if ti > 0: tp_list = tp_list ++ ", "
+                    tp_list = tp_list ++ tname
+                    pos = pos + 2 + ast.get_extra(pos + 1)
+                let base_tpl = f"{short_name}[{tp_list}]"
+                var elem_tpl = elem_name
+                let elem_r = resolve_alias(elem_ty as TypeId)
+                if tpc == 1 and get_type_kind(elem_r) == TypeKind.TY_REF and get_type_d1(elem_r) == 0 and types_identical(get_type_d0(elem_r), get_generic_inst_arg(base_ty, 0)):
+                    elem_tpl = f"&{tp_names[0]}"
+                else if tpc == 1 and types_identical(elem_ty, get_generic_inst_arg(base_ty, 0)):
+                    elem_tpl = tp_names[0]
+                let it_r = resolve_alias(it_ty as TypeId)
+                if get_type_kind(it_r) == TypeKind.TY_GENERIC_INST and get_generic_inst_arg_count(it_r as i32) == tpc:
+                    let it_base = pool_resolve(get_generic_inst_base(it_r as i32))
+                    iter_assoc_str = f"{it_base}[{tp_list}]"
+                impl_hdr = f"impl[{tp_list}] IntoIter[{elem_tpl}] for &{base_tpl}:"
+        let help = f"add an observing `IntoIter` implementation for `&{short_name}`:\n{impl_hdr}\n    type Iter = {iter_assoc_str}\n    move fn into_iter() -> {iter_assoc_str}: self.iter()"
+        emit_error_with_note_and_help(
+            f"cannot iterate over `{base_name}`: `&{base_name}` does not implement `IntoIter` (§13.2a, §13.5)",
+            node,
+            f"`{base_name}` defines `fn iter() -> {it_name}` (yielding `Iter[{elem_name}]`), but implicit iteration uses `impl IntoIter for &Self` rather than looking up a method named `.iter()`",
+            help
+        )
+        true
 
     // §13.5 (#1828): a `for` iterable is an Iter[T] (a `next()` returning
     // Option[T]), a Gen[T], a range, an array or slice, or a collection the
@@ -23084,14 +23295,17 @@ impl Sema:
         if next_sig >= 0:
             emit_error(f"cannot iterate over `{shown}`: its `next()` returns `{type_name(sig_return_type(next_sig))}`, not `Option[T]` (§13.2)", iterable)
             return
-        // §13.5: the type has an `iter()`, but what it returns is no Iter[T]
-        // (resolve_implicit_iter_for left the result type under key_node).
+        // §13.2a / §13.5 (C.5): legacy `fn iter()`-only collection without
+        // `impl IntoIter for &Self`.
+        if emit_legacy_fn_iter_only_diagnostic(iter_type, iterable):
+            for_iter_types.remove(key_node)
+            return
         if for_iter_types.contains(key_node):
             let iter_result: i32 = for_iter_types.get(key_node).unwrap()
             for_iter_types.remove(key_node)
-            emit_error(f"cannot iterate over `{shown}`: the `.iter()` §13.5 inserts returns `{type_name(iter_result)}`, which is not an `Iter[T]` (a `next()` returning `Option[T]`, §13.2)", iterable)
+            emit_error(f"cannot iterate over `{shown}`: its observing `IntoIter` returns `{type_name(iter_result)}`, which is not an `Iter[T]` (a `next()` returning `Option[T]`, §13.2)", iterable)
             return
-        emit_error(f"cannot iterate over `{shown}`: a `for` iterable implements `Iter[T]` (a `next()` returning `Option[T]`), is a `Gen[T]`, a range, an array, a slice or a collection (§13.5)", iterable)
+        emit_error(f"cannot iterate over `{shown}`: a `for` iterable implements `Iter[T]` (a `next()` returning `Option[T]`), implements `IntoIter` on `&Self`, or is a `Gen[T]`, range, array, or slice (§13.2a, §13.5)", iterable)
 
     // D69 (§13.4): when `iter_type` implements Gen[T] — a generator value, or
     // a type with `move fn each(body: fn(T) -> bool)` — record the loop's
@@ -23219,50 +23433,58 @@ impl Sema:
     mut fn resolve_implicit_iter_for_mode(key_node: i32, iterable: i32, iter_type: i32, require_observing: bool) -> i32:
         if iter_type == 0:
             return 0
-        var resolved = resolve_alias(iter_type as TypeId) as i32
-        if get_type_kind(resolved as TypeId) == TypeKind.TY_REF:
+        let raw_resolved = resolve_alias(iter_type as TypeId) as i32
+        let iter_trait_sym = pool_lookup_symbol("Iter")
+        // §13.5: an expression that already implements `Iter[T]` directly is used as-is.
+        if iter_trait_sym > 0 and type_implements_trait(raw_resolved, iter_trait_sym):
+            return 0
+        // Peel excess `&` layers (preserving view origin via `iterable`) to reach
+        // the underlying sequence or collection type `Base`.
+        var resolved = raw_resolved
+        while get_type_kind(resolved as TypeId) == TypeKind.TY_REF and get_type_d1(resolved as TypeId) == 0:
             resolved = resolve_alias(get_type_d0(resolved as TypeId) as TypeId) as i32
-        // D142 (§13.1): a slice's `.iter()` is std's slice_iter, a free
-        // generic function over the slice (no `impl` names a slice type).
+        // D142 (§13.1): a slice's observing iterator is std's slice_iter.
         if get_type_kind(resolved as TypeId) == TypeKind.TY_SLICE:
             return demand_free_fn_implicit_iter("slice_iter", resolved, iterable, key_node)
-        // #3738 (D142, D266, §13.5): a fixed array `[T; N]` is a sequence; its
-        // canonical observing iterator is std's slice_iter over `[]T` (`for`
-        // keeps its index loop).
+        // #3738 (D142, D266, §13.5): a fixed array `[T; N]` observes via slice_iter.
         if get_type_kind(resolved as TypeId) == TypeKind.TY_ARRAY:
             let slice_ty = ensure_exact_type(TypeKind.TY_SLICE, get_type_d0(resolved as TypeId), 0, 0) as i32
             return demand_free_fn_implicit_iter("slice_iter", slice_ty, iterable, key_node)
-        // #2544 (§4.7, §13.5): a range is a sequence; its iterator is std's
-        // range_iter over the bounds (`for` keeps its counter loop).
+        // #2544 (§4.7, §13.5): a steppable range observes via range_iter.
         if get_type_kind(resolved as TypeId) == TypeKind.TY_RANGE:
             if refuse_unsteppable_range(resolved, iterable): return 0
             return demand_free_fn_implicit_iter(range_iter_fn_name(resolved), resolved, iterable, key_node)
-        let owner_sym = method_owner_symbol_for_type(resolved)
-        if owner_sym == 0:
-            return 0
+        let base_owner = method_owner_symbol_for_type(resolved)
         let next_sym = pool_lookup_symbol("next")
-        if next_sym > 0 and (lookup_method_fn(owner_sym, next_sym) != 0 or lookup_generic_method_fn(owner_sym, next_sym) != 0):
+        if base_owner != 0 and next_sym > 0 and (lookup_method_fn(base_owner, next_sym) != 0 or lookup_generic_method_fn(base_owner, next_sym) != 0):
             return 0
-        let iter_sym = pool_lookup_symbol("iter")
-        if iter_sym <= 0:
+        // §13.2a / §13.5 (Stage C): unified observing iteration via `impl IntoIter for &Self`.
+        // Consuming `impl IntoIter for Self` is NEVER selected implicitly (not even for temporaries).
+        let into_trait_sym = pool_lookup_symbol("IntoIter")
+        let into_fn_name = pool_lookup_symbol("into_iter")
+        if into_trait_sym <= 0 or into_fn_name <= 0:
             return 0
-        if ambiguous_trait_method_head(owner_sym, iter_sym) != 0 and selected_trait_idx_for_method(owner_sym, iter_sym) < 0 and lookup_trait_method_fn(owner_sym, -1, iter_sym) == 0:
-            emit_ambiguous_trait_method_error(owner_sym, iter_sym, iterable)
+        let view_ty = ensure_exact_type(TypeKind.TY_REF, resolved, 0, 0) as i32
+        if not type_implements_trait(view_ty, into_trait_sym):
             return 0
-        var iter_fn = lookup_method_fn(owner_sym, iter_sym)
-        var iter_sig = lookup_method_sig(owner_sym, iter_sym)
+        let v_owner = view_owner_symbol_for_type(view_ty)
+        if v_owner != 0 and ambiguous_trait_method_head(v_owner, into_fn_name) != 0 and selected_trait_idx_for_method(v_owner, into_fn_name) < 0 and lookup_trait_method_fn(v_owner, -1, into_fn_name) == 0:
+            emit_ambiguous_trait_method_error(v_owner, into_fn_name, iterable)
+            return 0
+        var iter_fn = if v_owner != 0: lookup_method_fn(v_owner, into_fn_name) else: 0
+        var iter_sig = if v_owner != 0: lookup_method_sig(v_owner, into_fn_name) else: -1
         var iter_mono: i32 = 0
         var iterator_type = if iter_sig >= 0: sig_return_type(iter_sig) else: 0
-        if iter_sig < 0 and get_type_kind(resolved as TypeId) == TypeKind.TY_GENERIC_INST:
-            var generic_owner = owner_sym
-            if not type_decl_nodes.contains(generic_owner):
-                let canon = canonical_symbol_by_text(generic_owner)
-                if canon != 0 and type_decl_nodes.contains(canon):
-                    generic_owner = canon
-            iter_fn = lookup_generic_method_fn(generic_owner, iter_sym)
+        if iter_sig >= 0 and iter_fn != 0:
+            ensure_body_typed(iter_fn, iter_sig)
+        if iter_sig < 0:
+            iter_fn = if v_owner != 0: lookup_generic_method_fn(v_owner, into_fn_name) else: 0
+            if iter_fn == 0:
+                iter_fn = view_method_lookup_for_type(view_ty as TypeId, into_fn_name, true)
             if iter_fn == 0:
                 return 0
-            iter_sig = demand_generic_implicit_iter(generic_owner, resolved, iter_fn, iterable, key_node)
+            let demand_owner = if v_owner != 0: v_owner else: base_owner
+            iter_sig = demand_generic_implicit_iter(demand_owner, view_ty, iter_fn, iterable, key_node)
             if iter_sig < 0:
                 return 0
             iter_mono = sig_names[iter_sig]
@@ -23270,40 +23492,14 @@ impl Sema:
         if iter_fn == 0 or iter_sig < 0 or iterator_type == 0 or sig_get_param_count(iter_sig) != 1:
             for_iter_types.remove(key_node)
             return 0
-        // D266 (§13.5): method-call implicit iteration applies only to a
-        // canonical observing `.iter()`. Consuming (`move`) and mutable (`mut`)
-        // traversal of the underlying sequence remain explicit.
-        let mode = sig_receiver_mode(iter_sig)
-        if require_observing and mode != ReceiverMode.Read:
-            for_iter_types.remove(key_node)
-            return 0
-        // "an `.iter()` method that returns an `Iter[T]`": the result steps
-        // through a `next()` returning Option[T].
         let it_owner = method_owner_symbol_for_type(resolve_alias(iterator_type as TypeId) as i32)
         let it_has_next = it_owner != 0 and next_sym > 0 and (lookup_method_fn(it_owner, next_sym) != 0 or lookup_generic_method_fn(it_owner, next_sym) != 0)
         if not it_has_next or infer_for_element_type(iterator_type) == 0:
             for_iter_types.insert(key_node, iterator_type)
             return 0
-        // A non-generic iterator's `next()` is a concrete method: the callee
-        // MIR steps with (a generic one is demanded by the caller through
-        // demand_generic_iter_next, as for a spelled iterator).
         let next_fn = lookup_method_fn(it_owner, next_sym)
         if next_fn != 0 and lookup_method_sig(it_owner, next_sym) >= 0:
             for_iter_next_fns.insert(key_node, next_fn)
-        // The receiver, as check_method_call_parts treats a spelled call's.
-        if mode == ReceiverMode.Mut:
-            note_place_effect(iterable, EFF_WRITE)
-            let recv_packed = classify_place(iterable)
-            if unpack_place_kind(recv_packed) == PlaceKind.PK_NotPlace:
-                emit_error("mutating method requires a place receiver (§15.3)", iterable)
-            else if unpack_place_mut(recv_packed) == PlaceMut.PM_ReadOnly or place_base_is_read_only_ref(iterable) != 0:
-                emit_error("cannot call mutating method through a read-only place (§15.2)", iterable)
-            else:
-                check_mutation_against_views(iterable, iterable)
-            reject_mutation_through_view_binding(place_root_sym(iterable), iterable)
-        else if mode == ReceiverMode.Move and is_copy(iter_type as TypeId) == 0:
-            note_place_effect(iterable, EFF_CONSUME)
-            mark_moved_if_consumed(iterable)
         for_iter_fn_syms.insert(key_node, iter_fn)
         for_iter_sigs.insert(key_node, iter_sig)
         if iter_mono != 0:
@@ -23311,7 +23507,7 @@ impl Sema:
         for_iter_types.insert(key_node, iterator_type)
         let no_args: List[i32] = []
         let no_places: List[bool] = []
-        note_call_global_effects(if key_node > 0: key_node else: iterable, iter_sig, 1, iterable, mode == ReceiverMode.Read or mode == ReceiverMode.Mut, no_args, no_places)
+        note_call_global_effects(if key_node > 0: key_node else: iterable, iter_sig, 1, iterable, true, no_args, no_places)
         iterator_type
 
     // The concrete `iter()` of a generic impl, demanded through the ordinary
@@ -23386,7 +23582,7 @@ impl Sema:
         let had_mono = resolved_call_mono_syms.contains(ast_node)
         let saved_mono: i32 = if had_mono: resolved_call_mono_syms.get(ast_node).unwrap() else: 0
         let no_args: List[i32] = []
-        let iterator_type = check_generic_method_call(owner_sym, owner_type, iter_fn, 0, iterable, no_args, 0, 0, ast_node)
+        let iterator_type = check_generic_method_call(owner_sym, owner_type, iter_fn, 0, 0, no_args, 0, 0, ast_node)
         let iter_sig: i32 = if resolved_call_sigs.contains(ast_node): resolved_call_sigs.get(ast_node).unwrap() else: -1
         if iterator_type != 0:
             for_iter_types.insert(key_node, iterator_type)
@@ -23410,9 +23606,10 @@ impl Sema:
     // call).
     fn implicit_iter_yields_views(key_node: i32) -> bool:
         let iter_fn: i32 = for_iter_fn_syms.get(key_node) ?? 0
-        if iter_fn == 0:
-            return false
-        fn_symbol_is_iter_of_self(iter_fn)
+        if iter_fn != 0 and fn_symbol_is_iter_of_self(iter_fn):
+            return true
+        let it_ty: i32 = for_iter_types.get(key_node) ?? 0
+        it_ty != 0 and type_is_ephemeral_value(it_ty as TypeId)
 
     // #1297 / D44: `for x in xs` is `xs.iter()`, so the loop binding is a view
     // produced from the iterated place and carries its origins the way
@@ -29716,17 +29913,6 @@ impl Sema:
                 arg_types.push(0)
             else:
                 var arg_ty = check_expr_value_context(arg_node) as i32
-                // D186 (§13.3): `zip`, `chain` and `zip_with` take any
-                // iterable. An argument that is no Iter iterates by the
-                // rule `for` uses; MIR calls the `.iter()` recorded under
-                // the argument node (implicit_iter_args, for_iter_*).
-                if ai == 0 and arg_ty != 0 and (name_text == "zip" or name_text == "chain" or name_text == "zip_with"):
-                    let iter_trait = pool_lookup_symbol("Iter")
-                    if iter_trait != 0 and type_implements_trait(arg_ty, iter_trait) == false:
-                        let implicit = resolve_implicit_iter_for(-(arg_node * 2), arg_node, arg_ty)
-                        if implicit != 0:
-                            implicit_iter_args.insert(arg_node, implicit)
-                            arg_ty = implicit
                 arg_types.push(arg_ty)
         // D268: `_by` takes a 1-argument key extractor; a 2-argument comparator
         // fails loudly and names the `_with` spelling before deferred closure
@@ -29968,6 +30154,8 @@ impl Sema:
         let callable_fn_args = []
 
         // Pass 1: check non-deferred arguments and bind fn-level type params.
+        let te_infer_errors_before = diags.count_by_severity(DiagSeverity.Error)
+        let te_infer_conflicts_before = generic_subst_conflict_count
         for ai in 0..resolved_arg_count:
             let arg_node = if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(non_recv_extra + ai)
             arg_nodes.push(arg_node)
@@ -29996,15 +30184,10 @@ impl Sema:
                 if p_node != 0 and not type_node_mentions_unbound_type_param(p_node, impl_tp_start, impl_tp_count) and not type_node_mentions_unbound_type_param(p_node, fn_tp_start, fn_tp_count):
                     expected_arg = resolve_type_node_with_current_subst(p_node, concrete_owner)
             var arg_ty = if expected_arg != 0: check_expr_with_expected(arg_node, expected_arg as TypeId) as i32 else: check_expr_value_context(arg_node) as i32
-            // D186 (§13.3): `zip`, `chain`, `zip_with` accept any iterable in
-            // arg 0 (Stage C will generalize this across all `I: Iter[T]` params).
-            if ai == 0 and arg_ty != 0 and (name_text == "zip" or name_text == "chain" or name_text == "zip_with"):
-                let iter_trait = pool_lookup_symbol("Iter")
-                if iter_trait != 0 and type_implements_trait(arg_ty, iter_trait) == false:
-                    let implicit = resolve_implicit_iter_for(-(arg_node * 2), arg_node, arg_ty)
-                    if implicit != 0:
-                        implicit_iter_args.insert(arg_node, implicit)
-                        arg_ty = implicit
+            // §13.5 (C.1, D186, D65): any argument passed to an `Iter`-bounded
+            // generic parameter observes via `(&arg).into_iter()` when direct
+            // applicability fails — zero hardcoded function names.
+            arg_ty = try_observe_iter_param_arg(fn_node, pi, arg_node, arg_ty)
             if resolved_arg_count == 1 and ai == 0:
                 let with_sugg2 = by_key_with_comparator_suggestion(name_text)
                 if with_sugg2.len() > 0 and emit_by_key_comparator_error(name_text, with_sugg2, arg_node, arg_ty):
@@ -30124,6 +30307,11 @@ impl Sema:
             bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
 
         generic_subst_fixed_count = saved_fixed
+
+        if diags.count_by_severity(DiagSeverity.Error) != te_infer_errors_before or generic_subst_conflict_count != te_infer_conflicts_before:
+            generic_subst_param_syms = saved_syms
+            generic_subst_type_ids = saved_tys
+            return 0
 
         // Verify all method-level type parameters are bound.
         var fn_pos = fn_tp_start
@@ -30267,35 +30455,80 @@ impl Sema:
         typed_expr_types.insert(node, ret)
         ret
 
-    // §9.6 Step 4 (D267): returns the `Iter` trait symbol when `fn_node`'s
-    // first parameter is a type parameter constrained by `Iter`, else 0.
-    fn generic_fn_first_param_iter_bound_sym(fn_node: i32) -> i32:
+    // §13.5 / §9.6 (C.1, D186, D267, D65): returns the `Iter` trait symbol when
+    // parameter `pi` of `fn_node` has declared type `P` (or `&P`) where `P` is a
+    // generic type parameter constrained by `Iter` (inline or in `where`), else 0.
+    // Never fires on `IntoIter`-only bounds.
+    fn generic_fn_param_iter_bound_sym(fn_node: i32, pi: i32) -> i32:
         let meta = ast.find_fn_meta(fn_node as NodeId)
-        if meta < 0 or ast.fn_meta_param_count(meta) < 1 or ast.fn_meta_tp_count(meta) < 1:
+        if meta < 0 or pi < 0 or pi >= ast.fn_meta_param_count(meta) or ast.fn_meta_tp_count(meta) < 1:
             return 0
-        var p0_node = ast.fn_param_type(ast.fn_meta_param_start(meta), 0)
-        if p0_node != 0 and ast.kind(p0_node as NodeId) == NodeKind.NK_TYPE_REF:
-            p0_node = ast.get_data0(p0_node as NodeId)
-        if p0_node == 0:
+        var p_node = ast.fn_param_type(ast.fn_meta_param_start(meta), pi)
+        if p_node != 0 and ast.kind(p_node as NodeId) == NodeKind.NK_TYPE_REF:
+            p_node = ast.get_data0(p_node as NodeId)
+        if p_node == 0:
             return 0
-        let pk = ast.kind(p0_node as NodeId)
+        let pk = ast.kind(p_node as NodeId)
         if pk != NodeKind.NK_TYPE_NAMED and pk != NodeKind.NK_IDENT:
             return 0
-        let p0_sym = ast.get_data0(p0_node as NodeId)
+        let p_sym = ast.get_data0(p_node as NodeId)
         let tp_start = ast.fn_meta_tp_start(meta)
         let tp_count = ast.fn_meta_tp_count(meta)
         var pos = tp_start
         for _ in 0..tp_count:
             let tp_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
-            if tp_name == p0_sym:
+            if tp_name == p_sym:
                 for bi in 0..bound_count:
                     let trait_sym = ast.get_extra(pos + 2 + bi)
                     if pool_resolve(trait_sym) == "Iter":
                         return trait_sym
-                return 0
+                break
             pos = pos + 2 + bound_count
+        let where_idx = ast.find_where_meta(fn_node as NodeId)
+        if where_idx >= 0:
+            var wpos: i32 = ast.state.where_meta[(where_idx + 1)]
+            let wcount: i32 = ast.state.where_meta[(where_idx + 2)]
+            for _ in 0..wcount:
+                let w_name = ast.get_extra(wpos)
+                let w_bc = ast.get_extra(wpos + 1)
+                if w_name == p_sym:
+                    for wbi in 0..w_bc:
+                        let w_trait = ast.get_extra(wpos + 2 + wbi)
+                        if pool_resolve(w_trait) == "Iter":
+                            return w_trait
+                wpos = wpos + 2 + w_bc
         0
+
+    fn generic_fn_first_param_iter_bound_sym(fn_node: i32) -> i32:
+        generic_fn_param_iter_bound_sym(fn_node, 0)
+
+    // §13.5 (C.1): if parameter `pi` of `fn_node` is constrained by `Iter`,
+    // `arg_ty` does not already implement `Iter`, and `&arg_ty` implements
+    // `IntoIter` (or is a built-in sequence), observe `arg_node` via
+    // `(&arg_node).into_iter()` and record `implicit_iter_args[arg_node]`.
+    mut fn try_observe_iter_param_arg(fn_node: i32, pi: i32, arg_node: i32, arg_ty: i32) -> i32:
+        if fn_node == 0 or arg_node <= 0 or arg_ty == 0:
+            return arg_ty
+        let iter_bound_sym = generic_fn_param_iter_bound_sym(fn_node, pi)
+        if iter_bound_sym == 0:
+            return arg_ty
+        if type_implements_trait(arg_ty, iter_bound_sym):
+            return arg_ty
+        let arg_key = -(arg_node * 2)
+        let err_before = diags.count()
+        let implicit = resolve_implicit_iter_for_mode(arg_key, arg_node, arg_ty, true)
+        if diags.count() > err_before:
+            return arg_ty
+        if implicit != 0 and type_implements_trait(implicit, iter_bound_sym):
+            implicit_iter_args.insert(arg_node, implicit)
+            return implicit
+        for_iter_types.remove(arg_key)
+        for_iter_fn_syms.remove(arg_key)
+        for_iter_sigs.remove(arg_key)
+        for_iter_monos.remove(arg_key)
+        for_iter_next_fns.remove(arg_key)
+        arg_ty
 
     mut fn check_generic_pipeline_call(node: i32, lhs: i32, lhs_ty: i32, rhs: i32) -> i32:
         var callee = rhs
@@ -30341,10 +30574,8 @@ impl Sema:
         let fn_node = select_generic_fn_node(fn_sym, arg_types, args_count + 1, node)
         if fn_node == 0:
             return 0
-        // §9.6 Step 4 (D267): when ordinary pipeline resolution cannot apply
-        // this free function because the piped value does not satisfy its
-        // first parameter's iterator constraint, attempt resolution with the
-        // value's canonical observing iterator.
+        // §9.6 Step 4 / §13.5 (C.1, D267): observe the piped value (ai == 0) and
+        // any non-Iter argument in an `Iter`-constrained parameter position.
         let iter_bound_sym = generic_fn_first_param_iter_bound_sym(fn_node)
         if iter_bound_sym != 0 and lhs_ty != 0 and type_implements_trait(lhs_ty, iter_bound_sym) == false:
             let err_before = diags.count()
@@ -30354,6 +30585,9 @@ impl Sema:
             if implicit_it != 0 and type_implements_trait(implicit_it, iter_bound_sym):
                 pipeline_implicit_iter.insert(node, implicit_it)
                 arg_types[0] = implicit_it
+        for pi_obs in 1..arg_nodes.len():
+            if pi_obs < arg_types.len() and arg_types[pi_obs] != 0:
+                arg_types[pi_obs] = try_observe_iter_param_arg(fn_node, pi_obs as i32, arg_nodes[pi_obs], arg_types[pi_obs])
         if deferred.len() > 0:
             arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, deferred, arg_types, arg_nodes, node)
         resolved_generic_call_nodes.insert(node, fn_node)
@@ -30362,12 +30596,14 @@ impl Sema:
         let ret = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, args_count + 1, node)
         // #1741: `g |> stage(a)` is `stage(g, a)`, so its arguments move as
         // the direct call's do (check_call, #737): a by-value parameter
-        // consumes, a declared `&T` parameter borrows. When §9.6 Step 4
-        // inserted `.iter()`, `lhs` is observed; only the temporary iterator
-        // is consumed.
+        // consumes, a declared `&T` parameter borrows. When §9.6 Step 4 / C.1
+        // observed an argument via `&arg.into_iter()`, `arg` is observed; only
+        // the temporary iterator is consumed.
         let pm_meta = ast.find_fn_meta(fn_node as NodeId)
         for ai in 0..arg_nodes.len():
             if ai == 0 and pipeline_implicit_iter.contains(node):
+                continue
+            if arg_nodes[ai] > 0 and implicit_iter_args.contains(arg_nodes[ai]):
                 continue
             if pm_meta >= 0 and ai < ast.fn_meta_param_count(pm_meta):
                 let pm_ptype = ast.fn_param_type(ast.fn_meta_param_start(pm_meta), ai)
@@ -30644,6 +30880,15 @@ impl Sema:
         let generic_ret = check_generic_pipeline_call(node, lhs, lhs_ty as i32, rhs)
         if generic_ret >= 0:
             return generic_ret
+        // §13.2a / §13.5 (C.5): piping a legacy `fn iter()`-only collection
+        // into an iterator stage emits the copy-pasteable `impl IntoIter` help.
+        if rhs != 0 and lhs_ty != 0:
+            let legacy_stage_sym = pipeline_stage_method_sym(rhs)
+            if legacy_stage_sym != 0 and scope_lookup(legacy_stage_sym) < 0 and get_visible_sig(legacy_stage_sym) < 0 and generic_fn_node_for_symbol(legacy_stage_sym) == 0:
+                let leg_it = legacy_observing_iter_return_type(lhs_ty as i32)
+                if leg_it != 0 and pipeline_method_exists(leg_it, legacy_stage_sym):
+                    if emit_legacy_fn_iter_only_diagnostic(lhs_ty as i32, lhs):
+                        return 0
         // D21 (2026-12-03 note) / D267: piping a lazy iterator or stream into an
         // in-place verb (`sort`, `sort_by`, `reverse`, `shuffle`) has no mutating
         // method on the iterator; point directly to the participle stage.
@@ -33069,13 +33314,23 @@ impl Sema:
 
         // For unknown functions (no signature), conservatively mark all non-Copy args as moved.
         // For known functions, consuming-effect args are marked moved in the per-param loop below.
+        var preselected_generic_fn_node: i32 = 0
         if sig_idx < 0:
             // #737: a generic callee also has no sig yet, but its DECLARED
             // param types are authoritative (§3.8) — an `&T` param borrows,
             // so a plain argument bound to it is not consumed. Everything
             // else keeps the conservative marking.
             let ucm_fn_node = generic_fn_node_for_symbol(fn_sym)
-            let ucm_meta = if ucm_fn_node != 0: ast.find_fn_meta(ucm_fn_node as NodeId) else: -1
+            if ucm_fn_node != 0 and callable_value_tid == 0 and local_tid < 0:
+                preselected_generic_fn_node = select_generic_fn_node(fn_sym, arg_types, resolved_arg_count, node)
+                if preselected_generic_fn_node != 0:
+                    // §13.5 (C.1): observe any non-Iter argument passed to an
+                    // `Iter`-constrained parameter before marking moves.
+                    for ai_obs in 0..resolved_arg_count:
+                        if ai_obs < checked_arg_nodes.len() and ai_obs < arg_types.len() and arg_types[ai_obs] != 0:
+                            arg_types[ai_obs] = try_observe_iter_param_arg(preselected_generic_fn_node, ai_obs, checked_arg_nodes[ai_obs], arg_types[ai_obs])
+            let ucm_eff_node = if preselected_generic_fn_node != 0: preselected_generic_fn_node else: ucm_fn_node
+            let ucm_meta = if ucm_eff_node != 0: ast.find_fn_meta(ucm_eff_node as NodeId) else: -1
             for ai in 0..resolved_arg_count:
                 if ucm_meta >= 0 and ai < ast.fn_meta_param_count(ucm_meta):
                     let ucm_ptype = ast.fn_param_type(ast.fn_meta_param_start(ucm_meta), ai)
@@ -33090,6 +33345,8 @@ impl Sema:
                     if cv_param_kind == TypeKind.TY_REF or cv_param_kind == TypeKind.TY_PTR or fn_type_param_is_mut(callable_value_tid, ai + param_offset):
                         continue
                 let arg_node = if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(resolved_extra_start + ai)
+                if arg_node > 0 and implicit_iter_args.contains(arg_node):
+                    continue
                 if ai < variant_payload_tys.len() and payload_arg_auto_refs(variant_payload_tys[ai], arg_types[ai], arg_node, node):
                     continue
                 if arg_node > 0:
@@ -33349,7 +33606,7 @@ impl Sema:
         // Generic function
         let generic_fn_node = generic_fn_node_for_symbol(fn_sym)
         if generic_fn_node != 0:
-            let fn_node = select_generic_fn_node(fn_sym, arg_types, resolved_arg_count, node)
+            let fn_node = if preselected_generic_fn_node != 0: preselected_generic_fn_node else: select_generic_fn_node(fn_sym, arg_types, resolved_arg_count, node)
             if fn_node == 0:
                 return 0
             if deferred_closure_args.len() > 0:
@@ -35603,13 +35860,32 @@ impl Sema:
         let owned_name = type_name(owned_ty)
         let view_name = type_name(view_ty)
         let owned_is_ref = get_type_kind(resolve_alias(owned_ty as TypeId)) == TypeKind.TY_REF
+        // §13.5 (C.2): when an `Iter`-bounded call combines an owned-element
+        // left iterator with an implicitly observed right sequence (e.g.
+        // `xs.into_iter() |> chain(ys)`), emit a tailored owned-vs-views
+        // diagnostic naming `<ys>.into_iter()` instead of the generic conflict.
+        let args_call = if call_node > 0 and ast.kind(call_node as NodeId) == NodeKind.NK_PIPELINE: ast.get_data1(call_node as NodeId) else: call_node
+        if not owned_is_ref and args_call > 0 and ast.kind(args_call as NodeId) == NodeKind.NK_CALL:
+            let extra_c2 = ast.get_data1(args_call as NodeId)
+            let argc_c2 = ast.get_data2(args_call as NodeId)
+            for ai_c2 in 0..argc_c2:
+                let arg_c2 = ast.get_extra(extra_c2 + ai_c2)
+                if arg_c2 > 0 and implicit_iter_args.contains(arg_c2):
+                    let arg_src = render_expr(ast, pool, arg_c2 as NodeId, 0)
+                    let c2_msg = f"cannot combine owned `{owned_name}` elements with observed `{view_name}` views from `{arg_src}`"
+                    let c2_note = f"the left iterator yields owned `{owned_name}` elements, while `{arg_src}` is implicitly observed as views (`{view_name}`) rather than consumed (§13.5)"
+                    let c2_help = if is_copy(owned_ty as TypeId) != 0:
+                        f"write `{arg_src}.into_iter()` to consume `{arg_src}` as owned `{owned_name}`, observe both sides without `.into_iter()`, or copy with `{arg_src} |> map(it)`"
+                    else:
+                        f"write `{arg_src}.into_iter()` to consume `{arg_src}` as owned `{owned_name}`, or observe both sides without `.into_iter()`"
+                    emit_error_with_note_and_help(c2_msg, call_node, c2_note, c2_help)
+                    return
         let note = if owned_is_ref:
             f"generic type inference binds '{tp_name}' directly from each argument without stripping a reference layer between '{view_name}' and '{owned_name}'"
         else if is_copy(owned_ty as TypeId) == 0:
             f"generic type inference binds '{tp_name}' directly from each argument without converting between '{owned_name}' and '{view_name}'; '{owned_name}' is not Copy"
         else:
             f"generic type inference binds '{tp_name}' directly from each argument without converting between '{owned_name}' and '{view_name}'"
-        let args_call = if call_node > 0 and ast.kind(call_node as NodeId) == NodeKind.NK_PIPELINE: ast.get_data1(call_node as NodeId) else: call_node
         if args_call > 0 and ast.kind(args_call as NodeId) == NodeKind.NK_CALL:
             let extra = ast.get_data1(args_call as NodeId)
             let argc = ast.get_data2(args_call as NodeId)
@@ -36076,19 +36352,26 @@ impl Sema:
                 for tai in 0..bind_count:
                     let impl_trait_arg = ast.get_extra(impl_arg_start + tai)
                     var actual_trait_arg = resolve_impl_trait_arg_for_source(decl, arg_tid, impl_trait_arg, target_match.subst_names, target_match.subst_types)
-                    if ast.kind(trait_args[tai] as NodeId) == NodeKind.NK_TYPE_TUPLE and actual_trait_arg != 0:
-                        let ata_res = resolve_alias(actual_trait_arg as TypeId)
-                        if get_type_kind(ata_res) == TypeKind.TY_REF and get_type_d1(ata_res) == 0:
-                            let ata_inner = resolve_alias(get_type_d0(ata_res) as TypeId)
-                            if get_type_kind(ata_inner) == TypeKind.TY_TUPLE:
-                                let te_start = get_type_d0(ata_inner)
-                                let te_count = get_type_d1(ata_inner)
-                                let projected = []
-                                for pei in 0..te_count:
-                                    projected.push(ensure_exact_type(TypeKind.TY_REF, type_extra[te_start + pei], 0, 0) as i32)
-                                actual_trait_arg = ensure_tuple_type(projected, te_count) as i32
+                    actual_trait_arg = project_tuple_view_for_trait_arg(trait_args[tai], actual_trait_arg)
                     bind_type_params_from_type_expr(trait_args[tai], actual_trait_arg, tp_start, tp_count, err_node, 0)
                 return
+
+    // Single owner for tuple-view projection when matching a `&(A, B, ...)`
+    // element against a tuple trait-bound pattern `(K, V, ...)` (e.g.
+    // `List[(str, i32)].iter() |> collect[HashMap]()`).
+    mut fn project_tuple_view_for_trait_arg(trait_arg_node: i32, actual_ty: i32) -> i32:
+        if trait_arg_node != 0 and ast.kind(trait_arg_node as NodeId) == NodeKind.NK_TYPE_TUPLE and actual_ty != 0:
+            let ata_res = resolve_alias(actual_ty as TypeId)
+            if get_type_kind(ata_res) == TypeKind.TY_REF and get_type_d1(ata_res) == 0:
+                let ata_inner = resolve_alias(get_type_d0(ata_res) as TypeId)
+                if get_type_kind(ata_inner) == TypeKind.TY_TUPLE:
+                    let te_start = get_type_d0(ata_inner)
+                    let te_count = get_type_d1(ata_inner)
+                    let projected = []
+                    for pei in 0..te_count:
+                        projected.push(ensure_exact_type(TypeKind.TY_REF, type_extra[te_start + pei], 0, 0) as i32)
+                    return ensure_tuple_type(projected, te_count) as i32
+        actual_ty
 
     // A type parameter bound to a concrete type by the arguments binds
     // what its parameterized bounds name: `[T, G: Gen[T]](g: G)` called
@@ -36170,9 +36453,26 @@ impl Sema:
                 obligation_type_syms.push(obligation_type)
                 obligation_nodes.push(call_node)
                 if type_implements_trait(concrete_tid, trait_sym) == false:
+                    if trait_name == "Iter" and emit_legacy_fn_iter_only_diagnostic(concrete_tid, call_node):
+                        continue
                     let type_str = type_name(concrete_tid)
                     let tp_str = if tp_name < 0: type_str else: with_str_clone_ref(pool_resolve(tp_name))
                     emit_error("type '" ++ type_str ++ "' does not implement trait '" ++ trait_name ++ "' required by bound '" ++ tp_str ++ ": " ++ trait_name ++ "'", call_node)
+                else if trait_name == "Iter":
+                    // §13.5 (C.2): verify parameterized `Iter[E]` bound argument
+                    // matches the concrete iterator's yielded element type at the
+                    // call site (catching `xs.into_iter() |> chain(ys)` before
+                    // monomorphizing into `Chained.next()`).
+                    let b_meta = ast.find_type_bound_args(pos + 2 + bi)
+                    if b_meta >= 0:
+                        let b_args = ast.type_bound_arg_nodes(b_meta)
+                        if b_args.len() == 1:
+                            let exp_elem = resolve_type_node_with_current_subst(b_args[0], 0)
+                            let act_elem = project_tuple_view_for_trait_arg(b_args[0], user_iter_element_type(concrete_tid))
+                            if exp_elem != 0 and act_elem != 0 and not types_identical(exp_elem, act_elem):
+                                let b_arg_k = ast.kind(b_args[0] as NodeId)
+                                let b_tp_name = if b_arg_k == NodeKind.NK_TYPE_NAMED or b_arg_k == NodeKind.NK_IDENT: with_str_clone_ref(pool_resolve(ast.get_data0(b_args[0] as NodeId))) else: "T"
+                                emit_generic_subst_conflict(b_tp_name, exp_elem, act_elem, call_node)
             pos = pos + 2 + bound_count
 
     // A generic declaration's type node names what its own module sees, as
@@ -38851,7 +39151,12 @@ impl Sema:
         // #959: a builtin owner (`impl str: fn parse[T: Parse]()`) has no
         // type declaration and no type parameters of its own; its generic
         // methods are checked here like any other, not left uninstantiated.
-        let td_node = owner_decl_node_for_type(owner_sym, owner_type)
+        // Stage C: a bare-target blanket impl (`impl[T, I: Iter[T]] IntoIter[T] for I`)
+        // owns its own impl type params (`T`, `I`), NEVER the concrete receiver's
+        // type declaration params (`Mapped[T, U, I]`'s `I` must not shadow the
+        // blanket impl's `I`).
+        let is_bare_blanket_method = bare_blanket_impl_param_sym(method_fn_sym) != 0
+        let td_node = if is_bare_blanket_method: 0 else: owner_decl_node_for_type(owner_sym, owner_type)
         let owner_tp_start = if td_node != 0: type_decl_tp_start(td_node) else: 0
         let owner_tp_count = if td_node != 0: type_decl_tp_count(td_node) else: 0
         let param_start = ast.fn_meta_param_start(meta)
@@ -38903,6 +39208,15 @@ impl Sema:
                 bind_type_params_from_method_receiver_type(ast.fn_param_type(param_start, 0), arg_types[0], fn_tp_start, fn_tp_count, node)
             generic_subst_fixed_count = generic_subst_param_syms.len()
         let bind_param_offset = (not (is_static != 0)) as i32
+        // §13.5 (C.1): observe any non-Iter argument passed to an `Iter`-bounded
+        // generic parameter on an inherent/trait method.
+        let eff_arg_types = []
+        for ai_eff in 0..arg_count:
+            var aty = arg_types[ai_eff]
+            if not (static_self_receiver and ai_eff == 0) and extra_start >= 0 and aty != 0:
+                let a_nd = ast.get_extra(extra_start + ai_eff)
+                aty = try_observe_iter_param_arg(fn_node, ai_eff + bind_param_offset, a_nd, aty)
+            eff_arg_types.push(aty)
         if owner_tp_count > 0:
             let callable_owner_args = []
             for ai in 0..arg_count:
@@ -38915,11 +39229,11 @@ impl Sema:
                 if p_type_node != 0 and ast.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_FN:
                     callable_owner_args.push(ai)
                     continue
-                let arg_ty = arg_types[ai]
+                let arg_ty = eff_arg_types[ai]
                 bind_type_params_from_type_expr(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
             for ai in callable_owner_args:
                 let pi = ai + bind_param_offset
-                bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi), arg_types[ai], owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
+                bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi), eff_arg_types[ai], owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
         if fn_tp_count > 0:
             let literal_params2: List[i32] = []
             let literal_arg_types2: List[i32] = []
@@ -38933,13 +39247,13 @@ impl Sema:
                 let arg_node2 = if extra_start >= 0: ast.get_extra(extra_start + ai2) else: 0
                 if arg_node2 > 0 and expr_is_untyped_literal_arith(arg_node2):
                     literal_params2.push(pi2)
-                    literal_arg_types2.push(arg_types[ai2])
+                    literal_arg_types2.push(eff_arg_types[ai2])
                     continue
                 let p_ty2 = ast.fn_param_type(param_start, pi2)
                 if p_ty2 != 0 and ast.kind(p_ty2 as NodeId) == NodeKind.NK_TYPE_FN:
                     callable_fn_args2.push(ai2)
                     continue
-                bind_type_params_from_type_expr(p_ty2, arg_types[ai2], fn_tp_start, fn_tp_count, node, ast.get_extra(extra_start + ai2))
+                bind_type_params_from_type_expr(p_ty2, eff_arg_types[ai2], fn_tp_start, fn_tp_count, node, ast.get_extra(extra_start + ai2))
             if callable_fn_args2.len() > 0:
                 bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
                 for ai2 in callable_fn_args2:
@@ -38961,7 +39275,7 @@ impl Sema:
         // owners) are a fourth checker lane that never reached the ephemeral arg
         // gates. Route each ephemeral arg through the same escape check.
         for egi in 0..arg_count:
-            if egi < arg_types.len() and arg_types[egi] != 0 and type_is_ephemeral_value(arg_types[egi] as TypeId):
+            if egi < eff_arg_types.len() and eff_arg_types[egi] != 0 and type_is_ephemeral_value(eff_arg_types[egi] as TypeId):
                 if is_static != 0 and egi == 0 and param_count > 0 and pool_resolve(ast.fn_param_name(param_start, 0)) == "self":
                     let self_pt = ast.fn_param_type(param_start, 0)
                     if self_pt != 0 and ast.kind(self_pt as NodeId) == NodeKind.NK_TYPE_REF:
@@ -39102,7 +39416,7 @@ impl Sema:
             if pi3 >= param_count:
                 break
             let expected_ty = resolve_type_node_with_current_subst(ast.fn_param_type(param_start, pi3), concrete_owner)
-            var actual_ty: i32 = arg_types[ai3]
+            var actual_ty: i32 = eff_arg_types[ai3]
             sc_all_args.push(ast.get_extra(extra_start + ai3))
             if expected_ty != 0 and actual_ty != 0:
                 let gen_method_arg = ast.get_extra(extra_start + ai3)
@@ -43084,6 +43398,53 @@ impl Sema:
             return 0
         if emit_bundled_private_method_error(receiver_name, method_name, node):
             return 0
+        // §13.2a (C.4): calling `.iter()` on a type whose `&Self` implements
+        // `IntoIter` but defines no `.iter()` method explains that `IntoIter`
+        // alone enables implicit iteration and suggests `(&recv).into_iter()`
+        // or the optional 1-line `pub fn iter()` shorthand.
+        if is_static_receiver == 0 and method_name == "iter" and obj_type != 0:
+            var c4_base = resolve_alias(obj_type) as i32
+            while get_type_kind(c4_base as TypeId) == TypeKind.TY_REF and get_type_d1(c4_base as TypeId) == 0:
+                c4_base = resolve_alias(get_type_d0(c4_base as TypeId) as TypeId) as i32
+            let c4_view = ensure_exact_type(TypeKind.TY_REF, c4_base, 0, 0) as i32
+            let c4_into_sym = pool_lookup_symbol("IntoIter")
+            if c4_into_sym > 0 and type_implements_trait(c4_view, c4_into_sym):
+                var c4_trait_idx = -1
+                for (ti4, tsym4) in trait_name_syms.enumerate():
+                    if tsym4 == c4_into_sym:
+                        c4_trait_idx = ti4 as i32
+                        break
+                let c4_iter_assoc = pool_lookup_symbol("Iter")
+                let c4_it_ty = if c4_trait_idx >= 0 and c4_iter_assoc > 0: resolve_assoc_type_for_concrete_type(c4_view, c4_trait_idx, c4_iter_assoc, node) else: 0
+                let c4_elem_ty = if c4_it_ty != 0: user_iter_element_type(c4_it_ty) else: 0
+                var c4_recv = "receiver"
+                if ast.kind(expr as NodeId) == NodeKind.NK_IDENT:
+                    c4_recv = with_str_clone_ref(pool_resolve(ast.get_data0(expr as NodeId)))
+                else:
+                    let es4 = ast.get_start(expr as NodeId)
+                    let ee4 = ast.get_end(expr as NodeId)
+                    let src4 = source_text_view_for_file_id(local_file_id)
+                    if es4 >= 0 and ee4 > es4 and ee4 <= src4.len() and (ee4 - es4) <= 32:
+                        c4_recv = with_str_clone_ref(src4.slice(es4, ee4))
+                let c4_base_name = type_name(c4_base)
+                let c4_owner_sym = method_owner_symbol_for_type(c4_base)
+                let c4_short = if c4_owner_sym != 0: with_str_clone_ref(pool_resolve(c4_owner_sym)) else: c4_base_name
+                let c4_elem_str = if c4_elem_ty != 0: type_name(c4_elem_ty) else: "_"
+                let c4_it_str = if c4_it_ty != 0: type_name(c4_it_ty) else: "Iter"
+                emit_error_with_note_and_help(
+                    "unknown method 'iter' for type '" ++ receiver_name ++ "'",
+                    node,
+                    f"`&{c4_base_name}` implements `IntoIter[{c4_elem_str}]`, which enables `for`, `|>`, sequence method calls, and `(&{c4_recv}).into_iter()` without a `.iter()` method",
+                    f"write `(&{c4_recv}).into_iter()` directly, or add `pub fn iter() -> {c4_it_str}: self.into_iter()` to `impl {c4_short}`"
+                )
+                return 0
+        // §13.2a / §13.5 (C.5): calling an iterator method on a legacy
+        // `fn iter()`-only collection without `impl IntoIter for &Self`.
+        if is_static_receiver == 0 and obj_type != 0:
+            let c5_it = legacy_observing_iter_return_type(obj_type as i32)
+            if c5_it != 0 and pipeline_method_exists(c5_it, field):
+                if emit_legacy_fn_iter_only_diagnostic(obj_type as i32, expr):
+                    return 0
         // §11.4 (Edit 2): a `move fn` declared for `&R_0` is NOT reached by
         // auto-ref from an owned receiver `R_0`; point the caller explicitly
         // to `(&receiver).method(...)`.

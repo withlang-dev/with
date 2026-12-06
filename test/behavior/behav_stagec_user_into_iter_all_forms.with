@@ -1,0 +1,136 @@
+//! expect-stdout: user for=60 pipe=120 dot=120 step4=3 zip=12 explicit=60 owned=60
+//! expect-stdout: std17=17
+// Stage C (§13.2a, §13.5): all 17 stdlib collections + user collection (zero
+// compiler registration) implementing `IntoIter` on `&Self` — covering `for`,
+// `|>`, D266 method calls, Step 4, `zip`, `(&coll).into_iter()`, and
+// `impl IntoIter[T]` + `impl IntoIter[&T]` coexistence.
+
+use std.collections.HashMap
+use std.collections.HashSet
+use std.collections.BTreeMap
+use std.collections.BTreeSet
+use std.collections.bit_set.BitSet
+use std.collections.deque.Deque
+use std.collections.hash_index.HashIndex
+use std.collections.linked_list.LinkedList
+use std.collections.ordered_map.OrderedMap
+use std.collections.ordered_set.OrderedSet
+use std.collections.queue.Queue
+use std.collections.sorted_list.SortedList
+use std.collections.stack.Stack
+use std.collections.trie.Trie
+use std.collections.unordered_map.UnorderedMap
+use std.collections.unordered_set.UnorderedSet
+
+type UserBag[T] { items: List[T] }
+type UserBagIter[T] ephemeral { bag: &UserBag[T], idx: isize }
+type UserBagIntoIter[T] { items: List[T] }
+
+impl[T] Iter[&T] for UserBagIter[T]:
+    mut fn next() -> Option[&T]:
+        if self.idx >= self.bag.items.len():
+            return None
+        let i = self.idx
+        self.idx += 1
+        Some(&self.bag.items[i])
+
+impl[T] Iter[T] for UserBagIntoIter[T]:
+    mut fn next() -> Option[T]:
+        if self.items.len() == 0:
+            return None
+        Some(self.items.remove(0))
+
+impl[T] IntoIter[&T] for &UserBag[T]:
+    type Iter = UserBagIter[T]
+    move fn into_iter() -> UserBagIter[T]: UserBagIter { bag: self, idx: 0 }
+
+impl[T] IntoIter[T] for UserBag[T]:
+    type Iter = UserBagIntoIter[T]
+    move fn into_iter() -> UserBagIntoIter[T]: UserBagIntoIter { items: self.items }
+
+fn count_items[T, I: Iter[T]](seq: I) -> i64: seq.count()
+
+fn main:
+    // User collection (no .iter() method, zero compiler registration!)
+    let bag = UserBag { items: [10, 20, 30] }
+    var s_for = 0
+    for x in bag: s_for += x
+    let s_pipe = bag |> map(it * 2) |> sum()
+    let s_dot = bag.map(it * 2).sum()
+    let s_step4 = bag |> count_items
+    let s_zip = [1, 2, 3] |> zip(bag) |> map(it.0 + it.1) |> count()
+    let s_expl = (&bag).into_iter() |> sum()
+    let s_owned = bag.into_iter() |> sum()
+    print(f"user for={s_for} pipe={s_pipe} dot={s_dot} step4={s_step4} zip={s_zip * 4} explicit={s_expl} owned={s_owned}")
+
+    // Verify all 17 stdlib collections observe via `(&coll).into_iter()` and `|>`
+    var ok = 0
+    // 1. List
+    let c1 = [1, 2]
+    if ((&c1).into_iter() |> count()) == 2: ok += 1
+    // 2. HashMap
+    var c2: HashMap[str, i32] = HashMap.new()
+    c2.insert("a", 1)
+    if ((&c2).into_iter() |> count()) == 1: ok += 1
+    // 3. BTreeMap
+    var c3: BTreeMap[str, i32] = BTreeMap.new()
+    c3.insert("a", 1)
+    if ((&c3).into_iter() |> count()) == 1: ok += 1
+    // 4. HashSet
+    var c4: HashSet[i32] = HashSet.new()
+    c4.insert(1)
+    if ((&c4).into_iter() |> count()) == 1: ok += 1
+    // 5. BTreeSet
+    var c5: BTreeSet[i32] = BTreeSet.new()
+    c5.insert(1)
+    if ((&c5).into_iter() |> count()) == 1: ok += 1
+    // 6. BitSet
+    var c6 = BitSet.new(8)
+    c6.set(2)
+    if ((&c6).into_iter() |> count()) == 1: ok += 1
+    // 7. Deque
+    var c7: Deque[i32] = Deque.new()
+    c7.push_back(5)
+    if ((&c7).into_iter() |> count()) == 1: ok += 1
+    // 8. HashIndex
+    var c8: HashIndex[str, i32] = HashIndex.new()
+    let _ = c8.insert("k", 1)
+    if ((&c8).into_iter() |> count()) == 1: ok += 1
+    // 9. LinkedList
+    var c9: LinkedList[i32] = LinkedList.new()
+    c9.push_back(5)
+    if ((&c9).into_iter() |> count()) == 1: ok += 1
+    // 10. OrderedMap
+    var c10: OrderedMap[str, i32] = OrderedMap.new()
+    let _ = c10.insert("k", 1)
+    if ((&c10).into_iter() |> count()) == 1: ok += 1
+    // 11. OrderedSet
+    var c11: OrderedSet[i32] = OrderedSet.new()
+    let _ = c11.insert(1)
+    if ((&c11).into_iter() |> count()) == 1: ok += 1
+    // 12. Queue
+    var c12: Queue[i32] = Queue.new()
+    c12.push(1)
+    if ((&c12).into_iter() |> count()) == 1: ok += 1
+    // 13. SortedList
+    var c13: SortedList[i32] = SortedList.new()
+    c13.insert(1)
+    if ((&c13).into_iter() |> count()) == 1: ok += 1
+    // 14. Stack
+    var c14: Stack[i32] = Stack.new()
+    c14.push(1)
+    if ((&c14).into_iter() |> count()) == 1: ok += 1
+    // 15. Trie
+    var c15: Trie[i32] = Trie.new()
+    let _ = c15.insert("hi", 1)
+    if ((&c15).into_iter() |> count()) == 1: ok += 1
+    // 16. UnorderedMap
+    var c16: UnorderedMap[str, i32] = UnorderedMap.new()
+    let _ = c16.insert("k", 1)
+    if ((&c16).into_iter() |> count()) == 1: ok += 1
+    // 17. UnorderedSet
+    var c17: UnorderedSet[i32] = UnorderedSet.new()
+    let _ = c17.insert(1)
+    if ((&c17).into_iter() |> count()) == 1: ok += 1
+
+    print(f"std17={ok}")

@@ -91,3 +91,7 @@ Guardrails:
   Iter[T]:`) cannot preserve existing `.` and `|>` call resolution cleanly.
 - If a concrete ambiguity case in free-function resolution requires refining
   Step 4's precedence or diagnostic rules.
+
+## Amendment (2026-12-06, D273 — Stage C / C.1)
+
+**Amends §1 Guardrail 1 ("Applies only in `|>`, never in ordinary call syntax `f(xs, a)`") and §9.6 Step 4:** Under Stage C (D273, §13.5, §9.6), observing iteration via `(&arg).into_iter()` is no longer restricted to the piped value of `|>` or to Sema's hardcoded list (`zip`, `chain`, `zip_with`). It now applies uniformly to **any `Iter`-constrained generic parameter position of any call** — free functions (`merge(xs, ys)`), inherent/trait methods, constrained trait extensions (`extend[T] Iter[T]: move fn interleave[R: Iter[T]](other: R)`), and pipelines (`xs |> stage(ys)`) — whenever direct call applicability fails and the argument's shared view `&Arg` implements `IntoIter`. Parameters without an `Iter` bound (including `IntoIter`-bounded parameters such as `await_all` or `drain`) are unaffected, and consuming `impl IntoIter for Self` is never selected implicitly. See `2026-12-06-D273-into-iter-and-observing-iteration.md`.

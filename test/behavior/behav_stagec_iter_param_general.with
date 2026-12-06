@@ -1,0 +1,83 @@
+//! expect-stdout: interleave_i32=1,10,2,20,3,30 xs_len=3 ys_len=3
+//! expect-stdout: interleave_res=a,x,b,y r1_len=2 r2_len=2
+//! expect-stdout: merge_i32=1,2,3,10,20,30 a_len=3 b_len=3
+//! expect-stdout: merge_res=a,b,x,y r1_len=2 r2_len=2
+//! expect-stdout: consume_all=2 drops=2
+// Stage C (C.1, §13.5, §9.6): general `Iter`-constrained parameter observation
+// with zero hardcoded function names — works on user `extend[T] Iter[T]:`
+// methods, free generic functions, and `where`-clause bounds, while `IntoIter`-
+// bounded parameters consume owned arguments as declared.
+
+var g_res_drops: i32 = 0
+
+resource type Res { tag: str }
+
+impl Drop for Res:
+    move fn drop():
+        g_res_drops += 1
+
+pub type Interleaved[T, L, R] { l: L, r: R, turn: bool }
+
+impl[T, L: Iter[T], R: Iter[T]] Iter[T] for Interleaved[T, L, R]:
+    mut fn next() -> Option[T]:
+        let use_left = not self.turn
+        self.turn = not self.turn
+        if use_left:
+            match self.l.next():
+                Some(v) => Some(v)
+                None => self.r.next()
+        else:
+            match self.r.next():
+                Some(v) => Some(v)
+                None => self.l.next()
+
+extend[T] Iter[T]:
+    pub move fn interleave[R: Iter[T]](other: R) -> Interleaved[T, Self, R]:
+        Interleaved { l: self, r: other, turn: false }
+
+fn merge[T, A, B](a: A, b: B) -> List[Materialized[T]] where A: Iter[T], B: Iter[T]:
+    var out: List[Materialized[T]] = []
+    var ia = a
+    var ib = b
+    loop:
+        match ia.next():
+            Some(x) => out.push(x)
+            None => break
+    loop:
+        match ib.next():
+            Some(y) => out.push(y)
+            None => break
+    out
+
+fn consume_all[T, C: IntoIter[T]](c: C) -> i32:
+    var iter = c.into_iter()
+    var n = 0
+    loop:
+        match iter.next():
+            Some(v) =>
+                drop(v)
+                n += 1
+            None => break
+    n
+
+fn main:
+    let xs = [1, 2, 3]
+    let ys = [10, 20, 30]
+    let iv = xs |> interleave(ys) |> collect[List]()
+    print(f"interleave_i32={iv[0]},{iv[1]},{iv[2]},{iv[3]},{iv[4]},{iv[5]} xs_len={xs.len()} ys_len={ys.len()}")
+
+    let r1 = [Res { tag: "a" }, Res { tag: "b" }]
+    let r2 = [Res { tag: "x" }, Res { tag: "y" }]
+    let ir = r1.interleave(r2).map(it.tag).collect[List]()
+    print(f"interleave_res={ir[0]},{ir[1]},{ir[2]},{ir[3]} r1_len={r1.len()} r2_len={r2.len()}")
+
+    let mg = merge(xs, ys)
+    print(f"merge_i32={mg[0]},{mg[1]},{mg[2]},{mg[3]},{mg[4]},{mg[5]} a_len={xs.len()} b_len={ys.len()}")
+
+    let mr = merge(r1, r2)
+    print(f"merge_res={mr[0].tag},{mr[1].tag},{mr[2].tag},{mr[3].tag} r1_len={r1.len()} r2_len={r2.len()}")
+
+    let before = g_res_drops
+    let owned_rs = [Res { tag: "k1" }, Res { tag: "k2" }]
+    let consumed = consume_all(owned_rs)
+    print(f"consume_all={consumed} drops={g_res_drops - before}")

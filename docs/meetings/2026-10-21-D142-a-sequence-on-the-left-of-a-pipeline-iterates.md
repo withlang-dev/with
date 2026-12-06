@@ -61,3 +61,11 @@ Fixtures `behav_d142_resource_views_collect.w`,
 **Extended (Eric, 2026-12-03, D266):** Implicit iteration now applies to a
 method call on a sequence (`xs.map(f)` is `xs.iter().map(f)`), as it does to
 `for` and `|>`. See `2026-12-03-D266-a-method-call-iterates-a-sequence.md`.
+
+**Amended (2026-12-06, D273 — Stage C):** Observing implicit iteration for
+`for`, `|>`, method calls (D266), and `Iter`-constrained arguments is now
+trait-driven through `impl IntoIter for &Self` (`(&value).into_iter()`,
+§13.2a, §13.5) rather than duck-typed `.iter()` method-name lookup. Built-in
+sequences (`[]T`, `[T; N]`, steppable ranges) participate in the same
+protocol; `.iter()` remains an optional 1-line convenience convention. See
+`2026-12-06-D273-into-iter-and-observing-iteration.md`.

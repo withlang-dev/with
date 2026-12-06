@@ -82,7 +82,11 @@ impl[T] Queue[T]:
             drop(value)
 
     /// Views of the values, front to back (D44: traversal observes).
-    pub fn iter() -> QueueIter[T]:
+    pub fn iter() -> QueueIter[T]: into_iter()
+
+impl[T] IntoIter[&T] for &Queue[T]:
+    type Iter = QueueIter[T]
+    move fn into_iter() -> QueueIter[T]:
         comptime if stc_is_word[T]():
             QueueIter { words: self.words.begin(), slots: stc_slot_queue_iter.zeroed() }
         else:

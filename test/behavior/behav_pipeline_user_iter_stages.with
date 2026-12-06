@@ -23,8 +23,11 @@ impl Iter[i32] for CountdownIter:
         Some(self.rem)
 
 type CountdownSeq { n: i32 }
+impl IntoIter[i32] for &CountdownSeq:
+    type Iter = CountdownIter
+    move fn into_iter() -> CountdownIter: CountdownIter { rem: self.n }
 impl CountdownSeq:
-    fn iter() -> CountdownIter: CountdownIter { rem: self.n }
+    fn iter() -> CountdownIter: self.into_iter()
 
 // User-defined sequence stages taking `I: Iter[T]`.
 fn tally[T, I: Iter[T]](xs: I) -> i64:

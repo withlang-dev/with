@@ -20,7 +20,7 @@ type Bag[T] { items: List[T] }
 
 type BagIter[T] ephemeral { items: &List[T], i: i32 }
 
-impl[T] BagIter[T]:
+impl[T] Iter[&T] for BagIter[T]:
     mut fn next() -> Option[&T]:
         if self.i >= self.items.len32():
             return None
@@ -28,8 +28,12 @@ impl[T] BagIter[T]:
         self.i += 1
         Some(v)
 
+impl[T] IntoIter[&T] for &Bag[T]:
+    type Iter = BagIter[T]
+    move fn into_iter() -> BagIter[T]: BagIter { items: &self.items, i: 0 }
+
 impl[T] Bag[T]:
-    fn iter() -> BagIter[T]: BagIter { items: &self.items, i: 0 }
+    fn iter() -> BagIter[T]: self.into_iter()
 
 fn shout(b: &Bag[Tok]) -> str:
     var out = ""

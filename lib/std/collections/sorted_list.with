@@ -82,7 +82,11 @@ impl[T: Ord] SortedList[T]:
         unsafe { (*self.array).sortedarray_clear() }
 
     /// An ephemeral cursor over the values in order, yielding views.
-    pub fn iter() -> SortedListIter[T]:
+    pub fn iter() -> SortedListIter[T]: into_iter()
+
+impl[T: Ord] IntoIter[&T] for &SortedList[T]:
+    type Iter = SortedListIter[T]
+    move fn into_iter() -> SortedListIter[T]:
         SortedListIter { array: self.array as i64, index: 0, len: self.len() }
 
 impl[T] Drop for SortedList[T]:

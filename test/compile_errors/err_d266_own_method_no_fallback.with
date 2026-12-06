@@ -6,8 +6,12 @@
 pub type Bag { n: i32 }
 pub type BagIter { left: i32 }
 
+impl IntoIter[i32] for &Bag:
+    type Iter = BagIter
+    move fn into_iter() -> BagIter: BagIter { left: self.n }
+
 impl Bag:
-    pub fn iter() -> BagIter: BagIter { left: self.n }
+    pub fn iter() -> BagIter: self.into_iter()
     // Own method taking 1 argument, colliding intentionally with Iter.count()
     // (0 args) to prove a failed own-method call never falls back.
     pub fn count(scale: i32) -> i32: self.n * scale
