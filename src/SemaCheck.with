@@ -15468,6 +15468,8 @@ fn sema_impl_target_no_match -> SemaImplTargetMatch:
 
 impl Sema:
     fn impl_target_nominal_matches(impl_node: i32, carrier_resolved: TypeId, carrier_base: i32, impl_target_tid: i32) -> bool:
+        if get_type_kind(carrier_resolved) == TypeKind.TY_REF:
+            return false
         if impl_target_tid != 0:
             return nominal_tids_same_decl(resolve_alias(impl_target_tid as TypeId) as i32, carrier_resolved as i32)
         let impl_type_sym = canonical_symbol_by_text(ast.get_data0(impl_node as NodeId))
@@ -15488,13 +15490,127 @@ impl Sema:
         let subst_names: List[i32] = []
         let subst_types: List[i32] = []
         let carrier_resolved = resolve_alias(carrier_ty as TypeId)
-        var carrier_base = type_base_symbol(carrier_ty)
-        if carrier_base == 0:
-            carrier_base = type_symbol_for_bounds(carrier_ty)
-        if carrier_base == 0:
-            return sema_impl_target_no_match()
         let impl_target_tid = impl_decl_target_types.get(impl_node) ?? 0
         let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
+        // §11.4: view-type impl target (`&Foo`, `&&Foo`, `&MyBag[T]`, `&T`).
+        // Peel `NK_TYPE_REF` and `TY_REF` layers in lockstep before matching
+        // the underlying nominal, generic, or blanket type-parameter target.
+        if target_node != 0 and ast.kind(target_node) == NodeKind.NK_TYPE_REF:
+            var cur_target = target_node
+            var cur_carrier = carrier_resolved
+            var peeled_impl_tid = impl_target_tid
+            while cur_target != 0 and ast.kind(cur_target) == NodeKind.NK_TYPE_REF:
+                if get_type_kind(cur_carrier) != TypeKind.TY_REF or get_type_d1(cur_carrier) != ast.get_data1(cur_target):
+                    return sema_impl_target_no_match()
+                let inner_c = get_type_d0(cur_carrier)
+                if inner_c == 0:
+                    return sema_impl_target_no_match()
+                cur_carrier = resolve_alias(inner_c as TypeId)
+                if peeled_impl_tid != 0 and get_type_kind(resolve_alias(peeled_impl_tid as TypeId)) == TypeKind.TY_REF:
+                    peeled_impl_tid = get_type_d0(resolve_alias(peeled_impl_tid as TypeId))
+                cur_target = ast.get_data0(cur_target) as NodeId
+            if cur_target == 0:
+                return sema_impl_target_no_match()
+            let cur_tk = ast.kind(cur_target)
+            let tp_meta_v = ast.find_impl_type_params(impl_node as NodeId)
+            let tp_start_v = if tp_meta_v >= 0: ast.state.impl_type_params[(tp_meta_v + 1)] else: 0
+            let tp_count_v = if tp_meta_v >= 0: ast.state.impl_type_params[(tp_meta_v + 2)] else: 0
+            if cur_tk == NodeKind.NK_TYPE_NAMED or cur_tk == NodeKind.NK_IDENT:
+                let sym_v = ast.get_data0(cur_target)
+                if tp_count_v > 0 and type_param_in_impl_list(tp_start_v, tp_count_v, sym_v):
+                    let guard_key_v = sema_pair_key(impl_node, carrier_resolved as i32)
+                    if impl_match_guard.contains(guard_key_v):
+                        return sema_impl_target_no_match()
+                    impl_match_guard.insert(guard_key_v, true)
+                    let saved_syms_v = sema_clone_i32_list(generic_subst_param_syms)
+                    let saved_tys_v = sema_clone_i32_list(generic_subst_type_ids)
+                    let saved_fixed_v = generic_subst_fixed_count
+                    clear_generic_substitution()
+                    put_generic_subst(sym_v, cur_carrier as i32, 0)
+                    bind_type_params_from_bounds_and_where(tp_start_v, tp_count_v, impl_node, 0)
+                    var pos_v = tp_start_v
+                    for _ in 0..tp_count_v:
+                        let tps_v = ast.get_extra(pos_v)
+                        let bc_v = ast.get_extra(pos_v + 1)
+                        let btid_v = lookup_generic_subst(tps_v)
+                        if btid_v != 0:
+                            subst_names.push(tps_v)
+                            subst_types.push(btid_v)
+                        pos_v = pos_v + 2 + bc_v
+                    generic_subst_param_syms = saved_syms_v
+                    generic_subst_type_ids = saved_tys_v
+                    generic_subst_fixed_count = saved_fixed_v
+                    let ok_v = blanket_impl_type_bounds_satisfied(impl_node, subst_names, subst_types)
+                    impl_match_guard.remove(guard_key_v)
+                    if ok_v:
+                        return SemaImplTargetMatch { 1, subst_names, subst_types }
+                    return sema_impl_target_no_match()
+                if get_type_kind(cur_carrier) == TypeKind.TY_REF:
+                    return sema_impl_target_no_match()
+                if peeled_impl_tid != 0:
+                    if nominal_tids_same_decl(resolve_alias(peeled_impl_tid as TypeId) as i32, cur_carrier as i32):
+                        return SemaImplTargetMatch { 1, subst_names, subst_types }
+                    return sema_impl_target_no_match()
+                let resolved_cur_v = resolve_type_expr(cur_target)
+                if resolved_cur_v != 0 and types_identical(resolved_cur_v as i32, cur_carrier as i32):
+                    return SemaImplTargetMatch { 1, subst_names, subst_types }
+                return sema_impl_target_no_match()
+            if cur_tk == NodeKind.NK_TYPE_GENERIC:
+                var inner_base = type_base_symbol(cur_carrier as i32)
+                if inner_base == 0:
+                    inner_base = type_symbol_for_bounds(cur_carrier as i32)
+                if inner_base == 0:
+                    return sema_impl_target_no_match()
+                if not impl_target_generic_header_matches(cur_target, cur_carrier, inner_base, peeled_impl_tid):
+                    return sema_impl_target_no_match()
+                let pat_argc_v = ast.get_data2(cur_target)
+                let pat_start_v = ast.get_data1(cur_target)
+                for ai_v in 0..pat_argc_v:
+                    let pat_arg_v = ast.get_extra(pat_start_v + ai_v)
+                    let act_arg_v = get_generic_inst_arg(cur_carrier as i32, ai_v)
+                    let pat_k_v = ast.kind(pat_arg_v as NodeId)
+                    if pat_k_v == NodeKind.NK_TYPE_NAMED or pat_k_v == NodeKind.NK_IDENT:
+                        let pat_sym_v = ast.get_data0(pat_arg_v as NodeId)
+                        if type_param_in_impl_list(tp_start_v, tp_count_v, pat_sym_v) or impl_target_bare_type_param(impl_node, pat_sym_v):
+                            let ex_v = subst_list_lookup(subst_names, subst_types, pat_sym_v)
+                            if ex_v != 0:
+                                if types_compatible(ex_v as TypeId, act_arg_v as TypeId) == false:
+                                    return sema_impl_target_no_match()
+                            else:
+                                subst_names.push(pat_sym_v)
+                                subst_types.push(act_arg_v)
+                            continue
+                    let pat_ty_v = resolve_type_node_with_subst(pat_arg_v, carrier_ty, subst_names, subst_types)
+                    if pat_ty_v == 0 or types_compatible(pat_ty_v as TypeId, act_arg_v as TypeId) == false:
+                        return sema_impl_target_no_match()
+                if tp_count_v > 0 and subst_names.len() < tp_count_v as isize:
+                    let saved_s_v2 = sema_clone_i32_list(generic_subst_param_syms)
+                    let saved_t_v2 = sema_clone_i32_list(generic_subst_type_ids)
+                    let saved_f_v2 = generic_subst_fixed_count
+                    clear_generic_substitution()
+                    for (si_v, sname_v) in subst_names.enumerate():
+                        put_generic_subst(sname_v, subst_types[si_v], 0)
+                    bind_type_params_from_bounds_and_where(tp_start_v, tp_count_v, impl_node, 0)
+                    var pos_v2 = tp_start_v
+                    for _ in 0..tp_count_v:
+                        let tps_v2 = ast.get_extra(pos_v2)
+                        let bc_v2 = ast.get_extra(pos_v2 + 1)
+                        if subst_list_lookup(subst_names, subst_types, tps_v2) == 0:
+                            let inf_v2 = lookup_generic_subst(tps_v2)
+                            if inf_v2 != 0:
+                                subst_names.push(tps_v2)
+                                subst_types.push(inf_v2)
+                        pos_v2 = pos_v2 + 2 + bc_v2
+                    generic_subst_param_syms = saved_s_v2
+                    generic_subst_type_ids = saved_t_v2
+                    generic_subst_fixed_count = saved_f_v2
+                if blanket_impl_type_bounds_satisfied(impl_node, subst_names, subst_types) == false:
+                    return sema_impl_target_no_match()
+                return SemaImplTargetMatch { 1, subst_names, subst_types }
+            let target_ty_v = resolve_type_node_with_subst(target_node, carrier_ty, subst_names, subst_types)
+            if target_ty_v != 0 and types_identical(target_ty_v, carrier_resolved as i32):
+                return SemaImplTargetMatch { 1, subst_names, subst_types }
+            return sema_impl_target_no_match()
         if target_node == 0:
             let bare_tp = impl_bare_target_type_param(impl_node)
             if bare_tp != 0:
@@ -15528,6 +15644,12 @@ impl Sema:
                 if ok:
                     return SemaImplTargetMatch { 1, subst_names, subst_types }
                 return sema_impl_target_no_match()
+        var carrier_base = type_base_symbol(carrier_ty)
+        if carrier_base == 0:
+            carrier_base = type_symbol_for_bounds(carrier_ty)
+        if carrier_base == 0:
+            return sema_impl_target_no_match()
+        if target_node == 0:
             if impl_target_nominal_matches(impl_node, carrier_resolved, carrier_base, impl_target_tid):
                 return SemaImplTargetMatch { 1, subst_names, subst_types }
             return sema_impl_target_no_match()
@@ -15590,11 +15712,84 @@ impl Sema:
         let subst_names: List[i32] = []
         let subst_types: List[i32] = []
         let carrier_resolved = resolve_alias(carrier_ty as TypeId)
+        let impl_target_tid = impl_decl_target_types.get(impl_node) ?? 0
+        let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
+        if target_node != 0 and ast.kind(target_node) == NodeKind.NK_TYPE_REF:
+            var cur_target = target_node
+            var cur_carrier = carrier_resolved
+            var peeled_impl_tid = impl_target_tid
+            while cur_target != 0 and ast.kind(cur_target) == NodeKind.NK_TYPE_REF:
+                if get_type_kind(cur_carrier) != TypeKind.TY_REF or get_type_d1(cur_carrier) != ast.get_data1(cur_target):
+                    return sema_impl_target_no_match()
+                let inner_c = get_type_d0(cur_carrier)
+                if inner_c == 0:
+                    return sema_impl_target_no_match()
+                cur_carrier = resolve_alias(inner_c as TypeId)
+                if peeled_impl_tid != 0 and get_type_kind(resolve_alias(peeled_impl_tid as TypeId)) == TypeKind.TY_REF:
+                    peeled_impl_tid = get_type_d0(resolve_alias(peeled_impl_tid as TypeId))
+                cur_target = ast.get_data0(cur_target) as NodeId
+            if cur_target == 0:
+                return sema_impl_target_no_match()
+            let cur_tk = ast.kind(cur_target)
+            let tp_meta_v = ast.find_impl_type_params(impl_node as NodeId)
+            let tp_start_v = if tp_meta_v >= 0: ast.state.impl_type_params[(tp_meta_v + 1)] else: 0
+            let tp_count_v = if tp_meta_v >= 0: ast.state.impl_type_params[(tp_meta_v + 2)] else: 0
+            if cur_tk == NodeKind.NK_TYPE_NAMED or cur_tk == NodeKind.NK_IDENT:
+                let sym_v = ast.get_data0(cur_target)
+                if tp_count_v > 0 and type_param_in_impl_list(tp_start_v, tp_count_v, sym_v):
+                    subst_names.push(sym_v)
+                    subst_types.push(cur_carrier as i32)
+                    if blanket_impl_type_bounds_satisfied_frozen(impl_node, subst_names, subst_types):
+                        return SemaImplTargetMatch { 1, subst_names, subst_types }
+                    return sema_impl_target_no_match()
+                if get_type_kind(cur_carrier) == TypeKind.TY_REF:
+                    return sema_impl_target_no_match()
+                if peeled_impl_tid != 0:
+                    if nominal_tids_same_decl(resolve_alias(peeled_impl_tid as TypeId) as i32, cur_carrier as i32):
+                        return SemaImplTargetMatch { 1, subst_names, subst_types }
+                    return sema_impl_target_no_match()
+                let resolved_cur_v = resolve_type_expr_frozen(cur_target)
+                if resolved_cur_v != 0 and types_identical(resolved_cur_v as i32, cur_carrier as i32):
+                    return SemaImplTargetMatch { 1, subst_names, subst_types }
+                return sema_impl_target_no_match()
+            if cur_tk == NodeKind.NK_TYPE_GENERIC:
+                var inner_base = type_base_symbol(cur_carrier as i32)
+                if inner_base == 0:
+                    inner_base = type_symbol_for_bounds(cur_carrier as i32)
+                if inner_base == 0:
+                    return sema_impl_target_no_match()
+                if not impl_target_generic_header_matches(cur_target, cur_carrier, inner_base, peeled_impl_tid):
+                    return sema_impl_target_no_match()
+                let pat_argc_v = ast.get_data2(cur_target)
+                let pat_start_v = ast.get_data1(cur_target)
+                for ai_v in 0..pat_argc_v:
+                    let pat_arg_v = ast.get_extra(pat_start_v + ai_v)
+                    let act_arg_v = get_generic_inst_arg(cur_carrier as i32, ai_v)
+                    let pat_k_v = ast.kind(pat_arg_v as NodeId)
+                    if pat_k_v == NodeKind.NK_TYPE_NAMED or pat_k_v == NodeKind.NK_IDENT:
+                        let pat_sym_v = ast.get_data0(pat_arg_v as NodeId)
+                        if type_param_in_impl_list(tp_start_v, tp_count_v, pat_sym_v) or impl_target_bare_type_param(impl_node, pat_sym_v):
+                            let ex_v = subst_list_lookup(subst_names, subst_types, pat_sym_v)
+                            if ex_v != 0:
+                                if types_compatible_frozen(ex_v as TypeId, act_arg_v as TypeId) == false:
+                                    return sema_impl_target_no_match()
+                            else:
+                                subst_names.push(pat_sym_v)
+                                subst_types.push(act_arg_v)
+                            continue
+                    let pat_ty_v = resolve_type_node_with_subst_frozen(pat_arg_v, carrier_ty, subst_names, subst_types)
+                    if pat_ty_v == 0 or types_compatible_frozen(pat_ty_v as TypeId, act_arg_v as TypeId) == false:
+                        return sema_impl_target_no_match()
+                if blanket_impl_type_bounds_satisfied_frozen(impl_node, subst_names, subst_types) == false:
+                    return sema_impl_target_no_match()
+                return SemaImplTargetMatch { 1, subst_names, subst_types }
+            let target_ty_v = resolve_type_node_with_subst_frozen(target_node, carrier_ty, subst_names, subst_types)
+            if target_ty_v != 0 and types_identical(target_ty_v, carrier_resolved as i32):
+                return SemaImplTargetMatch { 1, subst_names, subst_types }
+            return sema_impl_target_no_match()
         let carrier_base = type_base_symbol(carrier_ty)
         if carrier_base == 0:
             return sema_impl_target_no_match()
-        let impl_target_tid = impl_decl_target_types.get(impl_node) ?? 0
-        let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
         if target_node == 0:
             if impl_target_nominal_matches(impl_node, carrier_resolved, carrier_base, impl_target_tid):
                 return SemaImplTargetMatch { 1, subst_names, subst_types }
@@ -20800,17 +20995,18 @@ impl Sema:
             // local. (Pre-D5 every param was a borrow; that's the hole.)
             if current_fn_sig_idx < 0:
                 return false
+            let p_ty = sig_param_type(current_fn_sig_idx, pi)
+            if p_ty != 0:
+                let p_tk = get_type_kind(resolve_alias(p_ty as TypeId))
+                if p_tk == TypeKind.TY_REF or p_tk == TypeKind.TY_PTR or p_tk == TypeKind.TY_SLICE:
+                    return false
             if pi == 0:
                 let rmode = sig_receiver_mode(current_fn_sig_idx)
                 if rmode == ReceiverMode.Read or rmode == ReceiverMode.Mut:
                     return false
                 if rmode == ReceiverMode.Move:
                     return true
-            let p_ty = sig_param_type(current_fn_sig_idx, pi)
             if p_ty != 0:
-                let p_tk = get_type_kind(resolve_alias(p_ty as TypeId))
-                if p_tk == TypeKind.TY_REF or p_tk == TypeKind.TY_PTR or p_tk == TypeKind.TY_SLICE:
-                    return false
                 // §12.4 (#1698): a callable parameter as a view is a view
                 // of what the caller's argument views, never of this frame;
                 // the call site refuses a non-move closure argument to a
@@ -21500,7 +21696,7 @@ impl Sema:
                     let in_place_recv = is_recv and sig_receiver_mode(sig_idx) != ReceiverMode.Move
                     let by_val_ephemeral = not is_in_place_param and param_type_is_by_value(origin_param_ty) and type_is_ephemeral_value(origin_param_ty)
                     let arg_has_origin = arg_has_deps or compute_expr_view_origin_mask(origin_arg) != 0
-                    if (not in_place_recv or views_storage) and (not by_val_ephemeral or not arg_has_origin) and (not arg_has_deps or expr_type_is_value(origin_arg)):
+                    if (not in_place_recv or views_storage) and (not by_val_ephemeral or not arg_has_origin) and (not arg_has_origin or expr_type_is_value(origin_arg)):
                         concrete_deps = push_unique_i32(concrete_deps, place_root_sym(origin_arg))
         // D271 (§12.4): a non-escaping adapted local closure variable passed
         // into a call returning an ephemeral value (e.g. `Filtered`) is
@@ -24007,6 +24203,123 @@ impl Sema:
         let rendering = facade_rendered_file_of(tid)
         rendering.len() > 0 and facade_current_file_name() != rendering and pool_resolve(field) != "repr" and struct_field_type_frozen(tid, field) != 0
 
+    fn fn_sym_is_move_receiver(fn_sym: i32) -> bool:
+        if fn_sym == 0:
+            return false
+        let sig_idx = get_sig(fn_sym)
+        if sig_idx >= 0:
+            return sig_receiver_mode(sig_idx) == ReceiverMode.Move
+        let gnode = generic_fn_node_for_symbol(fn_sym)
+        if gnode != 0:
+            let meta = ast.find_fn_meta(gnode as NodeId)
+            if meta >= 0:
+                return receiver_mode_from_param(ast.fn_meta_param_start(meta), ast.fn_meta_param_count(meta)) == ReceiverMode.Move
+        false
+
+    fn view_method_lookup_for_type_frozen(ref_ty: TypeId, method: i32, want_move: bool) -> i32:
+        if get_type_kind(ref_ty) != TypeKind.TY_REF or get_type_d1(ref_ty) != 0:
+            return 0
+        let v_owner = view_owner_symbol_for_type(ref_ty as i32)
+        if v_owner != 0:
+            var mfn = lookup_method_fn(v_owner, method)
+            if mfn == 0:
+                mfn = lookup_generic_method_fn(v_owner, method)
+            if mfn != 0 and fn_sym_is_move_receiver(mfn) == want_move:
+                return mfn
+        0
+
+    mut fn view_method_lookup_for_type(ref_ty: TypeId, method: i32, want_move: bool) -> i32:
+        let direct = view_method_lookup_for_type_frozen(ref_ty, method, want_move)
+        if direct != 0:
+            return direct
+        if get_type_kind(ref_ty) != TypeKind.TY_REF or get_type_d1(ref_ty) != 0:
+            return 0
+        let vb = view_blanket_method_for_type(ref_ty as i32, method)
+        if vb != 0 and fn_sym_is_move_receiver(vb) == want_move:
+            return vb
+        let bb = bare_blanket_method_for_type(ref_ty as i32, method)
+        if bb != 0 and fn_sym_is_move_receiver(bb) == want_move:
+            return bb
+        0
+
+    fn pointee_non_move_method_rank_core(pointee: TypeId, method: i32, frozen: bool) -> i32:
+        let ptk = get_type_kind(pointee)
+        if ptk == TypeKind.TY_REF:
+            if view_method_lookup_for_type_frozen(pointee, method, false) != 0:
+                return 2
+            return 0
+        let acc_v = enum_accessor_variant_for_method(pointee as i32, method)
+        if acc_v != 0:
+            return if enum_accessor_kind_for_method(pointee as i32, method) == 2: 0 else: 3
+        let owner = method_owner_symbol_for_type(pointee as i32)
+        if owner != 0:
+            let inh = lookup_trait_method_fn(owner, -1, method)
+            if inh != 0:
+                return if fn_sym_is_move_receiver(inh): 0 else: 3
+            let inh_ext = inherent_equivalent_extension_candidate(owner, method)
+            if inh_ext >= 0:
+                return if fn_sym_is_move_receiver(extension_method_fn_syms[inh_ext]): 0 else: 3
+            let key = sema_pair_key(owner, method)
+            var mfn: i32 = method_lookup.fn_lookup.get(key) ?? 0
+            if mfn == 0:
+                mfn = method_lookup.generic_fn_lookup.get(key) ?? 0
+            if mfn == 0 and ambiguous_trait_method_head(owner, method) != 0:
+                mfn = ambiguous_trait_method_head(owner, method)
+            if mfn != 0:
+                return if fn_sym_is_move_receiver(mfn): 0 else: 2
+            let ext_fn = unique_visible_extension_fn(owner, method)
+            if ext_fn != 0:
+                if fn_sym_is_move_receiver(ext_fn): return 0
+                return 1
+            if frozen and builtin_method_exists_frozen(pointee as i32, owner, method):
+                if method == syms.unwrap or method == syms.expect:
+                    return 0
+                return 3
+            if ptk == TypeKind.TY_GENERIC_INST and pipeline_generic_builtin_method_exists(owner, method):
+                return 3
+        0
+
+    mut fn pointee_non_move_method_rank(pointee: TypeId, method: i32) -> i32:
+        let core = pointee_non_move_method_rank_core(pointee, method, false)
+        if core != 0:
+            return core
+        let ptk = get_type_kind(pointee)
+        if ptk == TypeKind.TY_REF:
+            if view_method_lookup_for_type(pointee, method, false) != 0:
+                return 2
+            return 0
+        let owner = method_owner_symbol_for_type(pointee as i32)
+        if owner != 0 and builtin_intrinsic_method_return_type(pointee as i32, owner, method) != 0:
+            if method == syms.unwrap or method == syms.expect:
+                return 0
+            return 3
+        let bb = bare_blanket_method_for_type(pointee as i32, method)
+        if bb != 0 and not fn_sym_is_move_receiver(bb):
+            return 2
+        0
+
+    fn impl_trait_display_name_for_fn(fn_sym: i32) -> str:
+        if fn_sym != 0 and method_impl_nodes.contains(fn_sym):
+            let imp = method_impl_nodes.get(fn_sym).unwrap()
+            let tsym = ast.get_data2(imp as NodeId)
+            if tsym != 0:
+                return with_str_clone_ref(pool_resolve(tsym))
+        ""
+
+    mut fn emit_view_trait_ambiguity_error(view_ty: TypeId, pointee: TypeId, method: i32, view_fn: i32, node: i32):
+        let mname = with_str_clone_ref(pool_resolve(method))
+        let v_trait = impl_trait_display_name_for_fn(view_fn)
+        let p_owner = method_owner_symbol_for_type(pointee as i32)
+        var p_fn = if p_owner != 0: lookup_method_fn(p_owner, method) else: 0
+        if p_fn == 0 and p_owner != 0:
+            p_fn = lookup_generic_method_fn(p_owner, method)
+        let p_trait = impl_trait_display_name_for_fn(p_fn)
+        let t_disp = type_name(view_ty as i32)
+        if v_trait.len() > 0 and p_trait.len() > 0:
+            emit_error_with_help(f"ambiguous method '{mname}' for type '{t_disp}': both '{p_trait}.{mname}' and '{v_trait}.{mname}' match 'self: {t_disp}' (§11.4, D169)", node, f"disambiguate with `{p_trait}.{mname}(...)` or `{v_trait}.{mname}(...)`")
+        else:
+            emit_error(f"ambiguous method '{mname}' for type '{t_disp}': trait methods on '{type_name(pointee as i32)}' and '{t_disp}' both match 'self: {t_disp}' (§11.4, D169)", node)
+
     mut fn auto_deref_method_type(tid: TypeId, method: i32, node: i32, expr: i32) -> TypeId:
         var current = resolve_alias(tid)
         let seen: List[i32] = []
@@ -24014,7 +24327,43 @@ impl Sema:
         let step_tys: List[i32] = []
         var depth = 0
         while depth < 32:
-            if autoderef_type_has_method(current, method):
+            // §11.4: method resolution by `self`-parameter type at each deref step.
+            if get_type_kind(current) == TypeKind.TY_REF and get_type_d1(current) == 0:
+                let inner_raw = get_type_d0(current)
+                if inner_raw != 0:
+                    let pointee = resolve_alias(inner_raw as TypeId)
+                    // Step 1 special case: built-in `Clone for &T` on `&&T` (`self: &&T`).
+                    if get_type_kind(pointee) == TypeKind.TY_REF and get_type_d1(pointee) == 0 and pool_resolve(method) == "clone":
+                        autoderef_record_steps(expr, step_fns, step_tys)
+                        return current
+                    // Step 1 — exact `self: &U`: `move fn` on `&U` vs non-move `fn` on `U`.
+                    let view_move_fn = view_method_lookup_for_type(current, method, true)
+                    let pt_rank = pointee_non_move_method_rank(pointee, method)
+                    if view_move_fn != 0:
+                        if pt_rank == 3:
+                            // Inherent method on `U` wins over trait `move fn` on `&U`.
+                            step_fns.push(0)
+                            step_tys.push(pointee as i32)
+                            autoderef_record_steps(expr, step_fns, step_tys)
+                            return pointee
+                        if pt_rank == 2:
+                            // Trait impl on `U` vs trait impl on `&U` -> ambiguity (D169).
+                            if node != 0:
+                                emit_view_trait_ambiguity_error(current, pointee, method, view_move_fn, node)
+                            return 0 as TypeId
+                        autoderef_record_steps(expr, step_fns, step_tys)
+                        return current
+                    if pt_rank > 0:
+                        step_fns.push(0)
+                        step_tys.push(pointee as i32)
+                        autoderef_record_steps(expr, step_fns, step_tys)
+                        return pointee
+                    // Step 2 — auto-ref `self: &&U`: non-move `fn` declared explicitly for `&U`
+                    // (Edit 1: built-in `Clone for &T` is NOT reachable here).
+                    if view_method_lookup_for_type(current, method, false) != 0:
+                        autoderef_record_steps(expr, step_fns, step_tys)
+                        return current
+            else if autoderef_type_has_method(current, method):
                 autoderef_record_steps(expr, step_fns, step_tys)
                 return current
             if sema_autoderef_seen_type(seen, current as i32):
@@ -24050,7 +24399,23 @@ impl Sema:
         let seen: List[i32] = []
         var depth = 0
         while depth < 32:
-            if autoderef_type_has_method_frozen(current, method):
+            if get_type_kind(current) == TypeKind.TY_REF and get_type_d1(current) == 0:
+                let inner_raw = get_type_d0(current)
+                if inner_raw != 0:
+                    let pointee = resolve_alias(inner_raw as TypeId)
+                    if get_type_kind(pointee) == TypeKind.TY_REF and get_type_d1(pointee) == 0 and pool_resolve(method) == "clone":
+                        return current
+                    let view_move_fn = view_method_lookup_for_type_frozen(current, method, true)
+                    let pt_rank = pointee_non_move_method_rank_core(pointee, method, true)
+                    if view_move_fn != 0:
+                        if pt_rank == 3:
+                            return pointee
+                        return current
+                    if pt_rank > 0:
+                        return pointee
+                    if view_method_lookup_for_type_frozen(current, method, false) != 0:
+                        return current
+            else if autoderef_type_has_method_frozen(current, method):
                 return current
             if sema_autoderef_seen_type(seen, current as i32):
                 sema_phase_bug("BUG: auto_deref_method_type_frozen cycle through Deref implementation")
@@ -29504,7 +29869,15 @@ impl Sema:
         if callable_any_fn_type(field_access_type_from_obj(obj_type as TypeId, field) as TypeId) != 0:
             return true
         let resolved = auto_deref_method_type(obj_type as TypeId, field, 0, 0)
-        var owner = method_owner_symbol_for_type(resolved as i32)
+        if resolved == 0:
+            return true
+        if pool_resolve(field) == "clone":
+            let r0 = resolve_alias(obj_type as TypeId)
+            if get_type_kind(r0) == TypeKind.TY_REF and get_type_d1(r0) == 0:
+                let r1 = resolve_alias(get_type_d0(r0) as TypeId)
+                if get_type_kind(r1) == TypeKind.TY_REF and get_type_d1(r1) == 0:
+                    return true
+        var owner = method_owner_symbol_for_resolved_receiver(resolved as i32)
         if builtin_intrinsic_method_return_type(resolved as i32, owner, field) != 0:
             return true
         let rk = get_type_kind(resolved)
@@ -29523,7 +29896,7 @@ impl Sema:
             let key = sema_pair_key(owner, field)
             if method_lookup.sig_lookup.contains(key) or method_lookup.fn_lookup.contains(key) or method_lookup.generic_fn_lookup.contains(key) or ambiguous_trait_method_head(owner, field) != 0:
                 return true
-            if bare_blanket_method_for_type(resolved as i32, field) != 0:
+            if view_blanket_method_for_type(resolved as i32, field) != 0 or bare_blanket_method_for_type(resolved as i32, field) != 0:
                 return true
             if rk == TypeKind.TY_GENERIC_INST and pipeline_generic_builtin_method_exists(owner, field):
                 return true
@@ -31951,6 +32324,9 @@ impl Sema:
         let takes_self = receiver_mode_from_param(trait_method_param_starts[method_index], trait_method_param_counts[method_index]) != ReceiverMode.None
         var recv_ty_raw: TypeId = 0
         var self_ty = demand
+        var owner_sym: i32 = 0
+        var fn_sym: i32 = 0
+        var sig_idx: i32 = -1
         if takes_self:
             if arg_count <= 0:
                 emit_error(f"`{call_name}` takes its receiver as the first argument (D169)", node)
@@ -31959,13 +32335,41 @@ impl Sema:
             recv_ty_raw = check_expr(recv_arg)
             if recv_ty_raw == 0:
                 return 0
-            self_ty = auto_deref_method_type(recv_ty_raw, method_sym, node, recv_arg) as i32
+            // §11.4 (D169): for a trait-qualified call `Trait.m(r)`, walk the
+            // deref chain (`&T`, `T`, ...) checking `trait_idx` directly so
+            // `TraitA.m(r)` reaches `impl TraitA for T` and `TraitB.m(r)`
+            // reaches `impl TraitB for &T` without ambiguity.
+            var cur_ty = resolve_alias(recv_ty_raw)
+            var tq_depth = 0
+            while cur_ty != 0 and tq_depth < 32:
+                let cand_owner = method_owner_symbol_for_resolved_receiver(cur_ty as i32)
+                if cand_owner != 0:
+                    let cand_fn = lookup_trait_method_fn(cand_owner, trait_idx, method_sym)
+                    if cand_fn != 0:
+                        self_ty = cur_ty as i32
+                        owner_sym = cand_owner
+                        fn_sym = cand_fn
+                        sig_idx = lookup_trait_method_sig(cand_owner, trait_idx, method_sym)
+                        break
+                let next_step = autoderef_next_type(cur_ty, node, recv_arg)
+                if next_step.next == cur_ty as i32:
+                    break
+                cur_ty = next_step.next as TypeId
+                tq_depth = tq_depth + 1
+            if fn_sym == 0:
+                self_ty = auto_deref_method_type(recv_ty_raw, method_sym, 0, 0) as i32
+                if self_ty == 0:
+                    self_ty = recv_ty_raw as i32
+                owner_sym = method_owner_symbol_for_resolved_receiver(self_ty)
+                fn_sym = if owner_sym != 0: lookup_trait_method_fn(owner_sym, trait_idx, method_sym) else: 0
+                sig_idx = if owner_sym != 0: lookup_trait_method_sig(owner_sym, trait_idx, method_sym) else: -1
         else if self_ty == 0:
             emit_error(f"`{call_name}()` takes `Self` from its use; write the type it makes: `let x: T = {call_name}()` (D169)", node)
             return 0
-        let owner_sym = method_owner_symbol_for_type(self_ty)
-        let fn_sym = if owner_sym != 0: lookup_trait_method_fn(owner_sym, trait_idx, method_sym) else: 0
-        let sig_idx = if owner_sym != 0: lookup_trait_method_sig(owner_sym, trait_idx, method_sym) else: -1
+        else:
+            owner_sym = method_owner_symbol_for_resolved_receiver(self_ty)
+            fn_sym = if owner_sym != 0: lookup_trait_method_fn(owner_sym, trait_idx, method_sym) else: 0
+            sig_idx = if owner_sym != 0: lookup_trait_method_sig(owner_sym, trait_idx, method_sym) else: -1
         if fn_sym == 0:
             emit_error(f"'{type_name(self_ty)}' does not implement '{pool_resolve(trait_sym)}'", node)
             return 0
@@ -35311,7 +35715,9 @@ impl Sema:
             return false
         if has_named_type_visible(sym):
             return false
-        let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
+        var target_node = ast.find_impl_target_type_node(impl_node as NodeId)
+        while target_node != 0 and ast.kind(target_node) == NodeKind.NK_TYPE_REF:
+            target_node = ast.get_data0(target_node) as NodeId
         if target_node == 0 or ast.kind(target_node) != NodeKind.NK_TYPE_GENERIC:
             return false
         let canonical_sym = canonical_symbol_by_text(sym)
@@ -35361,18 +35767,38 @@ impl Sema:
         let tp_count: i32 = ast.state.impl_type_params[(tp_meta + 2)]
         if type_param_in_impl_list(tp_start, tp_count, sym): sym else: 0
 
+    // §11.4: peels leading `&` layers before testing whether the impl's target
+    // is a bare type parameter (`impl[T] Trait for T`, `impl[T] Trait for &T`,
+    // `impl[T] Trait for &&T`). Returns that type parameter symbol or 0.
+    fn impl_peeled_target_type_param(impl_node: i32) -> i32:
+        if impl_node == 0:
+            return 0
+        let peeled = impl_target_peeled_node(impl_node)
+        var sym: i32 = 0
+        if peeled == 0:
+            sym = ast.get_data0(impl_node as NodeId)
+        else:
+            let kind = ast.kind(peeled)
+            if kind != NodeKind.NK_TYPE_NAMED and kind != NodeKind.NK_IDENT:
+                return 0
+            sym = ast.get_data0(peeled)
+        if sym == 0:
+            return 0
+        let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
+        if tp_meta < 0:
+            return 0
+        let tp_start: i32 = ast.state.impl_type_params[(tp_meta + 1)]
+        let tp_count: i32 = ast.state.impl_type_params[(tp_meta + 2)]
+        if type_param_in_impl_list(tp_start, tp_count, sym): sym else: 0
+
     // §11.6 (#3048): the method `method_sym` a bare-target blanket impl
     // provides for a receiver of type `recv_ty`: the impl whose trait
     // declares it and whose bounds the receiver satisfies; 0 when none does.
     mut fn bare_blanket_method_for_type(recv_ty: i32, method_sym: i32) -> i32:
         if recv_ty == 0 or method_sym == 0:
             return 0
-        var resolved = resolve_alias(recv_ty as TypeId) as i32
-        while get_type_kind(resolved as TypeId) == TypeKind.TY_REF:
-            resolved = resolve_alias(get_type_d0(resolved as TypeId) as TypeId) as i32
+        let resolved = resolve_alias(recv_ty as TypeId) as i32
         for bi in 0..blanket_trait_syms.len():
-            if blanket_target_base_syms[bi] != 0:
-                continue
             let impl_node: i32 = blanket_impl_nodes[bi]
             let tp_sym = impl_bare_target_type_param(impl_node)
             if tp_sym == 0:
@@ -35385,10 +35811,34 @@ impl Sema:
                 return method_fn
         0
 
+    // §11.4: the method `method_sym` a blanket view impl (`impl[T] Trait for &T`)
+    // provides for a view receiver `recv_ty` (`TY_REF`).
+    mut fn view_blanket_method_for_type(recv_ty: i32, method_sym: i32) -> i32:
+        if recv_ty == 0 or method_sym == 0:
+            return 0
+        let resolved = resolve_alias(recv_ty as TypeId) as i32
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_REF:
+            return 0
+        for impl_node in blanket_impl_nodes:
+            if not impl_target_is_view(impl_node):
+                continue
+            if impl_peeled_target_type_param(impl_node) == 0:
+                continue
+            let owner_sym = impl_owner_key_symbol(impl_node)
+            let method_fn = lookup_generic_method_fn(owner_sym, method_sym)
+            if method_fn == 0:
+                continue
+            let target_match = impl_target_match(impl_node, resolved)
+            if target_match.ok != 0:
+                return method_fn
+        0
+
     fn impl_target_has_bare_type_params(impl_node: i32) -> bool:
         if impl_node == 0:
             return false
-        let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
+        var target_node = ast.find_impl_target_type_node(impl_node as NodeId)
+        while target_node != 0 and ast.kind(target_node) == NodeKind.NK_TYPE_REF:
+            target_node = ast.get_data0(target_node) as NodeId
         if target_node == 0 or ast.kind(target_node) != NodeKind.NK_TYPE_GENERIC:
             return false
         let arg_start = ast.get_data1(target_node)
@@ -35611,7 +36061,7 @@ impl Sema:
                     continue
                 if not impl_matches_trait_key(decl as i32, trait_sym):
                     continue
-                let is_bare_blanket = impl_bare_target_type_param(decl as i32) != 0
+                let is_bare_blanket = impl_peeled_target_type_param(decl as i32) != 0
                 if (pass == 0 and is_bare_blanket) or (pass == 1 and not is_bare_blanket):
                     continue
                 let target_match = impl_target_match(decl, arg_tid)
@@ -36216,18 +36666,59 @@ impl Sema:
         let node: i32 = trait_decl_node_cache.get(sym).unwrap()
         decl_source_path_for_node(node).ends_with("std/traits.with")
 
-    // Observing traits (`Display`, `Debug`, `Eq`, `Ord`, `Key`) inspect the
-    // pointee without taking ownership, so a shared view `&T` satisfies them
-    // exactly when `T` does, preserving the pointee's equality, ordering, and
-    // hashing semantics. Non-observing traits are never forwarded through `&T`.
+    // §11.7 (D65, Law 3): Observing traits (`Eq`, `Ord`, `Key`, `Display`, `Debug`)
+    // inspect the pointee without taking ownership, so a shared view `&T` satisfies
+    // them exactly when `T` does, preserving the pointee's equality, ordering, and
+    // hashing semantics. Delegates to the single authoritative list owned in Sema.
     fn observing_trait_through_reference(resolved: TypeId, trait_sym: i32) -> bool:
         if get_type_kind(resolved) != TypeKind.TY_REF or get_type_d0(resolved) == 0:
+            return false
+        let name = pool_resolve(trait_sym)
+        if not is_forwarded_view_observing_trait_name(name):
             return false
         if trait_sym == syms.display_trait or trait_sym == syms.debug_trait:
             return true
         if get_type_d1(resolved) != 0:
             return false
-        is_std_traits_trait(trait_sym, "Eq") or is_std_traits_trait(trait_sym, "Ord") or is_std_traits_trait(trait_sym, "Key")
+        is_std_traits_trait(trait_sym, name)
+
+    // §11.4: check whether a view type `&T` implements a trait via a concrete
+    // view impl (`impl Trait for &Foo` / `&&Foo` / `&List[i32]`), a generic view
+    // impl (`impl[T] Trait for &MyBag[T]`), a blanket view impl (`impl[T] Trait
+    // for &T`), or a bare blanket impl (`impl[I: Bound] Trait for I`).
+    mut fn select_trait_impl_for_ref(tid: i32, trait_sym: i32) -> i32:
+        let resolved = resolve_alias(tid as TypeId) as i32
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_REF:
+            return 0
+        let trait_key = trait_identity_key_for_query(trait_sym)
+        if impl_generic_inst.contains(sema_pair_key(resolved, trait_key)):
+            return 1
+        for (bi, b_trait_id) in blanket_trait_identities.enumerate():
+            if b_trait_id != trait_key:
+                continue
+            let impl_node: i32 = blanket_impl_nodes[bi]
+            if impl_target_is_view(impl_node) or impl_bare_target_type_param(impl_node) != 0:
+                let m = impl_target_match(impl_node, resolved)
+                if m.ok != 0:
+                    return 1
+        select_trait_impl_for_type(resolved, trait_sym)
+
+    fn select_trait_impl_for_ref_frozen(tid: i32, trait_sym: i32) -> i32:
+        let resolved = resolve_alias(tid as TypeId) as i32
+        if get_type_kind(resolved as TypeId) != TypeKind.TY_REF:
+            return 0
+        let trait_key = trait_identity_key_for_query(trait_sym)
+        if impl_generic_inst.contains(sema_pair_key(resolved, trait_key)):
+            return 1
+        for (bi, b_trait_id) in blanket_trait_identities.enumerate():
+            if b_trait_id != trait_key:
+                continue
+            let impl_node: i32 = blanket_impl_nodes[bi]
+            if impl_target_is_view(impl_node):
+                let m = impl_target_match_frozen(impl_node, resolved)
+                if m.ok != 0:
+                    return 1
+        select_trait_impl_for_type(resolved, trait_sym)
 
     mut fn type_implements_trait(tid: i32, trait_sym: i32) -> bool:
         if tid == 0 or trait_sym == 0:
@@ -36249,6 +36740,8 @@ impl Sema:
             return true
 
         if trait_sym == syms.drop:
+            if get_type_kind(resolved) == TypeKind.TY_REF:
+                return false
             if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
                 return select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0
             return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
@@ -36266,6 +36759,8 @@ impl Sema:
         // `T` does, uniformly for primitive and structured views.
         if observing_trait_through_reference(resolved, trait_sym):
             return type_implements_trait(get_type_d0(resolved), trait_sym)
+        if get_type_kind(resolved) == TypeKind.TY_REF:
+            return select_trait_impl_for_ref(resolved as i32, trait_sym) != 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             return select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0
         var type_sym = get_type_name(resolved)
@@ -36289,12 +36784,16 @@ impl Sema:
         if trait_sym == syms.clone_trait and is_copy_frozen(resolved) != 0:
             return true
         if trait_sym == syms.drop:
+            if get_type_kind(resolved) == TypeKind.TY_REF:
+                return false
             if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
                 let gi_key = sema_pair_key(resolved as i32, trait_identity_key_for_query(trait_sym))
                 return if impl_generic_inst.contains(gi_key): true else: false
             return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
         if observing_trait_through_reference(resolved, trait_sym):
             return type_implements_trait_frozen(get_type_d0(resolved), trait_sym)
+        if get_type_kind(resolved) == TypeKind.TY_REF:
+            return select_trait_impl_for_ref_frozen(resolved as i32, trait_sym) != 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
             let gi_key2 = sema_pair_key(resolved as i32, trait_identity_key_for_query(trait_sym))
             if impl_generic_inst.contains(gi_key2):
@@ -36804,6 +37303,333 @@ impl Sema:
         generic_subst_param_syms = saved_syms
         generic_subst_type_ids = saved_tys
 
+    fn coherence_is_impl_tp(impl_node: i32, sym: i32) -> bool:
+        if impl_node == 0 or sym == 0:
+            return false
+        let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
+        if tp_meta >= 0:
+            if type_param_in_impl_list(ast.state.impl_type_params[(tp_meta + 1)], ast.state.impl_type_params[(tp_meta + 2)], sym):
+                return true
+        impl_target_bare_type_param(impl_node, sym)
+
+    fn coherence_param_bounds(impl_node: i32, param_sym: i32) -> List[i32]:
+        let out = []
+        if impl_node == 0 or param_sym == 0:
+            return out
+        let ptext = pool_resolve(param_sym)
+        let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
+        if tp_meta >= 0:
+            var pos = ast.state.impl_type_params[(tp_meta + 1)]
+            for _ in 0..ast.state.impl_type_params[(tp_meta + 2)]:
+                let tp = ast.get_extra(pos)
+                let bc = ast.get_extra(pos + 1)
+                if tp == param_sym or pool_resolve(tp) == ptext:
+                    for bi in 0..bc:
+                        out.push(ast.get_extra(pos + 2 + bi))
+                pos = pos + 2 + bc
+        let where_idx = ast.find_where_meta(impl_node as NodeId)
+        if where_idx >= 0:
+            var wpos = ast.state.where_meta[(where_idx + 1)]
+            for _ in 0..ast.state.where_meta[(where_idx + 2)]:
+                let wp = ast.get_extra(wpos)
+                let wbc = ast.get_extra(wpos + 1)
+                if wp > 0 and (wp == param_sym or pool_resolve(wp) == ptext):
+                    for bi in 0..wbc:
+                        let b = ast.get_extra(wpos + 2 + bi)
+                        if pool_resolve(b) != "type":
+                            out.push(b)
+                wpos = wpos + 2 + wbc
+        out
+
+    fn coherence_peeled_nominal_identity(impl_node: i32) -> i32:
+        let peeled = impl_target_peeled_node(impl_node)
+        var base_sym: i32 = 0
+        if peeled == 0:
+            base_sym = ast.get_data0(impl_node as NodeId)
+        else:
+            let pk = ast.kind(peeled)
+            if pk == NodeKind.NK_TYPE_NAMED or pk == NodeKind.NK_IDENT or pk == NodeKind.NK_TYPE_GENERIC:
+                base_sym = ast.get_data0(peeled)
+        if base_sym == 0:
+            return 0
+        var tid = impl_decl_target_types.get(impl_node) ?? 0
+        while tid != 0 and get_type_kind(resolve_alias(tid as TypeId)) == TypeKind.TY_REF:
+            tid = get_type_d0(resolve_alias(tid as TypeId))
+        if tid != 0:
+            let resolved = resolve_alias(tid as TypeId) as i32
+            if get_type_kind(resolved as TypeId) == TypeKind.TY_GENERIC_INST:
+                let tpl = generic_inst_template_tid(resolved)
+                if tpl != 0:
+                    return type_identity_symbol_for_tid(base_sym, resolve_alias(tpl as TypeId) as i32)
+            else:
+                return type_identity_symbol_for_tid(base_sym, resolved)
+        let canon = canonical_symbol_by_text(base_sym)
+        if canon != 0: canon else: base_sym
+
+    fn coherence_type_nodes_unify(nd_a: i32, impl_a: i32, nd_b: i32, impl_b: i32) -> bool:
+        if nd_a == 0 or nd_b == 0:
+            return true
+        let ka = ast.kind(nd_a as NodeId)
+        let kb = ast.kind(nd_b as NodeId)
+        if (ka == NodeKind.NK_TYPE_NAMED or ka == NodeKind.NK_IDENT) and coherence_is_impl_tp(impl_a, ast.get_data0(nd_a as NodeId)):
+            return true
+        if (kb == NodeKind.NK_TYPE_NAMED or kb == NodeKind.NK_IDENT) and coherence_is_impl_tp(impl_b, ast.get_data0(nd_b as NodeId)):
+            return true
+        if ka == NodeKind.NK_TYPE_REF or kb == NodeKind.NK_TYPE_REF:
+            if ka != NodeKind.NK_TYPE_REF or kb != NodeKind.NK_TYPE_REF:
+                return false
+            if ast.get_data1(nd_a as NodeId) != ast.get_data1(nd_b as NodeId):
+                return false
+            return coherence_type_nodes_unify(ast.get_data0(nd_a as NodeId), impl_a, ast.get_data0(nd_b as NodeId), impl_b)
+        if ka == NodeKind.NK_TYPE_GENERIC or kb == NodeKind.NK_TYPE_GENERIC:
+            if ka != NodeKind.NK_TYPE_GENERIC or kb != NodeKind.NK_TYPE_GENERIC:
+                return false
+            if pool_resolve(ast.get_data0(nd_a as NodeId)) != pool_resolve(ast.get_data0(nd_b as NodeId)):
+                return false
+            let ac_a = ast.get_data2(nd_a as NodeId)
+            let ac_b = ast.get_data2(nd_b as NodeId)
+            if ac_a != ac_b:
+                return false
+            let s_a = ast.get_data1(nd_a as NodeId)
+            let s_b = ast.get_data1(nd_b as NodeId)
+            for i in 0..ac_a:
+                if not coherence_type_nodes_unify(ast.get_extra(s_a + i), impl_a, ast.get_extra(s_b + i), impl_b):
+                    return false
+            return true
+        if ka == NodeKind.NK_TYPE_TUPLE or kb == NodeKind.NK_TYPE_TUPLE:
+            if ka != NodeKind.NK_TYPE_TUPLE or kb != NodeKind.NK_TYPE_TUPLE:
+                return false
+            let ec_a = ast.get_data1(nd_a as NodeId)
+            let ec_b = ast.get_data1(nd_b as NodeId)
+            if ec_a != ec_b:
+                return false
+            let s_a = ast.get_data0(nd_a as NodeId)
+            let s_b = ast.get_data0(nd_b as NodeId)
+            for i in 0..ec_a:
+                if not coherence_type_nodes_unify(ast.get_extra(s_a + i), impl_a, ast.get_extra(s_b + i), impl_b):
+                    return false
+            return true
+        if ka == NodeKind.NK_TYPE_SLICE or kb == NodeKind.NK_TYPE_SLICE:
+            if ka != NodeKind.NK_TYPE_SLICE or kb != NodeKind.NK_TYPE_SLICE:
+                return false
+            return coherence_type_nodes_unify(ast.get_data0(nd_a as NodeId), impl_a, ast.get_data0(nd_b as NodeId), impl_b)
+        if ka == NodeKind.NK_TYPE_OPTIONAL or kb == NodeKind.NK_TYPE_OPTIONAL:
+            if ka != NodeKind.NK_TYPE_OPTIONAL or kb != NodeKind.NK_TYPE_OPTIONAL:
+                return false
+            return coherence_type_nodes_unify(ast.get_data0(nd_a as NodeId), impl_a, ast.get_data0(nd_b as NodeId), impl_b)
+        if (ka == NodeKind.NK_TYPE_NAMED or ka == NodeKind.NK_IDENT) and (kb == NodeKind.NK_TYPE_NAMED or kb == NodeKind.NK_IDENT):
+            return pool_resolve(ast.get_data0(nd_a as NodeId)) == pool_resolve(ast.get_data0(nd_b as NodeId))
+        ka == kb
+
+    fn coherence_nominal_peeled_unify(impl_a: i32, impl_b: i32) -> bool:
+        let id_a = coherence_peeled_nominal_identity(impl_a)
+        let id_b = coherence_peeled_nominal_identity(impl_b)
+        if id_a == 0 or id_b == 0:
+            return false
+        if id_a != id_b and pool_resolve(id_a) != pool_resolve(id_b):
+            return false
+        if id_a != id_b and (colliding_type_names.contains(canonical_symbol_by_text(id_a)) or colliding_type_names.contains(canonical_symbol_by_text(id_b))):
+            return false
+        let peeled_a = impl_target_peeled_node(impl_a)
+        let peeled_b = impl_target_peeled_node(impl_b)
+        let is_gen_a = peeled_a != 0 and ast.kind(peeled_a) == NodeKind.NK_TYPE_GENERIC
+        let is_gen_b = peeled_b != 0 and ast.kind(peeled_b) == NodeKind.NK_TYPE_GENERIC
+        if is_gen_a and is_gen_b:
+            let ac_a = ast.get_data2(peeled_a)
+            let ac_b = ast.get_data2(peeled_b)
+            if ac_a != ac_b:
+                return false
+            let s_a = ast.get_data1(peeled_a)
+            let s_b = ast.get_data1(peeled_b)
+            for i in 0..ac_a:
+                if not coherence_type_nodes_unify(ast.get_extra(s_a + i), impl_a, ast.get_extra(s_b + i), impl_b):
+                    return false
+        true
+
+    fn coherence_trait_args_unify(impl_a: i32, impl_b: i32, trait_sym: i32) -> bool:
+        // §13.2 / §13.2a: Iter and IntoIter allow at most one element type per Self.
+        let tname = pool_resolve(trait_sym)
+        if tname == "Iter" or tname == "IntoIter":
+            return true
+        let ta_a = ast.find_impl_trait_type_args(impl_a as NodeId)
+        let ta_b = ast.find_impl_trait_type_args(impl_b as NodeId)
+        if ta_a < 0 or ta_b < 0:
+            return true
+        let ac_a = ast.state.impl_trait_type_args[(ta_a + 2)]
+        let ac_b = ast.state.impl_trait_type_args[(ta_b + 2)]
+        if ac_a != ac_b:
+            return true
+        let s_a = ast.state.impl_trait_type_args[(ta_a + 1)]
+        let s_b = ast.state.impl_trait_type_args[(ta_b + 1)]
+        for i in 0..ac_a:
+            if not coherence_type_nodes_unify(ast.get_extra(s_a + i), impl_a, ast.get_extra(s_b + i), impl_b):
+                return false
+        true
+
+    mut fn coherence_nominal_can_satisfy_bound(impl_a: i32, rem_depth: i32, bound_trait_sym: i32, trait_group_head: &HashMap[i32, i32, Minted], impl_nodes: &List[i32], impl_next: &List[i32], depth_limit: i32) -> bool:
+        if depth_limit <= 0 or bound_trait_sym == 0:
+            return true
+        let bname = pool_resolve(bound_trait_sym)
+        if bound_trait_sym == syms.copy_trait or bname == "Copy":
+            if rem_depth > 0:
+                return true
+            let tid = impl_decl_target_types.get(impl_a) ?? 0
+            if tid != 0 and get_type_kind(resolve_alias(tid as TypeId)) != TypeKind.TY_REF and is_copy(tid as TypeId) != 0:
+                return true
+        if bound_trait_sym == syms.clone_trait or bname == "Clone":
+            if rem_depth > 0:
+                return true
+            if coherence_nominal_can_satisfy_bound(impl_a, 0, syms.copy_trait, trait_group_head, impl_nodes, impl_next, depth_limit - 1):
+                return true
+        if bound_trait_sym == syms.send_trait or bound_trait_sym == syms.sync_trait or bound_trait_sym == syms.scoped_send_trait:
+            return true
+        if rem_depth > 0 and is_forwarded_view_observing_trait_name(bname) and (bound_trait_sym == syms.display_trait or bound_trait_sym == syms.debug_trait or is_std_traits_trait(bound_trait_sym, bname)):
+            return coherence_nominal_can_satisfy_bound(impl_a, 0, bound_trait_sym, trait_group_head, impl_nodes, impl_next, depth_limit - 1)
+        // Check primitives/built-in Key when impl_a targets a concrete type.
+        if rem_depth == 0:
+            let tid = impl_decl_target_types.get(impl_a) ?? 0
+            if tid != 0 and get_type_kind(resolve_alias(tid as TypeId)) != TypeKind.TY_REF:
+                if bound_trait_sym == std_key_trait() and map_key_problem(tid) == 0:
+                    return true
+        let bkey = trait_identity_key_for_query(bound_trait_sym)
+        var ci = trait_group_head.get(bkey) ?? -1
+        while ci >= 0:
+            let cand = impl_nodes[ci]
+            let cand_depth = impl_target_ref_depth(cand)
+            let cand_tp = impl_peeled_target_type_param(cand)
+            if cand_tp != 0:
+                if rem_depth >= cand_depth:
+                    let cbounds = coherence_param_bounds(cand, cand_tp)
+                    var all_ok = true
+                    for cb in cbounds:
+                        if not coherence_nominal_can_satisfy_bound(impl_a, rem_depth - cand_depth, cb, trait_group_head, impl_nodes, impl_next, depth_limit - 1):
+                            all_ok = false
+                            break
+                    if all_ok:
+                        return true
+            else:
+                if cand_depth == rem_depth and coherence_nominal_peeled_unify(impl_a, cand):
+                    return true
+            ci = impl_next[ci]
+        false
+
+    // §11.4 (E1201): general pairwise cross-package overlap checking across
+    // concrete, generic-instance, view, and blanket impls. Declaration-order
+    // independent; no specialization, negative bounds, or impl priorities.
+    mut fn validate_trait_impl_coherence():
+        let trait_group_head = sema_new_map_i32_i32()
+        let group_trait_keys = []
+        let group_trait_syms = []
+        let impl_nodes = []
+        let impl_decl_idxs = []
+        let impl_next = []
+        var entry_count: i32 = 0
+        for di in 0..ast.decl_count():
+            if decl_is_lazy_skipped(di):
+                continue
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_IMPL_DECL:
+                continue
+            let trait_sym = ast.get_data2(decl)
+            if trait_sym == 0:
+                continue
+            if rejected_impl_nodes.contains(decl as i32):
+                continue
+            let tidx = trait_idx_for_impl(decl as i32)
+            let tkey = if tidx >= 0: trait_identity_symbol(tidx) else: trait_sym
+            let prev_head = trait_group_head.get(tkey) ?? -1
+            if prev_head < 0:
+                group_trait_keys.push(tkey)
+                group_trait_syms.push(trait_sym)
+            impl_nodes.push(decl as i32)
+            impl_decl_idxs.push(di)
+            impl_next.push(prev_head)
+            trait_group_head.insert(tkey, entry_count)
+            entry_count += 1
+
+        for (gi, tkey) in group_trait_keys.enumerate():
+            let trait_sym = group_trait_syms[gi]
+            var ai = trait_group_head.get(tkey) ?? -1
+            while ai >= 0:
+                let impl_a = impl_nodes[ai]
+                let di_a = impl_decl_idxs[ai]
+                let tp_a = impl_peeled_target_type_param(impl_a)
+                let d_a = impl_target_ref_depth(impl_a)
+                var bi = impl_next[ai]
+                while bi >= 0:
+                    let impl_b = impl_nodes[bi]
+                    let di_b = impl_decl_idxs[bi]
+                    // Skip interface mirror of the same module's source impl.
+                    if decl_is_interface(di_a) != decl_is_interface(di_b) and decl_source_path_for_index(di_a) == decl_source_path_for_index(di_b):
+                        bi = impl_next[bi]
+                        continue
+                    let tp_b = impl_peeled_target_type_param(impl_b)
+                    let d_b = impl_target_ref_depth(impl_b)
+                    var overlaps = false
+                    if tp_a != 0 and tp_b != 0:
+                        // Two blanket impls always unify (e.g. `for I` and `for &C`
+                        // unify at `I = &C`), regardless of positive bounds (§11.4).
+                        overlaps = coherence_trait_args_unify(impl_a, impl_b, trait_sym)
+                    else if tp_a == 0 and tp_b != 0:
+                        if d_a >= d_b and coherence_trait_args_unify(impl_a, impl_b, trait_sym):
+                            let b_bounds = coherence_param_bounds(impl_b, tp_b)
+                            var all_sat = true
+                            for b_sym in b_bounds:
+                                if not coherence_nominal_can_satisfy_bound(impl_a, d_a - d_b, b_sym, trait_group_head, impl_nodes, impl_next, 8):
+                                    all_sat = false
+                                    break
+                            overlaps = all_sat
+                    else if tp_a != 0 and tp_b == 0:
+                        if d_b >= d_a and coherence_trait_args_unify(impl_a, impl_b, trait_sym):
+                            let a_bounds = coherence_param_bounds(impl_a, tp_a)
+                            var all_sat = true
+                            for b_sym in a_bounds:
+                                if not coherence_nominal_can_satisfy_bound(impl_b, d_b - d_a, b_sym, trait_group_head, impl_nodes, impl_next, 8):
+                                    all_sat = false
+                                    break
+                            overlaps = all_sat
+                    else:
+                        // Both targets are nominal (possibly with leading `&` layers).
+                        if d_a == d_b and coherence_nominal_peeled_unify(impl_a, impl_b) and coherence_trait_args_unify(impl_a, impl_b, trait_sym):
+                            // Check if one impl binds a type parameter of the other to a
+                            // concrete type that provably fails that parameter's trait bound.
+                            var excluded_by_bound = false
+                            let pa = impl_target_peeled_node(impl_a)
+                            let pb = impl_target_peeled_node(impl_b)
+                            if pa != 0 and pb != 0 and ast.kind(pa) == NodeKind.NK_TYPE_GENERIC and ast.kind(pb) == NodeKind.NK_TYPE_GENERIC:
+                                let ac = ast.get_data2(pa)
+                                let sa = ast.get_data1(pa)
+                                let sb = ast.get_data1(pb)
+                                for ai_arg in 0..ac:
+                                    let na = ast.get_extra(sa + ai_arg)
+                                    let nb = ast.get_extra(sb + ai_arg)
+                                    let ka = ast.kind(na as NodeId)
+                                    let kb = ast.kind(nb as NodeId)
+                                    if (ka == NodeKind.NK_TYPE_NAMED or ka == NodeKind.NK_IDENT) and coherence_is_impl_tp(impl_a, ast.get_data0(na as NodeId)):
+                                        if not ((kb == NodeKind.NK_TYPE_NAMED or kb == NodeKind.NK_IDENT) and coherence_is_impl_tp(impl_b, ast.get_data0(nb as NodeId))):
+                                            let b_ty = resolve_type_expr(nb) as i32
+                                            if b_ty != 0:
+                                                for b_sym in coherence_param_bounds(impl_a, ast.get_data0(na as NodeId)):
+                                                    if not type_implements_trait(b_ty, b_sym):
+                                                        excluded_by_bound = true
+                                                        break
+                                    else if (kb == NodeKind.NK_TYPE_NAMED or kb == NodeKind.NK_IDENT) and coherence_is_impl_tp(impl_b, ast.get_data0(nb as NodeId)):
+                                        let a_ty = resolve_type_expr(na) as i32
+                                        if a_ty != 0:
+                                            for b_sym in coherence_param_bounds(impl_b, ast.get_data0(nb as NodeId)):
+                                                if not type_implements_trait(a_ty, b_sym):
+                                                    excluded_by_bound = true
+                                                    break
+                                    if excluded_by_bound:
+                                        break
+                            overlaps = not excluded_by_bound
+                    if overlaps:
+                        let report_node = if not sema_tier_path_is_std_implementation(decl_source_path_for_index(di_a)): impl_a else if not sema_tier_path_is_std_implementation(decl_source_path_for_index(di_b)): impl_b else: impl_a
+                        let tn = with_str_clone_ref(pool_resolve(trait_sym))
+                        emit_error_code("overlapping implementations of '" ++ tn ++ "'", report_node, "E1201")
+                    bi = impl_next[bi]
+                ai = impl_next[ai]
+
     mut fn validate_impl_assoc_type_bounds():
         let saved_file_id = local_file_id
         let saved_module_path = move self.current_module_path
@@ -36917,7 +37743,7 @@ impl Sema:
                     continue
                 if not impl_matches_trait_key(decl as i32, trait_key):
                     continue
-                let is_bare_blanket = impl_bare_target_type_param(decl as i32) != 0
+                let is_bare_blanket = impl_peeled_target_type_param(decl as i32) != 0
                 if (pass == 0 and is_bare_blanket) or (pass == 1 and not is_bare_blanket):
                     continue
                 let target_match = impl_target_match(decl, concrete_tid)
@@ -37100,6 +37926,39 @@ impl Sema:
         if tk == TypeKind.TY_STR:
             return pool_lookup_symbol("str")
         0
+
+    // §11.4: view owner symbol for a shared reference type (`&Foo` -> `__ref__Foo`,
+    // `&&Foo` -> `__ref____ref__Foo`, `&MyBag[T]` -> `__ref__MyBag`). Returns 0
+    // if `tid` is not a shared view or has no registered view owner symbol.
+    fn view_owner_symbol_for_type(tid: i32) -> i32:
+        if tid <= 0:
+            return 0
+        var resolved = resolve_alias(tid as TypeId)
+        if get_type_kind(resolved) != TypeKind.TY_REF or get_type_d1(resolved) != 0:
+            return 0
+        var prefix = ""
+        var depth = 0
+        while get_type_kind(resolved) == TypeKind.TY_REF and get_type_d1(resolved) == 0 and depth < 32:
+            prefix = prefix ++ "__ref__"
+            let inner = get_type_d0(resolved)
+            if inner == 0:
+                return 0
+            resolved = resolve_alias(inner as TypeId)
+            depth = depth + 1
+        let inner_owner = method_owner_symbol_for_type(resolved as i32)
+        if inner_owner == 0:
+            return 0
+        pool_lookup_symbol(prefix ++ pool_resolve(inner_owner))
+
+    // §11.4: owner symbol for a method receiver AFTER `auto_deref_method_type`
+    // has settled whether dispatch targets `&T` itself or `T`.
+    fn method_owner_symbol_for_resolved_receiver(tid: i32) -> i32:
+        if tid <= 0:
+            return 0
+        let resolved = resolve_alias(tid as TypeId)
+        if get_type_kind(resolved) == TypeKind.TY_REF:
+            return view_owner_symbol_for_type(resolved as i32)
+        method_owner_symbol_for_type(resolved as i32)
 
     // The symbol the method tables key a receiver type under. A named type
     // declared in more than one file keys by its declaration's identity
@@ -40944,6 +41803,12 @@ impl Sema:
         let name = pool_resolve(field)
         if name == "as_option" and raw > 0 and get_type_kind(resolve_alias(raw as TypeId)) == TypeKind.TY_PTR:
             return MethodLowering.PtrAsOption
+        if name == "clone" and arg_count == 0 and raw > 0:
+            let raw_r = resolve_alias(raw as TypeId)
+            if get_type_kind(raw_r) == TypeKind.TY_REF and get_type_d1(raw_r) == 0:
+                let inner_r = resolve_alias(get_type_d0(raw_r) as TypeId)
+                if get_type_kind(inner_r) == TypeKind.TY_REF and get_type_d1(inner_r) == 0:
+                    return MethodLowering.ViewClone
         if name == "drop" and arg_count == 0 and not receiver_names_type(expr) and recv != 0 and type_has_drop_impl(recv):
             return MethodLowering.ExplicitDrop
         let sg = std_generic_of(recv)
@@ -41162,6 +42027,18 @@ impl Sema:
             callable_clone_nodes.insert(node, 1)
             typed_expr_types.insert(node, obj_type as i32)
             return obj_type as i32
+        // §11.4 (Edit 1): built-in `Clone for &T` (`fn clone(self: &&T) -> &T`)
+        // matches at Step 1 when the receiver has exact type `&&T` (such as
+        // `value.clone()` inside `fn clone_out[V: Clone](value: &V) -> V`
+        // instantiated with `V = &Res`). Never reached by Step 2 auto-ref on `&T`.
+        if obj_type != 0 and not (static_type_sym != 0 and static_receiver_type_is_known(expr)) and arg_count == 0 and pool_resolve(field) == "clone":
+            let vc_r0 = resolve_alias(obj_type)
+            if get_type_kind(vc_r0) == TypeKind.TY_REF and get_type_d1(vc_r0) == 0:
+                let vc_r1 = resolve_alias(get_type_d0(vc_r0) as TypeId)
+                if get_type_kind(vc_r1) == TypeKind.TY_REF and get_type_d1(vc_r1) == 0:
+                    record_transparent_view_origins(node, expr)
+                    typed_expr_types.insert(node, vc_r1 as i32)
+                    return vc_r1 as i32
         if no_suspend_scope_depth > 0 and method_may_suspend_current_fiber(obj_type as i32, field):
             emit_error_code("direct fiber-aware runtime operation may suspend inside no_suspend block", node, "E0702")
         if no_await_guard_scope_depth > 0 and method_may_suspend_current_fiber(obj_type as i32, field) and condvar_wait_releases_associated_guard(obj_type as i32, field, extra_start, arg_count) == false:
@@ -41191,7 +42068,8 @@ impl Sema:
         // Check all arguments (with expected-type propagation for Atomic ordering params)
         // Also applies method and static enum variant payload expected types.
         let mc_order_type = resolve_atomic_order_type(obj_type as i32)
-        let mc_owner_sym_for_effect = method_owner_symbol_for_type(obj_type as i32)
+        let mc_early_recv = if obj_type != 0 and not (static_type_sym != 0 and static_receiver_type_is_known(expr)): auto_deref_method_type(resolve_alias(obj_type), field, 0, 0) as i32 else: obj_type as i32
+        let mc_owner_sym_for_effect = if mc_early_recv != 0: method_owner_symbol_for_resolved_receiver(mc_early_recv) else: method_owner_symbol_for_type(obj_type as i32)
         let mc_sig_idx_for_effect = if mc_owner_sym_for_effect != 0: lookup_method_sig(mc_owner_sym_for_effect, field) else: -1
         let mc_method_fn_for_resolution = if mc_owner_sym_for_effect != 0: lookup_method_fn(mc_owner_sym_for_effect, field) else: 0
         trace_method_resolution(node, obj_type as i32, mc_owner_sym_for_effect, field, mc_sig_idx_for_effect, mc_method_fn_for_resolution)
@@ -41540,6 +42418,8 @@ impl Sema:
         // Normalize method receivers through ref/ptr layers so builtin
         // method typing matches field access auto-deref behavior.
         let recv_type = auto_deref_method_type(resolved, field, node, expr)
+        if recv_type == 0:
+            return 0
         let dyn_trait_sym = dyn_trait_symbol_for_type(obj_type as i32)
         if dyn_trait_sym != 0:
             let dyn_ret = check_dyn_trait_method_call(dyn_trait_sym, field, obj_type as i32, expr, arg_types, extra_start, mc_resolved_arg_count, node)
@@ -41587,7 +42467,7 @@ impl Sema:
                 return enum_accessor_ret
             return 0
 
-        let type_name_sym = method_owner_symbol_for_type(recv_type as i32)
+        let type_name_sym = method_owner_symbol_for_resolved_receiver(recv_type as i32)
         if type_name_sym != 0:
             let borrowed_payload_eliminator = builtin_borrowed_payload_eliminator(obj_type as i32, type_name_sym, field)
             if method_has_move_self_flag(type_name_sym, field) != 0 and borrowed_payload_eliminator == 0 and is_shared_ref_like_receiver(obj_type as i32) and (is_copy(recv_type as TypeId) == 0 or type_name_sym == syms.option or type_name_sym == syms.result):
@@ -41752,8 +42632,10 @@ impl Sema:
         let is_carrier_direct_combinator = is_static_receiver == 0 and get_type_kind(recv_type) == TypeKind.TY_GENERIC_INST and ((type_name_sym == syms.option and (field == syms.unwrap or field == syms.expect or mc_direct_field_name == "unwrap_or" or mc_direct_field_name == "unwrap_or_else" or mc_direct_field_name == "map" or mc_direct_field_name == "unzip" or mc_direct_field_name == "flatten" or mc_direct_field_name == "transpose")) or (type_name_sym == syms.result and (field == syms.unwrap or field == syms.expect or mc_direct_field_name == "unwrap_or" or mc_direct_field_name == "unwrap_or_else" or mc_direct_field_name == "transpose")))
         if type_name_sym != 0 and not is_carrier_direct_combinator:
             var generic_method_fn = lookup_generic_method_fn(type_name_sym, field)
-            // §11.6 (#3048): a method of `impl[T: Bound] Trait for T` is the
-            // receiver's when the receiver satisfies the bound.
+            // §11.6 (#3048) / §11.4: a method of `impl[T: Bound] Trait for T`
+            // or `impl[T] Trait for &T` is the receiver's when the receiver matches.
+            if generic_method_fn == 0 and is_static_receiver == 0:
+                generic_method_fn = view_blanket_method_for_type(recv_type as i32, field)
             if generic_method_fn == 0 and is_static_receiver == 0:
                 generic_method_fn = bare_blanket_method_for_type(recv_type as i32, field)
             if generic_method_fn != 0:
@@ -42202,6 +43084,24 @@ impl Sema:
             return 0
         if emit_bundled_private_method_error(receiver_name, method_name, node):
             return 0
+        // §11.4 (Edit 2): a `move fn` declared for `&R_0` is NOT reached by
+        // auto-ref from an owned receiver `R_0`; point the caller explicitly
+        // to `(&receiver).method(...)`.
+        if is_static_receiver == 0 and obj_type != 0 and get_type_kind(resolve_alias(obj_type)) != TypeKind.TY_REF:
+            let view_of_owned = ensure_exact_type(TypeKind.TY_REF, resolve_alias(obj_type) as i32, 0, 0)
+            if view_method_lookup_for_type(view_of_owned, field, true) != 0:
+                var recv_src = "receiver"
+                if ast.kind(expr as NodeId) == NodeKind.NK_IDENT:
+                    recv_src = with_str_clone_ref(pool_resolve(ast.get_data0(expr as NodeId)))
+                else:
+                    let es = ast.get_start(expr as NodeId)
+                    let ee = ast.get_end(expr as NodeId)
+                    let src_txt = source_text_view_for_file_id(local_file_id)
+                    if es >= 0 and ee > es and ee <= src_txt.len() and (ee - es) <= 32:
+                        recv_src = with_str_clone_ref(src_txt.slice(es, ee))
+                let args_hint = if mc_resolved_arg_count == 0: "" else: "..."
+                emit_error_with_help(f"method '{method_name}' is implemented for '&{receiver_name}', not '{receiver_name}' (§11.4)", node, f"write `(&{recv_src}).{method_name}({args_hint})` to call it on a shared view")
+                return 0
         let meant = suggest_method_name(receiver_name, method_name)
         if meant.len() > 0:
             emit_error_with_help("unknown method '" ++ method_name ++ "' for type '" ++ receiver_name ++ "'", node, "did you mean `" ++ meant ++ "`?")
@@ -46587,7 +47487,7 @@ impl Sema:
                     continue
                 if not impl_matches_trait_key(decl as i32, trait_key):
                     continue
-                let is_bare_blanket = impl_bare_target_type_param(decl as i32) != 0
+                let is_bare_blanket = impl_peeled_target_type_param(decl as i32) != 0
                 if (pass == 0 and is_bare_blanket) or (pass == 1 and not is_bare_blanket):
                     continue
                 let target_match = impl_target_match(decl, recv_ty)

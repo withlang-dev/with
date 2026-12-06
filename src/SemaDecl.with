@@ -239,16 +239,56 @@ impl Sema:
         let key = sema_pair_key(name_sym, path_sym)
         if type_identity_syms.contains(key): type_identity_syms.get(key).unwrap() else: name_sym
 
+    fn impl_target_ref_depth(impl_node: i32) -> i32:
+        if impl_node == 0:
+            return 0
+        var cur = ast.find_impl_target_type_node(impl_node as NodeId)
+        var depth = 0
+        while cur != 0 and ast.kind(cur) == NodeKind.NK_TYPE_REF:
+            depth = depth + 1
+            cur = ast.get_data0(cur) as NodeId
+        depth
+
+    fn impl_target_peeled_node(impl_node: i32) -> NodeId:
+        if impl_node == 0:
+            return 0 as NodeId
+        var cur = ast.find_impl_target_type_node(impl_node as NodeId)
+        while cur != 0 and ast.kind(cur) == NodeKind.NK_TYPE_REF:
+            cur = ast.get_data0(cur) as NodeId
+        cur
+
+    fn impl_target_is_view(impl_node: i32) -> bool:
+        impl_target_ref_depth(impl_node) > 0
+
     // The owner key of a method declaration: its owner's identity when the
     // owner's name is declared in more than one file. The declaration's own
     // module's type first (§18.1); an impl of a same-named type imported from
     // elsewhere resolves it the way the impl's module sees it.
     fn method_decl_owner_key_symbol(decl: i32, parsed_fn_sym: i32) -> i32:
+        let encl_impl = impl_node_for_method_decl(decl)
+        if encl_impl != 0 and impl_target_is_view(encl_impl):
+            return impl_owner_key_symbol(encl_impl)
         owner_key_symbol_from(method_decl_owner_symbol(decl, parsed_fn_sym), decl)
 
     // The owner key of an impl declaration's methods (inherent, trait and
     // default ones alike): the same rule as a method declaration's.
     fn impl_owner_key_symbol(impl_node: i32) -> i32:
+        let depth = impl_target_ref_depth(impl_node)
+        if depth > 0:
+            let peeled = impl_target_peeled_node(impl_node)
+            if peeled != 0:
+                let pk = ast.kind(peeled)
+                if pk == NodeKind.NK_TYPE_NAMED or pk == NodeKind.NK_IDENT or pk == NodeKind.NK_TYPE_GENERIC:
+                    let base_sym = ast.get_data0(peeled)
+                    let base_key = owner_key_symbol_from(base_sym, impl_node)
+                    if base_key != base_sym and base_key != 0:
+                        var prefix = ""
+                        for _ in 0..depth:
+                            prefix = prefix ++ "__ref__"
+                        let looked = pool_lookup_symbol(prefix ++ pool_resolve(base_key))
+                        if looked != 0:
+                            return looked
+            return ast.get_data0(impl_node as NodeId)
         owner_key_symbol_from(ast.get_data0(impl_node as NodeId), impl_node)
 
     fn owner_key_symbol_from(owner: i32, decl: i32) -> i32:
@@ -2303,14 +2343,22 @@ impl Sema:
         // generic base the dot-split found — the base's T-typed field tids are 0
         // (spurious "unknown field") and its layout is wrong (by-ref receivers
         // reading concrete fields returned ABI garbage).
-        if self_type_id != 0 and method_impl_nodes.contains(fn_name):
+        // §11.4: a concrete view impl (`impl Trait for &Foo`, `impl Trait for &&Foo`,
+        // `impl Trait for &List[i32]`) binds Self to the exact view TypeId.
+        if method_impl_nodes.contains(fn_name):
             let sb_impl: i32 = method_impl_nodes.get(fn_name).unwrap()
-            let sb_target = if impl_target_has_bare_type_params(sb_impl): 0 as NodeId else: impl_concrete_generic_target_node(sb_impl)
-            if sb_target != 0:
-                let sb_inst_tid = resolve_type_expr(sb_target)
-                if sb_inst_tid != 0 and get_type_kind(resolve_alias(sb_inst_tid)) == TypeKind.TY_GENERIC_INST:
-                    self_type_id = sb_inst_tid as i32
+            if impl_target_is_view(sb_impl) and ast.find_impl_type_params(sb_impl as NodeId) < 0 and not impl_target_has_bare_type_params(sb_impl):
+                let sb_view_tid = resolve_impl_self_type_tid(sb_impl)
+                if sb_view_tid != 0:
+                    self_type_id = sb_view_tid
                     named_types.insert(self_sym, self_type_id)
+            else if self_type_id != 0:
+                let sb_target = if impl_target_has_bare_type_params(sb_impl): 0 as NodeId else: impl_concrete_generic_target_node(sb_impl)
+                if sb_target != 0:
+                    let sb_inst_tid = resolve_type_expr(sb_target)
+                    if sb_inst_tid != 0 and get_type_kind(resolve_alias(sb_inst_tid)) == TypeKind.TY_GENERIC_INST:
+                        self_type_id = sb_inst_tid as i32
+                        named_types.insert(self_sym, self_type_id)
 
         // Methods in blanket impls and constrained trait extensions: treat as
         // generic (type params and concrete `Self` come from the impl/call site).
@@ -3503,17 +3551,60 @@ impl Sema:
         let type_di = find_decl_index(type_decl_nodes_by_tid.get(type_tid).unwrap())
         impl_di >= 0 and type_di >= 0 and impl_di < decl_source_file_ids.len() and type_di < decl_source_file_ids.len() and decl_source_file_ids[impl_di] == decl_source_file_ids[type_di]
 
+    // §11.7 (D65, Law 3): single authoritative list of the five observing traits
+    // automatically forwarded through shared views `&T`: Eq, Ord, Key, Display, Debug.
+    fn is_forwarded_view_observing_trait_name(name: &str) -> bool:
+        name == "Eq" or name == "Ord" or name == "Key" or name == "Display" or name == "Debug"
+
+    fn is_forwarded_view_observing_trait_for_impl(trait_sym: i32, resolved_trait_idx: i32) -> bool:
+        if trait_sym == 0:
+            return false
+        let name = pool_resolve(trait_sym)
+        if not is_forwarded_view_observing_trait_name(name):
+            return false
+        if resolved_trait_idx >= 0:
+            return trait_decl_path_of_idx(resolved_trait_idx).ends_with("std/traits.with")
+        trait_sym == syms.display_trait or trait_sym == syms.debug_trait or is_std_traits_trait(trait_sym, name)
+
     mut fn collect_impl_decl(node: i32, is_local_impl: bool):
         let type_name = ast.get_data0(node as NodeId)
         let trait_sym = ast.get_data2(node as NodeId)
+        let is_view_impl = impl_target_is_view(node)
+        let view_depth = impl_target_ref_depth(node)
+        let view_peeled_nd = if is_view_impl: impl_target_peeled_node(node) else: 0 as NodeId
+        var view_base_sym: i32 = 0
+        if view_peeled_nd != 0:
+            let vpk = ast.kind(view_peeled_nd)
+            if vpk == NodeKind.NK_TYPE_NAMED or vpk == NodeKind.NK_IDENT or vpk == NodeKind.NK_TYPE_GENERIC:
+                view_base_sym = ast.get_data0(view_peeled_nd)
+        let tp_meta_early = ast.find_impl_type_params(node as NodeId)
+        let tp_start_early = if tp_meta_early >= 0: ast.state.impl_type_params[(tp_meta_early + 1)] else: 0
+        let tp_count_early = if tp_meta_early >= 0: ast.state.impl_type_params[(tp_meta_early + 2)] else: 0
+        let view_is_blanket_tp = is_view_impl and view_peeled_nd != 0 and (ast.kind(view_peeled_nd) == NodeKind.NK_TYPE_NAMED or ast.kind(view_peeled_nd) == NodeKind.NK_IDENT) and tp_count_early > 0 and type_param_in_impl_list(tp_start_early, tp_count_early, view_base_sym)
+        // Ensure collided view owner key is interned for frozen lookups.
+        if is_view_impl and view_base_sym != 0 and not view_is_blanket_tp:
+            let base_key = owner_key_symbol_from(view_base_sym, node)
+            if base_key != view_base_sym and base_key != 0:
+                var vprefix = ""
+                for _ in 0..view_depth:
+                    vprefix = vprefix ++ "__ref__"
+                pool_intern(vprefix ++ pool_resolve(base_key))
         let prev_in_impl_header = in_impl_header
         in_impl_header = true
-        let declared_target = lookup_named_type_visible(type_name)
+        let declared_target = if is_view_impl:
+            if view_base_sym != 0 and not view_is_blanket_tp: lookup_named_type_visible(view_base_sym) else: 0
+        else:
+            lookup_named_type_visible(type_name)
+        // Inherent `impl &T:` was already rejected in Parser.
+        if is_view_impl and trait_sym == 0 and not ast.is_extend_impl_node(node as NodeId):
+            rejected_impl_nodes.insert(node, 1)
+            in_impl_header = prev_in_impl_header
+            return
         // #3747 (§9.5, §11.4): `extend[T] Trait[...]:` targets a trait rather
         // than a concrete type. Resolve the trait in this module's scope, record
         // `extend_trait_impl_keys[node] = trait_key`, and validate its header
         // type arguments and `where` clause (no orphan restriction on `extend`).
-        if ast.is_extend_impl_node(node as NodeId) and trait_sym == 0 and declared_target == 0 and primitive_type_by_sym(type_name) == 0:
+        if not is_view_impl and ast.is_extend_impl_node(node as NodeId) and trait_sym == 0 and declared_target == 0 and primitive_type_by_sym(type_name) == 0:
             let ext_is_lang_trait = lang_trait_syms.contains(type_name)
             if ext_is_lang_trait or trait_name_known(type_name):
                 let ext_trait_name = pool_resolve(type_name)
@@ -3549,13 +3640,16 @@ impl Sema:
         // §18.2 / §18.3: an impl/extend header cannot resolve a non-prelude std
         // type via tier 5 fallback, nor attach to another module's private type;
         // emit the exact import/privacy error instead of silent `<error>` methods.
-        if declared_target == 0:
-            if private_symbol_path_from_current(type_name).len() > 0 or std_gated_import_note(type_name).len() > 0:
-                emit_private_symbol_error(type_name, node)
+        let privacy_sym = if is_view_impl: (if view_is_blanket_tp: 0 else: view_base_sym) else: type_name
+        if declared_target == 0 and privacy_sym != 0:
+            if private_symbol_path_from_current(privacy_sym).len() > 0 or std_gated_import_note(privacy_sym).len() > 0:
+                rejected_impl_nodes.insert(node, 1)
+                emit_private_symbol_error(privacy_sym, node)
                 in_impl_header = prev_in_impl_header
                 return
-            let priv_type_name = with_str_clone_ref(pool_resolve(type_name))
+            let priv_type_name = with_str_clone_ref(pool_resolve(privacy_sym))
             if emit_bundled_private_symbol_error(priv_type_name, node):
+                rejected_impl_nodes.insert(node, 1)
                 in_impl_header = prev_in_impl_header
                 return
         impl_decl_target_types.insert(node, declared_target)
@@ -3579,11 +3673,13 @@ impl Sema:
                     break
                 tci = trait_candidate_nexts[tci]
             if not is_std_core_trait and std_gated_import_note(trait_sym).len() > 0:
+                rejected_impl_nodes.insert(node, 1)
                 emit_private_symbol_error(trait_sym, node)
                 in_impl_header = prev_in_impl_header
                 return
         in_impl_header = prev_in_impl_header
         if not is_lang_trait and not trait_name_known(trait_sym):
+            rejected_impl_nodes.insert(node, 1)
             let priv_trait_name = with_str_clone_ref(trait_name)
             if emit_bundled_private_symbol_error(priv_trait_name, node):
                 return
@@ -3598,16 +3694,39 @@ impl Sema:
             impl_decl_trait_idxs.insert(node, resolved_trait_idx)
         let trait_key = if resolved_trait_idx >= 0: trait_identity_symbol(resolved_trait_idx) else: trait_sym
 
-        // Orphan rule: only enforced for local (user) impls, not prelude/imported
+        // Orphan rule (§11.4, E1101): only enforced for local (user) impls, not prelude/imported
         if is_local_impl:
-            let trait_is_local = (resolved_trait_idx >= 0 and trait_decl_path_of_idx(resolved_trait_idx) == current_module_path) or is_lang_trait
-            // A type declared in the file the impl is in is local to it. The
-            // positional count above cuts through a facade's rendering,
-            // which is spliced in after the root's declarations: an impl
-            // there was local while the type rendered just before it was not.
-            let type_is_local = local_type_names.contains(type_name) or impl_and_type_share_a_file(node, declared_target)
+            let trait_is_local = (resolved_trait_idx >= 0 and trait_decl_path_of_idx(resolved_trait_idx) == current_module_path) or (is_lang_trait and (not trait_name_known(trait_sym) or is_view_impl == false))
+            var type_is_local = false
+            if is_view_impl:
+                if not view_is_blanket_tp and view_base_sym != 0 and primitive_type_by_sym(view_base_sym) == 0:
+                    type_is_local = local_type_names.contains(view_base_sym) or impl_and_type_share_a_file(node, declared_target)
+            else if impl_bare_target_type_param(node) != 0:
+                type_is_local = false
+            else:
+                // A type declared in the file the impl is in is local to it. The
+                // positional count above cuts through a facade's rendering,
+                // which is spliced in after the root's declarations: an impl
+                // there was local while the type rendered just before it was not.
+                type_is_local = local_type_names.contains(type_name) or impl_and_type_share_a_file(node, declared_target)
             if not trait_is_local and not type_is_local:
+                rejected_impl_nodes.insert(node, 1)
                 emit_error_code("orphan rule violation: impl requires a local trait or local type", node, "E1101")
+                return
+
+        // §11.4 / §11.7 (E1201): `impl Drop for &T` is forbidden, and any explicit
+        // impl of the built-in forwarded observing traits (`Eq`, `Ord`, `Key`,
+        // `Display`, `Debug`) or `Copy`/`Clone` for `&T` overlaps the built-in
+        // view implementation in `std.traits`.
+        if is_view_impl:
+            if trait_sym == syms.drop or trait_name == "Drop":
+                rejected_impl_nodes.insert(node, 1)
+                emit_error_code("cannot implement 'Drop' for view type: a shared view owns nothing and is always Copy (§11.4)", node, "E1201")
+                return
+            if trait_sym == syms.copy_trait or trait_sym == syms.clone_trait or is_forwarded_view_observing_trait_for_impl(trait_sym, resolved_trait_idx):
+                rejected_impl_nodes.insert(node, 1)
+                let tn = with_str_clone_ref(trait_name)
+                emit_error_code("overlapping implementations of '" ++ tn ++ "': conflicts with built-in view implementation for '&T' (§11.4, §11.7)", node, "E1201")
                 return
 
         // Sealed trait check: only the defining module can impl (#751: by trait_idx).
@@ -3698,23 +3817,28 @@ impl Sema:
             blanket_trait_syms.push(trait_sym)
             blanket_bound_starts.push(bound_start)
             blanket_bound_counts.push(total_bounds)
-            // Store target base sym and canonical template tid for generic blanket impls (e.g., impl[T] Trait for List[T])
+            // Store target base sym and canonical template tid for generic/view blanket impls
             let target_type_nd = ast.find_impl_target_type_node(node as NodeId)
             var target_base_sym: i32 = 0
             var target_template_tid: i32 = 0
-            if target_type_nd != 0 and ast.kind(target_type_nd) == NodeKind.NK_TYPE_GENERIC:
+            if is_view_impl:
+                target_base_sym = impl_owner_key_symbol(node)
+                if target_base_sym == 0:
+                    target_base_sym = pool_intern("__ref__")
+            else if target_type_nd != 0 and ast.kind(target_type_nd) == NodeKind.NK_TYPE_GENERIC:
                 target_base_sym = ast.get_data0(target_type_nd)
                 target_template_tid = lookup_named_type_visible(target_base_sym)
             blanket_target_base_syms.push(target_base_sym)
             blanket_target_template_tids.push(target_template_tid)
             blanket_trait_identities.push(trait_key)
             blanket_impl_nodes.push(node)
-            // Overlap check: blanket vs existing direct impls
-            check_blanket_overlap(trait_sym, trait_key, bound_start, total_bounds, target_base_sym, target_template_tid, node)
+            // Overlap checking runs across all packages after declaration collection
+            // in `validate_trait_impl_coherence()` (declaration-order independent).
             return
 
-        // If the impl target is a generic type (e.g., impl Trait for List[i32]),
-        // resolve the full type and record it for exact-match trait selection.
+        // If the impl target is a generic or view type (e.g., impl Trait for List[i32],
+        // impl Trait for &Foo, impl Trait for &&Foo), resolve the full type and record
+        // it for exact-match trait selection.
         validate_where_clause(node, 0, 0)
         let target_type_node = ast.find_impl_target_type_node(node as NodeId)
         var exact_generic_impl = 0
@@ -3722,16 +3846,18 @@ impl Sema:
             let target_tid = resolve_type_expr(target_type_node)
             if target_tid != 0:
                 impl_decl_target_types.insert(node, target_tid as i32)
-            if target_tid != 0 and get_type_kind(target_tid) == TypeKind.TY_GENERIC_INST:
+            let target_tk = if target_tid != 0: get_type_kind(target_tid) else: TypeKind.TY_ERR
+            if target_tid != 0 and (target_tk == TypeKind.TY_GENERIC_INST or target_tk == TypeKind.TY_REF):
                 let gi_key = sema_pair_key(target_tid as i32, trait_key)
                 if impl_generic_inst.contains(gi_key):
+                    rejected_impl_nodes.insert(node, 1)
                     emit_error_code("duplicate implementation of trait for type", node, "E1102")
                     return
                 impl_generic_inst.insert(gi_key, 1)
                 exact_generic_impl = 1
-
-        // Overlap check: direct impl vs existing blanket impls
-        check_direct_overlap(type_name, declared_target, trait_sym, trait_key, node)
+                if target_tk == TypeKind.TY_REF:
+                    check_trait_impl_complete(trait_sym, node)
+                    register_trait_default_method_for_impl(trait_sym, node)
 
         if exact_generic_impl != 0:
             return
@@ -3747,6 +3873,7 @@ impl Sema:
         else: impl_owner_key_symbol(node)
         let identity_key = sema_pair_key(impl_key, trait_key)
         if impl_identity_traits.contains(identity_key):
+            rejected_impl_nodes.insert(node, 1)
             emit_error_code("duplicate implementation of trait for type", node, "E1102")
             return
         impl_identity_traits.insert(identity_key, 1)

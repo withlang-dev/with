@@ -1,0 +1,12 @@
+//! expect-check-fail: E1201
+//! expect-check-fail: Drop
+// §11.4: `impl Drop for &T` is forbidden (a view owns nothing and is always Copy).
+
+type MyType { x: i32 }
+
+impl Drop for &MyType:
+    move fn drop(): ()
+
+fn main:
+    let m = MyType { x: 1 }
+    let _ = &m

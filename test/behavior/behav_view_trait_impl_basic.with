@@ -1,0 +1,163 @@
+//! expect-stdout: direct=10,20
+//! expect-stdout: drain=alpha
+//! expect-stdout: flat=a,b,c drops=3
+//! expect-stdout: nested=77
+//! expect-stdout: clone_list=2:hi
+//! expect-stdout: clone_out=116:res9
+//! expect-stdout: inherent=100
+//! expect-stdout: disamb=11,22
+// Stage B (§11.4, §11.7): view-type trait impls (`impl Trait for &T`),
+// `self`-parameter-type method resolution (with Edits 1 & 2), nested views,
+// associated-type projection on `&MyBag[Res]`, and `Trait.m(r)` disambiguation.
+
+trait MyIntoIter[T]:
+    type Iter: Iter[T]
+    move fn my_into_iter() -> Self.Iter
+
+impl[T, I: Iter[T]] MyIntoIter[T] for I:
+    type Iter = I
+    move fn my_into_iter() -> I: self
+
+type MyBag[T] { items: List[T] }
+
+type MyBagIter[T] ephemeral { bag: &MyBag[T], idx: isize }
+
+impl[T] Iter[&T] for MyBagIter[T]:
+    mut fn next() -> Option[&T]:
+        if self.idx >= self.bag.items.len():
+            return None
+        let i = self.idx
+        self.idx += 1
+        Some(&self.bag.items[i])
+
+impl[T] MyIntoIter[&T] for &MyBag[T]:
+    type Iter = MyBagIter[T]
+    move fn my_into_iter() -> MyBagIter[T]:
+        MyBagIter { bag: self, idx: 0 }
+
+fn drain_one[C: MyIntoIter[U], U](c: C) -> Option[U]:
+    var iter = c.my_into_iter()
+    iter.next()
+
+pub type ViewFlat[C, U, I] where C: MyIntoIter[U], I: Iter[C] {
+    inner: I,
+    pending: Option[C.Iter],
+}
+
+impl[C, U, I] Iter[U] for ViewFlat[C, U, I] where C: MyIntoIter[U], I: Iter[C]:
+    mut fn next() -> Option[U]:
+        loop:
+            match self.pending:
+                Some(cur) =>
+                    match cur.next():
+                        Some(item) => return Some(item)
+                        None => self.pending = None
+                None =>
+                    match self.inner.next():
+                        Some(next_c) => self.pending = Some(next_c.my_into_iter())
+                        None => return None
+
+fn make_flat[C, U, I](inner: I) -> ViewFlat[C, U, I] where C: MyIntoIter[U], I: Iter[C]:
+    ViewFlat { inner, pending: None }
+
+var g_res_drops: i32 = 0
+
+resource type Res { label: str }
+
+impl Drop for Res:
+    move fn drop():
+        g_res_drops += 1
+
+trait MyTag:
+    move fn tag() -> i32
+
+type LocalType { val: i32 }
+
+impl MyTag for &&LocalType:
+    move fn tag() -> i32: (*self).val
+
+fn clone_out[V: Clone](value: &V) -> V: value.clone()
+
+trait ViewFoo:
+    move fn foo() -> i32
+
+type HasInherent { n: i32 }
+
+impl HasInherent:
+    fn foo() -> i32: self.n
+
+impl ViewFoo for &HasInherent:
+    move fn foo() -> i32: self.n + 1
+
+trait TraitA:
+    fn amb(self: &Self) -> i32
+
+trait TraitB:
+    move fn amb() -> i32
+
+type Dual { n: i32 }
+
+impl TraitA for Dual:
+    fn amb() -> i32: self.n + 1
+
+impl TraitB for &Dual:
+    move fn amb() -> i32: self.n + 12
+
+fn main:
+    // Direct call on `(&bag).my_into_iter()`
+    let bag = MyBag { items: [10, 20] }
+    var iter = (&bag).my_into_iter()
+    let a = *iter.next().unwrap()
+    let b = *iter.next().unwrap()
+    print(f"direct={a},{b}")
+
+    // Generic `drain_one` with `C = &MyBag[Res]` (resource type!)
+    let rbag = MyBag { items: [Res { label: "alpha" }] }
+    let first_r = drain_one(&rbag)
+    print(f"drain={first_r.unwrap().label}")
+    // Reset drop counter after rbag is still live; measure flat drops cleanly below.
+    let before_flat_drops = g_res_drops
+
+    // Flattened `List[MyBag[Res]]` via `Option[C.Iter]` where `C = &MyBag[Res]`
+    let labels: List[str] = []
+    if true:
+        let b1 = MyBag { items: [Res { label: "a" }, Res { label: "b" }] }
+        let b2: MyBag[Res] = MyBag { items: [] }
+        let b3 = MyBag { items: [Res { label: "c" }] }
+        let bags: List[MyBag[Res]] = [b1, b2, b3]
+        var fl = make_flat(bags.iter())
+        loop:
+            match fl.next():
+                Some(r) => labels.push(r.label.to_owned())
+                None => break
+    print(f"flat={labels[0]},{labels[1]},{labels[2]} drops={g_res_drops - before_flat_drops}")
+
+    // Nested view impl `impl MyTag for &&LocalType`
+    let loc = LocalType { val: 77 }
+    let rloc: &LocalType = &loc
+    let rrloc: &&LocalType = &rloc
+    print(f"nested={rrloc.tag()}")
+
+    // `r.clone()` on `r: &List[str]` returns owned `List[str]` (Step 1)
+    let strs: List[str] = ["hi", "there"]
+    let rstrs: &List[str] = &strs
+    let cloned_strs: List[str] = rstrs.clone()
+    print(f"clone_list={cloned_strs.len()}:{cloned_strs[0]}")
+
+    // Generic `clone_out[V: Clone](value: &V) -> V` works for both `V = List[i64]` and `V = &Res`
+    let nums: List[i64] = [116]
+    let cloned_nums: List[i64] = clone_out(&nums)
+    let res9 = Res { label: "res9" }
+    let rres9: &Res = &res9
+    let cloned_ref: &Res = clone_out(&rres9)
+    print(f"clone_out={cloned_nums[0]}:{cloned_ref.label}")
+
+    // Inherent `fn foo()` on `T` wins over trait `move fn foo()` on `&T`
+    let hi = HasInherent { n: 100 }
+    let rhi: &HasInherent = &hi
+    print(f"inherent={rhi.foo()}")
+
+    // Trait-qualified disambiguation between `TraitA.amb` on `T` and `TraitB.amb` on `&T`
+    let d = Dual { n: 10 }
+    let rd: &Dual = &d
+    print(f"disamb={TraitA.amb(rd)},{TraitB.amb(rd)}")

@@ -1,0 +1,27 @@
+//! expect-check-fail: (&bag).my_into_iter()
+// §11.4 (Edit 2): a `move fn` declared for `&MyBag` is NOT reached by auto-ref
+// from an owned receiver `MyBag`; calling `bag.my_into_iter()` fails with a
+// diagnostic naming `(&bag).my_into_iter()`.
+
+trait MyIntoIter[T]:
+    type Iter: Iter[T]
+    move fn my_into_iter() -> Self.Iter
+
+type MyBag { n: i32 }
+
+type MyBagIter ephemeral { bag: &MyBag, done: bool }
+
+impl Iter[i32] for MyBagIter:
+    mut fn next() -> Option[i32]:
+        if self.done: return None
+        self.done = true
+        Some(self.bag.n)
+
+impl MyIntoIter[i32] for &MyBag:
+    type Iter = MyBagIter
+    move fn my_into_iter() -> MyBagIter:
+        MyBagIter { bag: self, done: false }
+
+fn main:
+    let bag = MyBag { n: 5 }
+    let _ = bag.my_into_iter()

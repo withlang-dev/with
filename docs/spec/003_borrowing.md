@@ -243,6 +243,10 @@ let name = rr.name          // follows multiple layers automatically
 Auto-deref applies to `&T`, `Box[T]`, `Arc[T]`, `Rc[T]`, and any
 type implementing the `Deref` trait. The compiler inserts as many
 dereferences as needed to reach the target field or method.
+For method calls, each deref step matches by `self`-parameter type
+(exact `self: R_k`, then auto-ref `self: &R_k`, then `self: &mut R_k`)
+before dereferencing further (§11.4), so a `move fn` on `&T` and a non-move
+`fn` on `T` both match `R_0 = &T` before auto-ref or further auto-deref.
 
 **Raw pointers:** Auto-deref also applies to `*const T` and
 `*mut T`. When `p` has type `*mut Sha256`, `p.state[0]` is
