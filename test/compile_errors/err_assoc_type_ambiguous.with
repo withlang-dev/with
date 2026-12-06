@@ -1,0 +1,25 @@
+//! expect-check-fail: ambiguous associated type projection
+// Stage A: `T.Out` when `T` is bounded by two traits declaring `type Out`
+// must be rejected as ambiguous.
+trait TraitA:
+    type Out
+    fn a_out(self: &Self) -> Self.Out
+
+trait TraitB:
+    type Out
+    fn b_out(self: &Self) -> Self.Out
+
+type Dual { v: i32 }
+impl TraitA for Dual:
+    type Out = i32
+    fn a_out() -> i32: self.v
+impl TraitB for Dual:
+    type Out = str
+    fn b_out() -> str: "hi"
+
+fn amb[T: TraitA + TraitB](x: T) -> T.Out:
+    x.a_out()
+
+fn main:
+    let d = Dual { v: 1 }
+    let _ = amb(d)

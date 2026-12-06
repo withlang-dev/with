@@ -1,0 +1,14 @@
+//! expect-check-fail: multi-hop associated type
+// Stage A: multi-hop associated type projections like `T.A.B` are not
+// supported in v1.0 and must fail cleanly at check.
+trait Inner:
+    type B
+
+trait Outer:
+    type A: Inner
+
+fn bad[T: Outer](x: T) -> T.A.B:
+    panic("unreachable")
+
+fn main:
+    let _ = 0

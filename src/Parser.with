@@ -2224,6 +2224,10 @@ impl Parser:
         kind
 
     mut fn finish_type_decl(node: NodeId) -> NodeId:
+        if last_where_count > 0:
+            pool.add_where_meta(node, last_where_start, last_where_count)
+            last_where_start = 0
+            last_where_count = 0
         // The cap is a struct layout (§16.4); never dropped from another
         // declaration silently.
         if pending_pack_n != 0 and type_decl_pack_cap(pool.get_data2(node)) == 0:
@@ -3254,11 +3258,14 @@ impl Parser:
         let method_starts: List[i32] = []
         let method_ends: List[i32] = []
 
-        let assoc_names: List[i32] = []
-        let assoc_bound_starts: List[i32] = []
-        let assoc_bound_counts: List[i32] = []
-        let assoc_default_types: List[i32] = []
-        let assoc_bounds_flat: List[i32] = []
+        let assoc_names = []
+        let assoc_bound_starts = []
+        let assoc_bound_counts = []
+        let assoc_default_types = []
+        let assoc_bounds_flat = []
+        let assoc_bound_arg_starts = []
+        let assoc_bound_arg_counts = []
+        let assoc_bound_args_flat = []
 
         while peek() == TokenKind.TK_KW_FN or peek() == TokenKind.TK_KW_PUB or peek() == TokenKind.TK_KW_TYPE or peek() == TokenKind.TK_KW_ASYNC or peek() == TokenKind.TK_KW_MUT or peek() == TokenKind.TK_KW_MOVE or (trait_braced and peek() == TokenKind.TK_R_BRACE):
             if trait_braced and peek() == TokenKind.TK_R_BRACE:
@@ -3273,16 +3280,19 @@ impl Parser:
                 var bound_count: i32 = 0
                 if peek() == TokenKind.TK_COLON:
                     advance()
-                    let b = parse_type_bound_symbol()
-                    if b != 0:
-                        assoc_bounds_flat.push(b)
-                        bound_count = bound_count + 1
-                    while peek() == TokenKind.TK_PLUS:
-                        advance()
-                        let b2 = parse_type_bound_symbol()
-                        if b2 != 0:
-                            assoc_bounds_flat.push(b2)
+                    while true:
+                        let b = if peek() == TokenKind.TK_IDENT: expect_ident() else: parse_type_bound_symbol()
+                        let b_args = if b != 0: parse_bound_type_args() else: []
+                        if b != 0:
+                            assoc_bounds_flat.push(b)
+                            assoc_bound_arg_starts.push(assoc_bound_args_flat.len())
+                            assoc_bound_arg_counts.push(b_args.len())
+                            for arg_nd in b_args:
+                                assoc_bound_args_flat.push(arg_nd)
                             bound_count = bound_count + 1
+                        if peek() != TokenKind.TK_PLUS:
+                            break
+                        advance()
                 var default_ty = 0 as NodeId
                 if peek() == TokenKind.TK_EQ:
                     advance()
@@ -3387,7 +3397,15 @@ impl Parser:
             let bound_count = assoc_bound_counts[ai]
             pool.add_extra(bound_count)
             for bi in 0..bound_count:
-                pool.add_extra(assoc_bounds_flat[(bound_start + bi)])
+                let b_idx = bound_start + bi
+                let extra_idx = pool.add_extra(assoc_bounds_flat[b_idx])
+                let arg_start = assoc_bound_arg_starts[b_idx]
+                let arg_count = assoc_bound_arg_counts[b_idx]
+                if arg_count > 0:
+                    let b_args = []
+                    for ai2 in 0..arg_count:
+                        b_args.push(assoc_bound_args_flat[(arg_start + ai2)])
+                    pool.add_type_bound_args(extra_idx, b_args)
             pool.add_extra(assoc_default_types[ai])
 
         let method_count = method_names.len() as i32
@@ -9788,18 +9806,31 @@ impl Parser:
         if t == TokenKind.TK_IDENT:
             let sym = intern_current()
             advance()
-            if peek() == TokenKind.TK_DOT_IDENT:
-                // Self.Output — dot + uppercase ident combined by lexer
-                let dot_s = current_start()
-                let dot_e = current_end()
-                let assoc_text = source.slice((dot_s + 1), dot_e)
-                let assoc_sym = intern.intern(assoc_text)
-                advance()
-                return pool.add_node(NodeKind.NK_TYPE_ASSOC, start, prev_end(), sym, assoc_sym, 0)
-            if peek() == TokenKind.TK_DOT:
-                // Self.output — dot + lowercase ident are separate tokens
-                advance()
-                let assoc_sym = expect_ident()
+            if peek() == TokenKind.TK_DOT_IDENT or peek() == TokenKind.TK_DOT:
+                var assoc_sym: i32 = 0
+                if peek() == TokenKind.TK_DOT_IDENT:
+                    // Self.Output — dot + uppercase ident combined by lexer
+                    let dot_s = current_start()
+                    let dot_e = current_end()
+                    let assoc_text = source.slice((dot_s + 1), dot_e)
+                    assoc_sym = intern.intern(assoc_text) as i32
+                    advance()
+                else:
+                    // Self.output — dot + lowercase ident are separate tokens
+                    advance()
+                    assoc_sym = expect_ident()
+                if peek() == TokenKind.TK_DOT_IDENT or peek() == TokenKind.TK_DOT:
+                    var chain = intern.resolve(sym as Symbol) ++ "." ++ intern.resolve(assoc_sym as Symbol)
+                    while peek() == TokenKind.TK_DOT_IDENT or peek() == TokenKind.TK_DOT:
+                        if peek() == TokenKind.TK_DOT_IDENT:
+                            chain = chain ++ source.slice(current_start(), current_end())
+                            advance()
+                        else:
+                            advance()
+                            let next_sym = expect_ident()
+                            if next_sym != 0:
+                                chain = chain ++ "." ++ intern.resolve(next_sym as Symbol)
+                    emit_error(f"multi-hop associated type projections like '{chain}' are not supported in v1.0 (§11.6)")
                 return pool.add_node(NodeKind.NK_TYPE_ASSOC, start, prev_end(), sym, assoc_sym, 0)
             if peek() == TokenKind.TK_L_BRACKET:
                 advance()
@@ -10180,6 +10211,23 @@ impl Parser:
         pool.state.extra[count_idx] = bound_count
         1
 
+    mut fn parse_bound_type_args() -> List[i32]:
+        let args = []
+        if peek() != TokenKind.TK_L_BRACKET:
+            return args
+        advance()
+        skip_newlines()
+        while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
+            args.push(parse_type_expr() as i32)
+            skip_newlines()
+            if peek() != TokenKind.TK_COMMA:
+                break
+            advance()
+            skip_newlines()
+        skip_newlines()
+        expect(TokenKind.TK_R_BRACKET)
+        args
+
     // A type parameter's bound, pushed to extra: its trait symbol. The
     // arguments of a parameterized bound (`Gen[T]`) are kept beside it
     // (Ast.add_type_bound_args) so a call infers T from the bound type.
@@ -10187,22 +10235,8 @@ impl Parser:
         if peek() == TokenKind.TK_IDENT:
             let sym = expect_ident()
             let idx = pool.add_extra(sym)
-            if peek() == TokenKind.TK_L_BRACKET:
-                // The argument nodes live beside the type-parameter list,
-                // never in `extra`, whose (name, count, bounds…) layout a
-                // node between two bounds would break.
-                advance()
-                skip_newlines()
-                let args: List[i32] = []
-                while peek() != TokenKind.TK_R_BRACKET and peek() != TokenKind.TK_EOF:
-                    args.push(parse_type_expr() as i32)
-                    skip_newlines()
-                    if peek() != TokenKind.TK_COMMA:
-                        break
-                    advance()
-                    skip_newlines()
-                skip_newlines()
-                expect(TokenKind.TK_R_BRACKET)
+            let args = parse_bound_type_args()
+            if args.len() > 0:
                 pool.add_type_bound_args(idx, args)
             return
         pool.add_extra(parse_type_bound_symbol())
@@ -10210,20 +10244,7 @@ impl Parser:
     mut fn parse_type_bound_symbol() -> i32:
         if peek() == TokenKind.TK_IDENT:
             let sym = expect_ident()
-            // An associated type's parameterized bound: its arguments are
-            // not kept (associated type bound checking is deferred, §11.6).
-            if peek() == TokenKind.TK_L_BRACKET:
-                advance()
-                var depth = 1
-                while depth > 0 and peek() != TokenKind.TK_EOF:
-                    if peek() == TokenKind.TK_L_BRACKET:
-                        depth = depth + 1
-                    if peek() == TokenKind.TK_R_BRACKET:
-                        depth = depth - 1
-                        if depth == 0:
-                            advance()
-                            break
-                    advance()
+            parse_bound_type_args()
             return sym
         if peek() == TokenKind.TK_KW_TYPE:
             advance()
@@ -10238,10 +10259,13 @@ impl Parser:
             return
         advance()
         // Collect all where clause entries into local vecs first
-        let wp_syms: List[i32] = []
-        let wp_bound_starts: List[i32] = []
-        let wp_bound_counts: List[i32] = []
-        let wp_bounds_flat: List[i32] = []
+        let wp_syms = []
+        let wp_bound_starts = []
+        let wp_bound_counts = []
+        let wp_bounds_flat = []
+        let wp_bound_arg_starts = []
+        let wp_bound_arg_counts = []
+        let wp_bound_args_flat = []
         while peek() == TokenKind.TK_IDENT or peek() == TokenKind.TK_AMPERSAND or peek() == TokenKind.TK_L_PAREN:
             var clause_lhs: i32 = 0
             if peek() == TokenKind.TK_IDENT:
@@ -10257,18 +10281,21 @@ impl Parser:
                 clause_lhs = -(parse_type_expr() as i32)
             expect(TokenKind.TK_COLON)
             wp_syms.push(clause_lhs)
-            wp_bound_starts.push(wp_bounds_flat.len() as i32)
+            wp_bound_starts.push(wp_bounds_flat.len())
             var bound_count: i32 = 0
-            let b = parse_type_bound_symbol()
-            if b != 0:
-                wp_bounds_flat.push(b)
-                bound_count = bound_count + 1
-            while peek() == TokenKind.TK_PLUS:
-                advance()
-                let b2 = parse_type_bound_symbol()
-                if b2 != 0:
-                    wp_bounds_flat.push(b2)
+            while true:
+                let b = if peek() == TokenKind.TK_IDENT: expect_ident() else: parse_type_bound_symbol()
+                let b_args = if b != 0: parse_bound_type_args() else: []
+                if b != 0:
+                    wp_bounds_flat.push(b)
+                    wp_bound_arg_starts.push(wp_bound_args_flat.len())
+                    wp_bound_arg_counts.push(b_args.len())
+                    for arg_nd in b_args:
+                        wp_bound_args_flat.push(arg_nd)
                     bound_count = bound_count + 1
+                if peek() != TokenKind.TK_PLUS:
+                    break
+                advance()
             wp_bound_counts.push(bound_count)
             if peek() != TokenKind.TK_COMMA:
                 break
@@ -10282,7 +10309,15 @@ impl Parser:
             pool.add_extra(bc)
             let bs = wp_bound_starts[wi]
             for bi in 0..bc:
-                pool.add_extra(wp_bounds_flat[(bs + bi)])
+                let b_idx = bs + bi
+                let extra_idx = pool.add_extra(wp_bounds_flat[b_idx])
+                let arg_start = wp_bound_arg_starts[b_idx]
+                let arg_count = wp_bound_arg_counts[b_idx]
+                if arg_count > 0:
+                    let b_args = []
+                    for ai2 in 0..arg_count:
+                        b_args.push(wp_bound_args_flat[(arg_start + ai2)])
+                    pool.add_type_bound_args(extra_idx, b_args)
 
 // ── Integer parsing helper ───────────────────────────────────────
 

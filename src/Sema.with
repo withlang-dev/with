@@ -1251,6 +1251,7 @@ type Sema {
     trait_assoc_counts: List[i32],
     // Trait assoc type bounds: flat vec of bound trait syms per assoc type
     trait_assoc_bound_syms: List[i32],
+    trait_assoc_bound_extra_idxs: List[i32],
     trait_assoc_bound_starts: List[i32],
     trait_assoc_bound_counts: List[i32],
     // Type implementations: type_sym → list of trait syms (encoded in impl_extra)
@@ -2577,6 +2578,18 @@ type Sema {
 
     // Associated type bindings from current impl (for Self.Name resolution)
     assoc_type_bindings: HashMap[i32, i32, Minted],
+    // Law 3 / D65 (§11.6): Sema's resolved concrete TypeId for every
+    // NK_TYPE_ASSOC node, keyed by (type_node, concrete_base_tid).
+    assoc_proj_cache: HashMap[i64, i32, Minted],
+    // Active generic-declaration context for associated-type projection
+    // disambiguation (bounds on T in scope).
+    assoc_ctx_tp_start: i32,
+    assoc_ctx_tp_count: i32,
+    assoc_ctx_where_node: i32,
+    assoc_ctx_impl_node: i32,
+    assoc_ctx_owner_decl: i32,
+    // Recursion guard for blanket impl matching during associated-type / trait-arg lookup.
+    impl_match_guard: HashMap[i64, bool, Minted],
 
     // Frozen flags: set to 1 after check_module + preregister completes.
     // When frozen, add_type and new semantic symbol interning will error.
@@ -4188,6 +4201,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         trait_assoc_starts: [],
         trait_assoc_counts: [],
         trait_assoc_bound_syms: [],
+        trait_assoc_bound_extra_idxs: [],
         trait_assoc_bound_starts: [],
         trait_assoc_bound_counts: [],
         impl_extra: [],
@@ -4848,6 +4862,13 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         generic_enum_payload_cache_counts,
         generic_enum_payload_cache_values,
         assoc_type_bindings: sema_new_map_i32_i32(),
+        assoc_proj_cache: sema_new_map_i64_i32(),
+        assoc_ctx_tp_start: 0,
+        assoc_ctx_tp_count: 0,
+        assoc_ctx_where_node: 0,
+        assoc_ctx_impl_node: 0,
+        assoc_ctx_owner_decl: 0,
+        impl_match_guard: [:],
         symbols_frozen: 0,
         types_frozen: 0,
         generic_body_depth: 0,
@@ -12385,6 +12406,7 @@ impl Sema:
         validate_copy_derives()
         validate_compiler_hooks()
         validate_generic_type_decls()
+        validate_impl_assoc_type_bounds()
         if profile:
             sema_profile_report("ci_scoping_copy_hooks_generics", t)
 

@@ -1,0 +1,17 @@
+//! expect-check-fail: does not satisfy bound
+// Stage A: impl binding an associated type that violates a plain bound (`Eq`).
+type NoEq { x: i32 }
+
+trait HasKey:
+    type Key: Eq
+    fn key(self: &Self) -> Self.Key
+
+type Holder { k: NoEq }
+
+impl HasKey for Holder:
+    type Key = NoEq
+    fn key() -> NoEq: NoEq { x: self.k.x }
+
+fn main:
+    let h = Holder { k: NoEq { x: 1 } }
+    let _ = h.key()

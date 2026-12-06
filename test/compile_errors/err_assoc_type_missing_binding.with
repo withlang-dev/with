@@ -1,0 +1,14 @@
+//! expect-check-fail: missing required associated type
+// Stage A: impl omitting a required associated type must fail at check.
+trait Container:
+    type Item
+    fn get(self: &Self) -> Self.Item
+
+type Box32 { value: i32 }
+
+impl Container for Box32:
+    fn get() -> i32: self.value
+
+fn main:
+    let b = Box32 { value: 1 }
+    let _ = b.get()

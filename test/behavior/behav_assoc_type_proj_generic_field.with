@@ -1,0 +1,37 @@
+//! expect-stdout: 7 2 hi
+// Stage A: associated-type projection `C.Iter` in generic struct fields over
+// generic impls (`impl[T] HasIter for List[T]` and `impl[T] HasIterP[T] for List[T]`).
+trait HasIter:
+    type Iter
+    move fn make_iter() -> Self.Iter
+
+type BagIter { a: i64, b: i64 }
+impl[T] HasIter for List[T]:
+    type Iter = BagIter
+    move fn make_iter() -> Self.Iter: BagIter { a: self.len() as i64, b: 7 }
+
+type Wrap[C: HasIter] { cur: Option[C.Iter] }
+
+trait HasIterP[T]:
+    type Iter: Iter[T]
+    move fn into_p() -> Self.Iter
+
+impl[T] HasIterP[T] for List[T]:
+    type Iter = ListIntoIter[T]
+    move fn into_p() -> Self.Iter: self.into_iter()
+
+type WrapP[C, U] where C: HasIterP[U] { cur: Option[C.Iter] }
+
+fn main:
+    let xs: List[i32] = [10, 20]
+    let w: Wrap[List[i32]] = Wrap { cur: Some(xs.make_iter()) }
+    let (a, b) = match w.cur:
+        Some(bi) => (bi.b, bi.a)
+        None => (0, 0)
+
+    let ys: List[str] = ["hi", "there"]
+    var wp: WrapP[List[str], str] = WrapP { cur: Some(ys.into_p()) }
+    let first = match wp.cur:
+        Some(iter) => iter.next().unwrap()
+        None => "none"
+    print(f"{a} {b} {first}")

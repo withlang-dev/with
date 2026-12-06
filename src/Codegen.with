@@ -3308,30 +3308,24 @@ impl Codegen:
             return 0  // Cannot resolve inferred types
 
         if kind == NodeKind.NK_TYPE_ASSOC:
-            // Self.Name — resolve associated type from current impl
+            // Law 3 / D65 (§11.6): consume Sema's resolved concrete associated
+            // type directly from `assoc_proj_cache`; never re-derive in codegen.
             let base_sym = pool.get_data0(type_node as NodeId)
-            let assoc_sym = pool.get_data1(type_node as NodeId)
-            if base_sym == sym_Self and current_function_name_sym != 0:
-                let impl_opt = sema.method_impl_nodes.get(current_function_name_sym)
-                if impl_opt.is_some():
-                    let impl_nd = impl_opt.unwrap()
-                    let impl_ex = pool.get_data1(impl_nd as NodeId)
-                    let impl_ac = pool.get_extra(impl_ex)
-                    for iai in 0..impl_ac:
-                        let at_name = pool.get_extra(impl_ex + 1 + iai * 2)
-                        if at_name == assoc_sym:
-                            let at_type_nd = pool.get_extra(impl_ex + 1 + iai * 2 + 1)
-                            return resolve_type(at_type_nd)
-            // Type parameter: check type_binding_syms for base_sym → resolve via sema
+            var base_tid: i32 = 0
             for tbi in 0..type_bindings_len:
-                if type_binding_syms[tbi] == base_sym:
-                    // base_sym is a bound type param — use sema to resolve assoc type
-                    let sema_resolved = sema.resolve_type_expr_frozen(type_node)
-                    if sema_resolved > 0:
-                        let llvm_ty = sema_type_to_llvm(sema_resolved)
-                        if llvm_ty != 0:
-                            return llvm_ty
+                if type_binding_syms[tbi] == base_sym and type_binding_sema[tbi] > 0:
+                    base_tid = type_binding_sema[tbi]
                     break
+            if base_tid == 0 and base_sym == sym_Self and current_function_name_sym != 0:
+                let cur_sig = sema.get_sig(current_function_name_sym)
+                if cur_sig >= 0 and sema.sig_get_param_count(cur_sig) > 0:
+                    let p0 = sema.resolve_alias(sema.sig_param_type(cur_sig, 0) as TypeId)
+                    base_tid = if sema.get_type_kind(p0) == TypeKind.TY_REF: sema.get_type_d0(p0) else: p0 as i32
+            let sema_resolved = sema.resolve_assoc_type_frozen(type_node, base_tid)
+            if sema_resolved > 0:
+                let llvm_ty = sema_type_to_llvm(sema_resolved)
+                if llvm_ty != 0:
+                    return llvm_ty
             sema_phase_bug("BUG: unresolved associated type projection reached codegen")
 
         if kind == NodeKind.NK_ARRAY_LIT:

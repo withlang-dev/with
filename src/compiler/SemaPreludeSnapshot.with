@@ -28,7 +28,7 @@ use std.collections.Minted
 use rt.rt_core
 
 const SEMA_PRELUDE_SNAP_MAGIC: str = "WITHSEMA"
-const SEMA_PRELUDE_SNAP_VERSION: i32 = 2
+const SEMA_PRELUDE_SNAP_VERSION: i32 = 3
 
 fn sema_snap_encode_sym(sym: i32, base_sym_count: i32) -> i32:
     if sym > base_sym_count: 0 - (sym - base_sym_count) else: sym
@@ -388,6 +388,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_i32_list(sema.trait_assoc_starts)
     w.write_i32_list(sema.trait_assoc_counts)
     w.write_sym_list(sema.trait_assoc_bound_syms, base_sym_count)
+    w.write_i32_list(sema.trait_assoc_bound_extra_idxs)
     w.write_i32_list(sema.trait_assoc_bound_starts)
     w.write_i32_list(sema.trait_assoc_bound_counts)
     w.write_map_i32_i32(sema.sealed_traits, true, false, base_sym_count)
@@ -713,6 +714,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let trait_assoc_starts = r.read_i32_list()
     let trait_assoc_counts = r.read_i32_list()
     let trait_assoc_bound_syms = r.read_sym_list(remap)
+    let trait_assoc_bound_extra_idxs = r.read_i32_list()
     let trait_assoc_bound_starts = r.read_i32_list()
     let trait_assoc_bound_counts = r.read_i32_list()
     let sealed_traits = r.read_map_i32_i32(true, false, remap)
@@ -991,6 +993,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     sema.trait_assoc_starts = trait_assoc_starts
     sema.trait_assoc_counts = trait_assoc_counts
     sema.trait_assoc_bound_syms = trait_assoc_bound_syms
+    sema.trait_assoc_bound_extra_idxs = trait_assoc_bound_extra_idxs
     sema.trait_assoc_bound_starts = trait_assoc_bound_starts
     sema.trait_assoc_bound_counts = trait_assoc_bound_counts
     sema.sealed_traits = sealed_traits
@@ -1327,6 +1330,7 @@ fn sema_prepare_with_prelude_snapshot(mut sema: Sema):
     sema.validate_copy_derives()
     sema.validate_compiler_hooks()
     sema.validate_generic_type_decls()
+    sema.validate_impl_assoc_type_bounds()
     if profile:
         sema_profile_report("ci_scoping_copy_hooks_generics", t)
 
