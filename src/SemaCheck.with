@@ -456,10 +456,88 @@ impl Sema:
     mut fn can_contextually_copy_ref(expected: i32, actual: i32) -> bool:
         if contextual_copy_value_type(expected, actual) != 0: true else: false
 
-    // D22 §6.2 / D139: the Copy value an independently established demand
-    // `expected` reads through the shared view `actual` — its pointee, or,
-    // through nested views (`&&str` -> `str`, `&&U` -> `&U` since a view is
-    // Copy), the matching inner layer. 0 when the demand is not met.
+    // D22 §6.2 / D139 / D272 (§3.8): the Copy value or carrier an independently
+    // established demand `expected` reads from `actual`:
+    // - bare view peeling/copying (`&...&U -> U` when `U: Copy`, `&&...&U -> &U`)
+    // - peeled-copy-carrier (`&...&C -> C'` when `C: Copy` and `C` converts to `C'`)
+    // - componentwise conversion of built-in structural carriers (`Option`,
+    //   `Result`, fixed-arity tuples) where every component satisfies its target
+    //   by D139 (recursively). Returns `actual` for direct carrier conversion,
+    //   or the dereferenced pointee `P` when leading `&` layers are peeled.
+    // Returns 0 when the demand is not met.
+    mut fn can_d139_component_convert(target: i32, source: i32, depth: i32) -> bool:
+        if target <= 0 or source <= 0 or depth > 16:
+            return false
+        let tr = resolve_alias(target as TypeId) as i32
+        let sr = resolve_alias(source as TypeId) as i32
+        if type_has_unresolved_parts(tr) != 0 or type_has_unresolved_parts(sr) != 0:
+            return false
+        if types_identical(tr, sr):
+            return true
+        if get_type_kind(tr as TypeId) == TypeKind.TY_REF and get_type_d1(tr as TypeId) != 0:
+            return false
+        // Peel 1+ leading shared `&` layers when pointee is Copy (`&...&U -> U` or `&&...&U -> &U`),
+        // recursing into built-in structural carriers when pointee is a Copy carrier (`&(&i32, &str) -> (i32, str)`).
+        var view = sr
+        for _ in 0..8:
+            if get_type_kind(view as TypeId) != TypeKind.TY_REF or get_type_d1(view as TypeId) != 0:
+                break
+            let pointee = get_type_d0(view as TypeId)
+            if pointee <= 0 or is_copy(pointee as TypeId) == 0:
+                return false
+            let pointee_r = resolve_alias(pointee as TypeId) as i32
+            if types_identical(tr, pointee_r):
+                return true
+            if can_d139_carrier_convert(tr, pointee_r, depth + 1):
+                return true
+            view = pointee_r
+        can_d139_carrier_convert(tr, sr, depth + 1)
+
+    // D272 (§3.8): whether built-in structural carrier `actual` (`Option`,
+    // `Result`, or fixed-arity tuple) converts componentwise to `expected`
+    // by D139 (with at least one component actually converting).
+    mut fn can_d139_carrier_convert(expected: i32, actual: i32, depth: i32) -> bool:
+        if expected <= 0 or actual <= 0 or depth > 16:
+            return false
+        let er = resolve_alias(expected as TypeId) as i32
+        let ar = resolve_alias(actual as TypeId) as i32
+        if type_has_unresolved_parts(er) != 0 or type_has_unresolved_parts(ar) != 0:
+            return false
+        if types_identical(er, ar):
+            return false
+        let ek = get_type_kind(er as TypeId)
+        let ak = get_type_kind(ar as TypeId)
+        if ek == TypeKind.TY_TUPLE and ak == TypeKind.TY_TUPLE:
+            let count = get_type_d1(er as TypeId)
+            if count <= 0 or count != get_type_d1(ar as TypeId):
+                return false
+            let e_start = get_type_d0(er as TypeId)
+            let a_start = get_type_d0(ar as TypeId)
+            var any_diff = false
+            for ei in 0..count:
+                let et = type_extra[e_start + ei]
+                let at = type_extra[a_start + ei]
+                if not can_d139_component_convert(et, at, depth + 1):
+                    return false
+                if not types_identical(et, at):
+                    any_diff = true
+            return any_diff
+        if ek == TypeKind.TY_GENERIC_INST and ak == TypeKind.TY_GENERIC_INST:
+            let esg = std_generic_of(er)
+            let asg = std_generic_of(ar)
+            if esg == StdGeneric.Option and asg == StdGeneric.Option and get_generic_inst_arg_count(er) == 1 and get_generic_inst_arg_count(ar) == 1:
+                let e0 = get_generic_inst_arg(er, 0)
+                let a0 = get_generic_inst_arg(ar, 0)
+                return not types_identical(e0, a0) and can_d139_component_convert(e0, a0, depth + 1)
+            if esg == StdGeneric.Result and asg == StdGeneric.Result and get_generic_inst_arg_count(er) == 2 and get_generic_inst_arg_count(ar) == 2:
+                let e0 = get_generic_inst_arg(er, 0)
+                let a0 = get_generic_inst_arg(ar, 0)
+                let e1 = get_generic_inst_arg(er, 1)
+                let a1 = get_generic_inst_arg(ar, 1)
+                let diff = not types_identical(e0, a0) or not types_identical(e1, a1)
+                return diff and can_d139_component_convert(e0, a0, depth + 1) and can_d139_component_convert(e1, a1, depth + 1)
+        false
+
     mut fn contextual_copy_value_type(expected: i32, actual: i32) -> i32:
         if expected == 0 or actual == 0:
             return 0
@@ -476,7 +554,7 @@ impl Sema:
         // demand is met or a layer is not Copy.
         for level in 0..8:
             if get_type_kind(view) != TypeKind.TY_REF or get_type_d1(view) != 0:
-                return 0
+                break
             let pointee = get_type_d0(view)
             if pointee == 0 or is_copy(pointee as TypeId) == 0:
                 return 0
@@ -490,10 +568,12 @@ impl Sema:
             else if expected_kind == TypeKind.TY_PTR:
                 types_compatible(expected as TypeId, pointee as TypeId)
             else:
-                builtin_arg_type_compatible(expected, pointee)
+                builtin_arg_type_compatible(expected, pointee) or can_d139_carrier_convert(expected, pointee, 0)
             if met:
                 return pointee
             view = resolve_alias(pointee as TypeId)
+        if can_d139_carrier_convert(expected, actual, 0):
+            return actual
         0
 
     // Whether casting the shared reference `ref_ty` (`&T`) to `cast_ty` is the
@@ -2853,6 +2933,12 @@ impl Sema:
             if ast.kind(base as NodeId) != NodeKind.NK_IDENT:
                 return 0
             var base_sym = ast.get_data0(base as NodeId)
+            if is_materialized_symbol(base_sym):
+                if ast.get_data2(node as NodeId) != 0:
+                    emit_error("Materialized expects exactly one type argument (§3.8b)", node)
+                    return 0
+                let arg_ty = resolve_type_level_arg_expr(ast.get_data1(node as NodeId))
+                return if arg_ty != 0: eval_materialized_type(arg_ty) else: 0
             if is_fixed_string_symbol(base_sym):
                 if ast.get_data2(node as NodeId) != 0:
                     emit_error("FixedString expects exactly one length argument", node)
@@ -2901,6 +2987,12 @@ impl Sema:
 
     fn resolve_generic_type_frozen(node: i32) -> i32:
         var gi_base_sym = ast.get_data0(node as NodeId)
+        if is_materialized_symbol(gi_base_sym):
+            let gi_arg_count = ast.get_data2(node as NodeId)
+            if gi_arg_count != 1:
+                sema_phase_bug("BUG: frozen Materialized type has wrong arg count")
+            let arg_tid = resolve_type_expr_frozen(ast.get_extra(ast.get_data1(node as NodeId)))
+            return if arg_tid != 0: eval_materialized_type_frozen(arg_tid as i32) else: 0
         if (is_vector_symbol(gi_base_sym) or is_mask_symbol(gi_base_sym)) and ast.get_data2(node as NodeId) == 2:
             let vg_start = ast.get_data1(node as NodeId)
             return resolve_vector_generic_frozen(gi_base_sym, ast.get_extra(vg_start), ast.get_extra(vg_start + 1))
@@ -3143,6 +3235,11 @@ impl Sema:
             if ast.kind(base as NodeId) != NodeKind.NK_IDENT:
                 return 0
             var base_sym = ast.get_data0(base as NodeId)
+            if is_materialized_symbol(base_sym):
+                if ast.get_data2(node as NodeId) != 0:
+                    sema_phase_bug("BUG: frozen Materialized index has wrong arg count")
+                let arg_ty = resolve_type_level_arg_expr_frozen(ast.get_data1(node as NodeId))
+                return if arg_ty != 0: eval_materialized_type_frozen(arg_ty) else: 0
             if is_fixed_string_symbol(base_sym):
                 if ast.get_data2(node as NodeId) != 0:
                     sema_phase_bug("BUG: frozen FixedString index has wrong arg count")
@@ -15242,6 +15339,12 @@ impl Sema:
                 ast.set_data1(type_node as NodeId, arr_generic_len as i32)
                 return ensure_exact_type(TypeKind.TY_ARRAY, arr_elem, arr_generic_len as i32, 0) as i32
             return ensure_exact_type(TypeKind.TY_ARRAY, arr_elem, array_type_len(type_node), 0) as i32
+        if kind == NodeKind.NK_TYPE_GENERIC and is_materialized_symbol(ast.get_data0(type_node as NodeId)):
+            if ast.get_data2(type_node as NodeId) != 1:
+                emit_error("Materialized expects exactly one type argument (§3.8b)", type_node)
+                return 0
+            let arg_ty = resolve_type_node_with_subst(ast.get_extra(ast.get_data1(type_node as NodeId)), self_ty, subst_names, subst_types)
+            return if arg_ty != 0: eval_materialized_type(arg_ty) else: 0
         if kind == NodeKind.NK_TYPE_GENERIC and (is_vector_symbol(ast.get_data0(type_node as NodeId)) or is_mask_symbol(ast.get_data0(type_node as NodeId))) and ast.get_data2(type_node as NodeId) == 2:
             let vs_start = ast.get_data1(type_node as NodeId)
             let vs_a0 = ast.get_extra(vs_start)
@@ -15311,6 +15414,11 @@ impl Sema:
             if arr_generic_len < 0:
                 return 0
             return find_exact_type(TypeKind.TY_ARRAY, arr_elem, arr_generic_len as i32, 0) as i32
+        if kind == NodeKind.NK_TYPE_GENERIC and is_materialized_symbol(ast.get_data0(type_node as NodeId)):
+            if ast.get_data2(type_node as NodeId) != 1:
+                sema_phase_bug("BUG: frozen Materialized type has wrong arg count")
+            let arg_ty = resolve_type_node_with_subst_frozen(ast.get_extra(ast.get_data1(type_node as NodeId)), self_ty, subst_names, subst_types)
+            return if arg_ty != 0: eval_materialized_type_frozen(arg_ty) else: 0
         if kind == NodeKind.NK_TYPE_GENERIC and (is_vector_symbol(ast.get_data0(type_node as NodeId)) or is_mask_symbol(ast.get_data0(type_node as NodeId))) and ast.get_data2(type_node as NodeId) == 2:
             let vs_start = ast.get_data1(type_node as NodeId)
             if is_mask_symbol(ast.get_data0(type_node as NodeId)):
@@ -20664,6 +20772,126 @@ impl Sema:
             return true
         false
 
+    // D272 (§3.8b): detect when a returned or stored ephemeral container
+    // (such as `List[&str]`) came from a generic consumer returning `List[T]`
+    // over `<src>.iter()` where `T` holds copyable views, and attach teaching
+    // diagnostics offering `Materialized[T]`, `.into_iter()` (ONLY when the
+    // caller owns `<src>`), and `|> collect[...]()`.
+    mut fn attach_materialized_cliff_notes(mut diag: Diagnostic, expr_node: i32, container_ty: i32) -> Diagnostic:
+        if expr_node <= 0 or container_ty <= 0:
+            return diag
+        let cr = resolve_alias(container_ty as TypeId) as i32
+        if get_type_kind(cr as TypeId) != TypeKind.TY_GENERIC_INST:
+            return diag
+        let csg = std_generic_of(cr)
+        let is_container = csg == StdGeneric.List or csg == StdGeneric.HashSet or csg == StdGeneric.BTreeSet or csg == StdGeneric.HashMap or csg == StdGeneric.BTreeMap
+        if not is_container:
+            return diag
+        var view_elem_ty: i32 = 0
+        for ai in 0..get_generic_inst_arg_count(cr):
+            let arg_ty = get_generic_inst_arg(cr, ai)
+            if arg_ty > 0 and eval_materialized_type(arg_ty) != arg_ty:
+                view_elem_ty = arg_ty
+                break
+        if view_elem_ty == 0:
+            return diag
+        var cur = expr_node
+        while cur > 0:
+            let ck = ast.kind(cur as NodeId)
+            if ck == NodeKind.NK_GROUPED or ck == NodeKind.NK_NO_SUSPEND:
+                cur = ast.get_data0(cur as NodeId)
+            else if ck == NodeKind.NK_BLOCK and ast.get_data2(cur as NodeId) != 0:
+                cur = ast.get_data2(cur as NodeId)
+            else:
+                break
+        var via_binding_sym: i32 = 0
+        if cur > 0 and ast.kind(cur as NodeId) == NodeKind.NK_IDENT:
+            let sym = ast.get_data0(cur as NodeId)
+            if binding_value_nodes.contains(sym):
+                via_binding_sym = sym
+                cur = binding_value_nodes.get(sym).unwrap()
+                while cur > 0 and ast.kind(cur as NodeId) == NodeKind.NK_GROUPED:
+                    cur = ast.get_data0(cur as NodeId)
+        if cur <= 0 or ast.kind(cur as NodeId) != NodeKind.NK_CALL:
+            return diag
+        let callee = ast.get_data0(cur as NodeId)
+        let callee_kind = ast.kind(callee as NodeId)
+        if callee_kind != NodeKind.NK_IDENT and callee_kind != NodeKind.NK_TYPE_GENERIC:
+            return diag
+        let fn_sym = ast.get_data0(callee as NodeId)
+        let fn_node = generic_fn_nodes.get(fn_sym) ?? 0
+        if fn_node <= 0:
+            return diag
+        let meta = ast.find_fn_meta(fn_node as NodeId)
+        if meta < 0:
+            return diag
+        let ret_node = ast.fn_meta_ret(meta)
+        if ret_node <= 0 or ast.kind(ret_node as NodeId) != NodeKind.NK_TYPE_GENERIC:
+            return diag
+        let tp_start = ast.fn_meta_tp_start(meta)
+        let tp_count = ast.fn_meta_tp_count(meta)
+        var ret_tp_sym: i32 = 0
+        let ret_arg_start = ast.get_data1(ret_node as NodeId)
+        for rai in 0..ast.get_data2(ret_node as NodeId):
+            let ra = ast.get_extra(ret_arg_start + rai)
+            if ast.kind(ra as NodeId) == NodeKind.NK_TYPE_NAMED:
+                let rsym = ast.get_data0(ra as NodeId)
+                if type_param_exists(tp_start, tp_count, rsym):
+                    ret_tp_sym = rsym
+                    break
+        if ret_tp_sym == 0:
+            return diag
+        let arg_start = ast.get_data1(cur as NodeId)
+        let arg_count = ast.get_data2(cur as NodeId)
+        var iter_arg_idx: i32 = -1
+        var iter_src_node: i32 = 0
+        for ci in 0..arg_count:
+            var a = ast.get_extra(arg_start + ci)
+            while a > 0 and ast.kind(a as NodeId) == NodeKind.NK_GROUPED:
+                a = ast.get_data0(a as NodeId)
+            if a > 0 and ast.kind(a as NodeId) == NodeKind.NK_CALL and ast.get_data2(a as NodeId) == 0:
+                let a_callee = ast.get_data0(a as NodeId)
+                if ast.kind(a_callee as NodeId) == NodeKind.NK_FIELD_ACCESS and pool_resolve(ast.get_data1(a_callee as NodeId)) == "iter":
+                    iter_arg_idx = ci
+                    iter_src_node = ast.get_data0(a_callee as NodeId)
+                    break
+        if iter_arg_idx < 0 or iter_src_node <= 0:
+            return diag
+        while iter_src_node > 0 and ast.kind(iter_src_node as NodeId) == NodeKind.NK_GROUPED:
+            iter_src_node = ast.get_data0(iter_src_node as NodeId)
+        var caller_owns_source = false
+        if ast.kind(iter_src_node as NodeId) == NodeKind.NK_IDENT:
+            let src_sym = ast.get_data0(iter_src_node as NodeId)
+            let src_ty = scope_lookup(src_sym)
+            let is_ref_ty = src_ty > 0 and get_type_kind(resolve_alias(src_ty as TypeId)) == TypeKind.TY_REF
+            let is_view_bind = scope_is_view_bound(src_sym) != 0
+            let is_mut_p = ident_is_mut_param(src_sym)
+            let is_borrowed_self = param_index_for_sym(src_sym) == 0 and current_fn_sig_idx >= 0 and (sig_receiver_mode(current_fn_sig_idx) == ReceiverMode.Read or sig_receiver_mode(current_fn_sig_idx) == ReceiverMode.Mut)
+            caller_owns_source = src_ty > 0 and not is_ref_ty and not is_view_bind and not is_mut_p and not is_borrowed_self
+        let fn_name = with_str_clone_ref(pool_resolve(fn_sym))
+        let tp_name = with_str_clone_ref(pool_resolve(ret_tp_sym))
+        let container_base = with_str_clone_ref(pool_resolve(ast.get_data0(ret_node as NodeId)))
+        let src_text = render_expr(ast, pool, iter_src_node as NodeId, 0)
+        let call_text = render_expr(ast, pool, cur as NodeId, 0)
+        if via_binding_sym != 0:
+            let bind_name = with_str_clone_ref(pool_resolve(via_binding_sym))
+            diag.add_label(Span { file: local_file_id, start: ast.get_start(cur as NodeId), end: ast.get_end(cur as NodeId) }, f"`{bind_name}` came from `{call_text}`")
+        diag.add_note(f"`{fn_name}` preserves its iterator's element type (`{tp_name} = {type_name(view_elem_ty)}` from `{src_text}.iter()`), so it returns views into `{src_text}`")
+        diag.add_help(f"if you can change `{fn_name}`, materialize copyable elements in its signature: `-> {container_base}[Materialized[{tp_name}]]`")
+        if caller_owns_source:
+            var into_call = fn_name ++ "("
+            for ci2 in 0..arg_count:
+                if ci2 > 0:
+                    into_call = into_call ++ ", "
+                if ci2 == iter_arg_idx:
+                    into_call = into_call ++ src_text ++ ".into_iter()"
+                else:
+                    into_call = into_call ++ render_expr(ast, pool, ast.get_extra(arg_start + ci2) as NodeId, 0)
+            into_call = into_call ++ ")"
+            diag.add_help(f"if ownership transfer is intended, pass an owning iterator: `{into_call}`")
+        diag.add_help(f"if you cannot change `{fn_name}`, materialize at the call site: `{call_text} |> collect[{container_base}]()`")
+        diag
+
     mut fn check_returned_ephemeral_value_origins(expr_node: i32, report_node: i32):
         if expr_node == 0:
             return
@@ -20691,6 +20919,7 @@ impl Sema:
                     else:
                         var diag = Diagnostic.err("returned ephemeral value may outlive its origin '" ++ origin_name ++ "'", Span { file: local_file_id, start: ast.get_start(report_node as NodeId), end: ast.get_end(report_node as NodeId) })
                         diag = with_facade_dependency_notes(diag, ty)
+                        diag = attach_materialized_cliff_notes(diag, expr_node, ty)
                         diags.emit(diag)
                 return
 
@@ -24948,8 +25177,10 @@ impl Sema:
                             if fe_kind != TypeKind.TY_PTR and fe_kind != TypeKind.TY_FN and expr_is_ephemeral_value(f_value) and type_is_ephemeral_value(field_expected) == false and not has_detaching_contextual_copy(f_value) and type_holds_callable(field_expected, 0) == false:
                                 if type_is_iterator(val_ty as i32):
                                     emit_error_with_help("cannot store lazy iterator '" ++ type_name(val_ty as i32) ++ "' in non-ephemeral struct '" ++ pool_resolve(name) ++ "': it borrows its source sequence (§5.2, §13.5)", f_value, "materialize it into an owned collection with `.collect[List]()`")
-                                else:
-                                    emit_error("ephemeral value cannot be stored in non-ephemeral struct '" ++ pool_resolve(name) ++ "' (§5.2, §8.3)", f_value)
+                                else if suppress_errors == 0:
+                                    var diag = Diagnostic.err("ephemeral value cannot be stored in non-ephemeral struct '" ++ pool_resolve(name) ++ "' (§5.2, §8.3)", Span { file: local_file_id, start: ast.get_start(f_value as NodeId), end: ast.get_end(f_value as NodeId) })
+                                    diag = attach_materialized_cliff_notes(diag, f_value, val_ty as i32)
+                                    diags.emit(diag)
                     // #605: a whole non-Copy local moved into a struct field is
                     // consumed (use-after-move + drop-once), like a let-binding
                     // value. D32 (§2.2) retires #605's plain-identifier
@@ -34491,6 +34722,8 @@ impl Sema:
 
         if kind == NodeKind.NK_TYPE_GENERIC:
             let base_sym = ast.get_data0(type_node as NodeId)
+            if is_materialized_symbol(base_sym):
+                return
             let resolved = resolve_alias(arg_tid as TypeId)
             // §4.3d: `Vector[T, N]` binds T from the argument's lane type
             // and a generic N from its lane count.
@@ -34603,7 +34836,7 @@ impl Sema:
         for ti in 0..tp_count:
             let tp_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
-            let concrete_tid = lookup_generic_subst(tp_name)
+            let concrete_tid = if tp_name < 0: resolve_type_node_with_current_subst(-tp_name, 0) else: lookup_generic_subst(tp_name)
             for bi in 0..bound_count:
                 let trait_sym = ast.get_extra(pos + 2 + bi)
                 let trait_name = with_str_clone_ref(pool_resolve(trait_sym))
@@ -34618,7 +34851,7 @@ impl Sema:
                 obligation_nodes.push(call_node)
                 if type_implements_trait(concrete_tid, trait_sym) == false:
                     let type_str = type_name(concrete_tid)
-                    let tp_str = with_str_clone_ref(pool_resolve(tp_name))
+                    let tp_str = if tp_name < 0: type_str else: with_str_clone_ref(pool_resolve(tp_name))
                     emit_error("type '" ++ type_str ++ "' does not implement trait '" ++ trait_name ++ "' required by bound '" ++ tp_str ++ ": " ++ trait_name ++ "'", call_node)
             pos = pos + 2 + bound_count
 
@@ -34704,6 +34937,12 @@ impl Sema:
             let gi_base = ast.get_data0(ret_node as NodeId)
             let gi_extra = ast.get_data1(ret_node as NodeId)
             let gi_argc = ast.get_data2(ret_node as NodeId)
+            if is_materialized_symbol(gi_base):
+                if gi_argc != 1:
+                    emit_error("Materialized expects exactly one type argument (§3.8b)", ret_node)
+                    return 0
+                let arg_ty = resolve_generic_return_type_node(ast.get_extra(gi_extra), tp_start, tp_count)
+                return if arg_ty != 0: eval_materialized_type(arg_ty) else: 0
             let range_inclusive = canonical_range_type_constructor_inclusive(gi_base)
             if range_inclusive >= 0:
                 if gi_argc != 1:
@@ -35472,6 +35711,12 @@ impl Sema:
             let base_sym = ast.get_data0(type_node as NodeId)
             let extra_start = ast.get_data1(type_node as NodeId)
             let arg_count = ast.get_data2(type_node as NodeId)
+            if is_materialized_symbol(base_sym):
+                if arg_count != 1:
+                    emit_error("Materialized expects exactly one type argument (§3.8b)", type_node)
+                    return 0
+                let arg_ty = resolve_type_node_with_current_subst(ast.get_extra(extra_start), self_ty)
+                return if arg_ty != 0: eval_materialized_type(arg_ty) else: 0
             let range_inclusive = canonical_range_type_constructor_inclusive(base_sym)
             if range_inclusive >= 0:
                 if arg_count != 1:
@@ -38029,6 +38274,8 @@ impl Sema:
                             effect_note_origin_node = node
                             note_param_effect(val_sym, EFF_STORE_IN_RECEIVER)
                             effect_note_origin_node = 0
+        if has_detaching_contextual_copy(value):
+            return
         let value_carries = value_ty <= 0 or type_can_carry_view(value_ty) or expr_is_ephemeral_task(value) or expr_is_ephemeral_value(value)
         if not value_carries and not type_can_carry_view(slot_ty):
             return

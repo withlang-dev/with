@@ -1611,6 +1611,9 @@ impl Sema:
             return
         if kind == NodeKind.NK_TYPE_GENERIC:
             let base = ast.get_data0(type_node as NodeId)
+            if is_materialized_symbol(base) and ast.get_data2(type_node as NodeId) == 1:
+                collect_value_type_deps(ast.get_extra(ast.get_data1(type_node as NodeId)))
+                return
             if type_decl_nodes.contains(base):
                 cycle_dep_syms.push(base)
                 cycle_dep_nodes.push(type_node)
@@ -1685,6 +1688,8 @@ impl Sema:
             return false
         if kind == NodeKind.NK_TYPE_GENERIC:
             let base = ast.get_data0(type_node as NodeId)
+            if is_materialized_symbol(base) and ast.get_data2(type_node as NodeId) == 1:
+                return type_node_holds_sym_by_value(ast.get_extra(ast.get_data1(type_node as NodeId)), sym, depth + 1)
             let args_start = ast.get_data1(type_node as NodeId)
             for ai in 0..ast.get_data2(type_node as NodeId):
                 if type_node_holds_sym_by_value(ast.get_extra(args_start + ai), sym, depth) and generic_holds_param_by_value(base, ai, depth + 1):
@@ -4000,6 +4005,12 @@ impl Sema:
 
         if kind == NodeKind.NK_TYPE_GENERIC:
             let base_sym = ast.get_data0(node as NodeId)
+            if is_materialized_symbol(base_sym) and type_param_exists_in_impl_context(tp_start, tp_count, impl_node, base_sym) == false:
+                if ast.get_data2(node as NodeId) != 1:
+                    emit_error("Materialized expects exactly one type argument (§3.8b)", node)
+                    return
+                validate_type_expr_with_impl_type_params(ast.get_extra(ast.get_data1(node as NodeId)), tp_start, tp_count, impl_node)
+                return
             let base_prim = primitive_type_by_sym(base_sym)
             // `Range[T]` / `RangeInclusive[T]` are the built-in range
             // constructors (§4.7), spellable in a generic signature.
@@ -4031,8 +4042,11 @@ impl Sema:
         for wi in 0..where_count:
             let wp_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
-            // Validate type param references a known type parameter
-            if type_param_exists(tp_start, tp_count, wp_name) == false:
+            // Validate where-clause LHS: either a bare type parameter (> 0) or
+            // a negated type-expression NodeId (< 0, e.g. `Materialized[T]: Key`).
+            if wp_name < 0:
+                validate_type_expr_with_impl_type_params(-wp_name, tp_start, tp_count, impl_node_for_method_decl(fn_node))
+            else if type_param_exists(tp_start, tp_count, wp_name) == false:
                 let wp_str = with_str_clone_ref(pool_resolve(wp_name))
                 emit_error("where clause references unknown type parameter '" ++ wp_str ++ "'", fn_node)
             // Validate each bound references a known trait

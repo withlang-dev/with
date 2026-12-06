@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D272 — `Materialized[T]` built-in type operator and §3.8 componentwise conversion of built-in structural carriers (ruled; extends D139, D142, D179, D271)](2026-12-06-D272-materialized-type-operator-and-carrier-d139.md)
 - [D271 — Callable parameter adaptation by D139 and forbidding `==`, `!=`, ordering, and `Key` on `fn(A) -> R` while keeping `extern "C" fn` (ruled; extends D96, D139)](2026-12-06-D271-callable-parameter-adaptation-and-fn-identity.md)
 - [D270 — Bootstrap via checked-in raw `bootstrap/with1.wasm` and generated C strictly from `tools/wasm2c.with` (ruled, 7 conditions; `#2363`)](2026-12-05-D270-with1-wasm-and-generated-bootstrap-c.md)
 - [D269 — PR `:battery` vs nightly/`:release-checks` tiering and parallel `battery-uat` (ruled; extends D131)](2026-12-05-D269-pr-battery-vs-nightly-tiering-and-parallel-uat.md)

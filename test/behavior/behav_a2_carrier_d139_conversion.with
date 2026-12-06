@@ -1,0 +1,82 @@
+//! expect-stdout: opt=alpha push_len=3 res_ok=hi res_err=7 tup=hi:42 nested=hi:42 move_drops=2 ref_carrier=42:hi
+// A2 (§3.8): componentwise conversion of built-in structural carriers
+// (Option, Result, fixed-arity tuples) under explicit demand, including
+// detaching copyable views, moving owned resource components once, and
+// nested carriers across let/call/return/struct/join positions.
+
+global var DROPS: i32 = 0
+
+type File { id: i32 }
+impl Drop for File:
+    move fn drop():
+        DROPS += 1
+
+type Holder {
+    opt: Option[str],
+    pair: (str, i32),
+}
+
+fn take_opt(o: Option[str]) -> str: o ?? "empty"
+
+fn ret_res_ok(s: &str) -> Result[str, i32]:
+    let r: Result[&str, &i32] = Ok(s)
+    r
+
+fn ret_res_err(n: &i32) -> Result[str, i32]:
+    let r: Result[&str, &i32] = Err(n)
+    r
+
+fn main:
+    // 1. Explicit Option[str] demand detaches from xs so xs.push succeeds
+    var xs: List[str] = ["alpha".to_owned(), "beta".to_owned()]
+    let first_owned: Option[str] = xs.first()
+    xs.push("gamma".to_owned())
+    let opt_val = take_opt(xs.first())
+    assert(first_owned.unwrap() == "alpha")
+
+    // 2. Result[&str, &i32] -> Result[str, i32] (both Ok and Err)
+    let hi = "hi".to_owned()
+    let seven: i32 = 7
+    let rok = ret_res_ok(&hi)
+    let rerr = ret_res_err(&seven)
+    let ok_s = match rok:
+        Ok(v) => v
+        Err(_) => ""
+    let err_n = match rerr:
+        Ok(_) => 0
+        Err(e) => e
+
+    // 3. Tuple (&str, &i32) -> (str, i32) and struct field demand
+    let forty_two: i32 = 42
+    let p: (&str, &i32) = (&hi, &forty_two)
+    let p_owned: (str, i32) = p
+    let h = Holder { opt: xs.first(), pair: p }
+    assert(h.opt.unwrap() == "alpha" and h.pair.0 == "hi")
+
+    // 4. Nested Option[(&str, &i32)] -> Option[(str, i32)] and if-join
+    let nested_src: Option[(&str, &i32)] = Some(p)
+    let nested_dst: Option[(str, i32)] = if true: nested_src else: None
+    let np = nested_dst.unwrap()
+
+    // 5. Owned resource component moves once (tuple and Option[tuple])
+    let drops_before = DROPS
+    if true:
+        let t_src: (&i32, File) = (&forty_two, File { id: 1 })
+        let t_dst: (i32, File) = t_src
+        assert(t_dst.0 == 42 and t_dst.1.id == 1)
+
+        let o_src: Option[(&i32, File)] = Some((&seven, File { id: 2 }))
+        let o_dst: Option[(i32, File)] = o_src
+        assert(o_dst.unwrap().1.id == 2)
+    let move_drops = DROPS - drops_before
+
+    // 6. Borrowed Copy carrier: &(&i32, &str) -> (i32, str) and &Option[&str] -> Option[str]
+    let p2: (&i32, &str) = (&forty_two, &hi)
+    let rp2: &(&i32, &str) = &p2
+    let mat_p2: (i32, str) = rp2
+    let opt_s: Option[&str] = Some(&hi)
+    let ropt_s: &Option[&str] = &opt_s
+    let mat_opt_s: Option[str] = ropt_s
+    assert(mat_opt_s.unwrap() == "hi")
+
+    print(f"opt={opt_val} push_len={xs.len()} res_ok={ok_s} res_err={err_n} tup={p_owned.0}:{p_owned.1} nested={np.0}:{np.1} move_drops={move_drops} ref_carrier={mat_p2.0}:{mat_p2.1}")

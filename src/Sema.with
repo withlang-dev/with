@@ -7819,6 +7819,130 @@ impl Sema:
             return true
         false
 
+    // §3.8b (D272): built-in type operator `Materialized[T]`.
+    fn is_materialized_symbol(sym: i32) -> bool:
+        lookup_named_type_visible(sym) == 0 and pool_resolve_symbol(sym) == "Materialized"
+
+    // §3.8b (D272): closed four-clause evaluation of `Materialized[T]`.
+    // 1. `&...&U` (1+ leading `&` layers, `U` not ref) with `U: Copy` -> `Materialized[U]`
+    // 2. `&...&Res` (1+ leading `&` layers, `Res` not ref) with `Res` not `Copy` -> `&Res`
+    // 3. Built-in structural carriers (`Option`, `Result`, fixed-arity tuples) recurse on components.
+    // 4. All other types evaluate to themselves unchanged (containers and user types are never traversed).
+    mut fn eval_materialized_type(tid: i32) -> i32:
+        if tid <= 0:
+            return 0
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let kind = get_type_kind(resolved as TypeId)
+        if kind == TypeKind.TY_REF:
+            if get_type_d1(resolved as TypeId) != 0:
+                return tid
+            var cur = resolved
+            var single_ref = resolved
+            var depth = 0
+            while get_type_kind(cur as TypeId) == TypeKind.TY_REF and get_type_d1(cur as TypeId) == 0 and depth < 32:
+                single_ref = cur
+                let next = get_type_d0(cur as TypeId)
+                if next <= 0:
+                    return tid
+                cur = resolve_alias(next as TypeId) as i32
+                depth += 1
+            if get_type_kind(cur as TypeId) == TypeKind.TY_REF:
+                return tid
+            if is_copy(cur as TypeId) != 0:
+                return eval_materialized_type(cur)
+            return single_ref
+        if kind == TypeKind.TY_TUPLE:
+            let te_start = get_type_d0(resolved as TypeId)
+            let elem_count = get_type_d1(resolved as TypeId)
+            var changed = false
+            let elems = []
+            for ei in 0..elem_count:
+                let orig = type_extra[te_start + ei]
+                let mat = eval_materialized_type(orig)
+                if mat != orig:
+                    changed = true
+                elems.push(mat)
+            if not changed:
+                return tid
+            return ensure_tuple_type(elems, elem_count) as i32
+        if kind == TypeKind.TY_GENERIC_INST:
+            let sg = std_generic_of(resolved)
+            if sg == StdGeneric.Option and get_generic_inst_arg_count(resolved) == 1:
+                let a = get_generic_inst_arg(resolved, 0)
+                let ma = eval_materialized_type(a)
+                if ma == a:
+                    return tid
+                let args = [ma]
+                return ensure_generic_inst_type_for_template(get_type_d0(resolved as TypeId), generic_inst_template_tid(resolved), args, 1) as i32
+            if sg == StdGeneric.Result and get_generic_inst_arg_count(resolved) == 2:
+                let a = get_generic_inst_arg(resolved, 0)
+                let e = get_generic_inst_arg(resolved, 1)
+                let ma = eval_materialized_type(a)
+                let me = eval_materialized_type(e)
+                if ma == a and me == e:
+                    return tid
+                let args = [ma, me]
+                return ensure_generic_inst_type_for_template(get_type_d0(resolved as TypeId), generic_inst_template_tid(resolved), args, 2) as i32
+        tid
+
+    // Frozen read twin of `eval_materialized_type` for MIR/Codegen consumers.
+    fn eval_materialized_type_frozen(tid: i32) -> i32:
+        if tid <= 0:
+            return 0
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let kind = get_type_kind(resolved as TypeId)
+        if kind == TypeKind.TY_REF:
+            if get_type_d1(resolved as TypeId) != 0:
+                return tid
+            var cur = resolved
+            var single_ref = resolved
+            var depth = 0
+            while get_type_kind(cur as TypeId) == TypeKind.TY_REF and get_type_d1(cur as TypeId) == 0 and depth < 32:
+                single_ref = cur
+                let next = get_type_d0(cur as TypeId)
+                if next <= 0:
+                    return tid
+                cur = resolve_alias(next as TypeId) as i32
+                depth += 1
+            if get_type_kind(cur as TypeId) == TypeKind.TY_REF:
+                return tid
+            if is_copy_frozen(cur as TypeId) != 0:
+                return eval_materialized_type_frozen(cur)
+            return single_ref
+        if kind == TypeKind.TY_TUPLE:
+            let te_start = get_type_d0(resolved as TypeId)
+            let elem_count = get_type_d1(resolved as TypeId)
+            var changed = false
+            let elems = []
+            for ei in 0..elem_count:
+                let orig = type_extra[te_start + ei]
+                let mat = eval_materialized_type_frozen(orig)
+                if mat != orig:
+                    changed = true
+                elems.push(mat)
+            if not changed:
+                return tid
+            return find_tuple_type(elems, elem_count) as i32
+        if kind == TypeKind.TY_GENERIC_INST:
+            let sg = std_generic_of(resolved)
+            if sg == StdGeneric.Option and get_generic_inst_arg_count(resolved) == 1:
+                let a = get_generic_inst_arg(resolved, 0)
+                let ma = eval_materialized_type_frozen(a)
+                if ma == a:
+                    return tid
+                let args = [ma]
+                return find_generic_inst_type_for_template(get_type_d0(resolved as TypeId), generic_inst_template_tid(resolved), args, 1) as i32
+            if sg == StdGeneric.Result and get_generic_inst_arg_count(resolved) == 2:
+                let a = get_generic_inst_arg(resolved, 0)
+                let e = get_generic_inst_arg(resolved, 1)
+                let ma = eval_materialized_type_frozen(a)
+                let me = eval_materialized_type_frozen(e)
+                if ma == a and me == e:
+                    return tid
+                let args = [ma, me]
+                return find_generic_inst_type_for_template(get_type_d0(resolved as TypeId), generic_inst_template_tid(resolved), args, 2) as i32
+        tid
+
     mut fn fixed_string_type_from_length_node(length_node: i32) -> i32:
         let length = int_literal_i64_value(length_node)
         if length.ok == 0:
@@ -8180,6 +8304,16 @@ impl Sema:
 
     mut fn resolve_generic_type(node: i32) -> i32:
         var gi_base_sym = ast.get_data0(node as NodeId)
+        if is_materialized_symbol(gi_base_sym):
+            let gi_arg_count = ast.get_data2(node as NodeId)
+            if gi_arg_count != 1:
+                emit_error("Materialized expects exactly one type argument (§3.8b)", node)
+                return 0
+            let gi_extra_start = ast.get_data1(node as NodeId)
+            let arg_tid = resolve_type_expr(ast.get_extra(gi_extra_start))
+            if arg_tid == 0:
+                return 0
+            return eval_materialized_type(arg_tid as i32)
         if is_vector_symbol(gi_base_sym) or is_mask_symbol(gi_base_sym):
             let vg_count = ast.get_data2(node as NodeId)
             let vg_start = ast.get_data1(node as NodeId)

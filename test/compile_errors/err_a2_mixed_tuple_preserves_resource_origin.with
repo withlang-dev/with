@@ -1,0 +1,24 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin 'f'
+//! expect-check-fail: cannot mutate `files` while `m` is a live view into it
+//! expect-check-fail-not: type mismatch
+//! expect-check-fail-not: return type mismatch
+// A2 (§3.8, §3.8b): converting (&str, &File) to (str, &File) detaches str
+// but MUST preserve &File's view origin (reject escaping and mutating source).
+
+type File { fd: i32 }
+impl Drop for File:
+    move fn drop(): ()
+
+fn bad_escape(s: &str) -> (str, &File):
+    let f = File { fd: 1 }
+    let p: (&str, &File) = (s, &f)
+    p
+
+fn main:
+    var files: List[File] = []
+    files.push(File { fd: 10 })
+    let s = "hi".to_owned()
+    let p: (&str, &File) = (&s, &files[0])
+    let m: (str, &File) = p
+    files.push(File { fd: 20 })
+    print(f"{m.0}:{m.1.fd}")

@@ -1,0 +1,65 @@
+//! expect-debug-alloc: leak count=0
+// A2 (§3.8, §3.8b): verify zero leaks and zero double drops across
+// Materialized[T], gather, Option/Result/tuple carrier conversions,
+// File: Drop moves, str retains, and D120 List[str] COW retains.
+
+global var FILE_DROPS: i32 = 0
+
+type File { name: str }
+impl Drop for File:
+    move fn drop():
+        FILE_DROPS += 1
+
+fn gather[T, I: Iter[T]](xs: I) -> List[Materialized[T]]:
+    var out: List[Materialized[T]] = []
+    for item in xs:
+        out.push(item)
+    out
+
+fn main:
+    var words: List[str] = [f"alpha-{1}", f"beta-{2}", f"gamma-{3}"]
+    let g1: List[str] = gather(words.iter())
+    assert(g1.len() == 3)
+
+    let first_s: Option[str] = words.first()
+    words.push(f"delta-{4}")
+    assert(first_s.unwrap() == "alpha-1")
+
+    var nums: List[i32] = [10, 20, 30, 40]
+    let pairs: List[(str, i32)] = gather(words.iter().zip(nums.iter()))
+    assert(pairs.len() == 4 and pairs[3].0 == "delta-4")
+
+    if true:
+        var files: List[File] = []
+        files.push(File { name: f"f-{1}" })
+        files.push(File { name: f"f-{2}" })
+        let fviews: List[&File] = gather(files.iter())
+        assert(fviews.len() == 2)
+        let mixed: List[(str, &File)] = gather(words.iter().zip(files.iter()))
+        assert(mixed.len() == 2 and mixed[0].1.name == "f-1")
+    assert(FILE_DROPS == 2)
+
+    if true:
+        let k: i32 = 77
+        let src_t: (&i32, File) = (&k, File { name: f"moved-{1}" })
+        let dst_t: (i32, File) = src_t
+        assert(dst_t.0 == 77)
+
+        let src_o: Option[(&i32, File)] = Some((&k, File { name: f"moved-{2}" }))
+        let dst_o: Option[(i32, File)] = src_o
+        assert(dst_o.unwrap().0 == 77)
+
+        let src_r: Result[(&i32, File), &str] = Ok((&k, File { name: f"moved-{3}" }))
+        let dst_r: Result[(i32, File), str] = src_r
+        assert(dst_r.unwrap().0 == 77)
+
+        let err_s = f"boom-{9}"
+        let src_re: Result[(&i32, File), &str] = Err(&err_s)
+        let dst_re: Result[(i32, File), str] = src_re
+        assert(dst_re.is_err())
+    assert(FILE_DROPS == 5)
+
+    // D120 COW retain via Materialized[&List[str]]
+    var cow_copy: Materialized[&List[str]] = &words
+    cow_copy.push(f"eps-{5}")
+    assert(words.len() == 4 and cow_copy.len() == 5)

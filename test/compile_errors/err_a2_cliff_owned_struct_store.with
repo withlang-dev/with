@@ -1,0 +1,23 @@
+//! expect-check-fail: Materialized[T]
+//! expect-check-fail: names.into_iter()
+//! expect-check-fail: collect[List]()
+// A2 (cliff diagnostic variant b1): storing List[&str] in a non-ephemeral
+// struct field from an owned local's .iter() teaches Materialized[T],
+// .into_iter() (caller owns names), and collect[List]().
+
+type Report { winners: List[str] }
+
+fn top_k[T: Ord, I: Iter[T]](xs: I, k: isize) -> List[T]:
+    var out: List[T] = []
+    for item in xs:
+        if out.len() < k:
+            out.push(item)
+    out
+
+fn make_report() -> Report:
+    let names: List[str] = ["b", "a", "c"]
+    let winners = top_k(names.iter(), 2)
+    Report { winners: winners }
+
+fn main:
+    let _ = make_report()

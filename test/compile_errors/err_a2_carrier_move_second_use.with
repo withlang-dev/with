@@ -1,0 +1,15 @@
+//! expect-check-fail: use of moved value
+// A2 (§3.8): componentwise conversion of a carrier holding an owned resource
+// ((&i32, File) -> (i32, File)) moves the source under ordinary move rules,
+// rejecting any second use.
+
+type File { fd: i32 }
+impl Drop for File:
+    move fn drop(): ()
+
+fn main:
+    let n: i32 = 42
+    let src: (&i32, File) = (&n, File { fd: 7 })
+    let dst: (i32, File) = src
+    let _ = dst.1.fd
+    let _ = src.1.fd
