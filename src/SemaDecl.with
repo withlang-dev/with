@@ -2372,6 +2372,7 @@ impl Sema:
                 for pi in 0..param_count:
                     validate_type_expr_with_impl_type_params(ast.fn_param_type(param_start, pi), bi_tp_start, bi_tp_count, bi_impl, node)
                 validate_type_expr_with_impl_type_params(ret_node, bi_tp_start, bi_tp_count, bi_impl, node)
+                validate_type_param_bounds(node, bi_tp_start, bi_tp_count, bi_impl)
                 validate_where_clause(node, bi_tp_start, bi_tp_count)
                 if self_type_id != 0:
                     named_types.remove(self_sym)
@@ -2410,7 +2411,8 @@ impl Sema:
                 validate_type_expr_with_impl_type_params(p_type_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node, node)
             refuse_dyn_by_value_params(ret_node, false)
             validate_type_expr_with_impl_type_params(ret_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node, node)
-            // Validate where clause references
+            // Validate inline type-parameter bounds and where clause references
+            validate_type_param_bounds(node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node)
             validate_where_clause(node, ast.fn_meta_tp_start(meta), tp_count)
             if self_type_id != 0:
                 named_types.remove(self_sym)
@@ -3686,6 +3688,7 @@ impl Sema:
                     let ext_arg_start = ast.get_data1(ext_target_nd)
                     for eai in 0..ast.get_data2(ext_target_nd):
                         validate_type_expr_with_impl_type_params(ast.get_extra(ext_arg_start + eai), ext_tp_start, ext_tp_count, node)
+                validate_type_param_bounds(node, ext_tp_start, ext_tp_count, node)
                 validate_where_clause(node, ext_tp_start, ext_tp_count)
                 in_impl_header = prev_in_impl_header
                 return
@@ -3862,6 +3865,7 @@ impl Sema:
             // Blanket impl: collect bounds and register
             let tp_start = ast.state.impl_type_params[(tp_meta_idx + 1)]
             let tp_count = ast.state.impl_type_params[(tp_meta_idx + 2)]
+            validate_type_param_bounds(node, tp_start, tp_count, node)
             validate_where_clause(node, tp_start, tp_count)
             let bound_start = blanket_bound_syms.len() as i32
             var total_bounds: i32 = 0
@@ -4312,6 +4316,18 @@ impl Sema:
                 let _ok = ensure_trait_object_safe(trait_sym, node)
             return
 
+    mut fn validate_type_param_bounds(decl_node: i32, tp_start: i32, tp_count: i32, encl_impl: i32):
+        var pos = tp_start
+        for _ in 0..tp_count:
+            let bound_count = ast.get_extra(pos + 1)
+            for bi in 0..bound_count:
+                let bound_extra_idx = pos + 2 + bi
+                let b_meta = ast.find_type_bound_args(bound_extra_idx)
+                if b_meta >= 0:
+                    for b_arg in ast.type_bound_arg_nodes(b_meta):
+                        validate_type_expr_with_impl_type_params(b_arg, tp_start, tp_count, encl_impl, decl_node)
+            pos = pos + 2 + bound_count
+
     mut fn validate_where_clause(fn_node: i32, tp_start: i32, tp_count: i32):
         let where_idx = ast.find_where_meta(fn_node as NodeId)
         if where_idx < 0:
@@ -4349,12 +4365,17 @@ impl Sema:
                     emit_error("where clause references unknown type parameter '" ++ wp_str ++ "'", fn_node)
             // Validate each bound references a known trait
             for bi in 0..bound_count:
-                let trait_sym = ast.get_extra(pos + 2 + bi)
+                let bound_extra_idx = pos + 2 + bi
+                let trait_sym = ast.get_extra(bound_extra_idx)
                 let trait_name = with_str_clone_ref(pool_resolve(trait_sym))
                 if trait_name == "type":
                     continue
                 if not lang_trait_syms.contains(trait_sym) and not trait_name_known(trait_sym):
                     emit_error("where clause references unknown trait '" ++ trait_name ++ "'", fn_node)
+                let b_meta = ast.find_type_bound_args(bound_extra_idx)
+                if b_meta >= 0:
+                    for b_arg in ast.type_bound_arg_nodes(b_meta):
+                        validate_type_expr_with_impl_type_params(b_arg, tp_start, tp_count, encl_impl, fn_node)
             pos = pos + 2 + bound_count
 
     fn type_decl_enum_tail(extra_start: i32, is_disc: bool) -> i32:
@@ -4525,6 +4546,7 @@ impl Sema:
             // including during this generic-template validation pass.
             update_decl_source_context(di)
             let tp_start = type_decl_tp_start(decl)
+            validate_type_param_bounds(decl, tp_start, tp_count, 0)
             validate_where_clause(decl, tp_start, tp_count)
             for value_node in type_decl_value_type_nodes(decl):
                 validate_type_expr_with_type_params(value_node, tp_start, tp_count, decl)

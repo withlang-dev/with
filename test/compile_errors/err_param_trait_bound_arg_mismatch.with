@@ -1,0 +1,37 @@
+//! expect-check-fail: type 'Boxed[i32]' does not implement trait 'MyFrom[str]'
+//! expect-check-fail: type 'Boxed[u8]' does not implement trait 'MyFrom[str]'
+//! expect-check-fail: type 'IntTarget' does not implement trait 'MyFrom[str]'
+
+trait MyFrom[E]:
+    fn make_zero() -> Self
+
+type Boxed[T] { val: i32 }
+
+impl[T] MyFrom[T] for Boxed[T]:
+    fn make_zero() -> Self: Boxed { val: 0 }
+
+type IntTarget { tag: i32 }
+
+impl MyFrom[i32] for IntTarget:
+    fn make_zero() -> Self: IntTarget { tag: 1 }
+
+extend[T] Iter[T]:
+    move fn collect_via[C: MyFrom[Materialized[T]]]() -> C:
+        let _ = self
+        C.make_zero()
+
+fn from_str_inline[C: MyFrom[str]]() -> C:
+    C.make_zero()
+
+fn from_where[T, I: Iter[T], C](_it: I) -> C where C: MyFrom[Materialized[T]]:
+    C.make_zero()
+
+fn main:
+    let _ok1: Boxed[str] = from_str_inline()
+    let nums: List[i32] = [1, 2]
+    let _ok2: Boxed[i32] = nums.iter().collect_via()
+    let _ok3: IntTarget = from_where(nums.iter())
+    let _bad1: Boxed[i32] = from_str_inline()
+    let strs: List[str] = ["a"]
+    let _bad2: Boxed[u8] = strs.iter().collect_via()
+    let _bad3: IntTarget = from_where(strs.iter())

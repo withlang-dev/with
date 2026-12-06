@@ -35528,8 +35528,20 @@ impl Sema:
             generic_subst_param_syms = saved_generic_call_subst_syms
             generic_subst_type_ids = saved_generic_call_subst_tys
             return 0
+        let subst_before_result = generic_subst_param_syms.len()
         bind_unbound_type_params_from_result(ret_node, tp_start, tp_count, call_node)
         bind_type_params_from_bounds_and_where(tp_start, tp_count, fn_node, call_node)
+        if generic_subst_param_syms.len() != subst_before_result:
+            let result_bounds_before = diags.count_by_severity(DiagSeverity.Error)
+            check_generic_trait_bounds(tp_start, tp_count, call_node)
+            if where_idx >= 0:
+                let where_start2: i32 = ast.state.where_meta[(where_idx + 1)]
+                let where_count2: i32 = ast.state.where_meta[(where_idx + 2)]
+                check_generic_trait_bounds(where_start2, where_count2, call_node)
+            if diags.count_by_severity(DiagSeverity.Error) != result_bounds_before:
+                generic_subst_param_syms = saved_generic_call_subst_syms
+                generic_subst_type_ids = saved_generic_call_subst_tys
+                return 0
         let ege_before = diags.count_by_severity(DiagSeverity.Error)
         ensure_generic_substitutions(tp_start, tp_count, param_start, param_count, call_node)
         // #598: an uninferable type param already got its one teaching
@@ -36511,21 +36523,39 @@ impl Sema:
                     let type_str = type_name(concrete_tid)
                     let tp_str = if tp_name < 0: type_str else: with_str_clone_ref(pool_resolve(tp_name))
                     emit_error("type '" ++ type_str ++ "' does not implement trait '" ++ trait_name ++ "' required by bound '" ++ tp_str ++ ": " ++ trait_name ++ "'", call_node)
-                else if trait_name == "Iter":
-                    // §13.5 (C.2): verify parameterized `Iter[E]` bound argument
-                    // matches the concrete iterator's yielded element type at the
-                    // call site (catching `xs.into_iter() |> chain(ys)` before
-                    // monomorphizing into `Chained.next()`).
+                else:
                     let b_meta = ast.find_type_bound_args(pos + 2 + bi)
                     if b_meta >= 0:
                         let b_args = ast.type_bound_arg_nodes(b_meta)
-                        if b_args.len() == 1:
+                        if trait_name == "Iter" and b_args.len() == 1:
+                            // §13.5 (C.2): verify parameterized `Iter[E]` bound argument
+                            // matches the concrete iterator's yielded element type at the
+                            // call site (catching `xs.into_iter() |> chain(ys)` before
+                            // monomorphizing into `Chained.next()`).
                             let exp_elem = resolve_type_node_with_current_subst(b_args[0], 0)
                             let act_elem = project_tuple_view_for_trait_arg(b_args[0], user_iter_element_type(concrete_tid))
                             if exp_elem != 0 and act_elem != 0 and not types_identical(exp_elem, act_elem):
                                 let b_arg_k = ast.kind(b_args[0] as NodeId)
                                 let b_tp_name = if b_arg_k == NodeKind.NK_TYPE_NAMED or b_arg_k == NodeKind.NK_IDENT: with_str_clone_ref(pool_resolve(ast.get_data0(b_args[0] as NodeId))) else: "T"
                                 emit_generic_subst_conflict(b_tp_name, exp_elem, act_elem, call_node)
+                        else if b_args.len() > 0:
+                            let exp_args = []
+                            var all_resolved = true
+                            for b_arg in b_args:
+                                let resolved_arg = resolve_type_node_with_current_subst(b_arg, 0)
+                                if resolved_arg == 0:
+                                    all_resolved = false
+                                    break
+                                exp_args.push(resolved_arg)
+                            if all_resolved and not type_satisfies_trait_bound_with_args(concrete_tid, trait_sym, exp_args):
+                                let type_str = type_name(concrete_tid)
+                                let tp_str = if tp_name < 0: type_str else: with_str_clone_ref(pool_resolve(tp_name))
+                                var rendered_args = ""
+                                for (ai, exp_arg) in exp_args.enumerate():
+                                    if ai > 0: rendered_args = rendered_args ++ ", "
+                                    rendered_args = rendered_args ++ type_name(exp_arg)
+                                let trait_with_args = f"{trait_name}[{rendered_args}]"
+                                emit_error(f"type '{type_str}' does not implement trait '{trait_with_args}' required by bound '{tp_str}: {trait_with_args}'", call_node)
             pos = pos + 2 + bound_count
 
     // A generic declaration's type node names what its own module sees, as
@@ -36843,10 +36873,23 @@ impl Sema:
                 let bound_count = ast.get_extra(pos + 1)
                 let concrete_tid = subst_list_lookup(subst_names, subst_types, tp_name)
                 for bi in 0..bound_count:
-                    let bound_trait = ast.get_extra(pos + 2 + bi)
+                    let bound_extra_idx = pos + 2 + bi
+                    let bound_trait = ast.get_extra(bound_extra_idx)
                     if concrete_tid == 0:
                         return false
-                    if type_implements_trait(concrete_tid, bound_trait) == false:
+                    if ast.find_type_bound_args(bound_extra_idx) >= 0:
+                        let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
+                        let saved_tys = sema_clone_i32_list(generic_subst_type_ids)
+                        clear_generic_substitution()
+                        for (si, sname) in subst_names.enumerate():
+                            if si < subst_types.len():
+                                put_generic_subst(sname, subst_types[si], 0)
+                        let sat = bound_extra_satisfied_with_current_subst(concrete_tid, bound_extra_idx, bound_trait)
+                        generic_subst_param_syms = saved_syms
+                        generic_subst_type_ids = saved_tys
+                        if not sat:
+                            return false
+                    else if type_implements_trait(concrete_tid, bound_trait) == false:
                         return false
                 pos = pos + 2 + bound_count
         let where_idx = ast.find_where_meta(impl_node as NodeId)
@@ -36867,10 +36910,11 @@ impl Sema:
                 let subst_tid = if wp_name < 0: resolve_type_node_with_current_subst(-wp_name, 0) else: subst_list_lookup(subst_names, subst_types, wp_name)
                 let concrete_tid = if subst_tid != 0 or wp_name < 0: subst_tid else: lookup_named_type_visible(wp_name)
                 for bi in 0..wbc:
-                    let bound_trait = ast.get_extra(wpos + 2 + bi)
+                    let bound_extra_idx = wpos + 2 + bi
+                    let bound_trait = ast.get_extra(bound_extra_idx)
                     if pool_resolve(bound_trait) == "type":
                         continue
-                    if concrete_tid == 0 or type_implements_trait(concrete_tid, bound_trait) == false:
+                    if not bound_extra_satisfied_with_current_subst(concrete_tid, bound_extra_idx, bound_trait):
                         ok = false
                         break
                 if not ok:
@@ -37558,15 +37602,95 @@ impl Sema:
             return false
         if expected_args.len() == 0:
             return true
-        let actual_args = find_impl_trait_args_for_type(concrete_tid, trait_identity_key_for_query(bound_trait_sym))
-        if actual_args.len() != expected_args.len():
+        let trait_name = pool_resolve(bound_trait_sym)
+        let gen_state = resolve_alias(concrete_tid as TypeId) as i32
+        if generator_state_yield_types.contains(gen_state) and trait_name == "Gen" and expected_args.len() == 1:
+            return expected_args[0] != 0 and types_identical(expected_args[0], generator_state_yield_types.get(gen_state).unwrap())
+        if trait_name == "IntoIter" and expected_args.len() == 1:
+            let bseq = builtin_seq_into_iter_info(concrete_tid)
+            if bseq.ok:
+                return expected_args[0] != 0 and types_identical(expected_args[0], bseq.elem_ty)
+        let trait_key = trait_identity_key_for_query(bound_trait_sym)
+        let guard_key = sema_pair_key(0 - concrete_tid, trait_key)
+        if blanket_guard_contains(guard_key):
             return false
-        for (i, expected_arg) in expected_args.enumerate():
-            if expected_arg == 0 or actual_args[i] == 0:
-                return false
-            if not types_identical(expected_arg, actual_args[i]):
-                return false
-        true
+        blanket_guard.insert(guard_key, true)
+        var matched = false
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_IMPL_DECL:
+                continue
+            if not impl_matches_trait_key(decl as i32, trait_key):
+                continue
+            let target_match = impl_target_match(decl, concrete_tid)
+            if target_match.ok == 0:
+                continue
+            var subst_names = target_match.subst_names
+            var subst_types = target_match.subst_types
+            let impl_tp_meta = ast.find_impl_type_params(decl as NodeId)
+            if impl_tp_meta >= 0:
+                let saved_syms = move self.generic_subst_param_syms
+                let saved_tys = move self.generic_subst_type_ids
+                generic_subst_param_syms = []
+                generic_subst_type_ids = []
+                for (si, sname) in subst_names.enumerate():
+                    if si < subst_types.len():
+                        put_generic_subst(sname, subst_types[si], 0)
+                bind_type_params_from_bounds_and_where(ast.state.impl_type_params[(impl_tp_meta + 1)], ast.state.impl_type_params[(impl_tp_meta + 2)], decl as i32, 0)
+                subst_names = move self.generic_subst_param_syms
+                subst_types = move self.generic_subst_type_ids
+                generic_subst_param_syms = saved_syms
+                generic_subst_type_ids = saved_tys
+            if not blanket_impl_type_bounds_satisfied(decl as i32, subst_names, subst_types):
+                continue
+            let impl_args_idx = ast.find_impl_trait_type_args(decl as NodeId)
+            if impl_args_idx < 0:
+                continue
+            let impl_arg_start = ast.state.impl_trait_type_args[(impl_args_idx + 1)]
+            let impl_arg_count = ast.state.impl_trait_type_args[(impl_args_idx + 2)]
+            if impl_arg_count != expected_args.len():
+                continue
+            let use_path = with_str_clone_ref(current_module_path)
+            let use_file = local_file_id
+            let use_ci = current_module_has_ci
+            update_decl_source_context(di)
+            var all_match = true
+            for (tai, expected_arg) in expected_args.enumerate():
+                let actual_arg = resolve_impl_trait_arg_for_source(decl, concrete_tid, ast.get_extra(impl_arg_start + tai as i32), subst_names, subst_types)
+                if expected_arg == 0 or actual_arg == 0 or not types_identical(expected_arg, actual_arg):
+                    all_match = false
+                    break
+            current_module_path = use_path
+            local_file_id = use_file
+            current_module_has_ci = use_ci
+            if all_match:
+                matched = true
+                break
+        blanket_guard.remove(guard_key)
+        matched
+
+    mut fn bound_extra_satisfied_with_current_subst(concrete_tid: i32, bound_extra_idx: i32, trait_sym: i32) -> bool:
+        if concrete_tid == 0 or not type_implements_trait(concrete_tid, trait_sym):
+            return false
+        let b_meta = ast.find_type_bound_args(bound_extra_idx)
+        if b_meta < 0:
+            return true
+        let b_args = ast.type_bound_arg_nodes(b_meta)
+        if b_args.len() == 0:
+            return true
+        if pool_resolve(trait_sym) == "Iter" and b_args.len() == 1:
+            let exp_elem = resolve_type_node_with_current_subst(b_args[0], 0)
+            let act_elem = project_tuple_view_for_trait_arg(b_args[0], user_iter_element_type(concrete_tid))
+            if exp_elem != 0 and act_elem != 0:
+                return types_identical(exp_elem, act_elem)
+            return true
+        let exp_args = []
+        for b_arg in b_args:
+            let resolved_arg = resolve_type_node_with_current_subst(b_arg, 0)
+            if resolved_arg == 0:
+                return true
+            exp_args.push(resolved_arg)
+        type_satisfies_trait_bound_with_args(concrete_tid, trait_sym, exp_args)
 
     fn bound_list_constrains_param(list_start: i32, list_count: i32, param_sym: i32, bound_trait_sym: i32) -> bool:
         let param_text = pool_resolve(param_sym)
@@ -47862,10 +47986,11 @@ impl Sema:
             let subst_tid = if tp_name < 0: resolve_type_node_with_current_subst(-tp_name, 0) else: lookup_generic_subst(tp_name)
             let concrete_tid = if subst_tid != 0 or tp_name < 0: subst_tid else: lookup_named_type_visible(tp_name)
             for bi in 0..bound_count:
-                let trait_sym = ast.get_extra(pos + 2 + bi)
+                let bound_extra_idx = pos + 2 + bi
+                let trait_sym = ast.get_extra(bound_extra_idx)
                 if pool_resolve(trait_sym) == "type":
                     continue
-                if concrete_tid == 0 or not type_implements_trait(concrete_tid, trait_sym):
+                if not bound_extra_satisfied_with_current_subst(concrete_tid, bound_extra_idx, trait_sym):
                     return false
             pos = pos + 2 + bound_count
         true
