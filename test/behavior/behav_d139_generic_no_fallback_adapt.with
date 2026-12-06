@@ -1,0 +1,39 @@
+//! expect-stdout: map=2,4,6 for_each=6 view_len=5 owned_len=5 btree=42
+// D139 / D271: free generic calls where `T` is established by one argument and
+// a callable argument adapts via A1/D139, plus receiver-fixed BTreeMap/List
+// methods, work cleanly without any `is_copy` fallback in `put_generic_subst`.
+
+use std.collections.BTreeMap
+
+fn double(x: i32) -> i32: x * 2
+
+var SUM: i32 = 0
+fn add_to_sum(x: i32):
+    SUM += x
+
+fn str_len_view(s: &str) -> isize: s.len()
+fn str_len_owned(s: str) -> isize: s.len()
+
+fn apply_ref[T](x: T, f: fn(&T) -> isize) -> isize: f(&x)
+fn apply_to_list[T](xs: &List[T], f: fn(&T) -> isize) -> isize:
+    var total: isize = 0
+    for x in xs:
+        total += f(x)
+    total
+
+fn main:
+    let nums: List[i32] = [1, 2, 3]
+    let doubled: List[i32] = nums |> map(double) |> collect[List]()
+    nums.iter() |> for_each(add_to_sum)
+
+    let word = f"hello"
+    let vlen = apply_ref(&word, str_len_view)
+    let words: List[str] = [f"hello"]
+    let olen = apply_to_list(&words, str_len_owned)
+
+    let k = f"key-{1}"
+    let v: i32 = 42
+    var bm: BTreeMap[str, i32] = BTreeMap.new()
+    bm.insert(&k, &v)
+
+    print(f"map={doubled[0]},{doubled[1]},{doubled[2]} for_each={SUM} view_len={vlen} owned_len={olen} btree={bm.get(k).unwrap()}")

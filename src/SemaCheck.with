@@ -34195,14 +34195,6 @@ impl Sema:
             exact_i = exact_i - 1
         if existing != 0:
             if types_compatible(existing as TypeId, tid as TypeId) == false:
-                // D22/D111: a parameter already bound to a Copy `X` (a
-                // `BTreeMap[str, V]` receiver's K) is an owned demand; a `&X`
-                // argument meets it with a copy.
-                let tid_r = resolve_alias(tid as TypeId)
-                if get_type_kind(tid_r) == TypeKind.TY_REF and get_type_d1(tid_r) == 0 and is_copy(existing as TypeId) != 0:
-                    let inner = get_type_d0(tid_r)
-                    if types_identical(inner, existing) or arithmetic_result_type(existing as TypeId, inner as TypeId) != 0:
-                        return
                 if arithmetic_result_type(existing as TypeId, tid as TypeId) == 0:
                     generic_subst_conflict_count = generic_subst_conflict_count + 1
                     let tp_name = with_str_clone_ref(pool_resolve(param_sym))

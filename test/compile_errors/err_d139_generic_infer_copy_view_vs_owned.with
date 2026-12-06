@@ -1,0 +1,16 @@
+//! expect-error: cannot infer a single type for 'T': saw 'str' and '&str'
+//! expect-error: cannot infer a single type for 'T': saw 'i32' and '&i32'
+//! expect-error: generic type inference binds 'T' directly from each argument without converting between 'str' and '&str'
+//! expect-error: generic type inference binds 'T' directly from each argument without converting between 'i32' and '&i32'
+// D139 / D271: removing the `is_copy` fallback in `put_generic_subst` ensures
+// free generic inference never silently coerces `&U` into `U` for Copy types.
+
+fn pair[T](a: T, b: T) -> i32: 0
+
+fn main:
+    let s = "hello"
+    let _ = pair(s, &s)
+
+    let a: i32 = 1
+    let b: i32 = 2
+    let _ = pair(a, &b)
