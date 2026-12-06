@@ -2326,6 +2326,7 @@ impl Sema:
                 for pi in 0..param_count:
                     validate_type_expr_with_impl_type_params(ast.fn_param_type(param_start, pi), bi_tp_start, bi_tp_count, bi_impl)
                 validate_type_expr_with_impl_type_params(ret_node, bi_tp_start, bi_tp_count, bi_impl)
+                validate_where_clause(node, bi_tp_start, bi_tp_count)
                 if self_type_id != 0:
                     named_types.remove(self_sym)
                 return
@@ -2341,6 +2342,7 @@ impl Sema:
                     // user's `Handle` methods generic templates.
                     if not concrete_inst_impl_method and type_tid_decl_tp_count(self_type_id) > 0:
                         register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
+                        validate_where_clause(node, 0, 0)
                         named_types.remove(self_sym)
                         return
                     break
@@ -2371,6 +2373,7 @@ impl Sema:
         if not interface_yields:
             fn_decl_nodes.insert(fn_name, node)
             fn_decl_source_paths.insert(fn_name, with_str_clone_ref(current_module_path))
+        validate_where_clause(node, 0, 0)
 
         // Resolve param types
         let sig_param_start = sig_params.len() as i32
@@ -3629,6 +3632,7 @@ impl Sema:
             // Blanket impl: collect bounds and register
             let tp_start = ast.state.impl_type_params[(tp_meta_idx + 1)]
             let tp_count = ast.state.impl_type_params[(tp_meta_idx + 2)]
+            validate_where_clause(node, tp_start, tp_count)
             let bound_start = blanket_bound_syms.len() as i32
             var total_bounds: i32 = 0
             var tp_off = tp_start
@@ -3660,6 +3664,7 @@ impl Sema:
 
         // If the impl target is a generic type (e.g., impl Trait for List[i32]),
         // resolve the full type and record it for exact-match trait selection.
+        validate_where_clause(node, 0, 0)
         let target_type_node = ast.find_impl_target_type_node(node as NodeId)
         var exact_generic_impl = 0
         if target_type_node != 0:
@@ -4038,6 +4043,22 @@ impl Sema:
             return
         let where_start = ast.state.where_meta[(where_idx + 1)]
         let where_count = ast.state.where_meta[(where_idx + 2)]
+        let encl_impl = if ast.kind(fn_node as NodeId) == NodeKind.NK_IMPL_DECL: fn_node else: impl_node_for_method_decl(fn_node)
+        var impl_tp_start = 0
+        var impl_tp_count = 0
+        var owner_tp_start = 0
+        var owner_tp_count = 0
+        if encl_impl != 0:
+            let itp = ast.find_impl_type_params(encl_impl as NodeId)
+            if itp >= 0:
+                impl_tp_start = ast.state.impl_type_params[(itp + 1)]
+                impl_tp_count = ast.state.impl_type_params[(itp + 2)]
+            let impl_target_sym = ast.get_data0(encl_impl as NodeId)
+            let owner_tid = if impl_target_sym != 0: lookup_named_type_visible(impl_target_sym) else: 0
+            let owner_decl = if owner_tid != 0: type_decl_node_of(owner_tid) else: 0
+            if owner_decl != 0:
+                owner_tp_start = type_decl_tp_start(owner_decl)
+                owner_tp_count = type_decl_tp_count(owner_decl)
         var pos = where_start
         for wi in 0..where_count:
             let wp_name = ast.get_extra(pos)
@@ -4045,10 +4066,12 @@ impl Sema:
             // Validate where-clause LHS: either a bare type parameter (> 0) or
             // a negated type-expression NodeId (< 0, e.g. `Materialized[T]: Key`).
             if wp_name < 0:
-                validate_type_expr_with_impl_type_params(-wp_name, tp_start, tp_count, impl_node_for_method_decl(fn_node))
-            else if type_param_exists(tp_start, tp_count, wp_name) == false:
-                let wp_str = with_str_clone_ref(pool_resolve(wp_name))
-                emit_error("where clause references unknown type parameter '" ++ wp_str ++ "'", fn_node)
+                validate_type_expr_with_impl_type_params(-wp_name, tp_start, tp_count, encl_impl)
+            else:
+                let known_tp = type_param_exists(tp_start, tp_count, wp_name) or (impl_tp_count > 0 and type_param_exists(impl_tp_start, impl_tp_count, wp_name)) or (encl_impl != 0 and impl_target_bare_type_param(encl_impl, wp_name)) or (owner_tp_count > 0 and type_param_exists(owner_tp_start, owner_tp_count, wp_name)) or lookup_named_type_visible(wp_name) != 0
+                if not known_tp:
+                    let wp_str = with_str_clone_ref(pool_resolve(wp_name))
+                    emit_error("where clause references unknown type parameter '" ++ wp_str ++ "'", fn_node)
             // Validate each bound references a known trait
             for bi in 0..bound_count:
                 let trait_sym = ast.get_extra(pos + 2 + bi)

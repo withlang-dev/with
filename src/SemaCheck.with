@@ -2702,19 +2702,29 @@ impl Sema:
             // Type parameter: look up concrete type via generic substitution
             let concrete = lookup_generic_subst(base_sym)
             if concrete != 0:
-                let concrete_sym = get_type_d0(concrete as TypeId)
-                if concrete_sym != 0:
-                    // Find which trait provides assoc_sym for concrete_sym
-                    for ti in 0..trait_name_syms.len():
-                        let at_start_t: i32 = trait_assoc_starts[ti]
-                        let at_count_t = trait_assoc_counts[ti]
-                        for ai in 0..at_count_t:
-                            if trait_assoc_names[(at_start_t + ai)] == assoc_sym:
-                                let trait_sym_t: i32 = trait_name_syms[ti]
-                                if select_trait_impl_for_type(concrete, trait_identity_symbol(ti as i32)) != 0:
-                                    let resolved_at = resolve_impl_assoc_type(concrete_sym, trait_sym_t, assoc_sym)
-                                    if resolved_at != 0:
-                                        return resolved_at as TypeId
+                let concrete_resolved = resolve_alias(concrete as TypeId)
+                let concrete_kind = get_type_kind(concrete_resolved)
+                if concrete_kind == TypeKind.TY_STRUCT or concrete_kind == TypeKind.TY_ENUM:
+                    let concrete_sym = get_type_d0(concrete_resolved)
+                    if concrete_sym != 0:
+                        // Find which trait provides assoc_sym for concrete_sym
+                        for ti in 0..trait_name_syms.len():
+                            let at_start_t: i32 = trait_assoc_starts[ti]
+                            let at_count_t = trait_assoc_counts[ti]
+                            for ai in 0..at_count_t:
+                                if trait_assoc_names[(at_start_t + ai)] == assoc_sym:
+                                    let trait_sym_t: i32 = trait_name_syms[ti]
+                                    if select_trait_impl_for_type(concrete, trait_identity_symbol(ti as i32)) != 0:
+                                        let resolved_at = resolve_impl_assoc_type(concrete_sym, trait_sym_t, assoc_sym)
+                                        if resolved_at != 0:
+                                            return resolved_at as TypeId
+            if collecting_types == 0:
+                let base_text = with_str_clone_ref(pool_resolve(base_sym))
+                let assoc_text = with_str_clone_ref(pool_resolve(assoc_sym))
+                if concrete != 0:
+                    emit_error(f"unsupported associated type projection '{base_text}.{assoc_text}' for type '{type_name(concrete)}'", node)
+                else:
+                    emit_error(f"unsupported associated type projection '{base_text}.{assoc_text}'", node)
             return 0 as TypeId
 
         if kind == NodeKind.NK_TYPE_GENERIC:
@@ -7431,6 +7441,13 @@ impl Sema:
             let impl_node = ast.get_decl(di)
             if ast.kind(impl_node) != NodeKind.NK_IMPL_DECL:
                 continue
+            let impl_where_idx = ast.find_where_meta(impl_node)
+            if impl_where_idx >= 0 and ast.find_impl_type_params(impl_node) < 0:
+                let impl_target_sym = ast.get_data0(impl_node)
+                let owner_tid = if impl_target_sym != 0: lookup_named_type_visible(impl_target_sym) else: 0
+                let owner_decl = if owner_tid != 0: type_decl_node_of(owner_tid) else: 0
+                if owner_decl == 0 or type_decl_tp_count(owner_decl) == 0:
+                    check_generic_trait_bounds(ast.state.where_meta[(impl_where_idx + 1)], ast.state.where_meta[(impl_where_idx + 2)], impl_node as i32)
             let trait_sym = ast.get_data2(impl_node)
             let trait_idx: i32 = if trait_sym != 0: trait_idx_for_impl(impl_node) else: -1
             if trait_idx < 0:
@@ -18150,6 +18167,18 @@ impl Sema:
     mut fn type_is_plain_bits(ty: i32) -> bool:
         ty != 0 and is_copy(ty as TypeId) != 0 and type_needs_drop(ty) == 0
 
+    // #2541: scalar plain bits (numbers, bool, pointers, fn pointers, SIMD
+    // vectors/masks, unit) have no interior mutation on an immutable binding
+    // (D12 forbids `mut fn` on immutable scalars and `let` forbids rebinding).
+    // Plain-bits aggregates (structs/enums/tuples/arrays like Counter or
+    // ListIter) DO have `mut fn` / field mutation and must be projected in
+    // place by `match` on a place so writes are never silently lost on a copy.
+    mut fn type_is_plain_bits_scalar(ty: i32) -> bool:
+        if not type_is_plain_bits(ty):
+            return false
+        let tk = get_type_kind(resolve_alias(ty as TypeId))
+        tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_PTR or tk == TypeKind.TY_VOID or tk == TypeKind.TY_FN or tk == TypeKind.TY_EXTERN_FN or tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK or tk == TypeKind.TY_NEVER
+
     // D179 (§3.8): an unannotated binding of a view of plain bits or of a
     // `str` takes the value. A `str` is a value with no in-place mutation
     // (D111: a copy is a count increment), so a copy and a view differ only
@@ -27500,7 +27529,7 @@ impl Sema:
                 set_binding_view_deps(sym, 0, [pattern_at_owner])
                 register_view_binding_borrows(sym, node)
                 return
-            if pattern_subject_node != 0 and pattern_subject_ref_mutability(subject_type) < 0 and not pattern_subject_owned and not type_is_plain_bits(subject_type):
+            if pattern_subject_node != 0 and pattern_subject_ref_mutability(subject_type) < 0 and not pattern_subject_owned and not type_is_plain_bits_scalar(subject_type) and not (pattern_bind_mut != 0 and type_is_plain_bits(subject_type)):
                 pattern_place_bindings.insert(node, 1)
                 // #823: in an or-pattern the place differs by alternative,
                 // so lowering holds it by reference; the type exists for it.
@@ -33631,7 +33660,7 @@ impl Sema:
         for _ in 0..tp_count:
             let tp_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
-            let concrete = lookup_generic_subst(tp_name)
+            let concrete = if tp_name < 0: resolve_type_node_with_current_subst(-tp_name, 0) else: lookup_generic_subst(tp_name)
             if concrete == 0:
                 return false
             for bi in 0..bound_count:
@@ -34531,6 +34560,10 @@ impl Sema:
     fn type_param_exists_in_impl_context(tp_start: i32, tp_count: i32, impl_node: i32, sym: i32) -> bool:
         if type_param_exists(tp_start, tp_count, sym):
             return true
+        if impl_node != 0:
+            let itp = ast.find_impl_type_params(impl_node as NodeId)
+            if itp >= 0 and type_param_exists(ast.state.impl_type_params[(itp + 1)], ast.state.impl_type_params[(itp + 2)], sym):
+                return true
         impl_target_bare_type_param(impl_node, sym)
 
     mut fn bind_type_params_from_type_expr(type_node: i32, arg_tid: i32, tp_start: i32, tp_count: i32, err_node: i32, arg_node: i32):
@@ -34792,7 +34825,8 @@ impl Sema:
         for ti in 0..tp_count:
             let tp_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
-            let concrete_tid = if tp_name < 0: resolve_type_node_with_current_subst(-tp_name, 0) else: lookup_generic_subst(tp_name)
+            let subst_tid = if tp_name < 0: resolve_type_node_with_current_subst(-tp_name, 0) else: lookup_generic_subst(tp_name)
+            let concrete_tid = if subst_tid != 0 or tp_name < 0: subst_tid else: lookup_named_type_visible(tp_name)
             for bi in 0..bound_count:
                 let trait_sym = ast.get_extra(pos + 2 + bi)
                 let trait_name = with_str_clone_ref(pool_resolve(trait_sym))
@@ -35100,42 +35134,99 @@ impl Sema:
 
     mut fn blanket_impl_type_bounds_satisfied(impl_node: i32, subst_names: &List[i32], subst_types: &List[i32]) -> bool:
         let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
-        if tp_meta < 0:
-            return true
-        let tp_start = ast.state.impl_type_params[(tp_meta + 1)]
-        let tp_count = ast.state.impl_type_params[(tp_meta + 2)]
-        var pos = tp_start
-        for ti in 0..tp_count:
-            let tp_name = ast.get_extra(pos)
-            let bound_count = ast.get_extra(pos + 1)
-            let concrete_tid = subst_list_lookup(subst_names, subst_types, tp_name)
-            for bi in 0..bound_count:
-                let bound_trait = ast.get_extra(pos + 2 + bi)
-                if concrete_tid == 0:
-                    return false
-                if type_implements_trait(concrete_tid, bound_trait) == false:
-                    return false
-            pos = pos + 2 + bound_count
+        if tp_meta >= 0:
+            let tp_start = ast.state.impl_type_params[(tp_meta + 1)]
+            let tp_count = ast.state.impl_type_params[(tp_meta + 2)]
+            var pos = tp_start
+            for ti in 0..tp_count:
+                let tp_name = ast.get_extra(pos)
+                let bound_count = ast.get_extra(pos + 1)
+                let concrete_tid = subst_list_lookup(subst_names, subst_types, tp_name)
+                for bi in 0..bound_count:
+                    let bound_trait = ast.get_extra(pos + 2 + bi)
+                    if concrete_tid == 0:
+                        return false
+                    if type_implements_trait(concrete_tid, bound_trait) == false:
+                        return false
+                pos = pos + 2 + bound_count
+        let where_idx = ast.find_where_meta(impl_node as NodeId)
+        if where_idx >= 0:
+            let where_start = ast.state.where_meta[(where_idx + 1)]
+            let where_count = ast.state.where_meta[(where_idx + 2)]
+            let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
+            let saved_tys = sema_clone_i32_list(generic_subst_type_ids)
+            clear_generic_substitution()
+            for (si, sname) in subst_names.enumerate():
+                if si < subst_types.len():
+                    put_generic_subst(sname, subst_types[si], 0)
+            var ok = true
+            var wpos = where_start
+            for _ in 0..where_count:
+                let wp_name = ast.get_extra(wpos)
+                let wbc = ast.get_extra(wpos + 1)
+                let subst_tid = if wp_name < 0: resolve_type_node_with_current_subst(-wp_name, 0) else: subst_list_lookup(subst_names, subst_types, wp_name)
+                let concrete_tid = if subst_tid != 0 or wp_name < 0: subst_tid else: lookup_named_type_visible(wp_name)
+                for bi in 0..wbc:
+                    let bound_trait = ast.get_extra(wpos + 2 + bi)
+                    if pool_resolve(bound_trait) == "type":
+                        continue
+                    if concrete_tid == 0 or type_implements_trait(concrete_tid, bound_trait) == false:
+                        ok = false
+                        break
+                if not ok:
+                    break
+                wpos = wpos + 2 + wbc
+            generic_subst_param_syms = saved_syms
+            generic_subst_type_ids = saved_tys
+            if not ok:
+                return false
         true
 
     fn blanket_impl_type_bounds_satisfied_frozen(impl_node: i32, subst_names: &List[i32], subst_types: &List[i32]) -> bool:
         let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
-        if tp_meta < 0:
-            return true
-        let tp_start = ast.state.impl_type_params[(tp_meta + 1)]
-        let tp_count = ast.state.impl_type_params[(tp_meta + 2)]
-        var pos = tp_start
-        for ti in 0..tp_count:
-            let tp_name = ast.get_extra(pos)
-            let bound_count = ast.get_extra(pos + 1)
-            let concrete_tid = subst_list_lookup(subst_names, subst_types, tp_name)
-            for bi in 0..bound_count:
-                let bound_trait = ast.get_extra(pos + 2 + bi)
-                if concrete_tid == 0:
-                    return false
-                if type_implements_trait_frozen(concrete_tid, bound_trait) == false:
-                    return false
-            pos = pos + 2 + bound_count
+        if tp_meta >= 0:
+            let tp_start = ast.state.impl_type_params[(tp_meta + 1)]
+            let tp_count = ast.state.impl_type_params[(tp_meta + 2)]
+            var pos = tp_start
+            for ti in 0..tp_count:
+                let tp_name = ast.get_extra(pos)
+                let bound_count = ast.get_extra(pos + 1)
+                let concrete_tid = subst_list_lookup(subst_names, subst_types, tp_name)
+                for bi in 0..bound_count:
+                    let bound_trait = ast.get_extra(pos + 2 + bi)
+                    if concrete_tid == 0:
+                        return false
+                    if type_implements_trait_frozen(concrete_tid, bound_trait) == false:
+                        return false
+                pos = pos + 2 + bound_count
+        let where_idx = ast.find_where_meta(impl_node as NodeId)
+        if where_idx >= 0:
+            let where_start = ast.state.where_meta[(where_idx + 1)]
+            let where_count = ast.state.where_meta[(where_idx + 2)]
+            var wpos = where_start
+            for _ in 0..where_count:
+                let wp_name = ast.get_extra(wpos)
+                let wbc = ast.get_extra(wpos + 1)
+                var concrete_tid = 0
+                if wp_name > 0:
+                    concrete_tid = subst_list_lookup(subst_names, subst_types, wp_name)
+                    if concrete_tid == 0:
+                        concrete_tid = lookup_named_type_visible(wp_name)
+                else if wp_name < 0:
+                    let wn = -wp_name
+                    if ast.kind(wn as NodeId) == NodeKind.NK_TYPE_GENERIC and is_materialized_symbol(ast.get_data0(wn as NodeId)) and ast.get_data2(wn as NodeId) == 1:
+                        let inner_nd = ast.get_extra(ast.get_data1(wn as NodeId))
+                        if ast.kind(inner_nd as NodeId) == NodeKind.NK_TYPE_NAMED or ast.kind(inner_nd as NodeId) == NodeKind.NK_IDENT:
+                            let inner_tid = subst_list_lookup(subst_names, subst_types, ast.get_data0(inner_nd as NodeId))
+                            if inner_tid != 0:
+                                concrete_tid = eval_materialized_type_frozen(inner_tid)
+                for bi in 0..wbc:
+                    let bound_trait = ast.get_extra(wpos + 2 + bi)
+                    if pool_resolve(bound_trait) == "type":
+                        continue
+                    if concrete_tid != 0 and type_implements_trait_frozen(concrete_tid, bound_trait) == false:
+                        return false
+                wpos = wpos + 2 + wbc
         true
 
     mut fn select_blanket_impl_for_generic_inst(tid: i32, trait_sym: i32) -> i32:
@@ -35512,6 +35603,8 @@ impl Sema:
             let impl_type = ast.get_data0(decl)
             let impl_trait = ast.get_data2(decl)
             if impl_type != type_sym or impl_trait != trait_sym:
+                continue
+            if ast.find_impl_type_params(decl) >= 0:
                 continue
             // Found the impl — read its associated type bindings
             let impl_extra_start = ast.get_data1(decl)
@@ -36409,6 +36502,24 @@ impl Sema:
         if owner_tp_count > 0:
             if get_type_kind(owner_resolved) == TypeKind.TY_GENERIC_INST and (method_owner_symbol_for_type(owner_resolved as i32) == owner_sym or get_generic_inst_base(owner_resolved as i32) == owner_sym):
                 setup_generic_inst_substitution(owner_resolved as i32, get_generic_inst_base(owner_resolved as i32))
+                // Also bind any impl-level / extend target pattern type params
+                // (e.g. `impl[U] Box[U]:` or `extend Box[U]:` where `U` differs
+                // from the type declaration's parameter name).
+                if method_impl_nodes.contains(method_fn_sym):
+                    let m_impl_nd = method_impl_nodes.get(method_fn_sym).unwrap()
+                    let m_target_nd = ast.find_impl_target_type_node(m_impl_nd as NodeId)
+                    if m_target_nd != 0 and ast.kind(m_target_nd) == NodeKind.NK_TYPE_GENERIC:
+                        let m_pat_start = ast.get_data1(m_target_nd)
+                        let m_pat_count = ast.get_data2(m_target_nd)
+                        let gi_argc = get_generic_inst_arg_count(owner_resolved as i32)
+                        for mpi in 0..m_pat_count:
+                            if mpi >= gi_argc: break
+                            let pat_arg = ast.get_extra(m_pat_start + mpi)
+                            let pat_k = ast.kind(pat_arg as NodeId)
+                            if pat_k == NodeKind.NK_TYPE_NAMED or pat_k == NodeKind.NK_IDENT:
+                                let pat_sym = ast.get_data0(pat_arg as NodeId)
+                                if lookup_generic_subst(pat_sym) == 0 and primitive_type_by_sym(pat_sym) == 0 and not has_named_type_visible(pat_sym):
+                                    put_generic_subst(pat_sym, get_generic_inst_arg(owner_resolved as i32, mpi), node)
                 generic_subst_fixed_count = generic_subst_param_syms.len()
             else if is_static != 0:
                 generic_method_bind_owner_from_expected(owner_sym)
@@ -36579,6 +36690,9 @@ impl Sema:
             let impl_tp_meta = ast.find_impl_type_params(method_impl_nd as NodeId)
             if impl_tp_meta >= 0:
                 check_generic_trait_bounds(ast.state.impl_type_params[(impl_tp_meta + 1)], ast.state.impl_type_params[(impl_tp_meta + 2)], node)
+            let impl_where_idx = ast.find_where_meta(method_impl_nd as NodeId)
+            if impl_where_idx >= 0:
+                check_generic_trait_bounds(ast.state.where_meta[(impl_where_idx + 1)], ast.state.where_meta[(impl_where_idx + 2)], node)
         if fn_tp_count > 0:
             check_generic_trait_bounds(fn_tp_start, fn_tp_count, node)
         let method_where_idx = ast.find_where_meta(fn_node as NodeId)

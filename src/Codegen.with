@@ -3332,7 +3332,7 @@ impl Codegen:
                         if llvm_ty != 0:
                             return llvm_ty
                     break
-            return wl_i32_type(context)
+            sema_phase_bug("BUG: unresolved associated type projection reached codegen")
 
         if kind == NodeKind.NK_ARRAY_LIT:
             // `sizeof[[T; N]]()` parses `[T; N]` as a fill literal in type-level
