@@ -30629,9 +30629,27 @@ impl Sema:
     fn collect_bracket_target_sym(callee: i32) -> i32:
         let target_node = ast.get_data1(callee as NodeId)
         let target_kind = ast.kind(target_node as NodeId)
-        let target_base = if target_kind == NodeKind.NK_INDEX: ast.get_data0(target_node as NodeId) else: target_node
+        let target_base = if target_kind == NodeKind.NK_INDEX or target_kind == NodeKind.NK_MULTI_INDEX: ast.get_data0(target_node as NodeId) else: target_node
         let base_kind = ast.kind(target_base as NodeId)
         if base_kind == NodeKind.NK_IDENT or base_kind == NodeKind.NK_TYPE_NAMED or base_kind == NodeKind.NK_TYPE_GENERIC: ast.get_data0(target_base as NodeId) else: 0
+
+    mut fn check_user_collect_concrete_target(callee: i32, built_ty: i32) -> bool:
+        if built_ty == 0:
+            return true
+        let target_node = ast.get_data1(callee as NodeId)
+        let target_kind = ast.kind(target_node as NodeId)
+        if target_kind != NodeKind.NK_INDEX and target_kind != NodeKind.NK_MULTI_INDEX and target_kind != NodeKind.NK_TYPE_GENERIC:
+            return true
+        let errors_before = diags.count_by_severity(DiagSeverity.Error)
+        let target_ty = resolve_type_level_arg_expr(target_node)
+        if target_ty == 0:
+            if diags.count_by_severity(DiagSeverity.Error) == errors_before:
+                emit_error("collect target type could not be resolved", target_node)
+            return false
+        if not types_identical(target_ty, built_ty):
+            emit_error(f"collect target type mismatch: expected `{type_name(target_ty)}`, got `{type_name(built_ty)}`", callee)
+            return false
+        true
 
     mut fn check_user_collect_target(target_sym: i32, lhs_ty: i32, callee: i32) -> bool:
         let string_sym = pool_lookup_symbol("String")
@@ -30831,6 +30849,8 @@ impl Sema:
                             user_collect_target = target_sym
                             ret = check_method_call_parts(lhs, method, ast.get_data1(rhs as NodeId), ast.get_data2(rhs as NodeId), node, lhs_ty as i32)
                             user_collect_target = 0
+                            if ret != 0 and not check_user_collect_concrete_target(rhs_callee, ret):
+                                return 0
                         else if method == syms.collect and ast.kind(rhs_callee as NodeId) == NodeKind.NK_INDEX:
                             ret = 0
                         else:
@@ -30867,6 +30887,8 @@ impl Sema:
                             user_collect_target = target_sym3
                             ret4 = check_method_call_parts(lhs, method3, -1, 0, node, lhs_ty as i32)
                             user_collect_target = 0
+                            if ret4 != 0 and not check_user_collect_concrete_target(rhs, ret4):
+                                return 0
                         else if method3 == syms.collect:
                             ret4 = 0
                         else:
@@ -32880,6 +32902,8 @@ impl Sema:
                         user_collect_target = target_sym
                         let user_collect_ret = check_method_call_parts(recv_expr2, recv_field2, extra_start, arg_count, node, collect_recv_ty)
                         user_collect_target = 0
+                        if user_collect_ret != 0 and not check_user_collect_concrete_target(callee, user_collect_ret):
+                            return 0
                         if user_collect_ret != 0:
                             typed_expr_types.insert(node, user_collect_ret)
                         return user_collect_ret
