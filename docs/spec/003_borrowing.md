@@ -353,16 +353,56 @@ value is a view of plain bits takes the value wherever the view came from
 (`m.get(k).unwrap()`), an iterator's `next().unwrap()`, a `&i32`
 parameter rebound. Only a written `&x` keeps the view.
 
-**Unannotated value bindings (D179, amends D144).** An unannotated binding
-whose initializer denotes a place or produces a view takes an owned value
-when the viewed type is plain-bits or `str`. For `str`, this uses its
-ordinary O(1), reference-counted copy semantics (§2, D111). For other
-types, the binding observes the place under D144. An explicitly requested
-view remains a view and retains the usual borrowing restrictions. A plain-bits type that itself carries a view — a slice, a pointer, an ephemeral value, or a struct or payload holding one — is not taken by value: the copy would still view its origin.
+**Unannotated value bindings (D179, amends D144).** An unannotated `let` or
+`var` binding — simple (`let x = e`, `var x = e`) or destructuring
+(`let (a, b) = e`, `var (a, b) = e`, `let Some(v) = e else ...`) — whose
+initializer denotes a place, produces a view, or produces a built-in
+structural carrier (`Option`, `Result`, or a fixed-arity tuple) containing
+views detaches each leaf view whose viewed type is plain-bits or `str` and
+carries no view (not a slice, raw pointer, trait object, ephemeral value such
+as a `Borrowed<R>[Origin]` (§31), or a struct or payload holding one). For
+`str`, this uses its ordinary O(1), reference-counted copy semantics (§2,
+D111).
+
+The leaf test is plain-bits or `str` carrying no view — so `List`, resources,
+multi-field drop structs, and view-carrying types remain views under an
+unannotated binding, unlike componentwise D139's broader `Copy` test at an
+independently established owned demand. Only `Option`, `Result`, and
+fixed-arity tuples are looked into (recursively across nested built-in
+carriers); containers, slices, fixed arrays, and user-defined nominal structs
+and enums are never traversed, keeping detachment cost bounded by the static
+shape of the type with no runtime collection traversal and no heap allocation.
+
+In a mixed carrier, each component is decided independently:
+`Option[(&i32, &File)]` becomes `Option[(i32, &File)]` and still borrows its
+source through `&File`; `(&str, &List[i32])` becomes `(str, &List[i32])` and
+still observes the list. A view of a carrier holding a non-detachable type
+(such as `&(i32, File)`, `&Option[File]`, or `&(i32, List[i32])`) stays a
+single view and never partially copies or moves out of the borrow.
+Componentwise detachment gives no permission to move an owned resource out of
+a borrowed place, to consume an existing carrier, or to create another owner.
+
+The rule covers `let` and `var` bindings (including `let ... else`), whose
+scope is the rest of the block; bindings scoped to an arm (`match`, `if let`)
+are not covered, and closure captures and inferred function returns likewise
+keep the reference type (§9.7; `for` loop variables are governed by §13 and
+are unaffected). An explicit view annotation (`let r: Option[&i32] = ...`,
+`let (a, b): (&i32, &i32) = ...`) or a view written directly in the
+initializer or in a carrier's construction (`&x`, a cast to `&T`,
+`let x = Some(&value)`, `let pair = (&a, &b)`) keeps those components as views
+and locks their sources as usual. Whether a component was written as a view is
+decided from the syntax of the initializer, including nested constructors and
+both branches of a conditional; it does not track where a view came from
+through calls or earlier bindings.
 
 ```
 let s = parts[0]                      // a str; parts.push(...) after it is fine
 let name = self.pool_resolve(sym)     // a str, from a `&str` result
+let first = words.first()             // Option[str]; words.push(...) after it is fine
+let (k, v) = map.first().unwrap()     // (i32, str), from (&i32, &str)
+let hit = xss |> find(p)              // Option[&List[...]] (List stays observing)
+let kept: Option[&str] = words.first()// explicit view annotation keeps Option[&str]
+let kept2 = Some(&value)              // written `&` in construction keeps Option[&i32]
 let xs = groups[0]                    // observes the List (D144)
 let v = &parts[0]                     // a view, by request
 ```
@@ -396,9 +436,11 @@ An owned-value demand is established independently by:
 3. a resolved operator operand or result type; or
 4. the join rule below.
 
-Inference alone does not create an owned demand. In particular, `let x =
-view`, an inferred function return (§9.1), a pattern binding, or a closure
-capture preserves the reference type.
+Inference alone does not create an owned demand. Outside unannotated `let`
+and `var` bindings governed by D179 above, arm-scoped pattern bindings
+(`match`, `if let`), closure captures, and inferred function returns (§9.1)
+preserve the reference type (and `let x = view` preserves it whenever D179
+does not detach the viewed type; `for` loop variables are governed by §13).
 
 **Componentwise conversion of built-in structural carriers.** Whenever an
 independently established demand asks for `Option[U]`, `Result[U, F]`, or
@@ -410,10 +452,12 @@ is bounded by the static shape of the type, with no traversal of a runtime
 collection and no heap allocation; owned resource components move under
 ordinary move rules and borrowed resource components retain their view
 origins. This applies only between two known carrier types; it never
-applies to an unannotated binding (D179 continues to detach only bare
-views of plain bits or `str`, so an unannotated `let x = xs.first()` on a
-`List` still binds `Option[&T]` unless the callee itself returns
-`Option[Materialized[T]]` or the binding demands `Option[T]`).
+applies to an unannotated binding: an unannotated `let`/`var` binding is
+governed solely by D179's narrower plain-bits-or-`str` leaf rule above, never
+by componentwise D139's `Copy` rule (so `let x = xss.first()` on
+`List[List[str]]` keeps `Option[&List[str]]`, whereas `let x: Option[List[str]] = xss.first()`
+or a callee returning `Option[Materialized[T]]` materializes the `Copy`
+container).
 
 A view that cannot outlive its statement is the exception (D174): an
 unannotated binding or function return whose inferred view would refer to a

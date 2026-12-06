@@ -1,0 +1,53 @@
+//! expect-stdout: mixed=7:res1
+//! expect-stdout: nested=10:alpha 2
+//! expect-stdout: cond=20:beta 2 2
+//! expect-stdout: owned_pair=5:res2
+//! expect-stdout: drop=res2
+//! expect-stdout: drop=res1
+
+// D179 Amendment 2 (§3.8): mixed carriers, syntactic explicit-view
+// preservation inside nested constructors & conditionals (Edit 3), and
+// owned-temporary resource carriers (Edit 4).
+type Res { label: str }
+
+impl Drop for Res:
+    move fn drop():
+        print(f"drop={self.label}")
+
+fn make_mixed(n: &i32, r: &Res) -> Option[(&i32, &Res)]:
+    Some((n, r))
+
+fn make_owned_pair(n: &i32) -> (&i32, Res):
+    (n, Res { label: "res2" })
+
+fn main:
+    // Mixed carrier: Option[(&i32, &Res)] -> Option[(i32, &Res)]
+    var n1 = 7
+    let r1 = Res { label: "res1" }
+    let mixed = make_mixed(&n1, &r1)
+    let (mv, mr) = mixed.unwrap()
+    print(f"mixed={mv}:{mr.label}")
+
+    // Edit 3: nested constructor Some((&a, xs[0])) keeps &a as view and detaches xs[0]
+    let a = 10
+    var xs: List[str] = ["alpha"]
+    let nested = Some((&a, xs[0]))
+    xs.push("more")
+    let (na, ns): (&isize, str) = nested.unwrap()
+    print(f"nested={*na}:{ns} {xs.len()}")
+
+    // Edit 3: conditional branches preserve explicit &a / &b while detaching xs[0] / ys[0]
+    let b = 20
+    var ys: List[str] = ["beta"]
+    let flag = false
+    let c = if flag: Some((&a, xs[0])) else: Some((&b, ys[0]))
+    xs.push("more2")
+    ys.push("more3")
+    let (ca, cs): (&isize, str) = c.unwrap()
+    print(f"cond={*ca}:{cs} {xs.len() - 1} {ys.len()}")
+
+    // Edit 4: fresh owned temporary (&i32, Res) detaches to (i32, Res) safely
+    var n2 = 5
+    let owned = make_owned_pair(&n2)
+    n2 = 999
+    print(f"owned_pair={owned.0}:{owned.1.label}")

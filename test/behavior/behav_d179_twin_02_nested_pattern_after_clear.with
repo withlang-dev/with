@@ -1,0 +1,12 @@
+//! expect-stdout: 123
+
+// Positive twin of err_d22_nested_pattern_origin_after_clear.with (D179 Amendment 2, §3.8):
+// unannotated `let Some((left, right)) = map.get(1) else return` detaches `Option[&(i32, i32)]` -> `Option[(i32, i32)]`.
+use std.collections.HashMap
+
+fn main:
+    var map: HashMap[i32, (i32, i32)] = HashMap.new()
+    map.insert(1, (61, 62))
+    let Some((left, right)) = map.get(1) else return
+    map.clear()
+    print(f"{left + right}")

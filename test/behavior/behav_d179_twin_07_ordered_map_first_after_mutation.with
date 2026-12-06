@@ -1,0 +1,12 @@
+//! expect-stdout: 1 86
+
+// Positive twin of err_d22_ordered_map_first_origin_after_mutation.with (D179 Amendment 2, §3.8):
+// unannotated `let (k, view) = m.first().unwrap()` detaches `(&i32, &i32)` -> `(i32, i32)`.
+use std.collections.ordered_map.OrderedMap
+
+fn main:
+    var m: OrderedMap[i32, i32] = OrderedMap.new()
+    m.insert(1, 86)
+    let (k, view) = m.first().unwrap()
+    m.remove(1)
+    print(f"{k} {view}")

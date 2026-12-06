@@ -1,0 +1,10 @@
+//! expect-check-fail: cannot mutate `a` while `pair` is a live view into it
+
+// D179 Amendment 2 Edit 3 (§3.8): `let pair = (&a, &b)` writes `&` directly
+// in the tuple construction, keeping `(&i32, &i32)` and locking `a` and `b`.
+fn main:
+    var a = 1
+    var b = 2
+    let pair = (&a, &b)
+    a = 9
+    print(f"{*pair.0 + *pair.1}")

@@ -1,0 +1,9 @@
+//! expect-check-fail: cannot mutate `value` while `x` is a live view into it
+
+// D179 Amendment 2 Edit 3 (§3.8): `let x = Some(&value)` writes `&` directly
+// in the carrier's construction, so it keeps `Option[&i32]` and locks `value`.
+fn main:
+    var value = 10
+    let x = Some(&value)
+    value = 20
+    print(f"{*x.unwrap()}")

@@ -1,0 +1,25 @@
+//! args: --dump-typed
+//! expect-check-stdout: bind first: Option[str]
+//! expect-check-stdout: bind pair: (i32, str)
+//! expect-check-stdout: bind kept_ann: Option[&str]
+//! expect-check-stdout: bind kept_ctor: Option[&i32]
+//! expect-check-stdout: bind nested: Option[(&i32, str)]
+//! expect-check-stdout: bind lists: Option[&List[i32]]
+
+// D179 Amendment 2 (§3.8): --dump-typed displays detached binding types and
+// preserved view types accurately.
+use std.collections.BTreeMap
+
+fn main:
+    var words: List[str] = ["alpha"]
+    let first = words.first()
+    var bm: BTreeMap[i32, str] = BTreeMap.new()
+    bm.insert(1, "one")
+    let pair = bm.first().unwrap()
+    let kept_ann: Option[&str] = words.first()
+    let n: i32 = 42
+    let kept_ctor = Some(&n)
+    let nested = Some((&n, words[0]))
+    var xss: List[List[i32]] = [[1, 2]]
+    let lists = xss.first()
+    print(f"{first.is_some()} {pair.0} {kept_ann.is_some()} {kept_ctor.is_some()} {nested.is_some()} {lists.is_some()}")

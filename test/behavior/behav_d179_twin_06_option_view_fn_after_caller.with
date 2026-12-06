@@ -1,0 +1,12 @@
+//! expect-stdout: 1
+
+// Positive twin of err_option_view_fn_declared_after_caller.with (D179 Amendment 2, §3.8):
+// unannotated `let r = find(v)` detaches `Option[&i32]` -> `Option[i32]`.
+fn main:
+    var v: List[i32] = List.new()
+    v.push(1)
+    let r = find(v)
+    v.push(2)
+    print(f"{r.unwrap()}")
+
+fn find(xs: &List[i32]) -> Option[&i32]: if xs.len() > 0: Some(&xs[0]) else: None

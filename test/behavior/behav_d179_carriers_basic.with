@@ -1,0 +1,127 @@
+//! expect-stdout: alpha alpha 2
+//! expect-stdout: beta 2
+//! expect-stdout: found=banana 3
+//! expect-stdout: map=10 2
+//! expect-stdout: bt=1:one 2
+//! expect-stdout: var_bt=1:one
+//! expect-stdout: let_else=alpha 0
+//! expect-stdout: let_else_carrier=first 0
+//! expect-stdout: let_else_bt=1:one 0
+//! expect-stdout: res_ok=ok_val 2
+//! expect-stdout: res_err=err_val 2
+//! expect-stdout: nested=10:alpha 2
+//! expect-stdout: rebind_ref=99
+//! expect-stdout: generic_id=42 7:hi
+
+// D179 Amendment 2 (§3.8): unannotated `let` and `var` bindings (simple,
+// destructuring, and `let ... else`) recursively detach views of plain bits
+// and `str` inside `Option`, `Result`, and fixed-arity tuples.
+use std.collections.{BTreeMap, HashMap}
+
+fn res_ok_view(xs: &List[str]) -> Result[&str, i32]:
+    Ok(&xs[0])
+
+fn res_err_view(xs: &List[str]) -> Result[i32, &str]:
+    Err(&xs[0])
+
+fn nested_view(m: &HashMap[i32, i32], xs: &List[str]) -> Option[(&i32, &str)]:
+    Some((m.get(1).unwrap(), &xs[0]))
+
+fn id[T](x: T) -> T:
+    let y = x
+    y
+
+fn main:
+    // Option[&str] from List.first()
+    var words: List[str] = ["alpha"]
+    let first = words.first()
+    words.push("second")
+    print(f"{first.unwrap()} {words[0]} {words.len()}")
+
+    // var binding on Option[&str]
+    var w2: List[str] = ["beta"]
+    var first2 = w2.first()
+    w2.push("gamma")
+    print(f"{first2.unwrap()} {w2.len()}")
+
+    // Pipeline find returning Option[&str]
+    var fruits: List[str] = ["apple", "banana"]
+    let hit = fruits |> find(it.len() == 6)
+    fruits.push("cherry")
+    print(f"found={hit.unwrap()} {fruits.len()}")
+
+    // HashMap.get returning Option[&i32]
+    var counts: HashMap[i32, i32] = HashMap.new()
+    counts.insert(1, 10)
+    let got = counts.get(1)
+    counts.insert(2, 20)
+    print(f"map={got.unwrap()} {counts.len()}")
+
+    // BTreeMap.first().unwrap() destructuring (&i32, &str) -> (i32, str)
+    var bm: BTreeMap[i32, str] = BTreeMap.new()
+    bm.insert(1, "one")
+    let (k, v) = bm.first().unwrap()
+    bm.insert(2, "two")
+    print(f"bt={k}:{v} {bm.len()}")
+
+    // var destructuring
+    var (vk, vv) = bm.first().unwrap()
+    bm.insert(3, "three")
+    print(f"var_bt={vk}:{vv}")
+
+    // let ... else on Option[&str]
+    var items: List[str] = ["alpha"]
+    let Some(s) = items.first() else return
+    items.clear()
+    print(f"let_else={s} {items.len()}")
+
+    // let ... else on an explicitly-typed Option[&str] binding
+    var items2: List[str] = ["first"]
+    let carrier: Option[&str] = items2.first()
+    let Some(s2) = carrier else return
+    items2.clear()
+    print(f"let_else_carrier={s2} {items2.len()}")
+
+    // let ... else destructuring Option[(&i32, &str)]
+    var bm2: BTreeMap[i32, str] = BTreeMap.new()
+    bm2.insert(1, "one")
+    let Some((bk, bv)) = bm2.first() else return
+    bm2.clear()
+    print(f"let_else_bt={bk}:{bv} {bm2.len()}")
+
+    // Result[&str, i32] and Result[i32, &str]
+    var rxs: List[str] = ["ok_val"]
+    let rok = res_ok_view(&rxs)
+    rxs.push("more")
+    print(f"res_ok={rok.unwrap()} {rxs.len()}")
+
+    var exs: List[str] = ["err_val"]
+    let rerr = res_err_view(&exs)
+    exs.push("more")
+    match rerr:
+        Ok(_) => print("bad")
+        Err(e) => print(f"res_err={e} {exs.len()}")
+
+    // Nested Option[(&i32, &str)]
+    var nxs: List[str] = ["alpha"]
+    let nopt = nested_view(&counts, &nxs)
+    nxs.push("beta")
+    let (nk, nv) = nopt.unwrap()
+    print(f"nested={nk}:{nv} {nxs.len()}")
+
+    // Earlier binding does NOT prevent detachment (Edit 3: syntax of initializer only)
+    var num = 99
+    let r = &num
+    let wrapped = Some(r)
+    num = 100
+    print(f"rebind_ref={wrapped.unwrap()}")
+
+    // Generic parametricity: T = Option[&i32] and T = (&i32, &str) stay T
+    let gnum = 42
+    let gopt: Option[&i32] = Some(&gnum)
+    let gopt2: Option[&i32] = id(gopt)
+    let ga = 7
+    let gs = "hi"
+    let gpair: (&i32, &str) = (&ga, &gs)
+    let gpair2: (&i32, &str) = id(gpair)
+    print(f"generic_id={*gopt2.unwrap()} {*gpair2.0}:{*gpair2.1}")

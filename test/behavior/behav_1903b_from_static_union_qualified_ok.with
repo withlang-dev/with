@@ -28,7 +28,7 @@ fn main:
     var x: List[i32] = List.new()
     x.push(7)
     let (p, q) = both(&x)
-    print(f"{*p} {*q}")
+    print(f"{p} {q}")
     print(*maybe(&x, true).unwrap())
     counters.TOTAL.push(5)
     print(*total_head())

@@ -68,3 +68,42 @@ Found landing D172 PR B: applied literally, the rule copied a facade record
 view and a byte-buffer view out of their resource and the §16.2b.7
 invalidation checks went silent in five fixtures. Sema: `type_carries_view`
 (the binding stays a view). Spec words in §3.8.
+
+**Amendment 2 (Eric, 2026-12-06 — built-in structural carriers: `Option`, `Result`, fixed-arity tuples).**
+D179 extends recursively through the closed set of built-in structural carriers
+(`Option[A]`, `Result[A, E]`, and fixed-arity tuples `(A_1, ..., A_k)`) on
+unannotated `let` and `var` bindings (simple, destructuring, and
+`let ... else`), whose scope is the rest of the block. Bindings scoped to an
+arm (`match`, `if let`) are not covered, and closure captures and inferred
+function returns likewise keep the reference type (§3.8, §9.7; `for` loop
+variables are governed by §13 and are unaffected).
+
+The leaf test is unchanged: plain-bits or `str`, carrying no view (not a
+slice, raw pointer, trait object, ephemeral value such as a
+`Borrowed<R>[Origin]` (§31), or a struct or payload holding one). `List`,
+resources, multi-field drop structs, and view-carrying types stay views, unlike
+componentwise D139's broader `Copy` test at an independently established owned
+demand; only `Option`, `Result`, and fixed-arity tuples are looked into
+(containers, slices, fixed arrays, and user-defined structs/enums are never
+traversed). In particular, the `List` residue is explicitly preserved: on
+`xss: List[List[...]]`, `let hit = xss |> find(p)` keeps `Option[&List[...]]`
+(preserving in-place observation per D144), whereas `let top = xss |> max`
+(whose declared return type is `Option[Materialized[T]]`, D272) returns
+`Option[List[...]]`.
+
+In a mixed carrier, each component is decided independently
+(`Option[(&i32, &File)]` → `Option[(i32, &File)]`, still borrowing its source
+through `&File`); a view of a carrier holding a non-detachable type
+(`&(i32, File)`, `&Option[File]`) stays a single view and never partially
+copies or moves out of the borrow. Componentwise detachment gives no
+permission to move an owned resource out of a borrowed place, to consume an
+existing carrier, or to create another owner. An explicit view annotation
+(`let r: Option[&i32] = ...`) or a view written directly in the initializer or
+in a carrier's construction (`&x`, a cast to `&T`, `let x = Some(&value)`,
+`let pair = (&a, &b)`) keeps those components as views and locks their sources
+as usual; this is decided from the syntax of the initializer, including nested
+constructors and both branches of a conditional, and does not track where a
+view came from through calls or earlier bindings. When `*` is written on a
+detached binding (or its unwrap/projection), Sema's diagnostic cites `§3.8`.
+Reconciled 501-site audit committed in `docs/proposals/d179-carrier-sites.md`.
+Spec words in §3.8.

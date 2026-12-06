@@ -12,6 +12,6 @@ fn main:
     var map: HashMap[i32, i32] = HashMap.new()
     map.insert(1, 42)
     let carrier: Option[&i32] = Some(map.get(1).unwrap())
-    let Some(view) = carrier else return
+    let Some(view): Option[&i32] = carrier else return
     map.clear()
     assert(view == 42)

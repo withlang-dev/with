@@ -268,24 +268,21 @@ This is a **requirement with a test**, not a remark:
 
 ## 4. Two deliberately separated follow-up briefs (neither blocks v0.17)
 
-### Follow-up 1 (High priority): D139 and the `_views` twins
+### Follow-up 1 (Resolved — D272 + D179 Amendment 2): D139 and the `_views` twins
 
-A user's generic stage should not have to be written twice because one source
-owns its elements (`lines`: `Iter[str]`) and another observes them (`xs: List[str]`
-via `xs.iter()`: `Iter[&str]`). Today `std` papers over this with
-compiler-dispatched `_views` twins (`iter_sorted_views`, `iter_collect_views`,
-etc.) that ordinary library authors cannot write.
+Resolved by D272 (`Materialized[T]` and componentwise D139 carrier conversion,
+PR #3800/#3801, which deleted all 32 `_views` twins) and D179 Amendment 2
+(extending unannotated `let`/`var` detachment through `Option`, `Result`, and
+fixed-arity tuples for plain-bits and `str` leaves, §3.8).
 
-The follow-up brief will frame the solution around **value types and what a
-generic bound demands** (D139), while strictly preserving **D111** (resources
-have identity; `T` and `&T` must never be treated as the same in general).
+### Follow-up 2 (Closed — Option 1, D21 stands as written): D21 named-binding mutation in `|>`
 
-### Follow-up 2: D21 named-binding mutation in `|>`
-
-Whether a pipeline should mutate a named binding (`let ys = xs |> sort`
-currently sorts `xs` in place under D21 + D172). Before proposing any change,
-the brief will quote D21's own text and reasons verbatim and weigh the trade-off
-directly against D21's stated reopening condition.
+Ruled Option 1 by Eric (see D21 Note, 2026-12-03,
+`docs/meetings/2026-07-22-D21-unit-returning-mutator-pipelines-thread-the-receiver-place.md`):
+D21 stays as written, closed. Under D267's naming rule, imperative verbs
+(`sort`, `reverse`, `shuffle`) mutate the receiver place in place while
+participles (`sorted`, `reversed`, `shuffled`) return a fresh collection
+without mutating an observed source.
 
 ---
 

@@ -1,0 +1,8 @@
+//! expect-check-fail: cannot mutate `xs` while `r` is a live view into it
+
+// D179 Amendment 2 (§3.8): explicit view annotation keeps `Option[&str]` and locks `xs`.
+fn main:
+    var xs: List[str] = ["a", "b"]
+    let r: Option[&str] = xs.first()
+    xs.push("c")
+    print(f"{r.is_some()}")

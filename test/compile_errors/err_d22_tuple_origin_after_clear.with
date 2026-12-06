@@ -11,7 +11,7 @@ use std.collections.HashMap
 fn main:
     var map: HashMap[i32, i32] = HashMap.new()
     map.insert(1, 75)
-    let carrier = (map.get(1).unwrap(), true)
-    let (view, _) = carrier
+    let carrier: (&i32, bool) = (map.get(1).unwrap(), true)
+    let (view, _): (&i32, bool) = carrier
     map.clear()
     assert(view == 75)

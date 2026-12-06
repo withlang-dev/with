@@ -1,0 +1,18 @@
+//! expect-stdout: a
+
+// Positive twin of err_element_view_option_carrier_mutated.with (D179 Amendment 2, §3.8):
+// unannotated `let o = if c: Some(v[0]) else: None` detaches `Option[&str]` -> `Option[str]`.
+fn mkv() -> List[str]:
+    var v: List[str] = List.new()
+    v.push("a".clone())
+    v
+
+fn g(c: bool):
+    var v = mkv()
+    let o = if c: Some(v[0]) else: None
+    for i in 0..100:
+        v.push("q".clone())
+    print(o.unwrap())
+
+fn main:
+    g(true)

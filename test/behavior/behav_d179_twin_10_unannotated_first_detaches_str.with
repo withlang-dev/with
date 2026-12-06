@@ -1,0 +1,9 @@
+//! expect-stdout: a 3
+
+// Positive twin of err_a2_unannotated_first_stays_view.with (D179 Amendment 2, §3.8):
+// `let x = xs.first()` on `List[str]` now detaches `Option[&str]` -> `Option[str]`.
+fn main:
+    var xs: List[str] = ["a".to_owned(), "b".to_owned()]
+    let x = xs.first()
+    xs.push("c".to_owned())
+    print(f"{x.unwrap()} {xs.len()}")

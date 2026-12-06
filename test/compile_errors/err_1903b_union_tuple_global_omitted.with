@@ -11,5 +11,5 @@ fn main:
     G.push(1)
     var x: List[i32] = List.new()
     x.push(2)
-    let (p, q) = both(&x)
+    let (p, q): (&i32, &i32) = both(&x)
     print(*p + *q)

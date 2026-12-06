@@ -1,0 +1,12 @@
+//! expect-stdout: 110
+
+// Positive twin of err_3483_wave13_match_move_view_origin.with (D179 Amendment 2, §3.8):
+// unannotated `let carried = map.get(1).and_then(...)` detaches `Option[&i32]` -> `Option[i32]`.
+use std.collections.HashMap
+
+fn main:
+    var map: HashMap[i32, i32] = HashMap.new()
+    map.insert(1, 110)
+    let carried = map.get(1).and_then(value => Some(value))
+    map.clear()
+    print(f"{carried.unwrap()}")

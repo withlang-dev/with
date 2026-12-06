@@ -1,0 +1,11 @@
+//! expect-check-fail: cannot mutate `v` while `r` is a live view into it
+
+// D179 Amendment 2 Edit 3 (§3.8): nested `Ok(Some(&v))` keeps
+// `Result[Option[&i32], i32]` and locks `v`.
+fn main:
+    var v = 10
+    let r = if true: Ok(Some(&v)) else: Err(1)
+    v = 20
+    match r:
+        Ok(Some(p)) => print(f"{*p}")
+        _ => ()

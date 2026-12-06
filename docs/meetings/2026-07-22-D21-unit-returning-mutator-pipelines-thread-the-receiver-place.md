@@ -92,7 +92,8 @@ and method result without ambiguity or new ceremony, or an ownership model that
 can truthfully return a receiver while the caller retains its place without
 creating two owners. Implementation inconvenience does not reopen it.
 
-**Note (2026-12-03).** Reviewed and reaffirmed (Option 1 — D21 stands as ruled).
+**Note (2026-12-03, Follow-up 2 closed).** Reviewed and reaffirmed (Option 1 —
+D21 stands as written, closing `017-pipeline-stages.md` Follow-up 2).
 When D21 was written, `List` moved out of a value context, so `let ys = xs |> sort`
 moved `xs` into `ys` and left `xs` unusable. Under D120, a `List` of values is a
 Copy value, so the value context copies where it used to move and both `xs` and

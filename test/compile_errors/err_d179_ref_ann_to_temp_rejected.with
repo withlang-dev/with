@@ -1,0 +1,13 @@
+//! expect-check-fail: cannot bind a view
+
+// D179 Amendment 2 Catch #3 (§3.8): binding a non-place temporary value (e.g.
+// `carried.unwrap()` after `carried` detached to `Option[i32]`) to an explicit
+// `&i32` annotation is rejected cleanly in Sema rather than hitting a MIR ICE.
+use std.collections.HashMap
+
+fn main:
+    var m: HashMap[i32, i32] = HashMap.new()
+    m.insert(1, 42)
+    let carried = m.get(1)
+    let v: &i32 = carried.unwrap()
+    print(f"{*v}")

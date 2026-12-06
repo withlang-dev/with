@@ -1060,6 +1060,8 @@ impl Sema:
     // keeps its original origin and stays ephemeral.
     fn has_detaching_contextual_copy(source_node: i32) -> bool:
         let leaf = contextual_copy_value_leaf(source_node)
+        if d179_detached_origin_nodes.contains(sema_pair_key(current_fn_sig_idx, leaf)):
+            return true
         if has_contextual_copy_adjustment(leaf) == 0:
             return false
         let adj = contextual_copy_adjustment(leaf)
@@ -11251,6 +11253,8 @@ impl Sema:
             // (`Some(f)`, rule 10) recorded its payload's origins on the
             // call; it is ephemeral as a value whatever its type says.
             let call_ty = typed_expr_types.get(node) ?? 0
+            if call_ty != 0 and not has_detaching_contextual_copy(node) and type_is_ephemeral_value(call_ty):
+                return true
             if call_ty != 0 and type_holds_callable(call_ty, 0) and (expr_view_dep_count(node) > 0 or expr_view_origin_mask(node) != 0):
                 return true
             return expr_is_ephemeral_task(node)
@@ -17685,6 +17689,8 @@ impl Sema:
                 require_unsafe_operation("raw pointer dereference requires unsafe context", node)
                 typed_expr_types.insert(node, get_type_d0(resolved))
                 return get_type_d0(resolved)
+            if emit_d179_deref_detached_error(node, operand_node, operand as i32):
+                return 0
             // mut.md Rev 8 §15.16 — deref-precedence diagnostic.
             // `*x.field` parses as `*(x.field)`; if the field type is not a
             // pointer/reference, the user almost certainly meant `(*x).field`.
@@ -18189,6 +18195,254 @@ impl Sema:
             return false
         type_is_plain_bits(ty) or get_type_kind(resolve_alias(ty as TypeId)) == TypeKind.TY_STR
 
+    // Generic parametricity: inside a monomorphized generic body, a type that
+    // directly equals an active type-parameter substitution (e.g. `T = &i32`
+    // or `T = Option[&i32]`) must not be detached by D179.
+    fn type_is_active_generic_subst(tid: i32) -> bool:
+        if generic_body_depth <= 0 or tid <= 0:
+            return false
+        let r = resolve_alias(tid as TypeId) as i32
+        for st in generic_subst_type_ids:
+            if st > 0 and types_identical(r, resolve_alias(st as TypeId) as i32):
+                return true
+        false
+
+    // §3.8 (D179 Amendment 2): whether `expr` syntactically writes an explicit
+    // view (`&x` or a reference cast `x as &T`).
+    fn d179_expr_is_explicit_view(expr: i32) -> bool:
+        if expr <= 0:
+            return false
+        let k = ast.kind(expr as NodeId)
+        (k == NodeKind.NK_UNARY and ast.get_data0(expr as NodeId) == UnaryOp.UOP_REF) or k == NodeKind.NK_CAST
+
+    // Expand grouping/block wrappers and both branches of conditionals/matches
+    // to the leaf syntactic expressions reaching the current carrier position.
+    fn d179_expand_init_branches(exprs: &List[i32]) -> List[i32]:
+        var work = []
+        for e in exprs:
+            if e > 0:
+                work.push(e)
+        var out = []
+        var wi = 0
+        while wi < work.len() and wi < 256:
+            let cur = work[wi]
+            wi = wi + 1
+            if cur <= 0:
+                continue
+            let k = ast.kind(cur as NodeId)
+            if k == NodeKind.NK_GROUPED or k == NodeKind.NK_UNSAFE_BLOCK or k == NodeKind.NK_NO_SUSPEND:
+                work.push(ast.get_data0(cur as NodeId))
+            else if k == NodeKind.NK_LABEL:
+                work.push(ast.get_data1(cur as NodeId))
+            else if k == NodeKind.NK_BLOCK:
+                let tail = ast.get_data2(cur as NodeId)
+                if tail > 0:
+                    work.push(tail)
+            else if k == NodeKind.NK_IF_EXPR:
+                let then_e = ast.get_data1(cur as NodeId)
+                let else_e = ast.get_data2(cur as NodeId)
+                if then_e > 0: work.push(then_e)
+                if else_e > 0: work.push(else_e)
+            else if k == NodeKind.NK_MATCH:
+                let extra_start = ast.get_data1(cur as NodeId)
+                let arm_count = ast.get_data2(cur as NodeId)
+                for ai in 0..arm_count:
+                    let arm = ast.get_extra(extra_start + ai)
+                    if arm > 0 and ast.get_data1(arm as NodeId) > 0:
+                        work.push(ast.get_data1(arm as NodeId))
+            else:
+                out.push(cur)
+        out
+
+    // Extract the single payload argument of a syntactic `Some(e)` / `Ok(e)` /
+    // `Err(e)` constructor (including qualified `Option.Some(e)` and shorthand
+    // `.Some(e)`). Returns 0 for calls, identifiers, or other variants (`None`).
+    fn d179_carrier_ctor_arg(expr: i32, variant_name: str) -> i32:
+        if expr <= 0:
+            return 0
+        let k = ast.kind(expr as NodeId)
+        if k == NodeKind.NK_CALL and ast.get_data2(expr as NodeId) == 1:
+            let callee = ast.get_data0(expr as NodeId)
+            let ck = ast.kind(callee as NodeId)
+            if ck == NodeKind.NK_IDENT and pool_resolve(ast.get_data0(callee as NodeId)) == variant_name:
+                return ast.get_extra(ast.get_data1(expr as NodeId))
+            if ck == NodeKind.NK_FIELD_ACCESS and pool_resolve(ast.get_data1(callee as NodeId)) == variant_name:
+                return ast.get_extra(ast.get_data1(expr as NodeId))
+        if k == NodeKind.NK_VARIANT_SHORTHAND and ast.get_data2(expr as NodeId) == 1:
+            if pool_resolve(ast.get_data0(expr as NodeId)) == variant_name:
+                return ast.get_extra(ast.get_data1(expr as NodeId))
+        if k == NodeKind.NK_ENUM_VARIANT:
+            let extra_start = ast.get_data2(expr as NodeId)
+            if ast.get_extra(extra_start) == 1 and pool_resolve(ast.get_data1(expr as NodeId)) == variant_name:
+                return ast.get_extra(extra_start + 1)
+        0
+
+    // §3.8 (D179 Amendment 2): recursively detach leaf `&U` views of
+    // plain-bits or `str` (carrying no view) through `Option`, `Result`, and
+    // fixed-arity tuples, keeping any component whose initializer syntax wrote
+    // an explicit `&` or cast (including inside nested constructors and both
+    // branches of conditionals).
+    mut fn d179_detach_type_at(ty: i32, exprs: &List[i32], depth: i32, mut detached_leaves: List[i32]) -> i32:
+        if ty <= 0 or depth > 16:
+            return ty
+        let r = resolve_alias(ty as TypeId) as i32
+        if r <= 0 or type_is_active_generic_subst(r):
+            return ty
+        let leaves = d179_expand_init_branches(exprs)
+        let tk = get_type_kind(r as TypeId)
+        if tk == TypeKind.TY_REF and get_type_d1(r as TypeId) == 0:
+            for e in leaves:
+                if d179_expr_is_explicit_view(e):
+                    return ty
+            let pointee = get_type_d0(r as TypeId)
+            if type_takes_value_on_binding(pointee) and not type_carries_view(pointee):
+                for e in leaves:
+                    detached_leaves.push(e)
+                return pointee
+            return ty
+        if tk == TypeKind.TY_TUPLE:
+            let count = get_type_d1(r as TypeId)
+            if count <= 0:
+                return ty
+            let te_start = get_type_d0(r as TypeId)
+            var new_elems = []
+            var any_changed = false
+            for ei in 0..count:
+                let orig_e = type_extra[te_start + ei]
+                var child_exprs = []
+                for e in leaves:
+                    if ast.kind(e as NodeId) == NodeKind.NK_TUPLE and ast.get_data1(e as NodeId) == count:
+                        child_exprs.push(ast.get_extra(ast.get_data0(e as NodeId) + ei))
+                let next_e = d179_detach_type_at(orig_e, child_exprs, depth + 1, mut detached_leaves)
+                if next_e != orig_e:
+                    any_changed = true
+                new_elems.push(next_e)
+            if any_changed:
+                let rebuilt = ensure_tuple_type(new_elems, count) as i32
+                if rebuilt != 0:
+                    return rebuilt
+            return ty
+        if tk == TypeKind.TY_GENERIC_INST:
+            let sg = std_generic_of(r)
+            if sg == StdGeneric.Option and get_generic_inst_arg_count(r) == 1:
+                let orig_inner = get_generic_inst_arg(r, 0)
+                var some_exprs = []
+                for e in leaves:
+                    let arg = d179_carrier_ctor_arg(e, "Some")
+                    if arg > 0:
+                        some_exprs.push(arg)
+                let next_inner = d179_detach_type_at(orig_inner, some_exprs, depth + 1, mut detached_leaves)
+                if next_inner != orig_inner:
+                    let args = [next_inner]
+                    let tpl = generic_inst_templates.get(r) ?? 0
+                    let rebuilt = ensure_generic_inst_type_for_template(get_type_d0(r as TypeId), tpl, args, 1) as i32
+                    if rebuilt != 0:
+                        return rebuilt
+                return ty
+            if sg == StdGeneric.Result and get_generic_inst_arg_count(r) == 2:
+                let orig_ok = get_generic_inst_arg(r, 0)
+                let orig_err = get_generic_inst_arg(r, 1)
+                var ok_exprs = []
+                var err_exprs = []
+                for e in leaves:
+                    let oa = d179_carrier_ctor_arg(e, "Ok")
+                    if oa > 0: ok_exprs.push(oa)
+                    let ea = d179_carrier_ctor_arg(e, "Err")
+                    if ea > 0: err_exprs.push(ea)
+                let next_ok = d179_detach_type_at(orig_ok, ok_exprs, depth + 1, mut detached_leaves)
+                let next_err = d179_detach_type_at(orig_err, err_exprs, depth + 1, mut detached_leaves)
+                if next_ok != orig_ok or next_err != orig_err:
+                    let args = [next_ok, next_err]
+                    let tpl = generic_inst_templates.get(r) ?? 0
+                    let rebuilt = ensure_generic_inst_type_for_template(get_type_d0(r as TypeId), tpl, args, 2) as i32
+                    if rebuilt != 0:
+                        return rebuilt
+                return ty
+        ty
+
+    mut fn d179_detach_type_for_init(ty: i32, init_expr: i32, mut detached_leaves: List[i32]) -> i32:
+        if ty <= 0:
+            return ty
+        // §3.8: componentwise detachment gives no permission to move an owned
+        // resource out of a borrowed place, to consume an existing carrier, or
+        // to create another owner.
+        if init_expr > 0 and get_type_kind(resolve_alias(ty as TypeId)) != TypeKind.TY_REF and is_copy(ty as TypeId) == 0:
+            let leaf = contextual_copy_value_leaf(init_expr)
+            if not subject_is_owned(init_expr) or view_projection_exprs.contains(init_expr) or view_projection_exprs.contains(leaf):
+                return ty
+        var init_list = []
+        if init_expr > 0:
+            init_list.push(init_expr)
+        d179_detach_type_at(ty, init_list, 0, mut detached_leaves)
+
+    fn d179_is_built_in_carrier_type(tid: i32) -> bool:
+        if tid <= 0:
+            return false
+        let r = resolve_alias(tid as TypeId) as i32
+        let tk = get_type_kind(r as TypeId)
+        if tk == TypeKind.TY_TUPLE:
+            return true
+        if tk == TypeKind.TY_GENERIC_INST:
+            let sg = std_generic_of(r)
+            return sg == StdGeneric.Option or sg == StdGeneric.Result
+        false
+
+    // §3.8: directed diagnostic when `*` is applied to a binding (or its
+    // `.unwrap()` / `.expect()` / `?` / tuple projection) that detached from
+    // a view or structural carrier under §3.8.
+    mut fn emit_d179_deref_detached_error(deref_node: i32, operand_node: i32, operand_ty: i32) -> bool:
+        if suppress_errors != 0 or operand_node <= 0:
+            return false
+        var cur = operand_node
+        var direct = true
+        for _ in 0..8:
+            if cur <= 0:
+                return false
+            let k = ast.kind(cur as NodeId)
+            if k == NodeKind.NK_GROUPED or k == NodeKind.NK_NO_SUSPEND or k == NodeKind.NK_UNSAFE_BLOCK:
+                cur = ast.get_data0(cur as NodeId)
+                continue
+            if k == NodeKind.NK_UNARY and ast.get_data0(cur as NodeId) == UnaryOp.UOP_TRY:
+                cur = ast.get_data1(cur as NodeId)
+                direct = false
+                continue
+            if k == NodeKind.NK_CALL:
+                let callee = ast.get_data0(cur as NodeId)
+                if ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                    let mname = pool_resolve(ast.get_data1(callee as NodeId))
+                    if mname == "unwrap" or mname == "expect":
+                        cur = ast.get_data0(callee as NodeId)
+                        direct = false
+                        continue
+            if k == NodeKind.NK_FIELD_ACCESS:
+                let recv = ast.get_data0(cur as NodeId)
+                let rty = recorded_expr_type_or_zero(recv)
+                if rty > 0 and get_type_kind(resolve_alias(rty as TypeId)) == TypeKind.TY_TUPLE:
+                    cur = recv
+                    direct = false
+                    continue
+            break
+        if cur <= 0 or ast.kind(cur as NodeId) != NodeKind.NK_IDENT:
+            return false
+        let sym = ast.get_data0(cur as NodeId)
+        if not d179_detached_bindings.contains(sym):
+            return false
+        let orig_ty = d179_detached_bindings.get(sym).unwrap()
+        let decl = d179_detached_decl_nodes.get(sym) ?? (binding_decl_nodes.get(sym) ?? 0)
+        let bind_ty = scope_lookup(sym)
+        let bname = with_str_clone_ref(pool_resolve(sym))
+        let val_ty_name = type_name(operand_ty)
+        let orig_ty_name = type_name(orig_ty)
+        let bind_ty_name = type_name(bind_ty)
+        let diag = Diagnostic.err("cannot dereference non-pointer value", diagnostic_node_span(deref_node))
+        if decl != 0:
+            diag.add_label(diagnostic_node_span(decl), f"`{bname}` took `{bind_ty_name}` here (detached from `{orig_ty_name}` under §3.8)")
+        let expr_desc = if direct: f"`{bname}` already holds `{val_ty_name}` rather than `&{val_ty_name}`" else: f"this expression already yields `{val_ty_name}` rather than `&{val_ty_name}`"
+        diag.add_note(f"unannotated `let`/`var` bindings detach views of plain bits and `str` inside `Option`, `Result`, and tuples (§3.8), so {expr_desc}")
+        diag.add_help(f"remove `*` to use the value directly, or annotate the binding with `: {orig_ty_name}` to keep the view")
+        diags.emit(diag)
+        true
+
     // D144: the root of `expr`'s place is a mutable binding (a `var`, a
     // `mut self`), so an observing binding into it may be mutated through.
     fn place_root_is_mutable(expr: i32) -> bool:
@@ -18389,7 +18643,13 @@ impl Sema:
     mut fn check_binding_annotation(node: i32, value: i32, ann_type: TypeId, val_type: TypeId):
         if val_type == 0 or int_narrowing_requires_cast(ann_type, val_type):
             return
-        if types_compatible(ann_type as TypeId, val_type as TypeId) == false and has_contextual_copy_adjustment(contextual_copy_value_leaf(value)) == 0:
+        let ann_r = resolve_alias(ann_type)
+        let val_r = resolve_alias(val_type)
+        let value_leaf = contextual_copy_value_leaf(value)
+        if get_type_kind(ann_r) == TypeKind.TY_REF and get_type_d1(ann_r) == 0 and get_type_kind(val_r) != TypeKind.TY_REF and get_type_kind(val_r) != TypeKind.TY_PTR and get_type_kind(val_r) != TypeKind.TY_NEVER and place_root_sym(value) == 0 and not view_projection_exprs.contains(value) and not view_projection_exprs.contains(value_leaf) and has_contextual_copy_adjustment(value_leaf) == 0:
+            emit_error("cannot bind a view `" ++ type_name(ann_type as i32) ++ "` to a temporary value of type `" ++ type_name(val_type as i32) ++ "`", node)
+            return
+        if types_compatible(ann_type as TypeId, val_type as TypeId) == false and has_contextual_copy_adjustment(value_leaf) == 0:
             // D93: a typed place demands its collection of a literal's binding.
             note_literal_demand(value, ann_type as i32, node)
             let vector_help = vector_scalar_binding_help(ann_type as i32, val_type as i32)
@@ -18834,7 +19094,8 @@ impl Sema:
                 // copies the value (the contextual copy below); with it the
                 // binding stays a view. It stays.
                 let ann_r = resolve_alias(ann_type)
-                let ann_keeps_view = get_type_kind(ann_r) == TypeKind.TY_REF and get_type_d1(ann_r) == 0 and type_takes_value_on_binding(get_type_d0(ann_r)) and not type_carries_view(get_type_d0(ann_r))
+                var dummy_detached = List[i32].new()
+                let ann_keeps_view = d179_detach_type_for_init(ann_r as i32, 0, mut dummy_detached) != ann_r as i32
                 if value != 0 and ann_type != 0 and not ann_keeps_view:
                     ceremony_let_annotations.insert(node, ann_type as i32)
                     ceremony_let_values.insert(node, value)
@@ -18894,30 +19155,22 @@ impl Sema:
         let saved_va_start_value = va_start_binding_value
         va_start_binding_value = value
         var val_type = if ann_type != 0: check_expr_with_owned_demand(value, ann_type) else: check_expr_value_context(value)
-        // D144: a binding from a place of plain bits takes the value — an
-        // element as a field (`let k = self.starts[i]` is the i32, as `let k
-        // = self.idx` is the isize), so a later write of the list is fine.
-        // The same wherever the value is a view of plain bits: a join of
-        // such places (`if c: self.a else: self.b`), a lookup's payload
-        // (`m.get(k).unwrap()`), an iterator's `next().unwrap()`, a `&i32`
-        // parameter rebound. A view of plain bits has no use a value lacks,
-        // and holding one blocked every later write of its root. Only a
-        // written `&x` keeps the view: that spelling is the choice.
+        var d179_orig_type: i32 = 0
+        // D144 / D179 Amendment 2 (§3.8): an unannotated `let` or `var` binding
+        // detaches views of plain bits or `str` (carrying no view), including
+        // recursively through `Option`, `Result`, and fixed-arity tuples,
+        // unless the initializer syntactically wrote `&` or a cast at that
+        // component.
         if ann_type == 0 and val_type != 0:
-            var elem_core = value
-            while elem_core != 0 and (ast.kind(elem_core as NodeId) == NodeKind.NK_GROUPED or ast.kind(elem_core as NodeId) == NodeKind.NK_UNSAFE_BLOCK or (ast.kind(elem_core as NodeId) == NodeKind.NK_BLOCK and ast.get_data2(elem_core as NodeId) != 0)):
-                elem_core = if ast.kind(elem_core as NodeId) == NodeKind.NK_BLOCK: ast.get_data2(elem_core as NodeId) else: ast.get_data0(elem_core as NodeId)
-            // A written `&x`, or a cast to a reference (`p as &i32`), asks
-            // for the view (D179).
-            let written_ref = elem_core != 0 and ((ast.kind(elem_core as NodeId) == NodeKind.NK_UNARY and ast.get_data0(elem_core as NodeId) == UnaryOp.UOP_REF) or ast.kind(elem_core as NodeId) == NodeKind.NK_CAST)
-            let bits_view = resolve_alias(val_type)
-            if not written_ref and get_type_kind(bits_view) == TypeKind.TY_REF and get_type_d1(bits_view) == 0:
-                let bits_ty = get_type_d0(bits_view)
-                // A value that still views after the copy (a slice, a
-                // pointer, a facade view token, a struct of those) keeps the
-                // binding a view: the copy would not detach it.
-                if type_takes_value_on_binding(bits_ty) and not type_carries_view(bits_ty) and record_contextual_copy_adjustment(value, bits_ty, val_type as i32) != 0:
-                    val_type = bits_ty as TypeId
+            var detached_leaves = List[i32].new()
+            let detached_ty = d179_detach_type_for_init(val_type as i32, value, mut detached_leaves)
+            if detached_ty != val_type as i32 and record_contextual_copy_adjustment(value, detached_ty, val_type as i32) != 0:
+                d179_orig_type = val_type as i32
+                for ln in detached_leaves:
+                    let lleaf = contextual_copy_value_leaf(ln)
+                    if lleaf > 0:
+                        d179_detached_origin_nodes.insert(sema_pair_key(current_fn_sig_idx, lleaf), 1)
+                val_type = detached_ty as TypeId
             // A view into a statement temporary has one meaning left as a
             // binding: the Copy value, copied as an owned demand copies it
             // (D22 §6.2); `let p = args()[1]` needs no `: str`.
@@ -19017,6 +19270,12 @@ impl Sema:
             return ty_void as i32
         binding_decl_nodes.insert(name, node)
         record_binding_value_node(name, value)
+        if d179_orig_type != 0:
+            d179_detached_bindings.insert(name, d179_orig_type)
+            d179_detached_decl_nodes.insert(name, node)
+        else:
+            d179_detached_bindings.remove(name)
+            d179_detached_decl_nodes.remove(name)
         if cur_fn_owned_local_node == 0 and bind_type != 0 and field_view_let == 0 and not auto_ref_binding_values.contains(value) and not copy_is_bits(bind_type as i32) and get_type_kind(resolve_alias(bind_type)) != TypeKind.TY_REF:
             cur_fn_owned_local_node = node
             cur_fn_owned_local_sym = name
@@ -19868,6 +20127,12 @@ impl Sema:
             for vi in 0..shorthand_count:
                 out = collect_expr_view_deps(ast.get_extra(shorthand_start + vi), out)
             return out
+        if kind == NodeKind.NK_CALL and (call_callee_kind(node) == CallCalleeKind.Variant or d179_carrier_ctor_arg(node, "Some") > 0 or d179_carrier_ctor_arg(node, "Ok") > 0 or d179_carrier_ctor_arg(node, "Err") > 0):
+            let call_start = ast.get_data1(node as NodeId)
+            let call_count = ast.get_data2(node as NodeId)
+            for vi in 0..call_count:
+                out = collect_expr_view_deps(ast.get_extra(call_start + vi), out)
+            return out
         if kind == NodeKind.NK_STRUCT_LIT:
             let extra_start = ast.get_data1(node as NodeId)
             let field_count = ast.get_data2(node as NodeId)
@@ -20004,6 +20269,13 @@ impl Sema:
             for vi in 0..shorthand_count:
                 shorthand_mask = shorthand_mask | compute_expr_view_origin_mask(ast.get_extra(shorthand_start + vi))
             return shorthand_mask
+        if kind == NodeKind.NK_CALL and (call_callee_kind(node) == CallCalleeKind.Variant or d179_carrier_ctor_arg(node, "Some") > 0 or d179_carrier_ctor_arg(node, "Ok") > 0 or d179_carrier_ctor_arg(node, "Err") > 0):
+            let call_start = ast.get_data1(node as NodeId)
+            let call_count = ast.get_data2(node as NodeId)
+            var call_mask: i32 = 0
+            for vi in 0..call_count:
+                call_mask = call_mask | compute_expr_view_origin_mask(ast.get_extra(call_start + vi))
+            return call_mask
         if expr_view_param_origins.contains(node):
             return expr_view_origin_mask(node)
         0
@@ -20138,6 +20410,12 @@ impl Sema:
             for vi in 0..ast.get_data2(node as NodeId):
                 shorthand_mask = shorthand_mask | compute_expr_storage_origin_mask(ast.get_extra(shorthand_start + vi))
             return shorthand_mask
+        if kind == NodeKind.NK_CALL and (call_callee_kind(node) == CallCalleeKind.Variant or d179_carrier_ctor_arg(node, "Some") > 0 or d179_carrier_ctor_arg(node, "Ok") > 0 or d179_carrier_ctor_arg(node, "Err") > 0):
+            let call_start = ast.get_data1(node as NodeId)
+            var call_mask: i32 = 0
+            for vi in 0..ast.get_data2(node as NodeId):
+                call_mask = call_mask | compute_expr_storage_origin_mask(ast.get_extra(call_start + vi))
+            return call_mask
         if expr_view_param_origins.contains(node):
             return expr_view_storage_mask(node)
         0
@@ -30080,11 +30358,26 @@ impl Sema:
         let ann_node = ast.let_pattern_type_ann(node)
         let ann_type = if ann_node != 0: resolve_type_expr(ann_node) else: 0 as TypeId
         var val_type = if ann_type != 0: check_expr_with_owned_demand(value, ann_type) else: check_expr_value_context(value)
+        var d179_orig_type: i32 = 0
         if ann_type != 0:
             reject_owned_demand_from_view_projection(value, ann_type as i32, "typed let binding")
             check_binding_annotation(node, value, ann_type, val_type)
             val_type = ann_type
-        if val_type != 0 and val_type != ty_void:
+        else if val_type != 0:
+            var detached_leaves = List[i32].new()
+            let detached_ty = d179_detach_type_for_init(val_type as i32, value, mut detached_leaves)
+            if detached_ty != val_type as i32 and record_contextual_copy_adjustment(value, detached_ty, val_type as i32) != 0:
+                d179_orig_type = val_type as i32
+                for ln in detached_leaves:
+                    let lleaf = contextual_copy_value_leaf(ln)
+                    if lleaf > 0:
+                        d179_detached_origin_nodes.insert(sema_pair_key(current_fn_sig_idx, lleaf), 1)
+                val_type = detached_ty as TypeId
+            let viewed = copy_out_of_temporary(value, val_type as i32)
+            if viewed != 0 and record_contextual_copy_adjustment(value, viewed, val_type as i32) != 0:
+                val_type = viewed as TypeId
+        let rhs_has_copy_adj = has_contextual_copy_adjustment(contextual_copy_value_leaf(value))
+        if not rhs_has_copy_adj and val_type != 0 and val_type != ty_void:
             typed_expr_types.insert(value, val_type as i32)
         // §9.7: a slice pattern over a fixed-size array is decided at compile
         // time. One that can never match is an error in any let; one that
@@ -30115,12 +30408,22 @@ impl Sema:
             if else_kind != TypeKind.TY_NEVER:
                 emit_error("let ... else requires a diverging else branch", else_body)
         set_pattern_subject(value)
+        if rhs_has_copy_adj:
+            pattern_subject_owned = true
         // §9.7: `var PATTERN = ...` binds every name it introduces mutably (#1354).
         let saved_bind_mut = pattern_bind_mut
         pattern_bind_mut = ast.let_pattern_is_mut(node)
         check_pattern(pattern, val_type as i32)
         pattern_bind_mut = saved_bind_mut
         set_pattern_subject(0)
+        for psym in pattern_binding_syms(pattern):
+            let pty = scope_lookup(psym)
+            if d179_orig_type != 0 and pty > 0 and (type_takes_value_on_binding(pty) or d179_is_built_in_carrier_type(pty)):
+                d179_detached_bindings.insert(psym, d179_orig_type)
+                d179_detached_decl_nodes.insert(psym, node)
+            else:
+                d179_detached_bindings.remove(psym)
+                d179_detached_decl_nodes.remove(psym)
         record_pattern_view_bindings(pattern, value)
         // #782 arm 2: a pattern let over an owned subject EXTRACTS by value —
         // MIR moves the bound elements out, so a later use of the subject
@@ -34190,7 +34493,8 @@ impl Sema:
             let contents = embed_file_contents.get(node)
             if contents.is_none():
                 return None
-            return Some(contents.unwrap())
+            let text = contents.unwrap()
+            return text
         None
 
     // The module-level `let` declaring `sym`, 0 when none does.

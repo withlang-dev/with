@@ -1,0 +1,18 @@
+//! expect-check-fail: cannot mutate `x` while `p` is a live view into it
+
+// D179 Amendment 2 Edit 4 (§3.8): componentwise detachment gives no permission
+// to move an owned resource out of a borrowed place or consume an existing carrier.
+// Here `existing` is an existing `(&i32, Res)` local (non-Copy): `let (k, r) = existing`
+// must observe `existing` without detaching or consuming it, so mutating `x`
+// while `k` / `p` is live is still rejected.
+type Res { n: i32 }
+
+impl Drop for Res:
+    move fn drop(): ()
+
+fn main:
+    var x = 1
+    let existing = (&x, Res { n: 2 })
+    let p = existing
+    x = 9
+    print(f"{*p.0} {p.1.n}")
