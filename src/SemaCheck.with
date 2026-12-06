@@ -132,6 +132,10 @@ type SemaTraitImplMethodContract {
     ret_type: i32,
     param_start: i32,
     param_count: i32,
+    tp_start: i32,
+    tp_count: i32,
+    where_start: i32,
+    where_count: i32,
 }
 
 fn sema_trait_impl_method_contract_missing -> SemaTraitImplMethodContract:
@@ -144,6 +148,10 @@ fn sema_trait_impl_method_contract_missing -> SemaTraitImplMethodContract:
         ret_type: 0,
         param_start: 0,
         param_count: 0,
+        tp_start: 0,
+        tp_count: 0,
+        where_start: 0,
+        where_count: 0,
     }
 
 fn sema_node_is_zero_int_literal(ast: &AstPool, node: i32) -> bool:
@@ -5945,8 +5953,20 @@ impl Sema:
             let impl_type_sym = ast.get_data0(impl_node as NodeId)
             let impl_type_tid = if in_concrete_generic_body > 0 and named_types.contains(syms.self_type): named_types.get(syms.self_type).unwrap() else: resolve_impl_self_type_tid(impl_node)
             let ret_node: i32 = trait_method_ret_nodes[mt_idx]
+            let mt_tp_start: i32 = trait_method_tp_starts[mt_idx]
+            let mt_tp_count: i32 = trait_method_tp_counts[mt_idx]
+            let mt_where_start: i32 = trait_method_where_starts[mt_idx]
+            let mt_where_count: i32 = trait_method_where_counts[mt_idx]
             // §11.7 (D96): a key projection returns the type its body gives.
-            let ret_tid = if trait_sym == std_key_trait(): 0 else: resolve_trait_default_method_type(ret_node, impl_type_sym, impl_type_tid, trait_sym, impl_node)
+            // Abstract generic trait methods resolve return types only inside a
+            // concrete instantiation where the method's type params are bound.
+            let ret_tid =
+                if trait_sym == std_key_trait(): 0
+                else if mt_tp_count > 0:
+                    if in_concrete_generic_body > 0:
+                        resolve_trait_default_method_type(ret_node, impl_type_sym, impl_type_tid, trait_sym, impl_node, node, mt_tp_start, mt_tp_count)
+                    else: 0
+                else: resolve_trait_default_method_type(ret_node, impl_type_sym, impl_type_tid, trait_sym, impl_node)
             return SemaTraitImplMethodContract {
                 ok: 1,
                 trait_sym,
@@ -5956,6 +5976,10 @@ impl Sema:
                 ret_type: ret_tid,
                 param_start: trait_method_param_starts[mt_idx],
                 param_count: trait_method_param_counts[mt_idx],
+                tp_start: mt_tp_start,
+                tp_count: mt_tp_count,
+                where_start: mt_where_start,
+                where_count: mt_where_count,
             }
         sema_trait_impl_method_contract_missing()
 
@@ -6052,6 +6076,8 @@ impl Sema:
         // not counted. An extra or missing parameter surfaced only at a call.
         let meta = ast.find_fn_meta(node as NodeId)
         if meta >= 0:
+            if ast.fn_meta_tp_count(meta) != contract.tp_count:
+                return
             var impl_count = 0
             for k in 0..ast.fn_meta_param_count(meta):
                 if pool_resolve(ast.fn_param_name(ast.fn_meta_param_start(meta), k)) != "self": impl_count += 1
@@ -39428,6 +39454,8 @@ impl Sema:
         let method_where_idx = ast.find_where_meta(fn_node as NodeId)
         if method_where_idx >= 0:
             check_generic_trait_bounds(ast.state.where_meta[(method_where_idx + 1)], ast.state.where_meta[(method_where_idx + 2)], node)
+        if diags.count_by_severity(DiagSeverity.Error) == method_bounds_errors_before:
+            check_trait_method_generic_bounds(method_fn_sym, fn_node, concrete_owner, fn_tp_start, fn_tp_count, node)
         if diags.count_by_severity(DiagSeverity.Error) != method_bounds_errors_before:
             generic_subst_param_syms = saved_generic_method_subst_syms
             generic_subst_type_ids = saved_generic_method_subst_tys
@@ -41210,39 +41238,78 @@ impl Sema:
         if trait_node == 0:
             return sema_dyn_trait_method_missing()
 
-        let extra_start = ast.get_data1(trait_node)
-        var pos = extra_start
-        pos = pos + 2
-        let assoc_count = ast.get_extra(pos)
-        pos = pos + 1
-        for ai in 0..assoc_count:
-            let bound_count = ast.get_extra(pos + 1)
-            pos = pos + 2 + bound_count + 1
-
-        let method_count = ast.get_extra(pos)
-        pos = pos + 1
+        let method_count = ast.trait_method_count(trait_node)
         for mi in 0..method_count:
-            let cur_method_sym = ast.get_extra(pos)
-            pos = pos + 1
-            let method_flags = ast.get_extra(pos)
-            pos = pos + 1
-            let param_start = ast.get_extra(pos)
-            pos = pos + 1
-            let param_count = ast.get_extra(pos)
-            pos = pos + 1
-            let ret_node = ast.get_extra(pos)
-            pos = pos + 1
-            pos = pos + 1
+            let cur_method_sym = ast.trait_method_field(trait_node, mi, TRAIT_METHOD_NAME)
             if cur_method_sym == method_sym:
                 return SemaDynTraitMethodInfo {
                     ok: 1,
-                    method_flags,
-                    param_start,
-                    param_count,
-                    ret_node,
+                    method_flags: ast.trait_method_field(trait_node, mi, TRAIT_METHOD_FLAGS),
+                    param_start: ast.trait_method_field(trait_node, mi, TRAIT_METHOD_PARAM_START),
+                    param_count: ast.trait_method_field(trait_node, mi, TRAIT_METHOD_PARAM_COUNT),
+                    ret_node: ast.trait_method_field(trait_node, mi, TRAIT_METHOD_RETURN_TYPE),
                 }
 
         sema_dyn_trait_method_missing()
+
+    mut fn check_trait_method_generic_bounds(method_fn_sym: i32, fn_node: i32, concrete_owner: i32, fn_tp_start: i32, fn_tp_count: i32, call_node: i32):
+        if not method_impl_nodes.contains(method_fn_sym):
+            return
+        let impl_node = method_impl_nodes.get(method_fn_sym).unwrap()
+        let trait_sym = ast.get_data2(impl_node as NodeId)
+        if trait_sym == 0:
+            return
+        let trait_idx = trait_idx_for_impl(impl_node)
+        if trait_idx < 0:
+            return
+        let method_name = impl_method_bare_name(fn_node, method_fn_sym)
+        if method_name.len() == 0:
+            return
+        let mt_start = trait_method_starts[trait_idx]
+        let mt_count = trait_method_counts[trait_idx]
+        var mt_idx = -1
+        for mi in 0..mt_count:
+            if pool_resolve(trait_method_names[mt_start + mi]) == method_name:
+                mt_idx = mt_start + mi
+                break
+        if mt_idx < 0:
+            return
+        let mt_tp_start = trait_method_tp_starts[mt_idx]
+        let mt_tp_count = trait_method_tp_counts[mt_idx]
+        let mt_where_start = trait_method_where_starts[mt_idx]
+        let mt_where_count = trait_method_where_counts[mt_idx]
+        if mt_tp_count <= 0 and mt_where_count <= 0:
+            return
+        let saved_self = if named_types.contains(syms.self_type): named_types.get(syms.self_type).unwrap() else: 0
+        let saved_syms = move self.generic_subst_param_syms
+        let saved_tys = move self.generic_subst_type_ids
+        let saved_module_path = with_str_clone_ref(current_module_path)
+        let saved_file_id = local_file_id
+        let saved_module_has_ci = current_module_has_ci
+        generic_subst_param_syms = []
+        generic_subst_type_ids = []
+        if concrete_owner != 0:
+            named_types.insert(syms.self_type, concrete_owner)
+        install_trait_default_type_args(trait_sym, impl_node, saved_syms, saved_tys)
+        if mt_tp_count > 0 and fn_tp_count > 0:
+            install_trait_method_type_params(mt_tp_start, mt_tp_count, fn_tp_start, fn_tp_count, saved_syms, saved_tys, call_node)
+        let trait_decl_nd = if trait_idx < trait_decl_nodes.len(): trait_decl_nodes[trait_idx] else: 0
+        let trait_mod = if trait_decl_nd != 0: node_module_path_view(trait_decl_nd) else: ""
+        if trait_mod.len() > 0 and trait_mod != current_module_path:
+            update_source_context_path(trait_mod)
+        if mt_tp_count > 0:
+            check_generic_trait_bounds(mt_tp_start, mt_tp_count, call_node)
+        if mt_where_count > 0:
+            check_generic_trait_bounds(mt_where_start, mt_where_count, call_node)
+        current_module_path = saved_module_path
+        local_file_id = saved_file_id
+        current_module_has_ci = saved_module_has_ci
+        generic_subst_param_syms = saved_syms
+        generic_subst_type_ids = saved_tys
+        if saved_self != 0:
+            named_types.insert(syms.self_type, saved_self)
+        else if concrete_owner != 0:
+            named_types.remove(syms.self_type)
 
     fn any_trait_method_named(method_sym: i32) -> bool:
         if method_sym == 0:

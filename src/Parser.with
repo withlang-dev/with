@@ -3257,6 +3257,10 @@ impl Parser:
         let method_bodies: List[i32] = []
         let method_starts: List[i32] = []
         let method_ends: List[i32] = []
+        let method_tp_starts = []
+        let method_tp_counts = []
+        let method_where_starts = []
+        let method_where_counts = []
 
         let assoc_names = []
         let assoc_bound_starts = []
@@ -3327,7 +3331,9 @@ impl Parser:
             if expect(TokenKind.TK_KW_FN) == 0:
                 break
             let mname = expect_ident_or_keyword()
+            let m_tp_start_raw = pool.extra_len()
             let m_tp_count = parse_type_params()
+            let m_tp_start = if m_tp_count > 0: m_tp_start_raw else: 0
 
             pending_receiver_mode = m_recv_mode
             var params_start: i32 = 0
@@ -3353,6 +3359,8 @@ impl Parser:
                 emit_error("a `from` clause states the origins of a function's returned view and is checked against its body; a trait method declaration does not carry one (§21.1 rule 6)")
 
             parse_optional_where_clause()
+            let m_where_start = last_where_start
+            let m_where_count = last_where_count
 
             var method_body = 0 as NodeId
             if peek() == TokenKind.TK_COLON:
@@ -3372,6 +3380,10 @@ impl Parser:
             method_bodies.push(method_body as i32)
             method_starts.push(method_start)
             method_ends.push(prev_end())
+            method_tp_starts.push(m_tp_start)
+            method_tp_counts.push(m_tp_count)
+            method_where_starts.push(m_where_start)
+            method_where_counts.push(m_where_count)
             var mflags: i32 = 0
             if is_async_method != 0:
                 mflags = mflags + FnFlags.ASYNC
@@ -3419,6 +3431,10 @@ impl Parser:
             pool.add_extra(method_bodies[mi])
             pool.add_extra(method_starts[mi])
             pool.add_extra(method_ends[mi])
+            pool.add_extra(method_tp_starts[mi])
+            pool.add_extra(method_tp_counts[mi])
+            pool.add_extra(method_where_starts[mi])
+            pool.add_extra(method_where_counts[mi])
 
         let node = pool.add_node(NodeKind.NK_TRAIT_DECL, start, prev_end(), name, extra_start, vis)
         if pending_sealed != 0:

@@ -1,0 +1,34 @@
+//! expect-check-fail: type 'i32' does not implement trait 'Iter' required by bound 'I: Iter'
+//! expect-check-fail: type 'str' does not implement trait 'Iter' required by bound 'I: Iter'
+//! expect-check-fail: type 'bool' does not implement trait 'Iter' required by bound 'I: Iter'
+
+trait MyFromIter[T]:
+    fn build[I: Iter[T]](iter: I) -> Self
+
+trait FromWhere[T]:
+    fn build_w[I](iter: I) -> Self where I: Iter[T]
+
+type SlackBag {
+    n: i32,
+}
+
+// Deliberately omit the bound on the impl method: the trait's bound must still
+// reject a non-Iter argument both directly and through a generic wrapper.
+impl MyFromIter[i32] for SlackBag:
+    fn build[Src](iter: Src) -> Self:
+        let _ = iter
+        SlackBag { n: 0 }
+
+impl FromWhere[i32] for SlackBag:
+    fn build_w[Src](iter: Src) -> Self:
+        let _ = iter
+        SlackBag { n: 0 }
+
+fn run_build[T, C: MyFromIter[T], X](src: X) -> C:
+    C.build(src)
+
+fn main:
+    let x: i32 = 42
+    let _a: SlackBag = SlackBag.build(x)
+    let _b: SlackBag = run_build("nope")
+    let _c: SlackBag = SlackBag.build_w(true)

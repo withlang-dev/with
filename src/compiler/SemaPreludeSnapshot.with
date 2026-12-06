@@ -28,7 +28,7 @@ use std.collections.Minted
 use rt.rt_core
 
 const SEMA_PRELUDE_SNAP_MAGIC: str = "WITHSEMA"
-const SEMA_PRELUDE_SNAP_VERSION: i32 = 4
+const SEMA_PRELUDE_SNAP_VERSION: i32 = 5
 
 fn sema_snap_encode_sym(sym: i32, base_sym_count: i32) -> i32:
     if sym > base_sym_count: 0 - (sym - base_sym_count) else: sym
@@ -375,6 +375,10 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_i32_list(sema.trait_method_param_counts)
     w.write_i32_list(sema.trait_method_ret_nodes)
     w.write_i32_list(sema.trait_method_default_bodies)
+    w.write_i32_list(sema.trait_method_tp_starts)
+    w.write_i32_list(sema.trait_method_tp_counts)
+    w.write_i32_list(sema.trait_method_where_starts)
+    w.write_i32_list(sema.trait_method_where_counts)
     w.write_sym_list(sema.trait_name_syms, base_sym_count)
     w.write_str_list(sema.trait_candidate_paths)
     w.write_i32_list(sema.trait_candidate_pubs)
@@ -701,6 +705,10 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let trait_method_param_counts = r.read_i32_list()
     let trait_method_ret_nodes = r.read_i32_list()
     let trait_method_default_bodies = r.read_i32_list()
+    let trait_method_tp_starts = r.read_i32_list()
+    let trait_method_tp_counts = r.read_i32_list()
+    let trait_method_where_starts = r.read_i32_list()
+    let trait_method_where_counts = r.read_i32_list()
     let trait_name_syms = r.read_sym_list(remap)
     let trait_candidate_paths = r.read_str_list()
     let trait_candidate_pubs = r.read_i32_list()
@@ -968,6 +976,10 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     sema.trait_method_param_counts = trait_method_param_counts
     sema.trait_method_ret_nodes = trait_method_ret_nodes
     sema.trait_method_default_bodies = trait_method_default_bodies
+    sema.trait_method_tp_starts = trait_method_tp_starts
+    sema.trait_method_tp_counts = trait_method_tp_counts
+    sema.trait_method_where_starts = trait_method_where_starts
+    sema.trait_method_where_counts = trait_method_where_counts
     sema.trait_lookup = [:]
     sema.trait_candidate_heads = [:]
     sema.trait_candidate_nexts = []

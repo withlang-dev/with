@@ -519,7 +519,7 @@ enum FnFlags: i32:
 // fn_meta flags without affecting existing FnFlags.* parity checks.
 pub const FN_META_REQUIRED_UNIT: i32 = 131072
 pub const FN_PARAM_STRIDE: i32 = 3
-pub const TRAIT_METHOD_STRIDE: i32 = 8
+pub const TRAIT_METHOD_STRIDE: i32 = 12
 pub const TRAIT_METHOD_NAME: i32 = 0
 pub const TRAIT_METHOD_FLAGS: i32 = 1
 pub const TRAIT_METHOD_PARAM_START: i32 = 2
@@ -1815,6 +1815,11 @@ impl AstPool:
 
     fn trait_method_field(node: NodeId, method: i32, field: i32):
         get_extra(trait_method_start(node) + method * TRAIT_METHOD_STRIDE + field)
+
+    fn trait_method_tp_start(node: NodeId, method: i32): trait_method_field(node, method, 8)
+    fn trait_method_tp_count(node: NodeId, method: i32): trait_method_field(node, method, 9)
+    fn trait_method_where_start(node: NodeId, method: i32): trait_method_field(node, method, 10)
+    fn trait_method_where_count(node: NodeId, method: i32): trait_method_field(node, method, 11)
 
     // The body of a trait's default method as `impl_node`'s own nodes; the
     // trait's body itself when the impl has no copy.

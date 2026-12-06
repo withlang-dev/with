@@ -307,9 +307,26 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             let param_count = pool.trait_method_field(node, mi, TRAIT_METHOD_PARAM_COUNT)
             let ret_ty = pool.trait_method_field(node, mi, TRAIT_METHOD_RETURN_TYPE)
             let default_body = pool.trait_method_field(node, mi, TRAIT_METHOD_DEFAULT_BODY)
+            let mt_tp_start = pool.trait_method_tp_start(node, mi)
+            let mt_tp_count = pool.trait_method_tp_count(node, mi)
 
             out.push_str(make_indent(indent + 4))
-            out.push_str("fn " ++ mname ++ "(")
+            out.push_str("fn " ++ mname)
+            if mt_tp_count > 0:
+                out.push_str("[")
+                var mt_pos = mt_tp_start
+                for ti in 0..mt_tp_count:
+                    if ti > 0: out.push_str(", ")
+                    out.push_str(intern.resolve(pool.get_extra(mt_pos) as Symbol))
+                    let bc = pool.get_extra(mt_pos + 1)
+                    if bc > 0:
+                        out.push_str(": ")
+                        for bi in 0..bc:
+                            if bi > 0: out.push_str(" + ")
+                            out.push_str(intern.resolve((pool.get_extra(mt_pos + 2 + bi)) as Symbol))
+                    mt_pos = mt_pos + 2 + bc
+                out.push_str("]")
+            out.push_str("(")
             out.push_str(render_params(pool, intern, param_start, param_count))
             out.push_str(")")
             if ret_ty != 0:
