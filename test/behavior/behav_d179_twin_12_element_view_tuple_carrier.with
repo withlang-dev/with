@@ -1,0 +1,16 @@
+//! expect-stdout: a b
+
+// Positive twin of err_element_view_tuple_carrier_mutated.with (D179 Amendment 2, §3.8):
+// unannotated `let t = (v[0], v[1])` detaches `(&str, &str)` -> `(str, str)`.
+fn mkv() -> List[str]:
+    var v: List[str] = List.new()
+    v.push("a".clone())
+    v.push("b".clone())
+    v
+
+fn main:
+    var v = mkv()
+    let t = (v[0], v[1])
+    for i in 0..100:
+        v.push("q".clone())
+    print(f"{t.0} {t.1}")

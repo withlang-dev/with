@@ -1,0 +1,14 @@
+//! expect-stdout: 3
+
+// Positive twin of err_1903b_union_tuple_global_omitted.with (D179 Amendment 2, §3.8):
+// with the `from a, G` clause present, unannotated `let (p, q) = both(&x)` detaches to `(i32, i32)`.
+var G: List[i32] = List.new()
+
+fn both(a: &List[i32]) -> (&i32, &i32) from a, G: (&a[0], &G[0])
+
+fn main:
+    G.push(1)
+    var x: List[i32] = List.new()
+    x.push(2)
+    let (p, q) = both(&x)
+    print(p + q)

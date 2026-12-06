@@ -1,0 +1,13 @@
+//! expect-stdout: 75
+
+// Positive twin of err_d22_tuple_origin_after_clear.with (D179 Amendment 2, §3.8):
+// unannotated `let carrier = (map.get(1).unwrap(), true)` detaches `(&i32, bool)` -> `(i32, bool)`.
+use std.collections.HashMap
+
+fn main:
+    var map: HashMap[i32, i32] = HashMap.new()
+    map.insert(1, 75)
+    let carrier = (map.get(1).unwrap(), true)
+    let (view, _) = carrier
+    map.clear()
+    print(f"{view}")

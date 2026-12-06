@@ -1,0 +1,18 @@
+//! expect-check-fail: cannot mutate `r` while `mixed` is a live view into it
+
+// D179 Amendment 2 (§3.8): mixed carrier Option[(&i32, &Res)] detaches to
+// Option[(i32, &Res)], still borrowing `r` through `&Res`.
+type Res { n: i32 }
+
+impl Drop for Res:
+    move fn drop(): ()
+
+fn make_mixed(x: &i32, r: &Res) -> Option[(&i32, &Res)]:
+    Some((x, r))
+
+fn main:
+    var x = 1
+    var r = Res { n: 2 }
+    let mixed = make_mixed(&x, &r)
+    r.n = 9
+    print(f"{mixed.unwrap().1.n}")

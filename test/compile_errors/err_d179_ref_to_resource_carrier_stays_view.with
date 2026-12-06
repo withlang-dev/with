@@ -1,0 +1,16 @@
+//! expect-check-fail: cannot mutate `p` while `v` is a live view into it
+
+// D179 Amendment 2 (§3.8): a view of a carrier holding a resource
+// (`&(i32, Res)`) stays a single view and never partially copies or moves.
+type Res { n: i32 }
+
+impl Drop for Res:
+    move fn drop(): ()
+
+fn view_pair(p: &(i32, Res)) -> &(i32, Res): p
+
+fn main:
+    var p = (1, Res { n: 2 })
+    let v = view_pair(&p)
+    p.0 = 9
+    print(f"{v.0}")

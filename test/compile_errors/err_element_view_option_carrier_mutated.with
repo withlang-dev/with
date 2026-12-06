@@ -10,7 +10,7 @@ fn mkv() -> List[str]:
 
 fn g(c: bool):
     var v = mkv()
-    let o = if c: Some(v[0]) else: None
+    let o: Option[&str] = if c: Some(v[0]) else: None
     for i in 0..100:
         v.push("q".clone())
     print(o.unwrap())

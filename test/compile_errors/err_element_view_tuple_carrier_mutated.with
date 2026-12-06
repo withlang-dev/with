@@ -11,7 +11,7 @@ fn mkv() -> List[str]:
 
 fn main:
     var v = mkv()
-    let t = (v[0], v[1])
+    let t: (&str, &str) = (v[0], v[1])
     for i in 0..100:
         v.push("q".clone())
     print(t.0)

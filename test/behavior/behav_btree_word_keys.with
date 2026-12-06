@@ -30,7 +30,7 @@ fn signed_keys():
     assert(m.remove(&0).unwrap() == "zero" and m.remove(&0).is_none() and m.len() == 4)
     let (fk, _) = m.first().unwrap()
     let (lk, _) = m.last().unwrap()
-    assert(*fk == -9223372036854775808 and *lk == 9223372036854775807)
+    assert(fk == -9223372036854775808 and lk == 9223372036854775807)
     let duplicate = m.clone()
     assert(duplicate.len() == 4 and *duplicate.get(&7).unwrap() == "seven")
 
@@ -64,7 +64,7 @@ fn narrow_keys():
     w.insert(65535, 1)
     w.insert(2, 2)
     let (first, _) = w.first().unwrap()
-    assert(*first == 2)
+    assert(first == 2)
     var sizes = BTreeSet[isize].new()
     sizes.insert(-3)
     sizes.insert(3)

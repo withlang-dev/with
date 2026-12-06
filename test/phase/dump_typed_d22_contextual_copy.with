@@ -83,7 +83,7 @@ fn main:
     let result_carrier2: Result[&i32, str] = Ok(&value)
     let result_expected_view: &i32 = result_carrier2.expect("present")
     let carrier3: Option[&i32] = Some(&value)
-    let forwarded = forward(carrier3)
+    let forwarded: Option[&i32] = forward(carrier3)
     let forwarded_view: &i32 = forwarded.unwrap()
     let inferred: &i32 = inferred_view(view)
     let carrier4: Option[&i32] = Some(&value)

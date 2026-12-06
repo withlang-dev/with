@@ -29,9 +29,9 @@ fn ints():
     assert(*map.get(&5).unwrap() == "FIVE" and map.get(&2).is_none())
     assert(map.contains(&1) and not map.contains(&4))
     let (fk, fv) = map.first().unwrap()
-    assert(*fk == 1 and *fv == "one")
+    assert(fk == 1 and fv == "one")
     let (lk, lv) = map.last().unwrap()
-    assert(*lk == 9 and *lv == "nine")
+    assert(lk == 9 and lv == "nine")
     var order = ""
     for (k, v) in map: order = order ++ f"{k}={v};"
     assert(order == "1=one;5=FIVE;9=nine;")

@@ -1,0 +1,13 @@
+//! expect-check-fail: cannot dereference non-pointer value
+//! expect-check-fail: §3.8
+//! expect-check-fail-not: D179
+
+// D179 Amendment 2 Edit 7 (§3.8): dereferencing a binding detached under §3.8
+// emits a directed diagnostic citing §3.8 (never "D179").
+use std.collections.HashMap
+
+fn main:
+    var m: HashMap[i32, i32] = HashMap.new()
+    m.insert(1, 42)
+    let found = m.get(1)
+    print(*found.unwrap())

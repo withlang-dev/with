@@ -10,9 +10,9 @@
 fn observe(_nested: &&i32): ()
 
 fn main:
-    var value = 129
+    var value: i32 = 129
     let inner = &value
-    let pair = (1, inner)
+    let pair: (i32, &i32) = (1, inner)
     let subject = &pair
     let (_, nested) = subject
     value = 130

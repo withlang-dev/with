@@ -1,0 +1,9 @@
+//! expect-check-fail: cannot mutate `xss` while `hit` is a live view into it
+
+// D179 Amendment 2 (§3.8): List stays observing — `xss |> find(p)` on
+// `List[List[i32]]` keeps `Option[&List[i32]]`.
+fn main:
+    var xss: List[List[i32]] = [[1, 2], [3, 4]]
+    let hit = xss |> find(it.len() == 2)
+    xss.push([5])
+    print(f"{hit.unwrap().len()}")

@@ -1,0 +1,11 @@
+//! expect-stdout: 1 129 130
+
+// Positive twin of err_d22_origin_additional_reference_layer.with (D179 Amendment 2, §3.8):
+// `let pair = (1, inner)` does not track where `inner: &i32` came from through
+// an earlier binding (Edit 3), so it detaches `(i32, &i32)` -> `(i32, i32)`.
+fn main:
+    var value: i32 = 129
+    let inner = &value
+    let pair = (1, inner)
+    value = 130
+    print(f"{pair.0} {pair.1} {value}")

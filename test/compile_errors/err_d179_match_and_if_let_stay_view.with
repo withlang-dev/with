@@ -1,0 +1,9 @@
+//! expect-check-fail: cannot mutate `xs` while `v` is a live view into it
+
+// D179 Amendment 2 Edit 1 (§3.8): bindings scoped to an arm (`match`, `if let`)
+// are NOT covered and keep the reference type.
+fn main:
+    var xs: List[str] = ["a", "b"]
+    if let Some(v) = xs.first():
+        xs.push("c")
+        print(v)

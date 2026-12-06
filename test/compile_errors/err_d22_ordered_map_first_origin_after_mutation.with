@@ -6,6 +6,6 @@ use std.collections.ordered_map.OrderedMap
 fn main:
     var m: OrderedMap[i32, i32] = OrderedMap.new()
     m.insert(1, 86)
-    let (k, view) = m.first().unwrap()
+    let (k, view): (&i32, &i32) = m.first().unwrap()
     m.remove(1)
     print(*view)

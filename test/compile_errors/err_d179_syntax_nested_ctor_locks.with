@@ -1,0 +1,10 @@
+//! expect-check-fail: cannot mutate `a` while `nested` is a live view into it
+
+// D179 Amendment 2 Edit 3 (§3.8): nested constructor `Some((&a, xs[0]))`
+// keeps `&a` as a view (locking `a`) while detaching `xs[0]` to `str`.
+fn main:
+    var a = 1
+    var xs: List[str] = ["hello"]
+    let nested = Some((&a, xs[0]))
+    a = 9
+    print(f"{*nested.unwrap().0}")

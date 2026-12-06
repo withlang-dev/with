@@ -7579,9 +7579,13 @@ impl MirBuilder:
         let pat = ast.let_pattern(node)
         let rhs = ast.get_data1(node as NodeId)
         let else_body = ast.get_data2(node as NodeId)
-        let rhs_ty = expr_type(rhs)
+        let rhs_leaf = sema.contextual_copy_value_leaf(rhs)
+        let rhs_has_copy_adj = has_contextual_copy_adjustment(rhs_leaf)
+        let rhs_ty = if rhs_has_copy_adj: contextual_copy_adjustment(rhs_leaf).target_type else: expr_type(rhs)
         // #1302: a pattern that binds nothing non-Copy observes a place subject.
-        let observed_place = observed_pattern_subject_place(node, rhs)
+        // When Sema recorded a contextual copy adjustment (e.g. D179 detachment),
+        // the pattern matches the freshly materialized value rather than the place.
+        let observed_place = if rhs_has_copy_adj: -1 else: observed_pattern_subject_place(node, rhs)
         if observed_place >= 0:
             let saved_observed = pattern_subject_observed
             if else_body == 0:

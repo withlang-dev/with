@@ -1,0 +1,13 @@
+//! expect-check-fail: cannot mutate `b` while `c2` is a live view into it
+
+// D179 Amendment 2 Edit 3 (§3.8): conditional `if flag: (&a, xs[0]) else: (ys[0], &b)`
+// checks both branches syntactically, keeping `(&i32, &str)` and locking both `a` and `b`.
+fn main:
+    var a: i32 = 1
+    var b = "hi"
+    var xs: List[str] = ["x"]
+    var ys: List[i32] = [2]
+    let flag = true
+    let c2 = if flag: (&a, xs[0]) else: (ys[0], &b)
+    b = "bye"
+    print(f"{*c2.0} {*c2.1}")

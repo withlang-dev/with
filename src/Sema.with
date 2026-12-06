@@ -1787,6 +1787,12 @@ type Sema {
     bind_provenance: List[BindingProvenance],
     binding_decl_nodes: HashMap[i32, i32, Minted],
     binding_value_nodes: HashMap[i32, i32, Minted],
+    // D179 Amendment 2 (§3.8): bindings whose inferred type was detached
+    // (orig_view_type and decl_node) for the `*` diagnostic, and syntactic
+    // leaf subexpressions detached inside mixed carriers (sig_idx, node).
+    d179_detached_bindings: HashMap[i32, i32, Minted],
+    d179_detached_decl_nodes: HashMap[i32, i32, Minted],
+    d179_detached_origin_nodes: HashMap[i64, i32, Minted],
     has_global_view_or_value_dep: bool,
     any_global_state_moved: bool,
     any_poison_recorded: bool,
@@ -4433,6 +4439,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         bind_provenance: [],
         binding_decl_nodes: sema_new_map_i32_i32(),
         binding_value_nodes: sema_new_map_i32_i32(),
+        d179_detached_bindings: sema_new_map_i32_i32(),
+        d179_detached_decl_nodes: sema_new_map_i32_i32(),
+        d179_detached_origin_nodes: sema_new_map_i64_i32(),
         has_global_view_or_value_dep: false,
         any_global_state_moved: false,
         any_poison_recorded: false,
@@ -9138,6 +9147,8 @@ impl Sema:
             bind_provenance.pop()
             binding_decl_nodes.remove(removed_sym)
             binding_value_nodes.remove(removed_sym)
+            d179_detached_bindings.remove(removed_sym)
+            d179_detached_decl_nodes.remove(removed_sym)
             binding_closure_nodes.remove(removed_sym)
             dyn_downcast_binding_syms.remove(removed_sym)
             clear_binding_view_deps(removed_sym)

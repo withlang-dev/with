@@ -4,7 +4,7 @@
 fn main:
     var v: List[i32] = List.new()
     v.push(1)
-    let r = find(v)
+    let r: Option[&i32] = find(v)
     v.push(2)
     print(f"{r.unwrap()}")
 fn find(xs: &List[i32]) -> Option[&i32]: if xs.len() > 0: Some(&xs[0]) else: None

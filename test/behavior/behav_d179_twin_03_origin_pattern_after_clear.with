@@ -1,0 +1,13 @@
+//! expect-stdout: 42
+
+// Positive twin of err_d22_origin_pattern_after_clear.with (D179 Amendment 2, §3.8):
+// unannotated `let Some(view) = carrier else return` detaches `Option[&i32]` -> `Option[i32]`.
+use std.collections.HashMap
+
+fn main:
+    var map: HashMap[i32, i32] = HashMap.new()
+    map.insert(1, 42)
+    let carrier: Option[&i32] = Some(map.get(1).unwrap())
+    let Some(view) = carrier else return
+    map.clear()
+    print(f"{view}")
