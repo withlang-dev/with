@@ -1,0 +1,17 @@
+//! expect-check-fail: orphan rule violation
+//! expect-check-fail: E1101
+// §11.4 (E1101): orphan rule for view targets — `&Option[MyType]` has foreign
+// outermost nominal constructor `Option`, and blanket `impl[T] Display for &T`
+// is outside `Display`'s defining package.
+
+type MyType { x: i32 }
+
+impl Display for &Option[MyType]:
+    fn to_str() -> str: "opt"
+
+impl[T] Display for &T:
+    fn to_str() -> str: "any"
+
+fn main:
+    let m = MyType { x: 1 }
+    let _ = m.x

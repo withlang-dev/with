@@ -302,6 +302,8 @@ enum MethodLowering: i32:
     // D119 (§13.3): `shape()` on a fixed array or a List of fixed rows —
     // the dimensions, outermost first, as a `[isize; k]`.
     SeqShape
+    // §11.4: built-in `Clone for &T` matched at Step 1 on `&&T` (`*value`).
+    ViewClone
 
 impl Copy for MethodLowering
 

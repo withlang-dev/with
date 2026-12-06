@@ -894,6 +894,9 @@ type Sema {
     impl_decl_trait_idxs: HashMap[i32, i32, Minted],
     // #3747: constrained trait `extend[T] Trait[...]:` impl_node -> canonical trait identity symbol.
     extend_trait_impl_keys: HashMap[i32, i32, Minted],
+    // §11.4: impl nodes already rejected in collect_impl_decl (E1101/E1102/E1201)
+    // so the post-collection coherence pass does not double-report on them.
+    rejected_impl_nodes: HashMap[i32, i32, Minted],
     // Temporary accumulators for cycle detection (accessed through self)
     cycle_dep_syms: List[i32],
     cycle_dep_nodes: List[i32],
@@ -4045,6 +4048,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         impl_decl_target_types: sema_new_map_i32_i32(),
         impl_decl_trait_idxs: sema_new_map_i32_i32(),
         extend_trait_impl_keys: sema_new_map_i32_i32(),
+        rejected_impl_nodes: sema_new_map_i32_i32(),
         cycle_dep_syms: [],
         cycle_dep_nodes: [],
         pretty_symbol_names,
@@ -12112,7 +12116,9 @@ impl Sema:
                 let impl_direct_tp_count = ast.state.impl_type_params[(impl_direct_tp_meta + 2)]
                 if impl_direct_tp_count > 0:
                     return true
-            let impl_direct_target = ast.find_impl_target_type_node(impl_direct as NodeId)
+            var impl_direct_target = ast.find_impl_target_type_node(impl_direct as NodeId)
+            while impl_direct_target != 0 and ast.kind(impl_direct_target) == NodeKind.NK_TYPE_REF:
+                impl_direct_target = ast.get_data0(impl_direct_target) as NodeId
             if impl_direct_target != 0:
                 let impl_direct_target_kind = ast.kind(impl_direct_target)
                 if impl_direct_target_kind == NodeKind.NK_INDEX or impl_direct_target_kind == NodeKind.NK_TYPE_GENERIC:
@@ -12406,6 +12412,7 @@ impl Sema:
         validate_copy_derives()
         validate_compiler_hooks()
         validate_generic_type_decls()
+        validate_trait_impl_coherence()
         validate_impl_assoc_type_bounds()
         if profile:
             sema_profile_report("ci_scoping_copy_hooks_generics", t)
