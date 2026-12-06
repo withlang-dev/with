@@ -77,10 +77,62 @@ impl Iter[u8] for MyBuffer: ...
 impl Iter[str] for MyBuffer: ...      // REJECTED: MyBuffer already implements Iter[u8]
 ```
 
-This restriction replaces the need for associated types on `Iter`
-in v1.0. A type that genuinely needs to yield different element
-types should provide named methods returning different iterator
-types (e.g., `.bytes() -> ByteIter`, `.lines() -> LineIter`).
+A type that genuinely needs to yield different element types should provide
+named methods returning different iterator types (e.g., `.bytes() -> ByteIter`,
+`.lines() -> LineIter`).
+
+### 13.2a The `IntoIter` Trait
+
+```
+pub trait IntoIter[T]:
+    type Iter: Iter[T]
+    move fn into_iter() -> Self.Iter
+
+impl[T, I: Iter[T]] IntoIter[T] for I:
+    type Iter = I
+    move fn into_iter() -> I: self
+```
+
+**One-implementation rule:** Analogous to `Iter[T]` (§13.2), a given exact
+`Self` type may implement `IntoIter[T]` for **at most one `T`** (and
+therefore at most one `Self.Iter`). Consequently, a constraint
+`C: IntoIter[U]` uniquely determines both `U` and `C.Iter` without
+annotation.
+
+Because a collection `Coll[T]` and its shared view `&Coll[T]` are **distinct
+`Self` types** (§11.4), a collection cleanly provides both consuming and
+observing iteration through one trait:
+
+- `impl[T] IntoIter[T] for Coll[T]` (`type Iter = CollIntoIter[T]`) consumes
+  the collection and yields owned `T` elements.
+- `impl[T] IntoIter[&T] for &Coll[T]` (`type Iter = CollIter[T]`) observes
+  the collection through a shared view and yields `&T` views (ephemeral,
+  originating in the viewed collection).
+
+Every `Iter[T]` automatically satisfies `IntoIter[T]` via the blanket
+implementation above.
+
+**`.iter()` is an optional convenience convention:** Implementing `IntoIter`
+for `&MyColl` alone enables `for`, `|>`, sequence method calls (D266),
+`Iter`-constrained arguments (§13.5), `flatten`, `flat_map`, and explicit
+`(&coll).into_iter()`. Standard-library collections also provide the 1-line
+inherent convenience method `pub fn iter() -> CollIter[T]: self.into_iter()`;
+user collections may follow the same convention when they want `.iter()` as a
+shorthand, without compiler magic.
+
+**Built-in sequences and exclusions:**
+
+- Built-in sequences — slices `[]T`, fixed arrays `[T; N]`, and steppable
+  ranges `Range[T]` / `RangeInclusive[T]` for `T: One + Ord` — participate in
+  the same observing iteration protocol (yielding `&T` for slices and fixed
+  arrays, and `T` for ranges). User-defined collections need zero compiler
+  registration: implementing `IntoIter` for `&MyColl` enables all observing
+  iteration forms.
+- **Exclusions:** `str` and `String` do not implement `IntoIter` (code points
+  vs bytes vs lines must be spelled: `.chars()`, `.bytes()`, `.lines()`).
+  Mutable traversal (`iter_place()`), push generators (`Gen[T]`, §13.4),
+  `Option[T]`/`Result[T, E]` carriers (§13.6a), and channel receivers
+  (`Receiver[T]`, §14) remain outside `IntoIter`.
 
 **Iterators just work — for every library, not just the stdlib.**
 The mechanism is the `@[iter_of_self]` attribute on an
@@ -248,15 +300,20 @@ for Some(item) in optional_items:
 ```
 
 **Implicit iteration:** When the expression after `in` implements
-`Iter[T]` directly (e.g., ranges, iterators), it is used as-is.
-When it does not implement `Iter[T]` but has an `.iter()` method
-that returns an `Iter[T]`, the compiler inserts `.iter()`
-automatically:
+`Iter[T]` directly (or `Gen[T]` / `Receiver[T]`), it is used as-is.
+Otherwise, if its shared view `&Self` (peeling excess `&` layers when the
+expression is already a shared view `&...&S`, preserving view origin)
+implements `IntoIter[T]`, the compiler iterates it by taking a shared view
+and calling `IntoIter.into_iter()` on that view. Implicit iteration **never**
+selects a consuming `impl IntoIter[T] for Self` on an owned collection — not
+even when the expression is a temporary (preserving D33 and D266). Consuming
+a collection always remains spelled (`.into_iter()`):
 
 ```
 // These are equivalent:
-for item in my_list:           // compiler inserts .iter()
-for item in my_list.iter():    // explicit (also valid)
+for item in my_list:                // observes via (&my_list).into_iter()
+for item in my_list.iter():         // explicit observing shorthand (also valid)
+for item in (&my_list).into_iter(): // explicit trait spelling
 
 // For place-based or consuming iteration, be explicit:
 for item in my_list.iter_place():  // yields ListSlot handles for in-place mutation
@@ -264,26 +321,53 @@ for item in my_list.into_iter():   // consuming (moves elements)
 ```
 
 `for pattern in expr: body` desugars to calling `next()` in a loop.
-The implicit `.iter()` insertion means `for x in collection:`
-borrows the collection immutably — the collection remains valid
-after the loop. A list's `iter()` is `ListIter[T]`, a view of the list
-and a position whose `next()` yields `&T` through the element place
-(§2.3: traversal observes); a Copy element reads through the view
-wherever a value is demanded (§3, D139), so `for x in xs.iter()`,
-`map(it * 2)` and `filter(it % 2 == 1)` see the value.
+Observing through `&Self: IntoIter` means `for x in collection:` borrows the
+collection immutably — the collection remains valid after the loop. A list's
+observing iterator (`(&List[T]).Iter`) is `ListIter[T]`, an ephemeral view
+of the list and a position whose `next()` yields `&T` through the element
+place (§2.3: traversal observes); a `Copy` element reads through the view
+wherever a value is demanded (§3.8, D139), so `map(it * 2)` and
+`filter(it % 2 == 1)` see the value.
 
-**A pipeline iterates a sequence (D142).** The same rule applies to the
-left of `|>`: when the stage is no method of the value but is one of the
-iterator its `.iter()` returns, the pipeline iterates the value, the same
+**`for` element binding rule:** Given an iterator yielding element type `E`:
+
+- If `E` is an owned value (e.g., from `into_iter()` or a range), the loop
+  pattern binds `E` directly.
+- If `E` is a shared view `&U` (or a tuple of shared views such as `(&K, &V)`
+  from a map iterator), each view component follows the plain-bits rule:
+  when `U` is a plain-bits type (`Copy` with no drop glue and carrying no
+  view — integers, floats, `bool`, plain-bits structs), the loop variable
+  binds the value `U` directly (`for x in ints` binds `x: i32`; `for p in pts`
+  binds `p: Pt`); when `U` needs drop (including `str`, collections, and
+  `Drop`/resource types) or carries a view, the loop variable binds the
+  shared view `&U` borrowing from the iterated collection (`for s in strs`
+  binds `s: &str`; `for f in files` binds `f: &File`; `for (k, v) in map` on
+  `HashMap[str, i32]` binds `k: &str`, `v: i32`).
+- Note the deliberate contrast with `let` (§3.8): `let s = strs[0]` takes an
+  owned `str` because a `let` binding outlives the statement and must not pin
+  a borrow on `strs`, whereas a `for` loop binding is strictly
+  iteration-scoped while the loop already holds a shared view of the
+  collection; binding `s: &str` avoids per-iteration atomic retain/release
+  traffic across every loop over strings or collections, while §3.8 (D139)
+  still materializes owned `str` wherever an owned demand appears inside the
+  loop body (`out.push(s)`, `let owned: str = s`).
+- This rule applies uniformly to built-in sequences, all standard collections
+  (including `HashSet`, `BTreeMap`, `BTreeSet`), borrowed collections
+  (`for x in &ints`), and user collections implementing `IntoIter` on `&Self`.
+
+**A pipeline iterates a sequence (D142).** The same rule applies to the left
+of `|>`: when the stage is no method of the value (and the value does not
+implement `Iter` directly), if its shared view `&Self` implements `IntoIter`
+and the resulting observing iterator has an applicable method for the stage,
+the pipeline iterates the value through `(&value).into_iter()` — the same
 traversal at another altitude (`rest |> filter(it < pivot)` over a slice,
-`xs |> map(it * 2)` over a List). A slice has `iter()`: the view iterator
-a List has, over the slice's elements (§13.1). Collecting views of value
-elements builds a list of the values (D111, D139): a view of a value
-carries nothing but the value, so `collect[List]()` over `rest`'s views is
-a `List[isize]`, never a list of borrows into `rest`; views of resources
-stay views, since those have identity. A range is a sequence too: `(0..n)
-|> map(it * 2)` iterates it through its `iter()` (§4.7); `for i in 0..n`
-is the counter loop it always was.
+`xs |> map(it * 2)` over a `List`). Collecting views of value elements builds
+a list of the values (D111, D139): a view of a value carries nothing but the
+value, so `collect[List]()` over `rest`'s views is a `List[isize]`, never a
+list of borrows into `rest`; views of resources stay views, since those have
+identity. A range is a sequence too: `(0..n) |> map(it * 2)` iterates it
+through its observing iterator (§4.7); `for i in 0..n` is the counter loop
+it always was.
 
 **Materializing iterator elements (`Materialized[T]`).** D142's policy is
 not special to `collect`: any standard-library or user-written generic
@@ -300,21 +384,67 @@ type `T` unchanged (so over `local.iter()` it produces `List[&str]`).
 
 **A method call iterates a sequence (D266).** When a method call names no
 method of a sequence and names an applicable method of the iterator its
-canonical observing `.iter()` returns — whether an inherent method of the
-concrete iterator type or an extension method in scope on the concrete iterator
-type or on `Iter[T]` (§9.5, §11.4) — the call iterates, as `for` and `|>` do.
-The result is the iterator method's result: nothing is implicitly collected. A
-call that names one of the sequence's own methods never falls back to the
-iterator. Consuming and mutable traversal of the underlying sequence remain
-explicit. All ownership, ephemerality and escape rules are those of the spelled
-iterator call.
+shared view's `IntoIter.into_iter()` returns — whether an inherent method of
+the concrete iterator type or an extension method in scope on the concrete
+iterator type or on `Iter[T]` (§9.5, §11.4) — the call iterates, as `for` and
+`|>` do. The result is the iterator method's result: nothing is implicitly
+collected. A call that names one of the sequence's own methods never falls
+back to the iterator. Consuming and mutable traversal of the underlying
+sequence remain explicit — a temporary receives no different meaning from a
+named binding. All ownership, ephemerality and escape rules are those of the
+spelled `(&seq).into_iter()` call.
 
-`xs.map(f)` is `xs.iter().map(f)`, and `List` still has no eager `map`,
+`xs.map(f)` is `(&xs).into_iter().map(f)`, and `List` still has no eager `map`,
 `filter` or `fold`.
 
-For a keyed map, `for (k, v) in map:` is `for (k, v) in map.iter():`, so
-`k: &K` and `v: &V`. `for (k, v) in map.into_iter():` consumes the map and
-binds `k: K`, `v: V`.
+**`Iter`-constrained arguments never consume implicitly (D186, D33, D65):**
+At any call (free function, inherent method, trait method, or extension
+method — including `zip`, `chain`, `zip_with`, and any user-defined function
+such as `extend[T] Iter[T]: move fn interleave[R: Iter[T]](other: R)` or
+`fn merge[T, A: Iter[T], B: Iter[T]](a: A, b: B)`), when direct call
+resolution does not apply and an argument `arg` is passed to a parameter
+whose type is a generic parameter constrained by `Iter[E]` (`R: Iter[E]` or
+`where R: Iter[E]`): if `arg` does not already implement `Iter` and its
+shared view `&Arg` (peeling excess `&`, preserving origin) implements
+`IntoIter[U]`, the compiler observes `arg` via `(&arg).into_iter()`. This
+rule names no library functions, never fires on parameters without an `Iter`
+bound, and **never** selects a consuming `impl IntoIter for Coll` — whether
+`arg` is a named binding or a temporary. Passing an owned iterator
+(`ys.into_iter()`, `other_iter`) passes it directly by value. Consequently:
+- `xs |> zip(ys)` and `xs |> interleave(ys)` observe `ys` (yielding `&B`);
+  `ys` remains valid.
+- `xs |> zip(make_list())` observes the temporary for the statement (binding
+  the resulting ephemeral iterator past the statement is rejected, §21.1).
+- `xs |> zip(ys.into_iter())` consumes `ys` because `.into_iter()` is
+  spelled, yielding owned `B`.
+- `xs.into_iter() |> chain(ys)` is rejected for **both** `Copy` (`List[str]`,
+  `List[i32]`) and resource (`List[File]`) elements: `xs.into_iter()` yields
+  `T` while observed `ys` yields `&T`, and `chain`'s single element parameter
+  (`L: Iter[T], R: Iter[T]`) neither consumes `ys` implicitly nor converts
+  between `T` and `&T` during phase-1 generic binding (Law 2, Law 6). Write
+  `xs.into_iter() |> chain(ys.into_iter())` to consume both, `xs |> chain(ys)`
+  to observe both, or `xs.into_iter() |> chain(ys |> map(it))` to copy a
+  `Copy` sequence's elements.
+
+**Nested ownership in `flatten` and `flat_map`:** `flatten()` and
+`flat_map(f)` constrain the inner element type `C` directly by
+`C: IntoIter[U]` and store `pending: Option[C.Iter]`. Ownership follows the
+outer iterator's element type with no special cases:
+- `groups |> flatten` iterates `groups` as `&List[File]`; `&List[File]`
+  implements `IntoIter[&File]`, so `flatten` observes each inner list and
+  yields `&File` (ephemeral, zero allocation, zero copy).
+- `groups.into_iter() |> flatten` iterates `groups` as owned `List[File]`;
+  `List[File]` implements `IntoIter[File]`, so `flatten` consumes each inner
+  list via plain moves and yields owned `File`.
+- `groups |> flat_map(g => g)` receives `g: &List[File]` and observes it
+  (`&List[File]: IntoIter[&File]`, yields `&File`); `xs |> flat_map(x =>
+  make_list(x))` receives an owned `List[U]` returned by `f` and consumes it
+  (`List[U]: IntoIter[U]`, yields `U`).
+
+For a keyed map, `for (k, v) in map:` observes through `(&map).into_iter()`
+and binds `k` and `v` under the element binding rule above (`&K` / `&V`,
+with plain-bits components bound by value). `for (k, v) in map.into_iter():`
+consumes the map and binds owned `k: K`, `v: V`.
 
 Pattern matching uses the same pattern language as `let` and `match`.
 Irrefutable patterns bind every element. Refutable patterns are

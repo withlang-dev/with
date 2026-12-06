@@ -22,9 +22,14 @@ impl[T: Copy] Iter[T] for BagIter[T]:
         self.step()
         Some(v)
 
+impl[T: Copy] IntoIter[T] for &Bag[T]:
+    type Iter = BagIter[T]
+    @[iter_of_self]
+    move fn into_iter() -> BagIter[T]: BagIter { src: self, at: 0 }
+
 impl[T: Copy] Bag[T]:
     @[iter_of_self]
-    fn iter() -> BagIter[T]: BagIter { src: self, at: 0 }
+    fn iter() -> BagIter[T]: self.into_iter()
     fn count() -> i32:
         var n = 0
         for _ in self: n += 1

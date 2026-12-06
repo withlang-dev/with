@@ -2197,7 +2197,9 @@ impl AstPool:
                 break
         if dot <= 0:
             return 0
-        let owner_sym = intern.lookup_symbol(name.slice(0, dot)) as i32
+        let raw_owner = name.slice(0, dot)
+        let owner_name = if not require_body and raw_owner.starts_with("__ref__"): raw_owner.slice(7, raw_owner.len()) else: raw_owner
+        let owner_sym = intern.lookup_symbol(owner_name) as i32
         let file = file(fn_node) as i32
         let own = struct_decls.get(ast_pair_key(file, owner_sym)) ?? 0
         if own != 0:

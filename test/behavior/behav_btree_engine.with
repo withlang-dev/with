@@ -78,7 +78,7 @@ fn sets():
     assert(a.intersection(&b).items() == [9])
     assert(a.difference(&b).items() == [3])
     var walked = 0
-    for x in a: walked = walked + *x
+    for x in a: walked = walked + x
     assert(walked == 12)
 
 unsafe fn scoped(slot: *mut i32):

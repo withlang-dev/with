@@ -24,8 +24,12 @@ impl Drop for Res:
 pub type Three { a: i32, b: i32, c: i32 }
 pub type ThreeIter { vals: Three, idx: i32 }
 
+impl IntoIter[i32] for &Three:
+    type Iter = ThreeIter
+    move fn into_iter() -> ThreeIter: ThreeIter { vals: Three { a: self.a, b: self.b, c: self.c }, idx: 0 }
+
 impl Three:
-    pub fn iter() -> ThreeIter: ThreeIter { vals: Three { a: self.a, b: self.b, c: self.c }, idx: 0 }
+    pub fn iter() -> ThreeIter: self.into_iter()
 
 impl Iter[i32] for ThreeIter:
     mut fn next() -> Option[i32]:

@@ -1,0 +1,30 @@
+//! expect-check-fail: ephemeral
+// Stage C (C.1, §13.5, §21.1): an observing iterator constructed implicitly
+// from a temporary argument in a general `Iter`-constrained parameter position
+// cannot outlive the statement.
+
+pub type Interleaved[T, L, R] { l: L, r: R, turn: bool }
+
+impl[T, L: Iter[T], R: Iter[T]] Iter[T] for Interleaved[T, L, R]:
+    mut fn next() -> Option[T]:
+        let use_left = not self.turn
+        self.turn = not self.turn
+        if use_left:
+            match self.l.next():
+                Some(v) => Some(v)
+                None => self.r.next()
+        else:
+            match self.r.next():
+                Some(v) => Some(v)
+                None => self.l.next()
+
+extend[T] Iter[T]:
+    pub move fn interleave[R: Iter[T]](other: R) -> Interleaved[T, Self, R]:
+        Interleaved { l: self, r: other, turn: false }
+
+fn make_list() -> List[i32]: [10, 20]
+
+fn main:
+    let xs: List[i32] = [1, 2]
+    var bad = xs |> interleave(make_list())
+    let _ = bad.next()

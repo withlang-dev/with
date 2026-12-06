@@ -1,0 +1,27 @@
+//! expect-check-fail: unknown method 'iter' for type 'MyBag[i32]'
+//! expect-check-fail: `&MyBag[i32]` implements `IntoIter[&i32]`
+//! expect-check-fail: (&bag).into_iter()
+//! expect-check-fail: pub fn iter() -> MyBagIter[i32]: self.into_iter()
+// Stage C (C.4, §13.2a): calling `.iter()` on a user collection implementing
+// only `IntoIter` for `&MyBag` emits a note & help naming `(&bag).into_iter()`
+// and the optional 1-line `pub fn iter()` shorthand.
+
+type MyBag[T] { items: List[T] }
+type MyBagIter[T] ephemeral { bag: &MyBag[T], idx: isize }
+
+impl[T] Iter[&T] for MyBagIter[T]:
+    mut fn next() -> Option[&T]:
+        if self.idx >= self.bag.items.len():
+            return None
+        let i = self.idx
+        self.idx += 1
+        Some(&self.bag.items[i])
+
+impl[T] IntoIter[&T] for &MyBag[T]:
+    type Iter = MyBagIter[T]
+    move fn into_iter() -> MyBagIter[T]: MyBagIter { bag: self, idx: 0 }
+
+fn main:
+    let bag: MyBag[i32] = MyBag { items: [1, 2, 3] }
+    var iter = bag.iter()
+    let _ = iter.next()
