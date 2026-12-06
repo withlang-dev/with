@@ -1,4 +1,4 @@
-# D273 — Associated Types, View-Type Trait Impls, `IntoIter[T]`, and Unified Observing Iteration (Stages A–C)
+# D273 — Associated Types, View-Type Trait Impls, `IntoIter[T]`, Unified Observing Iteration, and `flatten`/`flat_map` Twin Retirement (Stages A–D)
 
 **Date:** 2026-12-06  
 **Status:** Ruled by Eric (extends D33, D142, D186, D266; amends D267 §9.6 Step 4)  
@@ -52,3 +52,8 @@
                 type Iter = MyBagIter[T]
                 move fn into_iter() -> MyBagIter[T]: self.iter()
   ```
+
+### Stage D — Retirement of `flatten`/`flat_map` Twins & Hardcoded `Iterable[T]` (Status: Implemented)
+- `Flattened[C, U, I]` and `FlatMapped[T, U, C, I]` in `lib/std/collections.with` are unified onto `C: IntoIter[U]` with inline `pending: Option[C.Iter]` (zero 1-element `List` heap allocation, advancing `pending` in place via `#2541`).
+- Deleted the last 3 compiler-dispatched twins (`iter_flatten_views`/`FlattenedViews`, `iter_flatten_into`/`FlattenedInto`, `iter_flat_map_into`/`FlatMappedInto`) and hardcoded `trait Iterable[T]`. All **43/43** compiler-dispatched `iter_*` twins in `lib/std/` are now 100% retired; `std_iter_adapter_fn` holds only `collect[Target]()` (ready for `FromIter` to delete it completely and close `#3747`).
+- Built-in sequences (`[]T`, `&[]T`, `&[T; N]`, and steppable `Range[T]`/`&Range[T]`/`RangeInclusive[T]`/`&RangeInclusive[T]`) satisfy `IntoIter` uniformly in Sema so `List[[]str] |> flatten`, `List[[i32; 2]] |> flatten`, and `List[Range[i32]] |> flatten` flatten cleanly without special-case twins.

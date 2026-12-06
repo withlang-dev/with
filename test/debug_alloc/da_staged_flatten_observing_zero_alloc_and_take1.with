@@ -1,0 +1,136 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+// D273 Stage D: unified observing `flatten` and `flat_map` via `C: IntoIter[U]`
+// with inline `pending: Option[C.Iter]` (zero 1-element List heap allocation,
+// zero COW copies on large nested lists, and full support for std collections,
+// built-in slices/arrays/ranges, and user collections).
+use std.collections.HashSet
+use std.collections.BTreeSet
+
+var g_tok_drops: i32 = 0
+
+resource type Tok { label: str }
+
+impl Drop for Tok:
+    move fn drop():
+        g_tok_drops += 1
+
+type MyBag[T] { items: List[T] }
+
+type MyBagIter[T] ephemeral { bag: &MyBag[T], idx: isize }
+
+impl[T] Iter[&T] for MyBagIter[T]:
+    mut fn next() -> Option[&T]:
+        if self.idx >= self.bag.items.len():
+            return None
+        let i = self.idx
+        self.idx += 1
+        Some(&self.bag.items[i])
+
+impl[T] IntoIter[&T] for &MyBag[T]:
+    type Iter = MyBagIter[T]
+    @[iter_of_self]
+    move fn into_iter() -> MyBagIter[T]:
+        MyBagIter { bag: self, idx: 0 }
+
+fn count_flat_toks(groups: &List[List[Tok]]) -> i64:
+    groups |> flatten |> count
+
+fn count_flat_map_toks(groups: &List[List[Tok]]) -> i64:
+    groups |> flat_map(g => g) |> count
+
+fn count_flat_bags(bags: &List[MyBag[Tok]]) -> i64:
+    bags |> flatten |> count
+
+fn count_flat_strs(nested: &List[List[str]]) -> i64:
+    nested |> flatten |> count
+
+fn main:
+    // 1. Observing flatten & flat_map over List[List[Tok]]: 0 allocations, 0 copies, exact drops.
+    if true:
+        let g1: List[Tok] = [Tok { label: "a" }, Tok { label: "b" }]
+        let g2: List[Tok] = []
+        let g3: List[Tok] = [Tok { label: "c" }]
+        let groups: List[List[Tok]] = [g1, g2, g3]
+        assert(count_flat_toks(&groups) == 3)
+        assert(count_flat_map_toks(&groups) == 3)
+        assert(g_tok_drops == 0)
+
+        let views: List[&Tok] = groups |> flatten |> collect[List]()
+        assert(views.len() == 3)
+        assert(views[0].label == "a")
+        assert(views[1].label == "b")
+        assert(views[2].label == "c")
+        // groups is still live alongside views
+        assert(groups.len() == 3)
+        assert(g_tok_drops == 0)
+    assert(g_tok_drops == 3)
+
+    // 2. Large nested List[List[str]] (5,000+ heap strings): flatten |> take(1) |> collect[List]()
+    //    must perform 0 COW copies and leave the inner buffer untouched.
+    var big: List[str] = []
+    for i in 0..5005:
+        big.push(f"item-{i}")
+    let second: List[str] = [f"tail-{1}", f"tail-{2}"]
+    let nested: List[List[str]] = [big, second]
+    let big_ptr_before = nested[0].as_ptr() as i64
+    let first_only: List[str] = nested |> flatten |> take(1) |> collect[List]()
+    assert(first_only.len() == 1)
+    assert(first_only[0] == "item-0")
+    assert((nested[0].as_ptr() as i64) == big_ptr_before)
+    assert(count_flat_strs(&nested) == 5007)
+    assert((nested[0].as_ptr() as i64) == big_ptr_before)
+
+    // 3. Stdlib collections: HashSet[str], BTreeSet[i32].
+    var hs1: HashSet[str] = HashSet.new()
+    hs1.insert("alpha")
+    hs1.insert("beta")
+    var hs2: HashSet[str] = HashSet.new()
+    hs2.insert("gamma")
+    let hsets: List[HashSet[str]] = [hs1, hs2]
+    let flat_hs: List[str] = hsets |> flatten |> collect[List]()
+    assert(flat_hs.len() == 3)
+
+    var bs1: BTreeSet[i32] = BTreeSet.new()
+    bs1.insert(3)
+    bs1.insert(1)
+    var bs2: BTreeSet[i32] = BTreeSet.new()
+    bs2.insert(2)
+    let bsets: List[BTreeSet[i32]] = [bs1, bs2]
+    let flat_bs: List[i32] = bsets |> flatten |> collect[List]()
+    assert(flat_bs.len() == 3)
+    assert(flat_bs[0] == 1 and flat_bs[1] == 3 and flat_bs[2] == 2)
+
+    // 4. Built-in sequences: []str, [i32; 2], Range[i32].
+    let raw_words: List[str] = ["w0", "w1", "w2", "w3"]
+    let s1: []str = raw_words[0..2]
+    let s2: []str = raw_words[2..4]
+    let slices: List[[]str] = [s1, s2]
+    let flat_slices: List[str] = slices |> flatten |> collect[List]()
+    assert(flat_slices.len() == 4)
+    assert(flat_slices[0] == "w0" and flat_slices[3] == "w3")
+
+    let a1: [i32; 2] = [10, 20]
+    let a2: [i32; 2] = [30, 40]
+    let arrs: List[[i32; 2]] = [a1, a2]
+    let flat_arrs: List[i32] = arrs |> flatten |> collect[List]()
+    assert(flat_arrs.len() == 4)
+    assert(flat_arrs[0] == 10 and flat_arrs[3] == 40)
+
+    let rngs: List[Range[i32]] = [1..3, 5..7]
+    let flat_rngs: List[i32] = rngs |> flatten |> collect[List]()
+    assert(flat_rngs.len() == 4)
+    assert(flat_rngs[0] == 1 and flat_rngs[1] == 2 and flat_rngs[2] == 5 and flat_rngs[3] == 6)
+
+    // 5. User collection: List[MyBag[Tok]] |> flatten |> count (0 allocs, exact drops).
+    let drops_before_bags = g_tok_drops
+    if true:
+        let b1 = MyBag { items: [Tok { label: "m1" }, Tok { label: "m2" }] }
+        let b2: MyBag[Tok] = MyBag { items: [] }
+        let b3 = MyBag { items: [Tok { label: "m3" }] }
+        let bags: List[MyBag[Tok]] = [b1, b2, b3]
+        assert(count_flat_bags(&bags) == 3)
+        assert(g_tok_drops == drops_before_bags)
+    assert(g_tok_drops == drops_before_bags + 3)
+
+    print("ok")
