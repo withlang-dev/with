@@ -1,0 +1,16 @@
+//! expect-error: type mismatch in binding
+// A2 (§3.8, §3.8b): a borrowed carrier holding a non-Copy resource
+// (&Option[File], &(i32, File)) must never partially move out of the borrow.
+
+type File { fd: i32 }
+impl Drop for File:
+    move fn drop(): ()
+
+fn main:
+    let opt_f: Option[File] = Some(File { fd: 1 })
+    let ref_opt: &Option[File] = &opt_f
+    let bad_opt: Option[File] = ref_opt
+
+    let tup_f: (i32, File) = (1, File { fd: 2 })
+    let ref_tup: &(i32, File) = &tup_f
+    let bad_tup: (i32, File) = ref_tup

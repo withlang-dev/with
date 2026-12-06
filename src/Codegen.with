@@ -3366,6 +3366,13 @@ impl Codegen:
         let vis_base_r = if vis_base_tid != 0: sema.resolve_alias(vis_base_tid as TypeId) as i32 else: 0
         let base_is_non_std_user = vis_base_r != 0 and sema.type_decl_nodes_by_tid.contains(vis_base_r) and not sema.type_tid_std_tier(vis_base_r)
         if not base_is_non_std_user:
+            if base_text == "Materialized" and count == 1:
+                let arg_sema = type_expr_to_sema_type(args[0])
+                if arg_sema > 0:
+                    let mat_tid = sema.eval_materialized_type_frozen(arg_sema)
+                    if mat_tid > 0:
+                        let resolved_mat = sema_type_to_llvm(mat_tid)
+                        if resolved_mat != 0: return resolved_mat
             if sema.type_symbol_is_std_box(name_sym) and count == 1:
                 if pool.kind((*args[0]) as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ: return get_dyn_fat_ptr_type()
                 return wl_ptr_type(context)
@@ -3836,6 +3843,9 @@ impl Codegen:
             let base_sym = if sema_base != 0: sema_base else: raw_base
             let arg_start = pool.get_data1(type_node as NodeId)
             let arg_count = pool.get_data2(type_node as NodeId)
+            if base_name == "Materialized" and arg_count == 1 and sema.lookup_named_type_visible(base_sym) == 0:
+                let mat_arg = type_expr_to_sema_type(pool.get_extra(arg_start))
+                return if mat_arg > 0: sema.eval_materialized_type_frozen(mat_arg) else: 0
             let args: List[i32] = []
             for ai in 0..arg_count:
                 let arg = type_expr_to_sema_type(pool.get_extra(arg_start + ai))

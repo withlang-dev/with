@@ -1,0 +1,161 @@
+//! expect-stdout: owned=2 local=3 files=2 zip_val=2 zip_mix=2 owned_mix=2 drops=2 clauses=ok where_ok=2
+// A2 (§3.8b): Materialized[T] built-in type operator — all 4 clauses,
+// idempotency, generic gather[T, I: Iter[T]] -> List[Materialized[T]],
+// and where Materialized[T]: Trait bounds.
+
+global var FILE_DROPS: i32 = 0
+
+type File { fd: i32 }
+impl Drop for File:
+    move fn drop():
+        FILE_DROPS += 1
+
+type Pair[A, B] { first: A, second: B }
+
+type Mat[T] = Materialized[T]
+type Mat2[T] = Materialized[Materialized[T]]
+
+type MatBox[T] { val: Materialized[T] }
+
+fn gather[T, I: Iter[T]](xs: I) -> List[Materialized[T]]:
+    var out: List[Materialized[T]] = []
+    for item in xs:
+        out.push(item)
+    out
+
+fn distinct_count[T, I: Iter[T]](xs: I) -> isize where Materialized[T]: Key:
+    var seen: HashSet[Materialized[T]] = HashSet.new()
+    for item in xs:
+        seen.insert(item)
+    seen.len()
+
+fn main:
+    // 1. gather compiled once over 6 distinct iterator element shapes
+    let owned_strs: List[str] = ["alpha".to_owned(), "beta".to_owned()]
+    let g_owned: List[str] = gather(owned_strs.into_iter())
+
+    var local_strs: List[str] = ["one".to_owned(), "two".to_owned()]
+    let g_local: List[str] = gather(local_strs.iter())
+    local_strs.push("three".to_owned())
+
+    var files: List[File] = []
+    files.push(File { fd: 10 })
+    files.push(File { fd: 20 })
+    let g_files: List[&File] = gather(files.iter())
+    assert(g_files[0].fd == 10 and g_files[1].fd == 20)
+    let g_files_len = g_files.len()
+
+    var nums: List[i32] = [1, 2]
+    let g_zip_val: List[(str, i32)] = gather(local_strs.iter().zip(nums.iter()))
+    nums.push(3)
+    assert(g_zip_val[0].0 == "one" and g_zip_val[0].1 == 1)
+
+    let g_zip_mix: List[(str, &File)] = gather(local_strs.iter().zip(files.iter()))
+    assert(g_zip_mix[0].0 == "one" and g_zip_mix[1].1.fd == 20)
+    let g_zip_mix_len = g_zip_mix.len()
+
+    var owned_mix_len: isize = 0
+    let drops_before = FILE_DROPS
+    if true:
+        let k1: i32 = 100
+        let k2: i32 = 200
+        var pairs: List[(&i32, File)] = []
+        pairs.push((&k1, File { fd: 7 }))
+        pairs.push((&k2, File { fd: 8 }))
+        let g_owned_mix: List[(i32, File)] = gather(pairs.into_iter())
+        assert(g_owned_mix[0].0 == 100 and g_owned_mix[0].1.fd == 7)
+        assert(g_owned_mix[1].0 == 200 and g_owned_mix[1].1.fd == 8)
+        owned_mix_len = g_owned_mix.len()
+    let drops_delta = FILE_DROPS - drops_before
+
+    // 2. Explicit static evaluation of all 4 clauses & idempotency
+    let s = "hello".to_owned()
+    let c_str: Materialized[&str] = &s
+    let c_str_check: str = c_str
+    assert(c_str_check == "hello")
+
+    let n: i32 = 42
+    let rn: &i32 = &n
+    let c_i32: Materialized[&&i32] = &rn
+    let c_i32_check: i32 = c_i32
+    assert(c_i32_check == 42)
+
+    let f = File { fd: 99 }
+    let rf: &File = &f
+    let c_file1: Materialized[&File] = rf
+    let c_file2: Materialized[&&File] = &rf
+    let c_file1_check: &File = c_file1
+    let c_file2_check: &File = c_file2
+    assert(c_file1_check.fd == 99 and c_file2_check.fd == 99)
+
+    let pt: (&str, &i32) = (&s, &n)
+    let c_tup: Materialized[(&str, &i32)] = pt
+    let c_tup_check: (str, i32) = c_tup
+    assert(c_tup_check.0 == "hello" and c_tup_check.1 == 42)
+
+    let c_ref_tup: Materialized[&(&str, &i32)] = &pt
+    let c_ref_tup_check: (str, i32) = c_ref_tup
+    assert(c_ref_tup_check.0 == "hello" and c_ref_tup_check.1 == 42)
+
+    let pmix: (&str, &File) = (&s, &f)
+    let c_mix: Materialized[(&str, &File)] = pmix
+    let c_mix_check: (str, &File) = c_mix
+    assert(c_mix_check.0 == "hello" and c_mix_check.1.fd == 99)
+
+    let opt_r: Option[&str] = Some(&s)
+    let c_opt: Materialized[Option[&str]] = opt_r
+    let c_opt_check: Option[str] = c_opt
+    assert(c_opt_check.unwrap() == "hello")
+
+    let opt_i: Option[&i32] = Some(&n)
+    let c_ref_opt: Materialized[&Option[&i32]] = &opt_i
+    let c_ref_opt_check: Option[i32] = c_ref_opt
+    assert(c_ref_opt_check.unwrap() == 42)
+
+    let res_r: Result[&str, &i32] = Ok(&s)
+    let c_res: Materialized[Result[&str, &i32]] = res_r
+    let c_res_check: Result[str, i32] = c_res
+    assert(c_res_check.unwrap() == "hello")
+
+    let opt_f: Option[File] = Some(File { fd: 55 })
+    let c_ref_opt_f: Materialized[&Option[File]] = &opt_f
+    let c_ref_opt_f_check: &Option[File] = c_ref_opt_f
+    assert(c_ref_opt_f_check.is_some())
+
+    // D120 Copy containers: &List[str] -> List[str] (COW retain), &List[&str] -> List[&str] (not traversed)
+    var src_list: List[str] = ["x".to_owned(), "y".to_owned()]
+    var c_list: Materialized[&List[str]] = &src_list
+    c_list.push("z".to_owned())
+    assert(src_list.len() == 2 and c_list.len() == 3)
+
+    let view_list: List[&str] = [&s]
+    let c_ref_view_list: Materialized[&List[&str]] = &view_list
+    let c_ref_view_list_check: List[&str] = c_ref_view_list
+    assert(c_ref_view_list_check.len() == 1)
+
+    let c_view_list: Materialized[List[&str]] = view_list
+    let c_view_list_check: List[&str] = c_view_list
+    assert(c_view_list_check.len() == 1)
+
+    let c_ref_file_list: Materialized[&List[File]] = &files
+    let c_ref_file_list_check: &List[File] = c_ref_file_list
+    assert(c_ref_file_list_check.len() == 2)
+
+    // User struct never traversed
+    let user_pair: Pair[&str, &i32] = Pair { first: &s, second: &n }
+    let c_pair: Materialized[Pair[&str, &i32]] = user_pair
+    let c_pair_check: Pair[&str, &i32] = c_pair
+    assert(c_pair_check.second == 42)
+
+    // Type aliases, struct fields, and idempotency
+    let idem1: Mat[&str] = &s
+    let idem2: Mat2[&(&str, &i32)] = &pt
+    let idem2_check: (str, i32) = idem2
+    let mbox: MatBox[&str] = MatBox { val: &s }
+    assert(idem1 == "hello" and idem2_check.1 == 42 and mbox.val == "hello")
+
+    // 3. where Materialized[T]: Key bound
+    let dup_words: List[str] = ["a".to_owned(), "b".to_owned(), "a".to_owned()]
+    let where_ok = distinct_count(dup_words.iter())
+
+    print(f"owned={g_owned.len()} local={local_strs.len()} files={g_files_len} zip_val={g_zip_val.len()} zip_mix={g_zip_mix_len} owned_mix={owned_mix_len} drops={drops_delta} clauses=ok where_ok={where_ok}")

@@ -10229,11 +10229,21 @@ impl Parser:
         let wp_bound_starts: List[i32] = []
         let wp_bound_counts: List[i32] = []
         let wp_bounds_flat: List[i32] = []
-        while peek() == TokenKind.TK_IDENT:
-            let type_param = intern_current()
-            advance()
+        while peek() == TokenKind.TK_IDENT or peek() == TokenKind.TK_AMPERSAND or peek() == TokenKind.TK_L_PAREN:
+            var clause_lhs: i32 = 0
+            if peek() == TokenKind.TK_IDENT:
+                let saved_pos = pos
+                let type_param = intern_current()
+                advance()
+                if peek() == TokenKind.TK_COLON:
+                    clause_lhs = type_param
+                else:
+                    pos = saved_pos
+                    clause_lhs = -(parse_type_expr() as i32)
+            else:
+                clause_lhs = -(parse_type_expr() as i32)
             expect(TokenKind.TK_COLON)
-            wp_syms.push(type_param)
+            wp_syms.push(clause_lhs)
             wp_bound_starts.push(wp_bounds_flat.len() as i32)
             var bound_count: i32 = 0
             let b = parse_type_bound_symbol()

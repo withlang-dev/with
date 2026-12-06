@@ -1,0 +1,20 @@
+//! expect-check-fail: Materialized[T]
+//! expect-check-fail: local.into_iter()
+//! expect-check-fail: collect[List]()
+// A2 (cliff diagnostic variant a): returning List[&str] from a generic
+// consumer returning List[T] over an owned local's .iter() teaches
+// Materialized[T], .into_iter() (because caller owns local), and collect[List]().
+
+fn top_k[T: Ord, I: Iter[T]](xs: I, k: isize) -> List[T]:
+    var out: List[T] = []
+    for item in xs:
+        if out.len() < k:
+            out.push(item)
+    out
+
+fn bad():
+    let local: List[str] = ["b", "a", "c"]
+    top_k(local.iter(), 2)
+
+fn main:
+    let _ = bad()

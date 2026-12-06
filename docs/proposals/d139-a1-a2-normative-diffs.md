@@ -572,65 +572,153 @@ Applies cleanly (`patch -p1`) to `docs/spec/003_borrowing.md` and `docs/spec/013
  canonical observing `.iter()` returns, the call iterates, as `for` and `|>`
 ```
 
-## 3.4 Complete Stdlib Iterator Consumer & Stage Table (`lib/std/` at `d0ad308e8` — Audit Only, No Edits Yet)
+## 3.4 Authoritative Stdlib Iterator Twin Inventory & Clean Consumer/Stage Table
 
-Audited every public iterator consumer, adapter, and sequence-end operation in `lib/std/traits.with`, `lib/std/collections.with`, `lib/std/algorithms.with`, `lib/std/string.with`, `lib/std/random.with`, and `lib/std/generators.with` at `d0ad308e8`.
+*All source citations, line numbers, and Before/After types verified against `origin/main` (`429f13b62`).*
 
-*(In the last 4 columns, `xs` is a place `xs: List[str]` or `xs: List[File]`, so `xs |> f(...)` implicitly iterates via `xs.iter()`, yielding `&str` or `&File` — except for `List.first`/`List.last`/`List[str].join`, which are `List` methods directly.)*
+**Governing stability principle (D272):** This stack changes no type that a working program sees today, with two kinds of exception: a program that was an error and now works, and a result that did not follow D142 (`zip |> collect`, `generators.collect`).
 
-### A. Eager Consumers & Sequence-End Operations
+### A. Reconciliation of Twin Counts
 
-| Operation (`lib/std/` file) | Exact Signature(s) Today (`d0ad308e8`) | Proposed Unified Signature (A1 + A2) | `let x = xs \|> f` on `List[str]` (Before → After) | `let x = xs \|> f` on `List[File]` (Before → After) |
-|---|---|---|---|---|
-| `first` (`collections.with:182,183`) | `List.first() -> Option[&T]` / `move fn first() -> Option[T]` *(no `iter_first`)* | **Keep `List` methods (D117)** *(componentwise D139 lets `let x: Option[str] = xs \|> first` detach)* | `Option[&str]` → `Option[&str]` | `Option[&File]` → `Option[&File]` |
-| `last` (`collections.with:187,188`) | `List.last() -> Option[&T]` / `move fn last() -> Option[T]` *(no `iter_last`)* | **Keep `List` methods (D117)** *(same as `first`)* | `Option[&str]` → `Option[&str]` | `Option[&File]` → `Option[&File]` |
-| `collect[List]` (`collections.with:1646,1659,1712`) | `iter_collect[T, I: Iter[T]] -> List[T]` + `iter_collect_views` + `iter_collect_pair_views` | `iter_collect[T, I: Iter[T]](iter: I) -> List[Materialized[T]]` *(drops both `_views` twins; closes Item 0 for `zip`!)* | `List[str]` → `List[str]` *(and `zip`: `List[(&str,&i32)]` → `List[(str,i32)]`)* | `List[&File]` → `List[&File]` |
-| `collect[HashSet]` (`collections.with:1673,1682`) | `iter_collect_hashset[T: Key, I: Iter[T]] -> HashSet[T]` + `_views` | `iter_collect_hashset[T, I: Iter[T]](iter: I) -> HashSet[Materialized[T]]` where `Materialized[T]: Key` | `HashSet[str]` → `HashSet[str]` | Error (`cannot copy`) → Error (`&File` ephemeral in heap container, or `HashSet[&File]` ephemeral) |
-| `collect[BTreeSet]` (`collections.with:1692,1701`) | `iter_collect_btreeset[T: Ord, I: Iter[T]] -> BTreeSet[T]` + `_views` | `iter_collect_btreeset[T, I: Iter[T]](iter: I) -> BTreeSet[Materialized[T]]` where `Materialized[T]: Ord` | `BTreeSet[str]` → `BTreeSet[str]` | Error (`cannot copy`) → `BTreeSet[&File]` if `File: Ord` (ephemeral), else `Ord` error |
-| `collect[HashMap]` (`collections.with:1723,1732`) | `iter_collect_hashmap[K: Key, V, I: Iter[(K, V)]] -> HashMap[K, V]` + `_views` | `iter_collect_hashmap[K, V, I: Iter[(K, V)]](iter: I) -> HashMap[Materialized[K], Materialized[V]]` where `Materialized[K]: Key` *(handles `(&K, &V)` from `zip`!)* | `HashMap[str, i32]` *(on `zip`: `HashMap[&str, &i32]` → `HashMap[str, i32]`)* | On `zip(strs, files)`: `HashMap[&str, &File]` → `HashMap[str, &File]` |
-| `collect[BTreeMap]` (`collections.with:1742,1751`) | `iter_collect_btreemap[K: Ord, V, I: Iter[(K, V)]] -> BTreeMap[K, V]` + `_views` | `iter_collect_btreemap[K, V, I: Iter[(K, V)]](iter: I) -> BTreeMap[Materialized[K], Materialized[V]]` where `Materialized[K]: Ord` | `BTreeMap[str, i32]` *(on `zip`: `BTreeMap[&str, &i32]` → `BTreeMap[str, i32]`)* | On `zip(strs, files)`: `BTreeMap[&str, &File]` → `BTreeMap[str, &File]` |
-| `collect[String]` (`string.with:787,796`) | `iter_collect_string[I: Iter[u8]] -> str` + `iter_collect_string_views[I: Iter[&u8]] -> str` | `iter_collect_string[T, I: Iter[T]](iter: I) -> str` where `Materialized[T] == u8` *(or single `Iter[T]` accepting `u8`/`&u8` via D139)* | N/A (`u8` bytes: `str` → `str`) | N/A (`u8` only) |
-| `find` (`traits.with:1100,966`) | `iter_find[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Option[T]` + `iter_find_views[T, I: Iter[&T]](..., fn(&T) -> bool) -> Option[&T]` | **Choice for Eric:** **(a) Keep `-> Option[T]`** (zero-copy view, matches `first`/`last`, A1 handles `pred`) **OR (b) `-> Option[Materialized[T]]`** (matches `min`/`max`/`reduce`, detaches `Option[str]`) | **(a):** `Option[&str]` → `Option[&str]`<br>**(b):** `Option[&str]` → `Option[str]` | **(a):** `Option[&File]` → `Option[&File]`<br>**(b):** `Option[&File]` → `Option[&File]` |
-| `min` / `max` (`collections.with:1849-1895`) | `iter_min[T: Ord, I: Iter[T]] -> Option[T]` + `_views` (and `max`) | `iter_min[T, I: Iter[T]](iter: I) -> Option[Materialized[T]]` where `Materialized[T]: Ord` *(and `max`)* | `Option[str]` → `Option[str]` | Error (`cannot copy`) → `Option[&File]` *(if `File: Ord`)* |
-| `min_by` / `max_by` (`collections.with:1900-1974`) | `iter_min_by[T, K: Ord, I: Iter[T]](iter, fn(&T) -> K) -> Option[T]` + `_views` (and `max_by`) | `iter_min_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> Option[Materialized[T]]` *(A1 adapts `fn(&str)->K` to `fn(&&str)->K`!)* | `Option[str]` → `Option[str]` | Error (`cannot copy`) → `Option[&File]` |
-| `min_with` / `max_with` (`collections.with:1979-2028`) | `iter_min_with[T, I: Iter[T]](iter, fn(&T, &T) -> i32) -> Option[T]` + `_views` (`fn(T, T) -> i32`) | `iter_min_with[T, I: Iter[T]](iter: I, f: fn(&T, &T) -> i32) -> Option[Materialized[T]]` *(A1 adapts both `fn(&str,&str)->i32` AND `fn(i32,i32)->i32`!)* | `Option[str]` → `Option[str]` | Error (`cannot copy`) → `Option[&File]` |
-| `reduce` (`collections.with:2032,2044`) | `iter_reduce[T, I: Iter[T]](iter, fn(T, T) -> T) -> Option[T]` + `_views` | `iter_reduce[T, I: Iter[T]](iter: I, f: fn(Materialized[T], Materialized[T]) -> Materialized[T]) -> Option[Materialized[T]]` | `Option[str]` → `Option[str]` | Error (`cannot copy`) → `Option[&File]` |
-| `fold` (`traits.with:1051`) | `iter_fold[T, U, I: Iter[T]](iter: I, init: U, f: fn(U, T) -> U) -> U` *(no `_views`)* | **Keep `T`** (`fn(U, T) -> U`, A1 adapts `fn(U, str) -> U` when `T = &str`) | `U` → `U` | `U` → `U` |
-| `sum` (`collections.with:1810,1819`) | `iter_sum[T: Default, I: Iter[T]] -> T` + `_views` | `iter_sum[T, I: Iter[T]](iter: I) -> Materialized[T]` where `Materialized[T]: Default` | N/A (`List[i32]`: `i32` → `i32`) | N/A (not numeric) |
-| `product` (`collections.with:1829,1838`) | `iter_product[T: One, I: Iter[T]] -> T` + `_views` | `iter_product[T, I: Iter[T]](iter: I) -> Materialized[T]` where `Materialized[T]: One` | N/A (`List[i32]`: `i32` → `i32`) | N/A (not numeric) |
-| `sorted` (`algorithms.with:246,256`) | `iter_sorted[T: Ord, I: Iter[T]] -> List[T]` + `_views` | `iter_sorted[T, I: Iter[T]](iter: I) -> List[Materialized[T]]` where `Materialized[T]: Ord` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` *(if `File: Ord`)* |
-| `sorted_by` (`algorithms.with:268,273`) | `iter_sorted_by[T, K: Ord, I: Iter[T]](iter, fn(&T) -> K) -> List[T]` + `_views` | `iter_sorted_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> List[Materialized[T]]` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` |
-| `sorted_with` (`algorithms.with:280,285`) | `iter_sorted_with[T, I: Iter[T]](iter, fn(&T, &T) -> i32) -> List[T]` + `_views` | `iter_sorted_with[T, I: Iter[T]](iter: I, cmp: fn(&T, &T) -> i32) -> List[Materialized[T]]` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` |
-| `reversed` (`algorithms.with:291,296`) | `iter_reversed[T, I: Iter[T]] -> List[T]` + `_views` | `iter_reversed[T, I: Iter[T]](iter: I) -> List[Materialized[T]]` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` |
-| `shuffled` (`random.with:148,153`) | `iter_shuffled[T, I: Iter[T]] -> List[T]` + `_views` | `iter_shuffled[T, I: Iter[T]](iter: I) -> List[Materialized[T]]` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` |
-| `group_by` (`collections.with:2410,2428,2446,2462`) | `iter_group_by` + `iter_group_by_views` + `iter_group_by_view_keys` + `iter_group_by_owned_view_keys` *(no `group_by_key` in stdlib)* | `iter_group_by[T, K, I: Iter[T]](iter: I, f: fn(&T) -> K) -> HashMap[Materialized[K], List[Materialized[T]]]` where `Materialized[K]: Key` *(collapses all 4 twins into 1!)* | `HashMap[K, List[str]]` → `HashMap[Materialized[K], List[str]]` | Error (`cannot copy`) → `HashMap[Materialized[K], List[&File]]` |
-| `partition` (`collections.with:2057,2069`) | `iter_partition[T, I: Iter[T]](iter, fn(&T) -> bool) -> (List[T], List[T])` + `_views` | `iter_partition[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> (List[Materialized[T]], List[Materialized[T]])` | `(List[str], List[str])` → `(List[str], List[str])` | Error (`cannot copy`) → `(List[&File], List[&File])` |
-| `unzip` (`collections.with:2082,2096`) | `iter_unzip[A, B, I: Iter[(A, B)]] -> (List[A], List[B])` + `iter_unzip_views` | `iter_unzip[A, B, I: Iter[(A, B)]](iter: I) -> (List[Materialized[A]], List[Materialized[B]])` | On `zip(strs, i32s)`: `(List[str], List[i32])` → `(List[str], List[i32])` | On `zip(strs, files)`: Error → `(List[str], List[&File])` |
-| `position` (`traits.with:1111,976`) | `iter_position[T, I: Iter[T]](iter, fn(&T) -> bool) -> Option[i64]` + `_views` | **Keep `T`** (`iter_position[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Option[i64]`, A1 drops `_views`) | `Option[i64]` → `Option[i64]` | `Option[i64]` → `Option[i64]` |
-| `any` / `all` / `none` (`traits.with:1077-1097,944-964`) | `iter_any`/`all`/`none[T, I: Iter[T]](iter, fn(&T) -> bool) -> bool` + `_views` | **Keep `T`** (single signature, A1 drops all 3 `_views` twins) | `bool` → `bool` | `bool` → `bool` |
-| `count` (`traits.with:1061`) | `iter_count[T, I: Iter[T]](iter: I) -> i64` | **Keep `T`** (unchanged) | `i64` → `i64` | `i64` → `i64` |
-| `for_each` (`traits.with:1069`) | `iter_for_each[T, I: Iter[T]](iter: I, f: fn(T) -> Unit)` | **Keep `T`** (A1 adapts `fn(str) -> Unit` when `T = &str`) | `Unit` → `Unit` | `Unit` → `Unit` |
-| `join` (`collections.with:2523`) | `List[str].join(sep: &str) -> str` *(no `iter_join` in `lib/std/`)* | **Keep** (`List[str]` method; if `iter_join` added later, `I: Iter[T]` with `Materialized[T] == str`) | `str` → `str` | N/A |
-| `generators.collect` (`generators.with:63`) | `pub fn collect[T](g: impl Gen[T]) -> List[T]` | `pub fn collect[T](g: impl Gen[T]) -> List[Materialized[T]]` | `List[&str]` → `List[str]` *(over `gen fn -> &str`)* | `List[&File]` → `List[&File]` |
+| Count | Exact Definition | Verified Arithmetic |
+|---:|---|---|
+| **39** | All `pub fn iter_*_views` in `lib/std/` | `traits` (8) + `collections` (25) + `algorithms` (4) + `string` (1) + `random` (1) |
+| **40** | **Exact view twins retired by A1 + A2** (`41` view twins minus `iter_flatten_views`, handled in its own brief) | `39 - 1 + 2 = 40` (**9** by A1 alone + **31** by A2 + A1) |
+| **41** | All view-adaptation twins in `lib/std/` (`39` `iter_*_views` + `2` `iter_group_by_*view_keys`) | `39 + 2` |
+| **43** | All compiler-dispatched `iter_*` twins in `lib/std/` (`41` view twins + `2` `IntoIter` twins: `iter_flat_map_into`, `iter_flatten_into`) | `41 + 2` |
 
-### B. Lazy Iterator Stages / Adapters
+*(Non-iterator temporary-`List` in-place reorder fast paths — `list_sorted_owned`, `list_sorted_by_owned`, `list_sorted_with_owned`, `list_reversed_owned`, `list_shuffled_owned` — are not view twins and are unaffected by A1/A2.)*
 
-| Stage (`lib/std/` file) | Exact Signature(s) Today (`d0ad308e8`) | Proposed Unified Signature (A1 + A2) | Yields on `List[str]` (Before → After) | Yields on `List[File]` (Before → After) |
-|---|---|---|---|---|
-| `filter` (`traits.with:818,911`) | `iter_filter[T, I: Iter[T]](iter, fn(&T) -> bool) -> Filtered[T, I]` + `_views` | **Keep `T`** (`Filtered[T, I]`, A1 drops `_views`) | `Iter[&str]` → `Iter[&str]` | `Iter[&File]` → `Iter[&File]` |
-| `take_while` / `skip_while` (`traits.with:876,893,926,942`) | `iter_take_while` / `iter_skip_while` + `_views` | **Keep `T`** (A1 drops both `_views` twins) | `Iter[&str]` → `Iter[&str]` | `Iter[&File]` → `Iter[&File]` |
-| `map` (`traits.with:804`) | `iter_map[T, U, I: Iter[T]](iter, fn(T) -> U) -> Mapped[T, U, I]` | **Keep `T`** (A1 adapts `fn(str) -> U` when `T = &str`) | `Iter[U]` → `Iter[U]` | `Iter[U]` → `Iter[U]` |
-| `filter_map` (`traits.with:833`, `collections.with:2406`) | `iter_filter_map[T, U, I: Iter[T]](iter, fn(T) -> Option[U])` + `iter_filter_map_views` | **Keep `T`** (`iter_filter_map[T, U, I: Iter[T]]`, A1 adapts `fn(str) -> Option[U]` and drops `_views`!) | `Iter[U]` → `Iter[U]` | `Iter[U]` → `Iter[U]` |
-| `flat_map` (`collections.with:1786,1805`) | `iter_flat_map[T, U, C: Iter[U], I: Iter[T]]` + `iter_flat_map_into[T, U, C: IntoIter[U], I: Iter[T]]` | **Keep `T`** (A1 adapts `f` parameter; `Iter` vs `IntoIter` return dispatch remains) | `Iter[U]` → `Iter[U]` | `Iter[U]` → `Iter[U]` |
-| `flatten` (`collections.with:2358,2372,2391`) | `iter_flatten[I: Iter[C], C: Iter[U], U]` + `iter_flatten_into[C: IntoIter[U]]` + `iter_flatten_views[I: Iter[&List[T]]]` | `iter_flatten` + `iter_flatten_into[I: Iter[C], U]` where `Materialized[C]: IntoIter[U]` *(drops `iter_flatten_views` via D120 `Materialized[&List[str]] == List[str]`!)* | On `List[List[str]]`: `Iter[str]` → `Iter[str]` | On `List[List[File]]`: Error → Error (`&List[File]` not `IntoIter`) |
-| `chunks` (`collections.with:2133,2152`) | `iter_chunks[T, I: Iter[T]](iter, n) -> Chunked[T, I]` (`Iter[List[T]]`) + `_views` | `Chunked[T, I]` yielding `List[Materialized[T]]` *(drops `_views`)* | `Iter[List[str]]` → `Iter[List[str]]` | Error (`cannot copy`) → `Iter[List[&File]]` |
-| `windows` (`collections.with:2175,2197`) | `iter_windows[T: Clone, I: Iter[T]](iter, n) -> Windowed[T, I]` (`Iter[List[T]]`) + `_views` | `Windowed[T, I]` yielding `List[Materialized[T]]` where `Materialized[T]: Clone` *(drops `_views`)* | `Iter[List[str]]` → `Iter[List[str]]` | Error (`cannot copy`) → `Iter[List[&File]]` *(since `&File: Copy/Clone`)* |
-| `dedup` (`collections.with:2214,2228`) | `iter_dedup[T: Eq + Clone, I: Iter[T]] -> Deduped[T, I]` + `_views` | `Deduped[T, I]` yielding `Materialized[T]` where `Materialized[T]: Eq + Clone` *(drops `_views`)* | `Iter[str]` → `Iter[str]` | Error (`cannot copy`) → `Iter[&File]` *(if `File: Eq`)* |
-| `unique` (`collections.with:2243,2257`) | `iter_unique[T: Key + Clone, I: Iter[T]] -> Uniqued[T, I]` + `_views` | `Uniqued[T, I]` yielding `Materialized[T]` where `Materialized[T]: Key + Clone` *(drops `_views`)* | `Iter[str]` → `Iter[str]` | Error (`cannot copy`) → `Iter[&File]` *(if `File: Key`)* |
-| `intersperse` (`collections.with:2277,2295`) | `iter_intersperse[T: Clone, I: Iter[T]](iter, sep: T) -> Interspersed[T, I]` + `_views` | `iter_intersperse[T, I: Iter[T]](iter: I, sep: Materialized[T]) -> Interspersed[T, I]` yielding `Materialized[T]` *(drops `_views`)* | `Iter[str]` → `Iter[str]` | Error (`cannot copy`) → `Iter[&File]` *(with `sep: &File`)* |
-| `take` / `skip` / `step_by` / `enumerate` / `zip` / `zip_with` / `chain` / `scan` / `peekable` (`traits.with`, `collections.with`) | Single generic signatures over `Iter[T]` (no `_views` twins today) | **Keep `T`** (unchanged; A1 adapts `zip_with` / `scan` callables) | Unchanged (`&str` / `(i64, &str)` / `(&str, &B)`) | Unchanged (`&File` / `(i64, &File)` / `(&File, &B)`) |
+### B. Authoritative Named List of All 43 `iter_*` Dispatch Twins
 
-**Net twin elimination:** A1 + A2 collapse **all 34 `_views` twins** in `lib/std/` (8 in `traits.with`, 21 in `collections.with` + 2 `group_by_*view_keys`, 4 in `algorithms.with`, 1 in `string.with`, 1 in `random.with` — note `iter_collect_string` only needs D139/Materialized) into single generic definitions, with one explicit question for Eric on **`find`**: keep `Option[T]` (`Option[&str]`, matching `first`/`last`) or adopt `Option[Materialized[T]]` (`Option[str]`, matching `min`/`max`/`reduce`).
+#### Group 1 — `lib/std/traits.with` (8 `_views` twins; all 8 retired by A1 alone)
+
+| # | Twin Function (`lib/std/traits.with:line`) | Base Function (`traits.with:line`) | `src/SemaCheck.with` Dispatch Site | Disposition |
+|---:|---|---|---|---|
+| 1 | `iter_filter_views` (`traits.with:911`) | `iter_filter` (`:818`) | `predicate_over_views` | Retire via A1 |
+| 2 | `iter_take_while_views` (`traits.with:926`) | `iter_take_while` (`:876`) | `predicate_over_views` | Retire via A1 |
+| 3 | `iter_skip_while_views` (`traits.with:942`) | `iter_skip_while` (`:893`) | `predicate_over_views` | Retire via A1 |
+| 4 | `iter_any_views` (`traits.with:944`) | `iter_any` (`:1077`) | `predicate_over_views` | Retire via A1 |
+| 5 | `iter_all_views` (`traits.with:954`) | `iter_all` (`:1087`) | `predicate_over_views` | Retire via A1 |
+| 6 | `iter_none_views` (`traits.with:964`) | `iter_none` (`:1097`) | `predicate_over_views` | Retire via A1 |
+| 7 | `iter_find_views` (`traits.with:966`) | `iter_find` (`:1100`) | `predicate_over_views` | Retire via A1 (`find` stays `-> Option[T]`, option (a)) |
+| 8 | `iter_position_views` (`traits.with:976`) | `iter_position` (`:1111`) | `predicate_over_views` | Retire via A1 |
+
+#### Group 2 — `lib/std/collections.with` (25 `_views` + 2 `*_view_keys` + 2 `*_into` = 29 twins)
+
+| # | Twin Function (`lib/std/collections.with:line`) | Base Function (`collections.with:line`) | `src/SemaCheck.with` Dispatch Site | Disposition |
+|---:|---|---|---|---|
+| 9 | `iter_collect_views` (`collections.with:1659`) | `iter_collect` (`:1646`) | `values_from_views` | Retire via A2 |
+| 10 | `iter_collect_hashset_views` (`collections.with:1682`) | `iter_collect_hashset` (`:1673`) | `values_from_views` | Retire via A2 |
+| 11 | `iter_collect_btreeset_views` (`collections.with:1701`) | `iter_collect_btreeset` (`:1692`) | `values_from_views` | Retire via A2 |
+| 12 | `iter_collect_pair_views` (`collections.with:1712`) | `iter_collect` (`:1646`) | tuple `(A, &B)` special case | Retire via A2 |
+| 13 | `iter_collect_hashmap_views` (`collections.with:1732`) | `iter_collect_hashmap` (`:1723`) | `values_from_views` | Retire via A2 |
+| 14 | `iter_collect_btreemap_views` (`collections.with:1751`) | `iter_collect_btreemap` (`:1742`) | `values_from_views` | Retire via A2 |
+| 15 | `iter_sum_views` (`collections.with:1819`) | `iter_sum` (`:1810`) | `values_from_views` | Retire via A2 |
+| 16 | `iter_product_views` (`collections.with:1838`) | `iter_product` (`:1829`) | `values_from_views` | Retire via A2 |
+| 17 | `iter_min_views` (`collections.with:1861`) | `iter_min` (`:1849`) | `values_from_views` | Retire via A2 |
+| 18 | `iter_max_views` (`collections.with:1885`) | `iter_max` (`:1873`) | `values_from_views` | Retire via A2 |
+| 19 | `iter_min_by_views` (`collections.with:1919`) | `iter_min_by` (`:1900`) | `values_from_views` | Retire via A1 + A2 |
+| 20 | `iter_max_by_views` (`collections.with:1957`) | `iter_max_by` (`:1938`) | `values_from_views` | Retire via A1 + A2 |
+| 21 | `iter_min_with_views` (`collections.with:1994`) | `iter_min_with` (`:1979`) | `values_from_views` | Retire via A1 + A2 |
+| 22 | `iter_max_with_views` (`collections.with:2018`) | `iter_max_with` (`:2006`) | `values_from_views` | Retire via A1 + A2 |
+| 23 | `iter_reduce_views` (`collections.with:2044`) | `iter_reduce` (`:2032`) | `values_from_views` | Retire via A1 + A2 |
+| 24 | `iter_partition_views` (`collections.with:2069`) | `iter_partition` (`:2057`) | `values_from_views` | Retire via A1 + A2 |
+| 25 | `iter_unzip_views` (`collections.with:2096`) | `iter_unzip` (`:2082`) | tuple `(&A, &B)` special case | Retire via A2 |
+| 26 | `iter_chunks_views` (`collections.with:2152`) | `iter_chunks` (`:2133`) | `values_from_views` | Retire via A2 |
+| 27 | `iter_windows_views` (`collections.with:2197`) | `iter_windows` (`:2175`) | `values_from_views` | Retire via A2 |
+| 28 | `iter_dedup_views` (`collections.with:2228`) | `iter_dedup` (`:2214`) | `values_from_views` | Retire via A2 |
+| 29 | `iter_unique_views` (`collections.with:2257`) | `iter_unique` (`:2243`) | `values_from_views` | Retire via A2 |
+| 30 | `iter_intersperse_views` (`collections.with:2295`) | `iter_intersperse` (`:2277`) | `values_from_views` | Retire via A2 |
+| 31 | `iter_flatten_views` (`collections.with:2391`) | `iter_flatten` (`:2358`) | `flatten` special case | **Out of A1+A2 scope (dedicated `flatten` brief)** |
+| 32 | `iter_filter_map_views` (`collections.with:2406`) | `iter_filter_map` (`traits.with:833`) | `filter_map` special case | Retire via A1 *(also requires `FilterMapped.next()` origin propagation fix at `traits.with:831`)* |
+| 33 | `iter_group_by_views` (`collections.with:2428`) | `iter_group_by` (`:2410`) | `values_from_views` | Retire via A1 + A2 |
+| 34 | `iter_group_by_view_keys` (`collections.with:2446`) | `iter_group_by` (`:2410`) | `group_by` view-key dispatch | Retire via A1 + A2 |
+| 35 | `iter_group_by_owned_view_keys` (`collections.with:2462`) | `iter_group_by` (`:2410`) | `group_by` view-key dispatch | Retire via A1 + A2 |
+| 36 | `iter_flat_map_into` (`collections.with:1805`) | `iter_flat_map` (`:1786`) | `flat_map` `IntoIter` dispatch | `IntoIter` twin (not a view twin; handled with `flatten` brief) |
+| 37 | `iter_flatten_into` (`collections.with:2372`) | `iter_flatten` (`:2358`) | `flatten` `IntoIter` dispatch | `IntoIter` twin (not a view twin; handled with `flatten` brief) |
+
+#### Group 3 — `lib/std/algorithms.with` (4 `_views` twins; all 4 retired by A2 + A1)
+
+| # | Twin Function (`lib/std/algorithms.with:line`) | Base Function (`algorithms.with:line`) | `src/SemaCheck.with` Dispatch Site | Disposition |
+|---:|---|---|---|---|
+| 38 | `iter_sorted_views` (`algorithms.with:256`) | `iter_sorted` (`:246`) | `values_from_views` | Retire via A2 |
+| 39 | `iter_sorted_by_views` (`algorithms.with:273`) | `iter_sorted_by` (`:268`) | `values_from_views` | Retire via A1 + A2 |
+| 40 | `iter_sorted_with_views` (`algorithms.with:285`) | `iter_sorted_with` (`:280`) | `values_from_views` | Retire via A1 + A2 |
+| 41 | `iter_reversed_views` (`algorithms.with:296`) | `iter_reversed` (`:291`) | `values_from_views` | Retire via A2 |
+
+#### Group 4 — `lib/std/string.with` (1 `_views` twin; retired by A2)
+
+| # | Twin Function (`lib/std/string.with:line`) | Base Function (`string.with:line`) | `src/SemaCheck.with` Dispatch Site | Disposition |
+|---:|---|---|---|---|
+| 42 | `iter_collect_string_views` (`string.with:796`) | `iter_collect_string` (`:787`) | `values_from_views` | Retire via A2 |
+
+#### Group 5 — `lib/std/random.with` (1 `_views` twin; retired by A2)
+
+| # | Twin Function (`lib/std/random.with:line`) | Base Function (`random.with:line`) | `src/SemaCheck.with` Dispatch Site | Disposition |
+|---:|---|---|---|---|
+| 43 | `iter_shuffled_views` (`random.with:153`) | `iter_shuffled` (`:148`) | `values_from_views` | Retire via A2 |
+
+### C. Clean Stdlib Iterator Consumer & Stage Table (A1 + A2; `flatten` Removed; `find` Set to `(a) Option[T]`)
+
+*(In the Before → After columns, `xs` is a local place `List[str]` or `List[File]`, so `xs |> op` iterates via `xs.iter()` yielding `&str` or `&File`, except `first`, `last`, and `join`, which are inherent `List` methods.)*
+
+#### Eager Consumers & Sequence-End Operations
+
+| Operation (`lib/std/` file:line) | Current Signature(s) | Unified Signature (A1 + A2) | `let x = xs \|> op` on `List[str]` (Before → After) | `let x = xs \|> op` on `List[File]` (Before → After) | Test Coverage Marker |
+|---|---|---|---|---|---|
+| `first` (`collections.with:182,183`) | `List.first() -> Option[&T]` / `move fn first() -> Option[T]` | Keep `List` methods (D117) | `Option[&str]` → `Option[&str]` | `Option[&File]` → `Option[&File]` | `UNCHANGED` *(explicit `: Option[str]` demand upgraded via componentwise D139)* |
+| `last` (`collections.with:187,188`) | `List.last() -> Option[&T]` / `move fn last() -> Option[T]` | Keep `List` methods (D117) | `Option[&str]` → `Option[&str]` | `Option[&File]` → `Option[&File]` | `UNCHANGED` *(explicit `: Option[str]` demand upgraded via componentwise D139)* |
+| `collect[List]` (`collections.with:1646,1659,1712`) | `iter_collect` + `_views` + `iter_collect_pair_views` | `iter_collect[T, I: Iter[T]](iter: I) -> List[Materialized[T]]` | `List[str]` → `List[str]` *(on `zip`: `List[(&str, &i32)]` → `List[(str, i32)]`)* | `List[&File]` → `List[&File]` *(on `zip(strs, files)`: `List[(&str, &File)]` → `List[(str, &File)]`)* | `UNCHANGED` (bare) / `UPGRADED (View → Owned)` (on `zip`) |
+| `collect[HashSet]` (`collections.with:1673,1682`) | `iter_collect_hashset` + `_views` | `iter_collect_hashset[T, I: Iter[T]](iter: I) -> HashSet[Materialized[T]]` (`Materialized[T]: Key`) | `HashSet[str]` → `HashSet[str]` | Error (`cannot copy`) → `HashSet[&File]` if `File: Key` (ephemeral), else `Key` error | `UNCHANGED` (`str`) / `ERROR → EPHEMERAL OR KEY ERROR` (`File`) |
+| `collect[BTreeSet]` (`collections.with:1692,1701`) | `iter_collect_btreeset` + `_views` | `iter_collect_btreeset[T, I: Iter[T]](iter: I) -> BTreeSet[Materialized[T]]` (`Materialized[T]: Ord`) | `BTreeSet[str]` → `BTreeSet[str]` | Error (`cannot copy`) → `BTreeSet[&File]` if `File: Ord` (ephemeral), else `Ord` error | `UNCHANGED` (`str`) / `ERROR → EPHEMERAL OR ORD ERROR` (`File`) |
+| `collect[HashMap]` (`collections.with:1723,1732`) | `iter_collect_hashmap` + `_views` | `iter_collect_hashmap[K, V, I: Iter[(K, V)]](iter: I) -> HashMap[Materialized[K], Materialized[V]]` (`Materialized[K]: Key`) | `HashMap[str, i32]` → `HashMap[str, i32]` *(on `zip`: `HashMap[&str, &i32]` → `HashMap[str, i32]`)* | On `zip(strs, files)`: `HashMap[&str, &File]` → `HashMap[str, &File]` | `UNCHANGED` (pairs) / `UPGRADED (View → Owned)` (on `zip`) |
+| `collect[BTreeMap]` (`collections.with:1742,1751`) | `iter_collect_btreemap` + `_views` | `iter_collect_btreemap[K, V, I: Iter[(K, V)]](iter: I) -> BTreeMap[Materialized[K], Materialized[V]]` (`Materialized[K]: Ord`) | `BTreeMap[str, i32]` → `BTreeMap[str, i32]` *(on `zip`: `BTreeMap[&str, &i32]` → `BTreeMap[str, i32]`)* | On `zip(strs, files)`: `BTreeMap[&str, &File]` → `BTreeMap[str, &File]` | `UNCHANGED` (pairs) / `UPGRADED (View → Owned)` (on `zip`) |
+| `collect[String]` (`string.with:787,796`) | `iter_collect_string` + `_views` | `iter_collect_string[T, I: Iter[T]](iter: I) -> str` (with `T` satisfying `u8` via D139) | N/A (`List[u8]`: `str` → `str`) | N/A (`u8` only) | `UNCHANGED` |
+| `find` (`traits.with:1100,966`) | `iter_find` + `iter_find_views` | **`iter_find[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Option[T]`** *(option (a) per D272)* | `Option[&str]` → `Option[&str]` | `Option[&File]` → `Option[&File]` | `UNCHANGED` *(A1 adapts `pred`)* |
+| `min` / `max` (`collections.with:1849-1895`) | `iter_min`/`max` + `_views` | `iter_min`/`max[T, I: Iter[T]](iter: I) -> Option[Materialized[T]]` (`Materialized[T]: Ord`) | `Option[str]` → `Option[str]` | Error (`cannot copy`) → `Option[&File]` (if `File: Ord`) | `UNCHANGED` (`str`) / `ERROR → OK` (`File: Ord`) |
+| `min_by` / `max_by` (`collections.with:1900-1974`) | `iter_min_by`/`max_by` + `_views` | `iter_min_by`/`max_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> Option[Materialized[T]]` | `Option[str]` → `Option[str]` | Error (`cannot copy`) → `Option[&File]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `min_with` / `max_with` (`collections.with:1979-2028`) | `iter_min_with`/`max_with` + `_views` | `iter_min_with`/`max_with[T, I: Iter[T]](iter: I, f: fn(&T, &T) -> i32) -> Option[Materialized[T]]` | `Option[str]` → `Option[str]` | Error (`cannot copy`) → `Option[&File]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `reduce` (`collections.with:2032,2044`) | `iter_reduce` + `_views` | `iter_reduce[T, I: Iter[T]](iter: I, f: fn(Materialized[T], Materialized[T]) -> Materialized[T]) -> Option[Materialized[T]]` | `Option[str]` → `Option[str]` | Error (`cannot copy`) → `Option[&File]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `fold` (`traits.with:1051`) | `iter_fold[T, U, I: Iter[T]](iter: I, init: U, f: fn(U, T) -> U) -> U` | Keep `T` *(A1 adapts `f`)* | `U` → `U` | `U` → `U` | `UNCHANGED` |
+| `sum` (`collections.with:1810,1819`) | `iter_sum` + `_views` | `iter_sum[T, I: Iter[T]](iter: I) -> Materialized[T]` (`Materialized[T]: Default`) | N/A (`List[i32]`: `i32` → `i32`) | N/A (not numeric) | `UNCHANGED` |
+| `product` (`collections.with:1829,1838`) | `iter_product` + `_views` | `iter_product[T, I: Iter[T]](iter: I) -> Materialized[T]` (`Materialized[T]: One`) | N/A (`List[i32]`: `i32` → `i32`) | N/A (not numeric) | `UNCHANGED` |
+| `sorted` (`algorithms.with:246,256`) | `iter_sorted` + `_views` | `iter_sorted[T, I: Iter[T]](iter: I) -> List[Materialized[T]]` (`Materialized[T]: Ord`) | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` (if `File: Ord`) | `UNCHANGED` (`str`) / `ERROR → OK` (`File: Ord`) |
+| `sorted_by` (`algorithms.with:268,273`) | `iter_sorted_by` + `_views` | `iter_sorted_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> List[Materialized[T]]` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `sorted_with` (`algorithms.with:280,285`) | `iter_sorted_with` + `_views` | `iter_sorted_with[T, I: Iter[T]](iter: I, cmp: fn(&T, &T) -> i32) -> List[Materialized[T]]` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `reversed` (`algorithms.with:291,296`) | `iter_reversed` + `_views` | `iter_reversed[T, I: Iter[T]](iter: I) -> List[Materialized[T]]` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `shuffled` (`random.with:148,153`) | `iter_shuffled` + `_views` | `iter_shuffled[T, I: Iter[T]](iter: I) -> List[Materialized[T]]` | `List[str]` → `List[str]` | Error (`cannot copy`) → `List[&File]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `group_by` (`collections.with:2410,2428,2446,2462`) | 4 twins (`iter_group_by`, `_views`, `_view_keys`, `_owned_view_keys`) | `iter_group_by[T, K, I: Iter[T]](iter: I, f: fn(&T) -> K) -> HashMap[Materialized[K], List[Materialized[T]]]` (`Materialized[K]: Key`) | `HashMap[K, List[str]]` → `HashMap[Materialized[K], List[str]]` *(verified identical across all 4 twins)* | Error (`cannot copy`) → `HashMap[Materialized[K], List[&File]]` | `UNCHANGED` (`str`, all 4 twins) / `UPGRADED (View → Owned)` (tuple view key) / `ERROR → OK` (`File`) |
+| `partition` (`collections.with:2057,2069`) | `iter_partition` + `_views` | `iter_partition[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> (List[Materialized[T]], List[Materialized[T]])` | `(List[str], List[str])` → `(List[str], List[str])` | Error (`cannot copy`) → `(List[&File], List[&File])` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `unzip` (`collections.with:2082,2096`) | `iter_unzip` + `iter_unzip_views` | `iter_unzip[A, B, I: Iter[(A, B)]](iter: I) -> (List[Materialized[A]], List[Materialized[B]])` | On `zip(strs, i32s)`: `(List[str], List[i32])` → `(List[str], List[i32])` | On `zip(strs, files)`: `(List[&str], List[&File])` → `(List[str], List[&File])` | `UNCHANGED` (`str, i32`) / `UPGRADED (View → Owned)` (`str, File`) |
+| `position` (`traits.with:1111,976`) | `iter_position` + `_views` | Keep `T` (`iter_position[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Option[i64]`) | `Option[i64]` → `Option[i64]` | `Option[i64]` → `Option[i64]` | `UNCHANGED` |
+| `any` / `all` / `none` (`traits.with:1077-1097,944-964`) | `iter_any`/`all`/`none` + `_views` | Keep `T` (single signature each, A1 adapts `pred`) | `bool` → `bool` | `bool` → `bool` | `UNCHANGED` |
+| `count` (`traits.with:1061`) | `iter_count[T, I: Iter[T]](iter: I) -> i64` | Keep `T` | `i64` → `i64` | `i64` → `i64` | `UNCHANGED` |
+| `for_each` (`traits.with:1069`) | `iter_for_each[T, I: Iter[T]](iter: I, f: fn(T) -> Unit)` | Keep `T` *(A1 adapts `f`)* | `Unit` → `Unit` | `Unit` → `Unit` | `UNCHANGED` |
+| `join` (`collections.with:2523`) | `List[str].join(sep: &str) -> str` | Keep `List[str]` method | `str` → `str` | N/A | `UNCHANGED` |
+| `generators.collect` (`generators.with:63`) | `pub fn collect[T](g: impl Gen[T]) -> List[T]` | `pub fn collect[T](g: impl Gen[T]) -> List[Materialized[T]]` | On `gen fn -> &str`: `List[&str]` → `List[str]` | On `gen fn -> &File`: `List[&File]` → `List[&File]` | `UPGRADED (View → Owned)` (`&str`) / `UNCHANGED` (`&File`) |
+
+#### Lazy Iterator Stages / Adapters (`flatten` Excluded — Dedicated Follow-Up Brief)
+
+*(Note: lazy adapters `chunks`, `windows`, `dedup`, `unique`, and `intersperse` copy `Copy` elements under `Materialized[T]` and are recorded as a future measurement candidate under D272.)*
+
+| Stage (`lib/std/` file:line) | Current Signature(s) | Unified Signature (A1 + A2) | Yields on `List[str]` (Before → After) | Yields on `List[File]` (Before → After) | Test Coverage Marker |
+|---|---|---|---|---|---|
+| `filter` (`traits.with:818,911`) | `iter_filter` + `_views` | Keep `T` (`Filtered[T, I]`, A1 adapts `pred`) | `Iter[&str]` → `Iter[&str]` | `Iter[&File]` → `Iter[&File]` | `UNCHANGED` |
+| `take_while` / `skip_while` (`traits.with:876,893,926,942`) | `iter_take_while` / `iter_skip_while` + `_views` | Keep `T` (A1 adapts `pred`) | `Iter[&str]` → `Iter[&str]` | `Iter[&File]` → `Iter[&File]` | `UNCHANGED` |
+| `map` (`traits.with:804`) | `iter_map[T, U, I: Iter[T]](iter, fn(T) -> U)` | Keep `T` *(A1 adapts `f`)* | `Iter[U]` → `Iter[U]` | `Iter[U]` → `Iter[U]` | `UNCHANGED` |
+| `filter_map` (`traits.with:833`, `collections.with:2406`) | `iter_filter_map` + `iter_filter_map_views` | Keep `T` (`FilterMapped[T, U, I]`, A1 adapts `f` + fix `traits.with:831` origin) | `Iter[U]` → `Iter[U]` *(unannotated `s => Some(s)` yields `Iter[&str]`, materialized at `collect`)* | Error (`origin 'x'` at `traits.with:831`) → `Iter[&File]` | `UPGRADED (Error → OK)` (`File`) |
+| `flat_map` (`collections.with:1786,1805`) | `iter_flat_map` + `iter_flat_map_into` | Keep `T` *(A1 adapts `f`; `Iter` vs `IntoIter` return dispatch handled with `flatten` brief)* | `Iter[U]` → `Iter[U]` | `Iter[U]` → `Iter[U]` | `UNCHANGED` |
+| `chunks` (`collections.with:2133,2152`) | `iter_chunks` + `_views` | `Chunked[T, I]` yielding `List[Materialized[T]]` | `Iter[List[str]]` → `Iter[List[str]]` | Error (`cannot copy`) → `Iter[List[&File]]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `windows` (`collections.with:2175,2197`) | `iter_windows` + `_views` | `Windowed[T, I]` yielding `List[Materialized[T]]` (`Materialized[T]: Clone`) | `Iter[List[str]]` → `Iter[List[str]]` | Error (`cannot copy`) → `Iter[List[&File]]` | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `dedup` (`collections.with:2214,2228`) | `iter_dedup` + `_views` | `Deduped[T, I]` yielding `Materialized[T]` (`Materialized[T]: Eq + Clone`) | `Iter[str]` → `Iter[str]` | Error (`cannot copy`) → `Iter[&File]` (if `File: Eq`) | `UNCHANGED` (`str`) / `ERROR → OK` (`File: Eq`) |
+| `unique` (`collections.with:2243,2257`) | `iter_unique` + `_views` | `Uniqued[T, I]` yielding `Materialized[T]` (`Materialized[T]: Key + Clone`) | `Iter[str]` → `Iter[str]` | Error (`cannot copy`) → `Iter[&File]` (if `File: Key`) | `UNCHANGED` (`str`) / `ERROR → OK` (`File: Key`) |
+| `intersperse` (`collections.with:2277,2295`) | `iter_intersperse` + `_views` | `iter_intersperse[T, I: Iter[T]](iter: I, sep: Materialized[T]) -> Interspersed[T, I]` yielding `Materialized[T]` | `Iter[str]` → `Iter[str]` | Error (`cannot copy`) → `Iter[&File]` (with `sep: &File`) | `UNCHANGED` (`str`) / `ERROR → OK` (`File`) |
+| `take` / `skip` / `step_by` / `enumerate` / `zip` / `zip_with` / `chain` / `scan` / `peekable` (`traits.with`, `collections.with`) | Single generic signatures over `Iter[T]` (no `_views` twins) | Keep `T` *(A1 adapts `zip_with` / `scan` callables)* | Unchanged (`&str`, `(i64, &str)`, `(&str, &B)`) | Unchanged (`&File`, `(i64, &File)`, `(&File, &B)`) | `UNCHANGED` |
+
+### D. Empirical `group_by` Key-Type Verification Across All 4 Twins
+
+Across all four existing `group_by` twins (`iter_group_by`, `iter_group_by_views`, `iter_group_by_view_keys`, `iter_group_by_owned_view_keys`), `HashMap[Materialized[K], List[Materialized[T]]]` leaves every caller-visible key type and bucket type unchanged (`HashMap[isize, List[str]]` and `HashMap[str, List[str]]`). For the composite-view-key case (`fn(&str) -> (&str, isize)`), it upgrades an ephemeral `HashMap[(&str, isize), List[str]]` to an owned `HashMap[(str, isize), List[str]]`.
 
 ## 3.5 D179 Unannotated `let x = xs |> first` Behavior (`d0ad308e8`)
 

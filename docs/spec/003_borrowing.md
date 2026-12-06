@@ -400,6 +400,21 @@ Inference alone does not create an owned demand. In particular, `let x =
 view`, an inferred function return (§9.1), a pattern binding, or a closure
 capture preserves the reference type.
 
+**Componentwise conversion of built-in structural carriers.** Whenever an
+independently established demand asks for `Option[U]`, `Result[U, F]`, or
+a fixed-arity tuple `(U_1, ..., U_k)` and an expression has the matching
+built-in carrier `Option[A]`, `Result[A, E]`, or `(A_1, ..., A_k)`, the
+conversion succeeds if every component `A_i` satisfies `U_i` by D139
+(recursively across nested built-in carriers). Every component conversion
+is bounded by the static shape of the type, with no traversal of a runtime
+collection and no heap allocation; owned resource components move under
+ordinary move rules and borrowed resource components retain their view
+origins. This applies only between two known carrier types; it never
+applies to an unannotated binding (D179 continues to detach only bare
+views of plain bits or `str`, so an unannotated `let x = xs.first()` on a
+`List` still binds `Option[&T]` unless the callee itself returns
+`Option[Materialized[T]]` or the binding demands `Option[T]`).
+
 A view that cannot outlive its statement is the exception (D174): an
 unannotated binding or function return whose inferred view would refer to a
 statement temporary requires an owned result. If the viewed type supports
@@ -496,6 +511,129 @@ let id = add_node(pool, leaf)      // pool is mutated in place
   `fn(T) -> R`, and neither converts to the other. A call through a value
   of this type follows the same rules as a direct call. A C function
   pointer type has no `mut` parameter (D218).
+
+### 3.8b Materialized Types (`Materialized[T]`)
+
+`Materialized[T]` is a built-in type operator. It names the type `T`
+becomes when every view of a `Copy` value in it is replaced by the value.
+Views of resources stay single views, and no container is looked into.
+
+**Type operator, not a conversion.** `Materialized[T]` only computes a
+type; naming it performs no runtime work by itself. Separately, an
+independently established demand for `Materialized[T]` (for example, a
+declared return type `-> List[Materialized[T]]`, a parameter or binding
+annotation, or a container element demand) permits the corresponding D139
+conversion (§3.8), including componentwise conversion of built-in
+structural carriers (§3.8). Inference alone never triggers materialization
+(Law 2).
+
+**Closed four-clause definition.** For any type `T`, `Materialized[T]` is
+defined by the following closed structural recursion on `T` alone:
+
+1. **View of a `Copy` type:** For `&U` (and nested `&...&U` with one or
+   more leading `&` layers where `U` is not a reference) with `U: Copy`,
+   `Materialized[&...&U] = Materialized[U]`. For non-carrier `Copy` types
+   (`i32`, `str`, `Point`, and D120 `Copy` containers such as `List[str]`
+   or `List[&str]`), Clause 4 yields `U` directly (`&str` → `str`,
+   `&&i32` → `i32`, `&List[str]` → `List[str]` as a single counted buffer
+   retain with no element traversal); for a `Copy` built-in carrier
+   (`&(&i32, &str)`, `&Option[&i32]`), recursing into `U` ensures strict
+   idempotency.
+2. **View of a non-`Copy` type (resource):** For `&Res` (and nested
+   `&...&Res` with one or more leading `&` layers where `Res` is not a
+   reference) with `Res` not `Copy`, `Materialized[&...&Res] = &Res` — a
+   single shared view (`&File` → `&File`, `&&File` → `&File`,
+   `&List[File]` → `&List[File]`). Nested views peel, but a view of a
+   resource never becomes an owned resource.
+3. **Built-in structural carriers:** `Option`, `Result`, and fixed-arity
+   tuples recurse on their component types:
+   - `Materialized[Option[A]] = Option[Materialized[A]]`
+   - `Materialized[Result[A, E]] = Result[Materialized[A], Materialized[E]]`
+   - `Materialized[(A_1, ..., A_k)] = (Materialized[A_1], ..., Materialized[A_k])`
+4. **All other types (unchanged):** Every other type evaluates to itself
+   (`Materialized[U] = U`). Owned values, owned resources (`File`),
+   containers (`List[A]`, `HashMap[K, V]`, `HashSet[A]`, `BTreeMap[K, V]`,
+   `BTreeSet[A]`, `Box[A]`), slices (`[]A`), fixed arrays (`[A; N]`),
+   callables, trait objects, raw pointers, and all user-defined structs
+   and enums (such as a user's `Pair[A, B]`) are never traversed.
+
+**Why this exact carrier set.** Clause 3 is closed over `Option`,
+`Result`, and fixed-arity tuples because they are the built-in structural
+carriers of the language's own grammar and core semantics — `?`
+propagation (§10), `Option` value lifting (D103), tuple literal and
+destructuring syntax (§4.3a, §9.7), and view-origin tracking (§3.4, §21.1
+Rule 10). Inclusion is a property of the language's type system, not of
+standard-library membership; collections, arrays, and user-defined nominal
+types such as `Pair[A, B]` are outside this set and are never traversed.
+
+**Conversion from any type `T`, including an unbound type parameter.**
+A value of type `T` satisfies an independently established demand for
+`Materialized[T]` for every `T` — including an unbound generic type
+parameter `T` inside a generic body (so a generic function may write
+`out.push(item)` where `item: T` and `out: List[Materialized[T]]`). At
+each concrete instantiation, the conversion is:
+
+- when `T` is `&...&U` with `U: Copy`: copies `U` through its view layers
+  (a counted header retain for `str` or a D120 `Copy` container; ordinary
+  value copy for plain bits), then converts `U` to `Materialized[U]` if
+  `U` is a built-in carrier;
+- when `T` is `&...&Res` with `Res` not `Copy`: peels any extra reference
+  layers to a single `&Res` view, copying nothing and preserving the
+  view's origin;
+- when `T` is an owned resource `Res`: moves `Res` under ordinary move
+  rules;
+- when `T` is a built-in structural carrier (`Option`, `Result`, fixed-arity
+  tuple): applies the componentwise D139 conversion (§3.8) to each
+  component;
+- otherwise: the value itself, unchanged.
+
+**Properties and guarantees:**
+
+- **Idempotent:** `Materialized[Materialized[T]] == Materialized[T]` for
+  every type `T`.
+- **General-purpose:** Usable in any generic signature, type alias, struct
+  field, or type expression — not restricted to iteration.
+- **Cost bound:** Converting `T` to `Materialized[T]` at an independently
+  established demand performs work bounded by the static shape of the
+  type, with no traversal of a runtime collection and no heap allocation.
+- **Ordinary ownership, move, origin, and drop rules:** Owned resource
+  components move under ordinary move rules (`(&i32, File)` → `(i32, File)`
+  copies the `i32` and moves `File`); borrowed resource components remain
+  borrowed with their original view origins (`(&str, &File)` →
+  `(str, &File)` detaches `str` and preserves `&File`'s origin); a
+  borrowed carrier holding a non-`Copy` resource stays a single view
+  (`&(i32, File)` → `&(i32, File)` and `&Option[File]` → `&Option[File]`,
+  never partially moving out of a borrow).
+
+```with
+// One generic definition, compiled once, works over owned values, value views, and resource views:
+fn gather[T, I: Iter[T]](xs: I) -> List[Materialized[T]]:
+    var out: List[Materialized[T]] = []
+    for item in xs:
+        out.push(item)          // T -> Materialized[T] inside generic body
+    out
+
+// gather(owned_strs.into_iter())  -> List[str]   (Iter[str]:   Materialized[str]   == str)
+// gather(local_strs.iter())       -> List[str]   (Iter[&str]:  Materialized[&str]  == str)
+// gather(files.iter())            -> List[&File] (Iter[&File]: Materialized[&File] == &File)
+
+// Examples of static evaluation:
+// Materialized[&str]             == str
+// Materialized[&&i32]            == i32
+// Materialized[&File]            == &File
+// Materialized[&&File]           == &File
+// Materialized[(&str, &i32)]     == (str, i32)
+// Materialized[(&str, &File)]    == (str, &File)
+// Materialized[(&i32, File)]     == (i32, File)
+// Materialized[&(&i32, &str)]    == (i32, str)
+// Materialized[Option[&str]]     == Option[str]
+// Materialized[&Option[File]]    == &Option[File]
+// Materialized[&List[str]]       == List[str]       // D120 Copy container: counted retain, no traversal
+// Materialized[&List[&str]]      == List[&str]      // D120 Copy container: elements not traversed
+// Materialized[&List[File]]      == &List[File]     // non-Copy container: stays single view
+// Materialized[List[&str]]       == List[&str]      // containers are never traversed
+// Materialized[Pair[&str, &i32]] == Pair[&str, &i32] // user structs are never traversed
+```
 
 ### 3.9 Implicit Trait Object Coercion
 

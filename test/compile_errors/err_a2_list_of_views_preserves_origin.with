@@ -1,0 +1,23 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin
+//! expect-check-fail: cannot mutate `s` while `out` is a live view into it
+//! expect-check-fail-not: type mismatch
+// A2 (§3.8b): Materialized[&List[&str]] == List[&str] (D120 Copy container;
+// elements are never traversed), so the materialized List[&str] STILL
+// preserves the view origin of its &str elements and rejects both escaping
+// and mutating `s` while live.
+
+fn bad_list_views() -> List[&str]:
+    let s = "local".to_owned()
+    let xs: List[&str] = [&s]
+    let rxs: &List[&str] = &xs
+    let out: Materialized[&List[&str]] = rxs
+    out
+
+fn main:
+    let _ = bad_list_views()
+    var s = "local".to_owned()
+    let xs: List[&str] = [&s]
+    let rxs: &List[&str] = &xs
+    let out: Materialized[&List[&str]] = rxs
+    s = "other".to_owned()
+    print(out[0])

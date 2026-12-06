@@ -13646,38 +13646,197 @@ impl MirBuilder:
         if inner_join or not sema.body_can_fall_through(arm_expr): return op
         copy_out_adjusted(op, contextual_copy_adjustment(copy_out_adjustment_node), arm_expr)
 
-    // The adjustment's copy: `reference_op`, lowered at the exact view type,
-    // is dereferenced through each layer until the recorded Copy value
-    // (including `&U` from `&&U`, D139) is read; then the separately recorded
-    // ordinary value cast.
+    // D272 (§3.8): whether `src_ty -> dst_ty` is a componentwise conversion
+    // of built-in structural carriers (`Option`, `Result`, fixed-arity tuples).
+    fn is_carrier_d139_conversion(src_ty: i32, dst_ty: i32) -> bool:
+        if src_ty <= 0 or dst_ty <= 0 or sema.types_identical(src_ty, dst_ty):
+            return false
+        let sr = sema.resolve_alias(src_ty as TypeId) as i32
+        let dr = sema.resolve_alias(dst_ty as TypeId) as i32
+        let sk = sema.get_type_kind(sr as TypeId)
+        let dk = sema.get_type_kind(dr as TypeId)
+        if sk == TypeKind.TY_TUPLE and dk == TypeKind.TY_TUPLE and sema.get_type_d1(sr as TypeId) == sema.get_type_d1(dr as TypeId):
+            return true
+        if sk == TypeKind.TY_GENERIC_INST and dk == TypeKind.TY_GENERIC_INST:
+            let ssg = sema.std_generic_of(sr)
+            let dsg = sema.std_generic_of(dr)
+            if ssg == StdGeneric.Option and dsg == StdGeneric.Option:
+                return true
+            if ssg == StdGeneric.Result and dsg == StdGeneric.Result:
+                return true
+        false
+
+    // D272 (§3.8): lower one component or carrier D139 conversion from
+    // `src_op: src_ty` to `dst_ty`. Handles identity, leading shared `&` peels
+    // (including Copy carriers behind `&...&`), and recursive `Option`,
+    // `Result`, and fixed-arity tuple componentwise conversions while
+    // preserving single-drop / move / retain ownership invariants.
+    mut fn lower_d139_convert_operand(src_op: i32, src_ty: i32, dst_ty: i32, span: i32) -> i32:
+        if sema.types_identical(src_ty, dst_ty):
+            return src_op
+        let sr = sema.resolve_alias(src_ty as TypeId) as i32
+        let dr = sema.resolve_alias(dst_ty as TypeId) as i32
+        if sema.get_type_kind(sr as TypeId) == TypeKind.TY_REF and sema.get_type_d1(sr as TypeId) == 0:
+            let ref_place = materialize_operand(src_op, src_ty, span)
+            var pointee_place = new_deref_place(ref_place)
+            var cur_ty = sema.resolve_alias(sema.get_type_d0(sr as TypeId) as TypeId) as i32
+            var depth = 0
+            while not sema.types_identical(cur_ty, dr) and not is_carrier_d139_conversion(cur_ty, dr) and sema.get_type_kind(cur_ty as TypeId) == TypeKind.TY_REF and sema.get_type_d1(cur_ty as TypeId) == 0 and depth < 8:
+                let inner_view = materialize_operand(body.new_operand(OperandKind.OK_COPY, pointee_place), cur_ty, span)
+                pointee_place = new_deref_place(inner_view)
+                cur_ty = sema.resolve_alias(sema.get_type_d0(cur_ty as TypeId) as TypeId) as i32
+                depth += 1
+            let peeled_op = body.new_operand(OperandKind.OK_COPY, pointee_place)
+            if sema.types_identical(cur_ty, dr):
+                return peeled_op
+            if is_carrier_d139_conversion(cur_ty, dr):
+                return lower_d139_carrier_convert(peeled_op, cur_ty, dst_ty, span)
+            return lower_value_cast(peeled_op, cur_ty, dst_ty, span)
+        if is_carrier_d139_conversion(sr, dr):
+            return lower_d139_carrier_convert(src_op, sr, dst_ty, span)
+        lower_value_cast(src_op, src_ty, dst_ty, span)
+
+    mut fn lower_d139_carrier_convert(src_op: i32, src_ty: i32, dst_ty: i32, span: i32) -> i32:
+        let sr = sema.resolve_alias(src_ty as TypeId) as i32
+        let dr = sema.resolve_alias(dst_ty as TypeId) as i32
+        let sk = sema.get_type_kind(sr as TypeId)
+        let src_place = materialize_operand(src_op, src_ty, span)
+        if sk == TypeKind.TY_TUPLE:
+            let elem_count = sema.get_type_d1(sr as TypeId)
+            let src_start = sema.get_type_d0(sr as TypeId)
+            let dst_start = sema.get_type_d0(dr as TypeId)
+            let fields = []
+            let names = []
+            for ei in 0..elem_count:
+                let elem_src_ty: i32 = sema.type_extra[src_start + ei]
+                let elem_dst_ty: i32 = sema.type_extra[dst_start + ei]
+                let elem_place = body.new_field_place(src_place, ei, elem_src_ty)
+                let elem_read = body.new_operand(carrier_read_kind(elem_src_ty, src_ty), elem_place)
+                let elem_op = lower_d139_convert_operand(elem_read, elem_src_ty, elem_dst_ty, span)
+                if sema.type_needs_drop_frozen(elem_dst_ty) != 0 or sema.type_is_task(elem_dst_ty) != 0:
+                    consume_moved_operand(elem_op)
+                fields.push(elem_op)
+                names.push(0)
+            let src_local = retire_decomposed_carrier(src_place)
+            mark_carrier_consumed(src_local)
+            let fid = body.new_agg_fields(fields, names)
+            let rv = body.new_rvalue(RvalueKind.RK_AGGREGATE, 0, fid, 0)
+            let dst_local = new_temp(dst_ty)
+            let dst_place = place_for_local(dst_local)
+            body.push_stmt(cur_bb, StmtKind.Assign, dst_place, rv, span)
+            return call_result_operand(dst_local, dst_place, dst_ty)
+        let sg = sema.std_generic_of(sr)
+        if sg == StdGeneric.Option:
+            let payload_src_ty = sema.get_generic_inst_arg(sr, 0)
+            let payload_dst_ty = sema.get_generic_inst_arg(dr, 0)
+            let some_bb = new_block()
+            let none_bb = new_block()
+            let join_bb = new_block()
+            let dst_local = new_temp(dst_ty)
+            let dst_place = place_for_local(dst_local)
+            let disc = lower_enum_discriminant(src_place)
+            let vals = [enum_variant_discriminant_for_type(sr, sema.syms.some)]
+            let targets = [some_bb as i32]
+            let table = body.new_switch_table(vals, targets)
+            terminate(TermKind.TK_SWITCH_INT, disc, table, none_bb, 0)
+
+            switch_to(none_bb)
+            let none_fields = []
+            assign_enum_variant_to_place(dst_place, dst_ty, sema.syms.none, none_fields, span)
+            terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
+
+            switch_to(some_bb)
+            let some_idx = enum_variant_index_for_type(sr, sema.syms.some)
+            let downcast_place = body.new_downcast_place(src_place, some_idx)
+            let payload_place = body.new_field_place(downcast_place, 0, payload_src_ty)
+            let payload_read = body.new_operand(carrier_read_kind(payload_src_ty, src_ty), payload_place)
+            let payload_op = lower_d139_convert_operand(payload_read, payload_src_ty, payload_dst_ty, span)
+            let some_fields = [payload_op]
+            assign_enum_variant_to_place(dst_place, dst_ty, sema.syms.some, some_fields, span)
+            terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
+
+            switch_to(join_bb)
+            let src_local = retire_decomposed_carrier(src_place)
+            mark_carrier_consumed(src_local)
+            return call_result_operand(dst_local, dst_place, dst_ty)
+        // StdGeneric.Result
+        let ok_src_ty = sema.get_generic_inst_arg(sr, 0)
+        let err_src_ty = sema.get_generic_inst_arg(sr, 1)
+        let ok_dst_ty = sema.get_generic_inst_arg(dr, 0)
+        let err_dst_ty = sema.get_generic_inst_arg(dr, 1)
+        let ok_bb = new_block()
+        let err_bb = new_block()
+        let join_bb = new_block()
+        let dst_local = new_temp(dst_ty)
+        let dst_place = place_for_local(dst_local)
+        let disc = lower_enum_discriminant(src_place)
+        let vals = [enum_variant_discriminant_for_type(sr, sema.syms.ok)]
+        let targets = [ok_bb as i32]
+        let table = body.new_switch_table(vals, targets)
+        terminate(TermKind.TK_SWITCH_INT, disc, table, err_bb, 0)
+
+        switch_to(ok_bb)
+        let ok_idx = enum_variant_index_for_type(sr, sema.syms.ok)
+        let ok_downcast = body.new_downcast_place(src_place, ok_idx)
+        let ok_place = body.new_field_place(ok_downcast, 0, ok_src_ty)
+        let ok_read = body.new_operand(carrier_read_kind(ok_src_ty, src_ty), ok_place)
+        let ok_op = lower_d139_convert_operand(ok_read, ok_src_ty, ok_dst_ty, span)
+        let ok_fields = [ok_op]
+        assign_enum_variant_to_place(dst_place, dst_ty, sema.syms.ok, ok_fields, span)
+        terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
+
+        switch_to(err_bb)
+        let err_idx = enum_variant_index_for_type(sr, sema.syms.err)
+        let err_downcast = body.new_downcast_place(src_place, err_idx)
+        let err_place = body.new_field_place(err_downcast, 0, err_src_ty)
+        let err_read = body.new_operand(carrier_read_kind(err_src_ty, src_ty), err_place)
+        let err_op = lower_d139_convert_operand(err_read, err_src_ty, err_dst_ty, span)
+        let err_fields = [err_op]
+        assign_enum_variant_to_place(dst_place, dst_ty, sema.syms.err, err_fields, span)
+        terminate(TermKind.TK_GOTO, join_bb, 0, 0, 0)
+
+        switch_to(join_bb)
+        let src_local = retire_decomposed_carrier(src_place)
+        mark_carrier_consumed(src_local)
+        call_result_operand(dst_local, dst_place, dst_ty)
+
+    // The adjustment's copy: `reference_op`, lowered at the exact view or
+    // carrier type, is dereferenced through each leading `&` layer until the
+    // recorded Copy value (including `&U` from `&&U`, D139) is read; then
+    // either componentwise carrier conversion (§3.8, D272) or the separately
+    // recorded ordinary value cast.
     mut fn copy_out_adjusted(reference_op: i32, adjustment: ContextualCopyAdjustment, node: i32) -> i32:
-        let reference_place = materialize_operand(reference_op, adjustment.exact_source_type, ast.get_start(node as NodeId))
-        var pointee_place = new_deref_place(reference_place)
-        // D111 / D139: Sema recorded the value a nested view reads (`&&str` to
-        // `str`, `&&U` to `&U`, or deeper); walk through each view layer until
-        // reaching `owned_value_type`.
-        var current_pointee = sema.get_type_d0(sema.resolve_alias(adjustment.exact_source_type as TypeId))
-        let target_pointee = sema.resolve_alias(adjustment.owned_value_type as TypeId)
-        var depth = 0
-        while not sema.types_identical(current_pointee, target_pointee as i32) and depth < 8:
-            let inner_view = materialize_operand(body.new_operand(OperandKind.OK_COPY, pointee_place), current_pointee, ast.get_start(node as NodeId))
-            pointee_place = new_deref_place(inner_view)
-            current_pointee = sema.get_type_d0(sema.resolve_alias(current_pointee as TypeId))
-            depth += 1
-        // D111: an operand that only reads bytes (a comparison, a concat part)
-        // takes the pointee's bits and owns nothing.
-        if observing_str_read == node and node != 0 and type_id_is_str(adjustment.owned_value_type):
-            return body.new_operand(OperandKind.OK_COPY, pointee_place)
-        // D111: a str materializes as every Copy value does, a pointee copy;
-        // whatever consumes it takes its own hold (retain_consumed_copy).
-        // The old fresh-buffer concat was a statement temp that a consuming
-        // Copy argument never cancelled: it was dropped after the callee
-        // freed it.
-        let owned_op = body.new_operand(OperandKind.OK_COPY, pointee_place)
+        let span = ast.get_start(node as NodeId)
+        var owned_op = reference_op
+        if not sema.types_identical(adjustment.exact_source_type, adjustment.owned_value_type):
+            let reference_place = materialize_operand(reference_op, adjustment.exact_source_type, span)
+            var pointee_place = new_deref_place(reference_place)
+            // D111 / D139: Sema recorded the value a nested view reads (`&&str` to
+            // `str`, `&&U` to `&U`, or deeper); walk through each view layer until
+            // reaching `owned_value_type`.
+            var current_pointee = sema.get_type_d0(sema.resolve_alias(adjustment.exact_source_type as TypeId))
+            let target_pointee = sema.resolve_alias(adjustment.owned_value_type as TypeId)
+            var depth = 0
+            while not sema.types_identical(current_pointee, target_pointee as i32) and depth < 8:
+                let inner_view = materialize_operand(body.new_operand(OperandKind.OK_COPY, pointee_place), current_pointee, span)
+                pointee_place = new_deref_place(inner_view)
+                current_pointee = sema.get_type_d0(sema.resolve_alias(current_pointee as TypeId))
+                depth += 1
+            // D111: an operand that only reads bytes (a comparison, a concat part)
+            // takes the pointee's bits and owns nothing.
+            if adjustment.post_copy_type == 0 and observing_str_read == node and node != 0 and type_id_is_str(adjustment.owned_value_type):
+                return body.new_operand(OperandKind.OK_COPY, pointee_place)
+            // D111: a str materializes as every Copy value does, a pointee copy;
+            // whatever consumes it takes its own hold (retain_consumed_copy).
+            // The old fresh-buffer concat was a statement temp that a consuming
+            // Copy argument never cancelled: it was dropped after the callee
+            // freed it.
+            owned_op = body.new_operand(OperandKind.OK_COPY, pointee_place)
         if adjustment.post_copy_type == 0:
             return owned_op
-
-        lower_value_cast(owned_op, adjustment.owned_value_type, adjustment.target_type, ast.get_start(node as NodeId))
+        if is_carrier_d139_conversion(adjustment.owned_value_type, adjustment.target_type):
+            return lower_d139_carrier_convert(owned_op, adjustment.owned_value_type, adjustment.target_type, span)
+        lower_value_cast(owned_op, adjustment.owned_value_type, adjustment.target_type, span)
 
     fn contextual_join_arm_index_for_role(join_node: i32, role: i32) -> i32:
         if has_contextual_join_decision(join_node) == 0:

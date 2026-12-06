@@ -285,6 +285,19 @@ stay views, since those have identity. A range is a sequence too: `(0..n)
 |> map(it * 2)` iterates it through its `iter()` (§4.7); `for i in 0..n`
 is the counter loop it always was.
 
+**Materializing iterator elements (`Materialized[T]`).** D142's policy is
+not special to `collect`: any standard-library or user-written generic
+iterator consumer states it with the built-in type operator
+`Materialized[T]` (§3.8b). A consumer returning `List[Materialized[T]]`,
+`Option[Materialized[T]]`, or a tuple of `Materialized[...]` detaches
+views of `Copy` values (`&str` → `str`, `&i32` → `i32`, `(&str, &i32)` →
+`(str, i32)`), keeps views of non-`Copy` resources borrowed (`&File` →
+`&File`, `(&str, &File)` → `(str, &File)`), and moves owned resources
+(`File` → `File`), in work bounded by the static shape of the type with no
+traversal of a runtime collection and no heap allocation. A generic
+consumer written with plain `-> List[T]` preserves the iterator's element
+type `T` unchanged (so over `local.iter()` it produces `List[&str]`).
+
 **A method call iterates a sequence (D266).** When a method call names no
 method of a sequence and names an applicable method of the iterator its
 canonical observing `.iter()` returns, the call iterates, as `for` and `|>`
