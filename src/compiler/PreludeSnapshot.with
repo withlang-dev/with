@@ -314,7 +314,7 @@ impl SnapReader:
             return ""
         if len == 0:
             return ""
-        let s = data.slice(pos, pos + len)
+        let s = runtime_raw_slice(data, pos, pos + len)
         pos = pos + len
         s
 
@@ -1153,7 +1153,7 @@ fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &Int
     let payload_hash = r.read_i64()
     if not r.ok or payload_len < 0 or r.pos + payload_len != bytes.len():
         return prelude_snapshot_miss()
-    let payload_view = bytes.slice(r.pos, bytes.len())
+    let payload_view = runtime_raw_slice(bytes, r.pos, bytes.len())
     if runtime_str_hash(payload_view) != payload_hash:
         return prelude_snapshot_miss()
 

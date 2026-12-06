@@ -1,3 +1,4 @@
+use std.string.StringBuilder
 use rt.rt_core
 // BuildGraphModel -- parsed build.with graph data and serialization.
 
@@ -119,45 +120,45 @@ fn build_graph_split_nonempty_lines(text: &str):
 
 fn build_graph_split_fields(line: &str):
     let fields: List[str] = []
-    var cur = ""
+    var cur = StringBuilder.new()
     var escaped = false
     for i in 0..line.len():
         let ch = line[i]
         if escaped:
             if ch == 110:
-                cur = cur ++ "\n"
+                cur.push_byte(10 as u8)
             else if ch == 116:
-                cur = cur ++ "\t"
+                cur.push_byte(9 as u8)
             else if ch == 114:
-                cur = cur ++ "\r"
+                cur.push_byte(13 as u8)
             else:
-                cur = cur ++ line.slice(i, (i + 1))
+                cur.push_byte(ch as u8)
             escaped = false
         else if ch == 92:
             escaped = true
         else if ch == 9:
-            fields.push(cur)
-            cur = ""
+            fields.push(cur.to_str())
+            cur = StringBuilder.new()
         else:
-            cur = cur ++ line.slice(i, (i + 1))
-    fields.push(cur)
+            cur.push_byte(ch as u8)
+    fields.push(cur.to_str())
     fields
 
 fn build_graph_escape(value: &str):
-    var out = ""
+    var out = StringBuilder.with_capacity(value.len())
     for i in 0..value.len():
         let ch = value[i]
         if ch == 92:
-            out = out ++ "\\\\"
+            out.push_str("\\\\")
         else if ch == 9:
-            out = out ++ "\\t"
+            out.push_str("\\t")
         else if ch == 10:
-            out = out ++ "\\n"
+            out.push_str("\\n")
         else if ch == 13:
-            out = out ++ "\\r"
+            out.push_str("\\r")
         else:
-            out = out ++ value.slice(i, (i + 1))
-    out
+            out.push_byte(ch as u8)
+    out.to_str()
 
 fn build_graph_emit(graph: &BuildGraph):
     var out = "WITH_BUILD_GRAPH\t2\n"

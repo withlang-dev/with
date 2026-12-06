@@ -575,7 +575,11 @@ pub fn __value_from_text[T: Parse](text: str, type_name: str, file: str, line: i
     match T.parse_text(text):
         Some(value) => value
         None =>
-            let shown = if text.len() > 64: text.slice(0, 64) ++ "..." else: text.to_owned()
+            let shown = if text.len() > 64:
+                var end = 64
+                while end > 0 and (text[end] & 0xC0) == 0x80: end -= 1
+                text.slice(0, end) ++ "..."
+            else: text.to_owned()
             // The place is the cast's, stated in the message: the panic has
             // no site of its own here.
             with_panic(f"cannot parse {type_name} from \"{shown}\"{T.parse_failure(text, 0)}\n  at {file}:{line}:{column}", "", 0)

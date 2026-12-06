@@ -1015,13 +1015,14 @@ fn cli_parts_name(parts: &List[str], word: &str) -> bool:
 // Whether `code` names the identifier `word`: the word with no identifier
 // character on either side.
 fn cli_code_names(code: &str, word: &str) -> bool:
-    var at = 0
+    var at: isize = 0
     while at + word.len() <= code.len():
-        if code.slice(at, at + word.len()) == word:
-            let before = at == 0 or not cli_ident_byte(code[at - 1])
-            let after = at + word.len() == code.len() or not cli_ident_byte(code[at + word.len()])
-            if before and after: return true
-        at += 1
+        let hit = code.find(word, at)
+        if hit < 0: return false
+        let before = hit == 0 or not cli_ident_byte(code[hit - 1])
+        let after = hit + word.len() == code.len() or not cli_ident_byte(code[hit + word.len()])
+        if before and after: return true
+        at = hit + 1
     false
 
 fn cli_ident_byte(b: u8) -> bool: (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
@@ -6191,16 +6192,17 @@ fn cli_read_all_stdin() -> str:
 
 fn doc_field(line: &str, key: &str) -> str:
     let needle = key ++ "="
-    var i = 0
+    var i: isize = 0
     while i + needle.len() <= line.len():
-        let at_field = i == 0 or line[(i - 1)] == 32
-        if at_field and line.slice(i, (i + needle.len())) == needle:
-            let start = i + needle.len()
+        let hit = line.find(needle, i)
+        if hit < 0: return ""
+        if hit == 0 or line[hit - 1] == 32:
+            let start = hit + needle.len()
             var end = start
             while end < line.len() and line[end] != 32:
                 end = end + 1
             return line.slice(start, end)
-        i = i + 1
+        i = hit + 1
     ""
 
 fn doc_parse_span_start(span: &str) -> i32:

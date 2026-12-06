@@ -94,6 +94,8 @@ fn xml_is_name_char(c: i32) -> bool:
     xml_is_name_start(c) or is_digit(c) or c == '-' or c == '.'
 
 fn xml_push_utf8(sb: StringBuilder, cp: i32) -> StringBuilder:
+    if cp <= 0 or (cp >= 0xD800 and cp <= 0xDFFF) or cp > 0x10FFFF:
+        panic("xml_push_utf8: invalid Unicode scalar value")
     let out = sb
     if cp < 0x80:
         out.push_char(cp)
@@ -122,7 +124,7 @@ impl XmlParser:
 
     fn looking_at(s: &str) -> bool:
         if pos + s.len() > src.len(): return false
-        src.slice(pos, pos + s.len()) == s
+        src[pos..src.len()].starts_with(s)
 
     mut fn advance(n: isize):
         for i in 0..n:
@@ -194,6 +196,8 @@ impl XmlParser:
                 if v < 0 or (not hex and v > 9): return Err(xml_error(line, "malformed character reference &" ++ body ++ ";"))
                 cp = cp * (if hex: 16 else: 10) + v
                 if cp > 0x10FFFF: return Err(xml_error(line, "character reference out of range &" ++ body ++ ";"))
+            if cp <= 0 or (cp >= 0xD800 and cp <= 0xDFFF):
+                return Err(xml_error(line, "character reference out of range &" ++ body ++ ";"))
             out = xml_push_utf8(out, cp)
         else: return Err(xml_error(line, "undefined entity &" ++ body ++ ";"))
         advance(semi + 1 - pos)

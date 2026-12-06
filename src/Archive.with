@@ -1,6 +1,17 @@
 // Archive -- pure-With static archive writer (BSD AR format with __.SYMDEF SORTED)
 
+use std.string.StringBuilder
 use rt.rt_core
+
+// Raw byte slice of a binary archive/object held in a `str`.
+fn ar_raw_slice(data: &str, start: i64, end: i64) -> str:
+    var s = start
+    var e = end
+    if s < 0: s = 0
+    if e > data.len(): e = data.len()
+    if s >= e: return ""
+    let sub = data.as_bytes()[s..e]
+    with_str_from_bytes(sub.as_ptr(), sub.len())
 
 fn ar_u32_le(v: i32):
     str_from_byte(v & 0xFF) ++ str_from_byte((v >> 8) & 0xFF) ++ str_from_byte((v >> 16) & 0xFF) ++ str_from_byte((v >> 24) & 0xFF)
@@ -173,7 +184,7 @@ fn extract_macho_symbols(data: &str) -> List[str]:
                 while name_end < data.len() and data[name_end] != 0:
                     name_end = name_end + 1
                 if name_end > name_off:
-                    result.push(data.slice(name_off, name_end))
+                    result.push(ar_raw_slice(data, name_off, name_end))
     result
 
 fn ar_elf_str_at(data: &str, start: i64) -> str:
@@ -184,7 +195,7 @@ fn ar_elf_str_at(data: &str, start: i64) -> str:
         end = end + 1
     if end <= start:
         return ""
-    data.slice(start, end)
+    ar_raw_slice(data, start, end)
 
 fn extract_elf_symbols(data: &str) -> List[str]:
     let result: List[str] = []
@@ -281,7 +292,7 @@ fn ar_coff_short_name(data: &str, at: i64):
     var end = at
     while end < at + 8 and data[end] != 0:
         end = end + 1
-    data.slice(at, end)
+    ar_raw_slice(data, at, end)
 
 fn create_gnu_indexed_archive(output_path: &str, member_names: &List[str], member_data: &List[str], sorted: &List[ArSymbol]) -> i32:
     var string_table = ""
@@ -349,7 +360,7 @@ fn create_gnu_indexed_archive(output_path: &str, member_names: &List[str], membe
 // quote too.
 fn ar_tokenize_response(text: &str, windows_quoting: bool):
     let out: List[str] = []
-    var token = ""
+    var token = StringBuilder.new()
     var started = false
     var quote = 0
     var i = 0
@@ -361,27 +372,27 @@ fn ar_tokenize_response(text: &str, windows_quoting: bool):
                 quote = 0
             else if ch == 92 and quote == 34 and i + 1 < n and (text[i + 1] == 34 or not windows_quoting):
                 i = i + 1
-                token = token ++ text.slice(i, (i + 1))
+                token.push_byte(text[i] as u8)
             else:
-                token = token ++ text.slice(i, (i + 1))
+                token.push_byte(ch as u8)
         else if ch == 32 or ch == 9 or ch == 10 or ch == 13:
             if started:
-                out.push(token)
-                token = ""
+                out.push(token.to_str())
+                token = StringBuilder.new()
                 started = false
         else if ch == 34 or (ch == 39 and not windows_quoting):
             quote = ch
             started = true
         else if ch == 92 and i + 1 < n and (text[i + 1] == 34 or not windows_quoting):
             i = i + 1
-            token = token ++ text.slice(i, (i + 1))
+            token.push_byte(text[i] as u8)
             started = true
         else:
-            token = token ++ text.slice(i, (i + 1))
+            token.push_byte(ch as u8)
             started = true
         i = i + 1
     if started:
-        out.push(token)
+        out.push(token.to_str())
     out
 
 // `args` with every `@file` replaced by the arguments that file holds
@@ -440,8 +451,8 @@ fn static_archive_members(archive_path: &str, dir: &str, list_only: bool) -> (i3
     var long_names = ""
     var at: i64 = 8
     while at + 60 <= data.len():
-        var name = data.slice(at, at + 16).trim().to_owned()
-        let size = ar_parse_decimal(data.slice(at + 48, at + 58))
+        var name = ar_raw_slice(data, at, at + 16).trim().to_owned()
+        let size = ar_parse_decimal(ar_raw_slice(data, at + 48, at + 58))
         var body = at + 60
         var body_len = size
         if body + size > data.len():
@@ -449,13 +460,13 @@ fn static_archive_members(archive_path: &str, dir: &str, list_only: bool) -> (i3
             return (1, written)
         if name.starts_with("#1/"):
             let name_len = ar_parse_decimal(name.slice(3, name.len()))
-            let raw = data.slice(body, body + name_len)
+            let raw = ar_raw_slice(data, body, body + name_len)
             let nul = raw.find("\0")
             name = (if nul >= 0: raw.slice(0, nul) else: raw).to_owned()
             body = body + name_len
             body_len = size - name_len
         else if name == "//":
-            long_names = data.slice(body, body + size).to_owned()
+            long_names = ar_raw_slice(data, body, body + size)
             name = ""
         else if name == "/" or name == "/SYM64/":
             name = ""
@@ -469,14 +480,14 @@ fn static_archive_members(archive_path: &str, dir: &str, list_only: bool) -> (i3
         if name.len() > 0 and not name.starts_with("__.SYMDEF"):
             let path = dir ++ "/" ++ ar_basename(name)
             if list_only: print(name)
-            else if with_fs_write_file(path, data.slice(body, body + body_len)) != 0:
+            else if with_fs_write_file(path, ar_raw_slice(data, body, body + body_len)) != 0:
                 with_eprint("error: archive: cannot write member: " ++ path)
                 return (1, written)
             else: written.push(path)
         // The next header: at the even offset ar pads to, or, in the
         // archives this module writes for Mach-O, at the 8-byte boundary.
         at = at + 60 + size + (size % 2)
-        while at % 8 != 0 and at + 60 <= data.len() and data.slice(at + 58, at + 60) != "`\n": at = at + 2
+        while at % 8 != 0 and at + 60 <= data.len() and ar_raw_slice(data, at + 58, at + 60) != "`\n": at = at + 2
     (0, written)
 
 /// What `ar q`/`ar r` do to an archive that exists: its members stay, in

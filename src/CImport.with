@@ -16153,14 +16153,13 @@ fn ci_str_replace(text: &str, needle: &str, replacement: &str) -> str:
     var start: i64 = 0
     var i: i64 = 0
     while i + nlen <= n:
-        if text[i] == first and text.slice(i, i + nlen) == needle:
-            if i > start:
-                parts.push(text.slice(start, i))
-            parts.push(with_str_clone_ref(replacement))
-            i = i + nlen
-            start = i
-        else:
-            i = i + 1
+        let hit = text.find(needle, i)
+        if hit < 0: break
+        if hit > start:
+            parts.push(text.slice(start, hit))
+        parts.push(with_str_clone_ref(replacement))
+        i = hit + nlen
+        start = i
     if parts.len() == 0:
         return with_str_clone_ref(text)
     if start < n:
@@ -16787,26 +16786,28 @@ fn ci_byte_to_hex_escape(value: i32):
     "\\x" ++ hex.slice(hi, (hi + 1)) ++ hex.slice(lo, (lo + 1))
 
 fn ci_quote_evaluated_c_string(s: &str):
-    var result = "\""
+    var sb = StringBuilder.new()
+    sb.push_byte(34)
     var i = 0
     while i < s.len():
         let c = s[i]
         if c == 34:
-            result = result ++ "\\\""
+            sb.push_str("\\\"")
         else if c == 92:
-            result = result ++ "\\\\"
+            sb.push_str("\\\\")
         else if c == 10:
-            result = result ++ "\\n"
+            sb.push_str("\\n")
         else if c == 9:
-            result = result ++ "\\t"
+            sb.push_str("\\t")
         else if c == 13:
-            result = result ++ "\\r"
+            sb.push_str("\\r")
         else if c >= 32 and c <= 126:
-            result = result ++ s.slice(i, (i + 1))
+            sb.push_byte(c as u8)
         else:
-            result = result ++ ci_byte_to_hex_escape(c)
+            sb.push_str(ci_byte_to_hex_escape(c))
         i = i + 1
-    result ++ "\""
+    sb.push_byte(34)
+    sb.to_str()
 
 fn ci_is_byte_array_element_type(elem_ty: &str):
     let t = ci_trim(elem_ty)
@@ -16965,16 +16966,54 @@ fn ci_text_before_top_comma(s: &str) -> str:
         i = i + 1
     with_str_clone_ref(s)
 
+fn ci_utf8_seq_len(s: &str, pos: i64) -> i64:
+    let slen = s.len()
+    if pos < 0 or pos >= slen:
+        return 0
+    let b0 = s[pos] as i32
+    if b0 < 0x80:
+        return 1
+    if b0 >= 0xC2 and b0 <= 0xDF:
+        if pos + 1 < slen and ((s[pos + 1] as i32) & 0xC0) == 0x80:
+            return 2
+        return 0
+    if b0 >= 0xE0 and b0 <= 0xEF:
+        if pos + 2 >= slen:
+            return 0
+        let b1 = s[pos + 1] as i32
+        let b2 = s[pos + 2] as i32
+        if (b1 & 0xC0) != 0x80 or (b2 & 0xC0) != 0x80:
+            return 0
+        if b0 == 0xE0 and b1 < 0xA0:
+            return 0
+        if b0 == 0xED and b1 >= 0xA0:
+            return 0
+        return 3
+    if b0 >= 0xF0 and b0 <= 0xF4:
+        if pos + 3 >= slen:
+            return 0
+        let b1 = s[pos + 1] as i32
+        let b2 = s[pos + 2] as i32
+        let b3 = s[pos + 3] as i32
+        if (b1 & 0xC0) != 0x80 or (b2 & 0xC0) != 0x80 or (b3 & 0xC0) != 0x80:
+            return 0
+        if b0 == 0xF0 and b1 < 0x90:
+            return 0
+        if b0 == 0xF4 and b1 > 0x8F:
+            return 0
+        return 4
+    0
+
 fn ci_concat_strings(s: &str):
     // Concatenate adjacent string literals "foo" "bar" -> "foobar".
     // Also normalizes C escape sequences With does not accept verbatim
     // (octal, \a, \b, \f, \v, \?, \e, multi-digit \x, and Apple's -fpascal-strings
     // leading \p prefix replaced by the 1-byte decoded length).
-    var body = ""
+    var body_sb = StringBuilder.new()
     var is_pascal = false
     var first_seg = true
     var decoded_bytes: i32 = 0
-    var i = 0
+    var i: i64 = 0
     let slen = s.len()
     while i < slen:
         let c = s[i]
@@ -16989,7 +17028,7 @@ fn ci_concat_strings(s: &str):
                 let cc = s[i]
                 if cc == 92:
                     if i + 1 >= slen:
-                        body = body ++ "\\"
+                        body_sb.push_byte(92)
                         decoded_bytes = decoded_bytes + 1
                         i = i + 1
                         continue
@@ -16997,9 +17036,9 @@ fn ci_concat_strings(s: &str):
                     if next >= 48 and next <= 55:
                         let (value, j) = ci_decode_octal_escape(s, i + 1, slen)
                         if value == 0 and j - (i + 1) == 1:
-                            body = body ++ "\\0"
+                            body_sb.push_str("\\0")
                         else:
-                            body = body ++ ci_byte_to_hex_escape(value & 255)
+                            body_sb.push_str(ci_byte_to_hex_escape(value & 255))
                         decoded_bytes = decoded_bytes + 1
                         i = j
                         continue
@@ -17009,54 +17048,86 @@ fn ci_concat_strings(s: &str):
                         while j < slen and ci_is_hex_digit(s[j]):
                             value = value * 16 + ci_hex_digit_value(s[j])
                             j = j + 1
-                        body = body ++ ci_byte_to_hex_escape(value & 255)
+                        body_sb.push_str(ci_byte_to_hex_escape(value & 255))
                         decoded_bytes = decoded_bytes + 1
                         i = j
                         continue
                     if next == 97:
-                        body = body ++ "\\x07"
+                        body_sb.push_str("\\x07")
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 98:
-                        body = body ++ "\\x08"
+                        body_sb.push_str("\\x08")
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 101:
-                        body = body ++ "\\x1b"
+                        body_sb.push_str("\\x1b")
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 102:
-                        body = body ++ "\\x0c"
+                        body_sb.push_str("\\x0c")
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 118:
-                        body = body ++ "\\x0b"
+                        body_sb.push_str("\\x0b")
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
                     if next == 63:
-                        body = body ++ "?"
+                        body_sb.push_byte(63)
                         decoded_bytes = decoded_bytes + 1
                         i = i + 2
                         continue
-                    body = body ++ s.slice(i, (i + 2))
-                    decoded_bytes = decoded_bytes + 1
-                    i = i + 2
+                    body_sb.push_byte(92)
+                    if (next as i32) < 128:
+                        body_sb.push_byte(next as u8)
+                        decoded_bytes = decoded_bytes + 1
+                        i = i + 2
+                    else:
+                        let ulen = ci_utf8_seq_len(s, i + 1)
+                        if ulen > 0:
+                            var k: i64 = 0
+                            while k < ulen:
+                                body_sb.push_byte(s[i + 1 + k] as u8)
+                                k = k + 1
+                            decoded_bytes = decoded_bytes + (ulen as i32)
+                            i = i + 1 + ulen
+                        else:
+                            body_sb.push_str(ci_byte_to_hex_escape(next as i32))
+                            decoded_bytes = decoded_bytes + 1
+                            i = i + 2
                     continue
                 if cc == 34:
                     // End of this string segment
                     i = i + 1
                     break
-                body = body ++ s.slice(i, (i + 1))
-                decoded_bytes = decoded_bytes + 1
-                i = i + 1
+                if (cc as i32) < 128:
+                    body_sb.push_byte(cc as u8)
+                    decoded_bytes = decoded_bytes + 1
+                    i = i + 1
+                else:
+                    let ulen = ci_utf8_seq_len(s, i)
+                    if ulen > 0:
+                        var k: i64 = 0
+                        while k < ulen:
+                            body_sb.push_byte(s[i + k] as u8)
+                            k = k + 1
+                        decoded_bytes = decoded_bytes + (ulen as i32)
+                        i = i + ulen
+                    else:
+                        // Raw non-UTF-8 byte in a C header literal (e.g. MacRoman/Latin-1 0xA9):
+                        // emit a hex escape rather than slicing across an invalid UTF-8 byte.
+                        body_sb.push_str(ci_byte_to_hex_escape(cc as i32))
+                        decoded_bytes = decoded_bytes + 1
+                        i = i + 1
         else:
             // Whitespace between string segments
             i = i + 1
+    let body = body_sb.to_str()
     if is_pascal:
         "\"" ++ ci_byte_to_hex_escape(decoded_bytes & 255) ++ body ++ "\""
     else:
@@ -17340,14 +17411,17 @@ fn ci_expand_macros_in_text(session: i64, text: &str):
 fn ci_expand_macros_in_text_depth(session: i64, text: &str, depth: i32) -> str:
     if depth > 16:
         return ""
-    var result = ""
+    var result = StringBuilder.new()
     var pos: isize = 0
     let tlen = text.len()
     while pos < tlen:
         let b = text[pos]
         if b == 34 or b == 39:
             let send = ci_matching_quote(text, pos) + 1
-            result = result ++ text.slice(pos, send)
+            var k = pos
+            while k < send and k < tlen:
+                result.push_byte(text[k] as u8)
+                k = k + 1
             pos = send
             continue
         if ci_is_ident_start(b):
@@ -17369,10 +17443,10 @@ fn ci_expand_macros_in_text_depth(session: i64, text: &str, depth: i32) -> str:
                     if substituted.len() == 0: return ""
                     let expanded = ci_expand_macros_in_text_depth(session, substituted, depth + 1)
                     if expanded.len() == 0: return ""
-                    result = result ++ expanded
+                    result.push_str(expanded)
                     pos = close + 1
                     continue
-                result = result ++ ident
+                result.push_str(ident)
                 pos = end
                 continue
             let val = ci_lookup_macro_value(session, ident)
@@ -17380,14 +17454,14 @@ fn ci_expand_macros_in_text_depth(session: i64, text: &str, depth: i32) -> str:
                 let expanded = ci_expand_macros_in_text_depth(session, val, depth + 1)
                 if expanded.len() == 0 and ci_trim(val).len() > 0:
                     return ""
-                result = result ++ expanded
+                result.push_str(expanded)
             else:
-                result = result ++ ident
+                result.push_str(ident)
             pos = end
         else:
-            result = result ++ text.slice(pos, (pos + 1))
+            result.push_byte(b as u8)
             pos = pos + 1
-    result
+    result.to_str()
 
 // The index of the closing parenthesis matching the one at `open`, -1 when
 // the text ends first; strings and character literals are skipped whole.
@@ -17432,14 +17506,17 @@ fn ci_substitute_fn_macro(session: i64, name: &str, args_text: &str) -> str:
     if args.len() != param_count: return ""
     let params: List[str] = []
     for p in 0..param_count: params.push(with_cimport_macro_param_name(msession, idx, p))
-    var out = ""
+    var out = StringBuilder.new()
     var pos = 0
     let blen = body.len()
     while pos < blen:
         let b = body[pos]
         if b == 34 or b == 39:
             let close = ci_matching_quote(body, pos)
-            out = out ++ body.slice(pos, (close + 1))
+            var k = pos
+            while k <= close and k < blen:
+                out.push_byte(body[k] as u8)
+                k = k + 1
             pos = close + 1
             continue
         if ci_is_ident_start(b):
@@ -17449,15 +17526,15 @@ fn ci_substitute_fn_macro(session: i64, name: &str, args_text: &str) -> str:
             var replaced = false
             for p in 0..param_count:
                 if params[p] == ident:
-                    out = out ++ args[p]
+                    out.push_str(args[p])
                     replaced = true
                     break
-            if not replaced: out = out ++ ident
+            if not replaced: out.push_str(ident)
             pos = end
             continue
-        out = out ++ body.slice(pos, (pos + 1))
+        out.push_byte(b as u8)
         pos = pos + 1
-    out
+    out.to_str()
 
 // The index of the quote closing the string or character literal opening
 // at `open` (the text's end when unterminated).
@@ -17625,7 +17702,7 @@ fn ci_preprocessed_string_sequence_for_cursor(session: i64, cursor: i32, raw_src
 // Expand inner macro references in a stringify argument.
 // For each identifier token, if it's a non-fn macro, substitute its value.
 fn ci_expand_stringify_args(session: i64, args: &str):
-    var result = ""
+    var result = StringBuilder.new()
     var pos = 0
     let alen = args.len()
     while pos < alen:
@@ -17636,14 +17713,14 @@ fn ci_expand_stringify_args(session: i64, args: &str):
             let ident = args.slice(pos, end)
             let val = ci_lookup_macro_value(session, ident)
             if val.len() > 0:
-                result = result ++ val
+                result.push_str(val)
             else:
-                result = result ++ ident
+                result.push_str(ident)
             pos = end
         else:
-            result = result ++ args.slice(pos, (pos + 1))
+            result.push_byte(args[pos] as u8)
             pos = pos + 1
-    result
+    result.to_str()
 
 // Try to expand a stringify macro call like XSTRING(MAJOR.MINOR DATE)
 // into a string literal. Returns "" if not a stringify macro call.
@@ -17842,13 +17919,14 @@ fn ci_translate_c_initializer_for_type(session: i64, init_src: &str, ty: &str):
     ci_translate_c_initializer_for_cursor_type(session, init_src, ty, -1, -1)
 
 fn ci_c_initializer_cast_type_is_void_ptr(cast_type: &str):
-    var compact = ""
+    var compact_sb = StringBuilder.new()
     var i = 0
     while i < cast_type.len():
         let c = cast_type[i]
         if not ci_is_space(c):
-            compact = compact ++ cast_type.slice(i, (i + 1))
+            compact_sb.push_byte(c as u8)
         i = i + 1
+    let compact = compact_sb.to_str()
     compact == "void*" or compact == "constvoid*" or compact == "voidconst*" or compact == "volatilevoid*" or compact == "voidvolatile*" or compact == "constvolatilevoid*" or compact == "volatileconstvoid*"
 
 fn ci_c_initializer_is_null_pointer_cast(s: &str) -> bool:
@@ -18092,7 +18170,7 @@ fn ci_preprocessed_var_initializer_by_name(var_name: &str) -> str:
         if c == 34 or c == 39:
             i = ci_matching_quote(g_migrate_raw_source, i) + 1
             continue
-        if g_migrate_raw_source.slice(i, (i + nlen)) == var_name:
+        if g_migrate_raw_source[i] == var_name[0] and g_migrate_raw_source[i..slen].starts_with(var_name):
             let before = if i > 0: g_migrate_raw_source[(i - 1)] else: 0
             let after = if i + nlen < slen: g_migrate_raw_source[(i + nlen)] else: 0
             if not ci_is_ident_char(before) and not ci_is_ident_char(after):
@@ -22802,10 +22880,9 @@ fn ci_count_substring(haystack: &str, needle: &str) -> isize:
     let hlen = haystack.len()
     let nlen = needle.len()
     while pos <= hlen - nlen:
-        if haystack.slice(pos, (pos + nlen)) == needle:
-            count = count + 1
-            pos = (pos + nlen) as i32
-        else:
-            pos = pos + 1
+        let hit = haystack.find(needle, pos)
+        if hit < 0: break
+        count = count + 1
+        pos = (hit + nlen) as i32
     count
 

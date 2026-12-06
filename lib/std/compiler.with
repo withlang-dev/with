@@ -2,6 +2,7 @@
 
 use std.traits
 use std.collections
+use std.string.StringBuilder
 use rt.rt_core
 // The process ends here (the debug allocator's peak report prints first, #2407).
 pub fn exit(code: i32) -> Never: with_exit(code)
@@ -60,20 +61,20 @@ pub type SourceEmitter {
 }
 
 fn compiler_hook_escape(value: &str) -> str:
-    var out = ""
+    var out = StringBuilder.with_capacity(value.len())
     for i in 0..value.len():
         let ch = value[i]
         if ch == 92:
-            out = out ++ "\\\\"
+            out.push_str("\\\\")
         else if ch == 9:
-            out = out ++ "\\t"
+            out.push_str("\\t")
         else if ch == 10:
-            out = out ++ "\\n"
+            out.push_str("\\n")
         else if ch == 13:
-            out = out ++ "\\r"
+            out.push_str("\\r")
         else:
-            out = out ++ value.slice(i, (i + 1))
-    out
+            out.push_byte(ch as u8)
+    out.to_str()
 
 fn compiler_capability_valid(token: &str) -> bool:
     let expected = with_getenv_str("WITH_TOOL_CAPABILITY_TOKEN")

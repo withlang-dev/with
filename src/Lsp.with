@@ -18,6 +18,7 @@ use Fmt
 use compiler.Frontend
 use compiler.Zcu
 use compiler.EmbeddedStdlib
+use std.string.StringBuilder
 use std.builtins.int_to_string
 use std.collections.HashMap
 use rt.rt_core
@@ -311,47 +312,48 @@ fn json_skip(tokens: *mut JsonToken, idx: i32) -> i32:
 fn json_unescape(s: &str) -> str:
     if not s.contains("\\"):
         return with_str_clone_ref(s)
-    var out = ""
+    var out = StringBuilder.with_capacity(s.len())
     var i = 0
     while i < s.len():
         let ch = s[i]
         if ch == 92 and i + 1 < s.len():
             let next = s[(i + 1)]
             if next == 110:
-                out = out ++ str_from_byte(10)
+                out.push_byte(10 as u8)
             else if next == 116:
-                out = out ++ str_from_byte(9)
+                out.push_byte(9 as u8)
             else if next == 114:
-                out = out ++ str_from_byte(13)
+                out.push_byte(13 as u8)
             else if next == 34:
-                out = out ++ str_from_byte(34)
+                out.push_byte(34 as u8)
             else if next == 92:
-                out = out ++ str_from_byte(92)
+                out.push_byte(92 as u8)
             else:
-                out = out ++ s.slice(i, (i + 2))
+                out.push_byte(ch as u8)
+                out.push_byte(next as u8)
             i = i + 2
         else:
-            out = out ++ s.slice(i, (i + 1))
+            out.push_byte(ch as u8)
             i = i + 1
-    out
+    out.to_str()
 
 fn json_escape(s: &str):
-    var out = ""
+    var out = StringBuilder.with_capacity(s.len())
     for i in 0..s.len():
         let ch = s[i]
         if ch == 34:
-            out = out ++ "\\\""
+            out.push_str("\\\"")
         else if ch == 92:
-            out = out ++ "\\\\"
+            out.push_str("\\\\")
         else if ch == 10:
-            out = out ++ "\\n"
+            out.push_str("\\n")
         else if ch == 13:
-            out = out ++ "\\r"
+            out.push_str("\\r")
         else if ch == 9:
-            out = out ++ "\\t"
+            out.push_str("\\t")
         else:
-            out = out ++ s.slice(i, (i + 1))
-    out
+            out.push_byte(ch as u8)
+    out.to_str()
 
 fn lsp_find_substr(haystack: &str, needle: &str) -> i32:
     let h_len = haystack.len()

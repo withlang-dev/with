@@ -18,6 +18,7 @@ use Ast
 use InternPool
 use Diagnostic
 use ForeignPairState
+use std.string.StringBuilder
 use compiler.ContractRender
 use render
 use SemaTypes
@@ -2901,17 +2902,17 @@ impl Sema:
         let start = ast.get_start(node as NodeId)
         let end = ast.get_end(node as NodeId)
         if start < 0 or end > source.len() or start >= end: return ""
-        var out = ""
+        var out = StringBuilder.with_capacity(end - start)
         var space = false
         for i in start..end:
             let c = source[i]
             if c == ' ' or c == '\t' or c == '\n' or c == '\r':
                 space = out.len() > 0
             else:
-                if space: out = out ++ " "
+                if space: out.push_str(" ")
                 space = false
-                out = out ++ source.slice(i, (i + 1))
-        out
+                out.push_byte(c as u8)
+        out.to_str()
 
     mut fn facade_fn_sig(sym: i32, at: i32) -> i32:
         let sig = get_sig(sym)

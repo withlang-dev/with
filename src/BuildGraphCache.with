@@ -1185,8 +1185,15 @@ fn build_cache_store_text_names_root(text: &str, root: &str) -> bool:
     let m = root.len()
     var i = 0
     while i + m <= n:
-        if text[i] == root[0] and text.slice(i, (i + m)) == root:
-            if i + m == n or not build_cache_store_is_name_byte(text[i + m]): return true
+        if text[i] == root[0]:
+            var ok = true
+            var k = 1
+            while k < m:
+                if text[i + k] != root[k]:
+                    ok = false
+                    break
+                k = k + 1
+            if ok and (i + m == n or not build_cache_store_is_name_byte(text[i + m])): return true
         i = i + 1
     false
 

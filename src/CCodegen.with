@@ -753,23 +753,10 @@ fn cc_sanitize_ident(raw: &str) -> str:
     out
 
 fn cc_str_ends_with(text: &str, suffix: &str) -> bool:
-    if suffix.len() == 0:
-        return true
-    if text.len() < suffix.len():
-        return false
-    let start = text.len() - suffix.len()
-    if text.slice(start, text.len()) == suffix:
-        return true
-    false
+    text.ends_with(suffix)
 
 fn cc_str_starts_with(text: &str, prefix: &str) -> bool:
-    if prefix.len() == 0:
-        return true
-    if text.len() < prefix.len():
-        return false
-    if text.slice(0, prefix.len()) == prefix:
-        return true
-    false
+    text.starts_with(prefix)
 
 fn cc_str_find_last_char(text: &str, ch: i32) -> i32:
     var i = text.len() as i32 - 1
@@ -792,15 +779,7 @@ fn cc_str_contains_dot(text: &str) -> bool:
     false
 
 fn cc_str_contains(text: &str, needle: &str) -> bool:
-    if needle.len() == 0:
-        return true
-    if text.len() < needle.len():
-        return false
-    let end = text.len() - needle.len()
-    for i in 0..(end + 1):
-        if text.slice(i, (i + needle.len())) == needle:
-            return true
-    false
+    text.contains(needle)
 
 fn cc_rval_looks_address(text: &str) -> bool:
     if text.len() >= 2 and text[0] == 40 and text[1] == 38:

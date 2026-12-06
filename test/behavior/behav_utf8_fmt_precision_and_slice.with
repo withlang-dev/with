@@ -1,0 +1,75 @@
+//! expect-stdout: ok
+
+// §15.4.1 & §4.8a: f-string precision counts Unicode scalar values and never
+// splits a UTF-8 sequence; str.slice preserves valid UTF-8 boundaries.
+use std.string
+
+fn assert_valid_utf8(s: &str):
+    let v = s[..]
+    assert(v == s)
+    let cs = s.to_cstring().unwrap()
+    match cs.as_cstr().to_str():
+        Ok(checked) => assert(checked == s)
+        Err(_) => assert(false)
+
+fn check_fmt(actual: str, expected: &str):
+    assert_valid_utf8(actual)
+    assert(actual == expected)
+
+fn main:
+    // 2-byte UTF-8: "é" = [0xC3, 0xA9]
+    let e = "é"
+    check_fmt(f"{e:.0}", "")
+    check_fmt(f"{e:.1}", "é")
+    check_fmt(f"{e:.2}", "é")
+    check_fmt(f"[{e:.1}]", "[é]")
+
+    // 3-byte UTF-8: "€" = [0xE2, 0x82, 0xAC]
+    let euro = "€"
+    check_fmt(f"{euro:.0}", "")
+    check_fmt(f"{euro:.1}", "€")
+    check_fmt(f"{euro:.2}", "€")
+    check_fmt(f"{euro:.3}", "€")
+    check_fmt(f"[{euro:.1}]", "[€]")
+
+    // 4-byte UTF-8: "😀" = [0xF0, 0x9F, 0x98, 0x80]
+    let grin = "😀"
+    check_fmt(f"{grin:.0}", "")
+    check_fmt(f"{grin:.1}", "😀")
+    check_fmt(f"{grin:.2}", "😀")
+    check_fmt(f"{grin:.3}", "😀")
+    check_fmt(f"{grin:.4}", "😀")
+    check_fmt(f"[{grin:.1}]", "[😀]")
+
+    // Mixed 1-, 2-, 3-, and 4-byte UTF-8 characters.
+    let mixed = "aéb€c😀d"
+    check_fmt(f"{mixed:.0}", "")
+    check_fmt(f"{mixed:.1}", "a")
+    check_fmt(f"{mixed:.2}", "aé")
+    check_fmt(f"{mixed:.3}", "aéb")
+    check_fmt(f"{mixed:.4}", "aéb€")
+    check_fmt(f"{mixed:.5}", "aéb€c")
+    check_fmt(f"{mixed:.6}", "aéb€c😀")
+    check_fmt(f"{mixed:.7}", "aéb€c😀d")
+    check_fmt(f"{mixed:.10}", "aéb€c😀d")
+    check_fmt(f"<{mixed:.4}>", "<aéb€>")
+
+    // ASCII compatibility and empty string.
+    check_fmt(f"{\"hello world\":.5}", "hello")
+    check_fmt(f"{\"\":.0}", "")
+    check_fmt(f"{\"\":.3}", "")
+
+    // Valid UTF-8 str.slice cases, including clamping and empty ranges.
+    assert(e.slice(0, 2) == "é")
+    assert("aé".slice(0, 1) == "a")
+    assert("aé".slice(1, 3) == "é")
+    assert(mixed.slice(0, 1) == "a")
+    assert(mixed.slice(1, 3) == "é")
+    assert(mixed.slice(4, 7) == "€")
+    assert(mixed.slice(8, 12) == "😀")
+    assert(e.slice(-5, 99) == "é")
+    assert(e.slice(2, 2) == "")
+    assert(e.slice(5, 2) == "")
+    assert("".slice(0, 5) == "")
+
+    print("ok")

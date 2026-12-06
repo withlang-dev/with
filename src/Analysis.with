@@ -2759,7 +2759,7 @@ fn analysis_run_pub_lint(mut report: AnalysisReport, sema: &Sema) -> str:
         let start = decl_starts[di]
         let text = analysis_pub_lint_source_text(file_cache, sema, path, decl_nodes[di], decl_files[di])
         if text.len() == 0 or start < 0 or start + 4 > text.len(): continue
-        if text.slice(start, start + 4) != "pub ": continue
+        if not text[start..text.len()].starts_with("pub "): continue
         if used_outside.contains(name): continue
         reported = reported + 1
         lines.push(f"{path}:{start}: pub {name} is used by nothing outside its package (D100: pub is what another package needs)\n")

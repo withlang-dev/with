@@ -334,9 +334,13 @@ impl WasmReader:
         let len = read_leb_u32() as i64
         if pos + len > end:
             fail(f"name length {len} exceeds section bounds at byte {pos}")
-        let s = data.slice(pos, pos + len)
+        var sb = StringBuilder.new()
+        var k: i64 = 0
+        while k < len:
+            sb.push_byte(data[pos + k] as u8)
+            k = k + 1
         pos = pos + len
-        s
+        sb.to_str()
 
     mut fn skip(len: i64):
         if len < 0 or pos + len > end:
@@ -1966,7 +1970,10 @@ fn strip_custom_sections(bytes: &str) -> str:
     if version != 1:
         fail(f"unsupported WebAssembly binary version {version} (expected 1)")
     var sb = StringBuilder.new()
-    sb.push_str(bytes.slice(0, 8))
+    var k: i64 = 0
+    while k < 8:
+        sb.push_byte(bytes[k] as u8)
+        k = k + 1
     while not r.at_end():
         let sec_start = r.pos
         let sec_id = r.read_u8()
@@ -1975,7 +1982,10 @@ fn strip_custom_sections(bytes: &str) -> str:
             fail(f"section {sec_id} size {sec_size} exceeds file length")
         let sec_end = r.pos + sec_size
         if sec_id != 0:
-            sb.push_str(bytes.slice(sec_start, sec_end))
+            var j = sec_start
+            while j < sec_end:
+                sb.push_byte(bytes[j] as u8)
+                j = j + 1
         r.pos = sec_end
     sb.to_str()
 

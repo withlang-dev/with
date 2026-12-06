@@ -192,8 +192,10 @@ fn cf_named_unchecked(text: &str, ranges: &List[i32], name: &str) -> bool:
         var i: isize = ranges[r]
         let stop: isize = ranges[r + 1]
         while i + n <= stop:
-            if text.slice(i, i + n) == name and (i == 0 or not cf_is_name_byte(text[i - 1])) and (i + n >= text.len() or not cf_is_name_byte(text[i + n])): return true
-            i = i + 1
+            let hit = text.find(name, i)
+            if hit < 0 or hit + n > stop: break
+            if (hit == 0 or not cf_is_name_byte(text[hit - 1])) and (hit + n >= text.len() or not cf_is_name_byte(text[hit + n])): return true
+            i = hit + 1
         r = r + 2
     false
 

@@ -824,12 +824,10 @@ fn tool_glob_segment_matches(pattern: &str, name: &str) -> bool:
     let suffix = pattern.slice((star + 1), pattern.len())
     if name.len() < prefix.len() + suffix.len():
         return false
-    if prefix.len() > 0 and name.slice(0, prefix.len()) != prefix:
+    if prefix.len() > 0 and not name.starts_with(prefix):
         return false
-    if suffix.len() > 0:
-        let suffix_start = name.len() - suffix.len()
-        if name.slice(suffix_start, name.len()) != suffix:
-            return false
+    if suffix.len() > 0 and not name.ends_with(suffix):
+        return false
     true
 
 fn tool_glob_segments_match(pat_segs: &List[str], pi: i32, file_segs: &List[str], fi: i32) -> bool:
@@ -2325,7 +2323,7 @@ fn build_graph_escape(value: &str) -> str:
         else if ch == 13:
             out.push_str("\\r")
         else:
-            out.push_str(value.slice(i, (i + 1)))
+            out.push_byte(ch as u8)
     out.to_str()
 
 pub fn new_build(package: Package) -> Build:

@@ -234,7 +234,7 @@ fn fs_read_library(cache: &DscCache, install_name: &str) -> DscLibrary:
         let cmd = fs_u32(cmds, at)
         let size = fs_u32(cmds, at + 4)
         if size < 8: break
-        if cmd == 0x19 and fs_cstr(cmds.slice(at + 8, at + 24), 0) == "__LINKEDIT":
+        if cmd == 0x19 and fs_cstr(runtime_raw_slice(cmds, at + 8, at + 24), 0) == "__LINKEDIT":
             linkedit_vm = fs_u64(cmds, at + 24)
             linkedit_file = fs_u64(cmds, at + 40)
         else if cmd == 0xd:

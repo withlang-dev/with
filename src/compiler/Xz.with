@@ -360,7 +360,7 @@ fn xz_decompress(data: &str) -> List[str]:
         if streams > 0 and data[at] == 0:
             at = at + 1
             continue
-        if at + 12 > data.len() or data[at] != 0xFD or data.slice(at + 1, at + 5) != "7zXZ" or data[at + 5] != 0:
+        if at + 12 > data.len() or data[at] != 0xFD or data[at + 1] != '7' or data[at + 2] != 'z' or data[at + 3] != 'X' or data[at + 4] != 'Z' or data[at + 5] != 0:
             result.push("")
             result.push(if streams == 0: "not an .xz file" else: "garbage after the last .xz stream")
             return result

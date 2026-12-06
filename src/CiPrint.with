@@ -84,22 +84,10 @@ fn ci_is_decimal_literal_str(s: &str) -> bool:
     true
 
 fn ci_starts_with_str(s: &str, prefix: &str) -> bool:
-    if prefix.len() > s.len():
-        return false
-    s.slice(0, prefix.len()) == prefix
+    s.starts_with(prefix)
 
 fn ci_contains_str(s: &str, needle: &str) -> bool:
-    if needle.len() == 0:
-        return true
-    if needle.len() > s.len():
-        return false
-    var i = 0
-    let max_i = s.len() - needle.len()
-    while i <= max_i:
-        if s.slice(i, i + needle.len()) == needle:
-            return true
-        i = i + 1
-    false
+    s.contains(needle)
 
 fn ci_strip_one_outer_paren(s: &str) -> str:
     if s.len() < 2:
