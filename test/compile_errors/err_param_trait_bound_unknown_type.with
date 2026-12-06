@@ -1,0 +1,14 @@
+//! expect-check-fail: unknown type 'NoSuchInline'
+//! expect-check-fail: unknown type 'NoSuchWhere'
+
+trait MyFrom[E]:
+    fn make_zero() -> Self
+
+fn bad_inline[C: MyFrom[NoSuchInline]]() -> C:
+    C.make_zero()
+
+fn bad_where[C]() -> C where C: MyFrom[NoSuchWhere]:
+    C.make_zero()
+
+fn main:
+    ()

@@ -1064,10 +1064,6 @@ type Sema {
     // §4.9 (D65): the signatures whose body tail Sema accepted by wrapping
     // it in `Ok`; MIR wraps exactly these, never re-deciding.
     implicit_ok_tail_sigs: HashMap[i32, i32, Minted],
-    // D111 / D22 §6.2: the collect calls whose destination owns the values
-    // the iterator views (`List[str]` from `&str` items), keyed by call node
-    // to the owned element type; codegen copies each element (D65).
-    collect_copy_elements: HashMap[i32, i32, Minted],
     literal_decisions: List[i32],
     // #3099: a literal binding's type decided within its own body's settle
     // loop (let node → type id), consulted before literal_decisions. A
@@ -1229,6 +1225,10 @@ type Sema {
     trait_method_param_counts: List[i32],
     trait_method_ret_nodes: List[i32],
     trait_method_default_bodies: List[i32],
+    trait_method_tp_starts: List[i32],
+    trait_method_tp_counts: List[i32],
+    trait_method_where_starts: List[i32],
+    trait_method_where_counts: List[i32],
     trait_name_syms: List[i32],
     trait_lookup: HashMap[i32, i32, Minted],
     // #2520: trait identity is (module, name). Candidates chain by trait
@@ -4115,7 +4115,6 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         module_literal_lets: [:],
         fn_int_literal_lets: [:],
         implicit_ok_tail_sigs: [:],
-        collect_copy_elements: [:],
         literal_watermark: 0,
         literal_decisions: [],
         literal_body_decisions: [:],
@@ -4193,6 +4192,10 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         trait_method_param_counts: [],
         trait_method_ret_nodes: [],
         trait_method_default_bodies: [],
+        trait_method_tp_starts: [],
+        trait_method_tp_counts: [],
+        trait_method_where_starts: [],
+        trait_method_where_counts: [],
         trait_name_syms: [],
         trait_lookup,
         trait_candidate_heads,

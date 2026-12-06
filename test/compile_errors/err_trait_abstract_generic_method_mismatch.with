@@ -1,0 +1,19 @@
+//! expect-check-fail: impl method `build` declares 0 type parameter(s), and trait `MyFromIter` declares 1
+//! expect-check-fail: impl method `build` declares 2 type parameter(s), and trait `MyFromIter` declares 1
+
+trait MyFromIter[T]:
+    fn build[I: Iter[T]](iter: I) -> Self
+
+type OmitBox { n: i32 }
+impl MyFromIter[i32] for OmitBox:
+    fn build(iter: i32) -> Self:
+        OmitBox { n: iter }
+
+type ExtraBox { n: i32 }
+impl MyFromIter[i32] for ExtraBox:
+    fn build[I: Iter[i32], J](iter: I) -> Self:
+        ExtraBox { n: 0 }
+
+fn main:
+    let _a = OmitBox { n: 0 }
+    let _b = ExtraBox { n: 0 }

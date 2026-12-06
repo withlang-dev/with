@@ -1,0 +1,18 @@
+//! expect-check-fail: expected `List[f64]`, got `List[i32]`
+//! expect-check-fail: expected `List[i64]`, got `List[i32]`
+//! expect-check-fail: expected `HashSet[str]`, got `HashSet[i32]`
+//! expect-check-fail: expected `HashMap[str, f64]`, got `HashMap[str, i32]`
+//! expect-check-fail: expected `BTreeSet[str]`, got `BTreeSet[i32]`
+//! expect-check-fail: expected `BTreeMap[str, f64]`, got `BTreeMap[str, i32]`
+
+use std.collections.{HashSet, HashMap, BTreeSet, BTreeMap}
+
+fn main:
+    let xs: List[i32] = [1, 2, 3]
+    let _a = xs.iter() |> collect[List[f64]]()
+    let _b = xs.iter().collect[List[i64]]()
+    let _c = xs.iter() |> collect[HashSet[str]]()
+    let _d = xs.iter() |> collect[BTreeSet[str]]()
+    let pairs: List[(str, i32)] = [("a", 1), ("b", 2)]
+    let _e = pairs.iter() |> collect[HashMap[str, f64]]()
+    let _f = pairs.iter() |> collect[BTreeMap[str, f64]]()

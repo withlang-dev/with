@@ -1,0 +1,100 @@
+//! expect-stdout: ring=3:10,20,30 bag=3:60 str=ABC fold_ring=60 fold_bag=60 fold_str=198 direct=2:7,8
+
+use std.string.StringBuilder
+
+trait MyFromIter[T]:
+    fn build[I: Iter[T]](iter: I) -> Self
+
+trait Mapper[T]:
+    fn fold_into[U](self: &Self, init: U, f: fn(U, &T) -> U) -> U
+
+type Ring[T] {
+    items: List[T],
+}
+
+impl[T] MyFromIter[T] for Ring[T]:
+    fn build[I: Iter[T]](iter: I) -> Self:
+        var cur = iter
+        var out: List[T] = []
+        while true:
+            match cur.next():
+                Some(x) => out.push(x)
+                None => break
+        Ring { items: out }
+
+impl[T] Mapper[T] for Ring[T]:
+    fn fold_into[U](init: U, f: fn(U, &T) -> U) -> U:
+        var acc = init
+        for i in 0..self.items.len():
+            acc = f(acc, &self.items[i])
+        acc
+
+type IntBag {
+    values: List[i32],
+}
+
+impl MyFromIter[i32] for IntBag:
+    fn build[Src: Iter[i32]](iter: Src) -> Self:
+        var cur = iter
+        var out: List[i32] = []
+        while true:
+            match cur.next():
+                Some(x) => out.push(x)
+                None => break
+        IntBag { values: out }
+
+impl Mapper[i32] for IntBag:
+    // Deliberately rename trait method type parameter `U` -> `Acc` to verify
+    // positional mapping of abstract generic trait method parameters.
+    fn fold_into[Acc](init: Acc, f: fn(Acc, &i32) -> Acc) -> Acc:
+        var acc = init
+        for i in 0..self.values.len():
+            acc = f(acc, &self.values[i])
+        acc
+
+impl MyFromIter[u8] for str:
+    fn build[I: Iter[u8]](iter: I) -> Self:
+        var cur = iter
+        let sb = StringBuilder.new()
+        while true:
+            match cur.next():
+                Some(b) => sb.push_byte(b)
+                None => break
+        sb.to_str()
+
+impl Mapper[u8] for str:
+    fn fold_into[U](init: U, f: fn(U, &u8) -> U) -> U:
+        var acc = init
+        for i in 0..self.len():
+            let b = self.byte_at(i) as u8
+            acc = f(acc, &b)
+        acc
+
+fn run_build[T, C: MyFromIter[T], I: Iter[T]](src: I) -> C:
+    C.build(src)
+
+fn run_fold[T, M: Mapper[T], U](m: &M, init: U, f: fn(U, &T) -> U) -> U:
+    m.fold_into(init, f)
+
+fn add_i32(acc: i32, x: &i32) -> i32: acc + *x
+fn add_u8(acc: i32, b: &u8) -> i32: acc + (*b as i32)
+
+fn main:
+    let nums1: List[i32] = [10, 20, 30]
+    let r: Ring[i32] = run_build(nums1.into_iter())
+
+    let nums2: List[i32] = [10, 20, 30]
+    let bag: IntBag = run_build(nums2.into_iter())
+
+    let bytes: List[u8] = [65, 66, 67]
+    let s: str = run_build(bytes.into_iter())
+
+    let direct_nums: List[i32] = [7, 8]
+    let direct: Ring[i32] = Ring.build(direct_nums.into_iter())
+
+    let fr = run_fold(&r, 0, add_i32)
+    let fb = run_fold(&bag, 0, add_i32)
+    let fs = run_fold(&s, 0, add_u8)
+
+    let bag_sum = bag.values[0] + bag.values[1] + bag.values[2]
+    print(f"ring={r.items.len()}:{r.items[0]},{r.items[1]},{r.items[2]} bag={bag.values.len()}:{bag_sum} str={s} fold_ring={fr} fold_bag={fb} fold_str={fs} direct={direct.items.len()}:{direct.items[0]},{direct.items[1]}")

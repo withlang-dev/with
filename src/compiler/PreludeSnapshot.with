@@ -23,7 +23,7 @@ use std.string.StringBuilder
 use rt.rt_core
 
 const PRELUDE_SNAPSHOT_MAGIC: str = "WITHPSNP"
-const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 2
+const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 3
 
 var g_prelude_snapshot_tmp_seq: i32 = 0
 

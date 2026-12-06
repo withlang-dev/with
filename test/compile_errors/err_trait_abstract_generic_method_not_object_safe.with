@@ -1,0 +1,10 @@
+//! expect-check-fail: is not object-safe: method 'fold_into' is generic
+
+trait FoldDyn:
+    fn fold_into[U](self: &Self, init: U) -> U
+
+fn take_dyn(m: &dyn FoldDyn):
+    let _ = m
+
+fn main:
+    ()

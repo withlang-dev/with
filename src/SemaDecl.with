@@ -2372,6 +2372,7 @@ impl Sema:
                 for pi in 0..param_count:
                     validate_type_expr_with_impl_type_params(ast.fn_param_type(param_start, pi), bi_tp_start, bi_tp_count, bi_impl, node)
                 validate_type_expr_with_impl_type_params(ret_node, bi_tp_start, bi_tp_count, bi_impl, node)
+                validate_type_param_bounds(node, bi_tp_start, bi_tp_count, bi_impl)
                 validate_where_clause(node, bi_tp_start, bi_tp_count)
                 if self_type_id != 0:
                     named_types.remove(self_sym)
@@ -2410,7 +2411,8 @@ impl Sema:
                 validate_type_expr_with_impl_type_params(p_type_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node, node)
             refuse_dyn_by_value_params(ret_node, false)
             validate_type_expr_with_impl_type_params(ret_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node, node)
-            // Validate where clause references
+            // Validate inline type-parameter bounds and where clause references
+            validate_type_param_bounds(node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node)
             validate_where_clause(node, ast.fn_meta_tp_start(meta), tp_count)
             if self_type_id != 0:
                 named_types.remove(self_sym)
@@ -3095,7 +3097,7 @@ impl Sema:
     // impl's (D7) does not.
     mut fn trait_impl_param_type(node: i32, fn_name: i32, pi: i32) -> i32:
         let contract = trait_impl_method_contract(node, fn_name)
-        if contract.ok == 0:
+        if contract.ok == 0 or contract.tp_count > 0:
             return 0
         let meta = ast.find_fn_meta(node as NodeId)
         if meta < 0:
@@ -3133,7 +3135,26 @@ impl Sema:
         let impl_type_tid = resolve_impl_self_type_tid(contract.impl_node)
         resolve_trait_default_method_type(type_node, impl_type_sym, impl_type_tid, contract.trait_sym, contract.impl_node)
 
-    mut fn resolve_trait_default_method_type(type_node: i32, impl_type_sym: i32, impl_type_tid: i32, trait_sym: i32, impl_node: i32) -> i32:
+    mut fn install_trait_method_type_params(trait_tp_start: i32, trait_tp_count: i32, impl_tp_start: i32, impl_tp_count: i32, outer_syms: &List[i32], outer_tys: &List[i32], err_node: i32):
+        var t_pos = trait_tp_start
+        var i_pos = impl_tp_start
+        let count = if trait_tp_count < impl_tp_count: trait_tp_count else: impl_tp_count
+        for _ in 0..count:
+            let t_sym = ast.get_extra(t_pos)
+            let t_bc = ast.get_extra(t_pos + 1)
+            let i_sym = ast.get_extra(i_pos)
+            let i_bc = ast.get_extra(i_pos + 1)
+            var i_tid = 0
+            for (si, sym) in outer_syms.enumerate():
+                if sym == i_sym:
+                    i_tid = outer_tys[si]
+                    break
+            if i_tid != 0:
+                put_generic_subst(t_sym, i_tid, err_node)
+            t_pos = t_pos + 2 + t_bc
+            i_pos = i_pos + 2 + i_bc
+
+    mut fn resolve_trait_default_method_type(type_node: i32, impl_type_sym: i32, impl_type_tid: i32, trait_sym: i32, impl_node: i32, impl_fn_node: i32 = 0, mt_tp_start: i32 = 0, mt_tp_count: i32 = 0) -> i32:
         if type_node == 0:
             return ty_void as i32
         let saved_self = if named_types.contains(syms.self_type): named_types.get(syms.self_type).unwrap() else: 0
@@ -3146,6 +3167,10 @@ impl Sema:
         if impl_type_tid != 0:
             named_types.insert(syms.self_type, impl_type_tid)
         install_trait_default_type_args(trait_sym, impl_node, saved_subst_syms, saved_subst_tys)
+        if mt_tp_count > 0 and impl_fn_node != 0:
+            let impl_fn_meta = ast.find_fn_meta(impl_fn_node as NodeId)
+            if impl_fn_meta >= 0:
+                install_trait_method_type_params(mt_tp_start, mt_tp_count, ast.fn_meta_tp_start(impl_fn_meta), ast.fn_meta_tp_count(impl_fn_meta), saved_subst_syms, saved_subst_tys, type_node)
         if impl_node != 0:
             if ast.find_impl_type_params(impl_node as NodeId) < 0 and not impl_target_has_bare_type_params(impl_node):
                 install_impl_assoc_type_bindings(impl_node)
@@ -3193,11 +3218,31 @@ impl Sema:
         let mt_start: i32 = trait_method_starts[trait_idx]
         for mi in 0..trait_method_counts[trait_idx]:
             let mt_idx = mt_start + mi
-            if trait_method_default_bodies[mt_idx] != 0:
-                continue
             let method_sym: i32 = trait_method_names[mt_idx]
-            if impl_decl_has_method(impl_node, method_sym) == false:
-                emit_error(f"impl of `{pool_resolve(trait_sym)}` for `{pool_resolve(ast.get_data0(impl_node as NodeId))}` does not define `{pool_resolve(method_sym)}`, which the trait declares with no default body", impl_node)
+            let impl_method = impl_decl_method_node(impl_node, method_sym)
+            if impl_method == 0:
+                if trait_method_default_bodies[mt_idx] == 0:
+                    emit_error(f"impl of `{pool_resolve(trait_sym)}` for `{pool_resolve(ast.get_data0(impl_node as NodeId))}` does not define `{pool_resolve(method_sym)}`, which the trait declares with no default body", impl_node)
+                continue
+            let impl_meta = ast.find_fn_meta(impl_method as NodeId)
+            if impl_meta < 0:
+                continue
+            let impl_tp_count = ast.fn_meta_tp_count(impl_meta)
+            let trait_tp_count = trait_method_tp_counts[mt_idx]
+            if impl_tp_count != trait_tp_count:
+                emit_error(f"impl method `{pool_resolve(method_sym)}` declares {impl_tp_count} type parameter(s), and trait `{pool_resolve(trait_sym)}` declares {trait_tp_count}", impl_method)
+                continue
+            if trait_tp_count > 0:
+                var impl_pcount = 0
+                for k in 0..ast.fn_meta_param_count(impl_meta):
+                    if pool_resolve(ast.fn_param_name(ast.fn_meta_param_start(impl_meta), k)) != "self":
+                        impl_pcount += 1
+                var trait_pcount = 0
+                for k in 0..trait_method_param_counts[mt_idx]:
+                    if pool_resolve(ast.fn_param_name(trait_method_param_starts[mt_idx], k)) != "self":
+                        trait_pcount += 1
+                if impl_pcount != trait_pcount:
+                    emit_error(f"impl method `{pool_resolve(method_sym)}` takes {impl_pcount} parameter(s), and trait `{pool_resolve(trait_sym)}` declares {trait_pcount} (D140)", impl_method)
 
     mut fn register_trait_default_method_for_impl(trait_sym: i32, impl_node: i32):
         let trait_idx = trait_idx_for_impl(impl_node)
@@ -3334,7 +3379,8 @@ impl Sema:
         //   [assoc_name, bound_count, bounds..., default_type]*,
         //  method_count,
         //   [method_name, method_flags, param_start, param_count, ret_type,
-        //    default_body, source_start, source_end]*]
+        //    default_body, source_start, source_end, tp_start, tp_count,
+        //    where_start, where_count]*]
         var pos = extra_start
         let tp_count = ast.get_extra(pos)
         let tp_start_ast = ast.get_extra(pos + 1)
@@ -3374,6 +3420,10 @@ impl Sema:
             let mt_param_count = ast.get_extra(pos + TRAIT_METHOD_PARAM_COUNT)
             let mt_ret_node = ast.get_extra(pos + TRAIT_METHOD_RETURN_TYPE)
             let mt_default_body = ast.get_extra(pos + TRAIT_METHOD_DEFAULT_BODY)
+            let mt_tp_start = ast.trait_method_tp_start(node as NodeId, i)
+            let mt_tp_count = ast.trait_method_tp_count(node as NodeId, i)
+            let mt_where_start = ast.trait_method_where_start(node as NodeId, i)
+            let mt_where_count = ast.trait_method_where_count(node as NodeId, i)
             if (mt_flags / FnFlags.ASYNC) % 2 == 1:
                 require_async_runtime(node, "async trait method")
             // mutability.md — trait method must declare explicit receiver mode.
@@ -3402,6 +3452,10 @@ impl Sema:
             trait_method_param_counts.push(mt_param_count)
             trait_method_ret_nodes.push(mt_ret_node)
             trait_method_default_bodies.push(mt_default_body)
+            trait_method_tp_starts.push(mt_tp_start)
+            trait_method_tp_counts.push(mt_tp_count)
+            trait_method_where_starts.push(mt_where_start)
+            trait_method_where_counts.push(mt_where_count)
             pos = pos + TRAIT_METHOD_STRIDE
         trait_method_counts.push(method_count)
         trait_lookup.insert(name, trait_idx)
@@ -3634,6 +3688,7 @@ impl Sema:
                     let ext_arg_start = ast.get_data1(ext_target_nd)
                     for eai in 0..ast.get_data2(ext_target_nd):
                         validate_type_expr_with_impl_type_params(ast.get_extra(ext_arg_start + eai), ext_tp_start, ext_tp_count, node)
+                validate_type_param_bounds(node, ext_tp_start, ext_tp_count, node)
                 validate_where_clause(node, ext_tp_start, ext_tp_count)
                 in_impl_header = prev_in_impl_header
                 return
@@ -3810,6 +3865,7 @@ impl Sema:
             // Blanket impl: collect bounds and register
             let tp_start = ast.state.impl_type_params[(tp_meta_idx + 1)]
             let tp_count = ast.state.impl_type_params[(tp_meta_idx + 2)]
+            validate_type_param_bounds(node, tp_start, tp_count, node)
             validate_where_clause(node, tp_start, tp_count)
             let bound_start = blanket_bound_syms.len() as i32
             var total_bounds: i32 = 0
@@ -4260,6 +4316,18 @@ impl Sema:
                 let _ok = ensure_trait_object_safe(trait_sym, node)
             return
 
+    mut fn validate_type_param_bounds(decl_node: i32, tp_start: i32, tp_count: i32, encl_impl: i32):
+        var pos = tp_start
+        for _ in 0..tp_count:
+            let bound_count = ast.get_extra(pos + 1)
+            for bi in 0..bound_count:
+                let bound_extra_idx = pos + 2 + bi
+                let b_meta = ast.find_type_bound_args(bound_extra_idx)
+                if b_meta >= 0:
+                    for b_arg in ast.type_bound_arg_nodes(b_meta):
+                        validate_type_expr_with_impl_type_params(b_arg, tp_start, tp_count, encl_impl, decl_node)
+            pos = pos + 2 + bound_count
+
     mut fn validate_where_clause(fn_node: i32, tp_start: i32, tp_count: i32):
         let where_idx = ast.find_where_meta(fn_node as NodeId)
         if where_idx < 0:
@@ -4297,12 +4365,17 @@ impl Sema:
                     emit_error("where clause references unknown type parameter '" ++ wp_str ++ "'", fn_node)
             // Validate each bound references a known trait
             for bi in 0..bound_count:
-                let trait_sym = ast.get_extra(pos + 2 + bi)
+                let bound_extra_idx = pos + 2 + bi
+                let trait_sym = ast.get_extra(bound_extra_idx)
                 let trait_name = with_str_clone_ref(pool_resolve(trait_sym))
                 if trait_name == "type":
                     continue
                 if not lang_trait_syms.contains(trait_sym) and not trait_name_known(trait_sym):
                     emit_error("where clause references unknown trait '" ++ trait_name ++ "'", fn_node)
+                let b_meta = ast.find_type_bound_args(bound_extra_idx)
+                if b_meta >= 0:
+                    for b_arg in ast.type_bound_arg_nodes(b_meta):
+                        validate_type_expr_with_impl_type_params(b_arg, tp_start, tp_count, encl_impl, fn_node)
             pos = pos + 2 + bound_count
 
     fn type_decl_enum_tail(extra_start: i32, is_disc: bool) -> i32:
@@ -4473,6 +4546,7 @@ impl Sema:
             // including during this generic-template validation pass.
             update_decl_source_context(di)
             let tp_start = type_decl_tp_start(decl)
+            validate_type_param_bounds(decl, tp_start, tp_count, 0)
             validate_where_clause(decl, tp_start, tp_count)
             for value_node in type_decl_value_type_nodes(decl):
                 validate_type_expr_with_type_params(value_node, tp_start, tp_count, decl)
