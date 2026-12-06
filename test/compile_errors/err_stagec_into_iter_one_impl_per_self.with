@@ -1,0 +1,27 @@
+//! expect-check-fail: overlapping implementations of 'IntoIter'
+//! expect-check-fail: E1201
+// Stage C (§13.2a, §11.4): one-implementation rule for `IntoIter` per exact
+// `Self` type — implementing `IntoIter[T]` and `IntoIter[&T]` for the same
+// `&Dup[T]` target is rejected with `E1201`.
+
+type IterA[T] { n: i32 }
+impl[T] Iter[T] for IterA[T]:
+    mut fn next() -> Option[T]: None
+
+type IterB[T] { n: i32 }
+impl[T] Iter[&T] for IterB[T]:
+    mut fn next() -> Option[&T]: None
+
+type Dup[T] { v: T }
+
+impl[T] IntoIter[T] for &Dup[T]:
+    type Iter = IterA[T]
+    move fn into_iter() -> IterA[T]: IterA { n: 0 }
+
+impl[T] IntoIter[&T] for &Dup[T]:
+    type Iter = IterB[T]
+    move fn into_iter() -> IterB[T]: IterB { n: 0 }
+
+fn main:
+    let d: Dup[i32] = Dup { v: 1 }
+    let _ = (&d).into_iter()

@@ -49,7 +49,11 @@ impl BitSet:
     pub fn count() -> i64: unsafe { cbits_count(&raw const self.bits) } as i64
 
     /// The indices of the set bits, ascending.
-    pub fn iter() -> BitSetIter:
+    pub fn iter() -> BitSetIter: into_iter()
+
+impl IntoIter[isize] for &BitSet:
+    type Iter = BitSetIter
+    move fn into_iter() -> BitSetIter:
         BitSetIter { bits: (&raw const self.bits) as i64, index: 0, len: self.len() }
 
 impl Drop for BitSet:

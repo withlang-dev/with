@@ -89,7 +89,11 @@ impl[K: Ord, V] OrderedMap[K, V]:
         Some((unsafe { &(*entry).key }, unsafe { &(*entry).value }))
 
     /// In-order views of the entries (D44: traversal observes).
-    pub fn iter() -> OrderedMapIter[K, V]:
+    pub fn iter() -> OrderedMapIter[K, V]: into_iter()
+
+impl[K, V] IntoIter[(&K, &V)] for &OrderedMap[K, V]:
+    type Iter = OrderedMapIter[K, V]
+    move fn into_iter() -> OrderedMapIter[K, V]:
         OrderedMapIter { cursor: self.set.begin() }
 
 impl[K, V] Drop for OrderedMap[K, V]:

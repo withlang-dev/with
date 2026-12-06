@@ -76,7 +76,11 @@ impl[T] Stack[T]:
             drop(value)
 
     /// Views of the values, bottom to top (D44: traversal observes).
-    pub fn iter() -> StackIter[T]:
+    pub fn iter() -> StackIter[T]: into_iter()
+
+impl[T] IntoIter[&T] for &Stack[T]:
+    type Iter = StackIter[T]
+    move fn into_iter() -> StackIter[T]:
         StackIter { stack: (&raw const *self) as i64, index: 0, len: self.len() }
 
 /// `s[i]` observes the value at `index` from the bottom (D27's element

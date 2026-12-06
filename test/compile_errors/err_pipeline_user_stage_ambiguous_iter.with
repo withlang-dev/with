@@ -1,32 +1,30 @@
-//! expect-check-fail: ambiguous trait method 'iter'
-// Part A (item 3): a sequence type with two competing trait `.iter()` methods
-// has no unambiguous canonical observing iterator; Step 4 reports ambiguity.
+//! expect-check-fail: overlapping implementations of 'IntoIter'
+//! expect-check-fail: E1201
+// Part A / Stage C (§13.2a, §13.5): a sequence type cannot have two competing
+// observing `IntoIter` implementations for `&Dual[T]` — rejected at declaration
+// time by §13.2a's one-implementation rule (`E1201`).
 
-type IterA { n: i32 }
-impl Iter[i32] for IterA:
-    mut fn next() -> Option[i32]: None
+type IterA[T] { n: i32 }
+impl[T] Iter[T] for IterA[T]:
+    mut fn next() -> Option[T]: None
 
-type IterB { n: i32 }
-impl Iter[i32] for IterB:
-    mut fn next() -> Option[i32]: None
+type IterB[T] { n: i32 }
+impl[T] Iter[&T] for IterB[T]:
+    mut fn next() -> Option[&T]: None
 
-trait SeqA:
-    fn iter(self: &Self) -> IterA
+type Dual[T] { v: T }
 
-trait SeqB:
-    fn iter(self: &Self) -> IterB
+impl[T] IntoIter[T] for &Dual[T]:
+    type Iter = IterA[T]
+    move fn into_iter() -> IterA[T]: IterA { n: 0 }
 
-type Dual { v: i32 }
-
-impl SeqA for Dual:
-    fn iter() -> IterA: IterA { n: self.v }
-
-impl SeqB for Dual:
-    fn iter() -> IterB: IterB { n: self.v }
+impl[T] IntoIter[&T] for &Dual[T]:
+    type Iter = IterB[T]
+    move fn into_iter() -> IterB[T]: IterB { n: 0 }
 
 fn tally[T, I: Iter[T]](xs: I) -> i64:
     xs.count()
 
 fn main:
-    let d = Dual { v: 1 }
+    let d: Dual[i32] = Dual { v: 1 }
     let _ = d |> tally

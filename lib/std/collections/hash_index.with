@@ -82,7 +82,11 @@ impl[K, V] HashIndex[K, V]:
         unsafe { (*self.map).tommy_hashdyn_init() }
 
     /// An ephemeral cursor over the entries in bucket order.
-    pub fn iter() -> HashIndexIter[K, V]:
+    pub fn iter() -> HashIndexIter[K, V]: into_iter()
+
+impl[K, V] IntoIter[HashEntry[K, V]] for &HashIndex[K, V]:
+    type Iter = HashIndexIter[K, V]
+    move fn into_iter() -> HashIndexIter[K, V]:
         HashIndexIter { map: self.map as i64, bucket: -1, node: 0 }
 
 impl[K, V] Drop for HashIndex[K, V]:

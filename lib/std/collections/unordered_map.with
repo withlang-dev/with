@@ -83,7 +83,11 @@ impl[K: Key, V] UnorderedMap[K, V]:
         Some(unsafe { stc_entry_take(entry) })
 
     /// Views of the entries, in no stated order (D44: traversal observes).
-    pub fn iter() -> UnorderedMapIter[K, V]:
+    pub fn iter() -> UnorderedMapIter[K, V]: into_iter()
+
+impl[K, V] IntoIter[(&K, &V)] for &UnorderedMap[K, V]:
+    type Iter = UnorderedMapIter[K, V]
+    move fn into_iter() -> UnorderedMapIter[K, V]:
         UnorderedMapIter { cursor: self.set.begin() }
 
 impl[K, V] Drop for UnorderedMap[K, V]:

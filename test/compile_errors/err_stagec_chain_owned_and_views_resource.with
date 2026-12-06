@@ -1,0 +1,16 @@
+//! expect-check-fail: cannot combine owned `Tok` elements with observed `&Tok` views from `ys`
+//! expect-check-fail: ys.into_iter()
+//! expect-check-fail-not: cannot infer a single type for 'T'
+// Stage C (C.2, §13.5): `xs.into_iter() |> chain(ys)` over non-Copy resource
+// `List[Tok]` is rejected at the call site with the tailored owned-vs-views
+// diagnostic naming `ys.into_iter()`.
+
+resource type Tok { id: i32 }
+
+impl Drop for Tok:
+    move fn drop(): ()
+
+fn main:
+    let xs: List[Tok] = [Tok { id: 1 }]
+    let ys: List[Tok] = [Tok { id: 2 }]
+    let _ = xs.into_iter() |> chain(ys) |> collect[List]()
