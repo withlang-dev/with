@@ -37,3 +37,5 @@
 - `sema_iter_adapter_name` was removed from Sema, and under #3747 (D267 Phase 2) `std_iter_adapter_fn` is retired in turn: stdlib iterator adapters are ordinary `extend[T] Iter[T]:` methods in scope (§9.5, §11.4), discovered through the same extension lookup any user package uses (D65).
 
 **Reopens if** lazy method-call iteration causes widespread silent misuse that the iterator diagnostics (`index`, `.len()`, struct field storage, function return) fail to catch at compile time, or if a sequence type needs a distinct own-method meaning for an iterator adapter name that breaks existing code.
+
+**Amended (2026-12-06, D273 — Stage C):** Reworded from canonical observing `.iter()` lookup to observing `impl IntoIter for &Self` (`(&seq).into_iter()`, §13.2a, §13.5). All 17 standard collections implement `IntoIter` on `&Coll`, and user collections implement `IntoIter` on `&MyColl` without requiring `.iter()`. Temporaries receive no different meaning from named bindings (never implicitly consuming). See `2026-12-06-D273-into-iter-and-observing-iteration.md`.

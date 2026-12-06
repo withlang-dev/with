@@ -12,7 +12,7 @@ gen fn each() -> E:
     yield E.Key(&k)
 
 gen fn items(xs: &List[K]) -> V:
-    for x in xs: yield V { k: x }
+    for x in xs.iter_ref(): yield V { k: x }
 
 fn first(xs: &List[K]) -> V:
     for e in items(xs):

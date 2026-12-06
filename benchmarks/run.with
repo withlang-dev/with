@@ -492,8 +492,8 @@ fn is_release(c: &Cell): c.status == "ok" and (c.level == "O3" or c.level == "re
 fn best_of(values: &List[f64]) -> Option[f64]:
     var best: Option[f64] = None
     for v in values:
-        if *v == 0.0: continue
-        if best.is_none() or *v < best.unwrap(): best = Some(*v)
+        if v == 0.0: continue
+        if best.is_none() or v < best.unwrap(): best = Some(v)
     best
 
 type Options {

@@ -10,7 +10,7 @@ type Deck { cards: List[i32] }
 
 type DeckIter ephemeral { cards: &List[i32], i: i32 }
 
-impl DeckIter:
+impl Iter[i32] for DeckIter:
     mut fn next() -> Option[i32]:
         if self.i >= self.cards.len32():
             return None
@@ -18,8 +18,12 @@ impl DeckIter:
         self.i += 1
         Some(v)
 
+impl IntoIter[i32] for &Deck:
+    type Iter = DeckIter
+    move fn into_iter() -> DeckIter: DeckIter { cards: &self.cards, i: 0 }
+
 impl Deck:
-    fn iter() -> DeckIter: DeckIter { cards: &self.cards, i: 0 }
+    fn iter() -> DeckIter: self.into_iter()
     fn len(): self.cards.len32()
 
 fn doubled(d: &Deck) -> str:

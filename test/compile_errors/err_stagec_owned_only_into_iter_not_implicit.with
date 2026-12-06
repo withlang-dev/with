@@ -1,0 +1,23 @@
+//! expect-check-fail: cannot iterate over `OwnedOnly`
+// Stage C (§13.2a, §13.5): a type implementing ONLY consuming `IntoIter` on
+// `Self` (and NOT on `&Self`) does NOT implicitly iterate — not even when
+// the expression is a temporary. Consuming iteration must be spelled `.into_iter()`.
+
+type OwnedOnly { n: i32 }
+type OwnedOnlyIter { left: i32 }
+
+impl Iter[i32] for OwnedOnlyIter:
+    mut fn next() -> Option[i32]:
+        if self.left <= 0: return None
+        self.left -= 1
+        Some(self.left)
+
+impl IntoIter[i32] for OwnedOnly:
+    type Iter = OwnedOnlyIter
+    move fn into_iter() -> OwnedOnlyIter: OwnedOnlyIter { left: self.n }
+
+fn make_owned() -> OwnedOnly: OwnedOnly { n: 3 }
+
+fn main:
+    for x in make_owned():
+        print(x)

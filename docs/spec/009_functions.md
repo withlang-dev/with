@@ -700,19 +700,22 @@ Stage lookup uses the piped value as a receiver when an applicable instance or
 extension method named `f` exists (including constrained trait extensions in
 scope for traits the value's type implements, §9.5, §11.4), so `x |> f(a)`
 resolves as `x.f(a)`; that method takes precedence over a same-named free
-function. When `x` is a sequence with no method named `f` and its canonical
-observing `.iter()` returns an iterator with an applicable `f` (inherent or
-extension in scope on the concrete iterator or on `Iter[T]`), the stage iterates
-`x` (§13.5, D142, D266) — so pipeline stage resolution tries the value's own
-applicable method first, then the iterator's applicable method, and then the
-ordinary free-function form
-`f(x, a)` (and `x.f(a)` resolves through the same first two steps).
+function. When `x` is a sequence with no method named `f`, does not implement
+`Iter` directly, and its shared view `&Self` implements `IntoIter` whose
+`Self.Iter` has an applicable `f` (inherent or extension in scope on the
+concrete iterator or on `Iter[T]`), the stage iterates `x` via
+`(&x).into_iter()` (§13.5, D142, D266) — so pipeline stage resolution tries
+the value's own applicable method first, then the observing iterator's
+applicable method, and then the ordinary free-function form `f(x, a)` (and
+`x.f(a)` resolves through the same first two steps).
 
-When ordinary pipeline resolution cannot apply a free function because the piped
-value does not satisfy its first parameter's iterator constraint, resolution is
-attempted with the value's canonical observing iterator. The resulting call must
-satisfy all ordinary type, ownership and applicability requirements. Ambiguity
-is an error.
+When ordinary pipeline resolution cannot apply a free function because the
+piped value (or any argument in an `Iter`-constrained parameter position,
+§13.5) does not satisfy its parameter's `Iter` constraint, resolution is
+attempted with the observing iterator returned by `IntoIter.into_iter()` on
+that argument's shared view (`&arg`). A consuming `IntoIter` on an owned
+collection is never selected implicitly. The resulting call must satisfy all
+ordinary type, ownership and applicability requirements. Ambiguity is an error.
 
 A generic method is applicable at a stage only when the stage can
 instantiate it: every type parameter is determined by the piped value,

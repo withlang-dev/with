@@ -1,0 +1,26 @@
+//! expect-check-fail: cannot iterate over `LegacyBag[i32]`: `&LegacyBag[i32]` does not implement `IntoIter` (§13.2a, §13.5)
+//! expect-check-fail: `LegacyBag[i32]` defines `fn iter() -> LegacyBagIter[i32]` (yielding `Iter[&i32]`)
+//! expect-check-fail: impl[T] IntoIter[&T] for &LegacyBag[T]:
+//! expect-check-fail: move fn into_iter() -> LegacyBagIter[T]: self.iter()
+// Stage C (C.5, §13.2a, §13.5): implicit iteration on a legacy `fn iter()`-only
+// user collection emits the exact migration diagnostic with a copy-pasteable
+// 3-line `impl IntoIter` block forwarding to `self.iter()`.
+
+pub type LegacyBag[T] { items: List[T] }
+pub type LegacyBagIter[T] ephemeral { bag: &LegacyBag[T], idx: isize }
+
+impl[T] Iter[&T] for LegacyBagIter[T]:
+    mut fn next() -> Option[&T]:
+        if self.idx >= self.bag.items.len():
+            return None
+        let i = self.idx
+        self.idx += 1
+        Some(&self.bag.items[i])
+
+impl[T] LegacyBag[T]:
+    pub fn iter() -> LegacyBagIter[T]: LegacyBagIter { bag: self, idx: 0 }
+
+fn main:
+    let bag: LegacyBag[i32] = LegacyBag { items: [1, 2, 3] }
+    for x in bag:
+        print(x)

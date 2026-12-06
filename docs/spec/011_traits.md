@@ -499,6 +499,7 @@ and these five forwarded implementations participate in coherence (§11.4,
 | Trait | Unlocks | Syntax |
 |-------|---------|--------|
 | `Iter[T]` | `for` loops | `for x in expr:` |
+| `IntoIter[T]` | Implicit & explicit iteration | `for x in expr:`, `|>`, `expr.adapter(...)`, `Iter`-constrained arguments, `expr.into_iter()` |
 | `Contains[T]` | Membership test | `x in collection`, `x not in collection` |
 | `IndexGet[I, O]` | Subscript read | `expr[index]` |
 | `IndexPlace[I, O]` | Subscript read/write (place) | `expr[index] = val` |

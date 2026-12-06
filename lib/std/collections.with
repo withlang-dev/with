@@ -457,18 +457,23 @@ impl[K: Ord + Clone, V] BTreeMap[K, V]:
 
     // D44: traversal observes. Each yields views into the entries, in key order.
     @[iter_of_self]
-    pub fn iter() -> BTreeMapIter[K, V]:
-        var cursor = mlib_slot_tree_it_s {}
-        var word_cursor = mlib_word_tree_it_s { pair: mlib_word_tree_pair_s {} }
-        comptime if btree_is_word[K](): unsafe { mlib_word_tree_it(&raw mut word_cursor, word_handle(&self.words)) }
-        else: unsafe { mlib_slot_tree_it(&raw mut cursor, btree_handle(&self.tree)) }
-        BTreeMapIter { cursor: cursor, word_cursor: word_cursor }
+    pub fn iter() -> BTreeMapIter[K, V]: into_iter()
 
     @[iter_of_self]
     pub fn keys() -> BTreeMapKeys[K, V]: BTreeMapKeys { entries: self.iter() }
 
     @[iter_of_self]
     pub fn values() -> BTreeMapValues[K, V]: BTreeMapValues { entries: self.iter() }
+
+impl[K: Ord, V] IntoIter[(&K, &V)] for &BTreeMap[K, V]:
+    type Iter = BTreeMapIter[K, V]
+    @[iter_of_self]
+    move fn into_iter() -> BTreeMapIter[K, V]:
+        var cursor = mlib_slot_tree_it_s {}
+        var word_cursor = mlib_word_tree_it_s { pair: mlib_word_tree_pair_s {} }
+        comptime if btree_is_word[K](): unsafe { mlib_word_tree_it(&raw mut word_cursor, word_handle(&self.words)) }
+        else: unsafe { mlib_slot_tree_it(&raw mut cursor, btree_handle(&self.tree)) }
+        BTreeMapIter { cursor: cursor, word_cursor: word_cursor }
 
 impl[K, V] BTreeMap[K, V]:
     // Every entry dropped and freed; the engine's own slots are its to clear.
@@ -758,7 +763,12 @@ impl[T: Ord + Clone] BTreeSet[T]:
 
     /// D44: traversal observes. Each element as a view, in order.
     @[iter_of_self]
-    pub fn iter() -> BTreeSetIter[T]:
+    pub fn iter() -> BTreeSetIter[T]: into_iter()
+
+impl[T] IntoIter[&T] for &BTreeSet[T]:
+    type Iter = BTreeSetIter[T]
+    @[iter_of_self]
+    move fn into_iter() -> BTreeSetIter[T]:
         var cursor = mlib_slot_tree_it_s {}
         var word_cursor = mlib_word_tree_it_s { pair: mlib_word_tree_pair_s {} }
         comptime if btree_is_word[T](): unsafe { mlib_word_tree_it(&raw mut word_cursor, word_handle(&self.words)) }
@@ -1126,7 +1136,7 @@ pub trait Iterable[T]:
 // inherent twin of the same name would register twice, D65).
 impl[T] Iterable[T] for List[T]:
     @[iter_of_self]
-    fn iter() -> ListIter[T]: ListIter { list: self, idx: 0 }
+    fn iter() -> ListIter[T]: into_iter()
 
 /// A slice's `iter()` (D142, §13.1): the view iterator a List has, over the
 /// slice's elements; `next()` yields `&T` through the element place. The
@@ -1198,14 +1208,14 @@ impl[T] List[T]:
 /// tail and the buffer through the owned List's ordinary drop.
 pub type ListIntoIter[T] { list: List[T] }
 
-/// Consuming-iteration capability (§13, D33): the collection moves in,
-/// elements move out. The loop-shaped `remove` — access observes,
-/// transfer is explicit (D27).
-pub trait IntoIter[T]:
-    move fn into_iter() -> ListIntoIter[T]
-
 impl[T] IntoIter[T] for List[T]:
+    type Iter = ListIntoIter[T]
     move fn into_iter() -> ListIntoIter[T]: ListIntoIter { list: self }
+
+impl[T] IntoIter[&T] for &List[T]:
+    type Iter = ListIter[T]
+    @[iter_of_self]
+    move fn into_iter() -> ListIter[T]: ListIter { list: self, idx: 0 }
 
 impl[T] Iter[T] for ListIntoIter[T]:
     // remove(0) is D27's proven element transfer, and the runtime takes the
@@ -1412,13 +1422,18 @@ impl[K, V] HashMap[K, V]:
         HashMapEntry { map_ptr: unsafe { *(&raw const self as *const i64) }, key }
 
     @[iter_of_self]
-    pub fn iter() -> MapIter[K, V]: MapIter { source: .Hash(self), at: 0 }
+    pub fn iter() -> MapIter[K, V]: into_iter()
 
     @[iter_of_self]
     pub fn keys() -> MapKeys[K, V]: MapKeys { source: .Hash(self), at: 0 }
 
     @[iter_of_self]
     pub fn values() -> MapValues[K, V]: MapValues { source: .Hash(self), at: 0 }
+
+impl[K, V] IntoIter[(&K, &V)] for &HashMap[K, V]:
+    type Iter = MapIter[K, V]
+    @[iter_of_self]
+    move fn into_iter() -> MapIter[K, V]: MapIter { source: .Hash(self), at: 0 }
 
 // The consuming traversals (D44): each entry moves out of the map once.
 // The entries move out together, last first, so each step pops the next in
@@ -1466,15 +1481,17 @@ impl[K, V] HashMap[K, V]:
         self.clear()
         MapIntoIter { entries: reversed }
 
-    pub move fn into_iter() -> MapIntoIter[K, V]:
-        var map = self
-        map.take_reversed()
-
     pub move fn into_keys() -> MapIntoKeys[K, V]: MapIntoKeys { entries: self.into_iter() }
 
     pub move fn into_values() -> MapIntoValues[K, V]: MapIntoValues { entries: self.into_iter() }
 
     pub mut fn drain() -> MapDrain[K, V]: MapDrain { entries: self.take_reversed() }
+
+impl[K, V] IntoIter[(K, V)] for HashMap[K, V]:
+    type Iter = MapIntoIter[K, V]
+    move fn into_iter() -> MapIntoIter[K, V]:
+        var map = self
+        map.take_reversed()
 
 impl[K: Ord + Clone, V] BTreeMap[K, V]:
     // Every entry, moved out, last first; the map is left empty.
@@ -1486,15 +1503,17 @@ impl[K: Ord + Clone, V] BTreeMap[K, V]:
                 None => break
         MapIntoIter { entries: reversed }
 
-    pub move fn into_iter() -> MapIntoIter[K, V]:
-        var map = self
-        map.take_reversed()
-
     pub move fn into_keys() -> MapIntoKeys[K, V]: MapIntoKeys { entries: self.into_iter() }
 
     pub move fn into_values() -> MapIntoValues[K, V]: MapIntoValues { entries: self.into_iter() }
 
     pub mut fn drain() -> MapDrain[K, V]: MapDrain { entries: self.take_reversed() }
+
+impl[K: Ord + Clone, V] IntoIter[(K, V)] for BTreeMap[K, V]:
+    type Iter = MapIntoIter[K, V]
+    move fn into_iter() -> MapIntoIter[K, V]:
+        var map = self
+        map.take_reversed()
 
 /// `set.iter()`, and what `for x in set` walks: each element as a view.
 pub type SetIter[T] ephemeral { set: &HashSet[T], at: i64 }
@@ -1557,7 +1576,12 @@ impl[T] HashSet[T]:
         unsafe { &*(p as *const T) }
 
     @[iter_of_self]
-    pub fn iter() -> SetIter[T]: SetIter { set: self, at: 0 }
+    pub fn iter() -> SetIter[T]: into_iter()
+
+impl[T] IntoIter[&T] for &HashSet[T]:
+    type Iter = SetIter[T]
+    @[iter_of_self]
+    move fn into_iter() -> SetIter[T]: SetIter { set: self, at: 0 }
 
 /// Lazy iterator adapter produced by `.map(f)`.
 pub type MappedIter[I, T, U] ephemeral { iter: I, f: fn(T) -> U }
@@ -1732,21 +1756,27 @@ impl[T, U, C: Iter[U], I: Iter[T]] Iter[U] for FlatMapped[T, U, C, I]:
 // The pending elements are the current collection's consuming iterator,
 // a field mutated in place (an `Option` payload matched out of a field is a
 // copy today, #2541).
-pub type FlatMappedInto[T, U, C, I] { inner: I, f: fn(T) -> C, pending: ListIntoIter[U] }
+pub type FlatMappedInto[T, U, C, I] where C: IntoIter[U] { inner: I, f: fn(T) -> C, current: List[C.Iter] }
 
 impl[T, U, C: IntoIter[U], I: Iter[T]] Iter[U] for FlatMappedInto[T, U, C, I]:
     mut fn next() -> Option[U]:
         loop:
-            match self.pending.next():
-                Some(x) => return Some(x)
+            match self.current.pop():
+                Some(c) =>
+                    var cur = c
+                    match cur.next():
+                        Some(x) =>
+                            self.current.push(cur)
+                            return Some(x)
+                        None => ()
                 None =>
                     match self.inner.next():
                         None => return None
-                        Some(x) => self.pending = (self.f)(x).into_iter()
+                        Some(x) => self.current.push((self.f)(x).into_iter())
 
 pub fn iter_flat_map_into[T, U, C: IntoIter[U], I: Iter[T]](iter: I, f: fn(T) -> C) -> FlatMappedInto[T, U, C, I]:
-    let none: List[U] = List.new()
-    FlatMappedInto { inner: iter, f, pending: none.into_iter() }
+    let none: List[C.Iter] = List.new()
+    FlatMappedInto { inner: iter, f, current: none }
 
 // ── §13.3 (#2943, D272): the lodash-grade operations ───────────────
 // Unified over `Iter[T]` via `Materialized[T]` (§3.8b).
@@ -1905,21 +1935,27 @@ impl[C: Iter[U], U, I: Iter[C]] Iter[U] for Flattened[C, U, I]:
                         None => return None
                         Some(c) => self.current.push(c)
 
-pub type FlattenedInto[C, U, I] { inner: I, pending: ListIntoIter[U] }
+pub type FlattenedInto[C, U, I] where C: IntoIter[U] { inner: I, current: List[C.Iter] }
 
 impl[C: IntoIter[U], U, I: Iter[C]] Iter[U] for FlattenedInto[C, U, I]:
     mut fn next() -> Option[U]:
         loop:
-            match self.pending.next():
-                Some(x) => return Some(x)
+            match self.current.pop():
+                Some(c) =>
+                    var cur = c
+                    match cur.next():
+                        Some(x) =>
+                            self.current.push(cur)
+                            return Some(x)
+                        None => ()
                 None =>
                     match self.inner.next():
                         None => return None
-                        Some(c) => self.pending = c.into_iter()
+                        Some(c) => self.current.push(c.into_iter())
 
 pub fn iter_flatten_into[I: Iter[C], C: IntoIter[U], U](iter: I) -> FlattenedInto[C, U, I]:
-    let none: List[U] = List.new()
-    FlattenedInto { inner: iter, pending: none.into_iter() }
+    let none: List[C.Iter] = List.new()
+    FlattenedInto { inner: iter, current: none }
 
 pub type FlattenedViews[T, I] { inner: I, cur: List[T], idx: isize }
 
