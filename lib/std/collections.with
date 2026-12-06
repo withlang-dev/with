@@ -1118,25 +1118,13 @@ impl[K: Copy, V] HashMapEntry[K, V]:
 pub type ListIter[T] ephemeral { list: &List[T], idx: isize }
 
 impl[T] List[T]:
+    /// Observing iterator over the list's elements (§13.1, §13.2a).
+    @[iter_of_self]
+    pub fn iter() -> ListIter[T]: into_iter()
+
     /// The same iterator under the name the #2145 rewrite used; every
     /// `iter()` now yields views.
     pub fn iter_ref() -> ListIter[T]: self.iter()
-
-/// Borrow-iteration capability for allocation-backed collection types
-/// (D33 naming: formerly misnamed `IntoIter`).
-/// §13.2: the borrow an iterator registers on its receiver is SHARED, so
-/// constructing one only reads the collection — a `&List` parameter iterates.
-/// (A trait method's receiver is explicit: plain `fn` in a trait declares a
-/// static method, per the parser's trait-impl receiver rule.)
-pub trait Iterable[T]:
-    fn iter(self: &Self) -> ListIter[T]
-
-// Iterable for List: the observing iterator over the elements, a view of
-// the list at position 0 (the trait impl is the one definition; an
-// inherent twin of the same name would register twice, D65).
-impl[T] Iterable[T] for List[T]:
-    @[iter_of_self]
-    fn iter() -> ListIter[T]: into_iter()
 
 /// A slice's `iter()` (D142, §13.1): the view iterator a List has, over the
 /// slice's elements; `next()` yields `&T` through the element place. The
@@ -1727,56 +1715,22 @@ pub fn iter_collect_btreemap[K, V, I: Iter[(K, V)]](iter: I) -> BTreeMap[Materia
             Some(p) => out.insert(p.0, p.1)
     out
 
-/// `it.flat_map(f)` where `f` builds a collection (`s.split(" ")` is a
-/// `List[str]`): each one moves in and its elements move out (IntoIter).
-/// `f` that yields an iterator is std.traits's FlatMapped.
-/// `it.flat_map(f)`: each element through `f`, which yields an iterator,
-/// those iterators' elements in order.
-// `current` holds the iterator being drained, or nothing: a List of at most
-// one, moved out to advance and moved back while it has more (an `Option`
-// payload matched out of a field is a copy today, #2541).
-pub type FlatMapped[T, U, C, I] { inner: I, f: fn(T) -> C, current: List[C] }
+/// `it.flat_map(f)`: each element through `f`, which yields any `IntoIter[U]`
+/// (an iterator, a collection, or a view of a collection), those elements in order.
+pub type FlatMapped[T, U, C, I] where C: IntoIter[U], I: Iter[T] { inner: I, f: fn(T) -> C, pending: Option[C.Iter] }
 
-impl[T, U, C: Iter[U], I: Iter[T]] Iter[U] for FlatMapped[T, U, C, I]:
+impl[T, U, C: IntoIter[U], I: Iter[T]] Iter[U] for FlatMapped[T, U, C, I]:
     mut fn next() -> Option[U]:
         loop:
-            match self.current.pop():
-                Some(c) =>
-                    var cur = c
+            match self.pending:
+                Some(cur) =>
                     match cur.next():
-                        Some(x) =>
-                            self.current.push(cur)
-                            return Some(x)
-                        None => ()
+                        Some(x) => return Some(x)
+                        None => self.pending = None
                 None =>
                     match self.inner.next():
+                        Some(x) => self.pending = Some((self.f)(x).into_iter())
                         None => return None
-                        Some(x) => self.current.push((self.f)(x))
-
-// The pending elements are the current collection's consuming iterator,
-// a field mutated in place (an `Option` payload matched out of a field is a
-// copy today, #2541).
-pub type FlatMappedInto[T, U, C, I] where C: IntoIter[U] { inner: I, f: fn(T) -> C, current: List[C.Iter] }
-
-impl[T, U, C: IntoIter[U], I: Iter[T]] Iter[U] for FlatMappedInto[T, U, C, I]:
-    mut fn next() -> Option[U]:
-        loop:
-            match self.current.pop():
-                Some(c) =>
-                    var cur = c
-                    match cur.next():
-                        Some(x) =>
-                            self.current.push(cur)
-                            return Some(x)
-                        None => ()
-                None =>
-                    match self.inner.next():
-                        None => return None
-                        Some(x) => self.current.push((self.f)(x).into_iter())
-
-pub fn iter_flat_map_into[T, U, C: IntoIter[U], I: Iter[T]](iter: I, f: fn(T) -> C) -> FlatMappedInto[T, U, C, I]:
-    let none: List[C.Iter] = List.new()
-    FlatMappedInto { inner: iter, f, current: none }
 
 // ── §13.3 (#2943, D272): the lodash-grade operations ───────────────
 // Unified over `Iter[T]` via `Materialized[T]` (§3.8b).
@@ -1914,70 +1868,27 @@ impl[T, I: Iter[T]] Iter[T] for Peekable[T, I]:
             Some(x) => Some(x)
             None => self.inner.next()
 
-/// `it.flatten()`: an iterator of iterators yields their elements in
-/// order; of collections (`IntoIter`), their elements move out; of views
-/// of Lists (`[[1, 2], [3]]` iterates `&List[T]`), the elements as values.
-pub type Flattened[C, U, I] { inner: I, current: List[C] }
+/// `it.flatten()`: an iterator of any `IntoIter[U]` (iterators, collections,
+/// or views of collections) yields their elements in order without copying
+/// or intermediate heap allocation (§13.3).
+pub type Flattened[C, U, I] where C: IntoIter[U], I: Iter[C] { inner: I, pending: Option[C.Iter] }
 
-impl[C: Iter[U], U, I: Iter[C]] Iter[U] for Flattened[C, U, I]:
+impl[C: IntoIter[U], U, I: Iter[C]] Iter[U] for Flattened[C, U, I]:
     mut fn next() -> Option[U]:
         loop:
-            match self.current.pop():
-                Some(c) =>
-                    var cur = c
+            match self.pending:
+                Some(cur) =>
                     match cur.next():
-                        Some(x) =>
-                            self.current.push(cur)
-                            return Some(x)
-                        None => ()
+                        Some(x) => return Some(x)
+                        None => self.pending = None
                 None =>
                     match self.inner.next():
+                        Some(c) => self.pending = Some(c.into_iter())
                         None => return None
-                        Some(c) => self.current.push(c)
-
-pub type FlattenedInto[C, U, I] where C: IntoIter[U] { inner: I, current: List[C.Iter] }
-
-impl[C: IntoIter[U], U, I: Iter[C]] Iter[U] for FlattenedInto[C, U, I]:
-    mut fn next() -> Option[U]:
-        loop:
-            match self.current.pop():
-                Some(c) =>
-                    var cur = c
-                    match cur.next():
-                        Some(x) =>
-                            self.current.push(cur)
-                            return Some(x)
-                        None => ()
-                None =>
-                    match self.inner.next():
-                        None => return None
-                        Some(c) => self.current.push(c.into_iter())
-
-pub fn iter_flatten_into[I: Iter[C], C: IntoIter[U], U](iter: I) -> FlattenedInto[C, U, I]:
-    let none: List[C.Iter] = List.new()
-    FlattenedInto { inner: iter, current: none }
-
-pub type FlattenedViews[T, I] { inner: I, cur: List[T], idx: isize }
-
-impl[T, I: Iter[&List[T]]] Iter[T] for FlattenedViews[T, I]:
-    mut fn next() -> Option[T]:
-        loop:
-            if self.idx < self.cur.len():
-                let x = self.cur[self.idx]
-                self.idx += 1
-                return Some(x)
-            match self.inner.next():
-                None => return None
-                Some(l) =>
-                    self.cur = l
-                    self.idx = 0
-
-pub fn iter_flatten_views[T, I: Iter[&List[T]]](iter: I) -> FlattenedViews[T, I]: FlattenedViews { inner: iter, cur: List.new(), idx: 0 }
 
 extend[T] Iter[T]:
-    pub move fn flat_map[U, C: Iter[U]](f: fn(T) -> C) -> FlatMapped[T, U, C, Self]:
-        let none: List[C] = List.new()
-        FlatMapped { inner: self, f, current: none }
+    pub move fn flat_map[U, C: IntoIter[U]](f: fn(T) -> C) -> FlatMapped[T, U, C, Self]:
+        FlatMapped { inner: self, f, pending: None }
 
     /// `it.sum()`: the elements added up from `Materialized[T].default()`.
     pub move fn sum() -> Materialized[T] where Materialized[T]: Default:
@@ -2174,8 +2085,8 @@ extend[A, B] Iter[(A, B)]:
                     seconds.push(pair.1)
         (firsts, seconds)
 
-extend[C: Iter[U], U] Iter[C]:
-    pub move fn flatten() -> Flattened[C, U, Self]: Flattened { inner: self, current: List.new() }
+extend[C: IntoIter[U], U] Iter[C]:
+    pub move fn flatten() -> Flattened[C, U, Self]: Flattened { inner: self, pending: None }
 
 // ── §13.3 standalone constructors ───────────────────────────────────
 

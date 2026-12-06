@@ -1,0 +1,138 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+// D273 Stage D: consuming `flatten` and `flat_map` over `resource type Tok`
+// (plain moves, exact drop counts, early exit via `take(1)` and `break`,
+// and mid-iteration fiber unwind/cancel cleanup for both `Flattened` and
+// `FlatMapped`, proving `pending: Option[C.Iter]` and remaining `inner`
+// groups drop every Tok exact once with leak count=0).
+use std.task.Task
+use std.collections.Atomic
+
+extern fn with_fiber_live_fibers() -> i32
+extern fn with_runtime_run_one_step()
+
+var g_tok_drops: Atomic[i32]
+var g_resumed: Atomic[i32]
+
+resource type Tok { label: str }
+
+impl Drop for Tok:
+    move fn drop():
+        g_tok_drops.fetch_add(1, .SeqCst)
+
+fn make_tok_list(prefix: i32) -> List[Tok]:
+    [Tok { label: f"{prefix}-a" }, Tok { label: f"{prefix}-b" }]
+
+fn make_groups() -> List[List[Tok]]:
+    let g1: List[Tok] = [Tok { label: f"g1-{0}" }, Tok { label: f"g1-{1}" }]
+    let g2: List[Tok] = []
+    let g3: List[Tok] = [Tok { label: f"g3-{0}" }, Tok { label: f"g3-{1}" }]
+    let g4: List[Tok] = [Tok { label: f"g4-{0}" }]
+    [g1, g2, g3, g4]
+
+async fn tick() -> i32: 1
+
+async fn forever_wait() -> i32:
+    while true:
+        let _ = tick().await
+    0
+
+async fn unwind_flatten_mid_iter() -> i32:
+    let groups = make_groups()
+    var seen = 0
+    for t in groups.into_iter() |> flatten:
+        seen += 1
+        if seen == 1:
+            let _ = forever_wait().await
+    g_resumed.fetch_add(1, .SeqCst)
+    seen
+
+async fn unwind_flat_map_mid_iter() -> i32:
+    let ids: List[i32] = [1, 2, 3]
+    var seen = 0
+    for t in ids.into_iter() |> flat_map(x => make_tok_list(x)):
+        seen += 1
+        if seen == 1:
+            let _ = forever_wait().await
+    g_resumed.fetch_add(1, .SeqCst)
+    seen
+
+async fn cancel_inside_flat_map_closure() -> i32:
+    let ids: List[i32] = [10, 20]
+    let out: List[Tok] = ids.into_iter() |> flat_map(x => if x == 10: make_tok_list(x) else: make_tok_list(forever_wait().await)) |> collect[List]()
+    g_resumed.fetch_add(1, .SeqCst)
+    out.len() as i32
+
+fn cancel_while_suspended(p: Task[i32]) -> i32:
+    let baseline = with_fiber_live_fibers()
+    var steps = 0
+    while with_fiber_live_fibers() < baseline + 2 and steps < 128:
+        with_runtime_run_one_step()
+        steps += 1
+    p.cancel()
+    p.join_cleanup()
+    var drain = 0
+    while drain < 64:
+        with_runtime_run_one_step()
+        drain += 1
+    with_fiber_live_fibers()
+
+fn main:
+    // 1. Consuming flatten: plain moves, exact drops.
+    if true:
+        let groups = make_groups()
+        let flat: List[Tok] = groups.into_iter() |> flatten |> collect[List]()
+        assert(flat.len() == 5)
+        assert(flat[0].label == "g1-0")
+        assert(flat[4].label == "g4-0")
+        assert(g_tok_drops.load(.SeqCst) == 0)
+    assert(g_tok_drops.load(.SeqCst) == 5)
+
+    // 2. Consuming flat_map: plain moves, exact drops.
+    if true:
+        let xs: List[i32] = [1, 2, 3]
+        let flat: List[Tok] = xs |> flat_map(x => make_tok_list(x)) |> collect[List]()
+        assert(flat.len() == 6)
+        assert(flat[0].label == "1-a" and flat[5].label == "3-b")
+        assert(g_tok_drops.load(.SeqCst) == 5)
+    assert(g_tok_drops.load(.SeqCst) == 11)
+
+    // 3. Early exit via take(1): un-yielded tail of pending + untouched inner lists all drop once.
+    if true:
+        let groups = make_groups()
+        let first_one: List[Tok] = groups.into_iter() |> flatten |> take(1) |> collect[List]()
+        assert(first_one.len() == 1 and first_one[0].label == "g1-0")
+        // 4 remaining Toks (1 in pending tail + 3 in untouched inner groups) dropped already!
+        assert(g_tok_drops.load(.SeqCst) == 15)
+    assert(g_tok_drops.load(.SeqCst) == 16)
+
+    // 4. Early break inside `for t in groups.into_iter() |> flatten:`.
+    if true:
+        let groups = make_groups()
+        var first_label = ""
+        for t in groups.into_iter() |> flatten:
+            first_label = t.label.to_owned()
+            break
+        assert(first_label == "g1-0")
+    assert(g_tok_drops.load(.SeqCst) == 21)
+
+    // 5. Mid-iteration unwind/cancel cleanup while pending holds tail and inner holds untouched groups.
+    let baseline = with_fiber_live_fibers()
+    let live1 = cancel_while_suspended(unwind_flatten_mid_iter()) - baseline
+    assert(live1 == 0)
+    assert(g_resumed.load(.SeqCst) == 0)
+    assert(g_tok_drops.load(.SeqCst) == 26)
+
+    let live2 = cancel_while_suspended(unwind_flat_map_mid_iter()) - baseline
+    assert(live2 == 0)
+    assert(g_resumed.load(.SeqCst) == 0)
+    assert(g_tok_drops.load(.SeqCst) == 28)
+
+    // 6. Cancellation inside FlatMapped's own closure (`#2019`/`#2511`): already-collected
+    //    Toks from x==10 must unwind and drop exact once, caller never resumes.
+    let live3 = cancel_while_suspended(cancel_inside_flat_map_closure()) - baseline
+    assert(live3 == 0)
+    assert(g_resumed.load(.SeqCst) == 0)
+    assert(g_tok_drops.load(.SeqCst) == 30)
+
+    print("ok")
