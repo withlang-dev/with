@@ -812,7 +812,7 @@ impl[T, I: Iter[T]] Iter[T] for Filtered[T, I]:
             match self.inner.next():
                 None => return None
                 Some(x) =>
-                    if (self.pred)(&x):
+                    if (self.pred)(x):
                         return Some(x)
 
 pub fn iter_filter[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Filtered[T, I]: Filtered { inner: iter, pred }
@@ -867,7 +867,7 @@ impl[T, I: Iter[T]] Iter[T] for TakenWhile[T, I]:
         match self.inner.next():
             None => None
             Some(x) =>
-                if (self.pred)(&x):
+                if (self.pred)(x):
                     Some(x)
                 else:
                     self.done = true
@@ -886,104 +886,11 @@ impl[T, I: Iter[T]] Iter[T] for SkippedWhile[T, I]:
             match self.inner.next():
                 None => return None
                 Some(x) =>
-                    if not (self.pred)(&x):
+                    if not (self.pred)(x):
                         self.dropping = false
                         return Some(x)
 
 pub fn iter_skip_while[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> SkippedWhile[T, I]: SkippedWhile { inner: iter, pred, dropping: true }
-
-// The predicate adapters over an iterator of views (`ListIter` yields
-// `&T`): the predicate reads the view itself, as element access hands it,
-// never a view of the view. The compiler dispatches `filter`, `take_while`,
-// `skip_while`, `any`, `all`, `none`, `find` and `position` over `Iter[&T]`
-// here (check_user_iter_method).
-pub type FilteredViews[T, I] { inner: I, pred: fn(&T) -> bool }
-
-impl[T, I: Iter[&T]] Iter[&T] for FilteredViews[T, I]:
-    mut fn next() -> Option[&T]:
-        loop:
-            match self.inner.next():
-                None => return None
-                Some(x) =>
-                    if (self.pred)(x):
-                        return x
-
-pub fn iter_filter_views[T, I: Iter[&T]](iter: I, pred: fn(&T) -> bool) -> FilteredViews[T, I]: FilteredViews { inner: iter, pred }
-
-pub type TakenWhileViews[T, I] { inner: I, pred: fn(&T) -> bool, done: bool }
-
-impl[T, I: Iter[&T]] Iter[&T] for TakenWhileViews[T, I]:
-    mut fn next() -> Option[&T]:
-        if self.done:
-            return None
-        match self.inner.next():
-            None => None
-            Some(x) =>
-                if (self.pred)(x): return Some(x)
-                self.done = true
-                None
-
-pub fn iter_take_while_views[T, I: Iter[&T]](iter: I, pred: fn(&T) -> bool) -> TakenWhileViews[T, I]: TakenWhileViews { inner: iter, pred, done: false }
-
-pub type SkippedWhileViews[T, I] { inner: I, pred: fn(&T) -> bool, dropping: bool }
-
-impl[T, I: Iter[&T]] Iter[&T] for SkippedWhileViews[T, I]:
-    mut fn next() -> Option[&T]:
-        if not self.dropping:
-            return self.inner.next()
-        loop:
-            match self.inner.next():
-                None => return None
-                Some(x) =>
-                    if not (self.pred)(x):
-                        self.dropping = false
-                        return x
-
-pub fn iter_skip_while_views[T, I: Iter[&T]](iter: I, pred: fn(&T) -> bool) -> SkippedWhileViews[T, I]: SkippedWhileViews { inner: iter, pred, dropping: true }
-
-pub fn iter_any_views[T, I: Iter[&T]](iter: I, pred: fn(&T) -> bool) -> bool:
-    var i = iter
-    while true:
-        match i.next():
-            None => return false
-            Some(x) =>
-                if pred(x):
-                    return true
-    false
-
-pub fn iter_all_views[T, I: Iter[&T]](iter: I, pred: fn(&T) -> bool) -> bool:
-    var i = iter
-    while true:
-        match i.next():
-            None => return true
-            Some(x) =>
-                if not pred(x):
-                    return false
-    true
-
-pub fn iter_none_views[T, I: Iter[&T]](iter: I, pred: fn(&T) -> bool) -> bool: not iter_any_views(iter, pred)
-
-pub fn iter_find_views[T, I: Iter[&T]](iter: I, pred: fn(&T) -> bool) -> Option[&T]:
-    var i = iter
-    while true:
-        match i.next():
-            None => return None
-            Some(x) =>
-                if pred(x):
-                    return x
-    None
-
-pub fn iter_position_views[T, I: Iter[&T]](iter: I, pred: fn(&T) -> bool) -> Option[i64]:
-    var i = iter
-    var at: i64 = 0
-    while true:
-        match i.next():
-            None => return None
-            Some(x) =>
-                if pred(x):
-                    return at
-                at = at + 1
-    None
 
 /// `it.enumerate()`: `(index, element)` pairs.
 pub type Enumerated[T, I] { inner: I, index: i64 }
@@ -1080,7 +987,7 @@ pub fn iter_any[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> bool:
         match i.next():
             None => return false
             Some(x) =>
-                if pred(&x):
+                if pred(x):
                     return true
     false
 
@@ -1090,7 +997,7 @@ pub fn iter_all[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> bool:
         match i.next():
             None => return true
             Some(x) =>
-                if not pred(&x):
+                if not pred(x):
                     return false
     true
 
@@ -1103,7 +1010,7 @@ pub fn iter_find[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Option[T]:
         match i.next():
             None => return None
             Some(x) =>
-                if pred(&x):
+                if pred(x):
                     return Some(x)
     None
 
@@ -1115,7 +1022,7 @@ pub fn iter_position[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> Option[i64
         match i.next():
             None => return None
             Some(x) =>
-                if pred(&x):
+                if pred(x):
                     return Some(n)
                 n += 1
     None

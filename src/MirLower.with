@@ -11055,18 +11055,40 @@ impl MirBuilder:
         0
 
     mut fn pattern_subject_ref_mutability(place: i32) -> i32:
-        let ty = place_local_type(place)
-        if ty == 0:
-            return -1
-        let resolved = sema.resolve_alias(ty as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_REF:
-            return -1
-        sema.get_type_d1(resolved)
+        var ty = place_local_type(place)
+        var ref_mut: i32 = -1
+        while ty != 0:
+            let resolved = sema.resolve_alias(ty as TypeId)
+            if sema.get_type_kind(resolved) != TypeKind.TY_REF:
+                return ref_mut
+            let layer_mut = sema.get_type_d1(resolved)
+            if ref_mut < 0 or layer_mut == 0:
+                ref_mut = layer_mut
+            ty = sema.get_type_d0(resolved)
+        ref_mut
 
     mut fn pattern_shape_place(place: i32) -> i32:
-        if pattern_subject_ref_mutability(place) >= 0:
-            return new_deref_place(place)
-        place
+        var cur = place
+        while pattern_subject_ref_mutability(cur) >= 0:
+            cur = new_deref_place(cur)
+        cur
+
+    // Peel outer reference layers down to `&dyn T` for trait-object patterns
+    // over nested views (`&&dyn T`, D139).
+    mut fn pattern_dyn_ref_place(place: i32) -> i32:
+        var cur = place
+        while true:
+            let ty = place_local_type(cur)
+            if ty == 0:
+                return cur
+            let resolved = sema.resolve_alias(ty as TypeId)
+            if sema.get_type_kind(resolved) != TypeKind.TY_REF:
+                return cur
+            let inner = sema.resolve_alias(sema.get_type_d0(resolved) as TypeId)
+            if sema.get_type_kind(inner) != TypeKind.TY_REF:
+                return cur
+            cur = new_deref_place(cur)
+        cur
 
     mut fn pattern_child_subject_place(parent_place: i32, child_place: i32, span: i32) -> i32:
         let ref_mut = pattern_subject_ref_mutability(parent_place)
@@ -11346,9 +11368,11 @@ impl MirBuilder:
         // Dyn trait typed-bind pattern: vtable comparison via intrinsic.
         if pk == NodeKind.NK_PAT_TYPED_BIND:
             let tb_type_sym = ast.get_data1(pat_node as NodeId)
-            // The subject is a `&dyn T` (Sema, #1860): the reference's
-            // pointee names the trait; the place's value is the fat pointer.
-            var tb_obj = sema.resolve_alias(place_local_type(scrutinee_place) as TypeId)
+            // The subject is a `&dyn T` (Sema, #1860; peeled from `&&dyn T`
+            // under D139): the reference's pointee names the trait; the place's
+            // value is the fat pointer.
+            let tb_ref_place = pattern_dyn_ref_place(scrutinee_place)
+            var tb_obj = sema.resolve_alias(place_local_type(tb_ref_place) as TypeId)
             if sema.get_type_kind(tb_obj) == TypeKind.TY_REF:
                 tb_obj = sema.resolve_alias(sema.get_type_d0(tb_obj) as TypeId)
             var tb_trait_sym: i32 = 0
@@ -11356,7 +11380,7 @@ impl MirBuilder:
                 tb_trait_sym = sema.get_type_d0(tb_obj)
             // Emit MirIntrinsic.DYN_VTABLE_CMP(scrutinee, type_sym, trait_sym) → bool
             let tb_fn_op = const_operand(ConstKind.CK_FN, 0, sema.ty_void)
-            let tb_scrutinee_op = body.new_operand(OperandKind.OK_COPY, scrutinee_place)
+            let tb_scrutinee_op = body.new_operand(OperandKind.OK_COPY, tb_ref_place)
             let tb_type_const = int_const_operand(tb_type_sym, sema.ty_i32)
             let tb_trait_const = int_const_operand(tb_trait_sym, sema.ty_i32)
             let tb_args: List[i32] = []
@@ -12451,9 +12475,10 @@ impl MirBuilder:
             if not sema.dyn_downcast_binding_types.contains(pat_node):
                 sema_phase_bug("BUG: a typed binding pattern reached MIR without Sema's downcast type (#1860)")
             let tb_concrete_ty: i32 = sema.dyn_downcast_binding_types.get(pat_node).unwrap()
+            let dc_ref_place = pattern_dyn_ref_place(scrutinee_place)
             // Emit MirIntrinsic.DYN_DOWNCAST(scrutinee, type_sym) → the object's address
             let dc_fn_op = const_operand(ConstKind.CK_FN, 0, sema.ty_void)
-            let dc_scrutinee_op = body.new_operand(OperandKind.OK_COPY, scrutinee_place)
+            let dc_scrutinee_op = body.new_operand(OperandKind.OK_COPY, dc_ref_place)
             let dc_type_const = int_const_operand(tb_type_sym, sema.ty_i32)
             let dc_args: List[i32] = []
             dc_args.push(dc_scrutinee_op)
