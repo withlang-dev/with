@@ -1,12 +1,10 @@
-//! expect-check-fail: 'Iterable' requires an explicit import (§18.1); add: use std.collections.Iterable
+//! expect-check-fail: 'Serialize' requires an explicit import (§18.1); add: use std.json.Serialize
 // D29 (§18.2 tier 5, #752): a non-prelude standard-library trait may not
 // resolve through tier 5 fallback in an `impl` header.
 type Num { v: i32 }
 
-impl Iterable[i32] for Num:
-    fn iter() -> ListIter[i32]:
-        let xs: List[i32] = []
-        xs.iter()
+impl Serialize for Num:
+    fn serialize() -> str: "1"
 
 fn main:
     print(1)

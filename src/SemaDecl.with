@@ -3677,6 +3677,14 @@ impl Sema:
                 emit_private_symbol_error(trait_sym, node)
                 in_impl_header = prev_in_impl_header
                 return
+        if not is_lang_trait and not trait_name_known(trait_sym) and std_gated_import_note(trait_sym).len() > 0:
+            let impl_td = if declared_target != 0: (type_decl_nodes_by_tid.get(declared_target) ?? 0) else: 0
+            let is_derived_impl = impl_td != 0 and ast.get_start(impl_td as NodeId) == ast.get_start(node as NodeId) and type_decl_has_derive(impl_td, trait_sym)
+            if not is_derived_impl:
+                rejected_impl_nodes.insert(node, 1)
+                emit_private_symbol_error(trait_sym, node)
+                in_impl_header = prev_in_impl_header
+                return
         in_impl_header = prev_in_impl_header
         if not is_lang_trait and not trait_name_known(trait_sym):
             rejected_impl_nodes.insert(node, 1)

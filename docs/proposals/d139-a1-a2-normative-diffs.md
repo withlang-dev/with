@@ -585,7 +585,7 @@ Applies cleanly (`patch -p1`) to `docs/spec/003_borrowing.md` and `docs/spec/013
 | **39** | All `pub fn iter_*_views` in `lib/std/` | `traits` (8) + `collections` (25) + `algorithms` (4) + `string` (1) + `random` (1) |
 | **40** | **Exact view twins retired by A1 + A2** (`41` view twins minus `iter_flatten_views`, handled in its own brief) | `39 - 1 + 2 = 40` (**9** by A1 alone + **31** by A2 + A1) |
 | **41** | All view-adaptation twins in `lib/std/` (`39` `iter_*_views` + `2` `iter_group_by_*view_keys`) | `39 + 2` |
-| **43** | All compiler-dispatched `iter_*` twins in `lib/std/` (`41` view twins + `2` `IntoIter` twins: `iter_flat_map_into`, `iter_flatten_into`) | `41 + 2` |
+| **43** | All compiler-dispatched `iter_*` twins in `lib/std/` (`41` view twins + `2` `IntoIter` twins: `iter_flat_map_into`, `iter_flatten_into`) — **all 43/43 now retired (40 by D272 A1+A2, final 3 by D273 Stage D)** | `41 + 2` |
 
 *(Non-iterator temporary-`List` in-place reorder fast paths — `list_sorted_owned`, `list_sorted_by_owned`, `list_sorted_with_owned`, `list_reversed_owned`, `list_shuffled_owned` — are not view twins and are unaffected by A1/A2.)*
 
@@ -630,13 +630,13 @@ Applies cleanly (`patch -p1`) to `docs/spec/003_borrowing.md` and `docs/spec/013
 | 28 | `iter_dedup_views` (`collections.with:2228`) | `iter_dedup` (`:2214`) | `values_from_views` | Retire via A2 |
 | 29 | `iter_unique_views` (`collections.with:2257`) | `iter_unique` (`:2243`) | `values_from_views` | Retire via A2 |
 | 30 | `iter_intersperse_views` (`collections.with:2295`) | `iter_intersperse` (`:2277`) | `values_from_views` | Retire via A2 |
-| 31 | `iter_flatten_views` (`collections.with:2391`) | `iter_flatten` (`:2358`) | `flatten` special case | **Out of A1+A2 scope (dedicated `flatten` brief)** |
+| 31 | `iter_flatten_views` (`collections.with:2391`) | `iter_flatten` (`:2358`) | `flatten` special case | **Retired in D273 Stage D** (unified onto `Flattened[C: IntoIter[U], U, I]` with `pending: Option[C.Iter]`) |
 | 32 | `iter_filter_map_views` (`collections.with:2406`) | `iter_filter_map` (`traits.with:833`) | `filter_map` special case | Retire via A1 *(also requires `FilterMapped.next()` origin propagation fix at `traits.with:831`)* |
 | 33 | `iter_group_by_views` (`collections.with:2428`) | `iter_group_by` (`:2410`) | `values_from_views` | Retire via A1 + A2 |
 | 34 | `iter_group_by_view_keys` (`collections.with:2446`) | `iter_group_by` (`:2410`) | `group_by` view-key dispatch | Retire via A1 + A2 |
 | 35 | `iter_group_by_owned_view_keys` (`collections.with:2462`) | `iter_group_by` (`:2410`) | `group_by` view-key dispatch | Retire via A1 + A2 |
-| 36 | `iter_flat_map_into` (`collections.with:1805`) | `iter_flat_map` (`:1786`) | `flat_map` `IntoIter` dispatch | `IntoIter` twin (not a view twin; handled with `flatten` brief) |
-| 37 | `iter_flatten_into` (`collections.with:2372`) | `iter_flatten` (`:2358`) | `flatten` `IntoIter` dispatch | `IntoIter` twin (not a view twin; handled with `flatten` brief) |
+| 36 | `iter_flat_map_into` (`collections.with:1805`) | `iter_flat_map` (`:1786`) | `flat_map` `IntoIter` dispatch | **Retired in D273 Stage D** (unified onto `FlatMapped[T, U, C: IntoIter[U], I]` with `pending: Option[C.Iter]`) |
+| 37 | `iter_flatten_into` (`collections.with:2372`) | `iter_flatten` (`:2358`) | `flatten` `IntoIter` dispatch | **Retired in D273 Stage D** (unified onto `Flattened[C: IntoIter[U], U, I]` with `pending: Option[C.Iter]`) |
 
 #### Group 3 — `lib/std/algorithms.with` (4 `_views` twins; all 4 retired by A2 + A1)
 
