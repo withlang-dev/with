@@ -1,0 +1,24 @@
+//! expect-error: wrong argument type in call to 'Bag.put'
+//! expect-error: wrong argument type in call to 'List.push'
+//! expect-check-fail-not: cannot infer a single type
+// D139 A3.1: when a generic method's receiver (`self`) has already fixed its
+// owner type parameters (`Bag[Res]`, `List[Res]`), passing `&Res` for a
+// consuming `T` parameter is a type mismatch against `Res`, not a generic
+// type-parameter inference conflict on `T`.
+
+type Res { id: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+type Bag[T] { items: List[T] }
+impl[T] Bag[T]:
+    mut fn put(x: T):
+        self.items.push(x)
+
+fn main:
+    var bag: Bag[Res] = Bag { items: [] }
+    var xs: List[Res] = []
+    let r = Res { id: 1 }
+    bag.put(&r)
+    xs.push(&r)
+    xs |> push(&r)

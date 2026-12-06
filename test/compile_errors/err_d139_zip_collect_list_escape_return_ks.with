@@ -1,0 +1,12 @@
+//! expect-error: returned ephemeral value may outlive its origin 'ks'
+// D139 Item 0: `zip |> collect[List]()` cannot return a `List` of views past
+// local source `ks`.
+
+fn escape_ks(vs: &List[i32]) -> List[(&str, &i32)]:
+    let ks: List[str] = ["a", "b"]
+    ks.iter().zip(vs.iter()) |> collect[List]()
+
+fn main:
+    let vs: List[i32] = [1, 2]
+    let pairs = escape_ks(&vs)
+    print(f"{pairs.len()}")

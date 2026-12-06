@@ -1,0 +1,10 @@
+//! expect-error: cannot mutate `ks` while `pairs` is a live view into it
+// D139 Item 0: mutating `ks` while `zip |> collect[List]()` views are live is
+// rejected statically by the borrow checker.
+
+fn main:
+    var ks: List[str] = ["a", "b"]
+    var vs: List[i32] = [1, 2]
+    let pairs = ks.iter().zip(vs.iter()) |> collect[List]()
+    ks.push("c")
+    print(f"{pairs[0].0}")

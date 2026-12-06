@@ -1,0 +1,25 @@
+//! expect-error: type '&i32' does not implement trait 'Custom'
+//! expect-error: type '&Boxed' does not implement trait 'Custom'
+//! expect-check-fail-not: undefined variable
+// D139 A3.2: observing-trait forwarding applies only to the observing traits
+// (`Eq`, `Ord`, `Key`, `Display`, `Debug`); arbitrary user-defined traits are
+// NOT forwarded through `&T`.
+
+trait Custom:
+    fn foo(self: &Self) -> i32
+
+impl Custom for i32:
+    fn foo() -> i32: *self + 1
+
+type Boxed { n: i32 }
+impl Custom for Boxed:
+    fn foo() -> i32: self.n + 1
+
+fn call_custom[T: Custom](x: T) -> i32: x.foo()
+
+fn main:
+    let n: i32 = 41
+    let b = Boxed { n: 41 }
+    let a = call_custom(&n)
+    let c = call_custom(&b)
+    print(f"{a} {c}")

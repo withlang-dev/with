@@ -1,0 +1,22 @@
+//! expect-stdout: pairs=2 a=10 b=20
+//! expect-stdout: map=2 a=10 b=20
+// D139 Item 0 (positive): returning `zip |> collect[List]()` and
+// `zip |> collect[HashMap]()` from a function whose zipped sources are both
+// caller-visible borrowed parameters (`ks: &List[str]`, `vs: &List[isize]`) is
+// accepted and runs cleanly.
+
+fn collect_pairs(ks: &List[str], vs: &List[isize]) -> List[(&str, &isize)]:
+    ks.iter().zip(vs.iter()) |> collect[List]()
+
+fn collect_map(ks: &List[str], vs: &List[isize]) -> HashMap[&str, &isize]:
+    ks.iter().zip(vs.iter()) |> collect[HashMap]()
+
+fn main:
+    let ks: List[str] = ["a", "b"]
+    let vs: List[isize] = [10, 20]
+    let pairs = collect_pairs(&ks, &vs)
+    print(f"pairs={pairs.len()} {pairs[0].0}={*pairs[0].1} {pairs[1].0}={*pairs[1].1}")
+    let m = collect_map(&ks, &vs)
+    let k0 = "a"
+    let k1 = "b"
+    print(f"map={m.len()} a={**m.get(&k0).unwrap()} b={**m.get(&k1).unwrap()}")

@@ -2492,14 +2492,13 @@ impl Codegen:
             let rhs_live = mir_eq_live_type(rhs_sema)
             if sema.get_type_kind(lhs_live as TypeId) == TypeKind.TY_REF and sema.get_type_kind(rhs_live as TypeId) == TypeKind.TY_REF:
                 let pointee = sema.get_type_d0(lhs_live as TypeId)
-                if mir_compare_dispatch_kind(pointee) == 2:
-                    let pointee_ty = mir_sema_type_to_llvm(pointee)
-                    if pointee_ty != 0:
-                        binop_route = "view-pointee"
-                        let equal = mir_emit_eq_ptrs(lhs_cmp, rhs_cmp, pointee_ty, pointee)
-                        if op == BinaryOp.OP_EQ:
-                            return equal
-                        return wl_build_not(builder, equal)
+                let pointee_ty = mir_sema_type_to_llvm(pointee)
+                if pointee_ty != 0:
+                    binop_route = "view-pointee"
+                    let equal = mir_emit_eq_ptrs(lhs_cmp, rhs_cmp, pointee_ty, pointee)
+                    if op == BinaryOp.OP_EQ:
+                        return equal
+                    return wl_build_not(builder, equal)
 
         0
 
@@ -2814,6 +2813,17 @@ impl Codegen:
     // part with no order is a reported BUG, never an `icmp` on an aggregate.
 
     mut fn mir_build_order_from_sema(op: i32, lhs: i64, rhs: i64, lhs_sema: i32, rhs_sema: i32) -> i64:
+        let lhs_live = mir_eq_live_type(lhs_sema)
+        let rhs_live = mir_eq_live_type(rhs_sema)
+        if sema.get_type_kind(lhs_live as TypeId) == TypeKind.TY_REF and sema.get_type_kind(rhs_live as TypeId) == TypeKind.TY_REF and wl_get_type_kind(wl_type_of(lhs)) == wl_pointer_type_kind() and wl_get_type_kind(wl_type_of(rhs)) == wl_pointer_type_kind():
+            let pointee = sema.get_type_d0(lhs_live as TypeId)
+            let pointee_ty = mir_sema_type_to_llvm(pointee)
+            if pointee_ty != 0:
+                binop_route = "view-order"
+                let order = mir_emit_cmp_ptrs(lhs, rhs, pointee_ty, pointee)
+                let zero = wl_const_int(wl_i32_type(context), 0, 0)
+                let pred = if op == BinaryOp.OP_LT: wl_int_slt() else if op == BinaryOp.OP_GT: wl_int_sgt() else if op == BinaryOp.OP_LTE: wl_int_sle() else: wl_int_sge()
+                return wl_build_icmp(builder, pred, order, zero)
         if mir_compare_dispatch_kind(lhs_sema) != 2 or mir_compare_dispatch_kind(rhs_sema) != 2:
             return 0
         let ty = wl_type_of(lhs)

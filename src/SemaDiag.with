@@ -415,6 +415,17 @@ impl Sema:
             diag.add_help(help)
         diags.emit(diag)
 
+    mut fn emit_error_with_note_and_help(msg: &str, node: i32, note: &str, help: &str, origin_file: &str = __FILE__, origin_line: u32 = __LINE__, origin_fn: &str = __FN__):
+        if suppress_errors != 0:
+            return
+        let diag = Diagnostic.err(facade_render_shown_names(msg), diagnostic_node_span(node))
+        diag.set_origin(origin_file, origin_fn, origin_line as i32, node)
+        if note.len() > 0:
+            diag.add_note(note)
+        if help.len() > 0:
+            diag.add_help(help)
+        diags.emit(diag)
+
     // An error that also points at a second place: where the fact it rests
     // on came from.
     mut fn emit_error_with_label(msg: &str, node: i32, label_node: i32, label: &str, origin_file: &str = __FILE__, origin_line: u32 = __LINE__, origin_fn: &str = __FN__):

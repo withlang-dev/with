@@ -1,0 +1,12 @@
+//! expect-error: escaping closure cannot capture ephemeral
+// D139 Item 0: sending the `List` of views from `zip |> collect[List]()` to
+// another OS thread (`spawn_os`) is rejected statically.
+
+use std.thread
+
+fn main:
+    let ks: List[str] = ["a", "b"]
+    let vs: List[i32] = [1, 2]
+    let got = ks.iter().zip(vs.iter()) |> collect[List]()
+    let h = spawn_os(move () => got.len())
+    let _ = join(h)

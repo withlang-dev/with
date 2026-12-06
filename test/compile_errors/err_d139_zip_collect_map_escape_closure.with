@@ -1,0 +1,14 @@
+//! expect-error: escaping closure cannot capture ephemeral
+// D139 Item 0: returning an escaping `move () =>` closure capturing the
+// `HashMap` of views from `zip |> collect[HashMap]()` past local `ks`/`vs` is
+// rejected.
+
+fn escape_closure() -> fn() -> isize:
+    let ks: List[str] = ["a", "b"]
+    let vs: List[i32] = [1, 2]
+    let got = ks.iter().zip(vs.iter()) |> collect[HashMap]()
+    move () => got.len()
+
+fn main:
+    let f = escape_closure()
+    print(f"{f()}")
