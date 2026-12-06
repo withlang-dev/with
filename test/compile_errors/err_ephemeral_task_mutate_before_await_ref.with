@@ -1,0 +1,12 @@
+//! expect-check-fail: cannot
+
+use std.task
+
+async fn work(s: &str) -> str:
+    s.to_owned()
+
+fn main:
+    var s = f"alpha-{1}"
+    let t = work(&s)
+    s = f"beta-{2}"
+    print(t.await)

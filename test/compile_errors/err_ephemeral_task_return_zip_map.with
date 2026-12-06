@@ -1,0 +1,16 @@
+//! expect-check-fail: returned ephemeral value may outlive its origin
+
+use std.task
+
+async fn work(m: HashMap[&str, &isize]) -> str:
+    f"{m.len()}"
+
+fn make_task() -> Task[str]:
+    let ks = [f"alpha-{1}", f"beta-{2}"]
+    let vs = [10, 20]
+    let got = ks.iter().zip(vs.iter()) |> collect[HashMap]()
+    work(move got)
+
+fn main:
+    let t = make_task()
+    print(t.await)

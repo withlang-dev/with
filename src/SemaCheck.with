@@ -10789,26 +10789,67 @@ impl Sema:
         task_param_consumed_memo.insert(key, result)
         result
 
+    mut fn async_block_capture_borrows_place(node: i32, ci: i32) -> bool:
+        let cap_sym = closure_capture_summary_sym(node, ci)
+        let cap_ty = scope_lookup(cap_sym)
+        if cap_ty <= 0:
+            return false
+        if get_type_kind(resolve_alias(cap_ty as TypeId)) == TypeKind.TY_REF:
+            return true
+        if callable_param_is_view(cap_sym, cap_ty):
+            return true
+        let consumed = (closure_capture_summary_eff(node, ci) & EFF_CONSUME) != 0
+        not consumed and type_needs_drop(cap_ty) != 0
+
+    mut fn async_block_capture_is_ephemeral(node: i32, ci: i32) -> bool:
+        let cap_sym = closure_capture_summary_sym(node, ci)
+        if scope_lookup_is_ephemeral_value(cap_sym) or scope_lookup_is_ephemeral_task(cap_sym):
+            return true
+        if binding_view_dep_count(cap_sym) > 0 or binding_view_origin_mask(cap_sym) != 0:
+            return true
+        let cap_ty = scope_lookup(cap_sym)
+        if cap_ty > 0 and type_is_ephemeral_value(cap_ty):
+            return true
+        async_block_capture_borrows_place(node, ci)
+
     mut fn expr_is_ephemeral_task(node: i32) -> bool:
         if node == 0:
             return false
         let kind = ast.kind(node as NodeId)
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND:
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG:
             return expr_is_ephemeral_task(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_IDENT:
             return scope_lookup_is_ephemeral_task(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_ASYNC_BLOCK:
+            for ci in 0..closure_capture_summary_count(node):
+                if async_block_capture_is_ephemeral(node, ci):
+                    return true
             return expr_is_ephemeral_value(ast.get_data0(node as NodeId))
-        if kind == NodeKind.NK_CALL:
-            let callee = ast.get_data0(node as NodeId)
-            if ast.kind(callee as NodeId) == NodeKind.NK_IDENT:
-                let fn_sym = ast.get_data0(callee as NodeId)
-                if task_fns.contains(fn_sym):
-                    let args_start = ast.get_data1(node as NodeId)
-                    let arg_count = ast.get_data2(node as NodeId)
-                    for ai in 0..arg_count:
-                        if expr_is_ephemeral_value(ast.get_extra(args_start + ai)):
-                            return true
+        if kind == NodeKind.NK_BLOCK:
+            return expr_is_ephemeral_task(ast.get_data2(node as NodeId))
+        if kind == NodeKind.NK_IF_EXPR:
+            return expr_is_ephemeral_task(ast.get_data1(node as NodeId)) or expr_is_ephemeral_task(ast.get_data2(node as NodeId))
+        if kind == NodeKind.NK_MATCH:
+            for arm_body in match_arm_bodies(node):
+                if expr_is_ephemeral_task(arm_body):
+                    return true
+            return false
+        if kind == NodeKind.NK_CALL or kind == NodeKind.NK_PIPELINE:
+            if expr_is_task_value(node) and (expr_view_dep_count(node) > 0 or expr_view_origin_mask(node) != 0 or expr_view_into_temporary.contains(node)):
+                return true
+            if kind == NodeKind.NK_CALL:
+                let callee = ast.get_data0(node as NodeId)
+                if ast.kind(callee as NodeId) == NodeKind.NK_IDENT:
+                    let fn_sym = ast.get_data0(callee as NodeId)
+                    if task_fns.contains(fn_sym):
+                        let args_start = ast.get_data1(node as NodeId)
+                        let arg_count = ast.get_data2(node as NodeId)
+                        let sig_idx = get_sig(fn_sym)
+                        for ai in 0..arg_count:
+                            if expr_is_ephemeral_value(ast.get_extra(args_start + ai)):
+                                return true
+                            if sig_idx >= 0 and ai < sig_get_param_count(sig_idx) and param_is_by_reference(sig_param_type(sig_idx, ai)):
+                                return true
             return false
         false
 
@@ -10838,6 +10879,7 @@ impl Sema:
         if task_param_consumed_summary(callee_sym, param_i) != 0:
             return
         if in_unsafe != 0:
+            note_unsafe_operation()
             return
         let callee_name = if callee_sym != 0: safe_symbol_text(callee_sym) else: "callable value"
         emit_error("ephemeral Task may escape: callee '" ++ callee_name ++ "' is not proven to consume it; await it in scope, pass by reference, or make the callee consume it", arg_node)
@@ -10852,7 +10894,7 @@ impl Sema:
         if node == 0:
             return false
         let kind = ast.kind(node as NodeId)
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND:
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG:
             return expr_is_ephemeral_value(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_IDENT:
             let sym = ast.get_data0(node as NodeId)
@@ -10970,6 +11012,8 @@ impl Sema:
                 if scope_lookup_is_ephemeral_value(cap_sym) or callable_param_is_view(cap_sym, scope_lookup(cap_sym)):
                     return true
             return false
+        if kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_PIPELINE or kind == NodeKind.NK_BLOCK or kind == NodeKind.NK_IF_EXPR or kind == NodeKind.NK_MATCH:
+            return expr_is_ephemeral_task(node)
         false
 
     // §12.4 / D63 (#1698): a callable parameter of the function being
@@ -19364,6 +19408,17 @@ impl Sema:
                 if is_view:
                     out = push_unique_i32(out, cap_sym)
             return out
+        if kind == NodeKind.NK_ASYNC_BLOCK:
+            // §14.22: an `async:` block spawns a fiber holding its captures;
+            // every captured view's origins and every borrowed place it holds
+            // tie the resulting `Task` to those origins.
+            for ci in 0..closure_capture_summary_count(node):
+                let cap_sym = closure_capture_summary_sym(node, ci)
+                for di in 0..binding_view_dep_count(cap_sym):
+                    out = push_unique_i32(out, binding_view_dep_at(cap_sym, di))
+                if async_block_capture_borrows_place(node, ci):
+                    out = push_unique_i32(out, cap_sym)
+            return out
         // §4.5 (D75): a cast that borrows its source place carries the
         // place's origins recorded at the cast, as `&place` does below.
         if kind == NodeKind.NK_CAST and (cast_modes.get(node) ?? 0) == CastMode.BORROW as i32:
@@ -19535,6 +19590,15 @@ impl Sema:
             return expr_view_origin_mask(node)
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG:
             return compute_expr_view_origin_mask(ast.get_data0(node as NodeId))
+        if kind == NodeKind.NK_ASYNC_BLOCK:
+            var ab_mask: i32 = 0
+            for ci in 0..closure_capture_summary_count(node):
+                let cap_sym = closure_capture_summary_sym(node, ci)
+                ab_mask = ab_mask | binding_view_origin_mask(cap_sym)
+                let cap_pi = param_index_for_sym(cap_sym)
+                if cap_pi >= 0 and async_block_capture_is_ephemeral(node, ci):
+                    ab_mask = ab_mask | sema_param_origin_bit(cap_pi)
+            return ab_mask
         // §9.1 / D60: the stored value and the place a tail reads it back from.
         if kind == NodeKind.NK_ASSIGN:
             return compute_expr_view_origin_mask(ast.get_data0(node as NodeId)) | compute_expr_view_origin_mask(ast.get_data1(node as NodeId))
@@ -19649,6 +19713,15 @@ impl Sema:
             return expr_view_storage_mask(node)
         if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_UNSAFE_BLOCK or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG:
             return compute_expr_storage_origin_mask(ast.get_data0(node as NodeId))
+        if kind == NodeKind.NK_ASYNC_BLOCK:
+            var ab_smask: i32 = 0
+            for ci in 0..closure_capture_summary_count(node):
+                let cap_sym = closure_capture_summary_sym(node, ci)
+                ab_smask = ab_smask | binding_view_storage_mask(cap_sym)
+                let cap_pi = param_index_for_sym(cap_sym)
+                if cap_pi >= 0 and async_block_capture_borrows_place(node, ci):
+                    ab_smask = ab_smask | sema_param_origin_bit(cap_pi)
+            return ab_smask
         if kind == NodeKind.NK_ASSIGN:
             return compute_expr_storage_origin_mask(ast.get_data0(node as NodeId)) | compute_expr_storage_origin_mask(ast.get_data1(node as NodeId))
         if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_COMPUTED_FIELD_ACCESS:
@@ -20639,6 +20712,42 @@ impl Sema:
                     let in_place_recv = is_recv and sig_receiver_mode(sig_idx) != ReceiverMode.Move
                     if (not in_place_recv or views_storage) and (not arg_has_deps or expr_type_is_value(origin_arg)):
                         concrete_deps = push_unique_i32(concrete_deps, place_root_sym(origin_arg))
+        // §14.22: an `async fn` spawns a fiber that captures every argument for
+        // the lifetime of the returned `Task[T]`. Every by-reference parameter
+        // (`&T`, `mut &T`, `&self`, including auto-referenced places) and every
+        // ephemeral argument (`List[(&str, &isize)]`, view structs, non-move
+        // closures, ephemeral tasks) ties the returned `Task` to its origins —
+        // the same rule as generator values (§13.4).
+        if sig_idx >= 0 and sig_idx < sig_names.len() and task_fns.contains(sig_names[sig_idx]):
+            for pi in 0..param_count:
+                let origin_arg = if pi < args.len(): args[pi] else: 0
+                if origin_arg <= 0:
+                    continue
+                let param_ty = sig_param_type(sig_idx, pi)
+                let by_ref = param_is_by_reference(param_ty)
+                if not by_ref and not type_is_ephemeral_value(param_ty) and not expr_is_ephemeral_value(origin_arg):
+                    continue
+                let is_recv = has_receiver and pi == 0
+                var temp_arg = origin_arg
+                while temp_arg != 0 and (ast.kind(temp_arg as NodeId) == NodeKind.NK_GROUPED or ast.kind(temp_arg as NodeId) == NodeKind.NK_MOVE_ARG or ast.kind(temp_arg as NodeId) == NodeKind.NK_COPY_ARG):
+                    temp_arg = ast.get_data0(temp_arg as NodeId)
+                let temp_kind = ast.kind(temp_arg as NodeId)
+                let owning_expr = temp_kind == NodeKind.NK_CALL or (temp_kind == NodeKind.NK_BINARY and ast.get_data0(temp_arg as NodeId) == BinaryOp.OP_DEFAULT)
+                if by_ref and owning_expr and typed_expr_types.contains(temp_arg):
+                    let arg_ty: i32 = typed_expr_types.get(temp_arg).unwrap()
+                    if arg_ty != 0 and unpack_place_kind(classify_place(temp_arg)) == PlaceKind.PK_NotPlace and type_needs_drop(arg_ty) != 0 and type_is_view_handle(arg_ty) == 0 and type_is_ephemeral_value(arg_ty) == false:
+                        expr_view_into_temporary.insert(call_node, arg_ty)
+                let carried_temp = view_into_temporary_type(origin_arg)
+                if carried_temp != 0:
+                    expr_view_into_temporary.insert(call_node, carried_temp)
+                union_mask = union_mask | compute_expr_view_origin_mask(origin_arg)
+                storage_mask = storage_mask | (if by_ref: arg_storage_origin_mask(origin_arg, is_recv) else: arg_viewed_storage_origin_mask(origin_arg, is_recv))
+                let arg_deps = collect_expr_view_deps(origin_arg, [])
+                let arg_has_deps = arg_deps.len() > 0
+                for arg_dep in arg_deps:
+                    concrete_deps = push_unique_i32(concrete_deps, arg_dep)
+                if by_ref and (not arg_has_deps or expr_type_is_value(origin_arg)):
+                    concrete_deps = push_unique_i32(concrete_deps, place_root_sym(origin_arg))
         // A facade operation (D51 stage 7, ruling §33-§38): its result may
         // borrow from a foreign-state domain, and the call invalidates the
         // views borrowed from the resources and domains it touches.

@@ -1,0 +1,18 @@
+//! expect-stdout: alpha-1:10:0
+
+use std.task
+
+async fn work(xs: List[(&str, &isize)]) -> str:
+    f"{xs[0].0}:{*xs[0].1}"
+
+fn make_task(ks: &List[str], vs: &List[isize]) -> Task[str]:
+    let got = ks.iter().zip(vs.iter()) |> collect[List]()
+    work(move got)
+
+fn main:
+    var ks = [f"alpha-{1}", f"beta-{2}"]
+    let vs = [10, 20]
+    let t = make_task(&ks, &vs)
+    let out = t.await
+    ks.clear()
+    print(f"{out}:{ks.len()}")
