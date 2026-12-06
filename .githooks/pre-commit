@@ -1,15 +1,39 @@
 #!/bin/sh
-# bootstrap/ is permanently frozen — it is a historical artifact.
-# The compiler is fully self-hosted. Recovery uses the installed binary
-# (~/.local/bin/with) or seed downloads from GitHub releases.
-#
-# DO NOT override this freeze for any reason unless the selfhost binary
-# is catastrophically lost and no checkpoint exists anywhere.
-if git diff --cached --name-only | grep -q '^bootstrap/'; then
-    echo "error: bootstrap/ is permanently frozen — the compiler is self-hosted"
-    echo "       recovery uses installed binary or GitHub release seeds, not the Zig bootstrap"
-    echo "       do not override this freeze unless the selfhost binary is catastrophically lost"
-    exit 1
+# D270: bootstrap/ holds only the generated fresh-host bootstrap artifacts.
+# Any other path under bootstrap/ is refused, and any generated .c file under
+# bootstrap/ must carry its generated header naming tools/wasm2c.with.
+# This header check is a tripwire; `with build :bootstrap-regen-check` is the
+# authoritative regeneration guard.
+bootstrap_files=$(git diff --cached --name-only -- bootstrap/)
+if [ -n "$bootstrap_files" ]; then
+    printf '%s\n' "$bootstrap_files" | while IFS= read -r path; do
+        case "$path" in
+            bootstrap/with1.wasm|bootstrap/wasm2c.c|bootstrap/PROVENANCE.txt|bootstrap/README.md)
+                ;;
+            *)
+                echo "error: '$path' is not in the D270 bootstrap/ allowlist"
+                echo "       allowed under bootstrap/: with1.wasm, wasm2c.c, PROVENANCE.txt, README.md"
+                exit 1
+                ;;
+        esac
+        case "$path" in
+            *.c)
+                if git cat-file -e ":$path" 2>/dev/null; then
+                    header=$(git show ":$path" | head -n 20)
+                    if ! printf '%s\n' "$header" | grep -q 'GENERATED FILE -- DO NOT EDIT BY HAND\.'; then
+                        echo "error: '$path' is missing the D270 generated-file header ('GENERATED FILE -- DO NOT EDIT BY HAND.')"
+                        echo "       regenerate with: with build :bootstrap-update"
+                        exit 1
+                    fi
+                    if ! printf '%s\n' "$header" | grep -q 'Source: tools/wasm2c\.with'; then
+                        echo "error: '$path' header must name its With source ('Source: tools/wasm2c.with')"
+                        echo "       regenerate with: with build :bootstrap-update"
+                        exit 1
+                    fi
+                fi
+                ;;
+        esac
+    done || exit 1
 fi
 
 # No new ceremony in a commit (Eric, 2026-11-25): the census counts the known
