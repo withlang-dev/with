@@ -6,8 +6,14 @@
 
 use std.collections
 
-fn count_all[C: Iterable[i32]](c: &C) -> i32:
-    var walker = c.iter()
+trait Walkable[T]:
+    fn walk(self: &Self) -> ListIter[T]
+
+impl[T] Walkable[T] for List[T]:
+    fn walk() -> ListIter[T]: self.iter()
+
+fn count_all[C: Walkable[i32]](c: &C) -> i32:
+    var walker = c.walk()
     var n: i32 = 0
     while true:
         let nx = walker.next()

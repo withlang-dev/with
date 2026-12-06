@@ -1,0 +1,25 @@
+//! expect-check-fail: cannot mutate `groups` while `iter` is a live view into it
+//! expect-check-fail: cannot mutate `groups` while `views` is a live view into it
+// D273 Stage D: mutating `groups` while either `let iter = groups |> flatten` or
+// `let views = groups |> flatten |> collect[List]()` is live must be rejected.
+
+resource type Tok { id: i32 }
+
+impl Drop for Tok:
+    move fn drop(): ()
+
+fn bad_mutate_while_iter_live():
+    var groups: List[List[Tok]] = [[Tok { id: 1 }]]
+    let iter = groups |> flatten
+    groups.push([Tok { id: 2 }])
+    let _ = iter |> count
+
+fn bad_mutate_while_views_live():
+    var groups: List[List[Tok]] = [[Tok { id: 1 }]]
+    let views = groups |> flatten |> collect[List]()
+    groups.push([Tok { id: 2 }])
+    let _ = views.len()
+
+fn main:
+    bad_mutate_while_iter_live()
+    bad_mutate_while_views_live()
