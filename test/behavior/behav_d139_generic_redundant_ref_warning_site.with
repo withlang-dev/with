@@ -1,12 +1,12 @@
 //! expect-stdout: 42 2
 //! expect-build-stderr: redundant `&`
 //! expect-build-stderr: behav_d139_generic_redundant_ref_warning_site.with:18:
-//! expect-build-stderr: behav_d139_generic_redundant_ref_warning_site.with:20:
 //! expect-build-stderr-not: <embedded-std>
 
 // D139: a `redundant '&'` warning triggered while instantiating a generic body
 // reports at the user's call site, never inside `<embedded-std>` or the
-// generic template body.
+// generic template body. (With D271/A1, `iter_filter(words.iter(), is_long)`
+// binds `T = &str` and adapts `is_long` cleanly with no redundant `&`.)
 
 fn read_ref(r: &i32) -> i32: *r
 fn read_through[T](x: T, f: fn(&i32) -> i32) -> i32: f(&x)

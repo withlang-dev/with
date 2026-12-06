@@ -1,0 +1,39 @@
+//! expect-debug-alloc: leak count=0
+// A1 (§12.4): adapted bare functions, method values, non-escaping closures,
+// escaping move-only Drop closures, and &str -> str owned-param copies run
+// with zero leaks and exact Drop execution under --debug-alloc.
+
+type Token { label: str }
+impl Drop for Token:
+    move fn drop(): ()
+
+fn is_long(s: &str) -> bool: s.len() > 3
+fn take_str(s: str) -> bool: s.len() > 3
+
+fn my_filter[T, I: Iter[T]](mut xs: I, pred: fn(&T) -> bool) -> isize:
+    var n = 0
+    while true:
+        match xs.next():
+            Some(v) =>
+                if pred(&v): n += 1
+            None => break
+    n
+
+fn wrap_escaping(pred: fn(&str) -> bool) -> fn(&&str) -> bool: pred
+
+fn main:
+    let words: List[str] = [f"a-{1}", f"hello-{2}", f"world-{3}"]
+    assert(my_filter(words.iter(), is_long) == 2)
+    assert(my_filter(words.iter(), str.is_empty) == 0)
+    assert(my_filter(words.iter(), take_str) == 2)
+
+    let min = 4
+    let pred: fn(&str) -> bool = (s: &str) => s.len() > min
+    assert(my_filter(words.iter(), pred) == 2)
+
+    let tok = Token { label: f"tok-{42}" }
+    let owned_pred: fn(&str) -> bool = move (s: &str) => s.len() + tok.label.len() > 8
+    let adapted = wrap_escaping(owned_pred)
+    let sample = f"sample-{9}"
+    let rs = &sample
+    assert(adapted(&rs))

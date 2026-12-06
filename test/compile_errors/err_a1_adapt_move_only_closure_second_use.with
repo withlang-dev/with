@@ -1,0 +1,19 @@
+//! expect-error: use of moved value `pred`
+// A1 (§12.4): adapting an owned move-only closure into an escaping demand
+// moves it, invalidating the original binding.
+
+type Token { id: i32 }
+impl Drop for Token:
+    move fn drop(): ()
+
+fn wrap_escaping(pred: fn(&str) -> bool) -> fn(&&str) -> bool: pred
+
+fn main:
+    let tok = Token { id: 1 }
+    let pred: fn(&str) -> bool = move (s: &str) => s.len() as i32 + tok.id > 3
+    let adapted = wrap_escaping(pred)
+    let w = "hello"
+    let rw = &w
+    let _ = adapted(&rw)
+    // Second use of pred after it was moved into the escaping adapted callable.
+    let _ = pred(&w)

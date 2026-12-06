@@ -1,0 +1,18 @@
+//! expect-error: cannot be a map key: it is a function value, and function values have no identity to hash or compare (§11.7, §12.4)
+//! expect-error: cannot be a map key: it holds a function value `fn(i32) -> i32`, and function values have no identity to hash or compare (§11.7, §12.4)
+// A1-Identity (§11.7, §12.4): With `fn(...) -> ...` is forbidden as a `Key`
+// directly and inside composite keys (struct, Option, tuple).
+
+fn inc(x: i32) -> i32: x + 1
+
+type FnHolder { cb: fn(i32) -> i32 }
+
+fn main:
+    var m1: HashMap[fn(i32) -> i32, i32] = [:]
+    m1.insert(inc, 1)
+    var m2: HashMap[FnHolder, i32] = [:]
+    m2.insert(FnHolder { cb: inc }, 2)
+    var m3: HashMap[Option[fn(i32) -> i32], i32] = [:]
+    m3.insert(Some(inc), 3)
+    var m4: HashMap[(i32, fn(i32) -> i32), i32] = [:]
+    m4.insert((1, inc), 4)

@@ -772,6 +772,193 @@ impl Sema:
         let index = contextual_copy_adjustment_indices.get(sema_pair_key(sig_idx, source_node)).unwrap()
         contextual_copy_adjustments[index]
 
+    // D271 (§12.4, A1): number of shared `&` layers to peel from demanded
+    // parameter type `q_ty` to reach callee parameter type `p_ty` by D139:
+    //  -  0: identical (no adaptation needed at this position)
+    //  - >0: valid D139 peel (`&&...&U -> &U` for any U, or `&...&U -> U` when U: Copy)
+    //  - -1: incompatible (mut ref, non-Copy owned target, or unrelated types)
+    mut fn callable_param_adapt_peels(q_ty: i32, p_ty: i32) -> i32:
+        if q_ty <= 0 or p_ty <= 0:
+            return -1
+        let qr = resolve_alias(q_ty as TypeId) as i32
+        let pr = resolve_alias(p_ty as TypeId) as i32
+        if type_has_unresolved_parts(qr) != 0 or type_has_unresolved_parts(pr) != 0:
+            return -1
+        if types_identical(qr, pr):
+            return 0
+        // Neither side at an adapted position may be a mutable reference.
+        if get_type_kind(pr as TypeId) == TypeKind.TY_REF and get_type_d1(pr as TypeId) != 0:
+            return -1
+        var cur = qr
+        var peels: i32 = 0
+        while peels < 8 and get_type_kind(cur as TypeId) == TypeKind.TY_REF and get_type_d1(cur as TypeId) == 0:
+            cur = resolve_alias(get_type_d0(cur as TypeId) as TypeId) as i32
+            peels += 1
+            if types_identical(cur, pr):
+                // Reference peeling (`&&...&U -> &U`) succeeds for all types,
+                // values and non-Copy resources alike.
+                if get_type_kind(pr as TypeId) == TypeKind.TY_REF:
+                    return peels
+                // Owned-parameter copy (`&...&U -> U`) requires `U: Copy`.
+                if is_copy(pr as TypeId) != 0:
+                    return peels
+                return -1
+        -1
+
+    // D271 (§12.4, A1): whether known callable `actual` (`fn(P_1..P_n) -> R`)
+    // adapts to independently established known callable demand `expected`
+    // (`fn(Q_1..Q_n) -> R`) by D139 parameter adaptation (at least one adapted
+    // parameter, identical return type, no `mut` mode at any adapted position).
+    mut fn callable_can_adapt(expected: i32, actual: i32) -> bool:
+        if expected <= 0 or actual <= 0:
+            return false
+        let exp_r = resolve_alias(expected as TypeId) as i32
+        let act_r = resolve_alias(actual as TypeId) as i32
+        if get_type_kind(exp_r as TypeId) != TypeKind.TY_FN or get_type_kind(act_r as TypeId) != TypeKind.TY_FN:
+            return false
+        if type_has_unresolved_parts(exp_r) != 0 or type_has_unresolved_parts(act_r) != 0:
+            return false
+        if callable_unsafe_coercion_ok(exp_r, act_r) == false:
+            return false
+        let param_count = get_type_d1(exp_r as TypeId)
+        if param_count != get_type_d1(act_r as TypeId):
+            return false
+        let exp_ret = get_type_d2(exp_r as TypeId)
+        let act_ret = get_type_d2(act_r as TypeId)
+        if exp_ret <= 0 or act_ret <= 0 or not types_identical(exp_ret, act_ret):
+            return false
+        var adapted = 0
+        for pi in 0..param_count:
+            let q_ty = fn_type_param_type(exp_r, pi)
+            let p_ty = fn_type_param_type(act_r, pi)
+            let exp_mut = fn_type_param_is_mut(exp_r, pi)
+            let act_mut = fn_type_param_is_mut(act_r, pi)
+            if exp_mut != act_mut:
+                return false
+            let peels = callable_param_adapt_peels(q_ty, p_ty)
+            if peels < 0:
+                return false
+            if peels > 0:
+                if exp_mut or act_mut:
+                    return false
+                adapted += 1
+        adapted > 0
+
+    fn peel_callable_adapt_leaf(source_node: i32) -> i32:
+        var cur = source_node
+        for _ in 0..16:
+            if cur <= 0: return 0
+            let sk = ast.kind(cur as NodeId)
+            if sk == NodeKind.NK_GROUPED or sk == NodeKind.NK_NO_SUSPEND:
+                cur = ast.get_data0(cur as NodeId)
+            else if sk == NodeKind.NK_BLOCK and ast.get_data2(cur as NodeId) != 0:
+                cur = ast.get_data2(cur as NodeId)
+            else:
+                break
+        cur
+
+    fn callable_expr_is_ephemeral_closure(leaf: i32) -> bool:
+        if leaf <= 0: return false
+        let sk = ast.kind(leaf as NodeId)
+        if sk == NodeKind.NK_CLOSURE:
+            return closure_expr_has_by_place_captures(leaf)
+        if sk == NodeKind.NK_IDENT:
+            let sym = ast.get_data0(leaf as NodeId)
+            if scope_has(sym) and binding_closure_nodes.contains(sym):
+                let cnode = binding_closure_nodes.get(sym).unwrap()
+                if closure_expr_has_by_place_captures(cnode):
+                    return true
+            if scope_has(sym) and binding_views_stack_local(sym):
+                return true
+        false
+
+    fn has_callable_adaptation(source_node: i32) -> bool:
+        has_callable_adaptation_for_sig(current_fn_sig_idx, source_node)
+
+    fn callable_adaptation(source_node: i32) -> CallableAdaptation:
+        callable_adaptation_for_sig(current_fn_sig_idx, source_node)
+
+    fn has_callable_adaptation_for_sig(sig_idx: i32, source_node: i32) -> bool:
+        callable_adaptation_indices.contains(sema_pair_key(sig_idx, source_node))
+
+    fn callable_adaptation_for_sig(sig_idx: i32, source_node: i32) -> CallableAdaptation:
+        let index = callable_adaptation_indices.get(sema_pair_key(sig_idx, source_node)).unwrap()
+        callable_adaptations[index]
+
+    mut fn record_callable_adaptation(source_node: i32, expected: i32, actual: i32, default_escaping: bool) -> bool:
+        let leaf = peel_callable_adapt_leaf(source_node)
+        if leaf <= 0 or not callable_can_adapt(expected, actual):
+            return false
+        let exp_r = resolve_alias(expected as TypeId) as i32
+        let act_r = resolve_alias(actual as TypeId) as i32
+        let escaping = if callable_expr_is_ephemeral_closure(leaf): 0 else: default_escaping as i32
+        let context_sig = current_fn_sig_idx
+        let context_key = sema_pair_key(context_sig, leaf)
+        let record = CallableAdaptation {
+            context_sig,
+            source_node: leaf,
+            actual_fn_ty: act_r,
+            expected_fn_ty: exp_r,
+            escaping,
+        }
+        if callable_adaptation_indices.contains(context_key):
+            let existing_index = callable_adaptation_indices.get(context_key).unwrap()
+            let existing = callable_adaptations[existing_index]
+            if existing.actual_fn_ty == act_r and existing.expected_fn_ty == exp_r:
+                if escaping != 0 and existing.escaping == 0:
+                    callable_adaptations[existing_index] = record
+                return true
+            if int_local_rechecking != 0:
+                callable_adaptations[existing_index] = record
+                return true
+            return false
+        let index = callable_adaptations.len()
+        callable_adaptations.push(record)
+        callable_adaptation_indices.insert(context_key, index)
+        true
+
+    mut fn adapt_callable_at_demand(node: i32, expected: TypeId, actual: TypeId) -> TypeId:
+        if node <= 0 or expected == 0 or actual == 0 or operator_operand_nodes.contains(node):
+            return actual
+        if value_to_option_nodes.contains(node) or finalize_demand_nodes.contains(node):
+            return actual
+        let leaf = peel_callable_adapt_leaf(node)
+        if leaf > 0 and has_callable_adaptation(leaf):
+            let existing = callable_adaptation(leaf)
+            if types_identical(existing.expected_fn_ty, expected as i32):
+                return expected
+        if record_callable_adaptation(node, expected as i32, actual as i32, true):
+            return expected
+        actual
+
+    fn type_node_has_unbound_tp(type_node: i32, tp_start: i32, tp_count: i32) -> bool:
+        if type_node <= 0: return false
+        let k = ast.kind(type_node as NodeId)
+        if k == NodeKind.NK_TYPE_NAMED:
+            let sym = ast.get_data0(type_node as NodeId)
+            return type_param_exists(tp_start, tp_count, sym) and lookup_generic_subst(sym) == 0
+        if k == NodeKind.NK_TYPE_REF or k == NodeKind.NK_TYPE_PTR or k == NodeKind.NK_TYPE_SLICE or k == NodeKind.NK_TYPE_OPTIONAL:
+            return type_node_has_unbound_tp(ast.get_data0(type_node as NodeId), tp_start, tp_count)
+        if k == NodeKind.NK_TYPE_ARRAY:
+            if type_node_has_unbound_tp(ast.get_data0(type_node as NodeId), tp_start, tp_count): return true
+            return type_node_has_unbound_tp(ast.get_data2(type_node as NodeId), tp_start, tp_count)
+        if k == NodeKind.NK_TYPE_TUPLE:
+            let start = ast.get_data0(type_node as NodeId)
+            for i in 0..ast.get_data1(type_node as NodeId):
+                if type_node_has_unbound_tp(ast.get_extra(start + i), tp_start, tp_count): return true
+            return false
+        if k == NodeKind.NK_TYPE_GENERIC:
+            let start = ast.get_data1(type_node as NodeId)
+            for i in 0..ast.get_data2(type_node as NodeId):
+                if type_node_has_unbound_tp(ast.get_extra(start + i), tp_start, tp_count): return true
+            return false
+        if k == NodeKind.NK_TYPE_FN or k == NodeKind.NK_TYPE_EXTERN_FN:
+            let start = ast.get_data0(type_node as NodeId)
+            for i in 0..ast.get_data1(type_node as NodeId):
+                if type_node_has_unbound_tp(ast.get_extra(start + i), tp_start, tp_count): return true
+            return type_node_has_unbound_tp(ast.get_data2(type_node as NodeId), tp_start, tp_count)
+        false
+
     // The leaf expression node where `record_contextual_copy_adjustment`
     // records an adjustment for `source_node` (peeling grouping, no_suspend,
     // and block tails).
@@ -1389,7 +1576,8 @@ impl Sema:
                     // D141: an arm the `None` join converted to the Option
                     // keeps its own type; the record is the conversion.
                     let arm_leaf = join_arm_value_node(arm_node)
-                    let arm_converted = arm_node > 0 and (value_to_option_nodes.contains(arm_node) or value_to_option_nodes.contains(arm_leaf) or finalize_demand_nodes.contains(arm_node) or finalize_demand_nodes.contains(arm_leaf))
+                    let arm_adapt_leaf = peel_callable_adapt_leaf(arm_leaf)
+                    let arm_converted = arm_node > 0 and (value_to_option_nodes.contains(arm_node) or value_to_option_nodes.contains(arm_leaf) or finalize_demand_nodes.contains(arm_node) or finalize_demand_nodes.contains(arm_leaf) or has_callable_adaptation(arm_adapt_leaf))
                     if not arm_converted and contextual_join_value_accepts(final_type, arm_ty) == false:
                         emit_contextual_join_mismatch(join_name, final_type, arm_ty, report_node, arm_node)
                         return 0
@@ -1644,7 +1832,9 @@ impl Sema:
             return false
         if call_arg_type_compatible_base(expected, actual):
             return true
-        can_contextually_copy_ref(expected, actual)
+        if can_contextually_copy_ref(expected, actual):
+            return true
+        callable_can_adapt(expected, actual)
 
     mut fn emit_aggregate_assignment_mismatch(target: i32, value: i32, node: i32):
         emit_error("type mismatch in assignment: the place is `" ++ type_name(target) ++ "` but the value is `" ++ type_name(value) ++ "`; an aggregate's elements do not convert", node)
@@ -1755,7 +1945,8 @@ impl Sema:
             if expr_declared_in_c(err_node): narrowing_c_value = arg_node
             reject_implicit_numeric_narrowing(arg_node, expected, arg_ty)
             narrowing_target_note = ""
-            record_contextual_copy_adjustment(arg_node, expected, arg_ty)
+            if record_contextual_copy_adjustment(arg_node, expected, arg_ty) == 0:
+                record_callable_adaptation(arg_node, expected, arg_ty, true)
 
     // #1627 (§3.8, D22): an enum payload is a demand like a parameter. A
     // place against a `&T` payload (`Some(ctx)` for `Option[&Ctx]`) is
@@ -5903,8 +6094,8 @@ impl Sema:
             // §4.9 / D111: the tail may be a Copy view of the Ok payload.
             let tail_copies = can_contextually_copy_ref(tail_ok_payload(body_expected_ret as i32, body_ty as i32), body_ty as i32)
             let tail_demand = if ast.kind(body as NodeId) == NodeKind.NK_BLOCK and ast.get_data2(body as NodeId) != 0: ast.get_data2(body as NodeId) else: body
-            // §4.9a (D103) / D34-A (#920): the return type is a demand on the tail.
-            let tail_to_option = value_to_option_at_demand(tail_demand, body_expected_ret, body_ty) != body_ty or finalize_at_demand(tail_demand, body_expected_ret, body_ty) != body_ty
+            // §4.9a (D103) / D34-A (#920) / D271 (§12.4): the return type is a demand on the tail.
+            let tail_to_option = value_to_option_at_demand(tail_demand, body_expected_ret, body_ty) != body_ty or finalize_at_demand(tail_demand, body_expected_ret, body_ty) != body_ty or adapt_callable_at_demand(tail_demand, body_expected_ret, body_ty) != body_ty
             if not tail_to_option and return_value_type_compatible(body_expected_ret as i32, body_ty as i32) == false and body_materializes_copy == 0 and not tail_copies and not note_int_local_arg_demand(tail_demand, body_expected_ret as i32, body_ty as i32):
                 if has_ret_annotation:
                     body_result_mismatch_pending = body
@@ -5954,8 +6145,8 @@ impl Sema:
                                 let tail = if ast.kind(body as NodeId) == NodeKind.NK_BLOCK and ast.get_data2(body as NodeId) != 0: ast.get_data2(body as NodeId) else: body
                                 ok_wrapped = record_contextual_copy_adjustment(tail, ok_type, body_ty as i32) != 0
                     let tail_leaf = if ast.kind(body as NodeId) == NodeKind.NK_BLOCK and ast.get_data2(body as NodeId) != 0: ast.get_data2(body as NodeId) else: body
-                    // §4.9a (D103) / D34-A (#920): Option wrapping or builder finalization on the tail.
-                    let tail_to_option = not ok_wrapped and (value_to_option_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty or finalize_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty)
+                    // §4.9a (D103) / D34-A (#920) / D271 (§12.4): Option wrapping, builder finalization, or callable adaptation on the tail.
+                    let tail_to_option = not ok_wrapped and (value_to_option_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty or finalize_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty or adapt_callable_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty)
                     if ok_wrapped:
                         implicit_ok_tail_sigs.insert(sig_idx, 1)
                     else if not tail_to_option and not note_int_local_arg_demand(tail_leaf, body_expected_ret as i32, body_ty as i32):
@@ -11264,13 +11455,13 @@ impl Sema:
             let value = ast.get_data0(node as NodeId)
             if value == 0:
                 return 1
-            // §4.9a (D103) / D34-A (#920): a value the return demand converted keeps its own
+            // §4.9a (D103) / D34-A (#920) / D271 (§12.4): a value the return demand converted keeps its own
             // type on the node; the record is the conversion.
-            if value_to_option_nodes.contains(value) or finalize_demand_nodes.contains(value):
+            if value_to_option_nodes.contains(value) or finalize_demand_nodes.contains(value) or has_callable_adaptation(peel_callable_adapt_leaf(value)):
                 return 1
             let actual = recorded_expr_type_or_zero(value)
             if actual != 0 and actual != ty_void and actual != ty_never:
-                if return_value_type_compatible(expected, actual) == false and record_contextual_copy_adjustment(value, expected, actual) == 0 and not note_int_local_arg_demand(value, expected, actual):
+                if return_value_type_compatible(expected, actual) == false and record_contextual_copy_adjustment(value, expected, actual) == 0 and not record_callable_adaptation(value, expected, actual, true) and not note_int_local_arg_demand(value, expected, actual):
                     if type_is_iterator(actual):
                         emit_error_with_help(msg ++ ": the function returns `" ++ type_name(expected) ++ "`, this value is lazy iterator `" ++ type_name(actual) ++ "` (§13.5)", node, "materialize the iterator with `.collect[List]()`")
                     else:
@@ -11310,9 +11501,9 @@ impl Sema:
         // if/match carrier too would stack a second contextual-Copy adjustment
         // on the same demand and MIR would dereference twice.
         if value_path != 0:
-            // §4.9a (D103) / D34-A (#920): a leaf the return demand already converted
+            // §4.9a (D103) / D34-A (#920) / D271 (§12.4): a leaf the return demand already converted
             // keeps its own type; the record is the conversion.
-            if value_to_option_nodes.contains(node) or finalize_demand_nodes.contains(node):
+            if value_to_option_nodes.contains(node) or finalize_demand_nodes.contains(node) or has_callable_adaptation(peel_callable_adapt_leaf(node)):
                 return 1
             let actual = recorded_expr_type_or_zero(node)
             if actual != 0 and actual != ty_void and actual != ty_never:
@@ -11321,7 +11512,7 @@ impl Sema:
                 // §4.9: a final-expression leaf that is not a Result is the
                 // payload Ok wraps; a Copy view meets it by a copy (D111). An
                 // early `return` is the NK_RETURN branch, never wrapped.
-                if return_value_type_compatible(expected, actual) == false and record_contextual_copy_adjustment(node, tail_ok_payload(expected, actual), actual) == 0:
+                if return_value_type_compatible(expected, actual) == false and record_contextual_copy_adjustment(node, tail_ok_payload(expected, actual), actual) == 0 and not record_callable_adaptation(node, expected, actual, true):
                     // D93: a return demands its collection of a literal's binding.
                     note_literal_demand(node, expected, node)
                     if note_int_local_arg_demand(node, tail_ok_payload(expected, actual), actual): return 0
@@ -16721,6 +16912,17 @@ impl Sema:
 
         // Comparison operators return bool
         if op == BinaryOp.OP_EQ or op == BinaryOp.OP_NEQ or op == BinaryOp.OP_LT or op == BinaryOp.OP_GT or op == BinaryOp.OP_LTE or op == BinaryOp.OP_GTE:
+            // D271 (§11.7, §12.4): With callable values (`fn(...) -> ...`)
+            // have no equality or ordering identity; `extern "C" fn` keeps
+            // C function-pointer identity.
+            let lhs_fn_inner = peel_shared_refs_for_cmp(lhs as i32)
+            let rhs_fn_inner = peel_shared_refs_for_cmp(rhs as i32)
+            let lhs_fn_k = get_type_kind(lhs_fn_inner as TypeId)
+            let rhs_fn_k = get_type_kind(rhs_fn_inner as TypeId)
+            if lhs_fn_k == TypeKind.TY_FN or lhs_fn_k == TypeKind.TY_GENERIC_FN or rhs_fn_k == TypeKind.TY_FN or rhs_fn_k == TypeKind.TY_GENERIC_FN:
+                let fn_ty = if lhs_fn_k == TypeKind.TY_FN or lhs_fn_k == TypeKind.TY_GENERIC_FN: lhs_fn_inner else: rhs_fn_inner
+                emit_error_with_note_and_help(f"cannot compare function values of type `{type_name(fn_ty)}` with `{sema_operator_symbol_text(op)}`: function values have no identity to compare (§12.4)", node, "a With `fn(...)` value may be a bare function thunk, a closure, or an adapted wrapper, so two values naming the same function need not have the same representation", "compare an explicit tag, enum variant, or integer ID instead — or use `extern \"C\" fn(...)` when you need C function-pointer identity")
+                return 0
             let lhs_cmp_kind = get_type_kind(resolve_alias(cmp_normalize_str_ref(lhs) as TypeId))
             let rhs_cmp_kind = get_type_kind(resolve_alias(cmp_normalize_str_ref(rhs) as TypeId))
             if (lhs_cmp_kind == TypeKind.TY_PTR and rhs_cmp_kind == TypeKind.TY_ARRAY) or (lhs_cmp_kind == TypeKind.TY_ARRAY and rhs_cmp_kind == TypeKind.TY_PTR):
@@ -16746,8 +16948,8 @@ impl Sema:
             let bool_int_cmp = (lhs_cmp_kind == TypeKind.TY_BOOL and rhs_cmp_kind == TypeKind.TY_INT) or (lhs_cmp_kind == TypeKind.TY_INT and rhs_cmp_kind == TypeKind.TY_BOOL)
             let lhs_option_ptr = is_option_pointer_type(lhs as i32)
             let rhs_option_ptr = is_option_pointer_type(rhs as i32)
-            let lhs_ptr_like = lhs_cmp_kind == TypeKind.TY_PTR or lhs_cmp_kind == TypeKind.TY_REF or lhs_cmp_kind == TypeKind.TY_FN or lhs_cmp_kind == TypeKind.TY_EXTERN_FN or lhs_cmp_kind == TypeKind.TY_GENERIC_FN or lhs_option_ptr
-            let rhs_ptr_like = rhs_cmp_kind == TypeKind.TY_PTR or rhs_cmp_kind == TypeKind.TY_REF or rhs_cmp_kind == TypeKind.TY_FN or rhs_cmp_kind == TypeKind.TY_EXTERN_FN or rhs_cmp_kind == TypeKind.TY_GENERIC_FN or rhs_option_ptr
+            let lhs_ptr_like = lhs_cmp_kind == TypeKind.TY_PTR or lhs_cmp_kind == TypeKind.TY_REF or lhs_cmp_kind == TypeKind.TY_EXTERN_FN or lhs_option_ptr
+            let rhs_ptr_like = rhs_cmp_kind == TypeKind.TY_PTR or rhs_cmp_kind == TypeKind.TY_REF or rhs_cmp_kind == TypeKind.TY_EXTERN_FN or rhs_option_ptr
             let ptr_like_cmp = lhs_ptr_like and rhs_ptr_like
             let ptr_zero_cmp = (lhs_ptr_like and rhs_cmp_kind == TypeKind.TY_INT and sema_node_is_zero_int_literal(ast, rhs_node)) or (rhs_ptr_like and lhs_cmp_kind == TypeKind.TY_INT and sema_node_is_zero_int_literal(ast, lhs_node))
             let lhs_none = (ast.kind(lhs_node as NodeId) == NodeKind.NK_VARIANT_SHORTHAND or ast.kind(lhs_node as NodeId) == NodeKind.NK_IDENT) and ast.get_data0(lhs_node as NodeId) == syms.none
@@ -16782,6 +16984,16 @@ impl Sema:
                 let held = aggregate_held_vector(lhs_value, 0)
                 if held != 0 and not is_vector_or_mask_type(lhs_value):
                     emit_error(f"`{sema_operator_symbol_text(op)}` on `{type_name(lhs_value)}` is refused: it holds `{type_name(held)}`, whose `==` is lane-wise and yields a mask, not one `bool` (§4.3d); compare that part with `(a == b).all()`", node)
+                    return 0
+                let held_fn = structural_held_fn_value(lhs_value, true)
+                if held_fn != 0:
+                    emit_error_with_note_and_help(f"cannot compare values of type `{type_name(lhs_value)}` with `{sema_operator_symbol_text(op)}`: it holds a function value `{type_name(held_fn)}`, and function values have no identity to compare (§12.4)", node, "a With `fn(...)` value may be a bare function thunk, a closure, or an adapted wrapper, so two values naming the same function need not have the same representation", "implement `Eq` on an explicit tag or ID field instead — or use `extern \"C\" fn(...)` when you need C function-pointer identity")
+                    return 0
+            else:
+                let lhs_value_ord = if lhs_cmp_kind == TypeKind.TY_REF: auto_deref_ref_ptr_type(resolve_alias(lhs)) as i32 else: lhs as i32
+                let held_fn_ord = structural_held_fn_value(lhs_value_ord, false)
+                if held_fn_ord != 0:
+                    emit_error_with_note_and_help(f"cannot compare values of type `{type_name(lhs_value_ord)}` with `{sema_operator_symbol_text(op)}`: it holds a function value `{type_name(held_fn_ord)}`, and function values have no identity to compare (§12.4)", node, "a With `fn(...)` value may be a bare function thunk, a closure, or an adapted wrapper, so two values naming the same function need not have the same representation", "implement `Ord` on an explicit tag or ID field instead — or use `extern \"C\" fn(...)` when you need C function-pointer identity")
                     return 0
             // Two tuples compare element by element, each pair one type
             // (#1996): `(i8, i64) == (i32, i32)` has no element-wise meaning
@@ -18708,6 +18920,8 @@ impl Sema:
             ephemeral_task_binding_nodes.insert(node, 1)
         if ast.kind(value as NodeId) == NodeKind.NK_CLOSURE:
             binding_closure_nodes.insert(name, value)
+        else if ast.kind(value_core as NodeId) == NodeKind.NK_IDENT and binding_closure_nodes.contains(ast.get_data0(value_core as NodeId)) and scope_has(ast.get_data0(value_core as NodeId)):
+            binding_closure_nodes.insert(name, binding_closure_nodes.get(ast.get_data0(value_core as NodeId)).unwrap())
         else:
             binding_closure_nodes.remove(name)
         let bind_kind = get_type_kind(resolve_alias(bind_type))
@@ -20712,6 +20926,18 @@ impl Sema:
                     let in_place_recv = is_recv and sig_receiver_mode(sig_idx) != ReceiverMode.Move
                     if (not in_place_recv or views_storage) and (not arg_has_deps or expr_type_is_value(origin_arg)):
                         concrete_deps = push_unique_i32(concrete_deps, place_root_sym(origin_arg))
+        // D271 (§12.4): a non-escaping adapted local closure variable passed
+        // into a call returning an ephemeral value (e.g. `Filtered`) is
+        // captured by place in the adapter's stack env, so the ephemeral
+        // result cannot outlive that local variable.
+        if type_is_ephemeral_value(sig_return_type(sig_idx)):
+            for arg in args:
+                let arg_leaf = peel_callable_adapt_leaf(arg)
+                if arg_leaf > 0 and has_callable_adaptation(arg_leaf) and ast.kind(arg_leaf as NodeId) == NodeKind.NK_IDENT:
+                    let root = place_root_sym(arg_leaf)
+                    if root != 0 and scope_binding_is_local(root):
+                        union_mask = union_mask | compute_expr_view_origin_mask(arg_leaf)
+                        concrete_deps = push_unique_i32(concrete_deps, root)
         // §14.22: an `async fn` spawns a fiber that captures every argument for
         // the lifetime of the returned `Task[T]`. Every by-reference parameter
         // (`&T`, `mut &T`, `&self`, including auto-referenced places) and every
@@ -21144,7 +21370,7 @@ impl Sema:
                 if value_to_option_nodes.contains(value):
                     if recorded_expr_type_or_zero(value) == 0:
                         typed_expr_types.insert(value, option_demand_payload(val_type) as i32)
-                else if finalize_demand_nodes.contains(value):
+                else if finalize_demand_nodes.contains(value) or has_callable_adaptation(peel_callable_adapt_leaf(value)):
                     ()
                 else:
                     typed_expr_types.insert(value, val_type as i32)
@@ -24215,7 +24441,8 @@ impl Sema:
                 check_expr(elem)
             // §4.9a (D103): a known element type is a demand; a `T` element
             // where `Option[T]` elements are demanded is `Some(element)`.
-            let et = if expected_elem != 0 and et0 != 0: value_to_option_at_demand(elem, expected_elem as TypeId, et0) else: et0
+            let et1 = if expected_elem != 0 and et0 != 0: value_to_option_at_demand(elem, expected_elem as TypeId, et0) else: et0
+            let et = if expected_elem != 0 and et1 != 0: adapt_callable_at_demand(elem, expected_elem as TypeId, et1) else: et1
             // An element is an owned demand of the element type (#1803).
             if expected_elem != 0 and et != 0:
                 reject_implicit_numeric_narrowing(elem, expected_elem, et as i32)
@@ -27533,6 +27760,16 @@ impl Sema:
     mut fn check_closure_arg_against_param(arg_node: i32, callee_sym: i32, sig_idx: i32, param_i: i32, call_node: i32):
         if arg_node <= 0 or sig_idx < 0:
             return
+        // D271 (§12.4): record call-argument adaptation escape check so
+        // finalize_closure_arg_checks can settle non-escaping (0 heap allocs)
+        // vs escaping after fixpoint_effect_flow completes.
+        if param_i >= 0 and param_i < sig_get_param_count(sig_idx):
+            let adapt_leaf = peel_callable_adapt_leaf(arg_node)
+            if adapt_leaf > 0:
+                deferred_callable_adapt_escapes.push(current_fn_sig_idx)
+                deferred_callable_adapt_escapes.push(adapt_leaf)
+                deferred_callable_adapt_escapes.push(sig_idx)
+                deferred_callable_adapt_escapes.push(param_i)
         // A closure literal, or a binding that holds one (`let c = || take(ys);
         // f(c)`), is checked against the parameter it reaches.
         var closure_node: i32 = 0
@@ -27625,6 +27862,30 @@ impl Sema:
                         emit_error("this closure consumes its capture and may be invoked once, but `" ++ callee_name ++ "` invokes its parameter more than once (§12.4)", closure_node)
                     else:
                         emit_error("this closure consumes its capture and may be invoked once, but `" ++ callee_name ++ "` has no body in this compilation (a bundle boundary) and its parameter is not declared `once` (`f: once fn(A) -> R`), so it may invoke it any number of times (§12.4)", closure_node)
+        // D271 (§12.4): settle escaping vs non-escaping for every adapted
+        // callable passed as a call argument using the finalized effect graph.
+        var ai = 0
+        while ai + 3 < deferred_callable_adapt_escapes.len():
+            let caller_sig = deferred_callable_adapt_escapes[ai]
+            let adapt_leaf = deferred_callable_adapt_escapes[ai + 1]
+            let callee_sig = deferred_callable_adapt_escapes[ai + 2]
+            let param_i = deferred_callable_adapt_escapes[ai + 3]
+            ai += 4
+            let key = sema_pair_key(caller_sig, adapt_leaf)
+            if not callable_adaptation_indices.contains(key):
+                continue
+            let idx = callable_adaptation_indices.get(key).unwrap()
+            let kept_in_frame = type_is_ephemeral_value(sig_return_type(callee_sig)) and not sig_writes_global_directly(callee_sig)
+            let param_escapes = not kept_in_frame and (sig_param_effect(callee_sig, param_i) & (EFF_ESCAPE_VALUE | EFF_ESCAPE_VIEW | EFF_STORE_IN_RECEIVER)) != 0
+            if not param_escapes:
+                let cur = callable_adaptations[idx]
+                callable_adaptations[idx] = CallableAdaptation {
+                    context_sig: cur.context_sig,
+                    source_node: cur.source_node,
+                    actual_fn_ty: cur.actual_fn_ty,
+                    expected_fn_ty: cur.expected_fn_ty,
+                    escaping: 0,
+                }
         local_file_id = saved_file_id
 
     // #3401: a package bundle's interface records inferred `once` on every
@@ -32083,6 +32344,7 @@ impl Sema:
                 out = expected
         out = value_to_option_at_demand(node, expected, out)
         out = finalize_at_demand(node, expected, out)
+        out = adapt_callable_at_demand(node, expected, out)
         // D93: every demand on a literal's binding counts, the ones its
         // default (a List, D113) already meets too, so two that disagree are
         // an error at the second.
@@ -33194,7 +33456,7 @@ impl Sema:
         let expected = resolve_generic_return_type_node(type_node, tp_start, tp_count)
         if expected == 0:
             return false
-        if types_compatible(expected as TypeId, arg_tid as TypeId) or arithmetic_result_type(expected as TypeId, arg_tid as TypeId) != 0: true else: false
+        types_compatible(expected as TypeId, arg_tid as TypeId) or arithmetic_result_type(expected as TypeId, arg_tid as TypeId) != 0 or callable_can_adapt(expected, arg_tid)
 
     mut fn generic_bound_set_accepts(tp_start: i32, tp_count: i32) -> bool:
         var pos = tp_start
@@ -33231,7 +33493,17 @@ impl Sema:
         let saved_types = sema_clone_i32_list(generic_subst_type_ids)
         let saved_diag_count = diags.items.len()
         clear_generic_substitution()
+        // D271 (§12.4, Law 2): bind non-callable arguments and their bounds
+        // first so callable arguments can adapt regardless of parameter order.
+        let callable_score_args = []
         for pi in 0..arg_count:
+            let p_ty_node = ast.fn_param_type(param_start, pi)
+            if p_ty_node != 0 and ast.kind(p_ty_node as NodeId) == NodeKind.NK_TYPE_FN:
+                callable_score_args.push(pi)
+                continue
+            bind_type_params_from_type_expr(p_ty_node, arg_types[pi], tp_start, tp_count, call_node, 0)
+        bind_type_params_from_bounds(tp_start, tp_count, call_node)
+        for pi in callable_score_args:
             bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi), arg_types[pi], tp_start, tp_count, call_node, 0)
         bind_type_params_from_bounds(tp_start, tp_count, call_node)
         ensure_generic_substitutions(tp_start, tp_count, param_start, param_count, call_node)
@@ -33453,6 +33725,7 @@ impl Sema:
         let infer_errors_before = diags.count_by_severity(DiagSeverity.Error)
         let infer_conflicts_before = generic_subst_conflict_count
         let literal_args: List[i32] = []
+        let callable_args = []
         for pi in 0..param_count:
             if pi >= arg_count:
                 break
@@ -33462,7 +33735,13 @@ impl Sema:
                 continue
             let p_type_node = ast.fn_param_type(param_start, pi)
             let arg_ty = arg_types[pi]
-            bind_type_params_from_type_expr(p_type_node, arg_ty, tp_start, tp_count, call_node, lit_node)
+            // D271 (§12.4, Law 2): defer callable parameters until non-callable
+            // arguments and their trait bounds have established any shared type
+            // parameters, regardless of argument order.
+            if p_type_node != 0 and ast.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_FN:
+                callable_args.push(pi)
+            else:
+                bind_type_params_from_type_expr(p_type_node, arg_ty, tp_start, tp_count, call_node, lit_node)
             // #600 (§5.1): generic calls (incl. static methods like Box.new) never
             // reached the ephemeral arg gates — heap-owning constructors accepted
             // ephemeral values by value. Route through the same gate; arg node
@@ -33470,6 +33749,11 @@ impl Sema:
             if arg_ty != 0 and type_is_ephemeral_value(arg_ty as TypeId):
                 let eg_arg_node = if pi < arg_nodes.len(): arg_nodes[pi] else: 0
                 check_ephemeral_task_arg_escape(if eg_arg_node > 0: eg_arg_node else: call_node, 0, 0, fn_sym, pi)
+        if callable_args.len() > 0:
+            bind_type_params_from_bounds(tp_start, tp_count, call_node)
+            for cpi_bind in callable_args:
+                let c_lit_node = if cpi_bind < arg_nodes.len(): arg_nodes[cpi_bind] else: 0
+                bind_type_params_from_type_expr(ast.fn_param_type(param_start, cpi_bind), arg_types[cpi_bind], tp_start, tp_count, call_node, c_lit_node)
         if literal_args.len() > 0:
             let literal_arg_types: List[i32] = []
             for pi in literal_args: literal_arg_types.push(arg_types[pi])
@@ -34188,8 +34472,21 @@ impl Sema:
             let fn_param_count = ast.get_data1(type_node as NodeId)
             if fn_param_count != get_type_d1(resolved):
                 return
+            let node_mut_mask = ast.fn_type_mut_mask(type_node as NodeId)
             for fpi in 0..fn_param_count:
-                bind_type_params_from_type_expr(ast.get_extra(fn_param_start + fpi), fn_type_param_type(resolved as i32, fpi), tp_start, tp_count, err_node, 0)
+                let fn_p_node = ast.get_extra(fn_param_start + fpi)
+                let arg_p_ty = fn_type_param_type(resolved as i32, fpi)
+                let exp_is_mut = ((node_mut_mask >> fpi) & 1) != 0
+                let act_is_mut = fn_type_param_is_mut(resolved as i32, fpi)
+                // D271 (§12.4, Law 2): when every type parameter in this
+                // callable parameter is already established and D139 adapts the
+                // demanded parameter type to the argument's parameter type
+                // (neither side `mut`), skip rebinding so Phase 2 adapts.
+                if not exp_is_mut and not act_is_mut and not type_node_has_unbound_tp(fn_p_node, tp_start, tp_count):
+                    let demanded_p_ty = resolve_generic_return_type_node(fn_p_node, tp_start, tp_count)
+                    if demanded_p_ty != 0 and callable_param_adapt_peels(demanded_p_ty, arg_p_ty) > 0:
+                        continue
+                bind_type_params_from_type_expr(fn_p_node, arg_p_ty, tp_start, tp_count, err_node, 0)
             bind_type_params_from_type_expr(ast.get_data2(type_node as NodeId), get_type_d2(resolved), tp_start, tp_count, err_node, 0)
             return
 
@@ -35650,12 +35947,57 @@ impl Sema:
         let type_sym = get_type_name(resolved)
         type_sym != 0 and select_trait_impl(type_sym, key_trait) != 0
 
+    // D271 (§12.4): peel shared `&` layers (never raw pointers) to inspect the
+    // observed type of a comparison operand.
+    fn peel_shared_refs_for_cmp(tid: i32) -> i32:
+        var t = resolve_alias(tid as TypeId) as i32
+        while t > 0 and get_type_kind(t as TypeId) == TypeKind.TY_REF:
+            t = resolve_alias(get_type_d0(t as TypeId) as TypeId) as i32
+        t
+
+    // D271 (§12.4): first With callable (`TY_FN` / `TY_GENERIC_FN`) reached by
+    // structural equality (`for_eq = true`) or structural ordering (`for_eq =
+    // false`), stopping at any declared part that defines its own `eq`/`key`
+    // (or `cmp`). Returns 0 when none is reached.
+    mut fn structural_held_fn_value(tid: i32, for_eq: bool) -> i32:
+        let seen = sema_new_map_i32_i32()
+        let work = [tid]
+        let method_sym = pool_intern(if for_eq: "eq" else: "cmp")
+        var k = 0
+        while k < work.len():
+            var t = peel_shared_refs_for_cmp(work[k])
+            k += 1
+            if t <= 0 or seen.contains(t):
+                continue
+            seen.insert(t, 1)
+            let tk = get_type_kind(t as TypeId)
+            if tk == TypeKind.TY_FN or tk == TypeKind.TY_GENERIC_FN:
+                return t
+            let declared = tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST
+            if declared:
+                if for_eq and type_has_key_projection(t):
+                    continue
+                let generic_m = tk == TypeKind.TY_GENERIC_INST and lookup_generic_method_fn(method_owner_symbol_for_type(t), method_sym) != 0
+                if generic_m or type_has_operator_method(t, method_sym):
+                    continue
+            if tk == TypeKind.TY_TUPLE:
+                for ei in 0..get_type_d1(t as TypeId): work.push(type_extra[(get_type_d0(t as TypeId) + ei)])
+            else if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE:
+                work.push(get_type_d0(t as TypeId))
+            else if declared:
+                if tk == TypeKind.TY_GENERIC_INST:
+                    for ai in 0..get_generic_inst_arg_count(t): work.push(get_generic_inst_arg(t, ai))
+                for fi in 0..type_reflection_field_count(t): work.push(type_reflection_field_type(t, fi))
+                for vi in 0..type_reflection_variant_count(t):
+                    for pi in 0..type_reflection_variant_payload_count(t, vi): work.push(type_reflection_variant_payload_type(t, vi, pi))
+        0
+
     // §11.7 (D96): why `tid` is not a key, packed as kind * 2^32 + the part
     // at fault (kind 1, a float; kind 2, its own `eq` and no projection;
     // kind 3, a function value), or 0 when it is one.
     mut fn map_key_problem(tid: i32) -> i64:
         let seen = sema_new_map_i32_i32()
-        let work: List[i32] = [tid]
+        let work = [tid]
         let eq_sym = pool_intern("eq")
         let eq_trait = pool_lookup_symbol("Eq")
         var k = 0
@@ -35670,7 +36012,7 @@ impl Sema:
             let tk = get_type_kind(t as TypeId)
             if tk == TypeKind.TY_FLOAT:
                 return 4294967296 + t as i64
-            if tk == TypeKind.TY_FN:
+            if tk == TypeKind.TY_FN or tk == TypeKind.TY_GENERIC_FN:
                 return 3 * 4294967296 + t as i64
             let declared = tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST
             if declared and type_has_key_projection(t):
@@ -35706,7 +36048,7 @@ impl Sema:
             return
         if problem / 4294967296 == 3:
             let what = if part == resolve_alias(tid as TypeId) as i32: "it is a function value" else: f"it holds a function value `{type_name(part)}`"
-            emit_error_with_help(f"`{type_name(tid)}` cannot be a map key: {what}, and function values have no structural key identity (§11.7)", node, "key by an explicit identifier or enum tag instead of a `fn(...)` value")
+            emit_error_with_help(f"`{type_name(tid)}` cannot be a map key: {what}, and function values have no identity to hash or compare (§11.7, §12.4)", node, "key the map by an enum tag, string name, or integer ID — or use `extern \"C\" fn(...)` for C function-pointer keys")
             return
         emit_error_with_help(f"`{type_name(part)}` cannot be a map key: it defines its own `eq`, and a map hashes it by its parts, which that `eq` may not compare (§11.7)", node, f"state the part equality is about: `impl Key for {type_name(part)}: fn key(): ...`")
 
@@ -35900,6 +36242,7 @@ impl Sema:
             generic_subst_fixed_count = generic_subst_param_syms.len()
         let bind_param_offset = (not (is_static != 0)) as i32
         if owner_tp_count > 0:
+            let callable_owner_args = []
             for ai in 0..arg_count:
                 if static_self_receiver and ai == 0:
                     continue
@@ -35907,11 +36250,18 @@ impl Sema:
                 if pi >= param_count:
                     break
                 let p_type_node = ast.fn_param_type(param_start, pi)
+                if p_type_node != 0 and ast.kind(p_type_node as NodeId) == NodeKind.NK_TYPE_FN:
+                    callable_owner_args.push(ai)
+                    continue
                 let arg_ty = arg_types[ai]
                 bind_type_params_from_type_expr(p_type_node, arg_ty, owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
+            for ai in callable_owner_args:
+                let pi = ai + bind_param_offset
+                bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi), arg_types[ai], owner_tp_start, owner_tp_count, node, ast.get_extra(extra_start + ai))
         if fn_tp_count > 0:
             let literal_params2: List[i32] = []
             let literal_arg_types2: List[i32] = []
+            let callable_fn_args2 = []
             for ai2 in 0..arg_count:
                 if static_self_receiver and ai2 == 0:
                     continue
@@ -35923,7 +36273,16 @@ impl Sema:
                     literal_params2.push(pi2)
                     literal_arg_types2.push(arg_types[ai2])
                     continue
-                bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi2), arg_types[ai2], fn_tp_start, fn_tp_count, node, ast.get_extra(extra_start + ai2))
+                let p_ty2 = ast.fn_param_type(param_start, pi2)
+                if p_ty2 != 0 and ast.kind(p_ty2 as NodeId) == NodeKind.NK_TYPE_FN:
+                    callable_fn_args2.push(ai2)
+                    continue
+                bind_type_params_from_type_expr(p_ty2, arg_types[ai2], fn_tp_start, fn_tp_count, node, ast.get_extra(extra_start + ai2))
+            if callable_fn_args2.len() > 0:
+                bind_type_params_from_bounds(fn_tp_start, fn_tp_count, node)
+                for ai2 in callable_fn_args2:
+                    let pi2 = ai2 + bind_param_offset
+                    bind_type_params_from_type_expr(ast.fn_param_type(param_start, pi2), arg_types[ai2], fn_tp_start, fn_tp_count, node, ast.get_extra(extra_start + ai2))
             bind_literal_arg_type_params(literal_params2, literal_arg_types2, param_start, fn_tp_start, fn_tp_count, ast.fn_meta_ret(meta), node, task_fns.contains(method_fn_sym))
             // D66 (#1652): a callback-only pair setter's `U` comes from the
             // callback's own signature (SemaContract.with).

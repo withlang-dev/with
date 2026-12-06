@@ -2,8 +2,9 @@
 
 // #1379 (§10.5): the filter predicate is `fn(&T) -> bool` — it observes the
 // payload, which then moves into the kept `Some`. A parameter spelled as an
-// owned `T` would claim the payload the result keeps.
-type P { name: str }
+// owned non-Copy `T` would claim the payload the result keeps (under D271/A1,
+// Copy types adapt `&T -> T`, while non-Copy resources are rejected).
+resource type P { name: str }
 
 fn main:
     let o: Option[P] = Some(P { name: "p" ++ "q" })

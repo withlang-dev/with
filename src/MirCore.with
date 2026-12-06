@@ -156,6 +156,11 @@ type MirBody {
     // audit:resolution judges the first three against Sema's capture mode
     // (D62); a protocol capture is MIR's own and follows Sema's record.
     anonymous_capture_kinds: List[i32],
+    // D271 (§12.4): true when this anonymous closure body is a MIR-synthesized
+    // callable parameter adapter (captures follow anonymous_capture_kinds
+    // directly rather than Sema's NK_CLOSURE capture summary).
+    is_callable_adapter: bool,
+    callable_adapter_owned: bool,
 
     // Locals
     local_type_ids: List[i32],
@@ -537,6 +542,8 @@ fn MirBody.init_for_fn(fn_sym: i32) -> MirBody:
         anonymous_capture_count: 0,
         anonymous_capture_sources: [],
         anonymous_capture_kinds: [],
+        is_callable_adapter: false,
+        callable_adapter_owned: false,
         local_type_ids: [],
         local_mutables: [],
         local_names: [],

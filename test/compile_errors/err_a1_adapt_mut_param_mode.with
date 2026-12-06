@@ -1,0 +1,13 @@
+//! expect-error: type mismatch in binding
+// A1 (§12.4, §3.8a): neither P_i nor Q_i at an adapted position may be a mut
+// parameter mode (fn(mut T) -> R).
+
+fn bump(mut x: i32) -> bool:
+    x += 1
+    x > 0
+
+fn read_val(x: i32) -> bool: x > 0
+
+fn main:
+    let a: fn(&i32) -> bool = bump
+    let b: fn(mut i32) -> bool = read_val

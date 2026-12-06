@@ -1,0 +1,17 @@
+//! expect-error: type mismatch in binding
+//! expect-error: parameter 'f' expects
+// A1 (§12.4): owned-parameter adaptation (&U -> U) is permitted only when
+// U: Copy. Adapting fn(Res) -> bool to fn(&Res) -> bool must be rejected.
+
+type Res { fd: i32 }
+impl Drop for Res:
+    move fn drop(): ()
+
+fn close_res(r: Res) -> bool: r.fd > 0
+
+fn run_on_view(f: fn(&Res) -> bool, r: &Res) -> bool: f(r)
+
+fn main:
+    let bad: fn(&Res) -> bool = close_res
+    let r = Res { fd: 3 }
+    let _ = run_on_view(close_res, &r)

@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D271 — Callable parameter adaptation by D139 and forbidding `==`, `!=`, ordering, and `Key` on `fn(A) -> R` while keeping `extern "C" fn` (ruled; extends D96, D139)](2026-12-06-D271-callable-parameter-adaptation-and-fn-identity.md)
 - [D270 — Bootstrap via checked-in raw `bootstrap/with1.wasm` and generated C strictly from `tools/wasm2c.with` (ruled, 7 conditions; `#2363`)](2026-12-05-D270-with1-wasm-and-generated-bootstrap-c.md)
 - [D269 — PR `:battery` vs nightly/`:release-checks` tiering and parallel `battery-uat` (ruled; extends D131)](2026-12-05-D269-pr-battery-vs-nightly-tiering-and-parallel-uat.md)
 - [D268 — `_by` takes a key, `_with` takes a comparator (ruled; extends D267)](2026-12-04-D268-by-takes-a-key-with-takes-a-comparator.md)

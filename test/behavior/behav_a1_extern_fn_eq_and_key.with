@@ -1,0 +1,30 @@
+//! expect-stdout: eq_same=true neq_diff=true map_len=2 get_a=10 get_b=20 set_len=2 key_bound=true
+// A1-Identity (§11.7, §12.4, D96): `extern "C" fn` is a single C code pointer
+// and retains pointer equality (`==`, `!=`) and `Key` (`HashMap`, `HashSet`,
+// and `[K: Key]`).
+
+fn add_one(x: i32) -> i32: x + 1
+fn add_two(x: i32) -> i32: x + 2
+
+fn check_key[K: Key](k: K) -> bool: true
+
+fn main:
+    let a: extern "C" fn(i32) -> i32 = add_one
+    let a2: extern "C" fn(i32) -> i32 = add_one
+    let b: extern "C" fn(i32) -> i32 = add_two
+
+    let eq_same = a == a2
+    let neq_diff = a != b
+
+    var m: HashMap[extern "C" fn(i32) -> i32, i32] = [:]
+    m.insert(a, 1)
+    m.insert(a2, 10)
+    m.insert(b, 20)
+
+    var s: HashSet[extern "C" fn(i32) -> i32] = HashSet.new()
+    s.insert(a)
+    s.insert(a2)
+    s.insert(b)
+
+    let kb = check_key(a)
+    print(f"eq_same={eq_same} neq_diff={neq_diff} map_len={m.len()} get_a={m.get(a).unwrap()} get_b={m.get(b).unwrap()} set_len={s.len()} key_bound={kb}")

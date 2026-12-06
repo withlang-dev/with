@@ -107,6 +107,13 @@ fn resolution_sema_answer(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, b
                 return answer
     let sym = mir_call_const_fn_sym(body, callee_operand)
     if sym == 0:
+        if body.is_callable_adapter and node_valid and sema.typed_expr_types.contains(node):
+            let fn_tid = sema.callable_any_fn_type(sema.typed_expr_types.get(node).unwrap() as TypeId)
+            if fn_tid != 0:
+                let resolved_fn = sema.resolve_alias(fn_tid as TypeId)
+                answer.kind = CalleeResolutionKind.Callable
+                answer.param_count = sema.get_type_d1(resolved_fn)
+                return answer
         // A desugared combinator (`opt.map(f)`, `res.or_else(f)`, `filter`)
         // invokes an ARGUMENT's value and carries the combinator call as its
         // node: the callable Sema typed that argument with is the callee's
@@ -519,6 +526,7 @@ fn resolution_audit_captures(mut report: AnalysisReport, sema: &Sema, mir_mod: &
             let child_idx = mir_mod.find_body(body.const_d1[ci])
             if child_idx < 0: continue
             let child = &mir_mod.bodies[child_idx]
+            if child.is_callable_adapter: continue
             let site = resolution_site(sema, pool, body, source_path, source_text)
             let sema_count = sema.closure_capture_summary_count(node)
             var mir_count = 0
