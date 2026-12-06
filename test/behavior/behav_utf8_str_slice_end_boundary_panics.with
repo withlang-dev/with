@@ -1,0 +1,8 @@
+//! expect-exit: 134
+//! expect-stderr: string slice inside a UTF-8 character
+
+// §4.8a: str.slice enforces UTF-8 character boundaries like s[start..end].
+// `é` is two bytes [0xC3, 0xA9], so end=1 falls inside it.
+fn main:
+    let s = "é"
+    print(s.slice(0, 1))

@@ -13,6 +13,7 @@ use Lexer
 use InternPool
 use Diagnostic
 use TargetSpec
+use std.string.StringBuilder
 use rt.rt_core
 
 
@@ -6240,7 +6241,7 @@ impl Parser:
         // reparses as id("x"). Outside nested literals a backslash is
         // consumed only as part of a quote run (that outer layer); any
         // other backslash — a regex escape like \d — is preserved (#656).
-        var out = ""
+        var out = StringBuilder.with_capacity(text.len())
         let len = text.len()
         var i = 0
         var in_raw_string = false
@@ -6250,27 +6251,29 @@ impl Parser:
             let ch = text[i]
             if in_char:
                 if ch == 92 and i + 1 < len:
-                    out = out ++ text.slice(i, (i + 2))
+                    out.push_byte(ch as u8)
+                    out.push_byte(text[i + 1] as u8)
                     src.push(i)
                     src.push(i + 1)
                     i = i + 2
                     continue
                 if ch == 39:
                     in_char = false
-                out = out ++ text.slice(i, (i + 1))
+                out.push_byte(ch as u8)
                 src.push(i)
                 i = i + 1
                 continue
             if in_raw_string:
                 if ch == 92 and i + 1 < len:
-                    out = out ++ text.slice(i, (i + 2))
+                    out.push_byte(ch as u8)
+                    out.push_byte(text[i + 1] as u8)
                     src.push(i)
                     src.push(i + 1)
                     i = i + 2
                     continue
                 if ch == 34:
                     in_raw_string = false
-                out = out ++ text.slice(i, (i + 1))
+                out.push_byte(ch as u8)
                 src.push(i)
                 i = i + 1
                 continue
@@ -6285,10 +6288,10 @@ impl Parser:
                     let src_bs = interp_quote_source_backslash_count(n)
                     var k = 0
                     while k < src_bs:
-                        out = out ++ interp_brace_char(92)
+                        out.push_byte(92 as u8)
                         src.push(bs_start + k)
                         k = k + 1
-                    out = out ++ interp_brace_char(34)
+                    out.push_byte(34 as u8)
                     src.push(i)
                     if in_esc_string:
                         if src_bs % 2 == 0:
@@ -6302,11 +6305,11 @@ impl Parser:
                     // every pair: \\t is the source-level \t.
                     var e = 0
                     while e < n / 2:
-                        out = out ++ interp_brace_char(92)
+                        out.push_byte(92 as u8)
                         src.push(bs_start + 2 * e + 1)
                         e = e + 1
                     if n % 2 == 1 and i < len:
-                        out = out ++ text.slice(i, (i + 1))
+                        out.push_byte(text[i] as u8)
                         src.push(i)
                         i = i + 1
                     continue
@@ -6314,49 +6317,49 @@ impl Parser:
                 // escapes and friends pass through untouched.
                 var b = 0
                 while b < n:
-                    out = out ++ interp_brace_char(92)
+                    out.push_byte(92 as u8)
                     src.push(bs_start + b)
                     b = b + 1
                 continue
             if in_esc_string:
-                out = out ++ text.slice(i, (i + 1))
+                out.push_byte(ch as u8)
                 src.push(i)
                 i = i + 1
                 continue
             if ch == 34:
                 in_raw_string = true
-                out = out ++ text.slice(i, (i + 1))
+                out.push_byte(ch as u8)
                 src.push(i)
                 i = i + 1
                 continue
             if ch == 39:
                 in_char = true
-                out = out ++ text.slice(i, (i + 1))
+                out.push_byte(ch as u8)
                 src.push(i)
                 i = i + 1
                 continue
-            out = out ++ text.slice(i, (i + 1))
+            out.push_byte(ch as u8)
             src.push(i)
             i = i + 1
-        InterpNormalized { text: out, src }
+        InterpNormalized { text: out.to_str(), src }
 
     fn interp_clean_segment(content: &str, from: i32, to: isize) -> str:
         // Replace {{ → { and }} → } in literal segments (Python-style brace escaping).
-        var out = ""
+        var out = StringBuilder.with_capacity(to - from)
         var i = from
         while i < to:
             let ch = content[i]
             if ch == 123 and i + 1 < to and content[(i + 1)] == 123:
-                out = out ++ interp_brace_char(123)
+                out.push_byte(123 as u8)
                 i = i + 2
                 continue
             if ch == 125 and i + 1 < to and content[(i + 1)] == 125:
-                out = out ++ interp_brace_char(125)
+                out.push_byte(125 as u8)
                 i = i + 2
                 continue
-            out = out ++ content.slice(i, (i + 1))
+            out.push_byte(ch as u8)
             i = i + 1
-        out
+        out.to_str()
 
     // §15.4.1: [[fill]align][sign]['#']['0'][width]['.' precision][mode].
     // Returns the NK_FSTRING_SPEC node, or 0 for the empty spec: every field
@@ -6611,7 +6614,7 @@ fn strip_string_token_text(text: &str) -> str:
             if end_q >= content_start and text[end_q] == 34:
                 return text.slice(content_start, end_q)
 
-    if text.len() >= 6 and text.slice(0, 3) == "\"\"\"":
+    if text.len() >= 6 and text.starts_with("\"\"\""):
         var content = text.slice(3, text.len() as i64 - 3)
         if content.len() > 0 and content[0] == 10:
             content = content.slice(1, content.len())

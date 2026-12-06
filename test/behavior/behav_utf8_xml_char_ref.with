@@ -1,0 +1,41 @@
+//! expect-stdout: ok
+
+// XML 1.0 §2.2 & UTF-8 invariant: numeric character references must reject
+// UTF-16 surrogates (U+D800..U+DFFF), code points > U+10FFFF, and U+0000.
+use std.encoding.xml
+use std.string
+
+fn expect_xml_err(source: str):
+    match XmlDocument.parse(source):
+        Ok(_) => assert(false)
+        Err(e) => assert(e.message.contains("character reference"))
+
+fn assert_valid_utf8(s: &str):
+    let v = s[..]
+    assert(v == s)
+    let cs = s.to_cstring().unwrap()
+    match cs.as_cstr().to_str():
+        Ok(checked) => assert(checked == s)
+        Err(_) => assert(false)
+
+fn main:
+    // Surrogates (hex and decimal) in element text and attributes must fail.
+    expect_xml_err("<r>&#xD800;</r>")
+    expect_xml_err("<r>&#xDBFF;</r>")
+    expect_xml_err("<r>&#xDC00;</r>")
+    expect_xml_err("<r>&#xDFFF;</r>")
+    expect_xml_err("<r>&#55296;</r>")
+    expect_xml_err("<r>&#57343;</r>")
+    expect_xml_err("<r a=\"&#xD800;\"/>")
+
+    // Past Unicode max and NUL must fail.
+    expect_xml_err("<r>&#x110000;</r>")
+    expect_xml_err("<r>&#0;</r>")
+    expect_xml_err("<r>&#x0;</r>")
+
+    // Valid scalar boundaries around surrogates and max scalar must succeed.
+    let ok_doc = XmlDocument.parse("<r>&#xD7FF;&#xE000;&#x10FFFF;&#x1F600;aé€😀</r>").unwrap()
+    assert_valid_utf8(ok_doc.root.text)
+    assert(ok_doc.root.text.ends_with("😀aé€😀"))
+
+    print("ok")

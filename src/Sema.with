@@ -7044,11 +7044,12 @@ fn sema_is_space_char(ch: i32) -> bool:
 fn extract_name_after_keyword_in_text(text: &str, keyword: &str) -> str:
     if text.len() == 0 or keyword.len() == 0:
         return ""
-    var i = 0
+    var i: isize = 0
     while i + keyword.len() <= text.len():
-        if text.slice(i, (i + keyword.len())) != keyword:
-            i = i + 1
-            continue
+        let at = text.find(keyword, i)
+        if at < 0:
+            return ""
+        i = at
         if i > 0 and sema_is_ident_char(text[i - 1]):
             i = i + 1
             continue
@@ -7061,7 +7062,7 @@ fn extract_name_after_keyword_in_text(text: &str, keyword: &str) -> str:
             j = j + 1
 
         // let mut x = ... -> capture x
-        if keyword == "let" and j + 3 <= text.len() and text.slice(j, (j + 3)) == "mut":
+        if keyword == "let" and j + 3 <= text.len() and text[j] == 'm' and text[j + 1] == 'u' and text[j + 2] == 't':
             if j + 3 == text.len() or sema_is_ident_char(text[j + 3]) == false:
                 j = j + 3
                 while j < text.len() and sema_is_space_char(text[j]):

@@ -592,7 +592,7 @@ fn ci_migrate_hygienic(text: &str):
             out.push_str(word)
             i = end
         else:
-            out.push_str(text.slice(i, (i + 1)))
+            out.push_byte(ch as u8)
             i += 1
     out.to_str()
 

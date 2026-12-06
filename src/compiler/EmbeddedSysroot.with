@@ -121,12 +121,13 @@ fn es_unpack(pack: &str, dir: &str) -> str:
         return "an embedded pack without its header"
     var at = magic.len() as i64
     while at < pack.len():
-        let rest = pack.slice(at, pack.len())
-        let eol = rest.find("\n")
-        if eol < 0:
+        var eol = at
+        while eol < pack.len() and pack[eol] != '\n':
+            eol = eol + 1
+        if eol >= pack.len():
             return "a truncated entry header in an embedded pack"
-        let header = rest.slice(0, eol)
-        at = at + eol as i64 + 1
+        let header = runtime_raw_slice(pack, at, eol)
+        at = eol + 1
         let fields = header.split(" ")
         if fields.len() != 3 or not es_path_ok(fields[1]):
             return "a bad entry in an embedded pack: " ++ header
@@ -139,7 +140,7 @@ fn es_unpack(pack: &str, dir: &str) -> str:
             let size = es_parse_size(fields[2])
             if size < 0 or at + size > pack.len():
                 return "a bad size in an embedded pack: " ++ header
-            bytes = pack.slice(at, at + size)
+            bytes = runtime_raw_slice(pack, at, at + size)
             at = at + size
         else if fields[0] == "A" and es_path_ok(fields[2]):
             bytes = runtime_read_file(dir ++ "/" ++ fields[2])

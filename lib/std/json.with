@@ -7,6 +7,7 @@
 use std.traits
 use std.collections
 use std.option
+use std.string.StringBuilder
 use rt.rt_core
 
 pub type JsonWriter {
@@ -51,20 +52,22 @@ impl JsonWriter:
 
 fn json_escape_string(value: &str) -> str:
     let digits = "0123456789abcdef"
-    var out = ""
+    var out = StringBuilder.with_capacity(value.len())
     for i in 0..value.len():
         let ch = value[i]
-        if ch == '"': out = out ++ "\\\""
-        else if ch == '\\': out = out ++ "\\\\"
-        else if ch == '\n': out = out ++ "\\n"
-        else if ch == '\r': out = out ++ "\\r"
-        else if ch == '\t': out = out ++ "\\t"
+        if ch == '"': out.push_str("\\\"")
+        else if ch == '\\': out.push_str("\\\\")
+        else if ch == '\n': out.push_str("\\n")
+        else if ch == '\r': out.push_str("\\r")
+        else if ch == '\t': out.push_str("\\t")
         else if ch < 32:
             // Every other control character (RFC 8259 §7): a raw one, such
             // as the ESC of a terminal color code, is invalid JSON.
-            out = out ++ "\\u00" ++ digits.slice(ch / 16, ch / 16 + 1) ++ digits.slice(ch % 16, ch % 16 + 1)
-        else: out = out ++ value.slice(i, i + 1)
-    out
+            out.push_str("\\u00")
+            out.push_byte(digits[ch / 16] as u8)
+            out.push_byte(digits[ch % 16] as u8)
+        else: out.push_byte(ch as u8)
+    out.to_str()
 
 /// A string as a JSON string literal: quoted, with `"`, `\` and every
 /// control character escaped.
@@ -600,33 +603,33 @@ fn json_hex_value(ch: i32) -> i32:
     -1
 
 fn json_unescape_string(value: str) -> str:
-    var out = ""
+    var out = StringBuilder.with_capacity(value.len())
     var i = 0
     while i < value.len():
         let ch = value[i] as i32
         if ch != 92:
-            out = out ++ value.slice(i, (i + 1))
+            out.push_byte(ch as u8)
         else:
             i = i + 1
             if i >= value.len():
                 json_panic("invalid JSON string escape")
             let esc = value[i] as i32
             if esc == 34:
-                out = out ++ "\""
+                out.push_str("\"")
             else if esc == 92:
-                out = out ++ "\\"
+                out.push_str("\\")
             else if esc == 47:
-                out = out ++ "/"
+                out.push_str("/")
             else if esc == 98:
-                out = out ++ with_str_from_byte(8)
+                out.push_byte(8 as u8)
             else if esc == 102:
-                out = out ++ with_str_from_byte(12)
+                out.push_byte(12 as u8)
             else if esc == 110:
-                out = out ++ "\n"
+                out.push_str("\n")
             else if esc == 114:
-                out = out ++ "\r"
+                out.push_str("\r")
             else if esc == 116:
-                out = out ++ "\t"
+                out.push_str("\t")
             else if esc == 117:
                 if i + 4 >= value.len():
                     json_panic("invalid JSON unicode escape")
@@ -638,14 +641,14 @@ fn json_unescape_string(value: str) -> str:
                     json_panic("invalid JSON unicode escape")
                 let code = ((h0 * 4096) + (h1 * 256) + (h2 * 16) + h3)
                 if code < 128:
-                    out = out ++ with_str_from_byte(code)
+                    out.push_byte(code as u8)
                 else:
                     json_panic("JSON unicode escapes above ASCII are not supported yet")
                 i = i + 4
             else:
                 json_panic("invalid JSON string escape")
         i = i + 1
-    out
+    out.to_str()
 
 impl Deserialize for str:
     fn deserialize(input: JsonView):

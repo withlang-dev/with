@@ -582,7 +582,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let payload_hash = r.read_i64()
     if not r.ok or payload_len < 0 or r.pos + payload_len != bytes.len():
         return false
-    let payload_view = bytes.slice(r.pos, bytes.len())
+    let payload_view = runtime_raw_slice(bytes, r.pos, bytes.len())
     if runtime_str_hash(payload_view) != payload_hash:
         return false
 

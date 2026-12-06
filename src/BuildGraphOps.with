@@ -109,13 +109,15 @@ fn build_graph_response_arg_valid(arg: &str) -> bool:
     true
 
 fn build_graph_quote_response_arg(arg: &str):
-    var out = "\""
+    var out = StringBuilder.with_capacity(arg.len() + 2)
+    out.push_byte(34 as u8)
     for i in 0..arg.len():
         let ch = arg[i]
         if ch == 92 or ch == 34:
-            out = out ++ "\\"
-        out = out ++ arg.slice(i, (i + 1))
-    out ++ "\""
+            out.push_byte(92 as u8)
+        out.push_byte(ch as u8)
+    out.push_byte(34 as u8)
+    out.to_str()
 
 fn build_graph_write_response_file(root: &str, target: &BuildGraphTarget) -> i32:
     if target.output.len() == 0:
@@ -285,13 +287,13 @@ fn build_graph_asm_directive_path(line: &str) -> str:
     var j: i64 = directive_len
     while j < rest.len() and (rest[j] == ' ' or rest[j] == '\t'): j = j + 1
     if j >= rest.len() or rest[j] != '"': return ""
-    var path = ""
+    var path = StringBuilder.new()
     j = j + 1
     while j < rest.len() and rest[j] != '"':
         if rest[j] == '\\' and j + 1 < rest.len(): j = j + 1
-        path = path ++ rest.slice(j, j + 1)
+        path.push_byte(rest[j] as u8)
         j = j + 1
-    path
+    path.to_str()
 
 fn build_graph_compile_ir_to_object(root: &str, target: &BuildGraphTarget) -> i32:
     if target.entry.len() == 0 or target.output.len() == 0:
@@ -360,13 +362,15 @@ fn build_graph_create_archive(root: &str, target: &BuildGraphTarget) -> i32:
     0
 
 fn build_graph_asm_quote_path(path: &str):
-    var out = "\""
+    var out = StringBuilder.with_capacity(path.len() + 2)
+    out.push_byte(34 as u8)
     for i in 0..path.len():
         let ch = path[i]
         if ch == 92 or ch == 34:
-            out = out ++ "\\"
-        out = out ++ path.slice(i, (i + 1))
-    out ++ "\""
+            out.push_byte(92 as u8)
+        out.push_byte(ch as u8)
+    out.push_byte(34 as u8)
+    out.to_str()
 
 fn build_graph_symbol_char_ok(ch: i32) -> bool:
     (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57) or ch == 95

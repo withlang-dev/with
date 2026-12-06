@@ -958,14 +958,4 @@ fn project_config_is_space(ch: i32) -> bool:
     ch == 32 or ch == 9 or ch == 10 or ch == 13
 
 fn project_config_str_contains(text: &str, needle: &str) -> bool:
-    if needle.len() == 0:
-        return true
-    if needle.len() > text.len():
-        return false
-    var i = 0
-    let limit = text.len() - needle.len()
-    while i <= limit:
-        if text.slice(i, (i + needle.len())) == needle:
-            return true
-        i = i + 1
-    false
+    text.contains(needle)

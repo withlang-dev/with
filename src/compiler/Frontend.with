@@ -18,6 +18,7 @@ use rt.rt_core
 use Diagnostic
 use DiagnosticRender
 use CImport
+use std.string.StringBuilder
 use render
 use compiler.EmbeddedStdlib
 use compiler.EmbeddedRuntime
@@ -90,17 +91,7 @@ fn c_import_absolute_quoted_path(header_spec: &str) -> str:
     path
 
 fn c_import_str_contains(text: &str, needle: &str) -> bool:
-    if needle.len() == 0:
-        return true
-    if needle.len() > text.len():
-        return false
-    var i = 0
-    let limit = text.len() - needle.len()
-    while i <= limit:
-        if text.slice(i, (i + needle.len())) == needle:
-            return true
-        i = i + 1
-    false
+    text.contains(needle)
 
 impl Zcu:
     fn read_trace_c_import_cache_frontend() -> bool:
@@ -1690,22 +1681,22 @@ fn c_import_trim_outer_parens(value_raw: &str):
     v
 
 fn c_import_escape_with_string(value: &str):
-    var out = ""
+    var out = StringBuilder.with_capacity(value.len())
     for i in 0..value.len():
         let ch = value[i]
         if ch == 92:
-            out = out ++ "\\\\"
+            out.push_str("\\\\")
         else if ch == 34:
-            out = out ++ "\\\""
+            out.push_str("\\\"")
         else if ch == 10:
-            out = out ++ "\\n"
+            out.push_str("\\n")
         else if ch == 13:
-            out = out ++ "\\r"
+            out.push_str("\\r")
         else if ch == 9:
-            out = out ++ "\\t"
+            out.push_str("\\t")
         else:
-            out = out ++ value.slice(i, (i + 1))
-    out
+            out.push_byte(ch as u8)
+    out.to_str()
 
 fn c_import_is_int_literal(text_raw: &str) -> bool:
     let text = c_import_trim(text_raw)
@@ -1754,7 +1745,7 @@ fn c_import_trim(s: &str):
 fn c_import_starts_with(text: &str, prefix: &str) -> bool:
     if prefix.len() > text.len():
         return false
-    text.slice(0, prefix.len()) == prefix
+    text.starts_with(prefix)
 
 fn c_import_is_ident_char(ch: i32) -> bool:
     let is_alpha = (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122)

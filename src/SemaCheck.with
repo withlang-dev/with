@@ -14605,7 +14605,7 @@ fn sema_regex_hex_digit_value(ch: i32) -> i32:
     -1
 
 fn sema_regex_decode_literal_escapes(text: &str):
-    var out = ""
+    var out = StringBuilder.with_capacity(text.len())
     let len = text.len()
     var i = 0
     while i < len:
@@ -14617,28 +14617,28 @@ fn sema_regex_decode_literal_escapes(text: &str):
                 let hi = sema_regex_hex_digit_value(text[i + 1])
                 let lo = sema_regex_hex_digit_value(text[i + 2])
                 if hi >= 0 and lo >= 0:
-                    out = out ++ str_from_byte(hi * 16 + lo)
+                    out.push_byte((hi * 16 + lo) as u8)
                     i = i + 2
                 else:
-                    out = out ++ text.slice(i, i as i64 + 1)
+                    out.push_byte(esc as u8)
             else if esc == 110:
-                out = out ++ "\n"
+                out.push_str("\n")
             else if esc == 116:
-                out = out ++ "\t"
+                out.push_str("\t")
             else if esc == 114:
-                out = out ++ "\r"
+                out.push_str("\r")
             else if esc == 48:
-                out = out ++ str_from_byte(0)
+                out.push_byte(0 as u8)
             else if esc == 92:
-                out = out ++ "\\"
+                out.push_str("\\")
             else if esc == 34:
-                out = out ++ "\""
+                out.push_str("\"")
             else:
-                out = out ++ text.slice(i, i as i64 + 1)
+                out.push_byte(esc as u8)
         else:
-            out = out ++ text.slice(i, i as i64 + 1)
+            out.push_byte(ch as u8)
         i = i + 1
-    out
+    out.to_str()
 
 impl Sema:
     mut fn validate_regex_literal(node: i32):

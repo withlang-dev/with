@@ -1,6 +1,7 @@
 // Compiler runtime boundary. Raw runtime exports are declared here; compiler
 // modules should depend on these typed wrappers instead of redeclaring externs.
 
+use std.string.StringBuilder
 use rt.rt_core
 use rt.platform
 use rt.compat_runtime
@@ -134,6 +135,17 @@ fn runtime_clock_nanos():
 fn runtime_getpid():
     with_getpid()
 
+// Raw byte slice of a binary buffer held in a `str` (snapshots, archives,
+// compressed streams), bypassing str.slice's UTF-8 boundary check.
+fn runtime_raw_slice(data: &str, start: i64, end: i64) -> str:
+    var s = start
+    var e = end
+    if s < 0: s = 0
+    if e > data.len(): e = data.len()
+    if s >= e: return ""
+    let sub = data.as_bytes()[s..e]
+    with_str_from_bytes(sub.as_ptr(), sub.len())
+
 fn runtime_str_clone(s: &str):
     with_str_clone_ref(s)
 
@@ -220,12 +232,12 @@ fn runtime_path_parent(path: &str) -> str:
 fn runtime_path_normalize(path: &str) -> str:
     if path.len() == 0:
         return with_str_clone_ref(path)
-    var out = ""
+    var out = StringBuilder.with_capacity(path.len())
     var i = 0
     while i < path.len():
         let ch = path[i]
         if ch == 92:
-            out = out ++ "/"
+            out.push_byte(47 as u8)
             i += 1
             continue
         if ch == 47 and i + 1 < path.len() and path[i + 1] == 47:
@@ -234,9 +246,9 @@ fn runtime_path_normalize(path: &str) -> str:
         if ch == 47 and i + 2 < path.len() and path[i + 1] == 46 and path[i + 2] == 47:
             i += 2
             continue
-        out = out ++ path.slice(i, i + 1)
+        out.push_byte(ch as u8)
         i += 1
-    if out.len() == 0: "." else: out
+    if out.len() == 0: "." else: out.to_str()
 
 fn runtime_path_join(a: &str, b: &str) -> str:
     if a.len() == 0:

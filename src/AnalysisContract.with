@@ -220,8 +220,7 @@ fn contract_item_at(sema: &Sema, site: &ContractSite, what: &str, item: i32):
 // The provenance a fact row ends with: what stands between its last `  [`
 // and its closing bracket.
 fn contract_row_provenance(detail: &str) -> str:
-    var open = detail.len() - 3
-    while open >= 0 and not detail.slice(open, open + 3).starts_with("  ["): open -= 1
+    let open = detail.rfind("  [")
     if open < 0 or not detail.ends_with("]"): "" else: detail.slice(open + 3, detail.len() - 1).to_owned()
 
 // The provenance of a fact an item itself states (an empty `fn f` asserts

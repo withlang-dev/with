@@ -114,7 +114,7 @@ fn bzip2_decompress(data: &str) -> List[str]:
     var streams = 0
     while bits.at < data.len():
         bits.align()
-        if bits.at + 4 > data.len() or data.slice(bits.at, bits.at + 3) != "BZh" or data[bits.at + 3] < '1' or data[bits.at + 3] > '9':
+        if bits.at + 4 > data.len() or data[bits.at] != 'B' or data[bits.at + 1] != 'Z' or data[bits.at + 2] != 'h' or data[bits.at + 3] < '1' or data[bits.at + 3] > '9':
             if streams > 0 and bits.at >= data.len(): break
             result.push("")
             result.push(if streams == 0: "not a .bz2 file" else: "garbage after the last bzip2 stream")

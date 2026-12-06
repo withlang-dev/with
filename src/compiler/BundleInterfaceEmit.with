@@ -521,7 +521,7 @@ impl BundleEmitter:
                 refuse(f"string constant holds control byte {b}, which has no literal spelling")
                 return ""
             else:
-                out.push_str(text.slice(i, i + 1))
+                out.push_byte(b as u8)
         out.push_str("\"")
         out.to_str()
 

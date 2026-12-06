@@ -635,8 +635,11 @@ impl Regex:
                                 if found.end >= text.len():
                                     cursor = (text.len() + 1) as i32
                                 else:
-                                    out = out ++ with_str_slice_ref(text, found.start, found.start as i64 + 1)
-                                    cursor = found.start + 1
+                                    var next: i64 = found.start + 1
+                                    while next < text.len() and (text[next] & 0xC0) == 0x80:
+                                        next = next + 1
+                                    out = out ++ with_str_slice_ref(text, found.start, next)
+                                    cursor = next as i32
                             else:
                                 cursor = found.end
                         }
@@ -687,8 +690,11 @@ impl Regex:
                                 if found.end >= text.len():
                                     cursor = (text.len() + 1) as i32
                                 else:
-                                    out = out ++ with_str_slice_ref(text, found.start, found.start as i64 + 1)
-                                    cursor = found.start + 1
+                                    var next: i64 = found.start + 1
+                                    while next < text.len() and (text[next] & 0xC0) == 0x80:
+                                        next = next + 1
+                                    out = out ++ with_str_slice_ref(text, found.start, next)
+                                    cursor = next as i32
                             else:
                                 cursor = found.end
                         }

@@ -2711,15 +2711,7 @@ fn frontend_std_tree_rel(path: &str) -> str:
     if at < 0: "" else: path.slice(at + 5, path.len())
 
 fn frontend_normalize_module_path(module_name: &str):
-    var out = ""
-    var i: isize = 0
-    while i < module_name.len():
-        if module_name[i] == 46: // '.'
-            out = out ++ "/"
-        else:
-            out = out ++ module_name.slice(i, (i + 1))
-        i = i + 1
-    out
+    module_name.replace(".", "/")
 
 fn frontend_dirname(path: &str) -> str:
     var i = path.len() - 1

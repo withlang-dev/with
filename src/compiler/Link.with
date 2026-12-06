@@ -1918,8 +1918,8 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
     let all_undefs = List[str].with_capacity(0)
     var seen_undef: HashMap[str, i32] = [:]
     while at + 60 <= data.len():
-        var name = data.slice(at, at + 16).trim().to_owned()
-        let size = ar_parse_decimal(data.slice(at + 48, at + 58))
+        var name = runtime_raw_slice(data, at, at + 16).trim().to_owned()
+        let size = ar_parse_decimal(runtime_raw_slice(data, at + 48, at + 58))
         var body = at + 60
         var body_len = size
         if size < 0 or body + size > data.len():
@@ -1928,13 +1928,13 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
             let name_len = ar_parse_decimal(name.slice(3, name.len()))
             if name_len < 0 or name_len > size:
                 return "<probe-failed>"
-            let raw = data.slice(body, body + name_len)
+            let raw = runtime_raw_slice(data, body, body + name_len)
             let nul = raw.find("\0")
             name = (if nul >= 0: raw.slice(0, nul) else: raw).to_owned()
             body = body + name_len
             body_len = size - name_len
         else if name == "//":
-            long_names = data.slice(body, body + size).to_owned()
+            long_names = runtime_raw_slice(data, body, body + size)
             name = ""
         else if name == "/" or name == "/SYM64/":
             name = ""
@@ -1946,7 +1946,7 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
         else if name.ends_with("/"):
             name = name.slice(0, name.len() - 1).to_owned()
         if name.len() > 0 and not name.starts_with("__.SYMDEF"):
-            let member = data.slice(body, body + body_len)
+            let member = runtime_raw_slice(data, body, body + body_len)
             var member_undef = "<probe-failed>"
             var member_defs = List[str].with_capacity(0)
             if member.len() >= 4 and link_stage_read_u32_le(member, 0) == 0xfeedfacf:
@@ -1969,7 +1969,7 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
                     seen_undef.insert(sym, 1)
                     all_undefs.push(sym)
         at = at + 60 + size + (size % 2)
-        while at % 8 != 0 and at + 60 <= data.len() and data.slice(at + 58, at + 60) != "`\n":
+        while at % 8 != 0 and at + 60 <= data.len() and runtime_raw_slice(data, at + 58, at + 60) != "`\n":
             at = at + 2
     let out = StringBuilder.new()
     for sym in all_undefs:
