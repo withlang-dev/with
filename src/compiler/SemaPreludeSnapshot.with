@@ -28,7 +28,7 @@ use std.collections.Minted
 use rt.rt_core
 
 const SEMA_PRELUDE_SNAP_MAGIC: str = "WITHSEMA"
-const SEMA_PRELUDE_SNAP_VERSION: i32 = 1
+const SEMA_PRELUDE_SNAP_VERSION: i32 = 2
 
 fn sema_snap_encode_sym(sym: i32, base_sym_count: i32) -> i32:
     if sym > base_sym_count: 0 - (sym - base_sym_count) else: sym
@@ -398,6 +398,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
 
     w.write_map_i32_i32(sema.impl_decl_target_types, false, false, base_sym_count)
     w.write_map_i32_i32(sema.impl_decl_trait_idxs, false, false, base_sym_count)
+    w.write_map_i32_i32(sema.extend_trait_impl_keys, false, true, base_sym_count)
     w.write_map_i32_i32(sema.impl_trait_arg_type_ids, false, false, base_sym_count)
     w.write_sym_list(sema.impl_extra, base_sym_count)
     w.write_bool_list(sema.impl_extra_is_std)
@@ -442,6 +443,11 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_sym_list(sema.extension_method_fn_syms, base_sym_count)
     w.write_i32_list(sema.extension_method_sig_idxs)
     w.write_str_list(sema.extension_method_paths)
+    w.write_sym_list(sema.trait_ext_trait_keys, base_sym_count)
+    w.write_i32_list(sema.trait_ext_impl_nodes)
+    w.write_sym_list(sema.trait_ext_method_syms, base_sym_count)
+    w.write_sym_list(sema.trait_ext_fn_syms, base_sym_count)
+    w.write_str_list(sema.trait_ext_paths)
 
     // 7. Signatures, functions, generics, generators, externs, globals.
     w.write_sym_list(sema.sig_names, base_sym_count)
@@ -717,6 +723,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
 
     let impl_decl_target_types = r.read_map_i32_i32(false, false, remap)
     let impl_decl_trait_idxs = r.read_map_i32_i32(false, false, remap)
+    let extend_trait_impl_keys = r.read_map_i32_i32(false, true, remap)
     let impl_trait_arg_type_ids = r.read_map_i32_i32(false, false, remap)
     let impl_extra = r.read_sym_list(remap)
     let impl_extra_is_std = r.read_bool_list()
@@ -761,6 +768,11 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let extension_method_fn_syms = r.read_sym_list(remap)
     let extension_method_sig_idxs = r.read_i32_list()
     let extension_method_paths = r.read_str_list()
+    let trait_ext_trait_keys = r.read_sym_list(remap)
+    let trait_ext_impl_nodes = r.read_i32_list()
+    let trait_ext_method_syms = r.read_sym_list(remap)
+    let trait_ext_fn_syms = r.read_sym_list(remap)
+    let trait_ext_paths = r.read_str_list()
 
     // 7. Signatures, functions, generics, generators, externs, globals.
     let sig_names = r.read_sym_list(remap)
@@ -989,6 +1001,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
 
     sema.impl_decl_target_types = impl_decl_target_types
     sema.impl_decl_trait_idxs = impl_decl_trait_idxs
+    sema.extend_trait_impl_keys = extend_trait_impl_keys
     sema.impl_trait_arg_type_ids = impl_trait_arg_type_ids
     sema.impl_extra = impl_extra
     sema.impl_extra_is_std = impl_extra_is_std
@@ -1035,6 +1048,11 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     sema.extension_method_fn_syms = extension_method_fn_syms
     sema.extension_method_sig_idxs = extension_method_sig_idxs
     sema.extension_method_paths = extension_method_paths
+    sema.trait_ext_trait_keys = trait_ext_trait_keys
+    sema.trait_ext_impl_nodes = trait_ext_impl_nodes
+    sema.trait_ext_method_syms = trait_ext_method_syms
+    sema.trait_ext_fn_syms = trait_ext_fn_syms
+    sema.trait_ext_paths = trait_ext_paths
 
     sema.sig_text_index = [:]
     sema.sig_text_prev = []

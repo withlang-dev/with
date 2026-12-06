@@ -1,0 +1,10 @@
+//! expect-check-fail: does not implement trait 'One'
+
+// §11.2a: `where Materialized[T]: One` on `Iter.product` is checked eagerly at
+// the call site, never deferred to body monomorphization.
+
+type NoOne { x: i32 }
+
+fn main:
+    let xs = [NoOne { x: 1 }]
+    let _ = xs.iter().product()

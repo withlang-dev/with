@@ -892,6 +892,8 @@ type Sema {
     impl_decl_target_types: HashMap[i32, i32, Minted],
     // #751: impl trait index resolved in the impl declaration's lexical module.
     impl_decl_trait_idxs: HashMap[i32, i32, Minted],
+    // #3747: constrained trait `extend[T] Trait[...]:` impl_node -> canonical trait identity symbol.
+    extend_trait_impl_keys: HashMap[i32, i32, Minted],
     // Temporary accumulators for cycle detection (accessed through self)
     cycle_dep_syms: List[i32],
     cycle_dep_nodes: List[i32],
@@ -1155,6 +1157,12 @@ type Sema {
     extension_method_fn_syms: List[i32],
     extension_method_sig_idxs: List[i32],
     extension_method_paths: List[str],
+    // #3747: constrained trait extension methods (`extend[T] Trait[...]:`).
+    trait_ext_trait_keys: List[i32],
+    trait_ext_impl_nodes: List[i32],
+    trait_ext_method_syms: List[i32],
+    trait_ext_fn_syms: List[i32],
+    trait_ext_paths: List[str],
     qualified_extension_call_nodes: HashMap[i32, i32, Minted],
     // #3335 (D65): the method calls whose receiver Sema read as a type, so
     // the call passes no receiver. MIR asked `named_types` whether the
@@ -3963,6 +3971,11 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
     let extension_method_fn_syms = sema_new_list_i32()
     let extension_method_sig_idxs = sema_new_list_i32()
     let extension_method_paths = sema_new_list_str()
+    let trait_ext_trait_keys = sema_new_list_i32()
+    let trait_ext_impl_nodes = sema_new_list_i32()
+    let trait_ext_method_syms = sema_new_list_i32()
+    let trait_ext_fn_syms = sema_new_list_i32()
+    let trait_ext_paths = sema_new_list_str()
     let qualified_extension_call_nodes = sema_new_map_i32_i32()
     let static_receiver_calls = sema_new_map_i32_i32()
     let drop_method_cache: Memo[i32, i32] = Memo.new()
@@ -4018,6 +4031,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         type_decl_tids,
         impl_decl_target_types: sema_new_map_i32_i32(),
         impl_decl_trait_idxs: sema_new_map_i32_i32(),
+        extend_trait_impl_keys: sema_new_map_i32_i32(),
         cycle_dep_syms: [],
         cycle_dep_nodes: [],
         pretty_symbol_names,
@@ -4119,6 +4133,11 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         extension_method_fn_syms,
         extension_method_sig_idxs,
         extension_method_paths,
+        trait_ext_trait_keys,
+        trait_ext_impl_nodes,
+        trait_ext_method_syms,
+        trait_ext_fn_syms,
+        trait_ext_paths,
         qualified_extension_call_nodes,
         static_receiver_calls,
         variant_lookup,

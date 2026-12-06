@@ -107,18 +107,20 @@ Guardrails on Step 4:
 Phase 1 enables user-defined sequence stages; it does **not** retire
 `std_iter_adapter_fn`. Until Phase 2 lands, `std`'s stages still resolve at
 step 2 while a user's equivalent free function resolves at step 4. The plain
-consequence is that **a user's own `count` or `sorted` free function for a
-`List` still loses to the library's `iter_count` / `iter_sorted` until Phase 2**
-(because step 2 runs before step 3 and step 4).
+consequence is that ordinary authors cannot yet declare Step 2 iterator stages
+callable with both `.` and `|>`.
 
-#### Phase 2 (approved objective, separate tracking issue): Delete `std_iter_adapter_fn`
+#### Phase 2 (approved objective, amended in #3747): Delete `std_iter_adapter_fn` via `extend[T] Iter[T]:`
 
-Make the standard library's iterator stages ordinary functions with no special
-compiler lookup, and delete `std_iter_adapter_fn` from Sema.
-- **Scope:** Retire both jobs `std_iter_adapter_fn` currently holds — pipeline
-  dispatch (moved onto ordinary free functions + Step 4) and dot-method
-  dispatch on arbitrary `Iter[T]` implementors (moved onto general trait
-  default methods / extension mechanisms).
+Give ordinary library authors the exact same mechanism `std` uses — constrained
+trait extensions (`extend[T] Iter[T]:`, §9.5 / §11.4) — and delete
+`std_iter_adapter_fn` from Sema.
+- **Scope:** Move stdlib's iterator stages into ordinary `extend[T] Iter[T]:`
+  blocks resolved at §9.6 Step 2 for both `.` and `|>` (with §18.2 scope-tier
+  precedence so a user's local or explicitly imported `extend[T] Iter[T]:`
+  method outranks prelude). A free function still loses to an applicable method
+  (Step 1 or Step 2), just as it does at Step 1; a user who wants Step 2
+  precedence and dot-call syntax declares the stage in `extend[T] Iter[T]:`.
 - **Acceptance condition:** Tests proving that every existing pipeline and
   method call resolves to the exact same target before and after
   `std_iter_adapter_fn` is deleted.

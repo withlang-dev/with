@@ -239,34 +239,35 @@ impl[T] List[T]:
 
 
 
-// ── §13.3 (#2943): the sorting consumers ─────────────────────────────
+// ── §13.3 (#2943, #3747): the sorting consumers ───────────────────────
 // Here, beside `sort`, `sort_by` and `sort_with`, which this module extends List with.
 
-/// `it.sorted()`: the elements as a List, ascending by `Ord`.
-pub fn iter_sorted[T, I: Iter[T]](iter: I) -> List[Materialized[T]] where Materialized[T]: Ord:
-    let out = iter_collect(iter)
-    out.sort()
-    out
+extend[T] Iter[T]:
+    /// `it.sorted()`: the elements as a List, ascending by `Ord`.
+    pub move fn sorted() -> List[Materialized[T]] where T: Ord:
+        let out = iter_collect(self)
+        out.sort()
+        out
 
-/// `it.sorted_by(key)`: the elements as a List, ascending by `key` (`K: Ord`).
-/// `T` itself need not implement `Ord`. (D268)
-pub fn iter_sorted_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&Materialized[T]) -> K) -> List[Materialized[T]]:
-    let out = iter_collect(iter)
-    out.sort_by(key)
-    out
+    /// `it.sorted_by(key)`: the elements as a List, ascending by `key` (`K: Ord`).
+    /// `T` itself need not implement `Ord`. (D268)
+    pub move fn sorted_by[K: Ord](key: fn(&Materialized[T]) -> K) -> List[Materialized[T]]:
+        let out = iter_collect(self)
+        out.sort_by(key)
+        out
 
-/// `it.sorted_with(cmp)`: the elements as a List, ordered by comparator `cmp`
-/// (negative: a before b). (D268)
-pub fn iter_sorted_with[T, I: Iter[T]](iter: I, cmp: fn(&Materialized[T], &Materialized[T]) -> i32) -> List[Materialized[T]]:
-    let out = iter_collect(iter)
-    out.sort_with(cmp)
-    out
+    /// `it.sorted_with(cmp)`: the elements as a List, ordered by comparator `cmp`
+    /// (negative: a before b). (D268)
+    pub move fn sorted_with(cmp: fn(&Materialized[T], &Materialized[T]) -> i32) -> List[Materialized[T]]:
+        let out = iter_collect(self)
+        out.sort_with(cmp)
+        out
 
-/// `it.reversed()`: the elements as a List, in reverse order.
-pub fn iter_reversed[T, I: Iter[T]](iter: I) -> List[Materialized[T]]:
-    let out = iter_collect(iter)
-    out.reverse()
-    out
+    /// `it.reversed()`: the elements as a List, in reverse order.
+    pub move fn reversed() -> List[Materialized[T]]:
+        let out = iter_collect(self)
+        out.reverse()
+        out
 
 // Part C (017-pipeline-stages.md): consume a uniquely owned temporary `List[T]`
 // and reorder its buffer in place with zero extra element-buffer copy

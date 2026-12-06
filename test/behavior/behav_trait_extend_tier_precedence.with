@@ -1,0 +1,33 @@
+//! expect-stdout: local_dot=42 local_pipe=42 custom_dot=9 custom_pipe=9 prelude=4
+
+// §11.4 / §18.2: local `extend[T] Iter[T]:` (Tier 1) outranks prelude (Tier 3)
+// for both `.` and `|>`, while the prelude stage stays callable via qualified
+// syntax `std.traits.count(...)`.
+
+extend[T] Iter[T]:
+    pub move fn count() -> i64:
+        var i = self
+        var n: i64 = 38
+        while i.next().is_some(): n += 1
+        n
+
+    pub move fn top_sum(k: i64) -> i64 where T: Copy:
+        var i = self
+        var left = k
+        var acc: i64 = 0
+        while left > 0:
+            match i.next():
+                None => break
+                Some(_) =>
+                    acc += 3
+                    left -= 1
+        acc
+
+fn main:
+    let xs = [10, 20, 30, 40]
+    let ld = xs.count()
+    let lp = xs |> count
+    let cd = xs.top_sum(3)
+    let cp = xs |> top_sum(3)
+    let pr = std.traits.count(xs.iter())
+    print(f"local_dot={ld} local_pipe={lp} custom_dot={cd} custom_pipe={cp} prelude={pr}")

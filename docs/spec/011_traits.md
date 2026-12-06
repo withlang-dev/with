@@ -77,17 +77,28 @@ fn merge[A, B, C](a: A, b: B) -> C
     ...
 ```
 
-`where` clauses may appear on functions, type declarations, and impl blocks:
+`where` clauses may appear on functions, type declarations, `impl` blocks, and
+`extend` blocks:
 
 ```
 type Wrapper[T] where T: Eq { inner: T }
 
 impl Showable for Pair where Pair: Describable:
     fn show(self: &Self) -> str: self.describe()
+
+extend[T] Iter[T]:
+    move fn sum() -> Materialized[T] where Materialized[T]: Default: ...
 ```
 
-The compiler validates that each constraint references a known type parameter
-and a known trait. Unknown type parameters or traits produce compile errors.
+Each `where` constraint's subject is a type parameter `T` in scope, a concrete
+type in scope (such as `where Pair: Describable`), or the built-in unary type
+operator `Materialized[T]` (§3.8b) applied to a type parameter `T` in scope,
+and its right-hand side names one or more known traits (joined by `+`,
+introducing no new type parameters). Unknown types, type parameters, or traits
+produce compile errors. All `where` bounds — including
+`where Materialized[T]: Trait` — are checked eagerly at every call or
+instantiation site after substituting `T` and evaluating `Materialized[T]`,
+never deferred to body monomorphization.
 
 ### 11.3 Static Dispatch by Default
 
@@ -145,15 +156,36 @@ defined in the current package. This ensures global coherence.
 **Extension block coherence:** `extend` blocks (§9.5) follow similar
 rules to prevent method conflicts across packages:
 
-- You may `extend` any type with new methods.
-- If two packages in scope extend the same type with the same method
-  name, calling that method is a **compile error** (ambiguous). The
-  caller must disambiguate using the fully-qualified syntax:
-  `pkg_a.method_name(value)`.
-- Extension methods **never shadow** inherent methods (defined in the
-  same module as the type). Inherent methods always win.
-- Extension methods are resolved by import: only methods from
-  packages in the current `use` scope are candidates.
+- You may `extend` any concrete type or any trait in scope (`extend[T]
+  Iter[T]:`) with new methods; orphan rules do not restrict `extend` blocks
+  because extensions are lexically scoped by import and do not establish trait
+  conformance. In an extension of a trait, `Self` denotes the concrete
+  implementing type at each call site (§9.5); because `Self` is unknown behind
+  an erased trait object, an extension method of a trait cannot be called on
+  `dyn Trait`.
+- Inherent methods of a concrete type (methods in `impl Type:` or in an `extend
+  Type:` declared in `Type`'s own module) and the type's own trait `impl`
+  methods **always win** over every external extension — both concrete-type
+  extensions and trait extensions (`extend[..] Trait[..]:`). Extension methods
+  **never shadow** inherent methods.
+- Extension methods are resolved strictly by scope: only extensions declared in
+  the current module, explicitly imported modules (`use`), or the active prelude
+  are candidates. Ambient standard-library fallback (§18.2 tier 5) never brings
+  extension methods into scope (for example, `std.random`'s `shuffled` on
+  `Iter[T]` requires `use std.random`).
+- Among visible extensions matching a receiver type (whether extending the
+  concrete type or a trait it implements), precedence follows the scope tiers of
+  §18.2: **current module > explicit `use` imports > prelude**. Adding a new
+  extension method to the prelude therefore never breaks or rebinds an existing
+  local or explicitly imported extension of the same name.
+- If two or more visible extensions in the **same** winning tier provide the
+  same method name for a receiver (for example, two explicitly imported packages
+  `use slug` and `use url` both extending `str` or `Iter[T]` with `tag`, or two
+  same-tier trait extensions on traits the receiver implements), calling that
+  method is a **compile error** (ambiguous). The caller disambiguates using
+  qualified call syntax: `pkg_a.method_name(value, ...)` (or the module's
+  self-name, §18.1, or `std.mod.method_name(value, ...)` for a shadowed prelude
+  extension).
 
 ```
 // In package `slug`:
@@ -234,12 +266,15 @@ concrete type.
 ### 11.6 Feature Scope (v1.0)
 
 Supported: generic type parameters, optional bounds, multiple bounds,
-default methods, async methods in traits, `where` clauses, blanket impls,
-associated types (basic), sealed traits.
+default methods, async methods in traits, `where` clauses (including unary
+`where Materialized[T]: Trait`, checked eagerly at call/instantiation sites),
+constrained trait extensions (`extend[T] Trait[T]:`), blanket impls, associated
+types (basic), sealed traits.
 
 Not supported in v1.0: `Self` type in associated type references,
-associated type bound checking, higher-kinded types, lifetime
-parameters on traits.
+associated type bound checking, arbitrary compound type expressions on the
+left-hand side of `where` clauses (beyond bare `T`, concrete types, and unary
+`Materialized[T]`), higher-kinded types, lifetime parameters on traits.
 
 **Associated types (basic):** Traits can declare associated types and impls
 can provide concrete bindings:

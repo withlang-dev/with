@@ -1729,10 +1729,6 @@ impl[T, U, C: Iter[U], I: Iter[T]] Iter[U] for FlatMapped[T, U, C, I]:
                         None => return None
                         Some(x) => self.current.push((self.f)(x))
 
-pub fn iter_flat_map[T, U, C: Iter[U], I: Iter[T]](iter: I, f: fn(T) -> C) -> FlatMapped[T, U, C, I]:
-    let none: List[C] = List.new()
-    FlatMapped { inner: iter, f, current: none }
-
 // The pending elements are the current collection's consuming iterator,
 // a field mutated in place (an `Option` payload matched out of a field is a
 // copy today, #2541).
@@ -1751,167 +1747,6 @@ impl[T, U, C: IntoIter[U], I: Iter[T]] Iter[U] for FlatMappedInto[T, U, C, I]:
 pub fn iter_flat_map_into[T, U, C: IntoIter[U], I: Iter[T]](iter: I, f: fn(T) -> C) -> FlatMappedInto[T, U, C, I]:
     let none: List[U] = List.new()
     FlatMappedInto { inner: iter, f, pending: none.into_iter() }
-
-/// `it.sum()`: the elements added up from `Materialized[T].default()`.
-pub fn iter_sum[T, I: Iter[T]](iter: I) -> Materialized[T] where Materialized[T]: Default:
-    var i = iter
-    var acc = Materialized[T].default()
-    while true:
-        match i.next():
-            None => break
-            Some(x) => acc = acc + x
-    acc
-
-/// `it.product()`: the elements multiplied up from `Materialized[T].one()`.
-pub fn iter_product[T, I: Iter[T]](iter: I) -> Materialized[T] where Materialized[T]: One:
-    var i = iter
-    var acc = Materialized[T].one()
-    while true:
-        match i.next():
-            None => break
-            Some(x) => acc = acc * x
-    acc
-
-/// `it.min()` / `it.max()`: the least / greatest element, `None` when empty;
-/// the first of equals wins.
-pub fn iter_min[T, I: Iter[T]](iter: I) -> Option[Materialized[T]] where Materialized[T]: Ord:
-    var i = iter
-    var best: Option[Materialized[T]] = None
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                let mx: Materialized[T] = x
-                match best:
-                    None => best = Some(mx)
-                    Some(b) => if mx.cmp(b) < 0: best = Some(mx)
-    best
-
-pub fn iter_max[T, I: Iter[T]](iter: I) -> Option[Materialized[T]] where Materialized[T]: Ord:
-    var i = iter
-    var best: Option[Materialized[T]] = None
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                let mx: Materialized[T] = x
-                match best:
-                    None => best = Some(mx)
-                    Some(b) => if mx.cmp(b) > 0: best = Some(mx)
-    best
-
-/// `it.min_by(key)` / `it.max_by(key)`: the element with the least / greatest
-/// key `key(&x)` (`K: Ord`), `None` when empty; the first of equals wins.
-/// `T` itself need not implement `Ord`. (D268)
-pub fn iter_min_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> Option[Materialized[T]]:
-    var i = iter
-    var best: Option[Materialized[T]] = None
-    var best_key: Option[K] = None
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                let k = key(x)
-                match best_key:
-                    None =>
-                        best = Some(x)
-                        best_key = Some(k)
-                    Some(bk) =>
-                        if k.cmp(&bk) < 0:
-                            best = Some(x)
-                            best_key = Some(k)
-    best
-
-pub fn iter_max_by[T, K: Ord, I: Iter[T]](iter: I, key: fn(&T) -> K) -> Option[Materialized[T]]:
-    var i = iter
-    var best: Option[Materialized[T]] = None
-    var best_key: Option[K] = None
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                let k = key(x)
-                match best_key:
-                    None =>
-                        best = Some(x)
-                        best_key = Some(k)
-                    Some(bk) =>
-                        if k.cmp(&bk) > 0:
-                            best = Some(x)
-                            best_key = Some(k)
-    best
-
-/// `it.min_with(f)` / `it.max_with(f)`: by a comparison `f(a, b)` that is
-/// negative, zero or positive as `a` is less than, equal to or greater
-/// than `b`; the first of equals wins. (D268)
-pub fn iter_min_with[T, I: Iter[T]](iter: I, f: fn(&Materialized[T], &Materialized[T]) -> i32) -> Option[Materialized[T]]:
-    var i = iter
-    var best: Option[Materialized[T]] = None
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                let mx: Materialized[T] = x
-                match best:
-                    None => best = Some(mx)
-                    Some(b) => if f(mx, b) < 0: best = Some(mx)
-    best
-
-pub fn iter_max_with[T, I: Iter[T]](iter: I, f: fn(&Materialized[T], &Materialized[T]) -> i32) -> Option[Materialized[T]]:
-    var i = iter
-    var best: Option[Materialized[T]] = None
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                let mx: Materialized[T] = x
-                match best:
-                    None => best = Some(mx)
-                    Some(b) => if f(mx, b) > 0: best = Some(mx)
-    best
-
-/// `it.reduce(f)`: `f` folded over the elements from the first, `None` when
-/// empty.
-pub fn iter_reduce[T, I: Iter[T]](iter: I, f: fn(Materialized[T], Materialized[T]) -> Materialized[T]) -> Option[Materialized[T]]:
-    var i = iter
-    var acc: Option[Materialized[T]] = None
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                let mx: Materialized[T] = x
-                match acc:
-                    None => acc = Some(mx)
-                    Some(a) => acc = Some(f(a, mx))
-    acc
-
-/// `it.partition(p)`: the elements for which `p` holds, then the rest.
-pub fn iter_partition[T, I: Iter[T]](iter: I, pred: fn(&T) -> bool) -> (List[Materialized[T]], List[Materialized[T]]):
-    var i = iter
-    var yes: List[Materialized[T]] = List.new()
-    var no: List[Materialized[T]] = List.new()
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                if pred(x): yes.push(x)
-                else: no.push(x)
-    (yes, no)
-
-/// `it.unzip()`: the pairs' firsts and seconds as two Lists.
-pub fn iter_unzip[A, B, I: Iter[(A, B)]](iter: I) -> (List[Materialized[A]], List[Materialized[B]]):
-    var i = iter
-    var firsts: List[Materialized[A]] = List.new()
-    var seconds: List[Materialized[B]] = List.new()
-    while true:
-        match i.next():
-            None => break
-            Some(pair) =>
-                firsts.push(pair.0)
-                seconds.push(pair.1)
-    (firsts, seconds)
-
-
 
 // ── §13.3 (#2943, D272): the lodash-grade operations ───────────────
 // Unified over `Iter[T]` via `Materialized[T]` (§3.8b).
@@ -1934,12 +1769,10 @@ impl[T, I: Iter[T]] Iter[List[Materialized[T]]] for Chunked[T, I]:
                     left -= 1
         if out.len() == 0: None else: Some(out)
 
-pub fn iter_chunks[T, I: Iter[T]](iter: I, n: i64) -> Chunked[T, I]: Chunked { inner: iter, n, done: false }
-
 /// `it.windows(n)`: every run of `n` consecutive elements.
 pub type Windowed[T, I] { inner: I, n: i64, buf: List[Materialized[T]], primed: bool }
 
-impl[T, I: Iter[T]] Iter[List[Materialized[T]]] for Windowed[T, I] where Materialized[T]: Clone:
+impl[T, I: Iter[T]] Iter[List[Materialized[T]]] for Windowed[T, I] where T: Clone:
     mut fn next() -> Option[List[Materialized[T]]]:
         if self.primed:
             match self.inner.next():
@@ -1960,14 +1793,12 @@ impl[T, I: Iter[T]] Iter[List[Materialized[T]]] for Windowed[T, I] where Materia
         else:
             Some(self.buf.clone())
 
-pub fn iter_windows[T, I: Iter[T]](iter: I, n: i64) -> Windowed[T, I] where Materialized[T]: Clone: Windowed { inner: iter, n, buf: List.new(), primed: false }
-
 /// `it.dedup()`: consecutive equal elements collapse to the first.
 // `last` holds at most one element (an `Option` payload matched out of a
 // field is a copy today, #2541).
 pub type Deduped[T, I] { inner: I, last: List[Materialized[T]] }
 
-impl[T, I: Iter[T]] Iter[Materialized[T]] for Deduped[T, I] where Materialized[T]: Eq + Clone:
+impl[T, I: Iter[T]] Iter[Materialized[T]] for Deduped[T, I] where T: Eq + Clone:
     mut fn next() -> Option[Materialized[T]]:
         loop:
             match self.inner.next():
@@ -1981,12 +1812,10 @@ impl[T, I: Iter[T]] Iter[Materialized[T]] for Deduped[T, I] where Materialized[T
                             self.last = [mx.clone()]
                         return Some(mx)
 
-pub fn iter_dedup[T, I: Iter[T]](iter: I) -> Deduped[T, I] where Materialized[T]: Eq + Clone: Deduped { inner: iter, last: List.new() }
-
 /// `it.unique()`: each element once, in first-seen order.
 pub type Uniqued[T, I] { inner: I, seen: HashSet[Materialized[T]] }
 
-impl[T, I: Iter[T]] Iter[Materialized[T]] for Uniqued[T, I] where Materialized[T]: Key + Clone:
+impl[T, I: Iter[T]] Iter[Materialized[T]] for Uniqued[T, I] where T: Key + Clone:
     mut fn next() -> Option[Materialized[T]]:
         loop:
             match self.inner.next():
@@ -2000,13 +1829,11 @@ impl[T, I: Iter[T]] Iter[Materialized[T]] for Uniqued[T, I] where Materialized[T
                             self.seen.insert(mx.clone())
                         return Some(mx)
 
-pub fn iter_unique[T, I: Iter[T]](iter: I) -> Uniqued[T, I] where Materialized[T]: Key + Clone: Uniqued { inner: iter, seen: HashSet.new() }
-
 /// `it.intersperse(sep)`: `sep` between every two elements.
 // `pending` holds the element that follows the next separator.
 pub type Interspersed[T, I] { inner: I, sep: Materialized[T], pending: List[Materialized[T]], started: bool }
 
-impl[T, I: Iter[T]] Iter[Materialized[T]] for Interspersed[T, I] where Materialized[T]: Clone:
+impl[T, I: Iter[T]] Iter[Materialized[T]] for Interspersed[T, I] where T: Clone:
     mut fn next() -> Option[Materialized[T]]:
         match self.pending.pop():
             Some(x) => return Some(x)
@@ -2023,8 +1850,6 @@ impl[T, I: Iter[T]] Iter[Materialized[T]] for Interspersed[T, I] where Materiali
                 else:
                     Some(self.sep.clone())
 
-pub fn iter_intersperse[T, I: Iter[T]](iter: I, sep: Materialized[T]) -> Interspersed[T, I] where Materialized[T]: Clone: Interspersed { inner: iter, sep, pending: List.new(), started: false }
-
 /// `it.scan(init, f)`: a stateful map; `f` takes the state and an element
 /// and gives the next state and the output.
 // `state` holds exactly one value (#2541).
@@ -2039,8 +1864,6 @@ impl[S, T, U, I: Iter[T]] Iter[U] for Scanned[S, T, U, I]:
                 let (s2, u) = (self.f)(s, x)
                 self.state.push(s2)
                 Some(u)
-
-pub fn iter_scan[S, T, U, I: Iter[T]](iter: I, init: S, f: fn(S, T) -> (S, U)) -> Scanned[S, T, U, I]: Scanned { inner: iter, state: [init], f }
 
 /// `it.peekable()`: an iterator with `peek()`, the next element without
 /// taking it.
@@ -2061,13 +1884,9 @@ impl[T, I: Iter[T]] Iter[T] for Peekable[T, I]:
             Some(x) => Some(x)
             None => self.inner.next()
 
-pub fn iter_peekable[T, I: Iter[T]](iter: I) -> Peekable[T, I]: Peekable { inner: iter, peeked: List.new() }
-
 /// `it.flatten()`: an iterator of iterators yields their elements in
 /// order; of collections (`IntoIter`), their elements move out; of views
 /// of Lists (`[[1, 2], [3]]` iterates `&List[T]`), the elements as values.
-// The parameters bind in order: `I` from the argument, `C` from I's
-// element, `U` from C's.
 pub type Flattened[C, U, I] { inner: I, current: List[C] }
 
 impl[C: Iter[U], U, I: Iter[C]] Iter[U] for Flattened[C, U, I]:
@@ -2085,8 +1904,6 @@ impl[C: Iter[U], U, I: Iter[C]] Iter[U] for Flattened[C, U, I]:
                     match self.inner.next():
                         None => return None
                         Some(c) => self.current.push(c)
-
-pub fn iter_flatten[I: Iter[C], C: Iter[U], U](iter: I) -> Flattened[C, U, I]: Flattened { inner: iter, current: List.new() }
 
 pub type FlattenedInto[C, U, I] { inner: I, pending: ListIntoIter[U] }
 
@@ -2121,26 +1938,208 @@ impl[T, I: Iter[&List[T]]] Iter[T] for FlattenedViews[T, I]:
 
 pub fn iter_flatten_views[T, I: Iter[&List[T]]](iter: I) -> FlattenedViews[T, I]: FlattenedViews { inner: iter, cur: List.new(), idx: 0 }
 
-/// `it.group_by(f)`: the elements in buckets keyed by `f`. A bucket is
-/// taken out, grown and put back (lookup observes, removal transfers, D22).
-pub fn iter_group_by[T, K, I: Iter[T]](iter: I, f: fn(&T) -> K) -> HashMap[Materialized[K], List[Materialized[T]]] where Materialized[K]: Key:
-    var i = iter
-    var groups: HashMap[Materialized[K], List[Materialized[T]]] = HashMap.new()
-    while true:
-        match i.next():
-            None => break
-            Some(x) =>
-                let k: Materialized[K] = f(x)
-                match groups.remove(k):
-                    Some(bucket) =>
-                        var grown = bucket
-                        grown.push(x)
-                        groups.insert(k, grown)
-                    None =>
-                        var bucket: List[Materialized[T]] = List.new()
-                        bucket.push(x)
-                        groups.insert(k, bucket)
-    groups
+extend[T] Iter[T]:
+    pub move fn flat_map[U, C: Iter[U]](f: fn(T) -> C) -> FlatMapped[T, U, C, Self]:
+        let none: List[C] = List.new()
+        FlatMapped { inner: self, f, current: none }
+
+    /// `it.sum()`: the elements added up from `Materialized[T].default()`.
+    pub move fn sum() -> Materialized[T] where Materialized[T]: Default:
+        var i = self
+        var acc = Materialized[T].default()
+        while true:
+            match i.next():
+                None => break
+                Some(x) => acc = acc + x
+        acc
+
+    /// `it.product()`: the elements multiplied up from `Materialized[T].one()`.
+    pub move fn product() -> Materialized[T] where Materialized[T]: One:
+        var i = self
+        var acc = Materialized[T].one()
+        while true:
+            match i.next():
+                None => break
+                Some(x) => acc = acc * x
+        acc
+
+    /// `it.min()` / `it.max()`: the least / greatest element, `None` when empty;
+    /// the first of equals wins.
+    pub move fn min() -> Option[Materialized[T]] where T: Ord:
+        var i = self
+        var best: Option[Materialized[T]] = None
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    let mx: Materialized[T] = x
+                    match best:
+                        None => best = Some(mx)
+                        Some(b) => if mx.cmp(b) < 0: best = Some(mx)
+        best
+
+    pub move fn max() -> Option[Materialized[T]] where T: Ord:
+        var i = self
+        var best: Option[Materialized[T]] = None
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    let mx: Materialized[T] = x
+                    match best:
+                        None => best = Some(mx)
+                        Some(b) => if mx.cmp(b) > 0: best = Some(mx)
+        best
+
+    /// `it.min_by(key)` / `it.max_by(key)`: the element with the least / greatest
+    /// key `key(&x)` (`K: Ord`), `None` when empty; the first of equals wins.
+    /// `T` itself need not implement `Ord`. (D268)
+    pub move fn min_by[K: Ord](key: fn(&T) -> K) -> Option[Materialized[T]]:
+        var i = self
+        var best: Option[Materialized[T]] = None
+        var best_key: Option[K] = None
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    let k = key(x)
+                    match best_key:
+                        None =>
+                            best = Some(x)
+                            best_key = Some(k)
+                        Some(bk) =>
+                            if k.cmp(&bk) < 0:
+                                best = Some(x)
+                                best_key = Some(k)
+        best
+
+    pub move fn max_by[K: Ord](key: fn(&T) -> K) -> Option[Materialized[T]]:
+        var i = self
+        var best: Option[Materialized[T]] = None
+        var best_key: Option[K] = None
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    let k = key(x)
+                    match best_key:
+                        None =>
+                            best = Some(x)
+                            best_key = Some(k)
+                        Some(bk) =>
+                            if k.cmp(&bk) > 0:
+                                best = Some(x)
+                                best_key = Some(k)
+        best
+
+    /// `it.min_with(f)` / `it.max_with(f)`: by a comparison `f(a, b)` that is
+    /// negative, zero or positive as `a` is less than, equal to or greater
+    /// than `b`; the first of equals wins. (D268)
+    pub move fn min_with(f: fn(&Materialized[T], &Materialized[T]) -> i32) -> Option[Materialized[T]]:
+        var i = self
+        var best: Option[Materialized[T]] = None
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    let mx: Materialized[T] = x
+                    match best:
+                        None => best = Some(mx)
+                        Some(b) => if f(mx, b) < 0: best = Some(mx)
+        best
+
+    pub move fn max_with(f: fn(&Materialized[T], &Materialized[T]) -> i32) -> Option[Materialized[T]]:
+        var i = self
+        var best: Option[Materialized[T]] = None
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    let mx: Materialized[T] = x
+                    match best:
+                        None => best = Some(mx)
+                        Some(b) => if f(mx, b) > 0: best = Some(mx)
+        best
+
+    /// `it.reduce(f)`: `f` folded over the elements from the first, `None` when
+    /// empty.
+    pub move fn reduce(f: fn(Materialized[T], Materialized[T]) -> Materialized[T]) -> Option[Materialized[T]]:
+        var i = self
+        var acc: Option[Materialized[T]] = None
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    let mx: Materialized[T] = x
+                    match acc:
+                        None => acc = Some(mx)
+                        Some(a) => acc = Some(f(a, mx))
+        acc
+
+    /// `it.partition(p)`: the elements for which `p` holds, then the rest.
+    pub move fn partition(pred: fn(&T) -> bool) -> (List[Materialized[T]], List[Materialized[T]]):
+        var i = self
+        var yes: List[Materialized[T]] = List.new()
+        var no: List[Materialized[T]] = List.new()
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    if pred(x): yes.push(x)
+                    else: no.push(x)
+        (yes, no)
+
+    pub move fn chunks(n: i64) -> Chunked[T, Self]: Chunked { inner: self, n, done: false }
+
+    pub move fn windows(n: i64) -> Windowed[T, Self] where T: Clone: Windowed { inner: self, n, buf: List.new(), primed: false }
+
+    pub move fn dedup() -> Deduped[T, Self] where T: Eq + Clone: Deduped { inner: self, last: List.new() }
+
+    pub move fn unique() -> Uniqued[T, Self] where T: Key + Clone: Uniqued { inner: self, seen: HashSet.new() }
+
+    pub move fn intersperse(sep: Materialized[T]) -> Interspersed[T, Self] where T: Clone: Interspersed { inner: self, sep, pending: List.new(), started: false }
+
+    pub move fn scan[S, U](init: S, f: fn(S, T) -> (S, U)) -> Scanned[S, T, U, Self]: Scanned { inner: self, state: [init], f }
+
+    pub move fn peekable() -> Peekable[T, Self]: Peekable { inner: self, peeked: List.new() }
+
+    /// `it.group_by(f)`: the elements in buckets keyed by `f`. A bucket is
+    /// taken out, grown and put back (lookup observes, removal transfers, D22).
+    pub move fn group_by[K: Key](f: fn(&T) -> K) -> HashMap[Materialized[K], List[Materialized[T]]]:
+        var i = self
+        var groups: HashMap[Materialized[K], List[Materialized[T]]] = HashMap.new()
+        while true:
+            match i.next():
+                None => break
+                Some(x) =>
+                    let k: Materialized[K] = f(x)
+                    match groups.remove(k):
+                        Some(bucket) =>
+                            var grown = bucket
+                            grown.push(x)
+                            groups.insert(k, grown)
+                        None =>
+                            var bucket: List[Materialized[T]] = List.new()
+                            bucket.push(x)
+                            groups.insert(k, bucket)
+        groups
+
+extend[A, B] Iter[(A, B)]:
+    /// `it.unzip()`: the pairs' firsts and seconds as two Lists.
+    pub move fn unzip() -> (List[Materialized[A]], List[Materialized[B]]):
+        var i = self
+        var firsts: List[Materialized[A]] = List.new()
+        var seconds: List[Materialized[B]] = List.new()
+        while true:
+            match i.next():
+                None => break
+                Some(pair) =>
+                    firsts.push(pair.0)
+                    seconds.push(pair.1)
+        (firsts, seconds)
+
+extend[C: Iter[U], U] Iter[C]:
+    pub move fn flatten() -> Flattened[C, U, Self]: Flattened { inner: self, current: List.new() }
 
 // ── §13.3 standalone constructors ───────────────────────────────────
 

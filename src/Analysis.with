@@ -201,6 +201,12 @@ fn analysis_extension_registration_index(sema: &Sema, owner: i32, method: i32, f
         if sig >= 0 and sema.extension_method_sig_idxs[i] != sig:
             continue
         return i as i32
+    let te_count = sema.trait_ext_fn_syms.len()
+    for ti in 0..te_count:
+        if ti >= sema.trait_ext_method_syms.len():
+            return -1
+        if sema.trait_ext_method_syms[ti] == method and sema.trait_ext_fn_syms[ti] == fn_sym:
+            return (count + ti) as i32
     -1
 
 // Canonical declaration -> semantic method identity -> registry provenance.
@@ -1298,6 +1304,10 @@ fn analysis_audit_method_registrations(mut report: AnalysisReport, sema: &Sema):
     if sema.extension_method_syms.len() != ext_count or sema.extension_method_fn_syms.len() != ext_count or
             sema.extension_method_sig_idxs.len() != ext_count or sema.extension_method_paths.len() != ext_count:
         report.fail(f"extension registry tables are not parallel: owners={ext_count} methods={sema.extension_method_syms.len()} fns={sema.extension_method_fn_syms.len()} sigs={sema.extension_method_sig_idxs.len()} paths={sema.extension_method_paths.len()}")
+    let te_count = sema.trait_ext_trait_keys.len()
+    if sema.trait_ext_impl_nodes.len() != te_count or sema.trait_ext_method_syms.len() != te_count or
+            sema.trait_ext_fn_syms.len() != te_count or sema.trait_ext_paths.len() != te_count:
+        report.fail(f"trait extension registry tables are not parallel: traits={te_count} impls={sema.trait_ext_impl_nodes.len()} methods={sema.trait_ext_method_syms.len()} fns={sema.trait_ext_fn_syms.len()} paths={sema.trait_ext_paths.len()}")
     var methods = 0
     var inherent = 0
     var extensions = 0

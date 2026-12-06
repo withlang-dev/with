@@ -1,0 +1,2 @@
+extend[T] Iter[T]:
+    pub move fn tag() -> str: "pkg_a"

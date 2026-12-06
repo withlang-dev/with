@@ -1,0 +1,29 @@
+//! expect-stdout: inherent=777 pipe=777 tag=own local_other=3
+
+// §11.4: inherent methods of a concrete iterator ALWAYS win over both
+// prelude and local `extend[T] Iter[T]:` trait extensions.
+
+pub type FastIter { rem: i32 }
+
+impl Iter[i32] for FastIter:
+    mut fn next() -> Option[i32]:
+        if self.rem <= 0: return None
+        self.rem -= 1
+        Some(self.rem)
+
+impl FastIter:
+    pub move fn count() -> i64: 777
+    pub move fn tag() -> str: "own"
+
+extend[T] Iter[T]:
+    pub move fn count() -> i64: 555
+    pub move fn tag() -> str: "ext"
+
+fn main:
+    let c1 = FastIter { rem: 3 }.count()
+    let c2 = FastIter { rem: 3 } |> count
+    let t = FastIter { rem: 3 }.tag()
+    // Local `extend[T] Iter[T]:` still applies to iterators without inherent `count`
+    // while prelude `std.traits.count` remains reachable via qualified syntax.
+    let c3 = std.traits.count([1, 2, 3].iter())
+    print(f"inherent={c1} pipe={c2} tag={t} local_other={c3}")

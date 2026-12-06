@@ -1,0 +1,13 @@
+//! expect-stdout: a=pkg_a b=pkg_b
+
+// §11.4: disambiguating two same-tier trait extensions via qualified syntax
+// `pkg_a.tag(it)` and `pkg_b.tag(it)`.
+
+use trait_ext_coherence.pkg_a
+use trait_ext_coherence.pkg_b
+
+fn main:
+    let xs = [1, 2, 3]
+    let a = pkg_a.tag(xs.iter())
+    let b = pkg_b.tag(xs.iter())
+    print(f"a={a} b={b}")

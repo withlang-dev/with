@@ -300,12 +300,14 @@ type `T` unchanged (so over `local.iter()` it produces `List[&str]`).
 
 **A method call iterates a sequence (D266).** When a method call names no
 method of a sequence and names an applicable method of the iterator its
-canonical observing `.iter()` returns, the call iterates, as `for` and `|>`
-do. The result is the iterator method's result: nothing is implicitly
-collected. A call that names one of the sequence's own methods never falls
-back to the iterator. Consuming and mutable traversal of the underlying
-sequence remain explicit. All ownership, ephemerality and escape rules are
-those of the spelled iterator call.
+canonical observing `.iter()` returns — whether an inherent method of the
+concrete iterator type or an extension method in scope on the concrete iterator
+type or on `Iter[T]` (§9.5, §11.4) — the call iterates, as `for` and `|>` do.
+The result is the iterator method's result: nothing is implicitly collected. A
+call that names one of the sequence's own methods never falls back to the
+iterator. Consuming and mutable traversal of the underlying sequence remain
+explicit. All ownership, ephemerality and escape rules are those of the spelled
+iterator call.
 
 `xs.map(f)` is `xs.iter().map(f)`, and `List` still has no eager `map`,
 `filter` or `fold`.

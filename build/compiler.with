@@ -2030,6 +2030,30 @@ fn seq_overlap_impl_target(line: &str) -> str:
         rest = rest.slice(for_pos + 5, rest.len()).trim().to_owned()
     seq_overlap_ident_prefix(rest)
 
+fn seq_overlap_extend_target(line: &str) -> str:
+    let trimmed = line.trim()
+    if not trimmed.starts_with("extend"): return ""
+    if trimmed.len() <= 6: return ""
+    let c6 = trimmed.byte_at(6)
+    if c6 != ' ' and c6 != '[': return ""
+    var rest = trimmed.slice(6, trimmed.len()).to_owned()
+    if rest.starts_with("["):
+        var depth = 0
+        var idx: isize = 0
+        while idx < rest.len():
+            let ch = rest.byte_at(idx)
+            if ch == '[': depth = depth + 1
+            else if ch == ']':
+                depth = depth - 1
+                if depth == 0:
+                    idx = idx + 1
+                    break
+            idx = idx + 1
+        rest = rest.slice(idx, rest.len()).trim().to_owned()
+    else:
+        rest = rest.trim().to_owned()
+    seq_overlap_ident_prefix(rest)
+
 fn seq_overlap_method_header(trimmed: &str) -> (str, bool):
     // Returns (method_name, is_observing_iter_fn). Covers BOTH public and
     // private methods (D266: a private method must never hide an iterator
@@ -2087,18 +2111,27 @@ type SeqIterPairRec { seq: str, it: str }
 // and states why.
 pub fn run_seq_overlap_check_action(ctx: ActionCtx) -> i32:
     let fs = ctx.fs()
-    // 1. Collect all stdlib iterator adapters (`pub fn iter_<name>` in std's
-    // iterator modules, matching Sema.std_iter_adapter_fn).
+    // 1. Collect all stdlib iterator adapters: methods declared in
+    // `extend[...] Iter[...]:` blocks across lib/std/ (excluding migrated C
+    // corpora under lib/std/engines/), plus remaining `pub fn iter_collect`
+    // (Sub-question A2 until `FromIter`).
     var adapters = []
-    for afile in ["lib/std/traits.with", "lib/std/collections.with", "lib/std/algorithms.with", "lib/std/string.with", "lib/std/random.with"]:
-        if not fs.exists(afile): continue
-        for line in fs.read_text(afile).split("\n"):
-            if not line.starts_with("pub fn iter_"): continue
-            let rest = line.slice(12, line.len()).to_owned()
-            let name = seq_overlap_ident_prefix(rest)
-            if name.len() == 0: continue
-            if name.ends_with("_views") or name.ends_with("_into") or name.starts_with("collect_") or name.starts_with("ctor_"): continue
-            if not seq_overlap_list_has(adapters, name): adapters.push(name)
+    for apath in fs.list_files("lib/std"):
+        if not apath.ends_with(".with"): continue
+        if apath.starts_with("lib/std/engines/"): continue
+        var in_iter_extend = false
+        for raw in fs.read_text(apath).split("\n"):
+            let trimmed = raw.trim()
+            if trimmed.len() == 0 or trimmed.starts_with("//"): continue
+            if raw.byte_at(0) != ' ' and raw.byte_at(0) != '\t':
+                in_iter_extend = seq_overlap_extend_target(raw) == "Iter"
+                if raw.starts_with("pub fn iter_collect[") or raw.starts_with("pub fn iter_collect("):
+                    if not seq_overlap_list_has(adapters, "collect"): adapters.push("collect".to_owned())
+                continue
+            if in_iter_extend and raw.starts_with("    ") and not raw.starts_with("        "):
+                let (mname, _) = seq_overlap_method_header(trimmed)
+                if mname.len() > 0 and not seq_overlap_list_has(adapters, mname):
+                    adapters.push(compiler_owned_text(mname))
 
     // 2. Scan lib/std/ (excluding migrated C corpora under lib/std/engines/)
     // for every impl method (public and private) and every qualifying sequence

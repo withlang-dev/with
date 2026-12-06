@@ -1,0 +1,10 @@
+//! expect-check-fail: does not implement trait 'Default'
+
+// §11.2a: `where Materialized[T]: Default` on `Iter.sum` is checked eagerly at
+// the call site, never deferred to body monomorphization.
+
+type NoDefault { x: i32 }
+
+fn main:
+    let xs = [NoDefault { x: 1 }]
+    let _ = xs.iter().sum()

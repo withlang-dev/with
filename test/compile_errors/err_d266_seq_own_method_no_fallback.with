@@ -1,0 +1,24 @@
+//! expect-check-fail: method 'Bag.score' expects 1 argument(s), found 0
+
+// D266 (§13.5): a sequence's own method never falls back to a trait extension
+// on `Iter[T]`, even when the trait extension matches the call's arity.
+
+pub type Bag { n: i32 }
+pub type BagIter { rem: i32 }
+
+impl Iter[i32] for BagIter:
+    mut fn next() -> Option[i32]:
+        if self.rem <= 0: return None
+        self.rem -= 1
+        Some(self.rem)
+
+impl Bag:
+    pub fn iter() -> BagIter: BagIter { rem: self.n }
+    pub fn score(mult: i32) -> i32: self.n * mult
+
+extend[T] Iter[T]:
+    pub move fn score() -> i32: 42
+
+fn main:
+    let b = Bag { n: 3 }
+    let _ = b.score()
